@@ -9,73 +9,245 @@
       "provisional": false,
       "reading": "The other 3,110 GitHub deliveries in the busiest hour of 2026-12-18, from mix-w1c.json on the ci-lane-resize branch. The 51 deliveries without a supported corpus payload are redistributed among the 3,059 supported deliveries.",
       "routes": [
-        { "route": "github", "body_bytes": [
-          { "le": 4096, "share": 0 }, { "le": 8192, "share": 0.1 },
-          { "le": 12288, "share": 0.35 }, { "le": 14615, "share": 0.5 },
-          { "le": 20480, "share": 0.82 }, { "le": 32768, "share": 0.96 },
-          { "le": 49152, "share": 0.984 }, { "le": 67015, "share": 0.99 },
-          { "le": 131072, "share": 0.997 }, { "le": 262144, "share": 0.9993 },
-          { "le": 524288, "share": 0.99975 }, { "le": 2097152, "share": 0.99995 },
-          { "le": 13976052, "share": 1 }
-        ] }
+        {
+          "route": "github",
+          "body_bytes": [
+            { "le": 4096, "share": 0 },
+            { "le": 8192, "share": 0.1 },
+            { "le": 12288, "share": 0.35 },
+            { "le": 14615, "share": 0.5 },
+            { "le": 20480, "share": 0.82 },
+            { "le": 32768, "share": 0.96 },
+            { "le": 49152, "share": 0.984 },
+            { "le": 67015, "share": 0.99 },
+            { "le": 131072, "share": 0.997 },
+            { "le": 262144, "share": 0.9993 },
+            { "le": 524288, "share": 0.99975 },
+            { "le": 2097152, "share": 0.99995 },
+            { "le": 13976052, "share": 1 }
+          ]
+        }
       ],
       "pairs": [
-        { "route": "github", "event": "issue_comment", "action": "created", "share": 0.058842759071592025 },
-        { "route": "github", "event": "issue_comment", "action": "edited", "share": 0.003922850604772802 },
-        { "route": "github", "event": "issues", "action": "opened", "share": 0.00032690421706440013 },
-        { "route": "github", "event": "merge_group", "action": "checks_requested", "share": 0.06407322654462243 },
-        { "route": "github", "event": "merge_group", "action": "destroyed", "share": 0.06570774762994443 },
-        { "route": "github", "event": "pull_request", "action": "closed", "share": 0.013403072899640406 },
-        { "route": "github", "event": "pull_request", "action": "dequeued", "share": 0.008826413860738803 },
-        { "route": "github", "event": "pull_request", "action": "edited", "share": 0.11572409284079764 },
-        { "route": "github", "event": "pull_request", "action": "enqueued", "share": 0.016018306636155607 },
-        { "route": "github", "event": "pull_request", "action": "opened", "share": 0.031055900621118012 },
-        { "route": "github", "event": "pull_request", "action": "ready_for_review", "share": 0.005884275907159202 },
-        { "route": "github", "event": "pull_request", "action": "review_requested", "share": 0.012095456031382805 },
-        { "route": "github", "event": "pull_request", "action": "synchronize", "share": 0.08924485125858124 },
-        { "route": "github", "event": "pull_request_review", "action": "dismissed", "share": 0.0035959463877084014 },
-        { "route": "github", "event": "pull_request_review", "action": "edited", "share": 0.002942137953579601 },
-        { "route": "github", "event": "pull_request_review", "action": "submitted", "share": 0.04576659038901602 },
-        { "route": "github", "event": "pull_request_review_comment", "action": "created", "share": 0.008499509643674403 },
+        {
+          "route": "github",
+          "event": "issue_comment",
+          "action": "created",
+          "share": 0.058842759071592025
+        },
+        {
+          "route": "github",
+          "event": "issue_comment",
+          "action": "edited",
+          "share": 0.003922850604772802
+        },
+        {
+          "route": "github",
+          "event": "issues",
+          "action": "opened",
+          "share": 0.00032690421706440013
+        },
+        {
+          "route": "github",
+          "event": "merge_group",
+          "action": "checks_requested",
+          "share": 0.06407322654462243
+        },
+        {
+          "route": "github",
+          "event": "merge_group",
+          "action": "destroyed",
+          "share": 0.06570774762994443
+        },
+        {
+          "route": "github",
+          "event": "pull_request",
+          "action": "closed",
+          "share": 0.013403072899640406
+        },
+        {
+          "route": "github",
+          "event": "pull_request",
+          "action": "dequeued",
+          "share": 0.008826413860738803
+        },
+        {
+          "route": "github",
+          "event": "pull_request",
+          "action": "edited",
+          "share": 0.11572409284079764
+        },
+        {
+          "route": "github",
+          "event": "pull_request",
+          "action": "enqueued",
+          "share": 0.016018306636155607
+        },
+        {
+          "route": "github",
+          "event": "pull_request",
+          "action": "opened",
+          "share": 0.031055900621118012
+        },
+        {
+          "route": "github",
+          "event": "pull_request",
+          "action": "ready_for_review",
+          "share": 0.005884275907159202
+        },
+        {
+          "route": "github",
+          "event": "pull_request",
+          "action": "review_requested",
+          "share": 0.012095456031382805
+        },
+        {
+          "route": "github",
+          "event": "pull_request",
+          "action": "synchronize",
+          "share": 0.08924485125858124
+        },
+        {
+          "route": "github",
+          "event": "pull_request_review",
+          "action": "dismissed",
+          "share": 0.0035959463877084014
+        },
+        {
+          "route": "github",
+          "event": "pull_request_review",
+          "action": "edited",
+          "share": 0.002942137953579601
+        },
+        {
+          "route": "github",
+          "event": "pull_request_review",
+          "action": "submitted",
+          "share": 0.04576659038901602
+        },
+        {
+          "route": "github",
+          "event": "pull_request_review_comment",
+          "action": "created",
+          "share": 0.008499509643674403
+        },
         { "route": "github", "event": "push", "action": "none", "share": 0.45406995750245177 }
       ]
     }
   },
   "phases": [
     {
-      "name": "1x", "duration": "5m", "corpus_rate": 0.8638888888888889,
+      "name": "1x",
+      "duration": "5m",
+      "corpus_rate": 0.8638888888888889,
       "classes": [
-        { "name": "workflow_job", "event": "workflow_job", "dir": "scripts/fixtures/github/recorded", "glob": "workflow_job-*.json", "rate": 37.331944444444446,
-          "weights": { "completed": 40901, "queued": 40415, "in_progress": 15451, "waiting": 486 } },
-        { "name": "check_run", "event": "check_run", "dir": "scripts/fixtures/github/recorded", "glob": "check_run-*.json", "rate": 33.67,
-          "weights": { "created": 60631, "completed": 60581 } },
-        { "name": "workflow_run", "event": "workflow_run", "dir": "scripts/fixtures/github/recorded", "glob": "workflow_run-*.json", "rate": 4.1325 },
-        { "name": "check_suite", "event": "check_suite", "dir": "scripts/fixtures/github/recorded", "glob": "check_suite-*.json", "rate": 1.6783333333333332,
-          "weights": { "completed": 5048, "requested": 994 } }
+        {
+          "name": "workflow_job",
+          "event": "workflow_job",
+          "dir": "scripts/fixtures/github/recorded",
+          "glob": "workflow_job-*.json",
+          "rate": 37.331944444444446,
+          "weights": { "completed": 40901, "queued": 40415, "in_progress": 15451, "waiting": 486 }
+        },
+        {
+          "name": "check_run",
+          "event": "check_run",
+          "dir": "scripts/fixtures/github/recorded",
+          "glob": "check_run-*.json",
+          "rate": 33.67,
+          "weights": { "created": 60631, "completed": 60581 }
+        },
+        {
+          "name": "workflow_run",
+          "event": "workflow_run",
+          "dir": "scripts/fixtures/github/recorded",
+          "glob": "workflow_run-*.json",
+          "rate": 4.1325
+        },
+        {
+          "name": "check_suite",
+          "event": "check_suite",
+          "dir": "scripts/fixtures/github/recorded",
+          "glob": "check_suite-*.json",
+          "rate": 1.6783333333333332,
+          "weights": { "completed": 5048, "requested": 994 }
+        }
       ]
     },
     {
-      "name": "10x", "duration": "30m", "corpus_rate": 0.8638888888888889,
+      "name": "10x",
+      "duration": "30m",
+      "corpus_rate": 0.8638888888888889,
       "classes": [
-        { "name": "workflow_job", "event": "workflow_job", "dir": "scripts/fixtures/github/recorded", "glob": "workflow_job-*.json", "rate": 373.31944444444446,
-          "weights": { "completed": 40901, "queued": 40415, "in_progress": 15451, "waiting": 486 } },
-        { "name": "check_run", "event": "check_run", "dir": "scripts/fixtures/github/recorded", "glob": "check_run-*.json", "rate": 336.7,
-          "weights": { "created": 60631, "completed": 60581 } },
-        { "name": "workflow_run", "event": "workflow_run", "dir": "scripts/fixtures/github/recorded", "glob": "workflow_run-*.json", "rate": 41.325 },
-        { "name": "check_suite", "event": "check_suite", "dir": "scripts/fixtures/github/recorded", "glob": "check_suite-*.json", "rate": 16.783333333333335,
-          "weights": { "completed": 5048, "requested": 994 } }
+        {
+          "name": "workflow_job",
+          "event": "workflow_job",
+          "dir": "scripts/fixtures/github/recorded",
+          "glob": "workflow_job-*.json",
+          "rate": 373.31944444444446,
+          "weights": { "completed": 40901, "queued": 40415, "in_progress": 15451, "waiting": 486 }
+        },
+        {
+          "name": "check_run",
+          "event": "check_run",
+          "dir": "scripts/fixtures/github/recorded",
+          "glob": "check_run-*.json",
+          "rate": 336.7,
+          "weights": { "created": 60631, "completed": 60581 }
+        },
+        {
+          "name": "workflow_run",
+          "event": "workflow_run",
+          "dir": "scripts/fixtures/github/recorded",
+          "glob": "workflow_run-*.json",
+          "rate": 41.325
+        },
+        {
+          "name": "check_suite",
+          "event": "check_suite",
+          "dir": "scripts/fixtures/github/recorded",
+          "glob": "check_suite-*.json",
+          "rate": 16.783333333333335,
+          "weights": { "completed": 5048, "requested": 994 }
+        }
       ]
     },
     {
-      "name": "1x-after", "duration": "10m", "corpus_rate": 0.8638888888888889,
+      "name": "1x-after",
+      "duration": "10m",
+      "corpus_rate": 0.8638888888888889,
       "classes": [
-        { "name": "workflow_job", "event": "workflow_job", "dir": "scripts/fixtures/github/recorded", "glob": "workflow_job-*.json", "rate": 37.331944444444446,
-          "weights": { "completed": 40901, "queued": 40415, "in_progress": 15451, "waiting": 486 } },
-        { "name": "check_run", "event": "check_run", "dir": "scripts/fixtures/github/recorded", "glob": "check_run-*.json", "rate": 33.67,
-          "weights": { "created": 60631, "completed": 60581 } },
-        { "name": "workflow_run", "event": "workflow_run", "dir": "scripts/fixtures/github/recorded", "glob": "workflow_run-*.json", "rate": 4.1325 },
-        { "name": "check_suite", "event": "check_suite", "dir": "scripts/fixtures/github/recorded", "glob": "check_suite-*.json", "rate": 1.6783333333333332,
-          "weights": { "completed": 5048, "requested": 994 } }
+        {
+          "name": "workflow_job",
+          "event": "workflow_job",
+          "dir": "scripts/fixtures/github/recorded",
+          "glob": "workflow_job-*.json",
+          "rate": 37.331944444444446,
+          "weights": { "completed": 40901, "queued": 40415, "in_progress": 15451, "waiting": 486 }
+        },
+        {
+          "name": "check_run",
+          "event": "check_run",
+          "dir": "scripts/fixtures/github/recorded",
+          "glob": "check_run-*.json",
+          "rate": 33.67,
+          "weights": { "created": 60631, "completed": 60581 }
+        },
+        {
+          "name": "workflow_run",
+          "event": "workflow_run",
+          "dir": "scripts/fixtures/github/recorded",
+          "glob": "workflow_run-*.json",
+          "rate": 4.1325
+        },
+        {
+          "name": "check_suite",
+          "event": "check_suite",
+          "dir": "scripts/fixtures/github/recorded",
+          "glob": "check_suite-*.json",
+          "rate": 1.6783333333333332,
+          "weights": { "completed": 5048, "requested": 994 }
+        }
       ]
     }
   ]

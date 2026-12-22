@@ -22,15 +22,75 @@
     }
   ],
   "pairs": [
-    { "route": "github", "event": "workflow_job", "action": "completed", "share": 0.2043986670819263, "basis": { "kind_deliveries": 134395, "action_weight": 40901, "weights_total": 97253 } },
-    { "route": "github", "event": "workflow_job", "action": "queued", "share": 0.20196993056688226, "basis": { "kind_deliveries": 134395, "action_weight": 40415, "weights_total": 97253 } },
-    { "route": "github", "event": "workflow_job", "action": "in_progress", "share": 0.07721483105750088, "basis": { "kind_deliveries": 134395, "action_weight": 15451, "weights_total": 97253 } },
-    { "route": "github", "event": "workflow_job", "action": "waiting", "share": 0.002428736515044038, "basis": { "kind_deliveries": 134395, "action_weight": 486, "weights_total": 97253 } },
-    { "route": "github", "event": "check_run", "action": "created", "share": 0.2192596717849316, "basis": { "deliveries": 60631 } },
-    { "route": "github", "event": "check_run", "action": "completed", "share": 0.2190788569610091, "basis": { "deliveries": 60581 } },
-    { "route": "github", "event": "workflow_run", "action": "completed", "share": 0.026899821354953963, "basis": { "kind_deliveries": 14877 } },
-    { "route": "github", "event": "workflow_run", "action": "requested", "share": 0.026899821354953963, "basis": { "kind_deliveries": 14877 } },
-    { "route": "github", "event": "check_suite", "action": "completed", "share": 0.01825506462321807, "basis": { "deliveries": 5048 } },
-    { "route": "github", "event": "check_suite", "action": "requested", "share": 0.0035945986995797865, "basis": { "deliveries": 994 } }
+    {
+      "route": "github",
+      "event": "workflow_job",
+      "action": "completed",
+      "share": 0.2043986670819263,
+      "basis": { "kind_deliveries": 134395, "action_weight": 40901, "weights_total": 97253 }
+    },
+    {
+      "route": "github",
+      "event": "workflow_job",
+      "action": "queued",
+      "share": 0.20196993056688226,
+      "basis": { "kind_deliveries": 134395, "action_weight": 40415, "weights_total": 97253 }
+    },
+    {
+      "route": "github",
+      "event": "workflow_job",
+      "action": "in_progress",
+      "share": 0.07721483105750088,
+      "basis": { "kind_deliveries": 134395, "action_weight": 15451, "weights_total": 97253 }
+    },
+    {
+      "route": "github",
+      "event": "workflow_job",
+      "action": "waiting",
+      "share": 0.002428736515044038,
+      "basis": { "kind_deliveries": 134395, "action_weight": 486, "weights_total": 97253 }
+    },
+    {
+      "route": "github",
+      "event": "check_run",
+      "action": "created",
+      "share": 0.2192596717849316,
+      "basis": { "deliveries": 60631 }
+    },
+    {
+      "route": "github",
+      "event": "check_run",
+      "action": "completed",
+      "share": 0.2190788569610091,
+      "basis": { "deliveries": 60581 }
+    },
+    {
+      "route": "github",
+      "event": "workflow_run",
+      "action": "completed",
+      "share": 0.026899821354953963,
+      "basis": { "kind_deliveries": 14877 }
+    },
+    {
+      "route": "github",
+      "event": "workflow_run",
+      "action": "requested",
+      "share": 0.026899821354953963,
+      "basis": { "kind_deliveries": 14877 }
+    },
+    {
+      "route": "github",
+      "event": "check_suite",
+      "action": "completed",
+      "share": 0.01825506462321807,
+      "basis": { "deliveries": 5048 }
+    },
+    {
+      "route": "github",
+      "event": "check_suite",
+      "action": "requested",
+      "share": 0.0035945986995797865,
+      "basis": { "deliveries": 994 }
+    }
   ]
 }

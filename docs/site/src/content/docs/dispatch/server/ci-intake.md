@@ -20,20 +20,31 @@ A changed consumer creation time records a gap because messages could have left 
 
 The intake checks for gaps at each bind and after each fetch.
 It compares the stored age of the oldest uncommitted CI message against the stream's maximum age, then advances that stored time to the oldest message still pending, or the server's time when the consumer is quiet.
-A gap is a row of `ci_event_gaps`. A row the intake writes stays open until the next quiet check closes it; while it is open, each further finding extends it.
-`envoy_dispatch_ci_intake_gap_messages_total` adds 1 for each row, at the first check after the row is written, whoever wrote it: the intake, `envoy-dispatch ci-purge`, or an operator. A changed consumer creation time or a re-created stream that extends an open row adds 1 again; an oldest-uncommitted finding that extends one adds nothing.
+A gap is a row of `ci_event_gaps`.
+A row the intake writes stays open until the next quiet check closes it; while it is open, each further finding extends it.
+`envoy_dispatch_ci_intake_gap_messages_total` adds 1 for each row, at the first check after the row is written, whoever wrote it:
+the intake, `envoy-dispatch ci-purge`, or an operator.
+A changed consumer creation time or a re-created stream that extends an open row adds 1 again; an oldest-uncommitted finding that extends one adds nothing.
 Each count logs one ERROR line naming its reason.
-The `envoy_dispatch_ci_intake_lag_messages` and `envoy_dispatch_ci_intake_oldest_pending_seconds` metrics show the pending count and oldest uncommitted age; `envoy_dispatch_ci_intake_bound` is 1 on the process that holds the intake and is bound to `dispatch-ci`. A process that loses the hold sets all three to 0, so the largest value across Dispatch's processes is the holder's.
+The `envoy_dispatch_ci_intake_lag_messages` and `envoy_dispatch_ci_intake_oldest_pending_seconds` metrics show the pending count and oldest uncommitted age;
+`envoy_dispatch_ci_intake_bound` is 1 on the process that holds the intake and is bound to `dispatch-ci`.
+A process that loses the hold sets all three to 0, so the largest value across Dispatch's processes is the holder's.
 `envoy_dispatch_ci_intake_parked_total` counts parked messages by kind and reason, and `envoy_dispatch_ci_intake_refused_total` counts subject and duplicate refusals.
 `envoy_dispatch_ci_intake_applied_total` is Dispatch's own count of applied messages.
 
 `envoy-dispatch ci-purge (--seq <n> | --all) --token-file <file>` purges `ENVOY_NOTIFICATIONS` by stream sequence, not by subject, under a writer hold (`envoy-infra hold`): a purge is a rare operator act.
-It removes every message below its cutoff, of every subject, CI and not: `--seq <n>` every message before sequence `<n>`, and `--all` every message the stream holds when the command inspects it.
-The stream is shared, and every other consumer of it loses those messages too: the sessions' consumers, the retention keeper, ClickHouse's durable, Dispatch's own delivery and Legion-state durables, and any other reader of `ENVOY_NOTIFICATIONS` (`nats consumer ls ENVOY_NOTIFICATIONS` lists them all). Before you run the command, confirm that each of them can lose the messages below the cutoff.
-It is the only purge that writes gap rows. The one other documented purge, `legacy-subjects-purge.sh` (`packages/envoy/scripts/README.md`), removes only old-form subjects of the rename, each by its literal subject, none under `dispatch-ci`'s filters.
-The command connects as the deployment's operator: it presents the operator's platform identity token from that file to the hub's auth service, which answers with the operator's grant for the hold's phase.
+It removes every message below its cutoff, of every subject, CI and not:
+`--seq <n>` every message before sequence `<n>`, and `--all` every message the stream holds when the command inspects it.
+The stream is shared, and every other consumer of it loses those messages too:
+the sessions' consumers, the retention keeper, ClickHouse's durable, Dispatch's own delivery and Legion-state durables, and any other reader of `ENVOY_NOTIFICATIONS` (`nats consumer ls ENVOY_NOTIFICATIONS` lists them all).
+Before you run the command, confirm that each of them can lose the messages below the cutoff.
+It is the only purge that writes gap rows.
+The one other documented purge, `legacy-subjects-purge.sh` (`packages/envoy/scripts/README.md`), removes only old-form subjects of the rename, each by its literal subject, none under `dispatch-ci`'s filters.
+The command connects as the deployment's operator:
+it presents the operator's platform identity token from that file to the hub's auth service, which answers with the operator's grant for the hold's phase.
 Only the held phase allows the stream's stored-message get and its purge; outside a hold the command fails before it writes a gap or purges.
-That command records one closed gap row, from the first CI message above `dispatch-ci`'s acknowledgement floor to the last sequence it purges, with the server's time, before it sends the purge request; the span can include messages acknowledged out of order.
+That command records one closed gap row, from the first CI message above `dispatch-ci`'s acknowledgement floor to the last sequence it purges, with the server's time, before it sends the purge request;
+the span can include messages acknowledged out of order.
 Do not replace the stream or change `dispatch-ci` while the command runs: its recheck and purge are not atomic.
 The ordinary Dispatch NATS user cannot purge the stream or delete `dispatch-ci`.
 
