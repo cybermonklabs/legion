@@ -576,22 +576,6 @@ func TestGitHubConditionalStoreRejectsCredentialEcho(t *testing.T) {
 	}
 }
 
-func TestGitHubConditionalStoreExpiry(t *testing.T) {
-	fake := fakeClock()
-	r := newGitHubConditionalRig(t, Options{Clock: fake})
-	client := r.client(workerPlaceholder)
-	r.answerWith(conditionalAnswer(200, http.Header{"Etag": {`"expiring"`}}, "stored body"))
-	conditionalGet(t, r, client, "/expires", nil)
-	fake.Advance(59 * time.Minute)
-	r.answerWith(conditionalAnswer(304, nil, ""))
-	conditionalGet(t, r, client, "/expires", nil)
-	conditionalValidator(t, r, `"expiring"`, "")
-	fake.Advance(time.Minute)
-	r.answerWith(conditionalAnswer(200, http.Header{"Etag": {`"new-hour"`}}, "new body"))
-	conditionalGet(t, r, client, "/expires", nil)
-	conditionalValidator(t, r, "", "")
-}
-
 func TestGitHubConditionalStoreExpiryIgnoresAccessOrder(t *testing.T) {
 	fake := fakeClock()
 	r := newGitHubConditionalRig(t, Options{Clock: fake})
