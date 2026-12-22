@@ -434,6 +434,25 @@ test("this manifest's editor creates plan_role, a task's issue and a check's ci_
   );
 });
 
+test("the editor keeps a stored task workspace on a prose edit but cannot add one", async () => {
+  const markdown =
+    'Original prose.\n\n:::plan_task{#placed workspace="worktree"}\nBuild it.\n:::\n\n' +
+    ":::plan_task{#other}\nReview it.\n:::\n";
+  await withMarksEditor(
+    markdown,
+    ({ handle, view }) => {
+      expect(blockOfType(view.state.doc, "plan_task").attrs.workspace).toBe("worktree");
+      view.dispatch(view.state.tr.insertText(" (edited)", "Original prose.".length + 1));
+      expect(handle.getMarkdown()).toContain("Original prose. (edited)");
+      expect(handle.getMarkdown()).toContain('workspace="worktree"');
+      expect(() => handle.setBlockAttributes("other", { workspace: "pod" })).toThrow(
+        'this editor cannot write "pod" into typed block "plan_task" attribute "workspace" yet'
+      );
+    },
+    { blockSchema: manifest }
+  );
+});
+
 test("the editor preserves a stored task pull request on a prose edit but cannot add one", async () => {
   const pullRequest = "acme/widgets#41";
   const markdown =
