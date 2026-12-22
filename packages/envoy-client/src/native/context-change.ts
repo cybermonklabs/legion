@@ -1,17 +1,4 @@
-import {
-  CATCHUP_VERB_TYPES,
-  type CatchupAuthority,
-  ENVOY_CONTEXT_PART_REQUEST_MAX_BYTES,
-  type EnvoyContextChangeKind,
-  type EnvoyContextManifestTopic,
-  type EnvoyContextPartItem,
-  encodeCatchup,
-  encodeCatchupAuthorityParts,
-  encodeCatchupTopicText,
-  encodeEnvoyContextManifest,
-  encodeEnvoyContextPartRequest,
-  envoyTopicDigest,
-} from "@legion/contracts";
+import { CATCHUP_VERB_TYPES, type CatchupAuthority, ENVOY_CONTEXT_PART_REQUEST_MAX_BYTES, type EnvoyContextChangeKind, type EnvoyContextManifestTopic, type EnvoyContextPartItem, encodeCatchup, encodeCatchupAuthorityParts, encodeCatchupTopicText, encodeEnvoyContextManifest, encodeEnvoyContextPartRequest, envoyTopicDigest } from "@legion/contracts/envoy-native";
 import type { CatchupRequestBody, ContextChangeVerb } from "./catchup-client";
 
 /**

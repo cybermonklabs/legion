@@ -1,11 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import {
-  decodeCatchup,
-  sessionReplyPrefix,
-  sessionServiceSubject,
-  type TokenAnswer,
-  tokenAnswerContextId,
-} from "@legion/contracts";
+import { decodeCatchup, sessionReplyPrefix, sessionServiceSubject, type TokenAnswer, tokenAnswerContextId } from "@legion/contracts/envoy-native";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { settled, until } from "@legion/test-fixtures/wait";
 import type { ConnectionOptions, NatsConnection } from "@nats-io/nats-core";

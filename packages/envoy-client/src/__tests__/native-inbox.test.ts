@@ -1,10 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import {
-  ENVOY_NATIVE_REPLY_SUFFIX_MAX_BYTES,
-  ENVOY_NATIVE_SESSION_ID_MAX_BYTES,
-  sessionReplyPrefix,
-  sessionServiceSubject,
-} from "@legion/contracts";
+import { ENVOY_NATIVE_REPLY_SUFFIX_MAX_BYTES, ENVOY_NATIVE_SESSION_ID_MAX_BYTES, sessionReplyPrefix, sessionServiceSubject } from "@legion/contracts/envoy-native";
 import { settled } from "@legion/test-fixtures/wait";
 import type { NatsConnection } from "@nats-io/nats-core";
 import {

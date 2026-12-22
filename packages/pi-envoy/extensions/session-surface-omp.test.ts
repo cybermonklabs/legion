@@ -1,10 +1,4 @@
-<<<<<<< a91fd6e5a7acee5d22580fa28f24e6e1b84ef092
-import { afterAll, expect, test } from "bun:test";
-||||||| 2c843cd0ac79b744dff6d68f94af34223fb7e93f
-import { afterAll, beforeAll, expect, test } from "bun:test";
-=======
-import { afterAll, afterEach, beforeAll, expect, test } from "bun:test";
->>>>>>> 46ca9037265a3fb1cbaba03c7eb8cc18a52c332f
+import { afterAll, afterEach, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { realpathSync } from "node:fs";
 import { readFile } from "node:fs/promises";
@@ -27,17 +21,9 @@ import {
 import { shellQuote } from "@legion/pi-shared/test/test-paths";
 import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
-<<<<<<< a91fd6e5a7acee5d22580fa28f24e6e1b84ef092
-import { settled, span, until as waitUntil } from "@legion/test-fixtures/wait";
+import { settled, span, timeLeft, until as waitUntil } from "@legion/test-fixtures/wait";
 import { errors, headers, type NatsConnection } from "@nats-io/nats-core";
 import { connect } from "@nats-io/transport-node";
-||||||| 2c843cd0ac79b744dff6d68f94af34223fb7e93f
-import { settled, span, until as waitUntil } from "@legion/test-fixtures/wait";
-import { connect, ErrorCode, headers, type NatsConnection, NatsError, StringCodec } from "nats";
-=======
-import { settled, span, timeLeft, until as waitUntil } from "@legion/test-fixtures/wait";
-import { connect, ErrorCode, headers, type NatsConnection, NatsError, StringCodec } from "nats";
->>>>>>> 46ca9037265a3fb1cbaba03c7eb8cc18a52c332f
 import { z } from "zod";
 import { DISPATCH_FIRST_ENTRY } from "../src/transcript-messages";
 import { SHELL_RECORD_FILE, type ShellCommandRecord } from "../src/typed-shell";
@@ -54,24 +40,8 @@ import { NO_WINDOW_MODEL } from "../test/no-window-provider";
 // Dispatch relay reads them, and the reply over the stand-in Dispatch. What reached the model is
 // read off the requests the binary sends the stand-in gateway, each held until the test answers it.
 // LEGION_TEST_OMP names the binary, as in card-delivery-omp.test.ts, and LEGION_TEST_NATS_URL the
-<<<<<<< a91fd6e5a7acee5d22580fa28f24e6e1b84ef092
-// NATS server. A run without both skips, except on GitHub Actions, where the pi-envoy job
-// supplies both.
-||||||| 2c843cd0ac79b744dff6d68f94af34223fb7e93f
-// NATS server. A run without both skips, except on GitHub Actions, where the pi-envoy job
-// supplies both.
-// This file needs a `bun test` process of its own (in packages/pi-envoy,
-// `bun test extensions/session-surface-omp.test.ts`): envoy.test.ts's `mock.module("nats", …)`
-// replaces `nats` for the whole process, and a file loaded after it gets the mock's `connect`,
-// which the check below turns into one clear failure.
-=======
 // NATS server. A run without both skips, except on GitHub Actions, where the target declares both,
 // the omp tool and its own NATS service.
-// This file needs a `bun test` process of its own (in packages/pi-envoy,
-// `bun test extensions/session-surface-omp.test.ts`): envoy.test.ts's `mock.module("nats", …)`
-// replaces `nats` for the whole process, and a file loaded after it gets the mock's `connect`,
-// which the check below turns into one clear failure.
->>>>>>> 46ca9037265a3fb1cbaba03c7eb8cc18a52c332f
 const omp = process.env.LEGION_TEST_OMP;
 const natsUrl = process.env.LEGION_TEST_NATS_URL;
 const onActions = process.env.GITHUB_ACTIONS === "true";

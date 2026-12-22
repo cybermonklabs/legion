@@ -8,32 +8,8 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
-import {
-  AGENT_TOPIC_PREFIX,
-  agentStreamControlSubject,
-  agentStreamFramesSubject,
-  buildFanoutMarkerHeader,
-  CATCHUP_RESPONSE_THRESHOLD_DEFAULT_MS,
-  CATCHUP_SESSION_EXPORTS,
-  ENVOY_CATCHUP_PREFIX,
-  ENVOY_MAILBOX_FENCE_PREFIX,
-  ENVOY_MAILBOXES_STREAM,
-  ENVOY_POSITIONS_BUCKET,
-  ENVOY_PRESENCE_BUCKET,
-  ENVOY_ROLE_MAILBOX_PREFIX,
-  ENVOY_SESSION_LIVE_PREFIX,
-  ENVOY_SESSION_MAILBOX_PREFIX,
-  envoyLegacyPositionKey,
-  type FanoutMarkerInput,
-  isLegacySessionId,
-  type NativeHeaders,
-  nativePositionDirectGetSubject,
-  nativePositionKeySubject,
-  ROLE_SERVICE_PREFIX,
-  ROLE_TOPIC_PREFIX,
-  sessionLiveSubject,
-  sessionReplyPrefix,
-} from "@legion/contracts";
+import { AGENT_TOPIC_PREFIX, agentStreamControlSubject, agentStreamFramesSubject, ROLE_TOPIC_PREFIX } from "@legion/contracts";
+import { buildFanoutMarkerHeader, CATCHUP_RESPONSE_THRESHOLD_DEFAULT_MS, CATCHUP_SESSION_EXPORTS, ENVOY_CATCHUP_PREFIX, ENVOY_MAILBOX_FENCE_PREFIX, ENVOY_MAILBOXES_STREAM, ENVOY_POSITIONS_BUCKET, ENVOY_PRESENCE_BUCKET, ENVOY_ROLE_MAILBOX_PREFIX, ENVOY_SESSION_LIVE_PREFIX, ENVOY_SESSION_MAILBOX_PREFIX, envoyLegacyPositionKey, type FanoutMarkerInput, isLegacySessionId, type NativeHeaders, nativePositionDirectGetSubject, nativePositionKeySubject, ROLE_SERVICE_PREFIX, sessionLiveSubject, sessionReplyPrefix } from "@legion/contracts/envoy-native";
 import { holdRefusedPort, type RefusedPort } from "@legion/test-fixtures/refused-port";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { timeLeft } from "@legion/test-fixtures/wait";
@@ -67,7 +43,7 @@ import {
 import { REGISTRATION_STREAM_ID } from "./frame-builders";
 
 /**
- * The real NATS cluster the native library's tests run on: three nats-server 2.15.3 servers in
+ * The real NATS cluster the native library's tests run on: three nats-server 2.15 servers in
  * one cluster, in the two-account layout of Envoy's native delivery (the parent design's "Accounts
  * and what a client accepts"). The store account has JetStream and holds ENVOY_MAILBOXES,
  * ENVOY_NOTIFICATIONS and the position and presence buckets, and the users of the stand-ins and
@@ -83,9 +59,11 @@ import { REGISTRATION_STREAM_ID } from "./frame-builders";
  * in session-harness.ts registers both hooks.
  *
  * Two ways to run it:
- * - Under Docker (CI's envoy-client job, which sets LEGION_E2E=1 and pulls the image first): one
+ * - Under Docker (a requires-docker Bazel target, which sets LEGION_E2E=1 and loads the image): one
  *   container whose shell starts the three servers on fixed ports inside it, each client and
- *   monitor port published on 127.0.0.1 on a port Docker takes from the kernel.
+ *   monitor port published on 127.0.0.1 on a port Docker takes from the kernel. The configuration
+ *   goes in with `docker cp`, since the daemon resolves a bind mount's source on its own host, where
+ *   a sandboxed test's TMPDIR is not.
  * - Natively, when LEGION_NATS_SERVER_BIN names a nats-server executable (an issue pod has one and
  *   no Docker): three processes under the test's temporary directory, each on ports it takes from
  *   the kernel and reports in its ports file, each ended by its own pid.
@@ -108,12 +86,31 @@ export const nativeClusterEnabled = LEGION_E2E === "1" || SERVER_BIN !== undefin
 
 /**
  * The image the cluster runs under Docker: ghcr.io/cybermonklabs/legion/ci's copy of
- * nats:2.15.3-alpine (.github/ci-images.yaml, tag nats-2.15.3-alpine-558394a2). The nats:2.10
+ * nats:2.15.4-alpine (.github/ci-images.yaml, //bazel/images:ci_nats_2_15_4_alpine). The nats:2.10
  * copy `test/nats-server.ts` runs predates a per-message `Nats-TTL`, which every session copy
- * carries. The envoy-client job pulls it before its tests.
+ * carries.
  */
-const NATIVE_CLUSTER_IMAGE =
-  "ghcr.io/cybermonklabs/legion/ci@sha256:558394a23dd3c36f2d3a64b51865fd09908010e80a542cea5e75c2af543ed62a";
+const NATIVE_CLUSTER_IMAGE_DIGEST =
+  "ghcr.io/cybermonklabs/legion/ci@sha256:fa092d225d8f01cf6a2e8dd0cb51f2dc9457a4cabc47996c18eb1c0bd79aa523";
+
+/** The tag a requires-docker Bazel target's Docker holds the image under: a loaded tarball records
+ *  no registry digest, so the digest would make that Docker pull, which it cannot. */
+const NATIVE_CLUSTER_IMAGE_ENV = "LEGION_TEST_NATIVE_NATS_IMAGE";
+
+/** The loaded tag, which must end in the first eight hex of the digest (bazel/images/tags.bzl),
+ *  or the digest where nothing loaded the image. */
+function nativeClusterImage(): string {
+  const loaded = process.env[NATIVE_CLUSTER_IMAGE_ENV];
+  if (!loaded) return NATIVE_CLUSTER_IMAGE_DIGEST;
+  const digest = NATIVE_CLUSTER_IMAGE_DIGEST.slice(NATIVE_CLUSTER_IMAGE_DIGEST.lastIndexOf(":") + 1);
+  const want = `-${digest.slice(0, 8)}`;
+  if (!loaded.endsWith(want)) {
+    throw new Error(
+      `${NATIVE_CLUSTER_IMAGE_ENV} is ${loaded}, which does not end in ${want}: the target loads another image than ${NATIVE_CLUSTER_IMAGE_DIGEST}`
+    );
+  }
+  return loaded;
+}
 
 /** The cluster's servers. */
 const CLUSTER_SERVERS = 3;
@@ -852,8 +849,7 @@ export function nativeCluster(directory: string, options: NativeClusterOptions):
     await docker(
       deadline,
       "the start's",
-      "run",
-      "-d",
+      "create",
       // A container that dies on its own is gone with it, so the readiness wait ends at once.
       "--rm",
       "--name",
@@ -863,18 +859,24 @@ export function nativeCluster(directory: string, options: NativeClusterOptions):
       "--memory",
       CONTAINER_MEMORY,
       ...publishPorts,
-      "-v",
-      `${root}:/etc/nats:ro`,
       "--entrypoint",
       "/bin/sh",
-      NATIVE_CLUSTER_IMAGE,
+      nativeClusterImage(),
       "-c",
       // /data holds each server's store, log and pid file, and the image has no such directory: a
       // server whose log file cannot open exits at once. The shell waits on the three servers, so
       // the container lives while any of them does.
       "mkdir -p /data && for i in 0 1 2; do nats-server -c /etc/nats/n$i.conf & done; wait"
     ).catch((error: unknown) => {
-      throw new Error(`NATS cluster ${name}: its docker run failed: ${reason(error)}`);
+      throw new Error(`NATS cluster ${name}: its docker create failed: ${reason(error)}`);
+    });
+    await docker(deadline, "the start's", "cp", `${root}/.`, `${name}:/etc/nats`).catch(
+      (error: unknown) => {
+        throw new Error(`NATS cluster ${name}: its docker cp of the configuration failed: ${reason(error)}`);
+      }
+    );
+    await docker(deadline, "the start's", "start", name).catch((error: unknown) => {
+      throw new Error(`NATS cluster ${name}: its docker start failed: ${reason(error)}`);
     });
     const published = async (index: number, inside: number) => {
       const { stdout } = await docker(deadline, "the start's", "port", name, `${inside}/tcp`).catch(

@@ -6222,27 +6222,15 @@ but PONG there as an error, `nats: expected 'PONG', got 'PING'`, so it fails at 
 the timeout. No nats-server 2.15.1 setting delays that first PING past 2 s (a `ping_interval`
 below 2 s moves it earlier). Measured on the hub's image of that time (nats-server 2.15.1, nats.go v1.53.1):
 under an authorization timeout of 5 s, an answer after 3.5 s failed the client at 2.1 s. The
-<<<<<<< a91fd6e5a7acee5d22580fa28f24e6e1b84ef092
 TypeScript client the plugins use (nats.js) answers that PING and goes on waiting for its PONG
 (nats-core 3.5.0's protocol.js, `processPing`); measured on nats.js 2.29.3, which read it the same
 way, it was admitted on nats-server 2.15.1 on answers at 1.0 s and 1.8 s under the default timeout
 and at 3.5 s under 5 s, while nats.go was admitted at 1.0 s and 1.8 s and failed at 3.5 s. nats.go
-v1.55.0 still rejects an unexpected first protocol response during connection initialization
-(`nats.go:2942-3306`). So the
-||||||| 2c843cd0ac79b744dff6d68f94af34223fb7e93f
-TypeScript client the plugins use (nats.js 2.29.3) waits that PING out: on nats-server 2.15.1 it
-was admitted on answers at 1.0 s and 1.8 s under the default timeout and at 3.5 s under 5 s, while
-nats.go was admitted at 1.0 s and 1.8 s and failed at 3.5 s. nats.go v1.55.0 still rejects an
-unexpected first protocol response during connection initialization (`nats.go:2942-3306`). So the
-=======
-TypeScript client the plugins use (nats.js 2.29.3) waits that PING out: on nats-server 2.15.1 it
-was admitted on answers at 1.0 s and 1.8 s under the default timeout and at 3.5 s under 5 s, while
-nats.go was admitted at 1.0 s and 1.8 s and failed at 3.5 s. nats.go v1.55.0 and v1.56.0 still
-reject an unexpected first protocol response during connection initialization (v1.55.0
-`nats.go:2942-3306`). The nats.go this repository pins, v1.56.1-0.20261214110948-3817e088bf1f,
-answers a PING that comes before the CONNECT's answer and keeps waiting (nats-io/nats.go#2301),
-but a Go client built on an earlier nats.go still fails at about 2 s. So the
->>>>>>> 46ca9037265a3fb1cbaba03c7eb8cc18a52c332f
+v1.55.0 and v1.56.0 still reject an unexpected first protocol response during connection
+initialization (v1.55.0 `nats.go:2942-3306`). The nats.go this repository pins,
+v1.56.1-0.20261214110948-3817e088bf1f, answers a PING that comes before the CONNECT's answer and
+keeps waiting (nats-io/nats.go#2301), but a Go client built on an earlier nats.go still fails at
+about 2 s. So the
 1.5 s budget is the Go client's. Without a callout the text is byte for byte what it was before callouts existed. With a
 `noAuthUser`, `no_auth_user` follows the authorization block, naming that user's key.
 

@@ -234,34 +234,14 @@ bun_test(
     ],
 )
 
-<<<<<<< a91fd6e5a7acee5d22580fa28f24e6e1b84ef092
-# Job envoy-session-stall (unit envoy-session-stall/envoy-session-stall): the role takeover smoke
-# (`bash packages/pi-envoy/scripts/smoke-role-takeover.sh` from the root). It builds natsd,
-# fixturebuckets and the listener with the host go as test/envoy-stack.ts does,
-# and drives each row with real clients: Oh My Pi Envoy extension instances
-# (scripts/role-takeover/omp-client.ts, this package's extensions/envoy.ts) and the Claude Code
-# channel server (packages/claude-envoy/bin/envoy-channel.ts); it needs go, bun, curl and jq on
-# PATH and the install's nats.js packages (@nats-io/*). It runs outside the sandbox for its Go
-# build, as the suites above do.
-||||||| 2c843cd0ac79b744dff6d68f94af34223fb7e93f
-# Job envoy-session-stall (unit envoy-session-stall/envoy-session-stall): the role takeover smoke
-# (`bash packages/pi-envoy/scripts/smoke-role-takeover.sh` from the root). It builds natsd,
-# fixturebuckets and the listener with the host go as test/envoy-stack.ts does,
-# and drives each row with real clients: Oh My Pi Envoy extension instances
-# (scripts/role-takeover/omp-client.ts, this package's extensions/envoy.ts) and the Claude Code
-# channel server (packages/claude-envoy/bin/envoy-channel.ts); it needs go, bun, curl and jq on
-# PATH and the install's nats package. It runs outside the sandbox for its Go build, as the suites
-# above do.
-=======
 # Job test-arm64: the role takeover smoke (`bash packages/pi-envoy/scripts/smoke-role-takeover.sh`
 # from the root). It starts natsd, fixturebuckets and the listener of
 # //packages/envoy:envoy_stack_binaries, as test/envoy-stack.ts does, and drives each row with real
 # clients: Oh My Pi Envoy extension instances (scripts/role-takeover/omp-client.ts, this package's
 # extensions/envoy.ts) and the Claude Code channel server (packages/claude-envoy/bin/envoy-channel.ts);
-# it needs bun, curl and jq on PATH and the install's nats package. It runs outside the sandbox, as
-# the suites above do. Unlike them it has no row that skips: it starts its stack on every run, so it reads neither
+# it needs bun, curl and jq on PATH and the install's nats.js packages (@nats-io/*). It runs outside
+# the sandbox, as the suites above do. Unlike them it has no row that skips: it starts its stack on every run, so it reads neither
 # LEGION_E2E_ENVOY_STACK nor LEGION_E2E_DISPATCH_STACK, only LEGION_ENVOY_STACK_BIN.
->>>>>>> 46ca9037265a3fb1cbaba03c7eb8cc18a52c332f
 bun_script_test(
     name = "smoke_role_takeover",
     command = [

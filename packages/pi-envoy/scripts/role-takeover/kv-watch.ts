@@ -22,7 +22,8 @@
  * Usage: bun kv-watch.ts --nats <url> --bucket <name> --out <file>
  */
 import { appendFileSync } from "node:fs";
-import { connect, KvWatchInclude } from "nats";
+import { Kvm, KvWatchInclude } from "@nats-io/kv";
+import { connect } from "@nats-io/transport-node";
 
 function option(name: string): string {
   const at = process.argv.indexOf(`--${name}`);
@@ -34,14 +35,13 @@ function option(name: string): string {
 const servers = option("nats");
 const bucket = option("bucket");
 const out = option("out");
-const decoder = new TextDecoder();
 
 const connection = await connect({ servers });
-const kv = await connection.jetstream().views.kv(bucket, { bindOnly: true });
+const kv = await new Kvm(connection).open(bucket);
 const entries = await kv.watch({ key: ">", include: KvWatchInclude.UpdatesOnly });
 process.stdout.write("kv-watch ready\n");
 for await (const entry of entries) {
-  const text = decoder.decode(entry.value);
+  const text = entry.string();
   let record: unknown = null;
   try {
     record = text === "" ? null : (JSON.parse(text) as unknown);

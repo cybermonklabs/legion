@@ -1,15 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import {
-  CATCHUP_LIMITS,
-  decodeCatchupTopicText,
-  ENVOY_CONTEXT_PART_REQUEST_MAX_BYTES,
-  type EnvoyContextRefusalWord,
-  encodeCatchupAuthorityParts,
-  envoyTopicDigest,
-  SUBJECT_MAX_BYTES,
-  type TokenAnswer,
-  tokenAnswerContextId,
-} from "@legion/contracts";
+import { SUBJECT_MAX_BYTES } from "@legion/contracts";
+import { CATCHUP_LIMITS, decodeCatchupTopicText, ENVOY_CONTEXT_PART_REQUEST_MAX_BYTES, type EnvoyContextRefusalWord, encodeCatchupAuthorityParts, envoyTopicDigest, type TokenAnswer, tokenAnswerContextId } from "@legion/contracts/envoy-native";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { until } from "@legion/test-fixtures/wait";
 import type { NatsConnection } from "@nats-io/nats-core";

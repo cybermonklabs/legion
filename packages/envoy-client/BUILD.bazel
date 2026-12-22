@@ -46,36 +46,16 @@ _LONG = [
     "src/__tests__/dispatch-write-outcomes.test.ts",
 ]
 
-<<<<<<< a91fd6e5a7acee5d22580fa28f24e6e1b84ef092
 # The native session library's tests, which test:native runs; its cluster files each start a NATS
 # cluster of their own, so the glob runs as a target of its own, beside test:main, not after it.
 _NATIVE = glob(["src/__tests__/native-*.test.ts"])
 
-# Job envoy-client (unit envoy-client/envoy-client): the test script's first run (`bun run
-# test:main`), with LEGION_E2E on, which turns on the suites that run the NATS image under the
-# runner's Docker (test/nats-server.ts): they talk to the runner's Docker daemon, so the target
-# runs outside the sandbox, as every target that uses Docker does. Its TMPDIR must be empty when
-# it ends (tmpdir_left_empty). The session-stall job's suites skip here: the two stack variables
-# are unset. test/route-answers.ts, which most suites import, reads
-# packages/contracts/schemas/dispatch-openapi.json, which the install's postinstall assembles from
-# the committed entries, so the copy assembles it first (GEN_API).
-||||||| 2c843cd0ac79b744dff6d68f94af34223fb7e93f
-# Job envoy-client (unit envoy-client/envoy-client): the test script's first run (`bun run
-# test:main`), with LEGION_E2E on, which turns on the suites that run the NATS image under the
-# runner's Docker (test/nats-server.ts): they talk to the runner's Docker daemon, so the target
-# runs outside the sandbox, as every target that uses Docker does. Its TMPDIR must be empty when
-# it ends (tmpdir_left_empty). The session-stall job's suites skip here: the two stack variables
-# are unset. test/route-answers.ts, which most suites import, reads
-# packages/contracts/schemas/dispatch-openapi.json, which the install's postinstall assembles from
-# the committed entries, so the copy assembles it first (GEN_API).
-=======
 # Job test-arm64: the test script's first run (`bun run test:main`), with LEGION_E2E on, which turns
 # on the suites that run the NATS image (test/nats-server.ts) from //bazel/images, so the result is
 # cached. Its TMPDIR must be empty when it ends (tmpdir_left_empty). The session-stall
 # suites skip here: the two stack variables are unset. test/route-answers.ts, which most suites
 # import, reads packages/contracts/schemas/dispatch-openapi.json, which the install's postinstall
 # assembles from the committed entries, so the copy holds it (API_GENERATED).
->>>>>>> 46ca9037265a3fb1cbaba03c7eb8cc18a52c332f
 bun_test(
     name = "bun_test",
     timeout = "long",
@@ -111,35 +91,28 @@ bun_test(
     tmpdir_left_empty = True,
 )
 
-<<<<<<< a91fd6e5a7acee5d22580fa28f24e6e1b84ef092
-# Job envoy-client (unit envoy-client/envoy-client): the test script's third run (`bun run
-# test:native`), the native session library's tests on the two-account three-server cluster of
-# test/native/cluster.ts, which LEGION_E2E runs under the runner's Docker, so the target runs
-# outside the sandbox as bun_test does. Bazel runs it beside bun_test, and its moderate timeout
-# ends a run that stalls with its log while the job's own deadline still has room.
+# Job test-arm64: the test script's third run (`bun run test:native`), the native session library's
+# tests on the two-account three-server cluster of test/native/cluster.ts, which LEGION_E2E runs from
+# //bazel/images under the test's Docker, so the result is cached. Its moderate timeout ends a run
+# that stalls with its log while the job's own deadline still has room.
 bun_test(
     name = "bun_test_native",
     timeout = "moderate",
     srcs = _NATIVE,
     before = _SAME_TEST_SCRIPT,
     data = _TEST_DATA,
-    env = {"LEGION_E2E": "1"},
+    env = {
+        "LEGION_E2E": "1",
+        "LEGION_TEST_NATIVE_NATS_IMAGE": IMAGE_TAGS["//bazel/images:ci_nats_2_15_4_alpine"],
+    },
+    images = ["//bazel/images:ci_nats_2_15_4_alpine"],
+    overlay = API_GENERATED,
     script = "test:native",
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],
+    tags = ["requires-docker"],
     tmpdir_left_empty = True,
 )
 
-# Job envoy-client (unit envoy-client/envoy-client): the typecheck (`bun run typecheck`:
-# contracts' gen-api.ts, then tsc).
-||||||| 2c843cd0ac79b744dff6d68f94af34223fb7e93f
-# Job envoy-client (unit envoy-client/envoy-client): the typecheck (`bun run typecheck`:
-# contracts' gen-api.ts, then tsc).
-=======
 # Job test-arm64: the typecheck (`bun run typecheck`: contracts' gen-api.ts, then tsc).
->>>>>>> 46ca9037265a3fb1cbaba03c7eb8cc18a52c332f
 bun_script_test(
     name = "typecheck",
     data = _TEST_DATA + glob(["**/*.test.ts"]) + [

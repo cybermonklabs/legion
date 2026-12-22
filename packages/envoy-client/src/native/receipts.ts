@@ -1,16 +1,4 @@
-import {
-  decodeRoleLeaseRead,
-  decodeRoleReceiptAnswer,
-  encodeRoleLeaseReadRequest,
-  encodeRoleReceiptRequest,
-  type RoleLeaseRead,
-  type RoleLeaseReadRequest,
-  type RoleReceiptAnswer,
-  type RoleReceiptRequest,
-  type RoleReceiptRequestRefusal,
-  roleMailboxSubject,
-  roleSessionSubject,
-} from "@legion/contracts";
+import { decodeRoleLeaseRead, decodeRoleReceiptAnswer, encodeRoleLeaseReadRequest, encodeRoleReceiptRequest, type RoleLeaseRead, type RoleLeaseReadRequest, type RoleReceiptAnswer, type RoleReceiptRequest, type RoleReceiptRequestRefusal, roleMailboxSubject, roleSessionSubject } from "@legion/contracts/envoy-native";
 import { NATIVE_TIMER_MAX_MS, type NativeClock, type NativePeriods } from "./clock";
 import { zeroCounts } from "./counts";
 import type { ContextInbox, InboxOutcome } from "./inbox";

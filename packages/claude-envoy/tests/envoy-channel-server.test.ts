@@ -32,14 +32,6 @@ import { readStandinBody } from "@legion/test-fixtures/standin-body"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { nkeys } from "@nats-io/nats-core"
 import type { Server, Subprocess } from "bun"
-<<<<<<< a91fd6e5a7acee5d22580fa28f24e6e1b84ef092
-import { z } from "zod"
-||||||| 2c843cd0ac79b744dff6d68f94af34223fb7e93f
-import { nkeys } from "nats"
-import { z } from "zod"
-=======
-import { nkeys } from "nats"
->>>>>>> 46ca9037265a3fb1cbaba03c7eb8cc18a52c332f
 import codexMarketplace from "../../../.agents/plugins/marketplace.json" with { type: "json" }
 import marketplace from "../../../.claude-plugin/marketplace.json" with { type: "json" }
 import plugin from "../.claude-plugin/plugin.json" with { type: "json" }

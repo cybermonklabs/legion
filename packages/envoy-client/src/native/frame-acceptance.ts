@@ -1,26 +1,4 @@
-import {
-  acceptFrameMailbox,
-  CATCHUP_REPLAY_HEADER,
-  type CatchupFramesResult,
-  type CatchupTailResult,
-  decodeFrame,
-  FRAME_REFUSAL_REASONS,
-  FRAME_REQUEST_HEADER,
-  type FrameCopy,
-  type FrameGap,
-  type FrameRefusal,
-  headerBlockBytes,
-  type InheritedReadAnswer,
-  isStreamId,
-  NATS_STREAM_HEADER,
-  NATS_SUBJECT_HEADER,
-  type NativeFrame,
-  type NativeHeaders,
-  type PendingCatchupRequest,
-  parseSessionMailboxSubject,
-  sessionLiveSubject,
-  sessionMailboxSubject,
-} from "@legion/contracts";
+import { acceptFrameMailbox, CATCHUP_REPLAY_HEADER, type CatchupFramesResult, type CatchupTailResult, decodeFrame, FRAME_REFUSAL_REASONS, FRAME_REQUEST_HEADER, type FrameCopy, type FrameGap, type FrameRefusal, headerBlockBytes, type InheritedReadAnswer, isStreamId, NATS_STREAM_HEADER, NATS_SUBJECT_HEADER, type NativeFrame, type NativeHeaders, type PendingCatchupRequest, parseSessionMailboxSubject, sessionLiveSubject, sessionMailboxSubject } from "@legion/contracts/envoy-native";
 import { isActivationPoint, type RegistrationInForce, type StreamRestore } from "./activation";
 import { zeroCounts } from "./counts";
 import type { RegistrationPair } from "./positions";

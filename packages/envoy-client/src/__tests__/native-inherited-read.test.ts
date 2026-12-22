@@ -1,13 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import {
-  AGENT_INPUT_REFUSED,
-  agentInputSubject,
-  ENVOY_POSITIONS_BUCKET,
-  type PredecessorSeq,
-  predecessorProgressKeySubject,
-  sessionLiveSubject,
-  sessionMailboxSubject,
-} from "@legion/contracts";
+import { AGENT_INPUT_REFUSED, agentInputSubject, ENVOY_POSITIONS_BUCKET, type PredecessorSeq, predecessorProgressKeySubject, sessionLiveSubject, sessionMailboxSubject } from "@legion/contracts/envoy-native";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { settled, timeLeft, until } from "@legion/test-fixtures/wait";
 import { jetstreamManager } from "@nats-io/jetstream";

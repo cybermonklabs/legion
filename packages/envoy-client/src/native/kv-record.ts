@@ -1,8 +1,4 @@
-import {
-  NATS_EXPECTED_LAST_SUBJECT_SEQUENCE_HEADER,
-  NATS_SEQUENCE_HEADER,
-  parseSequence,
-} from "@legion/contracts";
+import { NATS_EXPECTED_LAST_SUBJECT_SEQUENCE_HEADER, NATS_SEQUENCE_HEADER, parseSequence } from "@legion/contracts/envoy-native";
 import { JetStreamApiCodes } from "@nats-io/jetstream";
 import { type MsgHdrs, headers as natsHeaders } from "@nats-io/nats-core";
 import type { ContextInbox, InboxRead } from "./inbox";

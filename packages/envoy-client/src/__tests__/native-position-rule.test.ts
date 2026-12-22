@@ -1,18 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import {
-  contextId,
-  decodeEnvoyContextCommitAnswer,
-  decodeEnvoyNativePosition,
-  ENVOY_POSITION_PROTOCOL,
-  type EnvoyContextCommitAnswer,
-  type EnvoyNativePosition,
-  encodeEnvoyContextCommitAnswer,
-  encodeEnvoyNativePosition,
-  formatNatsTimeStamp,
-  nativePositionDirectGetSubject,
-  nativePositionKeySubject,
-  sessionMailboxSubject,
-} from "@legion/contracts";
+import { contextId, decodeEnvoyContextCommitAnswer, decodeEnvoyNativePosition, ENVOY_POSITION_PROTOCOL, type EnvoyContextCommitAnswer, type EnvoyNativePosition, encodeEnvoyContextCommitAnswer, encodeEnvoyNativePosition, formatNatsTimeStamp, nativePositionDirectGetSubject, nativePositionKeySubject, sessionMailboxSubject } from "@legion/contracts/envoy-native";
 import { settled } from "@legion/test-fixtures/wait";
 import contextRecords from "../../../contracts/fixtures/envoy-native/context-records.json";
 import positionVectors from "../../../contracts/fixtures/envoy-native/position.json";

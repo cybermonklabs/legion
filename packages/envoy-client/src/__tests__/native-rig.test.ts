@@ -1,37 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import {
-  agentSubject,
-  buildFanoutCopyHeader,
-  contextId,
-  decodeCatchup,
-  decodeEnvoyNativePosition,
-  decodeFrame,
-  decodeRoleReceiptAnswer,
-  ENVOY_MAILBOXES_STREAM,
-  ENVOY_POSITION_PROTOCOL,
-  ENVOY_POSITIONS_BUCKET,
-  type EnvoyNativePosition,
-  encodeCatchup,
-  encodeRoleReceiptRequest,
-  FANOUT_COPY_TTL,
-  FRAME_HEADER,
-  FRAME_REQUEST_HEADER,
-  msgIdPublicationId,
-  NATS_LAST_SEQUENCE_HEADER,
-  NATS_SEQUENCE_HEADER,
-  NATS_STREAM_HEADER,
-  NATS_SUBJECT_HEADER,
-  NATS_TTL_HEADER,
-  type NativeFrame,
-  nativePositionKeySubject,
-  roleMailboxSubject,
-  roleSessionSubject,
-  roleSubject,
-  sessionLiveSubject,
-  sessionMailboxSubject,
-  sessionReplyPrefix,
-  sessionServiceSubject,
-} from "@legion/contracts";
+import { agentSubject, roleSubject } from "@legion/contracts";
+import { buildFanoutCopyHeader, contextId, decodeCatchup, decodeEnvoyNativePosition, decodeFrame, decodeRoleReceiptAnswer, ENVOY_MAILBOXES_STREAM, ENVOY_POSITION_PROTOCOL, ENVOY_POSITIONS_BUCKET, type EnvoyNativePosition, encodeCatchup, encodeRoleReceiptRequest, FANOUT_COPY_TTL, FRAME_HEADER, FRAME_REQUEST_HEADER, msgIdPublicationId, NATS_LAST_SEQUENCE_HEADER, NATS_SEQUENCE_HEADER, NATS_STREAM_HEADER, NATS_SUBJECT_HEADER, NATS_TTL_HEADER, type NativeFrame, nativePositionKeySubject, roleMailboxSubject, roleSessionSubject, sessionLiveSubject, sessionMailboxSubject, sessionReplyPrefix, sessionServiceSubject } from "@legion/contracts/envoy-native";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { settled, timeLeft, until } from "@legion/test-fixtures/wait";
 import { jetstream, jetstreamManager } from "@nats-io/jetstream";

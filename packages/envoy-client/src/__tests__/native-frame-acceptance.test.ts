@@ -1,17 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import {
-  type CatchupFramesResult,
-  contextId,
-  FANOUT_COPY_TTL,
-  FRAME_REFUSAL_REASONS,
-  headerBlockBytes,
-  type InheritedReadAnswer,
-  NATS_LAST_SEQUENCE_HEADER,
-  NATS_TTL_HEADER,
-  type NativeHeaders,
-  SESSION_CONTEXTS_HEADER,
-  sessionMailboxSubject,
-} from "@legion/contracts";
+import { type CatchupFramesResult, contextId, FANOUT_COPY_TTL, FRAME_REFUSAL_REASONS, headerBlockBytes, type InheritedReadAnswer, NATS_LAST_SEQUENCE_HEADER, NATS_TTL_HEADER, type NativeHeaders, SESSION_CONTEXTS_HEADER, sessionMailboxSubject } from "@legion/contracts/envoy-native";
 import { NOTIFICATIONS_STREAM } from "../../test/native/cluster";
 import {
   activate,

@@ -274,18 +274,10 @@ done
   refuse "the Oh My Pi extension under test is not readable"
 [[ -r "$channel_server" ]] ||
   refuse "the Claude Code channel server (${channel_server}) is not readable"
-<<<<<<< a91fd6e5a7acee5d22580fa28f24e6e1b84ef092
-[[ -f "${repo_root}/node_modules/@nats-io/transport-node/package.json" ]] ||
-  refuse "${repo_root}/node_modules has no @nats-io/transport-node package: run bun install in the checkout"
-||||||| 2c843cd0ac79b744dff6d68f94af34223fb7e93f
-[[ -f "${repo_root}/node_modules/nats/package.json" ]] ||
-  refuse "${repo_root}/node_modules has no nats package: run bun install in the checkout"
-=======
-# The drivers under scripts/role-takeover import nats from this workspace's own install: the root
+# The drivers under scripts/role-takeover import nats.js from this workspace's own install: the root
 # manifest lists no runtime dependency, and Bun's isolated install links none into the root.
-[[ -f "${repo_root}/packages/pi-envoy/node_modules/nats/package.json" ]] ||
-  refuse "${repo_root}/packages/pi-envoy/node_modules has no nats package: run bun install in the checkout"
->>>>>>> 46ca9037265a3fb1cbaba03c7eb8cc18a52c332f
+[[ -f "${repo_root}/packages/pi-envoy/node_modules/@nats-io/transport-node/package.json" ]] ||
+  refuse "${repo_root}/packages/pi-envoy/node_modules has no @nats-io/transport-node package: run bun install in the checkout"
 
 # ---- scratch, processes and teardown ----------------------------------------------------------
 work="$(mktemp -d "${TMPDIR:-/tmp}/smoke-role-takeover.XXXXXX")"

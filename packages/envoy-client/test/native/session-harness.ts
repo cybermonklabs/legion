@@ -1,25 +1,6 @@
 import { afterAll, beforeAll } from "bun:test";
-import {
-  AGENT_STREAM_PROTOCOL,
-  agentStreamControlSubject,
-  agentSubject,
-  buildFanoutCopyHeader,
-  decodeEnvoyNativePosition,
-  ENVOY_MAILBOXES_STREAM,
-  ENVOY_POSITIONS_BUCKET,
-  type Envelope,
-  type EnvoyNativePosition,
-  envoyNativePositionKey,
-  formatNatsTimeStamp,
-  msgIdPublicationId,
-  NATS_MSG_ID_HEADER,
-  type NativeHeaders,
-  publicationDigest,
-  sessionLiveSubject,
-  sessionMailboxSubject,
-  type TokenAnswer,
-  tokenAnswerContextId,
-} from "@legion/contracts";
+import { AGENT_STREAM_PROTOCOL, agentStreamControlSubject, agentSubject, type Envelope } from "@legion/contracts";
+import { buildFanoutCopyHeader, decodeEnvoyNativePosition, ENVOY_MAILBOXES_STREAM, ENVOY_POSITIONS_BUCKET, type EnvoyNativePosition, envoyNativePositionKey, formatNatsTimeStamp, msgIdPublicationId, NATS_MSG_ID_HEADER, type NativeHeaders, publicationDigest, sessionLiveSubject, sessionMailboxSubject, type TokenAnswer, tokenAnswerContextId } from "@legion/contracts/envoy-native";
 import { settled, until } from "@legion/test-fixtures/wait";
 import { jetstreamManager } from "@nats-io/jetstream";
 import { Kvm } from "@nats-io/kv";

@@ -1,14 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import {
-  agentSubject,
-  ENVOY_MAILBOXES_STREAM,
-  formatNatsTimeStamp,
-  legacyAgentSubject,
-  sessionLiveSubject,
-  sessionMailboxSubject,
-  type TokenAnswer,
-  tokenAnswerContextId,
-} from "@legion/contracts";
+import { agentSubject, legacyAgentSubject } from "@legion/contracts";
+import { ENVOY_MAILBOXES_STREAM, formatNatsTimeStamp, sessionLiveSubject, sessionMailboxSubject, type TokenAnswer, tokenAnswerContextId } from "@legion/contracts/envoy-native";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { settled, until } from "@legion/test-fixtures/wait";
 import { jetstream, jetstreamManager } from "@nats-io/jetstream";

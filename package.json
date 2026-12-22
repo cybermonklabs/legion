@@ -61,23 +61,6 @@
     "y-protocols": "^1.0.7",
     "yjs": "^13.6.32"
   },
-<<<<<<< a91fd6e5a7acee5d22580fa28f24e6e1b84ef092
-  "dependencies": {
-    "@nats-io/jetstream": "3.5.0",
-    "@nats-io/kv": "3.5.0",
-    "@nats-io/nats-core": "3.5.0",
-    "@nats-io/transport-node": "3.5.0",
-    "@toon-format/toon": "^4.1.1",
-    "zod": "4.3.6"
-  },
-||||||| 2c843cd0ac79b744dff6d68f94af34223fb7e93f
-  "dependencies": {
-    "@toon-format/toon": "^4.1.1",
-    "nats": "^2.29.2",
-    "zod": "4.3.6"
-  },
-=======
->>>>>>> 46ca9037265a3fb1cbaba03c7eb8cc18a52c332f
   "devDependencies": {
     "@biomejs/biome": "2.5.15",
     "@legion/dispatch-e2e": "workspace:*",
@@ -103,13 +86,6 @@
     "@base-ui/react@1.9.0": "patches/@base-ui%2Freact@1.9.0.patch",
     "@milkdown/preset-gfm@7.22.1": "patches/@milkdown%2Fpreset-gfm@7.22.1.patch",
     "prosemirror-tables@1.8.5": "patches/prosemirror-tables@1.8.5.patch",
-<<<<<<< a91fd6e5a7acee5d22580fa28f24e6e1b84ef092
-||||||| 2c843cd0ac79b744dff6d68f94af34223fb7e93f
-    "nats@2.29.3": "patches/nats@2.29.3.patch",
-=======
-    "nats@2.29.3": "patches/nats@2.29.3.patch",
-    "nats.ws@1.30.3": "patches/nats.ws@1.30.3.patch",
->>>>>>> 46ca9037265a3fb1cbaba03c7eb8cc18a52c332f
     "micromark@4.0.2": "patches/micromark@4.0.2.patch",
     "micromark-core-commonmark@2.0.3": "patches/micromark-core-commonmark@2.0.3.patch",
     "micromark-extension-gfm-footnote@2.1.0": "patches/micromark-extension-gfm-footnote@2.1.0.patch",

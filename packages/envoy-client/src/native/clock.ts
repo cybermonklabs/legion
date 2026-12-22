@@ -1,9 +1,5 @@
-import {
-  CATCHUP_RESPONSE_THRESHOLD_DEFAULT_MS,
-  CATCHUP_UNAVAILABLE_RETRY_AFTER_MS,
-  LISTENER_CALL_TIMEOUT_MS,
-  SESSION_HEARTBEAT_MS,
-} from "@legion/contracts";
+import { LISTENER_CALL_TIMEOUT_MS, SESSION_HEARTBEAT_MS } from "@legion/contracts";
+import { CATCHUP_RESPONSE_THRESHOLD_DEFAULT_MS, CATCHUP_UNAVAILABLE_RETRY_AFTER_MS } from "@legion/contracts/envoy-native";
 import { NATS_RECONNECT_WAIT_MS } from "../nats-connection";
 
 /**

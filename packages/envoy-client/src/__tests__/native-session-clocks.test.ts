@@ -1,14 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import {
-  decodeEnvoyPresence,
-  ENVOY_MAILBOXES_STREAM,
-  ENVOY_PRESENCE_BUCKET,
-  encodeCatchup,
-  envoyPresenceKey,
-  formatNatsTimeStamp,
-  sessionMailboxSubject,
-  sessionReplyPrefix,
-} from "@legion/contracts";
+import { decodeEnvoyPresence, ENVOY_MAILBOXES_STREAM, ENVOY_PRESENCE_BUCKET, encodeCatchup, envoyPresenceKey, formatNatsTimeStamp, sessionMailboxSubject, sessionReplyPrefix } from "@legion/contracts/envoy-native";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { until } from "@legion/test-fixtures/wait";
 import { jetstreamManager } from "@nats-io/jetstream";

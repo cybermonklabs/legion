@@ -26,19 +26,6 @@ import { until as waitUntil } from "@legion/test-fixtures/wait";
 // answer only from the server `TMUX` names, and only for a pane whose own process is one of this
 // process's ancestors, so a set of variables with no pane behind it is refused.
 // LEGION_TEST_OMP names the binary and LEGION_TEST_NATS_URL the NATS server, as in
-<<<<<<< a91fd6e5a7acee5d22580fa28f24e6e1b84ef092
-// card-delivery-omp.test.ts (`ompNatsGuard`); a tmux on PATH is the third thing this file needs,
-// since the session runs the one it finds there itself, and it is guarded the same way. A run
-// without all three skips, except on GitHub Actions, where the pi-envoy job supplies them.
-// This file imports no nats.js module (`@nats-io/*`): the session's NATS connection is the
-// binary's own, in a process of its own, which no mock in a test process reaches.
-||||||| 2c843cd0ac79b744dff6d68f94af34223fb7e93f
-// card-delivery-omp.test.ts (`ompNatsGuard`); a tmux on PATH is the third thing this file needs,
-// since the session runs the one it finds there itself, and it is guarded the same way. A run
-// without all three skips, except on GitHub Actions, where the pi-envoy job supplies them.
-// This file imports no `nats`: the session's NATS connection is the binary's own, in a process of
-// its own, which no mock in a test process reaches.
-=======
 // card-delivery-omp.test.ts (`ompNatsGuard`); LEGION_TEST_TMUX names the tmux, which the row in a
 // pane needs, and it is guarded the same way. A run without the binary or the server skips both
 // rows, and one without the tmux skips the row in a pane, except on GitHub Actions, where the
@@ -52,9 +39,8 @@ import { until as waitUntil } from "@legion/test-fixtures/wait";
 // environment than for its caller, and tmux 3.8 writes a window's layout in another form than
 // tmux 3.7c and earlier, so such a run reads a form nobody chose. The version the case holds the
 // layout's form to is the case's server's own.
-// This file imports no `nats`: the session's NATS connection is the binary's own, in a process of
-// its own, which no mock in a test process reaches.
->>>>>>> 46ca9037265a3fb1cbaba03c7eb8cc18a52c332f
+// This file imports no nats.js module (`@nats-io/*`): the session's NATS connection is the
+// binary's own, in a process of its own, which no mock in a test process reaches.
 const ompNats = ompNatsGuard();
 const namedTmux = process.env.LEGION_TEST_TMUX;
 const tmuxBinary = namedTmux ? path.resolve(Bun.which(namedTmux) ?? namedTmux) : null;

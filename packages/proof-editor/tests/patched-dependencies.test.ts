@@ -26,22 +26,6 @@ import { cellAlignments, pasteHtml, placeCaret, tableRows, withHTMLElementGlobal
 const packageDir = join(import.meta.dir, "..");
 const repoRoot = join(packageDir, "..", "..");
 
-<<<<<<< a91fd6e5a7acee5d22580fa28f24e6e1b84ef092
-/** The packages whose patches change neither the editor nor its parsers. */
-const NON_EDITOR_PACKAGES = [
-  "@nats-io/nats-core",
-  "@nats-io/transport-node",
-  "playwright",
-  "@assistant-ui/react",
-  "@biomejs/biome",
-];
-
-||||||| 2c843cd0ac79b744dff6d68f94af34223fb7e93f
-/** The packages whose patches change neither the editor nor its parsers. */
-const NON_EDITOR_PACKAGES = ["nats", "playwright", "@assistant-ui/react", "@biomejs/biome"];
-
-=======
->>>>>>> 46ca9037265a3fb1cbaba03c7eb8cc18a52c332f
 function patchKeys(): string[] {
   const manifest = JSON.parse(readFileSync(join(repoRoot, "package.json"), "utf8")) as {
     patchedDependencies?: Record<string, string>;

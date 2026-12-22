@@ -1,15 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import {
-  decodeRoleCatchupAnswer,
-  encodeRoleCatchupAnswer,
-  FRAME_REQUEST_HEADER,
-  type FrameGap,
-  gapDigest,
-  gapRangeDigest,
-  type NativeHeaders,
-  type RoleCatchupRequest,
-  type RoleClaimAnswer,
-} from "@legion/contracts";
+import { type RoleClaimAnswer } from "@legion/contracts";
+import { decodeRoleCatchupAnswer, encodeRoleCatchupAnswer, FRAME_REQUEST_HEADER, type FrameGap, gapDigest, gapRangeDigest, type NativeHeaders, type RoleCatchupRequest } from "@legion/contracts/envoy-native";
 import { until } from "@legion/test-fixtures/wait";
 import { drivenClock } from "../../test/native/driven-clock";
 import {

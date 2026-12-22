@@ -1,16 +1,5 @@
-import {
-  buildServiceFrame,
-  decodeFrame,
-  decodeRoleCatchupRequest,
-  ENVOY_CATCHUP_PREFIX,
-  ENVOY_ROLE_CATCHUP_VERB,
-  encodeRoleCatchupAnswer,
-  type FrameGap,
-  type RoleCatchupRequest,
-  type RoleClaimAnswer,
-  roleCatchupSubject,
-  sessionLiveSubject,
-} from "@legion/contracts";
+import { type RoleClaimAnswer } from "@legion/contracts";
+import { buildServiceFrame, decodeFrame, decodeRoleCatchupRequest, ENVOY_CATCHUP_PREFIX, ENVOY_ROLE_CATCHUP_VERB, encodeRoleCatchupAnswer, type FrameGap, type RoleCatchupRequest, roleCatchupSubject, sessionLiveSubject } from "@legion/contracts/envoy-native";
 import type { NatsConnection } from "@nats-io/nats-core";
 import type { RoleEpochPair } from "../../src/native/roles";
 import { msgHeaders } from "./cluster";

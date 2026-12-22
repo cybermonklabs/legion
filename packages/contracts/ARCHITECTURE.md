@@ -7,19 +7,9 @@ It has no release of its own and depends at run time on `zod` and `uuid` alone.
 
 ## Where each contract's source is
 
-<<<<<<< a91fd6e5a7acee5d22580fa28f24e6e1b84ef092
-- The Envoy envelope and subjects, a role claim's request and answer (`src/role-claim.ts`), the limits both languages enforce, the Dispatch specs the `dispatch` command is built from and the typed-block schema (`schemas/block-schema.schema.json`) are written here.
-  `scripts/gen-go.ts` writes the envelope's TypeScript schema and format-first decoder from `schemas/envelope.schema.json`, and its independent Go types and decoders into `packages/envoy/listenerwire` and `listenerwire/native`.
-  It also writes shared Go contracts into `packages/envoy/internal/contracts` and `packages/envoy/internal/dispatch/pmdoc`, and the constants of Dispatch's keyed-write layer into `packages/daemon/internal/dispatch/keyed_generated.go`.
-||||||| 2c843cd0ac79b744dff6d68f94af34223fb7e93f
-- The Envoy envelope and subjects, the limits both languages enforce, the Dispatch specs the `dispatch` command is built from and the typed-block schema (`schemas/block-schema.schema.json`) are written here.
-  `scripts/gen-go.ts` writes the envelope's TypeScript schema and format-first decoder from `schemas/envelope.schema.json`, and its independent Go types and decoders into `packages/envoy/listenerwire` and `listenerwire/native`.
-  It also writes shared Go contracts into `packages/envoy/internal/contracts` and `packages/envoy/internal/dispatch/pmdoc`, and the constants of Dispatch's keyed-write layer into `packages/daemon/internal/dispatch/keyed_generated.go`.
-=======
 The side that defines a shape holds its source; the other side is generated from it or held to it by a fixture, apart from the delivery modes' hand-written checks (Invariants).
->>>>>>> 46ca9037265a3fb1cbaba03c7eb8cc18a52c332f
 
-- Written here, in TypeScript or JSON Schema: the Envoy envelope and subjects, the shared limits, the words and bounds of native delivery (`src/envoy-native-*.ts`), the Dispatch specs the `dispatch` command is built from, and the typed-block schema.
+- Written here, in TypeScript or JSON Schema: the Envoy envelope and subjects, the shared limits, the words and bounds of native delivery (`src/envoy-native-*.ts`), the catch-up service's wire (`src/envoy-catchup*.ts`), a role claim's request and answer (`src/role-claim.ts`), the Dispatch specs the `dispatch` command is built from, and the typed-block schema.
   `scripts/gen-go.ts` writes their Go into `packages/envoy` and `packages/daemon`: the native words and bounds, with the envelope's raw-field reading that `StatedSender` uses, go into `listenerwire/native`, and `LegionProjectToken` into `listenerwire`.
 
 - Dispatch's HTTP API is written in Go, in the server's route table.

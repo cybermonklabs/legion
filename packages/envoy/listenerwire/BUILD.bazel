@@ -37,19 +37,13 @@ go_test(
         "recovery_live_test.go",
         "role_claim_test.go",
     ],
-<<<<<<< a91fd6e5a7acee5d22580fa28f24e6e1b84ef092
-    data = glob(["testdata/**"]) + [
-||||||| 2c843cd0ac79b744dff6d68f94af34223fb7e93f
-    data = [
-=======
     # Its tests run the declared go with its module proxy (go list, and go list -deps -export,
     # which compiles the clients' export data) in the tree of the files declared here (source_tree,
     # testcheckout): this package, the six client packages' sources (commands_go_srcs), the load
     # test's package, whose Go files go list reads with the files they embed, and the workspace and
     # module files (the go tool's //:go_work). A file it does not declare is not in the tree, so it
     # runs in the sandbox and Bazel can reuse its result.
-    data = [
->>>>>>> 46ca9037265a3fb1cbaba03c7eb8cc18a52c332f
+    data = glob(["testdata/**"]) + [
         ":commands_go_srcs",  # keep
         "//packages/contracts:fixtures/envelope-blank-fields.json",  # keep
         "//packages/contracts:fixtures/envoy-native/frames.json",  # keep

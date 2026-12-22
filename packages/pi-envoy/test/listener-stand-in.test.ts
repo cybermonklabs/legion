@@ -164,19 +164,9 @@ test("a reconnect of an ended row tells the next row's status readers nothing", 
     advanceRowGeneration();
     const own = await natsStandInConnect({ name: "current-row", servers });
     const statuses = own.status()[Symbol.asyncIterator]();
-<<<<<<< a91fd6e5a7acee5d22580fa28f24e6e1b84ef092
-    // A timer set now runs after the reconnect's, which was set first with the same delay.
-    await new Promise((settled) => setTimeout(settled, 0));
+    jest.advanceTimersByTime(1);
     // The ended row's reconnect pushes `reconnect`; this row's own push is the other status kind.
     pushNatsStatus("disconnect");
-||||||| 2c843cd0ac79b744dff6d68f94af34223fb7e93f
-    // A timer set now runs after the reconnect's, which was set first with the same delay.
-    await new Promise((settled) => setTimeout(settled, 0));
-    pushNatsStatus("current-row-status");
-=======
-    jest.advanceTimersByTime(1);
-    pushNatsStatus("current-row-status");
->>>>>>> 46ca9037265a3fb1cbaba03c7eb8cc18a52c332f
 
     expect((await statuses.next()).value).toEqual({ type: "disconnect", server: "stand-in" });
   } finally {

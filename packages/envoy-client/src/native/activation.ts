@@ -1,4 +1,4 @@
-import { type NativeFrame, registrationStream } from "@legion/contracts";
+import { type NativeFrame, registrationStream } from "@legion/contracts/envoy-native";
 import type { RegistrationPair } from "./positions";
 
 /**

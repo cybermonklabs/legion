@@ -1,28 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import {
-  agentSubject,
-  buildFanoutMarkerHeader,
-  contextId,
-  decodeEnvoyNativePosition,
-  decodeFrame,
-  ENVOY_MAILBOXES_STREAM,
-  ENVOY_POSITION_PROTOCOL,
-  ENVOY_POSITIONS_BUCKET,
-  type EnvoyNativePosition,
-  encodeEnvoyNativePosition,
-  envoyLegacyPositionKey,
-  envoyNativePositionKey,
-  formatNatsTimeStamp,
-  NATS_EXPECTED_LAST_SUBJECT_SEQUENCE_HEADER,
-  NATS_SEQUENCE_HEADER,
-  nativePositionDirectGetSubject,
-  nativePositionKeySubject,
-  registrationStream,
-  SOURCE_SEQ_HEADER,
-  SOURCE_STREAM_ID_HEADER,
-  sessionLiveSubject,
-  sessionMailboxSubject,
-} from "@legion/contracts";
+import { agentSubject } from "@legion/contracts";
+import { buildFanoutMarkerHeader, contextId, decodeEnvoyNativePosition, decodeFrame, ENVOY_MAILBOXES_STREAM, ENVOY_POSITION_PROTOCOL, ENVOY_POSITIONS_BUCKET, type EnvoyNativePosition, encodeEnvoyNativePosition, envoyLegacyPositionKey, envoyNativePositionKey, formatNatsTimeStamp, NATS_EXPECTED_LAST_SUBJECT_SEQUENCE_HEADER, NATS_SEQUENCE_HEADER, nativePositionDirectGetSubject, nativePositionKeySubject, registrationStream, SOURCE_SEQ_HEADER, SOURCE_STREAM_ID_HEADER, sessionLiveSubject, sessionMailboxSubject } from "@legion/contracts/envoy-native";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { settled, until } from "@legion/test-fixtures/wait";
 import { JetStreamApiCodes, jetstreamManager } from "@nats-io/jetstream";

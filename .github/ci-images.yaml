@@ -147,27 +147,12 @@ images:
     tag: nats-2.15.4-alpine-fa092d22
     digest: sha256:fa092d225d8f01cf6a2e8dd0cb51f2dc9457a4cabc47996c18eb1c0bd79aa523
 
-<<<<<<< a91fd6e5a7acee5d22580fa28f24e6e1b84ef092
-  # The NATS the clustered hub runs, nats-server 2.15.3: testnats.HubImage, which the natslive
-  # tests run Envoy on, the daemon's testnats.Image, and the envoy-client job's pre-pull for the
-  # native library's cluster, packages/envoy-client/test/native/cluster.ts.
-  - upstream: docker.io/library/nats:2.15.3-alpine@sha256:558394a23dd3c36f2d3a64b51865fd09908010e80a542cea5e75c2af543ed62a
-    tag: nats-2.15.3-alpine-558394a2
-    digest: sha256:558394a23dd3c36f2d3a64b51865fd09908010e80a542cea5e75c2af543ed62a
-||||||| 2c843cd0ac79b744dff6d68f94af34223fb7e93f
-  # The NATS the clustered hub runs, nats-server 2.15.3: testnats.HubImage, which the natslive
-  # tests run Envoy on, and the daemon's testnats.Image.
-  - upstream: docker.io/library/nats:2.15.3-alpine@sha256:558394a23dd3c36f2d3a64b51865fd09908010e80a542cea5e75c2af543ed62a
-    tag: nats-2.15.3-alpine-558394a2
-    digest: sha256:558394a23dd3c36f2d3a64b51865fd09908010e80a542cea5e75c2af543ed62a
-=======
   # ClickHouse 26.8.34.13, the release the transcript store runs, an index for linux/amd64 and
   # linux/arm64: the Image of the event store's image helper (packages/envoy/internal/eventstoreimage),
   # the server of the event store's container tests, which load it.
   - upstream: docker.io/clickhouse/clickhouse-server:26.8.34.13@sha256:8b28eb09479c36c4533eec7a6268917d04ba3a6fd90e3f4205f70e761b6d7779
     tag: clickhouse-server-26.8.34.13-8b28eb09
     digest: sha256:8b28eb09479c36c4533eec7a6268917d04ba3a6fd90e3f4205f70e761b6d7779
->>>>>>> 46ca9037265a3fb1cbaba03c7eb8cc18a52c332f
 
   # Redpanda Connect 4.123.0, an index for linux/amd64 and linux/arm64: the ReaderImage of
   # telemetrytest's image helper, the reader of the event store's container tests, which load it. It

@@ -21,13 +21,9 @@ import { handledAttemptKey } from "@legion/pi-shared/dispatch-user-turn"
 import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { turnsUntil } from "@legion/test-fixtures/fake-clock"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
-<<<<<<< a91fd6e5a7acee5d22580fa28f24e6e1b84ef092
-import { errors } from "@nats-io/nats-core"
-||||||| 2c843cd0ac79b744dff6d68f94af34223fb7e93f
-=======
 import { until } from "@legion/test-fixtures/wait"
+import { errors } from "@nats-io/nats-core"
 import type { ModContentBlock, ModEvent } from "../hooks/mod-protocol"
->>>>>>> 46ca9037265a3fb1cbaba03c7eb8cc18a52c332f
 import { sessionAdmission } from "../src/channel-connection"
 import { AGENT_STREAM_SEEN_ROWS_MAX, ClaudePlacement } from "../src/claude-placement"
 import type { ClaudeStop, ClaudeStopOutcome } from "../src/claude-stop"

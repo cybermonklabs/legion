@@ -1,37 +1,5 @@
-import {
-  AGENT_INPUT_REFUSED,
-  agentSubject,
-  buildRoleCopyHeader,
-  buildServiceFrame,
-  type DeadLetter,
-  deadLetterIdentity,
-  decodeDeadLetter,
-  decodeRoleLeaseReadRequest,
-  decodeRoleReceiptRequest,
-  ENVOY_MAILBOXES_STREAM,
-  encodeRoleLeaseRead,
-  encodeRoleReceiptAnswer,
-  formatSequence,
-  MAILBOX_STREAM_ID_HEADER,
-  msgIdPublicationId,
-  NATS_EXPECTED_LAST_SUBJECT_SEQUENCE_HEADER,
-  NATS_TTL_HEADER,
-  type NativeHeaders,
-  NO_PROJECT,
-  parseNatsTimeStamp,
-  ROLE_COPY_TTL,
-  ROLE_SERVICE_PREFIX,
-  type RoleHolderState,
-  type RoleLeaseRead,
-  type RoleReceiptAnswer,
-  type RoleReceiptRefusal,
-  type RoleReceiptRequest,
-  type RoleServingSide,
-  type RoleSessionVerb,
-  roleMailboxSubject,
-  type StoredCopy,
-  sessionLiveSubject,
-} from "@legion/contracts";
+import { agentSubject, NO_PROJECT } from "@legion/contracts";
+import { AGENT_INPUT_REFUSED, buildRoleCopyHeader, buildServiceFrame, type DeadLetter, deadLetterIdentity, decodeDeadLetter, decodeRoleLeaseReadRequest, decodeRoleReceiptRequest, ENVOY_MAILBOXES_STREAM, encodeRoleLeaseRead, encodeRoleReceiptAnswer, formatSequence, MAILBOX_STREAM_ID_HEADER, msgIdPublicationId, NATS_EXPECTED_LAST_SUBJECT_SEQUENCE_HEADER, NATS_TTL_HEADER, type NativeHeaders, parseNatsTimeStamp, ROLE_COPY_TTL, ROLE_SERVICE_PREFIX, type RoleHolderState, type RoleLeaseRead, type RoleReceiptAnswer, type RoleReceiptRefusal, type RoleReceiptRequest, type RoleServingSide, type RoleSessionVerb, roleMailboxSubject, type StoredCopy, sessionLiveSubject } from "@legion/contracts/envoy-native";
 import { type JetStreamManager, jetstream, jetstreamManager } from "@nats-io/jetstream";
 import type { Msg, NatsConnection } from "@nats-io/nats-core";
 import type { RoleGapKind } from "../../src/native/host";

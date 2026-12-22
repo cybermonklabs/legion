@@ -1,4 +1,4 @@
-import { type AgentInputRefusal, type NativeOrigin, readNativeOrigin } from "@legion/contracts";
+import { type AgentInputRefusal, type NativeOrigin, readNativeOrigin } from "@legion/contracts/envoy-native";
 import type { AcceptedCopy } from "./frame-acceptance";
 
 /** A copy's verified origin for the host, or the permanent refusal of an agent-input family copy

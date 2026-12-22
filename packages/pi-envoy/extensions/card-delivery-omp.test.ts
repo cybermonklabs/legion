@@ -670,16 +670,8 @@ async function startSession(
         connection,
         newHeaders: headers,
         sessionID: currentSid(),
-<<<<<<< a91fd6e5a7acee5d22580fa28f24e6e1b84ef092
-        subject: stored(),
-        payload: encoder.encode(envelope),
-||||||| 2c843cd0ac79b744dff6d68f94af34223fb7e93f
-        subject: stored(),
-        payload: codec.encode(envelope),
-=======
         subject,
-        payload: codec.encode(envelope),
->>>>>>> 46ca9037265a3fb1cbaba03c7eb8cc18a52c332f
+        payload: encoder.encode(envelope),
         seq: streamSeq,
         ...(storedAt === undefined ? {} : { storedAt }),
         withinMs: within,

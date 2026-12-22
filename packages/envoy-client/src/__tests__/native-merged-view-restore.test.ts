@@ -1,11 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import {
-  agentSubject,
-  CATCHUP_UNAVAILABLE_RETRY_AFTER_MS,
-  sessionMailboxSubject,
-  type TokenAnswer,
-  tokenAnswerContextId,
-} from "@legion/contracts";
+import { agentSubject } from "@legion/contracts";
+import { CATCHUP_UNAVAILABLE_RETRY_AFTER_MS, sessionMailboxSubject, type TokenAnswer, tokenAnswerContextId } from "@legion/contracts/envoy-native";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { until } from "@legion/test-fixtures/wait";
 import type { NatsConnection } from "@nats-io/nats-core";

@@ -18,13 +18,9 @@
 import { afterEach, expect, jest, spyOn, test } from "bun:test"
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery"
 import type { SubscribeInput } from "@legion/envoy-client/transport"
-<<<<<<< a91fd6e5a7acee5d22580fa28f24e6e1b84ef092
-import { ProtocolHandler } from "@nats-io/nats-core/internal"
-||||||| 2c843cd0ac79b744dff6d68f94af34223fb7e93f
-=======
 import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock"
->>>>>>> 46ca9037265a3fb1cbaba03c7eb8cc18a52c332f
+import { ProtocolHandler } from "@nats-io/nats-core/internal"
 import { startChannelSession } from "../src/envoy-channel-server"
 import * as sessionIdentity from "../src/session-identity"
 import { SessionIdentity, sessionHandoffFile, writeSessionHandoff } from "../src/session-identity"

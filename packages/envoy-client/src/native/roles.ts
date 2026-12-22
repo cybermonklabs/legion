@@ -1,15 +1,5 @@
-import {
-  type FrameGap,
-  gapDigest,
-  gapRangeDigest,
-  NO_PROJECT,
-  type RoleCatchupAnswer,
-  type RoleCatchupRequest,
-  type RoleClaimAnswer,
-  RoleClaimAnswerSchema,
-  type RoleLeasePair,
-  roleMailboxSubject,
-} from "@legion/contracts";
+import { NO_PROJECT, type RoleClaimAnswer, RoleClaimAnswerSchema } from "@legion/contracts";
+import { type FrameGap, gapDigest, gapRangeDigest, type RoleCatchupAnswer, type RoleCatchupRequest, type RoleLeasePair, roleMailboxSubject } from "@legion/contracts/envoy-native";
 import { zeroCounts } from "./counts";
 import {
   type AcceptedCopy,

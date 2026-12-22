@@ -91,15 +91,8 @@ The three share one module, which pins their dependency versions, and one image;
 - A role's holder is a session, and its claim names the holding process: a relaunch takes the role back once the old process stops renewing it.
   A role message goes only to the holder, never to the role topic's followers, and the holder's own echo is dropped.
 
-<<<<<<< a91fd6e5a7acee5d22580fa28f24e6e1b84ef092
-- A topic is compared only through `contracts.TopicForms`, never as one string: issue, agent and role subjects have an old and a project form.
-  Reload hints use `contracts.IssueReloadHints`; it reads old-form follows through `CanonicalTopic` and old-only issue filters through `LegacyIssueFilter` before classifying their issue-subject matches.
-||||||| 2c843cd0ac79b744dff6d68f94af34223fb7e93f
-- A topic is compared only through `contracts.TopicForms`, never as one string: issue, agent and role subjects have an old and a project form.
-=======
 - A session's state comes from its last registration alone.
   An `unresponsive` session keeps its claims, and messages wait for it.
->>>>>>> 46ca9037265a3fb1cbaba03c7eb8cc18a52c332f
 
 - The listener's copy of the role claims serves lists; every act on a role reads the claim from the bucket, since the copy can lag it.
 
@@ -110,6 +103,7 @@ The three share one module, which pins their dependency versions, and one image;
 - A NATS subject Envoy sends has one exported name in its owning package, and `natsgrant` builds every grant from those names, so a client and its grant agree.
 
 - A topic is compared only through `contracts.TopicForms`: issue, agent and role subjects have an old and a project form.
+  Reload hints use `contracts.IssueReloadHints`; it reads old-form follows through `CanonicalTopic` and old-only issue filters through `LegacyIssueFilter` before classifying their issue-subject matches.
 
 - The envelope, the shared constants, the Dispatch tool specs and the block schema are generated from `packages/contracts`.
 

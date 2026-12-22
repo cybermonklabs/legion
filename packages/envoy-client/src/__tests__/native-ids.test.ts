@@ -1,12 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import {
-  agentSubject,
-  buildServiceFrame,
-  decodeCatchup,
-  decodeFrame,
-  encodeCatchup,
-  NATS_MSG_ID_HEADER,
-} from "@legion/contracts";
+import { agentSubject } from "@legion/contracts";
+import { buildServiceFrame, decodeCatchup, decodeFrame, encodeCatchup, NATS_MSG_ID_HEADER } from "@legion/contracts/envoy-native";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { settled, timeLeft, until } from "@legion/test-fixtures/wait";
 import { headers, type NatsConnection } from "@nats-io/nats-core";

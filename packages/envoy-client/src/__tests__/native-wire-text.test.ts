@@ -1,18 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import {
-  AGENT_STREAM_PROTOCOL,
-  agentStreamControlSubject,
-  agentSubject,
-  type CatchupTailResult,
-  decodeCatchup,
-  encodeCatchup,
-  encodeRoleLeaseRead,
-  encodeRoleReceiptAnswer,
-  formatNatsTimeStamp,
-  type RoleLeaseRead,
-  roleSessionSubject,
-  sessionServiceSubject,
-} from "@legion/contracts";
+import { AGENT_STREAM_PROTOCOL, agentStreamControlSubject, agentSubject } from "@legion/contracts";
+import { type CatchupTailResult, decodeCatchup, encodeCatchup, encodeRoleLeaseRead, encodeRoleReceiptAnswer, formatNatsTimeStamp, type RoleLeaseRead, roleSessionSubject, sessionServiceSubject } from "@legion/contracts/envoy-native";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { settled, until } from "@legion/test-fixtures/wait";
 import type { Msg, NatsConnection, Subscription } from "@nats-io/nats-core";

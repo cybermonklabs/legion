@@ -1,20 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import {
-  AGENT_INPUT_REFUSED,
-  AGENT_STREAM_PROTOCOL,
-  agentInputSubject,
-  agentStreamControlSubject,
-  agentSubject,
-  ENVOY_MAILBOXES_STREAM,
-  encodeCatchup,
-  FANOUT_COPY_TTL,
-  NATS_TTL_HEADER,
-  ORIGIN_SUBJECT_HEADER,
-  roleSubject,
-  sessionLiveSubject,
-  sessionMailboxSubject,
-  sessionReplyPrefix,
-} from "@legion/contracts";
+import { AGENT_STREAM_PROTOCOL, agentStreamControlSubject, agentSubject, roleSubject } from "@legion/contracts";
+import { AGENT_INPUT_REFUSED, agentInputSubject, ENVOY_MAILBOXES_STREAM, encodeCatchup, FANOUT_COPY_TTL, NATS_TTL_HEADER, ORIGIN_SUBJECT_HEADER, sessionLiveSubject, sessionMailboxSubject, sessionReplyPrefix } from "@legion/contracts/envoy-native";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { settled, until } from "@legion/test-fixtures/wait";
 import { jetstream, jetstreamManager } from "@nats-io/jetstream";

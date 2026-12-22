@@ -116,15 +116,9 @@ import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { processEnded } from "@legion/test-fixtures/process-end";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
-<<<<<<< a91fd6e5a7acee5d22580fa28f24e6e1b84ef092
-import { settled, until } from "@legion/test-fixtures/wait";
+import { settled, timeLeft, until } from "@legion/test-fixtures/wait";
 import { nkeys } from "@nats-io/nats-core";
 import { connect as realConnect } from "@nats-io/transport-node";
-||||||| 2c843cd0ac79b744dff6d68f94af34223fb7e93f
-import { settled, until } from "@legion/test-fixtures/wait";
-=======
-import { settled, timeLeft, until } from "@legion/test-fixtures/wait";
->>>>>>> 46ca9037265a3fb1cbaba03c7eb8cc18a52c332f
 import type { UserInputBuiltinCommand } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/send-user-input-handler";
 import { logger, procmgr } from "@oh-my-pi/pi-utils";
 import { decode } from "@toon-format/toon";

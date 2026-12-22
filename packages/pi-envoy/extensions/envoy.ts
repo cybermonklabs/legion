@@ -4481,14 +4481,8 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       pruneAgentStreams(agentStreamControlSession);
       ring = new AgentStreamPublisher({
         now: () => Date.now(),
-<<<<<<< a91fd6e5a7acee5d22580fa28f24e6e1b84ef092
-        publish: (subject, payload) => connection?.publish(subject, encoder.encode(payload)),
-||||||| 2c843cd0ac79b744dff6d68f94af34223fb7e93f
-        publish: (subject, payload) => connection?.publish(subject, codec.encode(payload)),
-=======
         journalOrder: true,
-        publish: (subject, payload) => connection?.publish(subject, codec.encode(payload)),
->>>>>>> 46ca9037265a3fb1cbaba03c7eb8cc18a52c332f
+        publish: (subject, payload) => connection?.publish(subject, encoder.encode(payload)),
       });
       agentStreamUserOrigins.set(ring, new UserTurnOrigins());
       agentStreams.set(session, ring);

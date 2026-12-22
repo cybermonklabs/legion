@@ -1,10 +1,5 @@
-import {
-  type CatchupRefusalCode,
-  type CatchupRefusalReason,
-  type CatchupSettleOutcome,
-  type Envelope,
-  NATS_MSG_ID_HEADER,
-} from "@legion/contracts";
+import { type Envelope } from "@legion/contracts";
+import { type CatchupRefusalCode, type CatchupRefusalReason, type CatchupSettleOutcome, NATS_MSG_ID_HEADER } from "@legion/contracts/envoy-native";
 import { type MsgHdrs, headers as natsHeaders } from "@nats-io/nats-core";
 import { natsFailureReason } from "../errors";
 import { type CatchupClient, type CatchupOutcome, isRetryRefusal } from "./catchup-client";

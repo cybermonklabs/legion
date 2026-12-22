@@ -1,9 +1,4 @@
-import type {
-  CATCHUP_GAP_KINDS,
-  NativeOrigin,
-  ROLE_GAP_KINDS,
-  SESSION_GAP_KINDS,
-} from "@legion/contracts";
+import type { CATCHUP_GAP_KINDS, NativeOrigin, ROLE_GAP_KINDS, SESSION_GAP_KINDS } from "@legion/contracts/envoy-native";
 import type { AcceptedGap } from "./frame-acceptance";
 
 /**

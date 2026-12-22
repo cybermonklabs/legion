@@ -1,19 +1,4 @@
-import {
-  CATCHUP_RETRY_REFUSALS,
-  CATCHUP_VERB_TYPES,
-  type CatchupRefusal,
-  type CatchupRegisterResult,
-  type CatchupWireTypes,
-  decodeCatchup,
-  decodeEnvoyContextCommitAnswer,
-  decodeEnvoyContextPartAnswer,
-  decodeEnvoyContextRefusal,
-  type EnvoyContextCommitAnswer,
-  type EnvoyContextPartAnswer,
-  type EnvoyContextRefusal,
-  encodeCatchup,
-  sessionServiceSubject,
-} from "@legion/contracts";
+import { CATCHUP_RETRY_REFUSALS, CATCHUP_VERB_TYPES, type CatchupRefusal, type CatchupRegisterResult, type CatchupWireTypes, decodeCatchup, decodeEnvoyContextCommitAnswer, decodeEnvoyContextPartAnswer, decodeEnvoyContextRefusal, type EnvoyContextCommitAnswer, type EnvoyContextPartAnswer, type EnvoyContextRefusal, encodeCatchup, sessionServiceSubject } from "@legion/contracts/envoy-native";
 import type { Msg } from "@nats-io/nats-core";
 import type { NativePeriods } from "./clock";
 import { ContextChange } from "./context-change";

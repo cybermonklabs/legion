@@ -1,15 +1,4 @@
-import {
-  type CatchupRegisterResult,
-  decodeEnvoyNativePosition,
-  ENVOY_POSITION_PROTOCOL,
-  type EnvoyContextCommitAnswer,
-  type EnvoyNativePosition,
-  type EnvoyPositionOutcome,
-  encodeEnvoyNativePosition,
-  nativePositionDirectGetSubject,
-  nativePositionKeySubject,
-  sessionMailboxSubject,
-} from "@legion/contracts";
+import { type CatchupRegisterResult, decodeEnvoyNativePosition, ENVOY_POSITION_PROTOCOL, type EnvoyContextCommitAnswer, type EnvoyNativePosition, type EnvoyPositionOutcome, encodeEnvoyNativePosition, nativePositionDirectGetSubject, nativePositionKeySubject, sessionMailboxSubject } from "@legion/contracts/envoy-native";
 import type { NativeClock, NativePeriods } from "./clock";
 import type { ContextInbox } from "./inbox";
 import { readKvKey, writeKvKey } from "./kv-record";

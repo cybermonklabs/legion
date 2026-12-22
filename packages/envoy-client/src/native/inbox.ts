@@ -1,4 +1,4 @@
-import { sessionReplyPrefix } from "@legion/contracts";
+import { sessionReplyPrefix } from "@legion/contracts/envoy-native";
 import type { Msg, MsgHdrs, NatsConnection, Subscription } from "@nats-io/nats-core";
 import type { NativeClock } from "./clock";
 import { zeroCounts } from "./counts";

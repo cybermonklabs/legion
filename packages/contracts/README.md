@@ -23,25 +23,13 @@ Run each from this directory.
 
 Change the source and regenerate; never edit these by hand.
 
-<<<<<<< a91fd6e5a7acee5d22580fa28f24e6e1b84ef092
-- `scripts/gen-go.ts` writes, in `packages/envoy`, `listenerwire/envelope_generated.go` and
-  `listenerwire/native/envelope_generated.go` (independent envelopes and format-first decoders from
-  `schemas/envelope.schema.json`), `listenerwire/role_claim_generated.go` (a role claim's request
-  and answer, from `schemas/role-claim.schema.json`), `internal/contracts/generated.go` (the
-  aliases and shared constants),
-  `internal/contracts/dispatch_tool_*_generated.go` (one per `src/dispatch-tools.ts` tool)
-||||||| 2c843cd0ac79b744dff6d68f94af34223fb7e93f
-- `scripts/gen-go.ts` writes, in `packages/envoy`, `listenerwire/envelope_generated.go` and
-  `listenerwire/native/envelope_generated.go` (independent envelopes and format-first decoders from
-  `schemas/envelope.schema.json`), `internal/contracts/generated.go` (the aliases and shared constants),
-  `internal/contracts/dispatch_tool_*_generated.go` (one per `src/dispatch-tools.ts` tool)
-=======
 - `scripts/gen-go.ts` writes, in `packages/envoy`, `listenerwire/envelope_generated.go` (the
   envelope's types and format-first decoder, from `schemas/envelope.schema.json`),
   `listenerwire/native/envelope_generated.go` (only the schema's raw-field reading that
-  `StatedSender` uses), `internal/contracts/generated.go` (the aliases and shared constants),
+  `StatedSender` uses), `listenerwire/role_claim_generated.go` (a role claim's request and answer,
+  from `schemas/role-claim.schema.json`), `internal/contracts/generated.go` (the aliases and shared
+  constants),
   `internal/dispatch/toolspec/dispatch_tool_*_generated.go` (one per `src/dispatch-tools.ts` tool)
->>>>>>> 46ca9037265a3fb1cbaba03c7eb8cc18a52c332f
   and `dispatch_tools_head_generated.go` (the first tool; each entry links to its successor),
   `internal/dispatch/pmdoc/schema_generated.go` (from `schemas/block-schema.schema.json`),
   `internal/dispatch/text/dashboard-pages.json` (a copy of `src/dashboard-pages.json`, which the
