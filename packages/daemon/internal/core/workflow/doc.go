@@ -106,7 +106,13 @@
 //     person merged that work outside Legion's merge (PassedHeadOnMain), or it holds a witness
 //     (TakenMerge, a repository and a positive number). Every rule of merged work below reads that
 //     one fact; the take of a merge (take_merge) reads the selected pull request alone, never onMain
-//     or TakenMerge, since it takes that pull request's merge.
+//     or TakenMerge, since it takes that pull request's merge. WasOnMain says its work was on main by
+//     a fact that has fallen since: a write of its passed head at another head than the one
+//     PassedHeadOnMain was read at (a pass, the end of a hold as work on main) drops the fact and
+//     sets WasOnMain, which nothing clears (record.PlanTask.WasOnMain keeps it). Only the return
+//     rule reads it (neverReturns: on main, or WasOnMain): a move back of the task is refused
+//     (BACKWARD_REFUSED), and so is a failure that would return its work (both
+//     FAILED_INPUTS_ON_MAIN refusals of rule 3).
 //     Forward is Dispatch's answer, of the branch-ranked pull request's newest forward-merge observation, to
 //     whether only merges of main lead From one head To another (record.PullRequest.ForwardRead,
 //     the conflict worker's base_merges_only): Carries where they do, whatever each changes; From ""
@@ -587,10 +593,11 @@
 //     reviewer's run of T's place, given, a step place, T waits for attestation, row is of that
 //     place, not completed, and its Decision is changes_requested at the Head r.Commit, which is
 //     named.
-//     c. Current, two refusals come first, each 409 and unspent: FAILED_INPUTS_ON_MAIN where T's work
-//     is on main (onMain) and r would send T back (at testing or step a fail verdict; at reviewing a
-//     row that requested changes), whether or not Attests and whatever inputs it names: no step
-//     changes a task whose work is on main except to close it; and HANDOFF_NO_PULL_REQUEST where T
+//     c. Current, two refusals come first, each 409 and unspent: FAILED_INPUTS_ON_MAIN where no
+//     return takes T's work back (neverReturns: on main, or WasOnMain) and r would send T back (at
+//     testing or step a fail verdict; at reviewing a row that requested changes), whether or not
+//     Attests and whatever inputs it names: no step changes a task whose work is on main except to
+//     close it; and HANDOFF_NO_PULL_REQUEST where T
 //     stands at implementing and its own pull request can change no more and does not hold
 //     r.Commit: closed without merging, or merged, into any branch, at another Head; the words give
 //     the reason and, for a merge, name the merged head and the route that works: after a merge into
@@ -608,10 +615,10 @@
 //     FAILED_TASK_INVALID (a failed task is no distinct input), FAILED_TASKS_REQUIRED (a failure of
 //     several inputs names none), FAILED_TASKS_NEED_REJECTION (an approval whose report fails an
 //     input: failed holds, whether r.FailedTasks named it or a fail verdict implied it) and
-//     FAILED_INPUTS_ON_MAIN (r is no late review, failed names at least one task and every task it
-//     names is on main, a task that implements and is failed by its own tester or reviewer
-//     included, so no return can take that work back and the failure is main's; a late review is
-//     not refused);
+//     FAILED_INPUTS_ON_MAIN (r is no late review, failed names at least one task and no return
+//     takes back the work of any task it names (neverReturns), a task that implements and is failed
+//     by its own tester or reviewer included, so the failure is main's; a late review is not
+//     refused);
 //     then nothing is attested, and nothing more refused, where the step reads no input and does
 //     not implement, or where r is a late review; else ATTESTATION_WAITING (T's step waits),
 //     ATTESTATION_INPUT_RUNNING (an input has not passed at a recorded head),
@@ -868,7 +875,8 @@
 // Commit, and the tree does not linger, the event ends the hold: where T's work is on main (T on
 // main, or PullRequest merged to main), T moves on as a report's move does, carrying row's
 // report at the head on main, and its PassedHead is that head, PassedHeadOnMain kept only where that
-// head was already its PassedHead (the loader computes the fact at the passed head), and where
+// head was already its PassedHead (the loader computes the fact at the passed head; where it falls,
+// T keeps WasOnMain), and where
 // PullRequest merged to main, T keeps it as TakenMerge unless T holds one already, so T stays on
 // main; the held Commit staying in row and in the run's end for the close's unmerged heads (no
 // more work is asked of a merged task); else T, its Wait cleared and its Pass+1, enters its place

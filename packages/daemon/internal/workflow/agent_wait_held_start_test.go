@@ -31,11 +31,11 @@ const legacyWaitConversionStamp = 20261218200127
 // planTaskAttestations) or of an issue (record's issueColumns): 20261221042130_ended_unmerged,
 // 20261221042131_verifying_over, 20261221082259_fixed_task_branches, 20261221101726_plan_task_attests,
 // 20261221181800_carried_task_attestations, 20261222023602_start_fresh, 20261222043544_task_merger_debts,
-// 20261222060122_plan_needs_recorded, 20261222064132_task_started_base and
-// 20261222134103_released_for_declared_wait.
+// 20261222060122_plan_needs_recorded, 20261222064132_task_started_base,
+// 20261222134103_released_for_declared_wait and 20261222144901_task_was_on_main.
 var seedReadColumns = map[int]bool{20261221042130: true, 20261221042131: true, fixedTaskBranchesMigration: true,
 	20261221101726: true, 20261221181800: true, 20261222023602: true, 20261222043544: true, 20261222060122: true, 20261222064132: true,
-	20261222134103: true}
+	20261222134103: true, 20261222144901: true}
 
 // missingHeldStarts names each task of s, the state the workflow core's loader gave for key, that
 // runs and waits for its agent with no held start of its own: a waiter of that task at s's

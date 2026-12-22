@@ -642,7 +642,8 @@ func MarkRestingRoot(at int64, o workflow.RestingRoot) workflow.RestingRoot {
 }
 
 // PutTask writes t as the copy reads it. S5's task inputs (INFRA-3570) follow EndedUnmerged, which
-// MarkTask marks at at+29: DepartingPull (at+30), TakenMerge (at+31) and MergeNoticePhase (at+32).
+// MarkTask marks at at+29: DepartingPull (at+30), TakenMerge (at+31) and MergeNoticePhase (at+32);
+// WasOnMain (at+33) comes last.
 func PutTask(w *leancodec.Writer, t workflow.Task) {
 	w.String(t.ID)
 	leancodec.List(w, t.Line, PutLineStep)
@@ -679,6 +680,7 @@ func PutTask(w *leancodec.Writer, t workflow.Task) {
 	PutMergeEntryPull(w, t.DepartingPull)
 	PutPullRequestKey(w, t.TakenMerge)
 	w.String(string(t.MergeNoticePhase))
+	w.Bool(t.WasOnMain)
 }
 
 func GetTask(r *leancodec.Reader) workflow.Task {
@@ -700,6 +702,7 @@ func GetTask(r *leancodec.Reader) workflow.Task {
 	}
 	t.EndedUnmerged = r.Bool()
 	t.DepartingPull, t.TakenMerge, t.MergeNoticePhase = GetMergeEntryPull(r), GetPullRequestKey(r), workflow.Phase(r.String())
+	t.WasOnMain = r.Bool()
 	return t
 }
 
@@ -733,7 +736,8 @@ func MarkTask(at int64, t workflow.Task) workflow.Task {
 		EndedUnmerged:           leancodec.MarkBool(at+29, t.EndedUnmerged),
 		DepartingPull:           MarkMergeEntryPull(at+30, t.DepartingPull),
 		TakenMerge:              MarkPullRequestKey(at+31, t.TakenMerge),
-		MergeNoticePhase:        workflow.Phase(leancodec.MarkString(at+32, string(t.MergeNoticePhase)))}
+		MergeNoticePhase:        workflow.Phase(leancodec.MarkString(at+32, string(t.MergeNoticePhase))),
+		WasOnMain:               leancodec.MarkBool(at+33, t.WasOnMain)}
 }
 
 // PutMergeEntryPull writes the selection of a run (Task.DepartingPull): Known, Key, State and
