@@ -1,8 +1,8 @@
 //go:build e2e
 
 // The live proof's driver of a plan task's size, its estimate as a whole number of minutes, at the
-// size pull request's head: Dispatch reads it from block schema version 16 and creates it from 19,
-// this source's version; the plan document writes it as a base-10 integer (size="90"), and each API
+// size pull request's head: Dispatch reads it from block schema version 16 and creates it from 19.
+// The plan document writes it as a base-10 integer (size="90"), and each API
 // read of a typed block's attributes gives it as a JSON number. A build before 19 reads a size that
 // a version-16 build of the release before stored as its total minutes followed by one `m`
 // (size="90m") as that count, and a write sets, changes and keeps a size in that build's grammar
@@ -14,11 +14,10 @@
 //
 // Dispatch is three real executables the caller builds, run in turn over one disposable database:
 // the version-16 build of the release before (6cece6d2631c, sizeV16Env), which stores plans holding
-// a size in its unit form; the ordinary build, this source with only its embedded manifest's
-// version lowered to the one below size's creatable_since, the build before the raise, whose
-// migrations run forward over what that build stored; and the candidate writer, this source's own
-// build, before which this driver raises the disposable store's block types to its version, which
-// this source's migrations have already done. Once the ordinary build boots,
+// a size in its unit form; the ordinary build, this source with its manifest restricted to schema
+// 18, whose migrations run forward over what the older build stored; and the candidate writer,
+// this source with its manifest restricted to schema 19. Both install only what they can read
+// from the same migrated store. Once the ordinary build boots,
 // every read and write goes through this source's builds. The daemon's plan read of a version
 // (dispatch.HTTPClient.PlanDocument, versionBlockAnswer) reads each stored size too. The daemon is
 // the whole daemon, booted at the candidate writer over the owner-steps rig (ownerStepsRig), whose
@@ -185,9 +184,8 @@ func TestPlanTaskSizeLive(t *testing.T) {
 		ordinaryKeepsAnchoredSize(doc, conn, key, anchored)
 
 		if !d.stop() {
-			t.Fatal("stop the ordinary build before raising its disposable store")
+			t.Fatal("stop the ordinary build before starting the candidate")
 		}
-		raiseSizeStore(t, conn, size.CreatableSince)
 		d.binary = writer
 		d.start()
 		requireSizeSchema(doc, size.CreatableSince)
@@ -195,7 +193,7 @@ func TestPlanTaskSizeLive(t *testing.T) {
 		plan, sizes := candidateWritesSize(doc, conn, key, cli)
 
 		// The ordinary build reads every version the candidate stored, at its own version over the
-		// raised store. It cannot create size, so it writes each size it reads in the form a
+		// migrated store. It cannot create size, so it writes each size it reads in the form a
 		// version-16 build stored (sizeUnitForm), which every build reads, and every read gives the
 		// same JSON number.
 		if !d.stop() {

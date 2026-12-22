@@ -578,7 +578,9 @@ func newBootInfrastructure(t *testing.T, dir string, traffic *bootTraffic, diagn
 		t.Fatalf("setup: start Docker owner: %v", err)
 	}
 	t.Cleanup(func() {
-		if err := owner.close(); err != nil {
+		var err error
+		testwait.Returns(t, "the Docker reaper to exit after its removals", func() { err = owner.close() })
+		if err != nil {
 			t.Errorf("close Docker owner: %v", err)
 		}
 	})
