@@ -8,20 +8,19 @@
 # Boot 1 runs the older commit's own legion start as a separate process in the driver container,
 # under runtime: kubernetes with that commit's worker image and contract, on a store the driver
 # migrated with that commit's own store migrations (lib/stale-plugin-baseline.sh's
-# stale_plugin_migrations) and the HEAD migrations its seed needs (seedMigrations). Boot 2 runs
-# HEAD in-process over the same store, which its boot migrates the rest of, as an upgrade does,
-# configured with HEAD's image, and must keep the older
-# pod. The older claude-envoy's genuine initial ready is held until HEAD serves and then forwarded
-# unchanged; no ready is synthesized. The older image is the newest first-parent
-# ancestor of the head's merge base with origin/main whose
+# stale_plugin_migrations) and the HEAD migrations its seed needs (seedMigrations). Boot 2 runs HEAD
+# in-process over the same store, which its boot migrates the rest of, as an upgrade does,
+# configured with HEAD's image, and must keep the older pod. The older claude-envoy's genuine
+# initial ready is held until HEAD serves and then forwarded unchanged; no ready is synthesized. The
+# older image is the newest first-parent ancestor of the head's merge base with origin/main whose
 # ghcr.io/cybermonklabs/legion-worker:sha-<12 hex> the registry holds (main's commits do not all
 # publish one), read with an anonymous pull token, or, with --old-commit <rev>, exactly that
-# commit's image, which the registry must hold, of a commit whose tree does not hold the repair
-# yet (stale_plugin_before_repair). Each side's contract is what
-# scripts/daemon-contract.sh prints for its commit, the number a build of that tree speaks. The
-# preflight fails where the two are one, and the driver fails where the head's is not
-# the contract it speaks itself. The chosen commit, its image by digest, the head's and both
-# contracts go to images.txt in the evidence directory.
+# commit's image, which the registry must hold, of a commit of HEAD's history whose tree does not
+# hold the repair yet (stale_plugin_ancestor, stale_plugin_before_repair). Each side's contract is
+# what scripts/daemon-contract.sh prints for its commit, the number a build of that tree speaks. The
+# preflight fails where the two are one, and the driver fails where the head's is not the contract
+# it speaks itself. The chosen commit, its image by digest, the head's and both contracts go to
+# images.txt in the evidence directory.
 #
 # The driver stops boot 1 with its own legion stop and waits for its exit before boot 2. The pod
 # and its process stay. Each check is printed as `check <name>: pass <detail>` or
@@ -191,8 +190,8 @@ head_contract=$(bash "$root/scripts/daemon-contract.sh" "$head") || fail "script
 old='' old_image='' old_source="the newest first-parent ancestor of $base with an image"
 if [ -n "$old_commit" ]; then
   old=$(git -C "$root" rev-parse --verify --end-of-options "$old_commit^{commit}" 2>/dev/null) ||
-    fail "--old-commit '$old_commit' names no commit of HEAD's or main's history"
-  stale_plugin_before_repair "$root" "$old" ||
+    fail "--old-commit '$old_commit' names no commit of this repository"
+  { stale_plugin_before_repair "$root" "$old" && stale_plugin_ancestor "$root" "$old"; } ||
     fail "--old-commit $old is no older side for this control; see the baseline diagnostic above"
   old_image=$(kind_sandbox_worker_image "$old") ||
     fail "ghcr.io/cybermonklabs/legion-worker has no sha-${old:0:12} for --old-commit $old; run worker-image.yaml on a branch at it, or name a commit that has one"

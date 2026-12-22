@@ -2,10 +2,10 @@
 # Sourced by the stale-plugin proof, its controls and the no-install proof. No fetch, build or
 # process lifecycle here.
 # stale_plugin_baseline ROOT [OLD_REV] sets head_sha, old_sha, stamp and old_stamp on success.
-# An explicit OLD_REV is resolved exactly, and its tree must not hold the repair yet. Otherwise keep
-# a distinct, supported, lower-contract merge base only when it precedes the repair on main's
-# history held by HEAD; fall back to the first parent of that history's stale-plugin-drain
-# introduction. See docs/lib/stale-plugin-baseline.md.
+# An explicit OLD_REV is resolved exactly, its tree must not hold the repair yet, and HEAD's history
+# must hold it. Otherwise keep a distinct, supported, lower-contract merge base only when it
+# precedes the repair on main's history held by HEAD; fall back to the first parent of that
+# history's stale-plugin-drain introduction. See docs/lib/stale-plugin-baseline.md.
 
 # The daemon API contract entry the repair adds, matched by its slug, so a merge that gives it a
 # new id needs no change here and selects the same old side: a tree that holds one already has the
@@ -64,6 +64,25 @@ stale_plugin_before_repair() {
     stale_plugin_baseline_error "the old side $2 already holds the stale-plugin-drain contract entry ${repair_held//$'\n'/, }: name a commit from before the repair"
     return 1
   }
+}
+
+# stale_plugin_ancestor ROOT REV refuses REV, naming why, unless HEAD's history holds it: the fixed
+# side's boot migrates the old side's store as an upgrade does, so an old side HEAD did not grow
+# from would give it a store that HEAD's history never made.
+stale_plugin_ancestor() {
+  local status=0
+  git -C "$1" merge-base --is-ancestor "$2" HEAD || status=$?
+  case "$status" in
+    0) ;;
+    1)
+      stale_plugin_baseline_error "the old side $2 is not an ancestor of HEAD: name a commit of HEAD's history"
+      return 1
+      ;;
+    *)
+      stale_plugin_baseline_error "cannot read whether the old side $2 is an ancestor of HEAD"
+      return 1
+      ;;
+  esac
 }
 
 # stale_plugin_migrations ROOT REV DIR takes REV's store migrations directory into DIR, which it
@@ -226,5 +245,6 @@ stale_plugin_baseline() {
     stale_plugin_baseline_error "cannot read the contract stamp of the old side $baseline_old"
     return 1
   }
+  [ "$#" -ne 2 ] || stale_plugin_ancestor "$baseline_root" "$baseline_old" || return 1
   head_sha=$baseline_head old_sha=$baseline_old stamp=$baseline_stamp old_stamp=$baseline_old_stamp
 }

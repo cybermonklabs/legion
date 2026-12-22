@@ -22,7 +22,7 @@ The fixed side is `HEAD`.
 [`lib/stale-plugin-baseline.sh`](./lib/stale-plugin-baseline.md#libstale-plugin-baselinesh) keeps the merge base with `origin/main` only when it is distinct, speaks a supported lower numeric contract and precedes the repair.
 Otherwise it selects the first parent of the stale-plugin-drain entry's introduction on main's first-parent history held by `HEAD`.
 That boundary stays before the repair even after main adds other contract entries.
-`--old-commit <rev>` instead resolves exactly that revision; an invalid revision, `HEAD` itself, an equal contract, a contract below 48 or a commit that already holds the repair's contract entry is refused without substitution.
+`--old-commit <rev>` instead resolves exactly that revision; an invalid revision, `HEAD` itself, an equal contract, a contract below 48, a commit that already holds the repair's contract entry or one `HEAD`'s history does not hold is refused without substitution.
 The script first fetches the history of `HEAD` and of `main` with no blobs (`fetch_head_and_main` of [`lib/live-daemon-proof.sh`](./lib/live-daemon-proof.md#liblive-daemon-proofsh)), as [`owner-steps-client.sh`](./owner-steps-client.md#owner-steps-clientsh) does, since each side's stamp reads both.
 Before any build, the selector reads both numeric contracts with `scripts/daemon-contract.sh` and both stamps with `scripts/daemon-contract-order.sh --stamp`.
 Missing history, an unsuitable baseline or a failed contract or stamp read refuses the run.
@@ -42,7 +42,7 @@ A published release takes no fault overlay, so those flags make the main run alo
 Release-pair mode bypasses the history selector and retains the published-build preflight below.
 The optional failed-read build path starts empty and is set only when that build is made, so main-only and published-release runs probe no inherited failed-read executable.
 
-Before the old daemon boots, the driver migrates its store with the old side's own store migration files, taken from its commit by name with [`lib/stale-plugin-baseline.sh`](./lib/stale-plugin-baseline.md#libstale-plugin-baselinesh)'s `stale_plugin_migrations`, and then the few `HEAD` migrations its seed needs that change no table and that side lacks (`seedMigrations`, which the driver's output names): a release's commit is the one its `legion version` names, whose trees the script fetches with no blobs.
+Before the old daemon boots, the driver migrates its store with the old side's own store migration files, taken from its commit by name with [`lib/stale-plugin-baseline.sh`](./lib/stale-plugin-baseline.md#libstale-plugin-baselinesh)'s `stale_plugin_migrations`, and then the few `HEAD` migrations its seed needs that only create functions of `legion_` names no other `HEAD` migration creates, which the old daemon never calls, or add a column with a constant default and no constraint but not null that it never names, and that side lacks (`seedMigrations`, which the driver's output names): a release's commit is the one its `legion version` names, whose trees the script fetches with no blobs.
 `bindings.txt` names their count, the commit and the newest.
 The fixed side's boot applies each migration its build embeds that the store does not record, as an upgrade does, so every other `HEAD` migration the old side lacks, such as one that drops what the old daemon reads or one numbered below the old side's newest, never runs under the old daemon.
 

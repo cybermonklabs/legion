@@ -708,14 +708,14 @@ github_apps:
 	return path
 }
 
-// migrateAsTheOlderSide takes st through the store migrations of the older side, by name: the
-// files in dir, which the script took from that side's commit (stale_plugin_migrations,
+// migrateAsTheOlderSide takes st through the store migrations of the older side, by name: the files
+// in dir, which the script took from that side's commit (stale_plugin_migrations,
 // scripts/e2e/lib/stale-plugin-baseline.sh), and then the head's seedMigrations that side does not
-// hold, which the seed needs (olderSideStore). The older daemon then reads the schema its own
-// release made, and the fixed side's boot applies each migration its build embeds that the store
-// does not record, as a deployment's upgrade does: every other head migration the older side
-// lacks, such as one that drops a column the older daemon reads, never runs under it, whatever
-// its version.
+// hold, which the seed needs (olderSideStore). The older daemon then reads and writes the store as
+// it does the schema its own release made, and the fixed side's boot applies each migration its
+// build embeds that the store does not record, as a deployment's upgrade does: every other head
+// migration the older side lacks, such as one that drops a column the older daemon reads, never
+// runs under it, whatever its version.
 func migrateAsTheOlderSide(t *testing.T, st *store.Store, dir string) {
 	t.Helper()
 	older, err := migrations.Load(os.DirFS(dir))

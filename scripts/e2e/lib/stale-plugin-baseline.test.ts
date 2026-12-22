@@ -1,5 +1,12 @@
 import { beforeAll, expect } from "bun:test";
-import { copyFileSync, mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  copyFileSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { dirname, join } from "node:path";
 import { captureEnvironment } from "@legion/test-fixtures/environment";
 import { hostGate, hostTool } from "@legion/test-fixtures/host-tools";
@@ -278,7 +285,11 @@ test("an explicit old side that already holds the stale-plugin-drain entry refus
   repo.entry(later);
   repo.commit("newer contract");
   repo.main();
-  refused(repo, `already holds the stale-plugin-drain contract entry ${api}/contract_${repair}.go`, repo.introduction);
+  refused(
+    repo,
+    `already holds the stale-plugin-drain contract entry ${api}/contract_${repair}.go`,
+    repo.introduction
+  );
 });
 
 test("the stale-plugin-drain entry is found by its slug, whatever its id", () => {
@@ -296,7 +307,11 @@ test("the stale-plugin-drain entry is found by its slug, whatever its id", () =>
   repo.commit("repair reaches main under a later id");
   repo.main();
   repo.selected(boundary);
-  refused(repo, `already holds the stale-plugin-drain contract entry ${api}/contract_${firstEntry}.go`, firstId);
+  refused(
+    repo,
+    `already holds the stale-plugin-drain contract entry ${api}/contract_${firstEntry}.go`,
+    firstId
+  );
 });
 
 test("a head with two stale-plugin-drain entries refuses, naming both", () => {
@@ -324,7 +339,10 @@ test("the old side's migrations are its own tree's files by name, not a later co
   expect(repo.migrations(older)).toEqual({
     code: 0,
     err: "",
-    files: { "0001_init.up.sql": "select 1;\n", "20261221215139_step_pull_request.up.sql": "select 1;\n" },
+    files: {
+      "0001_init.up.sql": "select 1;\n",
+      "20261221215139_step_pull_request.up.sql": "select 1;\n",
+    },
   });
   expect(Object.keys(repo.migrations(newer).files)).toEqual([
     "0001_init.up.sql",
@@ -363,6 +381,16 @@ test("explicit HEAD, equal-contract and invalid inputs refuse instead of falling
     expect(result.stdout.toString()).toBe("");
     expect(result.stderr.toString()).toContain("usage:");
   }
+});
+
+test("an explicit old side that HEAD's history does not hold refuses", () => {
+  const repo = repairedMain();
+  repo.git("checkout", "-q", "-b", "side", repo.initial);
+  repo.write("side.txt", "a commit HEAD never grew from\n");
+  const side = repo.commit("a pre-repair commit off HEAD's history");
+  repo.git("checkout", "-q", "main");
+  refused(repo, `the old side ${side} is not an ancestor of HEAD`, side);
+  repo.selected(repo.boundary, repo.boundary);
 });
 
 test("a head with no stale-plugin-drain entry refuses instead of falling back", () => {

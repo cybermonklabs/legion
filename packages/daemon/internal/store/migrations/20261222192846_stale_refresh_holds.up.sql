@@ -29,9 +29,7 @@ create table stale_refresh_holds (
 
 -- A hold is state of its claim's tree, so the write fence (20261222035058_tree_fence) holds the
 -- table by its claim, as it holds claim_capabilities.
-drop trigger if exists stale_refresh_holds_tree_fence on stale_refresh_holds;
 create trigger stale_refresh_holds_tree_fence after insert or update or delete on stale_refresh_holds
     for each row execute function legion_tree_fence('claim', 'claim_token');
-drop trigger if exists stale_refresh_holds_truncate_fence on stale_refresh_holds;
 create trigger stale_refresh_holds_truncate_fence before truncate on stale_refresh_holds
     for each statement execute function legion_tree_fence();

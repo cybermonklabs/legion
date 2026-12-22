@@ -402,10 +402,12 @@ fi
 begin old-migrations
 # The driver migrates its store with the old side's own store migrations, taken from the old side's
 # commit (lib/stale-plugin-baseline.sh's stale_plugin_migrations), and the few the driver's seed
-# needs that change no table (seedMigrations), so the old daemon reads the schema its own release
-# made; the fixed side's boot applies the migrations its build embeds that the store lacks, as an
-# upgrade does. A release's commit is the one its `legion version` names; a run on releases fetched
-# no history, so that commit's trees come first.
+# needs that only create functions of legion_ names no other HEAD migration creates, which the old
+# daemon never calls, or add a column with a constant default and no constraint but not null that it
+# never names (seedMigrations), so the old daemon reads and writes the store as it does the schema
+# its own release made; the fixed side's boot applies the migrations its build embeds that the store
+# lacks, as an upgrade does. A release's commit is the one its `legion version` names; a run on
+# releases fetched no history, so that commit's trees come first.
 old_rev=${old_sha:-}
 if [ "$releases" = true ]; then
   old_version=$("$old_legion" version) || fail "$old_release's legion version failed"

@@ -2253,34 +2253,34 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
         ],
       },
       {
-        why: "stale-plugin-background.sh's fetch_release reads the two plugin versions from legion version's second line (:293-296), passes them to npm pack/view and checks the tarball's integrity (:298-303). integrity_of's $1 is a tarball path (:308-315). install_tarball receives old/new, the packed plugin's tarball and its unpack directory (:454-457), reads name/version from package.json (:435-436), then installs and checks the profile's enabled name/version and resolved path (:437-448). The old/fixed plugin paths come from pack_from (:340, :366) or the verified release tarballs (:396, :398). The reader reads a function's arguments by their positions and approximates command output by input words, so the two version captures reach the tarballs, their digests, the manifest's name and version and the installed path; install_tarball's profile and unpack directory, which no call takes from them, carry neither. These complete findings concern package metadata and file operands, not secret-named settings.",
+        why: "stale-plugin-background.sh's fetch_release reads the two plugin versions from legion version's second line (:293-296), passes them to npm pack/view and checks the tarball's integrity (:298-303). integrity_of's $1 is a tarball path (:308-315). install_tarball receives old/new, the packed plugin's tarball and its unpack directory (:456-459), reads name/version from package.json (:437-438), then installs and checks the profile's enabled name/version and resolved path (:439-450). The old/fixed plugin paths come from pack_from (:340, :366) or the verified release tarballs (:396, :398). The reader reads a function's arguments by their positions and approximates command output by input words, so the two version captures reach the tarballs, their digests, the manifest's name and version and the installed path; install_tarball's profile and unpack directory, which no call takes from them, carry neither. These complete findings concern package metadata and file operands, not secret-named settings.",
         refused: [
-          'scripts/e2e/stale-plugin-background.sh:445: "$(realpath -m -- \\"$installed\\")": a substitution whose words come at run time, from "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"',
+          'scripts/e2e/stale-plugin-background.sh:447: "$(realpath -m -- \\"$installed\\")": a substitution whose words come at run time, from "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"',
           'scripts/e2e/stale-plugin-background.sh:310: "$1": an array whose words come at run time, from "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"',
-          'scripts/e2e/stale-plugin-background.sh:456: "$fixed_envoy": an array whose words come at run time, from "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"',
-          'scripts/e2e/stale-plugin-background.sh:457: "$fixed_plugin": an array whose words come at run time, from "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"',
+          'scripts/e2e/stale-plugin-background.sh:458: "$fixed_envoy": an array whose words come at run time, from "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"',
+          'scripts/e2e/stale-plugin-background.sh:459: "$fixed_plugin": an array whose words come at run time, from "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"',
           'scripts/e2e/stale-plugin-background.sh:303: "$got": an array whose words come at run time, from "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"',
-          ...[445, 446].map(
+          ...[447, 448].map(
             (line) =>
               "scripts/e2e/stale-plugin-background.sh:" +
               line +
               ': "$installed": an array whose words come at run time, from "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"'
           ),
-          ...[442, 443, 444, 446, 448].map(
+          ...[444, 445, 446, 448, 450].map(
             (line) =>
               "scripts/e2e/stale-plugin-background.sh:" +
               line +
               ': "$name": an array whose words come at run time, from "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"'
           ),
-          'scripts/e2e/stale-plugin-background.sh:454: "$old_envoy": an array whose words come at run time, from "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"',
-          'scripts/e2e/stale-plugin-background.sh:455: "$old_plugin": an array whose words come at run time, from "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"',
-          ...[302, 435, 438, 447].map(
+          'scripts/e2e/stale-plugin-background.sh:456: "$old_envoy": an array whose words come at run time, from "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"',
+          'scripts/e2e/stale-plugin-background.sh:457: "$old_plugin": an array whose words come at run time, from "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"',
+          ...[302, 437, 440, 449].map(
             (line) =>
               "scripts/e2e/stale-plugin-background.sh:" +
               line +
               ': "$tarball": an array whose words come at run time, from "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"'
           ),
-          ...[300, 301, 303, 442, 443, 448].map(
+          ...[300, 301, 303, 444, 445, 450].map(
             (line) =>
               "scripts/e2e/stale-plugin-background.sh:" +
               line +

@@ -53,13 +53,16 @@ With `OLD_REV`, the helper resolves exactly that revision and never substitutes 
 It refuses a revision that names no commit, `HEAD` itself, a contract below 48 or the same numeric contract as `HEAD`.
 Unlike default selection, the explicit path does not require a lower numeric contract or impose the default's boundary.
 Once the revision resolves and is not `HEAD`, it refuses one whose tree already holds a stale-plugin-drain entry, under any id (`stale_plugin_before_repair`), since the unfixed tree and the old plugin client both stand for code from before the repair.
-Both stamp reads still must succeed.
+Both stamp reads still must succeed, and then it refuses a revision that `HEAD`'s history does not hold (`stale_plugin_ancestor`): the fixed side's boot migrates the old side's store as an upgrade does, so an old side `HEAD` did not grow from would give it a store that `HEAD`'s history never made.
 
 ```sh
 stale_plugin_before_repair ROOT REV
+stale_plugin_ancestor ROOT REV
 ```
 
-returns 1, writing the same prefixed reason and naming each entry it found, where `REV`'s tree holds a stale-plugin-drain entry under any id or Git cannot read whether it does; `stale-plugin-no-install-kind.sh` refuses its own `--old-commit` with it.
+The first returns 1, writing the same prefixed reason and naming each entry it found, where `REV`'s tree holds a stale-plugin-drain entry under any id or Git cannot read whether it does.
+The second returns 1, writing the same prefixed reason, where `REV` is not an ancestor of `HEAD` or Git cannot read whether it is.
+`stale-plugin-no-install-kind.sh` refuses its own `--old-commit` with both.
 
 Published release-pair mode calls no selector.
 It retains the release downloads, integrity checks, main-only run and published-build preflight of [`stale-plugin-background.sh`](../stale-plugin-background.md#stale-plugin-backgroundsh), and calls `stale_plugin_migrations` alone, on the commit the old release's `legion version` names.
@@ -71,7 +74,7 @@ stale_plugin_migrations ROOT REV DIR
 ```
 
 takes `REV`'s `packages/daemon/internal/store/migrations` directory into `DIR`, which it makes, with `git archive`, so the partial clone fetches the blobs it lacks.
-Those files, by name, are the migrations a daemon built from `REV` applies at its boot, and the drivers apply them before that daemon boots, with the few `HEAD` migrations their seed needs that change no table (`seedMigrations`, `internal/daemon/older_side_store_test.go`).
+Those files, by name, are the migrations a daemon built from `REV` applies at its boot, and the drivers apply them before that daemon boots, with the few `HEAD` migrations their seed needs that only create functions of `legion_` names no other `HEAD` migration creates, which the old daemon never calls, or add a column with a constant default and no constraint but not null that it never names (`seedMigrations`, `internal/daemon/older_side_store_test.go`).
 A migration's version names when it was written, not when it merged, so `HEAD` can hold one numbered below `REV`'s newest that `REV`'s tree lacks; the fixed side's boot applies each migration its build embeds that the store does not record.
 It returns 1, naming why, where `REV`'s tree holds no store migration or the archive fails.
 
@@ -80,5 +83,5 @@ It returns 1, naming why, where `REV`'s tree holds no store migration or the arc
 `scripts/e2e/lib/stale-plugin-baseline.test.ts` sources the real helper in scratch Git repositories and runs copies of the actual numeric-contract and stamp scripts.
 Its children use `@legion/test-fixtures`' isolated home, real Git binary and PATH of host programs, without the caller's Git configuration or live workspace environment.
 The cases assert the selected commit, its unrepaired fixture content and the actual stamps, not selector source text.
-They cover main's head, same-contract PRs, retained pre-repair merge bases, later contracts, a two-parent main introduction, numeric fixture counts, exact overrides, an explicit old side that already holds the repair, `HEAD`'s entry under another id than main's or the old side's, a `HEAD` with no entry or with two, the store migrations of a commit against a later one that adds one numbered below its newest, and named failure boundaries.
+They cover main's head, same-contract PRs, retained pre-repair merge bases, later contracts, a two-parent main introduction, numeric fixture counts, exact overrides, an explicit old side that already holds the repair or that `HEAD`'s history does not hold, `HEAD`'s entry under another id than main's or the old side's, a `HEAD` with no entry or with two, the store migrations of a commit against a later one that adds one numbered below its newest, and named failure boundaries.
 No fixture builds a daemon or starts a live proof.
