@@ -69,39 +69,64 @@ test("Unfurl trims terminal punctuation before resolving a GitHub reference", as
   }
 });
 
-test("a failed GitHub pull-request preview leaves the authored link as the only fallback", async () => {
-  const href = "https://github.com/acme/widgets/pull/42";
-  const answer = Promise.withResolvers<Response>();
-  const githubRest = spyOn(api, "githubRest").mockReturnValue(answer.promise);
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const view = render(
-    <QueryClientProvider client={client}>
-      <MarkdownBody markdown={href} taskComments={WHOLE_TEXT} />
-    </QueryClientProvider>
-  );
-  try {
-    const bodyLink = await waitFor(() => {
-      const link = view.container.querySelector(".dispatch-markdown a");
-      if (link === null) throw new Error("the body has not drawn its link");
-      return link;
-    });
-    await waitFor(() => expect(githubRest).toHaveBeenCalledWith("/repos/acme/widgets/issues/42"));
-    await act(async () => answer.reject(new ApiError(401, { code: "UNAUTHORIZED" })));
-    await waitFor(() => {
-      expect(client.getQueryState(["github", "/repos/acme/widgets/issues/42"])?.status).toBe(
-        "error"
-      );
-      const links = within(view.container).getAllByRole("link");
-      expect(links).toHaveLength(1);
-      expect(links[0] === bodyLink).toBe(true);
-    });
-    expect(bodyLink).toHaveAttribute("href", href);
-  } finally {
-    view.unmount();
-    client.clear();
-    githubRest.mockRestore();
+test.each(["authored link", "indented code", "literal fallback"] as const)(
+  "a failed GitHub pull-request preview leaves one link when the body paints %s",
+  async (paint) => {
+    const href = "https://github.com/acme/widgets/pull/42";
+    const answer = Promise.withResolvers<Response>();
+    const githubRest = spyOn(api, "githubRest").mockReturnValue(answer.promise);
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const view = render(
+      <QueryClientProvider client={client}>
+        <MarkdownBody
+          markdown={paint === "indented code" ? `    ${href}` : href}
+          taskComments={WHOLE_TEXT}
+          tree={paint === "literal fallback" ? { type: "unknown_node" } : undefined}
+        />
+      </QueryClientProvider>
+    );
+    try {
+      const body = await waitFor(() => {
+        const body = view.container.querySelector(".dispatch-markdown");
+        if (body?.textContent?.trim() !== href) throw new Error("the body has not painted");
+        if (paint === "literal fallback") {
+          expect(body).toHaveAttribute("data-markdown-fallback", "true");
+          expect(body.querySelector("a")).toBeNull();
+        } else {
+          expect(body.querySelector(paint === "authored link" ? "a" : "pre code")).not.toBeNull();
+        }
+        return body;
+      });
+      await waitFor(() => expect(githubRest).toHaveBeenCalledWith("/repos/acme/widgets/issues/42"));
+      await act(async () => answer.reject(new ApiError(401, { code: "UNAUTHORIZED" })));
+      await waitFor(() => {
+        expect(client.getQueryState(["github", "/repos/acme/widgets/issues/42"])?.status).toBe(
+          "error"
+        );
+        const links = within(view.container).queryAllByRole("link");
+        expect(links).toHaveLength(1);
+        expect(links[0]).toHaveAttribute("href", href);
+        expect(body.contains(links[0])).toBe(paint === "authored link");
+      });
+      if (paint === "literal fallback") {
+        view.rerender(
+          <QueryClientProvider client={client}>
+            <MarkdownBody markdown={href} taskComments={WHOLE_TEXT} />
+          </QueryClientProvider>
+        );
+        await waitFor(() => {
+          const links = within(view.container).getAllByRole("link");
+          expect(links).toHaveLength(1);
+          expect(body.contains(links[0])).toBe(true);
+        });
+      }
+    } finally {
+      view.unmount();
+      client.clear();
+      githubRest.mockRestore();
+    }
   }
-});
+);
 
 test("a GitHub line-snippet failure leaves the authored link as the only fallback", async () => {
   const href = "https://github.com/acme/widgets/blob/main/file.ts#L4-L6";

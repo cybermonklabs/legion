@@ -617,7 +617,7 @@ function PaintedBody({
       {references !== undefined && hostLinksReferences(host) && referenceText === markdown ? (
         <UnfurlRead
           body={referenceText}
-          bodyHasLink
+          bodyRoot={blockRoot}
           reading={references.reading}
           surface="body-reference-cards"
           written={references.written}
