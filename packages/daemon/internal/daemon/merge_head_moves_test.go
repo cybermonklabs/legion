@@ -138,7 +138,9 @@ func TestRealGitHeadMovesAtAnOpenMerge(t *testing.T) {
 			case "":
 				if tc.rewrite {
 					parents = []string{r.lasts["a"]}
-					head = rewriteMergeHead(r, merge, old, parents)
+					r.inPod(merge.dir, "commit", "--amend", "-m", "Rewrite the same work")
+					head = r.inPod(merge.dir, "rev-parse", "HEAD")
+					pushReplacement(r, merge, old, head)
 					break
 				}
 				head = r.repo.Commit(t, merge.branch, map[string]string{"ordinary.txt": "new work\n"}, "New work after acceptance")
@@ -171,6 +173,13 @@ func TestRealGitHeadMovesAtAnOpenMerge(t *testing.T) {
 			}
 			if tc.rewrite && (r.ancestor(old, head) || !r.ancestor(r.lasts["a"], head)) {
 				t.Fatalf("rewrite must discard %s but keep prerequisite %s: got %s", old, r.lasts["a"], head)
+			}
+			if tc.rewrite && tc.incoming == "" {
+				before := r.git.Run(r.repo.Dir(), "git", "rev-parse", old+"^{tree}")
+				after := r.git.Run(r.repo.Dir(), "git", "rev-parse", head+"^{tree}")
+				if before != after {
+					t.Fatalf("force-push changed the tree: %s to %s", before, after)
+				}
 			}
 			payload, err := json.Marshal(map[string]string{
 				"kind": "pr", "action": "synchronize", "repo": liveRepo, "number": strconv.Itoa(number),
@@ -312,18 +321,6 @@ func mergeHeadPull(t *testing.T, r *tasksRig, number int) *record.PullRequest {
 		t.Fatalf("read pull request #%d: %v, %v", number, pr, err)
 	}
 	return pr
-}
-
-func rewriteMergeHead(r *tasksRig, step taskStep, old string, parents []string) string {
-	r.inPod(step.dir, "fetch", "--quiet", "origin")
-	tree := r.inPod(step.dir, "rev-parse", old+"^{tree}")
-	args := []string{"commit-tree", tree, "-m", "Rewrite the same work"}
-	for _, parent := range parents {
-		args = append(args, "-p", parent)
-	}
-	head := r.inPod(step.dir, args...)
-	pushReplacement(r, step, old, head)
-	return head
 }
 
 func pushReplacement(r *tasksRig, step taskStep, old, head string) {
