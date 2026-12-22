@@ -25,7 +25,7 @@
 -- this upgrade.
 --
 -- A migration of its own, because it is the only statement of the pair whose cost grows with
--- the deployment and a migration is one transaction. Run beside the column it would have held
+-- the deployment and each of the pair is one transaction. Run beside the column it would have held
 -- the three tables' ACCESS EXCLUSIVE - taken by that migration's first ALTER and held to its
 -- commit - for its whole read and update: measured at 8.5 s on 511,595 comment state rows with
 -- every row marked, which is 8.5 s in which no comment, message or ask can be added or have its
@@ -55,9 +55,10 @@
 -- itself (INFRA-988), and so wrote each of those rows again. The arm reads a marker only as set
 -- or not set (`windows_owed_at is not null`), so that second write changed nothing the arm
 -- reads; the guard spares those rows the write. The rows it does mark carry null and are new
--- work owed rather than a rewrite. Its
--- own lock waits are bounded as every migration's are (pgmigrate.LockTimeout): a writer holding
--- a state row it wants for longer than that fails that attempt, which the runner then makes again.
+-- work owed rather than a rewrite. Its own lock waits are bounded as every transactional
+-- migration's are (pgmigrate.LockTimeout): a writer holding a state row it wants for longer than
+-- that fails that attempt, and the runner tries again while the run's retry budget lasts
+-- (pgmigrate.RetryLockTimeouts).
 -- replaces: 20261107203841_item_block_state_windows_owed_backfill.up.sql sha256:54ad9f94d96bc0788f44b6ea446c52778324510a2cf3123982f84de9dc79fe65
 -- replaces: 20261107203841_item_block_state_windows_owed_backfill.up.sql sha256:ac2db83844209bd7604ef8693a60cb1c0466110ad3e4645918e8d942942b4ea0
 -- replaces: 20261107203841_item_block_state_windows_owed_backfill.up.sql sha256:115a240dad4bb22037d6244939f51e044bd11ea1170d674bc5160bdebb7ba29a

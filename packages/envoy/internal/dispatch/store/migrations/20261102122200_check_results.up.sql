@@ -61,7 +61,11 @@
 -- `check_results_check` serves the read of one Verification document's results that the
 -- Verification tab draws (GET /api/v1/issues/{key}/results), by check_artifact_id and ordered by
 -- check and then newest first (api/results_rows.go loadCheckResults). `check_results_issue` is
--- keyed on issue_key, and no read in the code selects results by issue_key or by check_issue_key.
+-- keyed on issue_key. No read looks up one issue's results by issue_key or by check_issue_key, so
+-- the body's comment "for the issue's own reads", above the statement that creates that index,
+-- names reads the code does not make. The deploy fan-out (delivery/deploy_fan_out.go
+-- liveCheckIssues) reads both columns of unretracted results whose check_subject is production or
+-- graph, and joins them to the open issues after its cursor.
 create table check_results (
     id uuid primary key default gen_random_uuid(),
     issue_key text not null references issues (key) on delete cascade,

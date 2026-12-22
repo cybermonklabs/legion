@@ -25,7 +25,7 @@
 -- Until one of those, its stale windows would outlive this upgrade.
 --
 -- A migration of its own, because it is the only statement of the pair whose cost grows with
--- the deployment and a migration is one transaction. Run beside the column it would hold
+-- the deployment and each of the pair is one transaction. Run beside the column it would hold
 -- document_block_versions' ACCESS EXCLUSIVE - taken by that migration's ALTER and held to its
 -- commit - for its whole read and update. Every version write that carries markdown upserts
 -- into that table through 0122's trigger, so no such version could be written until that
@@ -50,8 +50,9 @@
 -- The arm reads a marker only as set or not set (`windows_owed_at is not null`), so a second
 -- write of a marked row would change nothing the arm reads; the guard spares those rows the
 -- write. The rows it does mark carry null and are new work owed rather than a rewrite. Its own
--- lock waits are bounded as every migration's are (pgmigrate.LockTimeout): a writer holding a
--- row it wants for longer than that fails that attempt, which the runner then makes again.
+-- lock waits are bounded as every transactional migration's are (pgmigrate.LockTimeout): a
+-- writer holding a row it wants for longer than that fails that attempt, and the runner tries
+-- again while the run's retry budget lasts (pgmigrate.RetryLockTimeouts).
 -- replaces: 20261108070100_document_block_versions_windows_owed_backfill.up.sql sha256:9062e77a827597bfd645104bd9d3794823936c75360786cf31adc6344d7b280d
 -- replaces: 20261108070100_document_block_versions_windows_owed_backfill.up.sql sha256:3b1f906e361542bd1db0b1e69d3d5e71c8d9d2db4430301a9ef4c9b02300b991
 -- replaces: 20261108070100_document_block_versions_windows_owed_backfill.up.sql sha256:f8b6f30abb95c0150117558b4be77e157894f4b3b56c5c13dcc1675ef919077b

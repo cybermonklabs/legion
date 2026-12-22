@@ -37,11 +37,12 @@
 -- as when those conditions no longer imply its predicate: a status added to that list needs a new
 -- index whose predicate holds the new list.
 --
--- An issue enters the index and leaves it as its status or its close changes, and its entry is
--- written again when it moves to another project while in flight. An event append's update of
--- issues (events.Broker.QueueAppend) sets last_seq, last_event_at, last_event_at_seq and
--- updated_at, and none of them is key, project_key or a column the predicate reads, so an append
--- that Postgres writes as a heap-only tuple stays one.
+-- An issue enters the index and leaves it as its status or its close changes. The project_key an
+-- entry holds does not change, since nothing moves an issue to another project
+-- (api/project_scope.go; the searchlabel analyzer, internal/lint/searchlabel, reports a statement
+-- that would). An event append's update of issues (events.Broker.QueueAppend) sets last_seq,
+-- last_event_at, last_event_at_seq and updated_at, and none of them is key, project_key or a
+-- column the predicate reads, so an append that Postgres writes as a heap-only tuple stays one.
 --
 -- It is built `concurrently`, outside the runner's transaction, because issues is the table every
 -- issue write, claim, route and status change writes: a plain build holds SHARE on it for one read

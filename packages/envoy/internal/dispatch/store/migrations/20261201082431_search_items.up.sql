@@ -2,12 +2,12 @@
 -- (api/search.go, buildSearchKeywordLegs and searchDocumentKeywordLegIn), and the one row that
 -- records how far the fill of them has got.
 --
--- A later release ranks every kind of item with one bm25 index over one table, and that index has
--- to be built on the filled table: built before the fill it was 4,101 MB on the copy of
--- production, against 470 MB built after it. So this release ships the table, the worker that
--- keeps it current (20261201082432's queue, store.DrainSearchItemsQueue) and the fill
--- (store.FillSearchItems), and nothing that reads them. That later release adds the indexes and
--- the statement that reads the table.
+-- A later release was to rank every kind of item with one bm25 index over one table, and that
+-- index had to be built on the filled table: built before the fill it was 4,101 MB on the copy of
+-- production, against 470 MB built after it. So the release with this migration shipped the table,
+-- the worker that keeps it current (20261201082432's queue, store.DrainSearchItemsQueue) and the
+-- fill (store.FillSearchItems), and nothing that read them. The read came later: a search of the
+-- present ranks its keyword half by BM25 over search_items (api/search_bm25.go).
 --
 -- search_items. One row per item, keyed by its kind and the id today's arm answers for it: an
 -- issue's key, and the uuid of a document's artifact, a comment, an ask or a message, as text.
@@ -41,7 +41,8 @@
 -- which stay the source of truth: an item's delete must not wait for, or be refused by, the row
 -- the worker deletes after it. No index but the primary key, which the upsert that the worker and
 -- the fill write through (`on conflict (kind, id)`) needs; the fill's keyset walks each source
--- table's own primary key. A later release builds its indexes on the filled table.
+-- table's own primary key. The indexes a search reads came later: store.BuildSearchIndexes builds
+-- them after the migrations (store/search_indexes.go).
 --
 -- search_items_fill. One row, in the shape of embeddings_project_key_backfill (20261109120100)
 -- with completed_at added: the kind the fill is walking and the last id it wrote of that kind,
@@ -54,13 +55,14 @@
 -- A database that holds no searchable item has nothing to fill, so this migration records the
 -- fill done itself, and a new database - CI's, testpg's, an issue pod's - reads complete before
 -- any server boots. Each `exists` below is one kind's source, as the fill reads it
--- (store/search_items.go, searchItemSources), and stops at the first row it finds. The document
--- arm's join to artifact_versions is left out: the document_search row is written from that very
--- version inside the version's write (20261101182454), and artifact_versions is the 5.2 GiB table
--- no migration should plan a read of. A database whose only document had lost its version would
--- read not done, and the fill would walk it, find nothing and record itself done: the cost of a
--- wrong answer here is one short pass, where a wrong done would leave items out of the table for
--- good.
+-- (store/search_items.go, searchItemSources), and stops at the first row it finds. The fill's
+-- document source joins artifact_versions; the document `exists` leaves that join out, because the
+-- document_search row is written from the version it names, inside that version's write
+-- (20261101182454), and artifact_versions, measured at 5.2 GiB, is a table no migration should
+-- plan a read of. Today's document keyword arm has no such join either (api/search.go,
+-- searchDocumentKeywordLegIn). A database whose only document had lost its version would read not
+-- done, and the fill would walk it, find nothing and record itself done: the cost of a wrong
+-- answer here is one short pass, where a wrong done would leave items out of the table for good.
 --
 -- This migration creates two tables and inserts one row. It locks no existing table above ACCESS
 -- SHARE and commits in milliseconds. Each `exists` stops at its first match: the issue, comment
