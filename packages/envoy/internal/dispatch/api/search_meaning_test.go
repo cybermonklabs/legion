@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -13,6 +14,7 @@ import (
 	"net/url"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1775,181 +1777,522 @@ func TestTheFillsProgressReadLeavesNoSavepointOpen(t *testing.T) {
 	}
 }
 
-// A statement that ends the progress read's savepoint and fails hands its error to the read's
-// caller, and the caller reads it as the bound ending a search statement. The bound can end the
-// ROLLBACK TO or the RELEASE as it ends any statement of the transaction, and either leaves the
-// transaction aborted: a read that answered over it, false or the done it read, would send the
-// caller on to a meaning statement that fails with SQLSTATE 25P02, which no caller reads as the
-// bound (embeddingProjectKeysFilled).
+// TestEachStatementOfASearchTransactionAnswersItsBound holds the statement contract
+// (searchEndedUnder), a row for each of its rows. Each row ends exactly one statement of a
+// search's transaction and asserts what the search answers for it: whether that is a timeout
+// (errSearchTimedOut), the bound its 503 SEARCH_TIMEOUT names (statementBound where the error
+// carries none of its own, as searchAnswer reads it), whether the search's one deadline is spent,
+// whether a meaning search goes on to its keyword fallback (meaningTimeoutFallsBack), and, where
+// the progress read's savepoint has ended, that the transaction is usable.
 //
-// Each row answers one statement of the end with the bound's error (boundEndsOneStatementTx):
-// the list of ROLLBACK TO and RELEASE that a transaction of the present sends, or one of the two
-// that a transaction at a cut sends alone. The stand-in wraps the cut transaction itself, so it
-// is the cut's own refusal of the list (asof.Bind) that sends the end down its two statements.
-// The fill is recorded done, so a read whose end's error was lost answers true.
+// No row ends a statement with a bound shorter than production's, so no row waits on the wall
+// clock or on load:
+//   - the stand-in (boundEndsOneStatementTx) answers a `set`, the savepoint, the lock bound's set
+//     or a statement that ends the savepoint with the bound's 57014, unsent;
+//   - the stand-in sends, in place of the progress read, a statement that cancels its own backend
+//     (progressReadCancellingItself), so Postgres raises a real 57014 on that one statement
+//     inside the savepoint, and the row requires the read itself to have got that 57014;
+//   - the meaning and the keyword statement wait on a table the row locks, which nothing else
+//     the search runs reads, and the row cancels their backend once it is queued behind that lock;
+//   - the begin runs on a context the search's own deadline has already ended, so pgx sends none.
 //
-// The last row holds the read behind a lock too, so the read fails with 55P03 before its end
-// fails. The read hands back both errors, and the search classifies them as its bound ending the
-// statement (searchFailed): the 55P03 the read met first must not turn the search's timeout into
-// a failure.
-func TestAFailedEndOfTheProgressReadsSavepointReachesTheSearchAsItsBound(t *testing.T) {
+// A statement no test can end for real, such as a begin an operator's cancel ends while the
+// search's deadline has not passed, is the labelling function's own row with that input. The fill
+// is recorded done, so a progress read that went on answers true.
+//
+// The fallback's row and the rows of the two choices that read how much time is left are at the
+// end.
+func TestEachStatementOfASearchTransactionAnswersItsBound(t *testing.T) {
 	t.Parallel()
-	_, database, deps := newTestServer(t, testServerOptions{})
+	_, database, deps := newTestServer(t, testServerOptions{embedder: &fakeEmbedder{vectors: map[string][]float32{}}})
 	served := directServer(deps)
 	present := testwait.Context(t)
 	cut := databaseCut(t, database)
 	atCut := asof.WithCut(present, cut)
-	list := embeddingProjectKeysFilledUndo + "; " + embeddingProjectKeysFilledRelease
 	recordEmbeddingProjectKeyFill(t, database, true)
-	for _, row := range []struct {
-		name     string
-		ctx      context.Context
-		versions *store.TextVersions
-		ended    string
-		refused  []string
-		locked   bool
-	}{
-		{"a present transaction whose list of ROLLBACK TO and RELEASE the bound ends", present, nil, list, nil, false},
-		{"a cut transaction whose ROLLBACK TO the bound ends", atCut, &store.TextVersions{Cut: cut.Time()}, embeddingProjectKeysFilledUndo, []string{list}, false},
-		{"a cut transaction whose RELEASE the bound ends", atCut, &store.TextVersions{Cut: cut.Time()}, embeddingProjectKeysFilledRelease, []string{list}, false},
-		{"a present transaction whose read fails behind a lock and whose list the bound ends", present, nil, list, nil, true},
-	} {
-		// Not parallel: the last row locks the one progress row every row reads.
-		t.Run(row.name, func(t *testing.T) {
-			if row.locked {
-				defer holdLock(t, database, "lock table embeddings_project_key_backfill in access exclusive mode")()
+	whole, bound := served.cutBound(), served.statementBound()
+	share, _ := served.searchBounds(atCut)
+	parametersOn := func(ctx context.Context) searchParameters {
+		parameters := searchParameters{text: "orrery", project: "ORRERY", limit: searchDefaultLimit, viewer: everyProjectViewer}
+		if _, atCut := asof.CutFrom(ctx); atCut {
+			parameters.versions = &store.TextVersions{Cut: cut.Time()}
+		}
+		return parameters
+	}
+	keywordsAtCut := parametersOn(atCut)
+	keywordsAtCut.keywordsOnly = true
+	ended := &pgconn.PgError{Code: pgerrcode.QueryCanceled, Message: "canceling statement due to statement timeout"}
+	refused := &pgconn.PgError{Code: pgerrcode.InsufficientPrivilege, Message: "permission denied"}
+	// pastItsDeadline is a context the search's own deadline has ended (searchDeadline's cause).
+	pastItsDeadline := func(t *testing.T) context.Context {
+		ctx, cancel := context.WithDeadlineCause(atCut, time.Now().Add(-time.Second), errSearchDeadline)
+		testcleanup.Add(t, cancel)
+		return ctx
+	}
+	callerGone, leave := context.WithCancel(atCut)
+	leave()
+	beginRead := func(t *testing.T, ctx context.Context) pgx.Tx {
+		t.Helper()
+		opened := bound
+		if _, atCut := asof.CutFrom(ctx); atCut {
+			opened = whole
+		}
+		tx, err := served.beginMeaningRead(ctx, parametersOn(ctx), opened)
+		if err != nil {
+			t.Fatalf("begin the search's transaction: %v", err)
+		}
+		testcleanup.Add(t, func() { _ = tx.Rollback(present) })
+		return tx
+	}
+	// readProgress answers the progress read's error as runMeaningSearch answers it: under what is
+	// left of the deadline at a cut, under the statement's bound at the present.
+	readProgress := func(t *testing.T, ctx context.Context, standIn *boundEndsOneStatementTx) statementEnded {
+		t.Helper()
+		standIn.Tx = beginRead(t, ctx)
+		filled, err := served.embeddingProjectKeysFilled(ctx, standIn)
+		under := searchShare(bound)
+		if _, atCut := asof.CutFrom(ctx); atCut {
+			under = served.searchDeadlineAtACut()
+		}
+		return statementEnded{err: served.searchEndedUnder(ctx, err, under), tx: standIn, filled: filled}
+	}
+	inTheSettings := func(t *testing.T, statement string) statementEnded {
+		tx, err := database.Pool.Begin(atCut)
+		if err != nil {
+			t.Fatalf("begin a transaction at the cut: %v", err)
+		}
+		testcleanup.Add(t, func() { _ = tx.Rollback(present) })
+		return statementEnded{err: served.setSearchScanAtACut(atCut, &boundEndsOneStatementTx{Tx: tx, statement: statement},
+			parametersOn(atCut).readScan(searchMeaningScan), whole)}
+	}
+	inTheProgressRead := func(ctx context.Context) func(*testing.T, string) statementEnded {
+		return func(t *testing.T, statement string) statementEnded {
+			return readProgress(t, ctx, &boundEndsOneStatementTx{statement: statement})
+		}
+	}
+	progressReadCancelsItself := func(ctx context.Context) func(*testing.T, string) statementEnded {
+		return func(t *testing.T, statement string) statementEnded {
+			standIn := &boundEndsOneStatementTx{statement: statement, substitute: progressReadCancellingItself}
+			got := readProgress(t, ctx, standIn)
+			if read := store.ReadSQLState(standIn.got); !read.Is(pgerrcode.QueryCanceled) || read.PgError().Message != "canceling statement due to user request" {
+				t.Fatalf("the progress read got %v, want the 57014 of its own cancel (canceling statement due to user request)", standIn.got)
 			}
-			bound, _ := served.searchBounds(row.ctx)
-			read, err := served.beginMeaningRead(row.ctx, searchParameters{text: "orrery", project: "ORRERY", limit: searchDefaultLimit, viewer: everyProjectViewer,
-				versions: row.versions}, bound)
-			if err != nil {
-				t.Fatalf("begin the search's transaction: %v", err)
+			return got
+		}
+	}
+	// cancelledOnceQueued runs search while lock holds the one table of the statement that nothing
+	// before it reads, and cancels the statement's backend once it is queued behind that lock.
+	cancelledOnceQueued := func(lock string, search func() error) func(*testing.T, string) statementEnded {
+		return func(t *testing.T, _ string) statementEnded {
+			holder := holdLockOn(t, database, lock)
+			answered := make(chan error, 1)
+			go func() { answered <- search() }()
+			pid := backendQueuedBehind(t, database, holder, answered)
+			if _, err := database.Pool.Exec(present, "select pg_cancel_backend($1)", int64(pid)); err != nil {
+				t.Fatalf("cancel backend %d: %v", pid, err)
 			}
-			defer func() { _ = read.Rollback(present) }()
-			tx := &boundEndsOneStatementTx{Tx: read, statement: row.ended}
+			err := testwait.Receive(t, "the search whose statement the row cancelled", answered)
+			_ = holder.Rollback(present)
+			return statementEnded{err: err}
+		}
+	}
+	labelled := func(ctx func(*testing.T) context.Context, err error, under searchBound) func(*testing.T, string) statementEnded {
+		return func(t *testing.T, _ string) statementEnded {
+			return statementEnded{err: served.searchEndedUnder(ctx(t), err, under)}
+		}
+	}
+	on := func(ctx context.Context) func(*testing.T) context.Context {
+		return func(*testing.T) context.Context { return ctx }
+	}
+	list := embeddingProjectKeysFilledUndo + "; " + embeddingProjectKeysFilledRelease
 
-			filled, err := served.embeddingProjectKeysFilled(row.ctx, tx)
-			if !slices.Equal(tx.refused, row.refused) {
-				t.Errorf("the transaction refused %q, want %q: a cut transaction refuses the list of ROLLBACK TO and RELEASE, which is what sends the end down its two statements",
-					tx.refused, row.refused)
+	for _, row := range []struct {
+		name string
+		// caller is the context of the search's caller, which searchFailed reads for its leaving.
+		caller context.Context
+		// ends is the statement the row ends, which end ends, answering what the search answers.
+		ends string
+		end  func(*testing.T, string) statementEnded
+		// fails is whether the search answers an error for it, and timeout whether that error is
+		// the bound's (errSearchTimedOut).
+		fails, timeout bool
+		// bound is the bound the 503 names, zero for none of its own (statementBound), and spent
+		// whether that is the search's one deadline.
+		bound time.Duration
+		spent bool
+		// fallback is whether a meaning search goes on to its keyword fallback.
+		fallback bool
+		// usable is whether the transaction is usable after it: the savepoint's end ran.
+		usable bool
+	}{
+		{name: "at a cut, the begin the search's own deadline ended", caller: atCut, ends: "the begin",
+			end: func(t *testing.T, _ string) statementEnded {
+				_, err := served.runMeaningSearch(pastItsDeadline(t), parametersOn(atCut), readyEmbedding(queryVector()))
+				return statementEnded{err: err}
+			},
+			fails: true, timeout: true, bound: whole, spent: true},
+		{name: "at a cut, the begin or the first set an operator's cancel or a role's default ended", caller: atCut, ends: "the begin",
+			end:   labelled(on(atCut), ended, searchSessionDefault),
+			fails: true, timeout: true, fallback: true},
+		{name: "at a cut, the first set", caller: atCut, ends: store.StatementTimeoutSetting(whole), end: inTheSettings,
+			fails: true, timeout: true, fallback: true},
+		{name: "at a cut, the deadline record", caller: atCut, ends: searchDeadlineSetting(whole), end: inTheSettings,
+			fails: true, timeout: true, bound: whole, spent: true},
+		{name: "at a cut, a scan setting", caller: atCut, ends: searchMeaningScan[1], end: inTheSettings,
+			fails: true, timeout: true, bound: whole, spent: true},
+		{name: "at a cut, the progress read's savepoint", caller: atCut, ends: embeddingProjectKeysFilledSavepoint, end: inTheProgressRead(atCut),
+			fails: true, timeout: true, bound: whole, spent: true},
+		{name: "at a cut, the progress read's lock bound", caller: atCut, ends: embeddingProjectKeysFilledLockWait, end: inTheProgressRead(atCut),
+			fails: true, timeout: true, bound: whole, spent: true, usable: true},
+		{name: "at a cut, the progress read", caller: atCut, ends: embeddingProjectKeysFilledQuery, end: progressReadCancelsItself(atCut),
+			fails: true, timeout: true, bound: whole, spent: true, usable: true},
+		{name: "at a cut, the savepoint's ROLLBACK TO", caller: atCut, ends: embeddingProjectKeysFilledUndo, end: inTheProgressRead(atCut),
+			fails: true, timeout: true, bound: whole, spent: true},
+		{name: "at a cut, the savepoint's RELEASE", caller: atCut, ends: embeddingProjectKeysFilledRelease, end: inTheProgressRead(atCut),
+			fails: true, timeout: true, bound: whole, spent: true},
+		{name: "at a cut, the meaning statement", caller: atCut, ends: "the meaning statement, queued behind embeddings",
+			end: cancelledOnceQueued("lock table embeddings in access exclusive mode", func() error {
+				_, err := served.runMeaningSearch(atCut, parametersOn(atCut), readyEmbedding(queryVector()))
+				return err
+			}),
+			fails: true, timeout: true, bound: share, fallback: true},
+		{name: "at a cut, the meaning statement's rows once its share was in force", caller: atCut, ends: "the statement's rows",
+			end:   labelled(on(atCut), ended, served.searchLeftOf(share, share)),
+			fails: true, timeout: true, bound: share, fallback: true},
+		{name: "at a cut, the keyword statement", caller: atCut, ends: "the keyword statement, queued behind message_blocks",
+			end: cancelledOnceQueued("lock table message_blocks in access exclusive mode", func() error {
+				_, err := served.runKeywordSearch(atCut, keywordsAtCut, whole)
+				return err
+			}),
+			fails: true, timeout: true, bound: whole, spent: true},
+		{name: "at a cut, any statement the search's own deadline ended", caller: atCut, ends: "the statement",
+			end:   labelled(pastItsDeadline, ended, searchShare(share)),
+			fails: true, timeout: true, bound: whole, spent: true},
+		{name: "at a cut, any statement whose context the search's own deadline ended", caller: atCut, ends: "the statement",
+			end:   labelled(pastItsDeadline, context.DeadlineExceeded, searchShare(share)),
+			fails: true, timeout: true, bound: whole, spent: true},
+		{name: "at a cut, a statement whose caller had left", caller: callerGone, ends: "the statement",
+			end:   labelled(on(callerGone), ended, searchShare(share)),
+			fails: true},
+		{name: "at a cut, a statement Postgres refused", caller: atCut, ends: "a statement after the deadline record",
+			end:   labelled(on(atCut), refused, served.searchDeadlineAtACut()),
+			fails: true},
+		{name: "at the present, the progress read", caller: present, ends: embeddingProjectKeysFilledQuery, end: progressReadCancelsItself(present),
+			usable: true},
+		{name: "at the present, the progress read's lock bound", caller: present, ends: embeddingProjectKeysFilledLockWait, end: inTheProgressRead(present),
+			usable: true},
+		{name: "at the present, the savepoint's end", caller: present, ends: list,
+			end: func(t *testing.T, statement string) statementEnded {
+				standIn := &boundEndsOneStatementTx{statement: statement}
+				got := readProgress(t, present, standIn)
+				if standIn.refused != nil {
+					t.Errorf("the transaction of the present refused %q, want the list of ROLLBACK TO and RELEASE sent as one", standIn.refused)
+				}
+				return got
+			},
+			fails: true, timeout: true, fallback: true, bound: bound},
+		{name: "at the present, the savepoint's end after a read that failed behind a lock", caller: present, ends: list,
+			end: func(t *testing.T, statement string) statementEnded {
+				defer holdLock(t, database, "lock table embeddings_project_key_backfill in access exclusive mode")()
+				got := readProgress(t, present, &boundEndsOneStatementTx{statement: statement})
+				var codes []string
+				var joined interface{ Unwrap() []error }
+				if errors.As(got.err, &joined) {
+					for _, each := range joined.Unwrap() {
+						if failure, ok := errors.AsType[*pgconn.PgError](each); ok {
+							codes = append(codes, failure.Code)
+						}
+					}
+				}
+				if slices.Sort(codes); !slices.Equal(codes, []string{"55P03", "57014"}) {
+					t.Errorf("the progress read answered %v, SQLSTATEs %q, want the read's lock bound (55P03) and the end's bound (57014) both", got.err, codes)
+				}
+				return got
+			},
+			fails: true, timeout: true, fallback: true, bound: bound},
+		{name: "at the present, a setting", caller: present, ends: "a setting",
+			end:   labelled(on(present), ended, searchShare(bound)),
+			fails: true, timeout: true, bound: bound, fallback: true},
+		{name: "at the present, a statement Postgres refused", caller: present, ends: "a setting",
+			end:   labelled(on(present), refused, searchShare(bound)),
+			fails: true},
+	} {
+		// Not parallel: the rows lock tables of the one database every row reads.
+		t.Run(row.name, func(t *testing.T) {
+			got := row.end(t, row.ends)
+			if (got.err != nil) != row.fails || got.filled {
+				t.Fatalf("once %.80q ended the search answered %v with the fill read as done: %t; want an error: %t, and the fill not read as done",
+					row.ends, got.err, got.filled, row.fails)
 			}
-			if filled || err == nil {
-				t.Fatalf("embeddingProjectKeysFilled = %v, %v with the bound ending %q, want false and that statement's error: a savepoint the end did not end leaves the transaction aborted, and its caller must end its search with the end's error",
-					filled, err, row.ended)
+			if timeout := errors.Is(searchFailed(row.caller, got.err), errSearchTimedOut); timeout != row.timeout {
+				t.Fatalf("once %.80q ended the search answered %v, a timeout: %t, want %t", row.ends, got.err, timeout, row.timeout)
 			}
-			if !errors.Is(searchFailed(row.ctx, served.searchSetupEndedAt(row.ctx, err, bound)), errSearchTimedOut) {
-				t.Errorf("the search classified %v as a failure, want its bound ending the statement (errSearchTimedOut): the error of the savepoint's end must reach the search as the bound's, ahead of any error of the read in the join",
-					err)
+			named, spent := bound, false
+			if on, ok := errors.AsType[*endedSearchStatement](got.err); ok {
+				named, spent = cmp.Or(on.bound, bound), on.spent
 			}
-			if !row.locked {
+			if want := cmp.Or(row.bound, bound); row.timeout && (named != want || spent != row.spent) {
+				t.Fatalf("once %.80q ended the search's 503 names %s, spent %t; want %s, spent %t", row.ends, named, spent, want, row.spent)
+			}
+			if falls := meaningTimeoutFallsBack(row.caller, got.err, &queryEmbedding{}); falls != row.fallback {
+				t.Fatalf("once %.80q ended a meaning search goes on to its keyword fallback: %t, want %t", row.ends, falls, row.fallback)
+			}
+			if !row.usable {
 				return
 			}
-			joined, ok := err.(interface{ Unwrap() []error })
-			if !ok {
-				t.Fatalf("embeddingProjectKeysFilled answered %v, want the end's error joined with the read's", err)
-			}
-			var codes []string
-			for _, each := range joined.Unwrap() {
-				var failure *pgconn.PgError
-				if errors.As(each, &failure) {
-					codes = append(codes, failure.Code)
-				}
-			}
-			slices.Sort(codes)
-			if !slices.Equal(codes, []string{"55P03", "57014"}) {
-				t.Errorf("embeddingProjectKeysFilled answered SQLSTATEs %q, want the read's lock bound (55P03) and the end's bound (57014) both", codes)
+			if _, err := got.tx.Exec(row.caller, "select 1"); err != nil {
+				t.Fatalf("the search's transaction once %.80q ended: %v, want it usable: the progress read's savepoint ended", row.ends, err)
 			}
 		})
 	}
-}
 
-// At a cut, a progress read whose lock bound or read the bound ends hands that error to its
-// caller, which ends its search with it as spent (searchSetupEndedAt), rather than answering false
-// and running the joined statement past the whole bound the read ran under. At the present the
-// same failure answers false, as every failure of the read does (embeddingProjectKeysFilled).
-//
-// The read's rows are the server's own: the read waits behind a lock on the progress table, and
-// the transaction's statement_timeout, set to 100 ms after the caller's settings, ends it before
-// the read's own 200 ms lock bound would (embeddingProjectKeysFilledLockWait). The lock bound's
-// rows are the stand-in's (boundEndsOneStatementTx). The fill is recorded done, so a read that
-// went on after its lock bound failed answers true. Either way the savepoint ends, so the
-// transaction is usable after the read.
-func TestAProgressReadTheBoundEndsAtACutEndsItsSearch(t *testing.T) {
-	t.Parallel()
-	_, database, deps := newTestServer(t, testServerOptions{})
-	served := directServer(deps)
-	present := testwait.Context(t)
-	cut := databaseCut(t, database)
-	atCut := asof.WithCut(present, cut)
-	recordEmbeddingProjectKeyFill(t, database, true)
-	for _, row := range []struct {
-		name     string
-		ctx      context.Context
-		versions *store.TextVersions
-		// ended is the statement the stand-in ends; empty, the server ends the read.
-		ended string
+	// The fallback's row: a search at a cut on a server that gives its keyword fallback 14 s of
+	// production's 15 s, so its meaning statement has a 1 s share. The meaning statement waits on
+	// embeddings until its share ends it, and the tracer holds the answer of the meaning
+	// transaction's deadline record 1 s before that. The fallback's transaction records its own
+	// deadline from the bound it takes: what the one deadline left it, at most 13 s less the
+	// search's setup, where a fresh budget records 13,999 or 14,000 ms. The row rests on a margin:
+	// a hold, a share, a setup and a cleanup that took the whole 15 s would leave no fallback.
+	t.Run("at a cut, the fallback's transaction", func(t *testing.T) {
+		records := &deadlineRecords{hold: searchDeadlineSetting(SearchStatementBound)}
+		w := newSearchAtCutWorldWith(t, testServerOptions{tracer: records}, "CUTLEFT", "Tend the herb garden", "The gardener's notes.")
+		comment := w.comment(t, "The marigold bed needs water.")
+		cut := w.cut(t)
+		w.fill(t, cut)
+		budget := w.served.searchCutKeywordBudget
+		w.served.searchCutKeywordBudget = 14 * time.Second
+		testcleanup.Add(t, func() { w.served.searchCutKeywordBudget = budget })
+		if meaning, keyword := w.served.searchBounds(asof.WithCut(present, cut)); meaning != time.Second || keyword != 14*time.Second {
+			t.Fatalf("the server's shares at a cut are %s and %s, want 1s for the meaning statement and 14s for its fallback", meaning, keyword)
+		}
+		release := holdMeaningStatements(t, w.database)
+		query := url.Values{"q": {"marigold"}, asOfParameter: {cut.String()}}.Encode()
+		answered := searchBeforeTheBinaryDeadline(t, w.handler, aliceSearch(present, "/api/v1/search/results", query))
+		release()
+		if answered.Code != http.StatusOK {
+			t.Fatalf("the search at the cut whose meaning statement its share ended answered %d %s, want 200 from its fallback", answered.Code, answered.Body.String())
+		}
+		if at := (searchAnswer{SearchResponse: decodeBody[displaymodel.SearchResponse](t, answered)}); at.Degraded != contracts.SearchDegradedMeaningTimeout || at.hit("comment", comment) == nil {
+			t.Fatalf("the search at the cut answered %+v (degraded %q), want the comment %s marked %q", at.Results, at.Degraded, comment, contracts.SearchDegradedMeaningTimeout)
+		}
+		held, fallback, found := records.read()
+		if !held || !found {
+			t.Fatalf("the meaning transaction's deadline record was held: %t, and the fallback's transaction recorded a deadline: %t; want both", held, found)
+		}
+		if fallback >= 13*time.Second {
+			t.Errorf("the fallback's transaction recorded its deadline %s past its begin, want under 13s: it takes what the one deadline left, not a fresh %s",
+				fallback, w.served.searchCutKeywordBudget)
+		}
+	})
+
+	deadline, shared := served.searchDeadlineAtACut(), searchShare(share)
+	for _, left := range []struct {
+		name string
+		left time.Duration
+		want searchBound
 	}{
-		{"at a cut the bound ends the read", atCut, &store.TextVersions{Cut: cut.Time()}, ""},
-		{"at a cut the bound ends the lock bound", atCut, &store.TextVersions{Cut: cut.Time()}, embeddingProjectKeysFilledLockWait},
-		{"at the present the bound ends the read", present, nil, ""},
-		{"at the present the bound ends the lock bound", present, nil, embeddingProjectKeysFilledLockWait},
+		{"no setting ran before the statement's error", 0, deadline},
+		{"what was left was at the floor of 1 ms", time.Millisecond, deadline},
+		{"what was left was a millisecond short of the share", share - time.Millisecond, deadline},
+		{"what was left was the share", share, shared},
+		{"what was left was a millisecond past the share", share + time.Millisecond, shared},
 	} {
-		// Not parallel: the read's rows lock the one progress row every row reads.
-		t.Run(row.name, func(t *testing.T) {
-			bound, _ := served.searchBounds(row.ctx)
-			read, err := served.beginMeaningRead(row.ctx, searchParameters{text: "orrery", project: "ORRERY", limit: searchDefaultLimit, viewer: everyProjectViewer,
-				versions: row.versions}, bound)
-			if err != nil {
-				t.Fatalf("begin the search's transaction: %v", err)
+		t.Run("the statement's setting answered "+left.name, func(t *testing.T) {
+			if got := served.searchLeftOf(share, left.left); got != left.want {
+				t.Fatalf("searchLeftOf(%s, %s) = %+v, want %+v", share, left.left, got, left.want)
 			}
-			defer func() { _ = read.Rollback(present) }()
-			var tx pgx.Tx = read
-			if row.ended == "" {
-				if _, err := read.Exec(row.ctx, "set local statement_timeout = '100ms'"); err != nil {
-					t.Fatalf("shorten the transaction's bound: %v", err)
-				}
-				defer holdLock(t, database, "lock table embeddings_project_key_backfill in access exclusive mode")()
-			} else {
-				tx = &boundEndsOneStatementTx{Tx: read, statement: row.ended}
-			}
-
-			filled, err := served.embeddingProjectKeysFilled(row.ctx, tx)
-			_, atCut := asof.CutFrom(row.ctx)
-			switch {
-			case atCut && (filled || !searchStatementEnded(err)):
-				t.Fatalf("embeddingProjectKeysFilled = %v, %v, want false and the bound's 57014: at a cut the read ran under the whole bound, which leaves the joined statement no time", filled, err)
-			case atCut && !searchBoundSpent(served.searchSetupEndedAt(row.ctx, err, bound)):
-				t.Fatalf("the search did not mark %v spent: a meaning search would go on to its keyword read after it", err)
-			case !atCut && (filled || err != nil):
-				t.Fatalf("embeddingProjectKeysFilled = %v, %v, want false and no error: at the present a failed read serves the joined statement", filled, err)
-			}
-			if _, err := tx.Exec(row.ctx, "select 1"); err != nil {
-				t.Fatalf("the search's transaction after the read: %v, want it usable: the read's savepoint ends on every path", err)
+		})
+	}
+	const budget = 6 * time.Second
+	for _, left := range []struct {
+		name   string
+		left   time.Duration
+		bound  time.Duration
+		starts bool
+	}{
+		{"a millisecond short of the budget", budget - time.Millisecond, budget - time.Millisecond, true},
+		{"the budget", budget, budget, true},
+		{"a millisecond past the budget", budget + time.Millisecond, budget, true},
+		{"a millisecond", time.Millisecond, time.Millisecond, true},
+		{"under a millisecond", time.Millisecond - time.Microsecond, time.Millisecond - time.Microsecond, false},
+		{"none", 0, 0, false},
+		{"a second past the deadline", -time.Second, -time.Second, false},
+	} {
+		t.Run("the fallback with "+left.name+" left of the deadline", func(t *testing.T) {
+			if bound, starts := searchFallbackBound(budget, left.left); bound != left.bound || starts != left.starts {
+				t.Fatalf("searchFallbackBound(%s, %s) = %s, %t; want %s, %t", budget, left.left, bound, starts, left.bound, left.starts)
 			}
 		})
 	}
 }
 
-// boundEndsOneStatementTx answers statement, one statement of the progress read (its lock bound,
-// or one that ends its savepoint, endEmbeddingProjectKeysFilledRead), with the error Postgres
-// raises for a statement its bound ended, SQLSTATE 57014, without sending it, and sends every
-// other statement on the transaction it wraps. A test cannot make the server end that one
-// statement on cue. refused holds each statement the wrapped transaction refused at its cut
-// (asof.Bind).
+// statementEnded is what a search answers once a row of
+// TestEachStatementOfASearchTransactionAnswersItsBound ended one of its statements: its error,
+// the transaction it ran in, and what the progress read answered where it ran.
+type statementEnded struct {
+	err    error
+	tx     pgx.Tx
+	filled bool
+}
+
+// progressReadCancellingItself stands in for the progress read (embeddingProjectKeysFilledQuery):
+// its backend cancels itself before it sleeps, so Postgres ends this one statement with 57014 as
+// it would end the read, and the sleep only bounds a cancel that never came.
+const progressReadCancellingItself = `select case when pg_cancel_backend(pg_backend_pid()) then pg_sleep(5) end`
+
+// holdLockOn is holdLock answering the transaction that holds lock, which a wait for a backend
+// queued behind it reads (backendQueuedBehind).
+func holdLockOn(t *testing.T, database *store.Store, lock string) pgx.Tx {
+	t.Helper()
+	tx, err := database.Pool.Begin(context.Background())
+	if err != nil {
+		t.Fatalf("begin the holding transaction: %v", err)
+	}
+	testcleanup.Add(t, func() { _ = tx.Rollback(context.Background()) })
+	if _, err := tx.Exec(context.Background(), lock); err != nil {
+		t.Fatalf("take %q: %v", lock, err)
+	}
+	return tx
+}
+
+// deadlineRecords is a tracer that holds, once, the answer of the deadline record hold names (its
+// batch's statement, TraceBatchQuery) for a second, and keeps the bound of the last deadline record
+// of another bound that a batch answered: the fallback's, after the meaning transaction's.
+type deadlineRecords struct {
+	hold string
+
+	mu       sync.Mutex
+	held     bool
+	fallback time.Duration
+	found    bool
+}
+
+func (d *deadlineRecords) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
+	return ctx
+}
+
+func (d *deadlineRecords) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func (d *deadlineRecords) TraceBatchStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceBatchStartData) context.Context {
+	return ctx
+}
+
+func (d *deadlineRecords) TraceBatchQuery(_ context.Context, _ *pgx.Conn, data pgx.TraceBatchQueryData) {
+	prefix, _, _ := strings.Cut(searchDeadlineSetting(0), "+ 0)")
+	milliseconds, recorded := strings.CutPrefix(data.SQL, prefix+"+ ")
+	milliseconds, _, _ = strings.Cut(milliseconds, ")")
+	value, err := strconv.ParseInt(milliseconds, 10, 64)
+	if !recorded || err != nil {
+		return
+	}
+	d.mu.Lock()
+	hold := data.SQL == d.hold && !d.held
+	if hold {
+		d.held = true
+	} else if data.SQL != d.hold {
+		d.fallback, d.found = time.Duration(value)*time.Millisecond, true
+	}
+	d.mu.Unlock()
+	if hold {
+		time.Sleep(time.Second)
+	}
+}
+
+func (d *deadlineRecords) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
+
+// read answers whether the hold was made and the bound of the last other deadline record.
+func (d *deadlineRecords) read() (held bool, fallback time.Duration, found bool) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.held, d.fallback, d.found
+}
+
+// boundEndsOneStatementTx stands in for Postgres ending one statement of a search's transaction,
+// however the transaction sends it: by Exec, by QueryRow, or in a batch (store.Pipeline, which
+// sends a batch on any transaction but the store's own at a cut through its SendBatch). It answers
+// statement with the error Postgres raises for a statement its bound ended, SQLSTATE 57014,
+// without sending it, or, where substitute is set, sends substitute in its place and records the
+// error statement got (got), so Postgres ends that one statement itself. Every other statement goes
+// to the transaction it wraps: a batch's statements before statement in order, through
+// store.Pipeline, and none after it, as a pipeline stops at its failed statement. refused holds
+// each statement the wrapped transaction refused at its cut (asof.Bind).
 type boundEndsOneStatementTx struct {
 	pgx.Tx
-	statement string
-	refused   []string
+	statement  string
+	substitute string
+	refused    []string
+	got        error
+}
+
+func boundEndedTheStatement() error {
+	return &pgconn.PgError{Code: pgerrcode.QueryCanceled, Message: "canceling statement due to statement timeout"}
 }
 
 func (tx *boundEndsOneStatementTx) Exec(ctx context.Context, sql string, arguments ...any) (pgconn.CommandTag, error) {
 	if sql == tx.statement {
-		return pgconn.CommandTag{}, &pgconn.PgError{Code: "57014", Message: "canceling statement due to statement timeout"}
+		return pgconn.CommandTag{}, boundEndedTheStatement()
 	}
 	tag, err := tx.Tx.Exec(ctx, sql, arguments...)
-	var refusal *asof.RefusedError
-	if errors.As(err, &refusal) {
+	if _, refused := errors.AsType[*asof.RefusedError](err); refused {
 		tx.refused = append(tx.refused, sql)
 	}
 	return tag, err
 }
+
+func (tx *boundEndsOneStatementTx) QueryRow(ctx context.Context, sql string, arguments ...any) pgx.Row {
+	switch {
+	case sql != tx.statement:
+		return tx.Tx.QueryRow(ctx, sql, arguments...)
+	case tx.substitute == "":
+		return pgx.FailedBatchResults(&pgx.Batch{}, boundEndedTheStatement()).QueryRow()
+	}
+	return substitutedRow{row: tx.Tx.QueryRow(ctx, tx.substitute, arguments...), got: &tx.got}
+}
+
+func (tx *boundEndsOneStatementTx) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
+	sent := &pgx.Batch{}
+	for _, queued := range batch.QueuedQueries {
+		if queued.SQL != tx.statement {
+			sent.Queue(queued.SQL, queued.Arguments...).Fn = queued.Fn
+			continue
+		}
+		if tx.substitute != "" {
+			fn := queued.Fn
+			sent.Queue(tx.substitute, queued.Arguments...).Fn = func(results pgx.BatchResults) error {
+				tx.got = fn(results)
+				return tx.got
+			}
+			return sentBatch{err: store.Pipeline(ctx, tx.Tx, sent)}
+		}
+		err := store.Pipeline(ctx, tx.Tx, sent)
+		if err == nil {
+			err = boundEndedTheStatement()
+			if queued.Fn != nil {
+				err = queued.Fn(pgx.FailedBatchResults(&pgx.Batch{}, err))
+			}
+		}
+		return sentBatch{err: err}
+	}
+	return sentBatch{err: store.Pipeline(ctx, tx.Tx, sent)}
+}
+
+// substitutedRow is the row of boundEndsOneStatementTx's substitute, which records the error its
+// Scan answers.
+type substitutedRow struct {
+	row pgx.Row
+	got *error
+}
+
+func (r substitutedRow) Scan(dest ...any) error {
+	*r.got = r.row.Scan(dest...)
+	return *r.got
+}
+
+// sentBatch is a batch boundEndsOneStatementTx has already sent, whose Close answers its first
+// error, the one method store.Pipeline reads.
+type sentBatch struct {
+	pgx.BatchResults
+	err error
+}
+
+func (b sentBatch) Close() error { return b.err }

@@ -22,16 +22,21 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// sentStatement is one statement a store's connection sent, with its arguments.
+// sentStatement is one statement a store's connection sent, with its arguments, and where the
+// store prepared it on its own and that prepare failed (store.Pipeline at a cut), the prepare's
+// error: the statement then ran no further, and its arguments were never sent.
 type sentStatement struct {
-	sql  string
-	args []any
+	sql        string
+	args       []any
+	prepareErr error
 }
 
 // statementCounter records every statement the connections of one store send, a pipeline's one
-// by one (pgx.QueryTracer and pgx.BatchTracer), so a test counts the statements of some text a
-// request sent. It is installed on the store's connection configuration, and every pool the store
-// opens later is opened from a copy of it, so it sees the shared pool and the rooms pool alike.
+// by one (pgx.QueryTracer and pgx.BatchTracer), and a statement whose own prepare failed
+// (pgx.PrepareTracer), which no batch then sends, so each statement counts once whether its
+// prepare or its batch ends it and a test counts the statements of some text a request sent. It
+// is installed on the store's connection configuration, and every pool the store opens later is
+// opened from a copy of it, so it sees the shared pool and the rooms pool alike.
 type statementCounter struct {
 	mu   sync.Mutex
 	sent []sentStatement
@@ -60,6 +65,21 @@ func (c *statementCounter) TraceBatchStart(ctx context.Context, _ *pgx.Conn, dat
 func (c *statementCounter) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
 
 func (c *statementCounter) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
+
+// statementCounterPrepareKey carries a prepare's text from TracePrepareStart to its
+// TracePrepareEnd, which pgx calls with the context TracePrepareStart answered.
+type statementCounterPrepareKey struct{}
+
+func (c *statementCounter) TracePrepareStart(ctx context.Context, _ *pgx.Conn, data pgx.TracePrepareStartData) context.Context {
+	return context.WithValue(ctx, statementCounterPrepareKey{}, data.SQL)
+}
+
+func (c *statementCounter) TracePrepareEnd(ctx context.Context, _ *pgx.Conn, data pgx.TracePrepareEndData) {
+	if data.Err != nil {
+		sql, _ := ctx.Value(statementCounterPrepareKey{}).(string)
+		c.record(sentStatement{sql: sql, prepareErr: data.Err})
+	}
+}
 
 // mark is where the statements recorded from now on start, for a later count since it.
 func (c *statementCounter) mark() int {

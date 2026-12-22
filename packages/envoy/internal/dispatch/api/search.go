@@ -1209,7 +1209,8 @@ var searchWindowLimit = "limit " + strconv.Itoa(searchWindowCandidates)
 // searchMeaningScan is what a meaning query's transaction sets before it runs, every statement
 // local to that transaction and no other. beginSearchScan sets the first setting below, the
 // server's bound, ahead of the list (searchScanSettings), and the list holds the rest; at a cut
-// beginSearchScan says which bound that is. The settings:
+// the bound is the transaction's and the statement takes its share of it later
+// (setSearchScanAtACut, queryWithin). The settings:
 //
 //   - statement_timeout: the only bound the server itself holds on a meaning query,
 //     searchStatementBound, and at a cut the meaning share of it (searchBoundsAtACut). The
@@ -1316,8 +1317,8 @@ const searchTimeoutFallbackBudget = time.Second
 // beside it (server.searchCutKeywordBudget, splitSearchStatementsAtACut).
 const searchKeywordBudgetAtACut = 6 * time.Second
 
-// cutBound is s's whole bound on a search at a cut, which searchBoundsAtACut splits between a
-// search's two statements and beginSearchScan sets first.
+// cutBound is s's whole bound on a search at a cut: the one deadline of its search transactions,
+// which searchBoundsAtACut splits between a search's two statements (searchEndedUnder).
 func (s *server) cutBound() time.Duration {
 	return cmp.Or(s.cutStatementBound, s.statementBound())
 }
@@ -1385,62 +1386,152 @@ var errSearchTimedOut = errors.New("the search statement ran past its statement_
 // caused it; the one hint it gives is what a caller can change.
 const searchTimeoutMessage = "the search did not finish within its %s bound, so its result is unknown: this is not an empty result; a narrower query may finish inside the bound"
 
-// endedSearchStatement is a search statement Postgres ended (searchStatementEnded), with the
-// bound that statement ran under, put on it where that bound is known (searchEndedAt,
-// searchSetupEndedAt, in runKeywordSearch and runMeaningSearch). The 503 SEARCH_TIMEOUT a
-// statement its bound ended is answered with names that bound (searchAnswer): a meaning statement
-// at a cut runs under its share of searchStatementBound (searchBounds), not the whole. A fallback
-// that fails after a meaning timeout answers the meaning statement's own error
-// (runMeaningSearchWithFallback), so that 503 names the meaning statement's bound. spent is a
-// statement Postgres ended at a cut before the search set its statement's share
-// (searchSetupEndedAt): the whole bound it ran under, or an operator's pg_cancel_backend, which
-// the error does not tell apart. Either way the search stops there, so a meaning search starts no
-// keyword fallback after it.
+// endedSearchStatement is a search statement Postgres ended (searchStatementEnded), or one the
+// search's own deadline at a cut ended, labelled with the bound in force when it ended
+// (searchEndedUnder). The 503 SEARCH_TIMEOUT a statement its bound ended is answered with names
+// that bound (searchAnswer). A fallback that fails after a meaning timeout answers the meaning
+// statement's own error (runMeaningSearchWithFallback), so that 503 names the meaning statement's
+// bound. spent is a statement the search's one deadline at a cut ended, which leaves no time for a
+// keyword fallback, and deadline one whose context that deadline ended (errSearchDeadline), which
+// searchFailed answers as a timeout whatever the caller's context says.
 type endedSearchStatement struct {
-	bound time.Duration
-	spent bool
-	err   error
+	bound    time.Duration
+	spent    bool
+	deadline bool
+	err      error
 }
 
 func (e *endedSearchStatement) Error() string { return e.err.Error() }
 func (e *endedSearchStatement) Unwrap() error { return e.err }
 
-// searchEndedAt is err with bound on it (endedSearchStatement) where err is Postgres ending a
-// search statement that ran under bound, and err as it came otherwise.
-func searchEndedAt(err error, bound time.Duration) error {
-	if !searchStatementEnded(err) {
-		return err
-	}
-	return &endedSearchStatement{bound: bound, err: err}
+// searchBound is the bound Postgres held a statement of a search's transaction to, as a 503
+// SEARCH_TIMEOUT names it: bound, zero where the statement ran under no bound of the search's
+// (searchSessionDefault), and spent where that bound was what was left of the search's one deadline
+// at a cut (searchDeadlineAtACut).
+type searchBound struct {
+	bound time.Duration
+	spent bool
 }
 
-// searchSetupEndedAt is searchEndedAt for a statement a search runs in its transaction before its
-// own statement (beginSearchScan's settings, the fill-progress read's savepoint, its lock bound,
-// the read and its end, and boundStatementAtACut's setting), where bound is that statement's. At
-// the present such a statement runs under bound. At a cut it runs under the whole bound
-// (cutBound), so err names that bound and is spent, as every 57014 there is, an operator's
-// pg_cancel_backend included.
-func (s *server) searchSetupEndedAt(ctx context.Context, err error, bound time.Duration) error {
-	if _, atCut := asof.CutFrom(ctx); !atCut || !searchStatementEnded(err) {
-		return searchEndedAt(err, bound)
+// searchSessionDefault is the bound of the begin and the first setting of a search transaction at
+// a cut: the session's default statement_timeout, which no bound of the search's names.
+var searchSessionDefault = searchBound{}
+
+// searchShare is share as the bound in force: a statement's own share, or at the present the
+// bound its whole transaction runs under.
+func searchShare(share time.Duration) searchBound { return searchBound{bound: share} }
+
+// searchDeadlineAtACut is the search's one deadline at a cut as the bound in force: what was left
+// of it, which the 503 names as the whole bound at a cut.
+func (s *server) searchDeadlineAtACut() searchBound {
+	return searchBound{bound: s.cutBound(), spent: true}
+}
+
+// searchLeftOf is the bound in force for a statement at a cut whose setting (searchShareLeft)
+// answered left, the least of share and what was left of the deadline: the deadline where left is
+// below share in the whole milliseconds store.StatementTimeout sends it in, and the share
+// otherwise. A left of zero is a setting that did not run, which leaves the one before it, the
+// deadline's, in force.
+func (s *server) searchLeftOf(share, left time.Duration) searchBound {
+	if left < store.StatementTimeout(share) {
+		return s.searchDeadlineAtACut()
 	}
-	return &endedSearchStatement{bound: s.cutBound(), spent: true, err: err}
+	return searchShare(share)
+}
+
+// searchEndedUnder is err, an error of a statement of a search's transaction that ran under the
+// bound under, as the search answers it: labelled (endedSearchStatement) with the bound a 503 names
+// and whether the search's deadline is spent, which meaningTimeoutFallsBack reads. It is the one
+// place that labels such an error. An error that is neither a 57014 nor its deadline's goes back as
+// it came.
+//
+// The statement contract, transaction by transaction.
+//
+// The meaning transaction at a cut, with a project named and without (runMeaningSearch), and the
+// keyword transaction a search at a cut runs with no meaning statement (runKeywordAlone), have the
+// whole bound at a cut (cutBound) as their bound. The fallback's keyword transaction at a cut has
+// what is left of the same deadline, the keyword budget at most (searchFallbackBound), and no
+// fresh budget. Each runs on a context D that ends its bound plus 2 × searchTransactionMargin past
+// its start, the fallback's no later than the meaning transaction's, with errSearchDeadline as its
+// cause (searchDeadline). Each statement:
+//   - The begin and the first `set local statement_timeout`: the session's default
+//     statement_timeout, which Dispatch's pools leave unset, and D. A 57014 or a context error D
+//     caused is spent and names cutBound. Any other 57014 is an operator's cancel or a role's
+//     default: not spent; the fallback may start; a 503 after a failed fallback names
+//     statementBound (searchSessionDefault). A failed description of the settings' pipeline,
+//     before any of them ran, is labelled as the first set's. Other errors go back as they came.
+//   - The deadline record (searchDeadlineSetting): the server-held bound the first `set` set just
+//     before it, and D. Its 57014 is spent and names cutBound.
+//   - The connection check and the scan settings, the progress read's SAVEPOINT, its lock_timeout
+//     set, the read, and the RELEASE that ends the savepoint: each right after searchStatementLeft
+//     in one pipeline with it, so what is left of the deadline, and D. A 57014 is spent and names
+//     cutBound, no fallback. A failed SAVEPOINT or setting before it ends the search with its error;
+//     the read's 57014 ends the search, spent; the read's other failures, its lock bound's 55P03
+//     among them, answer false and the search goes on (embeddingProjectKeysFilled).
+//   - The ROLLBACK TO that ends the savepoint goes alone: in a subtransaction a failure aborted,
+//     Postgres runs nothing but a rollback, so a setting before it would fail and skip it. It runs
+//     under an earlier setting, the read's own after a read that answered, the one before the
+//     SAVEPOINT after a statement inside the savepoint failed, and D. It undoes every setting made
+//     inside the savepoint, so the RELEASE after it has a setting of its own. Its 57014 is spent
+//     and names cutBound; an error of the savepoint's end ends the search.
+//   - The meaning statement, its row iteration and rows.Err: right after searchShareLeft in one
+//     pipeline (queryWithin), the least of its share and what is left. What that setting answered
+//     gives the bound in force (searchLeftOf): below the share, the deadline, spent, naming
+//     cutBound, no fallback; at the share or above it, the share, naming the share, and the
+//     fallback may start. A setting of 0 or less sets 1 ms, which is below any share but a 1 ms one.
+//   - The keyword statement, its row iteration and rows.Err: right after searchStatementLeft, what
+//     is left of its transaction's deadline, its bound: spent, naming cutBound. A fallback's never
+//     reaches the answer: a failed fallback answers the meaning statement's error.
+//   - The transaction's rollback: deferred, on context.WithoutCancel, unbounded, its error ignored.
+//   - Whatever the setting in force, a 57014 or a context error once D's cause is errSearchDeadline
+//     is spent, names cutBound, and is a timeout whatever the caller's context says (searchFailed).
+//     A context error D did not cause, or a 57014 that meets the caller's context ended, is the
+//     caller's leaving (searchFailed).
+//
+// So no statement after the deadline record gets a fresh bound, and the transaction's statements
+// hold within the one deadline on Postgres's clock; the begin and the first `set`, which no
+// server-held bound of the search's covers, are held by D.
+//
+// The searches of the present, hedged and not, and by keywords, keep their form: every statement
+// of a transaction, the begin and its settings list, the bm25 read, the count, the progress read
+// with its savepoint, lock bound and end, the statement and its rows, runs under the statement's
+// bound, which a 57014 names, not spent, and the fallback may start (searchShare); the progress
+// read's failures answer false, and its end's failures end the search. The fallback's and the
+// hedge's keyword transactions run under their own bound.
+//
+// The reads before a search's transactions (TextVersionsAt's preflight, the numnode check,
+// readSearchEngine, access resolution) and after them (post marks, the asks at the cut, ask
+// states, authors, text_trees) run under the request's context alone, outside the one deadline.
+func (s *server) searchEndedUnder(ctx context.Context, err error, under searchBound) error {
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(context.Cause(ctx), errSearchDeadline) && (searchStatementEnded(err) || errors.Is(err, context.DeadlineExceeded)):
+		return &endedSearchStatement{bound: s.cutBound(), spent: true, deadline: true, err: err}
+	case !searchStatementEnded(err) || under.bound == 0:
+		return err
+	}
+	return &endedSearchStatement{bound: under.bound, spent: under.spent, err: err}
 }
 
 func searchBoundSpent(err error) bool {
-	var ended *endedSearchStatement
-	return errors.As(err, &ended) && ended.spent
+	ended, labelled := errors.AsType[*endedSearchStatement](err)
+	return labelled && ended.spent
 }
 
 // searchFailed wraps err, an error of a search's keyword or meaning statement or of the scan that
-// bounds it, as runSearch answers it. A statement Postgres ended (SQLSTATE 57014,
-// query_canceled) while ctx is still live is the bound's doing, or an operator's
+// bounds it, as runSearch answers it. A statement the search's own deadline at a cut ended
+// (searchEndedUnder) is errSearchTimedOut, whatever ctx says. A statement Postgres ended (SQLSTATE
+// 57014, query_canceled) while ctx is still live is the bound's doing, or an operator's
 // pg_cancel_backend, which found nothing either: errSearchTimedOut. One that meets ctx already
 // ended is the caller's close and not the bound - Postgres answers the CancelRequest a client
 // sends as it leaves with the same SQLSTATE - so it is wrapped in ctx's own error, and the
-// handler answers it as it answers every request whose client closed it. Any other error is
-// answered as it came.
+// handler answers it as it answers every request whose client closed it. ctx is the caller's, not
+// a search transaction's (searchDeadline). Any other error is answered as it came.
 func searchFailed(ctx context.Context, err error) error {
+	if ended, labelled := errors.AsType[*endedSearchStatement](err); labelled && ended.deadline {
+		return fmt.Errorf("dispatch search: %w: %w", errSearchTimedOut, err)
+	}
 	switch store.ReadCancellation(ctx, err) {
 	case store.TimedOut:
 		return fmt.Errorf("dispatch search: %w: %w", errSearchTimedOut, err)
@@ -1460,8 +1551,8 @@ func (s *server) beginMeaningScan(ctx context.Context) (pgx.Tx, error) {
 
 // beginKeywordRead opens the keyword statement's transaction of a search (runKeywordSearch), and
 // beginMeaningRead the meaning statement's (runMeaningSearch), with the settings
-// searchParameters.readScan adds to scan: under bound at the present, and at a cut under the whole
-// bound until the search sets bound (beginSearchScan).
+// searchParameters.readScan adds to scan, under bound: the statement's at the present, and at a
+// cut the transaction's, whose deadline it records (beginSearchScan).
 func (s *server) beginKeywordRead(ctx context.Context, parameters searchParameters, bound time.Duration) (pgx.Tx, error) {
 	return s.beginSearchScan(ctx, parameters.readScan(searchKeywordScan), bound)
 }
@@ -1518,7 +1609,8 @@ func searchScanSettings(scan []string, bound time.Duration) []string {
 // (searchScanSettings): `set local` holds every setting to this transaction, so a pooled
 // connection carries none of them - the bound included - back to the next request. The caller
 // ends the transaction, a rollback deferred, since no search statement writes; a transaction a
-// setting failed on is rolled back here and never handed back.
+// setting failed on is rolled back here and never handed back. Its error answers as the search
+// answers it (searchEndedUnder).
 //
 // The settings go in one Exec, joined with "; ", rather than one Exec each: they carry no
 // argument, so pgx sends them over the simple protocol, which takes a statement list and drains
@@ -1529,15 +1621,12 @@ func searchScanSettings(scan []string, bound time.Duration) []string {
 // of them failed; Postgres's own message still does, since it quotes the parameter it refused.
 //
 // At a cut the store refuses a list of statements, since the simple protocol would run every
-// statement after the first unbound (asof.Bind), so each setting goes in an Exec of its own, with
-// the same connection check as a search of the present, and each pays a round trip. The bound ahead
-// of them there is the whole bound at a cut (cutBound), not the bound the caller passes: the
-// search sets that one, a meaning statement's share of the whole (searchBounds), right before its
-// one statement (boundStatementAtACut). So the share bounds that statement alone, and not these
-// settings or the fill-progress read (embeddingProjectKeysFilled) before it, which a loaded server
-// can hold past a share as short as a test's 100 ms, while every statement still runs under a
-// bound the server holds. One of them that the whole bound ends names that bound, and leaves the
-// search no time for a keyword fallback (searchSetupEndedAt).
+// statement after the first unbound (asof.Bind), so the settings go in one pipeline
+// (setSearchScanAtACut), with the same connection check as a search of the present. There bound is
+// the transaction's, which it records as its deadline, and the statement takes its share of it
+// later (queryWithin): so the share bounds that statement alone, and not the settings or the
+// fill-progress read (embeddingProjectKeysFilled) before it, which each run under what is left of
+// the deadline (searchEndedUnder).
 //
 // A search of the present runs three statements in this transaction, the bm25 read (readBM25), the
 // capped count (countBM25) and the statement that ranks the page from their answers, so the
@@ -1556,37 +1645,172 @@ func (s *server) beginSearchScan(ctx context.Context, scan []string, bound time.
 	if _, atCut := asof.CutFrom(ctx); atCut {
 		tx, err := s.deps.Store.Pool.Begin(ctx)
 		if err != nil {
-			return nil, err
+			return nil, s.searchEndedUnder(ctx, err, searchSessionDefault)
 		}
-		for _, setting := range searchScanSettings(scan, s.cutBound()) {
-			if _, err := tx.Exec(ctx, setting); err != nil {
-				_ = tx.Rollback(context.WithoutCancel(ctx))
-				return nil, err
-			}
+		if err := s.setSearchScanAtACut(ctx, tx, scan, bound); err != nil {
+			_ = tx.Rollback(context.WithoutCancel(ctx))
+			return nil, err
 		}
 		return tx, nil
 	}
 	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
-		return nil, err
+		return nil, s.searchEndedUnder(ctx, err, searchShare(bound))
 	}
 	if _, err := tx.Exec(ctx, strings.Join(searchScanSettings(scan, bound), "; ")); err != nil {
 		_ = tx.Rollback(context.WithoutCancel(ctx))
-		return nil, err
+		return nil, s.searchEndedUnder(ctx, err, searchShare(bound))
 	}
 	return tx, nil
 }
 
-// boundStatementAtACut sets bound, the statement's own bound, on tx, a transaction beginSearchScan
-// opened at a cut, right before the one statement the search runs in it (runKeywordSearch,
-// runMeaningSearch); beginSearchScan says why. At the present beginSearchScan has set bound
-// already, and this sends nothing.
-func boundStatementAtACut(ctx context.Context, tx pgx.Tx, bound time.Duration) error {
-	if _, atCut := asof.CutFrom(ctx); !atCut {
+// setSearchScanAtACut sends tx, a search transaction at a cut, its settings in one pipeline
+// (store.Pipeline): statement_timeout set to bound, the record of the transaction's deadline,
+// bound past its begin (searchDeadlineSetting), and each setting of scan right after
+// searchStatementLeft, so no setting after the record runs under a fresh bound. Each statement's
+// error carries the bound it ran under (searchStatementError), and the pipeline's error answers as
+// the search answers it.
+func (s *server) setSearchScanAtACut(ctx context.Context, tx pgx.Tx, scan []string, bound time.Duration) error {
+	deadline := s.searchDeadlineAtACut()
+	batch := &pgx.Batch{}
+	queueSearchStatement(batch, searchSessionDefault, store.StatementTimeoutSetting(bound))
+	queueSearchStatement(batch, deadline, searchDeadlineSetting(bound))
+	for _, setting := range scan {
+		queueSearchStatement(batch, deadline, searchStatementLeft)
+		queueSearchStatement(batch, deadline, setting)
+	}
+	err := store.Pipeline(ctx, tx, batch)
+	under := searchSessionDefault
+	if failed, wrapped := errors.AsType[*searchStatementError](err); wrapped {
+		under = failed.under
+	}
+	return s.searchEndedUnder(ctx, err, under)
+}
+
+// searchStatementError is the error of one statement of a search's settings at a cut
+// (setSearchScanAtACut), with the bound that statement ran under. A pipeline error no statement
+// wraps is a description pgx asked for before the pipeline ran any of them.
+type searchStatementError struct {
+	under searchBound
+	err   error
+}
+
+func (e *searchStatementError) Error() string { return e.err.Error() }
+func (e *searchStatementError) Unwrap() error { return e.err }
+
+// queueSearchStatement queues sql into batch, its error wrapped with under (searchStatementError).
+func queueSearchStatement(batch *pgx.Batch, under searchBound, sql string) {
+	batch.Queue(sql).Fn = func(results pgx.BatchResults) error {
+		if _, err := results.Exec(); err != nil {
+			return &searchStatementError{under: under, err: err}
+		}
 		return nil
 	}
-	_, err := tx.Exec(ctx, store.StatementTimeoutSetting(bound))
-	return err
+}
+
+// searchTransactionMargin is how far past its bound, twice over, the context of a search
+// transaction at a cut ends (searchDeadline). The deadline Postgres holds the transaction's
+// statements to counts from its begin, after the pool's acquire, so where the acquire and the begin
+// take less than the two margins the server ends a statement first, with a 57014 on a connection
+// that stays whole; the context ends a search whose server stopped answering, or whose acquire and
+// begin took that long.
+const searchTransactionMargin = 250 * time.Millisecond
+
+// errSearchDeadline is the cause of a search transaction's context at a cut ending at its deadline
+// (searchDeadline), which tells an error that deadline caused from the caller's leaving.
+var errSearchDeadline = errors.New("dispatch search: the search at a cut ran past its deadline")
+
+// searchDeadline is ctx ended bound plus 2 × searchTransactionMargin past started, the deadline of
+// a search transaction at a cut that began at started under bound, with errSearchDeadline as its
+// cause.
+func searchDeadline(ctx context.Context, started time.Time, bound time.Duration) (context.Context, context.CancelFunc) {
+	return context.WithDeadlineCause(ctx, started.Add(bound+2*searchTransactionMargin), errSearchDeadline)
+}
+
+// searchDeadlineSetting is the setting that records in a search transaction the end of its
+// statements' bound, bound past the transaction's begin on Postgres's clock (transaction_timestamp),
+// in milliseconds since the epoch, local to the transaction, for the statement before each later
+// statement to read (searchStatementLeft).
+func searchDeadlineSetting(bound time.Duration) string {
+	return `select set_config('` + searchDeadlineParameter + `', (extract(epoch from transaction_timestamp()) * 1000 + ` +
+		strconv.FormatInt(bound.Milliseconds(), 10) + `)::text, true)`
+}
+
+const searchDeadlineParameter = "dispatch.search_deadline"
+
+// searchStatementLeft sets statement_timeout to what is left until the end of the transaction's
+// bound (searchDeadlineSetting), at least 1 ms, as Postgres's clock reads it as it runs. Postgres
+// starts a statement's own timer as the statement starts, so a statement whose timeout was set a
+// round trip and a description earlier ends that much past the transaction's bound. Run right
+// before the statement, in its pipeline, it leaves no round trip and no description between, and
+// the statement ends at the end of the bound however late it began.
+const (
+	searchStatementLeft    = `select set_config('statement_timeout', greatest(1, ` + searchMillisecondsLeft + `)::bigint::text, true)`
+	searchMillisecondsLeft = `ceil(current_setting('` + searchDeadlineParameter + `')::numeric - extract(epoch from clock_timestamp()) * 1000)`
+)
+
+// searchShareLeft is searchStatementLeft held to share as well, the statement's own share of the
+// transaction's bound (searchBoundsAtACut): statement_timeout set to the least of share and what is
+// left, which the setting answers, so the error of the statement after it names the bound that was
+// in force (searchLeftOf).
+func searchShareLeft(share time.Duration) string {
+	return `select set_config('statement_timeout', greatest(1, least(` + strconv.FormatInt(store.StatementTimeout(share).Milliseconds(), 10) +
+		`, ` + searchMillisecondsLeft + `))::bigint::text, true)`
+}
+
+// queryWithin runs statement on tx, a search transaction at a cut (beginSearchScan), right after
+// left (searchStatementLeft or searchShareLeft) in one pipeline (store.Pipeline), and hands its
+// rows to read. Before that pipeline the store prepares a statement Bind changes, and the
+// description parses the statement, which waits on any lock a table of it is held in that a read
+// conflicts with. So left runs once on its own first, and the description ends within what left
+// allows. It answers the statement_timeout the last left that ran before its error set: the lone
+// one's where the error came while the store prepared the statement, the pipeline's otherwise, and
+// zero where the lone one failed, under the setting before it (searchLeftOf).
+func queryWithin(ctx context.Context, tx pgx.Tx, left string, read func(pgx.Rows) error, statement string, arguments ...any) (time.Duration, error) {
+	var inForce time.Duration
+	set := func(row pgx.Row) error {
+		var shown string
+		if err := row.Scan(&shown); err != nil {
+			return err
+		}
+		var err error
+		inForce, err = searchTimeoutShown(shown)
+		return err
+	}
+	if err := set(tx.QueryRow(ctx, left)); err != nil {
+		return 0, err
+	}
+	batch := &pgx.Batch{}
+	batch.Queue(left).QueryRow(set)
+	batch.Queue(statement, arguments...).Query(read)
+	err := store.Pipeline(ctx, tx, batch)
+	return inForce, err
+}
+
+// searchTimeoutShown is a statement_timeout as Postgres shows it, as set_config answers it: a whole
+// number of the largest unit that holds the value exactly.
+func searchTimeoutShown(shown string) (time.Duration, error) {
+	for _, unit := range [...]struct {
+		suffix string
+		of     time.Duration
+	}{{"ms", time.Millisecond}, {"s", time.Second}, {"min", time.Minute}, {"h", time.Hour}, {"d", 24 * time.Hour}} {
+		if number, shownIn := strings.CutSuffix(shown, unit.suffix); shownIn {
+			value, err := strconv.ParseInt(number, 10, 64)
+			return time.Duration(value) * unit.of, err
+		}
+	}
+	return 0, fmt.Errorf("dispatch search: statement_timeout shown as %q, in no unit Postgres shows it in", shown)
+}
+
+// queryRows runs statement on tx, a search transaction of the present, under the bound its
+// settings set (beginSearchScan), and hands its rows to read.
+func queryRows(ctx context.Context, tx pgx.Tx, read func(pgx.Rows) error, statement string, arguments ...any) error {
+	rows, err := tx.Query(ctx, statement, arguments...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	return read(rows)
 }
 
 // searchQueryMeaningBody extends searchQueryBody with a second list per kind, ranked by cosine distance
@@ -3058,11 +3282,12 @@ func (s *server) runSearch(ctx context.Context, origin searchorigin.Origin, para
 // runMeaningSearchWithFallback tries one bounded keyword read after PostgreSQL cancels
 // a meaning statement while the caller still waits. It returns the original error
 // if the fallback cannot return a nonempty page. The read has the server's fallback allowance at
-// the present (searchFallbackAllowance) and, at a cut, the keyword share of the bound the meaning
-// statement left it (searchBounds), since the keyword statement at a cut takes seconds. A search
-// of the present on a server that sets Deps.SearchHedgeAfter (DISPATCH_SEARCH_HEDGE_AFTER) runs
-// its keyword read beside the meaning statement instead (runHedgedMeaningSearch); a search at a
-// cut keeps its split whatever that setting is.
+// the present (searchFallbackAllowance). At a cut the meaning transaction runs under the search's
+// one deadline (searchDeadline), and the read takes what that deadline left it, at most the keyword
+// share of the bound (searchFallbackBound), since the keyword statement at a cut takes seconds:
+// no fresh budget. A search of the present on a server that sets Deps.SearchHedgeAfter
+// (DISPATCH_SEARCH_HEDGE_AFTER) runs its keyword read beside the meaning statement instead
+// (runHedgedMeaningSearch); a search at a cut keeps its split whatever that setting is.
 //
 // runSearch holds the meaning statement's step open on the search's trace while this runs
 // (searchTrace.startStatement). Once the keyword read is to run, the statement's step ends there,
@@ -3072,26 +3297,41 @@ func (s *server) runSearch(ctx context.Context, origin searchorigin.Origin, para
 // no vector answered it (noteMeaningTimeout): its hits, or the 503 SEARCH_TIMEOUT where it found
 // none. A meaning statement that answered or failed otherwise, and one that ended with under a
 // millisecond left for the read, which then runs none, leave the statement's step for runSearch
-// to end and the record a meaning search's. So does a search that ran no meaning statement
-// because a statement before it at a cut was spent (searchBoundSpent), which leaves no time for
-// the read.
+// to end and the record a meaning search's. So does a meaning statement the deadline ended, or one
+// a statement before it at a cut left unrun (searchBoundSpent), which leaves no time for the read.
 func (s *server) runMeaningSearchWithFallback(ctx context.Context, parameters searchParameters, embedding *queryEmbedding) (displaymodel.SearchResponse, error) {
-	if _, atCut := asof.CutFrom(ctx); !atCut && s.deps.SearchHedgeAfter > 0 {
+	_, atCut := asof.CutFrom(ctx)
+	if !atCut && s.deps.SearchHedgeAfter > 0 {
 		return s.runHedgedMeaningSearch(ctx, parameters, embedding)
 	}
 	started := time.Now()
-	response, err := s.runMeaningSearch(ctx, parameters, embedding)
+	searchCtx := ctx
+	if atCut {
+		var cancel context.CancelFunc
+		searchCtx, cancel = searchDeadline(ctx, started, s.cutBound())
+		defer cancel()
+	}
+	response, err := s.runMeaningSearch(searchCtx, parameters, embedding)
 	if !meaningTimeoutFallsBack(ctx, err, embedding) {
 		return response, err
 	}
 
 	_, budget := s.searchBounds(ctx)
-	fallbackCtx, cancel := context.WithTimeout(ctx, budget)
+	var fallbackCtx context.Context
+	var cancel context.CancelFunc
+	var bound time.Duration
+	var starts bool
+	if atCut {
+		bound, starts = searchFallbackBound(budget, time.Until(started.Add(s.cutBound())))
+		fallbackCtx, cancel = searchDeadline(searchCtx, time.Now(), bound)
+	} else {
+		fallbackCtx, cancel = context.WithTimeout(ctx, budget)
+		deadline, _ := fallbackCtx.Deadline()
+		bound, starts = searchFallbackBound(budget, time.Until(deadline))
+	}
 	defer cancel()
-	deadline, _ := fallbackCtx.Deadline()
-	bound := time.Until(deadline)
 	shape := logMeaningStatementEnded(ctx, parameters, err)
-	if bound < time.Millisecond {
+	if !starts {
 		return displaymodel.SearchResponse{}, err
 	}
 	if parameters.logKey != "" {
@@ -3115,6 +3355,13 @@ func (s *server) runMeaningSearchWithFallback(ctx context.Context, parameters se
 
 func meaningTimeoutFallsBack(ctx context.Context, err error, embedding *queryEmbedding) bool {
 	return errors.Is(searchFailed(ctx, err), errSearchTimedOut) && !embedding.unavailable() && !searchBoundSpent(err)
+}
+
+// searchFallbackBound is the bound of a keyword fallback that has left of its deadline, budget at
+// most, and whether it starts at all: with under a millisecond, none does.
+func searchFallbackBound(budget, left time.Duration) (time.Duration, bool) {
+	bound := min(budget, left)
+	return bound, bound >= time.Millisecond
 }
 
 // logMeaningStatementEnded logs err, the meaning statement Postgres ended at its bound, with the
@@ -3341,7 +3588,7 @@ func (s *server) runKeywordBusy(ctx context.Context, parameters searchParameters
 // share embedder_unavailable; keyword-busy distinguishes them in search records.
 func (s *server) runKeywordFallback(ctx context.Context, parameters searchParameters, shape string) (displaymodel.SearchResponse, error) {
 	parameters.noteShape(ctx, shape)
-	response, err := s.runKeywordSearch(ctx, parameters, s.statementBound())
+	response, err := s.runKeywordAlone(ctx, parameters)
 	if err == nil {
 		response.Degraded = contracts.SearchDegradedEmbedderUnavailable
 	}
@@ -3354,7 +3601,19 @@ func (s *server) runKeywordFallback(ctx context.Context, parameters searchParame
 // (noteShape).
 func (s *server) runKeywordsOnly(ctx context.Context, parameters searchParameters) (displaymodel.SearchResponse, error) {
 	parameters.noteShape(ctx, searchShapeKeyword)
-	return s.runKeywordSearch(ctx, parameters, s.statementBound())
+	return s.runKeywordAlone(ctx, parameters)
+}
+
+// runKeywordAlone runs the keyword statement of a search that runs no meaning statement
+// (runKeywordFallback, runKeywordsOnly): under statementBound at the present, and at a cut under
+// the search's one deadline, the whole bound at a cut (searchDeadline).
+func (s *server) runKeywordAlone(ctx context.Context, parameters searchParameters) (displaymodel.SearchResponse, error) {
+	if _, atCut := asof.CutFrom(ctx); !atCut {
+		return s.runKeywordSearch(ctx, parameters, s.statementBound())
+	}
+	ctx, cancel := searchDeadline(ctx, time.Now(), s.cutBound())
+	defer cancel()
+	return s.runKeywordSearch(ctx, parameters, s.cutBound())
 }
 
 // runKeywordSearch runs the keyword statement for the requested kinds (searchKinds.statements).
@@ -3363,9 +3622,11 @@ func (s *server) runKeywordsOnly(ctx context.Context, parameters searchParameter
 // (searchParameters.wordsAloneAtACut). The caller has already checked the query text or resolved
 // its issue key. The text is trimmed and nonempty.
 //
-// The read transaction enforces bound and checks that its client is still connected.
-// The caller receives the PostgreSQL error, with bound on it where Postgres ended the statement
-// (searchEndedAt). A failed fallback keeps the original timeout.
+// The read transaction enforces bound and checks that its client is still connected: at the
+// present on every statement, and at a cut as its deadline, which the statement runs under what is
+// left of (searchStatementLeft), since its bound is the whole of its transaction's. The caller
+// receives the PostgreSQL error, labelled with the bound in force where Postgres ended the
+// statement (searchEndedUnder). A failed fallback keeps the original timeout.
 // Rollback releases the connection even when the caller has left.
 func (s *server) runKeywordSearch(ctx context.Context, parameters searchParameters, bound time.Duration) (displaymodel.SearchResponse, error) {
 	if err := requireSearchViewer(parameters.viewer); err != nil {
@@ -3374,7 +3635,7 @@ func (s *server) runKeywordSearch(ctx context.Context, parameters searchParamete
 	started := time.Now()
 	tx, err := s.beginKeywordRead(ctx, parameters, bound)
 	if err != nil {
-		return displaymodel.SearchResponse{}, s.searchSetupEndedAt(ctx, err, bound)
+		return displaymodel.SearchResponse{}, err
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
 	statement := parameters.keywordStatement()
@@ -3383,12 +3644,13 @@ func (s *server) runKeywordSearch(ctx context.Context, parameters searchParamete
 	if parameters.versions == nil {
 		step := searchTraceOf(ctx).startBM25()
 		read, err := readBM25(ctx, tx, parameters, bound)
-		step.finishBM25(ctx, searchFailed(ctx, searchEndedAt(err, bound)), read.path)
+		err = s.searchEndedUnder(ctx, err, searchShare(bound))
+		step.finishBM25(ctx, searchFailed(ctx, err), read.path)
 		if err != nil {
-			return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
+			return displaymodel.SearchResponse{}, err
 		}
 		if read, err = countBM25(ctx, tx, parameters, read); err != nil {
-			return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
+			return displaymodel.SearchResponse{}, s.searchEndedUnder(ctx, err, searchShare(bound))
 		}
 		// The page's keyword arms trust the read's access and delete filters (searchBM25Legs), so
 		// keyword_top must come from readBM25 in this same REPEATABLE READ transaction: a convention,
@@ -3396,18 +3658,19 @@ func (s *server) runKeywordSearch(ctx context.Context, parameters searchParamete
 		arguments = searchBM25StatementArguments(arguments, read)
 		broadened = read.broadened
 	}
-	if err := boundStatementAtACut(ctx, tx, bound); err != nil {
-		return displaymodel.SearchResponse{}, s.searchSetupEndedAt(ctx, err, bound)
+	var response displaymodel.SearchResponse
+	read := func(rows pgx.Rows) (err error) {
+		response, err = scanSearchRows(rows, parameters.text, parameters.limit, parameters.offset, parameters.trees)
+		return err
 	}
-	rows, err := tx.Query(ctx, statement, arguments...)
-	if err != nil {
-		return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
+	if _, atCut := asof.CutFrom(ctx); atCut {
+		_, err = queryWithin(ctx, tx, searchStatementLeft, read, statement, arguments...)
+		err = s.searchEndedUnder(ctx, err, s.searchDeadlineAtACut())
+	} else {
+		err = s.searchEndedUnder(ctx, queryRows(ctx, tx, read, statement, arguments...), searchShare(bound))
 	}
-	defer rows.Close()
-
-	response, err := scanSearchRows(rows, parameters.text, parameters.limit, parameters.offset, parameters.trees)
 	if err != nil {
-		return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
+		return displaymodel.SearchResponse{}, err
 	}
 	response.Query.Broadened = broadened
 	response.TookMS = time.Since(started).Milliseconds()
@@ -3455,18 +3718,25 @@ func (p searchParameters) keywordStatement() string {
 // each answer of searchParameters.ranksFirstAtACut and held to those same kinds.
 //
 // The meaning statement runs with searchMeaningScan's settings (beginMeaningRead), under the
-// bound searchBounds gives it, which it carries where Postgres ended it (searchEndedAt). It
-// returns a statement cancellation to its caller, which can serve marked keyword results for a
-// statement timeout and otherwise leaves the error unchanged.
+// bound searchBounds gives it: at the present its transaction's, and at a cut its share of the
+// transaction's, the whole bound at a cut, right before the statement (queryWithin,
+// searchShareLeft). It returns a statement cancellation to its caller, labelled with the bound in
+// force (searchEndedUnder), which can serve marked keyword results for a statement timeout and
+// otherwise leaves the error unchanged.
 func (s *server) runMeaningSearch(ctx context.Context, parameters searchParameters, embedding *queryEmbedding) (displaymodel.SearchResponse, error) {
 	if err := requireSearchViewer(parameters.viewer); err != nil {
 		return displaymodel.SearchResponse{}, err
 	}
 	started := time.Now()
 	bound, _ := s.searchBounds(ctx)
-	tx, err := s.beginMeaningRead(ctx, parameters, bound)
+	whole := bound
+	_, atCut := asof.CutFrom(ctx)
+	if atCut {
+		whole = s.cutBound()
+	}
+	tx, err := s.beginMeaningRead(ctx, parameters, whole)
 	if err != nil {
-		return displaymodel.SearchResponse{}, s.searchSetupEndedAt(ctx, err, bound)
+		return displaymodel.SearchResponse{}, err
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
 	var statement, shape string
@@ -3476,7 +3746,7 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 		filled := false
 		if parameters.project != "" {
 			if filled, err = s.embeddingProjectKeysFilled(ctx, tx); err != nil {
-				return displaymodel.SearchResponse{}, s.searchSetupEndedAt(ctx, err, bound)
+				return displaymodel.SearchResponse{}, err
 			}
 		}
 		statement, shape = meaningStatementAtACut(parameters, filled)
@@ -3492,7 +3762,7 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 		filled := false
 		if !filtered && parameters.namesProjects() {
 			if filled, err = s.embeddingProjectKeysFilled(ctx, tx); err != nil {
-				return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
+				return displaymodel.SearchResponse{}, s.searchEndedUnder(ctx, err, searchShare(bound))
 			}
 		}
 		statement, shape = meaningStatementFor(statements, parameters.project, filled, filtered)
@@ -3516,12 +3786,13 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 	if parameters.versions == nil {
 		step := searchTraceOf(ctx).startBM25()
 		read, err = readBM25(ctx, tx, parameters, bound)
-		step.finishBM25(ctx, searchFailed(ctx, searchEndedAt(err, bound)), read.path)
+		err = s.searchEndedUnder(ctx, err, searchShare(bound))
+		step.finishBM25(ctx, searchFailed(ctx, err), read.path)
 		if err != nil {
-			return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
+			return displaymodel.SearchResponse{}, err
 		}
 		if read, err = countBM25(ctx, tx, parameters, read); err != nil {
-			return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
+			return displaymodel.SearchResponse{}, s.searchEndedUnder(ctx, err, searchShare(bound))
 		}
 	}
 	degraded := ""
@@ -3544,7 +3815,7 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 		// wait since spent part of it, so the page statement takes only what is left, and the read,
 		// the wait and the page statement together stay within the one bound.
 		if _, err := tx.Exec(ctx, store.StatementTimeoutSetting(time.Until(read.deadline))); err != nil {
-			return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
+			return displaymodel.SearchResponse{}, s.searchEndedUnder(ctx, err, searchShare(bound))
 		}
 	}
 	if parameters.versions == nil {
@@ -3553,18 +3824,20 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 		// held only by TestNoSearchAnswersAnItemOfAProjectItsCallerMayNotRead for the HTTP targets it lists.
 		arguments = searchBM25StatementArguments(arguments, read)
 	}
-	if err := boundStatementAtACut(ctx, tx, bound); err != nil {
-		return displaymodel.SearchResponse{}, s.searchSetupEndedAt(ctx, err, bound)
+	var response displaymodel.SearchResponse
+	scan := func(rows pgx.Rows) (err error) {
+		response, err = scanSearchRows(rows, parameters.text, parameters.limit, parameters.offset, parameters.trees)
+		return err
 	}
-	rows, err := tx.Query(ctx, statement, arguments...)
-	if err != nil {
-		return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
+	if atCut {
+		var inForce time.Duration
+		inForce, err = queryWithin(ctx, tx, searchShareLeft(bound), scan, statement, arguments...)
+		err = s.searchEndedUnder(ctx, err, s.searchLeftOf(bound, inForce))
+	} else {
+		err = s.searchEndedUnder(ctx, queryRows(ctx, tx, scan, statement, arguments...), searchShare(bound))
 	}
-	defer rows.Close()
-
-	response, err := scanSearchRows(rows, parameters.text, parameters.limit, parameters.offset, parameters.trees)
 	if err != nil {
-		return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
+		return displaymodel.SearchResponse{}, err
 	}
 	response.Query.Broadened = read.broadened
 	if s.searchScanned != nil {
@@ -3670,8 +3943,8 @@ func meaningStatementAtACut(parameters searchParameters, filled bool) (statement
 // embeddings row stored before migration 20261109120000 added project_key: the done of the one
 // row 20261109120100 creates for that pass to record its place in, read on the caller's own
 // transaction, which is the connection the meaning statement is about to run on. It answers an
-// error where it has left that transaction unusable, and at a cut where the whole bound ended
-// the read (below).
+// error where it has left that transaction unusable, and at a cut where the search's deadline
+// ended the read (below).
 //
 // Read per search, with no cache and no flag taken at boot. During a rolling deploy one process
 // makes the pass and the other skips it (api.RunEmbeddingProjectKeyFill,
@@ -3680,7 +3953,7 @@ func meaningStatementAtACut(parameters searchParameters, filled bool) (statement
 // older way for as long as the release lived. This row is the one answer both of them read,
 // and it costs one read of a one-row table on a connection the search already holds.
 //
-// A read that fails inside its savepoint answers false, but for the one failure at a cut below,
+// A read that fails inside its savepoint answers false (but for the one failure at a cut below),
 // which serves the joined statement: that one finds a row whether it is labelled or not, so of
 // the two answers it is the one that cannot drop rows from the page, where answering true over a
 // half-labelled table would silently lose every row the pass has not reached. A worse plan is the
@@ -3710,12 +3983,12 @@ func meaningStatementAtACut(parameters searchParameters, filled bool) (statement
 // related-item check as a meaning search that did not answer. Where the read inside the savepoint
 // failed before its end did, both errors go back, the end's first.
 //
-// At a cut the read and its lock bound run under the whole bound (cutBound, beginSearchScan),
-// not a share of it, so Postgres ending either of them (searchStatementEnded) leaves the search
-// no time for the joined statement: answering false would run it, and the keyword fallback after
-// it, past the bound. So once the savepoint has ended, that error goes back to the caller too,
-// which ends its search with it as spent (searchSetupEndedAt). Every other failure of the read,
-// the lock bound's 55P03 among them, and every failure of a read at the present, answers false.
+// At a cut each statement of the read runs under what is left of the search's one deadline
+// (embeddingProjectKeysFilledAtACut), so Postgres ending the read or its lock bound leaves the
+// search no time for the joined statement: answering false would run it, and the keyword fallback
+// after it, past the deadline. So once the savepoint has ended, that error goes back to the caller
+// too, spent (searchEndedUnder). Every other failure of the read, the lock bound's 55P03 among
+// them, and every failure of a read at the present, answers false.
 //
 // A missing table is not a binary newer than its database: the boot migrates before it serves
 // (cmd/dispatch/startup_database.go), so a process that serves a search has applied every migration it
@@ -3734,18 +4007,21 @@ func meaningStatementAtACut(parameters searchParameters, filled bool) (statement
 // the transaction the meaning statement then runs on.
 //
 // What it costs is three round trips on a connection the caller already holds - the savepoint,
-// the lock bound, and the rollback to the savepoint sent together with its release, which go
-// apart at a cut for a fourth (endEmbeddingProjectKeysFilledRead) - for every search that reads
-// it: a project-scoped meaning search narrowing by none of q's filters, a project-scoped meaning
-// search at a cut, filtered or not (meaningStatementAtACut), and the related-item check of one
-// project, which narrows by none of them ever (relatedMeaningSearch). The other way out was to
-// read the row before beginSearchScan opens the transaction at all, which costs no savepoint
-// but a second acquisition from the pool per search, and the pool is the resource a deployment
-// under meaning-search load runs out of first (searchMeaningScan's own measurement of 219
-// backends holding it full). This way also keeps the read where both callers already make it,
-// on the transaction they pass in (runMeaningSearch, relatedMeaningSearch), rather than in two
-// places that could drift apart.
+// the lock bound, and the rollback to the savepoint sent together with its release - and four at a
+// cut (embeddingProjectKeysFilledAtACut) - for every search that reads it: a project-scoped
+// meaning search narrowing by none of q's filters, a project-scoped meaning search at a cut,
+// filtered or not (meaningStatementAtACut), and the related-item check of one project, which
+// narrows by none of them ever (relatedMeaningSearch). The other way out was to read the row
+// before beginSearchScan opens the transaction at all, which costs no savepoint but a second
+// acquisition from the pool per search, and the pool is the resource a deployment under
+// meaning-search load runs out of first (searchMeaningScan's own measurement of 219 backends
+// holding it full). This way also keeps the read where both callers already make it, on the
+// transaction they pass in (runMeaningSearch, relatedMeaningSearch), rather than in two places
+// that could drift apart.
 func (s *server) embeddingProjectKeysFilled(ctx context.Context, tx pgx.Tx) (bool, error) {
+	if _, atCut := asof.CutFrom(ctx); atCut {
+		return s.embeddingProjectKeysFilledAtACut(ctx, tx)
+	}
 	if _, err := tx.Exec(ctx, embeddingProjectKeysFilledSavepoint); err != nil {
 		return false, err
 	}
@@ -3765,15 +4041,74 @@ func (s *server) embeddingProjectKeysFilled(ctx context.Context, tx pgx.Tx) (boo
 		// 55P03, say - would hide the bound that ended the end.
 		return false, errors.Join(endErr, err)
 	}
+	if err != nil {
+		s.log().Warn("dispatch: a project-scoped meaning search could not read the embeddings project_key fill's progress, so it searched by each arm's own owner",
+			"error", err)
+		return false, nil
+	}
+	return done, nil
+}
+
+// embeddingProjectKeysFilledAtACut is embeddingProjectKeysFilled on a search transaction at a cut,
+// whose every statement runs right after searchStatementLeft, in one pipeline with it, so under
+// what is left of the search's deadline: the SAVEPOINT; the lock bound; the read, in a pipeline of
+// its own, so the description of a statement the connection has not described, which waits on a
+// lock the table is held in, comes after the lock bound inside the savepoint
+// (embeddingProjectKeysFilledLockWait); and the end (endEmbeddingProjectKeysFilledReadAtACut). A
+// failure before the savepoint opened leaves the transaction aborted. Its errors answer as the
+// search answers them (searchEndedUnder).
+func (s *server) embeddingProjectKeysFilledAtACut(ctx context.Context, tx pgx.Tx) (bool, error) {
+	deadline := s.searchDeadlineAtACut()
+	opened := false
+	open := &pgx.Batch{}
+	open.Queue(searchStatementLeft)
+	open.Queue(embeddingProjectKeysFilledSavepoint).Fn = func(results pgx.BatchResults) error {
+		_, err := results.Exec()
+		opened = err == nil
+		return err
+	}
+	open.Queue(searchStatementLeft)
+	open.Queue(embeddingProjectKeysFilledLockWait)
+	err := store.Pipeline(ctx, tx, open)
+	if !opened {
+		return false, s.searchEndedUnder(ctx, err, deadline)
+	}
+	var done bool
+	if err == nil {
+		read := &pgx.Batch{}
+		read.Queue(searchStatementLeft)
+		read.Queue(embeddingProjectKeysFilledQuery).QueryRow(func(row pgx.Row) error { return row.Scan(&done) })
+		err = store.Pipeline(ctx, tx, read)
+	}
+	if endErr := endEmbeddingProjectKeysFilledReadAtACut(ctx, tx); endErr != nil {
+		return false, s.searchEndedUnder(ctx, errors.Join(endErr, err), deadline)
+	}
 	if err == nil {
 		return done, nil
 	}
-	if _, atCut := asof.CutFrom(ctx); atCut && searchStatementEnded(err) {
-		return false, err
+	if ended := s.searchEndedUnder(ctx, err, deadline); searchBoundSpent(ended) {
+		return false, ended
 	}
 	s.log().Warn("dispatch: a project-scoped meaning search could not read the embeddings project_key fill's progress, so it searched by each arm's own owner",
 		"error", err)
 	return false, nil
+}
+
+// endEmbeddingProjectKeysFilledReadAtACut ends the progress read's savepoint on a search
+// transaction at a cut, as endEmbeddingProjectKeysFilledRead ends it. The ROLLBACK TO goes alone:
+// in a subtransaction a failure aborted, Postgres runs nothing but a rollback, so a setting before
+// it would fail and the pipeline would skip it. It runs under an earlier setting, the read's own
+// after a read that answered and the one before the SAVEPOINT once a statement inside the
+// savepoint failed. It undoes every setting made inside the savepoint, so the RELEASE after it
+// runs right after searchStatementLeft.
+func endEmbeddingProjectKeysFilledReadAtACut(ctx context.Context, tx pgx.Tx) error {
+	if _, err := tx.Exec(ctx, embeddingProjectKeysFilledUndo); err != nil {
+		return err
+	}
+	release := &pgx.Batch{}
+	release.Queue(searchStatementLeft)
+	release.Queue(embeddingProjectKeysFilledRelease)
+	return store.Pipeline(ctx, tx, release)
 }
 
 // endEmbeddingProjectKeysFilledRead ends the progress read's savepoint on every path the read
@@ -3792,8 +4127,9 @@ func (s *server) embeddingProjectKeysFilled(ctx context.Context, tx pgx.Tx) (boo
 // *asof.RefusedError) before it sends anything, so there the two go in an Exec each. The refusal
 // is the transaction's own answer, not ctx's: whether the end runs one Exec or two follows the
 // transaction the read ran in, so a caller that opened the transaction under one context and
-// passed another here cannot send a cutTx a list it refuses. It answers any other error, from the
-// list or from either statement sent alone, and sends nothing after it: the savepoint did not
+// passed another here cannot send a cutTx a list it refuses; a search at a cut ends its savepoint
+// on its own context (endEmbeddingProjectKeysFilledReadAtACut). It answers any other error, from
+// the list or from either statement sent alone, and sends nothing after it: the savepoint did not
 // end, and embeddingProjectKeysFilled hands that error to its caller, which ends its search with
 // it.
 func endEmbeddingProjectKeysFilledRead(ctx context.Context, tx pgx.Tx) error {

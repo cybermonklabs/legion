@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -31,10 +32,11 @@ import (
 //
 // This costs round trips. A statement of Query, QueryRow or Exec under a cut takes two more than
 // at the present: the begin and the rollback of its transaction. A batch under a cut takes one
-// round trip for each of its statements, where pgx sends a whole batch in one. A batch that the
-// pool sends takes two more for its own transaction; a batch of a transaction runs in that
-// transaction. A described statement that the connection has not seen takes one more round trip
-// for its description, at a cut as at the present.
+// round trip for each of its statements, where pgx sends a whole batch in one; a transaction's
+// batch sent through Pipeline takes one, and one more for each statement Bind changes, to prepare
+// it, and one to close it. A batch that the pool sends takes two more for its own transaction; a
+// batch of a transaction runs in that transaction. A described statement that the connection has
+// not seen takes one more round trip for its description, at a cut as at the present.
 
 // readAtCut is the options of each transaction that the pool opens of its own under a cut.
 var readAtCut = pgx.TxOptions{AccessMode: pgx.ReadOnly}
@@ -212,6 +214,52 @@ func (t *cutTx) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResult
 		return errBatchResults{err: err}
 	}
 	return &cutBatchResults{ctx: ctx, tx: t.Tx, statements: statements}
+}
+
+// Pipeline sends batch on tx and answers its first error, as the Close of tx.SendBatch does, in
+// one pipeline under a cut too, where SendBatch sends a transaction's batch one statement at a
+// time (cutBatchResults): no round trip falls between two of its statements, so a setting the
+// batch makes takes effect as the next statement starts. Under a cut each statement that Bind
+// changes is first prepared as a named statement of the connection, so the round trip and the
+// parse of its description come before the batch, and pgx runs it by that name in the batch; once
+// the batch has answered it is closed, since its text holds the cut and each cut would leave
+// another prepared statement on the connection (boundArgs). The close is a protocol message, which
+// a transaction a statement of the batch aborted still takes. No statement of batch may carry a
+// query mode among its arguments.
+func Pipeline(ctx context.Context, tx pgx.Tx, batch *pgx.Batch) error {
+	if cut, atCut := tx.(*cutTx); atCut {
+		return cut.pipeline(ctx, batch)
+	}
+	return tx.SendBatch(ctx, batch).Close()
+}
+
+func (t *cutTx) pipeline(ctx context.Context, batch *pgx.Batch) error {
+	conn := t.Tx.Conn()
+	var prepared []string
+	defer func() {
+		// A connection that cannot take the close is broken, and pgx closes it: nothing of the
+		// statement outlives it.
+		closing, cancel := context.WithTimeout(context.WithoutCancel(ctx), readRollbackTimeout)
+		defer cancel()
+		for _, sql := range prepared {
+			_ = conn.Deallocate(closing, sql)
+		}
+	}()
+	pipelined := &pgx.Batch{}
+	for _, queued := range batch.QueuedQueries {
+		bound, err := asof.Bind(queued.SQL, t.cut)
+		if err != nil {
+			return err
+		}
+		if bound != queued.SQL && !slices.Contains(prepared, bound) {
+			if _, err := conn.Prepare(ctx, bound, bound); err != nil {
+				return err
+			}
+			prepared = append(prepared, bound)
+		}
+		pipelined.Queue(bound, queued.Arguments...).Fn = queued.Fn
+	}
+	return t.Tx.SendBatch(ctx, pipelined).Close()
 }
 
 func (t *cutTx) CopyFrom(context.Context, pgx.Identifier, []string, pgx.CopyFromSource) (int64, error) {
