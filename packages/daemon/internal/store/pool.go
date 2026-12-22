@@ -41,8 +41,7 @@ func (p *Pool) InFlight() *InFlight {
 }
 
 // logger is where the pool's lines are written: the Postgres layer's log (pg.Pool.Logger), which
-// carries its refusals and Transact's lines about a commit, and the due read's line about a backstop
-// it does not fire (DuePodBackstops).
+// carries its refusals and Transact's lines about a commit.
 func (p *Pool) logger() *slog.Logger {
 	return p.pg.Logger()
 }

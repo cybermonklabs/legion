@@ -843,7 +843,7 @@ func (l *Loop) woken(ctx context.Context, q store.AnswerQuestion, origin Origin)
 // so a pass the daemon stopped after the row was written writes none again. A question that holds
 // the person's decision for the wake (store.AnswerQuestion.HoldsDecision) names it on the wake
 // (Wake.Decision), read from q's hand-off as Receive read it, with the relay's answer Receive read
-// then (heldDecision), so the decision still reaches someone if the claim fails or retires before
+// then (heldDecision), so the decision still reaches someone if the claim fails or is over before
 // the wake gives it; a hand-off that no longer reads so is an error before anything is given.
 func (l *Loop) wakeFor(ctx context.Context, q store.AnswerQuestion, text string) error {
 	wake := Wake{Key: q.ID, Issue: q.Issue, Role: q.Role, Token: q.Token, Session: q.Session, Text: text}

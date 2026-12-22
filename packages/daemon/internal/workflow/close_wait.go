@@ -510,8 +510,8 @@ func closeReadAgain(now time.Time, unreadSince time.Time) time.Time {
 // the issue in verifying over it), the stored wait with the moment of the entry, since when the
 // issue waits (GitHub's merged_at of the merge), read on the issue as the move wrote it
 // (storeEnteredWait), the row that writes close-wait.md, the first read of the checks, and one
-// close-waits notice to the owning architect. It starts nobody and suspends nothing: no role works
-// the wait, the claims and the pod stand, and the idle release frees the pod.
+// close-waits notice to the owning architect. It starts nobody and ends no session: no role works
+// the wait, and the claims and the pod stand.
 //
 // The merge ends the change it merged (changeMerged), whose reasons it marks merged, and it records
 // whether the merger's completion of the generation that merged is still owed

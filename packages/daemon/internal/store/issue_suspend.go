@@ -31,7 +31,7 @@ type IssueClose struct {
 // the run it closed is over (the root no longer lingers at its generation, and the issue is no
 // child that left the workflow done), a start that will start the issue was written, or the tree's
 // cleanup is reserved, which deletes the Sandbox this close would; a wait while one of the close's
-// role stops (a suspend, an issue close, or a role stop of an idle release) is unfinished or a
+// role stops (an end_session, a step_stop or an issue close) is unfinished or a
 // stored claim of the issue may still hold a process. The close deletes the issue's Sandbox once
 // its pod is gone, which costs a claim of the issue nothing it still holds: the role Secrets go
 // with it and the issue's next launch writes its own, and no session lives there — an issue pod's

@@ -550,11 +550,11 @@ type FailureBudget struct {
 // tellUpdateStalled). Round is the round's identity (supervise.Claim.UpdateRound), Pod the pod it
 // was opened over, and Reasons the drift the round was opened for, as the ask states it. Waiting is
 // every claim of the issue with a session that has not failed (the daemon's noticeClaims), each
-// with its role, its state and whether it answered. A claim the daemon suspended is listed too,
-// although the round neither asks it nor waits for it (roundAsks passes over every suspended
-// claim). So the controller finds the claims in the round, and which of them are suspended, without
-// reading the whole claims list. What each entry says is UpdateWaiting's. The notice's issue is the
-// outbox row's own.
+// with its role, its state and whether it answered. A claim whose session the daemon ended is
+// listed too, although the round neither asks it nor waits for it (roundAsks passes over every
+// claim queued after a launch). So the controller finds the claims in the round, and which of them
+// are queued, without reading the whole claims list. What each entry says is UpdateWaiting's. The
+// notice's issue is the outbox row's own.
 //
 // Reasons is one string, never a list: a single reason carries ", " inside it already — a moved
 // address reads `<where> <held>, now <handed>`, a pod-shape drift `image <was>, now <now>`, and a
@@ -570,9 +570,9 @@ type UpdateStalled struct {
 }
 
 // UpdateWaiting is one claim the notice lists (UpdateStalled.Waiting): its token, the role it
-// holds, the state it is in (supervise.ClaimState — the round waits for no suspended claim; a pod
-// round lists no `failed` claim, whose machine records no round), and Answered for a claim that
-// has already answered this round.
+// holds, the state it is in (supervise.ClaimState — the round waits for no claim queued after a
+// launch; a pod round lists no `failed` claim, whose machine records no round), and Answered for
+// a claim that has already answered this round.
 //
 // The contract the claim's plugin records is not here. A plugin with no ready_for_update op is
 // asked like any other, on its role's own topic (UpdateAsk), and the round ends at its bound

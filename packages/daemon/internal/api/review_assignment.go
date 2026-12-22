@@ -195,7 +195,7 @@ func (s *server) assigningArchitect(w http.ResponseWriter, r *http.Request, gran
 // its text, since a launch error can quote any text a repository author writes (a role file's
 // mode, which prompts.ParseRepositoryRole quotes). The architect's other retry, retry_or_escalate,
 // reaches only a held issue, which a reviewer outside its issue's phase never holds. A claim that
-// is not failed, a retired one included, and one that failed under any other cause are left as
+// is not failed, an over one included, and one that failed under any other cause are left as
 // they stand: emptying any failed claim's window would let repeated assignments restart a
 // crash-looping reviewer around the hour's limit. The claim's window of failed launches is emptied
 // first (supervise.Machine.ForgetLaunchFailures, naming architect), so the workflow's retry
