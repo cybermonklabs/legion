@@ -202,7 +202,8 @@ func TestASubmittedReviewOfAnIssueHeldForItsPlansNeedsIsTakenByTheVersionThatEnd
 				version.Tasks = append(version.Tasks, plan.Task{ID: task.id, Text: "Do " + task.id + ".", Needs: task.needs, Steps: parsed})
 			}
 			result, err := intake.ApplyFact(context.Background(), h.store.Pool(), "test", "version-2",
-				intake.PlanGiven{Issue: "LEGION-208", Generation: 1, GivenBy: architect, Plan: version}, engine)
+				intake.PlanGiven{Issue: "LEGION-208", Generation: 1, GivenBy: architect, Plan: version,
+					Held: intake.HeldPlan{ArtifactID: "plan-LEGION-208", Version: 1}}, engine)
 			if err != nil || result.Refusal != nil {
 				t.Fatalf("version 2 = %+v (refusal %+v), %v; want it taken", result, result.Refusal, err)
 			}
