@@ -114,8 +114,12 @@ func (c Claim) PluginContractFloor() int {
 
 // PluginRefreshWanted is the cheap check for a sweep or an unsent task.
 func (c Claim) PluginRefreshWanted() bool {
+	return SaidReady(c.State) && c.pluginWorkNeedsRefresh()
+}
+
+func (c Claim) pluginWorkNeedsRefresh() bool {
 	p := c.Pending
-	return SaidReady(c.State) && HoldsWork(p) && p.ConfirmedAt.IsZero() && c.NeedsPluginContract(p.MinPluginContract)
+	return HoldsWork(p) && p.ConfirmedAt.IsZero() && c.NeedsPluginContract(p.MinPluginContract)
 }
 
 // PluginRelaunchSpent reports whether a stale-plugin relaunch onto the plugin of daemon contract
@@ -423,10 +427,12 @@ func relaunchForStaleTask(m *Machine, ctx context.Context, ev Event) error {
 
 // pluginRefreshAtWake rechecks the work which reserved the turn before ending a process.
 func (m *Machine) pluginRefreshAtWake(ctx context.Context, intent *pluginIntent) (string, error) {
+	// A retry of this launch can hold a wake with no process yet to register.
+	retrying := m.launchRecordsNoProcess()
 	var floor int
 	if notice := intent.notice; notice != nil {
 		floor = notice.floor
-		if !m.canRefreshForNotice() || !m.claim.NeedsPluginContract(floor) {
+		if (!retrying && !m.canRefreshForNotice()) || !m.claim.NeedsPluginContract(floor) {
 			return "supervise: this plugin refresh is dropped: the claim is busy or its plugin already meets the notice's floor", nil
 		}
 		holds, err := notice.stands(ctx)
@@ -437,7 +443,7 @@ func (m *Machine) pluginRefreshAtWake(ctx context.Context, intent *pluginIntent)
 			return "supervise: this plugin refresh is dropped: its notice is no longer owed", nil
 		}
 	} else {
-		if !m.claim.PluginRefreshWanted() || m.claim.State == StateWorking {
+		if !m.claim.pluginWorkNeedsRefresh() || (m.claim.State != StateReady && m.claim.State != StateIdle && !retrying) {
 			return "supervise: this plugin refresh is dropped: the claim is in a turn or no longer needs a replacement for its work", nil
 		}
 		holds, err := m.pendingWorkHolds(ctx)
@@ -470,7 +476,9 @@ func (m *Machine) pluginRefreshAvailable(ctx context.Context, floor int) (bool, 
 	unavailable := func(why error) (bool, error) {
 		return false, &PluginContractUnavailable{Registered: m.claim.PluginContract, Required: floor, Cause: why}
 	}
-	if m.claim.PluginRelaunchSpent(m.deps.PluginContract) {
+	// A recorded launch can fail before it starts a process. Retrying that launch does
+	// not spend another replacement for the work.
+	if !m.launchRecordsNoProcess() && m.claim.PluginRelaunchSpent(m.deps.PluginContract) {
 		return unavailable(fmt.Errorf("a relaunch onto this daemon's plugin, contract %d, already ran for this work and its process registered below it",
 			m.claim.PluginRelaunchFor))
 	}
