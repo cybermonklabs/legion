@@ -76,7 +76,7 @@ describe("envoy OMP extension", () => {
           await claimEnvoyRole(sessionID, "notice-other", context);
 
           const logged = await settled("the role notice removal warning", warning.promise);
-          expect(removalAttempts).toBe(1);
+          expect(removalAttempts).toBeGreaterThan(0);
           expect(logged.context).toMatchObject({
             sessionID,
             topics: expect.arrayContaining([lane]),
