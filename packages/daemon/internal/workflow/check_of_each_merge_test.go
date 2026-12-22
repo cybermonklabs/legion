@@ -283,7 +283,9 @@ func TestUnfinishedChildHoldsTheChecksOfTwoTaskMerges(t *testing.T) {
 	answer := answerOf(waitRoot, nil, passing("c-after", b.MergeSHA))
 	rig.read(waitRoot, answer)
 	checkOfEachMerge(t, rig.pool, waitRoot, "the close read while the child is unfinished")
-	rig.fact(intake.DispatchIssue{Key: "LEGION-210", Status: "done", Seq: 2})
+	mustTake(t, "the child leaves", rig.fact(intake.DispatchIssue{
+		Key: "LEGION-210", Type: "issue.closed", Status: "done", Title: "LEGION-210", Parent: waitRoot, Rank: "V", Seq: 2,
+	}))
 	rig.read(waitRoot, answer)
 	checks := checkOfEachMerge(t, rig.pool, waitRoot, "the child leaves",
 		record.Merge{Repo: a.Repo, Number: a.Number, SHA: a.MergeSHA},
@@ -296,7 +298,10 @@ func TestUnfinishedChildHoldsTheChecksOfTwoTaskMerges(t *testing.T) {
 func twoMergingTasks(t *testing.T, role claim.Role, bPlace record.TaskPlace) (*waitRig, intake.PullRequestMerged, intake.PullRequestMerged) {
 	t.Helper()
 	rig := newWaitRig(t, role)
-	rig.seedRoot(phase.Merging, "retro")
+	seedIssue(t, rig.pool, record.Issue{Key: waitRoot, Tree: waitRoot, Project: "LEGION", Title: "root", Repo: waitRepo,
+		DefaultBranch: "main", GitHubRepo: waitRepo, Generation: waitGeneration, Status: "retro", DispatchStatus: "retro", Rank: "U",
+		LastDispatchSeq: 1})
+	seedTreeLifecycle(t, rig.pool, waitRoot)
 	branch := claim.IssueBranch(waitRoot)
 	steps := []string{"implementer", "tester:shared", "acceptance:owner"}
 	seedTasks(t, rig.pool, waitRoot, waitGeneration,
@@ -308,6 +313,8 @@ func twoMergingTasks(t *testing.T, role claim.Role, bPlace record.TaskPlace) (*w
 			state: record.TaskRunning, place: bPlace})
 	seedTaskBranch(t, rig.pool, waitRoot, "a", branch)
 	seedTaskBranch(t, rig.pool, waitRoot, "b", branch+".b")
+	seedPR(t, rig.pool, record.PullRequest{State: record.PullRequestOpen, Issue: waitRoot, Repo: waitRepo,
+		Number: waitRootNumber, Branch: branch, Base: "main", HeadSHA: headOne, Failing: []string{}})
 	seedPR(t, rig.pool, record.PullRequest{State: record.PullRequestOpen, Issue: waitRoot, Repo: waitRepo,
 		Number: waitChildNumber, Branch: branch + ".b", Base: "main", HeadSHA: headTwo, Failing: []string{}})
 	seedRunAt(t, rig.pool, waitRoot, waitGeneration, record.StepPlace{Task: "a", Kind: record.PlaceStep, Place: 2},
@@ -324,6 +331,25 @@ func twoMergingTasks(t *testing.T, role claim.Role, bPlace record.TaskPlace) (*w
 	return rig,
 		intake.PullRequestMerged{Repo: waitRepo, Number: waitRootNumber, MergeSHA: waitRootMerge, HeadSHA: headOne, MergedAt: waitMergedAt},
 		intake.PullRequestMerged{Repo: waitRepo, Number: waitChildNumber, MergeSHA: waitLaterMerge, HeadSHA: headTwo, MergedAt: waitMergedAt.Add(time.Second)}
+}
+
+func TestALinkedMergeWithoutATaskGivesItsCheckToAFreshTester(t *testing.T) {
+	t.Parallel()
+	rig, _, _ := twoMergingTasks(t, claim.RoleTester, record.TaskPlace{Kind: record.PlaceMerge})
+	aTester := agentClaim(t, waitRoot, "tester")
+	bTester := agentClaim(t, waitRoot, "tester-2")
+	seedRunAt(t, rig.pool, waitRoot, waitGeneration, record.StepPlace{Task: "b", Kind: record.PlaceStep, Place: 2},
+		bTester, record.RunEntry{Entry: 2, Task: "Test B."}, waitMergedAt.Add(-time.Hour), false)
+	issue := rig.issue(waitRoot)
+	merge := record.Merge{Repo: "acme/linked", Number: 61, SHA: waitChildMerge}
+	factTx(t, rig.pool, rig.engine, func(ctx context.Context, tx pgx.Tx) error {
+		return rig.engine.openCheck(ctx, tx, issue, merge, false)
+	})
+	check := checkOfEachMerge(t, rig.pool, waitRoot, "the separate linked merge", merge)[0]
+	if check.Task != "" || !check.LookOpen || check.Worker == "" || check.Worker == aTester || check.Worker == bTester {
+		t.Fatalf("the linked merge opened check %+v; want a fresh tester and no task guessed from the plan", check)
+	}
+	lookStartsOn(t, rig, waitRoot, check.Worker)
 }
 
 func TestEachMergeOfTheTasksThatMergeHasItsOwnProductionCheck(t *testing.T) {

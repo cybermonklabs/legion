@@ -290,6 +290,16 @@ func (e *Engine) leaveSteps(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 					return err
 				}
 			}
+			if task == "" {
+				// No task owns the future production work; keep the configured
+				// slot until that merge binds its checker.
+				worker, err := claimOf(issue, role, "")
+				if err != nil {
+					return err
+				}
+				checking = spareClaim(checking, worker)
+				continue
+			}
 			worker, err := checkWorker(ctx, e.store, tx, issue, record.ProductionCheck{
 				Role: role, Generation: issue.Generation, Task: task,
 			})

@@ -139,7 +139,7 @@ func (e *Engine) openCheckWithSeq(ctx context.Context, tx pgx.Tx, issue record.I
 		OpenedAt: now, BoundAt: now.Add(e.cfg.ProductionCheckBound), Role: role, Generation: issue.Generation, OpenedGeneration: issue.Generation,
 		Task: task, RelookSeq: seq,
 	}
-	if task != "" && seq == 0 {
+	if seq == 0 {
 		check.Worker, err = e.productionCheckWorker(ctx, tx, issue, check, checks)
 		if err != nil {
 			return err
