@@ -724,11 +724,12 @@ func rewrittenTables(ctx context.Context, tx pgx.Tx) ([]pgx.Identifier, error) {
 }
 
 // vacuumRewritten vacuums each of tables, the tables baseline's committed transaction rewrote, with
-// INDEX_CLEANUP ON and no ANALYZE, before the runner plans again. A row the baseline set anew on a
-// page with no room for it leaves a dead version, which pruning makes a dead item that only a
-// vacuum that also vacuums the table's indexes frees. Once a table has grown so that those items
-// sit on fewer than 2% of its pages, a plain VACUUM (INDEX_CLEANUP AUTO) skips index vacuuming and
-// leaves them, and a page that holds one is not set all-visible.
+// INDEX_CLEANUP ON and no ANALYZE, before the runner plans again. A row the baseline set anew by
+// an update that is not HOT, one that changes an indexed column or finds no room on the row's
+// page, leaves a dead version, which pruning makes a dead item that only a vacuum that also
+// vacuums the table's indexes frees. Once a table has grown so that those items sit on fewer than
+// 2% of its pages, a plain VACUUM (INDEX_CLEANUP AUTO) skips index vacuuming and leaves them, and
+// a page that holds one is not set all-visible.
 //
 // VACUUM cannot run in a transaction, so each runs on a connection outside one, under the
 // migration key, taken again after the baseline's transaction (withSessionKey), so no other runner

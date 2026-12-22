@@ -161,6 +161,24 @@ func TestTheComparisonFindsEachControl(t *testing.T) {
 		}
 	})
 
+	// stamp_t and fill_t each hold a row on a page with room and an index on no column their
+	// UPDATE sets, so the UPDATE is HOT where it runs before the index is built.
+	t.Run("a baseline that updates its tables before their indexes", func(t *testing.T) {
+		doctored := updatesBeforeThePostData(t, text)
+		bad := testDatabase(t, server)
+		if err := migrateWithTexts(t, bad.url, set.with(crafted{name: doctored})); err != nil {
+			t.Fatalf("the runner does not load the doctored baseline: %v", err)
+		}
+		if findings, _ := history(t, bad, nil, doctored); !hasFinding(findings, "indexes", "stamp_t_pkey", "indcheckxmin", "A1") {
+			t.Errorf("the history half finds no indexes naming stamp_t_pkey's indcheckxmin; findings:%s", findingsOf(findings))
+		}
+		doctoredHead := set.with(crafted{name: doctored}).with(later)
+		badFresh1, badFresh2 := migrated(t, server, doctoredHead), migrated(t, server, doctoredHead)
+		if findings := upgrade(t, c, cMigrated, badFresh1, badFresh2, doctored, doctoredHead); !hasFinding(findings, "indexes", "stamp_t_pkey", "indcheckxmin", "the fresh database") {
+			t.Errorf("the upgrade half finds no indexes naming stamp_t_pkey's indcheckxmin; findings:%s", findingsOf(findings))
+		}
+	})
+
 	t.Run("C lacks a lower file that indexes a table a higher file indexes too", func(t *testing.T) {
 		lower := crafted{"20261212000000_lower.up.sql": "create index a_t_lower on a_t (id desc);\n"}
 		higher := crafted{"20261213000000_higher.up.sql": "create index a_t_higher on a_t (v desc);\n"}

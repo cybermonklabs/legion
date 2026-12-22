@@ -201,7 +201,7 @@ func cutBaseline(ctx context.Context, log io.Writer, in cutInputs) (string, erro
 			return "", err
 		}
 	}
-	if sections[2], err = dumpPostData(ctx, first.url); err != nil {
+	if sections[2], err = dumpPostData(ctx, first.url, updates); err != nil {
 		return "", err
 	}
 
@@ -217,9 +217,6 @@ func cutBaseline(ctx context.Context, log io.Writer, in cutInputs) (string, erro
 		text.WriteString(statement + ";\n")
 	}
 	text.WriteString(sections[1])
-	for _, update := range updates {
-		text.WriteString(update + "\n")
-	}
 	text.WriteString(sections[2])
 	baseline := text.String()
 	if strings.Contains(pgmigrate.WithoutComments(baseline), "CONCURRENTLY") {
@@ -355,7 +352,7 @@ func freezeVarying(ctx context.Context, databaseURL string, varying map[column][
 
 // recomputeVarying is the baseline's UPDATE of each varying column, read off the database
 // databaseURL names: it sets each varying cell to its kind's expression, so the load's transaction
-// computes it again, after the data section and before any trigger exists.
+// computes it again. dumpPostData says where the baseline runs them.
 func recomputeVarying(ctx context.Context, databaseURL string, varying map[column][]key, found map[column]varyingKind) ([]string, error) {
 	conn, err := connect(ctx, databaseURL)
 	if err != nil {
@@ -575,7 +572,15 @@ func withoutSessionLines(dump string) string {
 // baseline built would plan some queries otherwise than every database the files migrated. The
 // section goes through an archive, whose list (pg_restore --list) names each entry by its catalog
 // row, and comes back as text in the list's new order (pg_restore --use-list).
-func dumpPostData(ctx context.Context, databaseURL string) (string, error) {
+//
+// It holds recompute, the baseline's UPDATE statements (recomputeVarying), after the last of those
+// indexes and before every entry after them, the triggers and foreign keys among them
+// (afterTheIndexes). Before its indexes exist, an UPDATE of a table can be HOT, and an index built
+// later in the same transaction over a row it updated so gets indcheckxmin: the planner leaves that
+// index out of a statement's plans while a transaction that holds a transaction ID older than the
+// index's pg_index row runs, in any database of the server. After the indexes, no index is built
+// over a row the load updated; before the triggers, no trigger fires on the UPDATEs.
+func dumpPostData(ctx context.Context, databaseURL string, recompute []string) (string, error) {
 	scratch, err := os.MkdirTemp("", "baseline-post-data-*")
 	if err != nil {
 		return "", err
@@ -596,7 +601,7 @@ func dumpPostData(ctx context.Context, databaseURL string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	ordered, err := inIndexOrder(list, built)
+	ordered, indexes, err := inIndexOrder(list, built)
 	if err != nil {
 		return "", err
 	}
@@ -608,7 +613,60 @@ func dumpPostData(ctx context.Context, databaseURL string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return withoutSessionLines(dump), nil
+	return afterTheIndexes(withoutSessionLines(dump), indexes, recompute)
+}
+
+// entryHeader matches the comment pg_restore writes above each entry of a text dump, and holds the
+// entry's type, such as INDEX, CONSTRAINT, CHECK CONSTRAINT or TRIGGER.
+var entryHeader = regexp.MustCompile(`(?m)^--\n-- Name: .*; Type: ([A-Z ]+); Schema: .*\n--\n`)
+
+// dumpComplete is the comment pg_restore writes at the end of a text dump.
+const dumpComplete = "--\n-- PostgreSQL database dump complete\n--\n"
+
+// afterTheIndexes is post, the text of a post-data list whose indexes and the constraints that
+// build one stand in one run of indexes entries (inIndexOrder), with statements after the run:
+// before the next entry's header, or before the dump's closing comment where no entry follows.
+// With no index, they come before the first entry. It refuses a text whose entries of type INDEX
+// or CONSTRAINT are not one run of indexes entries, since a statement could then come before an
+// index, and one that holds a trigger or a rule before the statements, which would fire on them.
+func afterTheIndexes(post string, indexes int, statements []string) (string, error) {
+	if len(statements) == 0 {
+		return post, nil
+	}
+	headers := entryHeader.FindAllStringSubmatchIndex(post, -1)
+	kindOf := func(at int) string { return post[headers[at][2]:headers[at][3]] }
+	var run []int
+	for at := range headers {
+		if kind := kindOf(at); kind == "INDEX" || kind == "CONSTRAINT" {
+			run = append(run, at)
+		}
+	}
+	if len(run) != indexes || (indexes > 0 && run[indexes-1]-run[0] != indexes-1) {
+		return "", fmt.Errorf("the post-data text holds %d entries of type INDEX or CONSTRAINT among its %d entries, not its %d indexes in one run", len(run), len(headers), indexes)
+	}
+	next := 0
+	if indexes > 0 {
+		next = run[indexes-1] + 1
+	}
+	for at := range next {
+		if kind := kindOf(at); kind == "TRIGGER" || kind == "RULE" {
+			return "", fmt.Errorf("the post-data text's entry %d, of type %s, comes before its indexes' end, so it would fire on the baseline's UPDATE statements", at+1, kind)
+		}
+	}
+	end := strings.Index(post, dumpComplete)
+	if next < len(headers) {
+		end = headers[next][0]
+	}
+	if end < 0 {
+		return "", errors.New("the post-data text holds no closing comment of a dump")
+	}
+	var text strings.Builder
+	text.WriteString(post[:end])
+	for _, statement := range statements {
+		text.WriteString(statement + "\n")
+	}
+	text.WriteString(post[end:])
+	return text.String(), nil
 }
 
 // catalogRow names a row of a system catalog as pg_restore --list does: the catalog's OID and the
@@ -642,11 +700,11 @@ func indexesBuilt(ctx context.Context, databaseURL string) (map[catalogRow]uint3
 }
 
 // inIndexOrder is list, a pg_restore --list, with each entry whose catalog row built maps moved to
-// where the first of them stands, in the order of the OIDs built maps them to. Every other entry
-// keeps its order: before them where it stood before the first, after them where it stood after.
-// Nothing an index needs comes after the first index of the list, and whatever needs an index
-// (a foreign key, an attachment) already comes after the last.
-func inIndexOrder(list string, built map[catalogRow]uint32) (string, error) {
+// where the first of them stands, in the order of the OIDs built maps them to, and the number of
+// such entries. Every other entry keeps its order: before them where it stood before the first,
+// after them where it stood after. Nothing an index needs comes after the first index of the list,
+// and whatever needs an index (a foreign key, an attachment) already comes after the last.
+func inIndexOrder(list string, built map[catalogRow]uint32) (string, int, error) {
 	type entry struct {
 		line  string
 		index uint32
@@ -660,7 +718,7 @@ func inIndexOrder(list string, built map[catalogRow]uint32) (string, error) {
 			var id int
 			var row catalogRow
 			if _, err := fmt.Sscanf(line, "%d; %d %d", &id, &row.catalog, &row.row); err != nil {
-				return "", fmt.Errorf("read the archive's list line %q: %w", strings.TrimSpace(line), err)
+				return "", 0, fmt.Errorf("read the archive's list line %q: %w", strings.TrimSpace(line), err)
 			}
 			index, ok = built[row]
 		}
@@ -677,5 +735,5 @@ func inIndexOrder(list string, built map[catalogRow]uint32) (string, error) {
 	for _, e := range found {
 		before.WriteString(e.line)
 	}
-	return before.String() + after.String(), nil
+	return before.String() + after.String(), len(found), nil
 }

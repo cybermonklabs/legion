@@ -908,6 +908,46 @@ func compareCatalogs(ctx context.Context, aLabel, a, bLabel, b string, order ind
 	return findings
 }
 
+// compareIndexUse finds each index of built, a database the baseline built, that has
+// pg_index.indcheckxmin while the same index of other, which the files migrated, has not: the
+// planner leaves such an index out of every plan while a transaction that holds a transaction ID
+// older than its pg_index row runs in any database of the server, so built would plan otherwise
+// than other on a busy server. An index gets it where its build meets a row a HOT update left
+// dead, in the build's own transaction or while a running transaction may still see it, as indexes
+// of a baseline whose UPDATE statements run before its indexes can.
+func compareIndexUse(ctx context.Context, builtLabel, built, otherLabel, other string) []finding {
+	builtHeld, err := indexesHoldingXmin(ctx, built)
+	if err != nil {
+		return []finding{{"indexes", fmt.Sprintf("read which indexes of %s have indcheckxmin: %v", builtLabel, err)}}
+	}
+	otherHeld, err := indexesHoldingXmin(ctx, other)
+	if err != nil {
+		return []finding{{"indexes", fmt.Sprintf("read which indexes of %s have indcheckxmin: %v", otherLabel, err)}}
+	}
+	var findings []finding
+	for _, name := range builtHeld {
+		if !slices.Contains(otherHeld, name) {
+			findings = append(findings, finding{"indexes", fmt.Sprintf("the index %s of %s has indcheckxmin, so a transaction that holds a transaction ID older than its pg_index row keeps it out of plans, and the same index of %s has not", name, builtLabel, otherLabel)})
+		}
+	}
+	return findings
+}
+
+// indexesHoldingXmin is the name of each index of the database databaseURL names that has
+// pg_index.indcheckxmin, in name order.
+func indexesHoldingXmin(ctx context.Context, databaseURL string) ([]string, error) {
+	conn, err := connect(ctx, databaseURL)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = conn.Close(ctx) }()
+	rows, err := conn.Query(ctx, "select indexrelid::regclass::text from pg_index where indcheckxmin order by 1")
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[string])
+}
+
 func orAbsent(value string, ok bool) string {
 	if !ok {
 		return "absent"
@@ -964,6 +1004,7 @@ func compareHistory(ctx context.Context, log io.Writer, a1, a2, b string, bMigra
 	findings = append(findings, compareRows(ctx, "A1", a1, "B", b, varying)...)
 	findings = append(findings, compareSchemas(ctx, log, "A1", a1, "B", b)...)
 	findings = append(findings, compareCatalogs(ctx, "A1", a1, "B", b, inOIDOrder)...)
+	findings = append(findings, compareIndexUse(ctx, "B", b, "A1", a1)...)
 	return append(findings, compareHistoryVersions(ctx, log, a1, b, baseline)...)
 }
 
@@ -993,6 +1034,7 @@ func compareUpgrade(ctx context.Context, log io.Writer, c string, c0 versionRows
 	findings = append(findings, compareRows(ctx, "the fresh database", fresh1, "C", c, varying)...)
 	findings = append(findings, compareSchemas(ctx, log, "the fresh database", fresh1, "C", c)...)
 	findings = append(findings, compareCatalogs(ctx, "the fresh database", fresh1, "C", c, asASet)...)
+	findings = append(findings, compareIndexUse(ctx, "the fresh database", fresh1, "C", c)...)
 	for _, database := range [][2]string{{"C", c}, {"the fresh database", fresh1}} {
 		findings = append(findings, checkNothingOwed(ctx, database[0], database[1], head)...)
 	}

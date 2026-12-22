@@ -282,3 +282,36 @@ func hasFinding(findings []finding, check string, words ...string) bool {
 	}
 	return false
 }
+
+// updatesBeforeThePostData is text, a baseline, with its UPDATE statements moved to where the cut
+// wrote them before it held them after the indexes: right before the post-data section, the last
+// dump the baseline holds, so every index is built after them.
+func updatesBeforeThePostData(t *testing.T, text string) string {
+	t.Helper()
+	var updates, rest strings.Builder
+	for line := range strings.Lines(text) {
+		if strings.HasPrefix(line, "UPDATE ") {
+			updates.WriteString(line)
+		} else {
+			rest.WriteString(line)
+		}
+	}
+	const postData = "--\n-- PostgreSQL database dump\n--\n"
+	kept := rest.String()
+	at := strings.LastIndex(kept, postData)
+	if updates.Len() == 0 || at < 0 {
+		t.Fatalf("the baseline holds no UPDATE statement or no dump to put them before:\n%s", text)
+	}
+	return kept[:at] + updates.String() + kept[at:]
+}
+
+// indexesWithCheckXmin is the name of each index of the database databaseURL names that has
+// pg_index.indcheckxmin, in name order.
+func indexesWithCheckXmin(t *testing.T, databaseURL string) []string {
+	t.Helper()
+	names, err := indexesHoldingXmin(context.Background(), databaseURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return names
+}
