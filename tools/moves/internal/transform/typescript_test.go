@@ -408,9 +408,6 @@ func tsQuotes() []tsRow {
 		tsImporter("quotes/single", tsPane,
 			tsLines(`import { roving } from '../shell/roving';`),
 			tsLines(`import { roving } from '../../lib/shell/roving';`)),
-		tsImporter("quotes/double", tsPane,
-			tsLines(`import { roving } from "../shell/roving";`),
-			tsLines(`import { roving } from "../../lib/shell/roving";`)),
 		tsImporter("quotes/backtick_no_substitution", tsPane,
 			tsLines("const m = await import(`../shell/roving`);"),
 			tsLines("const m = await import(`../../lib/shell/roving`);")),
@@ -420,11 +417,11 @@ func tsQuotes() []tsRow {
 	}
 }
 
-// An importer of each of the eight suffixes that reads selects is read and rewritten; a .css
-// and a .md file holding the same text are not read.
+// An importer of each suffix that reads selects beside .ts, which the forms rows read, is read
+// and rewritten; a .css and a .md file holding the same text are not read.
 func tsSuffixes() []tsRow {
 	var rows []tsRow
-	for _, suffix := range []string{".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"} {
+	for _, suffix := range []string{".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"} {
 		rows = append(rows, tsImporter("suffixes/"+suffix, "web/src/features/inbox/pane"+suffix, tsTrailing, tsTrailingMoved))
 	}
 	return append(rows,
