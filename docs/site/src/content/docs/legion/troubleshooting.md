@@ -627,7 +627,7 @@ on an approval that Dispatch records as a person's, or on Dispatch's carry of on
 ([The design gate](/legion/legion/concepts/#the-design-gate)). Dispatch records an approval as a
 person's when its actor is of kind `user` with an id and its review is of kind `person`. A review
 whose record holds no kind reads as `person`, the default of Dispatch's column. Any other approval
-opens no gate, ends no step's wait on an ancestor's approval and queues no parked root. For each
+opens no gate and ends no step's wait on an ancestor's approval. For each
 such approval the daemon writes the info line `intake: an approval Dispatch does not record as a
 person's opens nothing`: once when it applies the approval's event, and once for each of its own
 reads of Dispatch that shows the approval. Those reads are `register_gate`'s, the gate seed's, the
@@ -705,36 +705,20 @@ A confirmed miss closes its give-up record as `no fact`, with `replay` on the wa
 A failed read drops nothing: the delivery fails with `read the Dispatch event back` and comes again
 ([A message the intake gave up](#a-message-the-intake-gave-up)).
 
-## A parked tree did not come back after a decision
+## Restart a root in backlog or icebox
 
-A root in `backlog` or `icebox` runs again when a person sets it to `todo` with its `legion` label
-on, when a person asks the controller to start it, when a person approves its spec and it keeps its
-`legion` label and has no parent or a parent of another project (the daemon then sets it to `todo`
-itself; an approval Dispatch
-carries from an earlier one does not count, and neither does an approval the daemon applies after
-the root's status changed again, because it reached the daemon late or the operator replayed it),
-or, when the controller parked it for a hold of its own, once the controller judges that a
-person's decision gives its work a next step or its walk finds the hold's cause gone or its event
-happened. The controller marks such a park with a comment on the root that begins
-`Parked by Legion while it waits on:`. First find whether the daemon relayed the decision. Its
-JSON log names the issue and the root on each of these lines but one, which the list says:
+Set the root to `todo` with its `legion` label still on. A person's answer or approval
+does not move it. The architect's first task names the decisions the daemon kept for it.
+The JSON log names the issue and root on each of these lines, except where noted:
 
 - `outbox parked decision sent to the controller` or `workflow: a person's decision on a parked
   tree goes to the controller`: the daemon queued the decision for the controller, which receives
   it once a session holds the controller's claim. A changes request's publish first asks again
   whether the person's approval followed it; when it did, the row ends with `outbox relayed changes
   request finished without publishing: the person's approval followed it`, which names the
-  approved version, and the controller is not told. When that approval sets the root back to
-  `todo` before the row runs, the re-admission's clear of the tree's generation ends the row
-  instead, with `workflow: a queued changes request finished unpublished at its generation's
-  clear: the person's approval followed it`, which names the approved version too.
-- `workflow: a person's approval of a parked root is older than a change of the root's status; the
-  root is not queued as their handover` (a warning with `approval_seq`, `status_change_seq` and
-  `controller_told`): the root's status changed after a person approved its spec, so the approval
-  queues nothing. `approval_seq` is the Dispatch event of the approval, and `status_change_seq` is
-  the later event that changed the status. `controller_told=true` says that the controller also
-  got a parked decision whose reason says this. For a root the daemon does not record,
-  `controller_told` is `false` and the warning is the only notice. Set the root to `todo` to run it.
+  approved version, and the controller is not told. If a person sets the root to `todo` before
+  the row runs, clearing the old tree ends the row instead, with `workflow: a queued changes
+  request finished unpublished at its generation's clear: the person's approval followed it`.
 - `outbox parked decision not relayed: the person's approval followed it`: the person approved
   that version or a later one after the decision, so the controller is not told of a decision the
   approval replaced. The line names the approved version. The same rule ends a changes request

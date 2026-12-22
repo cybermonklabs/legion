@@ -205,30 +205,6 @@ func (c *HTTPClient) DeliveryRank(ctx context.Context, project string, returned,
 	return DeliveryRankAnswer{Decision: &response.RankDecision}, nil
 }
 
-// ParkedLabelled reads GET /api/v1/issues?project=<project>&label=legion&status=<each of
-// ParkedStatuses>: the issues of project that carry LegionLabel and stand in a parked status, in
-// Dispatch's order, each as the listing answers it. A person's approval queues a handover only of
-// an issue among them (intake.DispatchArtifact.MayQueueHandover). A listing row carries no
-// document, ask or child of its issue, where the issue's detail carries each version of each of
-// its documents, so this read does not grow with one issue's history. Dispatch matches the label
-// without case, as CarriesLegionLabel does.
-func (c *HTTPClient) ParkedLabelled(ctx context.Context, project string) ([]IssueSummary, error) {
-	query := url.Values{}
-	query.Set("project", project)
-	query.Set("label", LegionLabel)
-	query["status"] = ParkedStatuses
-
-	var response []issueSummaryResponse
-	if err := c.request(ctx, http.MethodGet, "/api/v1/issues?"+query.Encode(), nil, &response); err != nil {
-		return nil, err
-	}
-	issues := make([]IssueSummary, len(response))
-	for i, issue := range response {
-		issues[i] = issue.summary()
-	}
-	return issues, nil
-}
-
 // IssueRow is Client.IssueRow over HTTP. Each read is a request of its own, bounded by
 // requestTimeout, and the caller's context bounds them all.
 func (c *HTTPClient) IssueRow(ctx context.Context, key string) (Issue, error) {

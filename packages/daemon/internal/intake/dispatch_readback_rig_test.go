@@ -59,27 +59,24 @@ type feedRead struct {
 
 func (r feedRead) String() string { return fmt.Sprintf("%s/%d", r.key, r.id) }
 
-// feedStep is one call a handling made of the rig: a read of the feed (read set), or a preparation
-// (preparer PrepareRepository or PrepareArtifact) of fact.
+// feedStep is one call a handling made of the rig: an event read or a repository preparation.
 type feedStep struct {
-	read     *feedRead
-	preparer string
-	fact     Fact
+	read       *feedRead
+	repository *DispatchIssue
 }
 
 func (s feedStep) String() string {
 	if s.read != nil {
 		return "read " + s.read.String()
 	}
-	return fmt.Sprintf("%s %+v", s.preparer, s.fact)
+	return fmt.Sprintf("prepare repository %+v", s.repository)
 }
 
 // dispatchFeed is a fake Dispatch's event feed, keyed by issue key and id as Dispatch's GET
-// /api/v1/issues/{key}/events?ids={id} reads it, and the preparers of the consumers' spec. Its
-// reader (read) answers the event it stores under the key and the id asked and true, false where
-// it stores none (a forged row stores none), and failure while one is set; each read and each
-// preparation is kept, in order (steps). PrepareRepository hands the issue on with PreparedAgainst
-// set to marker where one is set, and PrepareArtifact hands the review on as it is.
+// /api/v1/issues/{key}/events?ids={id} reads it, and the consumers' repository preparer.
+// Its reader answers the event it stores under the key and id, or a miss, or a failure while
+// one is set. It keeps each read and repository preparation in order (steps).
+// PrepareRepository hands the issue on with PreparedAgainst set to marker where one is set.
 type dispatchFeed struct {
 	mu      sync.Mutex
 	events  map[feedRead]json.RawMessage
@@ -158,18 +155,12 @@ func (f *dispatchFeed) read(_ context.Context, key string, id int64) (json.RawMe
 func (f *dispatchFeed) prepareRepository(_ context.Context, issue DispatchIssue) (DispatchIssue, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.steps = append(f.steps, feedStep{preparer: "PrepareRepository", fact: issue})
+	f.steps = append(f.steps, feedStep{repository: &issue})
+	prepared := issue
 	if f.marker != "" {
-		issue.PreparedAgainst = f.marker
+		prepared.PreparedAgainst = f.marker
 	}
-	return issue, nil
-}
-
-func (f *dispatchFeed) prepareArtifact(_ context.Context, artifact DispatchArtifact) (DispatchArtifact, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.steps = append(f.steps, feedStep{preparer: "PrepareArtifact", fact: artifact})
-	return artifact, nil
+	return prepared, nil
 }
 
 // log is every read and preparation made so far, in order.
@@ -190,25 +181,24 @@ func (f *dispatchFeed) reads() []feedRead {
 	return reads
 }
 
-// prepared is every preparation made so far, in order.
-func (f *dispatchFeed) prepared() []feedStep {
-	var prepared []feedStep
+// prepared is every issue handed to repository preparation so far, in order.
+func (f *dispatchFeed) prepared() []DispatchIssue {
+	var prepared []DispatchIssue
 	for _, step := range f.log() {
-		if step.read == nil {
-			prepared = append(prepared, step)
+		if step.repository != nil {
+			prepared = append(prepared, *step.repository)
 		}
 	}
 	return prepared
 }
 
-// spec is the consumers' spec of project ACME as the daemon's connect sets it (a NakDelay of 1 s,
-// the production bound) with the feed's reader and preparers, its lines written as JSON to logs,
-// at readBackNow.
+// spec sets up the consumers of project ACME with a one-second NakDelay (the production bound),
+// the feed's reader and repository preparer, and JSON logging at readBackNow.
 func (f *dispatchFeed) spec(logs *lockedBuffer) ConsumerSpec {
 	return ConsumerSpec{Project: "ACME", Repositories: capturedRepositories, NakDelay: time.Second,
 		Logger: slog.New(slog.NewJSONHandler(logs, nil)), Clock: clocktest.New(readBackNow),
 		ReadDispatchEvent: f.read, ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(nil, "the read-back rig"),
-		PrepareRepository: f.prepareRepository, PrepareArtifact: f.prepareArtifact}
+		PrepareRepository: f.prepareRepository}
 }
 
 // factsHandler is a handler that keeps each fact it is handed, in order: each its ReadFact reads
@@ -530,11 +520,11 @@ func (r *readBack) requireApplied(t *testing.T, want Fact) {
 	}
 }
 
-// requireNothingPrepared fails t when a preparer ran.
+// requireNothingPrepared fails t when repository preparation ran.
 func (r *readBack) requireNothingPrepared(t *testing.T) {
 	t.Helper()
 	if prepared := r.feed.prepared(); len(prepared) != 0 {
-		t.Errorf("the preparers ran %v, want neither run", prepared)
+		t.Errorf("repository preparation took %v, want no issue", prepared)
 	}
 }
 
@@ -555,20 +545,15 @@ func (r *readBack) requireProcessedOnce(t *testing.T, eventID string) {
 	}
 }
 
-// requirePreparedWith fails t unless the preparer of fact's type, and no other, was handed fact
-// once: PrepareRepository an issue fact, PrepareArtifact a review, version or digest fact, and
-// neither any other fact.
+// requirePreparedWith checks that only a Dispatch issue fact goes to repository preparation.
 func (r *readBack) requirePreparedWith(t *testing.T, fact Fact) {
 	t.Helper()
-	var want []feedStep
-	switch fact.(type) {
-	case DispatchIssue:
-		want = []feedStep{{preparer: "PrepareRepository", fact: fact}}
-	case DispatchArtifact:
-		want = []feedStep{{preparer: "PrepareArtifact", fact: fact}}
+	var want []DispatchIssue
+	if issue, ok := fact.(DispatchIssue); ok {
+		want = []DispatchIssue{issue}
 	}
 	if got := r.feed.prepared(); !reflect.DeepEqual(got, want) {
-		t.Errorf("the preparers were handed %v, want %v", got, want)
+		t.Errorf("repository preparation took %v, want %v", got, want)
 	}
 }
 

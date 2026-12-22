@@ -58,10 +58,10 @@ const (
 // and its author's repository permission (resolveReviewPermission) — and handleMessage makes them
 // one after another, so they add up rather than overlap. A Dispatch fact makes at most two
 // windows too: its read-back from Dispatch (readDispatchFact, ConsumerSpec.ReadDispatchEvent or
-// ReadDispatchProjectEvent), then its preparation (prepareRepository or prepareArtifact), if
-// needed. Rank cues need no preparation. Every other fact makes one read or none. The operator's
-// sentence for the limit names the review's two reads (daemon.IntakeHandlerLimitLine), written by
-// hand there, so a read added here has to be named there by hand too.
+// ReadDispatchProjectEvent), then repository preparation for a Dispatch issue (prepareRepository),
+// if needed. Every other fact makes one read or none. The operator's sentence for the limit
+// names the GitHub review's two reads (daemon.IntakeHandlerLimitLine), so a read added here
+// has to be named there too.
 const boundedReadsPerFact = 2
 
 // HandlerLimitCeiling is the derived limit above which a wedged handler's message no longer
@@ -264,29 +264,16 @@ type ConsumerSpec struct {
 	// Dispatch stores (ReadDispatchEvent), after the read-back. No preparer (a test) applies the
 	// fact as decoded.
 	PrepareRepository func(ctx context.Context, issue DispatchIssue) (DispatchIssue, error)
-	// PrepareArtifact readies what the workflow reads of the issue a Dispatch review event is on
-	// (DispatchArtifact.Issue and StatusChangedSeq), before the fact is applied, within AckWait,
-	// which bounds this one preparation rather than the delivery (ReviewPermission), and returns
-	// the fact to apply: the workflow performs no I/O, and decides from Dispatch's view of the issue
-	// and its event log whether a person's approval of a parked labelled root's primary document
-	// queues that root, so the view is read here, for a person's approval that is not a carried
-	// one, and the log for such an approval that the view shows can queue its root and that a
-	// sequence places (DispatchArtifact.NeedsEventLog). A failed preparation is retried after the
-	// nak delay (nakDelay) rather than applied without it. It is handed the fact of the event
-	// Dispatch stores (ReadDispatchEvent), after the read-back. No preparer (a test) applies the
-	// fact as decoded, with no view, which queues nothing.
-	PrepareArtifact func(ctx context.Context, artifact DispatchArtifact) (DispatchArtifact, error)
 	// ReadDispatchEvent reads back one Dispatch event by the issue key of the delivery's subject
 	// and id, the n of the envelope's event_id `dispatch-<n>` (Dispatch's GET
 	// /api/v1/issues/{key}/events?ids={id}): the event as Dispatch stores it and true, false where
 	// Dispatch stores no event of that id on the issue, and an error for a read that failed. It is
 	// for a delivered Dispatch fact to apply only as Dispatch stores it: the stored event's fact
 	// takes the place of the delivered one, and a fact of an event Dispatch does not store applies
-	// nothing (readDispatchFact). The read is made within AckWait, before any preparation
-	// (PrepareRepository or PrepareArtifact). With a preparation, handling makes two bounded
-	// windows, as a review does (boundedReadsPerFact). A foreign rank cue needs only the
-	// read-back. A read that fails is retried after the nak delay (nakDelay) and given
-	// up at the bound, as a failed preparation is. OpenConsumers refuses a spec with none: a
+	// nothing (readDispatchFact). The read is made within AckWait. For an issue fact
+	// PrepareRepository may use a second window, as a GitHub review does (boundedReadsPerFact).
+	// A read that fails is retried after the nak delay (nakDelay) and given up at the bound,
+	// as a failed repository preparation is. OpenConsumers refuses a spec with none: a
 	// consumer that applied the envelope unread would apply what no Dispatch stores, and one that
 	// dropped every Dispatch fact would lose the events Dispatch does store.
 	ReadDispatchEvent func(ctx context.Context, key string, id int64) (json.RawMessage, bool, error)
@@ -1708,11 +1695,6 @@ func handleMessage(work context.Context, log messageLog, position *streamPositio
 		return nakOutcome("prepare the issue's repository", "nak the repository preparation", err)
 	}
 	decoded.Fact = prepared
-	prepared, err = prepareArtifact(work, spec, decoded.Fact)
-	if err != nil {
-		return nakOutcome("prepare the review's issue", "nak the review's issue preparation", err)
-	}
-	decoded.Fact = prepared
 	if recorded {
 		fact, err := resolveReviewPermission(work, spec, decoded.Fact)
 		if err != nil {
@@ -1971,18 +1953,6 @@ func prepareRepository(ctx context.Context, spec ConsumerSpec, fact Fact) (Fact,
 	read, cancel := context.WithTimeout(ctx, spec.AckWait)
 	defer cancel()
 	return spec.PrepareRepository(read, issue)
-}
-
-// prepareArtifact runs ConsumerSpec.PrepareArtifact for a Dispatch review or version fact, within
-// AckWait, and is the fact to apply. Every other fact passes through untouched.
-func prepareArtifact(ctx context.Context, spec ConsumerSpec, fact Fact) (Fact, error) {
-	artifact, ok := fact.(DispatchArtifact)
-	if !ok || spec.PrepareArtifact == nil {
-		return fact, nil
-	}
-	read, cancel := context.WithTimeout(ctx, spec.AckWait)
-	defer cancel()
-	return spec.PrepareArtifact(read, artifact)
 }
 
 // resolveReviewPermission fills a review's AuthorCanWrite from ConsumerSpec.ReviewPermission

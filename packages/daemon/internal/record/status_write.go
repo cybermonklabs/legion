@@ -21,14 +21,9 @@ const (
 	// OrdinaryStatusRow is the workflow moving an issue along inside the workflow: the phase
 	// statuses. The done a merge or an architect's close writes is a CloseStatusRow.
 	OrdinaryStatusRow StatusRowKind = "ordinary"
-	// PersonHandoverStatusRow is a person's handover: a person's legion label on an unrecorded
-	// root in triage, or a person's approval of a parked labelled root's primary document. It is
-	// queued at the triage, backlog or icebox that act found, to bring the issue into the
-	// workflow. The pending-row rule (Store.PersonHandoverPending) reads the kind to tell such a
-	// row from the workflow's other status rows, which suppress nothing: while one is pending for
-	// an issue, no second one is queued for it. The outbox's status executor also drops such a row
-	// at delivery when the re-read issue no longer carries the label: a person who took it off
-	// withdrew the handover. A HandOverStatusRow, also a todo, is not one.
+	// PersonHandoverStatusRow moves an unrecorded root from triage to todo when a person adds
+	// the legion label. Admission queues no second such row while one is pending. The outbox
+	// also checks that the issue still has the label before it writes the status.
 	PersonHandoverStatusRow StatusRowKind = "person-handover"
 	// ReassertStatusRow is the daemon setting its own status back over a status that it does not
 	// take (ReassertStatusWrite names the cases): a session's write, which the workflow
@@ -122,8 +117,7 @@ func OrdinaryStatusWrite(status, observed, reason string) StatusWrite {
 	return StatusWrite{Kind: OrdinaryStatusRow, Status: status, ObservedStatus: observed, Reason: reason}
 }
 
-// PersonHandoverStatusWrite is the write a person's handover queues, observed at the status that
-// person's act found (PersonHandoverStatusRow).
+// PersonHandoverStatusWrite queues the status write for a person's legion label on a triage root.
 func PersonHandoverStatusWrite(status, observed string) StatusWrite {
 	return StatusWrite{Kind: PersonHandoverStatusRow, Status: status, ObservedStatus: observed}
 }

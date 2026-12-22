@@ -536,27 +536,10 @@ another owner took. A root whose architect requested approval of its spec and re
 wait on you is no reason for the controller to label or admit anything: a root you
 handed to Legion takes its place through the waiting line.
 
-A parked root waits on nobody. When you approve its spec, the daemon sets it to `todo` itself,
-whoever parked it, when the root keeps its `legion` label and has no parent or a parent of another
-project. An approval on an issue whose parent is of its own project, and one that Dispatch carries
-in your name from an earlier one, do not queue it. Dispatch marks a carry on the review with the
-version you approved (`carries_version`), and the daemon tells a carry by that mark alone, never by
-the words of its reason. From a Dispatch that sends no `carries_version`, the daemon reads a carry
-as your own approval, which queues the root. Those two approvals, a request for changes, and an
-answer or a reply on one of its asks go to the
-controller, which reads the decision. If the controller parked the root for a hold of its own, which
-it marks with a comment that begins `Parked by Legion while it waits on:`, and the decision gives
-the work a next step, the controller sets the root back to `todo`, and the architect starts by
-reading that decision. The controller's walk also sets such a root back to `todo`, with a comment
-that cites the mark, once the hold's cause is gone or the event it waits on has happened. Every
-other park, a root you parked yourself, one another agent's session parked, or one an operator
-parked with `legion issue status`, stays parked until a person sets the root to `todo`, approves its
-spec as above, or asks the controller to start it. The controller says so in a comment, and the
-architect then starts with the decision. When the approval no longer stands for the spec's current
-version, the architect asks for approval of the current one. A question alone leaves the root parked:
-the controller answers it on its ask from the issue's record, or says that setting the root to
-`todo` brings the architect back to answer. A reply an agent session writes on such an ask is no
-decision: it stays on the ask for the person who asked, and nothing wakes.
+To restart a root in `backlog` or `icebox`, set it to `todo` with its `legion` label still on.
+An answer or approval leaves its status unchanged. Legion retains the decision for the next
+architect start. If the approval no longer covers the current spec, the architect requests
+approval of the current version.
 
 A held root is not a parked one. Its work stopped because a worker's budget ran out
 ([Supervision](#supervision)), and it is still in the workflow. Setting it to `todo` releases the
@@ -599,7 +582,7 @@ This includes delivery-rank cues: a project update is read on Dispatch's global 
 An empty global-log page cannot confirm a missing event beyond its safe horizon, so the daemon retries without recording the cue as processed.
 A gate opens only on an approval that Dispatch records as a person's, or on Dispatch's carry of one.
 Dispatch records an approval as a person's when a `user` with an id gives it as a review of kind `person`: a person who approves at the browser, or an agent session that approves with that person's credential.
-An approval by an agent session with its own credential, by a GitHub App or by nobody, and a plan review's approval open no gate, end no step's wait on an ancestor's approval and queue no parked root, and the daemon logs each one ([An approval that opened no gate](/legion/legion/troubleshooting/#an-approval-that-opened-no-gate)).
+An approval by an agent session with its own credential, by a GitHub App or by nobody, and a plan review's approval open no gate and end no step's wait on an ancestor's approval. The daemon logs each one ([An approval that opened no gate](/legion/legion/troubleshooting/#an-approval-that-opened-no-gate)).
 
 `gates.design` is a list, so a deployment can ask for more than one document of the root issue: `criteria` is the issue's Verification document, and `spec` its primary document.
 The daemon keeps one gate record for each step listed, and the tree starts only once each of them is open on a person's approval, of its own document or of an ancestor's; each closes on its own document alone, on its next version or, where Dispatch sends a digest verdict, on Dispatch's verdict for that document.

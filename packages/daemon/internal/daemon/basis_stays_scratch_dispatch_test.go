@@ -966,9 +966,6 @@ func (r *personHandoverRig) pendingWorld(names []string, opt pendingOptions) pen
 	case ancestorUnrecorded:
 		r.setStatus(run.parent.Key, "in_progress")
 	case ancestorOnBacklog:
-		// The approval is applied while P is in triage, so it is no person's handover of a root on
-		// the backlog.
-		r.applied(r.newestEvent(run.parent.Key, "artifact.approved", func(e scratchEvent) bool { return e.version() == approved.Version }))
 		r.setStatus(run.parent.Key, "backlog")
 		r.quiet(run.parent.Key)
 	}
@@ -1239,8 +1236,8 @@ func (r *personHandoverRig) basisChangesTold(run basisRun, asked scratchReview, 
 //   - The pending registration and the approval again with R's step opened before on P's v3 and
 //     R implementing; with a member of R's tree in its planning; with P a member issue of another
 //     live tree; and with P a Legion root on the backlog the daemon has not recorded, whose
-//     admission by that approval hands its architect the start task of its first generation while
-//     the record names R as resting on P.
+//     approval opens R's step but leaves P in backlog. A person's later todo hands P's architect
+//     the start task of its first generation, and the record names R as resting on P.
 //   - The daemon stopped after the pending registration and its seed, the person's approval of v4
 //     given while it is down and dropped from its consumer when it starts again: the boot's
 //     pending-basis read alone opens the step.
@@ -1429,13 +1426,19 @@ func TestPendingBasisWaitsOnTheAncestorRequest(t *testing.T) {
 	onBacklog := r.pendingWorld([]string{"Seed vault humidity", "Agricultural heritage archive"}, pendingOptions{place: ancestorOnBacklog})
 	r.registerOn(onBacklog.basisRun)
 	r.pendingRegistered(onBacklog.basisRun, onBacklog.ask, false, phase.Admitted)
-	r.handovers.hold(onBacklog.parent.Key, 1)
-	r.approve(onBacklog.parent.PrimaryArtifactID)
-	started := r.launchedArchitect(onBacklog.parent.Key)
+	approval := r.approve(onBacklog.parent.PrimaryArtifactID)
+	r.applied(r.newestEvent(onBacklog.parent.Key, "artifact.approved", func(e scratchEvent) bool { return e.version() == approval.Version }))
 	r.openedOnBasis(onBacklog.root, onBacklog.parent, 1, onBacklog.basisVersion)
+	r.notQueued(onBacklog.parent.Key, "backlog", 0)
+	if parent := readIssue(t, r.pool, onBacklog.parent.Key); parent != nil {
+		t.Fatalf("the approval created a daemon record of %s in backlog: %+v", onBacklog.parent.Key, parent)
+	}
+	r.handovers.hold(onBacklog.parent.Key, 1)
+	r.setStatus(onBacklog.parent.Key, "todo")
+	started := r.launchedArchitect(onBacklog.parent.Key)
 	r.restsOn(onBacklog.parent.Key, onBacklog.root.Key, phase.Planning)
-	t.Logf("the person's approval of %s on the backlog opened %s and admitted %s, whose architect holds its start task %s of generation %d while %s rests on it",
-		onBacklog.parent.Key, onBacklog.root.Key, onBacklog.parent.Key, started.ID, started.Generation, onBacklog.root.Key)
+	t.Logf("the person's approval of %s opened %s without admitting %s; the person's todo then started it and handed its architect task %s of generation %d",
+		onBacklog.parent.Key, onBacklog.root.Key, onBacklog.parent.Key, started.ID, started.Generation)
 
 	// The daemon stopped after the pending seed ran; the approval while it is down, its event
 	// dropped when it starts again.

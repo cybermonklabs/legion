@@ -451,6 +451,16 @@ func TestEveryStatusRowKindHasAConstructorThatSetsIt(t *testing.T) {
 	}
 }
 
+func TestAPersonHandoverOnlyQueuesATriageStatusWrite(t *testing.T) {
+	t.Parallel()
+	for _, status := range []string{"triage", "backlog", "icebox", "in_progress", ""} {
+		_, err := NewOutboxRow("LEGION-208", PersonHandoverStatusWrite("todo", status), time.Now())
+		if (err == nil) != (status == "triage") {
+			t.Errorf("person-handover observed %q: %v; want a row only for triage", status, err)
+		}
+	}
+}
+
 // A person's handover is one dispatch_status row of kind PersonHandoverStatusRow: while it is
 // pending, the issue has a person's handover pending, and no second row is queued for it. The
 // workflow's other status rows suppress nothing, so a hand-over row (also a todo) on another

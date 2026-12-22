@@ -26,10 +26,6 @@ type Client interface {
 	// ForwardMerges reads one pair through Dispatch's conflict worker. A failed or unsupported
 	// remote read is recorded by the caller, not retried as an outbox delivery failure.
 	ForwardMerges(ctx context.Context, repo, base, from, to string) (ForwardMergeAnswer, error)
-	// ParkedLabelled is the project's issues that carry LegionLabel and stand in one of
-	// ParkedStatuses, as Dispatch's listing answers them: the issues among which a person's approval
-	// can queue that person's handover, read with none of an issue's documents, asks or children.
-	ParkedLabelled(ctx context.Context, project string) ([]IssueSummary, error)
 	// IssueRow reads one issue's row alone, GET /api/v2/issues/{key}?exclude=artifacts: the issue's
 	// own fields, read with none of its documents, so the read's time does not grow with them. It is
 	// the daemon's one read of one issue. Where Dispatch refuses that read as one it does not serve
@@ -390,9 +386,8 @@ type AttestationKey struct {
 // route's topic, while a label only marks it.
 const LegionLabel = "legion"
 
-// ParkedStatuses are the statuses of a parked issue: a person's approval of the primary document of
-// a labelled root in one of them queues that root as the person's handover
-// (intake.DispatchArtifact.MayQueueHandover), and ParkedLabelled lists the issues in them.
+// ParkedStatuses lists backlog and icebox. An approval or answer does not move a root out of
+// either status.
 var ParkedStatuses = []string{"backlog", "icebox"}
 
 // Parked says whether status is one of ParkedStatuses.
@@ -431,8 +426,6 @@ type IssueSummary struct {
 	// Dispatch's issues writes them with the rest of the summary (blockers.Observed, or the Issue
 	// a release reads from the summary), and no decision reads them: a decision reads HandedOver.
 	Labels []string
-	// PrimaryArtifactID is the issue's spec, as Issue's is; "" for an issue that holds none.
-	PrimaryArtifactID string
 	// LastSeq is how far Dispatch's own event log for the issue has run. A record whose applied
 	// sequence is behind it has events still to come on the stream, which carry the actor this
 	// snapshot does not.
@@ -457,7 +450,7 @@ func (s IssueSummary) Issue() Issue {
 		claim = &Claim{Kind: kind, ID: id}
 	}
 	return Issue{Key: s.Key, Title: s.Title, Status: s.Status, Parent: s.Parent, Rank: s.Rank, Priority: s.Priority, Resolved: s.Resolved, Labels: s.Labels, HandedOver: s.HandedOver,
-		PrimaryArtifactID: s.PrimaryArtifactID, LastSeq: s.LastSeq, RankRevision: s.RankRevision, ResolvedRepo: s.ResolvedRepo, BlockedBy: s.BlockedBy, Claim: claim, ClaimUnread: s.ClaimUnread}
+		LastSeq: s.LastSeq, RankRevision: s.RankRevision, ResolvedRepo: s.ResolvedRepo, BlockedBy: s.BlockedBy, Claim: claim, ClaimUnread: s.ClaimUnread}
 }
 
 // Issue is the workflow data from Dispatch's issue-detail route. HandedOver is resolved here, at

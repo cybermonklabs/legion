@@ -36,23 +36,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// LEGION-755's proof that the daemon itself queues a person's handover: a person's legion label on
-// an unrecorded root in triage, and a person's approval of a parked labelled root's primary
-// document, each become one todo write of the daemon's (a dispatch_status outbox row marked
-// personHandover), delivered under the daemon's own actor, so the root is recorded and admitted as
-// a person's todo would be and no agent's write is needed. The rig is the blockers proof's
-// (blockers_scratch_dispatch_test.go): the real Dispatch server with its events on, a real
-// Postgres, a real NATS, and the daemon process-in-process reading Dispatch's events off that
-// bus. A person's act is a request with the trusted X-Dispatch-User header; a session's is one
-// with the scratch server's agent bearer naming its session in the body (dispatchCallAs). The
-// daemon's decisions are read from GET /legion/v1/state, from the outbox rows it queued, from its
-// JSON log, and from Dispatch's own event log, where its todo write carries its actor.
-//
-// Every negative — a write the daemon must not answer with a todo — is anchored on the daemon
-// having applied the very event the act produced (processed_events, written in the fact's own
-// transaction), on the triage notice row that same event queues, or, for a write Dispatch refused
-// outright and made no event of, on the person's later write on the same issue, which the daemon
-// answers in order; so "no todo" is read after the act was judged, never during a wait for it.
+// The scratch rig runs real Dispatch, PostgreSQL, NATS, and the daemon, as in the blockers tests.
+// A person acts through the trusted X-Dispatch-User header; a session uses the scratch server's
+// shared agent token and names its session in the request. The tests read the daemon's decisions
+// from its state, store, and logs, and read actual status writes from Dispatch's event log.
+// A negative status assertion waits until the daemon processed the triggering event.
 
 // scratchIdentity is who a request to the scratch Dispatch is from: the person `smoke`, through the
 // trusted identity header the harness starts the server with, or a session, through the server's
@@ -1229,16 +1217,9 @@ func (r *personHandoverRig) triageNotices(key string) int {
 	return r.outboxRows(key, record.OutboxKindControllerNotice, string(record.TriageNotice))
 }
 
-// designApprovedNotices counts the design-approved notices the daemon has queued on key for its
-// architect: what an approval that opens a registered gate writes.
-func (r *personHandoverRig) designApprovedNotices(key string) int {
-	r.t.Helper()
-	return r.outboxRows(key, record.OutboxKindNotice, "design-approved")
-}
-
 // personHandoverLogLines counts the lines of the daemon's log that say admission queued a person's
-// handover of key from source (`event`, `listing` or `approval`), the one message every path
-// logs its queue under once it commits.
+// handover of key from its label's event or from a listing.
+// The log is written after the queue commits.
 func (r *personHandoverRig) personHandoverLogLines(key, source string) int {
 	r.t.Helper()
 	lines := 0
@@ -1297,7 +1278,7 @@ func (r *personHandoverRig) notQueued(key, status string, lines int) {
 		t.Fatalf("the daemon queued a person's handover on %s: %+v; want none", key, rows)
 	}
 	total := 0
-	for _, source := range []string{"event", "listing", "approval"} {
+	for _, source := range []string{"event", "listing"} {
 		total += r.personHandoverLogLines(key, source)
 	}
 	if total != lines {
@@ -1438,7 +1419,7 @@ func TestAPersonsLabelOnATriageRootIsQueuedByTheDaemonAgainstScratchDispatch(t *
 	if notices := r.triageNotices(handed.Key); notices != 0 {
 		t.Fatalf("the daemon queued %d triage notices on %s, a root a person labelled; want none: the daemon queued its todo instead", notices, handed.Key)
 	}
-	if lines := r.personHandoverLogLines(handed.Key, "listing") + r.personHandoverLogLines(handed.Key, "approval"); lines != 0 {
+	if lines := r.personHandoverLogLines(handed.Key, "listing"); lines != 0 {
 		t.Fatalf("the daemon logged %d queues of %s from a source other than its label's event; its log:\n%s", lines, handed.Key, r.logs.String())
 	}
 	t.Logf("the person's label on %s (Dispatch sequence %d) was queued by the daemon as the root's todo", handed.Key, labelled.LastSeq)
@@ -1485,109 +1466,14 @@ func TestAPersonsLabelOnATriageRootIsQueuedByTheDaemonAgainstScratchDispatch(t *
 	t.Logf("the recorded root %s, moved back to triage and retitled by the person, got no todo:\n%s", handed.Key, body)
 }
 
-// A3. A person's approval of the primary document of a parked labelled root with no parent is that
-// person's handover, and the daemon queues the root's todo itself, whether the root is unrecorded
-// or recorded from an earlier run; nothing else a person approves, and nothing a session does, is.
-// The cap is one slot, held from step 2 on by a running root whose architect registered its gate,
-// so every root the daemon queues stands in admission.waiting. Every labelled root is created by a
-// session, so its label hands nothing over (A2), and the person parks it in backlog: the parked
-// labelled unrecorded root A3 starts from.
-//
-//  1. a labelled root the person set todo takes the slot, its architect registers its gate, and
-//     the person parks it in backlog: a recorded root with a gate from its earlier run, whose tree's
-//     cleanup the proof waits out;
-//  2. a second labelled root takes the slot for good, its architect registering its gate: the
-//     running root;
-//  3. a parked labelled root: the shared token's approval of its spec is refused 403
-//     OAUTH_SCOPE_REQUIRED, since that token holds no scope at all; a session
-//     uploads a second document, which the person approves, and the daemon applies that approval
-//     writing nothing; the person then approves the spec itself, and within 60 s Dispatch shows the
-//     root todo under the daemon's actor, admission.waiting names it, and the log holds the one
-//     queue from source approval;
-//  4. the person approves the spec of a parked root nobody handed to Legion: nothing;
-//  5. the person approves the spec of a parked labelled child, under that root: nothing;
-//  6. the person approves the running root's registered gate document: its gate opens as today,
-//     the state's design gate approved at that version, and no handover is queued;
-//  7. the carried case: on a parked labelled root the person writes an ask block into the spec;
-//     the person approves it, which queues the root (todo, waiting), and parks it again; the
-//     person then answers the block, which writes one version that changes only the block's
-//     server-owned attributes, and Dispatch carries their approval to it in their name; a reading
-//     of the answer is then written inside the answered block, and Dispatch carries the approval
-//     on to the version that reading wrote: the daemon applies each carry writing nothing;
-//  8. the recorded parked root of step 1, its spec revised by the person, is approved by the person
-//     at the new version: todo within 60 s, admission.waiting names it, and no design-approved
-//     notice is queued for it, since its own gate only records the approval;
-//  9. the root of step 3, parked again by the person and its spec revised by the person, is
-//     approved again by the person at the new version: todo again, a second queue.
-func TestAPersonsApprovalOfAParkedRootsSpecIsQueuedByTheDaemonAgainstScratchDispatch(t *testing.T) {
+// An answer and a later note inside the answered block each carry the person's approval to the
+// new spec version. The daemon consumes those approval events without changing the root's backlog
+// status.
+func TestAnswerAndReadingCarryThePersonsApprovalAgainstScratchDispatch(t *testing.T) {
 	t.Parallel()
 	r := newPersonHandoverRig(t, 1)
 	r.boot()
 	labelled := map[string]any{"labels": []string{"legion"}}
-
-	// 1. A recorded root with a registered gate from its earlier run, parked.
-	recorded := r.create(asSession, "Earlier run keeps its gate", labelled)
-	r.registerGate(recorded.Key, recorded.PrimaryArtifactID, r.admit(recorded.Key))
-	parkedRecorded := r.setStatus(recorded.Key, "backlog")
-	settled(t, r.d, "release the slot of "+recorded.Key+" once the person parked it", func(s api.State) bool {
-		return !slices.Contains(s.Admission.Active, recorded.Key)
-	})
-	r.cleaned(recorded.Key)
-	t.Logf("%s ran, registered its gate at version 1, and was parked by the person at Dispatch's sequence %d; its tree's cleanup is confirmed", recorded.Key, parkedRecorded.LastSeq)
-
-	// 2. The running root takes the slot for good.
-	running := r.create(asSession, "Flagship tree occupies everything", labelled)
-	r.registerGate(running.Key, running.PrimaryArtifactID, r.admit(running.Key))
-
-	// 3. A parked labelled root: the bearer's approval, a non-primary document's, then the spec's.
-	parked := r.create(asSession, "Parked proposal awaiting approval", labelled)
-	r.setStatus(parked.Key, "backlog")
-	if status, answer, _ := r.approveDocument(parked.PrimaryArtifactID, bearing(scratchAgentToken)); status != http.StatusForbidden ||
-		!strings.Contains(string(answer), `"code":"OAUTH_SCOPE_REQUIRED"`) {
-		t.Fatalf("the shared token's approval of %s's spec = %d %s; want 403 OAUTH_SCOPE_REQUIRED: it holds no scope and so acts as no person", parked.Key, status, answer)
-	}
-	notes := r.uploadDocument(parked.Key, "notes.md", "# Notes\n\nSide notes, not the spec.\n")
-	notesReview := r.approve(notes)
-	r.applied(r.newestEvent(parked.Key, "artifact.approved", func(e scratchEvent) bool { return e.version() == notesReview.Version }))
-	r.notQueued(parked.Key, "backlog", 0)
-	t.Logf("the shared token's approval of %s's spec was refused for the scope it does not hold, and the person's approval of its second document %s queued nothing", parked.Key, notes)
-	first := r.approve(parked.PrimaryArtifactID)
-	r.queuedByThePerson(parked.Key, "approval", 1)
-	t.Logf("the person's approval of %s's spec at version %d queued the root", parked.Key, first.Version)
-
-	// 4. A parked root nobody handed to Legion.
-	unlabelled := r.create(asPerson, "Nobody delegated this chore", nil)
-	r.setStatus(unlabelled.Key, "backlog")
-	review := r.approve(unlabelled.PrimaryArtifactID)
-	r.applied(r.newestEvent(unlabelled.Key, "artifact.approved", func(e scratchEvent) bool { return e.version() == review.Version }))
-	r.notQueued(unlabelled.Key, "backlog", 0)
-
-	// 5. A parked labelled child. The person files it: a person's label hands over a root alone
-	// (intake's LabelledTriageRoot).
-	child := r.create(asPerson, "Subtask beneath undelegated work", map[string]any{"labels": []string{"legion"}, "parent": unlabelled.Key})
-	r.setStatus(child.Key, "backlog")
-	review = r.approve(child.PrimaryArtifactID)
-	r.applied(r.newestEvent(child.Key, "artifact.approved", func(e scratchEvent) bool { return e.version() == review.Version }))
-	r.notQueued(child.Key, "backlog", 0)
-	t.Logf("the person's approvals of %s, which nobody handed over, and of its labelled child %s queued nothing", unlabelled.Key, child.Key)
-
-	// 6. The running root's registered gate document: its gate opens as today.
-	review = r.approve(running.PrimaryArtifactID)
-	state, body := settled(t, r.d, "open the design gate of "+running.Key, func(s api.State) bool {
-		gate := s.Issues[running.Key].DesignGate
-		return gate != nil && gate.ApprovedVersion != nil
-	})
-	if got := *state.Issues[running.Key].DesignGate.ApprovedVersion; got != review.Version {
-		t.Fatalf("the design gate of %s opened at version %d; want %d, the version the person approved\nstate %s", running.Key, got, review.Version, body)
-	}
-	r.notQueued(running.Key, "in_progress", 0)
-	t.Logf("the person's approval of the running root %s's registered gate document opened its gate and queued no handover:\n%s", running.Key, body)
-
-	// 7. The carried case: the person's answer writes one version, which changes only the
-	// server-owned attributes of the ask's block - its state, who answered and when - and Dispatch
-	// carries the person's approval across it; a reading of the answer inside the answered block
-	// carries it on to the version the reading writes. The daemon applies each carried approval
-	// writing nothing.
 	carried := r.create(asSession, "Regional wave decision pending", labelled)
 	r.setStatus(carried.Key, "backlog")
 	blockVersion := r.editDocument(carried.PrimaryArtifactID, insertAtEnd(personHandoverBlock))
@@ -1597,9 +1483,8 @@ func TestAPersonsApprovalOfAParkedRootsSpecIsQueuedByTheDaemonAgainstScratchDisp
 		t.Fatalf("the person approved %s's spec at version %d; want %d, the version holding the ask block: an open ask keeps no state in the stored bytes, so the settlement that opens its row writes no version",
 			carried.Key, approved.Version, blockVersion)
 	}
-	r.queuedByThePerson(carried.Key, "approval", 1)
-	reparked := r.setStatus(carried.Key, "backlog")
-	r.applied(r.newestEvent(carried.Key, "issue.updated", func(e scratchEvent) bool { return e.Seq == reparked.LastSeq }))
+	r.applied(r.newestEvent(carried.Key, "artifact.approved", func(e scratchEvent) bool { return e.version() == approved.Version }))
+	r.notQueued(carried.Key, "backlog", 0)
 	r.answerBlock(askID, personHandoverAnswer)
 	answerCarry := r.carriedReview(carried.PrimaryArtifactID, approved.Version)
 	if latest := r.approvedLatest(carried.PrimaryArtifactID); answerCarry.Version != approved.Version+1 || latest != answerCarry.Version {
@@ -1607,6 +1492,7 @@ func TestAPersonsApprovalOfAParkedRootsSpecIsQueuedByTheDaemonAgainstScratchDisp
 			carried.Key, answerCarry.Version, latest, approved.Version+1)
 	}
 	r.applied(r.newestEvent(carried.Key, "artifact.approved", func(e scratchEvent) bool { return e.version() == answerCarry.Version }))
+	r.notQueued(carried.Key, "backlog", 0)
 	readingVersion := r.addReading(carried.Key, carried.PrimaryArtifactID, "wave", personHandoverReading)
 	if readingVersion != answerCarry.Version+1 {
 		t.Fatalf("the reading wrote version %d of %s's spec; want %d, the version after the one the answer wrote",
@@ -1618,55 +1504,40 @@ func TestAPersonsApprovalOfAParkedRootsSpecIsQueuedByTheDaemonAgainstScratchDisp
 			carried.Key, carry.Version, latest, readingVersion)
 	}
 	r.applied(r.newestEvent(carried.Key, "artifact.approved", func(e scratchEvent) bool { return e.version() == carry.Version }))
-	r.notQueued(carried.Key, "backlog", 1)
-	t.Logf("the person's answer to the ask block of %s wrote version %d, which carried their approval of version %d (carries_version %d), and the reading inside it carried it on to version %d (carries_version %d); the daemon queued nothing for either",
-		carried.Key, answerCarry.Version, approved.Version, *answerCarry.CarriesVersion, carry.Version, *carry.CarriesVersion)
+	r.notQueued(carried.Key, "backlog", 0)
+}
 
-	// 8. The recorded parked root with a gate from its earlier run, approved at a new version.
-	revised := r.revise(recorded.PrimaryArtifactID, "behind a flag", "behind a flag, in two waves")
-	noticesBefore := r.designApprovedNotices(recorded.Key)
-	review = r.approve(recorded.PrimaryArtifactID)
-	if review.Version != revised {
-		t.Fatalf("the person approved %s's spec at version %d; want %d, the revised version", recorded.Key, review.Version, revised)
+// A running root's gate needs a stored approval of the registered document. A person's approval
+// of a different document and a bus copy of a review that Dispatch never stored both leave the
+// gate closed. A genuine approval of the registered spec opens it.
+func TestAStoredApprovalOfTheRegisteredDocumentOpensTheGateAgainstScratchDispatch(t *testing.T) {
+	t.Parallel()
+	r := newPersonHandoverRig(t, 1)
+	r.boot()
+	root := r.create(asSession, "Flagship tree occupies everything", map[string]any{"labels": []string{"legion"}})
+	r.registerGate(root.Key, root.PrimaryArtifactID, r.admit(root.Key))
+	assertClosed := func(after string) {
+		t.Helper()
+		if gate := r.gates(root.Key)[record.DesignStepSpec]; gate.ArtifactID != root.PrimaryArtifactID || gate.ApprovedVersion != nil {
+			t.Fatalf("the gate of %s after %s = %+v, want the registered spec with no approval", root.Key, after, gate)
+		}
 	}
-	r.queuedByThePerson(recorded.Key, "approval", 1)
-	if after := r.designApprovedNotices(recorded.Key); after != noticesBefore {
-		t.Fatalf("the daemon queued %d design-approved notices on %s for the approval that queued its todo; want none: a recorded parked root's own gate only records the approval",
-			after-noticesBefore, recorded.Key)
-	}
-	t.Logf("the person's approval of the recorded parked root %s at version %d queued it again with no design-approved notice", recorded.Key, review.Version)
+	notes := r.uploadDocument(root.Key, "notes.md", "# Notes\n\nSide notes, not the spec.\n")
+	notesReview := r.approve(notes)
+	notesEvent := r.newestEvent(root.Key, "artifact.approved", func(e scratchEvent) bool { return e.version() == notesReview.Version })
+	r.applied(notesEvent)
+	assertClosed("a person's approval of the notes")
 
-	// 9. A second approval of a later version, after the person parked the root of step 3 again.
-	again := r.setStatus(parked.Key, "backlog")
-	r.applied(r.newestEvent(parked.Key, "issue.updated", func(e scratchEvent) bool { return e.Seq == again.LastSeq }))
-	revised = r.revise(parked.PrimaryArtifactID, "behind a flag", "behind a flag, gradually")
-	review = r.approve(parked.PrimaryArtifactID)
-	if review.Version != revised || review.Version <= first.Version {
-		t.Fatalf("the person approved %s's spec at version %d; want %d, a version later than the first approval's %d", parked.Key, review.Version, revised, first.Version)
-	}
-	r.queuedByThePerson(parked.Key, "approval", 2)
-	t.Logf("the person's second approval of %s, at version %d after a second park, queued it again", parked.Key, review.Version)
-
-	// 10. A forged copy of the person's approval, published before the person approves: the
-	// envelope of an artifact.approved in the shape the person's approval of a parked labelled
-	// root's primary document will have (the root's subject, its document and version, the person
-	// as the actor, kind person, carries_version null), under an id no Dispatch stores, the
-	// largest an int64 holds. Its handling ends before the real event exists: the daemon reads it
-	// back, the scratch Dispatch answers [], and the copy is dropped, so the root is not queued;
-	// then the person approves and the root is queued once.
-	forged := r.create(asSession, "A root whose approval is forged first", labelled)
-	parkedForged := r.setStatus(forged.Key, "backlog")
-	r.applied(r.newestEvent(forged.Key, "issue.updated", func(e scratchEvent) bool { return e.Seq == parkedForged.LastSeq }))
 	const forgedID = "9223372036854775807"
 	person := map[string]any{"kind": "user", "id": "smoke"}
-	event, err := json.Marshal(map[string]any{"id": json.Number(forgedID), "issue_key": forged.Key, "artifact_id": nil, "project": r.cfg.Project,
-		"seq": parkedForged.LastSeq + 1, "type": "artifact.approved", "actor": person, "notify": true, "created_at": time.Now().UTC().Format(time.RFC3339Nano),
-		"payload": map[string]any{"artifact_id": forged.PrimaryArtifactID, "version": 1, "actor": person, "kind": "person", "carries_version": nil,
+	event, err := json.Marshal(map[string]any{"id": json.Number(forgedID), "issue_key": root.Key, "artifact_id": nil, "project": r.cfg.Project,
+		"seq": notesEvent.Seq + 1, "type": "artifact.approved", "actor": person, "notify": true, "created_at": time.Now().UTC().Format(time.RFC3339Nano),
+		"payload": map[string]any{"artifact_id": root.PrimaryArtifactID, "version": 1, "actor": person, "kind": "person", "carries_version": nil,
 			"reason": nil, "name": "spec.md", "ask_id": nil}, "quiet": false})
 	if err != nil {
 		t.Fatal(err)
 	}
-	subject := dispatchSubject(forged.Key, "artifact.approved")
+	subject := dispatchSubject(root.Key, "artifact.approved")
 	envelope, err := json.Marshal(dispatchEnvelope(subject, math.MaxInt64, event))
 	if err != nil {
 		t.Fatal(err)
@@ -1683,17 +1554,20 @@ func TestAPersonsApprovalOfAParkedRootsSpecIsQueuedByTheDaemonAgainstScratchDisp
 	// consumer's acknowledgement floor passes the copy, the warning is in the log or never comes.
 	dispatchHandled(t, js, r.cfg.Project, ack.Sequence)
 	dropped := slices.DeleteFunc(loggedMessages(t, r.logs.String(), intake.DispatchEventNotStoredLine), func(line map[string]any) bool {
-		return line["issue"] != forged.Key || line["event_id"] != "dispatch-"+forgedID || fmt.Sprint(line["dispatch_answer"]) != "[]"
+		return line["issue"] != root.Key || line["event_id"] != "dispatch-"+forgedID || fmt.Sprint(line["dispatch_answer"]) != "[]"
 	})
 	if len(dropped) != 1 {
 		t.Fatalf("lines %q naming %s, dispatch-%s and Dispatch's answer [] = %v, want one: the copy decodes to an approval, and the read drops it",
-			intake.DispatchEventNotStoredLine, forged.Key, forgedID, dropped)
+			intake.DispatchEventNotStoredLine, root.Key, forgedID, dropped)
 	}
-	r.notQueued(forged.Key, "backlog", 0)
-	r.approve(forged.PrimaryArtifactID)
-	r.queuedByThePerson(forged.Key, "approval", 1)
-	t.Logf("the forged copy of the person's approval of %s, under dispatch-%s, was read back, dropped and queued nothing; the person's approval then queued it once",
-		forged.Key, forgedID)
+	assertClosed("a forged copy of the spec approval")
+
+	review := r.approve(root.PrimaryArtifactID)
+	r.applied(r.newestEvent(root.Key, "artifact.approved", func(e scratchEvent) bool { return e.Seq > notesEvent.Seq && e.version() == review.Version }))
+	if gate := r.gates(root.Key)[record.DesignStepSpec]; !record.GateOpen(gate) || gate.ApprovedVersion == nil || *gate.ApprovedVersion != review.Version {
+		t.Fatalf("the gate of %s after the stored approval = %+v, want it open at version %d", root.Key, gate, review.Version)
+	}
+	r.notQueued(root.Key, "in_progress", 0)
 }
 
 // A4. The boot listing queues a person's label the daemon's Dispatch consumer never sees. The
@@ -1775,38 +1649,30 @@ func TestABootListingQueuesAPersonsLabelAgainstScratchDispatch(t *testing.T) {
 	t.Logf("the second boot found %s recorded and wrote nothing more", booted.Key)
 }
 
-// A5. An approval an agent makes with a personal token of the person's, holding the approve
-// scope, is that person's approval: Dispatch records it under the person's own actor, with the
-// act naming the token beside it, so the daemon queues the parked labelled root as that person's
-// handover exactly as their own approval at a browser does (A3). The daemon tells the two apart
-// nowhere: it reads the review's actor, which is a person either way (dispatch.Actor carries its
-// kind and its id and nothing else), which is the consequence this proof pins.
-//
-//  1. a labelled root the person set todo takes the cap's one slot and keeps it, so a queued root
-//     stands visibly in admission.waiting;
-//  2. the person mints a personal token holding person and approve, as they do at the dashboard;
-//  3. a session's labelled root is parked in backlog, and its spec is approved with that token:
-//     Dispatch answers an approved review in the person's name, and within 60 s it shows the root
-//     todo under the daemon's own actor, admission.waiting names it, the daemon logged the one
-//     queue from source approval and left no handover row in its outbox.
-func TestPersonHandoverIsQueuedForAnApprovalMadeWithThePersonsTokenAgainstScratchDispatch(t *testing.T) {
+// Dispatch rejects a shared agent token's review, but records a review from a personal token with
+// approve scope in the person's name. The daemon opens the registered design gate on that event.
+func TestAnApprovalMadeWithThePersonsTokenOpensTheGateAgainstScratchDispatch(t *testing.T) {
 	t.Parallel()
 	r := newPersonHandoverRig(t, 1)
 	r.boot()
-	labelled := map[string]any{"labels": []string{"legion"}}
+	root := r.create(asSession, "Approval from a personal token", map[string]any{"labels": []string{"legion"}})
+	r.registerGate(root.Key, root.PrimaryArtifactID, r.admit(root.Key))
+	if status, answer, _ := r.approveDocument(root.PrimaryArtifactID, bearing(scratchAgentToken)); status != http.StatusForbidden ||
+		!strings.Contains(string(answer), `"code":"OAUTH_SCOPE_REQUIRED"`) {
+		t.Fatalf("the shared token's approval of %s's spec = %d %s; want 403 OAUTH_SCOPE_REQUIRED", root.Key, status, answer)
+	}
+	if gate := r.gates(root.Key)[record.DesignStepSpec]; gate.ArtifactID != root.PrimaryArtifactID || gate.ApprovedVersion != nil {
+		t.Fatalf("the gate of %s after the refused approval = %+v, want the registered spec with no approval", root.Key, gate)
+	}
 
-	// 1. The slot is taken for good by a root the person handed over by hand.
-	occupant := r.create(asSession, "Flagship tree occupies everything", labelled)
-	r.admit(occupant.Key)
-
-	// 2. The person's own token, holding both scopes.
-	token := r.mintPersonalToken("handover-approver", "person", "approve")
-
-	// 3. The parked labelled root, approved with that token.
-	parked := r.create(asSession, "Parked proposal awaiting approval", labelled)
-	r.setStatus(parked.Key, "backlog")
-	review := r.approvedBy(parked.PrimaryArtifactID, bearing(token), "the person's token's")
-	r.queuedByThePerson(parked.Key, "approval", 1)
-	t.Logf("the approval of %s's spec at version %d, made with the person's own token rather than at their browser, queued the root as their handover",
-		parked.Key, review.Version)
+	token := r.mintPersonalToken("spec-approver", "person", "approve")
+	review := r.approvedBy(root.PrimaryArtifactID, bearing(token), "the person's token's")
+	event := r.newestEvent(root.Key, "artifact.approved", func(e scratchEvent) bool { return e.version() == review.Version })
+	r.applied(event)
+	if event.Actor != (scratchActor{Kind: "user", ID: "smoke"}) {
+		t.Fatalf("the approval event of %s names actor %+v, want user:smoke", root.Key, event.Actor)
+	}
+	if gate := r.gates(root.Key)[record.DesignStepSpec]; !record.GateOpen(gate) || gate.ApprovedVersion == nil || *gate.ApprovedVersion != review.Version {
+		t.Fatalf("the gate of %s after the personal token's approval = %+v, want it open at version %d", root.Key, gate, review.Version)
+	}
 }

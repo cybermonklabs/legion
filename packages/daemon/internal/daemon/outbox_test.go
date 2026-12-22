@@ -67,11 +67,9 @@ func TestOutboxDropsSupersededStatusWrite(t *testing.T) {
 }
 
 // A person's handover row (record.PersonHandoverStatusRow) answers a person's legion label on a
-// triage root, or a person's approval of a parked labelled root's spec. Its delivery writes todo
-// only while the issue still shows the status the row answered and still carries the label: a
-// person who parked the root since is let stand silently, as any superseded status write is, and
-// one who took the label off withdrew the handover, which is dropped with one log line (R4 of
-// dispatch://LEGION-755 and the plan's D2). A hand-over row of the workflow
+// triage root. Its delivery writes todo only while the issue is still in triage and carries the
+// label. A later status change supersedes the write; removing the label withdraws the handover
+// and drops the write with one log line. A handover row of the workflow
 // (record.HandOverStatusRow) is not held to the label:
 // TestAHandOverWritesTheStatusAndTheLabelTogether's unlabelled cases PATCH it on.
 func TestOutboxWritesAPersonsHandoverOnlyWhileItsLabelAndStatusStand(t *testing.T) {
@@ -354,13 +352,9 @@ func (d *outboxDispatch) PutDesignGates(context.Context, string, []dispatch.Desi
 // the outbox reads one, and a read of an ask by its id Dispatch's 404, since it keeps no ask
 // either. The results read answers an issue with no Verification document, so no check, and the
 // read of an issue's children no child. It also takes every role-holder publication, every write
-// of a step record's commits and every attestation and keeps none, lists no parked labelled issue,
-// so a person's approval prepared over it queues nothing, reads each page of an event log as
-// holding no event, so the boot's catch-up of check states over it applies nothing, and refuses
-// every outage write (errNoOutageRoute). Every fake of the client that no test drives through a
-// message's document, close-wait.md, the results read, the children's read, an ask's read, a
-// role-holder publication, a person's handover by approval, a record's commits, the catch-up of
-// check states or an outage write embeds it.
+// of a step record's commits and every attestation and keeps none, reads each page of an event log
+// as holding no event, so the boot's catch-up of check states over it applies nothing, and refuses
+// every outage write (errNoOutageRoute). Fakes embed it for the routes their tests do not exercise.
 type noArtifacts struct{}
 
 func (noArtifacts) DeliveryRank(_ context.Context, project string, returned, starting, holding, waiting []string) (dispatch.DeliveryRankAnswer, error) {
@@ -415,9 +409,6 @@ func (noArtifacts) Ask(context.Context, string) (dispatch.Ask, error) {
 	return dispatch.Ask{}, &dispatch.Error{Status: http.StatusNotFound, Code: "NOT_FOUND", Message: "ask not found"}
 }
 func (noArtifacts) PutRoleHolders(context.Context, string, []dispatch.RoleHolder) error { return nil }
-func (noArtifacts) ParkedLabelled(context.Context, string) ([]dispatch.IssueSummary, error) {
-	return nil, nil
-}
 func (noArtifacts) EventsPage(_ context.Context, _ string, after int64) (dispatch.EventPage, error) {
 	return dispatch.EventPage{Last: after}, nil
 }

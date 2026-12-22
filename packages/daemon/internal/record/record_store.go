@@ -1540,8 +1540,8 @@ type Store interface {
 
 	// PersonHandoverPending says whether outbox still holds a dispatch_status row of issue whose
 	// kind is PersonHandoverStatusRow: a finished row is deleted, so any such row
-	// is one still to run or retrying. Admission and the workflow queue no second such row, and no
-	// triage wake, for the issue while one is pending; the issue's other status rows, a hand-over
+	// is one still to run or retrying. Admission queues no second such row and no triage
+	// wake for the issue while one is pending. The issue's other status rows, a hand-over
 	// row among them, are not counted.
 	PersonHandoverPending(ctx context.Context, tx pgx.Tx, issue string) (bool, error)
 	// EnqueueGatedSteps writes the one gated_steps_publish row of publish's Dispatch project, due

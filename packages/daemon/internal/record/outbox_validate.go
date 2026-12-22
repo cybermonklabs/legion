@@ -31,6 +31,9 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if value.Status == "" {
 			return fmt.Errorf("outbox status write has empty status")
 		}
+		if value.Kind == PersonHandoverStatusRow && value.ObservedStatus != "triage" {
+			return fmt.Errorf("a person's handover requires the issue to be in triage")
+		}
 		// A reason is posted on the issue before the status lands: a done write's, and an ordinary
 		// move's that nothing else on Dispatch explains (workflow's moveReason: a worker's backward
 		// move). A hand-over, a re-assertion or a person's handover repeats or carries out a move

@@ -56,10 +56,10 @@ const liveRepo = "acme/widgets"
 // It also stores the Dispatch events a test gives it, by issue and id, and answers the daemon's
 // read-back of one (GET /api/v1/issues/{key}/events?ids=<id>, readEvent) as Dispatch's feed does.
 // Its global log (readLog) includes project events and ends at the test's safe horizon. It serves
-// the event log of an issue a test feeds (logAfter), answers its parked listing (parkedListing),
-// can hold document reads, status writes and delivery-rank reads (holdDocument, holdWrites,
-// holdRankReads), and can refuse an issue's next unmarked status write once 409 ISSUE_CHANGED,
-// moving and recording nothing of it (refuseNextStatusWrite, statusWriteRefused). Anything else
+// the event log of an issue a test feeds (logAfter) and can hold document reads, status writes and
+// delivery-rank reads (holdDocument, holdWrites, holdRankReads). It can refuse an issue's next
+// unmarked status write once with 409 ISSUE_CHANGED, moving and recording nothing of it
+// (refuseNextStatusWrite, statusWriteRefused). Anything else
 // is a call a live proof does not expect, and fails the test as workflowConfig's stand-in does.
 type liveDispatch struct {
 	t       *testing.T
@@ -125,10 +125,6 @@ type liveDispatch struct {
 	// first listing reaches that hold.
 	heldListing    chan struct{}
 	listingArrived chan struct{}
-	// parkedListing has a project listing filtered by status, the read of
-	// dispatch.Client.ParkedLabelled, answer every root the board holds handed to Legion at one of
-	// those statuses, whether or not the board lists (lists).
-	parkedListing bool
 	// fed is each issue whose stored event log the board serves (feed), with the last_seq its
 	// reads answer where the issue's own sequence (sequence) is no newer. GET
 	// /api/v1/issues/{key}/events?after=<seq> answers the events it stores of the issue. Every other
@@ -712,21 +708,13 @@ func (b *liveDispatch) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 
 // listIssues answers Dispatch's project listing: every issue the board holds when it lists, each
 // as its reads answer it (issueBody), at the sequence of its newest event (lastSeq), and an empty
-// list otherwise; and, where the board serves its parked listing (parkedListing), a listing filtered by
-// status answers every root handed to Legion at one of those statuses, as Dispatch's filter by
-// project, label and status does.
+// list otherwise.
 func (b *liveDispatch) listIssues(req *http.Request, w http.ResponseWriter) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	listed := make([]map[string]any, 0, len(b.issues))
-	statuses := req.URL.Query()["status"]
-	for key, issue := range b.issues {
-		switch {
-		case b.parkedListing && len(statuses) > 0:
-			if issue.handed && issue.parent == "" && slices.Contains(statuses, issue.status) {
-				listed = append(listed, b.issueBody(key))
-			}
-		case b.lists:
+	if b.lists {
+		for key := range b.issues {
 			listed = append(listed, b.issueBody(key))
 		}
 	}
@@ -1391,10 +1379,8 @@ func issueOfDispatchPath(path string) string {
 	return key
 }
 
-// placeParked puts key on the board as a parked root handed to Legion, at status, whose primary
-// document is primary: a root the daemon need not record, which a person's approval of primary
-// hands over. The board answers it in its parked listing (parkedListing). Everything else given to
-// key before (a priority, a rank and a sequence, its links) stays with it, as place keeps it.
+// placeParked supplies the issue's status, Legion label and primary document for reads of it.
+// The issue has no parent. Its priority, rank, sequence and links stay as they were.
 func (b *liveDispatch) placeParked(key, status, primary string) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
