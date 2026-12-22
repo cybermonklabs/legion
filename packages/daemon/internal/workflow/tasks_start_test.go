@@ -178,8 +178,7 @@ func TestAStoppedTaskStartsAgainOnlyWhereItsNeedsAreDone(t *testing.T) {
 // A task stopped before its first step went out starts again with its pass where it was, since no
 // run of it ended: task a runs, b, which needs a, waits and is stopped there, at no act, and a
 // later version that changes b ends its stop. b waits for a again, its stop's reason gone and its
-// pass still 0 (startAtFirstStep raises the pass only where the task's place started). b's own
-// tester attests it, so the change of its text alone is no change of a task no step attests.
+// pass still 0 (startAtFirstStep raises the pass only where the task's place started).
 //
 // The fault it catches is a pass raised for a run that never was (its control: the pass raised by
 // the task's state, for every task that was not waiting, which raises b's to 1).
