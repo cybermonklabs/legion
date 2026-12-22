@@ -378,10 +378,12 @@ func TestKeyedReversalAgreesWithFirstReceiptVisibility(t *testing.T) {
 			const key = "reverse-cleared-parent"
 			w := newCommandWitness(t)
 			parent := createTestIssue(t, w.bob, project, "Private parent")
+			child := createTestIssue(t, w.alice, commandWitnessProject, "Public child")
+			requireCommandStatus(t, "seed the parent edge before restricting its project", dispatchRequest(
+				t, w.alice, http.MethodPatch, "/api/v2/issues/"+child, map[string]string{"parent": parent}, ""), http.StatusOK)
 			seedExec(t, w.db, "make the parent private", `update projects set owner=$1, visibility='private' where key=$2`,
 				commandWitnessBob, project)
 			seedMember(t, w.db, w.server.deps, commandWitnessAlice, "full", project)
-			child := w.newChild(t, "Public child", parent)
 
 			path, client := w.propose(t, "Clear the public child's parent", agentwire.PlanChange{
 				Tool:      "dispatch_issue_update",
