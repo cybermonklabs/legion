@@ -484,7 +484,7 @@ func refusalAnotherSession(t *testing.T, tour *routeTour, request tourRequest) t
 	t.Helper()
 	caller := newBrokerCaller(t)
 	token := "a-tour-token-for-a-person-" + uuid.NewString()
-	tour.brokerTokens.Says(token, personScopedTokenAnswer(caller.jkt))
+	tour.brokerSays(token, personScopedTokenAnswer(caller.jkt))
 	request.As = tourCaller{Token: token, Broker: caller}
 	request.Query = withQueryValue(request.Query, "session", "session-tour-another")
 	return request
@@ -505,7 +505,7 @@ func refusalCreateInAPrivateProject(t *testing.T, tour *routeTour, request tourR
 	token := "a-tour-token-naming-another-project-" + uuid.NewString()
 	answer := liveNamedToken(caller.jkt)
 	answer.Projects = []string{tour.project(t)}
-	tour.brokerTokens.Says(token, answer)
+	tour.brokerSays(token, answer)
 	request.As = tourCaller{Token: token, Broker: caller}
 	return request
 }
@@ -526,7 +526,7 @@ func refusalGoingInAPrivateProject(t *testing.T, tour *routeTour, request tourRe
 	token := "a-tour-token-naming-another-project-" + uuid.NewString()
 	answer := liveNamedToken(caller.jkt)
 	answer.Projects = []string{tour.project(t)}
-	tour.brokerTokens.Says(token, answer)
+	tour.brokerSays(token, answer)
 	request.As = tourCaller{Token: token, Broker: caller}
 	return request
 }
