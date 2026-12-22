@@ -522,6 +522,19 @@ func Ancestors(issue Issue, byKey map[string]Issue) []Issue {
 	return above
 }
 
+// OwnsUnder says whether the architect of architectIssue owns target for a move of target into
+// or out of the workflow managed by tree. members and managers are the records of the managing
+// tree (ReadManagement). The managing tree's root architect owns every issue it manages if the
+// root still manages itself. A sub-architect owns only the issues under its own issue through
+// their recorded parents in the managing tree (walkManagingParents), and not its own issue: an
+// architect above it moves that issue, as one released it. If the chain leaves the managing tree
+// or loops back, it cannot reach a sub-architect beyond that point, but the managing root's
+// architect can still own the issue.
+//
+// It is the one statement of that rule, and two readers ask it: the API's operations on a child
+// (api's childOfTree) and the engine's exception for the owning architect's status on a
+// child (workflow's sessionStatusWrite). Written twice, the API could refuse an architect a child
+// whose status the engine takes from that architect, or the other way round.
 func OwnsUnder(members []Issue, tree, architectIssue string, target Issue, managers map[string]Manager) bool {
 	if ManagingTree(target, managers) != tree {
 		return false

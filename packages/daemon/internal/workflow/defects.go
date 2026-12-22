@@ -252,6 +252,9 @@ func (e *Engine) mayReportDefect(ctx context.Context, tx pgx.Tx, issue record.Is
 	return open.Agent == fact.By && open.Generation == issue.Generation && record.RetroTaskHolds(issue, open.Generation), nil
 }
 
+// ownsBySignOff says whether architect owns issue by the rule of sign_off: an eligible architect
+// of the issue, of a recorded ancestor, or of the managing root (record.ArchitectAbove), as the
+// workflow judges sign_off under the fact lock (requestRefusal).
 func (e *Engine) ownsBySignOff(ctx context.Context, tx pgx.Tx, architect claim.Token, issue record.Issue) (bool, error) {
 	return record.ArchitectAbove(ctx, e.store, tx, architect, issue)
 }

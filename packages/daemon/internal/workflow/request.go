@@ -10,7 +10,29 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
+// requestRefusal judges fact, where it is an architect's request on one issue
+// (intake.ArchitectRequest), on the record as the fact reads it, under the fact lock and before
+// the fact's own handler reads anything: the one place every such fact passes (Apply). Its route
+// judged the request on a read of the record taken before that lock, and an adoption, a new run,
+// a re-parent or a new run of accepting can commit between the two.
+//
 // A takeover can change authority without changing the generation or the open entry the route read.
+// A session bound by the route must still be the current claim session. The architect must still
+// own the issue by the rule its route judged: an architect of the issue's managing tree
+// (record.ArchitectOfTree, ISSUE_OUTSIDE_TREE otherwise), for OwnerAbove an eligible architect of
+// or above the issue (record.ArchitectAbove, ISSUE_NOT_OWNED otherwise), and for close_root or
+// register_gate on a root the managing root's architect (ISSUE_NOT_OWNED otherwise).
+// The issue must still be on the generation its route read (the request's StaleGeneration
+// otherwise; a generation of 0 is a plan given for an issue the route read unrecorded, which
+// planGiven judges). For a request about the run of accepting (intake.EnteredRequest), that run
+// must still stand among the runs of its task at that generation (its StaleEntry otherwise): a run
+// another task started since the route's read refuses nothing. A plan given at generation 0 for
+// an issue the record holds in another tree (intake.Request.Adopting) is owned too, while the
+// issue has no takeover management record, its architect is an architect of the tree Adopting
+// names, and that tree's release would take the issue to a first step (ownsByItsRelease).
+// Apply leaves each refusal unspent, so the request made again is judged on the record as it
+// stands then. An issue the record does not hold is the handler's to answer, and nil is answered
+// for every fact that is no architect's request.
 func (e *Engine) requestRefusal(ctx context.Context, tx pgx.Tx, fact intake.Fact) (*intake.Refusal, error) {
 	request, ok := fact.(intake.ArchitectRequest)
 	if !ok {
@@ -73,6 +95,14 @@ func (e *Engine) requestRefusal(ctx context.Context, tx pgx.Tx, fact intake.Fact
 	return nil, nil
 }
 
+// ownsByItsRelease says whether call, a plan given at generation 0 by an architect of the tree
+// call.Adopting names, is owned for issue, which the record holds in another tree. This route
+// cannot bypass a takeover's management record. Two things must hold: call.By is an architect of
+// call.Adopting, judged over that tree's records (record.ArchitectOfTree), and that tree's release
+// would take issue to a first step that takes the newest plan its owner gave (releasedToFirstStep).
+// The route read Dispatch's parent chain of the issue up to call.Adopting before the fact lock,
+// which no transaction of the workflow reads. Once the release took the issue, call.By owns it
+// by the record itself, and this is not asked.
 func (e *Engine) ownsByItsRelease(ctx context.Context, tx pgx.Tx, call intake.Request, issue record.Issue) (bool, error) {
 	if call.Generation != 0 || call.Adopting == "" || issue.Tree == call.Adopting {
 		return false, nil

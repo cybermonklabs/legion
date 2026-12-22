@@ -172,6 +172,9 @@ func (e *Engine) TakeIn(ctx context.Context, tx pgx.Tx, f intake.TakeIn, earlier
 	}
 }
 
+// takeInCensus is what one take-in reserves, in the order it finds it, and what it reads on the
+// way. The census writes nothing, so it can reuse the issues it finds, the tree members it
+// walked, and its readings of management and cleanup for the whole take-in.
 type takeInCensus struct {
 	reserved []string
 	seen     map[string]bool
@@ -197,6 +200,9 @@ func (c *takeInCensus) reserve(key string) {
 	}
 }
 
+// readTakeInCensus reads what holds the issues that may move or change managers, and names an
+// issue the taking tree already manages. A member's own members are part of the members it was
+// found with, so they are not walked again.
 func (e *Engine) readTakeInCensus(ctx context.Context, tx pgx.Tx, f intake.TakeIn, root record.Issue, c *takeInCensus, r *core.AcquireRequest) (string, error) {
 	project, err := claim.ProjectToken(root.Project)
 	if err != nil {

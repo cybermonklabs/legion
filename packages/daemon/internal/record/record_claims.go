@@ -333,6 +333,18 @@ func TreeLingers(ctx context.Context, store Store, tx pgx.Tx, tree string) (bool
 	return root != nil && root.Lingers(), err
 }
 
+// ArchitectOfTree says whether architect is an architect of issue's managing tree now: the
+// architect of its root if that root still manages itself, or a sub-architect whose issue both
+// runs in and is managed by that tree. It is the one rule of who owns an issue, and both readers
+// of that hold to it: an architect's call on a recorded issue (api's architectForIssue,
+// register_plan, and rerun_child's childOfTree over the tree it read, ArchitectOfTreeIn) and the
+// giver of a stored plan at the issue's first step (PlansOfEarlierOwners, which the workflow's
+// gateOpened reads). So an architect whose own issue moves out of that tree or comes under
+// another tree's management loses authority there, and the old tree's architects lose authority
+// over an issue it no longer manages, whatever tree their claims were registered in.
+// A claim that ends in no architect role is none; a member whose key yields no claim token holds
+// no claim, so it matches nothing. Both checks read management, but only a sub-architect
+// requires reading its own issue record.
 func ArchitectOfTree(ctx context.Context, store Store, tx pgx.Tx, architect claim.Token, issue Issue) (bool, error) {
 	key, err := architectKey(architect, issue)
 	if err != nil || key == "" {
@@ -350,6 +362,9 @@ func ArchitectOfTree(ctx context.Context, store Store, tx pgx.Tx, architect clai
 	return err == nil && member != nil && isManagingArchitect(*member, tree, managers), err
 }
 
+// ArchitectOfTreeIn is ArchitectOfTree over members and managers, the records of issue's
+// managing tree that the caller read already (ReadManagement), so a request that judges more
+// of the tree than its owner reads the tree once (api's childOfTree).
 func ArchitectOfTreeIn(architect claim.Token, issue Issue, members []Issue, managers map[string]Manager) (bool, error) {
 	key, err := architectKey(architect, issue)
 	if err != nil || key == "" {
@@ -392,6 +407,20 @@ const (
 	OwnerAbove
 )
 
+// ArchitectAbove says whether architect owns issue for a request that only the issue's own
+// architect or one above it makes: an eligible architect of issue or of an issue above it
+// through recorded parents in the managing tree, or that tree's root architect if the root
+// still manages itself. So a sub-architect, which holds a grant for the whole tree and can
+// name any issue of it, owns only its own issue and those below it that its tree still
+// manages, never the root or a sibling. A chain with no parent, an unrecorded parent, a parent
+// managed by another tree, or a cycle does not reach more sub-architects. A human's re-parent
+// in Dispatch leaves an issue's tree as it was (admit's recordObservation), except a root
+// that never ran, which joins its parent's live tree (workflow/adopt.go), and the notice router
+// follows the same managing parent chain (OwningArchitect), so the architect the reviewer's
+// phase-finished notice reaches is one that may accept the issue. An architect this answers
+// true for is an architect of the issue's managing tree (ArchitectOfTree), since the walk
+// stays in that tree. The route judges it on its own read and the fact again under the lock,
+// so the two never judge different rules.
 func ArchitectAbove(ctx context.Context, store Store, tx pgx.Tx, architect claim.Token, issue Issue) (bool, error) {
 	key, err := architectKey(architect, issue)
 	if err != nil || key == "" {

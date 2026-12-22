@@ -120,6 +120,10 @@ func (r *outbox) stillOwed(ctx context.Context, tx pgx.Tx, row record.OutboxRow,
 	return nil
 }
 
+// noticeRoute is what routes a notice in the issue's managing tree: its project token, root, and
+// issues by key, including incoming issues and their management records. An issue whose key
+// makes no claim token owns nothing, so it is left out: a walk that meets it stops and falls back
+// to the managing root if it still manages itself, and an earlier notice of it holds nothing back.
 type noticeRoute struct {
 	project  string
 	root     record.Issue
@@ -273,6 +277,11 @@ func (r *outbox) readNoticeTree(ctx context.Context, row record.OutboxRow, paylo
 	return issue, tree, recomposed, nil
 }
 
+// readNoticeRoute reads in tx the issue key names and its managing tree, and returns that issue's
+// record with the tree's route. routes holds the routes already read by managing root and keeps
+// the ones read here, so a caller routing several notices in one transaction loads each tree's
+// route once. A notice is unroutable when its issue is not recorded, has no managing tree or no
+// recorded root, or its key or project makes no claim token.
 func (r *outbox) readNoticeRoute(ctx context.Context, tx pgx.Tx, key string, routes map[string]noticeRoute) (record.Issue, noticeRoute, error) {
 	if !claim.IsIssueKey(key) {
 		return record.Issue{}, noticeRoute{}, fmt.Errorf("%w: %q is not an issue key", errNoticeUnroutable, key)
@@ -352,6 +361,30 @@ func earlierNoticeFor(tree treeSnapshot, architect claim.Token, runs func(claim.
 	return 0, time.Time{}, false
 }
 
+// noticeArchitect is the architect claim notice goes to, using the issue's managing tree.
+// A catch-up goes to the architect of its own issue and to no other: it states what that architect
+// owns (workflow.QueueCatchUp, which queues it on that issue), so a child's catch-up that walked
+// up to the architect above it while the child's own architect was stopped would be read there as
+// that architect's own state. It waits for its architect, and finishes undelivered once that claim
+// will not hold its role again or, for a child's catch-up, once the child is out of the workflow by
+// its status or its phase (deliverNotice's record.InWorkflow), since a park leaves that claim
+// suspended rather than ended. A root's catch-up gets no such check: besides the endings every
+// notice has, catchUpSuperseded, stoppedWithTree and architectEnded end it. A catch-up is
+// unroutable while the managing tree differs from the environment tree: it belongs to the former
+// architect.
+//
+// An owner-step goes to the owner of its issue's acceptance by rule (record.OwnerStepArchitect).
+// For an ordinary acceptance that is the issue's own architect, whether its claim runs or not,
+// since the acceptance is that owner's and no architect above it is told it: it waits for that
+// claim, as a catch-up does. When the managing tree differs from the environment tree, it follows
+// the owner walk from the issue's parent in the managing tree, as the acceptance start does.
+// Take-in refusals and child-status notices that name an architect stay with their named claim.
+// An owner obligation stays with its named claim only while its managing tree and environment
+// tree agree, so the former owner is not told the new owner's obligation. Other notices go to the
+// architect that owns their issue (record.OwningArchitect), by runs, from the issue's parent for
+// a notice the architect above it must hear (record.NoticeStartsAtParent). The publish
+// (deliverNotice), the fence (earlierNoticeFor) and a ready's release (releaseWaiting) all ask
+// this, so each finds a notice the same architect. project is the tree's claim project token.
 func noticeArchitect(project string, tree map[string]record.Issue, issue record.Issue, notice record.Notice, runs func(claim.Token) bool, managers map[string]record.Manager) (claim.Token, error) {
 	fixedChildStatus := notice.Kind == "child-status" && notice.Claim != ""
 	managed := record.ManagingTree(issue, managers) != issue.Tree

@@ -113,6 +113,12 @@ func (s *server) reviewAssign(w http.ResponseWriter, r *http.Request) {
 	}
 	assigned := record.ReviewAssignment{Issue: issue.Key, Generation: issue.Generation, TreeGeneration: treeRun, Repo: repository.String(),
 		Number: req.PullRequest, Head: req.Head, AssignedBy: string(grant.Claim), AssignedAt: time.Now().UTC()}
+	// The write reads the record again in its own transaction, so a record that landed while the
+	// route read GitHub refuses the assignment as one standing before would. One that lands after
+	// the write hides it from the launch (record's ReviewAssignmentOf). The issue's own pull request
+	// that read finds is the one the assignment is written beside (ReviewAssignment.OwnPullRequest).
+	// The same fact lock that serializes a takeover protects the recheck of the grant's session
+	// and the issue's managing tree, which can change without changing the reviewer's run.
 	var refusal *assignmentRefusal
 	var revoked *intake.Refusal
 	outside := false
@@ -173,7 +179,13 @@ func (s *server) reviewAssign(w http.ResponseWriter, r *http.Request) {
 	s.writeAnswer(w, r, AnswerEmptyObject, http.StatusOK, EmptyResponse{})
 }
 
-// The assignment is fenced to the reviewer's run, not the running tree of the architect who assigns it.
+// assigningArchitect authorizes an architect's assignment of the reviewer of issue as
+// architectForIssue does (an architect of the issue's managing tree now, record.ArchitectOfTree,
+// answering its refusals the same way), and answers the issue's record and the run of its
+// environment tree, its root's record.Issue.TreeRun, read in one snapshot of the record with that
+// authority: the run the assignment is bound to is the one the architect's authority was read in
+// (record.ReviewAssignment.TreeGeneration). The assignment is fenced to the reviewer's run, not
+// the running tree of the architect who assigns it.
 func (s *server) assigningArchitect(w http.ResponseWriter, r *http.Request, grantID, issue string) (credential.Grant, record.Issue, uint64, bool) {
 	grant, ok := s.architectGrant(w, r, grantID)
 	if !ok {

@@ -38,8 +38,11 @@ var (
 // compare it through StillMatches, so a grant authenticates only while its claim holds the
 // capability that minted it.
 //
-// Session and Operator identify controller grants. A claim grant binds its own session separately
-// because its claim token can outlive a change of session.
+// A controller grant (Controller) says who minted it, because a project's pause records who
+// acted: Session is the controller session that minted it (MintController), and Operator is set
+// where the operator's bearer minted it instead (MintOperatorController). Exactly one of the two
+// is set on every controller grant, and neither on a claim's. A claim grant binds its own session
+// in a private field because its claim token can outlive a change of session.
 type Grant struct {
 	ID         string
 	Issue      string
