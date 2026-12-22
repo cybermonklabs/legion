@@ -168,6 +168,19 @@ func TestARefusedOwnStatusWriteLeavesNoAsker(t *testing.T) {
 	}
 }
 
+func TestSetStatusAnswersAChecksRefusalWith409(t *testing.T) {
+	const message = "Check c-tests has not passed."
+	h, _, statuses := statusHarness(t)
+	statuses.err = &dispatch.Error{Status: http.StatusConflict, Code: "ISSUE_CHECKS_NOT_PASSING", Message: message}
+
+	answer := setStatusOfChild(h, h.controllerSession(), "done", 4)
+	refusedSaying(t, answer, http.StatusConflict, "ISSUE_CHECKS_NOT_PASSING",
+		"Dispatch refused the status write of "+statusChild+" to done: "+message)
+	if left := askerRows(t, h, statusChild); len(left) != 0 {
+		t.Fatalf("the askers of %s after Dispatch refused the close = %q, want none", statusChild, left)
+	}
+}
+
 // A route at a reading where another write's row stands reads that row, and never writes over it,
 // whatever its age: that write may have landed with its answer lost, and its event may still be on
 // its way. The route answers 409 ISSUE_CHANGED, leaves its one line in the log, sends no status
