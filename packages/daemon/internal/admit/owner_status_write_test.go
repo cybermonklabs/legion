@@ -430,6 +430,50 @@ func (r *ownerRig) assertSetBack(before record.Issue, status string, fact intake
 	}
 }
 
+// assertBacklogStopped holds that a person's backlog, fact, on the issue whose record was before
+// stops the issue and keeps it in the workflow (R36 of dispatch://INFRA-3570/spec): the record keeps
+// its phase, its own status and its generation, shows Dispatch's backlog, records the event's
+// sequence and the stop's episode (record.Issue.BacklogAt), and does not linger; the one row
+// queued for it is the stop of its writers (record.BacklogStop) at its tree and generation, for
+// that episode. The daemon sets nothing back over the move, and no row of its own ends, closes or
+// suspends a claim, suspends the pod, releases the Dispatch claim or tells an architect: the stop
+// ends the issue's sessions and suspends its pod itself, and a later todo restores the same run.
+func (r *ownerRig) assertBacklogStopped(before record.Issue, fact intake.DispatchIssue) {
+	r.t.Helper()
+	key := before.Key
+	got := issue(r.t, r.pool, key)
+	if got.Phase != before.Phase || got.Status != before.Status || got.Generation != before.Generation || got.DispatchStatus != "backlog" ||
+		got.BacklogAt == nil || got.LingerUntil != nil || got.LastDispatchSeq != fact.Seq {
+		r.t.Fatalf("%s after a person's backlog = phase %s, status %s, generation %d, Dispatch status %s, backlog stop %v, linger %v, seq %d: "+
+			"want phase %s, status %s and generation %d kept, Dispatch's backlog, a backlog stop under way, no linger, seq %d",
+			key, got.Phase, got.Status, got.Generation, got.DispatchStatus, got.BacklogAt, got.LingerUntil, got.LastDispatchSeq,
+			before.Phase, before.Status, before.Generation, fact.Seq)
+	}
+	rows := rowsFor(effects(r.t, r.pool), key)
+	if stops := payloadsOf[record.BacklogStop](rows); len(stops) != 1 || stops[0].Tree != before.Tree || stops[0].Generation != before.Generation ||
+		!stops[0].At.Equal(*got.BacklogAt) {
+		r.t.Fatalf("backlog stops queued for %s after a person's backlog = %+v, want one of tree %s at generation %d for the episode of %s",
+			key, stops, before.Tree, before.Generation, got.BacklogAt)
+	}
+	if writes := payloadsOf[record.StatusWrite](rows); len(writes) != 0 {
+		r.t.Fatalf("status writes queued for %s after a person's backlog = %+v, want none: the daemon sets nothing back over the move", key, writes)
+	}
+	for _, op := range []record.SuperviseOp{"end_session", "issue_close", "tree_close"} {
+		if roles := rolesOf(rows, op); len(roles) != 0 {
+			r.t.Fatalf("%s requests for %s after a person's backlog = %v, want none: the backlog stop ends the sessions", op, key, roles)
+		}
+	}
+	if suspends := payloadsOf[record.IssueSuspend](rows); len(suspends) != 0 {
+		r.t.Fatalf("pod suspensions of %s after a person's backlog = %+v, want none: the backlog stop suspends the pod", key, suspends)
+	}
+	if releases := payloadsOf[record.ClaimRelease](rows); len(releases) != 0 {
+		r.t.Fatalf("Dispatch claim releases of %s after a person's backlog = %d, want none: the issue stays in the workflow", key, len(releases))
+	}
+	if notices := childNotices(rows); len(notices) != 0 {
+		r.t.Fatalf("notices of %s after a person's backlog = %+v, want none", key, notices)
+	}
+}
+
 // The architect that owns a child closes it in Dispatch, as a person can, and the daemon takes the
 // close as it takes a person's: the child leaves the workflow at done, each of its claims closes,
 // its pod goes, and the architect above it, the root's own here, hears child-closed. Nothing is
@@ -516,7 +560,9 @@ func TestAStatusThatMovesTheWorkflowOrTodoIsSetBackFromTheOwningArchitect(t *tes
 }
 
 // A phase worker owns no issue, so any status it writes on a child is set back: the child's own
-// worker, a sibling's and the root's alike.
+// worker, a sibling's and the root's alike. Its move out of the workflow is icebox: Dispatch
+// refuses a worker's backlog (LEGION_STOP_WRITER), since only a person or the project's controller
+// stops work through backlog.
 func TestAWorkersStatusOnAChildIsSetBack(t *testing.T) {
 	t.Parallel()
 	for _, writer := range []struct{ name, session string }{
@@ -524,7 +570,7 @@ func TestAWorkersStatusOnAChildIsSetBack(t *testing.T) {
 		{"a sibling's implementer", siblingImplementer},
 		{"the root's implementer", rootImplementer},
 	} {
-		for _, status := range []string{record.DoneStatus, "backlog"} {
+		for _, status := range []string{record.DoneStatus, "icebox"} {
 			t.Run(writer.name+" writes "+status, func(t *testing.T) {
 				rig := seedOwnerTree(t, nil)
 				before := issue(t, rig.pool, ownerChild)
@@ -536,10 +582,11 @@ func TestAWorkersStatusOnAChildIsSetBack(t *testing.T) {
 }
 
 // A child's own architect does not own its own issue: an architect above it ends the child, as one
-// released it. So the child's architect's done or backlog on its own issue is set back.
+// released it. So the child's architect's done or icebox on its own issue is set back. Its backlog
+// never reaches the daemon: Dispatch refuses an architect's backlog (LEGION_STOP_WRITER).
 func TestAChildsOwnArchitectsStatusOnItsOwnIssueIsSetBack(t *testing.T) {
 	t.Parallel()
-	for _, status := range []string{record.DoneStatus, "backlog"} {
+	for _, status := range []string{record.DoneStatus, "icebox"} {
 		t.Run(status, func(t *testing.T) {
 			rig := seedOwnerTree(t, nil)
 			before := issue(t, rig.pool, ownerChild)
@@ -757,17 +804,18 @@ func TestAnIssueUnderTheChildRunsOnAfterTheOwningArchitectsDone(t *testing.T) {
 }
 
 // An issue blocked_by the child waits on it as Dispatch shows it. The owner's done finishes the
-// child, so a root that waits on nothing else is admitted on that event. A backlog does not finish
-// it, so that root waits on.
+// child, so a root that waits on nothing else is admitted on that event. A person's backlog stops
+// the child and keeps it in the workflow without finishing it (assertBacklogStopped), so that root
+// waits on.
 func TestADoneChildStartsItsDependentsAndABacklogChildKeepsThemWaiting(t *testing.T) {
 	t.Parallel()
 	const dependent = "LEGION-9"
 	for _, tc := range []struct {
-		status string
-		starts bool
+		status, session string
+		starts          bool
 	}{
-		{status: record.DoneStatus, starts: true},
-		{status: "backlog", starts: false},
+		{status: record.DoneStatus, session: rootArchitect, starts: true},
+		{status: "backlog", session: "", starts: false},
 	} {
 		t.Run(tc.status, func(t *testing.T) {
 			rig := seedOwnerTree(t, nil)
@@ -775,8 +823,13 @@ func TestADoneChildStartsItsDependentsAndABacklogChildKeepsThemWaiting(t *testin
 			seedWaiting(t, rig.pool, dependent, "Z")
 			seedMirror(t, rig.pool, dependent, "todo", ownerChild)
 			seedMirror(t, rig.pool, ownerChild, "in_progress")
-			rig.write(ownerChild, tc.status, rootArchitect)
-			rig.assertLeft(ownerChild, tc.status)
+			before := issue(t, rig.pool, ownerChild)
+			fact := rig.write(ownerChild, tc.status, tc.session)
+			if tc.status == record.DoneStatus {
+				rig.assertLeft(ownerChild, tc.status)
+			} else {
+				rig.assertBacklogStopped(before, fact)
+			}
 			slotted := slices.ContainsFunc(slots(t, rig.pool), func(slot record.Slot) bool { return slot.Issue == dependent })
 			waiting := slices.Contains(waitingLine(t, rig.pool, testProject, nil), dependent)
 			if slotted != tc.starts || waiting == tc.starts {
