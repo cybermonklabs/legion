@@ -16,6 +16,7 @@ import {
   CATCHUP_PREDECESSOR_PROGRESS_MAX_BYTES,
   CATCHUP_RECOVERY_ID_MAX_BYTES,
   CATCHUP_SENDER_BURST_MAX,
+  CATCHUP_SERVED_MARKER_MAX_BYTES,
   type CatchupVerb,
 } from "./envoy-catchup";
 import { PREDECESSOR_MAIL_FIELD, PROGRESS_REPORT_FIELD } from "./envoy-native-catchup";
@@ -43,7 +44,10 @@ import {
  *   record that gains a field takes a new protocol version;
  * - `context_value`, a value of a context's records (a head, a creation record, a sync record and
  *   an owner's retirement request): the record rule, with the version `v`
- *   (CATCHUP_CONTEXT_VALUE_VERSION) first in place of `protocol`;
+ *   (CATCHUP_CONTEXT_VALUE_VERSION) first in place of `protocol`. A field added before the first
+ *   context value is stored in production stays in version 2, whose readers merge before or with
+ *   its writers, so no deployed reader meets it; after that first value, a value that gains a
+ *   field takes a new version;
  * - `budget_record`, a sender's budget record, whose own fields are bounded at
  *   CATCHUP_BUDGET_RECORD_FIELDS_MAX_BYTES, which leaves no room for `protocol`: the record rule,
  *   with the version `v` (CATCHUP_BUDGET_RECORD_VERSION) first in place of `protocol`;
@@ -150,6 +154,9 @@ export interface CatchupField {
   readonly type: CatchupFieldType;
   readonly optional?: true;
   readonly nullable?: true;
+  /** For an optional count whose least value is above 0: Go holds it as a plain number, which
+   *  reads 0 where the field is absent and which an encoder leaves out at 0, so 0 is no value. */
+  readonly zeroWhenAbsent?: true;
   readonly piece?: CatchupFlatPiece;
   readonly doc: string;
 }
@@ -1105,7 +1112,7 @@ export const CATCHUP_SHAPES = {
   CatchupContextHead: {
     kind: "context_value",
     maxBytes: CATCHUP_CONTEXT_HEAD_MAX_BYTES,
-    doc: "The head of a context, the value of its key h.<sid>.<ctx> in envoy_context_records, which only conditional writes change and which the bucket's source stores byte for byte on notifications.envoy.context.<sid>.<ctx> of ENVOY_NOTIFICATIONS, with the Nats-Stream-Source header that names its revision and the bucket's identity: the registration status after and just before its record, the registration in force, the digest of each topic the context follows, the newest change and the number of authority parts, with the members of an owner's retirement, a collection record and a loss mark. A confirmation, a collection record and a loss mark repeat the head in force and take no new effect. Its encoding is at most CatchupContextHeadMaxBytes.",
+    doc: "The head of a context, the value of its key h.<sid>.<ctx> in envoy_context_records, which only conditional writes change and which the bucket's source stores byte for byte on notifications.envoy.context.<sid>.<ctx> of ENVOY_NOTIFICATIONS, with the Nats-Stream-Source header that names its revision and the bucket's identity: the registration status after and just before its record, the registration in force, the digest of each topic the context follows, the newest change and the number of authority parts, with the members of an owner's retirement, a collection record and a loss mark, and the head key revision that its write expected. A confirmation, a collection record and a loss mark repeat the head in force and take no new effect. Its encoding is at most CatchupContextHeadMaxBytes.",
     fields: [
       {
         name: "status",
@@ -1169,6 +1176,14 @@ export const CATCHUP_SHAPES = {
         type: { of: "enum", list: "context_loss_mark" },
         optional: true,
         doc: "For a loss mark: kept or stale. Every later write keeps it, and only a registration's commit writes a head without it.",
+      },
+      {
+        name: "expected_revision",
+        go: "ExpectedRevision",
+        type: seq(1),
+        optional: true,
+        zeroWhenAbsent: true,
+        doc: "The head key revision that the write's expectation named, which a scan compares with the revision of the head before it: a registration's commit names the creation record's revision or that of the head it replaces, and every other head write the revision it read and writes conditional on. A head with none reads as 0, which names no revision.",
       },
     ],
   },
@@ -1445,6 +1460,19 @@ export const CATCHUP_SHAPES = {
         go: "Revision",
         type: seq(1),
         doc: "The revision of the context's head key the owner read.",
+      },
+    ],
+  },
+  CatchupServedMarker: {
+    kind: "record_part",
+    maxBytes: CATCHUP_SERVED_MARKER_MAX_BYTES,
+    doc: "Catch-up's marker, the value of the key served of envoy_context_records (CatchupServedKey), which each replica stores, expecting the key empty, once its start check passes and before it answers any request, and Dispatch reads (CatchupServedDirectGetSubject). It is a JSON object of its one field, with no protocol, and a decoder refuses any other field. Its encoding is at most CatchupServedMarkerMaxBytes.",
+    fields: [
+      {
+        name: "served_at",
+        go: "ServedAt",
+        type: { of: "time" },
+        doc: "The store's time, in canonical RFC 3339 UTC.",
       },
     ],
   },
@@ -2127,5 +2155,6 @@ export const CATCHUP_WIRE_TYPES = [
   "CatchupDispatchUnfollowRequest",
   "CatchupDispatchUnfollowAnswer",
   "CatchupDispatchUnfollowResult",
+  "CatchupServedMarker",
 ] as const satisfies readonly CatchupShapeName[];
 export type CatchupWireTypeName = (typeof CATCHUP_WIRE_TYPES)[number];

@@ -784,11 +784,15 @@ func DispatchDurables() []string {
 // whose permissions a deployment writes itself (the hub components' permissions input)
 // has the deployment's grant and is outside this rule.
 //
-// Last, it publishes catch-up's removal of a session's follow for its own identity alone, the
+// Then it publishes catch-up's removal of a session's follow for its own identity alone, the
 // subject listenerwire's endpoint builder gives for the machine id in the listener's spelling
 // (listenerwire.CatchupDispatchUnfollowSubject of bus.ListenerSpelling), so no other identity's
 // endpoint and no other grant of this package reaches it. A machine id the builder refuses gets no
 // row.
+//
+// Last, it publishes the direct get of catch-up's served key that listenerwire builds
+// (listenerwire.CatchupServedDirectGetSubject), its one row that reaches envoy_context_records:
+// Dispatch reads whether catch-up has served, and no other key, call or write of that bucket.
 func Dispatch(machineID string) Permissions {
 	listener := publishing(listenerGrant(machineID), dispatchLane, ciLane)
 	publish := listener.Publish
@@ -813,6 +817,7 @@ func Dispatch(machineID string) Permissions {
 	if unfollow, err := listenerwire.CatchupDispatchUnfollowSubject(bus.ListenerSpelling(machineID)); err == nil {
 		publish = append(publish, unfollow)
 	}
+	publish = append(publish, listenerwire.CatchupServedDirectGetSubject())
 	return Permissions{
 		Publish:     publish,
 		Subscribe:   append(listener.Subscribe, contracts.AgentStreamFramesSubject("*"), bus.RoomSubjectPrefix+">"),

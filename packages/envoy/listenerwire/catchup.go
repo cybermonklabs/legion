@@ -374,6 +374,30 @@ func ParseCatchupGenerationKey(key string) (string, bool) {
 	return generation, true
 }
 
+// CatchupServedKey is the key of catch-up's marker (CatchupServedMarker) in envoy_context_records
+// (native.ContextRecordsBucket), which each replica stores, expecting it empty, before it serves.
+const CatchupServedKey = "served"
+
+// CatchupServedDirectGetSubject is the subject-form direct get of the served key's last message,
+// $JS.API.DIRECT.GET.KV_envoy_context_records.$KV.envoy_context_records.served: Dispatch's one
+// read of the bucket, which its grant (natsgrant.Dispatch) holds as its one row that reaches it.
+func CatchupServedDirectGetSubject() string {
+	stream := "KV_" + native.ContextRecordsBucket
+	return "$JS.API.DIRECT.GET." + stream + ".$KV." + native.ContextRecordsBucket + "." + CatchupServedKey
+}
+
+// DecodeCatchupServedMarker is the marker that value, the served key's, holds. It refuses what
+// DecodeCatchup refuses of it: a field it does not know, a time that is not canonical RFC 3339 UTC
+// and an encoding past CatchupServedMarkerMaxBytes.
+func DecodeCatchupServedMarker(value []byte) (CatchupServedMarker, error) {
+	return DecodeCatchup[CatchupServedMarker](value)
+}
+
+// EncodeCatchupServedMarker is marker's value on the served key.
+func EncodeCatchupServedMarker(marker CatchupServedMarker) ([]byte, error) {
+	return EncodeCatchup(marker)
+}
+
 // CatchupDeadLetterDedupeKey is the dedupe key of a dead letter's notice to its sender,
 // envoy.dead-letter.<sid>.<ctx>.<the publication digest>: one notice for each refused publication
 // of each context, however many times its intake runs.

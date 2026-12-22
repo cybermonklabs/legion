@@ -514,6 +514,7 @@ export interface CatchupContextHead {
   readonly retirement?: CatchupHeadRetirement;
   readonly collect?: CatchupHeadCollect;
   readonly lost?: CatchupContextLossMark;
+  readonly expected_revision?: number;
 }
 
 export interface CatchupContextCreation {
@@ -523,6 +524,10 @@ export interface CatchupContextCreation {
 
 export interface CatchupContextSync {
   readonly nonce: string;
+}
+
+export interface CatchupServedMarker {
+  readonly served_at: string;
 }
 
 export interface CatchupOwnerRetirementRequest {
@@ -642,6 +647,7 @@ export interface CatchupWireTypes {
   CatchupDispatchUnfollowRequest: CatchupDispatchUnfollowRequest;
   CatchupDispatchUnfollowAnswer: CatchupDispatchUnfollowAnswer;
   CatchupDispatchUnfollowResult: CatchupDispatchUnfollowResult;
+  CatchupServedMarker: CatchupServedMarker;
 }
 
 /** The words of each closed list a field names. */

@@ -56,6 +56,7 @@ import {
   CATCHUP_RESPONSE_THRESHOLD_SETTING,
   CATCHUP_RETRY_REFUSALS,
   CATCHUP_SENDER_BURST_MAX,
+  CATCHUP_SERVED_MARKER_MAX_BYTES,
   CATCHUP_SESSION_EXPORTS,
   CATCHUP_SESSION_STREAM_EXPORTS,
   CATCHUP_SETTLE_OUTCOMES,
@@ -267,7 +268,7 @@ const COMPATIBILITY: Record<CatchupShape["kind"], string> = {
   record:
     "Compatibility: it carries protocol, CatchupRecordProtocol or the protocol its shape names, and a decoder refuses another protocol and a field it does not know, as native's presence, position and transfer decoders do; a record that gains a field takes a new protocol version, which may require that field, since a decoder of an earlier protocol refuses the record.",
   context_value:
-    "Compatibility: it carries v, CatchupContextValueVersion, first, and a decoder refuses another v and a field it does not know; a value that gains a field, which is optional, takes a new v.",
+    "Compatibility: it carries v, CatchupContextValueVersion, first, and a decoder refuses another v and a field it does not know; a field added before the first context value is stored in production stays in v 2, whose readers merge before or with its writers, and after that first value a value that gains a field, which is optional, takes a new v.",
   budget_record:
     "Compatibility: it carries v, CatchupBudgetRecordVersion, first, and a decoder refuses another v and a field it does not know; a record that gains a field, which is optional, takes a new v.",
   record_part:
@@ -309,6 +310,17 @@ function checkFlatPieces(name: string, shape: CatchupShape): void {
     }
     if (held.some((field) => field.optional || field.nullable !== held[0]?.nullable)) {
       throw new Error(`${name}'s fields of ${piece} are optional or not all nullable alike`);
+    }
+  }
+}
+
+/** Refuses a field that holds its absence as 0 (zeroWhenAbsent) but is no optional, non-nullable
+ *  count whose least value is above 0, where a 0 would read back as no field. */
+function checkZeroWhenAbsent(name: string, shape: CatchupShape): void {
+  for (const field of shape.fields) {
+    if (field.zeroWhenAbsent === undefined) continue;
+    if (!field.optional || field.nullable || field.type.of !== "count" || field.type.min < 1) {
+      throw new Error(`${name}.${field.name} reads its absence as 0 but is no optional count above 0`);
     }
   }
 }
@@ -369,7 +381,7 @@ function renderStruct(name: string, shape: CatchupShape): string {
     .flatMap((field) => {
       if (field.piece === undefined) {
         return [
-          `${comment(field.doc, "\t")}\n\t${field.go} ${goType(field.type, field.optional === true || field.nullable === true)} \`json:"${jsonTag(field)}"\``,
+          `${comment(field.doc, "\t")}\n\t${field.go} ${goType(field.type, (field.optional === true && field.zeroWhenAbsent !== true) || field.nullable === true)} \`json:"${jsonTag(field)}"\``,
         ];
       }
       if (embedded.has(field.piece)) return [];
@@ -483,6 +495,7 @@ function goStrings(words: readonly string[]): string {
 export function renderEnvoyCatchupGo(): string {
   for (const [name, shape] of Object.entries(shapes)) {
     checkFlatPieces(name, shape);
+    checkZeroWhenAbsent(name, shape);
     for (const field of shape.fields) {
       const type = field.type.of === "list" ? field.type.item : field.type;
       if (type.of === "object" && shapes[type.shape] === undefined) {
@@ -623,9 +636,14 @@ const CatchupPredecessorProgressMaxBytes = ${CATCHUP_PREDECESSOR_PROGRESS_MAX_BY
 // generation of the bucket. Generated from CATCHUP_GENERATION_KEY_TOKEN.
 const CatchupGenerationKeyToken = ${JSON.stringify(CATCHUP_GENERATION_KEY_TOKEN)}
 
-// The encoded maxima of the values of a context's records, each the encoding with every field at
-// its longest and numbers of 20 digits, past which a decoder refuses, and the bytes of one
-// authority part. Generated from CATCHUP_CONTEXT_HEAD_MAX_BYTES, CATCHUP_CONTEXT_CREATION_MAX_BYTES,
+// CatchupServedMarkerMaxBytes is the longest encoding of catch-up's marker on the served key
+// (CatchupServedMarker), past which a decoder refuses. Generated from
+// CATCHUP_SERVED_MARKER_MAX_BYTES; catchup_live_test.go builds the longest.
+const CatchupServedMarkerMaxBytes = ${CATCHUP_SERVED_MARKER_MAX_BYTES}
+
+// The encoded maxima of the values of a context's records, each at or above the encoding of its
+// largest legal value, past which a decoder refuses, and the bytes of one authority part.
+// Generated from CATCHUP_CONTEXT_HEAD_MAX_BYTES, CATCHUP_CONTEXT_CREATION_MAX_BYTES,
 // CATCHUP_CONTEXT_SYNC_MAX_BYTES, CATCHUP_OWNER_RETIREMENT_REQUEST_MAX_BYTES and
 // CATCHUP_AUTHORITY_PART_MAX_BYTES, whose comments give each derivation; catchup_live_test.go
 // builds the largest legal value of each. A topic text is at most CatchupTopicMaxBytes.

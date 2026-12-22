@@ -241,6 +241,12 @@ export type CatchupResolutionOutcome = (typeof CATCHUP_RESOLUTION_OUTCOMES)[numb
  *  empty body once for each logical generation of the bucket. */
 export const CATCHUP_GENERATION_KEY_TOKEN = "g" as const;
 
+/** The longest encoding of catch-up's marker on the key `served` of `envoy_context_records`
+ *  (CatchupServedMarker): its one field, served_at, at a canonical RFC 3339 UTC time with nine
+ *  fraction digits. */
+export const CATCHUP_SERVED_MARKER_MAX_BYTES =
+  '{"served_at":""}'.length + "2999-12-31T23:59:59.999999999Z".length;
+
 /** The stream metadata key of one restore: this prefix and the new stream identity.
  * A snapshot keeps earlier keys, so the restored stream holds its chain beside its current id. */
 export const CATCHUP_RECOVERY_METADATA_PREFIX = "envoy_recovery.";
@@ -283,18 +289,21 @@ export const CATCHUP_PREDECESSOR_PROGRESS_MAX_BYTES =
   2 * String(JSON_SEQUENCE_MAX).length;
 
 /**
- * The encoded maxima of the values of a context's records, each an upper bound summing every field
- * at its individual maximum (64-character digests, 32-character ids, STREAM_ID_MAX_BYTES stream
- * identities, 20-digit numbers and RFC 3339 nanosecond times). A decoder refuses a longer encoding;
- * the codecs write numbers up to JSON_SEQUENCE_MAX (16 digits), so the largest legal value encodes
- * below each bound except the sync record, whose fields are fixed.
+ * The encoded maxima of the values of a context's records, each an upper bound summing fields at
+ * their individual maximum (64-character digests, 32-character ids, STREAM_ID_MAX_BYTES stream
+ * identities, 20-digit numbers and RFC 3339 nanosecond times), as each item below counts them. A
+ * decoder refuses a longer encoding; the codecs write numbers up to JSON_SEQUENCE_MAX (16 digits),
+ * so the largest legal value encodes below each bound except the sync record, whose fields are
+ * fixed.
  *
- * - A head (83,154): 256 accepted digests, 256 followed digests, 512 touched topics, `status` and
- *   `status_before` of `registered`, `lost` of `stale`, both identities with a revision, `witness`,
- *   `watermark.mailbox_stream_id`, `retirement`, `collect`, and `change.kind` of `registration`
- *   counted independently. Because `retirement` is only valid with `change.kind` of `retirement`
- *   (-2 bytes) and the 11 numeric fields are at most 16 digits (-44 bytes), the largest legal head
- *   encodes to 83,108 bytes.
+ * - A head (83,154), the bound ENVOY_NOTIFICATIONS' source limit is sized on
+ *   (NOTIFICATIONS_SOURCE_LIMIT_MIN_BYTES): 256 accepted digests, 256 followed digests, 512
+ *   touched topics, `status` and `status_before` of `registered`, `lost` of `stale`, both
+ *   identities with a revision, `witness`, `watermark.mailbox_stream_id`, `retirement`, `collect`,
+ *   and `change.kind` of `registration` counted independently, `expected_revision` aside. The
+ *   largest legal head pairs `retirement` with `change.kind` of `retirement` (-2 bytes), holds its
+ *   11 other numeric fields at 16 digits (-44 bytes) and `expected_revision` at JSON_SEQUENCE_MAX
+ *   (+37 bytes), and encodes to 83,145 bytes.
  * - A creation record (61): 21 bytes for `{"v":2,"create":true}`, and up to 61 with `collect`.
  * - A sync record (50): `{"v":2,"nonce":…}` with a 32-character nonce.
  * - An owner's retirement request (23,735): bounded for a 3,931-byte session id at 6 bytes per

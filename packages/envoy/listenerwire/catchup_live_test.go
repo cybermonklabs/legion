@@ -181,6 +181,25 @@ var catchupCodecs = map[string]func() catchupCodec{
 	"CatchupDispatchUnfollowRequest":   codecOf[listenerwire.CatchupDispatchUnfollowRequest],
 	"CatchupDispatchUnfollowAnswer":    codecOf[listenerwire.CatchupDispatchUnfollowAnswer],
 	"CatchupDispatchUnfollowResult":    codecOf[listenerwire.CatchupDispatchUnfollowResult],
+	"CatchupServedMarker":              codecOf[listenerwire.CatchupServedMarker],
+}
+
+// Catch-up's marker on the key served is the one field served_at: with nine fraction digits it
+// encodes in CatchupServedMarkerMaxBytes, 46 bytes, and a decoder refuses one byte more.
+func TestTheLongestServedMarkerEncodesInItsStatedBytes(t *testing.T) {
+	t.Parallel()
+	const want = `{"served_at":"2999-12-31T23:59:59.999999999Z"}`
+	longest, err := listenerwire.EncodeCatchupServedMarker(listenerwire.CatchupServedMarker{ServedAt: time.Date(2999, 12, 31, 23, 59, 59, 999999999, time.UTC)})
+	if err != nil || string(longest) != want {
+		t.Fatalf("the longest marker encodes to %s, %v; want %s", longest, err, want)
+	}
+	if listenerwire.CatchupServedMarkerMaxBytes != 46 || len(longest) != listenerwire.CatchupServedMarkerMaxBytes {
+		t.Errorf("the longest marker encodes to %d bytes, CatchupServedMarkerMaxBytes is %d; want 46 each", len(longest), listenerwire.CatchupServedMarkerMaxBytes)
+	}
+	past := want[:len(want)-1] + " }"
+	if marker, err := listenerwire.DecodeCatchupServedMarker([]byte(past)); err == nil {
+		t.Errorf("a marker one byte past CatchupServedMarkerMaxBytes decodes to %+v", marker)
+	}
 }
 
 // Each wire type has its committed vector file, every valid value of it decodes, encodes to its
@@ -1609,11 +1628,11 @@ const storedHeaderMaxBytes = 256
 // spec states: a topic text of 4,032 bytes, an authority part of 262,144, a head of 83,154, a
 // creation record of 21 and of 61 with collect, a sync record of 50 and an owner's retirement
 // request of 23,735 bytes, under a header block of at most 256 bytes at the owner's copy fence.
-// The largest legal head encodes to 83,108 bytes (46 below CatchupContextHeadMaxBytes because its
-// 11 numeric fields cap at 16-digit native.JSONSequenceMax and retirement requires change.kind
-// "retirement"). The tail result's largest registration adds at most
-// CatchupTailRegistrationMaxBytes with its member key, and the native encoders' largest binding
-// and challenge answer, the pieces a registration and a tail answer carry, fit
+// The largest legal head, with ExpectedRevision, encodes to 83,145 bytes (9 below
+// CatchupContextHeadMaxBytes because its 12 numeric fields cap at 16-digit native.JSONSequenceMax
+// and retirement requires change.kind "retirement"). The tail result's largest registration adds
+// at most CatchupTailRegistrationMaxBytes with its member key, and the native encoders' largest
+// binding and challenge answer, the pieces a registration and a tail answer carry, fit
 // native.ContextBindingMaxBytes and native.ContextChallengeMaxBytes.
 func TestTheLargestCatchupContextValuesEncodeWithinTheirStatedBytes(t *testing.T) {
 	t.Parallel()
@@ -1650,17 +1669,21 @@ func TestTheLargestCatchupContextValuesEncodeWithinTheirStatedBytes(t *testing.T
 		},
 		Follows: digests(listenerwire.CatchupTopicsMax),
 		// An owner's retirement member comes only with a retirement change.
-		Change:     listenerwire.CatchupHeadChange{ID: maximalRequestID, Identity: identity, Kind: listenerwire.CatchupChangeRetirement, Topics: touched},
-		Parts:      maximalSeq,
-		Retirement: &listenerwire.CatchupHeadRetirement{Term: maximalSeq, Revision: maximalSeq},
-		Collect:    &listenerwire.CatchupHeadCollect{Keys: maximalSeq},
-		Lost:       listenerwire.CatchupLostStale,
+		Change:           listenerwire.CatchupHeadChange{ID: maximalRequestID, Identity: identity, Kind: listenerwire.CatchupChangeRetirement, Topics: touched},
+		Parts:            maximalSeq,
+		Retirement:       &listenerwire.CatchupHeadRetirement{Term: maximalSeq, Revision: maximalSeq},
+		Collect:          &listenerwire.CatchupHeadCollect{Keys: maximalSeq},
+		Lost:             listenerwire.CatchupLostStale,
+		ExpectedRevision: maximalSeq,
 	}
 	raw, err := listenerwire.EncodeCatchup(head)
 	if err != nil {
 		t.Fatalf("EncodeCatchup(the largest head): %v", err)
 	}
 	t.Logf("the largest head encodes to %d bytes", len(raw))
+	if len(raw) != 83145 {
+		t.Errorf("the largest legal head encodes to %d bytes, want 83145", len(raw))
+	}
 	padded := func(spaces int) []byte {
 		return []byte(strings.Replace(string(raw), `,"follows"`, ","+strings.Repeat(" ", spaces)+`"follows"`, 1))
 	}

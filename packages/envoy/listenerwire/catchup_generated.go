@@ -290,9 +290,14 @@ const CatchupPredecessorProgressMaxBytes = 161
 // generation of the bucket. Generated from CATCHUP_GENERATION_KEY_TOKEN.
 const CatchupGenerationKeyToken = "g"
 
-// The encoded maxima of the values of a context's records, each the encoding with every field at
-// its longest and numbers of 20 digits, past which a decoder refuses, and the bytes of one
-// authority part. Generated from CATCHUP_CONTEXT_HEAD_MAX_BYTES, CATCHUP_CONTEXT_CREATION_MAX_BYTES,
+// CatchupServedMarkerMaxBytes is the longest encoding of catch-up's marker on the served key
+// (CatchupServedMarker), past which a decoder refuses. Generated from
+// CATCHUP_SERVED_MARKER_MAX_BYTES; catchup_live_test.go builds the longest.
+const CatchupServedMarkerMaxBytes = 46
+
+// The encoded maxima of the values of a context's records, each at or above the encoding of its
+// largest legal value, past which a decoder refuses, and the bytes of one authority part.
+// Generated from CATCHUP_CONTEXT_HEAD_MAX_BYTES, CATCHUP_CONTEXT_CREATION_MAX_BYTES,
 // CATCHUP_CONTEXT_SYNC_MAX_BYTES, CATCHUP_OWNER_RETIREMENT_REQUEST_MAX_BYTES and
 // CATCHUP_AUTHORITY_PART_MAX_BYTES, whose comments give each derivation; catchup_live_test.go
 // builds the largest legal value of each. A topic text is at most CatchupTopicMaxBytes.
@@ -1082,10 +1087,12 @@ type CatchupContextRecord struct {
 // Nats-Stream-Source header that names its revision and the bucket's identity: the registration
 // status after and just before its record, the registration in force, the digest of each topic the
 // context follows, the newest change and the number of authority parts, with the members of an
-// owner's retirement, a collection record and a loss mark. A confirmation, a collection record and
-// a loss mark repeat the head in force and take no new effect. Its encoding is at most
-// CatchupContextHeadMaxBytes. Compatibility: it carries v, CatchupContextValueVersion, first, and a
-// decoder refuses another v and a field it does not know; a value that gains a field, which is
+// owner's retirement, a collection record and a loss mark, and the head key revision that its write
+// expected. A confirmation, a collection record and a loss mark repeat the head in force and take
+// no new effect. Its encoding is at most CatchupContextHeadMaxBytes. Compatibility: it carries v,
+// CatchupContextValueVersion, first, and a decoder refuses another v and a field it does not know;
+// a field added before the first context value is stored in production stays in v 2, whose readers
+// merge before or with its writers, and after that first value a value that gains a field, which is
 // optional, takes a new v.
 type CatchupContextHead struct {
 	// The context's registration status after this record: registered or retired, never unknown.
@@ -1110,6 +1117,11 @@ type CatchupContextHead struct {
 	// For a loss mark: kept or stale. Every later write keeps it, and only a registration's commit
 	// writes a head without it.
 	Lost CatchupContextLossMark `json:"lost,omitempty"`
+	// The head key revision that the write's expectation named, which a scan compares with the
+	// revision of the head before it: a registration's commit names the creation record's revision or
+	// that of the head it replaces, and every other head write the revision it read and writes
+	// conditional on. A head with none reads as 0, which names no revision.
+	ExpectedRevision uint64 `json:"expected_revision,omitempty"`
 }
 
 // CatchupHeadRegistration is the registration in force that a head names: its commit's position in
@@ -1241,7 +1253,9 @@ type CatchupHeadCollect struct {
 // revision 0; with collect, the collection record of an abandoned creation. It never takes effect.
 // Its encoding is at most CatchupContextCreationMaxBytes. Compatibility: it carries v,
 // CatchupContextValueVersion, first, and a decoder refuses another v and a field it does not know;
-// a value that gains a field, which is optional, takes a new v.
+// a field added before the first context value is stored in production stays in v 2, whose readers
+// merge before or with its writers, and after that first value a value that gains a field, which is
+// optional, takes a new v.
 type CatchupContextCreation struct {
 	// Always true.
 	Create bool `json:"create"`
@@ -1254,7 +1268,9 @@ type CatchupContextCreation struct {
 // which the source stores on notifications.envoy.context.sync, to learn that the source has passed
 // it and so every head written before it. Its encoding is at most CatchupContextSyncMaxBytes.
 // Compatibility: it carries v, CatchupContextValueVersion, first, and a decoder refuses another v
-// and a field it does not know; a value that gains a field, which is optional, takes a new v.
+// and a field it does not know; a field added before the first context value is stored in
+// production stays in v 2, whose readers merge before or with its writers, and after that first
+// value a value that gains a field, which is optional, takes a new v.
 type CatchupContextSync struct {
 	// 128 random bits.
 	Nonce string `json:"nonce"`
@@ -1265,7 +1281,9 @@ type CatchupContextSync struct {
 // catch-up service commits the retirement only while the context's head key still holds the
 // revision it names. Its encoding is at most CatchupOwnerRetirementRequestMaxBytes. Compatibility:
 // it carries v, CatchupContextValueVersion, first, and a decoder refuses another v and a field it
-// does not know; a value that gains a field, which is optional, takes a new v.
+// does not know; a field added before the first context value is stored in production stays in v 2,
+// whose readers merge before or with its writers, and after that first value a value that gains a
+// field, which is optional, takes a new v.
 type CatchupOwnerRetirementRequest struct {
 	// The context's session.
 	SessionID string `json:"sid"`
@@ -1275,6 +1293,17 @@ type CatchupOwnerRetirementRequest struct {
 	Term uint64 `json:"term"`
 	// The revision of the context's head key the owner read.
 	Revision uint64 `json:"revision"`
+}
+
+// CatchupServedMarker is catch-up's marker, the value of the key served of envoy_context_records
+// (CatchupServedKey), which each replica stores, expecting the key empty, once its start check
+// passes and before it answers any request, and Dispatch reads (CatchupServedDirectGetSubject). It
+// is a JSON object of its one field, with no protocol, and a decoder refuses any other field. Its
+// encoding is at most CatchupServedMarkerMaxBytes. Compatibility: that of the record, context value
+// or budget record that holds it, which refuses a field it does not know.
+type CatchupServedMarker struct {
+	// The store's time, in canonical RFC 3339 UTC.
+	ServedAt time.Time `json:"served_at"`
 }
 
 // CatchupAuthorityRepository is one repository of an authority record's key, its owner and name as
@@ -1609,7 +1638,7 @@ type CatchupResolutionVector struct {
 
 // AllCatchupWireTypes is every catch-up wire type, each sent or stored on its own and each with its
 // committed vector testdata/catchup/<type>.json. Generated from CATCHUP_WIRE_TYPES.
-var AllCatchupWireTypes = []string{"CatchupTailRequest", "CatchupTailAnswer", "CatchupCatchupRequest", "CatchupCatchupAnswer", "CatchupInheritedRequest", "CatchupInheritedAnswer", "CatchupRegisterRequest", "CatchupRegisterResult", "CatchupFollowRequest", "CatchupUnfollowRequest", "CatchupRetireRequest", "CatchupDeadLetterRequest", "CatchupDeadLetterAnswer", "CatchupReserveRequest", "CatchupReserveAnswer", "CatchupSettleRequest", "CatchupSettleAnswer", "CatchupStoredReadRequest", "CatchupStoredReadAnswer", "CatchupDaemonReadRequest", "CatchupDaemonReadAnswer", "CatchupReplayRequest", "CatchupReplayAnswer", "CatchupQueuedRequest", "CatchupContextRecord", "CatchupRepositoryAuthorityRecord", "CatchupPassRecord", "CatchupAuthorityIndex", "CatchupDeadLetterRecord", "CatchupDeadLetterNotice", "CatchupBudgetRecord", "CatchupContextHead", "CatchupContextCreation", "CatchupContextSync", "CatchupOwnerRetirementRequest", "CatchupRecoveryRecord", "CatchupBucketRecoveryRecord", "CatchupPredecessorProgress", "CatchupResolutionVector", "CatchupDispatchUnfollowRequest", "CatchupDispatchUnfollowAnswer", "CatchupDispatchUnfollowResult"}
+var AllCatchupWireTypes = []string{"CatchupTailRequest", "CatchupTailAnswer", "CatchupCatchupRequest", "CatchupCatchupAnswer", "CatchupInheritedRequest", "CatchupInheritedAnswer", "CatchupRegisterRequest", "CatchupRegisterResult", "CatchupFollowRequest", "CatchupUnfollowRequest", "CatchupRetireRequest", "CatchupDeadLetterRequest", "CatchupDeadLetterAnswer", "CatchupReserveRequest", "CatchupReserveAnswer", "CatchupSettleRequest", "CatchupSettleAnswer", "CatchupStoredReadRequest", "CatchupStoredReadAnswer", "CatchupDaemonReadRequest", "CatchupDaemonReadAnswer", "CatchupReplayRequest", "CatchupReplayAnswer", "CatchupQueuedRequest", "CatchupContextRecord", "CatchupRepositoryAuthorityRecord", "CatchupPassRecord", "CatchupAuthorityIndex", "CatchupDeadLetterRecord", "CatchupDeadLetterNotice", "CatchupBudgetRecord", "CatchupContextHead", "CatchupContextCreation", "CatchupContextSync", "CatchupOwnerRetirementRequest", "CatchupRecoveryRecord", "CatchupBucketRecoveryRecord", "CatchupPredecessorProgress", "CatchupResolutionVector", "CatchupDispatchUnfollowRequest", "CatchupDispatchUnfollowAnswer", "CatchupDispatchUnfollowResult", "CatchupServedMarker"}
 
 // AllCatchupContextValueTypes is every shape of kind context_value, each a wire type that carries
 // v, CatchupContextValueVersion, first. Generated from CATCHUP_SHAPES.
@@ -1617,7 +1646,7 @@ var AllCatchupContextValueTypes = []string{"CatchupContextHead", "CatchupContext
 
 // CatchupWireType is every catch-up wire type, which DecodeCatchup and EncodeCatchup take.
 type CatchupWireType interface {
-	CatchupTailRequest | CatchupTailAnswer | CatchupCatchupRequest | CatchupCatchupAnswer | CatchupInheritedRequest | CatchupInheritedAnswer | CatchupRegisterRequest | CatchupRegisterResult | CatchupFollowRequest | CatchupUnfollowRequest | CatchupRetireRequest | CatchupDeadLetterRequest | CatchupDeadLetterAnswer | CatchupReserveRequest | CatchupReserveAnswer | CatchupSettleRequest | CatchupSettleAnswer | CatchupStoredReadRequest | CatchupStoredReadAnswer | CatchupDaemonReadRequest | CatchupDaemonReadAnswer | CatchupReplayRequest | CatchupReplayAnswer | CatchupQueuedRequest | CatchupContextRecord | CatchupRepositoryAuthorityRecord | CatchupPassRecord | CatchupAuthorityIndex | CatchupDeadLetterRecord | CatchupDeadLetterNotice | CatchupBudgetRecord | CatchupContextHead | CatchupContextCreation | CatchupContextSync | CatchupOwnerRetirementRequest | CatchupRecoveryRecord | CatchupBucketRecoveryRecord | CatchupPredecessorProgress | CatchupResolutionVector | CatchupDispatchUnfollowRequest | CatchupDispatchUnfollowAnswer | CatchupDispatchUnfollowResult
+	CatchupTailRequest | CatchupTailAnswer | CatchupCatchupRequest | CatchupCatchupAnswer | CatchupInheritedRequest | CatchupInheritedAnswer | CatchupRegisterRequest | CatchupRegisterResult | CatchupFollowRequest | CatchupUnfollowRequest | CatchupRetireRequest | CatchupDeadLetterRequest | CatchupDeadLetterAnswer | CatchupReserveRequest | CatchupReserveAnswer | CatchupSettleRequest | CatchupSettleAnswer | CatchupStoredReadRequest | CatchupStoredReadAnswer | CatchupDaemonReadRequest | CatchupDaemonReadAnswer | CatchupReplayRequest | CatchupReplayAnswer | CatchupQueuedRequest | CatchupContextRecord | CatchupRepositoryAuthorityRecord | CatchupPassRecord | CatchupAuthorityIndex | CatchupDeadLetterRecord | CatchupDeadLetterNotice | CatchupBudgetRecord | CatchupContextHead | CatchupContextCreation | CatchupContextSync | CatchupOwnerRetirementRequest | CatchupRecoveryRecord | CatchupBucketRecoveryRecord | CatchupPredecessorProgress | CatchupResolutionVector | CatchupDispatchUnfollowRequest | CatchupDispatchUnfollowAnswer | CatchupDispatchUnfollowResult | CatchupServedMarker
 }
 
 // catchupClosedLists is the words of each closed list a field names.
@@ -1908,6 +1937,7 @@ var catchupShapes = map[string]catchupShape{
 		{json: "retirement", goName: "Retirement", kind: catchupObject, shape: "CatchupHeadRetirement", optional: true},
 		{json: "collect", goName: "Collect", kind: catchupObject, shape: "CatchupHeadCollect", optional: true},
 		{json: "lost", goName: "Lost", kind: catchupEnum, list: "context_loss_mark", optional: true},
+		{json: "expected_revision", goName: "ExpectedRevision", kind: catchupCount, min: 1, max: 9007199254740991, optional: true},
 	}},
 	"CatchupHeadRegistration": {kind: catchupRecordPart, fields: []catchupField{
 		{json: "seq", goName: "Seq", kind: catchupCount, min: 1, max: 9007199254740991, nullable: true, embedded: "ContextRetirementPair"},
@@ -1968,6 +1998,9 @@ var catchupShapes = map[string]catchupShape{
 		{json: "ctx", goName: "ContextID", kind: catchupContext},
 		{json: "term", goName: "Term", kind: catchupCount, min: 1, max: 9007199254740991},
 		{json: "revision", goName: "Revision", kind: catchupCount, min: 1, max: 9007199254740991},
+	}},
+	"CatchupServedMarker": {kind: catchupRecordPart, maxBytes: 46, fields: []catchupField{
+		{json: "served_at", goName: "ServedAt", kind: catchupTime},
 	}},
 	"CatchupAuthorityRepository": {kind: catchupRecordPart, fields: []catchupField{
 		{json: "owner", goName: "Owner", kind: catchupRepositoryOwner},

@@ -156,6 +156,13 @@ func withCatchupUnfollow(t *testing.T, dispatch set, machineID string) set {
 	return set{Publish: append(slices.Clone(dispatch.Publish), subject), Subscribe: dispatch.Subscribe}
 }
 
+// withCatchupServed is dispatch, a Dispatch set, with the direct get of catch-up's served key,
+// which Dispatch gained after the merge base, as the last entry of its publish list: listenerwire's
+// builder of that subject.
+func withCatchupServed(dispatch set) set {
+	return set{Publish: append(slices.Clone(dispatch.Publish), listenerwire.CatchupServedDirectGetSubject()), Subscribe: dispatch.Subscribe}
+}
+
 // The fixture pins the order rendered into each hub's authorization, since a change to that text
 // can replace a VM hub. Each intentional difference must be explicit in the expected set.
 func TestEachGrantMatchesTheSetItReplaces(t *testing.T) {
@@ -169,7 +176,7 @@ func TestEachGrantMatchesTheSetItReplaces(t *testing.T) {
 		}{
 			"Listener":     {withHandOver(t, withSelectionBucket(withMergeStatePurge(t, withStateBuckets(t, base.Listener[id], id)))), natsgrant.Listener(id)},
 			"ListenerHost": {withHandOver(t, withSelectionBucket(withMergeStatePurge(t, withStateBuckets(t, base.ListenerHost[id], id)))), natsgrant.ListenerHost(id)},
-			"Dispatch":     {withCatchupUnfollow(t, withRoomSubjects(withUnfilteredDeliveryCreate(t, withLegionStateDurable(t, withStateBuckets(t, base.Dispatch[id], id)))), id), natsgrant.Dispatch(id)},
+			"Dispatch":     {withCatchupServed(withCatchupUnfollow(t, withRoomSubjects(withUnfilteredDeliveryCreate(t, withLegionStateDurable(t, withStateBuckets(t, base.Dispatch[id], id)))), id)), natsgrant.Dispatch(id)},
 			"Host":         {withoutStreamConfiguration(t, withStateBuckets(t, base.Host[id], id)), natsgrant.Host(id)},
 		} {
 			name := name + "(" + strconv.Quote(id) + ")"

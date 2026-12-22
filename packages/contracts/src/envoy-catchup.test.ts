@@ -28,6 +28,7 @@ import {
   CATCHUP_REQUEST_MAX_BYTES,
   CATCHUP_RESPONSE_THRESHOLD_SETTING,
   CATCHUP_SENDER_BURST_MAX,
+  CATCHUP_SERVED_MARKER_MAX_BYTES,
   CATCHUP_SESSION_EXPORTS,
   CATCHUP_TAIL_REGISTRATION_MAX_BYTES,
   CATCHUP_VERBS,
@@ -538,12 +539,12 @@ test("every committed authority's parts decode to it and it encodes to them, and
   }
 });
 
-// The stated bounds sum each field's independent maximum with 20-digit numbers. Legal values cap
-// numbers at JSON_SEQUENCE_MAX (16 digits) and pair `retirement` with kind `retirement`, so the
-// largest legal head encodes to 83,108 bytes (46 below the 83,154-byte bound). The tail result's
-// largest registration adds at most CATCHUP_TAIL_REGISTRATION_MAX_BYTES, and the native encoders'
-// largest binding and challenge answer fit the native bounds a registration and a tail answer carry
-// them at.
+// The head's stated bound is the size R7 gives. Legal values cap numbers at JSON_SEQUENCE_MAX (16
+// digits) and pair `retirement` with kind `retirement`, so the largest legal head, with
+// expected_revision, encodes to 83,145 bytes (9 below the 83,154-byte bound). The other stated
+// bounds sum each field's independent maximum with 20-digit numbers. The tail result's largest
+// registration adds at most CATCHUP_TAIL_REGISTRATION_MAX_BYTES, and the native encoders' largest
+// binding and challenge answer fit the native bounds a registration and a tail answer carry them at.
 test("the largest legal context values encode within v62's sizes, and one past a bound is refused", () => {
   const digests = (n: number) =>
     Array.from({ length: n }, (_, i) => i.toString(16).padStart(64, "0"));
@@ -578,8 +579,10 @@ test("the largest legal context values encode within v62's sizes, and one past a
     retirement: { term: JSON_SEQUENCE_MAX, revision: JSON_SEQUENCE_MAX },
     collect: { keys: JSON_SEQUENCE_MAX },
     lost: "stale",
+    expected_revision: JSON_SEQUENCE_MAX,
   };
   const largest = encodeCatchup("CatchupContextHead", head);
+  expect(largest.length).toBe(83145);
   expect(largest.length).toBeLessThanOrEqual(CATCHUP_CONTEXT_HEAD_MAX_BYTES);
   const room = CATCHUP_CONTEXT_HEAD_MAX_BYTES - largest.length;
   const padded = (spaces: number) =>
@@ -664,6 +667,18 @@ test("the largest legal context values encode within v62's sizes, and one past a
   expect(encodeEnvoyContextChallenge(challenge).length).toBeLessThanOrEqual(
     ENVOY_CONTEXT_CHALLENGE_MAX_BYTES
   );
+});
+
+// Catch-up's marker on the key served is the one field served_at: with nine fraction digits it
+// encodes in CATCHUP_SERVED_MARKER_MAX_BYTES, 46 bytes, and a decoder refuses one byte more.
+test("the longest served marker encodes in CATCHUP_SERVED_MARKER_MAX_BYTES, and one byte more is refused", () => {
+  const longest = encodeCatchup("CatchupServedMarker", {
+    served_at: "2999-12-31T23:59:59.999999999Z",
+  });
+  expect(longest).toBe('{"served_at":"2999-12-31T23:59:59.999999999Z"}');
+  expect(longest).toHaveLength(CATCHUP_SERVED_MARKER_MAX_BYTES);
+  expect(CATCHUP_SERVED_MARKER_MAX_BYTES).toBe(46);
+  expect(() => decodeCatchup("CatchupServedMarker", `${longest.slice(0, -1)} }`)).toThrow();
 });
 
 /** The largest native binding, each field at its longest with numbers at JSON_SEQUENCE_MAX. */
