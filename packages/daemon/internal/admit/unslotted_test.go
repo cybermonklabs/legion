@@ -252,3 +252,55 @@ func controllerNotices(t *testing.T, pool *pgxpool.Pool) []effect {
 	}
 	return got
 }
+
+// A root recorded in the workflow at a status only a running tree has, whose tree nothing will
+// open again — the state dispatch://INFRA-129 reported, which an earlier release left — is
+// released at the boot read, even with a slot free: nothing starts for it, and the controller is
+// told nothing, since it reads the released root from the state. Its tree holds no lifecycle,
+// which is what says a tree runs now: a root of a tree that does run can hold no slot while it
+// waits on another issue (it gave its slot back, releaseSlotsForWaits), and the net must leave
+// every one of those alone. A running root, one taken out of the line by its label (a pause the
+// label ends), and another project's root in the same store are left as they are.
+func TestTheBootReadReleasesARootThatHeldNoSlotAndWaitedForNone(t *testing.T) {
+	t.Parallel()
+	for _, status := range []string{"in_progress", "testing", "needs_review", "retro"} {
+		t.Run(status, func(t *testing.T) {
+			pool := migratedPool(t)
+			admission := newAdmission(t, 3, slog.New(slog.NewTextHandler(io.Discard, nil)))
+			seedSlotted(t, pool, "LEGION-RUN", "A")
+			putIssue(t, pool, record.Issue{Key: "LEGION-81", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject,
+				Title: "LEGION-81", Tree: "LEGION-81", Phase: phase.Admitted, Generation: 1, Status: status, DispatchStatus: status, Rank: "B",
+				HandedOver: true, LastDispatchSeq: 5})
+			putIssue(t, pool, record.Issue{Key: "LEGION-OFF", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject, Title: "LEGION-OFF", Tree: "LEGION-OFF",
+				Phase: phase.Admitted, Generation: 1, Status: "todo", DispatchStatus: "todo", Rank: "C", LastDispatchSeq: 5})
+			putIssue(t, pool, record.Issue{Key: "OTHER-1", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "OTHER", Title: "OTHER-1", Tree: "OTHER-1",
+				Phase: phase.Admitted, Generation: 1, Status: status, DispatchStatus: status, Rank: "D", HandedOver: true, LastDispatchSeq: 5})
+
+			reconcileWithPosition(t, pool, admission, []dispatch.IssueSummary{
+				{Key: "LEGION-81", ResolvedRepo: "acme/widgets", Title: "LEGION-81", Status: status, Rank: "B", LastSeq: 5, HandedOver: true},
+				{Key: "LEGION-OFF", ResolvedRepo: "acme/widgets", Title: "LEGION-OFF", Status: "todo", Rank: "C", LastSeq: 5},
+			}, 1, 1, true)
+
+			if got := issue(t, pool, "LEGION-81"); got.Phase != phase.Done || got.LingerUntil == nil || got.Status != status {
+				t.Fatalf("LEGION-81 after the boot read = %#v, want it out of the workflow: phase done, lingering, status %s", got, status)
+			}
+			if got := issue(t, pool, "LEGION-OFF"); got.Phase != phase.Admitted || got.LingerUntil != nil {
+				t.Fatalf("LEGION-OFF after the boot read = %#v, want it left admitted: the label puts it back in the line", got)
+			}
+			if got := issue(t, pool, "LEGION-RUN"); got.Phase != phase.Admitted || got.Status != "in_progress" {
+				t.Fatalf("LEGION-RUN after the boot read = %#v, want it running as it was", got)
+			}
+			if got := issue(t, pool, "OTHER-1"); got.Phase != phase.Admitted || got.LingerUntil != nil {
+				t.Fatalf("OTHER-1 after the boot read = %#v, want another project's root left to its own daemon", got)
+			}
+			assertSlots(t, pool, []record.Slot{{Issue: "LEGION-RUN", Index: 0, AdmittedAt: fixedNow}})
+			assertWaiting(t, pool, nil)
+			if started := architectStarts(t, pool, "LEGION-81"); started != 0 {
+				t.Fatalf("architect starts for LEGION-81 = %d, want none", started)
+			}
+			if notices := controllerNotices(t, pool); len(notices) != 0 {
+				t.Fatalf("controller notices = %#v, want none: the released LEGION-81 is read from the state", notices)
+			}
+		})
+	}
+}

@@ -3,6 +3,8 @@ package admit
 import (
 	"context"
 	"fmt"
+	"io"
+	"log/slog"
 	"strings"
 	"testing"
 	"time"
@@ -11,11 +13,15 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // stepWrites is every step record row issue's outbox holds, in the order they were written.
@@ -322,4 +328,46 @@ func TestATreeAdmittedAgainStartsEachMemberAgain(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A run's re-admission ends that run when nothing ended it before: a child left mid-run in testing
+// by a root that closed before hand-overs existed, so no linger of this release ended its step,
+// handed to Legion by a person. Its readmit ends the old generation's run stopped, the run its seed
+// opened, before the promotion starts the tester of the new generation.
+func TestAHandedOverIssueEndsItsOldRun(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	pool := migratedPool(t)
+	admission := newAdmission(t, 2, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
+	root := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject, Title: "finished root", Tree: "LEGION-208", Phase: phase.Done, Generation: 1, Status: "done", Rank: "A", LastDispatchSeq: 1}
+	parent := root.Key
+	child := record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject, Title: "testing child", Tree: root.Key, Parent: &parent,
+		Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "B", LastDispatchSeq: 1}
+	putIssue(t, pool, root)
+	putIssue(t, pool, child)
+	inTx(t, pool, func(tx pgx.Tx) {
+		if err := record.NewStore().PutPullRequest(ctx, tx, record.PullRequest{Issue: child.Key, Repo: "acme/widgets", Number: 42,
+			Branch: "legion/LEGION-209", HeadSHA: "head-42", State: record.PullRequestOpen}); err != nil {
+			t.Fatalf("seed open pull request: %v", err)
+		}
+		if _, err := treelifecycle.Open(testpg.Held(t, ctx), tx, "legion", root.Key, treelifecycle.AuthorityWorkflow); err != nil {
+			t.Fatalf("open old tree lifecycle: %v", err)
+		}
+		lifecycle, err := treelifecycle.ReserveCleanup(testpg.Held(t, ctx), tx, "legion", root.Key, treelifecycle.AuthorityWorkflow)
+		if err != nil {
+			t.Fatalf("reserve old tree cleanup: %v", err)
+		}
+		if err := treelifecycle.ConfirmCleanup(testpg.Held(t, ctx), tx, "legion", root.Key, lifecycle.Epoch); err != nil {
+			t.Fatalf("confirm old tree cleanup: %v", err)
+		}
+	})
+
+	apply(t, pool, admission, "person-hands-over", intake.DispatchIssue{Key: child.Key, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
+		Status: "todo", Title: child.Title, Parent: root.Key, Rank: child.Rank, HandedOver: handed}, engine)
+
+	if got := issue(t, pool, child.Key); got.Tree != child.Key || got.Generation != 2 || got.Phase != phase.Testing {
+		t.Fatalf("handed-over child = %#v, want its own tree at generation 2 in testing", got)
+	}
+	assertStepWrites(t, pool, child.Key, end("stopped", "step", 3, 1, 1), start("step", 3, 2, 2))
 }

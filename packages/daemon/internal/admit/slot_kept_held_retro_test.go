@@ -1,19 +1,14 @@
 package admit
 
 import (
-	"slices"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/workflow"
-	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // TestAHoldBeforeTheRetroTakesASlotOnlyWhereTheRetroMayStart checks that a parent's real
@@ -100,21 +95,4 @@ func TestAHoldBeforeTheRetroTakesASlotOnlyWhereTheRetroMayStart(t *testing.T) {
 			}
 		})
 	}
-}
-
-// earlierSlotAdmission uses the current engine and store with a test-local copy of the previous
-// release's slot rule. Its approvals write no binding and its starts past review wait for no slot.
-func earlierSlotAdmission(cap int) *Admission {
-	rule := ruleWith(record.MainRule.Name, func(rule *record.SlotRule) {
-		rule.KeepsSlotIn = slices.DeleteFunc(rule.KeepsSlotIn, record.PastReviewSlotPhase)
-		rule.BindsPastReview = false
-	})
-	clock := func() time.Time { return fixedNow }
-	log := silent()
-	records := record.NewStore()
-	engine := workflow.New(records, workflow.Config{Project: testProject, Repositories: testRepositories,
-		Steps: config.DesignGateRootIssues.Steps(), Clock: clock, SlotRule: rule}, log, workflowtest.Core)
-	admission := New(records, engine, cap, testProject, log)
-	admission.now = clock
-	return admission
 }

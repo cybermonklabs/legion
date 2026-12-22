@@ -1,18 +1,23 @@
 package admit
 
 import (
+	"context"
 	"reflect"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // rmOpenChild is a Dispatch child of a mid-phase member that Legion does not run: it stands in
@@ -309,5 +314,105 @@ func TestAPromotedCarriedRootStartsItsPhaseWhileAMemberUnderItWaitsOnItsChild(t 
 				noWorkerLaunch(t, pool, crMember, claim.RoleImplementer)
 			})
 		}
+	}
+}
+
+// dispatch://INFRA-3320 R9 over a re-admitted tree a daemon of the release before promoted
+// (promotedByEarlierRelease). Its promotion brought the members back and never cleared the mark of
+// their return, so the first pass of this release that finds the root's design gate open clears
+// the mark and starts no member. A member of that tree in the middle of implementing, with an open
+// Dispatch child under it, is a started parent with an open child on that same pass: the pass moves
+// it to awaiting_children holding its phase, with one phase-ended message to its worker (R10,
+// workflow's StopForChildren). The return that would have decided how to hold it starts nothing, so
+// the stop does not leave the member to it (startsMembersThisPass). The control row is the same
+// tree with no open child, whose member stays in implementing, told nothing.
+func TestAMemberOfARootAnEarlierReleasePromotedStopsOnItsOpenChildOnTheFirstPass(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name  string
+		child bool
+	}{
+		{name: "an open child holds the member", child: true},
+		{name: "the control: no open child", child: false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			pool := migratedPool(t)
+			admission := quiet(t, 1)
+			readmittedTree(t, pool, admission, false)
+			earlierReleasePromotes(t, pool, admission)
+			// The member's worker took the start that promotion queued, so it is in the middle of
+			// implementing when its child is filed: the outbox delivered that start to the
+			// implementer's claim, which works it.
+			token := pwRoleToken(t, rmImplementing, claim.RoleImplementer)
+			pwDeliver(t, pool, rmImplementing, token, pnWorkerStart(t, pool, rmImplementing, claim.RoleImplementer))
+			if _, err := pool.Exec(context.Background(), `update claims set state = $2, suspended_by = '' where token = $1`,
+				string(token), string(supervise.StateWorking)); err != nil {
+				t.Fatalf("set the implementer of %s working: %v", rmImplementing, err)
+			}
+			takeSlot(t, pool, rmImplementing)
+			if row.child {
+				seedMirrorChild(t, pool, rmOpenChild, "backlog", rmImplementing)
+			}
+			if root := issue(t, pool, rmRoot); !root.MembersOwed || !holdsSlot(t, pool, rmRoot) {
+				t.Fatalf("the root the earlier release promoted = %#v, slots %+v; want it still marked and holding its slot: the case's premise", root, slots(t, pool))
+			}
+			if member, starts := issue(t, pool, rmImplementing), memberStarts(t, pool, rmImplementing); member.Phase != phase.Implementing || len(starts) != 0 {
+				t.Fatalf("the member %s before the pass = phase %s with starts %+v; want implementing with its start delivered: the case's premise", rmImplementing, member.Phase, starts)
+			}
+			openRootGate(t, pool)
+
+			spPass(t, pool, admission)
+
+			if issue(t, pool, rmRoot).MembersOwed {
+				t.Fatal("the root the earlier release promoted still owes its members' return after the pass, want its stale mark cleared")
+			}
+			member := issue(t, pool, rmImplementing)
+			ended := pwPayloads[record.PhaseEnded](t, pool, rmImplementing)
+			if !row.child {
+				if member.Phase != phase.Implementing || len(ended) != 0 {
+					t.Fatalf("the member %s with no open child after the first pass = phase %s with phase-ended messages %+v, want implementing with none",
+						rmImplementing, member.Phase, ended)
+				}
+				return
+			}
+			if member.Phase != phase.AwaitingChildren || member.ChildrenWait == nil || member.ChildrenWait.Start != phase.Implementing ||
+				!slices.Equal(member.ChildrenWait.Children, []string{rmOpenChild}) {
+				t.Fatalf("the member %s with an open child after the first pass = phase %s, wait %+v; want awaiting_children holding the start of implementing on %s: the pass that finds its tree running stops it",
+					rmImplementing, member.Phase, member.ChildrenWait, rmOpenChild)
+			}
+			if len(ended) != 1 || ended[0].Role != claim.RoleImplementer || ended[0].To != phase.AwaitingChildren {
+				t.Fatalf("phase-ended messages to the member %s = %+v, want one to its implementer, into awaiting_children", rmImplementing, ended)
+			}
+		})
+	}
+}
+
+// earlierReleasePromotes is a daemon of the release before promoting the waiting root, in a fact
+// of its own: it grants the root a slot, moves it in progress and brings its members back
+// (startMidPhaseMembers, reenterStrandedChildren) without naming the mark, which that release's
+// records do not hold.
+func earlierReleasePromotes(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
+	t.Helper()
+	takeSlot(t, pool, rmRoot)
+	root := issue(t, pool, rmRoot)
+	root.Status, root.DispatchStatus = "in_progress", "in_progress"
+	if err := store.TransactScoped(context.Background(), testpg.ForProject(pool), "the test's fact", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+		ctx = admission.OpenFact(ctx)
+		if _, err := tx.Exec(ctx, `update issues set status = 'in_progress', dispatch_status = 'in_progress' where key = $1`, rmRoot); err != nil {
+			return err
+		}
+		issues, _, _, err := admission.reread(ctx, tx)
+		if err != nil {
+			return err
+		}
+		if err := admission.startMidPhaseMembers(ctx, tx, root, issues, nil, false, fixedNow); err != nil {
+			return err
+		}
+		if err := admission.reenterStrandedChildren(ctx, tx, root, issues); err != nil {
+			return err
+		}
+		return admission.SettleFact(ctx, tx)
+	}); err != nil {
+		t.Fatalf("run the earlier release's promotion of %s: %v", rmRoot, err)
 	}
 }

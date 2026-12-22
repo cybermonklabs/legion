@@ -2,6 +2,7 @@ package admit
 
 import (
 	"context"
+	"reflect"
 	"testing"
 	"time"
 
@@ -179,4 +180,79 @@ func sameHoldSince(got, want *time.Time) bool {
 		return got == want
 	}
 	return got.Equal(*want)
+}
+
+// A promotion of a root held at no act with an unknown hold origin tells its architect what the
+// record knows: held, with no phase worker, actor or reason invented. The root and its task keep
+// that hold, so the held slot policy still applies, not the admitted policy of a task at no act.
+// The task datum is the step-run migration's output; workflow's
+// TestALegacyHoldOfNoKnownOriginKeepsTheHeldRuleThroughTheStepRunUpgrade proves that upgrade and
+// reconciliation produce it. Here the admission's own startMidPhaseMembers builds and queues the
+// notice and walks the root through its member-start path, without starting a worker or step.
+func TestAPromotionPreservesAHeldRootsUnknownOriginWithoutStartingAStep(t *testing.T) {
+	t.Parallel()
+	heldKeeps, admittedKeeps := keepingNoSlotIn(phase.Admitted), keepingNoSlotIn(phase.Held)
+	for _, policy := range []struct {
+		rule  record.SlotRule
+		keeps bool
+	}{{heldKeeps, true}, {admittedKeeps, false}} {
+		t.Run(policy.rule.Name, func(t *testing.T) {
+			pool := migratedPool(t)
+			admission := ruledAdmission(t, 1, policy.rule, silent())
+			const key = "ACME-341"
+			seedSlottedInPhase(t, pool, acmeProject, key, "A", phase.Admitted, func(root *record.Issue) {
+				root.DispatchStatus, root.LastDispatchSeq = "in_progress", 1
+			})
+			seedDefaultPlan(t, pool, key, 1)
+			seeded := issue(t, pool, key)
+			inTx(t, pool, func(tx pgx.Tx) {
+				ctx := t.Context()
+				// Only the authoritative task datum is seeded. WriteIssue computes the issue's
+				// hold from it, just as the first reconciling writer after the upgrade does.
+				tag, err := tx.Exec(ctx, `update plan_tasks set state = 'held', hold_origin_unknown = true
+					where issue = $1 and generation = 1 and task = 'default'`, key)
+				if err != nil || tag.RowsAffected() != 1 {
+					t.Fatalf("seed the migrated hold of %s: %v, %d tasks changed; want one", key, err, tag.RowsAffected())
+				}
+				if err := admission.engine.WriteIssue(ctx, tx, seeded); err != nil {
+					t.Fatalf("reconcile the migrated hold of %s: %v", key, err)
+				}
+			})
+			assertHeld := func(when string) {
+				t.Helper()
+				got := issue(t, pool, key)
+				if got.Phase != phase.Held || !reflect.DeepEqual(got.Hold, &record.Hold{}) || record.StandsAt(got) != phase.Held {
+					t.Fatalf("%s %s stands in %s with hold %+v, effectively %s; want held from no known phase",
+						key, when, got.Phase, got.Hold, record.StandsAt(got))
+				}
+				if !heldKeeps.KeepsSlot(got) || admittedKeeps.KeepsSlot(got) || admission.engine.SlotRule().KeepsSlot(got) != policy.keeps {
+					t.Fatalf("%s %s follows the wrong slot policy: held-only %t, admitted-only %t, admission %q %t; want true, false, %t",
+						key, when, heldKeeps.KeepsSlot(got), admittedKeeps.KeepsSlot(got), policy.rule.Name,
+						admission.engine.SlotRule().KeepsSlot(got), policy.keeps)
+				}
+				if task := taskOf(t, pool, key); task.State != record.TaskHeld || task.Place != (record.TaskPlace{}) ||
+					!task.HoldOriginUnknown || task.HoldReason != "" {
+					t.Fatalf("the task of %s %s = %+v, want held at no act with its origin unknown and no reason", key, when, task)
+				}
+			}
+			assertHeld("before promotion")
+			root := issue(t, pool, key)
+			promoteMembers(t, pool, admission, root)
+			assertHeld("after promotion")
+			notices := gateNotices(t, pool, key, "held")
+			if want := []record.Notice{{Kind: "held", Phase: phase.Held}}; !reflect.DeepEqual(notices, want) {
+				t.Fatalf("the promotion's held notices of %s = %+v, want %+v: no role, actor or origin invented", key, notices, want)
+			}
+			if starts := memberStartRequests(t, pool, key); len(starts) != 0 {
+				t.Fatalf("the promotion started %+v for %s, want no worker: its held task has no known origin or act", starts, key)
+			}
+			assertStepWrites(t, pool, key)
+			inTx(t, pool, func(tx pgx.Tx) {
+				runs, err := record.NewStore().Runs(t.Context(), tx, []string{key})
+				if err != nil || len(runs) != 0 {
+					t.Fatalf("the runs of %s after promotion = %+v, %v; want none", key, runs, err)
+				}
+			})
+		})
+	}
 }
