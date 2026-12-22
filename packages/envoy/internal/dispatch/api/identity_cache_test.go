@@ -702,6 +702,9 @@ func refused(t *testing.T, what string, response *httptest.ResponseRecorder, cod
 //     entry would otherwise have served it.
 //   - A sign-in under another Google account (GET /auth/callback: PgPeopleStore.signIn),
 //     which ends every session of the address.
+//   - A retirement of a refresh token an earlier release stored in plain text
+//     (PgPeopleStore.RetirePlainRefreshTokens: PgPeopleStore.retire), as the leased boot repair
+//     runs it on a process that serves, beside a confirmation of that release within the hour.
 //   - A revoke of a personal token that writes, and of a read-only one (DELETE
 //     /api/v1/me/agent-tokens/{id}: revokeAgentTokenOf), each then 401 TOKEN_REVOKED. The path
 //     spells the id in upper case, which the route and Postgres read as the token's id, and the
@@ -777,6 +780,20 @@ func TestARevocationOnTheSameProcessIsRefusedAtTheNextRequest(t *testing.T) {
 				t.Errorf("the second account's own cookie: status=%d body=%s, want 200", response.Code, response.Body.String())
 			}
 		}},
+		{"a retirement of a refresh token stored in plain text", func(t *testing.T, p *revocationProcess) {
+			cookie := p.signIn(t, "google-subject-a")
+			p.keptOnce(t, func() *http.Request { return withCookie(cookie) })
+			// An earlier release's confirmation of the same person as it leaves the row during a roll:
+			// the refresh token in plain text beside the confirmation it writes.
+			if _, err := p.raw.Pool.Exec(t.Context(), `update people set refresh_token = $2, confirmed_at = now() where email = $1`, revokedPerson, "an earlier release's token"); err != nil {
+				t.Fatalf("store the refresh token in plain text: %v", err)
+			}
+			people := peoplestore.NewPgPeopleStore(p.raw.Pool, cacheSigningKey, revokesEveryToken{})
+			if retired, failed, err := people.RetirePlainRefreshTokens(t.Context(), p.cache.ForgetLogin); err != nil || retired != 1 || failed != 0 {
+				t.Fatalf("RetirePlainRefreshTokens = %d retired, %d failed, %v; want 1, 0", retired, failed, err)
+			}
+			refused(t, "the cookie's next request after the retirement", p.serve(withCookie(cookie)), "NO_IDENTITY")
+		}},
 		{"a revoke of a personal token that writes", tokenRevoke([]string{model.ScopePerson})},
 		{"a revoke of a read-only personal token", tokenRevoke([]string{model.ScopeRead, model.ScopePerson})},
 		{"a change of a personal token's scopes", func(t *testing.T, p *revocationProcess) {
@@ -815,3 +832,9 @@ func TestARevocationOnTheSameProcessIsRefusedAtTheNextRequest(t *testing.T) {
 		})
 	}
 }
+
+// revokesEveryToken is a sign-in pool that revokes every refresh token it is sent, for the
+// retirement row, whose process signs in through an issuer that serves no revocation.
+type revokesEveryToken struct{}
+
+func (revokesEveryToken) Revoke(context.Context, string) error { return nil }
