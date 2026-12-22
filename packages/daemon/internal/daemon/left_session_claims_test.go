@@ -59,18 +59,24 @@ const (
 	leftTask = "Continue Workflow. Issue: LEGION-310. Phase: implementing."
 )
 
-// leftClock is the time the rig's outbox and workflow run on: the wall clock, moved forward by
-// what the test has advanced it and never behind it. Every row the store or the workflow writes is
-// due at once, and a release's backoff, or the hour it is given (claimReleaseWait), lapses only
-// when the test moves the clock.
+// leftClock is the time the rig's outbox, workflow and API routes run on: the wall clock, moved
+// forward by what the test has advanced it and never behind it. Every row the store or the workflow
+// writes is due at once, and a release's backoff, or the hour it is given (claimReleaseWait), lapses
+// only when the test moves the clock. A test that measures a deadline stops the clock (stop) once its
+// claims are up: from then on it stands still and only advance moves it.
 type leftClock struct {
 	mu     sync.Mutex
 	offset time.Duration
+	// stood is the moment the clock stands at once stop stopped it, the zero time while it runs.
+	stood time.Time
 }
 
 func (c *leftClock) Now() time.Time {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if !c.stood.IsZero() {
+		return c.stood
+	}
 	return time.Now().Add(c.offset)
 }
 
@@ -78,6 +84,18 @@ func (c *leftClock) advance(d time.Duration) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.offset += d
+	if !c.stood.IsZero() {
+		c.stood = c.stood.Add(d)
+	}
+}
+
+// stop stops the clock where it stands, to the microsecond the store keeps: from then on it moves
+// only when the test advances it. A row the store writes at the wall clock's time after the stop is
+// due only once the clock is advanced past it.
+func (c *leftClock) stop() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.stood = time.Now().Add(c.offset).UTC().Truncate(time.Microsecond)
 }
 
 // leftRelease is one claim Dispatch released: the issue, the holder the release took the claim
@@ -415,12 +433,13 @@ func newLeftRig(t *testing.T) *leftRig {
 		acts: outboxActs{provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
 			return workspace.Workspace{Dir: workspaceDir, Bookmark: "legion/" + leftRoot}, nil
 		}}, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: clock.Now}
-	// The routes as the daemon wires them: the operator's `legion claims`, the controller's agent
-	// door, and the record route a role's read_record reads, over the daemon's own state source.
+	// The routes as the daemon wires them, on the rig's clock as its workflow and outbox are: the
+	// operator's `legion claims`, the controller's agent door, a role's own claim routes, and the
+	// record route a role's read_record reads, over the daemon's own state source.
 	r.api = api.NewServer("127.0.0.1", 8437, api.Options{
 		Supervisor: sup, BootTokens: api.NewBootTokens(st), Project: "legion", DispatchProject: "LEGION",
 		OperatorToken: leftOperatorToken, Controller: st, Trees: st, Releaser: rt, Pool: pool, Record: records,
-		Handlers: handlers, Log: quietLogger(),
+		Handlers: handlers, Log: quietLogger(), Now: clock.Now,
 		State: &source{store: st, records: records, project: "LEGION", projectToken: "legion", runtime: "tmux", admissionCap: 4,
 			startedAt:  time.Now(),
 			deployment: func([]sandbox.CacheStatus) capabilities.Deployment { return capabilities.Deployment{} },
