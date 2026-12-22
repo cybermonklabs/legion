@@ -436,7 +436,7 @@ func TestStaleTreeStartDoesNotWaitToRelabelTheCurrentSandbox(t *testing.T) {
 	}
 	machine, clock := sandboxRelaunchMachine(t, g, spec, c, time.Minute)
 
-	err := machine.Handle(g.ctx, supervise.RequestSpawn{Claim: reviewer, Exempt: true})
+	err := machine.Handle(g.ctx, supervise.RequestSpawn{Claim: reviewer, Exempt: true, From: supervise.AskedLaunch()})
 	after := machine.Claim()
 	if err == nil || !strings.Contains(after.LastStartFailure, "still runs roles") ||
 		after.State != supervise.StateFailed || after.Budgets.LaunchFailures != 3 || clock.fire != nil {

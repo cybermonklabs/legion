@@ -52,9 +52,16 @@ func overTaskOutcome(t *testing.T, keep bool) (*supervise.Delivery, []fake.Promp
 		},
 	}
 	const stopped = "Continue Parent. Issue: LEGION-208. Phase: implementing. Reason: a review asked for changes."
-	if err := runner.execute(ctx, mustOutboxRow(t, issue.Key, record.SuperviseRequest{
+	// The phase's start raised the implementer's entry 1 on its step's run, as the entry into a
+	// phase does (workflow's enter), and names that entry: the outbox holds a start to its own run,
+	// entry included (outboxStartStands). Its launch names its row as its source
+	// (supervise.WorkflowLaunch), which row 0 is not.
+	seedEntryRun(t, pool, issue.Key, claim.RoleImplementer, record.RunEntry{Entry: 1, Task: stopped, Given: stopped}, time.Time{})
+	start := mustOutboxRow(t, issue.Key, record.SuperviseRequest{
 		Op: "start", Tree: issue.Tree, Role: claim.RoleImplementer, Generation: 1, Phase: phase.Implementing, Entry: 1, Task: stopped,
-	}, time.Now())); err != nil {
+	}, time.Now())
+	start.ID = nextOutboxID(t, pool)
+	if err := runner.execute(ctx, start); err != nil {
 		t.Fatalf("keep=%t: start the implementer on its phase: %v", keep, err)
 	}
 	if err := machine.Handle(ctx, supervise.RequestStop{Claim: token, By: supervise.AskedByOperator, Asked: true}); err != nil {
