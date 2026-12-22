@@ -406,15 +406,11 @@ func awaitsTurnReport(c *supervise.Claim, reportedAt, now time.Time) bool {
 	return claim.ReadSessionWork(reportedAt, settle, false) == claim.WorkUnreported
 }
 
-// wakeIssue tells the issue's other claims that token's turn has ended, once token's own machine
-// has recorded that end: a claim holding a task it would not adopt the shared working copy for
-// can send it now (supervise's IssueTurnEnded). It is posted after the machine's decision rather
-// than beside it, because a claim woken before that decision published its end would read the
-// turn as still running and hold the task until the next sweep. The end is the agent's own
-// agent_end, or its answer to the sweep's question that it is in no prompt, which ends a turn a
-// busy answer recorded or a restored claim's turn an earlier daemon saw start (supervise's
-// askTurnOver): the feed (add) posts this for every decision that recorded an end, which the
-// machine counts (supervise.Machine.TurnsEnded).
+// wakeIssue asks the issue's other claims to check their held phase tasks. It runs once the
+// holding claim has published its turn's end or the copy it is now known to work in. A wake before
+// publication could see the old hold and leave a task waiting until the next sweep. The feed
+// (add) wakes on an agent_end and on any decision in which the machine counted a turn ending
+// (TurnsEnded); a prompt acknowledgement can also narrow a turn's hold (AdoptionCopyKnown).
 func (s *supervisor) wakeIssue(token claim.Token) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()

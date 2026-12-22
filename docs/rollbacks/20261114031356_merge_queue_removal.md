@@ -10,7 +10,7 @@ The migration changes no column.
 **The rows of the two new kinds must go before the earlier image is pinned.**
 An earlier release puts neither kind in an outbox lane (`laneKinds` in `record/outbox.go`), so it never decodes or runs a row of either kind, and such a row holds back no other row.
 Left in place, the row waits through the rollback and runs at the roll forward, when the removal it tells of may be long over.
-The way back in the header of `20261114031356_merge_queue_removal.up.sql` deletes them: run it with the daemon stopped, in its place among [the ways back of the rollback](../kubernetes.md#the-ways-back-a-rollback-runs), before the earlier image is pinned.
+The way back in the header of `20261114031356_merge_queue_removal.up.sql` deletes them: run it with the daemon stopped, in its place among [the ways back of the rollback](../kubernetes/the-ways-back-a-rollback-runs.md#the-ways-back-a-rollback-runs), before the earlier image is pinned.
 
 Each deleted row costs one thing: a merger is not told of one removal from the merge queue.
 A deleted `merge_queue_read` row makes no read of GitHub, so the daemon writes no message for that removal.
@@ -20,4 +20,4 @@ Step 5 of `merger.md` in each release from `legion-v20.5.0` up to this one watch
 So after the rollback a merger learns of a removal only when it reads the pull request on GitHub with a command of its own.
 
 The kind check keeps both names after the rollback, and the rollback needs no statement for it: an earlier release never writes either kind, so the check refuses nothing that release writes.
-This release's one-time start of the mergers that the `awaiting_merge` cutover left stopped ([Idle release](../kubernetes.md#idle-release)) adds no outbox kind and no payload field, and its one `processed_events` row is harmless to a rollback.
+This release's one-time start of the mergers that the `awaiting_merge` cutover left stopped ([Idle release](../kubernetes/idle-release.md#idle-release)) adds no outbox kind and no payload field, and its one `processed_events` row is harmless to a rollback.
