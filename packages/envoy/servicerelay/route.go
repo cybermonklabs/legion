@@ -12,7 +12,11 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-const relayAPIKey = "actor-dpop-relay"
+const (
+	relayAPIKeyPlaceholder = "actor-dpop-relay"
+	providerEntry          = true
+	modelEntry             = false
+)
 
 type providerRoute struct {
 	Models    []map[string]any          `yaml:"models,omitempty"`
@@ -43,16 +47,16 @@ func RewriteRoute(models []byte, base string) ([]byte, error) {
 	}
 	for _, name := range slices.Sorted(maps.Keys(doc.Providers)) {
 		p := doc.Providers[name]
-		if err := rewriteEntry(p.Other, relay, true); err != nil {
+		if err := rewriteEntry(p.Other, relay, providerEntry); err != nil {
 			return nil, fmt.Errorf("provider %q: %w", name, err)
 		}
 		for i, model := range p.Models {
-			if err := rewriteEntry(model, relay, false); err != nil {
+			if err := rewriteEntry(model, relay, modelEntry); err != nil {
 				return nil, fmt.Errorf("provider %q, model %d: %w", name, i+1, err)
 			}
 		}
 		for _, id := range slices.Sorted(maps.Keys(p.Overrides)) {
-			if err := rewriteEntry(p.Overrides[id], relay, false); err != nil {
+			if err := rewriteEntry(p.Overrides[id], relay, modelEntry); err != nil {
 				return nil, fmt.Errorf("provider %q, model override %q: %w", name, id, err)
 			}
 		}
@@ -60,9 +64,9 @@ func RewriteRoute(models []byte, base string) ([]byte, error) {
 	return yaml.Marshal(doc)
 }
 
-func rewriteEntry(fields map[string]any, relay *url.URL, required bool) error {
+func rewriteEntry(fields map[string]any, relay *url.URL, isProvider bool) error {
 	raw, present := fields["baseUrl"]
-	if present || required {
+	if present || isProvider {
 		base, ok := raw.(string)
 		if !ok || base == "" {
 			return errors.New("missing baseUrl")
@@ -75,8 +79,8 @@ func rewriteEntry(fields map[string]any, relay *url.URL, required bool) error {
 		route.Path, route.RawPath = u.Path, u.RawPath
 		fields["baseUrl"] = route.String()
 	}
-	if _, present := fields["apiKey"]; present || required {
-		fields["apiKey"] = relayAPIKey
+	if _, present := fields["apiKey"]; present || isProvider {
+		fields["apiKey"] = relayAPIKeyPlaceholder
 	}
 	return nil
 }

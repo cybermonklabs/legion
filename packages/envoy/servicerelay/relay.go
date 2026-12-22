@@ -3,6 +3,7 @@
 package servicerelay
 
 import (
+	"cmp"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -15,6 +16,7 @@ import (
 	"net/http"
 	"net/http/httputil"
 	"net/url"
+	"sync"
 	"time"
 
 	"github.com/sjawhar/envoy/cipherclient"
@@ -73,6 +75,7 @@ func start(ctx context.Context, cfg Config) (net.Addr, error) {
 			},
 			Transport:     cipherclient.NewTokenTransport(cfg.Client, base),
 			FlushInterval: -1,
+			BufferPool:    &responseBuffers{},
 			ErrorLog:      errorLog,
 			ErrorHandler: func(w http.ResponseWriter, _ *http.Request, _ error) {
 				slog.Warn("service relay could not forward the request")
@@ -91,12 +94,26 @@ func start(ctx context.Context, cfg Config) (net.Addr, error) {
 	return ln.Addr(), nil
 }
 
-func upstreamTransport(upstream *url.URL, roots *x509.CertPool) *http.Transport {
-	port := upstream.Port()
-	if port == "" {
-		port = "443"
+const responseBufferSize = 32 << 10
+
+type responseBuffers struct {
+	free sync.Pool
+}
+
+func (b *responseBuffers) Get() []byte {
+	if buf := b.free.Get(); buf != nil {
+		return buf.(*[responseBufferSize]byte)[:]
 	}
-	address := net.JoinHostPort(upstream.Hostname(), port)
+	return new([responseBufferSize]byte)[:]
+}
+
+func (b *responseBuffers) Put(buf []byte) {
+	b.free.Put((*[responseBufferSize]byte)(buf))
+}
+
+func upstreamTransport(upstream *url.URL, roots *x509.CertPool) *http.Transport {
+	host := upstream.Hostname()
+	address := net.JoinHostPort(host, cmp.Or(upstream.Port(), "443"))
 	dialer := &net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}
 	return &http.Transport{
 		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
@@ -105,7 +122,7 @@ func upstreamTransport(upstream *url.URL, roots *x509.CertPool) *http.Transport 
 			}
 			return dialer.DialContext(ctx, network, addr)
 		},
-		TLSClientConfig:     ClientTLS(roots, upstream.Hostname()),
+		TLSClientConfig:     ClientTLS(roots, host),
 		TLSHandshakeTimeout: 10 * time.Second,
 		IdleConnTimeout:     90 * time.Second,
 		ForceAttemptHTTP2:   true,
@@ -118,7 +135,10 @@ func ClientTLS(roots *x509.CertPool, name string) *tls.Config {
 }
 
 func isOrigin(u *url.URL) bool {
-	return u.Hostname() != "" && u.User == nil && u.Opaque == "" &&
-		(u.EscapedPath() == "" || u.EscapedPath() == "/") &&
+	if u.Hostname() == "" || u.User != nil || u.Opaque != "" {
+		return false
+	}
+	path := u.EscapedPath()
+	return (path == "" || path == "/") &&
 		u.RawQuery == "" && !u.ForceQuery && u.Fragment == ""
 }
