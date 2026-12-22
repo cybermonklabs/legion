@@ -200,8 +200,9 @@ private def enginePreCompletionPullRound («at» : Core.Time) (row : Row) (own :
     { (default : Round) with outcome := .roundRejected, body := row.decision.body }
   else if row.decision.state == "" && (row.commit != "" || row.record != "") then
     match own with
-    | some pr => { (default : Round) with outcome := .roundStuck, cause := .stuckUndecided,
-                    head := pr.head, reason := undecidedWords pr }
+    | some pr =>
+      { (default : Round) with
+        outcome := .roundStuck, cause := .stuckUndecided, head := pr.head, reason := undecidedWords pr }
     | none => default
   else pullRound «at» row row.decision own true
 
