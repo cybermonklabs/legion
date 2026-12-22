@@ -158,8 +158,8 @@ func ScanFilteredKeys(kv bus.KeyValue, keys []string, what string, idle time.Dur
 // The watch's nil entry ends the read. A write made after the watch starts can arrive before or
 // after the nil entry. The scan hands it over only if it arrives before the nil entry. A caller
 // that keeps the newest revision handed over as its cursor reads the rest next time by starting
-// one revision past that cursor. cistore.Writer.ReadMarks does this with a cursor set to the
-// newest of the stream's LastSeq and the revisions handed over.
+// one revision past that cursor, a cursor set to the newest of the stream's LastSeq and the
+// revisions handed over.
 //
 // As in ScanExistingKeys, a watch that delivers no entry for idle times out. An early close
 // without a nil entry, ctx ending or a visitLive error also fails the read. The watch uses a

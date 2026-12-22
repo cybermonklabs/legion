@@ -165,43 +165,12 @@ func IsCIResultsPath(path string) bool {
 }
 
 // CIHead names one pull request head of the CI state aggregator: the identity a record's key is
-// built from (cistore.Key). It is here rather than in cistore so that a writer of the CI store
-// (Dispatch's CI reconcile) can speak to it through an interface without importing the store.
+// built from (cistore.Key).
 type CIHead struct {
 	Owner  string `json:"owner"`
 	Repo   string `json:"repo"`
 	Number string `json:"number"`
 	SHA    string `json:"sha"`
-}
-
-// CIVerifyRequest is one verify request of the CI store: a head whose settlement a listener holds
-// until Dispatch's CI reconcile has read it from GitHub; the KV revision of the request as the
-// reconcile read it, which its answer carries back (cistore.Writer.MarkVerified); the settlement
-// episode it asks for, the generation of the claim it was written for, which every rewrite of one
-// episode shares; the identity of the bucket's stream the revision is of (its creation time in
-// Unix nanoseconds), since a revision compares only with revisions of the same stream; and the ID
-// of the claim the request was written for, which binds it to one incarnation of the head's
-// record, since a record deleted and created again gets a new claim ID. ClaimID is empty for a
-// request that names none, as a listener that mints no claim ID writes, and such a request is
-// never retired (cistore.Writer.RetireVerify).
-type CIVerifyRequest struct {
-	Head     CIHead
-	Revision uint64
-	Episode  uint64
-	Stream   int64
-	ClaimID  string
-}
-
-// CIReadRequest is one read request of the CI store: a head whose record the listener holds on a
-// check run or a suite that has not finished, quiet long enough that the webhook of its end may be
-// lost, which it asks Dispatch's CI verify loop to read from GitHub whole; and the KV revision of
-// the request as the loop read it, which the loop deletes it at once it has answered
-// (cistore.Writer.DoneReading), and when the bucket stored it, which tells a head a pull request
-// moved on from after the listener asked from one its row has not learned yet.
-type CIReadRequest struct {
-	Head     CIHead
-	Revision uint64
-	Created  time.Time
 }
 
 // CIObservation is a per-PR check_run or check_suite fact for the CI state

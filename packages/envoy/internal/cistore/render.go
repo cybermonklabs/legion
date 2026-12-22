@@ -27,9 +27,8 @@ const (
 // (cievidence.Conclusion.Class): a pass is passed, a fail failed, no result (neutral or skipped)
 // skipped and cancelled cancelled. A conclusion GitHub does not document is a fail there, so a
 // failure-like new state is not hidden. A completed check whose conclusion has not completed (none,
-// pending or waiting) has not finished: it is running, so it holds its head (terminal) and the head
-// waits on its end (waitsOnAnEnd), whose read gives GitHub's conclusion. An incomplete check is
-// judged by its status; unknown statuses default to queued.
+// pending or waiting) has not finished: it is running, so it holds its head (terminal) until its
+// end arrives. An incomplete check is judged by its status; unknown statuses default to queued.
 func classify(c Check) category {
 	if c.Status == "completed" {
 		switch cievidence.Conclusion(c.Conclusion).Class() {

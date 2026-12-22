@@ -180,13 +180,14 @@ func TestTheListenerSettlesAFailedRunUnderASkippedRunAsItsFixtureSays(t *testing
 // settlesAsTheFixtureSays delivers a fixture's check runs and statuses on head and fails unless
 // the listener settles them as the fixture says. Each run is delivered as its check_run webhook
 // through the real handler, configured with the fixture's verdict App, into the real CI store;
-// each status the reconcile's mapping keeps is recorded by a writer of the same bucket, and the
-// states of the statuses it keeps none of are wantUnrecorded. The store, the writer and the summary
-// loop run at cmd/listener's debounce and tick on one fake clock the test moves past the debounce
-// once every delivery is in the cache (loopClock), so the loop settles the head once, on all of
-// them. That settlement must name the fixture's check_runs entries, each with its name, its run's
-// id and GitHub's conclusion word of that run, the fixture's failed, cancelled and skipped checks,
-// its passed ones where it writes them, its statuses and its concluded_runs.
+// each status the mapping keeps (contracts.NormalizeStatusObservation) is then folded onto the
+// head's record as a `status` delivery's is (Store.RecordStatusHeld), and the states of the
+// statuses it keeps none of are wantUnrecorded. The store and the summary loop run at
+// cmd/listener's debounce and tick on one fake clock the test moves past the debounce once every
+// delivery is in the cache (loopClock), so the loop settles the head once, on all of them. That
+// settlement must name the fixture's check_runs entries, each with
+// its name, its run's id and GitHub's conclusion word of that run, the fixture's failed, cancelled
+// and skipped checks, its passed ones where it writes them, its statuses and its concluded_runs.
 func settlesAsTheFixtureSays(t *testing.T, fixture settlementFixture, head fixtureHead, wantUnrecorded []string) {
 	t.Helper()
 	names := func(list []fixtureName) []string {
@@ -217,12 +218,6 @@ func settlesAsTheFixtureSays(t *testing.T, fixture settlementFixture, head fixtu
 	defer client.Close()
 	c := newLoopClock()
 	store := openListener(t, client.Conn, c.options()...)
-	// The reconcile's writer, which records the statuses Dispatch reads of GitHub into the same
-	// bucket the listener's store settles from, and stamps them on the same clock.
-	writer, err := cistore.OpenWriter(client.Connection(), writerJS(t, client.Connection()), logging.New("reconcile"), cistore.NewVerifyWatch(logging.New("reconcile")), cistore.WithWriterClock(c.fake))
-	if err != nil {
-		t.Fatalf("open the reconcile's writer: %v", err)
-	}
 	const secret = "s"
 	handler := webhook.GitHubHandler(secret, "@legion", fixture.VerdictAppID, client, store, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil))
 	loopCtx, loopCancel := context.WithCancel(ctx)
@@ -251,30 +246,11 @@ func settlesAsTheFixtureSays(t *testing.T, fixture settlementFixture, head fixtu
 		"pull_request": {"head": {"sha": %q}, "updated_at": "2026-10-28T08:00:00Z"},
 		"repository": %s
 	}`, head.number, head.sha, repository), "d0")
-	// Each status goes through contracts.NormalizeStatusObservation, which the reconcile's mapping
-	// of a listed status ends in, into its writer, as Dispatch's CI reconcile records what it reads
-	// of GitHub: the captured head's statuses are what GitHub listed for it, not deliveries, and
-	// this route serves no App's webhook (webhook.WithStatusApp), so it records no `status`
-	// delivery. They are recorded before the check runs, so the settlement that names every run
-	// already holds them.
-	var unrecorded []string
-	for _, status := range fixture.Statuses {
-		observation, ok := contracts.NormalizeStatusObservation(contracts.StatusObservation{
-			Owner: head.owner, Repo: head.repo, Number: head.number, SHA: head.sha,
-			Context: status.Context, State: status.State, CreatedAt: status.CreatedAt,
-			URL: status.TargetURL, Description: status.Description,
-		})
-		if !ok {
-			unrecorded = append(unrecorded, status.State)
-			continue
-		}
-		if changed, err := writer.RecordStatus(ctx, observation); err != nil || !changed {
-			t.Fatalf("record the status %s: changed %v, %v", observation.Context, changed, err)
-		}
-	}
-	if !slices.Equal(unrecorded, wantUnrecorded) {
-		t.Fatalf("the fixture's statuses the mapping recorded none of are in states %v, want %v", unrecorded, wantUnrecorded)
-	}
+	// Each check run is delivered as its webhook first, which makes the head's record; then each
+	// status goes through contracts.NormalizeStatusObservation, and each it keeps is folded onto
+	// that record as the listener folds a `status` delivery (Store.RecordStatusHeld). This route
+	// serves no App's webhook (webhook.WithWebhookApp), so it records no `status` delivery itself.
+	// The loop settles the head once, after every write, on the clock the test moves.
 	for i, run := range fixture.CheckRuns {
 		var name fixtureName
 		if err := json.Unmarshal(run["name"], &name); err != nil {
@@ -287,6 +263,25 @@ func settlesAsTheFixtureSays(t *testing.T, fixture settlementFixture, head fixtu
 		postEvent("check_run", `{"action": "completed", "check_run": `+string(checkRun)+`,
 			"sender": {"login": "ci", "type": "Bot"},
 			"repository": `+repository+`}`, fmt.Sprintf("d%d", i+1))
+	}
+	awaitCachedAsStored(t, store, client.Conn, cistore.Key(head.owner, head.repo, head.number, head.sha))
+	var unrecorded []string
+	for _, status := range fixture.Statuses {
+		observation, ok := contracts.NormalizeStatusObservation(contracts.StatusObservation{
+			Owner: head.owner, Repo: head.repo, Number: head.number, SHA: head.sha,
+			Context: status.Context, State: status.State, CreatedAt: status.CreatedAt,
+			URL: status.TargetURL, Description: status.Description,
+		})
+		if !ok {
+			unrecorded = append(unrecorded, status.State)
+			continue
+		}
+		if records, err := store.RecordStatusHeld(ctx, observation); err != nil || records != 1 {
+			t.Fatalf("record the status %s: changed %d records, %v; want the head's one record changed", observation.Context, records, err)
+		}
+	}
+	if !slices.Equal(unrecorded, wantUnrecorded) {
+		t.Fatalf("the fixture's statuses the mapping recorded none of are in states %v, want %v", unrecorded, wantUnrecorded)
 	}
 
 	c.settle(t, store, client.Conn, cistore.Key(head.owner, head.repo, head.number, head.sha))

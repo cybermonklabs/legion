@@ -30,7 +30,7 @@ type Publisher interface {
 // SummaryObserver receives scheduling decisions and completion on the summary-loop goroutine.
 // SummaryScheduled names the record each decision was made on by its revision, the record the
 // store's copy held a row of (cachedRecord), and precedes any resulting publication; only
-// SummaryPassEnded witnesses that the whole pass, including verification and publication,
+// SummaryPassEnded witnesses that the whole pass, including publication,
 // finished, and with it the loop's work after the pass: the held gauge is set and the loop's
 // timer armed for its next pass, if it has one. So a test that moves the loop's clock once
 // SummaryPassEnded has come moves it past a timer already armed, never beside a loop still
@@ -108,7 +108,7 @@ func StartSummaryLoop(ctx context.Context, store *Store, pub Publisher, debounce
 				now := clk.Now()
 				passed := max(armed, int64(now.Sub(start)/tick))
 				armed = 0
-				count, next, ok := z.pass(ctx, pub, logger, now.UnixMilli())
+				count, next, ok := z.pass(pub, logger, now.UnixMilli())
 				backlog.observe(count, logger)
 				if ok {
 					arm(max(passed+1, gridIndexAtOrAfter(clk.Now(), start, tick, next)))
@@ -190,13 +190,18 @@ func (b *backlogHeld) observe(held int, logger *logging.Logger) {
 	}
 }
 
+// claimWindow is how long a claim lives before another replica may reclaim it: twice the
+// debounce.
+func claimWindow(debounce time.Duration) time.Duration {
+	return 2 * debounce
+}
+
 // claimFresh reports whether r carries a claim of its own generation made within its window of
-// now (claimWindow: 2*debounce, longer for a claim waiting for a GitHub read), which no pass
-// reclaims or takes over. A claim of an older generation is never fresh.
+// now (claimWindow), which no pass reclaims. A claim of an older generation is never fresh.
 func claimFresh(r cachedRecord, now int64, debounce time.Duration) bool {
 	return r.Claim != nil &&
 		r.Claim.Generation == r.Generation &&
-		r.Claim.ClaimedAt >= now-claimWindow(r.Claim, debounce).Milliseconds()
+		r.Claim.ClaimedAt >= now-claimWindow(debounce).Milliseconds()
 }
 
 // heldAfter is how long after its last event a record the loop does not settle waits before the
@@ -237,13 +242,11 @@ type scheduleReason uint8
 
 const (
 	reasonIdle scheduleReason = iota
-	reasonRetry
 	reasonNotReady
 	reasonDebounce
 	reasonHeld
 	reasonStuck
 	reasonClaim
-	reasonVerify
 	reasonAttempt
 )
 
@@ -251,7 +254,7 @@ func (r scheduleReason) verdict() verdict {
 	switch r {
 	case reasonIdle:
 		return verdictIdle
-	case reasonRetry, reasonNotReady, reasonDebounce, reasonClaim, reasonVerify:
+	case reasonNotReady, reasonDebounce, reasonClaim:
 		return verdictWait
 	case reasonHeld:
 		return verdictHeld
@@ -268,8 +271,6 @@ func (r scheduleReason) String() string {
 	switch r {
 	case reasonIdle:
 		return "idle"
-	case reasonRetry:
-		return "retry"
 	case reasonNotReady:
 		return "not-ready"
 	case reasonDebounce:
@@ -280,8 +281,6 @@ func (r scheduleReason) String() string {
 		return "stuck"
 	case reasonClaim:
 		return "claim"
-	case reasonVerify:
-		return "verify"
 	case reasonAttempt:
 		return "attempt"
 	}
@@ -292,21 +291,10 @@ func (r scheduleReason) String() string {
 // and, for a reason whose verdict is verdictWait, the first millisecond the decision changes.
 // A record is attempted exactly when it is due and carries no fresh claim, held exactly when
 // unsettled, ready and legacyBacklog holds it, and stuck when unsettled, not ready and quiet
-// for heldAfter (heldLineAt); an
-// unsettled record that is not ready waits until then, and so does one given up (verifyStopped)
-// until its backoff runs out.
+// for heldAfter (heldLineAt); an unsettled record that is not ready waits until then.
 func schedule(st cachedRecord, now int64, debounce time.Duration) (scheduleReason, int64) {
 	if st.SettledEmitted {
 		return reasonIdle, 0
-	}
-	if verifyStopped(st, now) {
-		// The settlement episode was given up unanswered (giveUp, Writer.RetireVerify): the next
-		// starts once its backoff runs out, and after a give-up for good only a change of the
-		// record, a clear of the stop among them (Writer.ClearVerifyStop), starts one.
-		if st.VerifyRetryAt == 0 {
-			return reasonIdle, 0
-		}
-		return reasonRetry, st.VerifyRetryAt
 	}
 	if !st.ready {
 		if at := heldLineAt(st); now < at {
@@ -321,12 +309,9 @@ func schedule(st cachedRecord, now int64, debounce time.Duration) (scheduleReaso
 		return reasonHeld, 0
 	}
 	if claimFresh(st, now, debounce) {
-		at := st.Claim.ClaimedAt + claimWindow(st.Claim, debounce).Milliseconds() + 1
+		at := st.Claim.ClaimedAt + claimWindow(debounce).Milliseconds() + 1
 		if g := st.LastEventAt + (debounce + handoverGrace).Milliseconds(); st.Schema == 0 && g < at {
 			at = g
-		}
-		if st.Claim.Verify {
-			return reasonVerify, at
 		}
 		return reasonClaim, at
 	}
@@ -415,21 +400,6 @@ type summarizer struct {
 	// owed holds the held lines filing owed (oweHeldLocked) and the pass has not logged yet: the
 	// pass logs them once it has let mu go (logOwed), since each reads its record from the bucket.
 	owed []owedLine
-	// verifying holds the settlements this loop has claimed and asked Dispatch to verify, by key
-	// (verify.go): each holds its claim while the record's VerifiedRev has not reached the
-	// episode's one request. A wait is looked at when its record changes and when it falls due
-	// (verifyWait.due), and is dropped once it publishes, its claim is gone, as when another
-	// listener took it over (TakeOverClaim), or its episode is given up (giveUp). Every wait goes
-	// when the cache is emptied for a recreated bucket, whose records hold none of the claims.
-	verifying map[string]verifyWait
-	// reads holds, for each held record this loop asked Dispatch to read (oweReadLocked), the
-	// snapshot it asked for, how often, and when it asks again (read_requests.go). A key's entry
-	// is dropped when its record settles, leaves the cache or stops waiting on an end, and every
-	// entry when the cache is emptied for a recreated bucket.
-	reads map[string]readAsk
-	// owedReads holds the read requests filing owed (oweReadLocked) and the pass has not written
-	// yet: the pass writes them once it has let mu go (askOwedReads).
-	owedReads []owedRead
 }
 
 // heldMark is what a held line was owed for (oweHeldLocked): the record's snapshot (State.Hash)
@@ -454,36 +424,23 @@ func newSummarizer(store *Store, debounce time.Duration) *summarizer {
 		queue:      deadlineQueue{index: map[string]int{}},
 		held:       map[string]struct{}{},
 		heldLogged: map[string]heldMark{},
-		verifying:  map[string]verifyWait{},
-		reads:      map[string]readAsk{},
 	}
 }
 
-// pass runs one pass at now (wall-clock milliseconds). It looks at each verify wait whose record
-// changed or that is due (checkVerify), files each record the change feed names by its verdict,
-// takes every queued record due by now, and attempts the due ones in key order, queueing each
-// attempted record at now so the next pass looks at it again. A row whose record the bucket's MaxAge
-// has expired reads as no row (Store.cached). Filing a record it holds past heldAfter logs what
-// holds it, once (oweHeldLocked), after the pass's verify waits and settlements (logOwed), since
-// each line reads its record from the bucket. Each request it writes or deletes is sent within ctx,
-// the summary loop's (askOwedReads, ask, dropWait), so the loop's end ends a write in flight. It
-// returns how many records it holds back (verdictHeld) and, when the queue or a verify wait is not
-// empty, the earliest millisecond it has to run again.
-func (z *summarizer) pass(ctx context.Context, pub Publisher, logger *logging.Logger, now int64) (held int, next int64, ok bool) {
+// pass runs one pass at now (wall-clock milliseconds). It files each record the change feed names
+// by its verdict, takes every queued record due by now, and attempts the due ones in key order,
+// queueing each attempted record at now so the next pass looks at it again. A row whose record the
+// bucket's MaxAge has expired reads as no row (Store.cached). Filing a record it holds past
+// heldAfter logs what holds it, once (oweHeldLocked), after the pass's settlements (logOwed), since
+// each line reads its record from the bucket. It returns how many records it holds back
+// (verdictHeld) and, when the queue is not empty, the earliest millisecond it has to run again.
+func (z *summarizer) pass(pub Publisher, logger *logging.Logger, now int64) (held int, next int64, ok bool) {
 	z.mu.Lock()
 	keys, reset := z.store.takeChanges()
 	if reset {
 		z.queue = deadlineQueue{index: map[string]int{}}
 		z.held = map[string]struct{}{}
 		z.heldLogged = map[string]heldMark{}
-		z.verifying = map[string]verifyWait{}
-		z.reads = map[string]readAsk{}
-	}
-	var waits []string
-	for key, wait := range z.verifying {
-		if _, changed := keys[key]; changed || wait.due(now) {
-			waits = append(waits, key)
-		}
 	}
 	var batch []string
 	for key := range keys {
@@ -496,13 +453,6 @@ func (z *summarizer) pass(ctx context.Context, pub Publisher, logger *logging.Lo
 	}
 	z.mu.Unlock()
 
-	sort.Strings(waits)
-	for _, key := range waits {
-		if wait, waiting := z.waitOf(key); waiting {
-			z.checkVerify(ctx, pub, logger, key, wait, now)
-		}
-	}
-
 	sort.Strings(batch)
 	for _, key := range batch {
 		z.mu.Lock()
@@ -511,7 +461,7 @@ func (z *summarizer) pass(ctx context.Context, pub Publisher, logger *logging.Lo
 		if !attempt {
 			continue
 		}
-		z.settle(ctx, pub, logger, key, st, now)
+		z.settle(pub, logger, key, st, now)
 		z.mu.Lock()
 		delete(z.held, key)
 		z.queue.set(key, now)
@@ -519,16 +469,10 @@ func (z *summarizer) pass(ctx context.Context, pub Publisher, logger *logging.Lo
 	}
 
 	z.logOwed(logger)
-	z.askOwedReads(ctx, logger, now)
 	z.mu.Lock()
 	defer z.mu.Unlock()
 	if z.queue.Len() > 0 {
 		next, ok = z.queue.entries[0].at, true
-	}
-	for _, wait := range z.verifying {
-		if at := wait.dueAt(); !ok || at < next {
-			next, ok = at, true
-		}
 	}
 	return len(z.held), next, ok
 }
@@ -546,7 +490,6 @@ func (z *summarizer) fileLocked(key string, now int64) (cachedRecord, bool) {
 	st, cached := z.store.cached(key)
 	if !cached {
 		delete(z.heldLogged, key)
-		delete(z.reads, key)
 		return cachedRecord{}, false
 	}
 	reason, at := schedule(st, now, z.debounce)
@@ -556,12 +499,10 @@ func (z *summarizer) fileLocked(key string, now int64) (cachedRecord, bool) {
 	switch reason.verdict() {
 	case verdictIdle:
 		delete(z.heldLogged, key)
-		delete(z.reads, key)
 	case verdictWait:
 		z.queue.set(key, at)
 	case verdictStuck:
 		z.oweHeldLocked(key, st)
-		z.oweReadLocked(key, st, now)
 	case verdictHeld:
 		z.held[key] = struct{}{}
 		if at := heldLineAt(st); now < at {
@@ -696,34 +637,13 @@ func logHeld(logger *logging.Logger, line owedLine, st State) {
 }
 
 // settle tries to settle the record cached under key at now, whose row is cached: it reclaims a
-// stale claim, claims the record, and publishes and marks its settlement (publish). With verify on
-// it publishes nothing yet: it gives the claim its episode's verify request and leaves the claim
-// waiting for Dispatch's answer (ask, checkVerify), which publishes it. A stale claim waiting for a
-// GitHub read is taken over only when its nonempty ID, generation and snapshot survive.
-// The restarted or stalled listener then waits on the surviving request (TakeOverClaim).
-// A claim with no ID must first be reclaimed, which moves Generation and fences an earlier
-// generation-only holder. A later pass claims the moved record with a fresh ID and request.
-// With verify on, only a head whose snapshot was already verified can settle again without a
-// request (resettles). A marked merge-window run re-arms that settled head without changing
-// its verified snapshot, and the new settlement names the run.
-func (z *summarizer) settle(ctx context.Context, pub Publisher, logger *logging.Logger, key string, cached cachedRecord, now int64) {
+// stale claim, claims the record, and publishes and marks its settlement (publish).
+func (z *summarizer) settle(pub Publisher, logger *logging.Logger, key string, cached cachedRecord, now int64) {
 	store, debounce := z.store, z.debounce
 	hash := cached.Hash()
 	if cached.Claim != nil {
-		staleBefore := now - claimWindow(cached.Claim, debounce).Milliseconds()
-		if store.verify && cached.Claim.Verify && cached.Claim.ID != "" && cached.Claim.Generation == cached.Generation && cached.Claim.Hash == hash {
-			state, taken, err := store.TakeOverClaim(key, cached.Generation, hash, staleBefore, now, debounce)
-			if err != nil {
-				logger.Warn("checks claim takeover failed", slog.String("error", err.Error()), slog.String("sha", cached.SHA))
-				return
-			}
-			if taken {
-				z.ask(ctx, logger, key, state.head(), now, waitFor(state, now))
-			}
-			return
-		}
-		claimGeneration := cached.Claim.Generation
-		reclaimed, err := store.ReclaimSettlement(key, claimGeneration, staleBefore)
+		staleBefore := now - claimWindow(debounce).Milliseconds()
+		reclaimed, err := store.ReclaimSettlement(key, cached.Claim.Generation, staleBefore)
 		if err != nil {
 			logger.Warn("checks reclaim failed", slog.String("error", err.Error()), slog.String("sha", cached.SHA))
 			return
@@ -741,73 +661,41 @@ func (z *summarizer) settle(ctx context.Context, pub Publisher, logger *logging.
 	if !claimed {
 		return
 	}
-	// ClaimSettlement marked the claim Verify inside its compare-and-swap exactly where it waits
-	// for a GitHub read: verify on, and not a claim that settles the head again (resettles).
-	if state.Claim.Verify {
-		z.ask(ctx, logger, key, state.head(), now, waitFor(state, now))
-		return
-	}
-	z.publish(pub, logger, key, state.SHA, state.Generation, state.Hash(), state.Claim.ClaimedAt, 0, now)
+	z.publish(pub, logger, key, state.SHA, state.Generation, state.Hash(), state.Claim.ClaimedAt)
 }
 
-// publishOutcome is how a publication ended (publish): it ended for good -- published, or refused
-// or failed in a way that lets the claim go or never settles the head (publishEnded); the
-// authorization point could not read the record, and the claim is still held (publishUnread); or
-// the authorization point refused it on a fresh read of the record (publishRefused).
-type publishOutcome int
-
-const (
-	publishEnded publishOutcome = iota
-	publishUnread
-	publishRefused
-)
-
 // publish publishes the settlement of key's record under the claim this loop holds, of generation
-// and the snapshot hash, as this loop last wrote it at claimedAt (SettlementClaim.ClaimedAt), and
-// marks it, releasing the claim when the publication fails, and answers how it ended. requested is
-// the revision of the episode's one verify request (verifyWait.requested), which an answer must
-// reach however late it comes, and zero where verify is off or the claim settles the head again
-// with no request (resettles). A requested publication also needs a matching local wait, whose
-// immutable claim ID supplies its incarnation fence. The settlement is built from the record the
-// authorization point (ClaimStillHeld) read fresh from the stream's leader: every publication needs
-// readiness and the exact claim as this loop wrote it, and a requested one needs an answer at or
-// past its request. sha names the head in the line a failed read logs. A publication that succeeded logs
-// `checks settlement published`, one INFO line naming the head, the generation and snapshot it
-// settled, whether it superseded an earlier settlement of the record, and requested as
-// `verify_request`, the revision of the claim's verify request, so a settlement that never became
-// a role message is shown to have left the listener; a publication refused or failed logs no such
-// line. A mark that did not apply (MarkSettled, whose decline the stream leader's read confirmed)
-// logs `checks settlement not marked` at WARN: the claim it marks is gone, so another pass may
-// publish the head again.
-func (z *summarizer) publish(pub Publisher, logger *logging.Logger, key, sha string, generation uint64, snapshot string, claimedAt int64, requested uint64, now int64) publishOutcome {
+// and the snapshot hash, as this loop wrote it at claimedAt (SettlementClaim.ClaimedAt), and marks
+// it, releasing the claim when the publication fails. The settlement is built from the record the
+// authorization point (ClaimStillHeld) read fresh from the stream's leader, which needs readiness
+// and the exact claim as this loop wrote it. sha names the head in the line a failed read logs. A
+// publication that succeeded logs `checks settlement published`, one INFO line naming the head,
+// the generation and snapshot it settled, and whether it superseded an earlier settlement of the
+// record, so a settlement that never became a role message is shown to have left the listener; a
+// publication refused or failed logs no such line. A mark that did not apply (MarkSettled, whose
+// decline the stream leader's read confirmed) logs `checks settlement not marked` at WARN: the
+// claim it marks is gone, so another pass may publish the head again.
+func (z *summarizer) publish(pub Publisher, logger *logging.Logger, key, sha string, generation uint64, snapshot string, claimedAt int64) {
 	store := z.store
-	var claimID string
-	if requested != 0 {
-		wait, waiting := z.waitOf(key)
-		if !waiting || wait.requested != requested || wait.generation != generation || wait.hash != snapshot || wait.claimID == "" {
-			return publishRefused
-		}
-		claimID = wait.claimID
-	}
-	state, held, err := store.ClaimStillHeld(key, generation, snapshot, claimID, claimedAt, requested, now, z.debounce)
+	state, held, err := store.ClaimStillHeld(key, generation, snapshot, claimedAt)
 	if err != nil {
 		logger.Warn("checks claim verification failed", slog.String("error", err.Error()), slog.String("sha", sha))
-		return publishUnread
+		return
 	}
 	if !held {
-		return publishRefused
+		return
 	}
 	env, err := settlementEnvelope(state, contracts.NowMillis())
 	if err != nil {
 		logger.Error("checks payload failed", slog.String("error", err.Error()))
-		return publishEnded
+		return
 	}
 	if err := env.Validate(); err != nil {
 		logger.Error("checks invalid envelope", slog.String("error", err.Error()))
-		if _, releaseErr := store.ReleaseClaim(key, state.Generation, claimID, claimedAt); releaseErr != nil {
+		if _, releaseErr := store.ReleaseClaim(key, state.Generation, claimedAt); releaseErr != nil {
 			logger.Warn("checks release failed", slog.String("error", releaseErr.Error()), slog.String("sha", state.SHA))
 		}
-		return publishEnded
+		return
 	}
 	if err := pub.Publish(env); err != nil {
 		if errors.Is(err, bus.ErrRefused) {
@@ -821,17 +709,17 @@ func (z *summarizer) publish(pub Publisher, logger *logging.Logger, key, sha str
 			if err := store.markOverflowed(key); err != nil {
 				logger.Warn("checks overflow not recorded", slog.String("error", err.Error()), slog.String("sha", state.SHA))
 			}
-			return publishEnded
+			return
 		}
 		logger.Warn("checks publish failed",
 			slog.String("error", err.Error()),
 			slog.String("topic", env.Topic),
 			slog.String("sha", state.SHA),
 		)
-		if _, releaseErr := store.ReleaseClaim(key, state.Generation, claimID, claimedAt); releaseErr != nil {
+		if _, releaseErr := store.ReleaseClaim(key, state.Generation, claimedAt); releaseErr != nil {
 			logger.Warn("checks release failed", slog.String("error", releaseErr.Error()), slog.String("sha", state.SHA))
 		}
-		return publishEnded
+		return
 	}
 	logger.Info("checks settlement published",
 		slog.String("owner", state.Owner),
@@ -841,12 +729,11 @@ func (z *summarizer) publish(pub Publisher, logger *logging.Logger, key, sha str
 		slog.Uint64("generation", state.Generation),
 		slog.String("snapshot", snapshot),
 		slog.Bool("superseded", state.EmittedCount > 0),
-		slog.Uint64("verify_request", requested),
 	)
 	marked, err := store.MarkSettled(key, state)
 	if err != nil {
 		logger.Warn("checks mark-settled failed", slog.String("error", err.Error()), slog.String("sha", state.SHA))
-		return publishEnded
+		return
 	}
 	if !marked {
 		logger.Warn("checks settlement not marked",
@@ -857,7 +744,6 @@ func (z *summarizer) publish(pub Publisher, logger *logging.Logger, key, sha str
 			slog.Uint64("generation", state.Generation),
 		)
 	}
-	return publishEnded
 }
 
 // settlementEnvelope is the checks envelope that settles state, issued at issuedAt.

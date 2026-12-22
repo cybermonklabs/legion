@@ -205,16 +205,12 @@ func (s *Store) reconnected(ctx context.Context, deadline time.Time, lost error)
 }
 
 // sealRecord makes st, a record its write changed, ready to write to key: where an existing
-// record's snapshot moved, it clears SettledHash, since the record no longer holds the snapshot
-// that settled, and advances the generation if no mutation advanced it (hash and generation are
-// the record's as read); it encodes the record, and answers boundsRefusal's error when the record
-// or its settlement would pass its bound.
+// record's snapshot moved, it advances the generation if no mutation advanced it (hash and
+// generation are the record's as read); it encodes the record, and answers boundsRefusal's error
+// when the record or its settlement would pass its bound.
 func sealRecord(key string, st *State, existing bool, hash string, generation uint64) ([]byte, error) {
-	if existing && st.Hash() != hash {
-		st.SettledHash = ""
-		if st.Generation == generation {
-			bumpGeneration(st)
-		}
+	if existing && st.Hash() != hash && st.Generation == generation {
+		bumpGeneration(st)
 	}
 	buf, err := encodeRecord(st)
 	if err != nil {

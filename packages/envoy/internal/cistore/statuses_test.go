@@ -37,8 +37,8 @@ func withID(o contracts.StatusObservation, id string) contracts.StatusObservatio
 	return o
 }
 
-// recordStatus records one status as the reconcile's writer does (Writer.RecordStatus), waiting for
-// the call through the shared wait (testwait.Returns), which fails t naming the call rather than
+// recordStatus records one status through the store's fold (Store.recordStatus), waiting for the
+// call through the shared wait (testwait.Returns), which fails t naming the call rather than
 // hanging the test binary when it never returns.
 func recordStatus(t *testing.T, s *Store, observation contracts.StatusObservation) (bool, error) {
 	t.Helper()
