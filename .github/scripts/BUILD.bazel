@@ -80,10 +80,29 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
+# What a target needs to run the writer of a step's own workflow commands: the writer, the shell
+# wrapper and the Python module its callers run it through, and the guard those callers source
+# beside the wrapper. Each target whose files source, import or run the writer names this in its
+# data.
+filegroup(
+    name = "ci_log_command",
+    srcs = [
+        "ci-log-command",
+        "ci-log-command.sh",
+        "ci-log-guard.sh",
+        "ci_log_command.py",
+    ],
+    visibility = ["//visibility:public"],
+)
+
 filegroup(
     name = "reads_dispatch_harness",
-    # dispatch's full-lane and shard-split tests read the shard runner's project selection.
-    srcs = ["dispatch-browser-shard-suite.sh"],
+    # The full-lane and shard-split tests read the shard runner's project selection.
+    # browser-job.test.ts copies the shared runtime script to its fixture checkout.
+    srcs = [
+        "dispatch-browser-runtime-inputs.sh",
+        "dispatch-browser-shard-suite.sh",
+    ],
     visibility = ["//packages/dispatch:__pkg__"],
 )
 
@@ -100,7 +119,10 @@ exports_files(
         "check-private-names.sh",
         # It and proof-sdk-offline.sh: the action of @proof_sdk_offline_fetch (proof_sdk_offline.bzl).
         "ci-fault-proxy.py",
+        "ci-file-command.sh",
         "ci-graph.sh",
+        "ci-log-guard.sh",
+        "ci-log-templates.txt",
         "ci-targets/targets.py",
         "ci-tools.sh",
         "dispatch-browser-alone-record.sh",

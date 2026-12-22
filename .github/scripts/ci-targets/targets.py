@@ -671,8 +671,11 @@ def bazelrc_options_changed(base):
 
 def runtime_key_options_changed(base, paths):
     """Whether changed CI execution inputs can alter a leg's runtime Bazel options."""
+    # The producers of the runtime identities. The lines of the browser script that decide their
+    # values (its bazel build and bazel cquery) hold no marker the scan below reads, so any edit of a
+    # producer counts, as for the Go sources.
     identity_sources = ("tools/bazelci/cmd/runtime-inputs/", "tools/bazelci/runtimeinputs/",
-                        "tools/bazelci/inputidentity/")
+                        "tools/bazelci/inputidentity/", ".github/scripts/dispatch-browser-runtime-inputs.sh")
     if any(path.startswith(identity_sources) and not path.endswith("_test.go") for path in paths):
         return True
     if not paths:
@@ -683,7 +686,7 @@ def runtime_key_options_changed(base, paths):
         raise Refusal(f"git diff {base} HEAD for CI runtime options failed, so whether test cache keys change is "
                       f"unknown: {one_line(result.stderr)}")
     marker = re.compile(r"test:ci\s+--|--(?:test_env|action_env)(?:=|\s)|runtime\.bazelrc|"
-                        r"runtime-inputs|browser_identities|BROWSER_IMAGE|BROWSER_CONTAINER_OPTIONS|"
+                        r"runtime-inputs|BROWSER_IMAGE|BROWSER_CONTAINER_OPTIONS|"
                         r"\$\{?rc(?:_lines)?\b|\blines\+=")
     in_hunk = False
     for line in result.stdout.splitlines():

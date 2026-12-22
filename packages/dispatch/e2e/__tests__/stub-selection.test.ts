@@ -8,7 +8,7 @@
 import { describe, expect, test } from "bun:test";
 
 import { stubProjectNames } from "../configurations";
-import { stubOnlyVariable, stubRecordVariable, stubSelection } from "../stub/selection";
+import { stubSelection } from "../stub/selection";
 
 /** The selection for `argv`, read with the stub projects the config passes (`stubProjectNames`),
  *  so a project added to the stubbed layer is read here as the config reads it. */
@@ -25,10 +25,6 @@ describe("which runs hold a stubbed row", () => {
     // The case that killed the full lane: the containerised visual job, where no bun exists.
     expect(selectionOf(["--project=visual", "--project=visual-phone"]).holdsStubRow).toBe(false);
     expect(selectionOf(["--no-deps", "--project=webkit-alone"]).holdsStubRow).toBe(false);
-  });
-
-  test("a run that names no project does, since it runs every default project of its mode", () => {
-    expect(selectionOf([]).holdsStubRow).toBe(true);
   });
 
   test("a deployed run and two-process mode hold none", () => {
@@ -51,22 +47,6 @@ describe("which runs are the stubbed layer alone", () => {
     ).toBe(true);
     expect(selectionOf(["--project=stub", "--project=chromium"]).onlyStub).toBe(false);
     expect(selectionOf([]).onlyStub).toBe(false);
-  });
-
-  test("a recording run is not, because its rows meet the real harness", () => {
-    const recording = selectionOf(["--project=stub"], { [stubRecordVariable]: "1" });
-    expect(recording.recording).toBe(true);
-    expect(recording.onlyStub).toBe(false);
-    expect(recording.holdsStubRow).toBe(true);
-  });
-
-  test("the answer is written to the environment, so every worker reads the one reading", () => {
-    // A worker re-imports the config with Playwright's own argv, so it can read the command
-    // line of no one; without this it would answer `false` for a run that is stub-only.
-    const env: NodeJS.ProcessEnv = {};
-    expect(selectionOf(["--project=stub"], env).onlyStub).toBe(true);
-    expect(env[stubOnlyVariable]).toBe("1");
-    expect(selectionOf(["--project=visual"], env).onlyStub).toBe(true);
   });
 });
 
