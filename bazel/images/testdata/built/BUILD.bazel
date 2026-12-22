@@ -1,7 +1,10 @@
 load("@bazel_skylib//rules:build_test.bzl", "build_test")
 load("@rules_oci//oci:defs.bzl", "oci_image")
+load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/images:defs.bzl", "built_image_loader")
 load(":contract.bzl", "loader_contract")
+
+all_files()
 
 oci_image(
     name = "probe_image",
