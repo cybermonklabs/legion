@@ -811,6 +811,7 @@ async function deferAskQuote(
 
 const quoteRecoveryCases = [
   { kind: "stable", title: "keeps an outside control focused" },
+  { kind: "stable", title: "keeps an outside control focused with extra bottom range", runway: true },
   { kind: "removed", title: "keeps body focused after another session removes a control" },
   { kind: "stays", title: "reader stays beside the deferred quote" },
 ] as const;
@@ -907,6 +908,26 @@ for (const variant of quoteRecoveryCases) {
         "SETUP: every scroll offset settles before recovery",
         offsets
       );
+      if ("runway" in variant) {
+        const maximum = await page.evaluate(() => {
+          const root = document.scrollingElement;
+          return root === null ? 0 : root.scrollHeight - root.clientHeight;
+        });
+        await page.evaluate(() => {
+          const runway = document.createElement("div");
+          runway.style.cssText = "height:200px;overflow-anchor:none;pointer-events:none";
+          runway.setAttribute("aria-hidden", "true");
+          document.body.append(runway);
+        });
+        const expanded = await page.evaluate(() => {
+          const root = document.scrollingElement;
+          return root === null ? 0 : root.scrollHeight - root.clientHeight;
+        });
+        expect(expanded - maximum, "diagnostic adds real scroll range").toBeGreaterThanOrEqual(200);
+        expect(
+          await settledValue("the diagnostic baseline settles without moving", offsets)
+        ).toEqual(before);
+      }
       const focusBefore = await describeFocus(page);
       if (variant.kind === "stable") {
         await page.evaluate(() => {
