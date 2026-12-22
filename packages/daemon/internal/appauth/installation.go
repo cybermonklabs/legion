@@ -58,17 +58,21 @@ type Logins interface {
 
 var _ Logins = (*Manager)(nil)
 
-// AppLogin is role's App's bot login, "<slug>[bot]", read from GET /app under the App's JWT, or in
-// token mode from GraphQL's viewer under a token of any installation, checked against the
-// configured app_id (tokenIdentity). In token mode the installation is kept until the login is
-// read under it (loginRelease), so a call after one that failed past its release runs the
-// command again only once that installation is within refreshWindow of its expiry.
+// AppLogin reads the App rather than an installation when the daemon has a key or can ask
+// Cipher. Without either, the login comes from a released token kept across retries.
 func (m *Manager) AppLogin(ctx context.Context, role AppRole) (string, error) {
 	app, err := m.app(role)
 	if err != nil {
 		return "", err
 	}
 	if app.TokenCommand != "" {
+		if client := m.appOperations[m.entryRole(role)]; client != nil {
+			slug, err := cipherAppSlug(ctx, client, app.AppID)
+			if err != nil {
+				return "", fmt.Errorf("read the %s App's login: %w", role, err)
+			}
+			return slug + "[bot]", nil
+		}
 		installation, err := m.loginRelease(ctx, role, app)
 		if err != nil {
 			return "", fmt.Errorf("read the %s App's login: %w", role, err)
