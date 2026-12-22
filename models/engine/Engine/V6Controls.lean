@@ -17,7 +17,7 @@ private def wanted : World := { granted with daemon := { granted.daemon with
 theorem crashAfterGrantControl :
     Move queue .daemon (.reserve 0) reserved ∧
     Move reserved .dispatch (.admit 0) granted ∧ Move granted .daemon .reboot granted ∧
-    granted.daemon.attempts 0 = none ∧ Move granted .daemon (.intent 0) wanted :=
+    granted.daemon.attempts 0 = none ∧ Move granted .daemon (.intent 0 0) wanted :=
   ⟨.reserve queue 0 todoIssue 1 rfl rfl (by decide) (by decide),
     .admit reserved 0 todoIssue todoIssue.row.basis rfl (by decide) activeIssue.row ⟨0, 2⟩ rfl,
     .reboot granted, rfl,
