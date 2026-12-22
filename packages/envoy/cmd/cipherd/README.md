@@ -313,6 +313,13 @@ canonicalizer of its own.
 Run `policy-config` and `policy-head` from the released image the broker ships, never from a build
 of a branch; this repository's tests run them on fixture settings alone.
 
+`envoy-broker policy gate github-apps` compares the current GitHub App settings and profiles with
+their Cedar conversion without changing policy or starting a listener.
+Run it from the released image as the broker that will serve the converted credentials.
+It uses that broker's store, database, group and project readers, but not its NATS or sign-in files.
+See [The policy gates](https://cybermonklabs.github.io/legion/broker/operate/#the-policy-gates)
+for the flags, report and exit codes.
+
 For a local stack (Postgres in Docker, or one you run named by `DEV_BROKER_POSTGRES_URL`, the
 memory store over a file the script writes, and the clients), run
 `packages/envoy/scripts/dev-broker.sh`.

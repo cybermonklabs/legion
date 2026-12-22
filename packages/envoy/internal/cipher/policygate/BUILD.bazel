@@ -1,0 +1,59 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "policygate",
+    srcs = [
+        "cases.go",
+        "controls.go",
+        "decisions.go",
+        "doc.go",
+        "reach.go",
+        "report.go",
+        "selection.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/cipher/policygate",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/cipher/api",
+        "//packages/envoy/internal/cipher/appops",
+        "//packages/envoy/internal/cipher/cedarconvert",
+        "//packages/envoy/internal/cipher/cedarpolicy",
+        "//packages/envoy/internal/cipher/ghreqtype",
+        "//packages/envoy/internal/cipher/ghselect",
+        "//packages/envoy/internal/cipher/githubname",
+        "//packages/envoy/internal/cipher/policy",
+        "//packages/envoy/internal/cipher/policyrev",
+        "//packages/envoy/internal/cipher/proxyrules",
+        "//packages/envoy/internal/cipher/record",
+        "//packages/envoy/internal/cipher/requests",
+        "//packages/envoy/internal/cipher/secrets",
+        "//packages/envoy/internal/cipher/secretstore/memory",
+        "//packages/envoy/internal/cipher/wire",
+    ],
+)
+
+go_test(
+    name = "policygate_test",
+    srcs = [
+        "controls_test.go",
+        "decisions_test.go",
+        "reach_test.go",
+        "report_test.go",
+        "selection_test.go",
+    ],
+    embed = [":policygate"],
+    deps = [
+        "//packages/envoy/internal/cipher/cedarconvert",
+        "//packages/envoy/internal/cipher/cedarpolicy",
+        "//packages/envoy/internal/cipher/config",
+        "//packages/envoy/internal/cipher/ghreqtype",
+        "//packages/envoy/internal/cipher/groups/groupstest",
+        "//packages/envoy/internal/cipher/policy",
+        "//packages/envoy/internal/cipher/policy/policytest",
+        "//packages/envoy/internal/cipher/policyrev",
+        "//packages/envoy/internal/cipher/proxyrules",
+        "//packages/envoy/internal/cipher/record",
+        "//packages/envoy/internal/cipher/secretstore/memory",
+        "//packages/envoy/internal/cipher/wire",
+    ],
+)

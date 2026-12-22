@@ -209,7 +209,7 @@ type grantRelease struct {
 // current policy still allows the session, with the names its operator withheld from it, every
 // granted name under the login that decided it, or, for a grant the model judge decided, under the
 // judge the name's tags still give it (stillAllowed), and that no granted name's max-grant is now
-// shorter than the lifetime the grant's request signed (overMaxGrant). On every release, whatever
+// shorter than the lifetime the grant's request signed (OverMaxGrant). On every release, whatever
 // the version says, no granted name's profile may differ from the one its request recorded as
 // decided under, which ends the grant for good.
 //
@@ -310,7 +310,7 @@ func (m *Machine) checkRelease(ctx context.Context, tx *fencedTx, set *policy.Se
 			// A max-grant added or lowered since the request was decided ends this grant for
 			// good, as a raise later must not bring it back: the version covers the tag, so
 			// this runs whenever it moved.
-			if limit, over := overMaxGrant(set, g.name, read.lifetime); over {
+			if limit, over := OverMaxGrant(set, g.name, read.lifetime); over {
 				return grantRelease{}, m.endGrant(ctx, tx, grantID, fmt.Errorf("%w: %w: %s now allows grants of at most %s", ErrGrantNotLive, ErrGrantRequiresLifetime, g.name, limit))
 			}
 		}
@@ -1958,7 +1958,7 @@ func liveGrantsLookup(more string) string {
 // for good, as the paragraph above says (errRequesterNotListed). A person's pod of a role
 // namespace makes no Create meanwhile, since enroll.Service.Lookup refuses its signed calls.
 // A grant whose own lifetime is over a max-grant added or lowered since its request was decided
-// is ended for good here too, as its release ends it (checkRelease, overMaxGrant): an ask that
+// is ended for good here too, as its release ends it (checkRelease, OverMaxGrant): an ask that
 // names no lifetime can take a default shorter than the grant holds, and so pass Create's
 // max-grant check, which reads the asked lifetime alone.
 // A grant of which a granted name's profile is not the one its request recorded is ended for
@@ -2135,7 +2135,7 @@ candidates:
 				// here, as that release would, and answer no reusable grant. An ask that names no
 				// lifetime takes a default the grant may only cover, shorter than the grant holds,
 				// which passed Create's own max-grant check, which reads the asked lifetime alone.
-				if limit, over := overMaxGrant(set, g.name, grantLifetime); over {
+				if limit, over := OverMaxGrant(set, g.name, grantLifetime); over {
 					if ended := m.endGrant(ctx, tx, match.grantID, fmt.Errorf("%w: %w: %s now allows grants of at most %s", ErrGrantNotLive, ErrGrantRequiresLifetime, g.name, limit)); !errors.Is(ended, ErrGrantNotLive) {
 						return "", ended
 					}

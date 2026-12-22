@@ -28,7 +28,7 @@ func fixture(owner string) Inputs {
 	served := source
 	served.Name = "EXAMPLE_READ"
 	served.Profile = &policy.Profile{Name: served.Name, Source: source.Name, GitHub: &policy.GitHubBlock{Accounts: []string{"acme"}, Repositories: []string{"acme/widgets"}, Permissions: map[string]string{"pull_requests": "write"}, Value: "token"}}
-	return Inputs{Set: policy.NewSet(map[string]policy.Secret{served.Name: served}), Sources: map[string]policy.Secret{source.Name: source}, Values: map[string]string{source.Name: kmsValue}, Administrators: "group:admins@example.com"}
+	return Inputs{Set: policy.NewSet(map[string]policy.Secret{served.Name: served}), Sources: map[string]policy.Secret{source.Name: source}, Values: map[string]string{source.Name: kmsValue}}
 }
 
 func converted(t *testing.T, in Inputs) policyrev.Rows {
@@ -481,7 +481,7 @@ func TestConvertedUseAgreesWithLegacyPolicy(t *testing.T) {
 				t.Fatalf("fixture source: %s %s", reason, detail)
 			}
 			set := policytest.ProfiledCurrent(t, memory.New(stored), file, "example-service").Get()
-			rows := converted(t, Inputs{Set: set, Profiles: profiles, Sources: map[string]policy.Secret{testApp: source}, Values: map[string]string{testApp: kmsValue}, Administrators: "group:admins@example.com"})
+			rows := converted(t, Inputs{Set: set, Profiles: profiles, Sources: map[string]policy.Secret{testApp: source}, Values: map[string]string{testApp: kmsValue}})
 			snap, err := cedarpolicy.NewSnapshot(1, rows)
 			if err != nil {
 				t.Fatal(err)
@@ -530,4 +530,45 @@ func TestConvertedUseAgreesWithLegacyPolicy(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestUnownedCredentialGetsNoAdminister(t *testing.T) {
+	for _, tc := range []struct {
+		owner string
+		want  bool
+	}{
+		{"ada@example.com", true}, {"group:team@example.com", true},
+		{policy.OwnerShared, false}, {"example-service", false}, {"", false},
+	} {
+		t.Run("owner="+tc.owner, func(t *testing.T) {
+			in := fixture(tc.owner)
+			if tc.owner == "" {
+				in.Set = policy.NewSet(nil)
+			}
+			snap, err := cedarpolicy.NewSnapshot(1, converted(t, in))
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, target := range []struct{ name, typ string }{{testApp, "Credential"}, {"cipher", "Broker"}} {
+				for _, person := range []string{"ada@example.com", "outside@example.com"} {
+					a := snap.Compiled().Authorize(cedarpolicy.Request{
+						Action: "administer", Name: target.name, ResourceType: target.typ,
+						Requester: policy.Requester{Operator: person, Person: true},
+						Groups:    administrationTestGroups{}, Decision: "automatic",
+					})
+					want := tc.want && target.typ == "Credential" && person == "ada@example.com"
+					if a.Err != nil || len(a.Errors) != 0 || (a.Kind == "automatic") != want ||
+						(want && len(a.Policies) != 1) || (!want && len(a.Policies) != 0) {
+						t.Errorf("%s on %s for %s: %+v, want one owner's permit: %t", tc.owner, target.typ, person, a, want)
+					}
+				}
+			}
+		})
+	}
+}
+
+type administrationTestGroups struct{}
+
+func (administrationTestGroups) Membership(group, login string) (bool, bool) {
+	return (group == "team@example.com" || group == "admins@example.com") && login == "ada@example.com", true
 }

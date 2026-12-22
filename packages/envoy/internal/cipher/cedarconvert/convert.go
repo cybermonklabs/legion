@@ -23,11 +23,10 @@ type Inputs struct {
 	Profiles policy.Profiles
 	// Sources are needed because applying profiles removes the stored App's own entry
 	// and can replace its tier, requesters, accounts and lifetime in each served profile.
-	Sources        map[string]policy.Secret
-	Values         map[string]string
-	Legacy         config.LegacyGitHubInputs
-	APIAccounts    map[string][]string
-	Administrators string
+	Sources     map[string]policy.Secret
+	Values      map[string]string
+	Legacy      config.LegacyGitHubInputs
+	APIAccounts map[string][]string
 }
 
 type conversion struct {
@@ -39,9 +38,6 @@ type conversion struct {
 func Convert(in Inputs) (policyrev.PolicyChange, error) {
 	if in.Set == nil {
 		return policyrev.PolicyChange{}, fmt.Errorf("convert GitHub Apps: no applied policy set")
-	}
-	if in.Administrators != "" && !policy.ValidGroupOwner(in.Administrators) {
-		return policyrev.PolicyChange{}, fmt.Errorf("convert GitHub Apps: administrators must name a group as group:<email>")
 	}
 	c := conversion{credentials: make(map[string]policyrev.CredentialRow), profiles: make(map[string]policyrev.ProfileRow)}
 	for _, name := range slices.Sorted(maps.Keys(in.Sources)) {
@@ -101,7 +97,7 @@ func Convert(in Inputs) (policyrev.PolicyChange, error) {
 		return policyrev.PolicyChange{}, err
 	}
 	c.addAppField(in.Legacy)
-	c.addAdministration(in.Administrators)
+	c.addAdministration()
 	for _, name := range slices.Sorted(maps.Keys(c.profiles)) {
 		c.rows.Profiles = append(c.rows.Profiles, c.profiles[name])
 	}

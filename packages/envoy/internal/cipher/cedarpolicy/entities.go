@@ -44,10 +44,14 @@ func (c *Compiled) entities(req Request) (requestEntities, error) {
 		return requestEntities{}, err
 	}
 	e.resource = resource
+	projectFacts := req.Action != policy.ActionAppOperation && req.Action != policy.ActionAppField && req.Action != "administer"
 	if resource.Type == "Credential" || resource.Type == "Profile" {
-		project, err := projectState(row.Attributes.Project, req.Requester)
-		if err != nil {
-			return requestEntities{}, fmt.Errorf("%s: %w", resource, err)
+		project := types.String("none")
+		if projectFacts {
+			project, err = projectState(row.Attributes.Project, req.Requester)
+			if err != nil {
+				return requestEntities{}, fmt.Errorf("%s: %w", resource, err)
+			}
 		}
 		attributes := credentialAttributes(row.Attributes, project, e.entities)
 		credential := uid("Credential", row.Name)
@@ -61,6 +65,9 @@ func (c *Compiled) entities(req Request) (requestEntities, error) {
 	}
 
 	r := req.Requester
+	if !projectFacts {
+		r.Projects, r.Named = nil, nil
+	}
 	projects := stringSet(r.Projects)
 	private := types.Boolean(r.ListsPrivate())
 	var workloadParents [2]types.EntityUID

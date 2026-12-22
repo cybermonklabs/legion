@@ -209,7 +209,7 @@ var (
 )
 
 // LifetimeBoundError is ErrGrantRequiresLifetime as Create refuses a request with it, at either
-// of its two sites: a max-grant tag (overMaxGrant) and the judge seconds of a key the judge
+// of its two sites: a max-grant tag (OverMaxGrant) and the judge seconds of a key the judge
 // decides (judgeLifetime). MaxSeconds is the longest lifetime the request may sign, in whole
 // seconds: the bound that refused it, or, where it names several bounded secrets, the smallest
 // bound of them, so a request that signs it is refused by none. Its text is the refusal's as it
@@ -1184,7 +1184,7 @@ func (m *Machine) createChecked(ctx context.Context, enr enrollmentRow, enrollme
 		return Request{}, judgeLifetimeErr
 	}
 	for _, name := range names {
-		if limit, over := overMaxGrant(set, name, lifetime); over {
+		if limit, over := OverMaxGrant(set, name, lifetime); over {
 			bound, _ := smallestMaxGrant(set, names)
 			return Request{}, &LifetimeBoundError{MaxSeconds: bound, err: fmt.Errorf("%w: %s allows at most %s; ask with agent-secrets --ttl %s", ErrGrantRequiresLifetime, name, limit, limit)}
 		}
@@ -1609,11 +1609,11 @@ func defaultLifetime(set *policy.Set, names []string, signed *int) *int {
 	return &seconds
 }
 
-// overMaxGrant reports whether a request signing lifetime (nil: until its session ends) asks for
+// OverMaxGrant reports whether a request signing lifetime (nil: until its session ends) asks for
 // longer than name's max-grant tag allows, and that bound as a --ttl the CLI accepts. A name with
 // no max-grant, or one the set does not serve (left to evaluate, which refuses it as unknown), is
 // never over.
-func overMaxGrant(set *policy.Set, name string, lifetime *int) (string, bool) {
+func OverMaxGrant(set *policy.Set, name string, lifetime *int) (string, bool) {
 	maxGrant := set.Secrets[name].MaxGrant
 	if maxGrant == 0 || (lifetime != nil && time.Duration(*lifetime)*time.Second <= maxGrant) {
 		return "", false
@@ -1623,7 +1623,7 @@ func overMaxGrant(set *policy.Set, name string, lifetime *int) (string, bool) {
 
 // smallestMaxGrant is the shortest max-grant tag of names in whole seconds, as formatGrantDuration
 // suggests a tag, and false where no name carries one. A lifetime of at most it is over no name's
-// tag (overMaxGrant), so it is the bound a LifetimeBoundError names for a request of names. Every
+// tag (OverMaxGrant), so it is the bound a LifetimeBoundError names for a request of names. Every
 // tag is at least a second (policy.ParseMaxGrant), so the bound is too.
 func smallestMaxGrant(set *policy.Set, names []string) (int, bool) {
 	bound, found := 0, false
@@ -3600,7 +3600,7 @@ func currentPolicyAdmits(requested []requestedSecret, set *policy.Set, requester
 		}
 	}
 	for _, g := range requested {
-		if limit, over := overMaxGrant(set, g.name, lifetime); over {
+		if limit, over := OverMaxGrant(set, g.name, lifetime); over {
 			return fmt.Errorf("%w: %w: %s now allows grants of at most %s, shorter than this request asks, so no one may approve it now; its session asks again within that bound", record.ErrNotApprover, ErrGrantRequiresLifetime, g.name, limit)
 		}
 	}

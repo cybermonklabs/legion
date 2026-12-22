@@ -701,9 +701,6 @@ type Config struct {
 	// on its BROKER_API_ACCOUNTS entry (api.Account.Repositories), not in this field.
 	AppOperations      map[string]appops.Binding
 	LegacyGitHubInputs LegacyGitHubInputs
-	// BROKER_POLICY_ADMINISTRATORS: the group:<email> that administers the broker and
-	// credentials without a person or group owner. Optional until Cedar policy serves requests.
-	PolicyAdministrators string
 	// BROKER_DIRECTORY_URL: the base URL of the Directory API the broker reads each group's
 	// members at (internal/cipher/groups), an absolute https URL, or http to a loopback host for a
 	// run on one machine, since the reader account's token goes to it; read without the slashes it
@@ -1930,14 +1927,6 @@ func legacyGitHubInputs(bindings map[string]appops.Binding, accounts map[identit
 		inputs.Repositories[name] = a.Repositories
 	}
 	return inputs
-}
-
-func parsePolicyAdministrators(value string) (string, error) {
-	group := strings.TrimSpace(value)
-	if group != "" && !policy.ValidGroupOwner(group) {
-		return "", errors.New("BROKER_POLICY_ADMINISTRATORS must name a group as group:<email>")
-	}
-	return group, nil
 }
 
 // apiAccountEntry is one entry of BROKER_API_ACCOUNTS: the caller's name, the account, the names
@@ -3650,9 +3639,6 @@ func Load(getenv func(string) string) (Config, error) {
 		return Config{}, err
 	}
 	if cfg.AppOperations, err = parseAppOperations("BROKER_GITHUB_APP_OPERATIONS", getenv("BROKER_GITHUB_APP_OPERATIONS")); err != nil {
-		return Config{}, err
-	}
-	if cfg.PolicyAdministrators, err = parsePolicyAdministrators(getenv("BROKER_POLICY_ADMINISTRATORS")); err != nil {
 		return Config{}, err
 	}
 	// Optional, and held to its form when given: a value no call could be made to would boot and

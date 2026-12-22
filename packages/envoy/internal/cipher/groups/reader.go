@@ -36,6 +36,8 @@ const (
 	ReadMessage = "group members read"
 	// Scope is the one scope of the directory token: it reads a group's members and nothing else.
 	Scope = "https://www.googleapis.com/auth/admin.directory.group.member.readonly"
+	// PersonsScope is separate so ordinary group reads do not need permission to list users.
+	PersonsScope = "https://www.googleapis.com/auth/admin.directory.user.readonly"
 )
 
 // googleDirectoryURL is Google's Directory API, the base URL a Reader reads when BaseURL is empty.
@@ -56,11 +58,13 @@ const readTimeout = time.Minute
 // line goes, slog.Default() when nil. Start gives it the broker's serving context. Every method may
 // be called from any goroutine.
 type Reader struct {
-	BaseURL string
-	HTTP    *http.Client
-	Source  oauth2.TokenSource
-	Now     func() time.Time
-	Log     *slog.Logger
+	BaseURL       string
+	HTTP          *http.Client
+	Source        oauth2.TokenSource
+	Now           func() time.Time
+	Log           *slog.Logger
+	Domain        string
+	PersonsSource oauth2.TokenSource
 
 	mu sync.Mutex
 	// ctx is the serving context Start was given, which every read Want starts runs on, and nil
@@ -201,6 +205,21 @@ func (r *Reader) Membership(group, login string) (listed, fresh bool) {
 	return listed, r.fresh(g)
 }
 
+// Members returns a snapshot of a bare group address's members, with a separate freshness result
+// so a successful empty read is distinguishable from a missing or stale read.
+func (r *Reader) Members(group string) ([]string, bool) {
+	r.mu.Lock()
+	g := r.wanted[group]
+	if g == nil || !r.fresh(g) {
+		r.mu.Unlock()
+		return nil, false
+	}
+	// A refresh replaces the map; it never changes the published snapshot.
+	members := g.members
+	r.mu.Unlock()
+	return slices.Sorted(maps.Keys(members)), true
+}
+
 // GroupsOf answers every wanted group whose last good read lists login and is fresh, sorted.
 func (r *Reader) GroupsOf(login string) []string { return r.groupsListing(login, true) }
 
@@ -306,6 +325,56 @@ func (r *Reader) list(ctx context.Context, name string) (map[string]struct{}, er
 		}
 		if page.NextPageToken == "" {
 			return members, nil
+		}
+		query.Set("pageToken", page.NextPageToken)
+	}
+}
+
+// Persons uses its own token source so the production group reader need not carry the users scope.
+func (r *Reader) Persons(ctx context.Context) ([]string, error) {
+	if r.Domain == "" {
+		return nil, errors.New("no sign-in domain")
+	}
+	if r.PersonsSource == nil {
+		return nil, ErrNoDirectoryAccount
+	}
+	ctx, cancel := context.WithTimeout(ctx, cmp.Or(r.readTimeout, readTimeout))
+	defer cancel()
+	token, err := r.PersonsSource.Token()
+	if err != nil {
+		return nil, err
+	}
+	client := cmp.Or(r.HTTP, http.DefaultClient)
+	endpoint := cmp.Or(r.BaseURL, googleDirectoryURL) + "/admin/directory/v1/users"
+	query := url.Values{"domain": {r.Domain}, "projection": {"basic"}}
+	persons := map[string]struct{}{}
+	for {
+		request, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint+"?"+query.Encode(), nil)
+		if err != nil {
+			return nil, err
+		}
+		token.SetAuthHeader(request)
+		payload, err := call(client, request, "the Directory")
+		if err != nil {
+			return nil, err
+		}
+		var page struct {
+			Users []struct {
+				PrimaryEmail string `json:"primaryEmail"`
+				Suspended    bool   `json:"suspended"`
+			} `json:"users"`
+			NextPageToken string `json:"nextPageToken"`
+		}
+		if err := json.Unmarshal(payload, &page); err != nil {
+			return nil, errors.New("the Directory answered no page of users")
+		}
+		for _, user := range page.Users {
+			if login := record.CanonicalLogin(user.PrimaryEmail); login != "" && !user.Suspended {
+				persons[login] = struct{}{}
+			}
+		}
+		if page.NextPageToken == "" {
+			return slices.Sorted(maps.Keys(persons)), nil
 		}
 		query.Set("pageToken", page.NextPageToken)
 	}
