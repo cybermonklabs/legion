@@ -1,6 +1,8 @@
 load("//bazel:controls.bzl", "go_control_test")  # keep
+load("//bazel:tree_files.bzl", "tree_files")  # keep
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
+load(":counted-walk.bzl", "counted_walk_binary")  # keep
 
 # gazelle:build_tags basebuild
 
@@ -43,6 +45,7 @@ go_library(
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/boardrank",
         "//packages/envoy/internal/dispatch/bytelru",
+        "//packages/envoy/internal/dispatch/checkapply",
         "//packages/envoy/internal/dispatch/cipher",
         "//packages/envoy/internal/dispatch/cireconcile",
         "//packages/envoy/internal/dispatch/decisionread",
@@ -100,6 +103,7 @@ go_library(
         "//packages/envoy/internal/dispatch/text/nuljson",
         "//packages/envoy/internal/dispatch/texttrees",
         "//packages/envoy/internal/dispatch/toolspec",
+        "//packages/envoy/internal/dispatch/versions",
         "//packages/envoy/internal/dispatch/webcaps",
         "//packages/envoy/internal/dispatch/workflowstore",
         "//packages/envoy/internal/fold",
@@ -157,12 +161,21 @@ DISPATCH_CLI = ["TestAReadingIsAChildNodeOfTheDecisionItReads"]
 ACCESS_PLAN = ["TestTheProjectAccessTestsKeepEachStatementsPlan"]
 
 # The two walks of the list of terms whose plain build counts each walk's statements in a counted
-# test binary the declared go builds in the tree of the files its part declares
-# (spec_form_terms_counted_test.go, source_tree): they run in api_norace_counted_test, in the
-# sandbox.
+# test binary (spec_form_terms_counted_test.go, countedWalkBinary): they run in
+# api_norace_counted_test, in the sandbox, in the binary :counted_walk_binary builds.
 NORACE_COUNTED = [
     "TestTheListOfTwoDocumentsThatDefineTheSameTermsIsMadeInWorkInProportionToItsTerms",
     "TestTheWalksOfTheListGrowInProportionToWhatTheyRead",
+]
+
+# The packages the counted test binary counts the statements of (go test -coverpkg): the same list
+# as countedWalkPackages in spec_form_terms_counted_test.go, which a counted test compares with the
+# DISPATCH_COUNTED_WALK_COVERPKG api_norace_counted_test gives it, so the two cannot drift apart.
+COUNTED_WALK_PACKAGES = [
+    "github.com/sjawhar/envoy/internal/dispatch/api",
+    "slices",
+    "sort",
+    "maps",
 ]
 
 # The measurement on a restored corpus copy that DISPATCH_BENCH_DATABASE_URL names
@@ -357,6 +370,7 @@ go_test(
         "//packages/envoy/internal/dispatch/asof",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/benchtime",
+        "//packages/envoy/internal/dispatch/checkapply",
         "//packages/envoy/internal/dispatch/cireconcile",
         "//packages/envoy/internal/dispatch/decisionread",
         "//packages/envoy/internal/dispatch/delivery",
@@ -434,6 +448,7 @@ go_test(
         "//packages/envoy/internal/dispatch/textversions",
         "//packages/envoy/internal/dispatch/textversions/textversionstest",
         "//packages/envoy/internal/dispatch/toolspec",
+        "//packages/envoy/internal/dispatch/versions",
         "//packages/envoy/internal/dispatch/webcaps",
         "//packages/envoy/internal/dispatch/workflowstore",
         "//packages/envoy/internal/dispatch/xidwindowtest",
@@ -474,7 +489,6 @@ go_test(
         "//packages/envoy/poolguard",
         "//packages/envoy/testcheckout",
         "//packages/envoy/testnatsstream",
-        "//packages/envoy/testparallel",
         "@com_github_google_uuid//:uuid",
         "@com_github_gorilla_websocket//:websocket",
         "@com_github_jackc_pgerrcode//:pgerrcode",
@@ -700,9 +714,12 @@ go_test_part(
 )
 
 # The walks of the list of terms (NORACE_COUNTED) on the plain binary (shared) and api_test's
-# Postgres: each builds a counted test binary of this package with the declared go and module proxy
-# (spec_form_terms_counted_test.go) in the tree of the files declared here (source_tree): the
-# sources of the plain test and of every package of this repository it imports (counted_go_srcs).
+# Postgres: each runs the counted test binary :counted_walk_binary builds
+# (DISPATCH_COUNTED_WALK_BINARY, spec_form_terms_counted_test.go) from the plain test's declared
+# source tree (:counted_go_srcs), and builds none: a build from the test's empty Go cache takes most of the
+# deadline. With no build of its own, its process tree (the test binary, the counted runs it
+# starts, and its Postgres server and backends, about half of it) measured at most 974 MB, so it
+# reserves 1,200 MB; :counted_walk_binary's build reserves its own (counted-walk.bzl).
 # keep
 go_test_part(
     name = "api_norace_counted_test",
@@ -711,19 +728,34 @@ go_test_part(
         "-test.run",
         anchored(NORACE_COUNTED),
     ],
-    data = [":counted_go_srcs"],
-    deadline = 480,
-    shared = True,
-    # The in-test `go test -c` of the package compiles beside the walks (spec_form_terms_counted_test.go).
-    tags = ["resources:memory:7500"],
-    tools = [
-        "go",
-        "source_tree",
+    data = [
+        ":counted_go_srcs",
+        ":counted_walk_binary",
     ],
+    deadline = 480,
+    env = _API_ENV | {
+        "DISPATCH_COUNTED_WALK_BINARY": "$(rlocationpath :counted_walk_binary)",
+        "DISPATCH_COUNTED_WALK_COVERPKG": ",".join(COUNTED_WALK_PACKAGES),
+    },
+    shared = True,
+    tags = ["resources:memory:1200"],
+    tools = ["source_tree"],
 )
 
-# What api_norace_counted_test's `go test -c` of this package compiles: the plain test's sources
-# and those of every package of this repository they import (bazel/go/srcs.bzl).
+# The counted test binary api_norace_counted_test runs (counted-walk.bzl): this package's test
+# binary with coverage counters in COUNTED_WALK_PACKAGES, built once by an action Bazel caches.
+counted_walk_binary(
+    name = "counted_walk_binary",
+    testonly = True,
+    srcs = [
+        ":counted_go_srcs",
+        "//:go_work",
+    ],
+    coverpkg = COUNTED_WALK_PACKAGES,
+)
+
+# The plain test's sources and those of every package it imports in this repository
+# (bazel/go/srcs.bzl). The counted binary's build reads the same files its test declares.
 # keep
 go_srcs(
     name = "counted_go_srcs",
@@ -755,9 +787,9 @@ go_test_part(
 )
 
 # The text guards on the plain binary (shared), in //go:build !race files: they read the module's
-# migrations, scripts and seeds as text (moduleRoot, through //packages/envoy:tree) and the
-# contracts' approval inventory, and run no go command. Carrying //packages/envoy:tree here alone
-# keeps unrelated edits under packages/envoy/ off the other parts.
+# migrations, scripts and seeds as text (moduleRoot, through source_guard_files) and the contracts'
+# approval inventory, and run no go command. Carrying source_guard_files here alone keeps unrelated
+# edits under packages/envoy/ off the other parts.
 # keep
 go_test_part(
     name = "api_source_guards_test",
@@ -773,13 +805,30 @@ go_test_part(
         ]),
     ],
     data = [
+        ":source_guard_files",
         "//packages/contracts:testdata/approval-readers.json",
-        "//packages/envoy:tree",
     ],
     deadline = 900,
     services = [],
     shared = True,
     tags = [],
+)
+
+# The files of the envoy module the text guards' walks of moduleRoot keep: readModuleText's
+# (moduleTextScanSkipped: .sql, .sh, .py, .ts and .js), sqlFilesSpellingTheRule's (.sql) and
+# writingFunctions' (the store's *.up.sql migrations). A file of another kind is not read, so an
+# edit to it leaves api_source_guards_test's cached result as it was.
+# keep
+tree_files(
+    name = "source_guard_files",
+    srcs = ["//packages/envoy:tree"],
+    name_suffixes = [
+        ".js",
+        ".py",
+        ".sh",
+        ".sql",
+        ".ts",
+    ],
 )
 
 # The file gen-go.ts --check compares with its render (the test copy of HISTORICAL_TREE_SHAPES, the
@@ -879,6 +928,14 @@ go_control_test(
     driver = "//scripts:e2e/issue-create-receiver.sh",
     library = ":api",
     patch = "//scripts:e2e/testdata/issue-create-receiver-no-person.patch",
+)
+
+# keep
+go_control_test(
+    name = "control_issue_create_receiver_other_project",
+    driver = "//scripts:e2e/issue-create-receiver.sh",
+    library = ":api",
+    patch = "//scripts:e2e/testdata/issue-create-receiver-other-project.patch",
 )
 
 # keep

@@ -11,7 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -98,67 +97,6 @@ func (s *server) pageLogin(w http.ResponseWriter, r *http.Request) (login string
 // and pageLogin answers it.
 const authWhoamiRoute = http.MethodGet + " /auth/whoami"
 
-// documentSocket is the document service as GET /ws/doc/{room} hands it a socket: the socket the
-// admission admitted, and the service's own answers to a room hidden from the caller and to a
-// sign-in that does not resolve, so a refusal here reads as the service's would.
-type documentSocket interface {
-	ServeHTTP(http.ResponseWriter, *http.Request)
-	RefuseHiddenDocument(http.ResponseWriter)
-	RefuseSignIn(http.ResponseWriter, error)
-}
-
-// documentSocketRoute is GET /ws/doc/{room} as the limited-token gate reads it
-// (refuseLimitedToken): a read of the present, since the socket serves the live document and holds
-// no past answer. A read-only token passes the gate and is admitted read-only
-// (admitDocumentSocket). A token that carries a cut, a results token and an approve-only token are
-// each refused 403 there, as on GET /ws/live and on every API read of that kind, so the socket gives
-// no credential more than the API gives it.
-var documentSocketRoute = apiRoute{routeRow: routeRow{
-	Method:  http.MethodGet,
-	Pattern: documentSocketPath.Pattern(),
-	Read:    readEntry{Writes: readWritesNothing, AsOf: asOfNoHistory},
-}}
-
-// admitDocumentSocket hands socket a document socket whose page's admission admits it
-// (pageCallerOf), with the person it signs in and whether that credential reads only
-// (docs.WithSocketCaller), and records what admitted it for the socket's heartbeat
-// (socketAdmission). A sign-in that does not resolve is refused as the service refuses one
-// (docs.Service.RefuseSignIn); a bearer that does not resolve, or a credential that acts for no
-// person, as every route refuses it. A room of a document whose project the credential does not
-// read is refused as the service refuses a room no document has (docs.Service.RefuseHiddenDocument),
-// so the two cannot be told apart; a project that cannot be read is refused the same way, so the
-// socket never opens on a check that did not run. A room the service refuses by its spelling (no id
-// as Dispatch writes it) reads no project and goes on to the service, which refuses it before it
-// reads anything.
-func (s *server) admitDocumentSocket(socket documentSocket) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		page, err := s.pageCallerOf(r)
-		switch {
-		case err != nil && presentsAuthorization(r):
-			s.writeAuthenticationError(w, r, err)
-			return
-		case err != nil:
-			socket.RefuseSignIn(w, err)
-			return
-		}
-		if room := r.PathValue("room"); canonicalUUID(room) {
-			reads, err := s.readsDocument(r.Context(), page, room)
-			if err != nil {
-				s.log().Error("dispatch: read the project of a document socket's room", "room", room, "error", err)
-			}
-			if !reads {
-				socket.RefuseHiddenDocument(w)
-				return
-			}
-		}
-		if record, held := r.Context().Value(socketAdmissionKey{}).(*socketAdmissionRecord); held {
-			record.admitted = admissionOf(page)
-			close(record.recorded)
-		}
-		socket.ServeHTTP(w, r.WithContext(docs.WithSocketCaller(r.Context(), docs.SocketCaller{Actor: page.person(), ReadOnly: page.caller.Credential.ReadOnly})))
-	}
-}
-
 // documentSocketStillResolves is what a document socket's heartbeat asks (whileCallerResolves):
 // whether the page's admission still admits the socket as it admitted it. The credential is
 // resolved again (pageCallerOf) and held to the scopes and the read-only mark that admitted it,
@@ -185,19 +123,24 @@ func (s *server) documentSocketStillResolves(r *http.Request) error {
 	}
 	var page pageCaller
 	if _, presented := ciphertoken.Presented(r); presented {
-		if err := s.callerStillResolves(r); err != nil {
+		if err := s.brokerTokenHeartbeat(r); err != nil {
 			return err
 		}
 		if held == nil {
 			return errSocketNotAdmitted
 		}
 		page = held.page
+	} else if !presentsAuthorization(r) {
+		return s.signInStillReadsRoom(r)
 	} else {
 		resolved, err := s.pageCallerOf(r)
 		if err != nil {
 			return err
 		}
-		if held != nil && admissionOf(resolved).credential != held.credential {
+		if held == nil {
+			return errSocketNotAdmitted
+		}
+		if admissionOf(resolved).credential != held.credential {
 			return errSocketCredentialChanged
 		}
 		page = resolved

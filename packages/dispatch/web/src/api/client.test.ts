@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { setImmediate as nextTask } from "node:timers/promises";
 import { NO_ROUTE_ROLLING_RELEASE_MESSAGE, type Sleep, sleep } from "@legion/contracts";
 
 import { runningPage } from "../__tests__/running-page";
@@ -232,6 +233,162 @@ test("a request aborted during a no-route wait rejects at once with the abort an
 
   await expect(api.githubRest("user", { signal: controller.signal })).rejects.toBe(reason);
   expect(stub.requests).toHaveLength(1);
+});
+
+test("a large buffered comments response lets another browser task run before the body drains", async () => {
+  const comments = [{ body: "a".repeat(2 * 1024 * 1024), id: "comment-a" }];
+  const encoded = new TextEncoder().encode(JSON.stringify(comments));
+  const chunkBytes = 64 * 1024;
+  const { promise: otherTask, resolve: recordOtherTask } = Promise.withResolvers<number>();
+  let offset = 0;
+  const stub = scriptedFetch([
+    () =>
+      new Response(
+        new ReadableStream<Uint8Array>({
+          pull(stream) {
+            // A real task distinguishes yielding the browser from draining only microtasks.
+            if (offset === 0) window.setTimeout(() => recordOtherTask(offset), 0);
+            if (offset === encoded.length) {
+              stream.close();
+              return;
+            }
+            const end = Math.min(encoded.length, offset + chunkBytes);
+            stream.enqueue(encoded.subarray(offset, end));
+            offset = end;
+          },
+        })
+      ),
+  ]);
+  const api = createApiClient(stub.fetch);
+  const [answer, bytesAtOtherTask] = await Promise.all([api.listComments("ACME-1"), otherTask]);
+  expect(answer.map(({ body, id }) => ({ body, id }))).toEqual(comments);
+  expect(bytesAtOtherTask).toBeGreaterThan(0);
+  expect(bytesAtOtherTask).toBeLessThan(encoded.length);
+});
+
+test("a large single fetch chunk reaches the response reader in bounded slices", async () => {
+  const bytes = new Uint8Array(2 * 1024 * 1024);
+  bytes[bytes.length - 1] = 37;
+  const stub = scriptedFetch([
+    () =>
+      new Response(
+        new ReadableStream<Uint8Array>({
+          start(stream) {
+            stream.enqueue(bytes);
+            stream.close();
+          },
+        })
+      ),
+  ]);
+  const reader = (await createApiClient(stub.fetch).githubRest("user")).body?.getReader();
+  if (reader === undefined) throw new Error("expected a streaming body");
+  let received = 0;
+  let last = 0;
+  for (;;) {
+    const part = await reader.read();
+    if (part.done) break;
+    expect(part.value.byteLength).toBeLessThan(bytes.length);
+    received += part.value.byteLength;
+    last = part.value[part.value.byteLength - 1] ?? 0;
+  }
+  expect(received).toBe(bytes.length);
+  expect(last).toBe(37);
+});
+
+test("a hidden Inbox tab downloads an attachment without waiting for timers", async () => {
+  const bytes = new Uint8Array(2 * 1024 * 1024 + 1).fill(43);
+  const api = createApiClient(
+    scriptedFetch([
+      () =>
+        new Response(bytes, {
+          headers: {
+            "Content-Disposition": "attachment",
+            "Content-Type": "application/octet-stream",
+          },
+        }),
+    ]).fetch
+  );
+  const visible = Object.getOwnPropertyDescriptor(document, "visibilityState");
+  Object.defineProperty(document, "visibilityState", { configurable: true, value: "hidden" });
+  const setTimer = window.setTimeout;
+  const timer = Object.getOwnPropertyDescriptor(window, "setTimeout");
+  const schedule: Window["setTimeout"] = (handler, delay, ...args) => {
+    if (delay === 0) throw new Error("a hidden page cannot depend on a zero-delay timer");
+    return setTimer(handler, delay, ...args);
+  };
+  Object.defineProperty(window, "setTimeout", { configurable: true, value: schedule });
+  try {
+    const answer = await api.getArtifactVersion("artifact-1", 1);
+    if (!("blob" in answer)) throw new Error("expected an attachment");
+    expect(new Uint8Array(await answer.blob.arrayBuffer())).toEqual(bytes);
+  } finally {
+    if (timer === undefined) Reflect.deleteProperty(window, "setTimeout");
+    else Object.defineProperty(window, "setTimeout", timer);
+    if (visible === undefined) Reflect.deleteProperty(document, "visibilityState");
+    else Object.defineProperty(document, "visibilityState", visible);
+  }
+});
+
+test("an attachment download resumes when its tab hides during a yield", async () => {
+  const bytes = new Uint8Array(2 * 1024 * 1024 + 1).fill(43);
+  const api = createApiClient(
+    scriptedFetch([() => new Response(bytes, { headers: { "Content-Disposition": "attachment" } })])
+      .fetch
+  );
+  const visibility = Object.getOwnPropertyDescriptor(document, "visibilityState");
+  const timer = Object.getOwnPropertyDescriptor(window, "setTimeout");
+  const setTimer = window.setTimeout;
+  const posted = Promise.withResolvers<void>();
+  let hidden = false;
+  let release: (() => void) | undefined;
+  let completed = false;
+  Object.defineProperty(document, "visibilityState", {
+    configurable: true,
+    get: () => (hidden ? "hidden" : "visible"),
+  });
+  const schedule: Window["setTimeout"] = (handler, delay, ...args) => {
+    if (delay !== 0 || typeof handler !== "function") return setTimer(handler, delay, ...args);
+    release = () => handler(...args);
+    posted.resolve();
+    return -1;
+  };
+  Object.defineProperty(window, "setTimeout", { configurable: true, value: schedule });
+  const download = api.getArtifactVersion("artifact-1", 1).then((answer) => {
+    completed = true;
+    return answer;
+  });
+  try {
+    await Promise.race([posted.promise, download]);
+    expect(release).toBeDefined();
+    expect(completed).toBe(false);
+    hidden = true;
+    document.dispatchEvent(new Event("visibilitychange"));
+    // Advance another task without releasing the timer the hidden browser would throttle.
+    await nextTask();
+    expect(completed).toBe(true);
+    const answer = await download;
+    if (!("blob" in answer)) throw new Error("expected an attachment");
+    expect(new Uint8Array(await answer.blob.arrayBuffer())).toEqual(bytes);
+  } finally {
+    if (timer === undefined) Reflect.deleteProperty(window, "setTimeout");
+    else Object.defineProperty(window, "setTimeout", timer);
+    if (visibility === undefined) Reflect.deleteProperty(document, "visibilityState");
+    else Object.defineProperty(document, "visibilityState", visibility);
+    release?.();
+    await download;
+  }
+});
+
+test("aborting a read stops forwarding slices already buffered by the browser", async () => {
+  const stub = scriptedFetch([() => new Response(new Uint8Array(2 * 1024 * 1024))]);
+  const abort = new AbortController();
+  const api = createApiClient(stub.fetch);
+  const reader = (await api.githubRest("user", { signal: abort.signal })).body?.getReader();
+  if (reader === undefined) throw new Error("expected a streaming body");
+  expect((await reader.read()).done).toBe(false);
+  const reason = new Error("the reader left this pane");
+  abort.abort(reason);
+  await expect(reader.read()).rejects.toBe(reason);
 });
 
 // Every request the page makes names its build, so Dispatch's request log tells the requests of

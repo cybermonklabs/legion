@@ -79,7 +79,7 @@ const (
 	// a document socket is refused a room of its own (reserveRoom), unless Deps.MaxLiveRooms names
 	// another number.
 	maxLiveRooms = 1_000
-	// maxRoomConnections is how many browser connections, registered or reserved by a socket being
+	// maxRoomConnections is how many socket connections, registered or reserved by a socket being
 	// admitted, the service holds before it refuses the next document socket (reserveConnection),
 	// unless Deps.MaxDocConnections names another number.
 	maxRoomConnections = 1_000
@@ -729,11 +729,11 @@ type Service struct {
 	// it was rendered from (coldRead), within the budget New gives it from the Go memory limit
 	// (readBudgetFor).
 	reads *documentReads
-	// roomCap and connectionCap are the most room places and browser connections a document socket
+	// roomCap and connectionCap are the most room places and socket connections a document socket
 	// may find before it is refused (reserveRoom, reserveConnection): Deps.MaxLiveRooms and
 	// Deps.MaxDocConnections, else maxLiveRooms and maxRoomConnections. roomSlots holds the room
 	// places, residentRooms counts the rooms ygo holds from each one's OnLoadDocument to its
-	// OnUnloadDocument, and connections the browsers registered on the room records and the sockets
+	// OnUnloadDocument, and connections the sockets registered on the room records and the sockets
 	// that reserved a connection (reserveConnection, removeConnection), so neither cap walks the
 	// rooms.
 	roomCap       int
@@ -1494,7 +1494,7 @@ func socketWriteTimeout(end clock.Deadline, production time.Duration) time.Durat
 // operator can read room memory and append cost from a running process:
 //
 //   - ResidentRooms, the rooms ygo holds (the loads among reserveRoom's places), RoomRecords, the
-//     room records the service keeps, and Connections, the browsers registered on them and the
+//     room records the service keeps, and Connections, the sockets registered on them and the
 //     sockets that reserved a connection while they are admitted (reserveConnection's count);
 //   - PendingUpdates, the updates the rooms' persistence has yet to take, PendingUpdateBytes, the
 //     bytes of the updates the rooms' queues hold, and DurableAppends, the appends not landed;

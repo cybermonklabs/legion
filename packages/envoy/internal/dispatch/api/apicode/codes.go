@@ -528,6 +528,7 @@ var (
 	IssueCreateScopeRequired = both("ISSUE_CREATE_SCOPE_REQUIRED", http.StatusForbidden)
 	JSONContentType          = both("JSON_CONTENT_TYPE", http.StatusUnsupportedMediaType)
 	LabelsInput              = both("LABELS_INPUT", http.StatusBadRequest)
+	LegionLabelNotPermitted  = both("LEGION_LABEL_NOT_PERMITTED", http.StatusForbidden)
 	LegionNotConfigured      = both("LEGION_NOT_CONFIGURED", http.StatusNotFound)
 	LegionSettingInput       = both("LEGION_SETTING_INPUT", http.StatusBadRequest)
 	MentionInput             = both("MENTION_INPUT", http.StatusBadRequest)
@@ -579,10 +580,11 @@ var (
 	// (packages/daemon/internal/dispatch/types.go, ParentContended, which PermanentRefusal
 	// reads), so the two spellings change together: no mechanism shares a value between the two
 	// Go modules.
-	ParentContended      = both("PARENT_CONTENDED", http.StatusConflict)
-	ParentStatusConflict = both("PARENT_STATUS_CONFLICT", http.StatusConflict)
-	StatusChangeInput    = both("STATUS_CHANGE_INPUT", http.StatusBadRequest)
-	StatusWriteInput     = both("STATUS_WRITE_INPUT", http.StatusBadRequest)
+	ParentContended         = both("PARENT_CONTENDED", http.StatusConflict)
+	ParentStatusConflict    = both("PARENT_STATUS_CONFLICT", http.StatusConflict)
+	StatusChangeInput       = both("STATUS_CHANGE_INPUT", http.StatusBadRequest)
+	StatusWriteInput        = both("STATUS_WRITE_INPUT", http.StatusBadRequest)
+	StatusWriteNotPermitted = both("STATUS_WRITE_NOT_PERMITTED", http.StatusForbidden)
 	// BrowserSignInRequired refuses a token on an operation restricted to a person signed in at a
 	// browser: a confirmed box sign-in's token on any route whose declaration carries
 	// CreatesCredential or CreatesCredentialStates (so only a human browser caller looks up or
@@ -1263,6 +1265,11 @@ var (
 	// outbox walks up (threadreach.MaxDepth), which /api/v1 answers under the comment's code at
 	// 409 and /api/v2 under its own.
 	ThreadRootless = renamed("INVALID_COMMENT", http.StatusConflict, "THREAD_ROOTLESS")
+
+	// DocSocketCredentialRefused refuses a shared bearer or Kubernetes service-account token
+	// at GET /ws/doc/{room}. A sign-in sent beside either does not change that answer.
+	// This mount beside the API route table uses the /api/v1 refusal format (requestAPIVersion).
+	DocSocketCredentialRefused = v1Only("DOC_SOCKET_CREDENTIAL_REFUSED", http.StatusUnauthorized)
 
 	// The refusals of the reasoning and node-state /api/v1 routes (#4193), which await their
 	// /api/v2 routes (testdata/v1-awaiting-v2-routes.txt), so only /api/v1 answers them until

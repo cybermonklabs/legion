@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // iapSocketAudience is the audience IAP signs for the test's load balancer backend service.
@@ -265,7 +266,9 @@ type iapDocumentRig struct {
 }
 
 // servedDocuments records the first document socket's request context as the document service
-// receives it: the context the API's heartbeat ends (whileCallerResolves).
+// receives it: the context the API's heartbeat ends (whileCallerResolves). The API hands the
+// service every socket by ServeHTTP, with the caller its own check decided (seenDocumentSocket),
+// so that entry records it.
 type servedDocuments struct {
 	*docs.Service
 	mu    sync.Mutex
@@ -274,13 +277,18 @@ type servedDocuments struct {
 }
 
 func (d *servedDocuments) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	d.record(r)
+	d.Service.ServeHTTP(w, r)
+}
+
+// record notes r as a socket the service was handed.
+func (d *servedDocuments) record(r *http.Request) {
 	d.mu.Lock()
 	if d.first == nil {
 		d.first = r.Context()
 	}
 	d.count++
 	d.mu.Unlock()
-	d.Service.ServeHTTP(w, r)
 }
 
 // served is the first document socket's request context.
@@ -482,6 +490,48 @@ func TestOnlyAnExpiredCredentialRotatesASocket(t *testing.T) {
 				t.Fatalf("the heartbeat's refusal %v cancelled the socket with %v, want %v", tc.err, got, tc.want)
 			}
 		})
+	}
+}
+
+// poolMarkSocketPath is the path TestASocketHeartbeatTakesAPoolMarkOfItsOwn sends its socket's
+// request to; no other test sends one there.
+const poolMarkSocketPath = "/ws/doc/1d1d1d1d-0000-4000-8000-000000000001"
+
+// A socket's heartbeat checks its caller on a pool mark of its own (poolguard.ForConcurrentWorker),
+// never the request's. The document socket's heartbeat runs inside trackTransactions, so the
+// request it copies carries the mark of the goroutine that admits and serves the socket, which may
+// hold a pooled connection while the heartbeat reads: a shared mark would refuse the heartbeat's
+// read (poolguard.ErrNestedAcquire), close a sound socket, and let either goroutine's release clear
+// the other's hold. The row holds a connection on the request's mark (poolguard.HoldsConnection)
+// and moves the server's fake clock to the first heartbeat; the check that heartbeat runs reads
+// whether its own context's mark holds a connection (poolguard.Check), which must answer nil.
+//
+// Control: the check's context built with poolguard.WithTransactionTracking, which keeps the
+// request's mark, answers poolguard.ErrNestedAcquire, and the row fails.
+func TestASocketHeartbeatTakesAPoolMarkOfItsOwn(t *testing.T) {
+	t.Parallel()
+	fake := clocktest.New(time.Now())
+	opened := fake.Now()
+	_, _, deps := newTestServer(t, testServerOptions{clock: fake})
+	served := directServer(deps)
+	held, release := poolguard.HoldsConnection(t.Context())
+	defer release()
+	requestContext, cancel := context.WithCancel(held)
+	testcleanup.Add(t, cancel)
+	checked := make(chan error, 1)
+	handler := served.whileCallerResolves(func(check *http.Request) error {
+		select {
+		case checked <- poolguard.Check(check.Context()):
+		default:
+		}
+		return nil
+	}, nil, func(_ http.ResponseWriter, r *http.Request) { <-r.Context().Done() })
+	go handler(httptest.NewRecorder(), httptest.NewRequestWithContext(requestContext, http.MethodGet, poolMarkSocketPath, nil))
+	first := opened.Add(deps.StreamHeartbeat)
+	fake.AwaitArmedAt(t, "the socket's first heartbeat", first)
+	fake.Set(first)
+	if err := testwait.Receive(t, "the heartbeat's check to read its own pool mark", checked); err != nil {
+		t.Fatalf("the heartbeat's check found its pool mark holding a connection (%v) while the request's mark held one: it shares the request's mark", err)
 	}
 }
 

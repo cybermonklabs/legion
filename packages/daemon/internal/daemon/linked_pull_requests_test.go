@@ -16,6 +16,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
@@ -28,6 +29,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -1000,7 +1002,7 @@ func TestAChildMergedWhileTheBootReadsItsLinksWaitsInMergingForTheRead(t *testin
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			pool := isolatedOutboxPool(t)
-			st, err := store.Open(ctx, pool.Config().ConnString())
+			st, err := testpg.OpenStore(ctx, pool.Config().ConnString())
 			if err != nil {
 				t.Fatalf("open the store: %v", err)
 			}
@@ -1039,7 +1041,7 @@ func TestAChildMergedWhileTheBootReadsItsLinksWaitsInMergingForTheRead(t *testin
 			var answered sync.Once
 			answer := func() { answered.Do(func() { close(late.answer) }) }
 
-			if err := rig.w.recordBoot(ctx, st); err != nil {
+			if err := rig.w.recordBoot(ctx, st, stateTestRun, api.Settings{}); err != nil {
 				t.Fatalf("record the boot: %v", err)
 			}
 			boot := rig.w.takeBoot()
@@ -1136,7 +1138,7 @@ func TestAVerifyingIssuesCloseReadWhileTheBootReadsItsLinksWaitsForTheRead(t *te
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			pool := isolatedOutboxPool(t)
-			st, err := store.Open(ctx, pool.Config().ConnString())
+			st, err := testpg.OpenStore(ctx, pool.Config().ConnString())
 			if err != nil {
 				t.Fatalf("open the store: %v", err)
 			}
@@ -1162,7 +1164,7 @@ func TestAVerifyingIssuesCloseReadWhileTheBootReadsItsLinksWaitsForTheRead(t *te
 			var answered sync.Once
 			answer := func() { answered.Do(func() { close(late.answer) }) }
 
-			if err := rig.w.recordBoot(ctx, st); err != nil {
+			if err := rig.w.recordBoot(ctx, st, stateTestRun, api.Settings{}); err != nil {
 				t.Fatalf("record the boot: %v", err)
 			}
 			boot := rig.w.takeBoot()
@@ -1250,6 +1252,9 @@ func (r *linkedRig) seedWebhookIssue(t *testing.T, numbers ...int) {
 		t.Fatal(err)
 	}
 	if err := store.Transact(pg.InClass(t.Context(), pg.ClassFacts), r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := testpg.TakeExclusive(ctx, tx); err != nil {
+			return err
+		}
 		if _, err := r.w.records.OpenTreeLifecycle(ctx, tx, project, "CAPTURE-1", treelifecycle.AuthorityWorkflow); err != nil {
 			return err
 		}
@@ -1649,6 +1654,9 @@ func (r *linkedRig) seedGadgetLink(t *testing.T, at phase.Phase, status string) 
 		t.Fatal(err)
 	}
 	if err := store.Transact(pg.InClass(t.Context(), pg.ClassFacts), r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := testpg.TakeExclusive(ctx, tx); err != nil {
+			return err
+		}
 		if _, err := r.w.records.OpenTreeLifecycle(ctx, tx, project, "CAPTURE-1", treelifecycle.AuthorityWorkflow); err != nil {
 			return err
 		}

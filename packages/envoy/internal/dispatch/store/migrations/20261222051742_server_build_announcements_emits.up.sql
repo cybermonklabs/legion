@@ -1,0 +1,33 @@
+-- 20261222051742_server_build_announcements_emits.up.sql
+--
+-- Each build the fleet announces says which events it publishes for the Legion daemon's step and
+-- plan writes, and which fields it adds to events that existed before it, so a reader that copies
+-- those records from the bus (the event store, events.dispatch_records) learns from Dispatch's own
+-- table, not from a bus message that may have expired, which announced builds publish an event for
+-- each write and which do not, and opens and closes each window at the build's announced_at: a
+-- revert is a later build without them, so a reader never assumes every build after the first that
+-- publishes them does too.
+--
+--   emits          the event kinds the announced build publishes for steps and plans, the list
+--                  the server.started envelope of the row carries as emits: `step.recorded` and
+--                  `plan.recorded` for a build that publishes them.
+--   emits_fields   the fields the announced build adds to events that existed before it, each
+--                  `<event type>:<field>` (`result.recorded:observed`, say), the list the
+--                  envelope carries as emits_fields; empty for a build that adds none.
+--
+-- The announcer writes both in the statement that inserts the row (internal/dispatch/startup,
+-- Deps.Lists, a BuildLists of Emits and EmitsFields), and only for the commit its own process
+-- serves, so a row never names one build's commit with another's lists. Both are null for a row a
+-- build of an earlier release inserted, which names only `commit` and `tuple_kinds`: that build
+-- publishes neither event and adds no field, and null means exactly that.
+--
+-- Plain nullable adds with no default are catalog changes that rewrite no row, so they hold
+-- server_build_announcements (one row per announced build, no relation of the migration lock
+-- rule's held list) ACCESS EXCLUSIVE for milliseconds. The release before this one inserts naming
+-- `commit` and `tuple_kinds` and reads only `commit`, `seq`, `announced_at` and `published_at`, so
+-- the two roll side by side, and a row it inserts during a roll or after a rollback lists neither,
+-- which is true of it. One process of that release can still publish a row this release inserted,
+-- if a rollback finds it unpublished: its envelope then carries neither list while the row holds
+-- them, so the row, not the envelope, is the record a reader holds a build to. Rolling back past
+-- this migration is an image rollback alone; the columns left behind are read by nothing.
+alter table server_build_announcements add column emits text[], add column emits_fields text[];

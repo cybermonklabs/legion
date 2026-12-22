@@ -724,9 +724,9 @@ func envoyJSON(t *testing.T, values map[string]string) (*config.EnvoyConfig, err
 
 // TestEverySettingReachesItsReader holds every table row to a behavior test registered by the
 // feature that declares it.
+//
+//nolint:paralleltest // its cases replace the process's default logger (logtest.SetDefault) and set environment variables for the whole process (t.Setenv).
 func TestEverySettingReachesItsReader(t *testing.T) {
-	// Not parallel: its cases replace the process's default logger (logtest.SetDefault) and set
-	// environment variables for the whole process (t.Setenv).
 	cases := maps.Clone(settingReaderCases)
 	runCase := func(name string) {
 		test, ok := cases[name]

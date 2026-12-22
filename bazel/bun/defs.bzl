@@ -43,9 +43,12 @@ client requires; the postgres, postgres_pg_stat and postgres_commit_ts services,
 are refused.
 
 A test with `git_index` makes its copy a git repository whose index holds the declared source
-files the copy holds: `<name>_tracked`, a tracked_paths list of the main repository's source files
-among the target's data, is a declared input of the test, so a change to which files the target
-declares changes its key, and the run reads no checkout's own index.
+files the copy holds (runner.sh --git-index): `<name>_tracked`, a tracked_paths list of the main
+repository's source files among the target's data, is a declared input of the test, so a change to
+which files the target declares changes its key, and the run reads no checkout's own index. With
+`git_index = "objects"` the index is git add's, which writes each file's object, so a `before` can
+commit the copy; with `git_index = "ids"` it holds object ids alone and no object is written
+(runner.sh --git-index-ids), for a target that only lists or greps a large tree.
 """
 
 load("@bazel_skylib//lib:shell.bzl", "shell")
@@ -128,7 +131,7 @@ def _tracked_paths_impl(ctx):
     ctx.actions.write(listing, "".join([path + "\n" for path in sorted(paths.keys())]))
     return [DefaultInfo(files = depset([listing]), runfiles = ctx.runfiles([listing]))]
 
-# What a git_index test's copy commits (bazel/bun/runner.sh --git-index): the declared source files,
+# What a git_index test's copy indexes (bazel/bun/runner.sh --git-index): the declared source files,
 # which are what CI's clean checkout tracks of them. A generated file is no checkout's.
 _tracked_paths = rule(
     implementation = _tracked_paths_impl,
@@ -176,7 +179,7 @@ _RUNNER = "//bazel/bun:runner.sh"
 _WITH_TOOLS = "//bazel/tools:with-tools.sh"
 _DEADLINE = "//bazel/sh:deadline.sh"
 
-def _runner_test(name, command, data, install, directory, junit, before, tmpdir_left_empty, env, tags, checkout = False, git_index = False, store_in_copy = False, output_files = [], deadline = None, check = None, services = [], tools = [], images = [], overlay = None, **kwargs):
+def _runner_test(name, command, data, install, directory, junit, before, tmpdir_left_empty, env, tags, checkout = False, git_index = None, store_in_copy = False, output_files = [], deadline = None, check = None, services = [], tools = [], images = [], overlay = None, **kwargs):
     options = []
     if junit:
         options.append("--junit")
@@ -190,7 +193,9 @@ def _runner_test(name, command, data, install, directory, junit, before, tmpdir_
         if install or "no-sandbox" not in (tags or []):
             fail("%s: a run in the checkout takes install = False and the tag no-sandbox" % name)
         options.append("--checkout")
-    if git_index and checkout:
+    if git_index not in [None, "objects", "ids"]:
+        fail("%s: git_index is %r: take \"objects\" (git add, so a before can commit) or \"ids\" (object ids alone)" % (name, git_index))
+    if git_index != None and checkout:
         fail("%s: a run in the checkout runs in a git repository already, so it takes no git_index" % name)
     if store_in_copy:
         if not install:
@@ -238,7 +243,7 @@ def _runner_test(name, command, data, install, directory, junit, before, tmpdir_
     for service in ["postgres", "postgres_pg_stat", "postgres_commit_ts"]:
         if service in services:
             fail("%s: Bun's SQL client refuses the %s service's one-iteration SCRAM verifier: name postgres_bun, its server at 4,096 iterations" % (name, service))
-    if git_index:
+    if git_index != None:
         # The source files the copy holds: those of the data, the runner, with-tools.sh where it
         # wraps the runner, deadline.sh where it is the test's program (a deadline and no
         # services: a service owner's timed test runs it only as its executable, under the test's
@@ -256,6 +261,8 @@ def _runner_test(name, command, data, install, directory, junit, before, tmpdir_
             visibility = ["//visibility:private"],
         )
         options += ["--git-index", "$(rlocationpath :%s)" % tracked]
+        if git_index == "ids":
+            options.append("--git-index-ids")
         data = data + [":" + tracked]
         # The list is read under TEST_SRCDIR; the copy does not hold it.
         env["BUN_RUNNER_RUNFILE_ONLY_GIT_INDEX"] = "$(rlocationpath :%s)" % tracked
@@ -287,7 +294,7 @@ def _runner_test(name, command, data, install, directory, junit, before, tmpdir_
     ] + options + ["--"] + command
     if services:
         if images:
-            fail("%s: a target with services runs under block-network, where Docker does not answer, so it starts no images" % name)
+            fail("%s: a target with services runs its runner under service_runner_test (bazel/sh/defs.bzl), which loads no images, so it starts none" % name)
         if kwargs.get("env_inherit"):
             fail("%s: a target with services inherits no variable of the job; give it in env" % name)
         runner = _RUNNER
@@ -346,7 +353,7 @@ def bun_test(
         before = None,
         tmpdir_left_empty = False,
         checkout = False,
-        git_index = False,
+        git_index = None,
         store_in_copy = False,
         env = None,
         tags = None,
@@ -376,7 +383,9 @@ def bun_test(
       checkout: run in the checkout, not in a copy, for tests that read git's index of the whole
         tree: their data is //:tree, and they take install = False and the tag no-sandbox.
       git_index: make the copy a git repository whose index holds the declared source files it
-        holds (`<name>_tracked`), for tests that ask git which files the checkout tracks.
+        holds (`<name>_tracked`), for tests that ask git which files the checkout tracks: "objects"
+        writes each file's object (git add), so a `before` can commit the copy; "ids" indexes
+        object ids alone, writing no object, for a target that only lists or greps a large tree.
       store_in_copy: put the install's store inside the copy (hard links where the filesystem
         allows them) for tests that hold what a build reads to paths inside the repository.
       env: the environment the tests read beyond the runner's.
@@ -413,6 +422,7 @@ def bun_script_test(
         bun_args = [],
         command = None,
         install = True,
+        store_in_copy = False,
         directory = None,
         before = None,
         env = None,
@@ -432,6 +442,7 @@ def bun_script_test(
         that is no script of a manifest, `bash <script>` for one of several commands. A first
         word `bun` runs the pinned Bun.
       install: False for a step that runs with no node_modules.
+      store_in_copy: materialize the dependency store inside the copy, as bun_test does.
       directory: the directory, from the root, the step runs in; this package's when None.
       before: a bash script that runs from the copy's root before the step.
       env: the environment the step reads beyond the runner's.
@@ -447,7 +458,7 @@ def bun_script_test(
         command = ["bun", "run", script or name] + bun_args
     elif script or bun_args:
         fail("bun_script_test %s: command replaces script and bun_args" % name)
-    _runner_test(name, command, data, install, directory, False, before, False, env, tags, deadline = deadline, overlay = overlay, tools = tools, **kwargs)
+    _runner_test(name, command, data, install, directory, False, before, False, env, tags, deadline = deadline, overlay = overlay, tools = tools, store_in_copy = store_in_copy, **kwargs)
 
 # The memory a bun_build action reserves from Bazel's local resources, by its memory attribute:
 # Bazel reserves 250 MB for an action that names none, and a script such as a Vite build or a tsc
@@ -456,11 +467,15 @@ def bun_script_test(
 def _bun_build_memory_2300(_os, _inputs_size):
     return {"cpu": 1, "memory": 2300}
 
+def _bun_build_memory_2700(_os, _inputs_size):
+    return {"cpu": 1, "memory": 2700}
+
 def _bun_build_memory_5600(_os, _inputs_size):
     return {"cpu": 1, "memory": 5600}
 
 _BUN_BUILD_MEMORY = {
     2300: _bun_build_memory_2300,
+    2700: _bun_build_memory_2700,
     5600: _bun_build_memory_5600,
 }
 
@@ -476,6 +491,7 @@ def _bun_build_impl(ctx):
     listing = ctx.actions.declare_file(ctx.label.name + ".files")
     ctx.actions.write(listing, "".join([path + "\n" for path in sorted(sources.keys())]))
     output = ctx.actions.declare_directory(ctx.label.name)
+    overlay = ctx.file.overlay
     ctx.actions.run(
         executable = ctx.executable._build,
         arguments = [
@@ -487,9 +503,10 @@ def _bun_build_impl(ctx):
             ctx.attr.out_dir,
             output.path,
             listing.path,
+            overlay.path if overlay else "",
         ] + ctx.attr.command,
         inputs = depset(
-            [listing, ctx.file._bun, ctx.file._publisher] + sources.values(),
+            [listing, ctx.file._bun, ctx.file._publisher] + sources.values() + ([overlay] if overlay else []),
             transitive = [ctx.attr._install_archive[DefaultInfo].default_runfiles.files, ctx.attr._install_archive[DefaultInfo].files],
         ),
         outputs = [output],
@@ -515,6 +532,10 @@ bun_build = rule(
         "out_dir": attr.string(mandatory = True, doc = "The directory, from directory, the script writes: the target's output."),
         "directory": attr.string(doc = "The directory, from the root, the script runs in; this package's when empty."),
         "env": attr.string_dict(doc = "The environment the script reads beyond build.sh's."),
+        "overlay": attr.label(
+            allow_single_file = True,
+            doc = "A directory whose files are copied onto the workspace at their paths from the root.",
+        ),
         "memory": attr.int(
             default = 0,
             values = [0] + sorted(_BUN_BUILD_MEMORY.keys()),

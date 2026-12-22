@@ -58,12 +58,12 @@ func noteContentWrite(ctx context.Context, document, entry string) {
 	recordedContentWrites.calls[contentWrite{route: route, document: document, entry: entry}]++
 }
 
-func (recorder contentWriteRecorder) SeedText(ctx context.Context, artifactID, markdown string, actor model.Actor) (string, error) {
+func (recorder contentWriteRecorder) SeedText(ctx context.Context, artifactID, markdown string, actor model.Actor) (docs.Stored, error) {
 	noteContentWrite(ctx, artifactID, seedEntry)
 	return recorder.Service.SeedText(ctx, artifactID, markdown, actor)
 }
 
-func (recorder contentWriteRecorder) ReplaceText(ctx context.Context, artifactID, markdown string, actor model.Actor, precondition *model.EditPrecondition) (string, error) {
+func (recorder contentWriteRecorder) ReplaceText(ctx context.Context, artifactID, markdown string, actor model.Actor, precondition *model.EditPrecondition) (docs.Stored, error) {
 	noteContentWrite(ctx, artifactID, "ReplaceText")
 	return recorder.Service.ReplaceText(ctx, artifactID, markdown, actor, precondition)
 }

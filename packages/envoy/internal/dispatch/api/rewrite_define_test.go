@@ -848,8 +848,9 @@ func TestARewriteSendsNoSideQuestionToAHostWithoutBtw(t *testing.T) {
 // since the run has ended on its first rewrite. The test shortens the wait and lets every run it
 // started end before it puts the wait back, since each run's goroutine reads it; so it runs alone,
 // never in parallel with another test of the package.
+//
+//nolint:paralleltest // it sets the package's sideQuestionWait, which every run of the package reads.
 func TestARewriteReadsTheWritersAnswerOnlyWithinItsWait(t *testing.T) {
-	// Not parallel: it sets the package's sideQuestionWait, which every run of the package reads.
 	kept := sideQuestionWait
 	// Registered before the server, so it runs after the server's cleanup has waited out every run.
 	testcleanup.Add(t, func() { sideQuestionWait = kept })
@@ -1399,6 +1400,107 @@ func TestTheRewriteEventsAreQuietAndReachNoSession(t *testing.T) {
 	}
 	if frames := rig.listener.frames(); len(frames) != 0 {
 		t.Fatalf("the listener was sent %+v, want nothing", frames)
+	}
+}
+
+// A press of Rewrite answers the ask's original question and each original option with its tree,
+// to a caller that sent `Dispatch-Trees: 1` alone. ask.rewriting and ask.rewrite_failed carry the
+// trees of that same wording under `payload.rewrite.original`: in the event log's trees map under
+// the header alone, and in a live frame's own reading of the payload.
+func TestARewriteAnswersAndLogsTheTreesOfItsOriginalWording(t *testing.T) {
+	t.Parallel()
+	// The stand-in's rewrite drops an option, which a rewrite never applies, so each run fails.
+	rig := newRewriteRig(t, []string{"steer"}, modeltest.Rule{
+		Contains: rewriteMarker, Reply: modeltest.Reply{Text: rewriteJSON(t, rewriteBody, false, option("Ship it", "Release it today."))},
+	})
+	options := []map[string]string{option("Ship **it**", "Release it `today`."), option("Do not file", "Wait for the *green* run.")}
+	id := rig.ask(rewriteQuestion, options...)
+	want := map[string]json.RawMessage{"body": sameShape(t, pmdoc.DisplayJSON(rewriteQuestion, pmdoc.DisplayLatest))}
+	for index, written := range options {
+		want[fmt.Sprintf("options.%d.label", index)] = sameShape(t, pmdoc.DisplayJSON(written["label"], pmdoc.DisplayLatest))
+		want[fmt.Sprintf("options.%d.description", index)] = sameShape(t, pmdoc.DisplayJSON(written["description"], pmdoc.DisplayLatest))
+	}
+	press := func(trees bool) *httptest.ResponseRecorder {
+		t.Helper()
+		request := newDispatchRequest(t, http.MethodPost, "/api/v1/asks/"+id+"/rewrites", nil, "alice")
+		if trees {
+			request.Header.Set(displayTreesHeader, "1")
+		}
+		response := httptest.NewRecorder()
+		rig.handler.ServeHTTP(response, request)
+		if response.Code != http.StatusAccepted {
+			t.Fatalf("alice's Rewrite (trees %v): %d %s", trees, response.Code, response.Body.String())
+		}
+		return response
+	}
+
+	if bare := press(false); strings.Contains(bare.Body.String(), "_tree") {
+		t.Errorf("the press without the header answered a tree: %s", bare.Body.String())
+	}
+	rig.waitRewrite(id, model.RewriteFailed)
+	treed := press(true)
+	var answer struct {
+		Started bool `json:"started"`
+		Rewrite struct {
+			Original struct {
+				BodyTree json.RawMessage `json:"body_tree"`
+				Options  []struct {
+					LabelTree       json.RawMessage `json:"label_tree"`
+					DescriptionTree json.RawMessage `json:"description_tree"`
+				} `json:"options"`
+			} `json:"original"`
+		} `json:"rewrite"`
+	}
+	if err := json.Unmarshal(treed.Body.Bytes(), &answer); err != nil || !answer.Started {
+		t.Fatalf("the press with the header answered %s (%v), want a new run started", treed.Body.String(), err)
+	}
+	got := map[string]json.RawMessage{"body": answer.Rewrite.Original.BodyTree}
+	for index, answered := range answer.Rewrite.Original.Options {
+		got[fmt.Sprintf("options.%d.label", index)] = answered.LabelTree
+		got[fmt.Sprintf("options.%d.description", index)] = answered.DescriptionTree
+	}
+	requireRewriteOriginalTrees(t, "the press's answer", "", got, want)
+	rig.waitRewrite(id, model.RewriteFailed)
+
+	target := "/api/v1/issues/" + rig.issue + "/events"
+	if bare := treesRequest(t, rig.handler, target, false); strings.Contains(bare.Body.String(), `"trees"`) {
+		t.Errorf("GET %s without the header carries trees: %s", target, bare.Body.String())
+	}
+	var logged []model.Event
+	if err := json.Unmarshal(treesRequest(t, rig.handler, target, true).Body.Bytes(), &logged); err != nil {
+		t.Fatalf("decode the event log: %v", err)
+	}
+	counts := map[string]int{}
+	for _, event := range logged {
+		if event.Type != "ask.rewriting" && event.Type != "ask.rewrite_failed" {
+			continue
+		}
+		counts[event.Type]++
+		requireRewriteOriginalTrees(t, "the event log's "+event.Type, "payload.rewrite.original.", event.Trees, want)
+		// The live frame reads the payload afresh, so it is handed the event without the map the
+		// log's read filled.
+		live := event
+		live.Trees = nil
+		requireRewriteOriginalTrees(t, "a live frame of "+event.Type, "payload.rewrite.original.", eventDisplayTrees(live), want)
+	}
+	if counts["ask.rewriting"] != 2 || counts["ask.rewrite_failed"] != 2 {
+		t.Fatalf("the event log carried %v, want two ask.rewriting and two ask.rewrite_failed", counts)
+	}
+}
+
+// requireRewriteOriginalTrees states that trees holds want's tree under prefix and each of want's
+// keys.
+func requireRewriteOriginalTrees(t *testing.T, what, prefix string, trees, want map[string]json.RawMessage) {
+	t.Helper()
+	for key, tree := range want {
+		held := trees[prefix+key]
+		if len(held) == 0 {
+			t.Errorf("%s holds no tree at %s%s", what, prefix, key)
+			continue
+		}
+		if got := sameShape(t, held); string(got) != string(tree) {
+			t.Errorf("%s holds %s at %s%s, want %s", what, got, prefix, key, tree)
+		}
 	}
 }
 
@@ -3055,8 +3157,9 @@ func TestADefineReadsThroughAnUnreadableDocumentVersion(t *testing.T) {
 // A Define version is a whole number from 1 to maxIntegerColumn: 0, negative numbers and numbers
 // past the integer column are refused 400 DEFINITION_INPUT before any query or model call, on
 // both /api/v1 and /api/v2 and for both a decision block and a document, with no ERROR log line.
+//
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault).
 func TestADefineRefusesAVersionOutsideTheColumnsRange(t *testing.T) {
-	// Not parallel: it swaps the default logger (logtest.SetDefault).
 	rig := newRewriteRig(t, []string{"btw", "steer"})
 	blockID := rig.uploadBlock(rewriteDocument("Wait."))
 	document := rig.primaryDocument()

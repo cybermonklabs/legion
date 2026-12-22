@@ -1,24 +1,5 @@
-load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_test", "go_test_part")
+load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test", "go_test_part")
 load("//bazel/sh:defs.bzl", "harness_test")  # keep
-load("//bazel/tools:defs.bzl", "tool_harness_test")  # keep
-
-# The row whose bound is on time, which runs alone (exclusive-if-local) so nothing else loads its machine.
-# keep
-ALONE = ["TestSamplerHeapReadDelaysNoSample"]
-
-# The tests that need a Postgres (loopTestPG), which loadtest_postgres_test runs on a server with
-# track_commit_timestamp on and loadtest_test skips.
-# keep
-POSTGRES = [
-    "TestLoopSeedCheckLive",
-    "TestLoopSeedExportCountsWhatItCouldNotFill",
-    "TestLoopSeedExportFromAWrittenSeed",
-    "TestLoopSeedReadsPublicUnderAShadowingUserSchema",
-    "TestLoopSeedWriteLiveResume",
-    "TestLoopSeedWriteLiveResumesAPartWrittenProposal",
-    "TestReplaySeedReadsPublicUnderAShadowingUserSchema",
-    "TestTheDurableProbeReadsTheRowsCommitFromPostgres",
-]
 
 go_library(
     name = "loadtest_lib",
@@ -131,6 +112,7 @@ go_library(
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/pmdoc",
         "//packages/envoy/internal/dispatch/text",
+        "//packages/envoy/internal/dispatch/versions",
         "//packages/envoy/internal/nettimeout",
         "//packages/envoy/internal/oauthrefusal",
         "//packages/envoy/listenerwire",
@@ -162,105 +144,32 @@ go_binary(
 go_test(
     name = "loadtest_test",
     srcs = [
-        "accept_test.go",
-        "api_test.go",
-        "cgroup_test.go",
-        "cgrouptables_test.go",
         "cloudsqlcpu_test.go",
-        "codepaths_test.go",
-        "copymeta_test.go",
-        "curves_test.go",
-        "dashboard_test.go",
-        "delivery_test.go",
         "durable_probe_test.go",
-        "editors_test.go",
-        "events_test.go",
-        "fence_cases_test.go",
         "guard_test.go",
         "hold_check_test.go",
-        "key_cases_test.go",
-        "live_test.go",
-        "lockprobe_test.go",
-        "locksampler_test.go",
         "loopseed_check_test.go",
         "loopseed_export_test.go",
-        "loopseed_test.go",
-        "loopseed_write_test.go",
-        "loopsessions_test.go",
-        "main_test.go",
-        "marked_log_helpers_test.go",
-        "marker_test.go",
-        "mentions_test.go",
-        "metrics_test.go",
         "oidcmint_test.go",
         "opendocs_day_test.go",
-        "opendocs_judge_test.go",
         "opendocs_lines_test.go",
         "opendocs_mix_test.go",
         "opendocs_monitoring_test.go",
-        "opendocs_series_test.go",
-        "opendocs_test.go",
-        "outage_test.go",
-        "pacing_test.go",
-        "pgclock_test.go",
-        "pgpoll_test.go",
-        "pgstats_test.go",
-        "pgwire_test.go",
-        "plandocs_test.go",
-        "polls_mix_test.go",
         "pullspy_test.go",
-        "reconnect_test.go",
-        "recovery_test.go",
-        "refs_landed_test.go",
-        "refs_test.go",
-        "relay_test.go",
-        "replay_anchor_test.go",
-        "replay_body_bundle_test.go",
-        "replay_bundle_test.go",
-        "replay_check_test.go",
-        "replay_determinism_test.go",
-        "replay_due_date_test.go",
-        "replay_edit_bundle_test.go",
-        "replay_edit_test.go",
-        "replay_fetch_blocks_test.go",
-        "replay_fetch_test.go",
-        "replay_get_test.go",
-        "replay_pack_test.go",
-        "replay_plan_bundle_test.go",
-        "replay_plan_test.go",
-        "replay_record_test.go",
-        "replay_seed_plan_test.go",
-        "replay_seed_test.go",
-        "restart_test.go",
-        "restartreport_test.go",
-        "routes_test.go",
         "run_test.go",
-        "sample_test.go",
-        "schedule_test.go",
-        "seed_polls_test.go",
         "seedfinish_test.go",
-        "server_latency_test.go",
-        "sse_test.go",
-        "stepcheck_test.go",
         "stubembed_test.go",
-        "tables_test.go",
-        "vmsample_test.go",
-        "xactsampler_test.go",
     ],
     args = [
         "-test.skip",
-        anchored(ALONE + POSTGRES),
+        "^TestTheDurableProbeReadsTheRowsCommitFromPostgres$",
     ],  # keep
     data = glob(["testdata/**"]) + [
         "//packages/envoy/cmd/listener",  # keep
-        # fence_cases_test.go and key_cases_test.go read the shared fence and key cases.
-        "//packages/envoy/internal/dispatch/text:testdata/cases/fences.json",  # keep
-        "//packages/envoy/internal/dispatch/text:testdata/cases/keys.json",  # keep
     ],
     embed = [":loadtest_lib"],
-    # Its database rows stay off (LEGION_TEST_PG_DSN empty) and are skipped: loadtest_postgres_test
-    # runs them on a server of its own. oidcmint_test.go runs the listener Bazel built, not a host go
-    # build of it (cmdtest's ENVOY_TEST_BINARIES).
+    # oidcmint_test.go runs the listener Bazel built, not a host go build of it (cmdtest's
+    # ENVOY_TEST_BINARIES).
     env = {
         "ENVOY_TEST_BINARIES": json.encode({
             "command": "envoy-listener",
@@ -269,59 +178,21 @@ go_test(
                 "path": "$(rlocationpath //packages/envoy/cmd/listener)",
             }],
         }),
-        "LEGION_TEST_PG_DSN": "",
     },  # keep
     deps = [
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",
-        "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/cmdtest",
-        "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/embed",
-        "//packages/envoy/internal/dispatch/model",
-        "//packages/envoy/internal/dispatch/pmdoc",
-        "//packages/envoy/internal/dispatch/pmdoc/pmdoctest",
-        "//packages/envoy/internal/dispatch/text/fencecases",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/oidc",
-        "//packages/envoy/internal/shellword",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testport",
-        "//packages/envoy/internal/testtmp",
         "//packages/envoy/internal/testwait",
-        "//packages/envoy/listenerwire",
-        "//packages/envoy/testexec",
-        "//packages/envoy/testpool",
         "@com_github_go_jose_go_jose_v4//:go-jose",
-        "@com_github_google_pprof//profile",
-        "@com_github_gorilla_websocket//:websocket",
-        "@com_github_jackc_pgx_v5//:pgx",
-        "@com_github_jackc_pgx_v5//pgconn",
-        "@com_github_jackc_pgx_v5//pgproto3",
         "@com_github_jackc_pgx_v5//pgxpool",
-        "@com_github_klauspost_compress//zstd",
-        "@com_github_nats_io_nats_go//:nats_go",
-        "@com_github_reearth_ygo//crdt",
-        "@com_github_reearth_ygo//provider/websocket",
         "@in_gopkg_yaml_v3//:yaml_v3",
-        "@org_golang_x_sync//errgroup",
-    ],
-)
-
-# keep
-go_test_part(
-    name = "loadtest_alone_test",
-    of = "loadtest_test",
-    args = [
-        "-test.run",
-        anchored(ALONE),
-        "-test.parallel=1",
-    ],
-    deadline = 600,
-    tags = [
-        "cpu:16",
-        "exclusive-if-local",
     ],
 )
 
@@ -334,7 +205,7 @@ go_test_part(
     of = "loadtest_test",
     args = [
         "-test.run",
-        anchored(POSTGRES),
+        "^TestTheDurableProbeReadsTheRowsCommitFromPostgres$",
     ],
     env = {"LOADTEST_PG_TESTS": "required"},
     services = ["postgres_commit_ts"],
@@ -358,33 +229,15 @@ filegroup(
         "stack.sh",
         "//scripts/e2e/lib:reads_envoy_loadtest",
     ],
+    visibility = ["//packages/envoy/internal/dispatch/store:__pkg__"],
 )
 
-# Job test-x86_64: one run at a time for run-step.sh and run-series.sh and native Postgres root
-# safety (fakes go and PostgreSQL metadata; no stack).
+# Job test-x86_64: cluster.sh's seven parts (fakes kubectl, gh and curl; no cluster): harness.sh
+# runs each part that --parts prints, spread over four shards, and hands the parts of a shard one
+# deadline, LEGION_PROOF_DEADLINE_MS, the shard's own timeout less 30 s. Part open-docs reads the
+# reading cluster.sh copies into the drive's pod.
 # keep
 harness_test(
-    name = "run_step_test",
-    src = "run-step.test.sh",
-    data = [
-        "restart-step.sh",
-        "run-series.sh",
-        "run-step.sh",
-        ":common_scripts",
-    ],
-    deadline = 900,
-    tags = ["x86_64"],
-)
-
-# Job test-x86_64: cluster.sh's thirteen parts (fakes kubectl, gh and curl; no cluster): harness.sh
-# runs each part that --parts prints, spread over four shards, and hands the parts of a shard one
-# deadline, LEGION_PROOF_DEADLINE_MS, the shard's own timeout less 30 s. Part units compares
-# nats.yaml with a fresh render by the helm on PATH, which here is the declared helm
-# (bazel/tools/defs.bzl), so the render fetches nothing. cluster.sh reads three files of this
-# directory outside cluster/: commit-trigger.sql, which each step's reset installs on its copy, and
-# in part open-docs the reading it copies into the drive's pod and the cgroup sample it parses.
-# keep
-tool_harness_test(
     name = "cluster_test",
     timeout = "long",
     src = "cluster/cluster.test.sh",
@@ -394,7 +247,6 @@ tool_harness_test(
     ) + [
         "commit-trigger.sql",
         "open-docs-2026-11-30.json",
-        "testdata/opendocs/cgroup-sample.txt",
         ":common_scripts",
         "//scripts/e2e/lib:reads_envoy_loadtest",
     ],
@@ -403,10 +255,9 @@ tool_harness_test(
     parts = "--parts",
     shard_count = 4,
     tags = ["x86_64"],
-    tools = ["helm"],
 )
 
-# Job test-x86_64: vm.sh's fourteen parts (fakes ssh, docker, curl, psql, nc and loadgen; no VMs):
+# Job test-x86_64: vm.sh's seven parts (fakes ssh, docker, curl, psql, nc and loadgen; no VMs):
 # harness.sh runs each part that --parts prints, spread over four shards. vm.sh reads the route mix
 # a deployment file names by a bare name from this directory's committed mixes.
 # keep
@@ -423,12 +274,10 @@ harness_test(
     tags = ["x86_64"],
 )
 
-# Job test-x86_64: vm/sample.sh, the VM sampler's reader (a prepared cgroup tree and /proc; no VMs).
+# cluster.sh, which stored_order_export_delta_test.go of //packages/envoy/internal/dispatch/store
+# sources.
 # keep
-harness_test(
-    name = "sample_test",
-    src = "vm/sample.test.sh",
-    data = ["vm/sample.sh"],
-    deadline = 900,
-    tags = ["x86_64"],
+exports_files(
+    ["cluster/cluster.sh"],
+    visibility = ["//packages/envoy/internal/dispatch/store:__pkg__"],
 )

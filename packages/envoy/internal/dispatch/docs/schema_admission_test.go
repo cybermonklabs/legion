@@ -288,9 +288,9 @@ func newAdmissionServer(t *testing.T, future bool) (*Service, string, *httptest.
 // above the shipped version, and creates up to creates, the shipped creatable version. A page one
 // version older is the shipped build's page, and a live process of the build after this one reads
 // one version above current and creates up to current.
+//
+//nolint:paralleltest // it stages a block in pmdoc's schema manifest for the whole process (pmdoc.UseStagedBlockForTest in newAdmissionServer).
 func TestSchemaAdmissionFollowsTheLiveFleet(t *testing.T) {
-	// Not parallel: it stages a block in pmdoc's schema manifest for the whole process
-	// (pmdoc.UseStagedBlockForTest in newAdmissionServer).
 	v, r := pmdoc.SchemaVersion(), pmdoc.SchemaCreatable()
 	if r < 1 || r > v {
 		t.Fatalf("this build reads schema version %d and creates up to %d; the cases below need it to create at least 1, what a page from before the manifest creates, and at most what it reads, so a page one version older than the process they run against, which reads %d and creates up to %d (newAdmissionServer), represents everything that process creates",
@@ -384,9 +384,9 @@ func TestACloseWaitsForAnUnjoinedSocketOnlyOnceItIsPastTheRoomsRecovery(t *testi
 }
 
 // A closed issue's document is read-only to every page, by the socket and by its token alike.
+//
+//nolint:paralleltest // it stages a block in pmdoc's schema manifest for the whole process (pmdoc.UseStagedBlockForTest in newAdmissionServer).
 func TestSchemaAdmissionOfAClosedIssueIsReadOnly(t *testing.T) {
-	// Not parallel: it stages a block in pmdoc's schema manifest for the whole process
-	// (pmdoc.UseStagedBlockForTest in newAdmissionServer).
 	service, artifactID, server := newAdmissionServer(t, false)
 	if _, err := service.store.Pool.Exec(context.Background(), `update issues set closed_at = now() where key = 'DOC-1'`); err != nil {
 		t.Fatalf("close the document's issue: %v", err)
@@ -401,9 +401,9 @@ func TestSchemaAdmissionOfAClosedIssueIsReadOnly(t *testing.T) {
 // request context carries (authorizeSchemaVersion). A context carrying no admission is read-only;
 // a socket's own token is answered with that socket's admission, as often as it asks; and a token
 // its page never presented is read-only.
+//
+//nolint:paralleltest // it stages a block in pmdoc's schema manifest for the whole process (pmdoc.UseStagedBlockForTest in newAdmissionServer).
 func TestATokenIsAnsweredFromTheAdmissionItsSocketCarries(t *testing.T) {
-	// Not parallel: it stages a block in pmdoc's schema manifest for the whole process
-	// (pmdoc.UseStagedBlockForTest in newAdmissionServer).
 	service, artifactID, server := newAdmissionServer(t, false)
 	version := strconv.Itoa(pmdoc.SchemaVersion())
 	if config, err := service.authorizeSchemaVersion(context.Background(), artifactID, version); err != nil || !config.ReadOnly {
@@ -430,9 +430,9 @@ func TestATokenIsAnsweredFromTheAdmissionItsSocketCarries(t *testing.T) {
 // creates up to creatable (newAdmissionServer), so the older page is one version below it, and
 // the process that joins is of the build after this one: it reads one version above version and
 // creates up to version.
+//
+//nolint:paralleltest // it stages a block in pmdoc's schema manifest for the whole process (pmdoc.UseStagedBlockForTest in newAdmissionServer).
 func TestAdmissionRecheckClosesASocketTheFleetNoLongerAdmits(t *testing.T) {
-	// Not parallel: it stages a block in pmdoc's schema manifest for the whole process
-	// (pmdoc.UseStagedBlockForTest in newAdmissionServer).
 	service, artifactID, server := newAdmissionServer(t, false)
 	version, creatable := pmdoc.SchemaVersion(), pmdoc.SchemaCreatable()
 	olderPage := page(version-1, creatable)
@@ -465,9 +465,9 @@ func TestAdmissionRecheckClosesASocketTheFleetNoLongerAdmits(t *testing.T) {
 // page's socket stays open and writable. This process reads version and creates up to creatable
 // (newAdmissionServer), and the newer page is of the build after this one, beside a live process
 // of that build: both read one version above version and create up to version.
+//
+//nolint:paralleltest // it stages a block in pmdoc's schema manifest for the whole process (pmdoc.UseStagedBlockForTest in newAdmissionServer).
 func TestAdmissionRecheckClosesANewerPageOnceNoLiveProcessCreatesWhatItCreates(t *testing.T) {
-	// Not parallel: it stages a block in pmdoc's schema manifest for the whole process
-	// (pmdoc.UseStagedBlockForTest in newAdmissionServer).
 	service, artifactID, server := newAdmissionServer(t, false)
 	version, creatable := pmdoc.SchemaVersion(), pmdoc.SchemaCreatable()
 	fleetProcess(t, service, version+1, version, 0)
@@ -504,9 +504,9 @@ func TestAdmissionRecheckClosesANewerPageOnceNoLiveProcessCreatesWhatItCreates(t
 // build joins; and none on a pass after that, which finds the older page's socket closing and the
 // current page's still admitted. The fleet is the one
 // TestAdmissionRecheckClosesASocketTheFleetNoLongerAdmits builds.
+//
+//nolint:paralleltest // it stages a block in pmdoc's schema manifest for the whole process (pmdoc.UseStagedBlockForTest in newAdmissionServer).
 func TestAdmissionRecheckCountsEachPassAndTheSocketsItClosed(t *testing.T) {
-	// Not parallel: it stages a block in pmdoc's schema manifest for the whole process
-	// (pmdoc.UseStagedBlockForTest in newAdmissionServer).
 	service, artifactID, server := newAdmissionServer(t, false)
 	version, creatable := pmdoc.SchemaVersion(), pmdoc.SchemaCreatable()
 	olderPage := page(version-1, creatable)
@@ -543,9 +543,9 @@ func TestAdmissionRecheckCountsEachPassAndTheSocketsItClosed(t *testing.T) {
 // longer admits stays writable; a pass on a live context then closes that socket alone, the one
 // the failed pass left. The fleet is the one
 // TestAdmissionRecheckClosesASocketTheFleetNoLongerAdmits builds.
+//
+//nolint:paralleltest // it stages a block in pmdoc's schema manifest for the whole process (pmdoc.UseStagedBlockForTest in newAdmissionServer).
 func TestAdmissionRecheckOnAnEndedContextClosesNothingAndSaysSo(t *testing.T) {
-	// Not parallel: it stages a block in pmdoc's schema manifest for the whole process
-	// (pmdoc.UseStagedBlockForTest in newAdmissionServer).
 	service, artifactID, server := newAdmissionServer(t, false)
 	version, creatable := pmdoc.SchemaVersion(), pmdoc.SchemaCreatable()
 	olderPage := page(version-1, creatable)
@@ -776,10 +776,9 @@ func waitForAStalledDocumentWrite(t *testing.T, socket *serverSocket, dialed tim
 // to the database, 618 ms before the revoke. So the database work is done before the stall is
 // waited for, the revoke is taken the moment the stall is seen, and the write in flight at the
 // revoke is read off the record afterwards rather than taken to be the one seen stalled.
+//
+//nolint:paralleltest // it stages a block in pmdoc's schema manifest for the whole process (pmdoc.UseStagedBlockForTest). Both buffers are read back before anything is seeded, and the document is sized from them.
 func TestARevokeWaitsForTheMessageTheServerHasInFlight(t *testing.T) {
-	// Not parallel: it stages a block in pmdoc's schema manifest for the whole process
-	// (pmdoc.UseStagedBlockForTest).
-	// Both buffers are read back before anything is seeded, and the document is sized from them.
 	sendGrant := sendBufferGrant(t)
 	receiveGrant := receiveBufferGrant(t, inFlightPageReceiveBuffer)
 	size := inFlightDocumentSize(sendGrant, receiveGrant)
@@ -962,12 +961,9 @@ func spanningParagraph() string {
 // hundred kilobytes still needs many seconds to reach the FIN, and timing that would measure the
 // runner's TCP pacing and nothing of the revoke. TCP delivers the server's bytes in order and
 // then that FIN, so the stream checked here is exactly what the page reads.
+//
+//nolint:paralleltest // it stages a block in pmdoc's schema manifest for the whole process (pmdoc.UseStagedBlockForTest). The document is cut to the send buffer this host's kernel grants, read back before anything is seeded: the server's writes of it have to return with every byte queued, since a write that blocked would have put nothing in the record below.
 func TestARevokedSlowPageEndsOnACodeItReconnectsOnAndSyncsWhole(t *testing.T) {
-	// Not parallel: it stages a block in pmdoc's schema manifest for the whole process
-	// (pmdoc.UseStagedBlockForTest).
-	// The document is cut to the send buffer this host's kernel grants, read back before anything
-	// is seeded: the server's writes of it have to return with every byte queued, since a write
-	// that blocked would have put nothing in the record below.
 	grant := sendBufferGrant(t)
 	size := slowPageDocumentSize(t, grant)
 	markdown := sizedMarkdown(size)

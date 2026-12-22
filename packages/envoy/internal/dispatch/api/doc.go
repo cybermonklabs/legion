@@ -172,14 +172,12 @@
 //
 // GET /ws/live admits browser identity, a trusted harness header or a bearer credential.
 //
-// GET /ws/doc/{room} is available when the document service provides a WebSocket handler. It
-// resolves its caller as every route does: the credential the upgrade presents in its
-// Authorization header, else the browser’s sign-in cookie or, with IAP, the assertion on the
-// upgrade. That credential must act for a person: a read-only token joins its room read-only, and
-// a token that carries a cut, a results token or an approve-only token is refused. A room of a
-// document of a project the credential cannot read answers 404 as a room no document has. During
-// the connection each heartbeat checks the same credential again, and the socket closes once it no
-// longer resolves, its scopes changed, or it can no longer read the project.
+// GET /ws/doc/{room} resolves a nonblank Authorization header without falling back to a
+// sign-in. An eligible personal bearer keeps its own scopes and a read-only bearer joins
+// read-only. An eligible broker-issued DPoP token joins read-only for the life of the socket.
+// With no presented header the socket uses the sign-in cookie or, with IAP, the upgrade's
+// assertion. An inaccessible project answers like a nonexistent document. The heartbeat
+// rechecks the credential that opened the socket and its access to the document's project.
 //
 // # Live socket: subscriptions and close codes
 //

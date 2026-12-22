@@ -92,8 +92,7 @@ const apiTestParallelism = 8
 // testnats.Main, which removes the NATS server the CI verification tests share; each merge-window
 // harness's origin is a copy of the one built for the binary (mergewindowtest.Run). The contract
 // rows' broker databases are each a test's own (brokerstoretest.URL), dropped in that test's
-// cleanup, so no broker harness wraps the run. Once the tests end it removes the counted test
-// binary that the walks of the list of terms share (removeCountedWalkBuild), fails the run where a
+// cleanup, so no broker harness wraps the run. When the tests finish, the census fails the run where a
 // route the table does not declare WritesContent wrote caller content in it
 // (undeclaredContentWrites): every request of the run is a valid request to its route, and the
 // recorder counts them all. That judgement is only as good as the recorder's count, so where
@@ -499,8 +498,9 @@ type testServerOptions struct {
 	// project repositories read.
 	projectRepositoryReaders []ServiceSubject
 	exclusionRosterReaders   map[string]string
-	// parentStatusRule turns DISPATCH_PARENT_STATUS_RULE on for the server (Deps.ParentStatusRule).
-	parentStatusRule bool
+	// parentStatusRuleProjects is DISPATCH_PARENT_STATUS_RULE_PROJECTS: the projects the parent
+	// status rule holds in.
+	parentStatusRuleProjects []string
 	// listenerRosterUncached is Deps.ListenerRosterUncached: every read of the listener's session
 	// list asks the listener and stores no copy, as the browser suite's server runs
 	// (DISPATCH_TEST_ROSTER_UNCACHED=1, e2e/run-server.sh). False is the deployment's stored copy.
@@ -790,7 +790,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		ProjectRepositoryReaders: options.projectRepositoryReaders,
 		ExclusionRosterReaders:   options.exclusionRosterReaders,
 		SearchHedgeAfter:         options.searchHedgeAfter,
-		ParentStatusRule:         ParentStatusRule{on: options.parentStatusRule},
+		ParentStatusRule:         ParentStatusRule{projects: slices.Sorted(slices.Values(options.parentStatusRuleProjects))},
 		ListenerRosterUncached:   options.listenerRosterUncached,
 		MergeWindowQueueCaps:     options.mergeWindowQueueCaps,
 		Clock:                    options.clock,
@@ -973,7 +973,10 @@ func waitBackgroundOf(t testing.TB, served *server) {
 // lifetime is context.Background(): a related-item check it runs starts a statistics refresh and
 // may retry its record on that lifetime, which nothing here cancels.
 func directServer(deps Deps) *server {
-	return &server{deps: deps, lifetime: context.Background()}
+	served := &server{deps: deps, lifetime: context.Background()}
+	// The one broker-token check of both sockets' heartbeats, as register sets it.
+	served.brokerTokenHeartbeat = served.brokerTokenStillLive
+	return served
 }
 
 // awaitArmedAt waits until a timer for at is pending on fake, the server's clock, and fails naming
@@ -3226,4 +3229,11 @@ func quietServersOn(name string) []*quietServer {
 	quietServers.Lock()
 	defer quietServers.Unlock()
 	return slices.Clone(quietServers.byDatabase[name])
+}
+
+func listedForTest(enabled bool, projects ...string) []string {
+	if !enabled {
+		return nil
+	}
+	return projects
 }

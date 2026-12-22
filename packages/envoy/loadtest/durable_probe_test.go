@@ -2,11 +2,15 @@ package main
 
 import (
 	"context"
+	"os"
 	"reflect"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -64,7 +68,20 @@ func TestTheDurableProbeStampsEachMarkerAtItsRowsCommit(t *testing.T) {
 // requires its Postgres tests (LOADTEST_PG_TESTS=required, loadtest_postgres_test). Control: read
 // the doc_updates row's own xmin in durableProbeQuery, and marker 2's store wait reads about 200 ms.
 func TestTheDurableProbeReadsTheRowsCommitFromPostgres(t *testing.T) {
-	pool, dsn := loopTestDBAt(t)
+	admin := os.Getenv("LEGION_TEST_PG_DSN")
+	required := os.Getenv("LOADTEST_PG_TESTS") == "required"
+	if admin == "" {
+		if required {
+			t.Fatal("LEGION_TEST_PG_DSN is empty in the required Postgres target")
+		}
+		t.Skip("LEGION_TEST_PG_DSN is not set")
+	}
+	dsn := testdb.DatabaseOn(t, admin, "", "loadtest_durable")
+	pool, err := pgxpool.New(testwait.Context(t), dsn)
+	if err != nil {
+		t.Fatal("open the durable probe test database")
+	}
+	t.Cleanup(pool.Close)
 	ctx := testwait.Context(t)
 	exec := func(sql string, args ...any) {
 		t.Helper()
@@ -95,7 +112,7 @@ func TestTheDurableProbeReadsTheRowsCommitFromPostgres(t *testing.T) {
 	}
 	if commitTimes != "on" {
 		refused("track_commit_timestamp")
-		if loopTestPGRequired() {
+		if required {
 			t.Fatalf("track_commit_timestamp is %s on this server, and LOADTEST_PG_TESTS=required: the store-wait cases need it on", commitTimes)
 		}
 		t.Skipf("track_commit_timestamp is %s on this server: only the probe's refusal ran, and the store-wait cases need it on", commitTimes)

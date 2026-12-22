@@ -137,6 +137,54 @@ func (s *server) missingDocumentAnswer(route apiRoute, of projectPath) http.Hand
 	}
 }
 
+// documentSocket is the document service as the document socket's chain hands it a socket
+// (documentSocketHandler): ServeHTTP, which takes the caller the chain decided
+// (docs.WithSocketCaller), and the refusal of a room whose project that caller does not read.
+type documentSocket interface {
+	ServeHTTP(http.ResponseWriter, *http.Request)
+	RefuseHiddenDocument(http.ResponseWriter)
+}
+
+// seenDocumentSocket checks the caller's project access before handing it to the document
+// service, and starts heartbeat checks only after that access decision is recorded.
+func (s *server) seenDocumentSocket(socket documentSocket) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		reader, judged := r.Context().Value(documentSocketReaderKey{}).(model.Actor)
+		if !judged {
+			writeError(w, r, apicode.DocSocketCredentialRefused, docSocketCredentialRefusal)
+			return
+		}
+		if canonicalUUID(r.PathValue("room")) && !s.roomReadBy(r, reader) {
+			socket.RefuseHiddenDocument(w)
+			return
+		}
+		if record, held := r.Context().Value(socketAdmissionKey{}).(*socketAdmissionRecord); held {
+			record.admitted = admissionOf(pageCaller{caller: reader})
+			close(record.recorded)
+		}
+		socket.ServeHTTP(w, r)
+	}
+}
+
+// roomReadBy is whether reader, a document socket's credential as seenDocumentSocket reads it,
+// reads the project of the document r's room names (callerReads). A document of no project reads
+// to everyone. A read that fails is logged and answered no, so the socket stays shut.
+func (s *server) roomReadBy(r *http.Request, reader model.Actor) bool {
+	room := r.PathValue("room")
+	project, _, err := artifactProject(r.Context(), s.deps.Store.Pool, room)
+	if err == nil && project == "" {
+		return true
+	}
+	if err == nil {
+		var reads bool
+		if reads, err = s.callerReads(r.Context(), reader, project); err == nil {
+			return reads
+		}
+	}
+	s.log().Error("dispatch: read the project of a document socket's room", "room", room, "error", err)
+	return false
+}
+
 func canonicalUUID(value string) bool {
 	id, err := uuid.Parse(value)
 	return err == nil && id.String() == value

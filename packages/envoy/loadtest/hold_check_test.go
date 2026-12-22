@@ -1,6 +1,9 @@
 package main
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 // A store wait part's cell is p50 / p95 / p99 as the upper bound of the bucket each falls in, with
 // the count; a part past the last bound reads "> 10,000", and a part with nothing reads "-".
@@ -177,4 +180,24 @@ func TestTheHoldCheckJudgesEachLimitAndCallsAStarvedStepUnknown(t *testing.T) {
 			t.Errorf("%s %q = %q, want %q", c.row, c.column, got, c.want)
 		}
 	}
+}
+
+func cellOf(t *testing.T, text, step, column string) string {
+	t.Helper()
+	cells := func(first string) []string {
+		for line := range strings.SplitSeq(text, "\n") {
+			if strings.HasPrefix(line, "| "+first) {
+				return strings.Split(strings.TrimSuffix(strings.TrimPrefix(line, "| "), " |"), " | ")
+			}
+		}
+		return nil
+	}
+	row := cells(step)
+	for index, heading := range cells("") {
+		if heading == column && index < len(row) {
+			return row[index]
+		}
+	}
+	t.Fatalf("no %q cell in the row of %s:\n%s", column, step, text)
+	return ""
 }

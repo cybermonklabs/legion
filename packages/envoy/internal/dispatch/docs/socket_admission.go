@@ -249,7 +249,7 @@ func socketRoom(r *http.Request) string {
 // refused 503 before the upgrade. Each place is taken in the same step that checks the cap, so
 // sockets that open at once never pass it, and each is a count, so the check walks no rooms. The
 // socket holds both until it ends. The connection's place is the connection's count once
-// authorize registers it, and removeConnection, which forgets the browser as the socket closes,
+// authorize registers it, and removeConnection, which forgets the connection as the socket closes,
 // ends it; a socket that ends unregistered - its admission or its authorization refused, its room's
 // load failed or panicked - gives it back. The room's place the socket gives back however it ends,
 // and a room ygo loaded keeps a place of its own until it unloads (releaseUnloadedRoom).
@@ -370,7 +370,7 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// settlement its browser's departure ran (settleLastPeer) may have loaded a room of its own,
 	// which is retired if nothing has taken it up (retireSettlementRoom).
 	defer s.retireSettlementRoom(room)
-	connection := &connectionState{actor: caller.Actor, readOnly: caller.ReadOnly, issue: issue, admission: admission}
+	connection := &connectionState{caller: caller, issue: issue, admission: admission}
 	admission.earlierPage, admission.deletes = earlier, deletes
 	defer func() {
 		s.schemaAdmissions.remove(connection.admission)
@@ -454,28 +454,13 @@ func documentNotFound(w http.ResponseWriter) {
 	http.Error(w, "document not found", http.StatusNotFound)
 }
 
-// RefuseHiddenDocument answers a document socket's request for a document whose project the caller
-// does not read as ServeHTTP answers a room no document has: 404 with the same body and the same
-// process header (ProcessHeader), so the two cannot be told apart. The API calls it once its
-// admission's check of the document's project refuses the caller (api.admitDocumentSocket), before
-// the service reads anything of the room.
+// RefuseHiddenDocument gives an inaccessible room the same 404 and process header as a
+// nonexistent room, without serving the room.
 func (s *Service) RefuseHiddenDocument(w http.ResponseWriter) {
 	if s.hostname != "" {
 		w.Header().Set(ProcessHeader, s.hostname)
 	}
 	documentNotFound(w)
-}
-
-// RefuseSignIn answers a document socket's request whose sign-in did not resolve as ServeHTTP
-// answers one: 503 SIGNIN_UNAVAILABLE where the issuer could not be asked (identity.WriteError),
-// else 401, with the process header (ProcessHeader). The API calls it when its admission's read of
-// the sign-in fails (api.admitDocumentSocket), so the service never reads the sign-in a second time
-// and admits a socket the admission never judged.
-func (s *Service) RefuseSignIn(w http.ResponseWriter, err error) {
-	if s.hostname != "" {
-		w.Header().Set(ProcessHeader, s.hostname)
-	}
-	refuseSignIn(w, err)
 }
 
 func refuseSignIn(w http.ResponseWriter, err error) {
@@ -490,6 +475,14 @@ func refuseSignIn(w http.ResponseWriter, err error) {
 // all, the host name of the process serving it - the pod's name in production - so a check that
 // opens sockets through a load balancer can record which process each one reached (plan D10).
 const ProcessHeader = "X-Dispatch-Process"
+
+// ProcessName is the host name ServeHTTP writes in ProcessHeader on its answers, "" when it writes
+// none: the host would not say, or its name holds bytes a header cannot carry (New). The api
+// package writes the same name on the answers it gives a document socket's request before the
+// request reaches ServeHTTP, so one rule decides a name that cannot be used.
+func (s *Service) ProcessName() string {
+	return s.hostname
+}
 
 // processHeaderWriter puts its line, ProcessHeader's, on a websocket upgrade made through it. The
 // upgrader (gorilla/websocket, which ygo's ServeHTTP and refuseOutsideSchema both use) takes the
@@ -646,8 +639,9 @@ func (s *Service) offerPreload(room string, loaded *guardedLoadResult, rendered 
 // authorize is ygo's authorization of a document socket ServeHTTP admitted. The socket joins its
 // room read-only whatever its page may do (schemaFleet.admits): what it sends before the answer to
 // its token, which is its admission (authorizeSchemaVersion), is not applied to the room, and a
-// page that never sends a token stays read-only. It registers the browser as the caller ServeHTTP
-// resolved, and takes the issue read ServeHTTP made, so it resolves and reads neither again. The
+// page that never sends a token stays read-only. It registers the connection as the caller
+// ServeHTTP took (requestCaller) - a person, or the session a broker-issued token names - and
+// takes the issue read ServeHTTP made, so it resolves and reads neither again. The
 // connection is counted already: ServeHTTP took its place under the connection cap
 // (reserveConnection) before it loaded anything, so registering it counts nothing more, and no cap
 // refuses it here, where a refusal would reach the browser as ygo's 401, which says it is not
@@ -655,13 +649,13 @@ func (s *Service) offerPreload(room string, loaded *guardedLoadResult, rendered 
 // it closed:
 // ServeHTTP's hold on the state (holdForAdmission) is where a close made while the socket loaded
 // its document is recorded (setRoomIssueOpen), so such a socket is admitted read-only, as one
-// opened after the close is. A closed issue, a read-only caller (SocketCaller.ReadOnly), or a page
-// the live fleet does not admit, admits the socket read-only; a request no admission read the issue
-// for is refused, as is a socket to a failed room.
+// opened after the close is. A closed issue, a read-only caller, or a page the live fleet does not
+// admit opens read-only. A failed room or a request without an admission is refused.
 //
 // It decides the admission ServeHTTP put on the socket's context and records it with the service,
 // so a re-check can close the socket again (schemaAdmissions); the answer to the socket's token
-// is that same admission (authorizeSchemaVersion).
+// is that same admission (authorizeSchemaVersion), so a token message never makes writable the
+// socket of a caller that is no person.
 func (s *Service) authorize(r *http.Request) (websocket.ConnectionConfig, bool) {
 	connection, _ := r.Context().Value(connectionContextKey{}).(*connectionState)
 	if connection == nil {
@@ -673,6 +667,9 @@ func (s *Service) authorize(r *http.Request) (websocket.ConnectionConfig, bool) 
 		s.log().Warn("dispatch: refuse a document socket: read the live server processes", "room", room, "error", err)
 		return websocket.ConnectionConfig{}, false
 	}
+	query := r.URL.Query()
+	key := schemaAdmissionKey{room: room, token: query.Get("schema_version")}
+	page := schemaPageOf(query)
 	state := s.lockState(room)
 	if state.failed != nil {
 		s.unlockState(room, state)
@@ -680,21 +677,16 @@ func (s *Service) authorize(r *http.Request) (websocket.ConnectionConfig, bool) 
 	}
 	state.recordIssueLocked(connection.issue)
 	open := connection.issue.open && !state.closed
+	admission := connection.admission
+	writable := connection.caller.Actor.Kind == "user" && !connection.caller.ReadOnly && open && fleet.admits(page, admission.documentSince)
 	connection.room = room
 	connection.id = s.nextConnection.Add(1)
 	connection.added = true
-	s.registerConnectionLocked(state, connection.id, connection.actor)
+	s.registerConnectionLocked(state, connection.id, connection.caller.Actor, writable)
 	s.unlockState(room, state)
-	query := r.URL.Query()
-	admission := connection.admission
-	page := schemaPageOf(query)
-	s.schemaAdmissions.decide(admission, schemaAdmissionKey{room: room, token: query.Get("schema_version")}, page,
-		open && !connection.readOnly && fleet.admits(page, admission.documentSince))
-	// A socket that comes to a room instance that has failed is refused: the close of its room,
-	// which the failure started, would end this one with no close frame. The admission has been
-	// among the room's since ServeHTTP took it, so a failure after the read finds this socket among
-	// those its room's close waits for (awaitCloseFrames), and the socket is closed with 4412 as it
-	// joins (bindSocketLocked).
+	s.schemaAdmissions.decide(admission, key, page, writable)
+	// A failure that precedes this check refuses the upgrade. A later one finds the registered
+	// admission and closes the socket as it joins.
 	if s.liveInstance(room).deliveryFailure() != nil {
 		return websocket.ConnectionConfig{}, false
 	}
@@ -705,7 +697,19 @@ func (s *Service) authorize(r *http.Request) (websocket.ConnectionConfig, bool) 
 	if s.srv.GetDoc(room) != nil {
 		s.awarenessRelay.query(room)
 	}
-	return websocket.ConnectionConfig{ReadOnly: true}, true
+	return websocket.ConnectionConfig{ReadOnly: true, AwarenessWhileReadOnly: sharesPresenceReadOnly(connection)}, true
+}
+
+// sharesPresenceReadOnly is whether connection, read-only, still shares its presence and cursors
+// (awareness) with the room's other connections, as it already sees theirs: only when its caller is
+// no person, the session a broker-issued token names, whose connection is read-only for its whole
+// life. ygo drops a read-only peer's awareness unless its ConnectionConfig keeps it
+// (AwarenessWhileReadOnly), and awareness carries no document content, so sharing it opens no write
+// path: the peer's document updates are still dropped. A person's browser read-only for a closed
+// issue or a page the fleet does not admit keeps ygo's rule, as before. ygo takes the config of the
+// token answer in place of authorize's, so both set it (authorizeSchemaVersion).
+func sharesPresenceReadOnly(connection *connectionState) bool {
+	return connection != nil && connection.caller.Actor.Kind != "user"
 }
 
 // authorizeSchemaVersion is ygo's OnTokenAuthContext: the answer to the Hocuspocus token a
@@ -732,6 +736,7 @@ func (s *Service) authorize(r *http.Request) (websocket.ConnectionConfig, bool) 
 // all the same: the gate refuses every run of that instance (gateAppend, errRoomDroppedRefusal),
 // and the next admission refuses it (admitDeleteFence).
 func (s *Service) authorizeSchemaVersion(ctx context.Context, room, token string) (websocket.ConnectionConfig, error) {
+	connection, _ := ctx.Value(connectionContextKey{}).(*connectionState)
 	admission := socketAdmissionOf(ctx)
 	if admission == nil {
 		return websocket.ConnectionConfig{ReadOnly: true}, nil
@@ -743,5 +748,8 @@ func (s *Service) authorizeSchemaVersion(ctx context.Context, room, token string
 		admission.closeFor(cause)
 		return websocket.ConnectionConfig{ReadOnly: true}, nil
 	}
-	return websocket.ConnectionConfig{ReadOnly: !s.schemaAdmissions.writable(admission, room, token)}, nil
+	return websocket.ConnectionConfig{
+		ReadOnly:               !s.schemaAdmissions.writable(admission, room, token),
+		AwarenessWhileReadOnly: sharesPresenceReadOnly(connection),
+	}, nil
 }

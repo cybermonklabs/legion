@@ -27,6 +27,11 @@ func WithSocketCaller(ctx context.Context, caller SocketCaller) context.Context 
 	return context.WithValue(ctx, socketCallerKey{}, caller)
 }
 
+// PersonCaller is a document socket caller whose sign-in proved the person's login.
+func PersonCaller(login string) SocketCaller {
+	return SocketCaller{Actor: model.Actor{Kind: "user", ID: login, Proven: true}}
+}
+
 // resolveSocketCaller is the caller of the document socket r asks for: the one r's context names
 // (WithSocketCaller), else the person the identity service reads off r's sign-in cookie, and
 // nothing else. That person is Proven, as the API's cookie caller is, and may write as far as the
@@ -43,5 +48,5 @@ func (s *Service) resolveSocketCaller(r *http.Request) (SocketCaller, error) {
 		return SocketCaller{}, err
 	}
 	accesslog.Note(r.Context(), accesslog.KindUser, login)
-	return SocketCaller{Actor: model.Actor{Kind: "user", ID: login, Proven: true}}, nil
+	return PersonCaller(login), nil
 }

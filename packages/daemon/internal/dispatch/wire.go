@@ -430,3 +430,8 @@ type planWrite struct {
 	PlanWrite
 	Actor actor `json:"actor"`
 }
+
+type attestationWrite struct {
+	AttestationWrite
+	Actor actor `json:"actor"`
+}

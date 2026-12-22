@@ -179,9 +179,9 @@ export class ApiError extends Error {
    *  choice; the shape of each entry follows `code` (`ErrorCandidate`). Undefined for a refusal
    *  that listed nothing, which is almost all of them. */
   readonly candidates: readonly ErrorCandidate[] | undefined;
-  /** The issues a `409 PARENT_STATUS_CONFLICT` names: each one whose status the write would put
-   *  out of line with its parent's or its children's, with its status and whether it is the
-   *  parent or a child. Undefined for every other refusal. */
+  /** The issues a `409 PARENT_STATUS_CONFLICT` names: each one that holds the write, with its
+   *  status and its relation to the issue written - an open `child`, an open `descendant` below a
+   *  closed child, or a closed `parent`. Undefined for every other refusal. */
   readonly issues: readonly ParentStatusConflictIssue[] | undefined;
   /** What a refused `POST /api/v1/issues/{key}/status-change` changed before the refusal: the
    *  entry of each step that committed, in the order the steps ran. Empty when no step did, and
@@ -839,10 +839,10 @@ export function priorityPatchRequest(id: string, input: Body<"/api/v1/priorities
   return writeRequest("patch", "/api/v1/priorities/{id}", { id }, input);
 }
 
-/** `POST /api/v1/issues/{key}/status-change`: an issue's status with what happens to the issues
- *  under it or above it (`include_children`, `unlink_children`, `include_parent`), so that each
- *  parent's status stays in line with its children's. With `dry_run` it writes nothing and
- *  answers what the call would change, or the refusal the call would get. */
+/** `POST /api/v1/issues/{key}/status-change`: an issue's status with what happens to the open
+ *  issues under it (`include_children`, `unlink_children`), so that a closed issue has no open
+ *  issue below it. With `dry_run` it writes nothing and answers what the call would change, or the
+ *  refusal the call would get. */
 export function statusChangeRequest(
   key: string,
   input: Body<"/api/v1/issues/{key}/status-change", "post">
@@ -1208,6 +1208,25 @@ export function xhrUpload(
   };
 }
 
+/** Buffered fetch reads can otherwise drain entirely in one microtask checkpoint. */
+const BODY_BYTES_PER_TASK = 512 * 1024;
+
+function yieldBodyTask(page: Document | undefined): Promise<void> {
+  const { promise, resolve } = Promise.withResolvers<void>();
+  const timer = window.setTimeout(resume, 0);
+  function resume() {
+    window.clearTimeout(timer);
+    page?.removeEventListener("visibilitychange", onVisibility);
+    resolve();
+  }
+  function onVisibility() {
+    // The timer was posted while visible, but the browser can throttle it once hidden.
+    if (page?.visibilityState === "hidden") resume();
+  }
+  page?.addEventListener("visibilitychange", onVisibility);
+  return promise;
+}
+
 /** Watches body progress for `exchange`, and counts the body's decoded bytes for the read
  *  observation: `ended` is told them once the body has arrived, failed or been cancelled. With
  *  `quiet`, each pending pull owns the clock and releases it when it settles or is cancelled
@@ -1218,7 +1237,8 @@ function watchBody(
   response: Response,
   ended: (bytes: number) => void,
   arrived?: () => void,
-  quiet?: () => void
+  quiet?: () => void,
+  signal?: AbortSignal | null
 ): Response {
   const body = response.body;
   if (body === null || NULL_BODY_STATUSES.has(response.status)) {
@@ -1228,22 +1248,49 @@ function watchBody(
   const pieces = body.getReader();
   let cancelled = false;
   let bytes = 0;
+  let bytesThisTask = 0;
+  let remaining: Uint8Array | undefined;
   const watched = new ReadableStream<Uint8Array>(
     {
       async pull(toReader) {
-        if (quiet !== undefined) arrived?.();
         try {
-          const piece = await pieces.read();
-          if (cancelled) return;
-          if (piece.done) {
-            ended(bytes);
-            toReader.close();
-            return;
+          signal?.throwIfAborted();
+          const page = globalThis.document;
+          if (bytesThisTask >= BODY_BYTES_PER_TASK) {
+            if (page?.visibilityState !== "hidden") {
+              await yieldBodyTask(page);
+              if (cancelled) return;
+              signal?.throwIfAborted();
+            }
+            bytesThisTask = 0;
           }
-          bytes += piece.value.byteLength;
-          if (quiet === undefined) arrived?.();
-          toReader.enqueue(piece.value);
+          let value = remaining;
+          if (value === undefined) {
+            if (quiet !== undefined) arrived?.();
+            const piece = await pieces.read();
+            if (cancelled) return;
+            if (piece.done) {
+              ended(bytes);
+              toReader.close();
+              return;
+            }
+            value = piece.value;
+            bytes += value.byteLength;
+            if (quiet === undefined) arrived?.();
+          }
+          // Hidden tabs cannot paint input, and their zero-delay timers can wait minutes.
+          const canPaint = page?.visibilityState !== "hidden";
+          const room = canPaint ? BODY_BYTES_PER_TASK - bytesThisTask : Number.POSITIVE_INFINITY;
+          if (value.byteLength > room) {
+            remaining = value.subarray(room);
+            value = value.subarray(0, room);
+          } else {
+            remaining = undefined;
+          }
+          bytesThisTask = canPaint ? bytesThisTask + value.byteLength : 0;
+          toReader.enqueue(value);
         } catch (error) {
+          remaining = undefined;
           ended(bytes);
           throw error;
         } finally {
@@ -1252,6 +1299,7 @@ function watchBody(
       },
       cancel(reason) {
         cancelled = true;
+        remaining = undefined;
         ended(bytes);
         quiet?.();
         return pieces.cancel(reason);
@@ -1471,7 +1519,8 @@ export class DispatchApiClient {
         answer,
         (bytes) => endRead(observed, bytes),
         arrived,
-        answer.ok ? quiet : undefined
+        answer.ok ? quiet : undefined,
+        init.signal
       );
       if (!response.ok) throw await errorFrom(response);
       return response;
@@ -1652,13 +1701,14 @@ export class DispatchApiClient {
     pattern: P,
     params: PathParams<Op<P, "get">>,
     query: QueryParams<Op<P, "get">> | undefined,
-    press: NamedPress | undefined
+    press: NamedPress | undefined,
+    signal?: AbortSignal
   ): Promise<Json200<Op<P, "get">>> {
     const timing = timeInboxRead(pattern, press);
-    if (timing === undefined) return this.read(pattern, params, query);
+    if (timing === undefined) return this.read(pattern, params, query, { signal });
     return this.exchange(
       routeUrl(pattern, params, query),
-      {},
+      { signal },
       undefined,
       (response) => response.json() as Promise<Json200<Op<P, "get">>>,
       timing
@@ -2300,8 +2350,8 @@ export class DispatchApiClient {
     );
   }
 
-  getComment(id: string) {
-    return this.read("/api/v1/comments/{id}", { id });
+  getComment(id: string, press?: NamedPress, signal?: AbortSignal) {
+    return this.#inboxRead(DISPATCH_TIMING_GET_ROUTES.comment, { id }, undefined, press, signal);
   }
 
   resolveComment(id: string, bounds: WriteBounds) {

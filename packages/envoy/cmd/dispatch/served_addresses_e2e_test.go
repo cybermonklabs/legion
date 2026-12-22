@@ -44,6 +44,7 @@ import (
 	"testing"
 	"time"
 
+	gws "github.com/gorilla/websocket"
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/hosttool"
@@ -1041,18 +1042,37 @@ func TestServedAddressesLive(t *testing.T) {
 			return scope
 		}
 		const basic = "Basic eDp5"
-		served, former, formerWithBasic := scopeAt("b.example.test", ""), scopeAt("old.example.test", ""), scopeAt("old.example.test", basic)
+		served, former := scopeAt("b.example.test", ""), scopeAt("old.example.test", "")
 		t.Logf("(7) a document socket with the session cookie at Host b.example.test: %s", served)
 		t.Logf("(7) a document socket with the session cookie at Host old.example.test: %s", former)
-		t.Logf("(7) a document socket with the session cookie and Authorization: %s at Host old.example.test: %s", basic, formerWithBasic)
 		if served != "read-write" {
 			t.Fatalf("the document socket at the served address answered %q, want read-write: the control's dial does not reach the room", served)
 		}
 		if former == "read-write" {
 			t.Errorf("the document socket at the former address old.example.test was admitted read-write on the session cookie, so a page there writes as the person; want it refused or read-only")
 		}
-		if formerWithBasic == "read-write" {
-			t.Errorf("the document socket at the former address old.example.test, with Authorization: %s beside the session cookie, was admitted read-write on the cookie; want it refused or read-only", basic)
+		for _, row := range []struct{ host, want string }{
+			{"b.example.test", "401 UNAUTHORIZED"},
+			{"old.example.test", e2eOriginRefused},
+		} {
+			headers := http.Header{"Host": {row.host}, "Origin": {"https://" + row.host},
+				"Cookie": {session.Name + "=" + session.Value}, "Authorization": {basic}}
+			address := "ws" + strings.TrimPrefix(server.process.url("/ws/doc/"+document.Artifact.ID), "http")
+			conn, response, err := gws.DefaultDialer.DialContext(t.Context(), address, headers)
+			if conn != nil {
+				conn.Close()
+			}
+			if err == nil || response == nil {
+				t.Fatalf("the Basic upgrade at %s gave %v (%v), want %s", row.host, response, err, row.want)
+			}
+			body, err := io.ReadAll(response.Body)
+			response.Body.Close()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := e2eSummary(httpAnswer{status: response.StatusCode, header: response.Header, body: body}); got != row.want {
+				t.Errorf("Basic beside a cookie at %s answered %s, want %s", row.host, got, row.want)
+			}
 		}
 	})
 
