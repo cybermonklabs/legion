@@ -114,10 +114,10 @@ func TestSeedTextStoresTreeAndReturnsCanonicalMarkdown(t *testing.T) {
 	if err := ledger.Commit(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if canonical != "## Database\n\nUse SQLite\n" {
-		t.Fatalf("canonical = %q", canonical)
+	if canonical.Markdown != "## Database\n\nUse SQLite\n" {
+		t.Fatalf("canonical.Markdown = %q", canonical.Markdown)
 	}
-	if got, err := service.Text(context.Background(), artifactID); err != nil || got != canonical {
+	if got, err := service.Text(context.Background(), artifactID); err != nil || got != canonical.Markdown {
 		t.Fatalf("Text = %q (%v)", got, err)
 	}
 	loaded, err := service.persistence.Load(context.Background(), artifactID)
