@@ -568,7 +568,7 @@ func TestAJoinedAnswerOlderThanAnEntryStandsIsReadAgain(t *testing.T) {
 // cache's clock is IdentityCacheTTL past its start, and once it answers both requests read again.
 // That read takes the generation while the sign-in still stands and is held too; the sign-in then
 // ends on another process, and the clock moves IdentityCacheTTL past the second read's start
-// before it answers. Both requests are answered errStaleAnswer, not the person, and the generation
+// before it answers. Both requests are answered ErrStaleAnswer, not the person, and the generation
 // was read twice.
 //
 // Controls: join handing the second read's answer on whatever its age, or handing on the first
@@ -594,13 +594,56 @@ func TestTwoJoinedAnswersInARowOlderThanAnEntryStandsAreRefused(t *testing.T) {
 		fake.Advance(IdentityCacheTTL)
 		close(sessions.releases[1])
 		for n, answer := range answers {
-			if got := testwait.Receive(t, fmt.Sprintf("request %d's answer", n+1), answer); !errors.Is(got.err, errStaleAnswer) {
-				t.Fatalf("request %d, whose two reads each answered %s after they began, the second from before the sign-in ended, answered %q, %v, want errStaleAnswer",
+			if got := testwait.Receive(t, fmt.Sprintf("request %d's answer", n+1), answer); !errors.Is(got.err, ErrStaleAnswer) {
+				t.Fatalf("request %d, whose two reads each answered %s after they began, the second from before the sign-in ended, answered %q, %v, want ErrStaleAnswer",
 					n+1, IdentityCacheTTL, got.login, got.err)
 			}
 		}
 		if reads := sessions.reads.Load(); reads != 2 {
 			t.Fatalf("the generation was read %d times, want twice: the held read and the read again, and no third", reads)
+		}
+	})
+}
+
+// A joined lookup that answers a refusal hands it on whatever its age: a personal token's lookup
+// is held, the cache's clock moves IdentityCacheTTL past its start, and the lookup then answers
+// the token revoked. The caller gets the revoked token, from that one lookup, not ErrStaleAnswer
+// and not a lookup again: a refusal admits nobody, so its age keeps no one out.
+//
+// Control: JoinToken counting every answer as admitting (a nil admits) looks the token up again,
+// and the row fails at its count of lookups.
+func TestALateRefusalOfAJoinedTokenLookupIsHandedOn(t *testing.T) {
+	type tokenAnswer struct {
+		token KeptToken
+		found bool
+		err   error
+	}
+	testwait.Bubble(t, func(t testing.TB) {
+		fake := clocktest.New(cacheStart)
+		cache := NewCache(fake)
+		entered, release := make(chan struct{}), make(chan struct{})
+		var lookups atomic.Int64
+		lookUp := func(context.Context, [sha256.Size]byte, Read) (KeptToken, bool, error) {
+			if lookups.Add(1) == 1 {
+				close(entered)
+				<-release
+			}
+			return KeptToken{ID: "a-revoked-token", Revoked: true}, true, nil
+		}
+		answer := make(chan tokenAnswer, 1)
+		go func() {
+			token, found, err := cache.JoinToken(context.Background(), sha256.Sum256([]byte("a revoked token")), lookUp)
+			answer <- tokenAnswer{token: token, found: found, err: err}
+		}()
+		testwait.Receive(t, "the token's lookup to start", entered)
+		fake.Advance(IdentityCacheTTL)
+		close(release)
+		got := testwait.Receive(t, "the caller's answer", answer)
+		if got.err != nil || !got.found || !got.token.Revoked {
+			t.Fatalf("a lookup that answered the token revoked %s after it began answered %+v, %t, %v, want the revoked token", IdentityCacheTTL, got.token, got.found, got.err)
+		}
+		if n := lookups.Load(); n != 1 {
+			t.Fatalf("the token was looked up %d times, want once: a late refusal is handed on, not read again", n)
 		}
 	})
 }

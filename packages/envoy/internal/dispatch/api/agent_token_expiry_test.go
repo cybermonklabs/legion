@@ -586,8 +586,8 @@ func TestATokenFromItsExpiryOnGets401TokenExpired(t *testing.T) {
 //
 // Control: personalTokenActor reading Expired alone answers both requests 200.
 func TestARequestJoinedToALookupPastTheTokensExpiryIsRefused(t *testing.T) {
-	// Not parallel: it counts the goroutines waiting in identity.Cache.join, which would count
-	// every parallel test's too.
+	// Not parallel: it counts the requests waiting on a token's flight in the whole process
+	// (requestsWaitingOnATokenFlight), which would count every parallel test's too.
 	_, database := newTestHandlerWithStore(t)
 	at := databaseNow(t, database.Pool).Add(time.Minute)
 	fake := clocktest.New(time.Now())
@@ -619,7 +619,7 @@ func TestARequestJoinedToALookupPastTheTokensExpiryIsRefused(t *testing.T) {
 	})
 	fake.Advance(left + time.Second)
 	answers = append(answers, whoami())
-	waitUntil(t, "the second request to join the first one's lookup", func() bool { return goroutinesIn("identity.(*Cache).join(") == 2 })
+	waitUntil(t, "both requests to wait on the first one's lookup", func() bool { return requestsWaitingOnATokenFlight() == 2 })
 	if err := lock.Rollback(context.Background()); err != nil {
 		t.Fatalf("let the row lock go: %v", err)
 	}
@@ -631,8 +631,11 @@ func TestARequestJoinedToALookupPastTheTokensExpiryIsRefused(t *testing.T) {
 	}
 }
 
-// goroutinesIn counts the goroutines whose stack holds frame.
-func goroutinesIn(frame string) int {
+// requestsWaitingOnATokenFlight counts the goroutines of the process that wait in a select under a
+// request's personal-token lookup (personalTokenActor, through identity.Cache.JoinToken). The one
+// select on that path is the request's wait on the flight it opened or joined
+// (identity.Cache.joinOnce); the flight's read runs on a goroutine of its own, under no request.
+func requestsWaitingOnATokenFlight() int {
 	stacks := make([]byte, 1<<20)
 	for {
 		n := runtime.Stack(stacks, true)
@@ -642,13 +645,15 @@ func goroutinesIn(frame string) int {
 		}
 		stacks = make([]byte, 2*len(stacks))
 	}
-	count := 0
-	for _, stack := range strings.Split(string(stacks), "\n\n") {
-		if strings.Contains(stack, frame) {
-			count++
+	waiting := 0
+	for stack := range strings.SplitSeq(string(stacks), "\n\n") {
+		header, _, _ := strings.Cut(stack, "\n")
+		if strings.Contains(header, "[select") && strings.Contains(stack, "identity.(*Cache).joinOnce(") &&
+			strings.Contains(stack, "api.(*server).personalTokenActor(") {
+			waiting++
 		}
 	}
-	return count
+	return waiting
 }
 
 // A change of a token's scopes keeps its expiry: the scope patch of each version, of a token

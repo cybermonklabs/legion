@@ -478,11 +478,12 @@ const defaultCredentialCheck = time.Second
 // the socket closes within nine seconds of the revocation, which leaves a second of the ten for
 // the close to reach the page. An entry, a statement and the broker's answer come well inside it;
 // what does not is a pool or a lock holding the database back, or a sign-in's check that renews
-// its person's membership with the sign-in issuer, which it does at most once an hour per person
-// (identity.MembershipMaxAge) and which may take up to that refresh's own bound
-// (identity.Membership.Confirm). Such a check closes the socket for a reopen rather than keep it
-// open on a membership not yet judged again, and the reopened upgrade waits for the same refresh
-// under its own request's time.
+// its person's membership with the sign-in issuer, which a process does for a person at most once
+// an hour after a renewal that succeeded (identity.MembershipMaxAge) and which may take up to that
+// refresh's own bound (identity.Membership.Confirm). Such a check closes the socket for a reopen
+// rather than keep it open on a membership not yet judged again. The reopened upgrade waits for
+// the same refresh, which Membership.Confirm shares per person, under its own request's time: no
+// check of a socket starts before its upgrade has resolved its caller (whileCallerResolves).
 const defaultSocketCheckBound = 3 * time.Second
 
 // DepsInput contains raw boot values used to construct API dependencies.
@@ -1617,11 +1618,33 @@ const liveSocketPattern = accesslog.LiveSocketRoute
 // A broker-issued token's socket carries the end of the verifier's kept answer on its context
 // (trackBrokerSocketKept, outside whileCallerResolves so the check's copy shares it), seeded once
 // the upgrade is verified (seedBrokerSocketKept), which bounds each check's wait for the broker.
+// Every live socket's first check waits for the upgrade's own resolution of its caller
+// (awaitLiveUpgrade, serveLiveSocket), so no check joins and cancels the read the upgrade waits on.
 func (s *server) liveSocketHandler(serve http.HandlerFunc) http.Handler {
 	admitted := s.seedBrokerSocketKept(s.refuseLimitedToken(liveSocketRoute, apiRoute{},
 		trackTransactions(s.refuseUnstorableParameters(liveSocketPattern, serve))))
-	return accesslog.HandlerOn(liveSocketPattern, s.trackBrokerSocketKept(s.whileCallerResolves(
-		s.callerStillResolves, nil, s.timeAuth(s.decideBrokerToken(admitted)))), s.clock(), s.deps.Logger)
+	return accesslog.HandlerOn(liveSocketPattern, s.trackBrokerSocketKept(awaitLiveUpgrade(s.whileCallerResolves(
+		s.callerStillResolves, nil, s.timeAuth(s.decideBrokerToken(admitted))))), s.clock(), s.deps.Logger)
+}
+
+// liveUpgradeResolvedKey carries, on a live socket's request, the channel serveLiveSocket closes
+// once the upgrade's own resolution of its caller has returned (liveUpgradeResolved).
+// whileCallerResolves arms the socket's first check only once it has closed.
+type liveUpgradeResolvedKey struct{}
+
+// awaitLiveUpgrade puts a fresh liveUpgradeResolvedKey channel on each live socket's request,
+// outside whileCallerResolves, so the checks' copy of the request carries it.
+func awaitLiveUpgrade(handler http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		handler(w, r.WithContext(context.WithValue(r.Context(), liveUpgradeResolvedKey{}, make(chan struct{}))))
+	}
+}
+
+// liveUpgradeResolved closes the liveUpgradeResolvedKey channel r carries, where it carries one.
+func liveUpgradeResolved(r *http.Request) {
+	if resolved, ok := r.Context().Value(liveUpgradeResolvedKey{}).(chan struct{}); ok {
+		close(resolved)
+	}
 }
 
 // trackTransactions marks the request's context for the pool's nested-acquire check
@@ -1694,7 +1717,8 @@ func TagGitHubCalls(kind string, handler http.HandlerFunc) http.HandlerFunc {
 // closes the socket for a reopen (errCheckPastBound), whatever it waits on: a joined identity
 // read, an identity issuer, the broker, the pool. The bound is on the real clock, not the
 // server's, as the identity cache's own read bound is, so a test that moves a fake for the checks
-// fires no bound (defaultSocketCheckBound says why three seconds).
+// fires no bound (defaultSocketCheckBound says why three seconds). A check whose identity reads
+// both answered too late to hand on (identity.ErrStaleAnswer) closes the socket for a reopen too.
 //
 // From the cancel on, whatever its cause - the refusal's, which has none, or the expiry's below - a
 // document socket carries no room update, only the remaining payload of a frame already admitted
@@ -1731,13 +1755,20 @@ func TagGitHubCalls(kind string, handler http.HandlerFunc) http.HandlerFunc {
 // the upgrade the check was there to keep. The upgrade, a reopened one included, is admitted or
 // refused by its own verification alone, which waits for the broker as long as the
 // introspection's own bound allows (ciphertoken's introspectTimeout).
+//
+// For the same reason a live socket's first check, whatever its credential, is armed only once
+// the upgrade's own resolution of its caller has returned (liveUpgradeResolvedKey), CredentialCheck
+// after it: a check armed at the request's arrival would join the identity read the upgrade waits
+// on, a sign-in's membership renewal or a wait for the pool, and past socketCheckBound cancel the
+// upgrade it was there to keep. The document socket's checks start inside its credential rule,
+// once its caller is resolved.
 func (s *server) whileCallerResolves(stillResolves, readsRoom func(*http.Request) error, handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		ctx, closeConnection := context.WithCancelCause(r.Context())
 		defer closeConnection(nil)
 		check := r.WithContext(poolguard.ForConcurrentWorker(accesslog.Detached(ctx)))
 		closeFor := func(err error) {
-			if errors.Is(err, identity.ErrCredentialExpired) || errors.Is(err, errCheckPastBound) {
+			if errors.Is(err, identity.ErrCredentialExpired) || errors.Is(err, errCheckPastBound) || errors.Is(err, identity.ErrStaleAnswer) {
 				closeConnection(errCredentialExpired)
 			} else {
 				closeConnection(nil)
@@ -1747,6 +1778,13 @@ func (s *server) whileCallerResolves(stillResolves, readsRoom func(*http.Request
 			// The check runs on the server's clock, so a test that drives a fake decides when
 			// the caller is resolved again rather than shortening the interval.
 			kept, _ := check.Context().Value(brokerSocketKeptKey{}).(*brokerSocketKept)
+			if resolved, ok := check.Context().Value(liveUpgradeResolvedKey{}).(chan struct{}); ok {
+				select {
+				case <-ctx.Done():
+					return
+				case <-resolved:
+				}
+			}
 			var next time.Time
 			if kept != nil {
 				select {
