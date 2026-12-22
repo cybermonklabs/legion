@@ -3,16 +3,50 @@ package main
 import (
 	"context"
 	"errors"
+	"flag"
 	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"io"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 )
+
+// queryCmd prints to out the SQL the Go file -source holds: the first Query call's of function
+// -func, or constant -const's value, so a preflight EXPLAINs the code's own query by name.
+func queryCmd(args []string, out io.Writer) error {
+	fs := flag.NewFlagSet("query", flag.ContinueOnError)
+	source := fs.String("source", "", "the Go file")
+	fn := fs.String("func", "", "the function whose first Query call's SQL to print")
+	name := fs.String("const", "", "the string constant whose value to print")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	var query string
+	switch {
+	case *source == "" || (*fn == "") == (*name == ""):
+		return errors.New("query needs -source and one of -func or -const")
+	case *fn != "":
+		var err error
+		if query, err = queryIn(*source, *fn, ""); err != nil {
+			return err
+		}
+	default:
+		file, err := parser.ParseFile(token.NewFileSet(), *source, nil, 0)
+		if err != nil {
+			return err
+		}
+		if query = stringValue(file, ast.NewIdent(*name)); query == "" {
+			return fmt.Errorf("%s holds no string constant %s", *source, *name)
+		}
+	}
+	_, err := fmt.Fprintln(out, query)
+	return err
+}
 
 // stepQuery is the repair step's query of its due needs, read from the source of RepairStep's
 // dueNeeds (internal/dispatch/cievents/repair.go) at path, so the sampler and EXPLAIN run the

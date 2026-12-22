@@ -36,7 +36,7 @@ func main() {
 
 func run(ctx context.Context, args []string) error {
 	if len(args) == 0 {
-		return errors.New("usage: ci-repair-sim keygen|run|seed|explain|report [flags]")
+		return errors.New("usage: ci-repair-sim keygen|run|seed|explain|query|report [flags]")
 	}
 	switch args[0] {
 	case "keygen":
@@ -47,10 +47,12 @@ func run(ctx context.Context, args []string) error {
 		return seedCmd(ctx, args[1:])
 	case "explain":
 		return explainCmd(ctx, args[1:])
+	case "query":
+		return queryCmd(args[1:], os.Stdout)
 	case "report":
 		return reportCmd(args[1:])
 	}
-	return fmt.Errorf("unknown command %q: want keygen, run, seed, explain or report", args[0])
+	return fmt.Errorf("unknown command %q: want keygen, run, seed, explain, query or report", args[0])
 }
 
 // keygen writes a new 2048-bit RSA key in PKCS1 PEM to -out, as GitHub's "Generate a private key"
