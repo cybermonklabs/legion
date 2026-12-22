@@ -18,8 +18,8 @@ import (
 // ephemeral disk is the pod's own, which went with that pod, and a kept volume goes with its
 // Sandbox here, so there is no disk to hand over and the child's next launch creates a Sandbox of
 // its own (ensureSandbox). The tree's cleanup reservation calls it (store.CleanupReservedTree)
-// once every stored claim of the tree has retired, or runs nothing and belongs to an issue that
-// moved, so no launch creates a Sandbox of the tree meanwhile. The API's own listing by the
+// once no stored claim of the tree runs or is launching (store's pendingTreeClaims), so no launch
+// creates a Sandbox of the tree meanwhile. The API's own listing by the
 // tree's label is the census: each Sandbox it names is deleted, in any order, and awaited, and the
 // listing is read again until none is left. Each delete is fenced to the listed object's UID and
 // resourceVersion, and one the object changed since — the precondition the API refuses with 409,

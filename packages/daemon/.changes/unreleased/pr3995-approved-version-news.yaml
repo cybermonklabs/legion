@@ -25,8 +25,7 @@ body: |-
   a provider error in that turn still sends the phase task again. A task with news alone is not the
   phase's task either: a worker that holds only a news task is still given its phase task when it
   comes back ready, when its held phase is retried, and by the repair of a silent worker. A start
-  queued for news alone is not counted as the phase's start, and it does not keep an idle pod from
-  its release. A start of a phase entry carries the news its role is owed, so the task of an entry
+  queued for news alone is not counted as the phase's start. A start of a phase entry carries the news its role is owed, so the task of an entry
   takes the place of a news task that no turn has taken yet: the worker gets its entry's work and
   the news in one task, and its entry does not wait behind the news. A start with no entry still
   waits behind the news task. A root's architect holds a phases row of its entries, so it gets a
@@ -70,9 +69,8 @@ body: |-
   could not be read and why, never that no version was approved before, and the next reconcile
   reads the history again. While that reconcile is queued, no new task tells the old failure. A
   task that already tells it keeps it until the worker takes the task, and tells the version the
-  history gives once that read is recorded. A merger's start waits until those reads are recorded,
-  and so does the wake of a released merger for the message that its pull request left the merge
-  queue. At the gate's opening, a holder owed news gets the opening as the first sentence of that
+  history gives once that read is recorded. A merger's start waits until those reads are recorded.
+  At the gate's opening, a holder owed news gets the opening as the first sentence of that
   task's news, and every other holder gets the opened message, which now says, where the record
   shows it, that nothing its issue holds changed. Migration `20261119203047_design_news` adds the
   tables `design_news_told` (with its columns `opening_seq` and `unreached`), `design_changes` and

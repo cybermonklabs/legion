@@ -34,7 +34,7 @@ func TestASuperviseClaimIsAClaimOfItsOwnIssue(t *testing.T) {
 		{name: "a start naming a claim of its own issue", key: "LEGION-208", row: row("start", tok("LEGION-208", "implementer-2")), ok: true},
 		{name: "a start naming a claim of another issue", key: "LEGION-208", row: row("start", tok("LEGION-999", "implementer-2"))},
 		{name: "an issue close naming a claim of its own issue", key: "LEGION-208", row: row("issue_close", tok("LEGION-208", "implementer-2")), ok: true},
-		{name: "a suspend naming a claim of another issue", key: "LEGION-208", row: row("suspend", tok("LEGION-999", "implementer-2"))},
+		{name: "a suspend naming a claim of another issue", key: "LEGION-208", row: row("end_session", tok("LEGION-999", "implementer-2"))},
 		{name: "a project-keyed pause_stop naming a claim of its payload's issue", key: "LEGION", row: pauseStop("INFRA-5", tok("INFRA-5", "implementer-2")), ok: true},
 		{name: "a project-keyed pause_stop naming a claim of another issue", key: "LEGION", row: pauseStop("INFRA-5", tok("INFRA-6", "implementer-2"))},
 	} {

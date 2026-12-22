@@ -180,9 +180,8 @@ func drainOf(budget time.Duration) time.Duration {
 // drain (endDrain: the routes' decisions and the worker stream), then waits until every decision
 // in flight has returned and every send already out has its outcome handled, so nothing writes to
 // the store once it closes. It also waits for the clean stops of session registrations, which the
-// halt does not end (sessionStopsInFlight says which it waits for and what becomes of the rest):
-// an idle release decided on serve's context can return just before the halt with its stop in
-// flight, and a released claim is the one a wake acts on (sessionStop.send). A runtime that queues
+// halt does not end (sessionStopsInFlight says which it waits for and what becomes of the rest).
+// A runtime that queues
 // memory kill reports is joined too, including each pending report's loss warning, whether or not
 // Observe began before boot failed. Last it waits for the writer's records of open fleet alert
 // lines, so the next boot reads them as open and writes none of them again. The panes and pods keep

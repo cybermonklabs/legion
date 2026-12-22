@@ -223,8 +223,8 @@ func TestABootResumesNoStoppedStepAndNoHeldParent(t *testing.T) {
 		}
 		r.holds(stopped, record.HoldTaskStopped)
 		r.holds(parent, record.HoldForChildren)
-		if tester := r.d.claim(r.tokenOf(stopped, claim.RoleTester)); tester.State != string(supervise.StateSuspended) || tester.SuspendedBy != string(supervise.SuspendedByDaemon) {
-			t.Fatalf("after the second boot %s's tester is %s by %q, want suspended by the daemon", stopped, tester.State, tester.SuspendedBy)
+		if tester := r.d.claim(r.tokenOf(stopped, claim.RoleTester)); !claimHeldIn(tester, supervise.StateQueued, nil) {
+			t.Fatalf("after the second boot %s's tester is %s, want its session ended and the claim queued", stopped, tester.State)
 		}
 	})
 
@@ -270,7 +270,7 @@ func (r *ownerStepsRig) stopAtTesting() string {
 	var last api.OperatorClaim
 	testwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, "the step_stop of "+r.key+"'s tester", func() bool {
 		last = r.d.claim(tester.token)
-		return last.State == string(supervise.StateSuspended) && last.SuspendedBy == string(supervise.SuspendedByDaemon)
+		return claimHeldIn(last, supervise.StateQueued, nil)
 	})
 	r.holds(r.key, record.HoldTaskStopped)
 	delete(r.claims, tester.token)
@@ -416,9 +416,8 @@ func TestAStoppedPlanRestartCarriesTheDefectItRepairs(t *testing.T) {
 					suspended := func(worker *stepClaimant) {
 						t.Helper()
 						worker.endTurn()
-						testwait.Eventually(t, "the stopped "+string(worker.role)+" to be suspended by the daemon", func() bool {
-							got := r.d.claim(worker.token)
-							return got.State == string(supervise.StateSuspended) && got.SuspendedBy == string(supervise.SuspendedByDaemon)
+						testwait.Eventually(t, "the stopped "+string(worker.role)+" to have its session ended", func() bool {
+							return claimHeldIn(r.d.claim(worker.token), supervise.StateQueued, nil)
 						})
 						r.holds(r.key, record.HoldTaskStopped)
 					}

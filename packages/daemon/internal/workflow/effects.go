@@ -117,8 +117,7 @@ func ReportExplainsQuiet(background bool, nextReminder time.Time, now time.Time)
 // while its issue is one the daemon records as waiting on another issue: the issue gave its
 // admission slot back for a Dispatch blocker that is not done, or for an open child its own first
 // phase waits for (record.Issue.ReleasedForWaitAt, admit's releaseSlotsForWaits). It is used in
-// place of `worker_silence_minutes` by the silence rule (SilentPhaseWorker) and in place of
-// `backstop_minutes` by the idle backstop (podBackstopDue, internal/daemon's fireDueBackstops).
+// place of `worker_silence_minutes` by the silence rule (SilentPhaseWorker).
 //
 // It is 24 hours because that is the longest wait dispatch://INFRA-2040 lets a worker declare,
 // so a quiet by the worker's own word and a quiet by the daemon's record both leave a worker
@@ -154,14 +153,10 @@ func SilenceBound(issue record.Issue, configured time.Duration) time.Duration {
 // issue is silent to each of them only past WaitSilenceBound.
 //
 // Terms the code does not show:
-//   - a suspension held for the agent's turn is not a term: no record carries it
-//     (supervise.Claim.SuspensionHeld), and the outbox refuses the start while it holds.
 //   - a finished phase or an accepted completion is not a term: this reads no store, so its
 //     callers ask PhaseWorkerOwedTurn as well.
-func SilentPhaseWorker(issue, root record.Issue, gate record.TreeGate, role claim.Role, current phase.Phase, run record.RoleRun,
-	bound time.Duration, now time.Time,
-) bool {
-	if !unpromptedPhaseWorker(issue, root, gate, role, current, run) {
+func SilentPhaseWorker(issue, root record.Issue, role claim.Role, current phase.Phase, run record.RoleRun, bound time.Duration, now time.Time) bool {
+	if !unpromptedPhaseWorker(issue, root, role, current, run) {
 		return false
 	}
 	c := run.Claim
@@ -172,25 +167,27 @@ func SilentPhaseWorker(issue, root record.Issue, gate record.TreeGate, role clai
 }
 
 // unpromptedPhaseWorker is the half of SilentPhaseWorker that is not about a moment: a live claim
-// of the worker of one of issue's steps that take work (OpenStepsOf), on an issue at work in a
-// tree that does not linger, up and between turns, in no update round, holding no task it still
-// works, with no acting stop and no queued start and recorded in root's tree. Ready and idle are
-// both a process waiting to be prompted; the role, not the state, tells a fault from health. The
-// last three terms are StartFor's, read the other way, so no claim a start of the daemon's is
-// already on its way to is named. Admission's repair of a role behind its entry (admit's
-// owedEntryRoles) can name the same claim when it is behind the entry its run names, and
-// both then send that entry's work (repairSilence, SendOwedEntry); whichever writes first leaves a
-// queued start the other's rule reads and passes over. BackgroundStalledWorker stands on it too,
-// so the two rules agree on which claim they are about. current is the phase of the selected
-// task's step, not issue.Phase, which can describe another task's work.
-func unpromptedPhaseWorker(issue, root record.Issue, gate record.TreeGate, role claim.Role, current phase.Phase, run record.RoleRun) bool {
+// of the worker of one of issue's open steps (readyStep: a running step that takes work,
+// OpenStepsOf), whatever phase the issue's record names, in a tree that does not linger, up and
+// between turns, in no update round, holding no task it still works, with no acting stop and no
+// queued start and recorded in root's tree. The open step is the key: a step stands open only
+// while its task runs there unheld (record.Issue.TakesWork), so an issue at admitted, waiting on
+// a person or its children, held, verifying or done has none. Ready and idle are both a process
+// waiting to be prompted; the role, not the state, tells a fault from health. The last three
+// terms are StartFor's, read the other way, so no claim a start of the daemon's is already on its
+// way to is named. Admission's repair of a role behind its entry (admit's owedEntryRoles) can
+// name the same claim when it is behind the entry its run names, and both then send that entry's
+// work (repairSilence, SendOwedEntry); whichever writes first leaves a queued start the other's
+// rule reads and passes over. BackgroundStalledWorker stands on it too, so the two rules agree on
+// which claim they are about. current is the phase of the selected task's step.
+func unpromptedPhaseWorker(issue, root record.Issue, role claim.Role, current phase.Phase, run record.RoleRun) bool {
 	if run.Claim == nil {
 		return false
 	}
 	if _, ok := readyStep(issue, role); !ok {
 		return false
 	}
-	if !record.AtWork(issue, gate) || root.Lingers() {
+	if root.Lingers() {
 		return false
 	}
 	c := run.Claim
@@ -270,33 +267,6 @@ func refused(code, message string) intake.Result {
 // member where it stood (record.TreeLingers), so the request changed nothing.
 func refusedLingering(issue record.Issue, request string) intake.Result {
 	return refused("TREE_LINGERING", fmt.Sprintf("the tree %s is lingering after it left the workflow, so %s of %s changed nothing", issue.Tree, request, issue.Key))
-}
-
-// suspend stops every claim role holds on issue, for reason, which each suspended claim logs: a
-// role can hold two claims (a second agent's numbered claim beside its own) — and each gets a
-// suspend row naming it (claimTargets, record.SuperviseRequest.Claim), which the executor reads to
-// suspend that claim (record.SuperviseRequest.ClaimOf). A role with no claim enqueues the role's
-// own suspend, which the executor finds no claim for and finishes.
-func (e *Engine) suspend(ctx context.Context, tx pgx.Tx, issue record.Issue, role claim.Role, reason string) error {
-	targets, err := e.claimTargets(ctx, tx, issue)
-	if err != nil {
-		return err
-	}
-	found := false
-	for _, target := range targets {
-		if target.role != role {
-			continue
-		}
-		found = true
-		if err := e.enqueue(ctx, tx, issue.Key, record.SuperviseRequest{Op: "suspend", Tree: issue.Tree, Role: role,
-			Claim: target.token, Generation: issue.Generation, Reason: reason}); err != nil {
-			return err
-		}
-	}
-	if found {
-		return nil
-	}
-	return e.enqueue(ctx, tx, issue.Key, record.SuperviseRequest{Op: "suspend", Tree: issue.Tree, Role: role, Generation: issue.Generation, Reason: reason})
 }
 
 // endSlotBinding clears the stored approval and the copy a later start in this fact would read.

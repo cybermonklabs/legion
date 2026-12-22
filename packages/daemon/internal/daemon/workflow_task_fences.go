@@ -26,9 +26,9 @@ import (
 // (record.ProductionCheck.Role) runs each look of the check — and a task written for the first is
 // not the work of the third; two tasks of one plan stand at two phases at once, each of its own
 // run. The run is compared too, against the issue's, because a re-admission can restart the
-// issue in the phase it stood in: an operator suspension keeps a claim's queued task (supervise's
-// settle), so without it the operator's resume would send the run that is over's task into the
-// new run, ahead of the new run's own. A task of no run (generation 0) is read at the issue's run.
+// issue in the phase it stood in: a suspension that keeps a claim's queued task (supervise's
+// settle) would, without it, send the run that is over's task into the new run at the claim's next
+// start, ahead of the new run's own. A task of no run (generation 0) is read at the issue's run.
 // A task that carries a phase entry (Delivery.Entry) is held to it as well: one of an entry below
 // the one its claim's run stands on now (record.Store.RunOfClaim, the run the claim runs or last ran
 // at the task's generation, as the outbox's start fence reads it, startEntry) is work a later entry
@@ -36,6 +36,11 @@ import (
 // the delivery. Such a task, and one that names a plan task (Delivery.PlanTask), is dropped too
 // where the claim ran no run at that generation, or that run is of another task or role than the
 // task names.
+// A task that names no plan task, as a release before deliveries named one queued it, is held to
+// the run it is provably of (unnamedTaskOf): the run its entry raised for its role where it keeps
+// an entry, else the one task whose steps its claim ran at the generation. A keyed agent's claim
+// that ran several tasks binds it to none, and it is dropped rather than sent to the task its
+// claim runs now: neither the issue's phase nor the role's newest run says whose work it was.
 //
 // A delivery of no phase holds here. Only the workflow names one, so an operator's delivery made
 // by hand through the API is not dropped for the step its issue stands at: the operator asked for
@@ -86,6 +91,14 @@ func (w *workflowRuntime) stepStands(ctx context.Context, c supervise.Claim, d s
 		if err != nil || !stands {
 			return err
 		}
+		if d.ID != "" && d.Phase != "" && d.PlanTask == "" {
+			task, bound, err := w.unnamedTaskOf(ctx, tx, c, d, generation)
+			if err != nil || !bound {
+				stands = false
+				return err
+			}
+			d.PlanTask = task
+		}
 		// A task of an entry its claim's run has left is dropped rather than sent, the rule the
 		// outbox's start fence judges a start of that entry by (entryHolds), under the same guard the
 		// fence reads it at (the outbox's start): only a task that carries an entry or a plan task and
@@ -118,37 +131,27 @@ func (w *workflowRuntime) stepStands(ctx context.Context, c supervise.Claim, d s
 	return stands, nil
 }
 
-// worksCurrentRun answers the supervisor's question of whether c still works its issue's current
-// run (supervisor.worksCurrentRun), which decides whether c's background work holds another claim's
-// adoption of the issue's working copy (supervisor.claimBackgroundWork), in one read-only
-// transaction. An architect does: it owns its issue in every phase, and its background work, a
-// subagent among it, may write in the issue's copy. Any other role does while it works an open
-// step of the issue's run (openStepRun, the rule a released worker's backstop reads too), except
-// its retro: a worker in its retro, beside the merge or after it, has handed off its work on the
-// copy, and the retro's task names no phase and adopts no copy (workflow's handRetroTask). Its open
-// retro run would otherwise keep its jobs holding the merger's task for as long as the retro
-// stands, up to its bound; its turns still hold through claimInTurn. The backstop keeps reading
-// the retro as owed work (getsBackstop), so this exception is made here and not in openStepRun. A
-// claim on an issue the daemon does not record does, as stepStands holds such a claim's task: the
-// workflow never made it.
-func (w *workflowRuntime) worksCurrentRun(ctx context.Context, c supervise.Claim) (bool, error) {
-	if c.Role == claim.RoleArchitect {
-		return true, nil
-	}
-	works := true
-	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		issue, err := w.records.Issue(ctx, tx, c.Issue)
-		if err != nil || issue == nil {
-			return err
+// unnamedTaskOf is the plan task a task d that names none is of, read in tx, and true: the task of
+// the run of c's claim whose start raised d's entry for d's role (c's where d names none) at
+// generation, where d keeps an entry and that run is stored (record.Store.RunOfEntry), else the
+// one task whose steps c's claim ran at generation (record.Store.TasksOfClaim). It is "" and false
+// where neither binds d: the claim ran the steps of several tasks, or of none.
+func (w *workflowRuntime) unnamedTaskOf(ctx context.Context, tx pgx.Tx, c supervise.Claim, d supervise.Delivery, generation uint64) (string, bool, error) {
+	if d.Entry > 0 {
+		role := d.Role
+		if role == "" {
+			role = c.Role
 		}
-		var at phase.Phase
-		_, at, works, err = openStepRun(ctx, w.records, tx, issue.Key, issue.Generation, c.Token)
-		works = works && at != phase.Retro
-		return err
-	}); err != nil {
-		return false, fmt.Errorf("read whether %s's %s works the issue's current run: %w", c.Issue, c.Role, err)
+		run, found, err := w.records.RunOfEntry(ctx, tx, c.Issue, generation, c.Token, role, d.Entry)
+		if err != nil || found {
+			return run.Ref.Task().String(), found, err
+		}
 	}
-	return works, nil
+	tasks, err := w.records.TasksOfClaim(ctx, tx, c.Issue, generation, c.Token)
+	if err != nil || len(tasks) != 1 {
+		return "", false, err
+	}
+	return tasks[0], true, nil
 }
 
 // reportedJoinedStartStands preserves a start that brings a reported joined worker back while its
@@ -201,7 +204,7 @@ func reportedJoinedStartStands(ctx context.Context, tx pgx.Tx, records record.St
 
 // stepStandsIn is the one rule of whether the step a task or a start of token's claim was queued
 // for, at phase at on run generation of issue, still stands, read in tx: the claim runs an open
-// run there whose task is neither held nor stopped (record.Store.StepStands). Its two judges are
+// run there whose task is not held (record.Store.StepStands). Its two judges are
 // the supervisor's, of a delivery and of a start under the machine's lock (workflowRuntime's
 // stepStands, supervise.Deps.StepStands), and the outbox's, of a start row before it acts
 // (outbox's supervise).
@@ -364,4 +367,60 @@ func (w *workflowRuntime) recordedIssue(ctx context.Context, key string) (*recor
 		return err
 	})
 	return issue, err
+}
+
+// worksCurrentRun answers the supervisor's question of whether c still works its issue's current
+// run (supervisor.worksCurrentRun), which decides whether c's background work holds another claim's
+// adoption of the issue's working copy (supervisor.claimBackgroundWork), in one read-only
+// transaction. An architect does: it owns its issue in every phase, and its background work, a
+// subagent among it, may write in the issue's copy. Any other role does while it works an open
+// step of the issue's run (openStepRun), except its retro: a worker in its retro, beside the merge
+// or after it, has handed off its work on the copy, and the retro's task names no phase and adopts
+// no copy (workflow's handRetroTask). Its open retro run would otherwise keep its jobs holding the
+// merger's task for as long as the retro stands, up to its bound; its turns still hold through
+// claimInTurn. A claim on an issue the daemon does not record does, as stepStands holds such a
+// claim's task: the workflow never made it.
+func (w *workflowRuntime) worksCurrentRun(ctx context.Context, c supervise.Claim) (bool, error) {
+	if c.Role == claim.RoleArchitect {
+		return true, nil
+	}
+	works := true
+	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		issue, err := w.records.Issue(ctx, tx, c.Issue)
+		if err != nil || issue == nil {
+			return err
+		}
+		var at phase.Phase
+		_, at, works, err = openStepRun(ctx, w.records, tx, issue.Key, issue.Generation, c.Token)
+		works = works && at != phase.Retro
+		return err
+	}); err != nil {
+		return false, fmt.Errorf("read whether %s's %s works the issue's current run: %w", c.Issue, c.Role, err)
+	}
+	return works, nil
+}
+
+// openStepRun is the run token's claim works at an open step of issue's run generation, and that
+// step's phase: the run the claim runs or last ran there (record.Store.RunOfClaim) is open and of
+// that run, its kind and role name a phase, and its step still stands at that phase
+// (record.Store.StepStands). works is false for a claim that works no such step: one whose step
+// has ended, one whose run is of an earlier run of the issue, and one that ran no step of it. It is
+// the one statement of that rule for the reader that asks whether a claim works its issue now:
+// the background hold of another claim's adoption of the issue's working copy
+// (workflowRuntime.worksCurrentRun).
+func openStepRun(ctx context.Context, records record.Store, tx pgx.Tx, issue string, generation uint64,
+	token claim.Token) (run record.Run, at phase.Phase, works bool, err error) {
+	run, found, err := records.RunOfClaim(ctx, tx, issue, generation, token)
+	if err != nil || !found || run.Mark != record.RunOpen || run.Ref.Generation() != generation {
+		return record.Run{}, "", false, err
+	}
+	at, known := run.Phase()
+	if !known {
+		return record.Run{}, "", false, nil
+	}
+	stands, err := records.StepStands(ctx, tx, issue, generation, token, at)
+	if err != nil || !stands {
+		return record.Run{}, "", false, err
+	}
+	return run, at, true, nil
 }

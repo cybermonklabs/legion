@@ -39,7 +39,7 @@ func TestEveryClaimWritesARowForEachStoredClaim(t *testing.T) {
 	for _, seed := range []struct {
 		token claim.Token
 		state string
-	}{{keyed, "idle"}, {fresh, "suspended"}} {
+	}{{keyed, "idle"}, {fresh, "queued"}} {
 		if _, err := pool.Exec(ctx, `insert into claims (token, project, tree, issue, role, generation, session, session_file,
 			state, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
 			values ($1, 'legion', $2, $3, 'tester', 1, '', '', $4, 0, 0, 0, 0)`, string(seed.token), issue.Tree, issue.Key, seed.state); err != nil {
@@ -112,7 +112,7 @@ func TestEveryClaimWritesARowForEachStoredClaim(t *testing.T) {
 		t.Fatalf("the close's rows carry and read back %+v, want %+v: the `claim` key only where the claim is not its role's own token", encoded, wantEncoded)
 	}
 	want = append([]everyClaimRow{{role: claim.RoleTester}}, others...)
-	if got := walk("suspend", keyed); !slices.Equal(got, want) {
+	if got := walk("end_session", keyed); !slices.Equal(got, want) {
 		t.Fatalf("the walk that leaves out the check's role wrote %+v, want %+v: the claim that role's close reaches left out, by name and by role", got, want)
 	}
 }

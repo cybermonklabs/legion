@@ -395,7 +395,12 @@ func (s *commandSwitch) Host(ctx context.Context, op string, request any, answer
 	// (outputOf), so neither a helper that will not stop nor a process of the pane user's
 	// holding its output open holds this call. The bound is set before the input closes, so
 	// it is in place before anything the helper does once told to stop.
+	// toldToStop is when the context's end told the helper to stop, in Unix nanoseconds, or zero:
+	// from then the read gives the helper an orderly stop's whole span, which finish does not give
+	// it a second time.
+	var toldToStop atomic.Int64
 	stopWatching := context.AfterFunc(ctx, func() {
+		toldToStop.Store(time.Now().UnixNano())
 		_ = answers.SetReadDeadline(time.Now().Add(grace + delay))
 		closeInput()
 	})
@@ -459,14 +464,22 @@ func (s *commandSwitch) Host(ctx context.Context, op string, request any, answer
 	// A helper whose request was written and whose every line was taken (answerErr == nil) exits
 	// on its own time, which a loaded machine can make longer than the stop's delay: this call
 	// waits for that exit until its context ends — the op's bound, or the caller's own end where
-	// that comes first — and finish then gives it the delay. Any other helper gets the delay alone.
+	// that comes first — and finish then gives it the wait below. Any other helper gets that wait
+	// alone.
 	if answerErr == nil {
 		select {
 		case <-exited:
 		case <-ctx.Done():
 		}
 	}
-	ended := s.finish(op, cmd, exited, reap, said, grace, delay)
+	// The wait for the helper's exit is the delay a child holding a pipe gets, and where the
+	// context's end told the helper to stop, no longer than what is left of the orderly stop's
+	// span from then: a read the helper held to its deadline has spent that span already.
+	wait := delay
+	if at := toldToStop.Load(); at != 0 {
+		wait = min(delay, max(0, time.Until(time.Unix(0, at).Add(grace+delay))))
+	}
+	ended := s.finish(op, cmd, exited, reap, said, grace, delay, wait)
 	var cause error
 	switch {
 	case ended == nil && answerErr == nil:
@@ -554,13 +567,14 @@ func Unanswered(err error) bool {
 
 // finish is the stop, the end and the reap of the helper of op that Host started as cmd, once
 // Host has told it to stop by the close of its input, under the stop's grace and delay Host read
-// as it started (stop). It waits for the helper to exit no longer than whatever still holds a
-// pipe of its own gets (delay): a helper that answered and went as its own deadline passed is a
-// helper that ended, so what the wait says outranks the end of that span wherever the two come
-// together. A helper still there then is ended with every process of its session (end). It
-// answers nil for a helper that exited when told to, with status 0, and otherwise how the helper
-// went: the status it exited with, followed by the first line of what it said on its standard
-// error, the end of its session (errEnded), or why it could not be ended (unendedError).
+// as it started (stop). It waits for the helper to exit for wait, no longer than whatever still
+// holds a pipe of its own gets (delay), and less where the helper's orderly stop has already had
+// most of its span (Host): a helper that answered and went as its own deadline passed is a helper
+// that ended, so what the wait says outranks the end of that span wherever the two come together.
+// A helper still there then is ended with every process of its session (end). It answers nil for
+// a helper that exited when told to, with status 0, and otherwise how the helper went: the status
+// it exited with, followed by the first line of what it said on its standard error, the end of its
+// session (errEnded), or why it could not be ended (unendedError).
 //
 // The process Host started — sudo, or the helper where this switch has no sudo — is the daemon's
 // own child, which the daemon's user may signal, unlike the pane user's processes under it. So
@@ -569,8 +583,8 @@ func Unanswered(err error) bool {
 // the end's own helper, as it may since that helper is the pane user's too, leaves no process of
 // the daemon's stopped for good and no wait of the daemon's on one. What the pane user started
 // under that child, and the end did not reach, may outlive the act.
-func (s *commandSwitch) finish(op string, cmd *exec.Cmd, exited <-chan struct{}, reap func() error, said *head, grace, delay time.Duration) error {
-	if within(exited, delay) {
+func (s *commandSwitch) finish(op string, cmd *exec.Cmd, exited <-chan struct{}, reap func() error, said *head, grace, delay, wait time.Duration) error {
+	if within(exited, wait) {
 		err := reap()
 		if err == nil || errors.Is(err, exec.ErrWaitDelay) {
 			// ErrWaitDelay: the helper exited and something it started held its standard error

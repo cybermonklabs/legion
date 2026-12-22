@@ -459,10 +459,10 @@ func TestARetriedRowTellsTheArchitectEachKeptDecisionOnce(t *testing.T) {
 func putEarlierRootArchitect(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 	if _, err := pool.Exec(context.Background(), `insert into claims (token, project, tree, issue, role, generation, session, session_file,
-		state, serving_generation, last_start_row, launch_failures, prompt_failures, prompt_retires, uncertain_streak, suspended_by)
+		state, serving_generation, last_start_row, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
 		values ('claim-root-architect', $1, 'LEGION-ROOT', 'LEGION-ROOT', $2, 1, 'ses_architect', '/sessions/ses_architect.jsonl',
-		$3, 1, 0, 0, 0, 0, 0, $4)`,
-		testProject, string(claim.RoleArchitect), string(supervise.StateSuspended), string(supervise.SuspendedByDaemon)); err != nil {
+		$3, 1, 0, 0, 0, 0, 0)`,
+		testProject, string(claim.RoleArchitect), string(supervise.StateQueued)); err != nil {
 		t.Fatalf("record the architect claim of the generation before: %v", err)
 	}
 }

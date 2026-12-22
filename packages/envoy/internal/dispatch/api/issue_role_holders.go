@@ -25,9 +25,7 @@ import (
 // to one session per role. A stored copy of the fold (issue_role_holders) remains for older servers,
 // which still read it during a roll.
 // Two sessions can hold one role. The Legion daemon is the one party that gives a session a role.
-// It publishes the set here: when a claim readies, when a claim ends and at each boot. A claim whose idle pod the daemon
-// released, or that a project pause's stop suspended, keeps its session and its role, so its
-// session stays in the set until the claim ends (packages/daemon's supervise.HoldsRole). The
+// It publishes the set here: when a claim readies, when a claim ends and at each boot. The
 // results route reads the set in the write transaction of a result (resultRoleOf), so the stored
 // role of a result is the role that its session holds on the recording issue, and no role for a
 // session that holds none or, on a project that records proven sessions, for a credential that
@@ -49,21 +47,18 @@ import (
 // issue_role_holders.daemon_proven stay in the schema for a later release to drop; the route
 // neither writes nor reads them, so a pair it inserts takes daemon_proven's default, false.
 //
-// A claim ends when the daemon retires it, fails it or suspends it by any source but the idle
-// release. The session of an ended claim leaves the set only when the daemon's next publication
-// lands, and until then its row stays. The process of a failed or a suspended claim can still run
-// during that window: the daemon lets go of a process whose stop the runtime refused. Such a
-// process keeps the pane's bearer, and its session keeps its role, until the publication lands.
-// A released claim has not ended: its session holds its role through the release, so a process of
-// it whose stop the runtime refused writes as that session in its role, as the resumed agent
-// will. The daemon queues the publication in the transaction of each claim write that changes the
-// session holding a role, so an end whose claim write failed with an error that the daemon owes
-// is published when the daemon makes that write again at the claim's next decision. An end whose
-// claim write the store refused is not made, whatever the end is: a suspension, a stop, a failure,
-// or a stop's retirement of its round's ask. The daemon reads the claim again from its store and
-// builds its memory of the claim again over that row, so its memory and its store both hold the
-// claim live, the set follows them, and the session stays listed (packages/daemon's
-// fault.ClaimWrite and supervise.settleRefusal).
+// A claim ends when the daemon retires it or fails it. The session of an ended
+// claim leaves the set only when the daemon's next publication lands, and until then its row
+// stays. The process of an ended claim can still run during that window: the daemon lets go of a
+// process whose stop the runtime refused. Such a process keeps the pane's bearer, and its session
+// keeps its role, until the publication lands. The daemon queues the publication in the
+// transaction of each claim write that changes the session holding a role, so an end whose claim
+// write failed with an error that the daemon owes is published when the daemon makes that write
+// again at the claim's next decision. An end whose claim write the store refused is not made,
+// whatever the end is: a stop, a failure, or a stop's retirement of its round's ask. The daemon
+// reads the claim again from its store and builds its memory of the claim again over that row, so
+// its memory and its store both hold the claim live, the set follows them, and the session stays
+// listed (packages/daemon's fault.ClaimWrite and supervise.settleRefusal).
 //
 // Each write replaces the issue's whole set under the issue's owner lock (store.LockOwner), which
 // a second write of the same issue waits for, so the stored set is always one whole set, and each

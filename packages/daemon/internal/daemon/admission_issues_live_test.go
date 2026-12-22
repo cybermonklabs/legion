@@ -484,8 +484,7 @@ func (r *admissionIssuesLive) childrenHoldTheSlots() {
 // Step 3. The second tree's architect sends its issue back from accepting while the cap is full.
 // The transition applies at once — the issue is back in implementing and Dispatch is told
 // in_progress — and the start its implementer is owed waits: the two children hold both slots, so
-// the issue takes none and stands in the admission line instead. Nothing reports its claim as one
-// nothing will wake.
+// the issue takes none and stands in the admission line instead.
 //
 // The return is the architect's own, not a red settlement: a CI settlement moves no issue on this
 // release (dispatch://INFRA-714/spec R1), and what the step is about is a return that finds the
@@ -509,11 +508,6 @@ func (r *admissionIssuesLive) backwardMoveReturnsAWaitingIssue() {
 	// landed in the moment between the two, which is what made this row red in CI.
 	testwait.Eventually(t, fmt.Sprintf("the Dispatch stand-in's in_progress write for %s, which the transition must apply whatever the cap says", r.accepting),
 		func() bool { return r.board.wrote(r.accepting, "in_progress") })
-	for _, stranded := range state.StrandedClaims {
-		if stranded.Issue == r.accepting {
-			t.Fatalf("%s's %s is reported as a claim nothing will wake: a worker whose start waits for a slot is not stranded", r.accepting, stranded.Role)
-		}
-	}
 	r.note("read back: %s is in %s, in admission.waiting %v, holding no slot, and the Dispatch stand-in took its in_progress write",
 		r.accepting, got.Phase, state.Admission.Waiting)
 }

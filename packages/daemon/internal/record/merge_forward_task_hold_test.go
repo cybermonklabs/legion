@@ -8,7 +8,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/pods"
 )
 
 // twoTasksAtStep is the issue at step with two tasks of a plan of several running at once, each at
@@ -122,19 +121,9 @@ func (s taskRowsStore) TaskPullRequestRows(context.Context, pgx.Tx, string) ([]P
 	return s.prs, nil
 }
 
-// The idle view reads the hold of a merge forward for each claim on its own task: of the pod of
-// the issue at step, where a's checker agent check-a and b's critic agent crit-b each run a step at step,
-// the claim of crit-b is held by the ask on b's #45 and the claim of check-a is not, whether b's
-// #45 is the pull request of the task that merges or not. Once the ask lands, crit-b is held no
-// more. The reminder hold and the backstop of a released or pause-stopped worker read these facts
-// (workflow's IdleRelease, internal/daemon's getsBackstop).
-//
-// The fault it catches is one pull request read for the whole pod. The control is FillIdleClaimsAt
-// keeping pr = merge in its found-run branch instead of selecting the task pull request each run
-// names (PullRequestOfRunIn): crit-b loses its hold. This fixture's MergeRunPullRequestRow returns
-// nil in both rows, so that control cannot distinguish b merging from b not merging. Nor can
-// merely using b's pull request hold check-a: MergeForwardHolds also checks the task's worker role.
-func TestTheIdleHoldOfAMergeForwardReadsEachClaimsOwnTask(t *testing.T) {
+// Each run's own pull request determines its merge-forward hold, not the issue's merging task's
+// pull request. Landing that ask clears the hold.
+func TestTheMergeForwardHoldReadsEachRunsOwnTask(t *testing.T) {
 	t.Parallel()
 	tx := runFixtureTx(t)
 	checkA, err := claim.AgentToken("legion", "LEGION-208", "check-a")
@@ -152,38 +141,30 @@ func TestTheIdleHoldOfAMergeForwardReadsEachClaimsOwnTask(t *testing.T) {
 		second := storedReaderRun(t, tx, "LEGION-208", StepPlace{Task: "b", Kind: PlaceStep, Place: 2}, "critic", critB, 2)
 		first.Branch, second.Branch = a.Branch, b.Branch
 		first.PullRequest, second.PullRequest = &RunPullRequest{Repo: a.Repo, Number: a.Number}, &RunPullRequest{Repo: b.Repo, Number: b.Number}
-		claims := []pods.IdleClaim{{Token: checkA, Role: "checker"}, {Token: critB, Role: "critic"}}
-		records := taskRowsStore{phaseRowsStore: phaseRowsStore{runs: []Run{first, second}}, prs: []PullRequest{a, b}}
-		if err := FillIdleClaimsAt(context.Background(), records, nil, twoTasksAtStep(), phase.Step, claims); err != nil {
-			t.Fatalf("FillIdleClaims (b merges %t): %v", merges, err)
-		}
-		if claims[0].MergeForwardHeld || !claims[1].MergeForwardHeld {
-			t.Errorf("b merges %t: check-a held %t and crit-b held %t, want only b's critic crit-b held by the ask on b's #45",
-				merges, claims[0].MergeForwardHeld, claims[1].MergeForwardHeld)
+		runs := []Run{first, second}
+		prs := []PullRequest{a, b}
+		aHeld := MergeForwardHolds(PullRequestOfRunIn(prs, first.PullRequest), twoTasksAtStep(), runs, phase.Step, first.Role)
+		bHeld := MergeForwardHolds(PullRequestOfRunIn(prs, second.PullRequest), twoTasksAtStep(), runs, phase.Step, second.Role)
+		if aHeld || !bHeld {
+			t.Errorf("b merges %t: check-a held %t and crit-b held %t, want only crit-b held", merges, aHeld, bHeld)
 		}
 
 		landed := b
 		landedAsk := *b.MergeForward
 		landed.MergeForward = &landedAsk
 		landed.HeadSHA, landed.MergeForward.Landed = "head-b2", "head-b2"
-		claims = []pods.IdleClaim{{Token: checkA, Role: "checker"}, {Token: critB, Role: "critic"}}
-		if err := FillIdleClaimsAt(context.Background(), taskRowsStore{phaseRowsStore: records.phaseRowsStore, prs: []PullRequest{a, landed}}, nil, twoTasksAtStep(), phase.Step, claims); err != nil {
-			t.Fatalf("FillIdleClaims after the landing (b merges %t): %v", merges, err)
-		}
-		if claims[0].MergeForwardHeld || claims[1].MergeForwardHeld {
-			t.Errorf("b merges %t: after the landing check-a held %t and crit-b held %t, want neither held",
-				merges, claims[0].MergeForwardHeld, claims[1].MergeForwardHeld)
+		prs = []PullRequest{a, landed}
+		aHeld = MergeForwardHolds(PullRequestOfRunIn(prs, first.PullRequest), twoTasksAtStep(), runs, phase.Step, first.Role)
+		bHeld = MergeForwardHolds(PullRequestOfRunIn(prs, second.PullRequest), twoTasksAtStep(), runs, phase.Step, second.Role)
+		if aHeld || bHeld {
+			t.Errorf("b merges %t: after landing check-a held %t and crit-b held %t, want neither", merges, aHeld, bHeld)
 		}
 	}
 }
 
 // A merged pull request that ranks first on the merging task's branch does not finish its merge
-// while the applicable run still names an open pull request. The merger's run names #41, onto a
-// non-default base, then ends; #42 merges onto the default base and wins the branch ranking.
-// FillIdleClaimsAt must leave the merger owed its turn, as workflow.PhaseFinished does, and read
-// the merge as finished only once #41 itself merges. Before the task has any run, the same branch
-// rows keep the pre-run lookup and #42 finishes merging.
-func TestTheIdleMergeGateReadsThePullRequestItsEndedMergerRunNames(t *testing.T) {
+// while the applicable run still names an open pull request.
+func TestTheMergeGateReadsThePullRequestItsEndedMergerRunNames(t *testing.T) {
 	t.Parallel()
 	for _, ran := range []bool{false, true} {
 		name := "before the first run"
@@ -232,19 +213,14 @@ func TestTheIdleMergeGateReadsThePullRequestItsEndedMergerRunNames(t *testing.T)
 			if own == nil || own.Number != want {
 				t.Fatalf("the run-owned merge row = %+v, want #%d (has an ended run: %t)", own, want, ran)
 			}
-			claims := []pods.IdleClaim{{Token: token, Role: claim.RoleMerger}}
-			must(t, FillIdleClaimsAt(ctx, records, tx, issue, phase.Merging, claims))
-			if claims[0].MergedInMerging != !ran {
-				t.Fatalf("the merger's idle view has MergedInMerging %t, want %t (has an ended run: %t)",
-					claims[0].MergedInMerging, !ran, ran)
-			}
-			if ran && claims[0].RowEntry != 1 {
-				t.Fatalf("the merger's idle view reads entry %d, want entry 1 of the ended run", claims[0].RowEntry)
+			if got := MergedInMerging(own, phase.Merging); got != !ran {
+				t.Fatalf("the run-owned pull request reads merged %t, want %t", got, !ran)
 			}
 			first.State, first.MergeSHA, first.MergedAt = PullRequestMerged, "merge-41", planGivenAt
 			must(t, records.PutPullRequest(ctx, tx, first))
-			must(t, FillIdleClaimsAt(ctx, records, tx, issue, phase.Merging, claims))
-			if !claims[0].MergedInMerging {
+			own, err = records.MergeRunPullRequestRow(ctx, tx, issue.Key)
+			must(t, err)
+			if !MergedInMerging(own, phase.Merging) {
 				t.Fatal("the merger is still owed merging after its own pull request merged")
 			}
 		})

@@ -47,6 +47,7 @@ go_test(
         "folds_test.go",
         "golden_folds_test.go",
         "grow_test.go",
+        "in_turn_test.go",
         "issue_sessions_test.go",
         "kept_test.go",
         "main_reads_oracle_test.go",

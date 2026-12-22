@@ -244,24 +244,13 @@ type workflowRuntime struct {
 	// when not nil, the deletion pass of kept facts runs once per moment it delivers. nil, in
 	// production, is the pass's ticker.
 	keptSweepTicks <-chan time.Time
-	// idlePeriod is how long an issue pod must have had no turn in progress and no turn due
-	// before the daemon releases it (runtime.kubernetes.idle_release.idle_minutes); zero turns
-	// release off, as `idle_minutes: 0` and every runtime but Kubernetes do. idleStore is the
-	// daemon's store, which holds the idle view and the release's mark, and idleRuntime the
-	// runtime the pass asks about the pod itself — its image, its Sandbox (issuePods); both nil
-	// when release is off. idleTick is the tick's period, zero being idleTickInterval; a test
-	// shortens it.
-	idlePeriod  time.Duration
+	// idleStore is the daemon's store, which holds the pod pass's view and its release's mark, and
+	// idleRuntime the runtime the pass asks about the pod itself, its Sandbox (issuePods); both nil
+	// on a runtime that runs no pod per issue, where the pass does not run (attachPodPass).
+	// idleTick is the pass's period, zero being idleTickInterval; a test shortens it.
 	idleStore   *store.Store
 	idleRuntime issuePods
 	idleTick    time.Duration
-	// idleRepositoryDrifted is whether the issue's pod was built from a repository its record no
-	// longer holds (supervision.podRepositoryDrifted), the idle rule's repository hold. It is a
-	// function and not the runtime for the reason plan.recordedRepository is one: the
-	// answer is a reading of the runtime against the workflow's own record, and the pass wants
-	// the reading. Nil where release is off and in a test that builds the runtime by hand, which
-	// reads as no drift.
-	idleRepositoryDrifted func(ctx context.Context, issue string) bool
 	// now is the daemon's one clock (overrides.clock, the machines' clock, the wall clock in
 	// production), which the engine stamps its deadlines with (workflow.Config.Clock) and the
 	// idle, wake and stuck passes read their now from, so a test clock moves all of them
@@ -714,6 +703,7 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, run s
 		engineCfg.HoldCatchUp = w.catchUps.hold
 	}
 	engineCfg.MessageMarked = w.messageMarked
+	engineCfg.BootRelaunches = w.bootRelaunches
 	engineCfg.PublishRoleHolders = w.enqueueRoleHolders
 	// The engine stamps its deadlines on the daemon's one clock, which the machines and this
 	// runtime's passes read too.
@@ -725,16 +715,6 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, run s
 	engineCfg.IssueLocks = w.issueLocks
 	var handlers []intake.Handler
 	w.engine, w.admission, handlers = composeWorkflow(w.records, cfg, engineCfg, w.workflowCore, clock, log)
-	// The tick's slots reading counts a holder `stopped` for a claim nothing will wake, judged as
-	// `legion state` judges it (workflow.Stranded), and a released claim is judged by the wakes
-	// of its released pod, which only the store of this daemon holds (strandedReleaseWakes).
-	releaseToken, err := claim.ProjectToken(cfg.Project)
-	if err != nil {
-		return nil, err
-	}
-	w.admission.UseReleasedWakes(func(ctx context.Context, tx pgx.Tx, claims []supervise.Claim) ([]workflow.ReleasedWake, error) {
-		return strandedReleaseWakes(ctx, st, tx, releaseToken, claims, clock().UTC())
-	})
 	// Every admission pass that judges the block reports the next linger deadline it reads, and
 	// the daemon's one timer for it runs a pass then (wakeAtLingerDeadlines, which run starts). A
 	// pass reports only with the state events on, which the boot turns on after this.

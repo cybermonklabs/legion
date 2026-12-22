@@ -85,7 +85,7 @@ func (s *server) releaseNames(w http.ResponseWriter, r *http.Request) {
 		s.refuse(w, r, http.StatusServiceUnavailable, "release-names refused: "+err.Error()+"; "+releaseUnansweredRemedy)
 		return
 	case err != nil:
-		s.operationFailure(w, r, supervise.SuspendedByOperator, "release-names", token, err)
+		s.operationFailure(w, r, supervise.AskedByOperator, "release-names", token, err)
 		return
 	}
 	answer := ReleasedNames{Claim: token, Freed: make([]ReleasedName, len(released.Freed)), Checked: released.Checked, Abandoned: released.Abandoned}

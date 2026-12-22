@@ -1,0 +1,9 @@
+kind: Removed
+body: >-
+  `LegionAgentActionResponse` and `LegionOperatorClaimResponse` no longer read `suspendedBy`,
+  `suspensionHeld` or `suspensionHeldBy`, and `LegionOperatorClaimResponse` no longer reads
+  `forgottenSession` or `forgottenSessionFile`: no claim is suspended, and no route forgets a
+  session on its own (daemon contract entry 20261222043509, claim-suspension-removed).
+time: 2026-12-15T19:42:14Z
+custom:
+    Issue: INFRA-3570

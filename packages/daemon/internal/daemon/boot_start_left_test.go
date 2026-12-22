@@ -30,7 +30,7 @@ func TestABootStartsNoProcessForAParkedStartOfWorkItsIssueLeft(t *testing.T) {
 		launches int
 		state    supervise.ClaimState
 	}{
-		{"the issue left the start's work while the daemon was down", false, 0, supervise.StateSuspended},
+		{"the issue left the start's work while the daemon was down", false, 0, supervise.StateQueued},
 		{"the control: the start's work still holds", true, 1, supervise.StateLaunching},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -82,11 +82,8 @@ func TestABootStartsNoProcessForAParkedStartOfWorkItsIssueLeft(t *testing.T) {
 			mu.Unlock()
 			launched := len(rt.CallsOf("Spawn")) + len(rt.CallsOf("Resume"))
 			if launched != tc.launches || got.State != tc.state || len(asked) == 0 || asked[0].Phase != phase.Testing || asked[0].Generation != 1 {
-				t.Fatalf("the boot's relaunch started %d processes and left the claim %s by %q, the judge asked %+v; want %d processes, the claim %s and the judge asked first of testing on run 1",
-					launched, got.State, got.SuspendedBy, asked, tc.launches, tc.state)
-			}
-			if tc.state == supervise.StateSuspended && got.SuspendedBy != supervise.SuspendedByDaemon {
-				t.Fatalf("the claim is suspended by %q, want the daemon", got.SuspendedBy)
+				t.Fatalf("the boot's relaunch started %d processes and left the claim %s, the judge asked %+v; want %d processes, the claim %s and the judge asked first of testing on run 1",
+					launched, got.State, asked, tc.launches, tc.state)
 			}
 		})
 	}

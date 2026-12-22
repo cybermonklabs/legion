@@ -64,15 +64,14 @@ func TestFailureCausesGolden(t *testing.T) {
 	golden(t, "failure-causes.json", map[string][]supervise.FailureCause{"causes": supervise.FailureCauses})
 }
 
-// Below deploymentRolesContract a reader reads the `role` of a stranded claim, of a waiting wake
-// and of a pause stop with an enumeration of Legion's six roles, the domain each of those three
-// rows holds below the entry (answers.go's claimRoles, wakeRoles and pauseStopRoles). The band of
-// that contract serves such a caller the claims of a role of that domain alone, whatever roles
-// the deployment defines (shaping.go's withoutDeploymentRoleClaims): a claim of each role of the
-// row's domain is kept in each of the three lists, and a claim of a role of the deployment is
-// dropped from each.
+// Below deploymentRolesContract a reader reads the `role` of a waiting wake and of a pause stop
+// with an enumeration of Legion's six roles, the domain each of those rows holds below the entry
+// (answers.go's wakeRoles and pauseStopRoles). The band of that contract serves such a caller the
+// claims of a role of that domain alone, whatever roles the deployment defines (shaping.go's
+// withoutDeploymentRoleClaims): a claim of each role of the row's domain is kept in each of the
+// two lists, and a claim of a role of the deployment is dropped from each.
 func TestEveryRoleAnOlderReaderIsServedIsOneItsEnumerationNames(t *testing.T) {
-	lists := []string{"strandedClaims", "wakesWaiting", "paused.waitsOn"}
+	lists := []string{"wakesWaiting", "paused.waitsOn"}
 	domains := map[string][]claim.Role{}
 	for _, list := range lists {
 		field, held := fieldAt(EnumeratedFields(), AnswerState, list+".*.role")
@@ -84,9 +83,6 @@ func TestEveryRoleAnOlderReaderIsServedIsOneItsEnumerationNames(t *testing.T) {
 		}
 	}
 	state := State{Paused: &PausedView{}}
-	for _, role := range append(slices.Clone(domains["strandedClaims"]), "checker") {
-		state.StrandedClaims = append(state.StrandedClaims, StrandedClaim{Issue: "LEGION-208", Role: role, State: "failed"})
-	}
 	for _, role := range append(slices.Clone(domains["wakesWaiting"]), "checker") {
 		state.WakesWaiting = append(state.WakesWaiting, WakeWaiting{Issue: "LEGION-208", Role: role, Kind: "launch"})
 	}
@@ -98,9 +94,6 @@ func TestEveryRoleAnOlderReaderIsServedIsOneItsEnumerationNames(t *testing.T) {
 		t.Fatal("withoutDeploymentRoleClaims reports no move on a state carrying a checker's claim in each list")
 	}
 	kept := map[string][]claim.Role{}
-	for _, c := range served.StrandedClaims {
-		kept["strandedClaims"] = append(kept["strandedClaims"], c.Role)
-	}
 	for _, wake := range served.WakesWaiting {
 		kept["wakesWaiting"] = append(kept["wakesWaiting"], wake.Role)
 	}

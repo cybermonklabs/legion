@@ -90,7 +90,7 @@ func (s *Store) PodHoldsEarlierWork(ctx context.Context, issue, podUID string) (
 }
 
 // DeleteIssuePodDisks drops the record of the disk of every pod of issue (issue_pod_disks): the
-// issue's work is over, so no round of its pods is left to read it (outbox's forgetIdleRelease).
+// issue's work is over, so no round of its pods is left to read it (outbox's forgetIssuePods).
 // Deleting rows the table does not hold is success, so a retried delete finishes.
 func (s *Store) DeleteIssuePodDisks(ctx context.Context, issue string) error {
 	err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {

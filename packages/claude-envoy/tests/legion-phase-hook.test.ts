@@ -464,8 +464,8 @@ test("a daemon that does not say what the claim owes blocks no Stop and sends no
 })
 
 // A timer whose check decides not to remind clears the wake it armed, and this host, which
-// otherwise reports only at `Stop`, reports that at once: a reported wake that is due and past
-// holds the pod from its idle release.
+// otherwise reports only at `Stop`, reports that at once: a reported wake that is due and past is
+// a reason for the quiet the silence sweep reads.
 test("a timer that decides not to remind clears the wake and sends a report", async () => {
   for (const [label, answer] of [
     ["an answer that the claim owes nothing", owesNothing],
@@ -730,8 +730,8 @@ test("the report a timer sends after clearing the wake is not cut off at the tur
   }
 })
 
-// INFRA-945: every settle tells the daemon what this session is doing, so the idle rule can
-// decide whether the pane's pod may be released. A turn ending with a background task of the
+// Every settle tells the daemon what this session is doing, so it can decide whether it may
+// replace or close the pane's pod. A turn ending with a background task of the
 // worker's own still running names it; a report the daemon refuses costs the worker nothing.
 test("the Stop hook reports what this session is doing to the daemon", async () => {
   const { endpoint, reports, close } = await harness({

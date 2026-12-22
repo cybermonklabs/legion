@@ -5,8 +5,8 @@ package supervise
 // does when the daemon restarts with advertise_host, bind with no advertise_host, or
 // worker_stream_port changed) — is not a death: these tests pin that the claim is relaunched at once
 // through the launch path a death uses (a Resume of its recorded session, or a Spawn when it has
-// none), that the stale observation itself is never charged though a relaunch the runtime refuses
-// is, and that a held suspension ends in a suspension instead.
+// none), and that the stale observation itself is never charged though a relaunch the runtime
+// refuses is.
 
 import (
 	"errors"
@@ -110,7 +110,7 @@ func TestEveryReplacementOfARunningProcessStopsItBeforeItsStartChargingNothing(t
 			stopped, resumed, resumes := -1, -1, 0
 			for i, call := range calls {
 				switch call.Method {
-				case "Suspend":
+				case "Stop":
 					if stopped < 0 && call.Locator == running {
 						stopped = i
 					}
@@ -140,7 +140,7 @@ func TestAStopFirstReplacementWhoseStopTheRuntimeRefusesGoesStraightOnToItsStart
 	h.reach(StateIdle)
 	running := h.locator()
 	refused := errors.New("its launcher is not connected and dials a stream this daemon has moved from")
-	h.rt.FailSuspend(refused)
+	h.rt.FailStop(refused)
 	before := len(h.rt.Calls())
 
 	h.observe(runtime.StaleAddress)
@@ -150,7 +150,7 @@ func TestAStopFirstReplacementWhoseStopTheRuntimeRefusesGoesStraightOnToItsStart
 	var stops, resumes []fake.Call
 	for _, call := range h.rt.Calls()[before:] {
 		switch call.Method {
-		case "Suspend":
+		case "Stop":
 			stops = append(stops, call)
 		case "Resume":
 			if len(stops) == 0 {
@@ -184,9 +184,9 @@ func TestAStaleAddressWhileLaunchingRelaunchesAgainChargingNothing(t *testing.T)
 	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
-	h.must(RequestSuspend{Claim: testToken, By: SuspendedByOperator})
-	h.wantState(StateSuspended)
-	h.must(RequestResume{Claim: testToken, By: SuspendedByOperator})
+	h.must(RequestEnd{Claim: testToken})
+	h.wantState(StateQueued)
+	h.must(RequestSpawn{Claim: testToken, Exempt: true})
 	h.wantState(StateLaunching)
 
 	h.observe(runtime.StaleAddress)
@@ -246,40 +246,6 @@ func TestAStaleAddressMidTurnInterruptsTheTaskChargingNothing(t *testing.T) {
 	}
 }
 
-// A held suspension — the workflow asked to suspend a working claim, and the machine is waiting
-// for its turn to end before it acts — is not waited out for a process at a stale address, which
-// is replaced at once whatever it is doing (repoint), and whose turn may never report its end at
-// all when the address that moved is the worker stream's. The stale observation ends the hold as a
-// death does (endHeld): the claim is suspended at once and charged nothing, and no pod is launched
-// only to be suspended by the suspension's retry.
-func TestAStaleAddressWithAHeldSuspensionSuspendsTheClaimChargingNothing(t *testing.T) {
-	t.Parallel()
-	h := newHarness(t)
-	h.reach(StateReady)
-	h.must(RequestDeliver{Claim: testToken, Task: "implement the plan"})
-	h.must(StreamTurnStart{Claim: testToken})
-	loc := h.locator()
-	if err := h.handle(RequestSuspend{Claim: testToken, By: SuspendedByOperator}); !errors.Is(err, ErrSuspendHeld) {
-		t.Fatalf("suspend mid-turn = %v, want ErrSuspendHeld", err)
-	}
-	if claim := h.claim(); !claim.SuspensionHeld {
-		t.Fatalf("claim %+v after a mid-turn suspend, want a held suspension", claim)
-	}
-
-	h.observe(runtime.StaleAddress)
-
-	h.wantState(StateSuspended)
-	h.wantBudgets(Budgets{})
-	if suspend := h.wantCalls("Suspend", 1)[0]; suspend.Locator != loc {
-		t.Fatalf("suspended %+v, want the stale process %+v", suspend.Locator, loc)
-	}
-	h.wantCalls("Spawn", 1)
-	h.wantCalls("Resume", 0)
-	if claim := h.claim(); claim.SuspensionHeld {
-		t.Fatalf("claim %+v after the stale observation, want the held suspension ended", claim)
-	}
-}
-
 // profileStale is the runtime finding the claim's process at the one address that leaves it
 // working, the role profile it was launched on (runtime.Observation.AfterTurn), as the Sandbox
 // runtime's address record and the controller keeper's claim_launches row report a switch of
@@ -307,7 +273,7 @@ func TestAStaleRoleProfileMidTurnRelaunchesOnlyAfterTheTurnEnds(t *testing.T) {
 
 	h.wantState(StateWorking)
 	h.wantCalls("Resume", 0)
-	h.wantCalls("Suspend", 0)
+	h.wantCalls("Stop", 0)
 	if p := h.pending(); p.Interrupted || p.ConfirmedAt.IsZero() {
 		t.Fatalf("pending while the turn runs = %+v, want the task the turn confirmed, untouched", p)
 	}
@@ -355,7 +321,7 @@ func TestAStaleRoleProfileHeldForATurnIsDroppedWithItsProcess(t *testing.T) {
 		t.Fatal("no relaunch is held for the turn")
 	}
 
-	h.must(RequestStop{Claim: testToken, By: SuspendedByOperator})
+	h.must(RequestStop{Claim: testToken, By: AskedByOperator})
 
 	if h.m.turnRepoint != nil {
 		t.Errorf("the relaunch still waits for a turn of a process the claim no longer runs: %+v", *h.m.turnRepoint)

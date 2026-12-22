@@ -158,12 +158,6 @@ func TestAnAdoptionTheShimAnswersOkIsLogged(t *testing.T) {
 	}
 }
 
-// controllerClaim is the project controller's claim, queued: the controller role, its token, and no
-// issue and no tree.
-func controllerClaim() Claim {
-	return Claim{Token: claim.ControllerToken("legion"), Project: "legion", Role: claim.RoleController, State: StateQueued}
-}
-
 // The project's controller works no checkout and commits nothing, so a task it is handed — the
 // start message each of its launches gets — reaches it with no working copy adopted and no App
 // identity asked for, where a workflow role's adoption would ask for an App the controller has none
@@ -188,20 +182,6 @@ func TestTheControllersTaskReachesItWithNoWorkingCopyAdopted(t *testing.T) {
 	}
 	if len(asked) != 0 {
 		t.Fatalf("identity asked for roles %v, want none for the controller", asked)
-	}
-}
-
-// testerToken and testerClaim name the tester of the implementer's issue (queuedClaim).
-const testerToken claim.Token = "legion-LEGION-209-tester"
-
-func testerClaim() Claim {
-	return Claim{
-		Token:   testerToken,
-		Project: "legion",
-		Tree:    "LEGION-208",
-		Issue:   "LEGION-209",
-		Role:    claim.RoleTester,
-		State:   StateQueued,
 	}
 }
 

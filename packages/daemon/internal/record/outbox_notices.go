@@ -165,7 +165,7 @@ type Notice struct {
 	// writes those notices runs once a minute, so a tick can name a worker up to a minute before
 	// its architect is told. The controller is the second reader, because the notice can reach
 	// nobody: a child's architect that does not hold its role is passed over for the one above
-	// it, but a notice whose walk ends at a tree root whose architect claim failed, retired or is
+	// it, but a notice whose walk ends at a tree root whose architect claim failed or is
 	// gone ends undelivered. The controller holds `fresh_session` and reads the whole project.
 	Silent []SilentIssue `json:"silent,omitempty"`
 	// Slots is the project's slots reading at the tick (SlotsReading): what the slots in use are
@@ -551,11 +551,10 @@ type FailureBudget struct {
 // was opened over, and Reasons the drift the round was opened for, as the ask states it. Waiting is
 // every claim of the issue with a session that has not failed (the daemon's noticeClaims), each
 // with its role, its state and whether it answered. A claim the daemon suspended is listed too,
-// although the round neither asks it nor waits for it, unless a project's pause stopped its agent
-// and still owes that role a launch (internal/daemon's podHolds.owes). So the controller finds the
-// claims in the round, and which of them are suspended, without reading the whole claims list;
-// the notice's Reason names who holds each held agent and who may resume it. What each entry says
-// is UpdateWaiting's. The notice's issue is the outbox row's own.
+// although the round neither asks it nor waits for it (roundAsks passes over every suspended
+// claim). So the controller finds the claims in the round, and which of them are suspended, without
+// reading the whole claims list. What each entry says is UpdateWaiting's. The notice's issue is the
+// outbox row's own.
 //
 // Reasons is one string, never a list: a single reason carries ", " inside it already — a moved
 // address reads `<where> <held>, now <handed>`, a pod-shape drift `image <was>, now <now>`, and a
@@ -571,11 +570,9 @@ type UpdateStalled struct {
 }
 
 // UpdateWaiting is one claim the notice lists (UpdateStalled.Waiting): its token, the role it
-// holds, the state it is in (supervise.ClaimState — the agent of a claim under a suspension that
-// holds waits for a resume by whoever may lift that suspension, which the notice's Reason names, and the round
-// waits for no other suspended claim but one whose agent a project's pause stopped while the pause still owes
-// that role a launch, internal/daemon's podHolds.owes; a pod round lists no `failed` claim, whose
-// machine records no round), and Answered for a claim that has already answered this round.
+// holds, the state it is in (supervise.ClaimState — the round waits for no suspended claim; a pod
+// round lists no `failed` claim, whose machine records no round), and Answered for a claim that
+// has already answered this round.
 //
 // The contract the claim's plugin records is not here. A plugin with no ready_for_update op is
 // asked like any other, on its role's own topic (UpdateAsk), and the round ends at its bound

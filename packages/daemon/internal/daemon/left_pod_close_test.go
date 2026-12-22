@@ -31,14 +31,12 @@ import (
 // claim, its planner's, the role that worked the child's first phase. With parked false the child
 // stands at implementing and its planner is idle in the child's pod, holding a process, as a
 // planner stays once it has handed its phase on. With parked true the child stands where a park
-// leaves it, at phase done with the status backlog, and its planner is suspended by the daemon
-// with no process, as the park's own stop left it.
+// leaves it, at phase done with status backlog and a queued planner with no process.
 //
 // Either way the pod has been quiet for half an hour, its session reported no background work
-// after that, the Envoy listener reports itself ready and the runtime holds the issue's Sandbox,
-// so nothing outside the issue's own standing keeps the pod. The rig's issue and token are the
-// child's and its planner's, which is what idleRig's own readers (drain, queuedBy, rows, records)
-// read.
+// after that and the runtime holds the issue's Sandbox, so nothing outside the issue's own
+// standing keeps the pod. The rig's issue and token are the child's and its planner's, which is
+// what idleRig's own readers (drain, queuedBy, rows, records) read.
 func newLeftPodRig(t *testing.T, parked bool) *idleRig {
 	t.Helper()
 	ctx := context.Background()
@@ -58,7 +56,7 @@ func newLeftPodRig(t *testing.T, parked bool) *idleRig {
 	putOutboxIssue(t, pool, records, child)
 	st := outboxTreeStore(t, pool, root.Key)
 
-	rt := &releaseRuntime{Runtime: fake.NewRuntime(), image: runtime.PodImageConfigured}
+	rt := &releaseRuntime{Runtime: fake.NewRuntime()}
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 	sup.deps.Runtime, sup.deps.Store, sup.deps.PluginContract = rt, st, api.DaemonAPIVersion()
 	// The planner's machine reads its clock from here, so a test can stamp a turn at a moment of its
@@ -75,7 +73,7 @@ func newLeftPodRig(t *testing.T, parked bool) *idleRig {
 		State: supervise.StateIdle, Session: "ses-planner", SessionFile: "/tmp/planner.jsonl",
 		PluginContract: api.DaemonAPIVersion()}
 	if parked {
-		stored.State, stored.SuspendedBy = supervise.StateSuspended, supervise.SuspendedByDaemon
+		stored.State = supervise.StateQueued
 	} else {
 		locator, err := rt.Spawn(ctx, runtime.SpawnSpec{Claim: token, Role: claim.RolePlanner})
 		if err != nil {
@@ -93,13 +91,6 @@ func newLeftPodRig(t *testing.T, parked bool) *idleRig {
 	if !ok {
 		t.Fatalf("no machine for %s", token)
 	}
-	// The idle rule decides no pod unless the Envoy listener has reported itself ready inside its
-	// freshness window (workflowRuntime.listenerLive); a rig stands for a deployment whose
-	// listener reports.
-	if _, err := pool.Exec(ctx, `insert into listener_reports (project, ready_at) values ($1, $2)
-		on conflict (project) do update set ready_at = excluded.ready_at`, "legion", time.Now().UTC()); err != nil {
-		t.Fatalf("seed the listener's report: %v", err)
-	}
 	runner := &outbox{
 		pool: pool, records: records, project: "legion", dispatchProject: "LEGION", supervisor: sup, trees: st,
 		notices: &outboxPublisher{}, dispatch: &roleHoldersDispatch{}, log: quietLogger(),
@@ -107,7 +98,7 @@ func newLeftPodRig(t *testing.T, parked bool) *idleRig {
 		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return time.Now().Add(time.Minute) },
 	}
 	w := &workflowRuntime{pool: pool, projectID: "legion", dispatchProject: "LEGION", log: quietLogger(),
-		idleStore: st, idleRuntime: rt, idlePeriod: 10 * time.Minute}
+		idleStore: st, idleRuntime: rt}
 	rig := &idleRig{pool: pool, st: st, issues: records, runner: runner, sup: sup, rt: rt, w: w,
 		issue: child, token: token, machine: machine}
 	quietPod(t, rig)
@@ -131,11 +122,9 @@ func quietPod(t *testing.T, rig *idleRig) {
 }
 
 // parkChild parks the rig's child as the workflow parks a child moved to backlog (the workflow's
-// leave): the record stands at phase done with the status backlog, and the outbox holds the park's
-// stop — a `suspend` of every role a child can hold, at the child's generation, and the
-// issue_suspend that deletes the child's Sandbox once every role has stopped. The departure's two
-// other rows, the release of the issue's Dispatch claim and the notice to the architect above,
-// reach no role of this pod, and are left out: the stop is what this file reads.
+// leave): the record stands at phase done with the status backlog, and the outbox holds an
+// `end_session` for each role and the `issue_suspend` that deletes the child's Sandbox after they
+// stop. This test does not queue the Dispatch claim release or the notice to the architect above.
 func parkChild(t *testing.T, rig *idleRig) {
 	t.Helper()
 	ctx := context.Background()
@@ -143,7 +132,7 @@ func parkChild(t *testing.T, rig *idleRig) {
 	parked.Phase, parked.Status, parked.DispatchStatus = phase.Done, "backlog", "backlog"
 	payloads := make([]record.OutboxPayload, 0, len(claim.Roles)+1)
 	for _, role := range claim.Roles {
-		payloads = append(payloads, record.SuperviseRequest{Op: "suspend", Tree: parked.Tree, Role: role,
+		payloads = append(payloads, record.SuperviseRequest{Op: "end_session", Tree: parked.Tree, Role: role,
 			Generation: parked.Generation, Reason: parked.Key + " is backlog"})
 	}
 	payloads = append(payloads, record.IssueSuspend{Tree: parked.Tree, Generation: parked.Generation, TreeGeneration: 1})
@@ -163,17 +152,15 @@ func parkChild(t *testing.T, rig *idleRig) {
 	rig.issue = parked
 }
 
-// resumeAsOperator is an operator's resume of the rig's stopped planner: the event the operator's
-// resume route posts (the api's resumeEvent) and the controller's fresh session posts after its
-// own suspension (the api's freshSessionEffect), then the launch's registration on the daemon's
-// plugin contract and its ready. Neither route reads the standing of the claim's issue, so the
-// planner of a child the workflow has taken out comes back, idle, in a pod built again for it.
+// resumeAsOperator starts the queued planner with an exempt supervise.RequestSpawn, then
+// registers its saved session on the plugin contract and makes the process ready. The request
+// does not read the issue's standing, so even a child in backlog gets a new pod.
 func resumeAsOperator(t *testing.T, rig *idleRig) {
 	t.Helper()
 	ctx := context.Background()
 	rig.sup.deps.Conns.(*fake.Conns).Register(rig.token, fake.NewConn())
-	if err := rig.machine.Handle(ctx, supervise.RequestResume{Claim: rig.token, By: supervise.SuspendedByOperator}); err != nil {
-		t.Fatalf("the operator's resume of %s: %v", rig.token, err)
+	if err := rig.machine.Handle(ctx, supervise.RequestSpawn{Claim: rig.token, Exempt: true}); err != nil {
+		t.Fatalf("the operator's start of %s: %v", rig.token, err)
 	}
 	rig.machine.Wait()
 	generation := rig.machine.Claim().Generation
@@ -189,9 +176,9 @@ func resumeAsOperator(t *testing.T, rig *idleRig) {
 	}
 	rig.machine.Wait()
 	if got := rig.machine.Claim(); got.State != supervise.StateReady && got.State != supervise.StateIdle {
-		t.Fatalf("the planner after the operator's resume = %s, want it ready in a pod of its own", got.State)
+		t.Fatalf("the planner after the operator's start = %s, want it ready in a pod of its own", got.State)
 	}
-	// The resume's launch built the issue's pod again, so the runtime holds a Sandbox for it.
+	// The start's launch built the issue's pod again, so the runtime holds a Sandbox for it.
 	rig.rt.mu.Lock()
 	rig.rt.sandboxGone = false
 	rig.rt.mu.Unlock()
@@ -206,12 +193,10 @@ func leftPodGone(rig *idleRig) {
 	rig.rt.sandboxGone = true
 }
 
-// idlePasses runs the tick's two passes once, in the tick's order (tickIdle): the pass over the
-// pods no claim owns, then the idle release.
+// idlePasses runs the pod pass once (tickIdle): the close of each left pod, then the release of
+// each pod no claim owns.
 func idlePasses(rig *idleRig) {
-	ctx := context.Background()
-	rig.w.releaseUnownedPods(ctx)
-	rig.w.releaseIdlePods(ctx)
+	rig.w.releaseUnownedPods(context.Background())
 }
 
 // holdsOf is every hold record of the rig's project under reason.
@@ -228,7 +213,7 @@ func holdsOf(t *testing.T, rig *idleRig, reason workflow.IdleHold) []store.PodHo
 
 // queuedLeftPodCheck brings the rig's child to the close of a left pod with a live role, as
 // TestALeftPodWithALiveRoleIsReadBeforeItsClose does: the child parked and its stop run, its pod
-// built again and its planner brought back by an operator, and the idle passes queue the close's
+// built again and its planner brought back by the operator's start, and the idle passes queue the close's
 // workspace check alone. It answers that check as the outbox lists it.
 func queuedLeftPodCheck(t *testing.T, rig *idleRig) (record.OutboxRow, record.IssueWorkspaceCheck) {
 	t.Helper()
@@ -258,20 +243,15 @@ func queuedLeftPodCheck(t *testing.T, rig *idleRig) (record.OutboxRow, record.Is
 	return row, check
 }
 
-// A child a park took out of the workflow while its tree runs on had its one close at that park:
-// the park suspended its claims and deleted its Sandbox, and nothing of its running tree closes
-// it again. A role that runs there after that park runs in a pod built again for it — an
-// operator's resume, an operator's task to the suspended claim, an operator's retry and the
-// controller's fresh session each start a claim without reading its issue's standing — and once
-// its turn ends it stands idle. A deployment's parked child stood so: phase done, status backlog,
-// its one claim, the planner, idle, and its pod running, every idle pass holding that pod as
-// tree_not_live, a close's to stop, with no close left to stop it.
+// Parking a child ends its sessions and deletes its Sandbox. If an operator starts its queued
+// planner again without changing the issue's standing, the planner runs in a new pod. The
+// idle pass can close that pod even though the child's tree still runs.
 //
 // The test parks a finished child whose planner is idle in its running pod, runs the park's stop,
-// and reads what it did: the planner suspended and the Sandbox deleted. The operator's resume then
-// brings the planner back, idle, into a pod built again, which is the state that deployment's
-// child stood in. The idle passes then run the park's stop again themselves
-// (workflow.LeftPodClose): the planner reads suspended, by the daemon and with its session kept,
+// and reads what it did: the planner's session ended and the Sandbox deleted. The operator's start then brings
+// the planner back, idle, into a pod built again, which is the state that
+// deployment's child stood in. The idle passes then run the park's stop again themselves
+// (workflow.LeftPodClose): the planner reads queued with its session kept,
 // the Sandbox goes a second time, and no tree_not_live hold is recorded, after that stop or
 // before it.
 func TestAParkedIssuesIdleClaimIsStoppedSoItsPodIsNotHeldTreeNotLive(t *testing.T) {
@@ -280,8 +260,8 @@ func TestAParkedIssuesIdleClaimIsStoppedSoItsPodIsNotHeldTreeNotLive(t *testing.
 
 	parkChild(t, rig)
 	rig.drain(t)
-	if got := rig.machine.Claim(); got.State != supervise.StateSuspended || got.SuspendedBy != supervise.SuspendedByDaemon {
-		t.Fatalf("the planner after the park's stop = %s by %s, want it suspended by the daemon", got.State, got.SuspendedBy)
+	if got := rig.machine.Claim(); got.State != supervise.StateQueued || got.Session != "ses-planner" {
+		t.Fatalf("the planner after the park's stop = %s with session %q, want it queued with its session kept", got.State, got.Session)
 	}
 	if asked := rig.rt.teardownsAsked(); !slices.Equal(asked, []string{"SuspendIssue"}) {
 		t.Fatalf("teardowns asked by the park = %v, want the park's own Sandbox suspension", asked)
@@ -301,12 +281,12 @@ func TestAParkedIssuesIdleClaimIsStoppedSoItsPodIsNotHeldTreeNotLive(t *testing.
 
 	idlePasses(rig)
 	rig.drain(t)
-	if got := rig.machine.Claim(); got.State != supervise.StateSuspended || got.SuspendedBy != supervise.SuspendedByDaemon {
-		t.Fatalf("the parked child's planner after the idle passes = %s by %s, want it suspended by the daemon; tree_not_live holds recorded: %+v",
-			got.State, got.SuspendedBy, holdsOf(t, rig, workflow.IdleHoldTreeNotLive))
+	if got := rig.machine.Claim(); got.State != supervise.StateQueued {
+		t.Fatalf("the parked child's planner after the idle passes = %s, want it queued; tree_not_live holds recorded: %+v",
+			got.State, holdsOf(t, rig, workflow.IdleHoldTreeNotLive))
 	}
-	if got := rig.storedClaim(t, rig.token); got.State != supervise.StateSuspended || got.Session != "ses-planner" || got.Locator != nil {
-		t.Fatalf("the stored planner = %s, session %q, locator %+v; want it suspended with its session kept and no process",
+	if got := rig.storedClaim(t, rig.token); got.State != supervise.StateQueued || got.Session != "ses-planner" || got.Locator != nil {
+		t.Fatalf("the stored planner = %s, session %q, locator %+v; want it queued with its session kept and no process",
 			got.State, got.Session, got.Locator)
 	}
 	if asked := rig.rt.teardownsAsked(); !slices.Equal(asked, []string{"SuspendIssue", "SuspendIssue"}) {
@@ -330,8 +310,8 @@ func TestAParkedIssuesIdleClaimIsStoppedSoItsPodIsNotHeldTreeNotLive(t *testing.
 	if held := holdsOf(t, rig, workflow.IdleHoldTreeNotLive); len(held) != 0 {
 		t.Fatalf("tree_not_live holds recorded = %+v, want none: the pod's close has run, and nothing is left of the pod to hold", held)
 	}
-	if got := rig.machine.Claim(); got.State != supervise.StateSuspended {
-		t.Fatalf("the planner after the later passes = %s, want it left suspended", got.State)
+	if got := rig.machine.Claim(); got.State != supervise.StateQueued {
+		t.Fatalf("the planner after the later passes = %s, want it left queued", got.State)
 	}
 }
 
@@ -343,11 +323,10 @@ func TestAParkedIssuesIdleClaimIsStoppedSoItsPodIsNotHeldTreeNotLive(t *testing.
 // rule decides only pods with a live claim (store.IdlePods). So such a pod stood, with nobody in
 // it, for as long as its issue did.
 //
-// The test stages that pod — a parked child of a running tree, its one claim suspended by the
-// daemon and recording no process, the runtime still holding its Sandbox, quiet for half an hour
-// — and reads that a pass takes it: the passes queue the close's workspace check, which the pod's
-// launcher reads since no role runs there (R6), and whose clean read queues the Sandbox suspension,
-// which deletes the Sandbox, the pod and the disk, and leaves the claim as it was.
+// The test stages a parked child of a running tree with a queued claim, no process, and a
+// Sandbox that has been quiet for half an hour. The pod's launcher reads the workspace because
+// no role runs there. The clean read queues deletion of the Sandbox, pod and disk, and leaves
+// the claim as it was.
 func TestAPodHeldTreeNotLiveIsTakenOnceItsCloseHasNothingLeftToStop(t *testing.T) {
 	t.Parallel()
 	rig := newLeftPodRig(t, true)
@@ -373,8 +352,8 @@ func TestAPodHeldTreeNotLiveIsTakenOnceItsCloseHasNothingLeftToStop(t *testing.T
 	if _, suspended := rig.rt.reads(); suspended != 1 {
 		t.Fatalf("Sandbox teardowns the store authorized = %d, want the one that takes the pod", suspended)
 	}
-	if got := rig.storedClaim(t, rig.token); got.State != supervise.StateSuspended || got.SuspendedBy != supervise.SuspendedByDaemon || got.Session != "ses-planner" {
-		t.Fatalf("the planner = %s by %s with session %q, want it left as its close left it", got.State, got.SuspendedBy, got.Session)
+	if got := rig.storedClaim(t, rig.token); got.State != supervise.StateQueued || got.Session != "ses-planner" {
+		t.Fatalf("the planner = %s with session %q, want it left as its close left it", got.State, got.Session)
 	}
 	if left := rig.rows(t); len(left) != 0 {
 		t.Fatalf("rows left after the close = %v, want none", left)
@@ -431,9 +410,9 @@ func TestAPodClosedBetweenThePassReadsIsNotClosedAgain(t *testing.T) {
 }
 
 // The close of a left pod with a live role deletes a disk that role worked on, so it reads that
-// disk first, as the idle release does (workflow.LeftPodClose). The test stands the parked child
-// whose planner an operator's resume brought back, live and idle, in a pod built again, with one
-// commit origin does not hold in its workspace. The passes queue the close's workspace check
+// disk first, through that role (workflow.LeftPodClose). The test stands the parked child whose
+// planner the operator's start brought back, live and idle, in a pod built again, with one commit origin
+// does not hold in its workspace. The passes queue the close's workspace check
 // alone, which reads the workspace through the planner, finds the commit and declines: the
 // planner stays live in its pod, no stop and no Sandbox suspension is queued or run, the pod is
 // held as unpushed_work, and the planner is told once which commit keeps it. The passes after the
@@ -459,17 +438,17 @@ func TestALeftPodWithALiveRoleIsReadBeforeItsClose(t *testing.T) {
 		t.Fatalf("the workspace was read through %v and %d Sandbox teardowns were authorized, want one read through the planner and the park's teardown alone",
 			read, suspended)
 	}
-	if got := rig.machine.Claim(); got.State == supervise.StateSuspended {
-		t.Fatalf("the planner = %s by %s, want it live in the pod its work is in", got.State, got.SuspendedBy)
+	if got := rig.machine.Claim(); got.State == supervise.StateQueued {
+		t.Fatalf("the planner = %s, want it live in the pod its work is in", got.State)
 	}
-	if got := rig.storedClaim(t, rig.token); got.State == supervise.StateSuspended || got.Locator == nil {
+	if got := rig.storedClaim(t, rig.token); got.State == supervise.StateQueued || got.Locator == nil {
 		t.Fatalf("the stored planner = %s with process %+v, want it live with the process it had", got.State, got.Locator)
 	}
 	if asked := rig.rt.teardownsAsked(); !slices.Equal(asked, parkTeardowns) {
 		t.Fatalf("teardowns asked = %v, want the park's %v alone", asked, parkTeardowns)
 	}
 	for _, left := range rig.rows(t) {
-		if left == "issue_suspend" || left == "supervise:suspend" {
+		if left == "issue_suspend" || left == "supervise:end_session" {
 			t.Fatalf("rows left after the check = %v, want no stop and no Sandbox suspension queued", rig.rows(t))
 		}
 	}
@@ -486,6 +465,9 @@ func TestALeftPodWithALiveRoleIsReadBeforeItsClose(t *testing.T) {
 	if len(messages) != 1 || !strings.Contains(messages[0], idleRigUnpushed.Commits[0]) {
 		t.Fatalf("messages to %s = %q, want one naming the commit %s", rig.token, messages, idleRigUnpushed.Commits[0])
 	}
+	if !strings.Contains(messages[0], "did not close") || strings.Contains(messages[0], "idle release") {
+		t.Fatalf("close decline message = %q, want the close named without an idle release", messages[0])
+	}
 
 	rows := rig.sequenceValue(t, "outbox")
 	for range idleRigPasses {
@@ -501,7 +483,7 @@ func TestALeftPodWithALiveRoleIsReadBeforeItsClose(t *testing.T) {
 	if messages := roleMessages(publisher, string(rig.token)); len(messages) != 1 {
 		t.Fatalf("messages to %s after the passes = %d, want the decline's one", rig.token, len(messages))
 	}
-	if got := rig.machine.Claim(); got.State == supervise.StateSuspended {
+	if got := rig.machine.Claim(); got.State == supervise.StateQueued {
 		t.Fatalf("the planner after the passes = %s, want it still live", got.State)
 	}
 }
@@ -539,7 +521,7 @@ func TestACleanLeftPodCloseCheckFinishesItsLeasedRowInItsOwnTransaction(t *testi
 	if rig.declined(t) {
 		t.Error("the decline stands after a read that found nothing origin does not hold")
 	}
-	if !slices.Equal(queued, []string{"supervise:suspend", "issue_suspend"}) {
+	if !slices.Equal(queued, []string{"supervise:end_session", "issue_suspend"}) {
 		t.Errorf("the check queued %v, want the close's stop of the planner and its Sandbox suspension", queued)
 	}
 	if slices.ContainsFunc(rig.outboxRows(t), func(left idleRigRow) bool { return left.id == row.ID }) {
@@ -712,8 +694,8 @@ func rowTurnStart(t *testing.T, rig *idleRig, kind, op string) (time.Time, bool)
 	return at, true
 }
 
-// checkedLeftPodClose stands the parked child whose planner an operator's resume brought back, live
-// and idle in a pod built again, its last turn started before the pod went quiet
+// checkedLeftPodClose stands the parked child whose planner the operator's start brought back, live and
+// idle in a pod built again, its last turn started before the pod went quiet
 // (turnedBeforeQuiet), and runs one idle pass and the workspace check of the close that pass
 // queues. The check carries that turn's moment, the pass's newest turn start, and reads a
 // workspace that holds nothing origin does not hold; reading, where not nil, runs as the read
@@ -782,12 +764,12 @@ func TestALeftPodCloseHoldsOnATurnThatEndedDuringItsRead(t *testing.T) {
 				t.Errorf("record the turn: %v", err)
 			}
 		})
-		if got := rig.machine.Claim(); got.State == supervise.StateSuspended {
-			t.Fatalf("the planner = %s by %s, want it live: a turn that started after the pass may have made work the read did not see",
-				got.State, got.SuspendedBy)
+		if got := rig.machine.Claim(); got.State == supervise.StateQueued {
+			t.Fatalf("the planner = %s, want it live: a turn that started after the pass may have made work the read did not see",
+				got.State)
 		}
 		for _, left := range rig.rows(t) {
-			if left == "issue_suspend" || left == "supervise:suspend" {
+			if left == "issue_suspend" || left == "supervise:end_session" {
 				t.Fatalf("rows after the check = %v, want no stop and no Sandbox suspension queued", rig.rows(t))
 			}
 		}
@@ -795,7 +777,7 @@ func TestALeftPodCloseHoldsOnATurnThatEndedDuringItsRead(t *testing.T) {
 
 	t.Run("control:_no_turn_since_the_pass", func(t *testing.T) {
 		rig, _ := checkedLeftPodClose(t, nil)
-		if rows := rig.rows(t); !slices.Contains(rows, "supervise:suspend") || !slices.Contains(rows, "issue_suspend") {
+		if rows := rig.rows(t); !slices.Contains(rows, "supervise:end_session") || !slices.Contains(rows, "issue_suspend") {
 			t.Fatalf("rows after the check = %v, want the close's stop and its Sandbox suspension queued after a clean read with no turn since the pass", rows)
 		}
 	})
@@ -831,7 +813,7 @@ func TestALeftPodCloseRecordsNoDeclineFromAReadATurnRanBeside(t *testing.T) {
 				t.Fatalf("a decline stands = %t, want %t: a read a turn ran beside is no word of the disk", declined, !tc.turned)
 			}
 			for _, left := range rig.rows(t) {
-				if left == "issue_suspend" || left == "supervise:suspend" {
+				if left == "issue_suspend" || left == "supervise:end_session" {
 					t.Fatalf("rows after the check = %v, want no stop and no Sandbox suspension: the read found work", rig.rows(t))
 				}
 			}
@@ -848,7 +830,7 @@ func TestALeftPodCloseRecordsNoDeclineFromAReadATurnRanBeside(t *testing.T) {
 // finishes without acting, as a release's role stop is cancelled by a turn after its mark. The
 // close's Sandbox suspension carries the same turn start (record.IssueSuspend.TurnStart) and
 // finishes without acting too (store.IssueSuspension), so nothing of the close outlives the hold:
-// the planner stays live in its pod, and once an operator suspends it later, no row of the close
+// the planner stays live in its pod, and once the daemon suspends it later, no row of the close
 // is left to delete the pod and its disk without a read. The next pass decides the close again.
 //
 // The control runs the same stop with no turn since the check: the planner is suspended by the
@@ -859,10 +841,10 @@ func TestALeftPodCloseStopHoldsOnATurnThatStartedAfterItsCheck(t *testing.T) {
 	stopQueued := func(t *testing.T) (*idleRig, time.Time) {
 		t.Helper()
 		rig, turnAt := checkedLeftPodClose(t, nil)
-		if rows := rig.rows(t); !slices.Contains(rows, "supervise:suspend") || !slices.Contains(rows, "issue_suspend") {
+		if rows := rig.rows(t); !slices.Contains(rows, "supervise:end_session") || !slices.Contains(rows, "issue_suspend") {
 			t.Fatalf("rows after the check = %v, want the close's stop and its Sandbox suspension queued", rows)
 		}
-		if fence, ok := rowTurnStart(t, rig, "supervise", "suspend"); !ok || !fence.Equal(turnAt) {
+		if fence, ok := rowTurnStart(t, rig, "supervise", "end_session"); !ok || !fence.Equal(turnAt) {
 			t.Fatalf("the close's stop carries the turn start %v (named %t), want the check's, the planner's turn at %v", fence, ok, turnAt)
 		}
 		// From here every row the check queued is due.
@@ -884,11 +866,11 @@ func TestALeftPodCloseStopHoldsOnATurnThatStartedAfterItsCheck(t *testing.T) {
 			t.Fatalf("the planner's last turn started at %v, want after the check's turn start %v", got.LastTurnStart, turnAt)
 		}
 		rig.drain(t)
-		if got := rig.machine.Claim(); got.State == supervise.StateSuspended {
-			t.Fatalf("the planner = %s by %s, want it live: its turn after the check may have made work the read did not see",
-				got.State, got.SuspendedBy)
+		if got := rig.machine.Claim(); got.State == supervise.StateQueued {
+			t.Fatalf("the planner = %s, want it live: its turn after the check may have made work the read did not see",
+				got.State)
 		}
-		if got := rig.storedClaim(t, rig.token); got.State == supervise.StateSuspended || got.Locator == nil {
+		if got := rig.storedClaim(t, rig.token); got.State == supervise.StateQueued || got.Locator == nil {
 			t.Fatalf("the stored planner = %s with process %+v, want it live with the process it had", got.State, got.Locator)
 		}
 		// The runtime asks the store under its pod lock before every teardown, and records the ask
@@ -903,39 +885,38 @@ func TestALeftPodCloseStopHoldsOnATurnThatStartedAfterItsCheck(t *testing.T) {
 		if refused := rig.rt.refusals(); refused != 1 {
 			t.Fatalf("Sandbox teardowns the store refused = %d, want the close's one: its suspension finishes with its held stop", refused)
 		}
-		if rows := rig.rows(t); slices.Contains(rows, "supervise:suspend") || slices.Contains(rows, "issue_suspend") {
+		if rows := rig.rows(t); slices.Contains(rows, "supervise:end_session") || slices.Contains(rows, "issue_suspend") {
 			t.Fatalf("rows after the drain = %v, want the close's stop and its Sandbox suspension finished without acting", rows)
 		}
 
-		// An operator suspends the planner later (the api's suspendEvent), so no claim of the issue
-		// may run any more. Nothing of the held close may delete the pod and its disk now: no read
-		// has been made since the turn, and the next pass decides the close again.
-		if err := rig.machine.Handle(ctx, supervise.RequestSuspend{Claim: rig.token, Reason: "the operator suspended it",
-			By: supervise.SuspendedByOperator}); err != nil {
-			t.Fatalf("the operator's suspension of %s: %v", rig.token, err)
+		// The daemon suspends the planner later, so no claim of the issue runs any more. Nothing
+		// of the held close may delete the pod and its disk now: no read has been made since the
+		// turn, and the next pass decides the close again.
+		if err := rig.machine.Handle(ctx, supervise.RequestEnd{Claim: rig.token, Reason: "the daemon suspended it"}); err != nil {
+			t.Fatalf("the daemon's suspension of %s: %v", rig.token, err)
 		}
 		rig.machine.Wait()
-		if got := rig.machine.Claim(); got.State != supervise.StateSuspended || got.SuspendedBy != supervise.SuspendedByOperator {
-			t.Fatalf("the planner after the operator's suspension = %s by %s, want it suspended by the operator", got.State, got.SuspendedBy)
+		if got := rig.machine.Claim(); got.State != supervise.StateQueued {
+			t.Fatalf("the planner after the daemon's suspension = %s, want it queued", got.State)
 		}
 		rig.drain(t)
 		if asked := rig.rt.teardownsAsked(); !slices.Equal(asked, []string{"SuspendIssue", "SuspendIssue"}) {
-			t.Fatalf("teardowns asked after the operator's suspension = %v, want the park's and the close's one ask, and no other", asked)
+			t.Fatalf("teardowns asked after the daemon's suspension = %v, want the park's and the close's one ask, and no other", asked)
 		}
 		if _, suspended := rig.rt.reads(); suspended != 1 {
-			t.Fatalf("Sandbox teardowns the store authorized after the operator's suspension = %d, want the park's one: the held close deleted the pod with no read",
+			t.Fatalf("Sandbox teardowns the store authorized after the daemon's suspension = %d, want the park's one: the held close deleted the pod with no read",
 				suspended)
 		}
 		if refused := rig.rt.refusals(); refused != 1 {
-			t.Fatalf("Sandbox teardowns the store refused after the operator's suspension = %d, want the close's one and no other ask", refused)
+			t.Fatalf("Sandbox teardowns the store refused after the daemon's suspension = %d, want the close's one and no other ask", refused)
 		}
 	})
 
 	t.Run("control:_no_turn_since_the_check", func(t *testing.T) {
 		rig, _ := stopQueued(t)
 		rig.drain(t)
-		if got := rig.machine.Claim(); got.State != supervise.StateSuspended || got.SuspendedBy != supervise.SuspendedByDaemon {
-			t.Fatalf("the planner = %s by %s, want it suspended by the daemon: no turn started after the check", got.State, got.SuspendedBy)
+		if got := rig.machine.Claim(); got.State != supervise.StateQueued {
+			t.Fatalf("the planner = %s, want it queued: no turn started after the check", got.State)
 		}
 		if asked := rig.rt.teardownsAsked(); !slices.Equal(asked, []string{"SuspendIssue", "SuspendIssue"}) {
 			t.Fatalf("teardowns asked = %v, want the park's and then the close's", asked)
@@ -962,7 +943,7 @@ func TestALeftPodWithNoLiveClaimKeepsADiskADeclineSaysHoldsWork(t *testing.T) {
 		t.Helper()
 		rig := newLeftPodRig(t, true)
 		rig.rt.ScriptIssuePod(rig.issue.Key, "pod-a")
-		if _, err := rig.pool.Exec(ctx, `update claims set state = 'failed', suspended_by = '', locator = null,
+		if _, err := rig.pool.Exec(ctx, `update claims set state = 'failed', locator = null,
 			updated_at = now() - interval '30 minutes' where token = $1`, string(rig.token)); err != nil {
 			t.Fatalf("fail the planner: %v", err)
 		}

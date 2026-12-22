@@ -25,7 +25,7 @@ func TestALaunchsReplacementAtTheBoundWritesTheBoundsLineOnceThoughItsFinishIsRe
 	// round is over a drift that breaks the pod, so the launcher's read, which finds a commit that
 	// origin does not hold, keeps nothing.
 	launching := releasedUnasked(claim.RoleTester)
-	heldAsk := podlessMember(claim.RoleImplementer, supervise.StateLaunchUncertain, "", false)
+	heldAsk := podlessMember(claim.RoleImplementer, supervise.StateLaunching, false)
 	launching.reasons, heldAsk.reasons = roundBreakingDrift, roundBreakingDrift
 	rig := newPodUpdateRig(t, launching, heldAsk)
 	rig.drifts(roundBreakingDrift)

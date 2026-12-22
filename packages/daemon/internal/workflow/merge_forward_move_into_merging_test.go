@@ -24,28 +24,22 @@ import (
 
 // mergerClaimAt records LEGION-208's merger claim at launch (claims.generation) in state, as the
 // claim store holds it, under the token the daemon addresses the merger by (addressRoles): the
-// issue's project token (wakeProjectToken), then the issue and the role (wakeToken). A suspended
-// claim is a released one (supervise.SuspendedByReleased), which a message wakes.
+// issue's project token (wakeProjectToken), then the issue and the role (wakeToken).
 func mergerClaimAt(t *testing.T, pool *pgxpool.Pool, launch uint64, state supervise.ClaimState) {
 	t.Helper()
-	var by supervise.SuspendSource
-	if state == supervise.StateSuspended {
-		by = supervise.SuspendedByReleased
-	}
 	if _, err := pool.Exec(t.Context(), `insert into claims (token, project, tree, issue, role, generation, session, session_file,
-		state, launch_failures, prompt_failures, prompt_retires, uncertain_streak, suspended_by)
-		values ($1, $2, 'LEGION-208', 'LEGION-208', 'merger', $3, 'ses', '/sessions/ses.jsonl', $4, 0, 0, 0, 0, $5)`,
-		string(wakeToken(t, claim.RoleMerger)), wakeProjectToken(t), int64(launch), string(state), string(by)); err != nil {
+		state, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
+		values ($1, $2, 'LEGION-208', 'LEGION-208', 'merger', $3, 'ses', '/sessions/ses.jsonl', $4, 0, 0, 0, 0)`,
+		string(wakeToken(t, claim.RoleMerger)), wakeProjectToken(t), int64(launch), string(state)); err != nil {
 		t.Fatalf("seed the merger claim of LEGION-208: %v", err)
 	}
 }
 
 // mergerRelaunched moves LEGION-208's merger claim to launch, a later one, in state, as a
-// relaunch's claim write does: the store holds the later launch, and the claim is suspended by
-// nobody.
+// relaunch's claim write does: the store holds the later launch.
 func mergerRelaunched(t *testing.T, pool *pgxpool.Pool, launch uint64, state supervise.ClaimState) {
 	t.Helper()
-	moved, err := pool.Exec(t.Context(), `update claims set generation = $1, state = $2, suspended_by = ''
+	moved, err := pool.Exec(t.Context(), `update claims set generation = $1, state = $2
 		where issue = 'LEGION-208' and role = 'merger'`, int64(launch), string(state))
 	if err != nil {
 		t.Fatalf("relaunch the merger claim of LEGION-208: %v", err)
@@ -121,7 +115,7 @@ func mergerMovesOutOfMerging(t *testing.T, pool *pgxpool.Pool, d time.Duration, 
 func askRowEndsOutsideMerging(t *testing.T, pool *pgxpool.Pool, state supervise.ClaimState) {
 	t.Helper()
 	launch := uint64(1)
-	if state == "" || supervise.FailedOrRetired(state) {
+	if state == "" || state == supervise.StateFailed {
 		launch = 0
 	}
 	askRowEnds(t, pool, readsAfter(3*time.Minute), false, 0, launch)
@@ -207,10 +201,10 @@ func TestAMergersAskWhoseRowEndedOutsideMergingIsToldOnceAtTheMoveBack(t *testin
 // The move into merging tells each launch of the merger the ask it owes once, with the launch the
 // claim store holds at the move. A launch whose ready came while no role owed the merge is told at
 // the move; a launch whose ready comes after the move finds the move's row queued and leaves the
-// ask to it, and so does a released merger, which the row wakes. A row still queued across the
-// move that then ends undelivered sends the ask to the launch at its end. A claim that failed or
-// retired, and a merger the daemon holds no claim of, are told nothing at the move: the ready of
-// their next launch asks.
+// ask to it. A row still queued across the move that then ends undelivered sends the ask to the
+// launch at its end. A released merger, queued with its session kept, is told at the move, and its
+// relaunch takes the row's ask. A claim that failed, and a merger the daemon holds no claim of, are
+// told nothing at the move: the ready of their next launch asks.
 func TestTheMoveIntoMergingTellsEachLaunchOfTheMergerOnce(t *testing.T) {
 	t.Parallel()
 	none := []record.MergeForwardMessage{}
@@ -260,11 +254,9 @@ func TestTheMoveIntoMergingTellsEachLaunchOfTheMergerOnce(t *testing.T) {
 			}},
 		{name: "a relaunch whose ready comes after the move", state: supervise.StateReady, rowEnds: true,
 			atMove: atLaunch(1), after: relaunchedAfterTheMove},
-		{name: "a released merger", state: supervise.StateSuspended, rowEnds: true,
+		{name: "a released merger", state: supervise.StateQueued, rowEnds: true,
 			atMove: atLaunch(1), after: relaunchedAfterTheMove},
 		{name: "a failed merger claim", state: supervise.StateFailed, rowEnds: true,
-			atMove: none, after: readyAtLaunch2},
-		{name: "a retired merger claim", state: supervise.StateRetired, rowEnds: true,
 			atMove: none, after: readyAtLaunch2},
 		{name: "no merger claim recorded", rowEnds: true,
 			atMove: none, after: func(t *testing.T, pool *pgxpool.Pool) {

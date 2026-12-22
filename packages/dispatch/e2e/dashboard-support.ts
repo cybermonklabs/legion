@@ -59,19 +59,29 @@ export const STEP_ROWS: readonly RegExp[] = STEPS.map((step) => {
 export const LINKED_STEPS: readonly Step[] = STEPS.filter((step) => roundsOf(step) > 0);
 
 /** The role words of each claim state (R7): any other state reads "in another state", and a
- *  `retired` claim is not listed. */
+ *  `retired` claim is not listed. A claim in a turn reads "in a turn" whatever its state
+ *  (`roleWordsOf`). */
 export const ROLE_WORDS: Readonly<Record<string, string>> = {
   failed: "failed",
+  "failed to start": "failed",
   idle: "idle",
   launch_uncertain: "starting",
   launching: "starting",
   queued: "starting",
   ready: "idle",
   registered: "idle",
+  running: "idle",
   shim_connected: "starting",
+  starting: "starting",
   suspended: "paused",
   working: "in a turn",
 };
+
+/** The role words a role of the issue's Legion state reads in: "in a turn" for a claim in a turn,
+ *  else its state's (`ROLE_WORDS`), and "in another state" for a state no list holds. */
+export function roleWordsOf(role: { readonly state: string; readonly in_turn?: boolean }): string {
+  return role.in_turn === true ? "in a turn" : (ROLE_WORDS[role.state] ?? "in another state");
+}
 
 export const TILES = {
   children: "Children done",

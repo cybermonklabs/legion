@@ -6,8 +6,8 @@ import (
 )
 
 // A claim suspended before 0038 carries no record of who suspended it. Migration 0038 marks those
-// rows unknown, and only them: the boot's resume by rule acts on no unknown claim, so the first
-// upgraded boot never overrides a drain made before the upgrade.
+// rows unknown, and only them. The test migrates through 0038 alone: a later migration
+// (20261222043500) moves every suspended row to queued and drops the column.
 func TestSuspendedClaimsPredating0038MigrateAsUnknown(t *testing.T) {
 	t.Parallel()
 	store := emptyStore(t)
@@ -19,9 +19,7 @@ func TestSuspendedClaimsPredating0038MigrateAsUnknown(t *testing.T) {
 		('legion-LEGION-209-tester', 'legion', 'LEGION-208', 'LEGION-209', 'tester', 1, 'ses_tester', '', 'ready', 0, 0, 0, 0)`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.Migrate(ctx); err != nil {
-		t.Fatal(err)
-	}
+	migrateThrough(t, store, 38)
 	var suspended, live string
 	if err := store.Pool().QueryRow(ctx, `select suspended_by from claims where token = 'legion-LEGION-208-architect'`).Scan(&suspended); err != nil {
 		t.Fatal(err)

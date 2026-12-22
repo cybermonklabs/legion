@@ -1,0 +1,34 @@
+-- Store the last recovery step per claim and case, and the two turn times
+-- that distinguish recovery's next provider error from a new run of errors.
+--
+-- Way back: stop every daemon of the database before running these statements.
+-- begin;
+-- delete from outbox where kind = 'supervise' and payload->>'op' in ('compact', 'fresh_session');
+-- drop index if exists outbox_pause_due;
+-- create index outbox_pause_due on outbox (project, next_at) where kind in ('notice', 'phase_ended', 'hook_prompt', 'cap_prompt', 'role_message', 'update_ask', 'merge_forward', 'merge_queue_removal', 'agent_message', 'check_wake', 'check_look', 'check_bound', 'wait_due') or (kind = 'supervise' and payload->>'op' = 'start');
+-- drop table recoveries;
+-- alter table claims drop column provider_error_at, drop column clean_turn_at;
+-- delete from schema_version where version = 20261222053042;
+-- commit;
+
+create table recoveries (
+  claim text not null,
+  recovery text not null,
+  step smallint not null,
+  op text not null,
+  outcome text not null,
+  refusal text not null default '',
+  acting_launch bigint not null default 0,
+  failed_launch bigint not null default 0,
+  queued_at timestamptz not null,
+  ended_at timestamptz,
+  primary key (claim, recovery)
+);
+alter table claims add column provider_error_at timestamptz, add column clean_turn_at timestamptz;
+
+drop index if exists outbox_pause_due;
+create index outbox_pause_due on outbox (project, next_at)
+  where kind in ('notice', 'phase_ended', 'hook_prompt', 'cap_prompt', 'role_message',
+                 'update_ask', 'merge_forward', 'merge_queue_removal', 'agent_message',
+                 'check_wake', 'check_look', 'check_bound', 'wait_due')
+     or (kind = 'supervise' and payload->>'op' in ('start', 'compact', 'fresh_session'));

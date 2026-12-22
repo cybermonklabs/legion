@@ -26,11 +26,11 @@ func subArchitectCatchUp(generation, launch uint64) record.Notice {
 }
 
 // subArchitectOn creates LEGION-2's architect claim in state at launch, suspended by by.
-func subArchitectOn(t *testing.T, sup *supervisor, state supervise.ClaimState, launch uint64, by supervise.SuspendSource) {
+func subArchitectOn(t *testing.T, sup *supervisor, state supervise.ClaimState, launch uint64) {
 	t.Helper()
 	if _, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{
 		Token: mustClaimToken(t, "LEGION-2", claim.RoleArchitect), Project: "legion", Tree: "LEGION-1", Issue: "LEGION-2", Role: claim.RoleArchitect,
-		State: state, Session: "ses_sub", Generation: launch, SuspendedBy: by,
+		State: state, Session: "ses_sub", Generation: launch,
 	}, ""); err != nil {
 		t.Fatalf("create the sub-architect's claim: %v", err)
 	}
@@ -40,19 +40,19 @@ func subArchitectOn(t *testing.T, sup *supervisor, state supervise.ClaimState, l
 // and to no other: it is published on LEGION-2's architect topic, with one line naming the claim
 // it reached, its generation, its launch and how many issues it lists. When that claim has
 // stopped, the catch-up is never published to the root's architect, which would read the child's
-// state as its own: a claim that failed or retired finishes the row undelivered, since the start
-// that brings it back (for a child's failed architect, the child's next phase start) queues a
-// catch-up of its own at its ready, and one suspended while its issue is in the workflow holds
-// it, as a root's catch-up is held, without holding back the root's own notices behind it. A
-// child parked out of the workflow (backlog) has its architect suspended with its launch and the
-// child's generation kept, so no newer catch-up supersedes the row and its claim has not ended:
-// its catch-up finishes undelivered at once, with one line, publishing nothing and waiting for
-// nothing, since the child's next launch writes a fresh one. Held, it would wait on its backoff,
-// publish to a role nobody holds and warn, for as long as the child stayed parked. A child closed
-// as done, whose architect the close retired, ends its catch-up the same way, before any publish.
-// A newer launch of the child's architect, or the child at a later generation, supersedes an
-// older catch-up, which finishes without publishing; the root's claim and generation decide
-// nothing about it.
+// state as its own: a claim that failed finishes the row undelivered, since the start that brings
+// it back (the child's next phase start) queues a catch-up of its own at its ready, and one whose
+// session ended while its issue is in the workflow (an end, a stop or its own exit, each of which
+// leaves it queued over the session it kept) holds it, as a root's catch-up is held, without
+// holding back the root's own notices behind it. A child parked out of the workflow (backlog) has
+// its architect's session ended with its launch and the child's generation kept, so no newer
+// catch-up supersedes the row and its claim has not ended: its catch-up finishes undelivered at
+// once, with one line, publishing nothing and waiting for nothing, since the child's next launch
+// writes a fresh one. Held, it would wait on its backoff, publish to a role nobody holds and warn,
+// for as long as the child stayed parked. A child closed as done, whose architect's session the
+// close ended, ends its catch-up the same way, before any publish. A newer launch of the child's
+// architect, or the child at a later generation, supersedes an older catch-up, which finishes
+// without publishing; the root's claim and generation decide nothing about it.
 func TestASubArchitectsCatchUpGoesToItAlone(t *testing.T) {
 	t.Parallel()
 	t.Run("to the child's own architect", func(t *testing.T) {
@@ -61,7 +61,7 @@ func TestASubArchitectsCatchUpGoesToItAlone(t *testing.T) {
 		noticeTree(t, pool, records, false)
 		sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 		architectClaim(t, sup, "LEGION-1", supervise.StateWorking)
-		subArchitectOn(t, sup, supervise.StateReady, 1, "")
+		subArchitectOn(t, sup, supervise.StateReady, 1)
 		enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-2", subArchitectCatchUp(1, 1), time.Now()))
 		var logged bytes.Buffer
 		publisher := &holderPublisher{}
@@ -90,13 +90,11 @@ func TestASubArchitectsCatchUpGoesToItAlone(t *testing.T) {
 		for _, tc := range []struct {
 			name  string
 			state supervise.ClaimState
-			by    supervise.SuspendSource
 			// held is whether the catch-up still waits for the sub-architect after the ticks.
 			held bool
 		}{
 			{name: "its claim failed", state: supervise.StateFailed},
-			{name: "its claim retired", state: supervise.StateRetired},
-			{name: "its claim suspended, its issue in the workflow", state: supervise.StateSuspended, by: supervise.SuspendedByDaemon, held: true},
+			{name: "its session ended, its issue in the workflow", state: supervise.StateQueued, held: true},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				pool := isolatedOutboxPool(t)
@@ -104,7 +102,7 @@ func TestASubArchitectsCatchUpGoesToItAlone(t *testing.T) {
 				noticeTree(t, pool, records, false)
 				sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 				architectClaim(t, sup, "LEGION-1", supervise.StateWorking)
-				subArchitectOn(t, sup, tc.state, 1, tc.by)
+				subArchitectOn(t, sup, tc.state, 1)
 				enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-2", subArchitectCatchUp(1, 1), time.Now()))
 				// A later notice the root owns, written after the catch-up: the catch-up held for
 				// the child's architect holds nothing of the root's back.
@@ -136,12 +134,11 @@ func TestASubArchitectsCatchUpGoesToItAlone(t *testing.T) {
 		for _, tc := range []struct {
 			name, status string
 			state        supervise.ClaimState
-			by           supervise.SuspendSource
 		}{
-			// A park suspends the child's architect and keeps its claim (workflow's leave).
-			{name: "parked to backlog", status: "backlog", state: supervise.StateSuspended, by: supervise.SuspendedByDaemon},
-			// A close as done retires it, its session kept for a reopen (supervise's issue close).
-			{name: "closed as done", status: "done", state: supervise.StateRetired},
+			// A park ends the child's architect's session and keeps its claim (workflow's leave).
+			{name: "parked to backlog", status: "backlog", state: supervise.StateQueued},
+			// A close as done ends it too, its session kept for a reopen (supervise's issue close).
+			{name: "closed as done", status: "done", state: supervise.StateQueued},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				pool := isolatedOutboxPool(t)
@@ -155,7 +152,7 @@ func TestASubArchitectsCatchUpGoesToItAlone(t *testing.T) {
 					Parent: &root, Title: "Child", Phase: phase.Done, Generation: 1, Status: tc.status})
 				sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 				architectClaim(t, sup, "LEGION-1", supervise.StateWorking)
-				subArchitectOn(t, sup, tc.state, 1, tc.by)
+				subArchitectOn(t, sup, tc.state, 1)
 				enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-2", subArchitectCatchUp(1, 1), time.Now()))
 				var logged bytes.Buffer
 				publisher := &holderPublisher{}
@@ -210,7 +207,7 @@ func TestASubArchitectsCatchUpGoesToItAlone(t *testing.T) {
 					Parent: &root, Title: "Child", Phase: phase.Planning, Generation: tc.childGeneration, Status: "in_progress"})
 				sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 				architectClaim(t, sup, "LEGION-1", supervise.StateWorking)
-				subArchitectOn(t, sup, supervise.StateReady, tc.launch, "")
+				subArchitectOn(t, sup, supervise.StateReady, tc.launch)
 				enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-2", subArchitectCatchUp(tc.catchUpGeneration, tc.catchUpLaunch), time.Now()))
 				var logged bytes.Buffer
 				publisher := &holderPublisher{}

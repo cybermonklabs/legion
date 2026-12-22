@@ -249,15 +249,15 @@ func TestALaunchRecordsTheRepositoryItsProcessWorks(t *testing.T) {
 		h.reach(StateReady)
 		wantWorking(t, h, &acme)
 
-		h.must(RequestSuspend{Claim: h.token, By: SuspendedByOperator})
-		h.wantState(StateSuspended)
+		h.must(RequestEnd{Claim: h.token})
+		h.wantState(StateQueued)
 		if loc := h.claim().Locator; loc != nil {
 			t.Fatalf("the suspended claim records the process %+v, want none: the case's own premise", loc)
 		}
 		wantWorking(t, h, nil)
 
 		h.specs.names(zeta)
-		h.must(RequestResume{Claim: h.token, By: SuspendedByOperator})
+		h.must(RequestSpawn{Claim: h.token, Exempt: true})
 		h.wantState(StateLaunching)
 		wantWorking(t, h, &zeta)
 	})

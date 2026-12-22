@@ -531,7 +531,7 @@ func (r *Runtime) Spawn(ctx context.Context, spec runtime.SpawnSpec) (runtime.Lo
 // names: this runtime looks a session up by its id itself, on the daemon's host (launch), so it
 // never answers runtime.ErrSessionLookupUnavailable and no pane's agent resolves an id. Each of
 // these refusals comes before anything is touched. A nil prev means no previous incarnation is
-// known (a claim suspended across a daemon restart) and there is nothing to wait for; under
+// known (a claim whose session ended before a daemon restart) and there is nothing to wait for; under
 // runtime.tmux.take_over, so does a prev of the runtime this one takes over (foreign), whose
 // process this runtime cannot see, and without the key such a prev is refused, naming the key
 // (paneOf). An Oh My Pi session under a session database is a row of the session table rather

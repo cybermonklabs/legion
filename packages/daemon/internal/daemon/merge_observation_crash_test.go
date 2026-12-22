@@ -25,7 +25,7 @@ func TestACrashBeforeSettlementKeepsOneMerge(t *testing.T) {
 	// The test changes due and lease times in PostgreSQL without waking a lane. Use a
 	// short interval so the real sweep notices those changes without a 30-second wait.
 	rig.o.outboxSweep = time.Second
-	issue := rig.seed(t, phase.Merging, supervise.StateSuspended, false)
+	issue := rig.seed(t, phase.Merging, supervise.StateQueued, false)
 	applyReady := make(chan func(context.Context, string, string, intake.Fact) (intake.Result, error), 1)
 	rig.o.supervising = func(_ *supervisor, apply func(context.Context, string, string, intake.Fact) (intake.Result, error)) {
 		applyReady <- apply

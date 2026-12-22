@@ -68,7 +68,7 @@ func (a *Admission) quietTrees(ctx context.Context, tx pgx.Tx, issues []record.I
 // daemon's own that has stopped. A tree has stopped when all of this holds: its root is one
 // the daemon runs (record.RunningRoots), it has been quiet for longer than
 // `stalled_tree_notice_hours` (record.TreeQuiet.Quiet, UseStalledTreeNotice), no claim of it
-// is at work as R6 reads it (workingTrees: every state but idle, suspended, failed and retired,
+// is at work as R6 reads it (workingTrees: every state but idle, queued and failed,
 // save a phase worker the daemon itself names silent), its newest movement stands after the
 // stall its root was last told about (record.Issue.TreeStalledToldAt), and some issue of it has
 // stopped (everyIssueWaitsByDesign over lineHolds, from what the caller handed over, given the
@@ -221,7 +221,7 @@ func (a *Admission) tellStalledTrees(ctx context.Context, tx pgx.Tx, issues []re
 	// here only where such a tree stands, and otherwise by the clause, if the pass gets that far.
 	var working map[string]struct{}
 	if claimed {
-		if working, err = a.workingTrees(ctx, tx, issues, facts, claims, now); err != nil {
+		if working, err = a.workingTrees(ctx, tx, issues, claims, now); err != nil {
 			return err
 		}
 		stalled = slices.DeleteFunc(stalled, func(root record.Issue) bool {
@@ -285,7 +285,7 @@ func (a *Admission) tellStalledTrees(ctx context.Context, tx pgx.Tx, issues []re
 	// claim term reads the trees R6 counts at work, the set step 2 built if it built one.
 	holds := lineHoldsOf(issues, facts, slots, line, dropped)
 	if working == nil {
-		if working, err = a.workingTrees(ctx, tx, issues, facts, claims, now); err != nil {
+		if working, err = a.workingTrees(ctx, tx, issues, claims, now); err != nil {
 			return err
 		}
 	}
@@ -375,8 +375,8 @@ func (a *Admission) tellStalledTrees(ctx context.Context, tx pgx.Tx, issues []re
 }
 
 // workingTrees is the trees of the project that R6 counts at work, keyed by root: every tree a
-// claim of which is at work, a claim being at work in every state but idle, suspended, failed
-// and retired, save a phase worker the daemon itself names silent. claims is the rows the
+// claim of which is at work, a claim being at work in every state but idle, queued and
+// failed, save a phase worker the daemon itself names silent. claims is the rows the
 // measure was taken from (quietTrees), read through the measure's own membership
 // (record.TreeMember), so a claim of an issue that is no member makes no tree work, exactly as
 // it moves none. It always answers a map, empty where nothing is at work, so its caller can tell
@@ -405,8 +405,8 @@ func (a *Admission) tellStalledTrees(ctx context.Context, tx pgx.Tx, issues []re
 //
 // Every other state keeps its reading (record's restingStates). A claim in ready the rule does
 // not name — one that stepped inside the bound, holds a task, has a start on its way, whose own
-// session's report explains its quiet, or that is not the worker of its issue's phase, such as
-// an architect — is work under way, and so is every claim in queued, launch_uncertain,
+// session's report explains its quiet, or that is not the worker of an open step of its issue,
+// such as an architect — is work under way, and so is every claim in queued,
 // launching, shim_connected, registered or working. A bound of zero or less is the setting off,
 // the admission nobody registered a bound with: then no claim is judged, nothing is read, and
 // the set is every tree with a claim at work by its state (record.TreeQuiet.AtWork), which is
@@ -427,8 +427,7 @@ func (a *Admission) tellStalledTrees(ctx context.Context, tx pgx.Tx, issues []re
 // read inside the pass's own transaction, as the claims were. It reads no phase row
 // (workflow.PhaseWorkerOwedTurn), which the tick's list adds to leave out a worker owed no turn:
 // such a worker is stopped all the more, and R6 names SilentPhaseWorker alone.
-func (a *Admission) workingTrees(ctx context.Context, tx pgx.Tx, issues []record.Issue, facts record.LineFacts,
-	claims []record.TreeClaim, now time.Time,
+func (a *Admission) workingTrees(ctx context.Context, tx pgx.Tx, issues []record.Issue, claims []record.TreeClaim, now time.Time,
 ) (map[string]struct{}, error) {
 	byKey := make(map[string]record.Issue, len(issues))
 	memberOf := make(map[string]string, len(issues))
@@ -463,14 +462,13 @@ func (a *Admission) workingTrees(ctx context.Context, tx pgx.Tx, issues []record
 		asked[held.Issue] = struct{}{}
 		judged = append(judged, byKey[held.Issue])
 	}
-	workers, runs, err := a.phaseWorkers(ctx, tx, judged, byKey, facts)
+	workers, runs, err := a.phaseWorkers(ctx, tx, judged, byKey)
 	if err != nil {
 		return nil, err
 	}
 	silent := make(map[claim.Token]struct{}, len(workers))
 	for _, worker := range workers {
-		gate := facts.Gates[worker.issue.Tree]
-		if workflow.SilentPhaseWorker(worker.issue, worker.root, gate, worker.role, worker.step.Phase, runs[worker.token], a.workerSilence, now) {
+		if workflow.SilentPhaseWorker(worker.issue, worker.root, worker.role, worker.step.Phase, runs[worker.token], a.workerSilence, now) {
 			silent[worker.token] = struct{}{}
 		}
 	}
@@ -835,7 +833,7 @@ func (h lineHolds) waitsOnWorkOutsideItsTree(issue record.Issue) bool {
 //
 //  1. the claim term: some tree of the project is at work as R6 reads it, taken from the set
 //     the caller built once for the pass (workingTrees, its working argument): some claim in a
-//     state other than idle, suspended, failed and retired, save a phase worker the daemon
+//     state other than idle, queued and failed, save a phase worker the daemon
 //     itself names silent. The per-tree refusal above reads the same set, so the two read one
 //     statement of what being at work is, and the spec's one term. A silent worker is no part
 //     of the line moving: it makes no phase change and no status change, so it gives no slot
@@ -949,8 +947,8 @@ func (a *Admission) lineCanMove(issues []record.Issue, facts record.LineFacts, h
 // issues, facts and slots places it in the line or leaves it behind with a word
 // (record.Waiting), and the table beside it says what the word means, so a member held by
 // something this measure has never heard of is named rather than excused. A task, a notice or
-// a message queued for a role is no hold of the daemon's at all: a notice queued to a suspended
-// role waits for a role nothing brings back, so an issue with one in the outbox has stopped
+// a message queued for a role is no hold of the daemon's at all: a notice queued for a role whose
+// session ended waits for a role nothing brings back, so an issue with one in the outbox has stopped
 // like any other, and nothing of the outbox reaches the walk. An issue in `held` is no wait
 // either — it waits for its architect, which is the tree's own work — and it stands in a phase
 // already started, so it waits for nothing of the daemon's and its tree is told like any other

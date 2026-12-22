@@ -70,11 +70,8 @@ import (
 // the project's state lane the same way, through the call the store
 // makes once it has queued the row (publishRecordStates). wake is nil where there is no workflow
 // to wake, or where the writer wakes its own lanes once it commits: the API-only daemon, the state
-// route's reads, the stranded report and the project's pause (projectPause.stopped).
-// A gateway_class row that record.Postgres.PutStanding queues when a write moves an issue's gateway
-// class wakes that key's LaneGatewayClass on commit here too (PutStanding and
-// PutStandingNotingGatewayClass, which answers the row's key), only when the write actually queued
-// a row, so no other issue write wakes a lane.
+// route's reads and the project's pause. A standing change wakes the gateway-class lane
+// on commit only when it queued a gateway-class row.
 //
 // And it is where the refresher learns that the live records may have changed: each write that can
 // add a record to the live set or take one out of it — PutStanding, which writes an issue's status

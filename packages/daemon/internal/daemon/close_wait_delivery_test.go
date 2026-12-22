@@ -200,8 +200,7 @@ func (r *closeWaitRig) enqueue(issue string, notice record.Notice) record.Outbox
 
 // attempt runs row as a lane runs it (runRow) at the rig's clock and returns that moment, then
 // moves the clock two minutes on, past the backoff of a row that waited. It runs no other row, so
-// a row a person's close queues beside it, such as the child-closed notice whose delivery wakes a
-// released architect, publishes nothing and wakes nobody in its place.
+// a row a person's close queues beside it publishes nothing in its place.
 func (r *closeWaitRig) attempt(row record.OutboxRow) time.Time {
 	r.t.Helper()
 	at := r.clock.Now()
@@ -225,27 +224,6 @@ func (r *closeWaitRig) queueWaiting(notice record.Notice) record.OutboxRow {
 			attempts, deliveredKinds(r.t, delivered), row.ID, r.stands(row.ID))
 	}
 	return row
-}
-
-// release suspends the root architect's claim as an idle release's role stop leaves it, its
-// session kept and its process gone (supervise.SuspendedByReleased), and records the claim's row
-// in the store the runner's delivery wake takes its resume against (recordedReleasedClaim says
-// why). Only a wake brings it back.
-func (r *closeWaitRig) release() {
-	r.t.Helper()
-	ctx := context.Background()
-	if err := r.architect.Handle(ctx, supervise.RequestSuspend{Claim: r.architect.Claim().Token, Reason: "the issue's pod is released",
-		By: supervise.SuspendedByReleased}); err != nil {
-		r.t.Fatalf("release the root architect's claim: %v", err)
-	}
-	r.architect.Wait()
-	held := r.architect.Claim()
-	if !held.Released() {
-		r.t.Fatalf("the root architect after the release = %s by %q, want it released", held.State, held.SuspendedBy)
-	}
-	if err := r.trees.PutClaim(ctx, held); err != nil {
-		r.t.Fatalf("record the released architect's claim: %v", err)
-	}
 }
 
 // stands is whether outbox row id is still queued.
@@ -367,46 +345,24 @@ type closeWaitCase struct {
 }
 
 // runCloseWaitCases judges notice in each case on a rig of its own whose workflow's project names
-// checkRole. A case that drops the notice runs twice: once with the root architect's session
-// holding its role again at the judged attempt, and once with the architect's pod released
-// between the attempts, where the drop also wakes nobody. A case that publishes it runs once, the
-// session holding its role.
+// checkRole, the root architect's session holding its role again at the judged attempt.
 func runCloseWaitCases(t *testing.T, checkRole claim.Role, notice record.Notice, cases []closeWaitCase) {
 	t.Helper()
 	for _, tc := range cases {
-		if !tc.dropped {
-			t.Run(tc.name, func(t *testing.T) {
-				t.Parallel()
-				tc.judge(t, checkRole, notice, false)
-			})
-			continue
-		}
-		for _, released := range []bool{false, true} {
-			name := tc.name + ", its architect held again"
-			if released {
-				name = tc.name + ", its architect released"
-			}
-			t.Run(name, func(t *testing.T) {
-				t.Parallel()
-				tc.judge(t, checkRole, notice, released)
-			})
-		}
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			tc.judge(t, checkRole, notice)
+		})
 	}
 }
 
-// judge queues notice on LEGION-2 in verifying, its first attempt waiting (queueWaiting), then
-// releases the root architect where released is set and has its session hold its role again
-// where it is not, moves LEGION-2 as tc says, and judges the next attempt against LEGION-2 as its
-// record then stands: a publish, or a drop that leaves a released architect's pod down, with no
-// resume recorded and the claim still released.
-func (tc closeWaitCase) judge(t *testing.T, checkRole claim.Role, notice record.Notice, released bool) {
+// judge queues notice on the rig's issue in verifying, its first attempt waiting (queueWaiting),
+// then has the root architect's session hold its role again, moves the issue as tc says, and
+// judges the next attempt against the issue as its record then stands: a publish, or a drop.
+func (tc closeWaitCase) judge(t *testing.T, checkRole claim.Role, notice record.Notice) {
 	r := newCloseWaitRig(t, checkRole)
 	row := r.queueWaiting(notice)
-	if released {
-		r.release()
-	} else {
-		r.publisher.setAbsent()
-	}
+	r.publisher.setAbsent()
 	if tc.move != nil {
 		tc.move(r)
 	}
@@ -417,26 +373,15 @@ func (tc closeWaitCase) judge(t *testing.T, checkRole claim.Role, notice record.
 		return
 	}
 	r.dropped(row, notice.Kind, read)
-	if !released {
-		return
-	}
-	if resumes := podResumes(t, r.pool, "LEGION-1"); resumes != 0 {
-		t.Errorf("recorded resumes of LEGION-1 = %d, want none: the dropped notice wakes nobody", resumes)
-	}
-	if held := r.architect.Claim(); !held.Released() {
-		t.Errorf("the root architect is %s by %q, want it left released", held.State, held.SuspendedBy)
-	}
 }
 
 // A close-wait-standing notice tells the owning architect what LEGION-2 still waits for in
 // verifying, so it is true only while the issue stands there. Its row can wait for its architect
 // while the issue leaves verifying, closed or taken into a next change, and each attempt asks
 // again, of the phase the read that routes it finds. Out of verifying, the row finishes with
-// nothing published before anything wakes the architect: not to an architect whose session holds
-// its role again, and not by a wake of a released architect's pod (wakeForDelivery), which would
-// bring the pod back for a notice it never publishes. In verifying, the notice publishes as it
-// always did. Either line names the phase and the status that read found and the runner's clock
-// at that read, so the log shows what the notice was judged on.
+// nothing published to an architect whose session holds its role again. In verifying, the notice
+// publishes as it always did. Either line names the phase and the status that read found and the
+// runner's clock at that read, so the log shows what the notice was judged on.
 func TestACloseWaitStandingNoticeIsToldOnlyWhileItsIssueVerifies(t *testing.T) {
 	t.Parallel()
 	runCloseWaitCases(t, claim.RoleTester, standingNotice, []closeWaitCase{
@@ -453,8 +398,8 @@ func TestACloseWaitStandingNoticeIsToldOnlyWhileItsIssueVerifies(t *testing.T) {
 // its read finds holds the issue out of the workflow, by its status or by its phase done, and
 // reads neither the project's `production_check`, nor whether a next change is open
 // (record.OnNextChange), nor the notice's text: each form of the notice, under either setting,
-// meets the same six standings alike. A drop finishes the row before anything wakes the
-// architect, as close-wait-standing's does, and a published or drop line names the phase and the
+// meets the same six standings alike. A drop finishes the row with nothing published, as
+// close-wait-standing's does, and a published or drop line names the phase and the
 // status the read found and the runner's clock at that read. A person's close during a next
 // change is applied through the workflow, which ends that change and leaves the issue done with a
 // status the workflow runs in, so the phase half of record.InWorkflow alone drops that notice; a

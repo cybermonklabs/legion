@@ -201,6 +201,79 @@ func TestAProviderErrorsNoticeReachesTheIssuesArchitectAndTheController(t *testi
 	}
 }
 
+// A shared outage is one controller notice, not one per agent (design row 32 of
+// dispatch://INFRA-3570): while another claim of the project stands in a run of provider-error
+// turns that reached the count at which the daemon tells of it (supervise.Claim.ProviderErrorsTold),
+// the controller has been told of this outage, so a second claim's run reaching that count tells
+// the issue's architect, who narrows that issue's work, and queues no second controller notice.
+// Once no other claim stands at the count — its run went back to zero with a clean turn, or never
+// reached it — a claim's run is a new outage, and the controller is told.
+func TestASharedOutageIsOneControllerNotice(t *testing.T) {
+	t.Parallel()
+	const reason = "6 turns in a row on claude-opus-4-8 ended in a provider error"
+	for _, tc := range []struct {
+		name          string
+		otherRun      int
+		controllerRow int
+	}{
+		{name: "another claim told this outage", otherRun: 7, controllerRow: 0},
+		{name: "no other claim at the count", otherRun: 5, controllerRow: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool := isolatedOutboxPool(t)
+			ctx := context.Background()
+			records := record.NewStore()
+			noticeTree(t, pool, records, false)
+			st, err := store.Open(ctx, pool.Config().ConnString())
+			if err != nil {
+				t.Fatalf("open the store: %v", err)
+			}
+			defer st.Close()
+			token, err := claim.ProjectToken("LEGION")
+			if err != nil {
+				t.Fatal(err)
+			}
+			generation, err := st.MintController(ctx, token, []byte("capability"))
+			if err != nil {
+				t.Fatalf("mint the controller capability: %v", err)
+			}
+			if ok, err := st.RegisterController(ctx, token, generation, "ses-controller", []byte("secret"), time.Now(), 0); err != nil || !ok {
+				t.Fatalf("register the controller = %t, %v", ok, err)
+			}
+			// Another claim of the project, the architect of LEGION-2, in a run of provider-error turns.
+			sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+			if _, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: mustClaimToken(t, "LEGION-2", claim.RoleArchitect), Project: "legion",
+				Tree: "LEGION-1", Issue: "LEGION-2", Role: claim.RoleArchitect, Generation: 1, State: supervise.StateQueued,
+				ProviderErrorRun: tc.otherRun}, ""); err != nil {
+				t.Fatalf("create the other claim: %v", err)
+			}
+			log := quietLogger()
+			projected := projectRecords{Store: records, project: "LEGION", log: log}
+			engine := workflow.New(projected, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, log, workflowtest.Core)
+			admission := admit.New(projected, engine, 1, "LEGION", log)
+			w := &workflowRuntime{pool: pool, records: projected, admission: admission, engine: engine,
+				handlers: []intake.Handler{engine, admission}, dispatchProject: "LEGION", log: log,
+				outbox: &outbox{supervisor: sup}}
+
+			w.providerErrorRunReached(supervise.Claim{Token: mustClaimToken(t, "LEGION-1", claim.RoleImplementer), Project: "legion", Tree: "LEGION-1",
+				Issue: "LEGION-1", Role: claim.RoleImplementer, Generation: 1, ProviderErrorRun: 6}, reason)
+			// The rows are one transaction, so once the architect's row is there every row is.
+			count := func(kind record.OutboxKind) int {
+				var rows int
+				if err := pool.QueryRow(ctx, `select count(*) from outbox where kind = $1`, string(kind)).Scan(&rows); err != nil {
+					t.Errorf("count the %s rows: %v", kind, err)
+				}
+				return rows
+			}
+			testwait.Eventually(t, "the provider-errors notices to commit", func() bool { return count(record.OutboxKindNotice) == 1 })
+			if got := count(record.OutboxKindControllerNotice); got != tc.controllerRow {
+				t.Fatalf("controller notices = %d with the other claim's run at %d, want %d", got, tc.otherRun, tc.controllerRow)
+			}
+		})
+	}
+}
+
 // A run of provider errors of a keyed agent's claim, which works a step of another role in the
 // claim it started on its first step, names that claim in the controller's notice
 // (record.Notice.Claim, intake.NamedClaim): two claims can hold one role of an issue, so the claim

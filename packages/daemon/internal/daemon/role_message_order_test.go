@@ -17,10 +17,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// roleMessageOrderRig is an outbox whose implementer of the hook runner's issue is working, under a
-// resume a wake opened and a first turn stamped, so a role message the listener answers with no
-// holder is owed to it (wokenMessageOwed), and queue, which puts a role message of that issue in
-// the outbox, due at once, and answers its row.
+// roleMessageOrderRig is an outbox whose implementer of the hook runner's issue is working, and
+// queue, which puts a role message of that issue in the outbox, due at once, and answers its row.
 func roleMessageOrderRig(t *testing.T, publisher *outboxPublisher) (*outbox, *store.Pool, claim.Token, func(record.RoleMessage) record.OutboxRow) {
 	t.Helper()
 	ctx := context.Background()
@@ -29,10 +27,6 @@ func roleMessageOrderRig(t *testing.T, publisher *outboxPublisher) (*outbox, *st
 	if _, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208",
 		Role: claim.RoleImplementer, State: supervise.StateWorking}, ""); err != nil {
 		t.Fatalf("create the working implementer: %v", err)
-	}
-	if _, err := pool.Exec(ctx, `insert into pod_resumes (release_id, project, issue, role, claim, kind, at, first_turn_at)
-		values (0, 'legion', 'LEGION-208', 'implementer', $1, 'checks', now() - interval '5 minutes', now() - interval '4 minutes')`, string(token)); err != nil {
-		t.Fatalf("record the implementer's resume and its first turn: %v", err)
 	}
 	queue := func(message record.RoleMessage) record.OutboxRow {
 		t.Helper()
@@ -50,14 +44,15 @@ func roleMessageOrderRig(t *testing.T, publisher *outboxPublisher) (*outbox, *st
 }
 
 // When a role message finishes, the oldest role message of its issue still in the outbox for the
-// same role is made due at once. Three CI messages held while a woken role's session claims its
-// topic each back off on their own; once the topic is held and the first one's backoff comes due,
-// the three arrive in order at that one instant, none waiting out the backoff of its held try.
+// same role is made due at once. Three CI messages held while the listener reports the role's
+// holder unresponsive each back off on their own; once the holder answers and the first one's
+// backoff comes due, the three arrive in order at that one instant, none waiting out the backoff
+// of its held try.
 func TestOutboxHeldRoleMessagesDrainInOrderWithoutWaitingOutTheirBackoff(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	token := mustClaimToken(t, "LEGION-208", claim.RoleImplementer)
-	publisher := &outboxPublisher{err: fmt.Errorf("publish notice to %s: listener returned 409 Conflict: %w", notify.RoleTopicPrefix+string(token), notify.ErrNoHolder)}
+	publisher := &outboxPublisher{err: fmt.Errorf("publish notice to %s: the listener reports its holder unresponsive: %w", notify.RoleTopicPrefix+string(token), notify.ErrHolderUnresponsive)}
 	runner, pool, _, queue := roleMessageOrderRig(t, publisher)
 	clock := time.Now().UTC()
 	runner.now = func() time.Time { return clock }
@@ -79,7 +74,7 @@ func TestOutboxHeldRoleMessagesDrainInOrderWithoutWaitingOutTheirBackoff(t *test
 		return !nextAt.After(clock), true
 	}
 
-	// The topic is unheld: the first row waits on its debt, the others behind it, each backing off.
+	// The holder is unresponsive: the first row waits for it, the others behind it, each backing off.
 	for _, row := range rows {
 		if err := runner.runRow(ctx, row); err != nil {
 			t.Fatalf("run row %d while the topic is unheld: %v", row.ID, err)
@@ -89,7 +84,7 @@ func TestOutboxHeldRoleMessagesDrainInOrderWithoutWaitingOutTheirBackoff(t *test
 		}
 	}
 
-	// The session holds its topic, and the first row's backoff comes due.
+	// The holder answers again, and the first row's backoff comes due.
 	publisher.err = nil
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		_, err := runner.records.ExpediteOutbox(ctx, tx, rows[0], clock)

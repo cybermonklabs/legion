@@ -1788,7 +1788,7 @@ func (r *stepModelsLive) stopTask(issue *stepModelsIssue, event stepModelsEvent)
 		held := r.claim(event.token)
 		r.seen[event.token] = held
 		state = held.State
-		idle := held.State == string(supervise.StateIdle) || held.State == string(supervise.StateReady)
+		idle := claimHeldIn(held, supervise.StateIdle, nil) || claimHeldIn(held, supervise.StateReady, nil)
 		return idle && pane.settled(stepModelsAnswerDelay)
 	})
 	if !settled {

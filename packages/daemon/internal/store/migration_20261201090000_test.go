@@ -393,12 +393,12 @@ func TestTheWayBackOfTheRetroBesideTheMergeTakesEachRetroOpenedInTheWorkflowOffI
 				return err
 			}
 		}
-		if err := store.PutClaimTx(ctx, tx, implementer("LEGION-214", 1)); err != nil {
+		if err := store.putClaim(ctx, tx, implementer("LEGION-214", 1)); err != nil {
 			return err
 		}
-		released := implementer("LEGION-215", 0)
-		released.State, released.SuspendedBy = supervise.StateSuspended, supervise.SuspendedByReleased
-		if err := store.PutClaimAndDeliveryTx(ctx, tx, released, supervise.Delivery{ID: "delivery-1", Task: "The retro beside the merge of LEGION-215.",
+		ended := implementer("LEGION-215", 0)
+		ended.State = supervise.StateQueued
+		if err := store.PutClaimAndDeliveryTx(ctx, tx, ended, supervise.Delivery{ID: "delivery-1", Task: "The retro beside the merge of LEGION-215.",
 			Generation: 1, RetroRun: 1, QueuedAt: given.Add(time.Hour)}); err != nil {
 			return err
 		}
@@ -408,7 +408,7 @@ func TestTheWayBackOfTheRetroBesideTheMergeTakesEachRetroOpenedInTheWorkflowOffI
 			Generation: 1, QueuedAt: given.Add(2 * time.Hour)}); err != nil {
 			return err
 		}
-		if err := store.PutClaimTx(ctx, tx, implementer("LEGION-216", 1)); err != nil {
+		if err := store.putClaim(ctx, tx, implementer("LEGION-216", 1)); err != nil {
 			return err
 		}
 		return store.PutClaimAndDeliveryTx(ctx, tx, implementer("LEGION-217", 1), supervise.Delivery{ID: "delivery-3",

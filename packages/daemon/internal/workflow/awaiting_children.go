@@ -152,9 +152,6 @@ type childrenHold struct {
 //     worker holds that same claim, only the role message names the dropped merge forward.
 //     Otherwise its phase-ended message also tells it not to write in the shared workspace.
 //
-// A released role gets nothing of that role message, which the outbox ends with no publish and no
-// wake as it ends every role message to a released role (the daemon's outbox.roleMessage).
-//
 // A task that stands in awaiting_children already (from) is left as it stands and nothing is sent
 // again: its start is the one the wait holds. No door passes one — each moves a task standing in
 // planning through accepting, except startAtFirstStep, whose task stands in the phase its stopped
@@ -246,11 +243,6 @@ func (e *Engine) holdChildrenWait(ctx context.Context, tx pgx.Tx, s TaskScope, f
 	issue = s.issue
 	if err := e.store.MarkIssueMoved(ctx, tx, issue.Key, now); err != nil {
 		return err
-	}
-	if waits && e.cfg.Pods != nil {
-		if err := e.cfg.Pods.CancelPodBackstops(ctx, tx, issue.Key); err != nil {
-			return err
-		}
 	}
 	// Nothing asks again during the wait (no merge forward stands in awaiting_children, which is on
 	// no task's line, classify.MergeForwardStands), and the return asks for none: a conflict still

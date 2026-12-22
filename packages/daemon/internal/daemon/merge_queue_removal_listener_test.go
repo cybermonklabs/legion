@@ -58,7 +58,7 @@ func (l *dequeueListener) unheld(topic string) {
 	l.held[topic] = false
 }
 
-// holds is the woken session taking topic: every later publish to it is delivered.
+// holds is the merger's session taking topic: every later publish to it is delivered.
 func (l *dequeueListener) holds(topic string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()

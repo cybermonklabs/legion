@@ -124,18 +124,23 @@ func newsAgent(step RunningStep, run Run, open bool) claim.Agent {
 // through a member's parents, reads every issue of the tree (owningIssue). Every reader takes a
 // member's issue from the record, through Member or, at the daemon's send, through Store.Issue,
 // which skips a key the record holds no issue of. So none mistakes such a key for an issue in no
-// phase. runs is the daemon's outbox's live view of whether an architect's claim holds its role,
-// which the outbox's start weighs the owner walk by (WithLiveView), nil for a reader that weighs
-// the claims the store records. owner is that walk, built the first time an owner is asked
+// phase. ownerRuns reads the owner walk's runs over the tree (OwnerRuns), which a reader with a
+// live view of the claims names (WithOwnerRuns), nil for a reader that weighs the claims the store
+// records (ArchitectRuns). owner is that walk, built the first time an owner is asked
 // (owningIssue), and nil until then. openRuns caches each member's open runs for this read.
 type NewsClaims struct {
-	project  string
-	root     Issue
-	members  map[string]Issue
-	openRuns map[string][]Run
-	runs     func(claim.Token) bool
-	owner    func(Issue) string
+	project   string
+	root      Issue
+	members   map[string]Issue
+	openRuns  map[string][]Run
+	ownerRuns OwnerRuns
+	owner     func(Issue) string
 }
+
+// OwnerRuns reads in tx the owner walk's runs over tree, the issues of one tree by key (TreeByKey),
+// whose claim project token is project: whether an architect's claim holds its role for the walk
+// (OwningIssue's runs).
+type OwnerRuns func(ctx context.Context, tx pgx.Tx, project string, tree map[string]Issue) (func(claim.Token) bool, error)
 
 // NewNewsClaims names the holders of root's tree. facts is what the caller read of the tree in its
 // transaction (TreeNewsFacts), every issue of the tree among it, or nil for a caller that read
@@ -329,10 +334,9 @@ func (c *NewsClaims) HoldsRecord(ctx context.Context, tx pgx.Tx, records Store, 
 // owningIssue is the key of the issue whose architect owns member now: the owner walk from the
 // member itself (OwningIssue), built once for c's tree in the caller's transaction. The walk climbs
 // through the member's parents, so it reads every issue of the tree: c holds every one or none
-// (NewsClaims), and where it holds none, Member reads them, once, with the root's key. A reader in
-// a transaction weighs the architect claims the store records (ArchitectRuns); the daemon's
-// outbox's start weighs the machine's live view (runs, WithLiveView), as the outbox routes a
-// notice.
+// (NewsClaims), and where it holds none, Member reads them, once, with the root's key. Its runs are
+// read once too, in the caller's transaction: by the reader the caller named (WithOwnerRuns), else
+// over the architect claims the store records (ArchitectRuns).
 func (c *NewsClaims) owningIssue(ctx context.Context, tx pgx.Tx, records Store, member Issue) (string, error) {
 	if c.owner != nil {
 		return c.owner(member), nil
@@ -341,23 +345,27 @@ func (c *NewsClaims) owningIssue(ctx context.Context, tx pgx.Tx, records Store, 
 		return "", err
 	}
 	tree := TreeByKey(slices.Collect(maps.Values(c.members)))
-	runs := c.runs
-	if runs == nil {
-		var err error
-		if runs, err = ArchitectRuns(ctx, records, tx, c.project, tree); err != nil {
-			return "", err
+	read := c.ownerRuns
+	if read == nil {
+		read = func(ctx context.Context, tx pgx.Tx, project string, tree map[string]Issue) (func(claim.Token) bool, error) {
+			return ArchitectRuns(ctx, records, tx, project, tree)
 		}
+	}
+	runs, err := read(ctx, tx, c.project, tree)
+	if err != nil {
+		return "", err
 	}
 	c.owner = func(issue Issue) string { return OwningIssue(c.project, tree, issue, false, runs) }
 	return c.owner(member), nil
 }
 
-// WithLiveView makes c weigh the owner walk by runs, the daemon's outbox's live view of whether an
-// architect's claim holds its role, which also passes over a claim a decision in flight is
-// stopping. The outbox's start reads it so, as the outbox routes a notice, so a start never carries
-// a member's news to an architect that a notice of the member would pass.
-func (c *NewsClaims) WithLiveView(runs func(claim.Token) bool) *NewsClaims {
-	c.runs = runs
+// WithOwnerRuns makes c weigh the owner walk by the runs read reads, in place of the claims the
+// store records (ArchitectRuns). The daemon's start names its outbox's live view of its machines
+// (its liveOwnerRuns), which weighs them by the same rule (WalkHolds) and also passes over a claim
+// a decision in flight is stopping, so it names the holder of a member in accepting as the outbox
+// routes a notice of the member.
+func (c *NewsClaims) WithOwnerRuns(read OwnerRuns) *NewsClaims {
+	c.ownerRuns = read
 	return c
 }
 
@@ -511,19 +519,17 @@ func HoldsUntakenTask(held *RoleClaim) bool {
 // caller holds, over what says it: it was given the entry of its own step's run (entry, 0 where
 // it names none), since a claim behind that entry is owed its phase start, which
 // carries the news — a root's architect among them, whose start of an entry carries its summary
-// as a phase worker's carries its news; it has not ended (ClaimEnded), since a failed or retired
-// claim is revived by its phase's own repair, whose start carries the news; and no suspension that
-// holds is over its agent (suspensionHolds): the operator's or the controller's
-// (supervise.SuspendSource.Holds), which no start the daemon queues gets past. A claim an idle pod
-// release suspended takes the news, and the start that carries it wakes the claim as any start
-// wakes one. A phase worker's entry is the entry of its own step's run, the run its claim works
+// as a phase worker's carries its news; and it has not ended (ClaimEnded), since a failed claim
+// is revived by its phase's own repair, whose start carries the news. A queued
+// claim takes the news, and the start that carries it starts the claim as any start does. A
+// phase worker's entry is the entry of its own step's run, the run its claim works
 // (ReadOwedHolders, EntryRuns), so where two claims of one role work steps of two tasks, each is
 // weighed at its own step's entry; an architect's is its own phases row. Both readers state it
 // through this: the reconcile and the architect's summary over the claim the record holds
 // (RecordedClaimTakesNews, at OwedHolder.Entry), and the daemon's start over the claim its machine
 // holds, at the entry of the run that claim runs (Store.RunOfClaim).
-func NewsClaimTakes(given, entry int64, state supervise.ClaimState, suspensionHolds bool) bool {
-	return given == entry && !ClaimEnded(state) && !suspensionHolds
+func NewsClaimTakes(given, entry int64, state supervise.ClaimState) bool {
+	return given == entry && !ClaimEnded(state)
 }
 
 // RecordedClaimTakesNews is NewsClaimTakes over a claim as the record holds it (RoleClaim), nil
@@ -535,6 +541,5 @@ func RecordedClaimTakesNews(held *RoleClaim, role claim.Role, entry int64) bool 
 	if held == nil {
 		return false
 	}
-	holds := held.State == supervise.StateSuspended && held.SuspendedBy.Holds()
-	return NewsClaimTakes(held.GivenEntryOf(role), entry, held.State, holds)
+	return NewsClaimTakes(held.GivenEntryOf(role), entry, held.State)
 }

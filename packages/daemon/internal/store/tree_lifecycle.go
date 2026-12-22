@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"math"
 	"strings"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -79,7 +78,7 @@ func runNothing(context.Context, pgx.Tx) error { return nil }
 // ended while a retro after a close of the tree was open, which reserves no cleanup
 // (ReserveWorkflowTreeCleanup), so the start runs in the epoch the tree holds. A cleanup reserved
 // and not yet confirmed is a wait (treelifecycle.ErrCleanupReserved): the release that confirms it
-// retires the claims a reopen would launch into, so the reopen follows the confirmation, on the
+// ends the sessions of the claims a reopen would launch into, so the reopen follows the confirmation, on the
 // start row's backoff. A tree the operator holds is refused (treelifecycle.ErrAuthorityHeld): the
 // workflow records nothing that acts on such a tree's claims.
 //
@@ -178,9 +177,9 @@ func (s *Store) CheckLaunch(ctx context.Context, c supervise.Claim) error {
 // Nor does a fresh reservation start while a retro Legion runs after the close of an issue of the
 // tree is open (run_retros: opened, not ended; INFRA-5602's P8). The linger's end applies at its
 // deadline with such a retro open and closes every other claim of the tree, whose tree_close
-// retires its claim through the outbox's ordinary fences, but the retro keeps its agent and its
-// pod: a reservation would refuse every launch into the tree (CheckLaunch) and wait for that agent
-// to retire (pendingTreeClaims), so the agent an idle release took, and the root architect a
+// ends its claim's session through the outbox's ordinary fences, but the retro keeps its agent and
+// its pod: a reservation would refuse every launch into the tree (CheckLaunch) and wait for that
+// agent to run nothing (pendingTreeClaims), so the agent an idle release took, and the root architect a
 // finding of it wakes, could not come back while the retro runs. The workflow writes the close of
 // what that end left once the tree's last open retro has ended, and its tree_close reserves the
 // cleanup then.
@@ -255,17 +254,20 @@ func (s *Store) ReserveOperatorTreeCleanup(ctx context.Context, project, tree st
 	return lifecycle, true, nil
 }
 
-// pendingTreeClaims names every stored claim of the tree that has not retired, as token:state.
-// Read after the tree's cleanup reservation committed, it is the tree's complete runnable
-// population: no later claim can bind to the reserved epoch, and a claim that won before the
-// reservation is already stored, whether or not its process launched yet. A claim whose issue has
-// since moved to another tree and runs nothing is not this tree's: its next start re-points it, and
-// waiting on it would hold this tree's cleanup for as long as the new tree leaves it idle. "Runs
-// nothing" is Retree's own set (supervise.RunsNothingStates), retired already excluded. One that
-// still runs is waited on, since it still runs in this tree's resources.
+// pendingTreeClaims names every stored claim of the tree that still runs or comes up, as
+// token:state. Read after the tree's cleanup reservation committed, it is the tree's complete
+// runnable population: no later claim can bind to the reserved epoch, and a claim that won before
+// the reservation is already stored, whether or not its process launched yet. A claim that runs
+// nothing (supervise.RunsNothingStates: queued, whose session the daemon ended or whose launch
+// never began, or failed) holds nothing of the tree's resources, so the cleanup does not wait on
+// it: the end of a lingering tree ends each session and leaves its claim queued with its session
+// kept, and waiting on those would hold the cleanup, and the tree's next admission, for ever. One
+// that still runs, or whose launch is under way, is waited on, since it runs in this tree's
+// resources. The read names `not c.over`, which the runs-nothing set implies, so that it reads
+// the tree's claims through claims_live.
 func pendingTreeClaims(ctx context.Context, tx pgx.Tx, project, tree string) ([]string, error) {
-	rows, err := tx.Query(ctx, `select c.token, c.state from claims c where c.project = $1 and c.tree = $2 and not c.retired
-		and not (c.state = any($3) and exists (select 1 from issues i where i.key = c.issue and i.tree <> $2))
+	rows, err := tx.Query(ctx, `select c.token, c.state from claims c where c.project = $1 and c.tree = $2
+		and not c.over and not c.state = any($3)
 		order by c.token`, project, tree, runsNothingStates())
 	if err != nil {
 		return nil, fmt.Errorf("census claims of tree %s: %w", tree, err)
@@ -298,22 +300,13 @@ type releasingTree struct{ project, tree string }
 // CleanupReservedTree finishes the cleanup of tree that its caller reserved at epoch, for the
 // workflow (ReserveWorkflowTreeCleanup) or the operator (ReserveOperatorTreeCleanup). One short
 // transaction proves epoch is still the tree's unconfirmed reservation and reads the tree's claims:
-// any claim that has not retired makes it a wait (pendingTreeClaims). Then the runtime releases the
+// any claim that still runs makes it a wait (pendingTreeClaims). Then the runtime releases the
 // tree's resources and the reservation is confirmed, after which only a fresh root admission opens
 // the tree's next epoch. A caller whose reservation is no longer current releases nothing. A retry
 // after a failed release runs it again: releasing what is already gone succeeds.
 //
-// One caller runs a tree's cleanup at a time. Every close row of a workflow tree drives its one
-// reservation (the outbox's reservedTreeClose), and the rows come due together when the tree's
-// linger ends, so a cleanup of a tree another caller is running is a wait and releases nothing.
-// One whose reservation another caller has confirmed meanwhile releases nothing and answers
-// treelifecycle.ErrLifecycleClosed, so the tree is released once.
-//
-// The release deletes every pod of the tree, so the transaction that confirms it also ends the
-// pause's hold of each of them (endTreePausePodHoldsTx, decision 13 of dispatch://INFRA-3759): a
-// hold of a deleted pod would hold nothing, and a project release would name a pod that is gone.
-// The confirmation goes first, since it takes treelifecycle.Serialize, which every writer of a
-// pod hold takes before the issue's lock (LockIssueForPause).
+// Only one caller releases a tree's resources. A caller racing a release waits; a caller
+// that arrived after confirmation receives treelifecycle.ErrLifecycleClosed.
 func (s *Store) CleanupReservedTree(ctx context.Context, project, tree string, epoch uint64, releaser TreeReleaser) error {
 	running := releasingTree{project: project, tree: tree}
 	if _, taken := s.releasing.LoadOrStore(running, struct{}{}); taken {
@@ -329,7 +322,7 @@ func (s *Store) CleanupReservedTree(ctx context.Context, project, tree string, e
 			return err
 		}
 		if len(pending) > 0 {
-			return wait.Errorf("cleanup of tree %s waits for its claims %s to retire", tree, strings.Join(pending, ", "))
+			return wait.Errorf("cleanup of tree %s waits for its claims %s to stop running", tree, strings.Join(pending, ", "))
 		}
 		return nil
 	})
@@ -340,10 +333,7 @@ func (s *Store) CleanupReservedTree(ctx context.Context, project, tree string, e
 		return fmt.Errorf("release the resources of tree %s: %w", tree, err)
 	}
 	return Transact(pg.InClass(ctx, pg.ClassFacts), s.pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := treelifecycle.ConfirmCleanup(ctx, tx, project, tree, epoch); err != nil {
-			return err
-		}
-		return endTreePausePodHoldsTx(ctx, tx, project, tree, time.Now().UTC())
+		return treelifecycle.ConfirmCleanup(ctx, tx, project, tree, epoch)
 	})
 }
 

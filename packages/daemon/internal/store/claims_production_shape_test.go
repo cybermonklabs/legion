@@ -17,10 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg/pgplan"
 )
 
-// These are the statements at 0aa49c56, whose schema and planner settings the base copy keeps.
-const productionShapeBaseIdlePods = `select distinct issue from claims
-			where project = $1 and not retired and state not in ('failed', 'suspended') and issue <> '' order by issue`
-
+// This is the statement at 0aa49c56, whose schema and planner settings the base copy keeps.
 const productionShapeBaseStepAgentClaims = `select token from claims where issue = $1 and state <> 'retired'
 		union
 		select token from claims where role = 'architect' and tree = (select tree from issues where key = $1) and state <> 'retired'
@@ -113,18 +110,18 @@ func holdProductionShapeSnapshot(t *testing.T, dsn string) pgx.Tx {
 	return snapshot
 }
 
-// Each read uses its own indexes, with fewer shared blocks than at 0aa49c56, while a snapshot
+// StepAgentClaims uses its own indexes, with fewer shared blocks than at 0aa49c56, while a snapshot
 // keeps the claim writes' dead versions and the statistics still describe the visible seed.
 // Building claims_architect updates those statistics, so the head restores all three before a
 // first call; the base retains its schema, including deduplication, throughout. Once both
 // snapshots end and both copies are vacuumed and analyzed, the head still reads through indexes
-// with at most 110% of the base's blocks. The base's stale plans are the negative controls: a
-// sequential scan for IdlePods and claims_tree for StepAgentClaims' architect arm.
+// with at most 110% of the base's blocks. The base's stale plan is the negative control:
+// claims_tree for StepAgentClaims' architect arm.
 //
 // The seed writes about 110,000 heap pages on each copy, so this skips without
 // LEGION_CLAIMS_MEASURE. testdata/migrations-at-0aa49c56.txt pins migration names rather than a
 // version cutoff: a lower-versioned migration can merge after a higher-versioned one.
-func TestIdlePodsAndStepAgentClaimsOnATableOfProductionsShape(t *testing.T) {
+func TestStepAgentClaimsOnATableOfProductionsShape(t *testing.T) {
 	t.Parallel()
 	if os.Getenv("LEGION_CLAIMS_MEASURE") == "" {
 		t.Skip("LEGION_CLAIMS_MEASURE is unset: two copies of a roughly 110,000-page heap are too large for each CI run")
@@ -134,7 +131,9 @@ func TestIdlePodsAndStepAgentClaimsOnATableOfProductionsShape(t *testing.T) {
 	source := emptyDatabase(t)
 	seed := meteredStore(t, source, nil)
 	applyProductionShapeMigrations(t, seed, baseMigrations)
-	seedDatabase(t, source, claimseed.Visible)
+	// The seed is written on the 0aa49c56 schema, where a claim no live read names is retired; the
+	// head's later migrations, claims_over among them, turn each into a queued claim that is over.
+	seedDatabase(t, source, claimseed.VisibleRetired)
 	seedStats := readProductionShapeStats(t, seed)
 	var visible, live int64
 	_, err := ReadOnly(ctx, seed.pool, "count the visible seed", func(ctx context.Context, tx pgx.Tx) (struct{}, error) {
@@ -251,10 +250,6 @@ func TestIdlePodsAndStepAgentClaimsOnATableOfProductionsShape(t *testing.T) {
 		base, head func() error
 		indexes    []string
 	}{
-		{"IdlePods", sendBase(productionShapeBaseIdlePods, "infra"), func() error {
-			_, err := head.IdlePods(ctx, "infra")
-			return err
-		}, []string{"claims_live"}},
 		{"StepAgentClaims", sendBase(productionShapeBaseStepAgentClaims, "INFRA-7"), func() error {
 			return Transact(ctx, head.pool, func(ctx context.Context, tx pgx.Tx) error {
 				_, err := record.NewStore().StepAgentClaims(ctx, tx, "INFRA-7")
@@ -286,9 +281,6 @@ func TestIdlePodsAndStepAgentClaimsOnATableOfProductionsShape(t *testing.T) {
 						if !slices.Contains(read.indexes, scan.Index) {
 							t.Errorf("%s, %s: head reads %s, want only %v (the architect arm must read no claims_tree)", read.name, form, scan, read.indexes)
 						}
-					}
-					if read.name == "IdlePods" && len(pgplan.SeqScans(t, old.Plan, "claims")) == 0 {
-						t.Errorf("negative control, IdlePods, %s: 0aa49c56 plans no sequential scan of claims; the seed does not stand for production", form)
 					}
 					if read.name == "StepAgentClaims" && !slices.ContainsFunc(pgplan.IndexScans(t, old.Plan, "claims"), func(scan pgplan.Node) bool { return scan.Index == "claims_tree" }) {
 						t.Errorf("negative control, StepAgentClaims, %s: 0aa49c56 reads no claims_tree; the seed does not stand for production", form)

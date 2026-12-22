@@ -140,8 +140,7 @@ func (c Claim) LastRefusal() string {
 // classed as OpenAI's cyber-policy refusal (RequestTurnOutcome.Code) whatever its status among
 // them, or whose report carries no status, fails nothing, and the reminders keep their pace;
 // it counts in the claim's one run of provider-error turns (ProviderErrorRun) beside refused
-// prompts, so the run is handed to Deps.ProviderErrorRunReached once when it reaches
-// providerErrorRunTold. Such a refusal whose report arrives after the clean report of a later
+// prompts and is reported to the daemon. Such a refusal whose report arrives after the clean report of a later
 // turn is judged all the same, but counts in no run (cleanTurnAfter): that clean turn ended the
 // run the refused turn was part of.
 //
@@ -178,6 +177,7 @@ func turnOutcome(m *Machine, ctx context.Context, ev Event) error {
 	case !kept || r.Generation != m.claim.Generation:
 	case !r.Refused:
 		if m.newestTurnOutcome(o) {
+			m.claim.CleanTurnAt = m.deps.Clock.Now()
 			m.providerErrorRunOver("supervise: a turn ended with no provider error; the run of provider errors is over",
 				"generation", r.Generation, "sequence", r.Sequence, "unprompted", r.Unprompted)
 		}

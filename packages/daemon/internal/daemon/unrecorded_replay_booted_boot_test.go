@@ -60,9 +60,9 @@ func TestABootLeavesOutAPullRequestWhoseKeptReviewCannotBeRead(t *testing.T) {
 		t.Fatalf("open the store: %v", err)
 	}
 	if _, err := st.AdmitClaim(context.Background(), supervise.Claim{Token: other.implementer, Project: b.project, Tree: other.key, Issue: other.key,
-		Role: claim.RoleImplementer, Generation: 1, State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByDaemon,
+		Role: claim.RoleImplementer, Generation: 1, State: supervise.StateQueued,
 		Session: session, SessionFile: t.TempDir() + "/" + session + ".jsonl"}); err != nil {
-		t.Fatalf("record %s's implementer as the daemon suspended it: %v", other.key, err)
+		t.Fatalf("record %s's implementer queued with its session kept: %v", other.key, err)
 	}
 	st.Close()
 	writePrompt(t, b.cfg, other.implementer)

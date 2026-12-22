@@ -1044,13 +1044,8 @@ type WorkspaceWork struct {
 	ID        string `json:"id"`
 	Issue     string `json:"issue"`
 	TimeoutMs int    `json:"timeoutMs"`
-	// AllHeads asks for the read of a disk a project's pause holds unused (workspace.ReadAllWork,
-	// which says what it counts) in place of the ordinary one. Only a pod's launcher makes this
-	// read, and its result affirms it (WorkspaceWorkResult.AllHeads).
-	AllHeads bool `json:"allHeads,omitempty"`
-	// MergedHeads are the final heads of the issue's merged pull requests, which the read, the
-	// ordinary one and the all-head one alike, leaves out with their ancestors (workspace.ReadWork,
-	// workspace.ReadAllWork): a squash merge leaves a pull request's final head on no branch of
+	// MergedHeads are the final heads of the issue's merged pull requests, which the read
+	// leaves out with their ancestors (workspace.ReadWork): a squash merge leaves a pull request's final head on no branch of
 	// origin once GitHub deletes the branch, while the pod's clone keeps it visible, and a working
 	// copy left on it would otherwise read as work origin does not hold and keep the pod for ever.
 	// Each is a commit id, at most MaxWorkspaceWorkMergedHeads of them. A frame with none leaves
@@ -1071,10 +1066,9 @@ const MaxWorkspaceWorkCommits = 20
 
 // WorkspaceWorkResult answers WorkspaceWork: the commit the working copy sits on (Head), whether
 // that commit holds a change (Changed), the first MaxWorkspaceWorkCommits work commits and how
-// many there are in all (Count). AllHeads says the read was the all-head read WorkspaceWork.AllHeads
-// asked for. SideHeads says the ordinary read counts side heads a role left. Each is set only on a
-// successful read; a reader built before SideHeads can answer clean without having counted them.
-// A daemon that requires that coverage refuses such an answer unless AllHeads is set. It always
+// many there are in all (Count). SideHeads says the ordinary read counts side heads a role left. It
+// is set only on a successful read; a reader built before SideHeads can answer clean without having
+// counted them, and a daemon that requires that coverage refuses such an answer. It always
 // fits one line, so it crosses the shim's lane with no
 // rpc_chunk sequence.
 type WorkspaceWorkResult struct {
@@ -1085,7 +1079,6 @@ type WorkspaceWorkResult struct {
 	Changed   bool     `json:"changed"`
 	Commits   []string `json:"commits,omitempty"`
 	Count     int      `json:"count"`
-	AllHeads  bool     `json:"allHeads,omitempty"`
 	SideHeads bool     `json:"sideHeads,omitempty"`
 }
 
@@ -1469,9 +1462,8 @@ func (f Handoff) Validate() error {
 var issueKeyShape = regexp.MustCompile(`^[A-Z][A-Z0-9]*-[0-9]+$`)
 
 // Validate refuses a workspace read the shim would refuse. The daemon is its only sender. A merged
-// head is put into the read's jj revset and git command line (workspace.ReadWork,
-// workspace.ReadAllWork), so a frame carries only commit ids there (commitIDShape), and at most
-// MaxWorkspaceWorkMergedHeads of them.
+// head is put into the read's jj revset (workspace.ReadWork), so a frame carries only commit ids
+// there (commitIDShape), and at most MaxWorkspaceWorkMergedHeads of them.
 func (f WorkspaceWork) Validate() error {
 	switch {
 	case f.ID == "":

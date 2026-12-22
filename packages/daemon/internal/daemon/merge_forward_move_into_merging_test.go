@@ -107,9 +107,7 @@ func retroCompletes(t *testing.T, pool *store.Pool, engine *workflow.Engine) {
 // the record names no launch it was told at. The merger that has been ready at its launch since
 // before the move, whose ready came in retro and sent nothing, is told the ask once at the move,
 // by a row the executor delivers to that launch's session, and the workflow logs the send with
-// that launch. A released merger is woken by the move's row, and its woken launch, which comes
-// ready while that row is still queued, is told the ask once by that row: the ready sends no
-// second one.
+// that launch.
 func TestTheMoveIntoMergingTellsTheMergersLaunchTheAskItOwes(t *testing.T) {
 	t.Parallel()
 	token := mustClaimToken(t, "LEGION-208", claim.RoleMerger)
@@ -141,29 +139,5 @@ func TestTheMoveIntoMergingTellsTheMergersLaunchTheAskItOwes(t *testing.T) {
 		if len(asked) != 1 || asked[0]["launch"] != float64(1) {
 			t.Fatalf("the engine logged %v, want one %q line naming launch 1", asked, mergerAskedAtEntryText)
 		}
-	})
-
-	t.Run("a released merger the ask wakes", func(t *testing.T) {
-		t.Parallel()
-		runner, sup, pool, publisher, engine, _ := askOwedInRetro(t)
-		machine := releasedClaim(t, sup, claim.RoleMerger)
-		if launch, state := storedMergerClaim(t, pool); launch != 1 || state != supervise.StateSuspended {
-			t.Fatalf("before the move the store holds the merger %s at launch %d, want it released at launch 1", state, launch)
-		}
-
-		retroCompletes(t, pool, engine)
-		drainAt(t, runner, 0, "the attempts after the move into merging")
-		machine.Wait()
-		if held := machine.Claim(); held.Released() || held.Generation < 2 {
-			t.Fatalf("after the move's attempts the merger is %s at launch %d, want it woken into a new launch", held.State, held.Generation)
-		}
-		// The woken launch registers the session its claim records and comes ready while the
-		// move's row is still queued, and that session then holds the role.
-		sup.deps.Conns.(*fake.Conns).Register(token, fake.NewConn())
-		comesUp(t, machine, true)
-		publisher.holdBy(func() string { return machine.View().Claim.Session })
-		drainAt(t, runner, 10*time.Minute, "the attempt once the woken session holds the role")
-		drainAt(t, runner, 20*time.Minute, "a later attempt")
-		askToldOnce(t, pool, publisher, mergersOwedAsk, machine.Claim().Generation)
 	})
 }

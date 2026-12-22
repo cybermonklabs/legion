@@ -276,7 +276,7 @@ func TestTheBootsClearOfAStaleStartFailureTakesItsTime(t *testing.T) {
 	for _, tc := range []struct {
 		state   ClaimState
 		dropped bool
-	}{{StateReady, true}, {StateWorking, true}, {StateIdle, true}, {StateLaunching, false}, {StateSuspended, false}} {
+	}{{StateReady, true}, {StateWorking, true}, {StateIdle, true}, {StateLaunching, false}, {StateQueued, false}} {
 		c := Claim{State: tc.state, LastStartFailure: "the launcher refused the start", LastStartFailureAt: epoch,
 			LastDeathCause: "gone: OOMKilled", LastDeathAt: epoch}
 		if got := DropStaleStartFailure(&c); got != tc.dropped {

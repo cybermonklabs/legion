@@ -58,15 +58,11 @@ func (p MergeQueueRead) RepoOf(issueRepo string) string { return repoOrIssues(p.
 // merger is the one role it is ever for.
 //
 // The row is held as an architect's notice is held, not ended as a hook prompt nobody holds is:
-// it wakes a released merger and waits until the merger's session holds its role, since
-// a merger whose pod was released would otherwise never learn that its pull request is out of the
-// queue. While the root's design gate is closed, or while the merger is owed news of the approved
-// design whose change set is not recorded yet, it neither wakes nor tells a released merger, which
-// could enqueue the pull request again against the gate or before it reads what changed, and it
-// waits as the merger's start waits; a merger whose session holds its role is told at once. The
-// row ends undelivered when the issue has left merging at Head (its phase is not merging, it is
-// out of the workflow, its tree lingers, or its pull request is not open at Head), and when the
-// merger's claim is failed or retired. A merger with no claim yet is no end: the row waits for it.
+// it waits until the merger's session holds its role, since the merger would otherwise never learn
+// that its pull request is out of the queue. The row ends undelivered when the issue has left
+// merging at Head (its phase is not merging, it is out of the workflow, its tree lingers, or its
+// pull request is not open at Head), and when the merger's claim is failed. A merger
+// with no claim yet is no end: the row waits for it.
 type MergeQueueRemoval struct {
 	Repo   string `json:"repo,omitempty"`
 	Number int    `json:"number"`
@@ -274,11 +270,8 @@ func OwedMergeForward(pr PullRequest, issue Issue, runs []Run, at phase.Phase) (
 // It is the one rule the daemon holds a role to while a merge forward waits to land:
 // the hold of each worker a move, a retry, a launch's ready, the
 // silence repair or admission's owed-entry send starts (workflow's heldWorker, holdStartedWorker);
-// the owed route (api's owedBy), which tells a held role that it owes no completion; the idle
-// release's reminder hold and the backstop of a released or pause-stopped worker, through the idle
-// view (FillIdleClaims, PhaseOwed); and the completion fence of a merge forward (the workflow core's
-// mergedForwardRefusal), which tells a held role that completes to wait for the landed message
-// rather than to complete at the head pr stands at.
+// the owed route, which tells the held role it owes no completion; and the workflow core's
+// completion fence, which refuses a report until the merge forward lands.
 func MergeForwardHolds(pr *PullRequest, issue Issue, runs []Run, at phase.Phase, role claim.Role) bool {
 	if pr == nil {
 		return false
@@ -335,9 +328,9 @@ func ConflictNotice(pr *PullRequest) string {
 // leaving a plain ask (docs/rollbacks/sections/rolling-back-the-release-that-holds-every-worker-while-a-merge-forward-is-owed.md, "Rolling back the release that holds every worker while
 // a merge forward is owed").
 //
-// It is a row of its own kind rather than a RoleMessage, because a RoleMessage ends undelivered on
-// a released claim, and a released agent of the implementation step must still be woken for the
-// merge; its executor follows the merge-queue removal's (MergeQueueRemoval).
+// It is a row of its own kind rather than a RoleMessage, because a RoleMessage to a role no session
+// holds ends undelivered, and the agent of the implementation step must still be told of the merge;
+// its executor follows the merge-queue removal's (MergeQueueRemoval).
 type MergeForwardMessage struct {
 	Role        claim.Role       `json:"role"`
 	Step        MergeForwardStep `json:"step"`

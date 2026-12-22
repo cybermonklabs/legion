@@ -1547,9 +1547,9 @@ func (e *Engine) closeOnChecks(ctx context.Context, tx pgx.Tx, issue record.Issu
 // step and no reader reads that end (standingStep), each task of the run ended where it stands
 // (endTasks), as a leave ends them, so a task held for the verifying ends with the rest and the own
 // state the last move leaves is done's, the issue written where its tasks put it (putScope), and
-// child-closed to the architect above a child. The lingering tree owns worker retirement and pod
-// suspension. The production-check and retro handlers suspend the pod only when neither has open
-// work.
+// child-closed to the architect above a child. The last check or retro queues pod cleanup when no
+// other claim still needs it. This status write does not end a session; the tree's final close
+// ends any remaining sessions.
 func (e *Engine) closeLingeringMember(ctx context.Context, tx pgx.Tx, s TaskScope, row Row) error {
 	status := PhaseStatus(row.To)
 	if err := e.status(ctx, tx, s.issue, status, ""); err != nil {

@@ -49,7 +49,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
@@ -807,20 +806,9 @@ func startLoadRig(t *testing.T, in loadInputs, shape loadShape) *loadRig {
 
 // seedBootWork writes what a production daemon's records hold of the boot's own work, with the
 // engine the arm's configuration builds (engineConfig), on the direct connection, never through
-// the delay proxy. The engine's own boot pass over the runs no start counted
-// (workflow.Engine.OpenUncountedRuns), in one transaction, which opens none: the seed writes the
-// step_starts row of every run it stands in (seedRecords' recordtest.SeedAt), as a production
-// daemon holds one for each run in progress. And the once-only record of the cutover merger repair
-// (event id cutover-merger-repair:<project>, which a production daemon's processed_events holds
-// since its first boot of that release): the real fact, applied once through the engine, as the
-// daemon's repairCutoverMergers applies it. This engine holds no pod records (Config.Pods), so its
-// repair owes no merger; the daemon's would owe none either, since the repair owes only a merger
-// the idle release suspended and every seeded claim is operator-suspended. Without these records
-// every boot opens a run for each running issue and repairs the whole project, work no production
-// boot does; with them each boot opens none and takes the repair as a duplicate, as a production
-// boot does.
-// The boot's other steps up to the consumers' start keep no once-only record: they run at every
-// boot, as production's do.
+// the delay proxy. The seed writes the step_starts row of each run it stands in (seedRecords'
+// recordtest.SeedAt), as a production daemon holds one for each run in progress. The engine's
+// pass over the runs no start counted (workflow.Engine.OpenUncountedRuns) should open none.
 func (r *loadRig) seedBootWork() {
 	t := r.t
 	ctx := t.Context()
@@ -844,44 +832,19 @@ func (r *loadRig) seedBootWork() {
 		t.Fatalf("open the seeded runs: %v", err)
 	}
 	r.note("the seed's runs: the engine's own pass opened %d in %s", opened, time.Since(started).Round(time.Millisecond))
-	started = time.Now()
-	result, err := intake.ApplyFact(ctx, st.Pool(), "daemon", cutoverRepairEventID, intake.CutoverMergerRepair{}, engine)
-	if err != nil {
-		t.Fatalf("apply the cutover merger repair once: %v", err)
-	}
-	r.note("the seed's cutover merger repair: applied once (duplicate %t) in %s", result.Duplicate, time.Since(started).Round(time.Millisecond))
 }
 
-// cutoverRepairEventID is the one event id the project keeps for the cutover merger repair
-// (internal/daemon's repairCutoverMergers).
-const cutoverRepairEventID = "cutover-merger-repair:" + loadProject
-
 // checkBootSteps fails the run where the boot after before, the log as it stood before the boot,
-// did once-only work no production boot does: it opened runs no start counted (loadOpenedRunsMsg),
-// or it ran the cutover merger repair rather than taking it as a duplicate (loadCutoverRepairMsg),
-// or it wrote no line of the repair at all.
+// opened runs no start counted (loadOpenedRunsMsg), once-only work no production boot does.
 func (r *loadRig) checkBootSteps(before loadLog) {
 	log := r.readLog()
-	opened, repairs, duplicates := 0, 0, 0
+	opened := 0
 	for _, o := range log.OpenedRuns[len(before.OpenedRuns):] {
 		opened += o.Count
 	}
-	for _, c := range log.Repairs[len(before.Repairs):] {
-		if c.Duplicate {
-			duplicates++
-		} else {
-			repairs++
-		}
-	}
-	r.note("boot %d opened %d run(s) no start of this release counted; the cutover merger repair ran %d time(s) and was a duplicate %d time(s)",
-		r.boots, opened, repairs, duplicates)
-	switch {
-	case opened > 0:
+	r.note("boot %d opened %d run(s) no start of this release counted", r.boots, opened)
+	if opened > 0 {
 		r.t.Fatalf("boot %d opened %d run(s) no start of this release counted, which no production boot does: the seed lacks their step_starts rows", r.boots, opened)
-	case repairs > 0:
-		r.t.Fatalf("boot %d ran the cutover merger repair rather than taking it as a duplicate, which no production boot does: the seed lacks its once-only record", r.boots)
-	case duplicates == 0:
-		r.t.Fatalf("boot %d wrote no line of the cutover merger repair, so the rig cannot tell whether it ran", r.boots)
 	}
 }
 
@@ -1161,18 +1124,16 @@ func (r *loadRig) seedRecords() {
 		}
 		token := r.token(i.key, i.role)
 		held := supervise.Claim{Token: token, Project: r.projectToken, Tree: i.tree, Issue: i.key, Role: i.role, Generation: 1,
-			State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByOperator, Session: i.session,
+			State: supervise.StateQueued, Session: i.session,
 			SessionFile:   filepath.Join(r.home, "sessions", i.session+".jsonl"),
 			BootTokenHash: supervise.HashBootToken("seeded-" + i.key), ServingGeneration: 1}
 		if i.role == claim.RoleReviewer {
 			held.GivenEntry, held.ServedEntry = 1, 1
 		}
-		// Each completion root's planner and each reviewer stand in a launch the previous daemon did
-		// not finish, which the boot launches again: the load completes the planners and approves
-		// each reviewer's pull request with the session its stand-in registers, and nothing wakes an
-		// operator-suspended claim, so its stand-in would never register.
+		// Boot relaunches the unfinished planner and reviewer starts so their stand-ins can
+		// complete planning or approve the pull request with their newly registered sessions.
 		if i.completion || i.role == claim.RoleReviewer {
-			held.State, held.SuspendedBy, held.Session, held.SessionFile = supervise.StateLaunching, "", "", ""
+			held.State, held.Session, held.SessionFile = supervise.StateLaunching, "", ""
 			held.BootTokenHash = supervise.HashBootToken("interrupted-" + i.key)
 		}
 		if _, err := st.AdmitClaim(ctx, held); err != nil {

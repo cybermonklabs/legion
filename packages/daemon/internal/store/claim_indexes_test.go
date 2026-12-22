@@ -763,7 +763,7 @@ func TestBuildClaimIndexesKeepsAValidIndexAndRefusesAnotherRelationOfItsName(t *
 		t.Parallel()
 		ctx := context.Background()
 		_, st := claimIndexClone(t)
-		if _, err := st.pool.Exec(ctx, `create index claims_architect on claims (tree) with (deduplicate_items = off) where role = 'architect' and not retired`); err != nil {
+		if _, err := st.pool.Exec(ctx, `create index claims_architect on claims (tree) with (deduplicate_items = off) where role = 'architect' and not over`); err != nil {
 			t.Fatal(err)
 		}
 		before := requireClaimsArchitectBuilt(t, ctx, st)
@@ -781,10 +781,10 @@ func TestBuildClaimIndexesKeepsAValidIndexAndRefusesAnotherRelationOfItsName(t *
 	}{
 		{"a table of its name", "create table claims_architect (tree text)", "table"},
 		{"an index of its name on another table", "create index claims_architect on issues (tree)", "issues"},
-		{"an index of claims of another key", "create index claims_architect on claims (issue) with (deduplicate_items = off) where role = 'architect' and not retired", `"issue"`},
+		{"an index of claims of another key", "create index claims_architect on claims (issue) with (deduplicate_items = off) where role = 'architect' and not over", `"issue"`},
 		{"an index of claims with no predicate", "create index claims_architect on claims (tree) with (deduplicate_items = off)", "predicate"},
-		{"an index of claims that deduplicates", "create index claims_architect on claims (tree) where role = 'architect' and not retired", "options"},
-		{"a hash index of claims", "create index claims_architect on claims using hash (tree) where role = 'architect' and not retired", `"hash"`},
+		{"an index of claims that deduplicates", "create index claims_architect on claims (tree) where role = 'architect' and not over", "options"},
+		{"a hash index of claims", "create index claims_architect on claims using hash (tree) where role = 'architect' and not over", `"hash"`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

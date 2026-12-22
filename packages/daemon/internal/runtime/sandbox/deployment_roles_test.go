@@ -358,7 +358,7 @@ func TestALauncherOfADroppedRoleCanReconnectAndStop(t *testing.T) {
 	}
 
 	launcher := redial(t, g, token, loc.Sandbox.Generation, false)
-	if err := restarted.Suspend(g.ctx, loc); err != nil {
+	if err := restarted.Stop(g.ctx, loc); err != nil {
 		t.Fatal(err)
 	}
 	if got, want := launcher.commands(), fmt.Sprintf("stop %d", loc.Sandbox.Generation); got != want {

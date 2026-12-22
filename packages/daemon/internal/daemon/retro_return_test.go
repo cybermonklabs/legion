@@ -44,17 +44,17 @@ func TestAReturnWhileTheRetroRunsStopsItAndRefusesItsLateReport(t *testing.T) {
 
 	// Keep the retro unsent until the merger takes its phase task. Otherwise the retro can
 	// reach the live implementer first and hold the merger's working-copy adoption.
-	// The resumed implementer has sent no report for its new launch, so the merger's adoption
+	// The restarted implementer has sent no report for its new launch, so the merger's adoption
 	// waits for its last turn's report until that turn's grace ends. Only a timer ends that
-	// hold, so the daemon booted by the release runs on the real clock.
+	// hold, so the daemon the suspension boots runs on the real clock.
 	r.clock = supervise.RealClock{}
-	r.releaseIdlePod(implementer)
+	r.suspendIdleWorker(implementer)
 
 	if into := r.signOff(r.key); into != phase.Merging {
 		t.Fatalf("the owner's sign-off of %s moved it into %s, want merging", r.key, into)
 	}
 
-	// The merger takes its phase task while the implementer waits for ready after release.
+	// The merger takes its phase task while the implementer waits for ready after its suspension.
 	// Reattach the implementer only then, so the retro runs beside the merger's turn.
 	merger := r.worker(claim.RoleMerger)
 	takeText(merger)

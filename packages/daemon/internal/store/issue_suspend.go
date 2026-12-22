@@ -57,7 +57,7 @@ type IssueClose struct {
 // too where a claim of the issue started a turn after it (claims.last_turn_start, compared on the
 // database's own precision): the stop of that claim's role held for the same turn, and that turn
 // may have made work the close's read did not see. The claim may stop later by another route, an
-// operator's suspension or its relaunches running out, and a suspension still waiting would then
+// operator's stop or its relaunches running out, and a suspension still waiting would then
 // delete the disk with no read; finished now, nothing of the close outlives the hold, and the next
 // idle pass decides the close again (workflow.LeftPodClose).
 func (s *Store) IssueSuspension(ctx context.Context, project string, close IssueClose, outOfWorkflow func(status string) bool) (bool, error) {
@@ -129,9 +129,9 @@ func (s *Store) IssueSuspension(ctx context.Context, project string, close Issue
 //
 // It answers false with no error for a reserved cleanup, which deletes the Sandbox the caller
 // would and so finishes the caller without acting, and a wait error for each of the other two,
-// which the caller is retried on. A close and a release order against each other here: both read
-// the same `suspend`, `step_stop`, `issue_close` and `release` ops, so each waits on the other's
-// role stops, and on the stop of a stopped task's step (workflow's stopTask).
+// which the caller is retried on. Both read the same `end_session`, `step_stop` and `issue_close`
+// ops, so each waits on the issue's role stops, and on the stop of a stopped task's step
+// (workflow's stopTask).
 func issueStopFences(ctx context.Context, tx pgx.Tx, project, issue, tree, what string, row int64, generation uint64) (bool, error) {
 	var reserved bool
 	if err := tx.QueryRow(ctx, `select exists (select 1 from tree_lifecycles
@@ -144,7 +144,7 @@ func issueStopFences(ctx context.Context, tx pgx.Tx, project, issue, tree, what 
 	var stopping bool
 	if err := tx.QueryRow(ctx, `select exists (
 		select 1 from outbox where issue = $1 and id < $2 and kind = 'supervise'
-		and payload->>'op' in ('suspend', 'step_stop', 'issue_close', 'release') and (payload->>'generation')::bigint = $3)`,
+		and payload->>'op' in ('end_session', 'step_stop', 'issue_close') and (payload->>'generation')::bigint = $3)`,
 		issue, row, generation).Scan(&stopping); err != nil {
 		return false, err
 	}

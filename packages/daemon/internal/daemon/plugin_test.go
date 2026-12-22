@@ -305,7 +305,7 @@ func TestRunLeavesAClaimAtTheDaemonsContractAloneAtBoot(t *testing.T) {
 	if calls := rt.CallsOf("Spawn"); len(calls) != 0 {
 		t.Fatalf("spawned %v, want nothing relaunched for the current-contract claim", calls)
 	}
-	if final := d.claim(current); final.Generation != 1 || final.State != string(supervise.StateReady) {
+	if final := d.claim(current); final.Generation != 1 || !claimHeldIn(final, supervise.StateReady, d.stored(current)) {
 		t.Fatalf("claim after the boot pass = %+v, want untouched", final)
 	}
 	if budgets := d.claim(current).Budgets; budgets.LaunchFailures != 0 || budgets.Deaths != 0 {
@@ -397,10 +397,11 @@ func TestBootTakesEveryClaimOutOfItsPluginRoundAndRefreshesTheLiveOne(t *testing
 			Pending: &supervise.Delivery{ID: "outbox:" + string(token), Task: "implement the plan", QueuedAt: now},
 		}
 	}
-	// The suspended claim records no process: a suspension lets its own go (supervise's letGo).
+	// The queued claim records no process: the end of its session let its own go (supervise's
+	// letGo).
 	claims := []supervise.Claim{
 		inRound(live, claim.RoleImplementer, supervise.StateIdle, pluginTestLocator(live)),
-		inRound(suspended, claim.RoleTester, supervise.StateSuspended, nil),
+		inRound(suspended, claim.RoleTester, supervise.StateQueued, nil),
 	}
 	// The live claim's end waits on its feed until the refresh pass has posted, so that pass reads
 	// the round still standing on the claim as published (refreshStalePlugins, Published).
@@ -458,21 +459,20 @@ func TestBootTakesEveryClaimOutOfItsPluginRoundAndRefreshesTheLiveOne(t *testing
 	}
 	sus, _ := sup.Machine(suspended)
 	sus.Wait()
-	if c := sus.Claim(); c.State != supervise.StateSuspended {
-		t.Fatalf("the suspended claim after the boot's two passes is %s, want %s", c.State, supervise.StateSuspended)
+	if c := sus.Claim(); c.State != supervise.StateQueued {
+		t.Fatalf("the suspended claim after the boot's two passes is %s, want %s", c.State, supervise.StateQueued)
 	}
 }
 
-// A stale claim found working with a suspension held for its turn (the workflow asked to suspend
-// it, and the machine is waiting for the turn to end) is left running by the boot pass, and the
-// turn's end runs that suspension rather than a relaunch: the process the relaunch would have
-// replaced is stopped there anyway, charged nothing, and no pod is launched only to be suspended
-// on the hold's own retry. The boot pass must not cut the turn to get there — a worker below the
-// contract that introduced ready_for_update cannot be asked to push first, so what it had not
-// pushed would go with the turn (supervise's holdStaleRelaunch).
-func TestBootSuspendsAStaleClaimWhoseSuspensionIsHeldAtItsTurnsEnd(t *testing.T) {
+// A stale claim found working, whose session the workflow asked to end during its turn (the end
+// is answered supervise.ErrInTurn, and the outbox asks it again), is left running by the boot
+// pass. The boot pass must not cut the turn to get there — a worker below the contract that
+// introduced ready_for_update cannot be asked to push first, so what it had not pushed would go
+// with the turn (supervise's holdStaleRelaunch). Once the turn has ended, the end asked again ends
+// the session, and nothing of the stale relaunch is charged to the claim.
+func TestBootLeavesAStaleClaimInATurnRunningAndTheEndAskedAfterItEndsIt(t *testing.T) {
 	t.Parallel()
-	sup, rt := newPluginSupervisor(t, 24, true)
+	sup, _ := newPluginSupervisor(t, 24, true)
 	project, _ := claim.ProjectToken("legion")
 	token, _ := claim.NewToken(project, "LEGION-1", claim.RoleImplementer)
 	now := time.Now()
@@ -489,8 +489,8 @@ func TestBootSuspendsAStaleClaimWhoseSuspensionIsHeldAtItsTurnsEnd(t *testing.T)
 	if !ok {
 		t.Fatal("the claim is not supervised")
 	}
-	if err := m.Handle(context.Background(), supervise.RequestSuspend{Claim: token, By: supervise.SuspendedByOperator}); !errors.Is(err, supervise.ErrSuspendHeld) {
-		t.Fatalf("suspend mid-turn = %v, want ErrSuspendHeld", err)
+	if err := m.Handle(context.Background(), supervise.RequestEnd{Claim: token}); !errors.Is(err, supervise.ErrInTurn) {
+		t.Fatalf("end mid-turn = %v, want ErrInTurn", err)
 	}
 	s := &supervision{log: quietLogger(), supervisor: sup, claims: []supervise.Claim{c}, plan: plan{pluginRelaunchable: true},
 		refreshGate: supervise.NewRefreshGate(0)}
@@ -507,14 +507,15 @@ func TestBootSuspendsAStaleClaimWhoseSuspensionIsHeldAtItsTurnsEnd(t *testing.T)
 		t.Fatalf("the turn ended: %v", err)
 	}
 
-	testwait.Eventually(t, "the held suspension to end the stale claim", func() bool {
-		return m.Claim().State == supervise.StateSuspended
-	})
-	if final := m.Claim(); final.Budgets != (supervise.Budgets{}) {
-		t.Fatalf("budgets after the held suspension ended the claim = %+v, want zero", final.Budgets)
+	m.Wait()
+	if err := m.Handle(context.Background(), supervise.RequestEnd{Claim: token}); err != nil {
+		t.Fatalf("the end asked again after the turn = %v, want the session ended", err)
 	}
-	if calls := rt.CallsOf("Resume"); len(calls) != 0 {
-		t.Fatalf("resumed %v, want the held suspension to end it instead", calls)
+	testwait.Eventually(t, "the end asked after the turn to end the stale claim", func() bool {
+		return m.Claim().State == supervise.StateQueued
+	})
+	if final := m.Claim(); final.Budgets != (supervise.Budgets{}) || final.Session != "ses_impl" {
+		t.Fatalf("the ended claim = budgets %+v on %q, want zero budgets and its session kept", final.Budgets, final.Session)
 	}
 }
 
@@ -553,7 +554,7 @@ func TestAKubernetesDaemonWithNoPluginSourceRelaunchesNothing(t *testing.T) {
 	if len(lines) != 1 || lines[0]["pluginContract"] != float64(1) || lines[0]["daemonApiVersion"] != float64(api.DaemonAPIVersion()) {
 		t.Fatalf("the no-source log lines = %+v, want one naming pluginContract 1 and daemonApiVersion %d", lines, api.DaemonAPIVersion())
 	}
-	if c := d.claim(token); c.Generation != 1 || c.State != string(supervise.StateReady) || c.Budgets.LaunchFailures != 0 {
+	if c := d.claim(token); c.Generation != 1 || !claimHeldIn(c, supervise.StateReady, d.stored(token)) || c.Budgets.LaunchFailures != 0 {
 		t.Fatalf("the stale claim = %+v, want untouched and uncharged", c)
 	}
 
@@ -676,7 +677,7 @@ func TestAStaleRegistrationIsRelaunchedAtOnceChargingNothing(t *testing.T) {
 	})
 	answered := make(chan struct{})
 	var stoppedAfterAnswer atomic.Bool
-	rt.HoldSuspend(func(loc runtime.Locator) {
+	rt.HoldStop(func(loc runtime.Locator) {
 		if loc.Claim != token {
 			return
 		}
@@ -704,7 +705,7 @@ func TestAStaleRegistrationIsRelaunchedAtOnceChargingNothing(t *testing.T) {
 	if !stoppedAfterAnswer.Load() {
 		t.Fatal("the relaunch stopped the process that registered before the refusal reached it, want the refusal first")
 	}
-	if c := d.claim(token); c.Generation != 2 || c.State != string(supervise.StateLaunching) || c.Budgets.LaunchFailures != 0 {
+	if c := d.claim(token); c.Generation != 2 || !claimHeldIn(c, supervise.StateLaunching, nil) || c.Budgets.LaunchFailures != 0 {
 		t.Fatalf("the claim after the first stale registration is %s at generation %d with budgets %+v, want launching at generation 2, charged nothing",
 			c.State, c.Generation, c.Budgets)
 	}
@@ -722,14 +723,14 @@ func TestAStaleRegistrationIsRelaunchedAtOnceChargingNothing(t *testing.T) {
 // and one written only once the decision ended never comes while the stop is held.
 const refusalWait = 10 * time.Second
 
-// wantStoppedBeforeResumed fails the test unless rt was asked to Suspend stale before the first
+// wantStoppedBeforeResumed fails the test unless rt was asked to Stop stale before the first
 // Resume of stale's claim: the relaunch of a process that still runs stops it before its start.
 func wantStoppedBeforeResumed(t *testing.T, rt *fake.Runtime, stale runtime.Locator) {
 	t.Helper()
 	stopped, resumed := -1, -1
 	for i, call := range rt.Calls() {
 		switch {
-		case stopped < 0 && call.Method == "Suspend" && call.Locator.Claim == stale.Claim && call.Locator.Incarnation == stale.Incarnation:
+		case stopped < 0 && call.Method == "Stop" && call.Locator.Claim == stale.Claim && call.Locator.Incarnation == stale.Incarnation:
 			stopped = i
 		case resumed < 0 && call.Method == "Resume" && call.Spec.Claim == stale.Claim:
 			resumed = i
@@ -766,7 +767,7 @@ func TestAStaleControllerRegistrationIsRelaunchedAtOnce(t *testing.T) {
 	}
 	testwait.Eventually(t, "the controller's uncharged relaunch", func() bool {
 		c := d.claim(token)
-		return c.Generation == 2 && c.State == string(supervise.StateLaunching)
+		return c.Generation == 2 && claimHeldIn(c, supervise.StateLaunching, nil)
 	})
 	if c := d.claim(token); c.Budgets.LaunchFailures != 0 {
 		t.Fatalf("the controller's first stale registration was charged: %+v", c.Budgets)

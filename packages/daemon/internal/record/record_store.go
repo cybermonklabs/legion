@@ -362,7 +362,7 @@ type Store interface {
 	// merges as the run of that task's place names it at the issue's generation, open or ended
 	// (PullRequestRowOfLatestRun), and MergePullRequestRow's where that place has no run there or
 	// the issue has no plan rows: the merge a reader of the merging task's work judges
-	// (workflow's PhaseFinished, MergingAt, closeMerged's callers; FillIdleClaimsAt's MergedInMerging).
+	// (workflow's PhaseFinished, MergingAt, closeMerged's callers).
 	// PutPullRequest refuses its record, naming the read.
 	MergeRunPullRequestRow(ctx context.Context, tx pgx.Tx, issue string) (*PullRequest, error)
 	TaskPullRequestRows(ctx context.Context, tx pgx.Tx, issue string) ([]PullRequest, error)
@@ -583,7 +583,7 @@ type Store interface {
 	SessionClaimsTree(ctx context.Context, tx pgx.Tx, tree, session string) (bool, error)
 	// ArchitectIssueOfSession is the issue of the architect claim that the agent session holds in
 	// the tree, and whether it holds one. It reads the claim in any state, as SessionClaimsTree
-	// does: a suspended architect's session is still the session of its claim, and a write in
+	// does: a queued architect's session is still the session of its claim, and a write in
 	// Dispatch names that session.
 	ArchitectIssueOfSession(ctx context.Context, tx pgx.Tx, tree, session string) (string, bool, error)
 	// SessionOfTree says whether a claim of the tree recorded the agent session: as its session now,
@@ -620,7 +620,7 @@ type Store interface {
 	// trees the pass measures (TreeMember) — one read of what the agents of every tree are doing,
 	// for a pass that judges every tree of the project and may make no read per tree. A claim of an
 	// issue that is no member moves no tree (QuietTrees), so it is not read: a done child's
-	// retired claims, kept for ever, stay out of every pass.
+	// queued claims, kept for ever, stay out of every pass.
 	//
 	// project is the claim project token (claim.ProjectToken): `claims.project` holds the token,
 	// lowercased and alphanumeric, not the Dispatch project key the issue records carry (the
@@ -632,9 +632,8 @@ type Store interface {
 	// such an issue, with the queued time of the task it holds that no turn has confirmed, the
 	// moment its start under way began where it has not reached its agent's ready, when a report
 	// first found gone the process it records and when the launch it is owed was raised, the
-	// oldest start that names the claim the outbox holds and the wake of a released pod coming
-	// back for it, both keyed by the claim, and each claim a start the outbox holds names on such
-	// an issue that the project holds no claims row of.
+	// oldest start that names the claim the outbox holds, keyed by the claim, and each claim a
+	// start the outbox holds names on such an issue that the project holds no claims row of.
 	// It is what the admission pass reads for the slots reading of the tick notice, and what the
 	// daemon's state source reads for its projection, so the two read a holder's roles through
 	// one statement. The slots are the ones the caller's transaction holds. projectToken is the
@@ -765,6 +764,13 @@ type Store interface {
 	// stall, since every pass of the project calls it
 	// (admit's TestAFactAsksAsManyStatementsWhateverNumberOfSlotsIsHeld).
 	TellArchitectsStalled(ctx context.Context, tx pgx.Tx, stalls []ArchitectStall) ([]bool, error)
+	RecoveryMark(ctx context.Context, tx pgx.Tx, token claim.Token, c RecoveryCase) (RecoveryMark, bool, error)
+	QueueRecovery(ctx context.Context, tx pgx.Tx, token claim.Token, c RecoveryCase, step int, op SuperviseOp, failedLaunch uint64, at time.Time) (bool, error)
+	StartRecovery(ctx context.Context, tx pgx.Tx, token claim.Token, c RecoveryCase, step int, launch uint64) error
+	StartFallback(ctx context.Context, tx pgx.Tx, token claim.Token, c RecoveryCase, fromStep, toStep int, launch uint64) error
+	EndRecovery(ctx context.Context, tx pgx.Tx, token claim.Token, c RecoveryCase, queuedStep, endedStep int, op SuperviseOp, outcome RecoveryOutcome, refusal string, endedAt time.Time) error
+	SpendRecovery(ctx context.Context, tx pgx.Tx, token claim.Token, c RecoveryCase, at time.Time) (bool, error)
+	ProviderOutageTold(ctx context.Context, tx pgx.Tx, project string, except claim.Token) (bool, error)
 	// ArchitectStallsUntold says whether any of stalls holds no mark yet, which is whether the
 	// pass TellArchitectsStalled is called from would tell the controller anything. It writes
 	// nothing, so the entry sweep's gate asks it in its read-only transaction (admit's
@@ -803,8 +809,10 @@ type Store interface {
 	RecordCloseComment(ctx context.Context, tx pgx.Tx, key string, commentID int64, now time.Time) error
 	ClearCloseCommentAttempt(ctx context.Context, tx pgx.Tx, key string, attempted time.Time) error
 	// IssueClaims is every stored claim of issue in project (the claims' project token), in any
-	// state, with its stored role, ordered by token: what a walk over every claim of an issue
-	// reads (workflow's claimTargets), so each row it writes names one stored claim.
+	// state, with its stored role and over mark, ordered by token: what a walk over every claim of
+	// an issue reads (workflow's claimTargets), so each row it writes names one stored claim, and
+	// what the removal of a removed task's working copies reads to pass over an over claim's
+	// delivery (the daemon's removeTaskCopy).
 	IssueClaims(ctx context.Context, tx pgx.Tx, project, issue string) ([]IssueClaim, error)
 	// ClearGeneration empties the facts one generation of issue owns: a merged or closed pull
 	// request, the last generation's reading of a still-open one (the next generation runs on the
@@ -1106,14 +1114,14 @@ type Store interface {
 	// RunOfEntry reads the run of the claim's reported entry for role at generation, even when
 	// a newer run of that claim has started or the claim works another role at the same entry.
 	RunOfEntry(ctx context.Context, tx pgx.Tx, issue string, generation uint64, token claim.Token, role claim.Role, entry int64) (Run, bool, error)
+	// TasksOfClaim is each task of issue whose run at generation token runs, whatever its mark,
+	// once each in byte order (Postgres.TasksOfClaim): several where a keyed agent's claim ran the
+	// steps of several tasks.
+	TasksOfClaim(ctx context.Context, tx pgx.Tx, issue string, generation uint64, token claim.Token) ([]string, error)
 	// StepStands says whether token runs an open run of issue at generation whose place's phase is
 	// at and whose task is neither held nor stopped (Postgres.StepStands): whether a delivery or a
 	// start queued for at on that run is still its claim's work.
 	StepStands(ctx context.Context, tx pgx.Tx, issue string, generation uint64, token claim.Token, at phase.Phase) (bool, error)
-	// WaitsForItsSlot says whether issue owes a worker a current start that waits for its
-	// admission slot while no slot of the issue stands, by the task/run fence admission reads
-	// (Postgres.WaitsForItsSlot), so an obsolete start cannot silence a released worker's backstop.
-	WaitsForItsSlot(ctx context.Context, tx pgx.Tx, issue string) (bool, error)
 	// MarkOwnerStepTold records whom the owner-step of the run step names reached, told: the
 	// daemon's outbox writes it as the listener takes the notice (Postgres.MarkOwnerStepTold). A
 	// new run has reached nobody, and no notice of it has ended.

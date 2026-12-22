@@ -311,9 +311,9 @@ export const NO_DAEMON_PROJECT = "QUIET";
 export const RUN_AGENT = "legion-lgn-one-implementer";
 
 /** ONE's Legion state as the block's rows first read it: `implementing`, at work, the architect
- *  and the implementer in a turn, the tester idle and the planner paused, and a good read. */
+ *  and the implementer in a turn, the tester idle and the planner starting, and a good read. */
 export const IMPLEMENTING: LegionStateSeed = {
-  claims: { architect: "working", implementer: "working", planner: "suspended", tester: "idle" },
+  claims: { architect: "working", implementer: "working", planner: "queued", tester: "idle" },
   phase: "implementing",
   slot: 0,
 };

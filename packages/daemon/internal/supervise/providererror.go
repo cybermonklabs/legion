@@ -22,11 +22,17 @@ const (
 	// from [step/2, step] and caps at 32 times its base, which this ladder's exactness forbids.
 	promptRetryFirst = 30 * time.Second
 	promptRetryMax   = 10 * time.Minute
-	// providerErrorRunTold is the run of provider-error turns at which the run is handed, once, to
-	// Deps.ProviderErrorRunReached. There is no hold and no attempt limit behind it: a chain's
-	// bottom refusing deterministically costs one request every promptRetryMax.
+	// providerErrorRunTold is the first count at which the daemon takes a recovery step.
+	// The supervisor's retry ladder has no attempt limit.
 	providerErrorRunTold = 6
 )
+
+// ProviderErrorsTold is whether the claim's run of provider-error turns has reached the count at
+// which the run is handed to Deps.ProviderErrorRunReached (providerErrorRunTold), and has not gone
+// back to zero since: the daemon has told of the outage that run is part of, so another claim's
+// run reaching the count while this one stands there is the same outage (internal/daemon's
+// outageTold).
+func (c Claim) ProviderErrorsTold() bool { return c.ProviderErrorRun >= providerErrorRunTold }
 
 // This code can arrive in a failed prompt (StreamPromptResult.Code, shimwire.PromptError.Code)
 // or in a refused turn's report (RequestTurnOutcome.Code). Oh My Pi declares it on
@@ -187,6 +193,7 @@ type providerErrorTurn struct {
 func (m *Machine) providerErrorTurnEnded(ctx context.Context, t providerErrorTurn) (string, bool, error) {
 	class := classifyProviderError(t.status, t.code)
 	if !t.beforeCleanTurn {
+		m.claim.ProviderErrorAt = m.deps.Clock.Now()
 		m.claim.ProviderErrorRun++
 		m.tellOfProviderErrors(t.model, class.cause, t.next)
 	}
@@ -291,23 +298,12 @@ func providerErrorTask(cause string) string {
 		"issue's branch. Then continue the task."
 }
 
-// tellOfProviderErrors hands the claim's run of provider-error turns to
-// Deps.ProviderErrorRunReached, once, when it reaches providerErrorRunTold. The run goes on past
-// it, and another notice can go only after the run is back at zero (Claim.ProviderErrorRun says
-// what puts it there). Who is told is that callback's to decide (internal/daemon's
-// providerErrorRunReached). It is a notice rather than a hold, and it ends no run: R2 forbids an
-// attempt limit. model is the model the failed request went to, and is empty when the error named
-// none. next is what the daemon does about the turn that reached the count, in the caller's words:
-// a prompt's task is kept and sent again, and a turn that ran no prompt of the daemon's has no task
-// to send (providerErrorTurnEnded).
-//
-// The notice reports the decision's result, the run's count, so it waits for the claim write that
-// records that count (awaitRecord, afterRecord.told): it goes once that write lands or fails owed
-// (tellProviderErrorRun), and a write the store refuses drops it. The claim is then built again
-// over the row, whose run is one turn short of the count, so the next such turn reaches the count
-// again and tells the run once.
+// tellOfProviderErrors reports each counted provider error after the claim's write, which
+// lets recovery distinguish the run of six from its next refused turn. It sends no notice.
+// The reason keeps the provider's text out of the daemon: model and cause come from structured
+// fields. next says whether the daemon sends this turn's task again.
 func (m *Machine) tellOfProviderErrors(model, cause, next string) {
-	if m.claim.ProviderErrorRun != providerErrorRunTold || m.deps.ProviderErrorRunReached == nil {
+	if m.deps.ProviderErrorTurnEnded == nil {
 		return
 	}
 	on := ""
@@ -315,27 +311,21 @@ func (m *Machine) tellOfProviderErrors(model, cause, next string) {
 		on = " on " + model
 	}
 	reason := fmt.Sprintf("%d turns in a row%s ended in %s; %s", m.claim.ProviderErrorRun, on, cause, next)
-	m.awaitRecord(afterRecord{told: &providerErrorNotice{claim: m.current(), model: model, reason: reason}})
+	m.awaitRecord(afterRecord{told: &providerErrorNotice{claim: m.current(), reason: reason}})
 }
 
-// providerErrorNotice is the notice of a run of provider-error turns that reached
-// providerErrorRunTold, held for the claim write that records the run's count (afterRecord.told):
-// the claim as the turn that reached the count left it, the model the failed request went to, and
-// the reason whoever is told is given (tellOfProviderErrors).
+// providerErrorNotice is a refused turn and the claim state it wrote, held until that write
+// lands (afterRecord.told).
 type providerErrorNotice struct {
-	claim         Claim
-	model, reason string
+	claim  Claim
+	reason string
 }
 
-// tellProviderErrorRun hands n to Deps.ProviderErrorRunReached, now that the claim write that
-// records the run's count has landed or failed owed (act).
+// tellProviderErrorRun hands the committed refusal to the daemon's recovery decision.
 func (m *Machine) tellProviderErrorRun(n providerErrorNotice) {
-	if m.deps.ProviderErrorRunReached == nil {
-		return
+	if m.deps.ProviderErrorTurnEnded != nil {
+		m.deps.ProviderErrorTurnEnded(n.claim, n.reason)
 	}
-	m.log.Warn("supervise: a run of turns that ended in a provider error; it is handed to ProviderErrorRunReached",
-		"providerErrorRun", n.claim.ProviderErrorRun, "model", n.model, "reason", n.reason)
-	m.deps.ProviderErrorRunReached(n.claim, n.reason)
 }
 
 // waitsForProviderError is whether the ladder's wait is armed for the delivery of this id.

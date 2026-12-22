@@ -45,9 +45,6 @@
 #                           woken session. The test's earlier steps, which hold that both rows
 #                           ended while the woken process was held before it registered, passed:
 #                           the rows ended at the 404, and the prompts were lost.
-#   this-build              this checkout's daemon with this checkout's listener: this checkout's
-#                           test passes, so the rows waited and the woken session got each prompt
-#                           once.
 #
 # --legacy-case selects one proof with the daemon at 2326c5d65772d3fbd040d91e70b8c8c314f32a88
 # and this checkout's listener. Only the archived tests receive the fixture. The keep and
@@ -303,9 +300,4 @@ grep -q -- "$lost_line" "$work/earlier-daemon-loses.log" ||
 note "$(grep -m1 -- "$lost_line" "$work/earlier-daemon-loses.log" | sed 's/^[[:space:]]*//')"
 pass
 
-begin this-build
-result=$(run_subtest "$root" "$root" "$work/this-build.log")
-note "this checkout's daemon with this checkout's listener: $result ($work/this-build.log)"
-[ "$result" = PASS ] || fail "this checkout's run did not pass ($result)"
-pass
 run_end

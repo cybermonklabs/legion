@@ -20,8 +20,9 @@ import (
 // reads the role's phases row:
 //   - when task a is held so only task b is open and both impl-a and impl-b run in the round's
 //     pod, openPhaseWorker picks impl-b;
-//   - when both tasks are open and impl-a has retired while impl-b runs in the round's pod,
-//     openPhaseWorker picks impl-b rather than answering none.
+//   - when both tasks are open and impl-a's session has ended, so its claim is queued with no
+//     process, while impl-b runs in the round's pod, openPhaseWorker picks impl-b rather than
+//     answering none.
 //
 // The fault it catches is openPhaseWorker selecting a role's first run instead of each step's.
 // The control is replacing workflow.StepWorker(s.plan.project, issue, step, runs) with
@@ -49,16 +50,19 @@ func TestOpenPhaseWorkerReadsEachTasksStepsAgent(t *testing.T) {
 		name   string
 		aState record.TaskState
 		aClaim supervise.ClaimState
+		// aLoc is the process impl-a's claim records, nil for none.
+		aLoc *runtime.Locator
 	}{
 		{
 			name:   "task a is held and both agents are live in the round's pod",
 			aState: record.TaskHeld,
 			aClaim: supervise.StateIdle,
+			aLoc:   loc,
 		},
 		{
 			name:   "both tasks are open and only task b's agent is live in the round's pod",
 			aState: record.TaskRunning,
-			aClaim: supervise.StateRetired,
+			aClaim: supervise.StateQueued,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -104,7 +108,7 @@ func TestOpenPhaseWorkerReadsEachTasksStepsAgent(t *testing.T) {
 				supervisor: &supervisor{store: st},
 			}
 			group := []supervise.Claim{
-				{Token: implA, Issue: key, Role: claim.RoleImplementer, State: tc.aClaim, Locator: loc},
+				{Token: implA, Issue: key, Role: claim.RoleImplementer, State: tc.aClaim, Locator: tc.aLoc},
 				{Token: implB, Issue: key, Role: claim.RoleImplementer, State: supervise.StateIdle, Locator: loc},
 			}
 			got, ok, err := sup.openPhaseWorker(ctx, key, group, round, keep)

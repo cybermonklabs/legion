@@ -256,8 +256,8 @@ func (j *joinedRun) concurrent() {
 		if tasks[task].state != string(record.TaskRunning) {
 			j.t.Fatalf("task %s of %s stands %s once its first step was taken, want running", task, j.key, tasks[task].state)
 		}
-		if state := j.d.claim(agent.token).State; state != string(supervise.StateWorking) {
-			j.t.Fatalf("%s, which took task %s's first step, is %s, want working: a's and b's agents each in a turn at one time, before either completes", agent.token, task, state)
+		if held := j.d.claim(agent.token); !claimHeldIn(held, supervise.StateWorking, nil) {
+			j.t.Fatalf("%s, which took task %s's first step, is %s (inTurn %t), want working: a's and b's agents each in a turn at one time, before either completes", agent.token, task, held.State, held.InTurn)
 		}
 	}
 	a, b := j.told["a"], j.told["b"]

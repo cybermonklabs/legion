@@ -141,6 +141,15 @@ var contractComparisonRows = []contractComparisonRow{
 		comparedIn("internal/api/freshsession.go", "server.answersAsBefore", "at.restore < entryNumber(claimStartContract)"),
 		comparedIn("internal/api/shaping.go", "shapeAnswer", "strip < entryNumber(claimStartContract)"),
 	}},
+	// The claim-words entry's row of shapeAnswer (contract_20261222043510_claim-words.go), which
+	// serves the agent actions' answer the stored state in place of its word below the entry, and
+	// its serving of the state lane's claim changes (StateChangesAt), which keeps a row's stored
+	// states for a reader below it. The claim views' word rides that entry's value strip, read from
+	// the declared table.
+	{row: "The claim words below their entry", compares: []comparisonSite{
+		comparedIn("internal/api/shaping.go", "shapeAnswer", "restore < entryNumber(claimWordsContract)"),
+		comparedIn("internal/api/contract_20261222043510_claim-words.go", "StateChangesAt", "contract < entryNumber(claimWordsContract)"),
+	}},
 	{row: "A plan rating is required", compares: []comparisonSite{
 		comparedIn("internal/api/handoff.go", "server.answerCompletion", "c.PluginContract >= PlanRatingContract"),
 	}},

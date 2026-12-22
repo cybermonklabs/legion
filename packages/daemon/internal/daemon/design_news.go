@@ -456,10 +456,11 @@ func (n newsRecorded) change(item record.NewsItem) (workflow.NewsChange, bool) {
 //     (record.PhaseHolder, record.Run.Claim). A queued start, an untaken task, an owed entry,
 //     or a claim that cannot take news leaves the news for the start that brings it back;
 //   - a member in accepting is held by the architect that owns it (record.NewsClaims.HolderOf, the
-//     owner walk over the architect claims the record holds: its own architect while that claim
-//     holds its role, else the nearest one above it whose claim does, else the tree root's), and
-//     the news of its accepting step's agent goes to that architect's claim, in the holder form, by
-//     that claim's one news-only start;
+//     owner walk over the architect claims the record holds, record.ArchitectRuns: its own
+//     architect while that claim holds its role, and its session has not ended or a start that
+//     brings it work is queued, else the nearest one above it whose claim does, else the tree
+//     root's), and the news of its accepting step's agent goes to that architect's claim, in the
+//     holder form, by that claim's one news-only start;
 //   - an agent no claim can be named for (record.NewsClaims.HolderOf) is logged and told at its
 //     next start;
 //   - the tree root's architect row is settled the same way, and its news goes by the root
@@ -659,9 +660,10 @@ func (r *outbox) newsForStart(ctx context.Context, issue record.Issue, payload r
 // that record alone; for an architect, its own summary when issue is the tree
 // root and its row is owed, and the holder form of each member in accepting it owns, naming the
 // agent of that member's accepting step. Which architect owns such a member is the owner walk over
-// the machine's live view (record.NewsClaims.WithLiveView, the outbox's holdsItsRole), as the
+// the machine's live view (record.NewsClaims.WithOwnerRuns, the outbox's liveOwnerRuns), as the
 // outbox routes a notice of the member, so a start carries a member's news to no architect a
-// decision in flight is stopping. Each told row it speaks for carries the opening too, where the
+// decision in flight is stopping, nor to one whose session ended while no start that brings it
+// work is queued. Each told row it speaks for carries the opening too, where the
 // row owes it and the standing gate is open. An architect is never handed a worker's news, and a
 // worker never an architect's. Where the tree's root is not among its issues, nothing is carried,
 // since every holder is named over the root's record (record.NewsClaims).
@@ -686,7 +688,7 @@ func (r *outbox) owedToClaim(ctx context.Context, tx pgx.Tx, facts record.NewsFa
 		return nil, nil, nil
 	}
 	root := facts.Members[rootAt]
-	claims := record.NewNewsClaims(root, &facts).WithLiveView(r.holdsItsRole)
+	claims := record.NewNewsClaims(root, &facts).WithOwnerRuns(r.liveOwnerRuns)
 	if holder, held := claims.RootArchitect(); held && holder.Token == token && owed.ArchitectOwed() {
 		tell(record.ToldKey{Issue: root.Key, Audience: record.AudienceArchitect}, owed.Architect)
 	}

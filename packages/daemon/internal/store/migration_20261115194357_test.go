@@ -43,9 +43,9 @@ func TestTheProjectPauseRecordsWith20261115194357(t *testing.T) {
 		t.Fatalf("stamp LEGION-209's first turn: %v", err)
 	}
 
-	if _, err := store.Migrate(ctx); err != nil {
-		t.Fatalf("migrate through the project pause: %v", err)
-	}
+	// Through every migration that keeps pod_resumes and project_pause_pod_holds, the tables this
+	// reads, which 20261222043457 drops: the later column of pod_resumes it writes (claim) stands.
+	migrateThrough(t, store, idleReleaseRemovedVersion-1)
 
 	for issue, woke := range seeded {
 		var clock time.Time

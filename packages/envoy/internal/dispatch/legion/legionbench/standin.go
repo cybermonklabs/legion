@@ -59,8 +59,9 @@ const (
 
 // StandInState is the state the stand-in answers for project: up to cards open issues whose newest
 // observed phase is a working one, newest first, each with the slot and the claims its newest
-// observations hold, the admission block over them, and the daemon block and settings of a daemon
-// of project that runs a workflow (the comments above say what each holds).
+// observations hold, each claim with whether it is in a turn where an in_turn observation says so,
+// the admission block over them, and the daemon block and settings of a daemon of project that runs
+// a workflow (the comments above say what each holds).
 func StandInState(ctx context.Context, pool *store.Pool, project string, cards int) (legion.State, error) {
 	current, err := legion.ReadCurrent(ctx, pool, project)
 	if err != nil {
@@ -134,15 +135,18 @@ func StandInState(ctx context.Context, pool *store.Pool, project string, cards i
 		}
 		for field, value := range observed {
 			role, isClaim := strings.CutPrefix(field, legion.ClaimFieldPrefix)
-			claim := legion.JSONString(value)
-			if !isClaim || claim == "" {
+			claim := legion.Claim{State: legion.JSONString(value)}
+			if !isClaim || claim.State == "" {
 				continue
+			}
+			if inTurn, said := observed[legion.InTurnFieldPrefix+role]; said {
+				claim.InTurn = new(legion.InTurnObserved(inTurn))
 			}
 			if role == "architect" {
-				issue.Architect = &legion.Claim{State: claim}
+				issue.Architect = &claim
 				continue
 			}
-			issue.Workers[role] = legion.Worker{Claim: legion.Claim{State: claim}}
+			issue.Workers[role] = legion.Worker{Claim: claim}
 		}
 		state.Issues[one.key] = issue
 		if !trees[root] {

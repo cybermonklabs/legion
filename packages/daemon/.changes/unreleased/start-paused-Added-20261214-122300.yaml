@@ -1,0 +1,9 @@
+kind: Added
+body: >-
+  `start_paused: true` in `legion.yaml` makes the daemon open a pause of its project by the operator
+  at its boot, before its first admission pass and before any launch, where no pause is open: a
+  daemon on an empty database then starts nothing until `legion project resume`. It is how a project
+  moves to a new release paused. A deployment that leaves it set pauses again at each boot.
+time: 2026-12-14T12:23:00Z
+custom:
+    Issue: start-paused

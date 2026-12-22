@@ -542,7 +542,8 @@ func copyHandoffs(ctx context.Context, pool *store.Pool, history infraHistory) e
 // copyObservations writes what Dispatch recorded of each observed issue's daemon state
 // (legion_observations): the phase as each stretch begins (and done at its close), the slot the
 // issue holds from its implementer's stretch to its close, so it waits for one while admitted, and
-// each role's claim, working through its stretch and idle once it ends.
+// each role's claim as a daemon at or above the API's claim-words entry serves it, `running` from
+// its stretch on, in a turn through its stretch and out of one once it ends.
 func copyObservations(ctx context.Context, pool *store.Pool, history infraHistory) error {
 	var rows [][]any
 	observe := func(issue, field, value string, at time.Time) {
@@ -554,9 +555,10 @@ func copyObservations(ctx context.Context, pool *store.Pool, history infraHistor
 		}
 		for r := range issue.reached {
 			observe(issue.key, legion.FieldPhase, fmt.Sprintf("%q", rolePhases[r]), issue.stretch[r])
-			observe(issue.key, legion.ClaimFieldPrefix+roles[r], `"working"`, issue.stretch[r].Add(time.Minute))
+			observe(issue.key, legion.ClaimFieldPrefix+roles[r], `"running"`, issue.stretch[r].Add(time.Minute))
+			observe(issue.key, legion.InTurnFieldPrefix+roles[r], `true`, issue.stretch[r].Add(time.Minute))
 			if r+1 < issue.reached || issue.closed != nil {
-				observe(issue.key, legion.ClaimFieldPrefix+roles[r], `"idle"`, issue.stretch[r+1].Add(-time.Minute))
+				observe(issue.key, legion.InTurnFieldPrefix+roles[r], `false`, issue.stretch[r+1].Add(-time.Minute))
 			}
 		}
 		if issue.reached > 2 {

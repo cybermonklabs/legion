@@ -1,0 +1,27 @@
+kind: Fixed
+body: |-
+  Schedule pod-update asks and replacement decisions independently of orphan reconciliation,
+  stale-plugin refreshes and other issues' replacements. The full walk keeps its one-minute
+  opening pace, with a half-minute ask-only pass for late-ready claims. Workspace reads, runtime
+  replacements and the finish of replacement records a call or a daemon left standing run on
+  supervised per-issue goroutines, so a slow API server delays no other issue; while an issue's
+  records are being finished the walk decides nothing of it, and the controller's request opens no
+  round over it: `issues/pod-update` waits for that finish or replacement without holding the
+  walk's turn, within its 30-second bound, and past it answers 503 POD_UPDATE_BUSY as before.
+  Only the record of an issue's open round, while it stands,
+  holds that round; a launch's record, a record of a round that is over, and a record the walk
+  ends itself keep no round from opening or being decided at its bound. A finish after which no
+  record it left standing holds its issue has the scheduler walk again at once, so a round whose
+  failed call took nothing is retried, and told to the controller past its bound, without waiting
+  a sweep. Where a round is open and no record of its pod needs a read, the walk decides the
+  issue before it hands the records of other targets on, and before the decision a finish reads
+  each act of the round's pod records once and at most one record of another target. Active
+  operations keep their durable records protected from recovery through completion and round-end
+  posts. Existing holds, pause clocks, opening limits and runtime last-word checks remain in
+  force. Structured enqueue, decision, completed-pass step, replacement-operation and
+  standing-records finish logs distinguish the two-minute enqueue and effective-bound decision
+  deadlines from later replacement completion; a replacement that ends in a keep logs its
+  duration too.
+time: 2026-12-11T10:09:28Z
+custom:
+    Issue: pr8914

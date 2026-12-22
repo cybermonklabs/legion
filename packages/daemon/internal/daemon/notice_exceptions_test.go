@@ -637,8 +637,8 @@ func TestANoticeToAnArchitectStoppedWithItsFinishedTreeIsNotSentAgain(t *testing
 		name  string
 		state supervise.ClaimState
 	}{
-		{"the close suspended the architect", supervise.StateSuspended},
-		{"the architect's claim retired", supervise.StateRetired},
+		{"the close suspended the architect", supervise.StateQueued},
+		{"the architect's claim retired", supervise.StateQueued},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := isolatedOutboxPool(t)
@@ -689,7 +689,7 @@ func TestAStoppedTreesSpecDecisionReportGoesToTheControllerOnce(t *testing.T) {
 	records := record.NewStore()
 	noticeTree(t, pool, records, true)
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
-	architectClaimOn(t, sup, "LEGION-1", supervise.StateSuspended, "ses_arch")
+	architectClaimOn(t, sup, "LEGION-1", supervise.StateQueued, "ses_arch")
 	var logged bytes.Buffer
 	registerProjectControllerAs(t, pool.Config().ConnString(), "legion", "ses_controller")
 	publisher := &holderPublisher{}
@@ -1113,7 +1113,7 @@ func TestWhenACopyIsDueAtOnce(t *testing.T) {
 		{"an unsupervised claim", supervise.Claim{}, 0, "ses_arch", false},
 		{"a relaunching claim", claimOn(supervise.StateLaunching), 0, "ses_old", false},
 		{"a registered claim, before it says it is ready", claimOn(supervise.StateRegistered), 0, "ses_arch", false},
-		{"a suspended claim", claimOn(supervise.StateSuspended), 0, "ses_old", false},
+		{"a suspended claim", claimOn(supervise.StateQueued), 0, "ses_old", false},
 		{"the first copy, its own session", claimOn(supervise.StateReady), 0, "ses_arch", true},
 		{"the first copy, another session", claimOn(supervise.StateWorking), 0, "ses_old", true},
 		{"the first copy, no session named", claimOn(supervise.StateIdle), 0, "", true},

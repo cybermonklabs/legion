@@ -105,14 +105,14 @@ func rootParks(t *testing.T, r *retroRig) int64 {
 	return mark
 }
 
-// assertSuspendedByTheLinger fails unless the rows newer than mark suspend every claim of
+// assertEndedByTheLinger fails unless the rows newer than mark end the session of every claim of
 // returnedMember once, its implementer among them, and take its pod with one IssueSuspend: what
 // the linger's start does for a member with no spared claim.
-func assertSuspendedByTheLinger(t *testing.T, r *retroRig, mark int64) {
+func assertEndedByTheLinger(t *testing.T, r *retroRig, mark int64) {
 	t.Helper()
 	supervises := supervisesSince(t, r.pool, returnedMember, mark)
 	for _, role := range claim.Roles {
-		if stops := stopsOf(supervises, role); len(stops) != 1 || stops[0].Op != "suspend" {
+		if stops := stopsOf(supervises, role); len(stops) != 1 || stops[0].Op != "end_session" {
 			t.Fatalf("stops of %s's %s at the linger's start = %+v, want the linger's one suspend", returnedMember, role, stops)
 		}
 	}
@@ -197,7 +197,7 @@ func TestAReturnedMemberInALingeringTreeHasNoOpenRetroAndClosesWithTheTree(t *te
 				}
 
 				r.at(2 * time.Hour)
-				assertSuspendedByTheLinger(t, r, rootParks(t, r))
+				assertEndedByTheLinger(t, r, rootParks(t, r))
 
 				r.at(2*time.Hour + configLinger + time.Minute)
 				expired := lastOutboxID(t, r.pool)
@@ -218,7 +218,7 @@ func TestAReturnedMemberInALingeringTreeHasNoOpenRetroAndClosesWithTheTree(t *te
 			r := newRetroRig(t)
 			memberSentBack(t, r, line.oldLine)
 			r.at(2 * time.Hour)
-			assertSuspendedByTheLinger(t, r, rootParks(t, r))
+			assertEndedByTheLinger(t, r, rootParks(t, r))
 
 			r.at(3*time.Hour + time.Minute)
 			expired := lastOutboxID(t, r.pool)
@@ -244,7 +244,7 @@ func TestAReturnedMemberOfALingeringTreeMovedDoneOwesNoRetro(t *testing.T) {
 			r.engine.cfg.Linger = configLinger
 			memberSentBack(t, r, line.oldLine)
 			r.at(2 * time.Hour)
-			assertSuspendedByTheLinger(t, r, rootParks(t, r))
+			assertEndedByTheLinger(t, r, rootParks(t, r))
 
 			r.at(3 * time.Hour)
 			mark := lastOutboxID(t, r.pool)

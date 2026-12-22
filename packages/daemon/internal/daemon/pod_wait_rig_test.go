@@ -3,7 +3,6 @@ package daemon
 import (
 	"context"
 	"fmt"
-	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -34,7 +33,19 @@ func (r *idleWakeRig) defineChecker(issue idleRigIssue) {
 	}
 	r.cfg.Roles = append(r.cfg.Roles, config.Role{Name: podWaitRigRole, Type: "testing", PromptFile: prompt})
 	r.restart()
-	r.awaitListenerReady()
+}
+
+// defineCheckerOverAStoppedRole is defineChecker over an issue whose role was stopped. A stop keeps
+// nothing off: the restarted daemon's boot starts a queued claim that owns its issue's phase, so
+// the stopped role runs in the pod again. Once it does, the role is stopped again, which leaves
+// the pod with nobody in it, as the stop before the restart did.
+func (r *idleWakeRig) defineCheckerOverAStoppedRole(issue idleRigIssue) {
+	r.t.Helper()
+	r.defineChecker(issue)
+	idleRigEventually(r.t, "the restarted daemon's boot to start the stopped role of "+issue.key+" again", func() bool {
+		return idleRigWorking(r.api.claim(r.token(issue)))
+	})
+	r.stopRole(issue)
 }
 
 // roleToken is the claim token of role on the issue.
@@ -219,7 +230,7 @@ func (r *idleWakeRig) awaitUnownedReleasedThenStarted(issue idleRigIssue, role c
 	idleRigEventually(r.t, "the "+string(role)+" of "+issue.key+" registered in a new pod", func() bool {
 		uid := r.podUID(issue)
 		return r.agents.role(issue.key, string(role)).Registered >= 1 && uid != "" && uid != before &&
-			r.claimOf(issue, role) && idleRigWorking(r.api.claim(claim.Token(token)).State)
+			r.claimOf(issue, role) && idleRigWorking(r.api.claim(claim.Token(token)))
 	})
 }
 
@@ -234,9 +245,12 @@ func (r *idleWakeRig) quietExcept(token claim.Token) {
 	}
 }
 
-// A pod built before a role of the deployment is kept until the idle release of a pod no claim
-// holds (releaseUnownedPod) or the pod's update round ends it: the start of the role waits on its
-// row and makes no claim, so no launch replaces the pod with the issue's disk under it.
+// A pod built before a role of the deployment is kept until the release of a pod no claim holds
+// (releaseUnownedPod) or the pod's update round ends it: the start of the role waits on its row
+// and makes no claim, so no launch replaces the pod with the issue's disk under it. The role the
+// pod runs is stopped, and the deployment that defines the checker restarts the daemon, whose boot
+// starts the stopped role again, so the role is stopped once more after the restart
+// (defineCheckerOverAStoppedRole).
 //
 //  1. A stopped role's work stays while the start waits: for three of the rig's ticks the pod
 //     keeps its uid, no release is marked, the served issue names the checker in
@@ -245,7 +259,6 @@ func (r *idleWakeRig) quietExcept(token claim.Token) {
 //     That release has the pod's launcher read the disk first, so the pod is made quiet only once
 //     its launcher is connected to the restarted daemon: a read made before then fails, and a
 //     failed read keeps the pod for an hour (pods.DeclineUnreadRetry).
-//  3. An operator's suspension keeps the pod past the idle period and is told once.
 func TestAPodBuiltBeforeARoleIsKeptUntilMainsRuleOrItsRoundEndsIt(t *testing.T) {
 	t.Parallel()
 	waiting := func(t *testing.T, rig *idleWakeRig, issue idleRigIssue) {
@@ -278,7 +291,7 @@ func TestAPodBuiltBeforeARoleIsKeptUntilMainsRuleOrItsRoundEndsIt(t *testing.T) 
 		issue := rig.issue("a")
 		rig.stopRole(issue)
 		uid := rig.livePodUID(issue)
-		rig.defineChecker(issue)
+		rig.defineCheckerOverAStoppedRole(issue)
 		rig.startChecker(issue)
 		// The start's first try, whichever way it went, so the ticks below read what it did:
 		// a try that waits leaves the row with its wait, one that starts the role takes it.
@@ -294,7 +307,7 @@ func TestAPodBuiltBeforeARoleIsKeptUntilMainsRuleOrItsRoundEndsIt(t *testing.T) 
 		rig.stopRole(issue)
 		uid := rig.livePodUID(issue)
 		connected := rig.launcherConnections(issue, uid)
-		rig.defineChecker(issue)
+		rig.defineCheckerOverAStoppedRole(issue)
 		rig.startChecker(issue)
 		waiting(t, rig, issue)
 		idleRigEventually(t, "the launcher of "+issue.key+"'s pod connected to the restarted daemon", func() bool {
@@ -305,41 +318,5 @@ func TestAPodBuiltBeforeARoleIsKeptUntilMainsRuleOrItsRoundEndsIt(t *testing.T) 
 		idleRigEventually(t, "the served issue "+issue.key+" naming no start waiting for its pod", func() bool {
 			return len(rig.startWaitsForPod(issue)) == 0
 		})
-	})
-
-	t.Run("AnOperatorsSuspensionKeepsThePodAndIsToldOnce", func(t *testing.T) {
-		rig := newIdleWakeRig(t, nil, "a")
-		issue := rig.issue("a")
-		token := rig.token(issue)
-		if status, body := rig.api.request(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/suspend", nil, true); status != http.StatusOK && status != http.StatusAccepted {
-			t.Fatalf("the operator's suspension of %s = %d %s", token, status, body)
-		}
-		idleRigEventually(t, "the suspended implementer of "+issue.key+" recording no process", func() bool {
-			suspended := rig.api.claim(token)
-			return suspended.State == "suspended" && suspended.Locator == nil
-		})
-		uid := rig.livePodUID(issue)
-		told := rig.countPodWaitHeld(issue)
-		rig.defineChecker(issue)
-		rig.startChecker(issue)
-		waiting(t, rig, issue)
-		rig.quiet()
-		idleRigEventually(t, "the controller told of "+issue.key+"'s pod, which an operator's suspension holds", func() bool {
-			rig.quiet()
-			return told() >= 1
-		})
-		for tick := range 3 {
-			rig.quiet()
-			time.Sleep(2 * idleRigTick)
-			if now := rig.podUID(issue); now != uid {
-				t.Errorf("tick %d: the pod of %s is %q, want the pod %q the operator's suspension keeps", tick, issue.key, now, uid)
-			}
-			if rig.releaseMarked(issue) {
-				t.Errorf("tick %d: a release of %s's pod is marked, want none while an operator holds a claim of it", tick, issue.key)
-			}
-		}
-		if n := told(); n != 1 {
-			t.Errorf("the controller was told %d times of %s's pod, want once", n, issue.key)
-		}
 	})
 }

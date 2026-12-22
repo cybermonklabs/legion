@@ -184,6 +184,7 @@ go_test(
         "running_steps_test.go",
         "seed_at_test.go",
         "signal_rule_test.go",
+        "silent_open_step_test.go",
         "silent_tick_test.go",
         "slot_free_test.go",
         "slot_kept_binding_ends_test.go",

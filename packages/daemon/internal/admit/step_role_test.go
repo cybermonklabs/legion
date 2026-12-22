@@ -169,7 +169,7 @@ func TestTheAdmissionReadsTheRunningDeploymentRole(t *testing.T) {
 		runAtCheckerStep(t, pool, key, 1)
 		working := seedQuietRoot(t, pool, key, "A", phase.Step)
 		silentStep := fixedNow.Add(-2 * time.Hour)
-		steppedAt(t, pool, putWorkerClaim(t, pool, key, key, checker, working.Generation, supervise.StateReady, ""), silentStep)
+		steppedAt(t, pool, putWorkerClaim(t, pool, key, key, checker, working.Generation, supervise.StateReady), silentStep)
 
 		tick(t, pool, admission, "tick-1")
 

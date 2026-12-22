@@ -12,8 +12,7 @@ body: |-
   brought it in. A successful reader affirms that it counted side heads. When an older reader
   answers clean without that affirmation, the daemon asks the same pod's launcher for its all-head
   read. If it cannot make that read, the read fails; the existing release and replacement rules decide whether
-  the pod stays. The fallback can keep commits a fetch left visible. The wake task of a release
-  says what may go with the pod in the same words as the plugin's notice.
+  the pod stays. The fallback can keep commits a fetch left visible.
 time: 2026-12-20T21:05:07Z
 custom:
   Issue: pr11382

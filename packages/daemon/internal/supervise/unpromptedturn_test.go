@@ -34,7 +34,7 @@ func (h *harness) pluginTurn(sequence uint64, refused bool, status int) {
 // idleClaim is an implementer that has finished its task's turn and owes nothing, which is where a
 // phase worker is when its plugin's reminder fires. set changes the dependencies before the
 // machine is built, as workingClaim's does, which is how a case hears the notice at
-// providerErrorRunTold (Deps.ProviderErrorRunReached).
+// providerErrorRunTold (Deps.ProviderErrorTurnEnded).
 func idleClaim(t *testing.T, set ...func(*Deps)) *harness {
 	t.Helper()
 	h := newBareHarness(t)
@@ -51,14 +51,19 @@ func idleClaim(t *testing.T, set ...func(*Deps)) *harness {
 	return h
 }
 
-// countNotices is a dependency change that counts the calls of Deps.ProviderErrorRunReached,
-// each the notice of a run of provider-error turns, into told.
+// countNotices counts reports at the count where a run gives a notice.
 func countNotices(told *int) func(*Deps) {
-	return func(d *Deps) { d.ProviderErrorRunReached = func(Claim, string) { *told++ } }
+	return func(d *Deps) {
+		d.ProviderErrorTurnEnded = func(c Claim, _ string) {
+			if c.ProviderErrorRun == providerErrorRunTold {
+				*told++
+			}
+		}
+	}
 }
 
 // wantNotices fails the case unless the run has been handed on want times after turn: told counts
-// the calls of Deps.ProviderErrorRunReached (countNotices).
+// the reports at the notice threshold (countNotices).
 func wantNotices(t *testing.T, turn, told, want int) {
 	t.Helper()
 	if told != want {
@@ -99,7 +104,7 @@ func TestAPluginTurnRefusedWithA400FailsTheClaimAtOnce(t *testing.T) {
 
 // Plugin turns refused with a status that can clear — a 529, the provider overloaded, or a 429, a
 // rate limit — fail nothing, however many: twenty-five in a row leave the claim idle in the
-// session it had, and the run is handed on once (Deps.ProviderErrorRunReached), at the sixth,
+// session it had, and the run reaches the notice threshold once, at the sixth,
 // because each counts in the claim's run of provider-error turns (ProviderErrorRun). Without R4
 // the run is never handed on.
 func TestPluginTurnsRefusedWithAStatusThatCanClearFailNothingAndHandTheRunOnOnce(t *testing.T) {
@@ -134,7 +139,7 @@ func TestPluginTurnsRefusedWithAStatusThatCanClearFailNothingAndHandTheRunOnOnce
 
 // A plugin turn whose report carries no status — a content filter's refusal, or a provider
 // library that named none — is one whose status cannot be read: it fails nothing, and it counts in
-// the run, which is handed on once (Deps.ProviderErrorRunReached) at the sixth such turn. Without
+// the run, which reaches the notice threshold once, at the sixth such turn. Without
 // R4 it is never handed on.
 func TestPluginTurnsRefusedWithNoStatusFailNothingAndHandTheRunOnOnce(t *testing.T) {
 	t.Parallel()
@@ -198,7 +203,7 @@ func TestARunOfRefusedPromptsAndPluginTurnsIsHandedOnOnceAtItsSixth(t *testing.T
 // prompt and its `input` (that run itself is reported unprompted), or a run after a prompt the host
 // refused as busy, is read as the prompt's. The provider took that turn, so five refusals, that
 // clean turn and one more refusal make a run of one, and nothing is handed on; counted across the
-// clean turn, the run would reach six and be handed to Deps.ProviderErrorRunReached.
+// clean turn, the run would reach six and reach the notice threshold.
 //
 // A clean report ends the run only when no later turn has reported before it: a clean report that
 // reaches the daemon after a later turn's refused report is of a turn before that refusal, so the
@@ -471,7 +476,11 @@ func TestTheNoticeOfARunEndedByAPluginTurnSendsNoTaskAgain(t *testing.T) {
 	t.Parallel()
 	var reasons []string
 	tell := func(d *Deps) {
-		d.ProviderErrorRunReached = func(_ Claim, reason string) { reasons = append(reasons, reason) }
+		d.ProviderErrorTurnEnded = func(c Claim, reason string) {
+			if c.ProviderErrorRun == providerErrorRunTold {
+				reasons = append(reasons, reason)
+			}
+		}
 	}
 
 	h := idleClaim(t, tell)
@@ -559,7 +568,7 @@ func TestTheTurnOutcomeAnswerSaysWhetherThisReportFailedTheClaim(t *testing.T) {
 
 // A report the table ignores runs no judgment, so it failed nothing, and its answer says so. The
 // report of a plugin turn refused with a 400 fails the claim and answers that it did; the claim
-// is failed then (and a failed claim takes no suspension, table.go's onSuspend), so the next
+// is failed then, so the next
 // report reaches a state whose row ignores it (onTurnOutcome, failedClaim): it is refused and
 // turnOutcome does not run for it. That report's answer must not be the earlier report's, since
 // HandleTurnOutcome's caller reads Failed as "this report failed the claim".

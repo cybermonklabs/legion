@@ -460,10 +460,11 @@ func (s *memStore) PutClaim(_ context.Context, c Claim) error {
 		c.ActivityKinds, c.ActivityNextReminderAt = slices.Clone(held.ActivityKinds), held.ActivityNextReminderAt
 		c.ActivityBackgroundSince = held.ActivityBackgroundSince
 	}
-	// So is the message mark the store's own (markMessage), which a write never sets and a move
-	// into retired clears, as the store's putClaim keeps it.
+	// So is the message mark the store's own (markMessage), which a write never sets, as the store's
+	// putClaim keeps it, but for the move into queued from another state, which clears it: the
+	// claim's session ended (store.PutClaim's message_mark_at).
 	c.MessageMarkAt = time.Time{}
-	if stored && c.State != StateRetired {
+	if stored && (c.State != StateQueued || held.State == StateQueued) {
 		c.MessageMarkAt = held.MessageMarkAt
 	}
 	s.claims[c.Token] = c
@@ -473,13 +474,13 @@ func (s *memStore) PutClaim(_ context.Context, c Claim) error {
 
 // markMessage is the store's mark of token's claim for a message that has waited since at, by the
 // rule store.MarkClaimMessageTx keeps, and the mark it answers: the mark it wrote, or else the mark
-// that stands. A retired claim and a token of no claim take none, and at replaces a mark the role
+// that stands. A token of no claim takes none, and at replaces a mark the role
 // has worked past and never an earlier one that stands.
 func (s *memStore) markMessage(token claim.Token, at time.Time) time.Time {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	c, ok := s.claims[token]
-	if !ok || c.State == StateRetired {
+	if !ok {
 		return time.Time{}
 	}
 	if c.MessageMarked() && !(at.Before(c.MessageMarkAt) && at.After(c.LastTurnStart)) {
@@ -1049,6 +1050,27 @@ func rootClaim() Claim {
 	}
 }
 
+// controllerClaim is the project controller's claim, queued: the controller role, its token, and no
+// issue and no tree.
+func controllerClaim() Claim {
+	return Claim{Token: claim.ControllerToken("legion"), Project: "legion", Role: claim.RoleController, State: StateQueued}
+}
+
+// testerToken and testerClaim are the tester of the implementer's own issue (queuedClaim): two
+// roles of one issue, and so of the one jj workspace its roles share.
+const testerToken claim.Token = "legion-LEGION-209-tester"
+
+func testerClaim() Claim {
+	return Claim{
+		Token:   testerToken,
+		Project: "legion",
+		Tree:    "LEGION-208",
+		Issue:   "LEGION-209",
+		Role:    claim.RoleTester,
+		State:   StateQueued,
+	}
+}
+
 // newHarness is a machine over a queued claim the store already holds, as the spawn route would
 // leave it.
 func newHarness(t *testing.T) *harness {
@@ -1430,16 +1452,10 @@ func (h *harness) relaunched() {
 
 // reach walks the claim from where it is to state through the events that lead there. Working
 // and idle are reached through a delivered task, so they carry one: working holds it confirmed,
-// idle has retired it.
+// idle has retired it. A queued claim reaches queued by no step.
 func (h *harness) reach(state ClaimState) {
 	h.t.Helper()
 	steps := []ClaimState{StateQueued, StateLaunching, StateShimConnected, StateRegistered, StateReady, StateWorking, StateIdle}
-	if state == StateSuspended {
-		h.reach(StateIdle)
-		h.must(RequestSuspend{Claim: h.token, By: SuspendedByOperator})
-		h.wantState(StateSuspended)
-		return
-	}
 	from, target := slices.Index(steps, h.state()), slices.Index(steps, state)
 	if from < 0 || target < from {
 		h.t.Fatalf("reach: no walk from %s to %s", h.state(), state)
@@ -1464,6 +1480,15 @@ func (h *harness) reach(state ClaimState) {
 	}
 }
 
+// ended walks the claim to idle and has the daemon end its session (RequestEnd), which leaves it
+// queued with its session kept.
+func (h *harness) ended() {
+	h.t.Helper()
+	h.reach(StateIdle)
+	h.must(RequestEnd{Claim: h.token})
+	h.wantState(StateQueued)
+}
+
 // gatedConn holds every prompt at the door until the test lets it through, so a test can land a
 // stream event while a send is still in flight.
 type gatedConn struct {
@@ -1486,17 +1511,17 @@ func (g *gatedConn) Prompt(ctx context.Context, deliveryID, message string) (str
 	return g.Conn.Prompt(ctx, deliveryID, message)
 }
 
-// gatedRuntime holds Suspend until the test lets it through.
+// gatedRuntime holds Stop until the test lets it through.
 type gatedRuntime struct {
 	*fake.Runtime
 	entered chan struct{}
 	release chan struct{}
 }
 
-func (g *gatedRuntime) Suspend(ctx context.Context, loc runtime.Locator) error {
+func (g *gatedRuntime) Stop(ctx context.Context, loc runtime.Locator) error {
 	g.entered <- struct{}{}
 	<-g.release
-	return g.Runtime.Suspend(ctx, loc)
+	return g.Runtime.Stop(ctx, loc)
 }
 
 // gatedResume holds Resume until the test lets it through, as a Sandbox relaunch waits on the
@@ -1552,6 +1577,20 @@ var errBoom = errors.New("boom")
 // really returns.
 func adoptRefusal(reason string) error {
 	return fmt.Errorf("worker-stream: %s refused adopt-working-copy: %s: %w", testToken, reason, runtime.ErrAdoptRefused)
+}
+
+// providerRefusal is what the agent answers a prompt with when its model provider refused the
+// request: the far side's own words.
+const providerRefusal = "the model provider refused the request: the organization's rate limit was " +
+	"exceeded after 31m of retries"
+
+// readyPhaseHarness is a machine at ready with nothing pending, whose daemon mints no role's
+// identity, so a phase task sent through it adopts no working copy (adopts).
+func readyPhaseHarness(t *testing.T) *harness {
+	t.Helper()
+	h := newHarness(t)
+	h.reach(StateReady)
+	return h
 }
 
 // fakeEnroller is the broker as the machine sees it: it records every enrollment and revocation,

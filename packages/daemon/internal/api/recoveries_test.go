@@ -55,7 +55,7 @@ func TestNewRecoveriesRequiresSharedRouteDecisions(t *testing.T) {
 	}
 	for _, caller := range []string{"effect", "HTTP route"} {
 		t.Run(caller+" holds the shared decision", func(t *testing.T) {
-			h := newPauseHarness(t, pauseCapable())
+			h := newPauseHarness(t)
 			opts := h.pauseOptions(h.svc)
 			decisions := h.decisions
 			effect := mustRecoveries(t, opts)
@@ -71,7 +71,7 @@ func TestNewRecoveriesRequiresSharedRouteDecisions(t *testing.T) {
 			done := make(chan *Refusal, 1)
 			if caller == "effect" {
 				go func() {
-					_, refusal := effect.Compact(context.Background(), token, supervise.SuspendedByOperator)
+					_, refusal := effect.Compact(context.Background(), token, supervise.AskedByOperator)
 					done <- refusal
 				}()
 			} else {
@@ -100,8 +100,8 @@ func TestNewRecoveriesRequiresSharedRouteDecisions(t *testing.T) {
 	}
 }
 
-// TestRecoveriesAnswerAsTheRoutesDo compares the same refusal at the effect and the route.
-// It catches a recovery that omits a refusal, or changes its status or code when called by the daemon.
+// TestRecoveriesAnswerAsTheRoutesDo drives the HTTP handler and recovery methods independently.
+// A refusal must keep its status, code and message, and a successful recovery must act on the claim.
 func TestRecoveriesAnswerAsTheRoutesDo(t *testing.T) {
 	t.Parallel()
 	check := func(t *testing.T, response *httptest.ResponseRecorder, refusal *Refusal, status int, code string) {
@@ -125,14 +125,14 @@ func TestRecoveriesAnswerAsTheRoutesDo(t *testing.T) {
 	}
 
 	t.Run("compact succeeds", func(t *testing.T) {
-		h := newPauseHarness(t, pauseCapable())
+		h := newPauseHarness(t)
 		token := readyImplementer(t, h.harness)
 		conn := connected(h.harness, token)
 		response := compactDoors()[0].ask(t, h.harness, "LEGION-209", claim.RoleImplementer)
 		if answer := decodeCompaction(t, response); !answer.Compacted {
 			t.Fatalf("route did not compact: %+v", answer)
 		}
-		answer, refusal := mustRecoveries(t, h.pauseOptions(h.svc)).Compact(context.Background(), token, supervise.SuspendedByOperator)
+		answer, refusal := mustRecoveries(t, h.pauseOptions(h.svc)).Compact(context.Background(), token, supervise.AskedByOperator)
 		if refusal != nil || !answer.Compacted {
 			t.Fatalf("effect compacted = %+v, refusal = %+v", answer, refusal)
 		}
@@ -142,17 +142,17 @@ func TestRecoveriesAnswerAsTheRoutesDo(t *testing.T) {
 	})
 
 	t.Run("compact on another backend", func(t *testing.T) {
-		h := newPauseHarness(t, pauseCapable())
+		h := newPauseHarness(t)
 		opts := h.pauseOptions(h.svc)
 		opts.Backend = byRole(func(claim.Role) runtime.Backend { return runtime.BackendClaude })
 		h.handler = NewServer("127.0.0.1", 8437, opts).Handler
 		token := readyImplementer(t, h.harness)
 		response := compactDoors()[0].ask(t, h.harness, "LEGION-209", claim.RoleImplementer)
-		_, refusal := mustRecoveries(t, opts).Compact(context.Background(), token, supervise.SuspendedByOperator)
+		_, refusal := mustRecoveries(t, opts).Compact(context.Background(), token, supervise.AskedByOperator)
 		check(t, response, refusal, http.StatusConflict, "CLAIM_NOT_ON_OMP")
 	})
 	t.Run("compact whose harness read fails", func(t *testing.T) {
-		h := newPauseHarness(t, pauseCapable())
+		h := newPauseHarness(t)
 		opts := h.pauseOptions(h.svc)
 		opts.Backend = func(context.Context, string, claim.Role) (runtime.Backend, error) {
 			return "", errors.New("the plan of the claim's issue could not be read")
@@ -162,7 +162,7 @@ func TestRecoveriesAnswerAsTheRoutesDo(t *testing.T) {
 		conn := connected(h.harness, token)
 		before := h.stored(token)
 		response := compactDoors()[0].ask(t, h.harness, "LEGION-209", claim.RoleImplementer)
-		_, refusal := mustRecoveries(t, opts).Compact(context.Background(), token, supervise.SuspendedByOperator)
+		_, refusal := mustRecoveries(t, opts).Compact(context.Background(), token, supervise.AskedByOperator)
 		check(t, response, refusal, http.StatusInternalServerError, "RECORD_UNAVAILABLE")
 		if want := "could not read the harness of " + string(token); refusal.Message != want {
 			t.Errorf("effect message = %q, want %q", refusal.Message, want)
@@ -176,7 +176,7 @@ func TestRecoveriesAnswerAsTheRoutesDo(t *testing.T) {
 		}
 	})
 	t.Run("compact under any caller's context carries the deployment's roles", func(t *testing.T) {
-		h := newPauseHarness(t, pauseCapable())
+		h := newPauseHarness(t)
 		opts := h.pauseOptions(h.svc)
 		opts.Deployment = deploymentWithChecker()
 		opts.Backend = func(ctx context.Context, _ string, _ claim.Role) (runtime.Backend, error) {
@@ -196,7 +196,7 @@ func TestRecoveriesAnswerAsTheRoutesDo(t *testing.T) {
 			"a bare context":                   context.Background(),
 			"a context of Legion's roles only": pods.WithClaimRoles(context.Background(), claim.Roles),
 		} {
-			answer, refusal := mustRecoveries(t, opts).Compact(ctx, token, supervise.SuspendedByOperator)
+			answer, refusal := mustRecoveries(t, opts).Compact(ctx, token, supervise.AskedByOperator)
 			if refusal != nil || !answer.Compacted {
 				t.Fatalf("effect under %s compacted = %+v, refusal = %+v; want the route's compaction", name, answer, refusal)
 			}
@@ -205,22 +205,22 @@ func TestRecoveriesAnswerAsTheRoutesDo(t *testing.T) {
 			t.Fatalf("session received %d compactions, want one from each of the three callers", count)
 		}
 	})
-	t.Run("compact a stopped claim", func(t *testing.T) {
-		h := newPauseHarness(t, pauseCapable())
-		token := suspendedImplementer(t, h.harness, supervise.SuspendedByDaemon)
+	t.Run("compact a queued claim whose session ended", func(t *testing.T) {
+		h := newPauseHarness(t)
+		token := endedImplementer(t, h.harness)
 		response := compactDoors()[0].ask(t, h.harness, "LEGION-209", claim.RoleImplementer)
-		_, refusal := mustRecoveries(t, h.pauseOptions(h.svc)).Compact(context.Background(), token, supervise.SuspendedByOperator)
+		_, refusal := mustRecoveries(t, h.pauseOptions(h.svc)).Compact(context.Background(), token, supervise.AskedByOperator)
 		check(t, response, refusal, http.StatusConflict, "CLAIM_NOT_RUNNING")
 	})
 	t.Run("fresh session of controller", func(t *testing.T) {
-		h := newPauseHarness(t, pauseCapable())
+		h := newPauseHarness(t)
 		token, _ := h.launchController()
 		response := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/retry", RetryRequest{FreshSession: true})
-		_, _, refusal := mustRecoveries(t, h.pauseOptions(h.svc)).FreshSession(context.Background(), token, supervise.SuspendedByOperator)
+		_, _, refusal := mustRecoveries(t, h.pauseOptions(h.svc)).FreshSession(context.Background(), token, supervise.AskedByOperator)
 		check(t, response, refusal, http.StatusConflict, "NOT_THE_CONTROLLER")
 	})
 	t.Run("missing claim", func(t *testing.T) {
-		h := newPauseHarness(t, pauseCapable())
+		h := newPauseHarness(t)
 		token := freshSessionToken(t, "LEGION-777", claim.RoleTester)
 		grant := h.controllerSession()
 		for _, action := range []string{"compact", "fresh-session"} {
@@ -229,14 +229,18 @@ func TestRecoveriesAnswerAsTheRoutesDo(t *testing.T) {
 			r := mustRecoveries(t, h.pauseOptions(h.svc))
 			var refusal *Refusal
 			if action == "compact" {
-				_, refusal = r.Compact(context.Background(), token, supervise.SuspendedByController)
+				_, refusal = r.Compact(context.Background(), token, supervise.AskedByController)
 			} else {
-				_, _, refusal = r.FreshSession(context.Background(), token, supervise.SuspendedByController)
+				_, _, refusal = r.FreshSession(context.Background(), token, supervise.AskedByController)
 			}
 			check(t, response, refusal, http.StatusNotFound, "NO_CLAIM")
 		}
 		for _, action := range []string{"compact", "retry"} {
-			response := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/"+action, nil)
+			var request any
+			if action == "retry" {
+				request = RetryRequest{FreshSession: true}
+			}
+			response := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/"+action, request)
 			var body map[string]any
 			if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
 				t.Fatalf("decode operator refusal: %v", err)
@@ -247,7 +251,7 @@ func TestRecoveriesAnswerAsTheRoutesDo(t *testing.T) {
 		}
 	})
 	t.Run("paused project", func(t *testing.T) {
-		h := newPauseHarness(t, pauseCapable())
+		h := newPauseHarness(t)
 		token := readyImplementer(t, h.harness)
 		began := beganPause(t, h.pauseOK(operatorPauseRoute, OperatorPauseRequest{Reason: "a provider outage"}, bearer))
 		for _, action := range []string{"compact", "retry"} {
@@ -266,9 +270,9 @@ func TestRecoveriesAnswerAsTheRoutesDo(t *testing.T) {
 			r := mustRecoveries(t, h.pauseOptions(h.svc))
 			var refusal *Refusal
 			if action == "compact" {
-				_, refusal = r.Compact(context.Background(), token, supervise.SuspendedByOperator)
+				_, refusal = r.Compact(context.Background(), token, supervise.AskedByOperator)
 			} else {
-				_, _, refusal = r.FreshSession(context.Background(), token, supervise.SuspendedByOperator)
+				_, _, refusal = r.FreshSession(context.Background(), token, supervise.AskedByOperator)
 			}
 			check(t, response, refusal, http.StatusConflict, "PROJECT_PAUSED")
 			if refusal.pause == nil || refusal.pause.Pause == nil || refusal.pause.Pause.ID != began.ID {
@@ -277,14 +281,38 @@ func TestRecoveriesAnswerAsTheRoutesDo(t *testing.T) {
 		}
 	})
 	t.Run("fresh session starts again", func(t *testing.T) {
-		h := freshSessionHarness(t, &phaseRestarter{})
-		token := suspendedImplementer(t, h, supervise.SuspendedByDaemon)
-		after, started, refusal := mustRecoveries(t, Options{
-			Supervisor: h.supervisor, Pool: h.store.Pool(), Record: record.NewStore(), Decisions: h.decisions,
-			Handlers: []intake.Handler{&phaseRestarter{}},
-		}).FreshSession(h.ctx, token, supervise.SuspendedByOperator)
-		if refusal != nil || !started {
-			t.Fatalf("fresh session = %+v, started %v, refusal %+v", after, started, refusal)
+		for _, caller := range []string{"route", "effect"} {
+			facts := &phaseRestarter{}
+			h := freshSessionHarness(t, facts)
+			token := endedImplementer(t, h)
+			slotOf(t, h, "LEGION-209")
+			spawns, resumes := len(h.runtime.CallsOf("Spawn")), len(h.runtime.CallsOf("Resume"))
+			if caller == "route" {
+				door := freshSessionDoors()[0]
+				response := door.ask(t, h, "LEGION-209", claim.RoleImplementer, nil)
+				door.wantStartAnswered(t, response)
+				if note := freshSessionNote(t, response); note != "" {
+					t.Fatalf("route says %q, want no note when the claim and phase start", note)
+				}
+			} else {
+				answer, started, refusal := mustRecoveries(t, Options{
+					Supervisor: h.supervisor, Project: testProject, Pool: h.store.Pool(), Record: record.NewStore(), Decisions: h.decisions,
+					Handlers: []intake.Handler{facts},
+				}).FreshSession(h.ctx, token, supervise.AskedByOperator)
+				if refusal != nil || !started || answer.PhaseNotRestarted != "" {
+					t.Fatalf("effect fresh session = %+v, started %v, refusal %+v", answer, started, refusal)
+				}
+			}
+			if after := startEnded(h, token); after.State != supervise.StateLaunching || after.Session != "" || after.SessionFile != "" {
+				t.Fatalf("%s left the claim %s on session %q (%q), want a new session launching",
+					caller, after.State, after.Session, after.SessionFile)
+			}
+			if got := len(h.runtime.CallsOf("Spawn")); got != spawns+1 {
+				t.Errorf("%s made %d spawns, want %d", caller, got, spawns+1)
+			}
+			if got := len(h.runtime.CallsOf("Resume")); got != resumes {
+				t.Errorf("%s made %d resumes, want %d: the new session must be spawned", caller, got, resumes)
+			}
 		}
 	})
 	t.Run("fresh session starts while its phase task waits for a slot", func(t *testing.T) {
@@ -293,13 +321,13 @@ func TestRecoveriesAnswerAsTheRoutesDo(t *testing.T) {
 			Steps: config.DesignGateRootIssues.Steps()}, slog.New(slog.NewTextHandler(io.Discard, nil)), workflowtest.Core)
 		h := freshSessionHarness(t, engine)
 		waitingTree(t, h)
-		token := controllerSuspendedImplementer(t, h)
+		token := endedImplementer(t, h)
 		spawns, resumes := len(h.runtime.CallsOf("Spawn")), len(h.runtime.CallsOf("Resume"))
 		answer, started, refusal := mustRecoveries(t, Options{
 			Supervisor: h.supervisor, Project: testProject, DispatchProject: testDispatchProject,
 			Pool: h.store.Pool(), Record: records, Releaser: h.runtime, Trees: h.store, Decisions: h.decisions,
 			Handlers: []intake.Handler{engine},
-		}).FreshSession(h.ctx, token, supervise.SuspendedByController)
+		}).FreshSession(h.ctx, token, supervise.AskedByController)
 		if !started || refusal != nil {
 			t.Fatalf("fresh session started = %v, refusal = %+v; want a started claim", started, refusal)
 		}
@@ -321,14 +349,25 @@ func TestRecoveriesAnswerAsTheRoutesDo(t *testing.T) {
 		}
 	})
 	t.Run("fresh session waits for an admission slot", func(t *testing.T) {
-		h := freshSessionHarness(t, &phaseRestarter{})
-		token := stoppedWaitingImplementer(t, h)
+		facts := &phaseRestarter{}
+		h := freshSessionHarness(t, facts)
+		token := failedWorkerInPhase(t, h, claim.RoleImplementer, phase.Implementing)
+		spawns, resumes := len(h.runtime.CallsOf("Spawn")), len(h.runtime.CallsOf("Resume"))
 		answer, started, refusal := mustRecoveries(t, Options{
-			Supervisor: h.supervisor, Pool: h.store.Pool(), Record: record.NewStore(), Decisions: h.decisions,
-			Handlers: []intake.Handler{&phaseRestarter{}},
-		}).FreshSession(h.ctx, token, supervise.SuspendedByOperator)
-		if refusal != nil || started || !strings.Contains(answer.PhaseNotRestarted, "waits for an admission slot") {
-			t.Fatalf("fresh session = %+v, started %v, refusal %+v; want a start waiting for its slot", answer, started, refusal)
+			Supervisor: h.supervisor, Project: testProject, DispatchProject: testDispatchProject,
+			Pool: h.store.Pool(), Record: record.NewStore(), Decisions: h.decisions,
+			Handlers: []intake.Handler{facts},
+		}).FreshSession(h.ctx, token, supervise.AskedByOperator)
+		want := string(token) + " stays failed with its recorded session ses_implementer left behind, and the start of its phase implementing " +
+			"waits for an admission slot of LEGION-209, which holds none; `read_state` (`legion claims list`) shows its state"
+		if refusal != nil || started || answer.PhaseNotRestarted != want {
+			t.Fatalf("fresh session = %+v, started %v, refusal %+v; want %q without a start", answer, started, refusal, want)
+		}
+		if after := h.stored(token); after.State != supervise.StateFailed || after.Session != "" {
+			t.Errorf("claim is %s with session %q, want it failed without a session", after.State, after.Session)
+		}
+		if got := len(h.runtime.CallsOf("Spawn")) + len(h.runtime.CallsOf("Resume")); got != spawns+resumes {
+			t.Errorf("the runtime was asked for %d launches, want the %d before the fresh session", got, spawns+resumes)
 		}
 	})
 	t.Run("fresh session under any caller's context carries the deployment's roles", func(t *testing.T) {
@@ -347,12 +386,7 @@ func TestRecoveriesAnswerAsTheRoutesDo(t *testing.T) {
 				Handlers: []intake.Handler{facts}, Deployment: deploymentWithChecker(),
 			}
 			h.handler = NewServer("127.0.0.1", 8437, opts).Handler
-			token, _ := h.launchIn("LEGION-208", "LEGION-209", claim.RoleImplementer)
-			h.ready(token, "ses_implementer", 1)
-			workingIssue(t, h, phase.Implementing)
-			if recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/stop", nil); recorder.Code != http.StatusOK {
-				t.Fatalf("stop = %d, want 200; body %s", recorder.Code, recorder.Body)
-			}
+			token := failedWorkerInPhase(t, h, claim.RoleImplementer, phase.Implementing)
 			if caller == "route" {
 				response := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/retry", RetryRequest{FreshSession: true})
 				if response.Code != http.StatusAccepted {
@@ -360,7 +394,7 @@ func TestRecoveriesAnswerAsTheRoutesDo(t *testing.T) {
 				}
 				notes[caller] = freshSessionNote(t, response)
 			} else {
-				answer, _, refusal := mustRecoveries(t, opts).FreshSession(ctx, token, supervise.SuspendedByOperator)
+				answer, _, refusal := mustRecoveries(t, opts).FreshSession(ctx, token, supervise.AskedByOperator)
 				if refusal != nil {
 					t.Fatalf("%s = %+v, refusal %+v; want the route's start, not a refusal", caller, answer, refusal)
 				}
@@ -377,15 +411,30 @@ func TestRecoveriesAnswerAsTheRoutesDo(t *testing.T) {
 		}
 	})
 	t.Run("fresh session refused after stop", func(t *testing.T) {
-		h := compactHarness(t, nil)
-		token := workingAfterTheRelaunchWasRefused(t, h, aDeath())
-		h.runtime.ScriptProbe(fake.ProbeResult{Kind: runtime.Gone})
+		setup := func() (*harness, claim.Token) {
+			h := compactHarness(t, nil)
+			token := workingAfterTheRelaunchWasRefused(t, h, aDeath())
+			h.runtime.ScriptProbe(fake.ProbeResult{Kind: runtime.Gone})
+			return h, token
+		}
+		h, token := setup()
+		response := freshSessionDoors()[0].ask(t, h, "LEGION-209", claim.RoleImplementer, nil)
+		if response.Code != http.StatusOK {
+			t.Fatalf("route answered %d: %s; want 200 after the stop", response.Code, response.Body)
+		}
+		note := freshSessionNote(t, response)
+		if !strings.Contains(note, "was stopped for a fresh session") ||
+			!strings.Contains(note, "check the launch of "+string(token)+": the store did not answer") ||
+			!strings.HasSuffix(note, wantQueuedClaim) {
+			t.Fatalf("route says %q, want the failed launch after its stop, leaving the claim queued", note)
+		}
+		h, token = setup()
 		answer, started, refusal := mustRecoveries(t, Options{
 			Supervisor: h.supervisor, Pool: h.store.Pool(), Record: record.NewStore(), Decisions: h.decisions,
-		}).FreshSession(h.ctx, token, supervise.SuspendedByOperator)
-		if started || refusal == nil || !refusal.AfterStop ||
-			!strings.Contains(answer.PhaseNotRestarted, "was stopped for a fresh session") {
-			t.Fatalf("fresh session = %+v, started %v, refusal %+v; want a refusal after the stop", answer, started, refusal)
+		}).FreshSession(h.ctx, token, supervise.AskedByOperator)
+		if started || refusal == nil || !refusal.AfterStop || answer.PhaseNotRestarted != note {
+			t.Fatalf("effect fresh session = %+v, started %v, refusal %+v; want the refusal after the stop and the route's note %q",
+				answer, started, refusal, note)
 		}
 	})
 }
@@ -413,12 +462,9 @@ func (c *catalogueRequired) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fa
 	return c.factRecorder.Apply(ctx, tx, fact)
 }
 
-// A daemon caller of FreshSession tells what a refused fresh session had already done to the claim
-// by the Refusal's typed fields alone, as the routes tell it by answering a current caller 200: a
-// failure of the daemon's own after the forget, the workflow's refusal after it, a refusal after
-// this request both stopped the claim and left its session behind, and two refusals before
-// anything changed: the controller's, and the operator's suspension holding a claim that records a
-// session, which the request did not leave behind.
+// A daemon caller can tell which changes survived a refused fresh session from Refusal alone:
+// the failed-claim retry can forget the session without stopping anything, while the fresh
+// decision can stop the claim with or without leaving the recorded session behind.
 func TestAFreshSessionRefusalSaysWhatItHadDoneToTheClaim(t *testing.T) {
 	recoveries := func(h *harness, handler intake.Handler) *Recoveries {
 		return mustRecoveries(t, Options{
@@ -434,37 +480,54 @@ func TestAFreshSessionRefusalSaysWhatItHadDoneToTheClaim(t *testing.T) {
 		afterStop  bool
 	}{
 		{"a failure of the daemon's own after the forget", func(t *testing.T) *Refusal {
-			h, token := stoppedImplementer(t, &failingRestarter{})
-			_, _, refusal := recoveries(h, &failingRestarter{}).FreshSession(h.ctx, token, supervise.SuspendedByOperator)
+			facts := &failingRestarter{}
+			h, token := failedImplementer(t, facts)
+			_, _, refusal := recoveries(h, facts).FreshSession(h.ctx, token, supervise.AskedByOperator)
 			return refusal
 		}, "ses_implementer", false},
 		{"the workflow's refusal after the forget", func(t *testing.T) *Refusal {
 			facts := &heldRetrier{lingers: true}
-			h, token := stoppedImplementer(t, facts)
+			h, token := failedImplementer(t, facts)
 			heldIssue(t, h, phase.Implementing)
-			_, _, refusal := recoveries(h, facts).FreshSession(h.ctx, token, supervise.SuspendedByOperator)
+			_, _, refusal := recoveries(h, facts).FreshSession(h.ctx, token, supervise.AskedByOperator)
 			return refusal
 		}, "ses_implementer", false},
 		{"a refusal after this request's stop and forget", func(t *testing.T) *Refusal {
 			h := compactHarness(t, nil)
 			token := workingAfterTheRelaunchWasRefused(t, h, aDeath())
 			h.runtime.ScriptProbe(fake.ProbeResult{Kind: runtime.Gone})
-			_, _, refusal := recoveries(h, &phaseRestarter{}).FreshSession(h.ctx, token, supervise.SuspendedByOperator)
+			_, _, refusal := recoveries(h, &phaseRestarter{}).FreshSession(h.ctx, token, supervise.AskedByOperator)
 			return refusal
 		}, "ses_implementer", true},
+		{"a refusal after this request's stop but before it left the session behind", func(t *testing.T) *Refusal {
+			h := compactHarness(t, nil)
+			writes := failingClaimWrites(h)
+			token := workingAfterTheRelaunchWasRefused(t, h, aDeath())
+			h.runtime.ScriptProbe(fake.ProbeResult{Kind: runtime.Gone})
+			writes.refusing(func(c supervise.Claim) bool { return c.Session == "" })
+			_, _, refusal := recoveries(h, &phaseRestarter{}).FreshSession(h.ctx, token, supervise.AskedByOperator)
+			if after := h.stored(token); after.State != supervise.StateQueued || after.Session != "ses_implementer" {
+				t.Fatalf("claim is %s on session %q, want it queued with its session kept", after.State, after.Session)
+			}
+			return refusal
+		}, "", true},
 		{"the controller's refusal before anything changed", func(t *testing.T) *Refusal {
 			h := newHarness(t)
 			token, _ := h.launchController()
-			_, _, refusal := recoveries(h, &phaseRestarter{}).FreshSession(h.ctx, token, supervise.SuspendedByOperator)
+			_, _, refusal := recoveries(h, &phaseRestarter{}).FreshSession(h.ctx, token, supervise.AskedByOperator)
 			return refusal
 		}, "", false},
-		{"the operator's suspension before the forget of a recorded session", func(t *testing.T) *Refusal {
-			h := freshSessionHarness(t, &phaseRestarter{})
-			token := suspendedImplementer(t, h, supervise.SuspendedByOperator)
-			if session := h.stored(token).Session; session == "" {
-				t.Fatal("the suspended implementer records no session, so this case could not tell one left behind")
+		{"an admission refusal before an ended claim changes", func(t *testing.T) *Refusal {
+			facts := &phaseRestarter{}
+			h := freshSessionHarness(t, facts)
+			token := endedImplementer(t, h)
+			if _, err := h.store.Pool().Exec(h.ctx, "update tree_lifecycles set cleanup_started = true where tree = 'LEGION-208'"); err != nil {
+				t.Fatalf("reserve the tree's cleanup: %v", err)
 			}
-			_, _, refusal := recoveries(h, &phaseRestarter{}).FreshSession(h.ctx, token, supervise.SuspendedByController)
+			_, _, refusal := recoveries(h, facts).FreshSession(h.ctx, token, supervise.AskedByController)
+			if after := h.stored(token); after.State != supervise.StateQueued || after.Session != "ses_implementer" {
+				t.Fatalf("claim is %s on session %q, want it unchanged", after.State, after.Session)
+			}
 			return refusal
 		}, "", false},
 	} {

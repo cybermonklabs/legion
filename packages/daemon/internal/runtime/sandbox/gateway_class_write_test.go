@@ -1859,10 +1859,11 @@ func TestTheBootFindsEveryGatewayClassDifferenceOfTheProject(t *testing.T) {
 }
 
 // A hashed legion.dev/issue label maps to its exact long key through the project's shown claims
-// alone (LongClaimIssues, dispatch://INFRA-8885 R1): a live claim's, and a retired claim's while
-// its tree lingers. A retired claim of a tree whose linger ended is no shown claim, so its Sandbox
-// maps through the key its own Secret carries, and one with no such Secret maps to no key. None of
-// the four keys has a record, so no record maps them first.
+// alone (LongClaimIssues, dispatch://INFRA-8885 R1): a live claim's, and an over claim's (queued,
+// its issue out of the workflow for good, the store's claims.over) while its tree lingers. An over
+// claim of a tree whose linger ended is no shown claim, so its Sandbox maps through the key its own
+// Secret carries, and one with no such Secret maps to no key. None of the four keys has a record,
+// so no record maps them first.
 func TestAHashedIssueLabelMapsThroughTheShownClaimsAndElseItsSecret(t *testing.T) {
 	t.Parallel()
 	const boot int64 = 9
@@ -1881,10 +1882,11 @@ func TestAHashedIssueLabelMapsThroughTheShownClaimsAndElseItsSecret(t *testing.T
 	g.store.mu.Lock()
 	g.store.claims = []supervise.Claim{
 		{Token: claim.Token("legion-live-321-implementer"), Project: testProject, Tree: live, Issue: live, State: supervise.StateIdle},
-		{Token: claim.Token("legion-lingering-322-tester"), Project: testProject, Tree: lingering, Issue: lingering, State: supervise.StateRetired},
-		{Token: claim.Token("legion-ended-323-tester"), Project: testProject, Tree: ended, Issue: ended, State: supervise.StateRetired},
-		{Token: claim.Token("legion-endedbare-324-tester"), Project: testProject, Tree: unmapped, Issue: unmapped, State: supervise.StateRetired},
+		{Token: claim.Token("legion-lingering-322-tester"), Project: testProject, Tree: lingering, Issue: lingering, State: supervise.StateQueued, Generation: 1},
+		{Token: claim.Token("legion-ended-323-tester"), Project: testProject, Tree: ended, Issue: ended, State: supervise.StateQueued, Generation: 1},
+		{Token: claim.Token("legion-endedbare-324-tester"), Project: testProject, Tree: unmapped, Issue: unmapped, State: supervise.StateQueued, Generation: 1},
 	}
+	g.store.over = map[claim.Token]bool{"legion-lingering-322-tester": true, "legion-ended-323-tester": true, "legion-endedbare-324-tester": true}
 	g.store.shownTrees = map[string]bool{lingering: true}
 	g.store.mu.Unlock()
 	if err := g.r.SetGatewayClassBoot(boot); err != nil {

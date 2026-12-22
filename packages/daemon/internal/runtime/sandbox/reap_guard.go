@@ -27,8 +27,8 @@ func (r *Runtime) guardSessionVolumeReap(ctx context.Context, s *sandbox) error 
 		if c.Session == "" {
 			continue
 		}
-		return fmt.Errorf("refuse to reap volume %s: claim %s records file-store session %s; to keep its contents, run legion sessions import first, then run legion claims forget-session --claim %s --session %s after the claim has no live process",
-			issueVolume+"-"+s.Name, c.Token, c.Session, c.Token, c.Session)
+		return fmt.Errorf("refuse to reap volume %s: claim %s records file-store session %s; to keep its contents, run legion sessions import first, then run legion claims retry --claim %s --fresh-session to start it in a new session",
+			issueVolume+"-"+s.Name, c.Token, c.Session, c.Token)
 	}
 	return nil
 }
@@ -52,7 +52,7 @@ func (r *Runtime) sessionVolumeKind(s *sandbox) (podKind, bool) {
 }
 
 // sessionVolumeClaims reads the claims whose file sessions could be on s's
-// volume, in any state, since a retired claim's session can stay there until
+// volume, in any state, since a claim's session stays there whatever its state, queued included, until
 // the volume is reaped: for an issue Sandbox, the claims of the exact issue key
 // its pod template's workspace-init names (provisionedIssue), read by that key
 // (Store.IssueClaims); for the controller's, the controller's claim by its
