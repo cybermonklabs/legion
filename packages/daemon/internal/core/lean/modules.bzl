@@ -1135,7 +1135,8 @@ MODULES = {
         "Cores.Workflow.Proofs",
     ],
     "Cores.Workflow.Faults.StaleAgentReservations": [
-        "Cores.Workflow.Step",
+        "Cores.Workflow.Fact",
+        "Cores.Workflow.ProofsBase",
     ],
     "Cores.Workflow.Faults.StaleDropsStarts": [
         "Cores.Workflow.C5Answers",

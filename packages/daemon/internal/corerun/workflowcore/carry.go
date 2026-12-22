@@ -882,7 +882,15 @@ func (c Core) endStep(ctx context.Context, tx pgx.Tx, subject string, s workflow
 		position := on.line.taskPlace(s.ReturnedTo).Position
 		returnedTo = &position
 	}
-	if err := c.flow.NameStepEnd(ctx, on.issue, on.place.StepPlace(on.line.runTask()), s.Result, returnedTo, s.Record, s.Commit); err != nil {
+	// Save can clear a decision when the review returns to its own step.
+	var pull *record.StepPullRequest
+	if q, ok := ctx.Value(startsKey{}).(*starts); ok && s.Commit != "" &&
+		s.Place >= 1 && s.Place <= int64(len(on.line.phases)) && on.line.phases[s.Place-1] == phase.Reviewing {
+		task, place := on.line.rowKey(s.Place)
+		row, _ := record.StepRowOf(q.phaseRows, claim.Role(s.Role), task, place)
+		pull = row.Decision.PullRequestAt(s.Commit)
+	}
+	if err := c.flow.NameStepEnd(ctx, on.issue, on.place.StepPlace(on.line.runTask()), s.Result, returnedTo, s.Record, s.Commit, pull); err != nil {
 		return err
 	}
 	if s.Generation != 0 {
@@ -1066,6 +1074,7 @@ type starts struct {
 	ready           []passed
 	report          *applied
 	effects         []composed.WorkflowEffect
+	phaseRows       []record.PhaseRow
 	identities      map[core.EffectID]owedIdentity
 	obsoleteOwes    []core.EffectID
 	requireIdentity bool
