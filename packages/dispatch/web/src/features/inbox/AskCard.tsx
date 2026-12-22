@@ -37,7 +37,7 @@ import { composerFirst } from "../threads/thread-layout";
 import { useThreadOrder } from "../threads/thread-order";
 import { askRepliesOwner, useMarkThreadRead } from "../threads/useMarkThreadRead";
 import { type AskCardHead, AskFrameHead } from "./AskFrameHead";
-import { type AskReplyBody, AskThread, askUploadOwner } from "./AskThread";
+import { type AskReplyBody, AskThread, askUploadOwner, type PlacedAskReply } from "./AskThread";
 import { AskThreadDisclosure } from "./AskThreadDisclosure";
 import { keepAnswerPlace } from "./answer-place";
 import type { OwnedAsk } from "./ask-name";
@@ -124,6 +124,8 @@ export interface AskCardProps {
   /** What the ask's thread is on, which each reply's head names (`ThreadOn`): passed only by the
    *  Inbox's thread body, which draws the thread inline. Every other surface names nothing. */
   threadOn?: OpenAskOwner | null;
+  /** An inline record can supply its replies in their own order and at their own depths. */
+  placedReplies?: readonly PlacedAskReply[];
   replyBody?: AskReplyBody;
   replyIds?: ReadonlySet<string>;
 }
@@ -161,6 +163,7 @@ export function AskCard({
   unread,
   currentReplyId,
   threadOn,
+  placedReplies,
   replyBody,
   replyIds,
 }: AskCardProps): ReactNode {
@@ -343,6 +346,7 @@ export function AskCard({
         markNewest={answerIsNewest ? undefined : markNewest}
         order={threadOrder}
         owner={askOwner}
+        placedReplies={placedReplies}
         quote={threadQuote}
         replyBody={replyBody}
         replyIds={replyIds}
