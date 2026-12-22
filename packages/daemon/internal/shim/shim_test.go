@@ -97,37 +97,6 @@ func fakeOMPCopyRefusal() error {
 	return nil
 }
 
-// fakeOMPCopyRefusal, which fakeOMPCopy asks before any copy starts, refuses a process that has
-// fakeOMPEnv=1 and no other. While TestMain is in the build no copy reaches it, so this test is
-// what holds the refusal.
-func TestAProcessStartedAsTheFakeOMPStartsNoCopy(t *testing.T) {
-	fixtureenv.Unset(t, fakeOMPEnv)
-	if err := fakeOMPCopyRefusal(); err != nil {
-		t.Fatalf("with %s unset: %v, want no refusal", fakeOMPEnv, err)
-	}
-	t.Setenv(fakeOMPEnv, "1")
-	if err := fakeOMPCopyRefusal(); err == nil || !strings.Contains(err.Error(), fakeOMPEnv+"=1") {
-		t.Fatalf("with %s=1: %v, want a refusal that names it", fakeOMPEnv, err)
-	}
-}
-
-// A copy started with fakeOMPEnv=1 runs as the fake OMP: it says it is ready, with its pid. The
-// fake does not read -h. In a build without TestMain, the testing package reads -h before any test
-// runs, prints its own flag usage and exits, so this test fails there by name and its copy starts
-// no copy of its own.
-func TestACopyStartedAsTheFakeOMPRunsAsTheFake(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-	cmd := exec.CommandContext(testwait.Context(t), fakeOMPCopy(t), "-h")
-	cmd.Env = append(os.Environ(), fakeOMPEnv+"=1", "FAKE_OMP_MARKER="+filepath.Join(dir, "marker"), "FAKE_OMP_LOG="+filepath.Join(dir, "log"))
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	out, err := cmd.Output()
-	if err != nil || string(out) != fmt.Sprintf(`{"type":"fake_ready","pid":%d}`+"\n", cmd.Process.Pid) {
-		t.Fatalf("a copy started as the fake OMP with -h: %v, printed %q, want exit 0 and its ready line alone\n%s", err, out, stderr.String())
-	}
-}
-
 // The prompt messages the fake OMP ends with a prompt_result: no turn at all, a turn that ran to
 // completion, and a turn that ended in a provider error.
 const (

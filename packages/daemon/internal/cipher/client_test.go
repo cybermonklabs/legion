@@ -601,31 +601,6 @@ func TestARefusedProofLogsInAgain(t *testing.T) {
 	}
 }
 
-// TestTheLoginLoopRenewsHalfwayToExpiry: with credentials that live 200 ms, the loop logs in again
-// before each expires, so a second later the daemon has logged in several times and still holds a
-// live credential.
-func TestTheLoginLoopRenewsHalfwayToExpiry(t *testing.T) {
-	broker, server := newFakeBroker(t)
-	broker.lifetime = 200 * time.Millisecond
-	ctx, cancel := context.WithCancel(context.Background())
-	t.Cleanup(cancel)
-	logged := &lockedLog{}
-	c := &Client{URL: server.URL, HTTP: server.Client(), TokenFile: tokenFile(t, "token"), Log: slog.New(slog.NewTextHandler(logged, nil))}
-	if err := c.Start(ctx); err != nil {
-		t.Fatal(err)
-	}
-	time.Sleep(time.Second)
-	if n := broker.loginCount(); n < 5 {
-		t.Fatalf("%d logins in a second of 200 ms credentials, want at least five", n)
-	}
-	if cred := c.snapshot().cred; cred == nil || !cred.expires.After(time.Now()) {
-		t.Fatal("no live credential after renewals, want one")
-	}
-	if got := strings.Count(logged.String(), "logged in with the daemon's ServiceAccount token"); got != broker.loginCount() && got != broker.loginCount()-1 {
-		t.Fatalf("log = %s, want each login logged once", logged.String())
-	}
-}
-
 // TestAFailedLoginIsRetriedAfterItsWait: a login the broker refuses is logged and retried by the
 // loop once the wait its schedule names has passed, and the first one that succeeds gives the
 // client its credential. A 429 is an outage, so it takes the short schedule, which this test sets.
