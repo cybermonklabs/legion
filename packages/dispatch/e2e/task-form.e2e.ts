@@ -17,11 +17,7 @@ import {
   getIssueAtCut,
   getMessage,
 } from "./api";
-import {
-  installedSchema,
-  setTaskPullRequestCreatableSince,
-  shippedTaskPullRequest,
-} from "./block-schema";
+import { installedSchema, shippedTaskPullRequest } from "./block-schema";
 import { connectedDot, documentEditor, paste, pickVersion } from "./editor";
 import { sql } from "./psql";
 import { resetDatabase } from "./reset";
@@ -519,7 +515,7 @@ for (let group = 0; group < GROUPS; group++) {
 }
 
 // SLOW(>=2s): opens a live editor and waits for a persisted edit.
-test("a staged task pull request survives a prose edit and cannot be pasted into a new task", async ({
+test("a task pull request survives a prose edit, and a paste puts one into a new task", async ({
   page,
 }) => {
   const pullRequestAttribute = async () => {
@@ -529,9 +525,10 @@ test("a staged task pull request survives a prose edit and cannot be pasted into
   const shipped = shippedTaskPullRequest();
   await expect
     .poll(pullRequestAttribute, {
-      message: "Dispatch serves the staged plan task pull request attribute",
+      message: "Dispatch serves the plan task pull request attribute this build creates",
     })
     .toMatchObject(shipped);
+  expect(shipped.creatable_since).toBeLessThanOrEqual((await installedSchema()).version);
 
   await createProject({ key: "FORM", name: "Task forms" });
   const title = "Preserve the task's pull request";
@@ -542,18 +539,7 @@ test("a staged task pull request survives a prose edit and cannot be pasted into
     ),
     "utf8"
   );
-  const issue = await (async () => {
-    await setTaskPullRequestCreatableSince(shipped.since);
-    try {
-      await expect
-        .poll(pullRequestAttribute)
-        .toMatchObject({ ...shipped, creatable_since: shipped.since });
-      return await createIssue({ project: "FORM", title, spec: markdown });
-    } finally {
-      await setTaskPullRequestCreatableSince(shipped.creatable_since);
-      await expect.poll(pullRequestAttribute).toMatchObject(shipped);
-    }
-  })();
+  const issue = await createIssue({ project: "FORM", title, spec: markdown });
   const id = issue.primary_artifact_id;
   await page.goto(`/issues/${issue.key}/spec`);
   const editor = documentEditor(page);
@@ -565,7 +551,7 @@ test("a staged task pull request survives a prose edit and cannot be pasted into
     walk(await editorTree(page), (node) => {
       if (node.type === "plan_task") values.push(node.attrs?.pull_request);
     });
-    return values;
+    return values.map(String).sort();
   };
   await expect.poll(readPullRequests).toEqual(["acme/widgets#41"]);
   await editor.getByText("Original prose.", { exact: true }).click();
@@ -580,13 +566,15 @@ test("a staged task pull request survives a prose edit and cannot be pasted into
   const onError = (error: Error) => errors.push(error.message);
   page.on("pageerror", onError);
   try {
-    await paste(page, { html: "", text: markdown.replace("#imported", "#pasted") });
+    await paste(page, {
+      html: "",
+      text: markdown.replace("#imported", "#pasted").replace("acme/widgets#41", "acme/widgets#42"),
+    });
+    await expect.poll(readPullRequests).toEqual(["acme/widgets#41", "acme/widgets#42"]);
     await expect
-      .poll(() => errors)
-      .toContain(
-        'this editor cannot write "acme/widgets#41" into typed block "plan_task" attribute "pull_request" yet'
-      );
-    expect(await readPullRequests()).toEqual(["acme/widgets#41"]);
+      .poll(async () => (await getArtifactText(id)).markdown)
+      .toContain('pull_request="acme/widgets#42"');
+    expect(errors).toEqual([]);
   } finally {
     page.off("pageerror", onError);
   }

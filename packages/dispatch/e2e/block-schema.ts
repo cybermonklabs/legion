@@ -208,19 +208,16 @@ export function shippedStagedCreatableSince(): number {
   return since;
 }
 
-/** Migration 20261109051232's trigger announces a changed value so the server reloads the
- *  schema. Writing the same value announces nothing. */
-async function writeCreatableSince(
-  kind: "supertag" | "attribute",
-  id: string,
-  version: number
-): Promise<void> {
+/** Writes `version` as the creatable_since of `plan_role`'s type node where it is another one, in
+ *  one statement: the write announces itself (migration 20261109051232's trigger), and the server
+ *  installs the schema the nodes then build. A write that moves nothing announces nothing. */
+async function writeStagedCreatableSince(version: number): Promise<void> {
   if (!Number.isSafeInteger(version) || version < 1) {
     throw new Error(`invalid block schema version ${version}`);
   }
   await sql(
     `update graph_nodes set attributes = jsonb_set(attributes, '{creatable_since}', to_jsonb(${version}::int))
-     where kind = '${kind}' and id = '${id}'
+     where kind = 'supertag' and id = '${STAGED_TYPE}'
        and attributes->>'creatable_since' is distinct from '${version}'`
   );
 }
@@ -229,13 +226,13 @@ async function writeCreatableSince(
  *  reads the type and refuses a write that adds one, as a build reads a type the next release
  *  creates; a caller waits for servedStagedCreatableSince and puts it back with `restoreStagedType`. */
 export async function stageType(): Promise<void> {
-  await writeCreatableSince("supertag", STAGED_TYPE, newerSchemaVersion);
+  await writeStagedCreatableSince(newerSchemaVersion);
 }
 
 /** Puts `plan_role` back at the creatable_since the store ships it with. A caller then waits for
  *  the server to serve it so. */
 export async function restoreStagedType(): Promise<void> {
-  await writeCreatableSince("supertag", STAGED_TYPE, shippedStagedCreatableSince());
+  await writeStagedCreatableSince(shippedStagedCreatableSince());
 }
 
 /** The creatable_since of `plan_role` in the schema the server serves now, 1 where it names none,
@@ -245,8 +242,7 @@ export async function servedStagedCreatableSince(): Promise<number | undefined> 
 }
 
 /** blocks.json's `plan_task.pull_request`, which a browser fixture compares the served attribute
- *  with and whose versions it restores. Throws where blocks.json declares no such attribute or
- *  leaves out either version. */
+ *  with. Throws where blocks.json declares no such attribute or leaves out either version. */
 export function shippedTaskPullRequest() {
   const attribute = shippedSchema.types.find((type) => type.name === "plan_task")?.attributes
     .pull_request;
@@ -256,9 +252,4 @@ export function shippedTaskPullRequest() {
     );
   }
   return { ...attribute, since: attribute.since, creatable_since: attribute.creatable_since };
-}
-
-/** Set the store's creation version for `plan_task.pull_request` in a browser fixture. */
-export async function setTaskPullRequestCreatableSince(version: number): Promise<void> {
-  await writeCreatableSince("attribute", "plan_task/pull_request", version);
 }

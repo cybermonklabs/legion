@@ -49,6 +49,10 @@ const taskIssueWriter = `{"kind": "system", "id": "block-schema-plan-task-issue"
 // attests' and needs' issue-tree creation to 24.
 const taskWorkspaceWriter = `{"kind": "system", "id": "block-schema-plan-task-workspace"}`
 
+// taskPullRequestCreatableWriter is the writer of the type migration that moves every block type to
+// 23, the version that creates plan_task's pull_request.
+const taskPullRequestCreatableWriter = `{"kind": "system", "id": "block-schema-plan-task-pull-request-creatable"}`
+
 const taskPullRequestWriter = `{"kind": "system", "id": "block-schema-plan-task-pull-request"}`
 const taskNeedsWriter = `{"kind": "system", "id": "block-schema-plan-task-needs"}`
 
@@ -74,7 +78,7 @@ func removeTaskPullRequestSchema(t *testing.T, ctx context.Context, database *st
 	}
 	defer tx.Rollback(ctx)
 	removeTaskNeedsSchema(t, ctx, tx)
-	removeSchemaWriters(t, ctx, tx, taskWorkspaceWriter, taskPullRequestWriter, schemaVersion19Writer)
+	removeSchemaWriters(t, ctx, tx, taskPullRequestCreatableWriter, taskWorkspaceWriter, taskPullRequestWriter, schemaVersion19Writer)
 	restorePlanTaskPositions(t, ctx, tx)
 	restoreSchemaMigrations(t, ctx, tx, schemaVersion19Migration)
 	if err := tx.Commit(ctx); err != nil {
@@ -204,9 +208,9 @@ func requireTreeSchemaVersions(t *testing.T, schema pmdoc.BlockSchema) {
 
 // schemaBeforeTaskMetadata restores the store's schema to 15 before either server starts.
 // It removes the needs migration's tuples and property, and the tuples and added nodes of the
-// task metadata, issue, check branches, size creatability, schema 19, pull-request and
-// workspace migrations. An element these migrations add has a since above 15, which a manifest
-// of version 15 refuses. It restores plan_task's attribute positions and replays
+// task metadata, issue, check branches, size creatability, schema 19, pull-request, workspace and
+// pull-request creation migrations. An element these migrations add has a since above 15, which
+// a manifest of version 15 refuses. It restores plan_task's attribute positions and replays
 // versionFifteenTypeMigration and askWaitsOnPersonMigration, which write back the version 15
 // attributes of the nodes those migrations moved. That models processes that have not installed
 // a committed type migration yet. It leaves the migration ledger at this build's version so
@@ -220,7 +224,7 @@ func schemaBeforeTaskMetadata(t *testing.T, database *store.Store) {
 	}
 	defer tx.Rollback(ctx)
 	removeTaskNeedsSchema(t, ctx, tx)
-	removeSchemaWriters(t, ctx, tx, schemaVersion19Writer, taskMetadataWriter, taskIssueWriter, checkBranchesWriter, sizeCreatableWriter, taskPullRequestWriter, taskWorkspaceWriter)
+	removeSchemaWriters(t, ctx, tx, schemaVersion19Writer, taskMetadataWriter, taskIssueWriter, checkBranchesWriter, sizeCreatableWriter, taskPullRequestWriter, taskWorkspaceWriter, taskPullRequestCreatableWriter)
 	restorePlanTaskPositions(t, ctx, tx)
 	restoreSchemaMigrations(t, ctx, tx, versionFifteenTypeMigration, askWaitsOnPersonMigration)
 	if err := tx.Commit(ctx); err != nil {

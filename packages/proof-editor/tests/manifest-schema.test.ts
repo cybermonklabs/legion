@@ -453,11 +453,22 @@ test("the editor keeps a stored task workspace on a prose edit but cannot add on
   );
 });
 
-test("the editor preserves a stored task pull request on a prose edit but cannot add one", async () => {
+test("this manifest's editor adds a task's pull request, which the editor of the version before it keeps on a prose edit but cannot add", async () => {
   const pullRequest = "acme/widgets#41";
   const markdown =
     `Original prose.\n\n:::plan_task{#imported pull_request="${pullRequest}"}\nReview it.\n:::\n\n` +
     ":::plan_task{#other}\nBuild it.\n:::\n";
+  const creatableSince = manifest.types.find((type) => type.name === "plan_task")?.attributes
+    .pull_request?.creatable_since;
+  expect(creatableSince).toBe(manifest.version);
+  await withMarksEditor(
+    markdown,
+    ({ handle }) => {
+      expect(handle.setBlockAttributes("other", { pull_request: "acme/widgets#42" })).toBe(true);
+      expect(handle.getMarkdown()).toContain(':::plan_task{#other pull_request="acme/widgets#42"}');
+    },
+    { blockSchema: manifest }
+  );
   await withMarksEditor(
     markdown,
     ({ handle, view }) => {
@@ -469,7 +480,7 @@ test("the editor preserves a stored task pull request on a prose edit but cannot
         'this editor cannot write "acme/widgets#41" into typed block "plan_task" attribute "pull_request" yet'
       );
     },
-    { blockSchema: manifest }
+    { blockSchema: { ...manifest, version: manifest.version - 1 } as BlockSchema }
   );
 });
 

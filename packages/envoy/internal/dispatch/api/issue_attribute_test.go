@@ -97,7 +97,8 @@ func taskAttributeVersions(t *testing.T, name string) pmdoc.BlockElementVersions
 }
 
 func TestAVersionsBlocksCarryATasksPullRequest(t *testing.T) {
-	// Not parallel: the writer swaps in the process-wide manifest of a future build.
+	// Not parallel: each process installs its build's process-wide manifest. The writer is the
+	// build that creates pull_request and the reader the release before it, which reads it.
 	const value = "acme/widgets#41"
 	const plain = ":::plan_task{#task}\nUpdate the dependency.\n:::\n"
 	withPullRequest := strings.Replace(plain, "#task", `#task pull_request="`+value+`"`, 1)
@@ -116,6 +117,11 @@ func TestAVersionsBlocksCarryATasksPullRequest(t *testing.T) {
 	stopWriter()
 	restore()
 
+	restoreReader, err := pmdoc.UseManifestForTest(manifestAsOf(t, attribute.CreatableSince-1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	testcleanup.Add(t, restoreReader)
 	reader, stopReader := versionBlocksProcess(t, database)
 	versions := "/api/v1/artifacts/" + plan.ID + "/versions/"
 	want := map[string]string{"task": value}
@@ -132,6 +138,7 @@ func TestAVersionsBlocksCarryATasksPullRequest(t *testing.T) {
 	}
 
 	stopReader()
+	restoreReader()
 	restoreOlder, err := pmdoc.UseManifestForTest(manifestAsOf(t, attribute.Since-1))
 	if err != nil {
 		t.Fatal(err)
