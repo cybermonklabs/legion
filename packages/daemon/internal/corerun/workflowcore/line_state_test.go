@@ -19,7 +19,8 @@ type loadedStateCase struct {
 }
 
 // loadedStateCases covers current planned and unplanned rows after migration. The ordinary
-// task-owned child wait needs a stored task identity, covered by the load-and-settle fixture.
+// task-owned child wait needs a stored task identity, covered by the load-and-settle fixture. A
+// stopped task loads as stopped (workflow.TaskStopped), which the core stands in held.
 func loadedStateCases() []loadedStateCase {
 	steps := []record.PlanStep{{Position: 1}}
 	planned := func(state record.TaskState) line {
@@ -37,6 +38,7 @@ func loadedStateCases() []loadedStateCase {
 		{"done", planned(record.TaskDone), record.Issue{}, workflow.TaskDone},
 		{"done, its issue's close waiting", planned(record.TaskDone), verifying, workflow.TaskVerifying},
 		{"done, no merge, its issue verifying", noMerge, verifying, workflow.TaskDone},
+		{"stopped", planned(record.TaskStopped), record.Issue{}, workflow.TaskStopped},
 		{"left", planned(record.TaskLeft), record.Issue{}, workflow.TaskDone},
 		{"no plan rows, running", unplanned, record.Issue{}, workflow.TaskRunning},
 		{"no plan rows, verifying", unplanned, verifying, workflow.TaskVerifying},
@@ -44,7 +46,8 @@ func loadedStateCases() []loadedStateCase {
 	}
 }
 
-var loadedStates = []workflow.TaskState{workflow.TaskRunning, workflow.TaskPassed, workflow.TaskVerifying, workflow.TaskDone, workflow.TaskAwaitingChildren}
+var loadedStates = []workflow.TaskState{workflow.TaskRunning, workflow.TaskPassed, workflow.TaskVerifying, workflow.TaskDone,
+	workflow.TaskAwaitingChildren, workflow.TaskStopped}
 
 // loadedStateFaults checks the projected state and rejects values outside the current contract.
 func loadedStateFaults(state func(line, record.Issue) workflow.TaskState) []string {
@@ -83,5 +86,14 @@ func TestCurrentRecordTaskStatesLoadWithoutAGenericHold(t *testing.T) {
 	}
 	if got, want := loadedStateFaults(leftNone), []string{`left: loads as "", not a current core task state`}; !slices.Equal(got, want) {
 		t.Fatalf("the plant that loads a left task as no state: faults %v, want %v", got, want)
+	}
+	stoppedRuns := func(l line, issue record.Issue) workflow.TaskState {
+		if l.planned && l.task.State == record.TaskStopped {
+			return workflow.TaskRunning
+		}
+		return l.state(issue)
+	}
+	if got, want := loadedStateFaults(stoppedRuns), []string{`stopped: loads as "running", want "stopped"`}; !slices.Equal(got, want) {
+		t.Fatalf("the plant that loads a stopped task as running: faults %v, want %v", got, want)
 	}
 }
