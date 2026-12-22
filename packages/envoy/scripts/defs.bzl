@@ -296,8 +296,8 @@ git -C "$work/repo" archive "$commit" | tar -x -C "$work/src"
 bash "$install_tar" "$bun" "$finalizer" "$work/src" "$out/node_modules.tar"
 # The commit's Go modules, through this repository's one downloader (bazel/go/module-proxy.sh),
 # which go_module_proxy runs over this tree: in its released mode, the workspace's choices and
-# each module's own, every kept zip pinned by an h1: line of the commit's own sums, read before
-# the download, and a zip they do not pin dropped.
+# those of each module go.work uses, every kept zip pinned by an h1: line of the commit's own
+# sums, read before the download, and a zip they do not pin dropped.
 bash "$downloader" "$go" "$pinned" "$work/src" "$out/goproxy" dispatch_release_source released
 """
 
