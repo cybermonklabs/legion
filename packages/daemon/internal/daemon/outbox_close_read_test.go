@@ -76,12 +76,12 @@ func (d *closeReadBoard) ApprovedVersionBefore(context.Context, string, int) (in
 	return d.approved, nil, nil
 }
 
-func (d *closeReadBoard) PlanDocument(_ context.Context, artifactID string, version int) (dispatch.DocumentVersion, error) {
+func (d *closeReadBoard) VersionBlocks(_ context.Context, _ string, version int) ([]dispatch.DocumentBlock, error) {
 	blocks, held := d.blocks[version]
 	if !held {
-		return dispatch.DocumentVersion{}, &dispatch.Error{Status: http.StatusNotFound, Code: "NOT_FOUND", Message: "the document has no such version"}
+		return nil, &dispatch.Error{Status: http.StatusNotFound, Code: "NOT_FOUND", Message: "the document has no such version"}
 	}
-	return dispatch.DocumentVersion{ArtifactID: artifactID, IssueKey: "LEGION-208", Version: version, Blocks: blocks}, nil
+	return blocks, nil
 }
 
 // The read of an issue's checks for its close reads Dispatch's results, the results at the recorded
