@@ -87,10 +87,11 @@ func (p *Pool) Read(ctx context.Context, iso Isolation, fn func(ctx context.Cont
 // body. A write transaction it opened, not joined, that commits with no Write, no Batch holding a
 // Write and no Copy sent, its declared first statements (WithFirst) included, counts in its
 // class's WriteNoWrite and is logged once for each calling stack (noteWroteNothing).
+// A raw join makes the transaction ineligible for that count: its statements have no class.
 func (p *Pool) transact(ctx context.Context, options pgx.TxOptions, fn func(ctx context.Context, tx Tx) error) error {
 	track := options.AccessMode != pgx.ReadOnly && !CommitScoped(ctx) && !declaresWrite(firstOf(ctx))
 	var tracked *storeTx
-	err := TransactRaw(ctx, begins{p}, options, func(ctx context.Context, raw pgx.Tx) error {
+	err := TransactRaw(ctx, typedBegins{begins{p}}, options, func(ctx context.Context, raw pgx.Tx) error {
 		tx := wrapTyped(raw)
 		if track && tx.raw != nil {
 			tracked = tx.raw
@@ -129,6 +130,9 @@ func (b begins) BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, err
 }
 
 func (b begins) PG() *Pool { return b.pool }
+
+// typedBegins distinguishes a typed opener from a raw door without changing its pool identity.
+type typedBegins struct{ begins }
 
 // ErrUnrecognizedRawTx refuses a raw transaction whose access mode this layer cannot know.
 var ErrUnrecognizedRawTx = errors.New("platform/pg: raw transaction was not opened by this layer")
