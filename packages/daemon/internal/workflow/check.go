@@ -1205,9 +1205,10 @@ func (e *Engine) checkLookEnded(ctx context.Context, tx pgx.Tx, fact intake.Chec
 			return intake.Result{}, err
 		}
 		if first {
-			next := "The check stays open until its bound."
-			if check.Last {
-				next = "The check closes as not run."
+			next := "The check closes as not run."
+			if !check.Last {
+				next = fmt.Sprintf("No look starts before the check's bound at %s, even if %s can start sooner. At the bound, Legion starts %s if it can run.",
+					check.BoundAt.UTC().Format(time.RFC3339), check.Role, check.Role)
 			}
 			notice := record.ControllerNotice{Kind: record.ProductionCheckHeldNotice, Role: check.Role,
 				Reason: fmt.Sprintf("Production check of %s#%d on %s: %s %s",
