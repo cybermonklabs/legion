@@ -812,6 +812,34 @@ func checkSelfHealth(caches []listenerCache, roleLane *bus.Client, durable func(
 	return roleLaneErr
 }
 
+// probeSelfHealth is the self-health monitor's probe (runSelfHealthMonitor), run once a tick. It
+// reads whether every copied bucket still exists first, so a cache whose bucket is gone is left out
+// of the checks and the rebuild (bucketMissing), and logs missingBucketLine for the alarm while it
+// stays gone (checkMonitoredBuckets). A bucket deleted after that read makes its cache's ping find
+// the bucket's stream missing, a failure the monitor rebuilds (isUnrecoverableSelfHealthFailure),
+// and no rebuild opens a missing bucket. So a check that fails on a missing stream reads the copied
+// buckets again, and when that read finds missing a cache's bucket the first read did not, the
+// probe answers the missing buckets (bucketsMissingError), which the monitor never rebuilds: a
+// delete before the first read and one after it are reported alike. The checks after the one that
+// failed wait for the next tick, as after any failure.
+func probeSelfHealth(ctx context.Context, logger *logging.Logger, js nats.JetStreamContext, copied []string, known *session.KnownSessions, missing *missingBuckets, caches []listenerCache, roleLane *bus.Client, durable func() error) error {
+	checkMonitoredBuckets(ctx, logger, js, copied, known, missing)
+	err := checkSelfHealth(caches, roleLane, durable)
+	if errors.Is(err, nats.ErrStreamNotFound) {
+		held := missing.list()
+		checkMonitoredBuckets(ctx, logger, js, copied, known, missing)
+		for _, c := range caches {
+			if c.bucketMissing() && !c.readsAnyOf(held) {
+				return missing.err()
+			}
+		}
+	}
+	if err != nil {
+		return err
+	}
+	return missing.err()
+}
+
 // sessionHealthFields is the session cache's state as /healthz reports it. Kept separate from the
 // handler so it stays cheap (no Keys()/List(), just in-memory reads) and unit-testable.
 func sessionHealthFields(sessions *session.SessionRegistry) *listenerwire.SessionCache {
@@ -2805,14 +2833,7 @@ func main() {
 			clock.Real(),
 			logger,
 			func() error {
-				// Each tick reads whether every copied bucket still exists first, so a cache whose
-				// bucket is gone is left out of the checks and the rebuild (bucketMissing), and
-				// logs missingBucketLine for the alarm while it stays gone (checkMonitoredBuckets).
-				checkMonitoredBuckets(monitorCtx, logger, client.JS(), copied, known, missing)
-				if err := checkSelfHealth(caches, lane.client, probeDurable); err != nil {
-					return err
-				}
-				return missing.err()
+				return probeSelfHealth(monitorCtx, logger, client.JS(), copied, known, missing, caches, lane.client, probeDurable)
 			},
 			func(err error) bool {
 				return isUnrecoverableSelfHealthFailure(err, client, caches)

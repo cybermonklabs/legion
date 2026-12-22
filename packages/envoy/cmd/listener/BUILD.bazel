@@ -568,6 +568,7 @@ go_test(
         "missing_buckets_process_test.go",
         "missing_buckets_reads_test.go",
         "missing_buckets_split_test.go",
+        "missing_buckets_tick_order_test.go",
         "missing_ci_state_test.go",
         "missing_known_lost_test.go",
         "missing_known_sessions_test.go",
