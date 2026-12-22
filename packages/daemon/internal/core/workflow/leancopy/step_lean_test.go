@@ -5891,6 +5891,86 @@ func TestLegacyMergeApprovalRecoveryAgreesWithLean(t *testing.T) {
 	}
 }
 
+func TestReviewFaultControlsAgreeWithLean(t *testing.T) {
+	t.Parallel()
+	requireLean(t)
+	own := workflow.PullRequest{Task: "a", State: workflow.PullRequestOpen, Repo: "o/r", Number: 7,
+		Head: "h3", MergeState: workflow.MergeStateClean, Approval: workflow.Approval{Yes: true, Head: "h2"}}
+	check := func(t *testing.T, s workflow.State, events []workflow.Event) {
+		t.Helper()
+		if d, err := compareWithLean(leancopy.Copy, goWorkflow, s, events, nil); err != nil || d != nil {
+			t.Fatalf("review fault control differs: %v %v", d, err)
+		}
+	}
+	for _, c := range []struct {
+		name, approved, reviewed string
+		place                    int64
+	}{
+		{"carried approval names the reviewed head", "h2", "h2", 5},
+		{"carried approval does not name the current head", "h2", "h3", 4},
+		{"fresh approval names the current head", "h3", "h3", 5},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			pr := own
+			pr.Approval.Head = c.approved
+			s := caseReviewing(workflow.ReviewDecision{State: workflow.DecisionApproved, Head: c.reviewed, Entry: 1}, pr, false)
+			row := &s.Rows[len(s.Rows)-1]
+			row.Commit, row.Completed, row.Record, row.Verdict = c.reviewed, 200, "rec", workflow.VerdictPass
+			events := []workflow.Event{workflow.NewPullRequest(300, workflow.PullRequestEvent{
+				Task: "a", Cause: workflow.CauseMergeState, PullRequest: pr,
+			})}
+			states, _ := goAnswers(s, events)
+			if got := states[0].Tasks[0].At; got != c.place {
+				t.Fatalf("Go moved to %d with approval %s and review %s; want %d", got, c.approved, c.reviewed, c.place)
+			}
+			check(t, s, events)
+		})
+	}
+	t.Run("raw rejection is inert without a completed report", func(t *testing.T) {
+		pr := own
+		pr.Head = "h2"
+		s := caseReviewing(workflow.ReviewDecision{State: workflow.DecisionChangesRequested, Head: pr.Head,
+			Body: "fix it", Person: true, Review: 21}, pr, false)
+		raw := workflow.Review{Repo: pr.Repo, Number: pr.Number, Head: pr.Head, ID: 21,
+			State: workflow.DecisionChangesRequested, CanWrite: true, Submitted: 100}
+		events := []workflow.Event{
+			workflow.NewPullRequest(250, workflow.PullRequestEvent{Task: "a", Cause: workflow.CauseReview, PullRequest: pr, Review: raw}),
+			workflow.NewPullRequest(300, workflow.PullRequestEvent{Task: "a", Cause: workflow.CauseMergeState, PullRequest: pr}),
+		}
+		states, effects := goAnswers(s, events)
+		if !reflect.DeepEqual(states[0], s) || len(effects[0]) != 0 || states[1].Tasks[0].At != 4 ||
+			slices.ContainsFunc(effects[1], func(e workflow.Effect) bool { return e.Kind == workflow.EffectOweTask }) {
+			t.Fatalf("Go accepted the uncompleted rejection: states %+v, effects %+v", states, effects)
+		}
+		check(t, s, events)
+	})
+	t.Run("reset owes a rerun and the caller tells the merger", func(t *testing.T) {
+		s := caseAt(6, false)
+		start := own
+		start.Head, start.Approval = "h2", workflow.Approval{}
+		s.PullRequest = start
+		pr := start
+		pr.Head = "h3"
+		events := []workflow.Event{workflow.NewPullRequest(300, workflow.PullRequestEvent{
+			Task: "a", Cause: "synchronize", PullRequest: pr, NewWork: true,
+		})}
+		states, effects := goAnswers(s, events)
+		got := states[0]
+		var kinds []workflow.EffectKind
+		for _, e := range effects[0] {
+			if e.Kind == workflow.EffectOweTask || e.Kind == workflow.EffectRoleMessage && e.Message.Role == workflow.Merger {
+				kinds = append(kinds, e.Kind)
+			}
+		}
+		if got.PullRequest.ResetWhy != "the head changed without a forward merge of main" ||
+			got.PullRequest.MergerTold != "hold@h3" || !slices.Equal(got.Tasks[0].Reruns, []int64{3, 4}) ||
+			!slices.Equal(kinds, []workflow.EffectKind{workflow.EffectOweTask, workflow.EffectRoleMessage}) {
+			t.Fatalf("Go reset left pull request %+v, task %+v, and effects %+v", got.PullRequest, got.Tasks[0], effects[0])
+		}
+		check(t, s, events)
+	})
+}
+
 func TestOwnerReviewRecoveryAgreesWithLean(t *testing.T) {
 	t.Parallel()
 	requireLean(t)
