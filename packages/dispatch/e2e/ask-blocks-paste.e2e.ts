@@ -24,7 +24,10 @@ import { asUser } from "./users";
 
 /** Copies the whole document through the editor's own copy handler. */
 async function copyWholeDocument(page: Page): Promise<Clipboard> {
-  await documentEditor(page).click();
+  const editor = documentEditor(page);
+  // Focus document text, not a control inside the hosted Ask card at the center of the editor.
+  await editor.getByText("Intro.", { exact: true }).click();
+  await expect(editor).toBeFocused();
   await page.keyboard.press("ControlOrMeta+A");
   return copy(page);
 }
