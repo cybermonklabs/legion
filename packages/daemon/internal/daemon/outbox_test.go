@@ -1453,7 +1453,7 @@ func TestOutboxNoticeReturnsPublisherFailure(t *testing.T) {
 	putOutboxIssue(t, pool, records, record.Issue{Key: "LEGION-2", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-2", Title: "Root", Phase: phase.Planning, Generation: 1, Status: "in_progress"})
 	row := leasedOutboxRow(t, pool, records, mustOutboxRow(t, "LEGION-2", record.Notice{Kind: "held", Role: claim.RolePlanner, Phase: phase.Planning}, time.Now()))
 	publisher := &outboxPublisher{err: errors.New("listener unavailable")}
-	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	sup, _ := newOutboxSupervisor(t, "legion")
 
 	if err := (&outbox{pool: pool, dispatchProject: "LEGION", records: records, notices: publisher, supervisor: sup, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}).execute(context.Background(), row); err == nil || !strings.Contains(err.Error(), "listener unavailable") {
 		t.Fatalf("notice failure = %v, want listener failure", err)
@@ -2104,7 +2104,7 @@ func queueNotice(t *testing.T, listener *listenerStandIn, state supervise.ClaimS
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	noticeTree(t, pool, records, false)
-	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	sup, _ := newOutboxSupervisor(t, "legion")
 	architectClaimOn(t, sup, "LEGION-1", state, session)
 	enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-2", record.Notice{Kind: "pull-request-missing", Role: claim.RoleArchitect, Reason: "no pull request"}, time.Now()))
 	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, notices: listener.publisher, supervisor: sup,
@@ -2887,7 +2887,7 @@ func TestOutboxWorkspaceRemovalUsesDeterministicLocationAndReturnsFailure(t *tes
 	until := time.Now().Add(-time.Minute)
 	issue := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-208", Title: "Workflow", Phase: phase.Done, Generation: 2, Status: "done", LingerUntil: &until}
 	putOutboxIssue(t, pool, records, issue)
-	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	sup, _ := newOutboxSupervisor(t, "legion")
 	row := mustOutboxRow(t, issue.Key, record.WorkspaceRemove{Linger: issue.Generation}, time.Now())
 	var removed workspace.Workspace
 	var runner *outbox
@@ -2931,7 +2931,7 @@ func TestOutboxSuperviseStartsResumesSuspendsStopsAndDeduplicatesDelivery(t *tes
 	records := record.NewStore()
 	issue := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-208", Title: "Workflow", Phase: phase.Planning, Generation: 1, Status: "in_progress"}
 	putOutboxIssue(t, pool, records, issue)
-	sup, runtime := newOutboxSupervisor(t, "legion", t.TempDir())
+	sup, runtime := newOutboxSupervisor(t, "legion")
 	provisioned := 0
 	runner := &outbox{log: quietLogger(),
 		dispatchProject: "LEGION",
@@ -3008,7 +3008,7 @@ func TestAStepStopSuspendsTheClaimAsTheDaemonAndKeepsItsSession(t *testing.T) {
 			records := record.NewStore()
 			issue := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-208", Title: "Workflow", Phase: phase.Testing, Generation: 1, Status: "testing"}
 			putOutboxIssue(t, pool, records, issue)
-			sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
+			sup, rt := newOutboxSupervisor(t, "legion")
 			runner := &outbox{log: quietLogger(), dispatchProject: "LEGION",
 				pool: pool, records: records, supervisor: sup, trees: outboxTreeStore(t, pool, issue.Tree), tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(),
 				acts: outboxActs{provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
@@ -3075,7 +3075,7 @@ func TestAStartOnALingeringTreeResumesNothing(t *testing.T) {
 	parent := root.Key
 	child := record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: root.Key, Parent: &parent, Title: "child", Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "V"}
 	putOutboxIssue(t, pool, records, child)
-	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
+	sup, rt := newOutboxSupervisor(t, "legion")
 	token, err := claim.NewToken("legion", child.Key, claim.RoleTester)
 	if err != nil {
 		t.Fatal(err)
@@ -3115,7 +3115,7 @@ func TestOutboxStartRelaunchesAFailedClaim(t *testing.T) {
 	records := record.NewStore()
 	issue := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-208", Title: "Workflow", Phase: phase.Implementing, Generation: 1, Status: "in_progress"}
 	putOutboxIssue(t, pool, records, issue)
-	sup, runtime := newOutboxSupervisor(t, "legion", t.TempDir())
+	sup, runtime := newOutboxSupervisor(t, "legion")
 	token, err := claim.NewToken("legion", issue.Key, claim.RoleImplementer)
 	if err != nil {
 		t.Fatalf("claim token: %v", err)
@@ -3168,7 +3168,7 @@ func TestAResumeStartGivesAClaimHoldingThePhasesTaskThatTaskOnce(t *testing.T) {
 			ctx := context.Background()
 			issue := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-208", Title: "Workflow", Phase: phase.Testing, Generation: 1, Status: "testing"}
 			putOutboxIssue(t, pool, records, issue)
-			sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
+			sup, rt := newOutboxSupervisor(t, "legion")
 			token, err := claim.NewToken("legion", issue.Key, claim.RoleTester)
 			if err != nil {
 				t.Fatal(err)
@@ -3248,7 +3248,7 @@ func TestAResumeStartDeliversItsTaskUnlessTheClaimHoldsTheOneItResumes(t *testin
 			ctx := context.Background()
 			issue := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-208", Title: "Workflow", Phase: phase.Retro, Generation: 1, Status: "retro"}
 			putOutboxIssue(t, pool, records, issue)
-			sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+			sup, _ := newOutboxSupervisor(t, "legion")
 			token, err := claim.NewToken("legion", issue.Key, claim.RoleImplementer)
 			if err != nil {
 				t.Fatal(err)
@@ -3289,7 +3289,7 @@ func TestAResumeStartMeetingATaskADeathTookBackDeliversNothingMore(t *testing.T)
 			ctx := context.Background()
 			issue := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-208", Title: "Workflow", Phase: phase.Implementing, Generation: 2, Status: "in_progress"}
 			putOutboxIssue(t, pool, records, issue)
-			sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+			sup, _ := newOutboxSupervisor(t, "legion")
 			token, err := claim.NewToken("legion", issue.Key, claim.RoleImplementer)
 			if err != nil {
 				t.Fatal(err)
@@ -3329,7 +3329,7 @@ func TestAResumeStartHoldsBackItsTaskForTheTurnTheClaimIsWorking(t *testing.T) {
 	ctx := context.Background()
 	issue := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-208", Title: "Workflow", Phase: phase.Retro, Generation: 1, Status: "retro"}
 	putOutboxIssue(t, pool, records, issue)
-	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	sup, _ := newOutboxSupervisor(t, "legion")
 	token, err := claim.NewToken("legion", issue.Key, claim.RoleImplementer)
 	if err != nil {
 		t.Fatal(err)
@@ -3364,7 +3364,7 @@ func TestALingerExpiryRowAfterReadmissionActsOnNothing(t *testing.T) {
 	ctx := context.Background()
 	issue := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-208", Title: "Workflow", Phase: phase.Testing, Generation: 1, Status: "testing"}
 	putOutboxIssue(t, pool, records, issue)
-	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
+	sup, rt := newOutboxSupervisor(t, "legion")
 	removals := 0
 	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, trees: outboxTreeStore(t, pool, issue.Tree), tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(),
 		acts: outboxActs{
@@ -3415,7 +3415,7 @@ func TestAnEarlierLingersRowsActOnNothingInALaterLinger(t *testing.T) {
 	parent := root.Key
 	child := record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: root.Key, Parent: &parent, Title: "child", Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "V"}
 	putOutboxIssue(t, pool, records, child)
-	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
+	sup, rt := newOutboxSupervisor(t, "legion")
 	token, err := claim.NewToken("legion", child.Key, claim.RoleTester)
 	if err != nil {
 		t.Fatal(err)
@@ -3470,7 +3470,7 @@ func TestAWorkspaceRemovalOfATreeTheIssueLeftActsOnNothing(t *testing.T) {
 	parent := root.Key
 	adopted := record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: root.Key, Parent: &parent, Title: "adopted", Phase: phase.Planning, Generation: 5, Status: "in_progress", Rank: "V"}
 	putOutboxIssue(t, pool, records, adopted)
-	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	sup, _ := newOutboxSupervisor(t, "legion")
 	removals := 0
 	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, trees: outboxTreeStore(t, pool, root.Key), tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(),
 		acts:          outboxActs{remove: func(context.Context, workspace.Workspace, sync.Locker) error { removals++; return nil }},
@@ -3509,7 +3509,7 @@ func TestAWorkspaceIsRemovedOnlyOnceTheCloseRetiredEveryClaim(t *testing.T) {
 	parent := root.Key
 	child := record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: root.Key, Parent: &parent, Title: "child", Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "V"}
 	putOutboxIssue(t, pool, records, child)
-	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
+	sup, rt := newOutboxSupervisor(t, "legion")
 	token, err := claim.NewToken("legion", child.Key, claim.RoleTester)
 	if err != nil {
 		t.Fatal(err)
@@ -3577,7 +3577,7 @@ func TestOutboxRetryStartForAPhaseTheIssueLeftRelaunchesNothing(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("put the pull request: %v", err)
 	}
-	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
+	sup, rt := newOutboxSupervisor(t, "legion")
 	token, err := claim.NewToken("legion", issue.Key, claim.RoleImplementer)
 	if err != nil {
 		t.Fatalf("claim token: %v", err)
@@ -3751,7 +3751,7 @@ func TestAResidentWorkerIsHandedItsNewPhaseNotATaskLeftPendingFromTheLast(t *tes
 			}); err != nil {
 				t.Fatal(err)
 			}
-			sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
+			sup, rt := newOutboxSupervisor(t, "legion")
 			sup.deps.StepStands = (&workflowRuntime{pool: pool, records: records}).stepStands // exactly what the daemon wires
 			const reviewApp = "legion-reviewer[bot]"
 			engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), ReviewAppLogin: reviewApp}, quietLogger(), workflowtest.Core)
@@ -3911,7 +3911,7 @@ func TestOutboxSuperviseReturnsProvisioningFailure(t *testing.T) {
 	records := record.NewStore()
 	issue := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-208", Title: "Workflow", Phase: phase.Planning, Generation: 1, Status: "in_progress"}
 	putOutboxIssue(t, pool, records, issue)
-	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	sup, _ := newOutboxSupervisor(t, "legion")
 	row := mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: claim.RolePlanner, Generation: issue.Generation}, time.Now())
 	runner := &outbox{
 		dispatchProject: "LEGION",
@@ -3934,7 +3934,7 @@ func TestTerminalReplayAfterPersistedFailureHoldsOnceAndEmitsOneWorkerDiedNotice
 	records := record.NewStore()
 	issue := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-208", Title: "Planner failure", Phase: phase.Planning, Generation: 1, Status: "in_progress"}
 	putOutboxIssue(t, pool, records, issue)
-	sup, runtime := newOutboxSupervisor(t, "legion", t.TempDir())
+	sup, runtime := newOutboxSupervisor(t, "legion")
 	sup.deps.Limits.LaunchFailures = 1
 	token, err := claim.NewToken("legion", issue.Key, claim.RolePlanner)
 	if err != nil {
@@ -4012,7 +4012,7 @@ func TestAProductionCheckLaunchFailureNotifiesTheArchitect(t *testing.T) {
 	root := checkRoot()
 	putOutboxIssue(t, pool, records, root)
 	putProductionCheck(t, pool, records, openCheck(root, "a1b2c3d4"))
-	sup, runtime := newOutboxSupervisor(t, "legion", t.TempDir())
+	sup, runtime := newOutboxSupervisor(t, "legion")
 	sup.deps.Limits.LaunchFailures = 1
 	runtime.ScriptResume(fake.SpawnResult{Err: errors.New("workspace-init could not fetch the clone")})
 	engine := workflow.New(records, workflow.Config{Project: root.Project, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
@@ -4886,10 +4886,10 @@ func (s *outboxClaimStore) ReadClaim(_ context.Context, token claim.Token) (supe
 	return c, true, nil
 }
 
-func newOutboxSupervisor(t *testing.T, project, stateDir string) (*supervisor, *fake.Runtime) {
+func newOutboxSupervisor(t *testing.T, project string) (*supervisor, *fake.Runtime) {
 	t.Helper()
 	rt := fake.NewRuntime()
-	sup := newSupervisor(context.Background(), nil, project, strings.ToUpper(project), stateDir, quietLogger())
+	sup := newSupervisor(context.Background(), nil, project, strings.ToUpper(project), quietLogger())
 	sup.deps = supervise.Deps{
 		Runtime: rt, Conns: fake.NewConns(), Store: &outboxClaimStore{}, Specs: outboxSpecs{}, Clock: &hourClock{}, Log: quietLogger(),
 		Limits:         supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
@@ -4915,7 +4915,7 @@ func TestAReopenedIssueStartsItsRolesAfterTheirMachinesWereEvicted(t *testing.T)
 	// and a start of a closed issue starts nothing, so the root stands in the workflow for it and
 	// takes its closed shape only afterwards.
 	putOutboxIssue(t, pool, records, root)
-	sup, runtime := newOutboxSupervisor(t, "legion", t.TempDir())
+	sup, runtime := newOutboxSupervisor(t, "legion")
 	trees := outboxTreeStore(t, pool, root.Key)
 	sup.store, sup.deps.Store = trees, trees
 	provisioned, removed := 0, 0
@@ -5011,7 +5011,7 @@ func TestAnEarlierGenerationsWorkspaceRemovalLeavesTheReadmittedTreesWorkspace(t
 	until := time.Now().Add(-time.Minute)
 	root := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-208", Title: "Workflow", Phase: phase.Done, Generation: 3, Status: "done", Rank: "U", LingerUntil: &until, LastDispatchSeq: 5}
 	putOutboxIssue(t, pool, records, root)
-	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	sup, _ := newOutboxSupervisor(t, "legion")
 	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
 	admission := admit.New(records, engine, 2, "legion", quietLogger())
 	clock := time.Now().Add(time.Hour)
@@ -5086,7 +5086,7 @@ func TestARuntimeThatProvisionsInItsPodsLeavesTheHostWithoutWorkspaces(t *testin
 	ctx := context.Background()
 	issue := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-208", Title: "Workflow", Phase: phase.Planning, Generation: 1, Status: "in_progress"}
 	putOutboxIssue(t, pool, records, issue)
-	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
+	sup, rt := newOutboxSupervisor(t, "legion")
 	rt.InPod = true
 	provisions, removals := 0, 0
 	runner := &outbox{
@@ -5158,7 +5158,7 @@ func TestAStartThatFindsTheRootArchitectRunningTellsItItsTree(t *testing.T) {
 	ctx := context.Background()
 	root := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-208", Title: "Workflow", Phase: phase.Admitted, Generation: 1, Status: "in_progress", Rank: "U", LastDispatchSeq: 5}
 	putOutboxIssue(t, pool, records, root)
-	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	sup, _ := newOutboxSupervisor(t, "legion")
 	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
 	admission := admit.New(records, engine, 2, "legion", quietLogger())
 	runner := &outbox{
@@ -5249,7 +5249,7 @@ func TestADispatchRowForAnIssueClosedAfterItWasQueuedEndsAfterOneAttempt(t *test
 	// the pair stoppedWithTree reads. LEGION-2's notices are that root architect's, since
 	// LEGION-2 has no sub-architect of its own running.
 	noticeTree(t, pool, records, true)
-	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	sup, _ := newOutboxSupervisor(t, "legion")
 	architectClaim(t, sup, "LEGION-1", supervise.StateSuspended)
 	const body = "READY #42 at head\n\nthe rest of the packet"
 	enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-2", record.MessagePost{Body: body}, now))
@@ -5480,7 +5480,7 @@ func TestTheRoutersNotFoundEndsADispatchWriteAndAStepRecordWaitsOnIt(t *testing.
 			records := record.NewStore()
 			now := time.Now().UTC()
 			noticeTree(t, pool, records, true)
-			sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+			sup, _ := newOutboxSupervisor(t, "legion")
 			architectClaim(t, sup, "LEGION-1", supervise.StateSuspended)
 			started := now.Add(-time.Minute)
 			enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-2", tc.payload, now))

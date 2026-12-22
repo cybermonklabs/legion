@@ -243,7 +243,7 @@ func TestFortyStartsOfRunningArchitectsWriteCatchUpsOnTheLimitersSchedule(t *tes
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
-	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	sup, _ := newOutboxSupervisor(t, "legion")
 	clock := &waveClock{now: wakeOrigin}
 	now := clock.Now
 	engine := wakeEngine(records, testCatchUpPacing(t, pool, pacedWakes(), clock), now)
@@ -307,7 +307,7 @@ func TestAReadyLeavesAPacedCatchUpAtItsOwnMoment(t *testing.T) {
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	noticeTree(t, pool, records, false)
-	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	sup, _ := newOutboxSupervisor(t, "legion")
 	architect := architectClaim(t, sup, "LEGION-1", supervise.StateWorking)
 	now := wakeOrigin
 	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records,
@@ -342,7 +342,7 @@ func TestALaterNoticeIsPublishedAfterThePacedCatchUpAndNeverBeforeIt(t *testing.
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	noticeTree(t, pool, records, false)
-	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	sup, _ := newOutboxSupervisor(t, "legion")
 	architectClaim(t, sup, "LEGION-1", supervise.StateWorking)
 	now := wakeOrigin
 	publisher := &holderPublisher{}
@@ -390,7 +390,7 @@ func TestTheRowFencedBehindAPacedCatchUpRunsOnceAtItsMoment(t *testing.T) {
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	noticeTree(t, pool, records, false)
-	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	sup, _ := newOutboxSupervisor(t, "legion")
 	architectClaim(t, sup, "LEGION-1", supervise.StateWorking)
 	now := wakeOrigin
 	var logged bytes.Buffer
@@ -510,7 +510,7 @@ func TestTheOutboxWritesTheWakeLineWhenItRunsAPacedNoticeRow(t *testing.T) {
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	noticeTree(t, pool, records, false)
-	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	sup, _ := newOutboxSupervisor(t, "legion")
 	sup.deps.WakePace = wakePaceOf(pacedWakes(), sup.deps.Clock)
 	architectClaim(t, sup, "LEGION-1", supervise.StateWorking)
 	now := wakeOrigin
@@ -583,7 +583,7 @@ func TestABurstReleasedCatchUpWritesAWakeLineThatWaitedNothing(t *testing.T) {
 			pool := isolatedOutboxPool(t)
 			records := record.NewStore()
 			noticeTree(t, pool, records, false)
-			sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+			sup, _ := newOutboxSupervisor(t, "legion")
 			sup.deps.WakePace = wakePaceOf(pacedWakes(), sup.deps.Clock)
 			architectClaim(t, sup, "LEGION-1", supervise.StateWorking)
 			clock := &waveClock{now: wakeOrigin}
@@ -639,7 +639,7 @@ func TestACatchUpLetOutBeforeItsJoinReturnsNamesTheDueTimeItsJoinWasGiven(t *tes
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	noticeTree(t, pool, records, false)
-	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	sup, _ := newOutboxSupervisor(t, "legion")
 	sup.deps.WakePace = wakePaceOf(pacedWakes(), sup.deps.Clock)
 	architectClaim(t, sup, "LEGION-1", supervise.StateWorking)
 	clock := &waveClock{now: wakeOrigin}
@@ -701,7 +701,7 @@ func TestAReHeldPacedCatchUpWritesItsOneWakeLineWhenItsCopyPublishes(t *testing.
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	noticeTree(t, pool, records, false)
-	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	sup, _ := newOutboxSupervisor(t, "legion")
 	sup.deps.WakePace = wakePaceOf(pacedWakes(), sup.deps.Clock)
 	architectClaimOn(t, sup, "LEGION-1", supervise.StateWorking, "ses_live")
 	now := wakeOrigin
@@ -761,7 +761,7 @@ func TestARetriedPacedCatchUpWritesOneWakeLineWithTheWaitItsReservationGave(t *t
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	noticeTree(t, pool, records, false)
-	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	sup, _ := newOutboxSupervisor(t, "legion")
 	sup.deps.WakePace = wakePaceOf(pacedWakes(), sup.deps.Clock)
 	architectClaim(t, sup, "LEGION-1", supervise.StateWorking)
 	now := wakeOrigin
@@ -818,7 +818,7 @@ func TestAReadyReleasesAPacedCatchUpWhoseMomentHasPassed(t *testing.T) {
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	noticeTree(t, pool, records, false)
-	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	sup, _ := newOutboxSupervisor(t, "legion")
 	architect := architectClaim(t, sup, "LEGION-1", supervise.StateWorking)
 	now := wakeOrigin
 	publisher := &holderPublisher{}
@@ -867,7 +867,7 @@ func TestHeldCatchUpsRejoinInIDOrderAndADeletedRowGivesUpItsPlace(t *testing.T) 
 	clock := &waveClock{now: wakeOrigin}
 	pacing := testCatchUpPacing(t, pool, wakepace.New(testWakeRate, testWakeBurst, nil), clock)
 	records := projectRecords{Store: record.NewStore(), project: "LEGION", catchUps: pacing}
-	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	sup, _ := newOutboxSupervisor(t, "legion")
 	// These rows were written before the restart and have no places yet. Their issue order is
 	// not their id order. The fresh pacer's first turn has already been spent.
 	pacing.pacer.Join(wakepace.Second)

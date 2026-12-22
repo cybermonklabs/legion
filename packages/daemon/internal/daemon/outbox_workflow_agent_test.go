@@ -77,7 +77,7 @@ func TestAWorkflowStartCarriesItsStepsAgentToTheClaim(t *testing.T) {
 		t.Fatalf("the implementer's start = %+v, want a start of implementing naming the agent %q", start.request, stepAgent)
 	}
 
-	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
+	sup, rt := newOutboxSupervisor(t, "legion")
 	token := mustClaimToken(t, key, claim.RoleImplementer)
 	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup,
 		tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(),

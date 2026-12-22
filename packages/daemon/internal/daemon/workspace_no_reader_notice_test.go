@@ -49,7 +49,7 @@ func TestANoticeOfAPodNoPathCanReadRecordsHowItEndedForEachRecipient(t *testing.
 			pool := isolatedOutboxPool(t)
 			records := record.NewStore()
 			noticeTree(t, pool, records, false)
-			sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+			sup, _ := newOutboxSupervisor(t, "legion")
 			architectClaim(t, sup, "LEGION-1", tc.state)
 			registerProjectControllerAs(t, pool.Config().ConnString(), "legion", "ses_controller")
 			publisher := &holderPublisher{}

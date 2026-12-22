@@ -614,7 +614,7 @@ func newKeyCommittedRig(t *testing.T) (*causalRig, string) {
 		t.Fatal(err)
 	}
 	seedSessionClaim(t, r.pool, string(owner), mnwToken, mnwRoot, mnwRoot, "ses-key-committed-owner")
-	sup, _ := newOutboxSupervisor(t, mnwToken, t.TempDir())
+	sup, _ := newOutboxSupervisor(t, mnwToken)
 	machine, _, err := createPinnedForTest(t, sup, r.ctx, supervise.Claim{Token: owner, Project: mnwToken, Tree: mnwRoot, Issue: mnwRoot,
 		Role: claim.RoleArchitect, State: supervise.StateReady, Session: "ses-key-committed-owner",
 		CapabilityHash: []byte("key-committed-owner-capability"), PluginContract: api.DaemonAPIVersion()})

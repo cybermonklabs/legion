@@ -66,7 +66,7 @@ func TestASpecDecisionNobodyInItsTreeHearsGoesToTheController(t *testing.T) {
 				pool := isolatedOutboxPool(t)
 				records := record.NewStore()
 				noticeTree(t, pool, records, tc.lingers)
-				sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+				sup, _ := newOutboxSupervisor(t, "legion")
 				architectClaim(t, sup, "LEGION-1", tc.state)
 				publisher := &holderPublisher{}
 				if tc.absent {
@@ -110,7 +110,7 @@ func TestTheMachinerysNoticeToAStoppedTreeWritesNoParkedDecision(t *testing.T) {
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	noticeTree(t, pool, records, true)
-	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	sup, _ := newOutboxSupervisor(t, "legion")
 	architectClaim(t, sup, "LEGION-1", supervise.StateSuspended)
 	var logged bytes.Buffer
 	publisher := &holderPublisher{}
@@ -150,7 +150,7 @@ func TestASpecDecisionThatNamesNoPersonIsNotRelayed(t *testing.T) {
 			pool := isolatedOutboxPool(t)
 			records := record.NewStore()
 			noticeTree(t, pool, records, true)
-			sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+			sup, _ := newOutboxSupervisor(t, "legion")
 			architectClaim(t, sup, "LEGION-1", supervise.StateSuspended)
 			var logged bytes.Buffer
 			publisher := &holderPublisher{}
@@ -208,7 +208,7 @@ func TestAChangesRequestAnApprovalWithNoSequenceFollowedIsNotRelayed(t *testing.
 			}); err != nil {
 				t.Fatalf("approve version 3: %v", err)
 			}
-			sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+			sup, _ := newOutboxSupervisor(t, "legion")
 			architectClaim(t, sup, "LEGION-1", supervise.StateSuspended)
 			runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, notices: &holderPublisher{},
 				supervisor: sup, project: "legion", gatedSteps: config.DesignGateRootIssues.Steps(), now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
@@ -237,7 +237,7 @@ func TestGatedStepsKeepADecisionForEachDocumentAPersonReviewed(t *testing.T) {
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	noticeTree(t, pool, records, true)
-	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	sup, _ := newOutboxSupervisor(t, "legion")
 	architectClaim(t, sup, "LEGION-1", supervise.StateSuspended)
 	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, notices: &holderPublisher{},
 		supervisor: sup, project: "legion", now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
@@ -287,7 +287,7 @@ func TestALateChangesRequestLeavesTheNewerParkedDecision(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("seed the gate the newer request was told on: %v", err)
 	}
-	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	sup, _ := newOutboxSupervisor(t, "legion")
 	architectClaim(t, sup, "LEGION-1", supervise.StateSuspended)
 	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, notices: &holderPublisher{},
 		supervisor: sup, project: "legion", now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
@@ -327,7 +327,7 @@ func TestAParkedDecisionIsPublishedOnTheControllersRoleTopic(t *testing.T) {
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	noticeTree(t, pool, records, true)
-	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	sup, _ := newOutboxSupervisor(t, "legion")
 	architectClaim(t, sup, "LEGION-1", supervise.StateSuspended)
 	registerProjectControllerAs(t, pool.Config().ConnString(), "legion", "ses_controller")
 	publisher := &holderPublisher{}
@@ -370,7 +370,7 @@ func TestOnlyADeliveredStartHoldsTheDecisionsItNamed(t *testing.T) {
 			t.Fatalf("keep the decision: %v", err)
 		}
 	}
-	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	sup, _ := newOutboxSupervisor(t, "legion")
 	sup.deps.Store = keptClaimStore{Store: outboxTreeStore(t, pool, issue.Key)}
 	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup,
 		tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(), now: time.Now, engine: wakeEngine(records, nil, time.Now),
@@ -468,7 +468,7 @@ func TestACatchUpLeavesOutWhatAQueuedStartClaims(t *testing.T) {
 	if err := pool.QueryRow(ctx, "select id, kind, issue, payload from outbox where kind = 'supervise'").Scan(&start.ID, &start.Kind, &start.Issue, &start.Payload); err != nil {
 		t.Fatalf("read the queued start: %v", err)
 	}
-	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	sup, _ := newOutboxSupervisor(t, "legion")
 	sup.deps.Store = keptClaimStore{Store: outboxTreeStore(t, pool, root.Key)}
 	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup,
 		tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(), now: time.Now,
@@ -528,7 +528,7 @@ func TestADecisionAStaleStartReleasesReachesTheRunningArchitect(t *testing.T) {
 	if _, err := intake.ApplyFact(ctx, pool, "outbox", "generation-3-ready", intake.ClaimReady{Issue: root.Key, Role: claim.RoleArchitect, Launch: 1}, engine); err != nil {
 		t.Fatalf("apply generation 3's architect ready: %v", err)
 	}
-	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	sup, _ := newOutboxSupervisor(t, "legion")
 	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup,
 		tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(), now: time.Now, engine: wakeEngine(records, nil, time.Now),
 		acts: outboxActs{provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
@@ -575,7 +575,7 @@ func TestAStartWhoseForgetFailedIsNotDeliveredAgainAfterItsTurn(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("keep the decision: %v", err)
 	}
-	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	sup, _ := newOutboxSupervisor(t, "legion")
 	sup.deps.Store = keptClaimStore{Store: outboxTreeStore(t, pool, issue.Key)}
 	token, err := claim.NewToken("legion", issue.Key, claim.RoleArchitect)
 	if err != nil {
@@ -664,7 +664,7 @@ func TestOnlyADeliveredCatchUpForgetsTheDecisionsItNamed(t *testing.T) {
 			}); err != nil {
 				t.Fatalf("keep the decision: %v", err)
 			}
-			sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+			sup, _ := newOutboxSupervisor(t, "legion")
 			architectClaim(t, sup, "LEGION-1", tc.state)
 			publisher := &holderPublisher{}
 			if tc.absent {
@@ -699,7 +699,7 @@ func TestAStartThatFindsTheRootArchitectRunningNamesEachKeptDecisionOnce(t *test
 	root := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-208",
 		Title: "Workflow", Phase: phase.Admitted, Generation: 1, Status: "in_progress", Rank: "U", LastDispatchSeq: 5}
 	putOutboxIssue(t, pool, records, root)
-	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	sup, _ := newOutboxSupervisor(t, "legion")
 	// The hold of what a start's task names is the claim store's own write, so this runs through
 	// the daemon's own claim store: the catch-up the start applies must find those rows held.
 	sup.deps.Store = keptClaimStore{Store: outboxTreeStore(t, pool, root.Key)}

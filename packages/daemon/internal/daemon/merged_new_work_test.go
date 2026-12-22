@@ -309,7 +309,7 @@ func TestAReservedCleanupFinishesBeforeReopenLaunches(t *testing.T) {
 		t.Fatalf("open the store: %v", err)
 	}
 	t.Cleanup(trees.Close)
-	sup, rt := newOutboxSupervisor(t, mnwToken, t.TempDir())
+	sup, rt := newOutboxSupervisor(t, mnwToken)
 	sup.deps.Store = trees
 	r.runner.supervisor, r.runner.trees = sup, trees
 	r.runner.acts = outboxActs{provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {

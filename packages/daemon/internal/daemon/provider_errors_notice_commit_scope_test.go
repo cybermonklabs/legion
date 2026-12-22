@@ -156,7 +156,7 @@ func TestAProviderErrorsNoticeReachesTheIssuesArchitectAndTheController(t *testi
 				return rows == 1
 			})
 
-			sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+			sup, _ := newOutboxSupervisor(t, "legion")
 			architectClaim(t, sup, "LEGION-1", supervise.StateWorking)
 			if tc.issue != "LEGION-1" {
 				architectClaim(t, sup, tc.issue, supervise.StateWorking)

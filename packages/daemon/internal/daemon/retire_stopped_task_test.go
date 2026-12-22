@@ -33,7 +33,7 @@ func TestTheMovesRetirementLeavesNoTaskOfTheStoppedPhase(t *testing.T) {
 	issue := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION",
 		Tree: "LEGION-208", Title: "Parent", Phase: phase.Implementing, Generation: 1, Status: "in_progress"}
 	putOutboxIssue(t, pool, records, issue)
-	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	sup, _ := newOutboxSupervisor(t, "legion")
 	sup.deps.StepStands = (&workflowRuntime{pool: pool, records: records}).stepStands
 	token, err := claim.NewToken("legion", issue.Key, claim.RoleImplementer)
 	if err != nil {

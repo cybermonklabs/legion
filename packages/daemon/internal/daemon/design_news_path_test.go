@@ -140,7 +140,7 @@ func newNewsPathRigOn(t *testing.T, defaults []stepplan.Step, approved int, memb
 	holdSlot(t, pool, keys...)
 	// The daemon's store, with the tree's lifecycle open under the workflow as admission opens it.
 	st := outboxTreeStore(t, pool, r.root)
-	r.sup, r.rt = newOutboxSupervisor(t, "legion", t.TempDir())
+	r.sup, r.rt = newOutboxSupervisor(t, "legion")
 	answers.engine, answers.handlers = engine, []intake.Handler{engine, r.admission}
 	r.sup.deps.Store = st
 	r.sup.deps.StepStands, r.sup.deps.RootHears = answers.stepStands, answers.rootHears

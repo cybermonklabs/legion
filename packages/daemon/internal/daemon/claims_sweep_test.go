@@ -112,7 +112,7 @@ func TestAStartOfARetiredRoleAfterARestartRetriesItsClaim(t *testing.T) {
 		t.Fatalf("store the retired implementer: %v", err)
 	}
 
-	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
+	sup, rt := newOutboxSupervisor(t, "legion")
 	if _, ok := sup.Machine(token); ok {
 		t.Fatalf("boot restored retired claim %s", token)
 	}

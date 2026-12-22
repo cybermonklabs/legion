@@ -67,7 +67,7 @@ func newFreshSessionRig(t *testing.T) *freshSessionRig {
 	if _, err := pool.Exec(ctx, `insert into slots (issue, index, admitted_at) values ($1, 0, now())`, issue.Key); err != nil {
 		t.Fatalf("seed the issue's admission slot: %v", err)
 	}
-	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
+	sup, rt := newOutboxSupervisor(t, "legion")
 	// The operator's claim route answers the claim's step record, which the supervisor reads from
 	// the store itself (supervisor.Step), so this rig's supervisor holds the test database's own.
 	sup.store = openOutboxStore(t, pool)

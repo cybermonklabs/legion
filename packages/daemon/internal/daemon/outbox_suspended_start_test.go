@@ -50,7 +50,7 @@ func TestTheStartRowBringsBackAClaimThatHoldsItsTaskWhenTheSlotComes(t *testing.
 				Project: "LEGION", Tree: "LEGION-208", Title: "Workflow", Phase: phase.Implementing, Generation: 1, Status: "in_progress"}
 			putOutboxIssue(t, pool, records, issue)
 			openTree(t, pool, "LEGION", issue.Tree)
-			sup, runtime := newOutboxSupervisor(t, "legion", t.TempDir())
+			sup, runtime := newOutboxSupervisor(t, "legion")
 			token, err := claim.NewToken("legion", issue.Key, claim.RoleImplementer)
 			if err != nil {
 				t.Fatalf("claim token: %v", err)

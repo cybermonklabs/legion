@@ -44,7 +44,7 @@ func checkLookRetry(t *testing.T, cause supervise.FailureCause, budgets supervis
 	root := checkRoot()
 	putOutboxIssue(t, pool, records, root)
 	putProductionCheck(t, pool, records, openCheck(root, "a1b2c3d4"))
-	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
+	sup, rt := newOutboxSupervisor(t, "legion")
 	machine := failedImplementer(t, sup, root, cause, budgets)
 	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(), log: quietLogger(), now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 	if err := runner.execute(context.Background(), checkStart(t, root, 1)); err != nil {

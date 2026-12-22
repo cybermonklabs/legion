@@ -114,7 +114,7 @@ func TestTheAncestorsCopyOfABasisChangesRequestIsToldOnlyWhileItStands(t *testin
 				t.Fatalf("the workflow logged %q, want one line naming the root, the ancestor, the version reviewed and the version approved", refused)
 			}
 
-			sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+			sup, _ := newOutboxSupervisor(t, "legion")
 			for _, key := range []string{basisSeedRoot, basisSeedAncestor} {
 				if _, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: mustClaimToken(t, key, claim.RoleArchitect), Project: "legion", Tree: key, Issue: key,
 					Role: claim.RoleArchitect, State: supervise.StateWorking}); err != nil {

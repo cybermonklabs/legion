@@ -238,7 +238,7 @@ func TestARefusedLetOutOfAHeldCatchUpIsRetriedUntilTheRowIsDue(t *testing.T) {
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
-	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	sup, _ := newOutboxSupervisor(t, "legion")
 	const root = "LEGION-1"
 	runningArchitect(t, pool, records, sup, root)
 	clock := &waveClock{now: wakeOrigin}

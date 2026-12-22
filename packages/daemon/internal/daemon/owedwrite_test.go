@@ -447,7 +447,7 @@ func (r *owedWriteRig) boot() {
 	}
 	logs := &syncBuffer{}
 	switcher := &switchStore{target: r.real}
-	sup := newSupervisor(r.ctx, r.st, owedProject, "LEGION", r.t.TempDir(), quietLogger())
+	sup := newSupervisor(r.ctx, r.st, owedProject, "LEGION", quietLogger())
 	sup.deps = supervise.Deps{
 		Runtime: fake.NewRuntime(), Conns: fake.NewConns(), Store: switcher, Specs: outboxSpecs{},
 		Clock: stillClock{}, Log: slog.New(slog.NewJSONHandler(logs, nil)),

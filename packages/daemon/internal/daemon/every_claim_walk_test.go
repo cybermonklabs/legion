@@ -404,7 +404,7 @@ func removeWorkspaceWaitsForSecondClaim(t *testing.T) {
 	parent := root
 	putOutboxIssue(t, pool, records, record.Issue{Key: child, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 		Project: "LEGION", Tree: root, Parent: &parent, Title: "child", Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "V"})
-	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	sup, _ := newOutboxSupervisor(t, "legion")
 	own, err := claim.NewToken("legion", child, claim.RoleImplementer)
 	if err != nil {
 		t.Fatal(err)
@@ -454,7 +454,7 @@ func retireUnstartedReachesSecondClaim(t *testing.T) {
 	issue := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION",
 		Tree: "LEGION-208", Title: "Workflow", Phase: phase.Implementing, Generation: 1, Status: "done"}
 	putOutboxIssue(t, pool, records, issue)
-	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	sup, _ := newOutboxSupervisor(t, "legion")
 	own := mustClaimToken(t, issue.Key, claim.RoleImplementer)
 	second := secondAgentToken(t, issue.Key, claim.RoleImplementer)
 	machines := make(map[claim.Token]*supervise.Machine, 2)

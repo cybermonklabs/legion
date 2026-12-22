@@ -215,7 +215,7 @@ func TestAReadyLeavesTheCatchUpThatIsPublishingWhatItNamed(t *testing.T) {
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	noticeTree(t, pool, records, false)
-	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	sup, _ := newOutboxSupervisor(t, "legion")
 	architectClaim(t, sup, "LEGION-1", supervise.StateWorking)
 	ask := "dispatch://LEGION-1/ask/ask-1"
 	now := time.Now()
@@ -275,7 +275,7 @@ func TestAReceiptTimeoutOnASupersededCatchUpHandsOverWhatItNamed(t *testing.T) {
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	noticeTree(t, pool, records, false)
-	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	sup, _ := newOutboxSupervisor(t, "legion")
 	architectClaim(t, sup, "LEGION-1", supervise.StateWorking)
 	ask := "dispatch://LEGION-1/ask/ask-2"
 	now := time.Now()
@@ -339,7 +339,7 @@ func TestACatchUpWhoseReholdsAreSpentHandsOverWhatItNamed(t *testing.T) {
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	noticeTree(t, pool, records, false)
-	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	sup, _ := newOutboxSupervisor(t, "legion")
 	architectClaim(t, sup, "LEGION-1", supervise.StateWorking)
 	ask := "dispatch://LEGION-1/ask/ask-2"
 	now := time.Now()
@@ -400,7 +400,7 @@ func TestALateReportOfASpentCatchUpNamesWhatItsRowReleased(t *testing.T) {
 			pool := isolatedOutboxPool(t)
 			records := record.NewStore()
 			noticeTree(t, pool, records, tc.lingers)
-			sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+			sup, _ := newOutboxSupervisor(t, "legion")
 			token := architectClaim(t, sup, "LEGION-1", supervise.StateWorking)
 			ask := "dispatch://LEGION-1/ask/ask-2"
 			now := time.Now()

@@ -35,7 +35,7 @@ func newNoReaderReholdRig(t *testing.T, lingers bool, publisher outboxNotices) *
 	ctx := context.Background()
 	rig := &noReaderReholdRig{pool: isolatedOutboxPool(t), records: record.NewStore(), clock: time.Now().UTC().Truncate(time.Microsecond)}
 	noticeTree(t, rig.pool, rig.records, lingers)
-	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	sup, _ := newOutboxSupervisor(t, "legion")
 	architectClaimOn(t, sup, "LEGION-1", supervise.StateWorking, "ses_arch")
 	rig.runner = &outbox{log: quietLogger(), pool: rig.pool, dispatchProject: "LEGION", records: rig.records, notices: publisher,
 		supervisor: sup, project: "legion", now: func() time.Time { return rig.clock }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return rig.clock }}
@@ -148,7 +148,7 @@ func (rig *noReaderReholdRig) copies(t *testing.T) int {
 // suspended it (stoppedWithTree, over a tree that lingers).
 func (rig *noReaderReholdRig) stopArchitect(t *testing.T) {
 	t.Helper()
-	stopped, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	stopped, _ := newOutboxSupervisor(t, "legion")
 	architectClaimOn(t, stopped, "LEGION-1", supervise.StateSuspended, "ses_arch")
 	rig.runner.supervisor = stopped
 }

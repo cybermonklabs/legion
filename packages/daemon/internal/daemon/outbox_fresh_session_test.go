@@ -63,7 +63,7 @@ func newAgentStartRigOf(t *testing.T, suspended bool, agent stepplan.AgentID) *a
 	// The implementer stands on entry 2, raised on the run of its step (seedEntryRun): a phase
 	// worker's entry is its run's.
 	seedEntryRun(t, pool, issue.Key, claim.RoleImplementer, record.RunEntry{Entry: 2}, time.Time{})
-	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
+	sup, rt := newOutboxSupervisor(t, "legion")
 	// The delivery judges the phase, run and entry its task was queued for, as the daemon wires it
 	// from the record (workflowRuntime.stepStands): a task of a run the issue has left, or of an
 	// entry its role has left, is dropped rather than sent and records no agent (supervise's acked).
@@ -479,7 +479,7 @@ func TestAStartOfALeftIssueRetiresItsUnstartedClaim(t *testing.T) {
 	issue := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION",
 		Tree: "LEGION-208", Title: "Workflow", Phase: phase.Implementing, Generation: 1, Status: "done"}
 	putOutboxIssue(t, pool, records, issue)
-	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	sup, _ := newOutboxSupervisor(t, "legion")
 	token := mustClaimToken(t, issue.Key, claim.RoleReviewer)
 	machine, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: token, Project: "legion", Tree: issue.Tree, Issue: issue.Key,
 		Role: claim.RoleReviewer, State: supervise.StateQueued})
@@ -717,7 +717,7 @@ func TestAStartOfALeftIssueLeavesARetrosUnstartedClaimAlone(t *testing.T) {
 	issue := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION",
 		Tree: "LEGION-208", Title: "Workflow", Phase: phase.Implementing, Generation: 1, Status: "done"}
 	putOutboxIssue(t, pool, records, issue)
-	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	sup, _ := newOutboxSupervisor(t, "legion")
 	retroToken := mustClaimToken(t, issue.Key, claim.RoleImplementer)
 	otherToken := mustClaimToken(t, issue.Key, claim.RoleTester)
 	retro, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: retroToken, Project: "legion", Tree: issue.Tree, Issue: issue.Key,

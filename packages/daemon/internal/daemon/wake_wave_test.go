@@ -935,7 +935,7 @@ func TestAWaveOfCatchUpsIsWrittenOnTheLimitersScheduleInTheOrderItBecameReady(t 
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
-	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	sup, _ := newOutboxSupervisor(t, "legion")
 	clock := &waveClock{now: wakeOrigin}
 	now := clock.Now
 	engine := wakeEngine(records, testCatchUpPacing(t, pool, pacedWakes(), clock), now)
@@ -999,7 +999,7 @@ func TestWithNoPacingTheCatchUpWaveIsWrittenDueAtOnce(t *testing.T) {
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
-	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	sup, _ := newOutboxSupervisor(t, "legion")
 	now := func() time.Time { return wakeOrigin }
 	engine := wakeEngine(records, nil, now)
 	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup,
@@ -2389,7 +2389,7 @@ func TestAReadyAndALaterNoticeLeaveThePacedCatchUpWhereTheQueueHoldsIt(t *testin
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
-	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	sup, _ := newOutboxSupervisor(t, "legion")
 	clock := &waveClock{now: wakeOrigin}
 	// A jitter whose mean is half an interval, as the limiter's contract states (wakepace.New),
 	// and which varies, as assertSpread asks: alternately a quarter and three quarters of an

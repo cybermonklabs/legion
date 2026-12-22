@@ -47,7 +47,7 @@ func TestAParkedChildsCatchUpEndsAfterAPersonMovesItToARunningStatus(t *testing.
 	root := "LEGION-1"
 	putOutboxIssue(t, pool, records, record.Issue{Key: "LEGION-2", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: root,
 		Parent: &root, Title: "Child", Phase: moved.Phase, Generation: 1, Status: moved.Status})
-	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	sup, _ := newOutboxSupervisor(t, "legion")
 	architectClaim(t, sup, "LEGION-1", supervise.StateWorking)
 	subArchitectOn(t, sup, supervise.StateSuspended, 1, supervise.SuspendedByDaemon)
 	enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-2", subArchitectCatchUp(1, 1), time.Now()))

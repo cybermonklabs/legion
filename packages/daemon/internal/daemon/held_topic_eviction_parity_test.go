@@ -38,7 +38,7 @@ func retiredHeldTopicOutcome(t *testing.T, keep bool, scenario, operation string
 		t.Fatal(err)
 	}
 	t.Cleanup(st.Close)
-	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	sup, _ := newOutboxSupervisor(t, "legion")
 	onTheClaimsStore(sup, st, keep)
 	if scenario == "store failure" {
 		sup.deps.Store = unavailableHolds{st}

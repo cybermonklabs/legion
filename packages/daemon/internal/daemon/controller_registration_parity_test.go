@@ -26,7 +26,7 @@ func retiredControllerRegistrationOutcome(t *testing.T, keep, launched bool, ses
 		t.Fatal(err)
 	}
 	t.Cleanup(st.Close)
-	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	sup, _ := newOutboxSupervisor(t, "legion")
 	onTheClaimsStore(sup, st, keep)
 	token := claim.ControllerToken("legion")
 	const bootToken = "old-controller-boot-token"

@@ -84,7 +84,7 @@ func TestIssueCloseDeletesTheSandboxAfterARestart(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		sup := newSupervisor(runtimeCtx, nil, "legion", "LEGION", t.TempDir(), quietLogger())
+		sup := newSupervisor(runtimeCtx, nil, "legion", "LEGION", quietLogger())
 		sup.deps.Runtime = rt
 		t.Cleanup(sup.stop)
 		return sup, stopRuntime
@@ -695,7 +695,7 @@ func newFenceRig(t *testing.T, setup fenceSetup) *fenceRig {
 	if err := os.WriteFile(prompt, []byte("You are the role.\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	sup := newSupervisor(runtimeCtx, st, "legion", "LEGION", t.TempDir(), logger)
+	sup := newSupervisor(runtimeCtx, st, "legion", "LEGION", logger)
 	sup.deps = supervise.Deps{
 		Runtime: rt, Conns: fake.NewConns(), Store: st, Specs: issueLaunchSpecs{prompt: prompt}, Clock: stillClock{}, Log: logger,
 		Limits:         supervise.Limits{LaunchFailures: 1, PromptFailures: 2, PromptRetires: 2},
@@ -1057,7 +1057,7 @@ func checkReopenedMembers(t *testing.T) {
 	for _, issue := range []record.Issue{root, member} {
 		putOutboxIssue(t, pool, records, issue)
 	}
-	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
+	sup, rt := newOutboxSupervisor(t, "legion")
 	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(),
 		Linger: time.Hour, Clock: func() time.Time { return clock }}, quietLogger(), workflowtest.Core)
 	admission := admit.New(records, engine, 2, "LEGION", quietLogger())
@@ -1278,7 +1278,7 @@ func TestAProductionCheckLookStillStartsItsRole(t *testing.T) {
 	root.LingerUntil = nil
 	putOutboxIssue(t, pool, records, root)
 	putProductionCheck(t, pool, records, openCheck(root, "a1b2c3d4"))
-	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
+	sup, rt := newOutboxSupervisor(t, "legion")
 	machine, _ := suspendedImplementer(t, sup, root, supervise.SuspendedByDaemon)
 	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(), log: quietLogger(), now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 

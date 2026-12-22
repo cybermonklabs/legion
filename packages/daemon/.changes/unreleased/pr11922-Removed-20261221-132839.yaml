@@ -9,4 +9,4 @@ body: |-
   repository's `.legion/roles`.
 time: 2026-12-21T13:28:39Z
 custom:
-  Issue: INFRA-3570
+  Issue: pr11922

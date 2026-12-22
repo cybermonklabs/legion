@@ -48,7 +48,7 @@ func TestTheWalkJudgesAKeyedStartOfARoleOfThePlanByItsSlotAlone(t *testing.T) {
 			putOutboxIssue(t, pool, records, issue)
 			seedKeyedPlanRole(t, &outbox{pool: pool, records: records, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}, issue)
 			st := outboxTreeStore(t, pool, issue.Tree)
-			sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
+			sup, rt := newOutboxSupervisor(t, "legion")
 			sup.deps.Runtime = podRolesRuntime{Runtime: rt, podFacts: podFacts{lacks: tc.lacks}}
 			sup.deps.Store, sup.store = st, st
 			implementer := mustClaimToken(t, issue.Key, claim.RoleImplementer)

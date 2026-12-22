@@ -21,7 +21,7 @@ import (
 func TestTheDaemonReadsAStepsAgentFromItsClaimsMachine(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	sup, _ := newOutboxSupervisor(t, "legion")
 	w := &workflowRuntime{log: quietLogger()}
 	tester := mustClaimToken(t, "LEGION-208", claim.RoleTester)
 	reviewer := mustClaimToken(t, "LEGION-208", claim.RoleReviewer)
@@ -89,7 +89,7 @@ func admitted(t *testing.T, machine *supervise.Machine) *supervise.Machine {
 func TestAnAnswerWithNoModelLeavesTheStepWithNone(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	sup, _ := newOutboxSupervisor(t, "legion")
 	w := &workflowRuntime{log: quietLogger()}
 	w.attach(&supervision{supervisor: sup, log: quietLogger()})
 	planner := mustClaimToken(t, "LEGION-208", claim.RolePlanner)
@@ -129,7 +129,7 @@ func TestAnAnswerWithNoModelLeavesTheStepWithNone(t *testing.T) {
 func TestAStepsAgentLeavesOutTextOutsideTheForm(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	sup, _ := newOutboxSupervisor(t, "legion")
 	w := &workflowRuntime{log: quietLogger()}
 	w.attach(&supervision{supervisor: sup, log: quietLogger()})
 	const generation = 3

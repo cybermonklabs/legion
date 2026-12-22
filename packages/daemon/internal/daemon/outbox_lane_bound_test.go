@@ -51,7 +51,7 @@ func TestRunningLanesStayWithinTheirBound(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	supervisor, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	supervisor, _ := newOutboxSupervisor(t, "legion")
 	bound := max(1, int(pool.Config().MaxConns)/2)
 	client := &boundedPostingDispatch{postingDispatch: &postingDispatch{}, release: make(chan struct{}), exceeded: make(chan struct{}), bound: bound}
 	var once sync.Once

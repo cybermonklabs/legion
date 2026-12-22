@@ -142,7 +142,7 @@ func carriedChildStops(t *testing.T, rootKey, childKey string, handOver bool, ca
 	// The claims live in the daemon's real store, as in production, so admission's promotion reads
 	// the implementer's stored claim as it stands: working, in the old tree.
 	trees := outboxTreeStore(t, pool, rootKey)
-	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
+	sup, rt := newOutboxSupervisor(t, "legion")
 	machineClock := &heldClock{at: start}
 	sup.deps.Clock, sup.deps.Timeouts.Stop, sup.deps.Store = machineClock, stopTimeout, trees
 	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour}, quietLogger(), workflowtest.Core)
@@ -347,7 +347,7 @@ func carriedChildStops(t *testing.T, rootKey, childKey string, handOver bool, ca
 // goes on while the issue's architect launches.
 func TestAStartOfAnIssueInItsOwnTreeWaitsOnNoSiblingsLaunch(t *testing.T) {
 	t.Parallel()
-	sup, fakeRuntime := newOutboxSupervisor(t, "legion", t.TempDir())
+	sup, fakeRuntime := newOutboxSupervisor(t, "legion")
 	rt := newStallingRuntime(t, fakeRuntime, false)
 	sup.deps.Runtime = rt
 	architect := architectClaim(t, sup, "LEGION-1", supervise.StateQueued)

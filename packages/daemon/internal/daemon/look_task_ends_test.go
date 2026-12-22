@@ -93,7 +93,7 @@ func newLookEndsRig(t *testing.T, base time.Time) *lookEndsRig {
 	r.handlers = []intake.Handler{blockers.NewMirror(r.records, "LEGION"), r.engine, admission}
 	r.answers = &workflowRuntime{pool: pool, records: r.records, engine: r.engine, handlers: r.handlers, dispatchProject: "LEGION", log: quietLogger()}
 
-	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
+	sup, rt := newOutboxSupervisor(t, "legion")
 	conns := sup.deps.Conns.(*fake.Conns)
 	sup.deps.Store = st
 	sup.deps.StepStands = r.answers.stepStands

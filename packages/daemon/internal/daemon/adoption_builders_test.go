@@ -102,7 +102,7 @@ func newAdoptionRig(t *testing.T) *adoptionRig {
 		Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
 	admission := admit.New(records, engine, 2, adoptionProject, quietLogger())
 	answers := &workflowRuntime{pool: pool, records: records, handlers: []intake.Handler{engine, admission}, log: quietLogger()}
-	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
+	sup, rt := newOutboxSupervisor(t, "legion")
 	sup.deps.Store = st
 	sup.deps.StepStands = answers.stepStands
 	sup.deps.RootHears = answers.rootHears

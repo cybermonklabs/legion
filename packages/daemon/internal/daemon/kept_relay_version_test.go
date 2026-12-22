@@ -70,7 +70,7 @@ func TestAKeptAndARelayedChangesRequestAgreeOnAnApprovalOfALaterVersionMarkedBef
 				Repositories: testRepositories, Steps: steps, Clock: now}, quietLogger(), workflowtest.Core)
 			applyFacts(t, pool, engine, []intake.Fact{changes})
 
-			sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+			sup, _ := newOutboxSupervisor(t, "legion")
 			architectClaim(t, sup, "LEGION-1", supervise.StateFailed)
 			registerProjectControllerAs(t, pool.Config().ConnString(), "legion", "ses_controller")
 			publisher := &holderPublisher{}

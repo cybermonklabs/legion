@@ -53,7 +53,7 @@ func TestTheHeldNoticeNamesTheFailure(t *testing.T) {
 	pool := isolatedOutboxPool(t)
 	ctx := context.Background()
 	limits := supervise.Limits{LaunchFailures: 2, PromptFailures: 3, PromptRetires: 2}
-	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	sup, _ := newOutboxSupervisor(t, "legion")
 	sup.deps.PluginRelaunchable = true
 	sup.deps.Limits = limits
 	facts := &claimFailures{}

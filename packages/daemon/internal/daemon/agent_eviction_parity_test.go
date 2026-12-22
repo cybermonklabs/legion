@@ -50,7 +50,7 @@ func agentEvictionOutcome(t *testing.T, keep bool, route string) agentEvictionRe
 	if err != nil {
 		t.Fatal(err)
 	}
-	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
+	sup, rt := newOutboxSupervisor(t, "legion")
 	onTheClaimsStore(sup, st, keep)
 	token := mustClaimToken(t, issue, claim.RoleTester)
 	c := supervise.Claim{Token: token, Project: "legion", Tree: issue, Issue: issue, Role: claim.RoleTester,
@@ -133,7 +133,7 @@ func operatorListEvictionOutcome(t *testing.T, keep bool, query string) agentEvi
 	if err != nil {
 		t.Fatal(err)
 	}
-	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	sup, _ := newOutboxSupervisor(t, "legion")
 	onTheClaimsStore(sup, st, keep)
 	token := mustClaimToken(t, issue, claim.RoleTester)
 	c := supervise.Claim{Token: token, Project: "legion", Tree: issue, Issue: issue, Role: claim.RoleTester,
@@ -201,7 +201,7 @@ func retiredWorkerGrantOutcome(t *testing.T, keep bool) (int, string) {
 		t.Fatal(err)
 	}
 	t.Cleanup(st.Close)
-	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	sup, _ := newOutboxSupervisor(t, "legion")
 	onTheClaimsStore(sup, st, keep)
 	token := mustClaimToken(t, "LEGION-209", claim.RoleTester)
 	hash := sha256.Sum256([]byte("old-capability"))
@@ -253,7 +253,7 @@ func retiredRegistrationOutcome(t *testing.T, keep bool, session string) (int, s
 		t.Fatal(err)
 	}
 	t.Cleanup(st.Close)
-	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	sup, _ := newOutboxSupervisor(t, "legion")
 	onTheClaimsStore(sup, st, keep)
 	token := mustClaimToken(t, "LEGION-209", claim.RoleTester)
 	const bootToken = "old-boot-token"
@@ -323,7 +323,7 @@ func retiredTurnOutcome(t *testing.T, keep bool, generation uint64) (int, string
 		t.Fatal(err)
 	}
 	t.Cleanup(st.Close)
-	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	sup, _ := newOutboxSupervisor(t, "legion")
 	onTheClaimsStore(sup, st, keep)
 	token := mustClaimToken(t, "LEGION-209", claim.RoleTester)
 	const bootToken = "old-turn-boot-token"

@@ -98,7 +98,7 @@ func newReadyWorkerRig(t *testing.T) *readyWorkerRig {
 		t.Fatalf("give the running tree its admission slot: %v", err)
 	}
 	token := run.Claim
-	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
+	sup, rt := newOutboxSupervisor(t, "legion")
 	sup.deps.Store = st
 	sup.deps.ClaimActivity = st.ClaimActivity
 	sup.deps.StepStands = (&workflowRuntime{pool: pool, records: records}).stepStands
@@ -519,7 +519,7 @@ func bootAfterCompletedTask(t *testing.T, missing, legacy bool) (*readyWorkerRig
 		t.Fatalf("stored claim = %+v, found %v, err %v; want the suspended tester", saved, found, err)
 	}
 	rig.sup.stop()
-	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	sup, _ := newOutboxSupervisor(t, "legion")
 	sup.deps.Runtime = rig.rt
 	sup.deps.Store = rig.st
 	sup.deps.ClaimActivity = rig.st.ClaimActivity

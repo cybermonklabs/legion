@@ -71,7 +71,7 @@ func newCopyRig(t *testing.T, issue record.Issue, tasks ...string) *copyRig {
 			t.Fatalf("store the plan of %s: %v", issue.Key, err)
 		}
 	}
-	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
+	sup, rt := newOutboxSupervisor(t, "legion")
 	rig.runtime = rt
 	rig.runner = &outbox{log: quietLogger(), pool: rig.pool, dispatchProject: "LEGION", records: rig.records, supervisor: sup,
 		trees: outboxTreeStore(t, rig.pool, issue.Tree), tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(),

@@ -155,7 +155,7 @@ func newBranchAdmission(t *testing.T, answer func() (int, string)) (*branchAdmis
 	t.Helper()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
-	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
+	sup, rt := newOutboxSupervisor(t, "legion")
 	github := newBranchGitHub(t, rt, answer)
 	github.defaultBranch = "release/v7.1"
 	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: servedRepositories{"acme/widgets": "release/v7.1"}, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)

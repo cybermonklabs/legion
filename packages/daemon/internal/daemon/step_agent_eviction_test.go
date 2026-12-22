@@ -40,7 +40,7 @@ func retiredStepAgent(t *testing.T, keep bool) (workflow.StepAgent, *store.Store
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
 	st := openClaimsStore(t, pool)
-	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	sup, _ := newOutboxSupervisor(t, "legion")
 	onTheClaimsStore(sup, st, keep)
 	token := mustClaimToken(t, "LEGION-209", claim.RoleTester)
 	life, err := st.OpenTreeLifecycle(ctx, "legion", "LEGION-209", treelifecycle.AuthorityWorkflow)
@@ -80,7 +80,7 @@ func TestARetiredClaimsStepAgentMatchesBeforeAndAfterEviction(t *testing.T) {
 		t.Fatalf("the retired tester's step agent: held %+v, evicted %+v; want %+v both", held, evicted, want)
 	}
 	// The evicted claim's machine built again from its row, and kept.
-	rebuilt, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	rebuilt, _ := newOutboxSupervisor(t, "legion")
 	onTheClaimsStore(rebuilt, st, true)
 	loadRetiredMachine(t, rebuilt, token)
 	requireRetiredMachines(t, rebuilt, true)
@@ -103,7 +103,7 @@ func TestAFailedReadOfAnEvictedClaimsStepAgentLeavesTheFactUsable(t *testing.T) 
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
 	st := openClaimsStore(t, pool)
-	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	sup, _ := newOutboxSupervisor(t, "legion")
 	onTheClaimsStore(sup, st, false)
 	token := mustClaimToken(t, "LEGION-209", claim.RoleTester)
 	c := supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-209", Issue: "LEGION-209", Role: claim.RoleTester,

@@ -156,7 +156,7 @@ func newCausalRig(t *testing.T, d *mnwDispatch, client *dispatch.HTTPClient, roo
 		t.Fatal(err)
 	}
 	seedSessionClaim(t, r.pool, string(owner), mnwToken, mnwRoot, mnwRoot, "ses-causal-owner")
-	sup, _ := newOutboxSupervisor(t, mnwToken, t.TempDir())
+	sup, _ := newOutboxSupervisor(t, mnwToken)
 	machine, _, err := createPinnedForTest(t, sup, r.ctx, supervise.Claim{Token: owner, Project: mnwToken, Tree: mnwRoot, Issue: mnwRoot,
 		Role: claim.RoleArchitect, State: supervise.StateReady, Session: "ses-causal-owner",
 		CapabilityHash: []byte("causal-owner-capability"), PluginContract: api.DaemonAPIVersion()})

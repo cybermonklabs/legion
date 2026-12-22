@@ -733,7 +733,7 @@ func upgradeOwedStartGivesItsEntry(t *testing.T, st *store.Store, issue record.I
 	if err != nil {
 		t.Fatal(err)
 	}
-	sup := newSupervisor(ctx, st, project, strings.ToUpper(project), t.TempDir(), quietLogger())
+	sup := newSupervisor(ctx, st, project, strings.ToUpper(project), quietLogger())
 	sup.deps = supervise.Deps{
 		Runtime: fake.NewRuntime(), Conns: fake.NewConns(), Store: st, Specs: outboxSpecs{}, Clock: stillClock{}, Log: quietLogger(),
 		Limits:         supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
@@ -791,7 +791,7 @@ func upgradeCompletionAccepted(t *testing.T, st *store.Store, engine *workflow.E
 	if err != nil {
 		t.Fatal(err)
 	}
-	sup, _ := newOutboxSupervisor(t, project, t.TempDir())
+	sup, _ := newOutboxSupervisor(t, project)
 	if _, _, err := createPinnedForTest(t, sup, ctx, c); err != nil {
 		t.Fatalf("supervise the claim the upgrade left on %s: %v", issue.Key, err)
 	}

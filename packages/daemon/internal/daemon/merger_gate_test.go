@@ -35,7 +35,7 @@ func TestTheMergersStartWaitsWhileItsTreesDesignGateIsClosed(t *testing.T) {
 	putOutboxGate(t, pool, records, record.DesignGate{Issue: issue.Key, ArtifactID: "artifact-208", LatestVersion: 4, ApprovedVersion: &approved})
 	putOutboxTold(t, pool, records, issue.Key, map[record.DesignStep]int{record.DesignStepSpec: 3})
 	putOutboxChanges(t, pool, records, record.VersionPair{ArtifactID: "artifact-208", From: 3, To: 4})
-	sup, runtime := newOutboxSupervisor(t, "legion", t.TempDir())
+	sup, runtime := newOutboxSupervisor(t, "legion")
 	// Dispatch shows the approval standing, so the gate holds the start on the record alone
 	// (designGateStandsInDispatch).
 	runner := &outbox{log: quietLogger(), dispatchProject: "LEGION", pool: pool, records: records, supervisor: sup, dispatch: standingDispatch{},
@@ -95,7 +95,7 @@ func TestTheMergersStartRunsOnceItsStepOpensOnABasis(t *testing.T) {
 	putOutboxGate(t, pool, records, closed)
 	putOutboxTold(t, pool, records, issue.Key, map[record.DesignStep]int{record.DesignStepSpec: 3})
 	putOutboxChanges(t, pool, records, record.VersionPair{ArtifactID: "artifact-208", From: 3, To: 4})
-	sup, runtime := newOutboxSupervisor(t, "legion", t.TempDir())
+	sup, runtime := newOutboxSupervisor(t, "legion")
 	runner := &outbox{log: quietLogger(), dispatchProject: "LEGION", pool: pool, records: records, supervisor: sup,
 		trees: outboxTreeStore(t, pool, issue.Tree), tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(),
 		gatedSteps: config.DesignGateRootIssues.Steps(),
@@ -153,7 +153,7 @@ func TestTheMergersStartWaitsWhileItsTreesRegisteredVerificationDocumentIsClosed
 		LatestVersion: 2, ApprovedVersion: new(1)})
 	putOutboxTold(t, pool, records, issue.Key, map[record.DesignStep]int{record.DesignStepSpec: 4, record.DesignStepCriteria: 1})
 	putOutboxChanges(t, pool, records, record.VersionPair{ArtifactID: "artifact-208-verification", From: 1, To: 2})
-	sup, runtime := newOutboxSupervisor(t, "legion", t.TempDir())
+	sup, runtime := newOutboxSupervisor(t, "legion")
 	runner := &outbox{log: quietLogger(), dispatchProject: "LEGION", pool: pool, records: records, supervisor: sup, dispatch: standingDispatch{},
 		trees: outboxTreeStore(t, pool, issue.Tree), tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(),
 		gatedSteps: config.DesignGateRootIssues.Steps(),

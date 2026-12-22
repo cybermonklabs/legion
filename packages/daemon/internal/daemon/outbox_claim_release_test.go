@@ -653,7 +653,7 @@ func testReleaseClaimLane(t *testing.T) {
 	noticeTree(t, pool, record.NewStore(), false)
 	putOutboxIssue(t, pool, record.NewStore(), parkedIssue())
 	seedSessionClaim(t, pool, "architect-claim", "LEGION", claimTree, claimTree, claimTreeSession)
-	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	sup, _ := newOutboxSupervisor(t, "legion")
 	architectClaim(t, sup, claimTree, supervise.StateWorking)
 	clock := microClock()
 	publisher := &holderPublisher{}

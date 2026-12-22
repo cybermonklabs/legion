@@ -24,7 +24,7 @@ func TestAFailedClaimsPodEndReachesTheWorkflowLiveAndAtTheBootReplay(t *testing.
 	t.Parallel()
 	const evicted = "Evicted: The node was low on resource: ephemeral-storage. Container roles was using 48Gi, which exceeds its request of 0."
 	ctx := context.Background()
-	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	sup, _ := newOutboxSupervisor(t, "legion")
 	sup.deps.Limits.LaunchFailures = 1
 	live := &outboxFactHandler{}
 	sup.OnDurableState((&workflowRuntime{pool: isolatedOutboxPool(t), handlers: []intake.Handler{live}, log: quietLogger(), limits: sup.deps.Limits}).claimDurableState)

@@ -285,7 +285,7 @@ type heldTopicsOptions struct {
 func heldTopicsRig(t *testing.T, opts heldTopicsOptions, claims []supervise.Claim, taken ...string) (*supervisor, *outboxPublisher, *outbox) {
 	t.Helper()
 	ctx := context.Background()
-	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	sup, _ := newOutboxSupervisor(t, "legion")
 	sup.deps.RoleHolder = opts.roleHolder
 	claimStore := sup.deps.Store.(*outboxClaimStore)
 	holder := mustClaimToken(t, "LEGION-943", claim.RoleImplementer)

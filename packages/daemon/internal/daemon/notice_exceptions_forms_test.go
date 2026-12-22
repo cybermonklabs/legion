@@ -24,7 +24,7 @@ func TestARoleLaneExceptionInTheNewFormQueuesTheNoticeAgain(t *testing.T) {
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	putOutboxIssue(t, pool, records, record.Issue{Key: "LEGION-1", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-1", Title: "Root", Phase: phase.Implementing, Generation: 1, Status: "in_progress"})
-	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	sup, _ := newOutboxSupervisor(t, "legion")
 	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, project: "legion", now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 	conn := testnats.Connect(t, testnats.URL(t))
 	failed := make(chan error, 1)
@@ -71,7 +71,7 @@ func TestANewFormReportOnAnotherProjectsLaneChangesNothing(t *testing.T) {
 	} {
 		t.Run(topic, func(t *testing.T) {
 			pool := isolatedOutboxPool(t)
-			sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+			sup, _ := newOutboxSupervisor(t, "legion")
 			architectClaimOn(t, sup, "LEGION-1", supervise.StateWorking, "ses_live")
 			runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: record.NewStore(), supervisor: sup, project: "legion", now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 			report := laneReport{"evt-exception", "delivery_failed", topic, "pull-request-missing on LEGION-2", notice, "legion-outbox:7", "ses_live"}
@@ -100,7 +100,7 @@ func TestAReportOnTheLaneOfARoleNamedLikeAnArchitectChangesNothing(t *testing.T)
 	} {
 		t.Run(topic, func(t *testing.T) {
 			pool := isolatedOutboxPool(t)
-			sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+			sup, _ := newOutboxSupervisor(t, "legion")
 			architectClaimOn(t, sup, "LEGION-1", supervise.StateWorking, "ses_live")
 			runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: record.NewStore(), supervisor: sup, project: "legion", now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 			report := laneReport{"evt-exception", "delivery_failed", topic, "pull-request-missing on LEGION-2", notice, "legion-outbox:7", "ses_live"}

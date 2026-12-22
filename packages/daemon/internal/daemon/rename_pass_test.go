@@ -669,7 +669,7 @@ func TestUnderTmuxAnIssueKeepsItsNamesWhileItsWorkspaceIsUnderTheOldName(t *test
 		t.Fatal(err)
 	}
 
-	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
+	sup, rt := newOutboxSupervisor(t, "legion")
 	sup.deps.Store = st
 	var logged syncBuffer
 	w := &workflowRuntime{pool: pool, dispatchProject: "LEGION", stateDir: stateDir, repositories: transferredRepositories(),
@@ -764,7 +764,7 @@ func TestAnIssueCloseEndsItsPodOnlyWhenTheStoreAuthorizedIt(t *testing.T) {
 			const key = "LEGION-208"
 			seedRenameRecords(t, pool, "LEGION", renameSeed{key: key, repo: renameFrom, branch: "legion/" + key, check: true, note: true})
 			rt := &closingRuntime{Runtime: fake.NewRuntime()}
-			sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+			sup, _ := newOutboxSupervisor(t, "legion")
 			sup.deps.Runtime = rt
 			w := &workflowRuntime{pool: pool, dispatchProject: "LEGION", stateDir: t.TempDir(), repositories: transferredRepositories(),
 				log: quietLogger(), launched: map[string]ghbranch.Repository{strings.ToLower(key): {Name: ghrepo.MustParse(renameFrom), DefaultBranch: "main"}}}

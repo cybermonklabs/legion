@@ -131,7 +131,7 @@ func TestAStartOfAnotherStepsRoleFinishesWithoutActing(t *testing.T) {
 			seedStepStartPlan(t, pool, records, tc.at)
 			openTree(t, pool, "LEGION", issue.Tree)
 			holdSlot(t, pool, issue.Key)
-			sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+			sup, _ := newOutboxSupervisor(t, "legion")
 			runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup,
 				tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(), now: time.Now,
 				acts: outboxActs{
@@ -198,7 +198,7 @@ func TestALateStartWhoseStepTheTaskLeftSpawnsNoProcess(t *testing.T) {
 			seedStepStartPlan(t, pool, records, 3)
 			openTree(t, pool, "LEGION", stepStartKey)
 			holdSlot(t, pool, stepStartKey)
-			sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
+			sup, rt := newOutboxSupervisor(t, "legion")
 			sup.deps.StepStands = (&workflowRuntime{pool: pool, records: records}).stepStands
 			token := mustClaimToken(t, stepStartKey, stepStartLinter)
 			conn := fake.NewConn()
@@ -306,7 +306,7 @@ func newPromotionRig(t *testing.T, at phase.Phase) *promotionRig {
 	if at == phase.Step {
 		seedStepStartPlan(t, r.pool, r.records, 2)
 	}
-	r.sup, r.rt = newOutboxSupervisor(t, "legion", t.TempDir())
+	r.sup, r.rt = newOutboxSupervisor(t, "legion")
 	return r
 }
 

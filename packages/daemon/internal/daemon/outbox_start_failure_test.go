@@ -37,7 +37,7 @@ func TestOwedStartFailureIsVisibleDuringItsRealRetry(t *testing.T) {
 	if _, err := st.OpenTreeLifecycle(ctx, "legion", issue.Tree, treelifecycle.AuthorityWorkflow); err != nil {
 		t.Fatal(err)
 	}
-	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
+	sup, rt := newOutboxSupervisor(t, "legion")
 	sup.deps.Store = st
 	sup.deps.RecordStartFailure = func(ctx context.Context, token claim.Token, identity supervise.StartObligation, launch uint64, text string) (bool, error) {
 		var written bool

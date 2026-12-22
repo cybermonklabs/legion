@@ -75,7 +75,7 @@ func (r *acceptanceRig) deliver(at time.Time, publisher outboxNotices) {
 // claim supervised idle in its session.
 func (r *acceptanceRig) runner(clock *heldClock, publisher outboxNotices) *outbox {
 	r.t.Helper()
-	sup, _ := newOutboxSupervisor(r.t, "legion", r.t.TempDir())
+	sup, _ := newOutboxSupervisor(r.t, "legion")
 	if _, _, err := createPinnedForTest(r.t, sup, r.ctx, supervise.Claim{Token: r.token, Project: "legion", Tree: r.issue.Tree, Issue: r.issue.Key,
 		Role: claim.RoleArchitect, Generation: 1, State: supervise.StateIdle, Session: "ses-owner"}); err != nil {
 		r.t.Fatalf("supervise the owner's claim: %v", err)
@@ -414,7 +414,7 @@ func newEndCase(t *testing.T, shape endShape, state supervise.ClaimState, starts
 		}
 		seedAcceptanceRun(t, base.pool, key, "default", run, architect, status, base.at.Add(-time.Hour))
 	}
-	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	sup, _ := newOutboxSupervisor(t, "legion")
 	if state != "" {
 		if _, _, err := createPinnedForTest(t, sup, base.ctx, supervise.Claim{Token: architect, Project: "legion", Tree: root.Key, Issue: key, Role: claim.RoleArchitect,
 			Generation: 1, State: state, Session: "ses-owner"}); err != nil {
@@ -566,7 +566,7 @@ func TestAChildsOwnerStepWaitsForItsOwnArchitect(t *testing.T) {
 			topics, rows, own)
 	}
 
-	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	sup, _ := newOutboxSupervisor(t, "legion")
 	superviseRoot(sup)
 	if _, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: c.architect, Project: "legion", Tree: "LEGION-208", Issue: c.key,
 		Role: claim.RoleArchitect, Generation: 1, State: supervise.StateIdle, Session: "ses-owner"}); err != nil {

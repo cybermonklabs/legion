@@ -77,7 +77,7 @@ func TestAStartRowWhoseClaimTheMachineFindsLeftEndsOnceWithoutARetry(t *testing.
 			putOutboxIssue(t, pool, records, issue)
 			openTree(t, pool, "LEGION", issue.Tree)
 			holdSlot(t, pool, issue.Key)
-			sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
+			sup, rt := newOutboxSupervisor(t, "legion")
 
 			// The judge as the daemon wires it, whose first call commits the issue's move to testing
 			// before it answers: the move lands after the outbox's read and before the machine's own.

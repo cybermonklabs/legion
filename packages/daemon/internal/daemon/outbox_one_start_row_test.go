@@ -105,7 +105,7 @@ func newOneStartRig(t *testing.T) oneStartRig {
 	applyCompletion(t, pool, "plan-complete", intake.HandoffComplete{Generation: 1, Issue: issue.Key,
 		Role: claim.RolePlanner, Claim: planner, HandoffRecord: "plan", HandoffVersion: 1}, engine)
 
-	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
+	sup, rt := newOutboxSupervisor(t, "legion")
 	token, err := claim.NewToken("legion", issue.Key, claim.RoleImplementer)
 	if err != nil {
 		t.Fatalf("claim token: %v", err)

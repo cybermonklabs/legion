@@ -40,7 +40,7 @@ func retiredReportOutcome(t *testing.T, keep bool, route string, body any) retir
 		t.Fatal(err)
 	}
 	t.Cleanup(st.Close)
-	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	sup, _ := newOutboxSupervisor(t, "legion")
 	onTheClaimsStore(sup, st, keep)
 	token := mustClaimToken(t, "LEGION-209", claim.RoleTester)
 	c := supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-209", Issue: "LEGION-209", Role: claim.RoleTester,

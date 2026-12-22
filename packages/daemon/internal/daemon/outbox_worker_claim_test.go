@@ -75,7 +75,7 @@ func TestARowOfATesterStepReachesItsAgent(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("write the phases rows of key a's two steps: %v", err)
 	}
-	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	sup, _ := newOutboxSupervisor(t, "legion")
 	machine, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: keyed, Project: "legion", Tree: issue.Tree, Issue: issue.Key,
 		Role: claim.RoleImplementer, State: supervise.StateQueued, UpdateRound: "r1"})
 	if err != nil {
@@ -183,7 +183,7 @@ func TestASuspendOfALeftTreeStopsTheClaimItReaches(t *testing.T) {
 			}); err != nil {
 				t.Fatalf("name key a's claim on the tester's step: %v", err)
 			}
-			sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+			sup, _ := newOutboxSupervisor(t, "legion")
 			launchedClaimAs(t, sup, oldTree, issue.Key, claim.RoleImplementer, "ses-a", keyed)
 			own := launchedClaimAs(t, sup, oldTree, issue.Key, claim.RoleTester, "ses-tester", mustClaimToken(t, issue.Key, claim.RoleTester)).Claim().Token
 			runner := &outbox{log: quietLogger(), dispatchProject: "LEGION", pool: pool, records: records, supervisor: sup,
@@ -232,7 +232,7 @@ func TestAWholeIssueStopReachesTheClaimsItsRowsNameAndSparesAnExceptedOne(t *tes
 	}); err != nil {
 		t.Fatalf("name key a's claim on the tester's step: %v", err)
 	}
-	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	sup, _ := newOutboxSupervisor(t, "legion")
 	launchedClaimAs(t, sup, issue.Tree, issue.Key, claim.RoleImplementer, "ses-a", excepted)
 	own := launchedClaimAs(t, sup, issue.Tree, issue.Key, claim.RoleTester, "ses-tester", mustClaimToken(t, issue.Key, claim.RoleTester)).Claim().Token
 	other := launchedClaimAs(t, sup, issue.Tree, issue.Key, claim.RoleReviewer, "ses-b", mustClaimToken(t, issue.Key, claim.RoleReviewer)).Claim().Token

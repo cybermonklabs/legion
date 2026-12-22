@@ -165,7 +165,7 @@ func newCloseWaitRig(t *testing.T, checkRole claim.Role) *closeWaitRig {
 	putOutboxIssue(t, r.pool, r.records, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 		Project: "LEGION", Tree: root, Title: "Root", Phase: phase.Implementing, Generation: 1, Status: "in_progress"})
 	putOutboxIssue(t, r.pool, r.records, closeWaitChild(phase.Verifying, "testing"))
-	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
+	sup, rt := newOutboxSupervisor(t, "legion")
 	token := mustClaimToken(t, root, claim.RoleArchitect)
 	locator, err := rt.Spawn(ctx, runtime.SpawnSpec{Claim: token, Role: claim.RoleArchitect})
 	if err != nil {

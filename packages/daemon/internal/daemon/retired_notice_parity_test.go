@@ -40,7 +40,7 @@ func retiredNoticeOutcome(t *testing.T, keep bool) retiredNoticeResult {
 		t.Fatal(err)
 	}
 	t.Cleanup(st.Close)
-	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	sup, _ := newOutboxSupervisor(t, "legion")
 	onTheClaimsStore(sup, st, keep)
 	token := mustClaimToken(t, "LEGION-1", claim.RoleArchitect)
 	if err := st.PutClaim(ctx, supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-1", Issue: "LEGION-1", Role: claim.RoleArchitect, State: supervise.StateRetired, Session: "ses_arch"}); err != nil {
@@ -96,7 +96,7 @@ func retiredUpdateAskOutcome(t *testing.T, keep bool) (string, int) {
 		t.Fatal(err)
 	}
 	t.Cleanup(st.Close)
-	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	sup, _ := newOutboxSupervisor(t, "legion")
 	onTheClaimsStore(sup, st, keep)
 	token := mustClaimToken(t, "LEGION-209", claim.RoleTester)
 	c := supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-209", Issue: "LEGION-209", Role: claim.RoleTester,
@@ -280,7 +280,7 @@ func retiredNumberedConflictRole(t *testing.T, keep bool) string {
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
 	st := openClaimsStore(t, pool)
-	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	sup, _ := newOutboxSupervisor(t, "legion")
 	onTheClaimsStore(sup, st, keep)
 	token := agentClaimToken(t, "LEGION-208", "reviewer-2")
 	if err := st.PutClaim(ctx, supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208",

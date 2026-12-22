@@ -48,7 +48,7 @@ func TestARetryHeldForItsRoleIsAWait(t *testing.T) {
 	// recorded first, and whose listener answers every role lookup with lookup.
 	shared := func(t *testing.T, lookup func(context.Context, string) (string, string, error)) *supervisor {
 		t.Helper()
-		sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+		sup, _ := newOutboxSupervisor(t, "legion")
 		if _, err := sup.deps.Store.(*outboxClaimStore).HoldSessions(context.Background(), "legion",
 			mustClaimToken(t, "LEGION-943", claim.RoleImplementer), supervise.RecordedHolds(taken, "")); err != nil {
 			t.Fatalf("hold %s for the claim that recorded it first: %v", taken, err)
@@ -272,7 +272,7 @@ func TestTheControllerKeeperAsksForANewSessionOnlyForASessionHeldElsewhere(t *te
 	// look and its first retry, an hour later: the supervisor, its runtime, and that retry's answer.
 	retried := func(t *testing.T, file string) (*supervisor, *fake.Runtime, error) {
 		t.Helper()
-		sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
+		sup, rt := newOutboxSupervisor(t, "legion")
 		if _, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: token, Project: "legion", Role: claim.RoleController,
 			Generation: 1, State: supervise.StateFailed, Session: recorded, SessionFile: file}); err != nil {
 			t.Fatalf("create the failed controller: %v", err)

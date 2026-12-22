@@ -198,7 +198,7 @@ func TestARefusedClaimWriteIsToldOnce(t *testing.T) {
 			toldAgain(t, pool, refusalWorkflow(pool, log), refusal)
 			wantRows("after the same refusal told by a new runtime over the same records")
 
-			sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+			sup, _ := newOutboxSupervisor(t, "legion")
 			architectClaim(t, sup, "LEGION-1", supervise.StateWorking)
 			if tc.issue != "LEGION-1" {
 				architectClaim(t, sup, tc.issue, supervise.StateWorking)

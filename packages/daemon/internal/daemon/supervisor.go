@@ -40,7 +40,6 @@ type supervisor struct {
 	store           *store.Store
 	project         string
 	dispatchProject string
-	stateDir        string
 	log             *slog.Logger
 	// restored closes once every stored claim has its machine and the boot has replayed their
 	// terminal facts: a hello waits for it, so a shim reconnecting across a restart is admitted by a
@@ -120,9 +119,9 @@ type member struct {
 	pins    int // protected by supervisor.mu
 }
 
-func newSupervisor(ctx context.Context, st *store.Store, project, dispatchProject, stateDir string, log *slog.Logger) *supervisor {
+func newSupervisor(ctx context.Context, st *store.Store, project, dispatchProject string, log *slog.Logger) *supervisor {
 	return &supervisor{
-		ctx: ctx, store: st, project: project, dispatchProject: dispatchProject, stateDir: stateDir, log: log,
+		ctx: ctx, store: st, project: project, dispatchProject: dispatchProject, log: log,
 		restored:  make(chan struct{}),
 		claimCall: plan{}.claimCall,
 	}

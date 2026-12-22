@@ -59,7 +59,7 @@ func TestASubArchitectsCatchUpGoesToItAlone(t *testing.T) {
 		pool := isolatedOutboxPool(t)
 		records := record.NewStore()
 		noticeTree(t, pool, records, false)
-		sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+		sup, _ := newOutboxSupervisor(t, "legion")
 		architectClaim(t, sup, "LEGION-1", supervise.StateWorking)
 		subArchitectOn(t, sup, supervise.StateReady, 1, "")
 		enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-2", subArchitectCatchUp(1, 1), time.Now()))
@@ -102,7 +102,7 @@ func TestASubArchitectsCatchUpGoesToItAlone(t *testing.T) {
 				pool := isolatedOutboxPool(t)
 				records := record.NewStore()
 				noticeTree(t, pool, records, false)
-				sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+				sup, _ := newOutboxSupervisor(t, "legion")
 				architectClaim(t, sup, "LEGION-1", supervise.StateWorking)
 				subArchitectOn(t, sup, tc.state, 1, tc.by)
 				enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-2", subArchitectCatchUp(1, 1), time.Now()))
@@ -153,7 +153,7 @@ func TestASubArchitectsCatchUpGoesToItAlone(t *testing.T) {
 				root := "LEGION-1"
 				putOutboxIssue(t, pool, records, record.Issue{Key: "LEGION-2", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: root,
 					Parent: &root, Title: "Child", Phase: phase.Done, Generation: 1, Status: tc.status})
-				sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+				sup, _ := newOutboxSupervisor(t, "legion")
 				architectClaim(t, sup, "LEGION-1", supervise.StateWorking)
 				subArchitectOn(t, sup, tc.state, 1, tc.by)
 				enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-2", subArchitectCatchUp(1, 1), time.Now()))
@@ -208,7 +208,7 @@ func TestASubArchitectsCatchUpGoesToItAlone(t *testing.T) {
 				root := "LEGION-1"
 				putOutboxIssue(t, pool, records, record.Issue{Key: "LEGION-2", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: root,
 					Parent: &root, Title: "Child", Phase: phase.Planning, Generation: tc.childGeneration, Status: "in_progress"})
-				sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+				sup, _ := newOutboxSupervisor(t, "legion")
 				architectClaim(t, sup, "LEGION-1", supervise.StateWorking)
 				subArchitectOn(t, sup, supervise.StateReady, tc.launch, "")
 				enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-2", subArchitectCatchUp(tc.catchUpGeneration, tc.catchUpLaunch), time.Now()))

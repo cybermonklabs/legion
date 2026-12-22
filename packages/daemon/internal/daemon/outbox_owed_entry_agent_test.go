@@ -147,7 +147,7 @@ func TestAnOwedEntryStartCarriesItsStepsAgentToTheClaim(t *testing.T) {
 				}
 
 				// A claim the daemon suspended, recording held as the agent of its session ses-held.
-				sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
+				sup, rt := newOutboxSupervisor(t, "legion")
 				machine, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: token, Project: "legion", Tree: key, Issue: key,
 					Role: role, State: supervise.StateQueued})
 				if err != nil {

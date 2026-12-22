@@ -40,7 +40,7 @@ func TestABootStartsNoProcessForAParkedStartOfWorkItsIssueLeft(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
+			sup, rt := newOutboxSupervisor(t, "legion")
 			var mu sync.Mutex
 			var judged []supervise.Delivery
 			sup.deps.StepStands = func(_ context.Context, _ supervise.Claim, d supervise.Delivery) (bool, error) {

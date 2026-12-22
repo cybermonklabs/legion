@@ -43,7 +43,7 @@ func TestAHeldTaskOfAPlanOfTwoIsSentTheTextOfThePlanTaskItsStartNamed(t *testing
 	putOutboxIssue(t, pool, records, issue)
 	openTree(t, pool, "LEGION", issue.Tree)
 	holdSlot(t, pool, issue.Key)
-	sup, runtime := newOutboxSupervisor(t, "legion", t.TempDir())
+	sup, runtime := newOutboxSupervisor(t, "legion")
 	token := mustClaimToken(t, issue.Key, claim.RoleImplementer)
 	clock := time.Now()
 

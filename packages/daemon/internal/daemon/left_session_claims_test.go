@@ -390,7 +390,7 @@ func newLeftRig(t *testing.T) *leftRig {
 	st := outboxTreeStore(t, pool, leftRoot)
 	st.PublishRoleHolders(nil)
 	st.ReleaseLeftSessionClaims(func(string) {})
-	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
+	sup, rt := newOutboxSupervisor(t, "legion")
 	specs := &leftSpecs{claude: map[claim.Token]bool{}, rebuilt: map[claim.Token]bool{}}
 	sup.store = st
 	sup.deps.Store = keptClaimStore{Store: st}

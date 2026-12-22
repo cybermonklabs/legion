@@ -71,7 +71,7 @@ func startTaskBranchInPodMadeAt(t *testing.T, made sandbox.PodContract, waits bo
 	records := record.NewStore()
 	issue := taskBranchIssue
 	putOutboxIssue(t, pool, records, issue)
-	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
+	sup, rt := newOutboxSupervisor(t, "legion")
 	sup.deps.Identity = func(_ context.Context, role claim.Role, _ string) (runtime.GitIdentity, error) {
 		return runtime.GitIdentity{Name: "legion-" + string(role) + "[bot]", Email: string(role) + "@example.invalid"}, nil
 	}

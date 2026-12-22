@@ -319,7 +319,7 @@ func TestAReportOfAPublishMadeBeforeARestartIsHeldAgain(t *testing.T) {
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	noticeTree(t, pool, records, false)
-	before, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	before, _ := newOutboxSupervisor(t, "legion")
 	architectClaimOn(t, before, "LEGION-1", supervise.StateWorking, "ses_live")
 	publisher := &holderPublisher{}
 	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, notices: publisher, supervisor: before, project: "legion", now: time.Now}
@@ -336,7 +336,7 @@ func TestAReportOfAPublishMadeBeforeARestartIsHeldAgain(t *testing.T) {
 		t.Fatalf("published %+v, want the one notice", delivered)
 	}
 
-	after, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	after, _ := newOutboxSupervisor(t, "legion")
 	architectClaimOn(t, after, "LEGION-1", supervise.StateWorking, "ses_live")
 	restarted := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, notices: publisher, supervisor: after, project: "legion", now: time.Now}
 	sent := delivered[0]
@@ -428,7 +428,7 @@ func TestAReportOfARetryIsHeldAgainPastItsFirstAttemptsRetention(t *testing.T) {
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	noticeTree(t, pool, records, false)
-	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	sup, _ := newOutboxSupervisor(t, "legion")
 	architectClaimOn(t, sup, "LEGION-1", supervise.StateWorking, "ses_live")
 	publisher := &holderPublisher{}
 	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, notices: publisher, supervisor: sup, project: "legion", now: time.Now}

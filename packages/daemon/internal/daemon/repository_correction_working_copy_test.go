@@ -84,7 +84,7 @@ func newWorkingCopyRig(t *testing.T, runtimeName string) *workingCopyRig {
 	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(),
 		WorkspaceDir: engineWorkspaceDir(config.Config{Runtime: config.Runtime{Name: runtimeName}, StateDir: stateDir})}, quietLogger(), workflowtest.Core)
 	w := &workflowRuntime{pool: pool, records: records, engine: engine}
-	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
+	sup, rt := newOutboxSupervisor(t, "legion")
 	sup.deps.WorkingCopy = w.workingCopy
 	sup.deps.Specs = recordSpecs{read: w.recordedIssue}
 	token := mustClaimToken(t, issue.Key, claim.RoleImplementer)

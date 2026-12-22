@@ -133,7 +133,7 @@ func TestPhaseHoldsDropsATaskOfAJoinsStepThatReported(t *testing.T) {
 	// Exercise the complete outbox-to-supervisor path as well: reported work is not delivered,
 	// but a subsequent work-free start can bring the same claim back.
 	openTree(t, pool, "LEGION", key)
-	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
+	sup, rt := newOutboxSupervisor(t, "legion")
 	sup.deps.StepStands = holds
 	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records,
 		supervisor: sup, tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(),

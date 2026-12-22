@@ -314,7 +314,7 @@ func newHeldTaskRig(t *testing.T, options ...heldTaskOption) *heldTaskRig {
 	records := record.NewStore()
 	engine := workflow.New(records, workflow.Config{Project: heldTaskProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
 	trees := outboxTreeStore(t, pool, heldTaskRoot)
-	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	sup, _ := newOutboxSupervisor(t, "legion")
 	sup.deps.Store = keptClaimStore{Store: trees}
 	answers := &workflowRuntime{pool: pool, records: records, engine: engine}
 	sup.deps.RootHears = answers.rootHears
@@ -555,7 +555,7 @@ func (r *heldTaskRig) restoredPending() *supervise.Delivery {
 	if err != nil {
 		r.t.Fatalf("read the stored claims: %v", err)
 	}
-	sup, _ := newOutboxSupervisor(r.t, "legion", r.t.TempDir())
+	sup, _ := newOutboxSupervisor(r.t, "legion")
 	sup.deps = r.sup.deps
 	if _, err := sup.restore(r.ctx, stored); err != nil {
 		r.t.Fatalf("restore the stored claims: %v", err)

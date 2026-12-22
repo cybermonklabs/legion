@@ -108,7 +108,7 @@ func sentToTheReviewer(t *testing.T, payload string) (string, supervise.Delivery
 	}); err != nil {
 		t.Fatalf("queue the reviewer's start: %v", err)
 	}
-	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	sup, _ := newOutboxSupervisor(t, "legion")
 	token, err := claim.NewToken("legion", issue.Key, claim.RoleReviewer)
 	if err != nil {
 		t.Fatalf("reviewer claim token: %v", err)

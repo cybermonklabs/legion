@@ -105,7 +105,7 @@ func newChildArchitectRig(t *testing.T) *childArchitectRig {
 	admission := admit.New(records, engine, 3, "LEGION", quietLogger())
 	handlers := []intake.Handler{blockers.NewMirror(records, "LEGION"), engine, admission}
 	answers.engine, answers.handlers = engine, handlers
-	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
+	sup, rt := newOutboxSupervisor(t, "legion")
 	// The supervisor reads the claims store as the daemon's does, so a retired claim it evicts is
 	// built again from its row when a start names it (Supervisor.MachineOf).
 	sup.store, sup.deps.Store = st, st

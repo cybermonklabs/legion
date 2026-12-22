@@ -46,7 +46,7 @@ func keptController(t *testing.T, c supervise.Claim) (*controllerKeeper, *superv
 // keptControllerAged is keptController with the machines' session age maxAge, 0 for the rule off.
 func keptControllerAged(t *testing.T, c supervise.Claim, maxAge time.Duration) (*controllerKeeper, *supervisor, *fake.Runtime, *syncBuffer) {
 	t.Helper()
-	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
+	sup, rt := newOutboxSupervisor(t, "legion")
 	logs := &syncBuffer{}
 	log := slog.New(slog.NewJSONHandler(logs, nil))
 	sup.deps.Log = log

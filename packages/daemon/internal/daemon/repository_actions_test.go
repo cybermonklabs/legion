@@ -86,7 +86,7 @@ func TestEachIssuesActionsActOnTheRepositoryItsRecordNames(t *testing.T) {
 		Phase: phase.Done, Generation: 1, Status: "done", Rank: "V", LingerUntil: &until}
 	putOutboxIssue(t, pool, records, widgets)
 	putOutboxIssue(t, pool, records, tools)
-	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	sup, _ := newOutboxSupervisor(t, "legion")
 	stateDir := t.TempDir()
 	var provisioned []string
 	var removed []string

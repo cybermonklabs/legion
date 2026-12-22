@@ -1627,7 +1627,7 @@ func TestTheOwnersPromptListsLegionsBuiltinRoles(t *testing.T) {
 func TestAnAgentsRequestWaitsForTheAnswerItsClaimsMachineHasNotHandled(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	sup, _ := newOutboxSupervisor(t, "legion")
 	held := &heldStepStore{outboxClaimStore: sup.deps.Store.(*outboxClaimStore), entered: make(chan struct{}), release: make(chan struct{})}
 	sup.deps.Store = held
 	t.Cleanup(held.open)

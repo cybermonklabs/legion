@@ -31,7 +31,7 @@ func TestTheOldTreeAndTheWorkspaceTakeTheClaimOfARoleOfThePlan(t *testing.T) {
 			Parent: &parent, Title: "child", Phase: phase.Step, Generation: 2, Status: "in_progress"}
 		seedCheckerStep(t, pool, records, child.Key, child.Generation)
 		putOutboxIssue(t, pool, records, child)
-		sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+		sup, _ := newOutboxSupervisor(t, "legion")
 		checker := mustClaimToken(t, child.Key, "checker")
 		if _, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: checker, Project: "legion", Tree: parent, Issue: child.Key, Role: "checker", Generation: 2,
 			State: supervise.StateWorking, Session: "ses_checker", SessionFile: "/sessions/checker.jsonl",
@@ -54,7 +54,7 @@ func TestTheOldTreeAndTheWorkspaceTakeTheClaimOfARoleOfThePlan(t *testing.T) {
 		issue := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-208",
 			Title: "Workflow", Phase: phase.Done, Generation: 2, Status: "done", LingerUntil: &until}
 		putOutboxIssue(t, pool, records, issue)
-		sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+		sup, _ := newOutboxSupervisor(t, "legion")
 		checker := mustClaimToken(t, issue.Key, "checker")
 		if _, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: checker, Project: "legion", Tree: issue.Tree, Issue: issue.Key, Role: "checker",
 			Generation: 2, State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByDaemon}); err != nil {

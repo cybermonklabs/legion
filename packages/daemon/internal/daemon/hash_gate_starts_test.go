@@ -126,7 +126,7 @@ func newStartsRig(t *testing.T, steps []record.DesignStep, gate *record.DesignGa
 	t.Helper()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
-	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
+	sup, rt := newOutboxSupervisor(t, "legion")
 	r := &startsRig{t: t, ctx: context.Background(), pool: pool, records: records, client: &startsDispatch{}, sup: sup, rt: rt,
 		trees: outboxTreeStore(t, pool, startsRoot), logs: &syncBuffer{}, clock: time.Now().UTC()}
 	r.client.answers(startsStanding())

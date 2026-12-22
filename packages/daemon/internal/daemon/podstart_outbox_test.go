@@ -199,7 +199,7 @@ func newPodStopRig(t *testing.T, issue record.Issue, tree bool) *podStopRig {
 	records := record.NewStore()
 	putOutboxIssue(t, pool, records, issue)
 	holdSlot(t, pool, issue.Key)
-	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
+	sup, rt := newOutboxSupervisor(t, "legion")
 	logs := podGated(sup)
 	var roots []string
 	if tree {

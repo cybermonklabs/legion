@@ -60,7 +60,7 @@ func TestAStartWrittenOverAnOwedRowStillReachesTheWorker(t *testing.T) {
 	putOutboxIssue(t, pool, records, issue)
 	openTree(t, pool, "LEGION", issue.Tree)
 	holdSlot(t, pool, issue.Key)
-	sup, runtime := newOutboxSupervisor(t, "legion", t.TempDir())
+	sup, runtime := newOutboxSupervisor(t, "legion")
 	token, err := claim.NewToken("legion", issue.Key, claim.RoleImplementer)
 	if err != nil {
 		t.Fatalf("claim token: %v", err)

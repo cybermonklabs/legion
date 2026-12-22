@@ -29,7 +29,7 @@ func TestARetryOfAFailedClaimHoldingOnlyANewsTaskStillDeliversItsPhaseTask(t *te
 	issue := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION",
 		Tree: "LEGION-208", Title: "Workflow", Phase: phase.Implementing, Generation: 2, Status: "in_progress"}
 	putOutboxIssue(t, pool, records, issue)
-	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
+	sup, rt := newOutboxSupervisor(t, "legion")
 	kept := supervise.Delivery{ID: "outbox:41", Task: "The approved design of LEGION-208 changed.", Phase: phase.Implementing,
 		Generation: issue.Generation, QueuedAt: time.Now(), News: []byte(`{"task":""}`), NewsOnly: true}
 	machine := heldImplementer(t, sup, issue, kept)

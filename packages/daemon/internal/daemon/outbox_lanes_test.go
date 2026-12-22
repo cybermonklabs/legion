@@ -479,7 +479,7 @@ func startLaneTree(t *testing.T, log *slog.Logger) *laneTree {
 	tree := &laneTree{pool: isolatedOutboxPool(t), clock: microClock()}
 	tree.root = record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-208", Title: "Workflow", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U"}
 	putOutboxIssue(t, tree.pool, record.NewStore(), tree.root)
-	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
+	sup, rt := newOutboxSupervisor(t, "legion")
 	tree.rt = rt
 	tree.spawn = &gatedSpawn{Runtime: rt, gate: newGate()}
 	sup.deps.Runtime = tree.spawn
@@ -793,7 +793,7 @@ func TestAReleasedNoticeRunsOnItsLaneWhenTheReleaseCommits(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	noticeTree(t, pool, record.NewStore(), false)
-	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	sup, _ := newOutboxSupervisor(t, "legion")
 	architect := architectClaim(t, sup, "LEGION-1", supervise.StateWorking)
 	clock := microClock()
 	publisher := &holderPublisher{}
@@ -1067,7 +1067,7 @@ func TestANewerNoticeOnAnotherLaneWaitsBehindTheOlderAndFollowsItAfterOneBackoff
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	noticeTree(t, pool, record.NewStore(), false)
-	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	sup, _ := newOutboxSupervisor(t, "legion")
 	architectClaim(t, sup, "LEGION-1", supervise.StateWorking)
 	clock := microClock()
 	publisher := &gatedPublisher{holderPublisher: &holderPublisher{}, gate: newGate()}

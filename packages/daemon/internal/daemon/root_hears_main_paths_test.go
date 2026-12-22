@@ -118,7 +118,7 @@ func newMainPathRig(t *testing.T, wired bool) *mainPathRig {
 	records := record.NewStore()
 	engine := workflow.New(records, workflow.Config{Project: mainPathProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
 	admission := admit.New(records, engine, 1, mainPathProject, quietLogger())
-	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	sup, _ := newOutboxSupervisor(t, "legion")
 	// The hold of what a root architect's task names is the claim store's own write
 	// (20261101163106_parked_decisions), so this rig runs through the daemon's own claim store: a task held
 	// on the claim holds those rows, and the next start of the root names none of them again.

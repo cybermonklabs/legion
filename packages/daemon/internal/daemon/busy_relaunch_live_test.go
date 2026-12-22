@@ -62,6 +62,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"maps"
 	"net/http"
@@ -126,16 +127,17 @@ const relaunchFirstPromptWithin = 90 * time.Second
 // (pi-legion/extensions/legion.ts, SESSION_ACTIVITY_PERIOD_MS).
 const relaunchReportWithin = time.Minute
 
-// deepWorkerSystemLine is the first line of prose of packages/pi-legion/agents/deep-worker.md's
-// body, below its frontmatter and past its headings, which Oh My Pi puts in the system prompt of a
-// `task` subagent of that agent, and nowhere else: it is how the stand-in tells the subagent's own
-// request from a turn of the role's, as the plugins' own pin tests do (firstNonHeadingLine,
-// packages/pi-shared/test/omp-harness.test.ts). A heading is no mark: every role's composed prompt
-// holds `## Principles` too. It is read from the file the pane loads, so this proof holds no word
-// of the definition.
+// deepWorkerSystemLine is the first line of packages/pi-legion/agents/deep-worker.md's body, below
+// its frontmatter, that is no heading and that no other agent definition and no role prompt holds.
+// Oh My Pi puts it in the system prompt of a `task` subagent of that agent, and nowhere else: it is
+// how the stand-in tells the subagent's own request from a turn of the role's, as the plugins' own
+// pin tests do (isRequestOf, packages/pi-shared/test/omp-harness.ts). A line a role's composed
+// prompt shares, such as the heading `## Principles`, would mark every turn as the subagent's. It is
+// read from the files the pane loads, so this proof holds no word of the definition.
 func deepWorkerSystemLine(t *testing.T, root string) string {
 	t.Helper()
-	file := filepath.Join(root, "packages", "pi-legion", "agents", "deep-worker.md")
+	agents := filepath.Join(root, "packages", "pi-legion", "agents")
+	file := filepath.Join(agents, "deep-worker.md")
 	data, err := os.ReadFile(file)
 	if err != nil {
 		t.Fatalf("read %s: %v", file, err)
@@ -145,12 +147,27 @@ func deepWorkerSystemLine(t *testing.T, root string) string {
 	if !ok || !strings.HasPrefix(text, "---\n") {
 		t.Fatalf("%s has no frontmatter", file)
 	}
+	var others []string
+	for _, dir := range []string{agents, filepath.Join(root, "packages", "daemon", "internal", "prompts", "roles")} {
+		err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+			if err != nil || d.IsDir() || path == file || filepath.Ext(path) != ".md" {
+				return err
+			}
+			other, err := os.ReadFile(path)
+			others = append(others, string(other))
+			return err
+		})
+		if err != nil {
+			t.Fatalf("read the definitions under %s: %v", dir, err)
+		}
+	}
 	for _, line := range strings.Split(body, "\n") {
-		if line = strings.TrimSpace(line); line != "" && !strings.HasPrefix(line, "#") {
+		if line = strings.TrimSpace(line); line != "" && !strings.HasPrefix(line, "#") &&
+			!slices.ContainsFunc(others, func(other string) bool { return strings.Contains(other, line) }) {
 			return line
 		}
 	}
-	t.Fatalf("%s has no line of prose below its frontmatter", file)
+	t.Fatalf("%s has no body line that is not a heading and that no other agent definition or role prompt holds", file)
 	return ""
 }
 

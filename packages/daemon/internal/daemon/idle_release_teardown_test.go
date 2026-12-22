@@ -818,7 +818,7 @@ func (r *idleRig) implementerWake(t *testing.T, at time.Time) (newest int64, clo
 func (r *idleRig) restarted(t *testing.T) *outbox {
 	t.Helper()
 	ctx := context.Background()
-	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	sup, _ := newOutboxSupervisor(t, "legion")
 	sup.deps.Runtime, sup.deps.Store, sup.deps.PluginContract = r.rt, r.st, api.DaemonAPIVersion()
 	sup.store = r.st
 	claims, err := snapshotClaims(ctx, r.st, "legion")

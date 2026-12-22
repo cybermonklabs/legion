@@ -127,7 +127,7 @@ func TestTheStartOfALookOfTheFirstCheckActsWhileASecondIsOpen(t *testing.T) {
 	first := openCheck(root, "first")
 	first.Generation = root.Generation
 	second := twoOpenChecks(t, pool, records, root, first)
-	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
+	sup, rt := newOutboxSupervisor(t, "legion")
 	machine, _ := suspendedImplementer(t, sup, root, supervise.SuspendedByDaemon)
 	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(),
 		handlers: []intake.Handler{&outboxFactHandler{}}, log: quietLogger(), now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
@@ -227,7 +227,7 @@ func TestACheckStartResumesTheSuspendedImplementerUnderALingeringRoot(t *testing
 	root := checkRoot()
 	putOutboxIssue(t, pool, records, root)
 	putProductionCheck(t, pool, records, openCheck(root, "a1b2c3d4"))
-	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
+	sup, rt := newOutboxSupervisor(t, "legion")
 	machine, _ := suspendedImplementer(t, sup, root, supervise.SuspendedByDaemon)
 	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(), log: quietLogger(), now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 
@@ -289,7 +289,7 @@ func TestACheckStartWhoseLookIDIsNotTheStoredOneFinishesWithoutActing(t *testing
 			putOutboxIssue(t, pool, records, root)
 			check := tc.check(openCheck(root, "a1b2c3d4"))
 			putProductionCheck(t, pool, records, check)
-			sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
+			sup, rt := newOutboxSupervisor(t, "legion")
 			machine, _ := suspendedImplementer(t, sup, root, supervise.SuspendedByDaemon)
 			var logged testlog.Buffer
 			runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(),
@@ -346,7 +346,7 @@ func TestACheckStartFinishesWithoutActingWhenItsLookIsNotOpen(t *testing.T) {
 			root := checkRoot()
 			putOutboxIssue(t, pool, records, root)
 			putProductionCheck(t, pool, records, tc.check(openCheck(root, "a1b2c3d4")))
-			sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
+			sup, rt := newOutboxSupervisor(t, "legion")
 			machine, _ := suspendedImplementer(t, sup, root, supervise.SuspendedByDaemon)
 			runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(), log: quietLogger(), now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 
@@ -372,7 +372,7 @@ func TestACheckStartOfAnIssueRunningAgainFinishesWithoutActing(t *testing.T) {
 	root.Phase, root.Status, root.LingerUntil = phase.Admitted, "todo", nil
 	putOutboxIssue(t, pool, records, root)
 	putProductionCheck(t, pool, records, openCheck(root, "a1b2c3d4"))
-	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
+	sup, rt := newOutboxSupervisor(t, "legion")
 	machine, _ := suspendedImplementer(t, sup, root, supervise.SuspendedByDaemon)
 	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(), log: quietLogger(), now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 
@@ -401,7 +401,7 @@ func TestACheckStartOfAnIssueWaitingInVerifyingRunsItsLook(t *testing.T) {
 	root.Phase, root.Status, root.LingerUntil = phase.Verifying, workflow.PhaseStatus(phase.Verifying), nil
 	putOutboxIssue(t, pool, records, root)
 	putProductionCheck(t, pool, records, openCheck(root, "a1b2c3d4"))
-	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
+	sup, rt := newOutboxSupervisor(t, "legion")
 	machine, _ := suspendedImplementer(t, sup, root, supervise.SuspendedByDaemon)
 	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(), log: quietLogger(), now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 
@@ -440,7 +440,7 @@ func TestACheckStartOnAHeldImplementerEndsTheLook(t *testing.T) {
 			putOutboxIssue(t, pool, records, root)
 			check := openCheck(root, "a1b2c3d4")
 			putProductionCheck(t, pool, records, check)
-			sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
+			sup, rt := newOutboxSupervisor(t, "legion")
 			machine, _ := suspendedImplementer(t, sup, root, tc.by)
 			facts := &outboxFactHandler{}
 			runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(),
@@ -636,7 +636,7 @@ func TestAReissuedLookStartWaitsOutAnOperatorHold(t *testing.T) {
 			root := checkRoot()
 			putOutboxIssue(t, pool, records, root)
 			putProductionCheck(t, pool, records, olderDaemonsCheck(root))
-			sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
+			sup, rt := newOutboxSupervisor(t, "legion")
 			machine, token := suspendedImplementer(t, sup, root, by)
 			facts := &outboxFactHandler{}
 			clock := time.Now()
@@ -704,7 +704,7 @@ func TestAnOlderDaemonsLookStartFinishesWithoutActingInEitherOrder(t *testing.T)
 			root := checkRoot()
 			putOutboxIssue(t, pool, records, root)
 			putProductionCheck(t, pool, records, olderDaemonsCheck(root))
-			sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
+			sup, rt := newOutboxSupervisor(t, "legion")
 			machine, token := suspendedImplementer(t, sup, root, supervise.SuspendedByDaemon)
 			booted := time.Now().UTC().Truncate(time.Microsecond)
 			older := mustOutboxRow(t, root.Key, record.SuperviseRequest{Op: "start", Tree: root.Tree, Role: claim.RoleImplementer, Generation: root.Generation,
@@ -755,7 +755,7 @@ func TestTheBootsNewTaskOfALookOfAnIssueThatRunsAgainFinishesAtItsFence(t *testi
 	check := olderDaemonsCheck(root)
 	check.OpenedGeneration = 1
 	putProductionCheck(t, pool, records, check)
-	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
+	sup, rt := newOutboxSupervisor(t, "legion")
 	machine, token := suspendedImplementer(t, sup, root, supervise.SuspendedByDaemon)
 	var logged testlog.Buffer
 	clock := time.Now()
@@ -793,7 +793,7 @@ func TestACheckStartOfAReplacedCheckFinishesWithoutActing(t *testing.T) {
 	putProductionCheck(t, pool, records, second)
 	first := openCheck(root, "a1b2c3d4")
 	first.OpenedAt = second.OpenedAt.Add(-24 * time.Hour)
-	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
+	sup, rt := newOutboxSupervisor(t, "legion")
 	machine, _ := suspendedImplementer(t, sup, root, supervise.SuspendedByDaemon)
 	facts := &outboxFactHandler{}
 	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(),
@@ -1394,7 +1394,7 @@ func newLookRetirement(t *testing.T) *lookRetirement {
 	check := openCheck(root, "a1b2c3d4")
 	check.Role = claim.RoleTester
 	putProductionCheck(t, pool, records, check)
-	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
+	sup, rt := newOutboxSupervisor(t, "legion")
 	answers := &workflowRuntime{pool: pool, records: records}
 	sup.deps.LookHolds, sup.deps.StepStands = answers.lookHolds, answers.stepStands
 	logged := &testlog.Buffer{}

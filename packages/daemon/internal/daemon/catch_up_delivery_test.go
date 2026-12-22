@@ -39,7 +39,7 @@ func newCatchUpDelivery(t *testing.T) *catchUpDelivery {
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	noticeTree(t, pool, records, false)
-	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	sup, _ := newOutboxSupervisor(t, "legion")
 	architectClaim(t, sup, "LEGION-1", supervise.StateWorking)
 	now := time.Now()
 	publisher := &hookPublisher{}

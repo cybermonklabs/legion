@@ -117,7 +117,7 @@ func (r *pauseRig) pauseLegion() store.Pause {
 // is decided against the pause that stands when the machine decides it.
 func (r *pauseRig) supervisor() (*supervisor, *fake.Runtime) {
 	r.t.Helper()
-	sup, rt := newOutboxSupervisor(r.t, "legion", r.t.TempDir())
+	sup, rt := newOutboxSupervisor(r.t, "legion")
 	sup.deps.Paused = r.pauses.service.Paused
 	return sup, rt
 }

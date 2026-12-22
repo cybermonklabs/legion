@@ -46,7 +46,7 @@ func (s fixedClaimStore) ClaimByBootTokenHash(context.Context, []byte) (supervis
 // cap on how many a client could open.
 func TestHelloResolverRejectsAnUnknownTokenAtOnceDuringTheBootWait(t *testing.T) {
 	t.Parallel()
-	sup := newSupervisor(context.Background(), nil, "PROJECT", "PROJECT", "", quietLogger())
+	sup := newSupervisor(context.Background(), nil, "PROJECT", "PROJECT", quietLogger())
 	const resolveTimeout = 20 * time.Millisecond
 	resolve := sup.helloResolver(api.NewBootTokens(fixedClaimStore{found: false}), resolveTimeout)
 
@@ -72,7 +72,7 @@ func TestHelloResolverRejectsAnUnknownTokenAtOnceDuringTheBootWait(t *testing.T)
 // applied what no daemon applied).
 func TestHelloResolverHoldsAKnownTokenUntilRestoredRatherThanRejectingItAfterTheTimeout(t *testing.T) {
 	t.Parallel()
-	sup := newSupervisor(context.Background(), nil, "PROJECT", "PROJECT", "", quietLogger())
+	sup := newSupervisor(context.Background(), nil, "PROJECT", "PROJECT", quietLogger())
 	const resolveTimeout = 20 * time.Millisecond
 	store := fixedClaimStore{found: true, claim: supervise.Claim{Token: claim.Token("a-claim"), Generation: 1}}
 	resolve := sup.helloResolver(api.NewBootTokens(store), resolveTimeout)
@@ -106,7 +106,7 @@ func TestHelloResolverHoldsAKnownTokenUntilRestoredRatherThanRejectingItAfterThe
 func TestHelloResolverReleasesAKnownTokenWhenTheBootGivesUpRatherThanBecomingReady(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())
-	sup := newSupervisor(ctx, nil, "PROJECT", "PROJECT", "", quietLogger())
+	sup := newSupervisor(ctx, nil, "PROJECT", "PROJECT", quietLogger())
 	const resolveTimeout = 20 * time.Millisecond
 	store := fixedClaimStore{found: true, claim: supervise.Claim{Token: claim.Token("a-claim"), Generation: 1}}
 	resolve := sup.helloResolver(api.NewBootTokens(store), resolveTimeout)
@@ -158,7 +158,7 @@ func TestAHelloWhoseClaimReadFailsOnceIsAcceptedOnTheRedialWithNoRefusal(t *test
 	t.Parallel()
 	const token = claim.Token("legion-test-legion-1-implementer")
 	const bootToken = "the-pane-boot-token"
-	sup := newSupervisor(context.Background(), nil, "PROJECT", "PROJECT", "", quietLogger())
+	sup := newSupervisor(context.Background(), nil, "PROJECT", "PROJECT", quietLogger())
 	sup.members.Store(token, &member{})
 	close(sup.restored)
 	store := &flakyClaimStore{claim: supervise.Claim{Token: token, Generation: 1}}
@@ -363,7 +363,7 @@ func TestHelloResolverResolvesAgainAfterRestorationSoARelaunchDuringTheHoldIsNot
 				t.Fatalf("write generation 1's claim: %v", err)
 			}
 
-			sup := newSupervisor(context.Background(), nil, "PROJECT", "PROJECT", "", quietLogger())
+			sup := newSupervisor(context.Background(), nil, "PROJECT", "PROJECT", quietLogger())
 			sup.members.Store(claim.Token("a-claim"), &member{})
 			const resolveTimeout = 20 * time.Millisecond
 			resolve := sup.helloResolver(tokens, resolveTimeout)
@@ -449,7 +449,7 @@ func (h *paneUserHellos) confirm(token claim.Token) {
 func TestHelloResolverHoldsAShimThePaneUserRuntimeHasNotConfirmed(t *testing.T) {
 	t.Parallel()
 	store := fixedClaimStore{found: true, claim: supervise.Claim{Token: claim.Token("a-claim"), Generation: 1}}
-	sup := newSupervisor(context.Background(), nil, "PROJECT", "PROJECT", "", quietLogger())
+	sup := newSupervisor(context.Background(), nil, "PROJECT", "PROJECT", quietLogger())
 	sup.members.Store(claim.Token("a-claim"), &member{})
 	hellos := &paneUserHellos{Runtime: fake.NewRuntime(), held: map[claim.Token]bool{"a-claim": true}}
 	sup.deps.Runtime = hellos
@@ -478,7 +478,7 @@ func TestARegistrationInFlightWhenTheStopCutsItsLaunchShortIsRestoredAsAnUnfinis
 	token, _ := claim.NewToken(project, "LEGION-1", claim.RoleImplementer)
 	store := &outboxClaimStore{}
 	newBoot := func(rt *fake.Runtime, launches *stallingRuntime) *supervisor {
-		sup := newSupervisor(context.Background(), nil, "legion", "LEGION", t.TempDir(), quietLogger())
+		sup := newSupervisor(context.Background(), nil, "legion", "LEGION", quietLogger())
 		sup.deps = supervise.Deps{
 			Runtime: rt, Conns: fake.NewConns(), Store: store, Specs: outboxSpecs{}, Clock: stillClock{}, Log: quietLogger(),
 			Limits:         supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
@@ -561,7 +561,7 @@ func TestALiveClaimStoredWithNoProcessIsRestoredAsAnUnfinishedLaunchAndRelaunche
 			store := &outboxClaimStore{}
 			logs := &syncBuffer{}
 			enroller := &recordingEnroller{}
-			sup := newSupervisor(context.Background(), nil, "legion", "LEGION", t.TempDir(), slog.New(slog.NewTextHandler(logs, nil)))
+			sup := newSupervisor(context.Background(), nil, "legion", "LEGION", slog.New(slog.NewTextHandler(logs, nil)))
 			rt := fake.NewRuntime()
 			sup.deps = supervise.Deps{
 				Runtime: rt, Conns: fake.NewConns(), Store: store, Specs: outboxSpecs{}, Clock: stillClock{}, Log: quietLogger(),
@@ -673,7 +673,7 @@ func newIssueRig(t *testing.T) *issueRig {
 	}
 	ctx := context.Background()
 	rt, conns := fake.NewRuntime(), fake.NewConns()
-	sup := newSupervisor(ctx, nil, "legion", "LEGION", t.TempDir(), quietLogger())
+	sup := newSupervisor(ctx, nil, "legion", "LEGION", quietLogger())
 	sup.deps = supervise.Deps{
 		Runtime: rt, Conns: conns, Store: &outboxClaimStore{}, Specs: outboxSpecs{}, Clock: stillClock{}, Log: quietLogger(),
 		Limits:         supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
@@ -1089,7 +1089,7 @@ func TestAPlannerPhaseTaskWaitsForAnArchitectsSendInFlight(t *testing.T) {
 // store the new one, fails here.
 func TestSupervisedMachineFindsEachClaimAddedBeforeOrAfterAnother(t *testing.T) {
 	t.Parallel()
-	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	sup, _ := newOutboxSupervisor(t, "legion")
 	unsupervised := mustClaimToken(t, "LEGION-208", claim.RoleReviewer)
 	if machine, found := sup.supervisedMachine(unsupervised); found {
 		t.Fatalf("with no claim supervised, supervisedMachine(%s) = %p, want none", unsupervised, machine)
@@ -1126,7 +1126,7 @@ func TestSupervisedMachineFindsEachClaimAddedBeforeOrAfterAnother(t *testing.T) 
 // appends to its list. The machine stays at its place, since the reader's append went to a copy.
 func TestSupervisedReadersRaceWithNoAdd(t *testing.T) {
 	t.Parallel()
-	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	sup, _ := newOutboxSupervisor(t, "legion")
 	create := func(i int) *supervise.Machine {
 		issue := fmt.Sprintf("LEGION-%d", 300+i)
 		token := mustClaimToken(t, issue, claim.RoleImplementer)

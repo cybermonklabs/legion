@@ -36,7 +36,7 @@ func TestAStoppedRootArchitectLadderIsAnAlertAndNeverReachesTheController(t *tes
 	runner.alerts = alertRouteTo(t, &logged, topic)
 	root := retroRunningTree()
 	putOutboxIssue(t, runner.pool, runner.records, root)
-	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	sup, _ := newOutboxSupervisor(t, "legion")
 	grants := credential.New(nil)
 	handler := api.NewServer("127.0.0.1", 0, api.Options{Supervisor: sup, Project: "legion", DispatchProject: "LEGION",
 		Pool: runner.pool, Record: runner.records, Grants: grants, Log: quietLogger()}).Handler

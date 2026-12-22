@@ -46,7 +46,7 @@ func TestTheKeeperRetriesAControllerAnEarlierDaemonHeldForCyberPolicy(t *testing
 	for _, cause := range releasedCauses {
 		t.Run(string(cause), func(t *testing.T) {
 			t.Parallel()
-			sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
+			sup, rt := newOutboxSupervisor(t, "legion")
 			if _, _, err := createPinnedForTest(t, sup, context.Background(), heldForCyberPolicy(supervise.Claim{Token: token, Project: "legion", Role: claim.RoleController}, cause)); err != nil {
 				t.Fatalf("create the failed controller: %v", err)
 			}
@@ -105,7 +105,7 @@ func TestAStartRowRetriesAClaimAnEarlierDaemonHeldForCyberPolicy(t *testing.T) {
 				}
 				issue := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-208", Title: "Workflow", Phase: issuePhase, Generation: 1, Status: "testing"}
 				putOutboxIssue(t, pool, records, issue)
-				sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
+				sup, rt := newOutboxSupervisor(t, "legion")
 				// A retired claim's start provisions the issue's workspace before it launches the
 				// agent again; the issue's pod provisions it here, so the start provisions nothing
 				// on this host.
@@ -181,7 +181,7 @@ func TestAHeldClaimAndADecidedStartTheReleaseBeforeWroteRunOnceTheMigrationRuns(
 	// store reads back, and its outbox runs the rows due.
 	boot := func() (*supervisor, *outbox) {
 		t.Helper()
-		sup := newSupervisor(ctx, st, "legion", "LEGION", t.TempDir(), quietLogger())
+		sup := newSupervisor(ctx, st, "legion", "LEGION", quietLogger())
 		sup.deps = supervise.Deps{
 			Runtime: rt, Conns: fake.NewConns(), Store: st, Specs: outboxSpecs{}, Clock: stillClock{}, Log: quietLogger(),
 			Limits:         supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},

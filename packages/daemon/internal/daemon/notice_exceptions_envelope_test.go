@@ -21,7 +21,7 @@ import (
 // event, and a report of a publish the listener refused for want of a holder is logged at debug.
 func TestReholdReadsAnExceptionEnvelopeThatCarriesTheRoleFieldAsWithoutIt(t *testing.T) {
 	t.Parallel()
-	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	sup, _ := newOutboxSupervisor(t, "legion")
 	notice := record.Notice{Kind: "pull-request-missing", Role: claim.RoleArchitect}
 	topic := architectTopic(t, "LEGION-1")
 	report := func(reason string) laneReport {
