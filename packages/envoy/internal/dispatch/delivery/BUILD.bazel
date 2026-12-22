@@ -52,6 +52,7 @@ go_library(
         "reconcile.go",
         "reconcile_backfill.go",
         "reconcile_recovered.go",
+        "results_branch_evidence.go",
         "settings_cache.go",
         "store.go",
         "stored_attribution.go",

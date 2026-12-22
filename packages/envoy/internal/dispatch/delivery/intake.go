@@ -322,6 +322,10 @@ func (in *Intake) route(ctx context.Context, settings *DeliverySettings, envelop
 	switch kind {
 	case "pr":
 		handle = in.handlePullRequestEnvelope
+		at, _ := time.Parse(time.RFC3339Nano, payload["updated_at"])
+		if err := RecordResultsDefaultBranch(ctx, in.pool, payload["repo"], payload["default_branch"], at); err != nil {
+			in.tuning.log.Warn("dispatch delivery: record the results default branch", "repo", payload["repo"], "error", err)
+		}
 	case "workflow":
 		handle = in.routeWorkflowEnvelope
 	case "push":
@@ -379,6 +383,11 @@ func (in *Intake) handlePushEnvelope(ctx context.Context, payload map[string]str
 	branch, isBranch := strings.CutPrefix(payload["ref"], "refs/heads/")
 	if !isBranch {
 		return nil
+	}
+	at, _ := time.Parse(time.RFC3339Nano, payload["pushed_at"])
+	if err := RecordResultsPush(ctx, in.pool, payload["repo"], branch, payload["before"], payload["after"],
+		payload["default_branch"], payload["complete_commit_shas"], at); err != nil {
+		in.tuning.log.Warn("dispatch delivery: record the results branch tip", "repo", payload["repo"], "branch", branch, "error", err)
 	}
 	left, err := in.attributor.LeaveClosedHeadsUnread(ctx, in.pool, payload["repo"], branch, payload["after"], payload["head_subject"])
 	switch {

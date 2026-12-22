@@ -3692,6 +3692,11 @@ func (a *Attributor) ReadThroughCommitPulls(
 	if err == nil {
 		err = readErr
 	}
+	if err == nil && !pulls.OtherBase && !slices.ContainsFunc(pulls.Heads, func(head PullRequestHead) bool {
+		return !head.AttributionComplete
+	}) {
+		err = RecordResultsCommitPulls(ctx, pool, repoFull, sha, now)
+	}
 	return written, pulls.AtHead, err
 }
 

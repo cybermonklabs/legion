@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
@@ -13,7 +14,10 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -338,7 +342,7 @@ func TestACommitHoldsAMergeIsReadOnceAndKeptForGood(t *testing.T) {
 		commit string
 		want   HoldAnswer
 	}{{after, Holds}, {before, DoesNotHold}, {unread, HoldUnknown}} {
-		if got, _ := branches.CommitHolds(ctx, pool, client, "acme/widgets", row.commit, merge, now, false); got != row.want {
+		if got, _ := branches.CommitHolds(ctx, pool, client, "acme/widgets", row.commit, merge, now); got != row.want {
 			t.Fatalf("CommitHolds(%s, %s) = %v, want %v", row.commit, merge, got, row.want)
 		}
 	}
@@ -366,13 +370,13 @@ func TestACommitHoldsAMergeIsReadOnceAndKeptForGood(t *testing.T) {
 	}
 
 	later := now.Add(24 * time.Hour)
-	if got, _ := branches.CommitHolds(ctx, pool, client, "Acme/Widgets", after, merge, later, false); got != Holds {
+	if got, _ := branches.CommitHolds(ctx, pool, client, "Acme/Widgets", after, merge, later); got != Holds {
 		t.Fatalf("CommitHolds(%s) a day later = %v, want Holds", after, got)
 	}
-	if got, _ := branches.CommitHolds(ctx, pool, client, "acme/widgets", before, merge, later, false); got != DoesNotHold {
+	if got, _ := branches.CommitHolds(ctx, pool, client, "acme/widgets", before, merge, later); got != DoesNotHold {
 		t.Fatalf("CommitHolds(%s) a day later = %v, want DoesNotHold", before, got)
 	}
-	if got, _ := branches.CommitHolds(ctx, pool, client, "acme/widgets", unread, merge, later, false); got != HoldUnknown {
+	if got, _ := branches.CommitHolds(ctx, pool, client, "acme/widgets", unread, merge, later); got != HoldUnknown {
 		t.Fatalf("CommitHolds(%s) again = %v, want HoldUnknown", unread, got)
 	}
 	for commit, want := range map[string]int32{after: 1, before: 1, unread: 2} {
@@ -380,6 +384,151 @@ func TestACommitHoldsAMergeIsReadOnceAndKeptForGood(t *testing.T) {
 			t.Errorf("GitHub was asked about %s %d times, want %d", commit, got, want)
 		}
 	}
+}
+
+func TestAReadOnlyComparisonStoresItsAnswerForTheNextProcess(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	const (
+		repo   = "acme/widgets"
+		commit = "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1"
+		merge  = "abababababababababababababababababababab"
+	)
+	var compares atomic.Int32
+	fake := newFakeGitHub(t)
+	fake.handle("GET /repos/acme/widgets/compare/"+commit+"..."+merge, func(w http.ResponseWriter, _ *http.Request) {
+		compares.Add(1)
+		mustEncode(t, w, map[string]any{"status": "behind"})
+	})
+	for range 2 {
+		branches := &Branches{}
+		got, err := branches.CommitHolds(ctx, pool, fake.newTestClient(), repo, commit, merge, time.Now())
+		if err != nil || got != Holds {
+			t.Fatalf("read-only comparison got %v, %v; want Holds", got, err)
+		}
+	}
+	if got := compares.Load(); got != 1 {
+		t.Fatalf("read-only callers sent %d comparisons for the same pair, want 1", got)
+	}
+}
+
+func TestConcurrentReadersShareOneImmutableComparison(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	const (
+		repo   = "acme/widgets"
+		commit = "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1"
+		merge  = "abababababababababababababababababababab"
+	)
+	var compares atomic.Int32
+	started, duplicate, release := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	fake := newFakeGitHub(t)
+	fake.handle("GET /repos/acme/widgets/compare/"+commit+"..."+merge, func(w http.ResponseWriter, r *http.Request) {
+		switch compares.Add(1) {
+		case 1:
+			close(started)
+			select {
+			case <-release:
+			case <-r.Context().Done():
+				return
+			}
+		case 2:
+			close(duplicate)
+		}
+		mustEncode(t, w, map[string]any{"status": "behind"})
+	})
+	type read struct {
+		answer HoldAnswer
+		err    error
+	}
+	results := make(chan read, 2)
+	startRead := func() {
+		client := fake.newTestClient()
+		go func() {
+			branches := &Branches{}
+			answer, err := branches.CommitHolds(ctx, pool, client, repo, commit, merge, time.Now())
+			results <- read{answer, err}
+		}()
+	}
+	startRead()
+	select {
+	case <-started:
+	case <-ctx.Done():
+		t.Fatal("the first comparison did not reach the fake")
+	}
+	startRead()
+	select {
+	case <-duplicate:
+	case <-time.After(time.Second):
+	case <-ctx.Done():
+		t.Fatal("comparison did not finish within the test deadline")
+	}
+	close(release)
+	for range 2 {
+		select {
+		case got := <-results:
+			if got.err != nil || got.answer != Holds {
+				t.Fatalf("comparison got %v, %v; want Holds", got.answer, got.err)
+			}
+		case <-ctx.Done():
+			t.Fatal("a reader did not receive the comparison result")
+		}
+	}
+	if got := compares.Load(); got != 1 {
+		t.Fatalf("overlapping readers sent %d comparisons for the same pair, want 1", got)
+	}
+}
+
+func TestResultsComparisonCapChargesRealSendsAcrossClients(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	var sends atomic.Int32
+	ctx = githubrate.WithCaller(ctx, "results")
+	ctx = githubapp.WithRequestObserver(ctx, func(githubapp.RequestAnswer) { sends.Add(1) })
+	fake := newFakeGitHub(t)
+	fake.handle("GET /repos/acme/widgets/compare/{comparison}", func(w http.ResponseWriter, _ *http.Request) {
+		mustEncode(t, w, map[string]any{"status": "behind"})
+	})
+	first := fake.newTestClient(githubapp.WithLimits(ratelimit.New(pool)))
+	second := fake.newTestClient(githubapp.WithLimits(ratelimit.New(pool)))
+	const (
+		repo  = "acme/widgets"
+		merge = "abababababababababababababababababababab"
+	)
+	branches := &Branches{}
+	for i := 1; i <= 61; i++ {
+		client := first
+		if i%2 == 0 {
+			client = second
+		}
+		answer, err := branches.CommitHolds(ctx, pool, client, repo, fmt.Sprintf("%040x", i), merge, time.Now())
+		if err != nil {
+			if answer != HoldUnknown || !strings.Contains(err.Error(), "comparison budget exhausted") {
+				t.Fatalf("comparison %d got %v, %v; want the exhausted-budget cause", i, answer, err)
+			}
+			if got := sends.Load(); got != 60 {
+				t.Fatalf("exhausted after %d actual HTTP sends, want 60", got)
+			}
+			cold := fake.newTestClient(githubapp.WithLimits(ratelimit.New(pool)))
+			answer, err = branches.CommitHolds(ctx, pool, cold, repo, fmt.Sprintf("%040x", 62), merge, time.Now())
+			if sends.Load() != 60 || answer != HoldUnknown || err == nil || !strings.Contains(err.Error(), "comparison budget exhausted") {
+				t.Fatalf("after exhaustion, cold client returned %v, %v with %d total HTTP sends", answer, err, sends.Load())
+			}
+			answer, err = branches.CommitHolds(ctx, pool, cold, repo, fmt.Sprintf("%040x", 1), merge, time.Now())
+			if sends.Load() != 60 || answer != Holds || err != nil {
+				t.Fatalf("after exhaustion, stored comparison returned %v, %v with %d total HTTP sends", answer, err, sends.Load())
+			}
+			return
+		}
+		if answer != Holds {
+			t.Fatalf("comparison %d got %v, want Holds", i, answer)
+		}
+	}
+	t.Fatalf("sent %d HTTP requests without exhausting the 60-send comparison share", sends.Load())
 }
 
 // The landing of a branch on the base it merged into is a merged pull request whose head is

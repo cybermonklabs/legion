@@ -366,6 +366,7 @@ type Judge =
   | { readonly kind: "stop-control" }
   | { readonly kind: "hang" }
   | { readonly kind: "cold-read" }
+  | { readonly kind: "unrecorded-pull" }
   | { readonly kind: "cold-read-control" };
 
 interface Cell {
@@ -433,6 +434,14 @@ function cellsOf(): Cell[] {
       server: "head",
     });
   }
+  cells.push({
+    delayMs: 0,
+    id: "c9508-unrecorded-pull",
+    judge: { kind: "unrecorded-pull" },
+    plan: "INFRA-9508",
+    reads: [mainRead("json")],
+    server: "head",
+  });
   // 3: the control delay on every commit-pulls request. The baseline is the negative control.
   for (const form of ["full", "brief"] as const) {
     cells.push({
@@ -3473,7 +3482,8 @@ function judge(
   reads: readonly ReadRecord[],
   rows: readonly CredentialRow[],
   manifest: Manifest,
-  evidence: HistoryEvidence | null
+  evidence: HistoryEvidence | null,
+  liveServerLog: string
 ): {
   problems: string[];
   notes: string[];
@@ -3524,6 +3534,40 @@ function judge(
       }
       problems.push(...contentProblems(spec, answer, manifest));
       writeJson(join(dir, "answer.normalized.json"), normalizeAnswer(answer, githubOrigins()));
+    }
+  } else if (j.kind === "unrecorded-pull") {
+    const answer = first === undefined ? undefined : answerOf(first);
+    if (first === undefined || answer === undefined || first.record.code !== 0) {
+      problems.push("the unrecorded pull request case got no complete results answer");
+    } else {
+      const pull = manifest.open_heads.find((head) => head.repo === manifest.own && head.number === 404);
+      if (pull === undefined) throw new Error("fixture lost pull request #404");
+      const check = checksOfAnswer(answer).find((candidate) => candidate.block_id === "h-selectors");
+      const pass = check === undefined ? "(omitted)" : passOf(check);
+      if (pass !== "unknown" && !pass.startsWith("unknown:")) {
+        problems.push(`h-selectors: ${pass}, want not known for the unrecorded pull request`);
+      }
+      const logID = first.record.request?.log_id;
+      const cause = logID && logLinesOf(readFileSync(liveServerLog, "utf8")).some(
+        (line) => {
+          const listed = line[diagnosticFields.checks];
+          const checks = Array.isArray(listed) ? listed : textOf(listed).match(/[^\s[\],]+/g) ?? [];
+          return line[diagnosticFields.logId] === logID &&
+            line.msg === diagnosticFields.causeMessage &&
+            line.repo === pull.repo &&
+            String(line.number) === String(pull.number) &&
+            checks.includes("h-selectors") &&
+            /\b(not (?:been )?recorded|unrecorded)\b/i.test(textOf(line.error));
+        }
+      );
+      if (!cause) {
+        problems.push(`h-selectors: no missing-record cause for ${pull.repo}#${pull.number}`);
+      }
+      const discovery = objectOf(routesOf(dir, first.record).commit_pulls);
+      const sends = Object.values(discovery).reduce(
+        (total, counts) => total + (numberOf(objectOf(counts).requests) ?? 0), 0
+      );
+      if (sends !== 0) problems.push(`GET sent ${sends} commit-to-pull-request discovery requests`);
     }
   } else if (j.kind === "equal") {
     const want = firstReadOf(j.to);
@@ -3708,6 +3752,19 @@ async function runCell(id: string, stack: Stack): Promise<void> {
   // the boot's own GitHub calls end before the first read empties the counts.
   const nats = await connect({ name: `results-many-heads-${id}`, servers: stack.nats_url });
   await awaitDeliveryIntake(nats, 60_000, 250);
+  if (cell.judge.kind === "unrecorded-pull") {
+    const pull = manifest.open_heads.find((head) => head.repo === manifest.own && head.number === 404);
+    if (pull === undefined || pull.announced) throw new Error("expected #404 with no intake event");
+    const base = stack.dispatch_url;
+    await callJson(base, "PATCH", issuePath(manifest.issue), {
+      Cookie: await devSignIn(base, person),
+      Origin: new URL(base).origin,
+    }, {
+      external_links: manifest.open_heads
+        .filter((head) => head.repo !== manifest.own || head === pull)
+        .map((head) => ({ url: `https://github.com/${head.repo}/pull/${head.number}` })),
+    });
+  }
   await Bun.sleep(1_000);
   let faults = faultsOfCell(cell, manifest);
   // The 9i cell holds the announced pull request's compare pages past the intake's history
@@ -3798,7 +3855,7 @@ async function runCell(id: string, stack: Stack): Promise<void> {
           rows: await storedHeadsOf(manifest.history, judgedPullsOf(cell), cell.server),
           rows_after_intake: rowsAfterIntake,
         };
-  const verdict = judge(cell, stack.cell_dir, reads, rows, manifest, evidence);
+  const verdict = judge(cell, stack.cell_dir, reads, rows, manifest, evidence, stack.server_log);
   const stored: StoredCell = {
     cold_read: verdict.cold_read,
     cpus: provenance.cpus,

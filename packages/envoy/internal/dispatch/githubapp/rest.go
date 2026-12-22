@@ -117,7 +117,8 @@ func (c *Client) buildREST() error {
 		if call == nil {
 			return counted.RoundTrip(req)
 		}
-		if call.bounded == nil {
+		firstHop := call.bounded == nil
+		if firstHop {
 			if !call.pastHold {
 				if held := c.heldLimit(call.caller, call.scope); held != nil {
 					if req.Body != nil {
@@ -127,7 +128,6 @@ func (c *Client) buildREST() error {
 				}
 			}
 			call.bounded, call.cancel = c.requestDeadline.WithTimeout(clock.Real(), req.Context(), c.callTimeout())
-			githubreads.NoteSent(call.caller)
 		}
 		call.answer = nil // A redirect starts another round trip of the same call.
 		bounded := call.bounded
@@ -135,6 +135,17 @@ func (c *Client) buildREST() error {
 			// Mark each authenticated hop, not the whole call: a redirect outside the
 			// API origin must not inherit App attribution after its credential is removed.
 			bounded = githubrate.WithApp(bounded, c.rateApp)
+		}
+		if githubrate.ResultsComparison(bounded) && c.isAPIOrigin(req.URL) {
+			if err := c.admitResultsComparison(bounded); err != nil {
+				if req.Body != nil {
+					_ = req.Body.Close()
+				}
+				return nil, err
+			}
+		}
+		if firstHop {
+			githubreads.NoteSent(call.caller)
 		}
 		response, err := counted.RoundTrip(req.WithContext(bounded))
 		if call.answer != nil && call.answer.limited != nil {

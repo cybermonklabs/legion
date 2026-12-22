@@ -31,6 +31,27 @@ type Store struct {
 // New returns the store on pool.
 func New(pool *store.Pool) *Store { return &Store{pool: pool} }
 
+// AdmitReadSend records one actual send if the shared scope has room in the
+// preceding hour. The row serializes admission across all processes. Its array
+// never grows beyond the scope's allowance.
+func (s *Store) AdmitReadSend(ctx context.Context, scope string, maximum int) (bool, error) {
+	if maximum <= 0 {
+		return false, nil
+	}
+	tag, err := s.pool.Exec(ctx, `
+		insert into github_read_budgets as budget (scope, sends)
+		values ($1, array[clock_timestamp()])
+		on conflict (scope) do update
+		set sends = array(
+			select sent from unnest(budget.sends) as sent
+			where sent > clock_timestamp() - interval '1 hour'
+		) || clock_timestamp()
+		where (select count(*) from unnest(budget.sends) as sent
+			where sent > clock_timestamp() - interval '1 hour') < $2
+	`, scope, maximum)
+	return tag.RowsAffected() == 1, err
+}
+
 // Limit is one scope's row as it was read or written.
 type Limit struct {
 	Scope string

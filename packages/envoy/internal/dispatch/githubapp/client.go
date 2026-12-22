@@ -449,6 +449,28 @@ func WithLimits(limits Limits) Option {
 	return func(c *Client) { c.limits = limits }
 }
 
+// ErrComparisonBudgetExhausted is a results comparison refused before a REST send.
+var ErrComparisonBudgetExhausted = errors.New("comparison budget exhausted")
+
+func (c *Client) admitResultsComparison(ctx context.Context) error {
+	ledger, ok := c.limits.(interface {
+		AdmitReadSend(context.Context, string, int) (bool, error)
+	})
+	if !ok {
+		return errors.New("the shared comparison budget is unavailable")
+	}
+	bounded, cancel := context.WithTimeout(ctx, LimitRecordTimeout)
+	defer cancel()
+	ok, err := ledger.AdmitReadSend(bounded, "results-comparison:"+c.rateApp, 60)
+	if err != nil {
+		return fmt.Errorf("check the comparison budget: %w", err)
+	}
+	if !ok {
+		return ErrComparisonBudgetExhausted
+	}
+	return nil
+}
+
 // WithAppIDScope holds and records every call the client signs with its App's JWT under
 // AppIDScope(id) rather than AppScope, for a client of an App other than the process's primary one,
 // so a limit either App meets holds that App's calls alone.

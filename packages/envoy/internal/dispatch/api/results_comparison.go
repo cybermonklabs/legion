@@ -12,6 +12,7 @@ import (
 
 	"golang.org/x/sync/errgroup"
 
+	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -472,7 +473,11 @@ func (c *comparisonReader) answer(ctx context.Context, check *displaymodel.Check
 		compared.ci = c.headCI[check.BlockID]
 		check.ComparedWith = compared.served()
 		check.ComparedNothing = compared.reason
-		c.prefetchDefaultBranch(ctx, *check, compared)
+		if githubrate.CallerOf(ctx) == githubrate.ResultsCaller {
+			c.prefetchStoredBranches(ctx, *check, compared)
+		} else {
+			c.prefetchDefaultBranch(ctx, *check, compared)
+		}
 		for index := range check.Results {
 			result := &check.Results[index]
 			moved := checkWordsMoved(check, result)
@@ -2024,7 +2029,9 @@ func (c *comparisonReader) repositoryOf(ctx context.Context, issueKey string) (*
 func (c *comparisonReader) defaultBranchIn(ctx context.Context, repo string) (string, delivery.RepositoryRead) {
 	answer, memoized := c.defaults[repo]
 	if !memoized {
-		if c.readOnly {
+		if githubrate.CallerOf(ctx) == githubrate.ResultsCaller {
+			answer.branch, answer.read, answer.err = delivery.ResultsDefaultBranch(ctx, c.server.deps.Store.Pool, repo)
+		} else if c.readOnly {
 			answer.branch, answer.read, answer.err = c.server.branches.ReadDefaultBranchOf(ctx, c.server.deps.GitHub, &c.carried, repo, c.server.resultsNow())
 		} else {
 			answer.branch, answer.read, answer.err = c.server.branches.DefaultBranchOf(ctx, c.server.deps.GitHub, repo, c.server.resultsNow())
@@ -2060,6 +2067,10 @@ func (c *comparisonReader) defaultBranchIn(ctx context.Context, repo string) (st
 func (c *comparisonReader) onBranch(ctx context.Context, repo, branch, sha string) delivery.BranchAnswer {
 	memo := [3]string{repo, branch, sha}
 	held, memoized := c.commits[memo]
+	if !memoized && githubrate.CallerOf(ctx) == githubrate.ResultsCaller {
+		c.readStoredBranches(ctx, repo, branch, []string{sha})
+		held, memoized = c.commits[memo]
+	}
 	if !memoized {
 		var carry *delivery.BranchCarry
 		if c.readOnly {

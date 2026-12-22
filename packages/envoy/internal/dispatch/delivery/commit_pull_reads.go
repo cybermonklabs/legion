@@ -377,7 +377,7 @@ func RecordCommitPullAnswered(ctx context.Context, pool *store.Pool, repoFull, s
 func SweepCommitPullReads(ctx context.Context, pool *store.Pool, now time.Time) error {
 	if _, err := pool.Exec(ctx, `
 		delete from commit_pull_reads where (repo, sha) in (
-			select repo, sha from commit_pull_reads where not_before <= $1 for update skip locked
+			select repo, sha from commit_pull_reads where not_before <= $1 and results_recorded_at is null for update skip locked
 		)
 	`, now); err != nil {
 		return fmt.Errorf("sweep the expired answered reads: %w", err)
@@ -447,4 +447,36 @@ func AnsweredCommitPulls(ctx context.Context, q store.Queryer, shas []string, no
 		answered[pair] = until.After(now.Add(CommitPullSettledFor))
 	}
 	return answered, nil
+}
+
+// RecordResultsCommitPulls marks a whole list whose attribution and heads a
+// normal writer has stored. A new head invalidates it through endCommitPullReads.
+func RecordResultsCommitPulls(ctx context.Context, pool *store.Pool, repo, sha string, now time.Time) error {
+	_, err := pool.Exec(ctx, `
+		insert into commit_pull_reads (repo, sha, not_before, answered, answered_whole_at, results_recorded_at)
+		values (lower($1), $2, $3, true, clock_timestamp(), clock_timestamp())
+		on conflict (repo, sha) do update set answered = true,
+			answered_whole_at = greatest(clock_timestamp(), commit_pull_reads.answered_whole_at + interval '1 microsecond'),
+			results_recorded_at = clock_timestamp()
+	`, repo, sha, now)
+	return err
+}
+
+// ResultsAnsweredCommitPulls reads the stored coverage for a results GET. An
+// expired legacy hold alone is not evidence of a complete committed list.
+func ResultsAnsweredCommitPulls(ctx context.Context, q store.Queryer, shas []string, now time.Time) (map[[2]string]struct{}, error) {
+	rows, err := q.Query(ctx, `
+		select lower(repo), sha from commit_pull_reads
+		where answered and answered_whole_at is not null
+			and (results_recorded_at is not null or not_before > $1) and sha = any($2)
+	`, now, shas)
+	proved := make(map[[2]string]struct{})
+	if err == nil {
+		var key [2]string
+		_, err = pgx.ForEachRow(rows, []any{&key[0], &key[1]}, func() error {
+			proved[key] = struct{}{}
+			return nil
+		})
+	}
+	return proved, err
 }

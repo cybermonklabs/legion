@@ -302,6 +302,31 @@ func TestTheRequestLineCountsHistoryCalls(t *testing.T) {
 	}
 }
 
+func TestTheRequestLineSeparatesComparisonSendsFromOtherGitHubCalls(t *testing.T) {
+	t.Parallel()
+	github := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	t.Cleanup(github.Close)
+	client := &http.Client{Transport: GitHubTransport(nil)}
+	logged := &lockedBuffer{}
+	HandlerOn("/results", http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		for _, ctx := range []context.Context{githubrate.WithResultsComparison(r.Context()), r.Context()} {
+			request, err := http.NewRequestWithContext(ctx, http.MethodGet, github.URL, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			response, err := client.Do(request)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_ = response.Body.Close()
+		}
+	}), nil, slog.New(slog.NewTextHandler(logged, nil))).
+		ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/results", nil))
+	carries(t, line(t, logged), ` github_calls=2 github_comparison_calls=1`)
+}
+
 // The line writes what its request's Timing was given, from any goroutine of the request: each sum
 // is kept in nanoseconds and cut to milliseconds once, so eight adds of 1.5 ms write 12, where
 // eight cuts would write 8. A context that carries no line, the server's own or one Detached masks,

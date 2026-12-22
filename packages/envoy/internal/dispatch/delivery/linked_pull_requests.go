@@ -52,14 +52,7 @@ func linkedPullRequestTerms() string {
 	return `subjects as (select $1::text as key), ` + refs.IssueRepoTerms + `,
 	linked_pulls as materialized (
 		select link.repo as repo, link.number, link.url
-		from (
-			select parsed.url, lower(parsed.part[1] || '/' || parsed.part[2]) as repo, parsed.part[3]::int as number
-			from (
-				select l.url, regexp_match(l.url, '` + pullRequestURLPattern + `') as part
-				from issue_external_links l where l.issue_key = $1
-			) parsed
-			where parsed.part is not null and parsed.part[2] not in ('.', '..')
-		) link
+		from (` + issuePullLinkRows + `) link
 		join issues i on i.key = $1
 		` + refs.IssueRepoJoin + `
 		where not ` + attributionHeld("link.repo") + `
@@ -71,6 +64,15 @@ func linkedPullRequestTerms() string {
 // from one text. The SQL read keeps the path's case, while LeaveLinkedHeadsUnread lowercases the
 // whole URL as attribution compares a link.
 const pullRequestURLPattern = refs.PullRequestURLPattern
+
+const issuePullLinkRows = `
+	select parsed.url, lower(parsed.part[1] || '/' || parsed.part[2]) as repo, parsed.part[3]::int as number
+	from (
+		select l.url, regexp_match(l.url, '` + pullRequestURLPattern + `') as part
+		from issue_external_links l where l.issue_key = $1
+	) parsed
+	where parsed.part is not null and parsed.part[2] not in ('.', '..')
+`
 
 // linkedHeadJoin joins each linked_pulls row, l, to the stored head row of the pull request it
 // names, h: the same number in the same repository, compared without case, since a row written
@@ -115,6 +117,34 @@ func (a *Attributor) LinkedPullRequests(ctx context.Context, q store.Queryer, is
 		return nil, fmt.Errorf("read the pull requests %s links: %w", issueKey, err)
 	}
 	return linked, nil
+}
+
+// UnrecordedPullRequestLinks lists explicit PR links with no recorded state,
+// including links in the issue's own repository. A missing row does not prove
+// that a linked PR is closed, absent, or outside the check's scope.
+func UnrecordedPullRequestLinks(ctx context.Context, q store.Queryer, issueKey string) ([]LinkedPullRequest, error) {
+	rows, err := q.Query(ctx, `
+		select distinct l.repo, l.number from (`+issuePullLinkRows+`) l
+		where not exists (
+			select 1 from pull_request_heads h where lower(h.repo) = l.repo and h.number = l.number
+		)
+		order by l.repo, l.number`, issueKey)
+	if err != nil {
+		return nil, fmt.Errorf("read unrecorded pull request links of %s: %w", issueKey, err)
+	}
+	defer rows.Close()
+	var links []LinkedPullRequest
+	for rows.Next() {
+		var link LinkedPullRequest
+		if err := rows.Scan(&link.Repo, &link.Number); err != nil {
+			return nil, fmt.Errorf("read unrecorded pull request links of %s: %w", issueKey, err)
+		}
+		links = append(links, link)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read unrecorded pull request links of %s: %w", issueKey, err)
+	}
+	return links, nil
 }
 
 // headAttributedQuery is HeadAttributedTo's statement: its first arm the attributed rows, read

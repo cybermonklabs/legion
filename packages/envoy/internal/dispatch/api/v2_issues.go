@@ -1168,6 +1168,7 @@ func (s *server) listIssueReferencesV2(w http.ResponseWriter, r *http.Request) {
 // want of anything to compare with naming which of the cases stopped it
 // (comparedNothingV2), and no result answering /api/v1's compatibility currency.
 func (s *server) listIssueChecksV2(w http.ResponseWriter, r *http.Request) {
+	r = r.WithContext(resultsReadContext(r.Context()))
 	if !s.requireAuthenticated(w, r) {
 		return
 	}

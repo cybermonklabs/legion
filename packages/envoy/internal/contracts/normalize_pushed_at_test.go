@@ -35,3 +35,48 @@ func TestGithubPayloadPushCarriesGitHubsPushTime(t *testing.T) {
 		})
 	}
 }
+
+func TestGitHubEventsCarryResultsBranchEvidence(t *testing.T) {
+	t.Parallel()
+	const (
+		before = "1111111111111111111111111111111111111111"
+		after  = "2222222222222222222222222222222222222222"
+	)
+	repository := map[string]any{
+		"full_name": "acme/widgets", "name": "widgets", "owner": map[string]any{"login": "acme"},
+		"default_branch": "main",
+	}
+	pull := decodePayload(t, GithubEnvelope(GithubEnvelopeInput{Event: "pull_request", Delivery: "d", EventID: "e", TraceID: "t", Body: map[string]any{
+		"action": "opened", "number": float64(4), "repository": repository,
+		"pull_request": map[string]any{"head": map[string]any{"sha": after}},
+	}}).Payload)
+	if got := pull["default_branch"]; got != "main" {
+		t.Errorf("pull request default_branch = %q, want main", got)
+	}
+	for _, row := range []struct {
+		name   string
+		forced any
+		ids    []any
+		want   string
+	}{
+		{"whole forward push", false, []any{map[string]any{"id": after}}, after},
+		{"forced", true, []any{map[string]any{"id": after}}, ""},
+		{"missing force marker", nil, []any{map[string]any{"id": after}}, ""},
+		{"no final head", false, []any{map[string]any{"id": before}}, ""},
+		{"at the truncation limit", false, make([]any, 2048), ""},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			payload := decodePayload(t, GithubEnvelope(GithubEnvelopeInput{Event: "push", Delivery: "d", EventID: "e", TraceID: "t", Body: map[string]any{
+				"ref": "refs/heads/main", "after": after, "before": before, "repository": repository,
+				"commits": row.ids, "forced": row.forced,
+			}}).Payload)
+			if got := payload["default_branch"]; got != "main" {
+				t.Errorf("push default_branch = %q, want main", got)
+			}
+			if got := payload["complete_commit_shas"]; got != row.want {
+				t.Errorf("complete_commit_shas = %q, want %q", got, row.want)
+			}
+		})
+	}
+}

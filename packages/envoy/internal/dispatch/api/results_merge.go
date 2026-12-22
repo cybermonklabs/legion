@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 )
 
@@ -150,6 +151,9 @@ func mergeRowOf(repo string, number int) mergeRow {
 func (s *server) refreshMerge(ctx context.Context, fills *mergeTimeFills, repo string, number int) refreshedMerge {
 	if learned, refreshed := fills.refreshed[mergeRowOf(repo, number)]; refreshed {
 		return learned
+	}
+	if githubrate.CallerOf(ctx) == githubrate.ResultsCaller {
+		return s.recordRefresh(ctx, fills, repo, number, nil)
 	}
 	var refreshErr error
 	if fills.readOnly {
@@ -415,7 +419,7 @@ func (c *comparisonReader) holds(ctx context.Context, repo, commit, merge string
 	key := [3]string{strings.ToLower(repo), commit, merge}
 	held, memoized := c.holdAnswers[key]
 	if !memoized {
-		answer, err := c.server.branches.CommitHolds(ctx, c.server.deps.Store.Pool, c.server.deps.GitHub, repo, commit, merge, c.server.resultsNow(), c.readOnly)
+		answer, err := c.server.branches.CommitHolds(ctx, c.server.deps.Store.Pool, c.server.deps.GitHub, repo, commit, merge, c.server.resultsNow())
 		held = heldAnswer[delivery.HoldAnswer]{answer: answer}
 		if err != nil {
 			held.cause = &readCause{key: causeKey{dependency: dependencyHolds, repo: repo, commit: commit, merge: merge}, err: err}

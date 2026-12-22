@@ -106,6 +106,22 @@ func CallerOf(ctx context.Context) string {
 	return Other
 }
 
+// ResultsCaller attributes GitHub requests to the two results GET routes.
+const ResultsCaller = "results"
+
+type resultsComparisonKey struct{}
+
+// WithResultsComparison marks the immutable comparison and all HTTP sends needed for it.
+func WithResultsComparison(ctx context.Context) context.Context {
+	return context.WithValue(ctx, resultsComparisonKey{}, true)
+}
+
+// ResultsComparison reports whether a request uses the results comparison allowance.
+func ResultsComparison(ctx context.Context) bool {
+	marked, _ := ctx.Value(resultsComparisonKey{}).(bool)
+	return marked
+}
+
 type withoutCountKey struct{}
 
 // WithoutCounting marks a non-GitHub request sent through the GitHub transport. It leaves native

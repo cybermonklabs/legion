@@ -1361,6 +1361,9 @@ func githubPayload(event string, body map[string]any) string {
 			// takes as the time of a push to the default branch.
 			"pushed_at": githubTime(nested(body, "repository", "pushed_at")),
 		}
+		if commits := completePushedCommits(body, data["ref"], data["after"]); commits != "" {
+			data["complete_commit_shas"] = commits
+		}
 	case "workflow_run":
 		headBranch := nestedString(body, "workflow_run", "head_branch")
 		data = map[string]string{
@@ -1407,7 +1410,41 @@ func githubPayload(event string, body map[string]any) string {
 	default:
 		return ""
 	}
+	if event == "pull_request" || event == "push" {
+		if branch := nestedString(body, "repository", "default_branch"); branch != "" {
+			data["default_branch"] = branch
+		}
+	}
 	return payloadJSON(data)
+}
+
+var pushedCommitID = regexp.MustCompile(CommitIDPattern)
+
+// completePushedCommits carries only forward branch pushes with a whole list.
+// GitHub can cut this list at 2,048 entries. The consumer must still match the
+// push's before commit to its stored tip before using the list.
+func completePushedCommits(body map[string]any, ref, after string) string {
+	forced, known := body["forced"].(bool)
+	if !known || forced || !strings.HasPrefix(ref, "refs/heads/") || !pushedCommitID.MatchString(after) {
+		return ""
+	}
+	commits := sliceValue(body["commits"])
+	if len(commits) == 0 || len(commits) >= 2048 || stringValue(mapValue(commits[len(commits)-1])["id"]) != after {
+		return ""
+	}
+	var ids strings.Builder
+	ids.Grow(len(commits) * (len(after) + 1))
+	for i, commit := range commits {
+		sha := stringValue(mapValue(commit)["id"])
+		if len(sha) != len(after) || !pushedCommitID.MatchString(sha) {
+			return ""
+		}
+		if i != 0 {
+			ids.WriteByte(',')
+		}
+		ids.WriteString(sha)
+	}
+	return ids.String()
 }
 
 func githubWorkflowPullRequestNumbers(body map[string]any) string {

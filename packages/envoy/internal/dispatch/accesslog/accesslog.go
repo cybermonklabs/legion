@@ -247,12 +247,14 @@ func (rec *recorder) log() *slog.Logger {
 // The time is the real clock's, whatever clock elapsed_ms is read on (HandlerOn), and each sum
 // is kept in nanoseconds and cut to milliseconds once, when the line is written.
 type Timing struct {
-	database     atomic.Int64
-	statements   atomic.Int64
-	poolWait     atomic.Int64
-	rosterWait   atomic.Int64
-	githubCalls  atomic.Int64
-	historyCalls atomic.Int64
+	database        atomic.Int64
+	statements      atomic.Int64
+	poolWait        atomic.Int64
+	rosterWait      atomic.Int64
+	githubCalls     atomic.Int64
+	historyCalls    atomic.Int64
+	comparisonCalls atomic.Int64
+	resultsRead     atomic.Bool
 }
 
 // TimingOf is the Timing of the request whose line ctx carries, or nil for a context that carries
@@ -312,6 +314,14 @@ func GitHubTransport(base http.RoundTripper) http.RoundTripper {
 // sends are its line's github_history_calls, beside github_calls, which counts them too.
 const HistoryCaller = "commit_history"
 
+// NoteResultsRead makes the request log distinguish zero comparison sends from
+// a build or route that did not count them.
+func NoteResultsRead(ctx context.Context) {
+	if timing := TimingOf(ctx); timing != nil {
+		timing.resultsRead.Store(true)
+	}
+}
+
 type gitHubTransport struct {
 	base http.RoundTripper
 }
@@ -322,6 +332,9 @@ func (t gitHubTransport) RoundTrip(request *http.Request) (*http.Response, error
 		timing.githubCalls.Add(1)
 		if githubrate.CallerOf(ctx) == HistoryCaller {
 			timing.historyCalls.Add(1)
+		}
+		if githubrate.ResultsComparison(ctx) {
+			timing.comparisonCalls.Add(1)
 		}
 	}
 	return t.base.RoundTrip(request)
@@ -1203,7 +1216,8 @@ const (
 	// (HistoryCaller): its commit list's pages, its read of the pull request and its comparison's
 	// pages (delivery's fetchCommitMessagesWithToken). It is written right after github_calls, and
 	// only on the line of a request that sent one.
-	fieldGitHubHistoryCalls = "github_history_calls"
+	fieldGitHubHistoryCalls    = "github_history_calls"
+	fieldGitHubComparisonCalls = "github_comparison_calls"
 
 	// fieldReadShape is the form NoteReadShape recorded for a route that reads in more than one
 	// form, so the line tells the forms of one path apart without its query. api.readShape in
@@ -1382,6 +1396,9 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 	}
 	if history := rec.timing.historyCalls.Load(); history > 0 {
 		attrs = append(attrs, fieldGitHubHistoryCalls, history)
+	}
+	if comparisons := rec.timing.comparisonCalls.Load(); comparisons > 0 || rec.timing.resultsRead.Load() {
+		attrs = append(attrs, fieldGitHubComparisonCalls, comparisons)
 	}
 	if readShape != "" {
 		attrs = append(attrs, fieldReadShape, readShape)

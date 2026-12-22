@@ -19,6 +19,7 @@ import (
 	"golang.org/x/text/unicode/norm"
 
 	"github.com/sjawhar/envoy/commitid"
+	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -181,7 +182,7 @@ func (s *server) recordCheckResultFrom(w http.ResponseWriter, r *http.Request, i
 	// holds for it have not moved since, which the locked half re-reads and judges; the one
 	// re-read a moved pair needs runs there too, with every lock given back.
 	written, err := s.recordResultWithFreshWords(
-		r.Context(), request.issueKey, request.check, request.input, request.linkedCommitRepo, request.actor)
+		r.Context(), request.issueKey, request.check, request.input, request.repo, request.linkedCommitRepo, request.actor)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -563,7 +564,7 @@ type recordedCheckResult struct {
 // commit's answer and no rewording of the check moves it.
 func (s *server) recordResultWithFreshWords(
 	ctx context.Context, issueKey string, check resolvedCheck, input checkResultInput,
-	linkedCommitRepo *string, actor model.Actor,
+	repo, linkedCommitRepo *string, actor model.Actor,
 ) (recordedCheckResult, error) {
 	refusal := errorf(apicode.CheckContended,
 		"check %s was reworded at each of %d attempts while this request waited to lock its issues, so nothing was recorded: read the check and retry",
@@ -588,6 +589,9 @@ func (s *server) recordResultWithFreshWords(
 			return checkResolution{indexedCheck: locked, Attributes: attributes}, nil
 		},
 		func(ctx context.Context, resolution checkResolution) (recordedCheckResult, error) {
+			if err := s.prepareResultBranches(ctx, check.IssueKey, resolution.Attributes.When, repo, linkedCommitRepo, input.Commit); err != nil {
+				return recordedCheckResult{}, err
+			}
 			written, found, err := s.recordResultUnderOwnerLocks(
 				ctx, issueKey, check.checkBlockRef, resolution, input, linkedCommitRepo, actor)
 			locked = found
@@ -757,6 +761,7 @@ type issueCheckResults struct {
 // At a cut the read reads the checks of the Verification document's version then, makes no read
 // of GitHub and writes nothing (results_as_of.go), and refuses ?at=.
 func (s *server) listCheckResults(w http.ResponseWriter, r *http.Request) {
+	r = r.WithContext(resultsReadContext(r.Context()))
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
@@ -785,6 +790,11 @@ func (s *server) listCheckResults(w http.ResponseWriter, r *http.Request) {
 	}
 	trees.resolve()
 	WriteJSON(w, http.StatusOK, body)
+}
+
+func resultsReadContext(ctx context.Context) context.Context {
+	accesslog.NoteResultsRead(ctx)
+	return githubrate.WithCaller(ctx, githubrate.ResultsCaller)
 }
 
 // readIssueChecks is the checks of the issue key's Verification document with their results,
@@ -860,7 +870,11 @@ func (s *server) readIssueChecks(ctx context.Context, issueKey, at string, snaps
 		reader = newComparisonReader(ctx, s, at, log)
 		reader.gateHeads = claims
 		ctx = delivery.WithReadScope(ctx, &reader.scope)
-		reader.learn(ctx, checks)
+		if githubrate.CallerOf(ctx) == githubrate.ResultsCaller {
+			reader.learnStored(ctx, checks)
+		} else {
+			reader.learn(ctx, checks)
+		}
 		headCI, heads, err := s.deriveCIResults(ctx, reader, issueKey, checks, snapshot)
 		if err != nil {
 			return issueCheckResults{}, nil, 0, err
