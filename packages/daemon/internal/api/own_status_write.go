@@ -294,6 +294,7 @@ func (s *server) setDispatchStatus(w http.ResponseWriter, r *http.Request, route
 	var held *intake.OwnWriteHeld
 	var unsettled *ownWriteUnsettled
 	var refusal *dispatch.Error
+	var kept *dispatch.StatusKept
 	written, err := s.sendOwnWrite(r.Context(), reading, record.OwnWriteAsker{Issue: reading.Key, ReadingSeq: reading.LastSeq, Status: status,
 		Requester: requester, Person: person, Operation: ownWriteKey(route.name, reading.Key)})
 	switch {
@@ -316,14 +317,11 @@ func (s *server) setDispatchStatus(w http.ResponseWriter, r *http.Request, route
 		return answerFailure(http.StatusConflict, "ISSUE_CHANGED", message)
 	// Dispatch took the write and kept the issue as it stands (dispatch.StatusKept), as it keeps a
 	// person's close over the daemon's undo of its own acceptance close: the write never lands, and
-	// sendOwnWrite dropped its row. The caller is told what Dispatch kept.
-	case dispatch.Kept(err):
-		var kept *dispatch.StatusKept
-		errors.As(err, &kept)
-		s.log.Warn(statusWriteNotLanded, append(named, "code", "ISSUE_CHANGED", "error", err.Error())...)
+	// sendOwnWrite dropped its row. The caller is told what Dispatch kept, as the log says it.
+	case errors.As(err, &kept):
+		s.log.Warn(statusWriteNotLanded, append(named, "code", "ISSUE_CHANGED", "error", kept.Error())...)
 		return answerFailure(http.StatusConflict, "ISSUE_CHANGED",
-			fmt.Sprintf("Dispatch kept %s %s at sequence %d and wrote no %s, so nothing was written. Read %s again, decide again, and call %s again.",
-				reading.Key, kept.Issue.Status, kept.Issue.LastSeq, status, reading.Key, route.name))
+			kept.Error()+fmt.Sprintf(", so nothing was written. Read %s again, decide again, and call %s again.", reading.Key, route.name))
 	// Every error of sendOwnWrite that is not Dispatch's settling refusal leaves the write
 	// unsettled: an error that carries no answer of Dispatch's says nothing of the write either.
 	case errors.As(err, &unsettled) || !errors.As(err, &refusal):

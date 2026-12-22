@@ -164,16 +164,17 @@ func TestFailedStatusWritesRecordTheirCause(t *testing.T) {
 		// not land, and not as one that may have landed.
 		t.Run(row.name+" whose write Dispatch keeps", func(t *testing.T) {
 			h, handlers, statuses := statusHarness(t)
-			statuses.writeBackErr = &dispatch.StatusKept{Asked: "in_progress", Issue: dispatch.Issue{Key: "KEPT-1", Status: "done", LastSeq: 7}}
+			statuses.keeps = "done"
 			call := row.call(t, h, handlers, statuses)
 			cause := refused(t, call.answer, http.StatusConflict, "ISSUE_CHANGED")
-			if want := fmt.Sprintf("Dispatch kept %s done at sequence 7 and wrote no %s, so nothing was written.", call.issue, call.status); !strings.HasPrefix(cause, want) {
+			kept := fmt.Sprintf("Dispatch kept %s done at sequence %d and wrote no %s", call.issue, call.sequence, call.status)
+			if want := kept + ", so nothing was written. Read " + call.issue + " again"; !strings.HasPrefix(cause, want) {
 				t.Fatalf("the kept write's answer says %q, want it to start %q", cause, want)
 			}
 			line := oneStatusLine(t, h, statusNotWrittenLine)
 			call.wantNamedBy(t, line)
-			if line["code"] != "ISSUE_CHANGED" || !strings.Contains(line["error"], "Dispatch kept") {
-				t.Errorf("the line of the kept write has code %q and error %q, want ISSUE_CHANGED and what Dispatch kept", line["code"], line["error"])
+			if line["code"] != "ISSUE_CHANGED" || line["error"] != kept {
+				t.Errorf("the line of the kept write has code %q and error %q, want ISSUE_CHANGED and %q", line["code"], line["error"], kept)
 			}
 			for _, other := range []string{statusWrittenLine, statusWriteUnsettled} {
 				if lines := statusLines(t, h, other); len(lines) != 0 {
