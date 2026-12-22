@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  The broker's refusal of a token request GitHub rate-limited ends with the wait it counts,
+  `; retry after <N>s`, so a daemon whose `token_command` reads it waits that long before asking
+  again.
+time: 2026-12-22T11:36:34Z
+custom:
+  Issue: mint-holds

@@ -109,10 +109,15 @@ func (m *Manager) exchange(ctx context.Context, jwt, installation string, permis
 			// the headers or the secondary-limit text of a limit on a 422 are that limit too,
 			// and no verdict on what the request asked for: the same request may pass later, so
 			// it is GitHub's trouble and never the installation's grant. githubrest names
-			// no rate limit in it (RateLimited is false), so it is made a TransientError here,
-			// alone, which a mint's callers read as GitHub's trouble and never as a refusal of
-			// the narrowing (NarrowingRefused).
+			// no rate limit in it, so its answer is marked one here, with the wait its headers
+			// name (LimitHeaders.WaitAt), and made a TransientError, which a mint's callers read
+			// as GitHub's trouble with that wait and never as a refusal of the narrowing
+			// (NarrowingRefused).
 			if githubrest.RateLimitSignals(response, body) {
+				if answered, ok := refused.(*AnswerError); ok {
+					answered.Answer.RateLimited = true
+					answered.Answer.RetryAfter, _ = answered.Answer.Limit.WaitAt(time.Now())
+				}
 				return Lease{}, &TransientError{Err: refused}
 			}
 			// A non-rate-limited 422 refuses the permission set. The grant may have changed

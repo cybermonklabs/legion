@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"net/http/httptrace"
@@ -33,7 +34,11 @@ const mintResponseLimit = 1 << 20
 // login's calls to the cluster's Kubernetes API): a 408 is the upstream timing the request out
 // and a rate limit lifts by itself, so neither is a verdict on the App, the login or a narrowing,
 // nor the App owner's to fix. It names the numeric status alone: an upstream's reason phrase is
-// its own text, which a malformed or hostile answer can fill with what the request sent.
+// its own text, which a malformed or hostile answer can fill with what the request sent. A rate
+// limit's text ends with the wait it counts, `; retry after <N>s` in whole seconds, rounded up:
+// the wait the answer names, or rateLimitedWait where it names none. A daemon whose
+// token_command reads this refusal waits that long before it asks again
+// (packages/daemon/internal/appauth, brokerRateLimit).
 type mintStatusError struct {
 	what, who string
 	code      int
@@ -46,7 +51,11 @@ type mintStatusError struct {
 
 func (e *mintStatusError) Error() string {
 	if e.rateLimited {
-		return fmt.Sprintf("%s: %s answered HTTP %d, a rate limit", e.what, e.who, e.code)
+		wait := rateLimitedWait
+		if e.waitNamed {
+			wait = e.wait
+		}
+		return fmt.Sprintf("%s: %s answered HTTP %d, a rate limit; retry after %ds", e.what, e.who, e.code, int64(math.Ceil(wait.Seconds())))
 	}
 	return fmt.Sprintf("%s: %s answered HTTP %d", e.what, e.who, e.code)
 }

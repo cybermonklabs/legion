@@ -228,7 +228,9 @@ for every directory of the bundle, `github-hosts-<dir>`, gh's `hosts.yml` carryi
 A directory names a GitHub owner, and the bundle holds no repository directory.
 The bundle holds one directory per owner the role's App is installed on, plus configured rename aliases and the issue's recorded owner.
 An owner whose mint GitHub definitively refuses is left out, unless it is the issue's default owner, whose refusal holds the launch: the claim stays launching, charged no launch failure, with GitHub's refusal as its `lastStartFailure`, and the launch is tried again each minute until that owner mints.
-A mint of the launch that meets GitHub's own trouble (no answer, an outage or a rate limit), or a `token_command` that fails without saying why, waits the same way, after the launch backoff or the `Retry-After` GitHub asked for, whichever is longer.
+A mint of the launch that meets GitHub's own trouble (no answer, an outage or a rate limit), or a `token_command` that fails without saying why, waits the same way, after the launch backoff or the wait GitHub's rate limit asked for, whichever is longer.
+Each mint of the launch is read so: the provisioning token, each role's bundle, the read of the shared public leak check, and the read of the repository's role file when the launch is built.
+A claim that no start's work raised, such as the controller's, fails once it has been held or waiting an hour.
 A directory is named for its owner's login, lowercased, and takes every login GitHub serves an account under: up to 39 letters, digits, hyphens and underscores, beginning with a letter or digit, so a managed user's login, which ends in `_<shortcode>` (`mona-cat_octo`), names one too.
 So the login of every owner a repository can be configured or recorded under is a directory's name, the issue's own owner among them.
 A login GitHub lists that is no such name is left out the same way: no lease is asked for it, it is said once on the daemon's stderr naming it, and only where it is the owner a controller's bundle is asked for does it fail the bundle instead.

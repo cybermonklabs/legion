@@ -668,6 +668,8 @@ func TestALaunchWhoseSpecWaitsChargesNothingAndIsTriedAgain(t *testing.T) {
 // other kind is charged at every try until the claim fails: the claim stays launching with the
 // refusal as its last start failure, which its start's obligation records too, and the launch is
 // held and tried again each credentialHoldRetry, past the launch budget, until the token is minted.
+// The decision answers no error, as a try parked at its pod's gate answers none: its caller reads
+// the claim launching, as it is.
 func TestALaunchWhoseGitHubTokenIsRefusedIsHeldChargingNothing(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -685,8 +687,8 @@ func TestALaunchWhoseGitHubTokenIsRefusedIsHeldChargingNothing(t *testing.T) {
 		return true, nil
 	}
 
-	if err := h.handle(RequestSpawn{Claim: testToken, Start: StartWork{Phase: phase.Implementing, Generation: 1, Obligation: obligation}}); !strings.Contains(fmt.Sprint(err), refusal) {
-		t.Fatalf("spawn whose GitHub token is refused = %v, want the refusal", err)
+	if err := h.handle(RequestSpawn{Claim: testToken, Start: StartWork{Phase: phase.Implementing, Generation: 1, Obligation: obligation}}); err != nil {
+		t.Fatalf("spawn whose GitHub token is refused = %v, want no error: the launch is held", err)
 	}
 	for try := 1; ; try++ {
 		h.wantCalls("Spawn", try)
@@ -740,8 +742,8 @@ func TestALaunchWhoseGitHubTokenWaitsBacksOffHonouringRetryAfterChargingNothing(
 	}
 	obligation := StartObligation{Project: "LEGION", Issue: "LEGION-208", Generation: 2, Kind: "step", Subject: "LEGION-208/a/1/tester/1", Episode: 17}
 
-	if err := h.handle(RequestSpawn{Claim: testToken, Start: StartWork{Phase: phase.Implementing, Generation: 1, Obligation: obligation}}); !strings.Contains(fmt.Sprint(err), outage) {
-		t.Fatalf("spawn whose GitHub token waits = %v, want the outage", err)
+	if err := h.handle(RequestSpawn{Claim: testToken, Start: StartWork{Phase: phase.Implementing, Generation: 1, Obligation: obligation}}); err != nil {
+		t.Fatalf("spawn whose GitHub token waits = %v, want no error: the launch waits", err)
 	}
 	if c := h.claim(); !strings.Contains(c.LastStartFailure, outage) {
 		t.Fatalf("the waiting claim records %q as its last start failure, want the outage", c.LastStartFailure)
@@ -771,6 +773,84 @@ func TestALaunchWhoseGitHubTokenWaitsBacksOffHonouringRetryAfterChargingNothing(
 	}
 	if waited, faults := h.logs.lines(credentialWaitLine), h.logs.lines("supervise: timer"); len(waited) != 4 || len(faults) != 0 {
 		t.Errorf("the wait logged %d wait lines and the timer faults %q, want a wait line at each of its 4 tries and no fault", len(waited), faults)
+	}
+}
+
+// A spec whose build met GitHub's trouble on a mint waits as a launch's own mint does
+// (runtime.CredentialWaits), however else its builder marked it: a reviewer's read of its pull
+// request whose token mint met a rate limit is also a spec that waits for what it reads
+// (ErrLaunchWaits), whose retry comes at the probe interval. The wait GitHub asked for decides, so
+// the launch is tried again only once the 10 minutes it named have passed.
+func TestASpecWhoseMintMetARateLimitWaitsItsRetryAfter(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.specs.err = fmt.Errorf("read pull request #42: mint the implement App token for acme: %w: %w",
+		&runtime.CredentialWaits{Err: errors.New("you have exceeded a secondary rate limit"), RetryAfter: 10 * time.Minute}, ErrLaunchWaits)
+
+	if err := h.handle(RequestSpawn{Claim: testToken}); err != nil {
+		t.Fatalf("spawn whose spec's mint met a rate limit = %v, want no error: the launch waits", err)
+	}
+	h.advance(testProbe)
+	h.advance(10*time.Minute - testProbe - time.Millisecond)
+	h.wantCalls("Spawn", 0)
+	h.wantState(StateLaunching)
+	h.wantBudgets(Budgets{})
+
+	h.specs.err = nil
+	h.advance(time.Millisecond)
+	h.wantCalls("Spawn", 1)
+	h.wantBudgets(Budgets{})
+}
+
+// A claim no start's work raised (an operator's spawn, the controller) has no obligation whose
+// deadline tells anyone of a launch that never starts, so its hold or its wait ends at
+// credentialWaitBound after its launch was raised (Claim.StartOwedSince): the claim fails there,
+// as a claim whose launch budget ran out, with GitHub's last answer as its failure. A claim whose
+// start's obligation holds it goes on being held past that bound: the obligation's deadline tells
+// its owner and the controller.
+func TestAHeldLaunchOfNoStartsWorkFailsAtItsBound(t *testing.T) {
+	t.Parallel()
+	const refusal = "agent-secrets: github app has no installation on acme"
+	for name, obligation := range map[string]StartObligation{
+		"no start's work": {},
+		"a start's work":  {Project: "LEGION", Issue: "LEGION-208", Generation: 2, Kind: "step", Subject: "LEGION-208/a/1/tester/1", Episode: 17},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			h := newHarness(t)
+			refused := make([]fake.SpawnResult, 70)
+			for i := range refused {
+				refused[i] = fake.SpawnResult{Err: &runtime.CredentialRefused{Err: errors.New(refusal)}}
+			}
+			h.rt.ScriptSpawn(refused...)
+			h.m.deps.RecordStartFailure = func(context.Context, claim.Token, StartObligation, uint64, string) (bool, error) { return true, nil }
+			start := StartWork{}
+			if obligation.Valid() {
+				start = StartWork{Phase: phase.Implementing, Generation: 1, Obligation: obligation}
+			}
+			if err := h.handle(RequestSpawn{Claim: testToken, Start: start}); err != nil {
+				t.Fatalf("spawn whose GitHub token is refused = %v, want no error: the launch is held", err)
+			}
+			raised := h.claim().StartOwedSince
+			if raised.IsZero() {
+				t.Fatal("the held claim records no moment its launch was raised")
+			}
+			for h.clock.Now().Before(raised.Add(credentialWaitBound - credentialHoldRetry)) {
+				h.advance(credentialHoldRetry)
+			}
+			h.wantState(StateLaunching)
+			h.advance(credentialHoldRetry)
+			c := h.claim()
+			if !obligation.Valid() {
+				if c.State != StateFailed || c.FailureCause != failureCause(runtime.OutcomeLaunchFailed) || !strings.Contains(c.Failure, refusal) {
+					t.Fatalf("the claim is %s (%s, %q) at its bound, want failed as launch_refused with GitHub's refusal", c.State, c.FailureCause, c.Failure)
+				}
+				return
+			}
+			if c.State != StateLaunching || c.Budgets != (Budgets{}) {
+				t.Fatalf("the claim of a start's work is %s with budgets %+v past the bound, want still held, charged nothing", c.State, c.Budgets)
+			}
+		})
 	}
 }
 

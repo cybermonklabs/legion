@@ -242,6 +242,9 @@ func (s specs) ownersOf(app appauth.AppRole, role claim.Role) []string {
 // any claim.
 // Env carries the stall limits the daemon's own environment holds, merged after the fork
 // (stallLimitVariables), so the controller's launch is told them exactly as a worker's is.
+// A build that failed on a GitHub mint, the role file's read token or a reviewer's read of its
+// pull request, fails marked as GitHub's refusal or its trouble (appauth.LaunchFailure), as a
+// runtime's mint does, so the supervisor holds or waits it rather than charging it.
 func (s specs) SpawnSpec(ctx context.Context, c supervise.Claim) (runtime.SpawnSpec, error) {
 	s.copies.refresh(ctx)
 	var spec runtime.SpawnSpec
@@ -252,7 +255,7 @@ func (s specs) SpawnSpec(ctx context.Context, c supervise.Claim) (runtime.SpawnS
 		spec, err = s.workerSpawnSpec(ctx, c)
 	}
 	if err != nil {
-		return runtime.SpawnSpec{}, err
+		return runtime.SpawnSpec{}, appauth.LaunchFailure(err)
 	}
 	// After the fork, so every launch is served by one seam, and after the git identity, which
 	// replaces a worker's spec.Env rather than merging into it: the stall limits are merged into

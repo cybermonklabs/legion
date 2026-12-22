@@ -5491,6 +5491,17 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 			err = m.reviewRefusal(starting, err)
 		}
 		m.claim.LastStartFailure, m.claim.LastStartFailureAt = storetext.FarSideError(err.Error()), m.deps.Clock.Now()
+		// A mint's answer decides before any other mark the error carries: a reviewer's read of its
+		// pull request whose token mint met GitHub's rate limit also waits for what its spec reads
+		// (ErrLaunchWaits), and the wait GitHub asked for is the one to keep.
+		var trouble *runtime.CredentialWaits
+		if errors.As(err, &trouble) {
+			return m.credentialWait(ctx, starting, l, err, trouble.RetryAfter)
+		}
+		if errors.As(err, new(*runtime.CredentialRefused)) {
+			m.recordStartFailure(starting, err)
+			return m.credentialHeld(ctx, starting, l, err)
+		}
 		if errors.Is(err, ErrLaunchWaits) {
 			// The spec read something that has not caught up yet (ErrLaunchWaits): nothing
 			// started, nothing about the claim refused it, so nothing is charged, and the same
@@ -5514,21 +5525,12 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 		if errors.Is(err, runtime.ErrAwaitingPodRound) {
 			return m.startWaitsForPodRound(starting, err, l.charged, l.exempt, l.waiting)
 		}
-		var trouble *runtime.CredentialWaits
-		if errors.As(err, &trouble) {
-			return m.credentialWait(ctx, starting, l, err, trouble.RetryAfter)
-		}
 		var tooLarge *runtime.PromptTooLarge
 		if errors.As(err, &tooLarge) {
 			return m.promptRefused(ctx, starting, err)
 		}
-		if !errors.Is(err, wait.ErrWaiting) && m.claim.Start.Obligation.Valid() && m.deps.RecordStartFailure != nil {
-			if _, recordErr := m.deps.RecordStartFailure(starting, m.claim.Token, m.claim.Start.Obligation, m.claim.Generation, err.Error()); recordErr != nil {
-				m.log.Warn("supervise: the start-failure record did not commit", "claim", m.claim.Token)
-			}
-		}
-		if errors.As(err, new(*runtime.CredentialRefused)) {
-			return m.credentialHeld(ctx, starting, l, err)
+		if !errors.Is(err, wait.ErrWaiting) {
+			m.recordStartFailure(starting, err)
 		}
 		err = errors.Join(err, m.stopPrevious(starting))
 		spent := m.chargeLaunch(runtime.OutcomeLaunchFailed)
@@ -5922,17 +5924,23 @@ const credentialHeldLine = "supervise: GitHub refused this launch's GitHub token
 // person changes the installation, so charging it would fail a claim for a fault only a person
 // fixes. The claim stays launching with the refusal as its last start failure (launchTries), which
 // the state read serves as `lastStartFailure`, and the launch is tried again every
-// credentialHoldRetry until GitHub mints the token. The process the launch let go is stopped, as
-// every refused start's is, so the retry lets none go (noEnd). The retry is an ordinary launch's,
-// WakeLaunch, as a session store's wait is (startWaitsForStore): a hold can last until a person
-// acts, and a refresh credit held that long would stop the stale-plugin lane.
+// credentialHoldRetry until GitHub mints the token, or until its bound (credentialWaitEnds). The
+// decision answers no error, as a try parked at its pod's gate answers none: its caller, an
+// operator's spawn among them, reads the claim launching and keeps the task it brought. The process
+// the launch let go is stopped, as every refused start's is, so the retry lets none go (noEnd). The
+// retry is an ordinary launch's, WakeLaunch, as a session store's wait is (startWaitsForStore): a
+// hold can last until a person acts, and a refresh credit held that long would stop the
+// stale-plugin lane.
 func (m *Machine) credentialHeld(ctx, starting context.Context, l launchTry, refusal error) error {
-	err := errors.Join(refusal, m.stopPrevious(starting))
-	m.logFarSideError(ctx, slog.LevelWarn, credentialHeldLine, err, "generation", m.claim.Generation, "retryAfter", credentialHoldRetry)
+	stopped := m.stopPrevious(starting)
+	if m.credentialWaitEnds() {
+		return m.credentialWaitFails(ctx, refusal, stopped)
+	}
+	m.logFarSideError(ctx, slog.LevelWarn, credentialHeldLine, errors.Join(refusal, stopped), "generation", m.claim.Generation, "retryAfter", credentialHoldRetry)
 	m.relaunchLater(credentialHoldRetry, WakeLaunch, func(ctx context.Context) error {
 		return m.launchAfter(ctx, l.charged, l.exempt, false, nil, noEnd)
 	})
-	return errors.Join(err, m.persist(starting))
+	return errors.Join(stopped, m.persist(starting))
 }
 
 // credentialWaitLine is the line a launch whose GitHub token waits logs at each try
@@ -5944,19 +5952,61 @@ const credentialWaitLine = "supervise: this launch's GitHub token could not be m
 // person, or a token_command failure that does not say which. Nothing started and nothing about
 // the claim refused it, so nothing is charged. The launch is tried again after the launch backoff
 // of the waits in a row (credentialWaits), or after the wait GitHub's rate limit asked for where
-// that is longer, with the failure kept on the claim. Nothing new bounds the wait: what bounds a
-// launch that does not start, the deadline of the work that raised it, bounds it. The process the
-// launch let go is stopped, and the retry is an ordinary launch's, for credentialHeld's reasons.
+// that is longer, with the failure kept on the claim, until the token is minted or the wait meets
+// its bound (credentialWaitEnds). It answers no error, stops the process the launch let go, and
+// retries as an ordinary launch, for credentialHeld's reasons.
 func (m *Machine) credentialWait(ctx, starting context.Context, l launchTry, trouble error, retryAfter time.Duration) error {
-	err := errors.Join(trouble, m.stopPrevious(starting))
+	stopped := m.stopPrevious(starting)
+	if m.credentialWaitEnds() {
+		return m.credentialWaitFails(ctx, trouble, stopped)
+	}
 	waits := l.credentialWaits + 1
 	delay := max(backoff.Wait(m.deps.Timeouts.LaunchBackoff, waits), retryAfter)
-	m.logFarSideError(ctx, slog.LevelWarn, credentialWaitLine, err, "generation", m.claim.Generation, "retryAfter", delay, "waits", waits)
+	m.logFarSideError(ctx, slog.LevelWarn, credentialWaitLine, errors.Join(trouble, stopped), "generation", m.claim.Generation, "retryAfter", delay, "waits", waits)
 	m.relaunchLater(delay, WakeLaunch, func(ctx context.Context) error {
 		return m.launchAfter(ctx, l.charged, l.exempt, false, nil, noEnd)
 	})
 	m.credentialWaits = waits
-	return errors.Join(err, m.persist(starting))
+	return errors.Join(stopped, m.persist(starting))
+}
+
+// credentialWaitBound is how long after its launch was raised (Claim.StartOwedSince) a claim that
+// no start's work raised, an operator's spawn or the controller, is held or waits on its GitHub
+// token (credentialWaitEnds). A claim a start's work raised has that work's obligation, whose
+// deadline tells its owner and the controller of a launch that does not start; this claim has
+// none, so nothing else would end a hold that nobody reads. The bound is the hour the daemon
+// already holds a claim's failing launches to (launchFailureWindow): a claim that has not started
+// within it fails as a claim whose launches ran out does, and the controller's keeper or the
+// operator retries it.
+const credentialWaitBound = launchFailureWindow
+
+// credentialWaitEnds is whether the claim's hold or wait on its GitHub token has reached its bound:
+// the claim carries no start's obligation, and its launch was raised credentialWaitBound ago or
+// earlier.
+func (m *Machine) credentialWaitEnds() bool {
+	raised := m.claim.StartOwedSince
+	return !m.claim.Start.Obligation.Valid() && !raised.IsZero() && !m.deps.Clock.Now().Before(raised.Add(credentialWaitBound))
+}
+
+// credentialWaitFails fails a claim whose hold or wait on its GitHub token reached its bound
+// (credentialWaitEnds), with GitHub's last answer in its failure, as a claim whose launch budget
+// ran out fails (failLaunch). stopped is what the stop of the process the launch let go answered.
+func (m *Machine) credentialWaitFails(ctx context.Context, answer, stopped error) error {
+	return m.failLaunch(ctx, errors.Join(answer, stopped),
+		fmt.Sprintf("the launch's GitHub token was not minted within %s of the launch: %v", credentialWaitBound, answer))
+}
+
+// recordStartFailure records err, a refused start, against the obligation of the start's work
+// that raised the launch (Deps.RecordStartFailure), where the claim carries one: the obligation's
+// alert at its deadline names it. A record that does not commit is logged and costs the launch
+// nothing.
+func (m *Machine) recordStartFailure(ctx context.Context, err error) {
+	if !m.claim.Start.Obligation.Valid() || m.deps.RecordStartFailure == nil {
+		return
+	}
+	if _, recordErr := m.deps.RecordStartFailure(ctx, m.claim.Token, m.claim.Start.Obligation, m.claim.Generation, err.Error()); recordErr != nil {
+		m.log.Warn("supervise: the start-failure record did not commit", "claim", m.claim.Token)
+	}
 }
 
 // RegisteredPods is the set of pods in which an agent of a claim registered a session, as its
@@ -8047,17 +8097,15 @@ func (m *Machine) nextTimer(kind TimerKind, deliveryID string) Timer {
 // runs on a fresh context. A decision that answers only that the launch it ran ended for a start
 // its issue left (startLeft, StartLeftAlone) logs no fault, since startLeft wrote its own line: its
 // answer is written whole at Debug, so a reader of a timer's decisions still finds what it said. A
-// relaunch that waits again (ErrLaunchWaits, or a GitHub token held or waiting, credentialHeld and
-// credentialWait) is logged at WARN, not as a fault: launchTries armed the next try, and a reviewer
-// waiting for its pull request, or a launch held until a person fixes an App's installation, waits
-// through many of them. The whole error is kept, so a write that failed beside the wait is still
-// read in that line.
+// relaunch that waits again (ErrLaunchWaits) is logged at WARN, not as a fault: launchTries armed
+// the next try, and a reviewer waiting for its pull request waits through many of them. The whole
+// error is kept, so a write that failed beside the wait is still read in that line.
 func (m *Machine) fire(ev Timer) {
 	switch err := m.Handle(m.worker(), ev); {
 	case err == nil:
 	case StartLeftAlone(err):
 		m.log.Debug("supervise: a timer's decision ended its launch for a start its issue left", "timer", string(ev.Kind), "error", err)
-	case errors.Is(err, ErrLaunchWaits), errors.As(err, new(*runtime.CredentialRefused)), errors.As(err, new(*runtime.CredentialWaits)):
+	case errors.Is(err, ErrLaunchWaits):
 		m.log.Warn("supervise: a timer's relaunch waits again", "timer", string(ev.Kind), "error", err)
 	default:
 		m.log.Error("supervise: timer", "timer", string(ev.Kind), "error", err)

@@ -38,6 +38,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
@@ -134,6 +135,43 @@ const brokerRequestPending = "(REQUEST_PENDING)"
 // exitRefused is `agent-secrets`' exit status for a refusal its message names.
 const exitRefused = 1
 
+// exitDenied is `agent-secrets`' exit status for a request that a person or the broker's policy
+// denied: a final answer, which a later run would only ask for again.
+const exitDenied = 77
+
+// brokerFinalRefusals are the codes the secrets broker refuses a request with that it calls final
+// (packages/envoy/internal/cipher/api, handlers_requests.go): a profile its policy refuses, a
+// secret it does not know, and a source it serves only as profiles. `agent-secrets` prints the code
+// after its message, as it prints brokerRequestPending, and exits exitRefused. Each is fixed in the
+// broker's profiles file or the deployment's configuration, never by a later run.
+var brokerFinalRefusals = []string{"(PROFILE_REFUSED)", "(UNKNOWN_SECRET)", "(SERVED_ONLY_AS_PROFILES)"}
+
+// brokerRateLimit is the end of the secrets broker's refusal of a token request GitHub answered
+// with its rate limit (packages/envoy/internal/cipher/secrets, mintStatusError), with the seconds
+// it counts before the next request. A broker built before it named the wait says `a rate limit`
+// alone (brokerRateLimitWait).
+var brokerRateLimit = regexp.MustCompile(`a rate limit; retry after (\d+)s`)
+
+// brokerRateLimitLongest is the longest wait brokerRateLimitWait takes from the broker's words:
+// the hour of GitHub's primary rate limit, the longest GitHub asks for.
+const brokerRateLimitLongest = time.Hour
+
+// brokerRateLimitWait is the wait message, a failed run's stderr, names for GitHub's rate limit
+// (brokerRateLimit), at most brokerRateLimitLongest; a minute, the wait GitHub asks for where it
+// names none, where message says `a rate limit` with no wait; and zero where it names no rate
+// limit.
+func brokerRateLimitWait(message string) time.Duration {
+	if match := brokerRateLimit.FindStringSubmatch(message); match != nil {
+		if seconds, err := strconv.ParseInt(match[1], 10, 64); err == nil {
+			return time.Duration(min(seconds, int64(brokerRateLimitLongest/time.Second))) * time.Second
+		}
+	}
+	if strings.Contains(message, "a rate limit") {
+		return time.Minute
+	}
+	return 0
+}
+
 // ErrCommandPending is a token_command still running when its caller's deadline ended, wrapped in
 // a TransientError: most often a grant that waits on a person's approval. The run goes on, and the
 // caller's next attempt joins it.
@@ -154,15 +192,29 @@ func (e approvalPending) Unwrap() error        { return e.err }
 func (e approvalPending) Is(target error) bool { return target == ErrApprovalPending }
 
 // commandFailed is a token_command run that ended in a failure whose stderr no rule of this package
-// reads: not the broker's request waiting on a person (approvalPending), and, once mintFromCommand
+// reads as an answer: not the broker's request waiting on a person (approvalPending), not a request
+// denied (exitDenied), not a code the broker calls final (brokerRefused), and, once mintFromCommand
 // has read it, not the broker's refusal of an owner or a profile either. Its exit status and its
 // stderr are the command's own, and nothing in them tells a refusal from a broker out of reach, so a
 // launch reads it as trouble a later run may not meet (LaunchFailure): the claim waits rather than
-// spending its launch budget, as long as the work that raised the launch stays owed.
-type commandFailed struct{ err error }
+// spending its launch budget, as long as the work that raised the launch stays owed. retryAfter is
+// the wait GitHub's rate limit asked the broker for, where the broker's refusal names one
+// (brokerRateLimitWait).
+type commandFailed struct {
+	err        error
+	retryAfter time.Duration
+}
 
 func (e *commandFailed) Error() string { return e.err.Error() }
 func (e *commandFailed) Unwrap() error { return e.err }
+
+// brokerRefused is a token_command run the secrets broker refused with a code it calls final
+// (brokerFinalRefusals). A launch holds on it, as on GitHub's refusal of an installation
+// (LaunchFailure), with the broker's refusal on the claim for the person who fixes it.
+type brokerRefused struct{ err error }
+
+func (e *brokerRefused) Error() string { return e.err.Error() }
+func (e *brokerRefused) Unwrap() error { return e.err }
 
 // Pending reports a token_command's grant that waits rather than an answer of GitHub's: the
 // command still running past its caller's deadline (ErrCommandPending), or the broker's request
@@ -344,7 +396,17 @@ func (m *Manager) execTokenCommand(ctx context.Context, app config.GitHubApp, re
 		if end.ExitedWith(exitPending) || (end.ExitedWith(exitRefused) && strings.Contains(stderr.String(), brokerRequestPending)) {
 			return nil, &TransientError{Err: approvalPending{err: failed}}
 		}
-		return nil, &commandFailed{err: failed}
+		if end.ExitedWith(exitDenied) {
+			return nil, failed
+		}
+		if end.ExitedWith(exitRefused) && slices.ContainsFunc(brokerFinalRefusals, func(code string) bool { return strings.Contains(stderr.String(), code) }) {
+			return nil, &brokerRefused{err: failed}
+		}
+		retryAfter := time.Duration(0)
+		if end.ExitedWith(exitRefused) {
+			retryAfter = brokerRateLimitWait(stderr.String())
+		}
+		return nil, &commandFailed{err: failed, retryAfter: retryAfter}
 	}
 	installations, err := parseRelease(stdout.buf.Bytes(), field, m.now())
 	if err != nil {
@@ -694,8 +756,16 @@ func (m *Manager) viewerLogin(ctx context.Context, role AppRole, token string) (
 				Login string `json:"login"`
 			} `json:"viewer"`
 		} `json:"data"`
+		Errors githubrest.GraphQLErrors `json:"errors"`
 	}
-	if json.Unmarshal(body, &answer) != nil || answer.Data.Viewer.Login == "" {
+	decoded := json.Unmarshal(body, &answer)
+	// GitHub answers a query its rate limit refused 200, with the limit in the answer's errors
+	// and its headers, which is GitHub's trouble and no answer about the token. The answer is the
+	// AnswerError's field, as every answer of this package's errors is.
+	if limited := githubrest.GraphQLRateLimit(answer.Errors, response.Header, githubrest.PathUnder(m.baseURL, response.Request.URL)); decoded == nil && limited != nil {
+		return "", &TransientError{Err: &AnswerError{Err: fmt.Errorf("read %s: GitHub answered its rate limit: %s", what, limited.Body), Answer: limited}}
+	}
+	if decoded != nil || answer.Data.Viewer.Login == "" {
 		return "", fmt.Errorf("read %s: GitHub answered no login", what)
 	}
 	return answer.Data.Viewer.Login, nil
