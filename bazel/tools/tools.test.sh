@@ -36,7 +36,10 @@
 # - for quint: QUINT_HOME holds the evaluator its second row file pins, and a simulation on the
 #   Rust backend runs on it;
 # - for tmux: `tmux -V` names a release, and a server it starts holds a detached session whose pane
-#   runs the command it was given.
+#   runs the command it was given;
+# - for weed: `weed version` names a SeaweedFS release;
+# - for wget: `wget --version` names a GNU Wget release, so the declared wget and the libraries it
+#   was unpacked with load.
 # For source_tree and source_tree_git it fails unless LEGION_TEST_CHECKOUT is
 # $TEST_TMPDIR/checkout, a tree of real files holding each file of the runfiles' main tree and no
 # other (so not this package's BUILD.bazel, which the test does not declare), from which
@@ -231,6 +234,18 @@ case $tool in
     out=$(watchman --version 2>&1) || fail "watchman --version exited $?: $out"
     [[ $out =~ ^[0-9]{8}\.[0-9]{6}\.[0-9]+$ ]] || fail "watchman --version printed '$out', which is no YYYYMMDD.HHMMSS.N stamp"
     echo "tools.test.sh $tool: $found is the sha256 its row pins, $got, and watchman --version printed: $out"
+    ;;
+  weed)
+    declared weed >/dev/null
+    out=$(weed version 2>&1) || fail "weed version failed: $out"
+    [[ $out =~ version\ [^\ ]+\ [0-9]+\.[0-9]+ ]] || fail "weed version printed '$out', which names no release"
+    echo "tools.test.sh $tool: weed version printed: $out"
+    ;;
+  wget)
+    declared wget >/dev/null
+    out=$(wget --version 2>&1) || fail "wget --version failed: $out"
+    [[ ${out%%$'\n'*} =~ ^GNU\ Wget\ [0-9]+\.[0-9]+ ]] || fail "wget --version printed '${out%%$'\n'*}', which names no GNU Wget release"
+    echo "tools.test.sh $tool: wget --version printed: ${out%%$'\n'*}"
     ;;
   nats_servers)
     for variable in TESTNATS_SERVER_2_10_29 TESTNATS_SERVER_2_15_4; do
