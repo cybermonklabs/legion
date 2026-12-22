@@ -873,7 +873,7 @@
 // members (the end of their runs at a linger, their joins, and the release of a held parent above
 // the issue) stays the engine's.
 //
-// A SettleStart at time t ends, as a Settle's second pass does, each run of OpenRuns that is over,
+// A SettleStart at time t ends, as a Settle's run-end pass does, each run of OpenRuns that is over,
 // where, before every other clause, a run of Starting's Task at Starting's Place, whatever its
 // Generation and whether or not RetroOpen, is over (the engine's runOver of a place starting
 // again). It runs no other pass of a Settle: no attestation settle, no sign-off, no release and no
