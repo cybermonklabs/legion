@@ -10,7 +10,8 @@
 #
 # The caller sets root, work, scratch, evidence, drivers, hosts, heartbeat_ms, broker_env,
 # ENVOY_URL, NATS_URLS, codex_labels, codex_session, codex_tmux_sockets, transcripts and
-# scenario_pids, and with --real-hosts codex_bin, codex_base_url and codex_model; and defines
+# scenario_pids, and with --real-hosts codex_bin, codex_base_url, codex_model and host_bin, the
+# directory that holds the real tmux (lib/host-tools.sh); and defines
 # refuse, note, wait_for, isolated, close_held_fifos, register_session, told, withholds and
 # clients.sh's client_fifo, client_ready and send.
 
@@ -119,7 +120,7 @@ codex_start_standins() {
 # mints, read from the record its SessionStart hook writes, and the pod is registered for it then.
 codex_start_real() {
   local label base installed sock record codex_cache
-  tmux_bin=$(command -v tmux)
+  tmux_bin=$host_bin/tmux
   codex_cache=${XDG_CACHE_HOME:-$HOME/.cache}
   mkdir -p "$codex_cache"
   codex_root=$(mktemp -d "$codex_cache/ncs-codex.XXXXXX")

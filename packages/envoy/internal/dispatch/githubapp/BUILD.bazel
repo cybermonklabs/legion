@@ -107,3 +107,10 @@ go_test(
         "@in_gopkg_yaml_v3//:yaml_v3",
     ],
 )
+
+# The nested models command validates this path in the committed manifest.
+# keep
+exports_files(
+    ["client.go"],
+    visibility = ["//tools/models/internal/runner:__pkg__"],
+)

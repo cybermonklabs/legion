@@ -57,8 +57,16 @@ type Engine interface {
 		owed record.ObligationRef, obligationGeneration uint64) error
 	// WriteIssue is the engine's one writer of an issue, which derives where it stands from its tasks.
 	WriteIssue(ctx context.Context, tx pgx.Tx, issue record.Issue) error
-	// PutTaskStanding writes the issue where its tasks put it once a task moved, with the status of
-	// the phase it entered.
+	// HoldForSinks holds the issue for its plan's unrecorded needs, where its plan of two or more
+	// tasks records no needs, no one task merges and its change has not merged (record.SinksHold),
+	// and answers the hold's words and whether it is so held, telling its architect once and
+	// logging the hold's beginning once (record.HoldPlanSinks).
+	HoldForSinks(ctx context.Context, tx pgx.Tx, issue record.Issue) (string, bool, error)
+	// RefusedForSinks logs the one line of a completion of the issue refused for that hold, naming
+	// the issue and the version of its plan.
+	RefusedForSinks(ctx context.Context, issue record.Issue, version record.PlanVersion)
+	// PutTaskStanding writes the issue where its tasks put it once a task moved, or its wait went
+	// into or out of a verifying, with the status of the phase it entered.
 	PutTaskStanding(ctx context.Context, tx pgx.Tx, issue record.Issue, task string) error
 	// StartReady starts, as the engine's move of a task past its last step does after it, each
 	// task of the issue's plan that waits and whose needs are done, task having passed its last
@@ -70,7 +78,7 @@ type Engine interface {
 	// JudgeClose judges again the close of an issue in verifying.
 	JudgeClose(ctx context.Context, tx pgx.Tx, issue record.Issue) error
 	// NameStepEnd names how the run of the step at place ended, which the fact's settle writes.
-	NameStepEnd(ctx context.Context, issue record.Issue, place record.StepPlace, result string, returnedTo *int, report, commit string) error
+	NameStepEnd(ctx context.Context, issue record.Issue, place record.StepPlace, result string, returnedTo *int, report, commit string, pull *record.StepPullRequest) error
 	// ReportEndedStep adds a completion's handoff record to the record of a run already ended.
 	ReportEndedStep(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, ref record.StepRef, report string) error
 	// RateRetro writes the retro's rating of the plan onto the record of task's retro.
@@ -79,6 +87,9 @@ type Engine interface {
 	ReadMergeStateOnCommit(ctx context.Context, repo string, number int)
 	// LinkedPullRequests is each open linked pull request the issue's roles work beside own.
 	LinkedPullRequests(ctx context.Context, tx pgx.Tx, issue record.Issue, own *record.PullRequest) ([]record.PullRequest, error)
+	// LeftBehind says whether pr is a pull request its issue left behind on another repository,
+	// which no reader of the issue's work takes as the issue's.
+	LeftBehind(issue *record.Issue, pr *record.PullRequest) bool
 	// PutLinkedDecision writes the review decision a linked pull request holds of its own.
 	PutLinkedDecision(ctx context.Context, tx pgx.Tx, repo string, number int, decision *record.ReviewDecision) error
 	// HeadChecks is the line of each check run GitHub reported on a pull request's head.
@@ -152,6 +163,7 @@ func New(records record.Store, flow Engine) Core {
 // OpenFact opens the apply's queue of starts and, unless ctx carries a fact of the engine already
 // (an event a handler of that fact raised), one of the engine's facts, which SettleFact settles
 // (corerun.Core.OpenFact).
+// Every apply gets its own queue and phase rows, including an ApplyIn called by another apply.
 func (c Core) OpenFact(ctx context.Context) context.Context {
 	if c.flow.FactOpen(ctx) {
 		return withStarts(ctx, false)
