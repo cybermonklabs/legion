@@ -6777,14 +6777,17 @@ its relay receipts spell the id as the durable spells it, each dot as `%2E`, so 
 token. An id with none of the characters that spelling escapes (a dot, `/` or `\` among those it
 takes) keeps its prefix byte for byte. In place of `notifications.>` it publishes this list and
 no other notification topic: `notifications.agent.>` (a send); `notifications.role.<KEY>.>` for
-each project (a role message in the form that names the project); `notifications.envoy.deliver.*`
+each project (a role message in the form that names the project); `notifications.legion.<KEY>.reports`
+for each project (the receipt its relay sends a Legion daemon of that project once its session
+answered a frame done); `notifications.envoy.deliver.*`
 (a relay frame); `notifications.envoy.relayreply.>` (every edge machine's relay receipts, since the
 listener serving a session's relay socket answers on the family of the machine holding the
 session's consumer); `notifications.envoy.resume.>` (where a deleted session consumer stopped); and
 `notifications.envoy.exceptions.notifications.agent.>` and
 `notifications.envoy.exceptions.notifications.role.<KEY>.>` for each project (a failed delivery's
 report, and an unheld role's refusal). So a direct publish of the edge's reaches no Dispatch,
-GitHub, Slack, team or Legion event, no other project's role lane and no role lane in the form
+GitHub, Slack or team event, no Legion subject but its own projects' report subjects, no other
+project's role lane and no role lane in the form
 that names no project, nothing on the kept role lane `notifications.envoy.kept.>` and no other
 exception lane. A message on a role lane of its own project that names a role of another project
 is the shared listeners' role lane to refuse, which it does with the edge mode of #4810
@@ -6928,8 +6931,9 @@ and project `PRIV`.
 
 Under the `natslive` tag, against the clustered hub's image (`testnats.HubImage`, nats-server
 2.15.4), `natsgrant/natsgrant_live_test.go` publishes on each subject of the list and on the kept
-lane, another project's role, a role that names no project, the Legion wake topic, a Slack topic
-and a GitHub exception lane, and the server refuses exactly the second group.
+lane, another project's role, a role that names no project, the Legion wake topic, another
+project's Legion report subject, a Slack topic and a GitHub exception lane, and the server refuses
+exactly the second group.
 `TestAnEdgeMachineAnswersAnotherMachinesFrameAndReadsOnlyItsOwnReceipts` there has one edge
 machine answer another machine's frame on that machine's receipt subject, and be refused a
 subscription to that machine's receipts. `TestTheEdgeGrantsConsumerCallsReachPastItsPublishList`
