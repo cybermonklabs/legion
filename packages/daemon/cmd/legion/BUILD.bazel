@@ -1,3 +1,5 @@
+# gazelle:exclude prepush_fixture.go
+
 load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_test", "go_test_part")
 
 go_library(
@@ -508,6 +510,11 @@ filegroup(
 # (internal/leakguard/leakguardtest/nocurl.go), which a go build links with
 # leakguardtest.NoNetworkLinked. Bazel cannot read a Go constant, so both values are written here
 # too, and NoCurl's doc names this target: change both together.
+_NO_NETWORK_LEGION = {
+    "main.leakguardCurl": "/nonexistent/legion-test-names-no-curl",
+    "main.leakguardLsRemoteOrigin": "file:///nonexistent/legion-test-names-no-github",
+}
+
 # keep
 go_binary(
     name = "legion_test_nonetwork",
@@ -515,8 +522,22 @@ go_binary(
     embed = [":legion_lib"],
     race = "off",
     visibility = ["//packages/daemon/internal/runtime/tmux:__pkg__"],
-    x_defs = {
-        "main.leakguardCurl": "/nonexistent/legion-test-names-no-curl",
-        "main.leakguardLsRemoteOrigin": "file:///nonexistent/legion-test-names-no-github",
-    },
+    x_defs = _NO_NETWORK_LEGION,
+)
+
+# Build the command, not its test binary: Git must never read Go test output as credentials.
+# keep
+go_binary(
+    name = "legion_prepush_fixture",
+    testonly = True,
+    srcs = ["prepush_fixture.go"],
+    embed = [":legion_lib"],
+    gotags = ["legion_prepush_fixture"],
+    race = "off",
+    visibility = ["//packages/daemon/internal/leakguard:__pkg__"],
+    x_defs = _NO_NETWORK_LEGION,
+    deps = [
+        "//packages/daemon/internal/leakguard/leakguardtest",
+        "//packages/daemon/internal/programbound",
+    ],
 )

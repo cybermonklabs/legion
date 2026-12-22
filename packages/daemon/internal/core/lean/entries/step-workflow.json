@@ -5178,11 +5178,6 @@
       "test": "TestLean_runsStep_iff"
     },
     {
-      "name": "Workflow.CaseRules.runsAt_rule",
-      "module": "Cores.Workflow.CaseRules",
-      "test": "TestLean_CaseRules_runsAt_rule"
-    },
-    {
       "name": "Workflow.CaseRules.runsAt_before",
       "module": "Cores.Workflow.CaseRules",
       "test": "TestLean_CaseRules_runsAt_before"
@@ -7741,6 +7736,16 @@
       "name": "Workflow.Progress.heldByVerifying_releases",
       "module": "Cores.Workflow.ProgressRelease",
       "test": "TestLean_Progress_heldByVerifying_releases"
+    },
+    {
+      "name": "Workflow.Progress.gitHubMerge_keepsNoConflict",
+      "module": "Cores.Workflow.ProgressRelease",
+      "test": "TestLean_Progress_gitHubMerge_keepsNoConflict"
+    },
+    {
+      "name": "Workflow.Progress.gitHubMerge_keepsNoConflict_witness",
+      "module": "Cores.Workflow.ProgressRelease",
+      "test": "TestLean_Progress_gitHubMerge_keepsNoConflict_witness"
     },
     {
       "name": "Workflow.Progress.held_releases",
