@@ -13,7 +13,7 @@ import { DocumentRuntime } from "../doc/runtime";
 import { MarginProvider } from "../margin/margin-context";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { DOCUMENT_SETTLE_MS } from "./column-limit";
-import { installInboxApiMocks } from "./inbox-fixture";
+import { installInboxApiMocks, mockCommentThreadReads } from "./inbox-fixture";
 import { ThreadPane } from "./ThreadPane";
 import { ThreadTitle } from "./ThreadTitle";
 
@@ -35,21 +35,21 @@ installInboxApiMocks();
 
 let getArtifact: Mock<typeof api.getArtifact>;
 let getIssue: Mock<typeof api.getIssue>;
-let listComments: Mock<typeof api.listComments>;
+let getComment: Mock<typeof api.getComment>;
 
 beforeEach(() => {
   getArtifact = spyOn(api, "getArtifact").mockRejectedValue(new Error("no document is read"));
-  // The thread's own body reads its issue and the issue's comments, as the Conversation does.
+  // The thread's own body reads its issue and the root comment.
   getIssue = spyOn(api, "getIssue").mockResolvedValue({
     closed_at: null,
   } as unknown as IssueDetails);
-  listComments = spyOn(api, "listComments").mockResolvedValue([]);
+  getComment = mockCommentThreadReads([]);
 });
 
 afterEach(() => {
   getArtifact.mockRestore();
   getIssue.mockRestore();
-  listComments.mockRestore();
+  getComment.mockRestore();
 });
 
 /** The document page's words for text that changed, as the pane draws them. */

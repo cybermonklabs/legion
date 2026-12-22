@@ -108,14 +108,16 @@ func (StateChange) OutboxKind() OutboxKind { return OutboxKindStateChange }
 // StateField names one field of an issue that a state change can move (stateevent.Field).
 type StateField = stateevent.Field
 
-// The six fields Dispatch observes of an issue, named as the state route serves them.
+// The six fields Dispatch observes of an issue, named as the state route serves them, and the
+// design gate's answer at one step, which the lane carries beside them (stateevent.FieldDesignGate).
 const (
-	StateFieldPhase     = stateevent.FieldPhase
-	StateFieldTree      = stateevent.FieldTree
-	StateFieldSlot      = stateevent.FieldSlot
-	StateFieldWaitingOn = stateevent.FieldWaitingOn
-	StateFieldClaim     = stateevent.FieldClaim
-	StateFieldStepRole  = stateevent.FieldStepRole
+	StateFieldPhase      = stateevent.FieldPhase
+	StateFieldTree       = stateevent.FieldTree
+	StateFieldSlot       = stateevent.FieldSlot
+	StateFieldWaitingOn  = stateevent.FieldWaitingOn
+	StateFieldClaim      = stateevent.FieldClaim
+	StateFieldStepRole   = stateevent.FieldStepRole
+	StateFieldDesignGate = stateevent.FieldDesignGate
 )
 
 // StateFieldChange is one field a write moved (stateevent.FieldChange).
