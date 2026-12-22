@@ -106,6 +106,18 @@ func LiftNotificationsByteLimit(t testing.TB, ops Operators) {
 	apiRequest(t, ops.Conn(bus.Stream), "$JS.API.STREAM.UPDATE."+bus.Stream, config)
 }
 
+// DenyNotificationsDeletes makes ENVOY_NOTIFICATIONS refuse deletes and purges again, as its
+// declared settings do, as the operators ops. A case made with Options.NotificationsAllowDeletes
+// calls it once its own delete has made the gap and before an owner reads the stream, so the
+// owner, its claim check among its reads, meets production's settings. No update takes the refusal
+// back (nats-server refuses one that cancels deny_delete or deny_purge).
+func DenyNotificationsDeletes(t testing.TB, ops Operators) {
+	t.Helper()
+	config := notificationsConfig(t, ops)
+	config["deny_delete"], config["deny_purge"] = json.RawMessage("true"), json.RawMessage("true")
+	apiRequest(t, ops.Conn(bus.Stream), "$JS.API.STREAM.UPDATE."+bus.Stream, config)
+}
+
 // LimitNotificationsMessageSize makes ENVOY_NOTIFICATIONS refuse each message whose header and
 // body together pass size bytes, as the operators ops, and returns the restore of the limit the
 // stream held, which the test calls once.

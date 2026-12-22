@@ -46,10 +46,13 @@ type Options struct {
 	// Partitions is the partition count whose reader durables of envoy_presence and
 	// envoy_session_positions Stores makes (ProvisionReaders); 0 makes none.
 	Partitions uint32
-	// NotificationsAllowDeletes makes ENVOY_NOTIFICATIONS without deny_delete and deny_purge, for a
-	// case that deletes from its middle to stand for damage: a server that repairs a damaged block
-	// loses the messages past the damage, and the stream's deleted list names them though it refuses
-	// every delete.
+	// NotificationsAllowDeletes makes ENVOY_NOTIFICATIONS without deny_delete and deny_purge. A case
+	// that deletes from its middle to stand for damage (a server that repairs a damaged block loses
+	// the messages past the damage, and the stream's deleted list names them though it refuses every
+	// delete) denies both again once its delete is made (DenyNotificationsDeletes), before an owner
+	// reads the stream, since under them no validation record's claim can be checked
+	// (store.ErrClaimUnavailable) and no owner of partition 0 activates; a case that keeps them
+	// allowed is one of a reader that must answer that unavailable.
 	NotificationsAllowDeletes bool
 	// NotificationsAllowPurges makes ENVOY_NOTIFICATIONS without deny_purge while it keeps
 	// deny_delete, for a case of a reader that must refuse a stream from which a purge can take a

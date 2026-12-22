@@ -370,16 +370,27 @@ func (c *HeadContext) register(transfer *listenerwire.CatchupHeadTransfer, topic
 	if err != nil {
 		c.h.t.Fatalf("encode the confirmation of %s/%s: %v", c.SID, c.Ctx, err)
 	}
-	revision, err := c.h.kv.Update(testnats.Context(c.h.t), key, value, c.revision)
-	if errors.Is(err, jetstream.ErrKeyRevisionMismatch) {
-		// The real owner can confirm while this writer waits for the commit to be sourced.
-		subject, err := native.ContextHeadKeySubject(c.SID, c.Ctx)
-		if err != nil {
-			c.h.t.Fatalf("the head-key subject of %s/%s: %v", c.SID, c.Ctx, err)
+	subject, err := native.ContextHeadKeySubject(c.SID, c.Ctx)
+	if err != nil {
+		c.h.t.Fatalf("the head-key subject of %s/%s: %v", c.SID, c.Ctx, err)
+	}
+	// The real owner can confirm while this writer waits for the commit to be sourced. A replicated
+	// stream refuses this write while the owner's is in flight, before its leader stores it, so a
+	// head key still at the commit's revision after a refusal is written again.
+	revision := testwait.Until(c.h.t, fmt.Sprintf("the confirmation of registration %s of %s/%s", change, c.SID, c.Ctx), func() (uint64, bool) {
+		revision, err := c.h.kv.Update(testnats.Context(c.h.t), key, value, commit)
+		switch {
+		case err == nil:
+			return revision, true
+		case !errors.Is(err, jetstream.ErrKeyRevisionMismatch):
+			c.h.t.Fatalf("confirm the registration of %s/%s on revision %d: %v", c.SID, c.Ctx, commit, err)
 		}
 		msg, err := c.h.records.LastBySubject(testnats.Context(c.h.t), store.ContextRecordsStream, subject)
 		if err != nil {
 			c.h.t.Fatalf("read the refused confirmation of %s/%s at the leader: %v", c.SID, c.Ctx, err)
+		}
+		if msg.Sequence == commit {
+			return msg.Sequence, false
 		}
 		stored, err := listenerwire.DecodeCatchup[listenerwire.CatchupContextHead](msg.Data)
 		if err != nil || stored.Registration.ID != change || stored.Change.ID != change ||
@@ -387,10 +398,9 @@ func (c *HeadContext) register(transfer *listenerwire.CatchupHeadTransfer, topic
 			c.h.t.Fatalf("the head of %s/%s after a refused confirmation does not confirm registration %s at %d in %s: %s, %v",
 				c.SID, c.Ctx, change, cut, c.h.stream, msg.Data, err)
 		}
-		revision, confirmed = msg.Sequence, stored
-	} else if err != nil {
-		c.h.t.Fatalf("confirm the registration of %s/%s on revision %d: %v", c.SID, c.Ctx, c.revision, err)
-	}
+		confirmed = stored
+		return msg.Sequence, true
+	})
 	c.revision, c.head = revision, &confirmed
 	c.landed(revision)
 	return cut
