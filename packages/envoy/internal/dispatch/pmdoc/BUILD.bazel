@@ -150,7 +150,8 @@ go_library(
 
 go_test(
     name = "pmdoc_test",
-    timeout = "long",  # keep
+    # large, whose timeout is long (900 s): the timeout = "long" it had before, now with its size.
+    size = "large",  # keep
     srcs = [
         "attribute_encodings_test.go",
         "attrs_heap_test.go",
@@ -270,6 +271,7 @@ go_test(
         "task_form_comments_test.go",
         "task_form_test.go",
         "tasks_test.go",
+        "timed_row_test.go",
         "token_test.go",
         "typed_block_parity_test.go",
         "typed_blocks_test.go",
@@ -318,6 +320,7 @@ go_test(
     deps = [
         "//packages/envoy/internal/alonetest",
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/cputest",
         "//packages/envoy/internal/dispatch/bytelru",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/pmdoc/heavybodies",
@@ -384,6 +387,9 @@ go_test_part(
 go_test_part(
     name = "pmdoc_counted_test",
     of = "pmdoc_test",
+    # large, as pmdoc_test: it builds the counted binary, then runs each counted leaf and the timed
+    # row, each in a process of its own.
+    size = "large",
     args = [
         "-test.run",
         anchored(COUNTED),
@@ -578,6 +584,7 @@ go_srcs(
     name = "counted_go_srcs",
     deps = [":pmdoc"] + [
         "//packages/envoy/internal/alonetest",
+        "//packages/envoy/internal/cputest",
         "//packages/envoy/internal/dispatch/bytelru",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/pmdoc/heavybodies",

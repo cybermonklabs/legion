@@ -469,9 +469,13 @@ func TestHeavyBodiesCountedHelper(t *testing.T) {
 		printCountedMeasurement(t, countedMeasurement{})
 		return
 	}
+	if mode == timedMode {
+		runTimedRowChild(t)
+		return
+	}
 	walks := mode == "prepare-walks" || mode == "whole-walks"
 	if !walks && mode != "prepare" && mode != "whole" && mode != "plain" {
-		t.Fatalf("%s = %q, want prepare, whole, prepare-walks, whole-walks, plain, none, or census", countedModeEnv, mode)
+		t.Fatalf("%s = %q, want prepare, whole, prepare-walks, whole-walks, plain, none, census, or timed", countedModeEnv, mode)
 	}
 	row, shape, operation := os.Getenv(countedRowEnv), os.Getenv(countedShapeEnv), os.Getenv(countedOpEnv)
 	shapes, ok := countedRows[row]
