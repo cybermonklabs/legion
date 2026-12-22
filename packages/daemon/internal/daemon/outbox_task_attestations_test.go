@@ -280,7 +280,6 @@ func TestTaskAttestationReadsReadTheJoinedHeadAfterBranchDeletion(t *testing.T) 
 				}
 				return r.records.PutPullRequest(ctx, tx, record.PullRequest{Issue: taskBranchIssue.Key, Repo: taskBranchIssue.Repo,
 					Number: 42, Branch: branch, Base: aBranch, HeadSHA: prHead, State: tc.state}, record.PullRequestWritePut)
-
 			}); err != nil {
 				t.Fatal(err)
 			}

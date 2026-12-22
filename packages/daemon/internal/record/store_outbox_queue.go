@@ -615,7 +615,8 @@ func (s *Postgres) DropOutboxRows(ctx context.Context, tx pgx.Tx, rows []int64) 
 // this build can read them (outboxread.LockReadable).
 func (s *Postgres) DropUnfencedCheckWakes(ctx context.Context, tx pgx.Tx, check ProductionCheck) error {
 	const unfenced = `kind = $1 and issue = $2 and not payload ? 'wakeAt'
-		and ((payload->>'openedAt')::timestamptz = $3 or
+		and (case when pg_input_is_valid(payload->>'openedAt', 'timestamptz')
+			then (payload->>'openedAt')::timestamptz = $3 else false end or
 			(not payload ? 'openedAt' and $4 and $3 = (select max(opened_at) from production_checks where issue = $2)))`
 	locked, err := outboxread.LockReadable(ctx, tx, unfenced, string(OutboxKindCheckWake), check.Issue, check.OpenedAt, check.Generation == 0)
 	if err != nil {

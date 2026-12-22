@@ -80,9 +80,12 @@ func TestADescriptorLeavesAnUnreadableRowInPlace(t *testing.T) {
 	if err := runner.runRow(ctx, row); err != nil {
 		t.Fatalf("run row: %v", err)
 	}
-	if validations != 1 || executions != 0 || finishes != 0 || records.retries != 0 {
-		t.Errorf("unreadable row reached validation, execution or settlement: validations=%d (want 1), executions=%d, finishes=%d, retries=%d (want 0)",
-			validations, executions, finishes, records.retries)
+	if validations != 1 {
+		t.Errorf("stale validator received an unreadable row: validations=%d, want only the readable control", validations)
+	}
+	if executions != 0 || finishes != 0 || records.retries != 0 {
+		t.Errorf("unreadable row reached execution or settlement: executions=%d, finishes=%d, retries=%d (want 0)",
+			executions, finishes, records.retries)
 	}
 	if drops := loggedLines(t, logs.String(), "outbox row dropped by its validator"); len(drops) != 1 {
 		t.Errorf("stale-drop logs = %d, want only the readable control", len(drops))

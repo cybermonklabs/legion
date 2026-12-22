@@ -1249,12 +1249,21 @@ var roleHoldingStates, roleHoldingSources = roleHoldingPairs()
 // task and one phase EnqueueStart leaves side by side.
 var joinRoles = plan.RolesThatRunTogether()
 
+// Project both numbers only when the row is readable and the numbers fit SQL's bigint.
+// CASE guards the casts independently of the planner's order for the WHERE clauses.
 var owedStartsSQL = builtSQL(`select issue, created_at, id, write_mark, coalesce(payload->>'role', ''),
-		coalesce(payload->>'phase', ''), coalesce((payload->>'generation')::bigint, 0), lease_token,
-		` + queuedStartClaimSQL("outbox") + `, ` + queuedStartStandsSQL("outbox") + `, coalesce((payload->>'owedEffect')::bigint, 0)
-	from outbox where kind = '` + string(OutboxKindSupervise) + `' and project = $1
+		coalesce(payload->>'phase', ''), counters.ids[1], lease_token,
+		` + queuedStartClaimSQL("outbox") + `, ` + queuedStartStandsSQL("counters.ids[1]") + `, counters.ids[2]
+	from outbox cross join lateral (
+		select case when ` + string(outboxReadable) + `
+			and (payload->>'generation' is null or pg_input_is_valid(payload->>'generation', 'bigint'))
+			and (payload->>'owedEffect' is null or pg_input_is_valid(payload->>'owedEffect', 'bigint'))
+		then array[coalesce((payload->>'generation')::bigint, 0), coalesce((payload->>'owedEffect')::bigint, 0)]
+		end as ids offset 0
+	) counters
+	where kind = '` + string(OutboxKindSupervise) + `' and project = $1
 		and payload->>'op' = 'start' and payload->>'needsSlot' = 'true'
-		and (lease_until is null or lease_until <= now())
+		and (lease_until is null or lease_until <= now()) and counters.ids[1] >= 0
 	order by created_at, id`)
 
 // The outbox's runnable predicates are one SQL text, so the lanes' list of due rows (DueRows), their

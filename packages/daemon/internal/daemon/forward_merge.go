@@ -10,10 +10,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 )
 
-// forwardMergeRead asks Dispatch after its validator closes the database read.
-// A remote failure completes an ordinary read as not read. A Carry read retries
-// unless Dispatch gives a decision. The delivery identity makes the fact apply
-// idempotent if recording the outbox row's finish fails.
+// forwardMergeRead asks Dispatch for a read validateForwardMergeRead found still owed, after
+// the validator's read-only transaction closes. A read needed to carry a pass retries if
+// Dispatch fails or its answer does not decide whether the pass carries. Other reads record a
+// remote failure as an answer of not read. The delivery's event identity makes applying an
+// answer idempotent if recording the row's finish fails.
 func (r *outbox) forwardMergeRead(ctx context.Context, row record.OutboxRow, payload record.ForwardMergeRead, _ struct{}) error {
 	answer := dispatch.ForwardMergeAnswer{From: payload.From, To: payload.Head}
 	switch {

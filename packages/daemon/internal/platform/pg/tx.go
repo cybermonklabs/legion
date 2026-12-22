@@ -89,19 +89,19 @@ func (p *Pool) Read(ctx context.Context, iso Isolation, fn func(ctx context.Cont
 // class's WriteNoWrite and is logged once for each calling stack (noteWroteNothing).
 func (p *Pool) transact(ctx context.Context, options pgx.TxOptions, fn func(ctx context.Context, tx Tx) error) error {
 	readOnly := options.AccessMode == pgx.ReadOnly
-	counted := !readOnly && !CommitScoped(ctx) && !declaresWrite(firstOf(ctx))
-	var wrote bool
+	var wrote *bool
+	if !readOnly && !CommitScoped(ctx) && !declaresWrite(firstOf(ctx)) {
+		wrote = new(bool)
+	}
 	err := TransactRaw(ctx, begins{p}, options, func(ctx context.Context, raw pgx.Tx) error {
-		return fn(ctx, &typedTx{raw: raw, readOnly: readOnly, wrote: &wrote})
+		return fn(ctx, &typedTx{raw: raw, readOnly: readOnly, wrote: wrote})
 	})
-	if err == nil && counted && !wrote {
+	if err == nil && wrote != nil && !*wrote {
 		p.noteWroteNothing(ClassOf(ctx))
 	}
 	return err
 }
 
-// declaresWrite reports whether statements, a transaction's declared first statements, hold a
-// Write.
 func declaresWrite(statements []Statement) bool {
 	return slices.ContainsFunc(statements, func(s Statement) bool { return s.kind == KindWrite })
 }
@@ -142,13 +142,13 @@ func FromRaw(tx pgx.Tx, class Class) Tx {
 	if !ok || own == nil {
 		return &typedTx{unrecognized: true}
 	}
-	return &typedTx{raw: tx, readOnly: own.readOnly, wrote: new(bool)}
+	return &typedTx{raw: tx, readOnly: own.readOnly}
 }
 
 // typedTx is Tx over a pgx transaction of this layer, or, unrecognized, over a raw transaction
 // FromRaw was given that this layer did not open, which refuses every statement and savepoint.
-// wrote, shared with its savepoints, records whether the transaction sent a Write, a Batch holding
-// a Write, or a Copy.
+// wrote is nil unless the caller counts write transactions that sent no write statement.
+// Savepoints share the outer transaction's tracker.
 type typedTx struct {
 	raw          pgx.Tx
 	readOnly     bool
@@ -156,8 +156,6 @@ type typedTx struct {
 	wrote        *bool
 }
 
-// admit is the one rule a statement, a batch and a copy pass before anything of them is sent. A
-// Write or a Copy it admits, a Batch that holds a Write among them, is recorded as sent.
 func (t *typedTx) admit(kind Kind, refused error, what string) error {
 	writes := kind == KindWrite || kind == KindCopy
 	switch {
@@ -168,7 +166,7 @@ func (t *typedTx) admit(kind Kind, refused error, what string) error {
 	case t.readOnly && writes:
 		return fmt.Errorf("%w: %s", ErrStatementClass, what)
 	}
-	if writes {
+	if writes && t.wrote != nil {
 		*t.wrote = true
 	}
 	return nil

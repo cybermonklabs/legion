@@ -33,10 +33,15 @@ func (p *Pool) beginOn(ctx context.Context, conn *pgxpool.Conn, options pgx.TxOp
 		return &storeTx{Tx: tx, readOnly: true, locks: locks}, nil
 	}
 	options.IsoLevel = pgx.ReadCommitted
-	var batch pgx.Batch
-	batch.BeginTx(options)
 	project := p.gate.Project
-	if project != "" {
+	gated := project != ""
+	size := len(first) + 2
+	if gated {
+		size += 2
+	}
+	batch := pgx.Batch{QueuedQueries: make([]*pgx.QueuedQuery, 0, size)}
+	batch.BeginTx(options)
+	if gated {
 		batch.Queue(takeLeaderShared, project)
 		batch.Queue(readEpoch, project)
 	}

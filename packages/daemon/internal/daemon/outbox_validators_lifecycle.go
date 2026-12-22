@@ -163,8 +163,9 @@ type taskBranchValidation struct {
 	attestation taskAttestationRead
 }
 
-// taskAttestationRead holds the issue generation's attestations and the run's
-// start count from the validator's read-only transaction.
+// taskAttestationRead is what an attestation read's one read-only transaction found of the run it
+// serves (validateTaskAttestations): the attestations of the issue's generation and the run's
+// count of starts.
 type taskAttestationRead struct {
 	evidence []record.Attestation
 	starts   int64

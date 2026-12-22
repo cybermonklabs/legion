@@ -501,12 +501,11 @@ func queuedStartClaimSQL(row string) string {
 // with its issue's current generation fence. Admission projects the answer beside each owed row
 // (OwedStarts), and the slot wait of a backstop asks the same predicate (WaitsForItsSlot) rather
 // than comparing aggregate phases.
-func queuedStartStandsSQL(row string) string {
-	generation := `coalesce((` + row + `.payload->>'generation')::bigint, 0)`
-	task := `coalesce(` + row + `.payload->>'planTask', '')`
-	return `exists (select 1 from issues current_issue where current_issue.key = ` + row + `.issue
+func queuedStartStandsSQL(generation string) string {
+	const task = `coalesce(outbox.payload->>'planTask', '')`
+	return `exists (select 1 from issues current_issue where current_issue.key = outbox.issue
 		and current_issue.generation = ` + generation + ` and ` +
-		stepStandsFence(row+".issue", generation, queuedStartClaimSQL(row), row+".payload->>'phase'",
+		stepStandsFence("outbox.issue", generation, queuedStartClaimSQL("outbox"), "outbox.payload->>'phase'",
 			` and (`+task+` = '' or r.task = `+task+`)`) + `)`
 }
 
@@ -834,13 +833,12 @@ var stepStandsSQL = builtSQL(`select ` + stepStandsFence("$1", "$2", "$3", "$4",
 // holds such a start back until the slot comes, so a backstop must not wake the worker while the
 // admission cap says the issue may not run.
 //
-// Only a start whose selected task and actual claim still have an open run at its phase and
-// current generation counts (queuedStartStandsSQL), as admission's finishFencedStarts reads it
-// (OwedStarts). A stale row stays in the outbox until admission finishes it, which a pause defers
-// and a dead lane's lease delays; such a row brings no worker back and must not silence the
-// backstop. This shared fence leaves the other refusals to their callers. The backstop's wake
-// refuses a left issue or a lingering tree itself (the workflow's wakeReleased reads
-// InWorkflowNotLingering), and a retired claim is never the released claim the backstop wakes.
+// Only a readable start whose selected task and actual claim still have an open run at its phase
+// and current generation counts (queuedStartStandsSQL), as admission does for readable owed
+// starts. A stale row stays until admission finishes it; an unreadable row stays on its lane.
+// Neither silences the backstop. The backstop's wake refuses a left issue or a lingering tree
+// itself (the workflow's wakeReleased reads InWorkflowNotLingering), and never wakes a retired
+// claim.
 func (s *Postgres) WaitsForItsSlot(ctx context.Context, tx pgx.Tx, issue string) (bool, error) {
 	var waits bool
 	if err := tx.QueryRow(ctx, string(waitsForSlotSQL), issue).Scan(&waits); err != nil {
@@ -851,7 +849,9 @@ func (s *Postgres) WaitsForItsSlot(ctx context.Context, tx pgx.Tx, issue string)
 
 var waitsForSlotSQL = builtSQL(`select exists (select 1 from outbox where issue = $1
 	and outbox.kind = '` + string(OutboxKindSupervise) + `' and ` + startWaitsForSlot + `
-	and ` + queuedStartStandsSQL("outbox") + `)`)
+	and case when ` + string(outboxReadable) + `
+		and (payload->>'generation' is null or pg_input_is_valid(payload->>'generation', 'bigint'))
+	then ` + queuedStartStandsSQL(`coalesce((payload->>'generation')::bigint, 0)`) + ` else false end)`)
 
 // queryRuns is every run query answers on args, each read by scanRun.
 // Callers add their read's context only on failure.

@@ -17,17 +17,18 @@ import (
 // still at work is a wait (wait.ErrWaiting), not a failure, and ends once that input passes. A head
 // that lacks an input is a wait of the run that finds it, whose answer the engine keeps and acts on
 // by its own rules; a retry of the row finds that read standing for the same inputs
-// (record.ReadInputsKey), and its validator drops it. The validator reads the
-// current run and its evidence in one transaction. The ancestry check uses the
-// commit of the task's last own pass, not the mutable working branch.
+// (record.ReadInputsKey), and its validator drops the row. The executor uses the run and evidence
+// validateTaskAttestations read and checks ancestry at the immutable head of the task's last own
+// pass. The branch or pull request may have moved or been deleted; the workflow decides whether
+// the pass carries to a later pull-request head.
 func (r *outbox) readTaskAttestations(ctx context.Context, payload record.TaskBranch, validation taskBranchValidation) error {
 	issue, stored, task := validation.issue, validation.stored, validation.task
 	starts := validation.attestation.starts
-	inputs, _ := stored.ReadInputs(task.Task, validation.attestation.evidence)
-	if task.JoinedHead == "" {
+	head := task.JoinedHead
+	if head == "" {
 		return fmt.Errorf("task %s has no last-step pass whose head to read", task.Task)
 	}
-	head := task.JoinedHead
+	inputs, _ := stored.ReadInputs(task.Task, validation.attestation.evidence)
 	ctx, cancel := context.WithTimeout(ctx, branchRowTimeout)
 	defer cancel()
 	github, _, err := r.branchClient(ctx, issue)
