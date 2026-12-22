@@ -12,6 +12,11 @@
 -- where split_part(issue, '-', 1) = '<PROJECT>'
 --   and ((kind = 'dispatch_status' and payload->>'kind' = 'parked-resume')
 --     or (kind = 'person_ask' and payload->>'episode' like 'parked-resume:%'));
+-- update outbox set payload = payload - 'review' - 'artifact'
+-- where split_part(issue, '-', 1) = '<PROJECT>'
+--   and ((kind = 'notice' and payload->>'kind' = 'carried-gate-opened')
+--     or (kind = 'controller_notice' and payload->>'kind' = 'parked-decision'
+--       and payload->>'decision' = 'carried-gate-opened'));
 create table parked_resumes (
     issue text primary key references issues(key) on delete cascade,
     generation bigint not null,

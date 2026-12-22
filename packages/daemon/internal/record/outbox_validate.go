@@ -170,7 +170,7 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		// again (changesRequestKind).
 		if carriesReview(value) && !designReview(decision) && !changesRequestKind(value.Kind) {
 			return fmt.Errorf("a %s notice carries a review's mark or document; "+
-				"only a design-approved or design-changes-requested notice does, and a basis-changes-requested one", value.Kind)
+				"only design approvals, changes requests and carried gate openings carry it", value.Kind)
 		}
 		if value.Decision != "" || value.Root != "" {
 			return fmt.Errorf("a %s notice carries a decision or a root; only a parked-decision controller notice does", value.Kind)
@@ -241,7 +241,7 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		}
 		if carriesReview(Notice(value)) && (value.Kind != ParkedDecisionNotice || !designReview(value.Decision)) {
 			return fmt.Errorf("a %s controller notice carries a review's mark or document; only a "+
-				"parked-decision notice relaying a design approval or changes request does",
+				"parked-decision notice relaying a design approval, changes request or carried gate opening does",
 				value.Kind)
 		}
 		if (value.Kind == UpdateStalledNotice) != (value.Update != nil) {
@@ -755,7 +755,7 @@ func carriesReview(n Notice) bool {
 // changes request: the two decisions whose notice, and whose relay to the controller, may carry
 // the review's mark and document (carriesReview).
 func designReview(decision DecisionKind) bool {
-	return decision == DecisionDesignApproved || decision == DecisionDesignChangesRequested
+	return decision == DecisionDesignApproved || decision == DecisionDesignChangesRequested || decision == DecisionCarriedGateOpened
 }
 
 // validateNoticeFailure holds a notice's failure record to the two kinds that report a claim's

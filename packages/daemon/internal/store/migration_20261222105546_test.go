@@ -21,7 +21,8 @@ func TestTheParkedResumeWayBackKeepsDecisionsWithoutRestartingThem(t *testing.T)
 		(101, 'dispatch_status', 'LEGION-1', '{"kind":"parked-resume","status":"todo","observedStatus":"backlog","observedSeq":4,"resumeGate":"spec-1"}', now()),
 		(102, 'person_ask', 'LEGION-2', '{"question":"Resume?","options":["Resume","Keep it parked"],"episode":"parked-resume:LEGION-2:1:4:decision"}', now()),
 		(103, 'dispatch_status', 'OTHER-1', '{"kind":"parked-resume","status":"todo","observedStatus":"backlog","observedSeq":4}', now()),
-		(104, 'person_ask', 'LEGION-1', '{"question":"Acknowledge the fault?","episode":"late-check:root"}', now())`)
+		(104, 'person_ask', 'LEGION-1', '{"question":"Acknowledge the fault?","episode":"late-check:root"}', now()),
+		(105, 'notice', 'LEGION-1', '{"kind":"carried-gate-opened","actor":"user:alice","artifact":"spec-1","review":{"seq":5}}', now())`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -55,6 +56,11 @@ func TestTheParkedResumeWayBackKeepsDecisionsWithoutRestartingThem(t *testing.T)
 	}
 	if unchanged != 2 || !tableExists(t, st, "parked_resumes") {
 		t.Fatalf("unchanged rows = %d; want two, with the parked resume table preserved", unchanged)
+	}
+	var legacyNotice bool
+	if err := st.Pool().QueryRow(ctx, `select kind = 'notice' and payload->>'kind' = 'carried-gate-opened'
+		and not (payload ?| array['review', 'artifact']) from outbox where id = 105`).Scan(&legacyNotice); err != nil || !legacyNotice {
+		t.Fatalf("legacy carried notice decodes without the new evidence: %v, %v", legacyNotice, err)
 	}
 	if applied := migrateThrough(t, st, version); applied != 0 {
 		t.Fatalf("roll forward applied %d migrations, want to reuse the existing table", applied)
