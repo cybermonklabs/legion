@@ -107,20 +107,6 @@ def release_targets():
         ],
     )
 
-    # Job test-arm64: release-envoy-infra.yaml's nats-hub publish, run from the workflow's own text
-    # with stand-in skopeo and gh, and with the declared PyYAML it reads the workflow with: no case
-    # reaches the network, so the result is reused until an input changes.
-    tool_harness_test(
-        name = "release_envoy_infra_nats_hub_test",
-        src = "release-envoy-infra-nats-hub.test.sh",
-        data = [
-            "test-lib.sh",
-            "workflow_conditions.py",
-            "//:.github/workflows/release-envoy-infra.yaml",
-        ],
-        tools = ["pyyaml"],
-    )
-
     # Job test-arm64: push-tag's pinned host keys against GitHub itself. Its host-key cases push
     # over SSH to github.com:22, and its pinned-keys case asks GitHub's API (gh api meta), each
     # where the network reaches them: requires-network, so its result is never reused from the

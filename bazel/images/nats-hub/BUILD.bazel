@@ -2,6 +2,7 @@ load("@rules_oci//oci:defs.bzl", "oci_image", "oci_image_index")
 load("@tar.bzl", "tar")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/sh:defs.bzl", "harness_test")
+load("//bazel/tools:defs.bzl", "tool_harness_test")
 
 # The NATS image the clustered hub is to run: the stock nats:2.15.4-alpine, which MODULE.bazel pulls
 # by digest as ci_nats_2_15_4_alpine, with its /usr/local/bin/nats-server replaced by the nats-server
@@ -85,6 +86,18 @@ harness_test(
         "NATS_HUB_IMAGE": "$(rlocationpath :nats-hub)",
     },
     tags = ["block-network"],
+)
+
+# nats-hub-publish.test.sh: .github/workflows/release-envoy-infra.yaml's nats_hub_publish job,
+# run from the workflow's own text with stand-in skopeo and gh, leaves :index's digest alone only
+# where the attestation agent-infra's legion-pins accepts verifies, and otherwise pushes and attests
+# it. It reads the workflow with the declared PyYAML; no case reaches the network.
+tool_harness_test(
+    name = "nats_hub_publish_test",
+    src = "nats-hub-publish.test.sh",
+    data = ["//:.github/workflows/release-envoy-infra.yaml"],
+    tags = ["block-network"],
+    tools = ["pyyaml"],
 )
 
 # This package's all_files, context_files and go_files, and its aggregates (bazel/go/defs.bzl).

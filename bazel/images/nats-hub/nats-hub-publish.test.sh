@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Tests for release-envoy-infra.yaml's nats-hub publish: whether a main run from a tested tree
-# pushes the image index nats_hub_build built and attests its digest, or leaves both alone.
+# Tests for .github/workflows/release-envoy-infra.yaml's nats-hub publish: whether a main run from
+# a tested tree pushes the image index nats_hub_build built (this package's :index) and attests its
+# digest, or leaves both alone.
 #
 # agent-infra's legion-pins check pins a nats-hub digest only where
 #   gh attestation verify oci://ghcr.io/cybermonklabs/legion/ci@<digest> --repo cybermonklabs/legion \
@@ -17,10 +18,11 @@
 # gives its digest output, and the artifact that job uploads is the case's archive. Every step of
 # nats_hub_publish whose `if:` holds runs in order: a `run:` step as written, under `bash -e`
 # with stand-in skopeo and gh first on PATH, and the three actions the job takes as the runner
-# describes below. An `if:` is read with workflow_conditions.py and must be a conjunction of
-# `<context> == '<text>'`, `<context> != '<text>'`, `success()` and `always()` terms, compared as
-# GitHub compares strings, ignoring case. Any other construct makes the runner exit 3, naming it,
-# rather than guess. tree_tested is a reusable workflow; the case gives its tested output.
+# describes below. An `if:` must be one expression, written whole or as one `${{ }}`, that is a
+# conjunction, `&&` outside quotes and parentheses, of `<context> == '<text>'`,
+# `<context> != '<text>'`, `success()` and `always()` terms, compared as GitHub compares strings,
+# ignoring case. Any other construct, a top-level `||` among them, makes the runner exit 3, naming
+# it, rather than guess. tree_tested is a reusable workflow; the case gives its tested output.
 #
 # The stand-in skopeo keeps the registry of one image: `copy --all --preserve-digests
 # oci-archive:<file> docker://<image>:<tag>` stores the file as the index manifest under its
@@ -29,8 +31,8 @@
 #
 # The stand-in gh holds the case's attestations, one line each:
 # `<repository>|<subject digest>|<initiator>|<signer identity>|<source ref>|<source digest>|<runner>`.
-# It decides `gh attestation verify oci://<image>@<digest>` from the flags it is given, as
-# worker-image-keep-tag.test.sh's stand-in models cli/cli: it refuses to run without GH_TOKEN; it
+# It decides `gh attestation verify oci://<image>@<digest>` from the flags it is given, as cli/cli
+# v2.106.0 does (pkg/cmd/attestation): it refuses to run without GH_TOKEN; it
 # reads the attestations of --repo, or of --owner's repositories; it fails where the registry does
 # not hold the digest, since gh reads the image's digest from it; it skips an attestation no user
 # made; and it refuses a signer other than --cert-identity's (with no identity flag, any workflow
@@ -44,18 +46,32 @@
 #
 # NO CASE REACHES THE NETWORK: every case is the stand-ins and the workflow's own steps.
 #
-# Run from anywhere: .github/scripts/release-envoy-infra-nats-hub.test.sh
-# CI runs it as //.github/scripts:release_envoy_infra_nats_hub_test, in a test leg of ci.yaml.
+# Run from anywhere: bazel/images/nats-hub/nats-hub-publish.test.sh
+# CI runs it as //bazel/images/nats-hub:nats_hub_publish_test, in a test leg of ci.yaml.
 set -euo pipefail
 shopt -s inherit_errexit
 
-script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-workflow="$script_dir/../workflows/release-envoy-infra.yaml"
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+workflow="$here/../../../.github/workflows/release-envoy-infra.yaml"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
-# shellcheck source=.github/scripts/test-lib.sh
-source "$script_dir/test-lib.sh"
+PASS=0
+FAIL=0
+# check <description> <true|false>: one case, counted and reported.
+check() {
+  if [ "$2" = true ]; then
+    echo "  PASS: $1"
+    PASS=$((PASS + 1))
+  else
+    echo "  FAIL: $1"
+    FAIL=$((FAIL + 1))
+  fi
+}
+is() { [ "$1" = "$2" ] && echo true || echo false; }
+# contains <text> <regex>: true/false for check. A here-string, not a pipe: under pipefail a grep
+# -q that exits at its first match can leave the writer of a pipe with SIGPIPE, a spurious miss.
+contains() { grep -q -- "$2" <<<"$1" && echo true || echo false; }
 
 # has_line <text> <line>: true/false for check; whether one line of the text is exactly <line>.
 has_line() { grep -qxF -- "$2" <<<"$1" && echo true || echo false; }
@@ -196,7 +212,65 @@ import subprocess
 import sys
 
 import yaml
-from workflow_conditions import ConditionError, top_level_conjuncts
+
+
+def split_top(text):
+    """text's operands and operators where no parenthesis and no single-quoted literal is open."""
+    parts, ops, depth, quoted, start, i = [], [], 0, False, 0, 0
+    while i < len(text):
+        c = text[i]
+        if c == "'":
+            quoted = not quoted
+        elif not quoted and c == "(":
+            depth += 1
+        elif not quoted and c == ")":
+            depth -= 1
+        elif not quoted and depth == 0 and text[i:i + 2] in ("&&", "||"):
+            parts.append(text[start:i].strip())
+            ops.append(text[i:i + 2])
+            start = i = i + 2
+            continue
+        i += 1
+    if quoted or depth:
+        raise ValueError("an unclosed quote or parenthesis")
+    return parts + [text[start:].strip()], ops
+
+
+def enclosed(text):
+    """Whether text is one parenthesised group: the ( it starts with closes at its last character."""
+    if not (text.startswith("(") and text.endswith(")")):
+        return False
+    depth, quoted = 0, False
+    for i, c in enumerate(text):
+        if c == "'":
+            quoted = not quoted
+        elif not quoted and c == "(":
+            depth += 1
+        elif not quoted and c == ")":
+            depth -= 1
+            if depth == 0 and i != len(text) - 1:
+                return False
+    return True
+
+
+def top_level_conjuncts(raw):
+    """The top-level && operands of an if:, as GitHub reads the raw string: one expression written
+    whole, or exactly one ${{ }} with no text outside it. ValueError for any other text, or for a
+    top-level ||, which this runner does not evaluate."""
+    if "${{" in raw:
+        if not (raw.startswith("${{") and raw.endswith("}}") and raw.count("${{") == 1):
+            raise ValueError("template text that is not exactly one ${{ }} expression")
+        raw = raw[3:-2]
+    elif "}}" in raw:
+        raise ValueError("a }} outside a ${{ }} expression")
+    text = " ".join(raw.split())
+    while enclosed(text):
+        text = text[1:-1].strip()
+    parts, ops = split_top(text)
+    if "||" in ops:
+        raise ValueError("a top-level ||")
+    return parts
+
 
 workflow_path, state = sys.argv[1], sys.argv[2]
 given = os.environ
@@ -272,11 +346,9 @@ def holds(ctx, cond):
     if isinstance(cond, bool):
         return cond
     try:
-        conjuncts = top_level_conjuncts(cond)
-    except ConditionError as error:
+        conjuncts = top_level_conjuncts(str(cond))
+    except ValueError as error:
         raise Unreadable(f"the if: {cond!r}: {error}") from None
-    if conjuncts is None:
-        raise Unreadable(f"the if: {cond!r}, which has a top-level ||")
     result = True
     for term in conjuncts:
         if term in ("success()", "always()"):
@@ -478,7 +550,7 @@ attest_fault=""
 run_once() {
   : > "$work/state/calls"
   set +e
-  out=$(PATH="$work/bin:$PATH" PYTHONPATH="$script_dir${PYTHONPATH:+:$PYTHONPATH}" PYTHONDONTWRITEBYTECODE=1 \
+  out=$(PATH="$work/bin:$PATH" PYTHONDONTWRITEBYTECODE=1 \
     STAND_IN_STATE="$work/state" STAND_IN_IMAGE="$image" VERIFY_FAULT="$verify_fault" ATTEST_FAULT="$attest_fault" \
     RUN_REF="${1:-refs/heads/main}" RUN_TESTED="${2:-true}" RUN_SHA="$sha" RUN_REPOSITORY="$repo" RUN_DIGEST="$digest" \
     python3 "$work/run-jobs.py" "$workflow" "$work/state" 2>&1)
@@ -607,4 +679,8 @@ print(sorted(name for name, job in workflow["jobs"].items() if "concurrency" in 
 check "the workflow's one group per ref, never cancelled, and no job in a group of its own" \
   "$(is "$concurrency" "{'group': 'release-envoy-infra-\${{ github.ref }}', 'cancel-in-progress': False}"$'\n''[]')"
 
-summary "release-envoy-infra.yaml: the nats-hub publish leaves a digest alone only where legion-pins' attestation of it verifies"
+echo
+echo "---"
+echo "Results: $PASS passed, $FAIL failed"
+[ "$FAIL" -eq 0 ] || exit 1
+echo "PASS: release-envoy-infra.yaml: the nats-hub publish leaves a digest alone only where legion-pins' attestation of it verifies"
