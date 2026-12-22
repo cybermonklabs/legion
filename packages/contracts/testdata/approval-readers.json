@@ -853,5 +853,5 @@
     "WrittenArtifactReviewEventPayloadSchema",
     "WrittenArtifactVersionEventPayloadSchema"
   ],
-  "deployed_sources": ["dispatch/web/src"]
+  "deployed_sources": []
 }

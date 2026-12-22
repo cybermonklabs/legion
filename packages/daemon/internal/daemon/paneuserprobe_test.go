@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
 	"github.com/sjawhar/legion/daemon/internal/testnkeys"
 	"github.com/sjawhar/legion/daemon/internal/testtmp"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // probeSwitch is a paneuser.Switch that answers what a row planted: who the helper turned out to
@@ -735,7 +736,7 @@ func TestTheDaemonRefusesThePaneUserItsOwnKeys(t *testing.T) {
 				_, warnings, checked = checkStartWith(checkCfg, checkEnviron, getenv, *checkPanes)
 			}()
 			_, booted := prepare(cfg, slog.New(slog.NewJSONHandler(&logged, nil)), o)
-			<-checking
+			testwait.Receive(t, "legion config check to answer", checking)
 
 			if len(tc.refuses) > 0 {
 				for what, err := range map[string]error{"the boot": booted, "legion config check": checked} {
