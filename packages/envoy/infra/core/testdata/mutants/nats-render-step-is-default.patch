@@ -2,6 +2,7 @@
 # package: ./infra/core/
 # must fail: TestTheDefaultRenderIsMainsButTheBarrierDenyAndDispatchsControlReads
 # must fail: TestTheDefaultPlacesEveryUserAsOnMain
+# must fail: TestAUserInGHasJetStreamOnlyUnderTheDefaultRender/default
 --- a/packages/envoy/infra/core/nats_auth.go
 +++ b/packages/envoy/infra/core/nats_auth.go
 @@ -344,6 +344,9 @@

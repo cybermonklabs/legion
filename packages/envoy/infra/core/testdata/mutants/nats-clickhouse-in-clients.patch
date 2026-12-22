@@ -1,6 +1,7 @@
 # nats-clickhouse-in-clients: the layout places ClickHouse's reader in CLIENTS.
 # package: ./infra/core/
 # must fail: TestClickHouseReceivesOnlyItsOwnReplies
+# must fail: TestClickHouseReceivesOnlyItsOwnRepliesAtTheContainmentCut/declared
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
 @@ -450,7 +450,7 @@

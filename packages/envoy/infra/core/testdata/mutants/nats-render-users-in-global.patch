@@ -1,6 +1,8 @@
 # nats-render-users-in-global: the render writes the static users in the authorization block, outside every account, so they sit in $G.
 # package: ./infra/core/
 # must fail: TestNoUserIsLeftInG
+# must fail: TestAUserInGHasJetStreamOnlyUnderTheDefaultRender/first-hold/clients
+# must fail: TestAUserInGHasJetStreamOnlyUnderTheDefaultRender/containment/clients
 --- a/packages/envoy/infra/core/accounts.go
 +++ b/packages/envoy/infra/core/accounts.go
 @@ -84,7 +84,7 @@
