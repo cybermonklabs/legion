@@ -178,7 +178,7 @@ func (g *codecGen) task() workflow.Task {
 		PartOf: g.text(), OwnerClaim: g.text(), Branch: g.text(), Bound: g.boundPart(),
 		BoundHeads: codecList(g, (*codecGen).input), BoundReady: g.flag(),
 		MergeWaitsForReport: g.flag(),
-		State:               workflow.TaskState(g.text()), Pass: g.num(), OwnersRetro: g.flag(),
+		State:               workflow.TaskState(g.text()), Pass: g.num(), OwnersRetro: g.flag(), SkipsMerge: g.flag(),
 		RetroHeldTold: codecList(g, (*codecGen).text), Needs: codecList(g, (*codecGen).text),
 		PassedHead: g.text(), JoinedHead: g.text(), JoinedInputs: codecList(g, (*codecGen).input),
 		JoinAttempt: g.num(), Wait: g.text(), JoinBlocked: g.flag(), PullState: g.text(), PullHead: g.text(),
@@ -545,6 +545,15 @@ func TestCodecAgreesWithLean(t *testing.T) {
 			{ID: "t", EndedUnmerged: true, AttestationTargets: []string{}, Forward: forward},
 			{ID: "t", EndedUnmerged: true, AttestationTargets: []string{"b", "c"}, Forward: forward},
 		}
+		if err := leancodec.RoundTrip(leancopy.Copy, leancopy.KindTask, values,
+			leancopy.PutTask, leancopy.GetTask, leancopy.MarkTask); err != nil {
+			t.Fatal(err)
+		}
+	})
+	t.Run("TaskSkipsMerge", func(t *testing.T) {
+		task := workflow.Task{ID: "a", Branch: "branch-a", OwnersRetro: true, RetroHeldTold: []string{"LEG-8"}}
+		values := []workflow.Task{task, task}
+		values[1].SkipsMerge = true
 		if err := leancodec.RoundTrip(leancopy.Copy, leancopy.KindTask, values,
 			leancopy.PutTask, leancopy.GetTask, leancopy.MarkTask); err != nil {
 			t.Fatal(err)

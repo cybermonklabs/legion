@@ -1032,17 +1032,20 @@ def settleRounds : Nat → Stepping → Stepping
         verifyingWaits next.s.tasks == verifyingWaits st.s.tasks then next
     else settleRounds fuel next
 
-/-- Go's `verifyUnmerged` guard (`attest.go:1161-1176`). A bound task uses its child's readiness
-even if its listed steps are done. A parts-only plan has no independent verifying wait. -/
+/-- Go's `verifyUnmerged` guard (`workflow/attest.go:1272–1299`). Bound tasks use their child's
+readiness. A parts-only plan has no independent check wait, and a working independent task
+requires explicit no-merge intent somewhere in the plan. -/
 def canVerifyUnmerged (s : State) : Bool :=
   s.ownState == "" && !s.lingers && !s.partsOnly && !s.tasks.isEmpty &&
     s.tasks.all (fun t =>
-      let needed := t.partOf != "" || s.tasks.any (fun u => u.needs.contains t.id)
+      -- An inline part and a bound task do not have their own independent merge.
       let bound := t.bound.child != ""
       let done := if bound then t.boundReady else t.state == TaskDone
-      t.id != "" && done && !merges t && (needed || noWork t || bound))
+      t.id != "" && done && !merges t) &&
+    (s.tasks.any (·.skipsMerge) ||
+      s.tasks.all fun t => t.partOf != "" || t.bound.child != "" || noWork s.tasks t)
 
-/-- Go's `verifyUnmerged` (`attest.go:1148-1160`): enter the issue's verifying wait without a merge. -/
+/-- Go's `verifyUnmerged`: enter the issue's check wait without a production merge check. -/
 def verifyUnmerged (st : Stepping) : Stepping :=
   if canVerifyUnmerged st.s then
     (emit { st with s.ownState := Verifying } { (default : Effect) with kind := EffectVerifyUnmerged }).2
@@ -1364,7 +1367,9 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
   if stands == Planning || stands == Retro then
     st := moveOn st ti carried ended worked
   else if implementationCompletion t stands r.verdict then
-    if r.gitHubUnread && pr.state == PullRequestOpen && pr.head != r.commit then
+    if t.skipsMerge then
+      st := moveOn st ti carried ended worked
+    else if pr.state == PullRequestOpen && pr.head != r.commit then
       st := tellPullRequestAtAnotherHead st t row pr r.gitHubUnread
     else if appliesImplementation pr then
       st := moveOn st ti carried ended worked
@@ -1375,6 +1380,13 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
       st := moveOn st ti carried ended worked
     else if r.verdict == VerdictFail then
       st := returnWork st ti r.returnTo carried "" ended worked
+  else if stands == Reviewing && reportDecidesReview s t && row.record != "" &&
+      (row.verdict == VerdictPass || row.verdict == VerdictFail) then
+    if row.verdict == VerdictFail && !noWork s.tasks t then
+      st := returnWork st ti r.returnTo carried "" ended worked
+    else
+      let worked := if row.verdict == VerdictFail then { worked with result := ResultFailed } else worked
+      st := moveOn st ti carried ended worked
   else if stands == Reviewing then
     st := settleRound st ti row before «at» carried ended worked
   if stands == Retro && r.rating != 0 then

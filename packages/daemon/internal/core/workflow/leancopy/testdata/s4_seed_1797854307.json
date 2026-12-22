@@ -69,6 +69,7 @@
         "Bound": { "Task": "", "Child": "", "ReportRevision": 0 },
         "BoundHeads": null,
         "BoundReady": false,
+        "MergeWaitsForReport": false,
         "Line": [
           {
             "Phase": "planning",

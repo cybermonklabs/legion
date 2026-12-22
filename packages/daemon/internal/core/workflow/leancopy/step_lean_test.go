@@ -3841,7 +3841,60 @@ func stepCases() []stepCase {
 			}
 		}
 	}
+	branchReview := caseReviewing(workflow.ReviewDecision{}, workflow.PullRequest{}, true)
+	branchReview.Attests = true
+	branchReview.Tasks[0].SkipsMerge = true
+	branchReview.Tasks[0].Line = branchReview.Tasks[0].Line[:4]
+	branchReview.Tasks[0].Line[3].Attests = true
+	branchReview.Tasks[0].PassedHead, branchReview.Tasks[0].JoinedHead = "h2", "h2"
+	prReview := branchReview
+	prReview.PullRequest = workflow.PullRequest{State: workflow.PullRequestOpen, Head: "h2", Repo: "o/r", Number: 7}
+	reviewPass := caseReviewer()
+	reviewPass.Verdict = workflow.VerdictPass
+	wantReview := func(want string) func(*testing.T, []workflow.State, [][]workflow.Effect) {
+		return func(t *testing.T, states []workflow.State, _ [][]workflow.Effect) {
+			t.Helper()
+			if !slices.ContainsFunc(states[0].Evidence, func(a workflow.Attestation) bool {
+				return a.Task == "a" && a.Verdict == want
+			}) {
+				t.Fatalf("review should record %s of its own work, got %+v", want, states[0].Evidence)
+			}
+		}
+	}
+	finishedWork := workflow.State{Issue: genIssue, Tree: genTree, Generation: 3,
+		Tasks: []workflow.Task{{ID: "a", State: workflow.TaskDone, At: 1,
+			Line: []workflow.LineStep{{Phase: workflow.Implementing, Role: workflow.Implementer, Implements: true}}}}}
+	finishedSkip := finishedWork
+	finishedSkip.Tasks = slices.Clone(finishedWork.Tasks)
+	finishedSkip.Tasks[0].SkipsMerge = true
+	wantVerify := func(want bool) func(*testing.T, []workflow.State, [][]workflow.Effect) {
+		return func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+			t.Helper()
+			if (states[0].OwnState == "verifying") != want ||
+				slices.Contains(kinds(effects[0]), workflow.EffectVerifyUnmerged) != want ||
+				slices.Contains(kinds(effects[1]), workflow.EffectVerifyUnmerged) {
+				t.Fatalf("want first settle verifying=%t and no repeat; got %q and %v, %v",
+					want, states[0].OwnState, kinds(effects[0]), kinds(effects[1]))
+			}
+		}
+	}
 	cases := []stepCase{
+		{
+			name: "branch_review_pass_attests_work_without_a_pull_request", start: branchReview,
+			events: []workflow.Event{workflow.NewReport(200, reviewPass)}, check: wantReview(workflow.VerdictPass),
+		},
+		{
+			name: "a_pull_request_keeps_a_review_in_the_normal_round", start: prReview,
+			events: []workflow.Event{workflow.NewReport(200, reviewPass)}, check: wantReview(workflow.VerdictRead),
+		},
+		{
+			name: "completed_work_with_an_explicit_skip_verifies_once", start: finishedSkip,
+			events: []workflow.Event{workflow.NewSettle(200), workflow.NewSettle(300)}, check: wantVerify(true),
+		},
+		{
+			name: "completed_work_without_merge_intent_does_not_verify", start: finishedWork,
+			events: []workflow.Event{workflow.NewSettle(200), workflow.NewSettle(300)}, check: wantVerify(false),
+		},
 		{
 			name: "sub_owner_extended_settle_sends_bound_child_notice", start: groupReturn(true),
 			events: []workflow.Event{workflow.NewSettle(300), workflow.NewSettle(300)}, check: checkGroupReturn(true),
@@ -4417,6 +4470,50 @@ func stepCases() []stepCase {
 				if m := states[0].Tasks[1]; m.State != workflow.TaskRunning || m.At != 1 || m.Pass != 1 || m.Wait != "" {
 					t.Fatalf("the settle left m %s at %d, Pass %d, wait %q; want it returned to 1 at Pass 1", m.State, m.At,
 						m.Pass, m.Wait)
+				}
+			},
+		},
+		{
+			name: "bound_child_implicit_merge_waits_for_its_report",
+			start: func() workflow.State {
+				s := gateMergedHead(false, true)
+				s.Tasks[1].MergeWaitsForReport = true
+				return s
+			}(),
+			events: []workflow.Event{workflow.NewSettle(100)},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				wantKinds(t, "the settle of an implicit merge without a bound report", effects[0])
+				if m := states[0].Tasks[1]; m.State != workflow.TaskRunning || m.At != 1 || m.Wait != workflow.WaitAttestation {
+					t.Fatalf("implicit merge should stay at its gate until the bound report: %+v", m)
+				}
+			},
+		},
+		{
+			name: "bound_child_implicit_merge_still_requests_its_head_read",
+			start: func() workflow.State {
+				s := gateLackingHead()
+				s.Tasks[1].MergeWaitsForReport = true
+				s.Tasks[1].ReadComparedKnown = false
+				return s
+			}(),
+			events: []workflow.Event{workflow.NewSettle(100)},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				wantKinds(t, "the settle of an unread implicit merge", effects[0], workflow.EffectReadInputs)
+				if m := states[0].Tasks[1]; m.At != 1 || m.Wait != workflow.WaitAttestation ||
+					effects[0][0].Inputs.Task != "m" || effects[0][0].Inputs.Position != 1 {
+					t.Fatalf("implicit merge should keep waiting while asking for its head read: %+v, %+v", m, effects[0])
+				}
+			},
+		},
+		{
+			name:   "bound_child_explicit_merge_does_not_wait_for_its_report",
+			start:  gateMergedHead(false, true),
+			events: []workflow.Event{workflow.NewSettle(100)},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				wantKinds(t, "the settle of an explicit merge without a bound report", effects[0],
+					workflow.EffectNotice, workflow.EffectTakeMerge, workflow.EffectEndStep)
+				if m := states[0].Tasks[1]; m.State != workflow.TaskVerifying || m.At != 2 {
+					t.Fatalf("explicit merge should take the recorded merge: %+v", m)
 				}
 			},
 		},
@@ -5183,6 +5280,40 @@ func stepCases() []stepCase {
 				wantKinds(t, "the sign-off of a waiting issue", effects[0], workflow.EffectRefuse)
 				if effects[0][0].Refuse.Code != "WAITING_ON_CHILDREN" {
 					t.Fatalf("the sign-off answered %+v, want WAITING_ON_CHILDREN", effects[0][0].Refuse)
+				}
+			},
+		},
+		{
+			name: "completed_parts_only_plan_awaits_inclusion",
+			start: workflow.State{
+				Issue: genIssue, Owner: genOwner, Generation: 3, PartsOnly: true,
+				Tasks: []workflow.Task{{ID: "a", At: 1, State: workflow.TaskDone,
+					Line: []workflow.LineStep{{Phase: workflow.StepPhase, Role: "audit"}}}},
+			},
+			events: []workflow.Event{workflow.NewSettle(200), workflow.NewSignOff(300, "")},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				wantKinds(t, "settling a completed parts-only plan", effects[0])
+				wantKinds(t, "sign-off while awaiting inclusion", effects[1], workflow.EffectRefuse)
+				refuse := effects[1][0].Refuse
+				if states[0].OwnState != "" || states[0].Tasks[0].State != workflow.TaskDone ||
+					refuse.Code != "SIGNOFF_OUTSIDE_ACCEPTING" || !strings.Contains(refuse.Words, "phase awaiting_inclusion,") {
+					t.Fatalf("parts-only task should remain done and wait for its containing merge; got %+v, %+v", states[0], refuse)
+				}
+			},
+		},
+		{
+			name: "completed_out_of_workflow_parts_only_plan_does_not_await_inclusion",
+			start: workflow.State{
+				Issue: genIssue, Owner: genOwner, Generation: 3, PartsOnly: true, OutOfWorkflow: true,
+				Tasks: []workflow.Task{{ID: "a", At: 1, State: workflow.TaskDone,
+					Line: []workflow.LineStep{{Phase: workflow.StepPhase, Role: "audit"}}}},
+			},
+			events: []workflow.Event{workflow.NewSignOff(300, "")},
+			check: func(t *testing.T, _ []workflow.State, effects [][]workflow.Effect) {
+				wantKinds(t, "sign-off outside the workflow", effects[0], workflow.EffectRefuse)
+				refuse := effects[0][0].Refuse
+				if refuse.Code != "SIGNOFF_OUTSIDE_ACCEPTING" || !strings.Contains(refuse.Words, "phase done,") {
+					t.Fatalf("want the completed phase outside the workflow; got %+v", refuse)
 				}
 			},
 		},

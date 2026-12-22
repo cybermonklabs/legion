@@ -202,20 +202,41 @@ theorem carriedUnmerged_passed {u : Task} (h : carriedUnmerged u = true) : steps
 def subOwnerTask (t : Task) : Bool :=
   t.line.head?.any fun step => step.role == SubOwner
 
-/-- Go's `noWork` (`attest.go:378-381`): a task with no needs, implementation, or pull request, on a
-nonempty line with no review step. -/
-def noWork (t : Task) : Bool :=
-  t.needs.isEmpty && !t.line.isEmpty && !subOwnerTask t && !implements t && t.pullState == "" && t.pullHead == "" &&
-    !t.line.any (fun step => step.phase == Reviewing)
+/-- Go's `workGraph` (`workflow/attest.go:462–475`): an incomplete line, a bound child,
+an inline sub-owner with parts, or an implementation counts as work before reading needs. -/
+private def taskHasOwnWork (tasks : List Task) (t : Task) : Bool :=
+  t.line.isEmpty || t.bound.child != "" ||
+    (subOwnerTask t && t.id != "" && tasks.any (·.partOf == t.id)) || implements t
 
-/-- Go's `joinsAsNothing` (`attest.go:387-389`): a carried unmerged need, or a need with no work
-that passed without naming a head. -/
-def joinsAsNothing (u : Task) : Bool :=
-  carriedUnmerged u || (noWork u && stepsPassed u && u.passedHead == "")
+/-- Go's `taskwork.Graph` (`taskwork/graph.go:23–62`): read the last task for each id;
+missing dependencies and cycles count as work. `done` contains checked workless needs. -/
+private def hasWorkNeeds (tasks : List Task) : Nat → List String → List String → List String → Bool × List String
+  | 0, _, done, needs => (!needs.isEmpty, done)
+  | fuel + 1, visiting, done, needs => Id.run do
+    let mut done := done
+    for id in needs do
+      if done.contains id then continue
+      if visiting.contains id then return (true, done)
+      let some u := tasks.find? (fun u => u.id == id) | return (true, done)
+      if taskHasOwnWork tasks u then return (true, done)
+      let (work, checked) := hasWorkNeeds tasks fuel (id :: visiting) done u.needs
+      if work then return (true, checked)
+      done := id :: checked
+    return (false, done)
+
+/-- Go's `noWork`: neither the task nor its transitive needs have work. -/
+def noWork (tasks : List Task) (t : Task) : Bool :=
+  !(taskHasOwnWork tasks t || (hasWorkNeeds tasks.reverse tasks.length [] [] t.needs).1)
+
+/-- A carried unmerged need or a workless need that passed contributes nothing to a join. -/
+def joinsAsNothing (tasks : List Task) (u : Task) : Bool :=
+  carriedUnmerged u || stepsPassed u && noWork tasks u
 
 /-- Go's `joinIds` (`attest.go:393-401`): each need and implementation input, except those that join as nothing. -/
 def joinIds (tasks : List Task) (t : Task) : List String :=
-  (t.needs ++ implementationInputs tasks t).filter fun id => !joinsAsNothing (taskOf tasks id).1
+  (t.needs ++ implementationInputs tasks t).filter fun id =>
+    let (u, found) := taskOf tasks id
+    !found || !joinsAsNothing tasks u
 
 /-- Read the passed heads of the selected ids and any joined work beyond the pass of a direct need. -/
 def joinInputsAt (tasks : List Task) (t : Task) (ids : List String) : List Input × Bool := Id.run do
@@ -517,19 +538,24 @@ def attestationReport (task : String) (inputs failed : List String) (fails : Boo
     return (inputs, "", "")
   return (failed, "", "")
 
+/-- Go's `reportDecidesReview` (`workflow/review.go:323–325`). Without a pull request,
+only a workless task or a task that explicitly skips merging can decide by report. -/
+def reportDecidesReview (s : State) (t : Task) : Bool :=
+  s.pullRequest.state == "" && s.pullRequest.head == "" && (t.skipsMerge || noWork s.tasks t)
+
 /-- The attestations a report at `t`'s attesting place keeps, one per input the step attests, of the run `entry` and
-`t`'s join attempt, read at the report's commit: `fail` for each input it fails, else `read` for a reviewer's approval,
-else `pass`. -/
+`t`'s join attempt: `fail` for an input it fails, `read` for an undeciding review, and `pass` otherwise. -/
 def attestationsKept (s : State) (t : Task) (row : Row) (entry : Run) (r : Report) : List Attestation := Id.run do
   let inputs := attestedInputs s t t.«at»
   let fails := r.verdict == VerdictFail ||
     r.role == Reviewer && (r.failedTasks.length > 0 || row.decision.state == DecisionChangesRequested)
   let failed := (attestationReport t.id inputs r.failedTasks fails).1
   let expected := (completionInputs s t t.«at»).1
+  let branchReviewPass := r.role == Reviewer && r.verdict == VerdictPass && r.record != "" && reportDecidesReview s t
   let mut kept : List Attestation := []
   for id in inputs do
     let mut verdict := VerdictPass
-    if r.role == Reviewer && !fails then
+    if r.role == Reviewer && !fails && !branchReviewPass then
       verdict := VerdictRead
     if failed.contains id then
       verdict := VerdictFail
@@ -578,7 +604,7 @@ yet, the implementer's row records it, `t` stays in implementing, and the pull r
 request to the commit it reports moves `t` on (`report`, `pullRequestEvent`). A completion at a merged pull request's
 head applies (`appliesImplementation`). -/
 def implementsOnSettledPullRequest (s : State) (t : Task) (r : Report) : Bool :=
-  implementationCompletion t (standing t) r.verdict &&
+  !t.skipsMerge && implementationCompletion t (standing t) r.verdict &&
     (s.pullRequest.state == PullRequestClosed ||
       s.pullRequest.state == PullRequestMerged && s.pullRequest.head != r.commit)
 
@@ -1162,7 +1188,7 @@ def finishAttested (st : Stepping) : Stepping :=
   finishRounds (st.s.tasks.length + 1) st
 
 def doneState (s : State) (t : Task) : TaskState :=
-  if s.attests && !merges t && !noWork t then TaskPassed else TaskDone
+  if s.attests && !merges t && !noWork s.tasks t then TaskPassed else TaskDone
 
 /-- The merge gate and whether its ancestry read is due (`workflow/attest.go`,
 `MergeGateJudgement`). Direct inputs can allow a read before transitive inputs are ready. -/

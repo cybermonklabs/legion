@@ -152,6 +152,15 @@ def stepAt (t : Task) (place : Int64) : LineStep × Bool :=
 The settle of the attestations reads it, and so does a pull request event. -/
 def stepRow (s : State) (t : Task) : Row := rowAt s.rows t.id t.«at» (stepAt t t.«at»).1.role
 
+/-- Go's `claimOf` (`tree.go:232-242`): an owner-run retro uses the task's claim
+when it has one, otherwise the issue's own architect. -/
+def retroOwnerClaim (s : State) (t : Task) : String :=
+  if t.ownerClaim != "" then t.ownerClaim else s.ownArchitect
+
+def claimOf (s : State) (t : Task) (place : Int64) : String :=
+  let (step, _) := stepAt t place
+  if step.phase == Retro && t.ownersRetro then retroOwnerClaim s t else step.claim
+
 namespace SettleAttest
 
 /-- doc.go line 653: a step's work stands once its row completed (Completed above 0, doc.go:16), or on a reviewer's

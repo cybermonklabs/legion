@@ -162,8 +162,10 @@ def reportMovedAt (s : State) («at» : Core.Time) (r : Report) : State × List 
   if stands == Planning || stands == Retro then
     st := moveOn st ti carried ended worked
   else if implementationCompletion t stands r.verdict then
-    if r.gitHubUnread && pr.state == PullRequestOpen && pr.head != r.commit then
-      st := tellPullRequestAtAnotherHead st t row pr
+    if t.skipsMerge then
+      st := moveOn st ti carried ended worked
+    else if pr.state == PullRequestOpen && pr.head != r.commit then
+      st := tellPullRequestAtAnotherHead st t row pr r.gitHubUnread
     else if appliesImplementation pr then
       st := moveOn st ti carried ended worked
   else if stands == Testing || stands == StepPhase then
@@ -173,6 +175,13 @@ def reportMovedAt (s : State) («at» : Core.Time) (r : Report) : State × List 
       st := moveOn st ti carried ended worked
     else if r.verdict == VerdictFail then
       st := returnWork st ti r.returnTo carried "" ended worked
+  else if stands == Reviewing && reportDecidesReview s t && row.record != "" &&
+      (row.verdict == VerdictPass || row.verdict == VerdictFail) then
+    if row.verdict == VerdictFail && !noWork s.tasks t then
+      st := returnWork st ti r.returnTo carried "" ended worked
+    else
+      let worked := if row.verdict == VerdictFail then { worked with result := ResultFailed } else worked
+      st := moveOn st ti carried ended worked
   else if stands == Reviewing then
     st := settleRound st ti row before «at» carried ended worked
   if stands == Retro && r.rating != 0 then
@@ -630,8 +639,10 @@ def reportMovedBack (s : State) («at» : Core.Time) (r : Report) : State × Lis
   if stands == Planning || stands == Retro then
     st := moveOnMovedBack st ti carried ended worked
   else if implementationCompletion t stands r.verdict then
-    if r.gitHubUnread && pr.state == PullRequestOpen && pr.head != r.commit then
-      st := tellPullRequestAtAnotherHead st t row pr
+    if t.skipsMerge then
+      st := moveOnMovedBack st ti carried ended worked
+    else if pr.state == PullRequestOpen && pr.head != r.commit then
+      st := tellPullRequestAtAnotherHead st t row pr r.gitHubUnread
     else if appliesImplementation pr then
       st := moveOnMovedBack st ti carried ended worked
   else if stands == Testing || stands == StepPhase then
@@ -641,6 +652,13 @@ def reportMovedBack (s : State) («at» : Core.Time) (r : Report) : State × Lis
       st := moveOnMovedBack st ti carried ended worked
     else if r.verdict == VerdictFail then
       st := returnWorkMovedBack st ti r.returnTo carried "" ended worked
+  else if stands == Reviewing && reportDecidesReview s t && row.record != "" &&
+      (row.verdict == VerdictPass || row.verdict == VerdictFail) then
+    if row.verdict == VerdictFail && !noWork s.tasks t then
+      st := returnWorkMovedBack st ti r.returnTo carried "" ended worked
+    else
+      let worked := if row.verdict == VerdictFail then { worked with result := ResultFailed } else worked
+      st := moveOnMovedBack st ti carried ended worked
   else if stands == Reviewing then
     st := settleRoundMovedBack st ti row before «at» carried ended worked
   if stands == Retro && r.rating != 0 then

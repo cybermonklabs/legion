@@ -41,7 +41,7 @@ def pullRequestAtAnotherHeadWords (issue task : String) (row : Row) (pr : PullRe
 
 def heldHeadWords (s : State) (t : Task) (row : Row) (pr : PullRequest) (unread : Bool := false) : String :=
   let builtIn := standing t == Implementing
-  let claim := (stepAt t t.«at»).1.claim
+  let claim := claimOf s t t.«at»
   let worker := if builtIn && s.implementer != "" then s.implementer else if claim != "" then claim else row.claim
   pullRequestAtAnotherHeadWords s.issue t.id row pr worker builtIn unread
 
