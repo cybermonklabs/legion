@@ -96,8 +96,8 @@ func textDigest(tag string, texts ...string) (string, error) {
 
 // plainDigest is SHA-256 over value's bytes alone, in lowercase hexadecimal: no domain tag and no
 // length prefix, unlike the digests above. A transfer state names its source stream and profile
-// version by it (TransferDigest), and a native position the stream its registration landed under
-// (RegistrationStream); each caller refuses what it does not take first. The TypeScript twins,
+// version by it (TransferDigest), and a native position the stream of its registration's resolved
+// pair (RegistrationStream); each caller refuses what it does not take first. The TypeScript twins,
 // envoyTransferDigest and registrationStream, hash with sha256Hex over textBytes.
 func plainDigest(value string) string {
 	sum := sha256.Sum256([]byte(value))

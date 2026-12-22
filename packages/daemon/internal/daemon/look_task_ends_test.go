@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
@@ -163,7 +164,7 @@ func (r *lookEndsRig) drain() {
 			r.t.Fatalf("run outbox: %v", err)
 		}
 		for _, m := range r.sup.supervised() {
-			m.Wait()
+			testwait.Returns(r.t, "the machine's decisions in flight to end", m.Wait)
 		}
 	}
 }
@@ -279,7 +280,7 @@ func (r *lookEndsRig) readyTester(tree, issue, session string) (claim.Token, *su
 		r.t.Fatalf("spawn %s: %v", token, err)
 	}
 	readyClaimAs(r.t, r.sup, token, claim.RoleTester, session)
-	machine.Wait()
+	testwait.Returns(r.t, "the machine's decisions in flight to end", machine.Wait)
 	return token, machine, conn
 }
 
@@ -297,7 +298,7 @@ func (r *lookEndsRig) deliverUnconfirmedLook(machine *supervise.Machine, token c
 	}); err != nil {
 		r.t.Fatalf("deliver look 1 task to %s: %v", token, err)
 	}
-	machine.Wait()
+	testwait.Returns(r.t, "the machine's decisions in flight to end", machine.Wait)
 	p := machine.Claim().Pending
 	if p == nil || p.Task != lookEndsOldTask || !p.ConfirmedAt.IsZero() {
 		r.t.Fatalf("pending after look 1 deliver = %+v, want unconfirmed %q", p, lookEndsOldTask)
@@ -311,7 +312,7 @@ func (r *lookEndsRig) reconnectAndReady(machine *supervise.Machine, token claim.
 	conn := fake.NewConn()
 	r.conns.Register(token, conn)
 	readyClaimAs(r.t, r.sup, token, claim.RoleTester, session)
-	machine.Wait()
+	testwait.Returns(r.t, "the machine's decisions in flight to end", machine.Wait)
 	return conn
 }
 
@@ -362,7 +363,7 @@ func TestALooksTaskEndsAtEveryPlace(t *testing.T) {
 		if err := machine.Handle(r.ctx, supervise.StreamTurnEnd{Claim: token}); err != nil {
 			t.Fatalf("end turn: %v", err)
 		}
-		machine.Wait()
+		testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
 		assertOldTaskGone(t, "the send to an idle claim", machine, lookEndsOldTask, conn.Prompts()[before:])
 	})
 
@@ -746,7 +747,7 @@ func TestALooksTaskEndsAtEveryPlace(t *testing.T) {
 		if err := r.runner.execute(r.ctx, olderRow); err != nil {
 			t.Fatalf("execute older check start row: %v", err)
 		}
-		machine.Wait()
+		testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
 		assertOldTaskGone(t, "a start row an older binary queued", machine, lookEndsOldTask, conn.Prompts())
 	})
 
@@ -766,7 +767,7 @@ func TestALooksTaskEndsAtEveryPlace(t *testing.T) {
 			CheckLook: supervise.CheckLook{Look: 1, OpenedAt: opened}}); err != nil {
 			t.Fatalf("deliver the older daemon's look 1 task: %v", err)
 		}
-		machine.Wait()
+		testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
 		if p := machine.Claim().Pending; p == nil || p.Task != lookEndsOlderTask || !p.ConfirmedAt.IsZero() {
 			t.Fatalf("pending after the older daemon's deliver = %+v, want its unconfirmed task", p)
 		}
@@ -779,7 +780,7 @@ func TestALooksTaskEndsAtEveryPlace(t *testing.T) {
 		if err := machine.Handle(r.ctx, supervise.StreamTurnEnd{Claim: token}); err != nil {
 			t.Fatalf("end turn: %v", err)
 		}
-		machine.Wait()
+		testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
 		sent := conn.Prompts()[before:]
 		assertOldTaskGone(t, "the boot's re-issue of the same look", machine, lookEndsOlderTask, sent)
 		id := readProductionCheck(t, r.pool, r.records, lookEndsChild).CurrentLookID()

@@ -569,7 +569,7 @@ func TestADeliveryWakeWaitsForATakeoverOfItsClaimAndTakesNothing(t *testing.T) {
 	if err := takeover.Commit(ctx); err != nil {
 		t.Fatalf("commit the takeover: %v", err)
 	}
-	got := <-done
+	got := testwait.Receive(t, "the delivery take's answer", done)
 	if got.err != nil || got.wake.Taken || !got.wake.NotReleased {
 		t.Fatalf("the delivery take after the takeover = %+v, %v; want nothing taken and the claim named not released", got.wake, got.err)
 	}

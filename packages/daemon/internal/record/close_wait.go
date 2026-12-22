@@ -458,7 +458,7 @@ func unlistedChecks(answer CheckReadAnswer) []string {
 //   - no for the reason no_result is no result yet.
 //   - unknown for a reason of a live check's deploy (program_not_named, no_deploy,
 //     deploy_not_merged or no_result_from_deploy) is no result yet from the live system. The
-//     daily notice names the reason.
+//     reason is in the issue's stored wait and close-wait.md; close_waits names only the hold.
 //   - Every other answer is unknown: a pass and a fail at one commit (unknown, pass_and_fail),
 //     which the owner is told of at once; a result Dispatch could not place or a read it could not
 //     make (unknown, not_placed or read_failed), read again on the backoff; and an answer with no

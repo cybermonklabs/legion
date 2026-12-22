@@ -14,6 +14,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"golang.org/x/sync/errgroup"
 
+	"github.com/sjawhar/envoy/githubrate"
+
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
@@ -1027,6 +1029,7 @@ func isDue(at, now time.Time) bool { return !at.IsZero() && !at.After(now) }
 // preparation runs once it is done, at most ceil(n / repositoryReads) × 4 × reads().attempt
 // later for n repositories.
 func (w *workflowRuntime) refreshRepositories(ctx context.Context) {
+	ctx = githubrate.WithCaller(ctx, callerRepositoryRefresh)
 	after := w.recheckAfter
 	if after == nil {
 		after = time.After
@@ -2754,6 +2757,7 @@ func (w *workflowRuntime) prepareObserved(ctx context.Context, issue intake.Disp
 // caller asked for that the event would pass over (catchUpOwnWrites), so the event comes after
 // them as it did in Dispatch.
 func (w *workflowRuntime) prepareIssue(ctx context.Context, issue intake.DispatchIssue, observe bool) (intake.DispatchIssue, error) {
+	ctx = githubrate.WithCaller(ctx, callerIntakePrepare)
 	var recorded *record.Issue
 	var pending *intake.OwnWritePending
 	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
@@ -2810,6 +2814,9 @@ func (w *workflowRuntime) prepareIssueOn(ctx context.Context, issue intake.Dispa
 		}
 		event := issue
 		issue = intake.ObservedIssue(now)
+		if issue.CreatedAt.IsZero() {
+			issue.CreatedAt = event.CreatedAt
+		}
 		issue.Seq, issue.Delivered = max(delivered, issue.Seq), &event
 		// The view may show the root back in triage with the label, a person's move after the
 		// event: it is then the labelled triage root an event of that move would be, so it carries

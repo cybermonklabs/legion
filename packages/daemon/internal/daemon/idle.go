@@ -865,8 +865,8 @@ func livePod(rt any, issue string) string {
 //
 // Every other value is a reason worth a row, the ones that are working as designed
 // (background_work, in_turn, check_look_open, delivery_waiting, reminder_due, awaiting_person,
-// repository, which is a pod the update round is about to replace) as much as the ones that are
-// not (image, unreported, unpushed_work, workspace_unread, overtaken, unauthorized): a
+// verifying, repository) as much as the ones that are not (image, unreported, unpushed_work,
+// workspace_unread, overtaken, unauthorized): a
 // deployment reads release's health from which of them it sees, so leaving the healthy ones out
 // would leave it unable to tell a pod kept for good reason from one never decided at all.
 // IdleHoldTreeNotLive is recorded too: it holds a pod of an issue the workflow has taken out only

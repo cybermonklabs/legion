@@ -37,10 +37,12 @@ import (
 
 // The caller kinds of the daemon's code paths that call GitHub, each a githubrate.WithCaller on the
 // context of that path's calls, so the reading counts the daemon's own calls on an installation
-// by the path that made them. A call no path tagged counts as githubrate.Other. Three are tagged
-// in their own packages: the handoff route's read of a pull request (internal/api,
-// handoff_pull_request), token mode's check of a released token (internal/appauth,
-// token_identity) and the read of the shared leak check (internal/leakguard, leak_check).
+// by the path that made them. A call no path tagged counts as githubrate.Other, and the first call
+// of each such path logs a github_call_untagged line naming it (githubrate.UntaggedMsg). Caller
+// kinds set in their own packages include handoff_pull_request, review_assign, review_submit,
+// attestation, controller_credential and close_root_read (internal/api); token_identity
+// (internal/appauth); leak_check (internal/leakguard); launch and adoption (internal/supervise);
+// and credential_refresh and orphan_sweep (internal/runtime).
 const (
 	// callerPullRequestReads is the per-issue read (readIssuePullRequest).
 	callerPullRequestReads = "pull_request_reads"
@@ -59,6 +61,26 @@ const (
 	callerRoleFile = "role_file"
 	// callerWatchedRun is the bounded read of newer runs replacing a cancelled watched run.
 	callerWatchedRun = "watched_run"
+	// callerBootLinks is the boot's read of the pull requests each running issue links
+	// (readLinksAtBoot), which every restart makes for every running issue, repositoryReads issues
+	// at a time, until bootLinksBound.
+	callerBootLinks = "boot_links"
+	// callerProjectVisibility is the read of a repository's visibility (projectVisibility.fetch).
+	callerProjectVisibility = "project_visibility"
+	// callerRepositoryRefresh is every job of the refresher (refreshRepositories), its boot
+	// preparation of the records' repositories among them.
+	callerRepositoryRefresh = "repository_refresh"
+	// callerAppLogins and callerAppKeyProof are the boot's two reads under each App's own
+	// credential: the logins read (appLoginsAtBoot) and the key proof (proveAppKeys).
+	callerAppLogins   = "app_logins"
+	callerAppKeyProof = "app_key_proof"
+	// callerIntakePrepare is an intake fact's preparation (prepareIssue): what admission and a
+	// repository correction read of the repository Dispatch resolves the issue to.
+	callerIntakePrepare = "intake_prepare"
+	// callerBootRename is the boot's rename pass (renameAtBoot): its reads of a configured pair's
+	// installations. Its reads of the pair's names and default branches go through
+	// defaultBranches.fetch, so they count as callerDefaultBranch.
+	callerBootRename = "boot_rename"
 	// callerRateReading is the rate reading's own calls (rateReader.pass).
 	callerRateReading = "rate_reading"
 )
