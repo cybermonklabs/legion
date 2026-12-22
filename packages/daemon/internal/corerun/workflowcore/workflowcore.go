@@ -78,7 +78,7 @@ type Engine interface {
 	// JudgeClose judges again the close of an issue in verifying.
 	JudgeClose(ctx context.Context, tx pgx.Tx, issue record.Issue) error
 	// NameStepEnd names how the run of the step at place ended, which the fact's settle writes.
-	NameStepEnd(ctx context.Context, issue record.Issue, place record.StepPlace, result string, returnedTo *int, report, commit string) error
+	NameStepEnd(ctx context.Context, issue record.Issue, place record.StepPlace, result string, returnedTo *int, report, commit string, pull *record.StepPullRequest) error
 	// ReportEndedStep adds a completion's handoff record to the record of a run already ended.
 	ReportEndedStep(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, ref record.StepRef, report string) error
 	// RateRetro writes the retro's rating of the plan onto the record of task's retro.
@@ -163,6 +163,7 @@ func New(records record.Store, flow Engine) Core {
 // OpenFact opens the apply's queue of starts and, unless ctx carries a fact of the engine already
 // (an event a handler of that fact raised), one of the engine's facts, which SettleFact settles
 // (corerun.Core.OpenFact).
+// Every apply gets its own queue and phase rows, including an ApplyIn called by another apply.
 func (c Core) OpenFact(ctx context.Context) context.Context {
 	if c.flow.FactOpen(ctx) {
 		return withStarts(ctx, false)

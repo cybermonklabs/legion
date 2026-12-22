@@ -57,6 +57,13 @@ const (
 	// relayGapRepositoryWithheld is relayHeaderGapReason's value for a gap of GitHub events the
 	// edge withheld because no fresh repository answer could say they were the session's.
 	relayGapRepositoryWithheld = "repository_withheld"
+	// relayHeaderWithheld is "true" on an edge relay socket's done answer for a frame it withheld
+	// from its session (relaySocket.withhold): the relay acknowledges the frame and sends it no
+	// receipt, since the session never received it (settleOwedReceipt). The answer stays the word
+	// done, which a relay of an earlier release acknowledges as it always has; a relay socket of an
+	// earlier release sets no header, so during a roll a frame such a socket withholds still sends
+	// its receipt.
+	relayHeaderWithheld = "Envoy-Relay-Withheld"
 )
 
 // The replies a session sends on a frame's reply subject, each exactly one ASCII word, beside the
@@ -1358,9 +1365,13 @@ type relayFrame struct {
 	// probed marks a frame retained across a pause (rememberProbe), under framesMu:
 	// onReply never calls its acker directly; settleProbeBeforeRewind fences Ack and honors
 	// nakUntil before the full rewind.
-	probed     bool
-	probeReply string
-	nakUntil   time.Time
+	probed       bool
+	probeReply   string
+	probeReceipt bool
+	nakUntil     time.Time
+	// A frame that owes no receipt needs no envelope decode at publish.
+	receipt bus.KeptReceipt
+	item    contracts.Envelope
 }
 
 // relayEdgeInFlight is how many of a session's frames an edge listener's relay holds in flight,
@@ -2406,26 +2417,14 @@ func (m *sessionRelays) logRewind(sessionID string, cause relayRewindCause) {
 		slog.String("cause", cause.String()))
 }
 
-// settleProbeBeforeRewind commits a transition out of pause/probe into full rewind: it retires
-// the probe token, honors any recorded NAK backpressure delay on the relay clock, and sends Ack
-// for a recorded done reply only when the consumer, stream and stored message incarnation still match.
+// settleProbeBeforeRewind retires the probe, honors its NAK delay on the relay clock, and
+// settles a done reply only when the consumer, stream and stored message still match.
 func (m *sessionRelays) settleProbeBeforeRewind(ctx context.Context, run *relayRun) bool {
 	frame, reply, nakUntil := m.retireProbe(run)
 	if frame == nil {
 		return true
 	}
-	if !nakUntil.IsZero() {
-		if remaining := nakUntil.Sub(m.clk().Now()); remaining > 0 {
-			timer := m.clk().NewTimer(remaining)
-			select {
-			case <-ctx.Done():
-				timer.Stop()
-				return false
-			case <-timer.C():
-			}
-		}
-	}
-	if ctx.Err() != nil {
+	if !m.waitProbeRetry(ctx, nakUntil) {
 		return false
 	}
 	if ours, _ := m.wanted(run.sessionID); !ours {
@@ -2441,17 +2440,38 @@ func (m *sessionRelays) settleProbeBeforeRewind(ctx context.Context, run *relayR
 	}
 	unlock := m.delivery.locks.lock(run.sessionID)
 	callCtx, cancel := clock.WithShownTimeout(m.clk(), ctx, relayRestartCallBudget())
-	if _, _, incarnation := m.probeIncarnationMatches(bus.WithLockHeld(callCtx), run, frame); incarnation == probeMatches {
-		if err := frame.acker.Ack(); err != nil {
-			m.logger.Warn("session relay could not answer the consumer for a frame",
-				slog.String("session_id", run.sessionID),
-				slog.String("reply", relayReplyDone),
-				slog.String("error", err.Error()))
+	_, _, incarnation := m.probeIncarnationMatches(bus.WithLockHeld(callCtx), run, frame)
+	if incarnation == probeMatches {
+		if frame.probeReceipt {
+			nakUntil = m.settleOwedReceipt(bus.WithLockHeld(callCtx), frame)
+		} else {
+			m.answerConsumer(frame, relayReplyDone, frame.acker.Ack())
 		}
 	}
 	cancel()
 	unlock()
+	return m.waitProbeRetry(ctx, nakUntil)
+}
+
+func (m *sessionRelays) waitProbeRetry(ctx context.Context, until time.Time) bool {
+	if remaining := until.Sub(m.clk().Now()); remaining > 0 {
+		return m.clk().Sleep(ctx, remaining) == nil
+	}
 	return ctx.Err() == nil
+}
+
+// reserveProbeTakeover and onReply compete for the retained frame's reply token.
+func (m *sessionRelays) reserveProbeTakeover(run *relayRun, frame *relayFrame) bool {
+	m.framesMu.Lock()
+	defer m.framesMu.Unlock()
+	if run.probe != frame || frame.answered {
+		return false
+	}
+	for token := range run.outstanding {
+		delete(m.frames, token)
+		delete(run.outstanding, token)
+	}
+	return true
 }
 
 // probeNATS resends the exact stored message, never the old acker's memory copy. A valid silent
@@ -2526,7 +2546,9 @@ func (m *sessionRelays) probeNATS(ctx context.Context, run *relayRun, woken bool
 	}
 	msg := bus.SessionMessage{Subject: stored.Subject, Header: stored.Header, Data: stored.Data,
 		StreamSeq: stored.Sequence, StoredAt: stored.Time, Delivered: frame.delivered, SessionAcker: frame.acker}
-	verdict, taken := m.judgeFrame(callCtx, run.sessionID, msg)
+	verdict, taken := m.judgeFrame(callCtx, run.sessionID, msg, func() bool {
+		return m.reserveProbeTakeover(run, frame)
+	})
 	if taken.handled {
 		if taken.ended {
 			m.endRefusal(run.sessionID, frame.streamID, msg.StreamSeq, relayRefusalEndKeptLane)
@@ -2772,7 +2794,7 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 		// frame this run sends. A message it ended, copied and acknowledged, was not sent to the
 		// session, so a refusal of it the relay holds ends with its line there (endRefusal); one it
 		// gave back for a retry, or whose acknowledgement failed, comes back and keeps its refusals.
-		verdict, taken := m.judgeFrame(ctx, sessionID, msg)
+		verdict, taken := m.judgeFrame(ctx, sessionID, msg, nil)
 		if taken.handled {
 			if taken.ended {
 				m.endRefusal(sessionID, streamID, msg.StreamSeq, relayRefusalEndKeptLane)
@@ -3030,8 +3052,9 @@ func (m *sessionRelays) forgetRepositoryGap(sessionID string) {
 // the session while it held the role; one whose role another session holds now is moved to that
 // holder rather than dropped, and the private rule judges a role message the session still holds
 // by the list as it stands once the claim read has answered, so a project made private while that
-// read waited holds the frame.
-func (m *sessionRelays) judgeFrame(ctx context.Context, sessionID string, msg bus.SessionMessage) (frameVerdict, roleFrameResult) {
+// read waited holds the frame. reserve is takeOverFrame's: the probe's reservation of the frame's
+// reply token, nil for a frame the relay loop pulled.
+func (m *sessionRelays) judgeFrame(ctx context.Context, sessionID string, msg bus.SessionMessage, reserve func() bool) (frameVerdict, roleFrameResult) {
 	afterTakeover := m.private != nil && strings.HasPrefix(msg.Subject, contracts.AgentTopicPrefix)
 	// A passing verdict carries what the relay does beside sending the frame - an edge's answer
 	// that ends a run of give-backs (frameVerdict.answered) - so it is the one returned.
@@ -3041,7 +3064,7 @@ func (m *sessionRelays) judgeFrame(ctx context.Context, sessionID string, msg bu
 			return verdict, roleFrameResult{}
 		}
 	}
-	if taken := m.takeOverFrame(ctx, sessionID, msg); taken.handled {
+	if taken := m.takeOverFrame(ctx, sessionID, msg, reserve); taken.handled {
 		return verdict, taken
 	}
 	if afterTakeover {
@@ -3189,6 +3212,9 @@ func (m *sessionRelays) publishFrame(ctx context.Context, run *relayRun, msg bus
 	token := reply[strings.LastIndexByte(reply, '.')+1:]
 	frame := &relayFrame{run: run, acker: msg.SessionAcker, sentAt: m.clk().Now(), sentMark: m.delivery.mark(), delivered: msg.Delivered, gapMark: owed,
 		reply: reply, subject: msg.Subject, streamID: streamID, streamSeq: msg.StreamSeq, storedAt: msg.StoredAt, gap: gap, gapReason: gapReason}
+	if receipt := bus.KeepOf(msg.Header).Receipt; receipt.ID != "" && json.Unmarshal(msg.Data, &frame.item) == nil {
+		frame.receipt = receipt
+	}
 	m.framesMu.Lock()
 	run.sentSeq++
 	frame.sentSeq = run.sentSeq
@@ -3480,6 +3506,7 @@ func (m *sessionRelays) onReply(msg *nats.Msg) {
 		takenAt      time.Time
 		evicted      relayEvictedLine
 		notedAt      time.Time
+		owesReceipt  bool
 	)
 	switch reply {
 	case relayReplyNak:
@@ -3494,6 +3521,13 @@ func (m *sessionRelays) onReply(msg *nats.Msg) {
 		} else {
 			takenLine = false
 		}
+		// A done for a frame an edge's relay socket withheld from its session acknowledges the
+		// frame with no receipt: the session never received it (relayHeaderWithheld).
+		owesReceipt = frame.receipt.ID != "" && msg.Header.Get(relayHeaderWithheld) != "true"
+		if owesReceipt && !frame.probed {
+			// Counted here for the same reason: a stop waits for the receipt's send.
+			m.lines.Add()
+		}
 	}
 	if reply == relayReplyDone || reply == relayReplyNak {
 		delete(m.frames, token)
@@ -3505,6 +3539,7 @@ func (m *sessionRelays) onReply(msg *nats.Msg) {
 	probed, reMark := frame.probed, false
 	if probed {
 		frame.probeReply = reply
+		frame.probeReceipt = owesReceipt
 		if reply == relayReplyNak {
 			frame.nakUntil = m.clk().Now().Add(relayNakDelayFor(m.nakDelay, frame.delivered))
 		}
@@ -3524,7 +3559,15 @@ func (m *sessionRelays) onReply(msg *nats.Msg) {
 	case reply == relayReplyProgress:
 		err = frame.acker.InProgress()
 	case reply == relayReplyDone:
-		err = frame.acker.Ack()
+		if owesReceipt {
+			// The receipt's answer decides Ack or retry, off the reply callback.
+			go func() {
+				defer m.lines.Done()
+				m.settleOwedReceipt(context.Background(), frame)
+			}()
+		} else {
+			err = frame.acker.Ack()
+		}
 	case reply == relayReplyNak:
 		err = frame.acker.NakWithDelay(relayNakDelayFor(m.nakDelay, frame.delivered))
 		if frame.gapMark != "" {
