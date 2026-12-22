@@ -577,15 +577,15 @@ def completeAuxiliary (st : Stepping) (run : Run) (read : AuxiliaryRead) (r : Re
   let ending : StepRecord := { (default : StepRecord) with task := run.task, place := run.place, role := run.role,
     claim := run.claim, entry := run.entry, commit := r.commit, result := ResultStopped, generation := st.s.generation,
     auxiliary := true }
-  let matches := fun o : Owed => o.auxiliary && o.task == run.task && o.place == run.place && o.role == run.role &&
+  let matchesRun := fun o : Owed => o.auxiliary && o.task == run.task && o.place == run.place && o.role == run.role &&
     o.claim == run.claim && o.entry == run.entry
   if !auxiliaryInputsCurrent st.s t run.place read then
-    let st := endAuxiliary (mootOwed (spend st r) matches Core.EntrySuperseded) ending
+    let st := endAuxiliary (mootOwed (spend st r) matchesRun Core.EntrySuperseded) ending
     return (st.s, st.effects)
   let (failed, code, words) := attestationReport t.id (inputs.map (·.key)) r.failedTasks (r.verdict == VerdictFail)
   if code != "" then return refuse st 409 code words
   if onMainFailure st.s failed then return refuse st 409 "FAILED_INPUTS_ON_MAIN" (onMainWords t.id failed)
-  let mut st := endAuxiliary (closeOwed (spend st r) matches Core.Delivered)
+  let mut st := endAuxiliary (closeOwed (spend st r) matchesRun Core.Delivered)
     { ending with result := if r.verdict == VerdictFail then ResultFailed else ResultPassed, record := r.record }
   let carried : Handoff := { word := (handoffOf run.phase).1, version := r.version, role := r.role, session := r.session,
     head := r.commit, verdict := r.verdict, summary := r.summary, body := r.body,
