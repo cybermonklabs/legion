@@ -149,6 +149,15 @@ func (f commandDocumentFixture) approveDocument(t *testing.T, words string, chan
 	if plan.State != agentwire.StateWaiting || len(plan.Rows) != 1 || plan.Rows[0].Tool != change.Tool || plan.Rows[0].State != agentwire.StateWaiting {
 		t.Fatalf("want one waiting %s row, got %+v", change.Tool, plan)
 	}
+	var preview struct {
+		Diff string `json:"diff"`
+	}
+	if err := json.Unmarshal(plan.Rows[0].After, &preview); err != nil ||
+		!strings.Contains(preview.Diff, "+See the current ferry map.\n") ||
+		!strings.Contains(preview.Diff, "+North gate opens at nine.\n") ||
+		strings.Index(preview.Diff, "+See the current ferry map.\n") > strings.Index(preview.Diff, "+North gate opens at nine.\n") {
+		t.Fatalf("review must show the actual reordered document diff: %q (%v)", preview.Diff, err)
+	}
 	f.requireDocument(t, "before Approve", before)
 	f.requireSuggestions(t, openBefore, openBefore)
 	requireCommandStatus(t, "approve only the displayed doc row", f.review(t, path, plan, commandTick{Row: 0, Tick: true}), http.StatusOK)
@@ -271,18 +280,55 @@ func TestCommandDocumentUndoRejectsOnlyItsOpenSuggestion(t *testing.T) {
 	f.requireDocument(t, "after approved suggestion, before Undo", before)
 	f.requireSuggestions(t, 2, 2)
 	id := f.requireOpenRevision(t)
+	if posted := f.readSuggestion(t, id); posted.Author.ID != "alice" || posted.Author.Act == nil || posted.Author.Act.Run != plan.Run {
+		t.Fatalf("suggestion did not record its person and command run: %+v", posted.Author)
+	}
+	editPath := strings.ReplaceAll(goingtools.Document, "{id}", f.artifact) + "/edits"
+	changed := dispatchRequest(t, f.alice, http.MethodPost, editPath, map[string]any{
+		"ops": []map[string]string{{"op": "replace", "find": "Harbour access.", "with": "Harbour access notice."}},
+	}, "")
+	requireCommandStatus(t, "write a later version through the ordinary edit route", changed, http.StatusOK)
+	later := commandDocumentState{strings.Replace(commandDocumentBefore, "Harbour access.", "Harbour access notice.", 1), 2, 2}
+	f.requireDocument(t, "after a later edit, before Undo", later)
 	res := reverseCommand(f.alice, commandBarRuns+"/"+plan.Run)
 	requireCommandStatus(t, "Undo the run with an open suggestion", res, http.StatusOK)
 	if undo := decodeBody[goingplan.Undo](t, res); undo.Run != plan.Run || len(undo.Lines) != 1 || undo.Lines[0].Row != 0 {
 		t.Fatalf("Undo did not account for the run's suggestion row: %s", res.Body)
 	}
-	f.requireDocument(t, "after Undo (no new version)", before)
+	f.requireDocument(t, "after Undo (later text and version survive)", later)
 	f.requireSuggestions(t, 2, 1)
 	if rejected := f.readSuggestion(t, id); rejected.Suggestion == nil || rejected.Suggestion.Accepted == nil ||
-		*rejected.Suggestion.Accepted || !rejected.Resolved {
+		*rejected.Suggestion.Accepted || !rejected.Resolved || rejected.ResolvedBy == nil ||
+		rejected.ResolvedBy.ID != "alice" || rejected.ResolvedBy.Act == nil || rejected.ResolvedBy.Act.Run != plan.Run {
 		t.Fatalf("Undo did not reject the run's open suggestion: %+v", rejected)
 	}
 	if other := f.readSuggestion(t, unrelated); other.Suggestion == nil || other.Suggestion.Accepted != nil || other.Resolved {
 		t.Fatalf("Undo changed a suggestion not made by the run: %+v", other)
+	}
+}
+
+func TestCommandDocumentChangedAfterApprovalDoesNotPost(t *testing.T) {
+	t.Parallel()
+	f := newCommandDocument(t)
+	path, client := f.propose(t, commandDocumentWords, f.suggestChange(t))
+	plan := f.readPlan(t, path)
+	requireCommandStatus(t, "approve the original document plan", f.review(t, path, plan, commandTick{Row: 0, Tick: true}), http.StatusOK)
+	editPath := strings.ReplaceAll(goingtools.Document, "{id}", f.artifact) + "/edits"
+	edited := dispatchRequest(t, f.alice, http.MethodPost, editPath, map[string]any{
+		"ops": []map[string]string{{"op": "replace", "find": "Harbour access.", "with": "Harbour access notice."}},
+	}, "")
+	requireCommandStatus(t, "change the document before the worker starts", edited, http.StatusOK)
+	run, step := claimCommandRows(t, client, plan.Run, []int{0})
+	row := run.Rows[0]
+	_, err := client.Call(t.Context(), agentwire.CallRequest{Run: run.ID, LeaseToken: run.LeaseToken,
+		Step: step, Call: 1, Kind: agentwire.KindRoute, Row: &row.PlanRow, Tool: row.Tool, Arguments: row.Arguments})
+	requireAgentCode(t, err, agentwire.CodeRowWaits)
+	f.requireDocument(t, "after the stale worker's refusal", commandDocumentState{
+		strings.Replace(commandDocumentBefore, "Harbour access.", "Harbour access notice.", 1), 2, 2,
+	})
+	f.requireSuggestions(t, 0, 0)
+	next := f.readPlan(t, path)
+	if next.State != agentwire.StateWaiting || next.Version == plan.Version {
+		t.Fatalf("the changed document needs a fresh approval: %+v", next)
 	}
 }

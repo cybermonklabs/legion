@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 
@@ -43,6 +44,10 @@ var goingWriteTools, goingWriteRoutes = func() (map[string]bool, map[[2]string]b
 		tools[tool.Spec.Name] = true
 		for _, route := range tool.Routes {
 			routes[[2]string{route.Method, route.Pattern}] = true
+			for _, undo := range route.UndoRoutes {
+				method, pattern, _ := strings.Cut(undo, " ")
+				routes[[2]string{method, pattern}] = true
+			}
 		}
 	}
 	return tools, routes
@@ -172,6 +177,10 @@ func (a *AgentListener) callApprovedRow(ctx context.Context, request agentwire.C
 	}
 	before, err := backend.Observe(ctx, row.Change())
 	if err != nil {
+		var refused goingplan.Refusal
+		if row.Class == goingtools.DocumentEdit && errors.As(err, &refused) {
+			return denied(refused.Error())
+		}
 		return none, goingWorkerError(agentwire.CallCall, request.Run, err)
 	}
 	if !goingplan.SameBefore(row.Observation, before) {
@@ -191,6 +200,16 @@ func (a *AgentListener) callApprovedRow(ctx context.Context, request agentwire.C
 			return none, goingWorkerError(agentwire.CallCall, request.Run, err)
 		}
 		mutation.following = &shown.Following
+	} else if row.Class == goingtools.DocumentEdit {
+		var base goingDocumentBase
+		if err := json.Unmarshal(row.Before, &base); err != nil {
+			return none, goingWorkerError(agentwire.CallCall, request.Run, err)
+		}
+		if base.Token == "" || base.Version <= 0 {
+			return denied("the approved row has no guarded document version")
+		}
+		mutation.document = &base
+		mutation.documentIssue = row.Issue
 	} else if row.Issue != "" {
 		issue, err := backend.issue(ctx, row.Item)
 		if err != nil {
@@ -220,6 +239,9 @@ func (a *AgentListener) callApprovedRow(ctx context.Context, request agentwire.C
 			return err
 		}
 		landing.Answer = goingLandedAnswer(status, effect)
+		if mutation.answerBody != nil {
+			landing.Answer.Body = mutation.answerBody
+		}
 		landing.Effect = effect
 		return goingplan.KeepLanding(ctx, tx, request.Run, landing, "done")
 	}
@@ -331,7 +353,7 @@ func (a *AgentListener) refreshGoingRow(ctx context.Context, req agentwire.CallR
 	if err != nil {
 		return goingWorkerError(agentwire.CallCall, req.Run, err)
 	}
-	return goingAgentRefusal(agentwire.CodeRowWaits, "the issue changed after approval; review the updated plan")
+	return goingAgentRefusal(agentwire.CodeRowWaits, "the target changed after approval; review the updated plan")
 }
 
 // The original grant still limits the worker. The presenter's separate sign-in

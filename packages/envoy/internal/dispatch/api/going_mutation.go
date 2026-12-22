@@ -7,6 +7,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -16,14 +18,19 @@ type goingMutationKey struct{}
 // Only serveGoingWrite sets this context. The ordinary route still authenticates
 // the caller, takes its usual target locks and runs all its permission checks.
 type goingRouteMutation struct {
-	item        string
-	fields      []string
-	sequence    *int
-	session     string
-	following   *bool
-	rank        *string
-	beforeIssue func(context.Context, pgx.Tx) error
-	keep        func(context.Context, pgx.Tx, *goingplan.Effect, int) error
+	item          string
+	fields        []string
+	sequence      *int
+	session       string
+	following     *bool
+	rank          *string
+	beforeIssue   func(context.Context, pgx.Tx) error
+	keep          func(context.Context, pgx.Tx, *goingplan.Effect, int) error
+	document      *goingDocumentBase
+	documentIssue string
+	reject        *goingplan.Effect
+	keptRejection func()
+	answerBody    json.RawMessage
 }
 
 func goingMutation(ctx context.Context) *goingRouteMutation {
@@ -50,6 +57,20 @@ func (m *goingRouteMutation) checkIssue(issue model.Issue) error {
 		return errIssueChanged()
 	}
 	return nil
+}
+
+func (m *goingRouteMutation) guardDocument(ctx context.Context, artifact model.Artifact) (context.Context, error) {
+	if m == nil {
+		return ctx, nil
+	}
+	if m.document == nil || m.item != artifact.ID || m.documentIssue != artifactIssueKey(artifact) {
+		return ctx, errGoingMutation
+	}
+	return docs.WithReviewedDocument(ctx, m.document.Token), nil
+}
+
+func goingDocumentChanged() error {
+	return errorf(apicode.GoingPlanChanged, "the document changed after review")
 }
 
 // goingIssueCommit returns nil for ordinary writes. The callback reads after

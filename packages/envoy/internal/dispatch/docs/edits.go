@@ -807,6 +807,16 @@ func isEditRefusal(err error) bool {
 		errors.As(err, &doesNotFit)
 }
 
+// IsProposalRefusal distinguishes invalid or stale document operations from
+// failures to read the document while preparing a plan.
+func IsProposalRefusal(err error) bool {
+	var malformed *ErrInvalidPrecondition
+	var stale *ErrPreconditionFailed
+	var ambiguous *pmdoc.ErrTargetAmbiguous
+	return isEditRefusal(err) || errors.Is(err, ErrInvalidMarkdown) ||
+		errors.As(err, &malformed) || errors.As(err, &stale) || errors.As(err, &ambiguous)
+}
+
 // ErrInvalidPrecondition identifies a malformed optimistic-concurrency guard.
 type ErrInvalidPrecondition struct {
 	Reason string

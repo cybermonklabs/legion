@@ -43,6 +43,13 @@ func (s *server) resolveAnchor(ctx context.Context, tx pgx.Tx, owner owner, inpu
 	if artifact.Kind != "doc" {
 		return nil, "", nil, errorf(apicode.NotDocument, "anchors require a document artifact")
 	}
+	mutation := goingMutation(ctx)
+	if mutation != nil && kind == docs.MarkSuggestion {
+		ctx, err = mutation.guardDocument(ctx, artifact)
+		if err != nil {
+			return nil, "", nil, err
+		}
+	}
 
 	anchor := model.Anchor{ArtifactID: artifact.ID}
 	var anchored docs.Anchored
@@ -86,6 +93,10 @@ func (s *server) resolveAnchor(ctx context.Context, tx pgx.Tx, owner owner, inpu
 	snapshot, err := s.deps.Docs.SnapshotVersion(ctx, artifact.ID, actor)
 	if err != nil {
 		return &anchor, artifact.Name, nil, err
+	}
+	if mutation != nil && kind == docs.MarkSuggestion &&
+		(snapshot.Wrote || snapshot.Version.Number != mutation.document.Version) {
+		return nil, "", nil, goingDocumentChanged()
 	}
 	anchor.Version = snapshot.Version.Number
 	if snapshot.Wrote {

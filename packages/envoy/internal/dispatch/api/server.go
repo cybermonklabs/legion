@@ -2715,6 +2715,9 @@ func (s *server) actingResolvedPerson(w http.ResponseWriter, r *http.Request, ac
 			Scopes:        actScopes(credential),
 		}
 	}
+	if goingMutation(r.Context()) != nil && actor.Act != nil && actor.Act.Agent == model.ActAgentCommandBar {
+		act = actor.Act
+	}
 	// Proven: every credential that holds the person scope proves its person - the cookie its
 	// login, a personal or broker-issued token the owner it names.
 	return model.Actor{Kind: "user", ID: model.CanonicalLogin(person), Act: act, Credential: credential, Proven: true}, true

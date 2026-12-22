@@ -39,7 +39,7 @@ type Observation struct {
 type Row struct {
 	Number    int                   `json:"row"`
 	Tool      string                `json:"tool"`
-	Class     goingtools.WriteClass `json:"class" enum:"field,link,claim,create_plain"`
+	Class     goingtools.WriteClass `json:"class" enum:"field,link,claim,create_plain,document"`
 	State     string                `json:"state" enum:"waiting,approved,done,failed,skipped"`
 	Arguments json.RawMessage       `json:"arguments"`
 	Needs     []int                 `json:"needs"`

@@ -8,6 +8,7 @@ import (
 	"reflect"
 
 	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
 )
 
 type Tick struct {
@@ -118,6 +119,9 @@ func blockedByOmitted(row Row, earlier []Row) bool {
 func editRow(row Row, values map[string]json.RawMessage, earlier []Row) (Row, error) {
 	if len(values) == 0 {
 		return row, nil
+	}
+	if row.Class == goingtools.DocumentEdit {
+		return Row{}, refusal("a changed document operation needs a new proposal and review")
 	}
 	tool, args, err := fieldArguments(row)
 	if err != nil {

@@ -45,6 +45,8 @@ type Effect struct {
 	Before   map[string]json.RawMessage `json:"before"`
 	After    map[string]json.RawMessage `json:"after"`
 	Sequence int                        `json:"sequence"`
+	Artifact string                     `json:"artifact,omitempty"`
+	Comment  string                     `json:"comment,omitempty"`
 }
 
 type Landing struct {
