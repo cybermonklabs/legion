@@ -181,3 +181,46 @@ func (gone stepGone) Is(target error) bool {
 func (s *server) stepIsGone(step ruleStep) bool {
 	return errors.Is(stepGone{key: step.key}, errStepMissing)
 }
+
+// stepNotes is a step's note log, which fmt.Fprintf writes through its Write.
+type stepNotes struct{ key string }
+
+// A write on the pool in the Write of a module writer that a judge's fmt.Fprintf runs.
+// corpus: writes/fprintf-module-writer
+func (notes *stepNotes) Write(note []byte) (int, error) {
+	if _, err := sharedPool.Exec(context.Background(), `insert into step_notes (key, note) values ($1, $2)`, notes.key, string(note)); err != nil {
+		return 0, err
+	}
+	return len(note), nil
+}
+
+// noteStepJudged hands fmt.Fprintf a stepNotes, whose Write fmt runs.
+// corpus+: writes/fprintf-module-writer
+func (s *server) noteStepJudged(step ruleStep) error {
+	_, err := fmt.Fprintf(&stepNotes{key: step.key}, "step %s judged", step.key)
+	return err
+}
+
+// stepRepair repairs a step's row.
+type stepRepair struct{ key string }
+
+// A write on the pool in a Write that is no writer's, which no judge and no call of the standard
+// library runs.
+// corpus: writes/admitted-write-of-a-repair
+func (repair stepRepair) Write(ctx context.Context) error {
+	_, err := sharedPool.Exec(ctx, `update steps set repaired = true where key = $1`, repair.key)
+	return err
+}
+
+// stepDraftLog is a step's draft log, a writer no function converts to an interface.
+type stepDraftLog struct{ key string }
+
+// A write on the pool in the Write of a module writer no value of which reaches an interface, so
+// no call of the standard library runs it.
+// corpus: writes/admitted-writer-never-converted
+func (log *stepDraftLog) Write(draft []byte) (int, error) {
+	if _, err := sharedPool.Exec(context.Background(), `insert into step_drafts (key, draft) values ($1, $2)`, log.key, string(draft)); err != nil {
+		return 0, err
+	}
+	return len(draft), nil
+}

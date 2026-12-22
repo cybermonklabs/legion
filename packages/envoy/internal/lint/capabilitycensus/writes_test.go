@@ -289,7 +289,11 @@ func TestACallOutsideTheModulePassesOnlyAsTheTableNamesIt(t *testing.T) {
 		{"api.judge", outsideCall{path: "io", recv: "Writer", name: "Write", iface: true, within: "hash.Hash"}, false},
 		{"api.judge", outsideCall{path: "io", recv: "Writer", name: "Write", iface: true}, true},
 	} {
-		w := &writesWalk{table: table}
+		// The walk holds no program, so no method a passed call runs is left to enter.
+		w := &writesWalk{table: table, ran: map[string]bool{}}
+		for path := range methodsRun {
+			w.ran[path] = true
+		}
 		w.outside(&node{name: row.in}, place{}, row.call, "")
 		if reported := len(w.findings) > 0; reported != row.reports {
 			t.Errorf("a call of %s (first argument %q) in %s reports %v, want %v", row.call, row.call.arg, row.in, reported, row.reports)
