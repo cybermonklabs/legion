@@ -2658,7 +2658,8 @@ func (s *server) actingPerson(w http.ResponseWriter, r *http.Request) (model.Act
 		s.writeAuthenticationError(w, r, err)
 		return model.Actor{}, false
 	}
-	if !actor.Credential.Holds(model.ScopePerson) {
+	person, holds := personLogin(actor)
+	if !holds {
 		refuseMissingScope(w, r, model.ScopePerson, fmt.Sprintf(
 			"this request's credential does not hold the %s scope, which this route requires", model.ScopePerson))
 		return model.Actor{}, false
@@ -2666,10 +2667,6 @@ func (s *server) actingPerson(w http.ResponseWriter, r *http.Request) (model.Act
 	// Past that check the credential is not nil: Credential.Holds answers false for nothing at
 	// all.
 	credential := actor.Credential
-	person := actor.ID
-	if actor.Owner != nil {
-		person = *actor.Owner
-	}
 	var act *model.ActorAct
 	if credential.TokenID != "" || credential.Session != "" {
 		sent := requestSessionSent(r)
@@ -2696,7 +2693,21 @@ func (s *server) actingPerson(w http.ResponseWriter, r *http.Request) (model.Act
 	}
 	// Proven: every credential that holds the person scope proves its person - the cookie its
 	// login, a personal or broker-issued token the owner it names.
-	return model.Actor{Kind: "user", ID: model.CanonicalLogin(person), Act: act, Proven: true}, true
+	return model.Actor{Kind: "user", ID: person, Act: act, Proven: true}, true
+}
+
+// personLogin is the person a credential acts for, as actingPerson records them: the cookie
+// caller's own login, else the owner the credential names, in canonical form
+// (model.CanonicalLogin); false for a credential that does not hold the person scope.
+func personLogin(actor model.Actor) (string, bool) {
+	if !actor.Credential.Holds(model.ScopePerson) {
+		return "", false
+	}
+	person := actor.ID
+	if actor.Owner != nil {
+		person = *actor.Owner
+	}
+	return model.CanonicalLogin(person), true
 }
 
 // actSessionFromBody records on actor's act the session the request body names, for the
