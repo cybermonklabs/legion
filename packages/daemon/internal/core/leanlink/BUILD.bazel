@@ -20,6 +20,7 @@ go_library(
     cgo = True,
     importpath = "github.com/sjawhar/legion/daemon/internal/core/leanlink",
     visibility = ["//packages/daemon:__subpackages__"],
+    deps = ["//packages/daemon/internal/testwait"],
 )
 
 go_test(
@@ -31,4 +32,5 @@ go_test(
     ),
     embed = [":leanlink"],
     visibility = ["//packages/daemon/internal/core/lean:__pkg__"],
+    deps = ["//packages/daemon/internal/testwait"],
 )

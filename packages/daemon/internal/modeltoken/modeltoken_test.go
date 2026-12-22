@@ -95,7 +95,7 @@ func TestAProcessStartedAsTheChildStartsNoCopy(t *testing.T) {
 // exits, so this test fails there by name and its copy starts no copy of its own.
 func TestACopyStartedAsTheChildRunsAsTheChild(t *testing.T) {
 	t.Parallel()
-	child := exec.Command(tokenChildCopy(t), "-h")
+	child := exec.CommandContext(testwait.Context(t), tokenChildCopy(t), "-h")
 	child.Env = append(os.Environ(), childConfig+"={}")
 	out, err := child.Output()
 	var result childResult
@@ -112,7 +112,7 @@ func tokenInFreshProcess(t *testing.T, cfg Config, env ...string) childResult {
 	if err != nil {
 		t.Fatal(err)
 	}
-	child := exec.Command(tokenChildCopy(t))
+	child := exec.CommandContext(testwait.Context(t), tokenChildCopy(t))
 	child.Env = append(append(os.Environ(), env...), childConfig+"="+string(encoded))
 	out, err := child.Output()
 	if err != nil {

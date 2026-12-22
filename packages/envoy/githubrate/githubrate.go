@@ -22,7 +22,9 @@
 // no used count or never came, is in neither.
 //
 // Beside the reading, a Counter tells a recorder of every call it sees (Counter.SetRecorder),
-// whatever signs it and whatever budget GitHub names, for a program's metrics.
+// whatever signs it and whatever budget GitHub names, for a program's metrics. A call whose
+// context carries no caller kind counts under Other, and the first call of each code path that
+// makes one logs a line naming that path (UntaggedMsg, Counter.SetUntaggedLog).
 //
 // Native cost receipts retain sent attempts, answered REST request units and received GraphQL
 // primary points independently of those legacy counts. ReadNativeCost checks their stream and
@@ -182,6 +184,8 @@ type Counter struct {
 	recorder atomic.Pointer[func(Call)]
 	quota    atomic.Pointer[QuotaObserver]
 	receipts *ReceiptStream
+	// untagged is the code paths of the calls that carried no caller kind, each logged once.
+	untagged untaggedPaths
 }
 
 // registration names a token's installation or the credential of a token that is no
@@ -548,6 +552,12 @@ func (c *Counter) count(request *http.Request, response *http.Response, took tim
 		}
 	}
 	if paid {
+		if call.Caller == Other {
+			// An explicit WithCaller(ctx, Other) is tagged.
+			if caller, _ := ctx.Value(callerKey{}).(string); caller == "" {
+				c.reportUntagged(request, call.Installation)
+			}
+		}
 		if record := c.recorder.Load(); record != nil {
 			(*record)(call)
 		}
@@ -677,6 +687,7 @@ func WriteConflict(log *slog.Logger, reading *Reading, resource string, answer *
 	log.LogAttrs(context.Background(), slog.LevelWarn, ConflictMsg,
 		slog.String("program", reading.Program),
 		slog.String("process", reading.Process),
+		slog.String("process_started_at", processStartedAt),
 		slog.String("app_id", reading.AppID),
 		slog.String("owner", reading.Owner),
 		slog.String("installation_id", reading.InstallationID),
@@ -838,13 +849,20 @@ type Reading struct {
 	Error                     string         // set on a failed reading, which then carries no Bucket
 }
 
-// Write logs r as one record at info, Msg its message: the program, the process, the project, the
-// App's id and slug, the installation's owner and id, how many installations the App's list held,
-// the installation's permissions as the list named them, whether it is the reading before a reset,
-// each counter's used count, limit, reset (RFC 3339) and own counts by caller kind, and where
-// GraphQLPoints is set, graphql_points_own, the GraphQL points those own calls measured, and where
-// GraphQLPointsBound is set, graphql_points_bound, the point bound of those it could not measure,
-// each by caller kind. A failed reading carries its error instead of the counters and their
+// processStartedAt is when this process started, in RFC 3339 with nanoseconds: when the program
+// initialized this package, before its main ran. Every line Write and WriteConflict log names it,
+// since a host name alone is no run: a pod or a daemon restarted under the same name counts its
+// own calls from zero again, and a reader that splits the lines by (process, process_started_at)
+// never adds one run's counts to another's.
+var processStartedAt = time.Now().UTC().Format(time.RFC3339Nano)
+
+// Write logs r as one record at info, Msg its message: the program, the process and when it
+// started (processStartedAt), the project, the App's id and slug, the installation's owner and
+// id, how many installations the App's list held, the installation's permissions as the list
+// named them, whether it is the reading before a reset, and each counter's used count, limit,
+// reset (RFC 3339) and own counts by caller kind. Optional GraphQL point fields carry measured
+// points (graphql_points_own) and a bound for unmeasured points (graphql_points_bound), by kind.
+// A failed reading carries its error instead of the counters and their
 // points, held to ErrorLimit bytes (errorText), so a pass still writes a line for each
 // installation it reads; it names the installation's permissions all the same, since the list named
 // them whatever the reading did after it. A line that names no installation, a failed or empty
@@ -856,6 +874,7 @@ func Write(log *slog.Logger, r Reading) {
 	attrs := []slog.Attr{
 		slog.String("program", r.Program),
 		slog.String("process", r.Process),
+		slog.String("process_started_at", processStartedAt),
 		slog.String("project", r.Project),
 		slog.String("app_id", r.AppID),
 		slog.String("app_slug", r.AppSlug),
