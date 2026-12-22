@@ -1,11 +1,20 @@
 --- a/packages/envoy/internal/dispatch/api/server.go
 +++ b/packages/envoy/internal/dispatch/api/server.go
-@@ -1985,8 +1985,4 @@
+@@ -2510,7 +2510,7 @@
+ 	refusesACut := name == liveSocketRoute || name == documentSocketRoute || (read && route.Read.AsOf == asOfNoHistory)
+ 	noPastAnswer := "; " + name + " holds no past answer"
+ 	introspection, resultsScope, approveOnly := route.CallerIntrospection, route.ResultsScope, route.ApproveOnly
+-	createsCredential, refuseReadOnly := route.CreatesCredential, route.Read.RefuseReadOnly
++	createsCredential := route.CreatesCredential
+ 	delegationAdmitted := delegationAdmits(route)
+ 	// limitedTokenRefusal is the code and message the gate answers r with, and whether it refuses r
+ 	// at all, in the gate's order: none on a caller-introspection route, then a results token, an
+@@ -2543,8 +2543,6 @@
  			return
+ 		case refusesACut && !credential.Cut.IsZero():
+ 			return apicode.AsOfTokenNotServed, "this token reads Dispatch as of " + cutText(credential.Cut) + noPastAnswer, true
+-		case !read || refuseReadOnly:
+-			return apicode.ReadOnlyToken, readOnlyRefusal, true
  		}
--		if !read || route.Read.RefuseReadOnly {
--			writeError(w, r, apicode.ReadOnlyToken, readOnlyRefusal)
--			return
--		}
- 		next(w, r)
+ 		return
  	}

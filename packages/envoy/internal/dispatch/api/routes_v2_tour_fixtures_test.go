@@ -1,11 +1,8 @@
 package api
 
 import (
-	"crypto/rand"
-	"crypto/rsa"
-	"crypto/x509"
+	"context"
 	"encoding/json"
-	"encoding/pem"
 	"fmt"
 	"io"
 	"net/http"
@@ -52,6 +49,9 @@ type routeTour struct {
 	secrets *tourSecretsBroker
 	// brokerTokens decides a broker-issued token a step presents (ciphertokentest).
 	brokerTokens *ciphertokentest.StubBroker
+	// serviceTokens signs the service-account tokens the server verifies, among them the
+	// projectRepositoryReader's, which the server lists as a project repository reader.
+	serviceTokens *serviceTokenIssuer
 	// personToken and scopelessToken are alice's personal tokens, one holding the person scope
 	// and one holding no scope: an agent of alice's acting with and without her authority.
 	personToken, scopelessToken string
@@ -61,6 +61,11 @@ type routeTour struct {
 	// keys numbers the projects the fixtures make, so each is a project of its own.
 	keys atomic.Int32
 }
+
+const (
+	tourExclusionProject = "TOURROSTER"
+	tourExclusionService = "roster-reader"
+)
 
 // newRouteTour builds the tour's server: the package's own test server (newRegisteredTestServer)
 // on a database of its own, its test hooks in, with the listener, GitHub, the secrets broker, the
@@ -74,28 +79,33 @@ func newRouteTour(t *testing.T) *routeTour {
 	githubURL := githubtest.Server(t, githubtest.Spec{Handle: github.serve})
 	secrets := newTourSecretsBroker(t)
 	brokerTokens := ciphertokentest.NewStubBroker(t)
-	key, err := rsa.GenerateKey(rand.Reader, 2048)
-	if err != nil {
-		t.Fatalf("generate the App's key: %v", err)
-	}
-	pemText := string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)}))
+	pemText := fixtureAppPEM(t)
 	stand := modeltest.New(t,
 		modeltest.Rule{Contains: rewriteMarker, Reply: modeltest.Reply{Text: `{"body":"Which way does the tour go?","options":[],"multiple":false}`}},
 		modeltest.Rule{Contains: defineMarker, Reply: modeltest.Reply{Text: `{"definitions":[{"words":"tour","meaning":"The way the tour goes.","links":[]}]}`}},
 	)
 	agentStream := agentstream.NewMemory()
 	agentStream.SetInterrupt(interruptTestSession, agentstream.Frame(`{"v":1,"outcome":"nothing_to_stop"}`))
+	principals := &onePrincipalIdentity{login: tourPrincipalLogin, principal: tourPrincipal}
+	serviceTokens := newServiceTokenIssuer(t)
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
-		testHooks:       true,
-		envoyURL:        listenerURL,
-		app:             &auth.AppConfig{ClientID: "Iv1.tour", PEM: pemText},
-		githubAPIBase:   githubURL,
-		agentSecretsURL: secrets.server.URL,
-		brokerTokens:    stubBrokerTokens(t, brokerTokens),
-		agentStream:     agentStream,
-		rewriteDefine:   NewRewriteDefine(RewriteDefineConfig{Model: standInModel(stand.URL), Rules: reviewer.DefaultRules}),
-		dashboardAssets: holdingSourceMap(tourSourceMap),
+		testHooks:                true,
+		envoyURL:                 listenerURL,
+		app:                      &auth.AppConfig{ClientID: "Iv1.tour", PEM: pemText},
+		githubAPIBase:            githubURL,
+		agentSecretsURL:          secrets.server.URL,
+		brokerTokens:             stubBrokerTokens(t, brokerTokens),
+		oidc:                     serviceTokens.verifier(t),
+		projectRepositoryReaders: []ServiceSubject{{Subject: projectRepositoryReader}},
+		exclusionRosterReaders:   map[string]string{tourExclusionProject: tourExclusionService, "NOROSTER": tourExclusionService},
+		agentStream:              agentStream,
+		rewriteDefine:            NewRewriteDefine(RewriteDefineConfig{Model: standInModel(stand.URL), Rules: reviewer.DefaultRules}),
+		dashboardAssets:          holdingSourceMap(tourSourceMap),
+		identity:                 principals,
+		ciStamps:                 stampedCIStamps{},
 	})
+	// The database exists once the server does, and no request has been sent yet.
+	principals.header = headerIdentity(database)
 	routes := map[string]apiRoute{}
 	for _, route := range served.routes() {
 		if route.v2Bound() {
@@ -105,11 +115,20 @@ func newRouteTour(t *testing.T) *routeTour {
 	return &routeTour{
 		handler: handler, database: database, served: served, routes: routes,
 		listener: listener, github: github, secrets: secrets, brokerTokens: brokerTokens,
+		serviceTokens:  serviceTokens,
 		agentStream:    agentStream,
 		personToken:    personalTokenOwnedBy(t, database, "alice", model.ScopePerson),
 		scopelessToken: personalTokenOwnedBy(t, database, "alice"),
 		rewriteModel:   stand,
 	}
+}
+
+// stampedCIStamps is the listener's CI bucket as the route tour and the read drives read it:
+// every head they ask for holds one verification stamp.
+type stampedCIStamps struct{}
+
+func (stampedCIStamps) Stamp(context.Context, string, string, string, string) (CIStamp, bool, error) {
+	return CIStamp{VerifiedRev: 7, VerifiedStream: 11}, true, nil
 }
 
 // requireMounted is the route /api/v2 serves at method and pattern (version-free), and fails t for

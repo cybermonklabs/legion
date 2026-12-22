@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // deadlinePassingOnTopic is the publisher hold a fallback pass runs under and the NATS it sends
@@ -61,7 +62,7 @@ func TestAFallbackPassRecordsACopyWhoseAnswerOutlastedTheHoldsDeadline(t *testin
 	var logged lockedBuffer
 	logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
 
-	ctx := store.WithTransactionTracking(context.Background())
+	ctx := poolguard.WithTransactionTracking(context.Background())
 	database := storetest.Open(t)
 	publisher := &deadlinePassingOnTopic{topic: sessionTopic}
 	deps := Deps{Store: database, Publisher: publisher, Broker: events.NewBroker()}
@@ -125,7 +126,7 @@ func TestAFallbackPassWhoseHoldAnotherProcessTookRecordsNothing(t *testing.T) {
 			var logged lockedBuffer
 			logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
 
-			ctx := store.WithTransactionTracking(context.Background())
+			ctx := poolguard.WithTransactionTracking(context.Background())
 			database := storetest.Open(t)
 			publisher := &takeoverPublisher{topic: sessionTopic}
 			deps := Deps{Store: database, Publisher: publisher, Broker: events.NewBroker()}
@@ -170,7 +171,7 @@ func TestAFallbackPassWhoseHoldAnotherProcessTookBeforeItsClaimRecordsNothing(t 
 	var logged lockedBuffer
 	logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
 
-	ctx := store.WithTransactionTracking(context.Background())
+	ctx := poolguard.WithTransactionTracking(context.Background())
 	database := storetest.Open(t)
 	publisher := &recordingPublisher{}
 	deps := Deps{Store: database, Publisher: publisher, Broker: events.NewBroker()}
@@ -222,7 +223,7 @@ func TestAFallbackPassResumedPastItsHoldsDeadlineClaimsNothing(t *testing.T) {
 	var logged lockedBuffer
 	logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
 
-	ctx := store.WithTransactionTracking(context.Background())
+	ctx := poolguard.WithTransactionTracking(context.Background())
 	database := storetest.Open(t)
 	publisher := &recordingPublisher{}
 	deps := Deps{Store: database, Publisher: publisher, Broker: events.NewBroker()}
@@ -276,7 +277,7 @@ func TestAFallbackPassWhoseHoldLapsedBeforeItsClaimRecordsNothingBesideItsNextHo
 	var logged lockedBuffer
 	logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
 
-	ctx := store.WithTransactionTracking(context.Background())
+	ctx := poolguard.WithTransactionTracking(context.Background())
 	database := storetest.Open(t)
 	publisher := &takeoverPublisher{topic: sessionTopic}
 	deps := Deps{Store: database, Publisher: publisher, Broker: events.NewBroker()}

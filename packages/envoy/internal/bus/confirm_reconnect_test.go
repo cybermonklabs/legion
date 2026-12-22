@@ -14,6 +14,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -256,7 +257,7 @@ func TestPublishConfirmedReadsTheStateBeforeThePublish(t *testing.T) {
 		if err := conn.PublishMsg(msg); err != nil {
 			return err
 		}
-		return conn.Flush()
+		return conn.FlushWithContext(testnats.Context(t))
 	}
 
 	// No span of its own: an answer can come late on a loaded machine with nothing wrong. rowWait,

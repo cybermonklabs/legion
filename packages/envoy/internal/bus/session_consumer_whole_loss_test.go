@@ -1,13 +1,13 @@
 package bus
 
 import (
-	"context"
 	"fmt"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // A one-copy stream that lost every message it held (L = 0) does not turn the messages a session's
@@ -35,7 +35,7 @@ func TestRestartAtFloorAfterAOneCopyStreamLostEveryMessageDeliversThePendingMess
 	t.Parallel()
 	srv, uri := testnats.Start(t)
 	owner, consumers := cutClients(t, uri, nil)
-	ctx := context.Background()
+	ctx := testwait.Context(t)
 	const session = "ses_whole_loss"
 	// before is how many messages the stream holds when the consumer is created, and acked how
 	// many the session then takes and acks.

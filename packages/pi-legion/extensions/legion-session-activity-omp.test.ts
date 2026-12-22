@@ -64,7 +64,7 @@ import { span, until } from "@legion/test-fixtures/wait";
 // given no consumer, and its claim boot ends the session rather than running on deaf.
 // LEGION_TEST_OMP names the binary and LEGION_TEST_NATS_URL the server, as in
 // legion-background-subagent-omp.test.ts; a run without them skips, except on GitHub Actions,
-// where the pi-legion job supplies both (`ompNatsGuard`).
+// where ci.yaml's test-x86_64 leg supplies both (`ompNatsGuard`).
 const { skip, setup } = ompNatsGuard();
 
 /** How often the pane reads the host's snapshot of its background work: the period the case sets

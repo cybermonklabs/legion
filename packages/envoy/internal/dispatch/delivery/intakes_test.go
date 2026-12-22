@@ -11,20 +11,23 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // TestBothIntakesKeepTheirSubscriptions starts the two intakes as StartIntakes does (startIntakes,
-// beside a client of its own that owns the stream and publishes) and holds that each connects under
-// its own name, keeps its durable push-bound and handles what is published to it. A bus.Client
-// keeps one JetStream subscription, so two intakes binding through one client leave whichever bound
-// first with its durable unbound: its messages stay pending and its handler never runs.
+// beside a publishing client connected with bus.Connect after bustest.ProvisionStream) and holds
+// that each connects under its own name, keeps its durable push-bound and handles what is
+// published to it. A bus.Client keeps one JetStream subscription, so two intakes binding through
+// one client leave whichever bound first with its durable unbound: its messages stay pending and
+// its handler never runs.
 //
 // The intakes run by the row's tuning, which holds production's values (tuningFor, newIntakeTuning),
 // and on a fake clock the row sets on it and moves (intakeTuning.clock, which startIntakes gives
@@ -32,8 +35,7 @@ import (
 // after the event, and the row moves the clock there once the read is armed. So this row does not
 // hold the tuning StartIntakes passes: TestStartIntakesCreatesTheDeliveryDurableByProductionsTuning
 // runs StartIntakes itself and holds that the durable it creates carries production's ack wait and
-// max_ack_pending, and TestProductionsIntakeTuningIsTheShippedTimersAndNoHook pins production's
-// tuning (newIntakeTuning), its real clock among it.
+// max_ack_pending.
 func TestBothIntakesKeepTheirSubscriptions(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -56,7 +58,7 @@ func TestBothIntakesKeepTheirSubscriptions(t *testing.T) {
 			clients = append(clients, client)
 		}
 		return client, err
-	}, pool, deliveryTestIntakeLeases(t, pool), fake.newTestClient(), events.NewBroker(), nil, nil, NewAttributor(), nil, nil)
+	}, pool, deliveryTestIntakeLeases(t, pool), fake.newTestClient(), events.NewBroker(), nil, nil, NewAttributor(), nil, nil, nil)
 	if err != nil {
 		cancel()
 		t.Fatalf("start the intakes: %v", err)
@@ -188,7 +190,7 @@ func TestStartIntakesCreatesTheDeliveryDurableByProductionsTuning(t *testing.T) 
 	runCtx, cancel := context.WithCancel(ctx)
 	stop, err := StartIntakes(runCtx, func(name string) (*bus.Client, error) {
 		return bus.Connect([]string{natsURL}, bus.WithName(name))
-	}, pool, deliveryTestIntakeLeases(t, pool), newFakeGitHub(t).newTestClient(), events.NewBroker(), nil, nil, NewAttributor(), nil, nil)
+	}, pool, deliveryTestIntakeLeases(t, pool), newFakeGitHub(t).newTestClient(), events.NewBroker(), nil, nil, NewAttributor(), nil, nil, nil)
 	if err != nil {
 		cancel()
 		t.Fatalf("start the intakes: %v", err)
@@ -263,7 +265,7 @@ func TestAMessageInItsHandlerAtShutdownIsAcknowledged(t *testing.T) {
 	// holds production's values and clock and the test's logger.
 	stop, err := startIntakes(runCtx, tuningFor(t), func(string) (*bus.Client, error) {
 		return bus.Connect([]string{natsURL}, bus.WithLogger(logger))
-	}, pool, deliveryTestIntakeLeases(t, pool), github, events.NewBroker(), nil, nil, NewAttributor(), nil, nil)
+	}, pool, deliveryTestIntakeLeases(t, pool), github, events.NewBroker(), nil, nil, NewAttributor(), nil, nil, nil)
 	if err != nil {
 		cancel()
 		t.Fatalf("start the intakes: %v", err)
@@ -350,7 +352,7 @@ func TestAHandlerTheStopGivesUpIsRedeliveredAtOnce(t *testing.T) {
 	runCtx, cancel := context.WithCancel(ctx)
 	stop, err := startIntakes(runCtx, tuning, func(string) (*bus.Client, error) {
 		return bus.Connect([]string{natsURL})
-	}, pool, deliveryTestIntakeLeases(t, pool), github, events.NewBroker(), nil, nil, NewAttributor(), nil, nil)
+	}, pool, deliveryTestIntakeLeases(t, pool), github, events.NewBroker(), nil, nil, NewAttributor(), nil, nil, nil)
 	if err != nil {
 		cancel()
 		t.Fatalf("start the intakes: %v", err)
@@ -399,18 +401,82 @@ func TestAHandlerTheStopGivesUpIsRedeliveredAtOnce(t *testing.T) {
 	}
 }
 
-// TestIntakesWithoutTheAppConnectNothing: with no GitHub App neither intake reads anything, so
-// StartIntakes opens no connection and its stop returns at once.
+// TestIntakesWithoutTheAppConnectNothing: with no GitHub App neither intake reads anything. With
+// no connect, or no pool, StartIntakes opens no connection at all and its stop returns at once.
+// With both, it opens one connection, the CI record watch's (dispatch-ci-record-watch), takes the
+// watch's own hold (ciRecordWatchHoldName) and neither the delivery durable's nor the job
+// durable's, creates neither durable, and its stop releases the hold and closes the connection.
+// It fails at main, whose StartIntakes opens nothing without the App.
 func TestIntakesWithoutTheAppConnectNothing(t *testing.T) {
 	t.Parallel()
-	stop, err := StartIntakes(t.Context(), func(string) (*bus.Client, error) {
-		t.Error("connected a client for intakes that have no GitHub App")
+	pool, ctx := deliveryTestPool(t)
+	refuse := func(string) (*bus.Client, error) {
+		t.Error("connected a client for intakes that have no GitHub App and no pool")
 		return nil, errors.New("no connection here")
-	}, nil, IntakeLeases{}, nil, nil, nil, nil, NewAttributor(), nil, nil)
-	if err != nil {
-		t.Fatalf("start the intakes: %v", err)
 	}
-	testwait.Returns(t, "the stop of intakes with no GitHub App to return", stop)
+	for _, start := range []struct {
+		what    string
+		connect func(string) (*bus.Client, error)
+		pool    *store.Pool
+	}{
+		{"intakes with no GitHub App and no connect", nil, pool},
+		{"intakes with no GitHub App and no pool", refuse, nil},
+	} {
+		stop, err := StartIntakes(ctx, start.connect, start.pool, IntakeLeases{}, nil, nil, nil, nil, NewAttributor(), nil, nil, nil)
+		if err != nil {
+			t.Fatalf("start %s: %v", start.what, err)
+		}
+		testwait.Returns(t, "the stop of "+start.what+" to return", stop)
+	}
+
+	natsURL := testnats.URL(t)
+	publisher := intakeTestClient(t)
+	var names []string
+	var clients []*bus.Client
+	runCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	stop, err := StartIntakes(runCtx, func(name string) (*bus.Client, error) {
+		names = append(names, name)
+		client, err := bus.Connect([]string{natsURL}, bus.WithName(name))
+		if err == nil {
+			clients = append(clients, client)
+		}
+		return client, err
+	}, pool, deliveryTestIntakeLeases(t, pool), nil, events.NewBroker(), nil, nil, NewAttributor(), nil, nil, nil)
+	if err != nil {
+		t.Fatalf("start the intakes with no GitHub App: %v", err)
+	}
+	t.Cleanup(stop)
+	if want := []string{ciRecordWatchConnectionName}; !slices.Equal(names, want) {
+		t.Fatalf("StartIntakes with no GitHub App connected as %q, want %q", names, want)
+	}
+	holders := func() string {
+		rows, err := pool.Query(ctx, `select name from duty_holds where expires_at > now() order by name`)
+		if err != nil {
+			t.Fatalf("read the holds: %v", err)
+		}
+		held, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			t.Fatalf("read the holds: %v", err)
+		}
+		return strings.Join(held, ",")
+	}
+	waitFor(t, func() bool { return holders() == ciRecordWatchHoldName }, func() string {
+		return fmt.Sprintf("the holds held are %q, want the CI record watch's alone", holders())
+	})
+	for _, durable := range []string{bus.DispatchDeliveryDurable, bus.DispatchJobDurable} {
+		if _, err := publisher.JS().ConsumerInfo(bus.Stream, durable); !errors.Is(err, natsgo.ErrConsumerNotFound) {
+			t.Errorf("%s with no GitHub App: %v, want no such durable", durable, err)
+		}
+	}
+	cancel()
+	testwait.Returns(t, "the stop of the CI record watch to return", stop)
+	if !clients[0].Conn.IsClosed() {
+		t.Error("the CI record watch's client is open after stop")
+	}
+	if held := holders(); held != "" {
+		t.Errorf("the holds %q are held after stop, want the CI record watch's released", held)
+	}
 }
 
 // TestIntakesWhoseSecondConnectFailsStartNeither: the job intake's connect failing returns its
@@ -431,7 +497,7 @@ func TestIntakesWhoseSecondConnectFailsStartNeither(t *testing.T) {
 		var err error
 		first, err = bus.Connect([]string{natsURL})
 		return first, err
-	}, pool, deliveryTestIntakeLeases(t, pool), newFakeGitHub(t).newTestClient(), events.NewBroker(), nil, nil, NewAttributor(), nil, nil)
+	}, pool, deliveryTestIntakeLeases(t, pool), newFakeGitHub(t).newTestClient(), events.NewBroker(), nil, nil, NewAttributor(), nil, nil, nil)
 	if !errors.Is(err, refused) {
 		t.Fatalf("start the intakes = %v, want the job intake's connect error", err)
 	}
@@ -456,7 +522,7 @@ func TestIntakesWhoseSecondConnectFailsStartNeither(t *testing.T) {
 // once the take-over has armed it. Its stop's deadline is on its own clock (heldDurable.clock), a
 // fake the row never moves, so the row reads its Run's context ended once that deadline is armed,
 // and then moves the hold clock past the bound of the take-over the loop began again meanwhile,
-// which the stop waits for.
+// which the stop waits for. The moves pass the hold's renewals (dayLongHoldRows).
 func TestTwoIntakesOnOneClientRefuseTheSecondBind(t *testing.T) {
 	t.Parallel()
 	logs := captureIntakeLogs(t)
@@ -487,7 +553,7 @@ func TestTwoIntakesOnOneClientRefuseTheSecondBind(t *testing.T) {
 	seedDeliverySettings(t, ctx, pool)
 	holdClock, stopClock := fakeIntakeClock(), fakeIntakeClock()
 	start := holdClock.Now()
-	intake := newIntake(tuningFor(t), shared, pool, leases, github, events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
+	intake := newIntake(tuningFor(t), shared, pool, dayLongHoldRows{leases}, github, events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
 	intake.clock, intake.holdClock = stopClock, holdClock
 	stop := runIntake(t, intake)
 	// Registered after runIntake's, so it runs first: the take-over the loop began again after the

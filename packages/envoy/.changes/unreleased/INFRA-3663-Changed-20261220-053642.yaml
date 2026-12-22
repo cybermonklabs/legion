@@ -1,0 +1,20 @@
+kind: Changed
+body: |-
+  A Legion facts pass that computes some issues of a project reads the issues of the trees those
+  issues stand in, and the daemon's report of them, and none of the rest of the project: one walk of
+  the trees in the database (migration 20261221211037 adds a hash index of the reported tree for
+  its step down) chooses them, for the links the pass states its set by and for the issues it
+  computes. A narrow pass read every issue of the project twice and every row of its daemon's report
+  twice before. A computation of so many keys that the walk would cost more, as a move of the
+  admission block's every open row, reads the project's issues and the daemon's report whole
+  instead, at most twice each, as before (from 64 keys and a 32nd of the project's rows). The facts
+  and filings are the ones a computation of the whole project writes. A pass of a stamped release
+  that finds every feed at its head, its workflow feed and the delivery outbox empty, and the
+  registry, the Legion settings and the roll row where its last page left them is idle: it reads
+  those probes and writes nothing, its cursors' stamps included, so the other process's pass after
+  a page that changed no stored row leaves the inputs the process that read the page keeps. A page
+  that changed rows appends their change rows, which the next pass reads as a page. The pass's end
+  line says `idle`.
+time: 2026-12-20T05:36:42Z
+custom:
+    Issue: INFRA-3663

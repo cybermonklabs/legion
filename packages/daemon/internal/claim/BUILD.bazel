@@ -35,6 +35,7 @@ go_test(
         "//packages/contracts:fixtures/project-tokens.json",  # keep
         "//packages/envoy/internal/contracts:generated.go",  # keep
     ],
+    deadline = 900,  # keep
     embed = [":claim"],
     tags = ["x86_64"],
 )

@@ -4,11 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"go/ast"
-	"go/build"
-	"go/parser"
-	"go/token"
-	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -20,7 +15,7 @@ import (
 
 // resultsHeadsRead is one entry of resultsHeadsReads: one read of pull_request_heads on the
 // results path, which plan D30 makes one statement for both of its callers (headsStatement). Its
-// one function takes the request's answers (requestAnswers): a writer's results read passes none
+// one function takes the request's answers (HeadAnswers): a writer's results read passes none
 // and runs the statement over the stored rows alone, and a read-only caller's passes what its own
 // request's read-throughs learned and runs it over the stored rows with those answers laid on.
 type resultsHeadsRead struct {
@@ -41,9 +36,11 @@ type resultsHeadsRead struct {
 }
 
 // resultsHeadsReads is the head reads of the results path, including merge refresh, each with
-// its one function and its one statement.
-// TestEachHeadsReadOnTheResultsPathIsOneStatement holds the package to it, and
-// TestTheReadOnlyFoldAnswersAsTheWritersPath asks each read of it its questions (foldQuestions).
+// its one function and its one statement. The code-rule analyzer headsreads
+// (internal/lint/headsreads) holds the package to it and to answeredReads, answerShapes and
+// processHolds, TestEachHeadsReadOnTheResultsPathIsOneStatement holds each read to sending its one
+// statement, and TestTheReadOnlyFoldAnswersAsTheWritersPath asks each read of it its questions
+// (foldQuestions).
 var resultsHeadsReads = []resultsHeadsRead{
 	{read: "headsAttributedQuery", function: "Attributor.HeadsAttributedTo", statement: "headsAttributedQuery", text: headsAttributedQuery},
 	{read: "HeadStoredAt", function: "HeadStoredAt", statement: "headStoredAtQuery", text: headStoredAtQuery},
@@ -71,10 +68,6 @@ var answeredReads = []string{
 	"mergeLearnedOnBranch",
 }
 
-// requestAnswers is the type the reads of the results path take one request's answers in: the
-// heads its read-throughs learned from GitHub and stored nowhere.
-const requestAnswers = "HeadAnswers"
-
 // answerShapes is each type that holds GitHub's answers to one results read: the heads one
 // request's read-throughs learned (HeadAnswers), the default branch and the unseen pairs its
 // branch reads carry (BranchCarry), and one read-through's answer as GitHub gave it (CommitPulls).
@@ -88,131 +81,25 @@ var answerShapes = []string{"HeadAnswers", "BranchCarry", "CommitPulls"}
 // what a writer's read writes there, the default branches and the compare holds, and the claims,
 // the settles and the count of their completions. A read-only read reads them and writes none of
 // them (plan D32). Any other field keeps something across requests whatever type it is, such as a
-// memory of the branch answers read-only reads learned, so the inventory fails on it until this
-// list names it.
+// memory of the branch answers read-only reads learned, so the code-rule analyzer headsreads
+// reports it until this list names it.
 var processHolds = map[string][]string{
 	"Branches":        {"mu", "known", "compares"},
 	"CommitPullReads": {"mu", "holds", "completions"},
 }
 
-// TestEachHeadsReadOnTheResultsPathIsOneStatement is plan D30's inventory of the reads of
-// pull_request_heads on the results path, and plan D32's rule that a read-only read keeps nothing
-// after its request. It parses the package's non-test files, as go build selects them, and fails
-// on each of these, naming it:
-//
-//   - a type that keeps answers past the request that read them (answerShapes), and every function
-//     or method that takes one, as a parameter or as its receiver;
-//   - a field of a type the server holds for the process that processHolds does not name, and a
-//     field it names that the type does not hold;
-//   - a function or method that takes the request's answers (requestAnswers) and that the registry
-//     does not name (resultsHeadsReads, answeredReads);
-//   - a name in the registry that the package does not declare;
-//   - a read whose statement is not a constant or variable of the package, or is not reached from
-//     the read's function, or is reached from another exported function: a second entry point.
-//
-// Then, in each fold history (foldHistories), on a database of its own (a subtest, which skips
-// where none is set), it runs each read on a traced pool (storetest.Traced) with the history's
-// request's answers, as foldQuestions asks the read, and fails where the read sends more than one
+// TestEachHeadsReadOnTheResultsPathIsOneStatement holds each read of plan D30's inventory of the
+// reads of pull_request_heads on the results path (resultsHeadsReads) to its one statement. In
+// each fold history (foldHistories), on a database of its own (a subtest, which skips where none
+// is set), it runs each read on a traced pool (storetest.Traced) with the history's request's
+// answers, as foldQuestions asks the read, and fails where the read sends more than one
 // statement, or one that does not end with the read's registered text (resultsHeadsRead.text): a
-// statement only a read-only read sends, before or beside its one, fails here.
+// statement only a read-only read sends, before or beside its one, fails here. The inventory
+// itself, and plan D32's rule that a read-only read keeps nothing after its request, are the
+// code-rule analyzer headsreads' (internal/lint/headsreads), which reads the package's non-test
+// files against this file's censuses.
 func TestEachHeadsReadOnTheResultsPathIsOneStatement(t *testing.T) {
 	t.Parallel()
-	source := parsePackageSource(t)
-
-	keeping := source.keepingTypes()
-	for _, name := range slices.Sorted(maps.Keys(keeping)) {
-		t.Errorf("%s: the type %s holds %s, so it keeps answers past the request that read them. "+
-			"A read-only results read keeps nothing after its request (plan D32): pass the answers to that request's reads alone",
-			source.positions.Position(source.types[name].Pos()), name, keeping[name])
-	}
-	for _, name := range slices.Sorted(maps.Keys(processHolds)) {
-		spec, declared := source.types[name]
-		if !declared {
-			t.Errorf("processHolds names %s, which is no type of the package", name)
-			continue
-		}
-		structure, isStruct := spec.Type.(*ast.StructType)
-		if !isStruct {
-			t.Errorf("%s: processHolds names %s, which is no struct", source.positions.Position(spec.Pos()), name)
-			continue
-		}
-		named := map[string]bool{}
-		for _, field := range processHolds[name] {
-			named[field] = true
-		}
-		held := map[string]bool{}
-		for _, field := range structure.Fields.List {
-			for _, fieldName := range fieldNames(field) {
-				held[fieldName] = true
-				if !named[fieldName] {
-					t.Errorf("%s: %s holds %s, which processHolds does not name: the server holds a %s for the process, so the field "+
-						"keeps what it holds across requests. A read-only results read keeps nothing after its request (plan D32): "+
-						"carry what it learns for that request alone (HeadAnswers, BranchCarry)",
-						source.positions.Position(field.Pos()), name, fieldName, name)
-				}
-			}
-		}
-		for _, field := range processHolds[name] {
-			if !held[field] {
-				t.Errorf("processHolds names %s.%s, which %s does not hold", name, field, name)
-			}
-		}
-	}
-	registered := map[string]bool{}
-	for _, name := range answeredReads {
-		registered[name] = true
-	}
-	for _, read := range resultsHeadsReads {
-		registered[read.function] = true
-	}
-	for _, function := range source.functions {
-		if kept := function.takes(keeping, true); kept != "" {
-			t.Errorf("%s: %s takes answers kept across requests, in %s (plan D32)",
-				source.positions.Position(function.decl.Pos()), function.key, kept)
-		}
-		if registered[function.key] {
-			continue
-		}
-		if takes := function.takes(map[string]string{requestAnswers: requestAnswers}, false); takes != "" {
-			t.Errorf("%s: %s takes the request's answers as %s, and the registry names it nowhere (resultsHeadsReads, answeredReads): "+
-				"it is a second copy of a writer's read, which no test holds to the writer's statement. "+
-				"Run the read's one statement instead, through the read's one function",
-				source.positions.Position(function.decl.Pos()), function.key, takes)
-		}
-	}
-
-	for _, name := range answeredReads {
-		if !source.declaresFunction(name) {
-			t.Errorf("answeredReads names %s, which is no function or method of the package", name)
-		}
-	}
-	for _, read := range resultsHeadsReads {
-		if !source.declaresFunction(read.read) && !source.values[read.read] {
-			t.Errorf("resultsHeadsReads names the read %s, which the package does not declare", read.read)
-		}
-		if !source.declaresFunction(read.function) {
-			t.Errorf("the read %s names its function %s, which is no function of the package", read.read, read.function)
-		}
-		if !source.values[read.statement] {
-			t.Errorf("the read %s names its statement %q, which is no constant or variable of the package", read.read, read.statement)
-			continue
-		}
-		if source.declaresFunction(read.function) && !source.reaches(read.function, read.statement, "") {
-			t.Errorf("%s does not run %s, the one statement of the read %s", read.function, read.statement, read.read)
-		}
-		for _, function := range source.functions {
-			if function.key == read.function || !token.IsExported(function.decl.Name.Name) {
-				continue
-			}
-			if source.reaches(function.key, read.statement, read.function) {
-				t.Errorf("%s: %s runs %s, the one statement of the read %s, and not through %s: "+
-					"it is a second entry point of the read, which a caller can pick in place of the other. "+
-					"Give the read one function, which a writer calls with no answers",
-					source.positions.Position(function.decl.Pos()), function.key, read.statement, read.read, read.function)
-			}
-		}
-	}
-
 	t.Run("each read sends its one statement given a request's answers", func(t *testing.T) {
 		reads := map[string]resultsHeadsRead{}
 		for _, read := range resultsHeadsReads {
@@ -243,287 +130,19 @@ func TestEachHeadsReadOnTheResultsPathIsOneStatement(t *testing.T) {
 	})
 }
 
-// packageSource is the package's non-test files as TestEachHeadsReadOnTheResultsPathIsOneStatement
-// reads them: every function and method in source order, every package-level constant, variable
-// and type, and the names each function, method, constant and variable refers to.
-type packageSource struct {
-	positions *token.FileSet
-	functions []packageFunction
-	// values is every package-level constant and variable, by name.
-	values map[string]bool
-	// types is every package-level type, by name.
-	types map[string]*ast.TypeSpec
-	// refers is the names each function, method, constant, variable and headsStatement field a
-	// literal sets (declare) refers to, by its key.
-	refers map[string]map[string]bool
-	// declared is the keys a name may refer to: a function, a constant or a variable of that
-	// name, every method of that name, and every headsStatement field of that name a literal sets.
-	declared map[string][]string
-}
-
-// packageFunction is one function or method of the package, with its key: its name, or
-// Type.Method for a method.
-type packageFunction struct {
-	key  string
-	decl *ast.FuncDecl
-}
-
-// parsePackageSource parses the non-test files go build selects for the package in the test's
-// own directory. It reads every file's types before any function or value, so declare finds the
-// struct type of a literal whichever file declares it.
-func parsePackageSource(t *testing.T) *packageSource {
-	t.Helper()
-	listed, err := build.ImportDir(".", 0)
-	if err != nil {
-		t.Fatalf("list the package's files: %v", err)
+// TestTheHeadsAttributedReadsAreTheFormsOfTheirHeadsStatement holds the two statements
+// HeadsAttributedTo sends, which it names as variables for the keyed-write guard, to the two forms
+// newHeadsStatement makes of its read, so a change to how a read's WITH list is laid reaches them as
+// it reaches every other read of the results path.
+func TestTheHeadsAttributedReadsAreTheFormsOfTheirHeadsStatement(t *testing.T) {
+	t.Parallel()
+	read := newHeadsStatement(linkedPullRequestTerms(), headsAttributedQuery, 1, "")
+	if headsAttributedWriterRead != read.writer {
+		t.Errorf("headsAttributedWriterRead is\n%s\nwant newHeadsStatement's writer form\n%s", headsAttributedWriterRead, read.writer)
 	}
-	source := &packageSource{
-		positions: token.NewFileSet(),
-		values:    map[string]bool{},
-		types:     map[string]*ast.TypeSpec{},
-		refers:    map[string]map[string]bool{},
-		declared:  map[string][]string{},
+	if headsAttributedAnsweredRead != read.answered {
+		t.Errorf("headsAttributedAnsweredRead is\n%s\nwant newHeadsStatement's answered form\n%s", headsAttributedAnsweredRead, read.answered)
 	}
-	var files []*ast.File
-	for _, name := range listed.GoFiles {
-		file, err := parser.ParseFile(source.positions, name, nil, parser.SkipObjectResolution)
-		if err != nil {
-			t.Fatalf("parse %s: %v", name, err)
-		}
-		files = append(files, file)
-		for _, decl := range file.Decls {
-			if decl, isGeneral := decl.(*ast.GenDecl); isGeneral {
-				for _, spec := range decl.Specs {
-					if spec, isType := spec.(*ast.TypeSpec); isType {
-						source.types[spec.Name.Name] = spec
-					}
-				}
-			}
-		}
-	}
-	for _, file := range files {
-		for _, decl := range file.Decls {
-			switch decl := decl.(type) {
-			case *ast.FuncDecl:
-				key := decl.Name.Name
-				if decl.Recv != nil && len(decl.Recv.List) > 0 {
-					key = receiverName(decl.Recv.List[0].Type) + "." + decl.Name.Name
-				}
-				source.functions = append(source.functions, packageFunction{key: key, decl: decl})
-				source.declare(decl.Name.Name, key, decl.Body)
-			case *ast.GenDecl:
-				for _, spec := range decl.Specs {
-					spec, isValue := spec.(*ast.ValueSpec)
-					if !isValue {
-						continue
-					}
-					for _, name := range spec.Names {
-						if name.Name == "_" {
-							continue
-						}
-						source.values[name.Name] = true
-						source.declare(name.Name, name.Name, spec)
-					}
-				}
-			}
-		}
-	}
-	return source
-}
-
-// declare records key, which name refers to, and the names node refers to as key's: every
-// identifier in it, but the field and the value of a headsStatement field a literal sets. A keyed
-// field of a composite literal of a package struct type, where that type declares the field a
-// headsStatement, is a declaration of its own, keyed Type.field under the field's name, which
-// refers to the names in the value the literal sets it to. A constructor that builds a read's
-// statement once into its type, as NewAttributor builds the Attributor's,
-// stores the statement and runs nothing, and the method that reads the field runs it: so the
-// statement is reached from that method, and not from the constructor. Every other literal,
-// field and value is read as the declaration holding it.
-func (s *packageSource) declare(name, key string, node ast.Node) {
-	s.declared[name] = append(s.declared[name], key)
-	refers := map[string]bool{}
-	if node != nil {
-		var visit func(ast.Node) bool
-		visit = func(node ast.Node) bool {
-			switch node := node.(type) {
-			case *ast.Ident:
-				refers[node.Name] = true
-			case *ast.CompositeLit:
-				typeName, named := node.Type.(*ast.Ident)
-				if !named {
-					return true
-				}
-				refers[typeName.Name] = true
-				for _, element := range node.Elts {
-					if field, keyed := element.(*ast.KeyValueExpr); keyed {
-						if fieldName, isIdent := field.Key.(*ast.Ident); isIdent && s.holdsHeadsStatement(typeName.Name, fieldName.Name) {
-							s.declare(fieldName.Name, typeName.Name+"."+fieldName.Name, field.Value)
-							continue
-						}
-					}
-					ast.Inspect(element, visit)
-				}
-				return false
-			}
-			return true
-		}
-		ast.Inspect(node, visit)
-	}
-	s.refers[key] = refers
-}
-
-// holdsHeadsStatement is whether typeName is a struct type of the package that declares field a
-// headsStatement.
-func (s *packageSource) holdsHeadsStatement(typeName, field string) bool {
-	spec, declared := s.types[typeName]
-	if !declared {
-		return false
-	}
-	structure, isStruct := spec.Type.(*ast.StructType)
-	if !isStruct {
-		return false
-	}
-	for _, declaredField := range structure.Fields.List {
-		fieldType, named := declaredField.Type.(*ast.Ident)
-		if named && fieldType.Name == "headsStatement" && slices.Contains(fieldNames(declaredField), field) {
-			return true
-		}
-	}
-	return false
-}
-
-// declaresFunction is whether key is a function or method of the package.
-func (s *packageSource) declaresFunction(key string) bool {
-	for _, function := range s.functions {
-		if function.key == key {
-			return true
-		}
-	}
-	return false
-}
-
-// reaches is whether from refers to target, directly or through the package's functions,
-// methods, constants, variables and the headsStatement fields its literals set (declare), never
-// through the declaration keyed avoid ("" avoids none). A name is read as every declaration of the
-// package it could refer to, so a method call reaches every method of that name and a field's
-// read every value a literal sets a headsStatement field of that name to: the test asks whether
-// the statement is run at all, not by which path.
-func (s *packageSource) reaches(from, target, avoid string) bool {
-	seen := map[string]bool{from: true, avoid: true}
-	next := []string{from}
-	for len(next) > 0 {
-		key := next[0]
-		next = next[1:]
-		for name := range s.refers[key] {
-			for _, referred := range s.declared[name] {
-				if referred == target {
-					return true
-				}
-				if !seen[referred] {
-					seen[referred] = true
-					next = append(next, referred)
-				}
-			}
-		}
-	}
-	return false
-}
-
-// keepingTypes is every type of the package but answerShapes whose fields hold an answer shape,
-// directly or through another such type, each with the shape or the type it holds.
-func (s *packageSource) keepingTypes() map[string]string {
-	keeping := map[string]string{}
-	shapes := map[string]bool{}
-	for _, shape := range answerShapes {
-		shapes[shape] = true
-	}
-	names := slices.Sorted(maps.Keys(s.types))
-	for changed := true; changed; {
-		changed = false
-		for _, name := range names {
-			if shapes[name] || keeping[name] != "" {
-				continue
-			}
-			for _, held := range slices.Sorted(maps.Keys(typeMentions(s.types[name].Type))) {
-				if shapes[held] || keeping[held] != "" {
-					keeping[name], changed = held, true
-					break
-				}
-			}
-		}
-	}
-	return keeping
-}
-
-// takes is the first of names that a parameter of the function mentions in its type, or its
-// receiver where receiver is true, and "" where none does.
-func (f packageFunction) takes(names map[string]string, receiver bool) string {
-	fields := slices.Clone(f.decl.Type.Params.List)
-	if receiver && f.decl.Recv != nil {
-		fields = append(fields, f.decl.Recv.List...)
-	}
-	for _, field := range fields {
-		for _, mentioned := range slices.Sorted(maps.Keys(typeMentions(field.Type))) {
-			if _, named := names[mentioned]; named {
-				return mentioned
-			}
-		}
-	}
-	return ""
-}
-
-// typeMentions is every name a type expression mentions, the names of a struct's fields left out:
-// the types it is made of, a pointer, a slice, a map and a type argument read through.
-func typeMentions(expr ast.Expr) map[string]bool {
-	mentioned := map[string]bool{}
-	ast.Inspect(expr, func(node ast.Node) bool {
-		switch node := node.(type) {
-		case *ast.Field:
-			maps.Copy(mentioned, typeMentions(node.Type))
-			return false
-		case *ast.Ident:
-			mentioned[node.Name] = true
-		}
-		return true
-	})
-	return mentioned
-}
-
-// receiverName is the name of a method's receiver type, without its pointer or its type
-// parameters.
-func receiverName(expr ast.Expr) string {
-	switch expr := expr.(type) {
-	case *ast.StarExpr:
-		return receiverName(expr.X)
-	case *ast.IndexExpr:
-		return receiverName(expr.X)
-	case *ast.IndexListExpr:
-		return receiverName(expr.X)
-	case *ast.Ident:
-		return expr.Name
-	}
-	return ""
-}
-
-// fieldNames is the names a struct field declares: its names, or for an embedded field the name
-// of its type.
-func fieldNames(field *ast.Field) []string {
-	if len(field.Names) > 0 {
-		names := make([]string, len(field.Names))
-		for index, name := range field.Names {
-			names[index] = name.Name
-		}
-		return names
-	}
-	embedded := field.Type
-	if pointer, isPointer := embedded.(*ast.StarExpr); isPointer {
-		embedded = pointer.X
-	}
-	if selector, isSelector := embedded.(*ast.SelectorExpr); isSelector {
-		return []string{selector.Sel.Name}
-	}
-	return []string{receiverName(embedded)}
 }
 
 // foldIssue is the issue of deliveryRepo the fold histories attribute pull requests to, and
@@ -572,12 +191,14 @@ func (q foldQuestion) String() string {
 // A history is the writers' writes, each run through the writer's own statement on the history's
 // database, with any rule-0 step (foldLegacyRule) run through stampLegacyAttributionRule among
 // them, and then the answers one read-only request learned from GitHub, in the order it read
-// them (foldSetup). The oracle is the writer's own path (foldOracle): the request's answers stored
-// on the rows the writers left, as a writer's read-throughs store them, in a transaction rolled
-// back once the writer's read has run in it. The read-only form runs on the rows the writers left,
-// with the request's answers, and must give the oracle's answer to every question (foldQuestions).
-// The request must hold at most three answers for each run of equal answers (foldAnswerRuns, plan
-// D33).
+// them (foldSetup). The read-only form runs first, on the rows the writers left, with the
+// request's answers. The oracle is the writer's own path after it (foldOracle): the request's
+// answers stored on the rows the writers left, as a writer's read-throughs store them
+// (upsertPullRequestHeadInTx and the drop of the row a read was asked under), in one transaction
+// rolled back once the writer's read has run in it. The read-only form must give the oracle's
+// answer to every question (foldQuestions). The request must hold at most three answers for each
+// run of equal answers (foldAnswerRuns, plan D33). Where a history names the answers HeadStoredAt
+// must give (foldStoredAtWants), both paths must give them.
 //
 // The negative control for the histories "an answer of a merge's own second that says the merged
 // pull request is open" and "an answer of the row's own second at another head" is the read-only
@@ -587,8 +208,14 @@ func (q foldQuestion) String() string {
 // equal answers whose middle answer alone carries a read time" is HeadAnswers.Add replacing the
 // second answer's read time with the third's none: the request then holds two answers, and every
 // read of the merged row reads it under rule 0 where the writer's path reads AttributionRuleVersion.
+// The controls of the two histories of one stored row across letter cases: laying an answer on the
+// row stored under its exact name, and keeping every other spelling's row, leaves
+// HeadStoredAt(acme/gadgets, the stored head) true in "a newer answer under another case of the
+// stored row's name"; and partitioning the answers by the exact case of their repository leaves it
+// true in "two answers of one request in two cases of one name".
 func TestTheReadOnlyFoldAnswersAsTheWritersPath(t *testing.T) {
 	t.Parallel()
+	wants := foldStoredAtWants()
 	for _, history := range foldHistories() {
 		t.Run(history.name, func(t *testing.T) {
 			t.Parallel()
@@ -599,15 +226,33 @@ func TestTheReadOnlyFoldAnswersAsTheWritersPath(t *testing.T) {
 					"column but checked_at (HeadAnswers.Add, plan D33)", held, runs)
 			}
 			questions := foldQuestions(t, history.steps)
-			want := foldOracle(t, ctx, pool, attributor, history.steps, questions)
+			for _, stored := range wants[history.name] {
+				question := foldQuestion{read: "HeadStoredAt", args: []string{stored.repo, stored.commit, foldIssue}}
+				if !slices.ContainsFunc(questions, func(asked foldQuestion) bool { return asked.String() == question.String() }) {
+					questions = append(questions, question)
+				}
+			}
+			got := map[string]string{}
 			for _, question := range questions {
-				got, err := foldRead(ctx, pool, attributor, answers, question)
+				answer, err := foldRead(ctx, pool, attributor, answers, question)
 				if err != nil {
 					t.Errorf("%s, the read-only read: %v", question, err)
 					continue
 				}
-				if got != want[question.String()] {
-					t.Errorf("%s: the read-only read answered\n\t%s\nwant the writer's path's\n\t%s", question, got, want[question.String()])
+				got[question.String()] = answer
+			}
+			want := foldOracle(t, ctx, pool, attributor, history.steps, questions)
+			for _, question := range questions {
+				if answer, read := got[question.String()]; read && answer != want[question.String()] {
+					t.Errorf("%s: the read-only read answered\n\t%s\nwant the writer's path's\n\t%s", question, answer, want[question.String()])
+				}
+			}
+			for _, stored := range wants[history.name] {
+				question := foldQuestion{read: "HeadStoredAt", args: []string{stored.repo, stored.commit, foldIssue}}
+				for path, answers := range map[string]map[string]string{"the read-only read": got, "the writer's path": want} {
+					if stored := fmt.Sprintf("stored %t,", stored.want); !strings.HasPrefix(answers[question.String()], stored) {
+						t.Errorf("%s: %s answered %s, want %s", question, path, answers[question.String()], stored)
+					}
 				}
 			}
 		})
@@ -618,6 +263,27 @@ func TestTheReadOnlyFoldAnswersAsTheWritersPath(t *testing.T) {
 type foldHistory struct {
 	name  string
 	steps []foldStep
+}
+
+// foldStoredAt is one answer HeadStoredAt must give in a history, on both paths: whether commit
+// heads a stored pull request of repo.
+type foldStoredAt struct {
+	repo, commit string
+	want         bool
+}
+
+// foldStoredAtWants is the answers HeadStoredAt must give in the histories of one pull request
+// stored under two letter cases of one name, by history: where the writer lands an answer on the
+// row of another case (storedHeadSpelling), the read-only read must lay it on that row too.
+func foldStoredAtWants() map[string][]foldStoredAt {
+	return map[string][]foldStoredAt{
+		"a newer answer under another case of the stored row's name": {
+			{gadgetsRepo, sha("1"), false}, {gadgetsRepo, sha("2"), true},
+		},
+		"two answers of one request in two cases of one name": {
+			{gadgetsRepo, sha("1"), false}, {gadgetsRepo, sha("2"), true},
+		},
+	}
 }
 
 // foldHistories is every history TestTheReadOnlyFoldAnswersAsTheWritersPath holds each read-only
@@ -766,6 +432,19 @@ func foldHistories() []foldHistory {
 			answered(timed(credited(merged(head(5, sha("2")), "release", sha("m")), foldIssue), at(6), nil)),
 			answered(timed(credited(merged(head(5, sha("2")), "release", sha("m")), foldIssue), at(6), read(20))),
 			answered(timed(credited(merged(head(5, sha("2")), "release", sha("m")), foldIssue), at(6), nil)),
+		}},
+		// Pull request 70 is stored as Acme/Gadgets at sha 1; a newer read-through under
+		// acme/gadgets answers sha 2. The writer lands it on the row of the other case, which then
+		// heads sha 2 alone.
+		{"a newer answer under another case of the stored row's name", []foldStep{
+			delivered(timed(foldHead("Acme/Gadgets", 70, sha("1")), at(3), read(10))),
+			answered(timed(foldHead(gadgetsRepo, 70, sha("2")), at(5), read(20))),
+		}},
+		// No row; the request learns Acme/Gadgets#70 at sha 1 and then acme/gadgets#70 at sha 2,
+		// later. The writer inserts the first and lands the second on it: one row, at sha 2.
+		{"two answers of one request in two cases of one name", []foldStep{
+			answered(timed(foldHead("Acme/Gadgets", 70, sha("1")), at(3), read(10))),
+			answered(timed(foldHead(gadgetsRepo, 70, sha("2")), at(5), read(20))),
 		}},
 	}
 }
@@ -1025,9 +704,13 @@ func foldQuestions(t *testing.T, steps []foldStep) []foldQuestion {
 
 // foldOracle is the writer's path's answer to each question, by its String. In one transaction,
 // rolled back once the reads have run, each answer of the request is stored on the rows the
-// writers left, in the order the request read them, as a writer's read-through stores it, through
-// upsertHeadRow. Then the writer's read runs in the transaction, through attributor as the
-// read-only read's does.
+// writers left, in the order the request read them, as a writer's read-through stores it
+// (UpsertPullRequestHead): through upsertPullRequestHeadInTx, which lands it on the row stored
+// under another case of its name and, where the read was asked under another key than that row,
+// moves the asked row's former heads onto it and drops the asked row (rekeyAndDropHead). Then the
+// writer's read runs in the transaction, through attributor as the read-only read's does. No
+// transaction of the oracle commits, so the read-only reads beside it read the rows the writers
+// left.
 func foldOracle(t *testing.T, ctx context.Context, pool *store.Pool, attributor *Attributor, steps []foldStep, questions []foldQuestion) map[string]string {
 	t.Helper()
 	tx, err := pool.Begin(ctx)
@@ -1040,7 +723,7 @@ func foldOracle(t *testing.T, ctx context.Context, pool *store.Pool, attributor 
 			continue
 		}
 		for _, head := range step.pulls.Heads {
-			if _, err := upsertHeadRow(ctx, tx, head); err != nil {
+			if _, err := upsertPullRequestHeadInTx(ctx, tx, nil, head); err != nil {
 				t.Fatalf("the oracle's step %d, %s of %s#%d: %v", index, step.writer, head.Repo, head.Number, err)
 			}
 		}
@@ -1057,10 +740,11 @@ func foldOracle(t *testing.T, ctx context.Context, pool *store.Pool, attributor 
 }
 
 // foldAnswerRuns is how many answers a request that read the answers of steps holds, by the rule
-// HeadAnswers.Add states: for each run of its answers for one pull request equal in every column
-// of HeadAnswers but checked_at, the first; then one answer each later repeat replaces the read
-// time of; and a third only where that second answer carries a read time and a repeat carries
-// none, after which each repeat replaces the third's (plan D33).
+// HeadAnswers.Add states: for each run of its answers for one pull request, its repository in
+// lower case and its number, equal in every column of HeadAnswers but checked_at, the repository
+// as written among them, the first; then one answer each later repeat replaces the read time of;
+// and a third only where that second answer carries a read time and a repeat carries none, after
+// which each repeat replaces the third's (plan D33).
 func foldAnswerRuns(steps []foldStep) int {
 	type run struct {
 		answer   string
@@ -1074,8 +758,8 @@ func foldAnswerRuns(steps []foldStep) int {
 			continue
 		}
 		for _, head := range step.pulls.Heads {
-			pull := fmt.Sprintf("%s#%d", head.Repo, head.Number)
-			answer := fmt.Sprintf("%s %s %s %s %t %s", head.HeadSHA, head.BaseRef, head.State,
+			pull := fmt.Sprintf("%s#%d", strings.ToLower(head.Repo), head.Number)
+			answer := fmt.Sprintf("%s %s %s %s %s %t %s", head.Repo, head.HeadSHA, head.BaseRef, head.State,
 				foldColumn(head.IssueKey), head.AttributionComplete, foldColumn(head.EventAt))
 			current, known := runs[pull]
 			switch {
@@ -1150,13 +834,13 @@ func foldRead(ctx context.Context, q store.Queryer, attributor *Attributor, answ
 	return "", fmt.Errorf("no read answers %s", question.read)
 }
 
-// describeAttributedHeads is heads in short, in their order: each pull request's number, head,
-// two times and linked repository.
+// describeAttributedHeads is heads in short, in their order: each pull request's number, branch,
+// head, two times and linked repository.
 func describeAttributedHeads(heads []AttributedHead) string {
 	described := make([]string, 0, len(heads))
 	for _, head := range heads {
-		described = append(described, fmt.Sprintf("#%d at %.7s read %s updated %s linked %q",
-			head.Number, head.HeadSHA, describeFoldTime(head.CheckedAt), describeFoldTime(head.EventAt), head.LinkedRepo))
+		described = append(described, fmt.Sprintf("#%d from %q at %.7s read %s updated %s linked %q",
+			head.Number, head.HeadRef, head.HeadSHA, describeFoldTime(head.CheckedAt), describeFoldTime(head.EventAt), head.LinkedRepo))
 	}
 	return "[" + strings.Join(described, "; ") + "]"
 }

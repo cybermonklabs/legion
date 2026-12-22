@@ -125,13 +125,13 @@ test("a row's titles stay whole in its key: a newline in a row's or a describe's
     "bun e2e/tools/shard-weights.ts --main 1"
   );
   // As a listing names them (`rowsOfListing`, e2e/configurations.ts): each title whole, and a
-  // `describe` with no title as an empty one before the separator.
+  // `describe` with no title no part of the key.
   expect(weights.rows).toEqual({
     chromium: {
       "a.e2e.ts": {
         [`a describe of\ntwo lines${titleSeparator}a row`]: 2,
         "a row of\ntwo lines": 1,
-        [`${titleSeparator}a row`]: 3,
+        "a row": 3,
       },
     },
   });

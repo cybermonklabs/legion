@@ -3,7 +3,7 @@
 // Rooms seals every message under the caller's keys. The first key seals, and
 // any key can open, so callers can rotate keys without stopping room traffic.
 // Dispatch's room keys come from HKDF over DISPATCH_SIGNING_KEY, as its
-// refresh-token key does (internal/dispatch/store/refresh_token_seal.go).
+// refresh-token key does (internal/dispatch/store/peoplestore/refresh_token_seal.go).
 //
 // A delivery that does not open, is more than 60 seconds off the receiver's
 // clock, or does not match the subscription's pattern or request's reply
@@ -25,8 +25,9 @@
 // different connections have no such order.
 //
 // A request whose connection reconnects in place can receive replies sent
-// after reconnecting. A request whose connection is replaced waits until its
-// deadline unless canceled. Neither outage yields ErrNoResponders. A query
+// after reconnecting. A request whose connection is replaced, or closed while
+// Rooms runs, ends with ErrLostWithConnection as the close is reported, before
+// its deadline. Neither outage yields ErrNoResponders. A query
 // dropped by the responder's receive channel also gets no refusal reply;
 // callers must treat the request's deadline as the refusal in that case.
 //

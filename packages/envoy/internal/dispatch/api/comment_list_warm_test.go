@@ -1,0 +1,51 @@
+package api
+
+import (
+	"bytes"
+	"context"
+	"net/http"
+	"testing"
+	"time"
+)
+
+// Warming only the active large issues leaves the small and quiet lists to their first read.
+func TestAStartingServerWarmsTheCommentListsOfActiveLargeIssues(t *testing.T) {
+	t.Parallel()
+	world, _ := newAsOfThreadWorld(t, "WARMC")
+	handler, served := world.handler, world.served
+	comment := func(key, body string) {
+		asOfWrite(t, handler, http.MethodPost, "/api/v1/issues/"+key+"/comments", map[string]any{"body": body}, "alice")
+	}
+	large := world.issue
+	small := asOfIssue(t, handler, map[string]any{"project": "WARMC", "title": "One comment"}).Key
+	quiet := asOfIssue(t, handler, map[string]any{"project": "WARMC", "title": "No recent event"}).Key
+	for _, body := range []string{"First.", "Second.", "Third, with <markup> & an ampersand."} {
+		comment(large, body)
+		comment(quiet, body)
+	}
+	comment(small, "Only.")
+	world.settle(t)
+	if _, err := served.deps.Store.Pool.Exec(context.Background(),
+		`update issues set last_event_at = now() - interval '2 hours' where key = $1`, quiet); err != nil {
+		t.Fatalf("age the quiet issue's newest event: %v", err)
+	}
+
+	served.warmCommentLists(t.Context(), commentListWarmPlan{active: time.Hour, minComments: 2, lists: 10})
+	for key, want := range map[string]bool{large: true, small: false, quiet: false} {
+		kept := served.commentLists.get(commentListKey{owner: key, trees: true}) != nil
+		if kept != want {
+			t.Fatalf("after the warm-up, the list of %s is kept: %t, want %t", key, kept, want)
+		}
+	}
+
+	target := commentListOf(large)
+	key := commentListKey{owner: large, trees: true}
+	warmed := served.commentLists.get(key)
+	warm := commentListBody(t, listRead(t, handler, target, browserListRead), "GET "+target+" after the warm-up")
+	if !sharesRows(warmed, served.commentLists.get(key)) {
+		t.Fatalf("the first read of %s after the warm-up was built whole, not from the list the warm-up kept", target)
+	}
+	if whole := wholeCommentList(t, served, issueOwner(large), "", true); !bytes.Equal(warm, whole) {
+		t.Fatalf("the read after the warm-up answers other bytes than the list read whole:\n\twarm:  %s\n\twhole: %s", abbreviate(warm), abbreviate(whole))
+	}
+}

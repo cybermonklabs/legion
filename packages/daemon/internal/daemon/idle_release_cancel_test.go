@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // releaseRecordRefused is the real release store whose record of a stopped claim on the release's
@@ -315,10 +316,15 @@ func TestACancelAfterASettlementWakeTellsTheRoleTheSettlement(t *testing.T) {
 	starts := startRequestsOf(t, rig.pool, rig.issue.Key)
 	const cancelled = "An idle release of your issue's pod stopped your role, and that release did not finish, so your role goes on in the same pod. " +
 		"Your session, your workspace and any work you had not pushed are as you left them. "
-	const settled = "The wake is a CI settlement on your pull request's head: head1 failed build. Read the checks before you decide anything."
-	if len(starts) != 1 || starts[0].Role != claim.RoleImplementer || starts[0].Task != cancelled+settled {
+	// The cancel's start carries the dropped wake's task as the retell of a release that did not
+	// finish gives it, from the wake's kind, detail and task (workflow.CancelledWakeTask).
+	want := workflow.CancelledWakeTask(pods.WakeChecks, "head1 failed build", workflow.WakeTask(pods.WakeChecks, "head1 failed build", workflow.StoppedByRelease))
+	if !strings.HasPrefix(want, cancelled) || !strings.Contains(want, "head1 failed build") {
+		t.Fatalf("the retell of the wake's task = %q, want the cancelled preamble and the settlement", want)
+	}
+	if len(starts) != 1 || starts[0].Role != claim.RoleImplementer || starts[0].Task != want {
 		t.Fatalf("queued starts = %+v, want the cancel's one start of the implementer with the task %q: the settlement reaches the role only through it, and the pod never went away",
-			starts, cancelled+settled)
+			starts, want)
 	}
 	if records := rig.records(t); len(records.Resumes) != 0 {
 		t.Fatalf("resumes = %+v, want none: the release was cancelled, so no released pod came back", records.Resumes)
@@ -437,11 +443,14 @@ func TestACancelAfterASettlementWakeKeepsACheckLookQueuedForTheRole(t *testing.T
 	starts := startRequestsOf(t, rig.pool, rig.issue.Key)
 	const cancelled = "An idle release of your issue's pod stopped your role, and that release did not finish, so your role goes on in the same pod. " +
 		"Your session, your workspace and any work you had not pushed are as you left them. "
-	const settled = "The wake is a CI settlement on your pull request's head: head1 failed build. Read the checks before you decide anything."
+	want := workflow.CancelledWakeTask(pods.WakeChecks, "head1 failed build", workflow.WakeTask(pods.WakeChecks, "head1 failed build", workflow.StoppedByRelease))
+	if !strings.HasPrefix(want, cancelled) || !strings.Contains(want, "head1 failed build") {
+		t.Fatalf("the retell of the wake's task = %q, want the cancelled preamble and the settlement", want)
+	}
 	if len(starts) != 2 || starts[0].CheckLook != 1 || !starts[0].CheckOpenedAt.Equal(opened) || starts[0].Task != lookTask ||
-		starts[1].Role != claim.RoleImplementer || starts[1].CheckLook != 0 || starts[1].Task != cancelled+settled {
+		starts[1].Role != claim.RoleImplementer || starts[1].CheckLook != 0 || starts[1].Task != want {
 		t.Fatalf("queued starts = %+v, want the check's look as it was queued and then the cancel's start of the implementer with the task %q: the look is no wake's start",
-			starts, cancelled+settled)
+			starts, want)
 	}
 	if records := rig.records(t); len(records.Resumes) != 0 {
 		t.Fatalf("resumes = %+v, want none: the release was cancelled, so no released pod came back", records.Resumes)
@@ -465,7 +474,7 @@ func TestACancelOfAnIssueThatLeftTheWorkflowLetsItsCloseDeleteTheSandbox(t *test
 	rig := newIdleRig(t)
 	ctx := context.Background()
 	engine := workflow.New(rig.issues, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(),
-		Linger: time.Hour}, quietLogger())
+		Linger: time.Hour}, quietLogger(), workflowtest.Core)
 	// The cancel names the roles it queued a resume for, which is the one place that set is
 	// read after the fact: a resume the lane has already run leaves no row behind.
 	logs := &syncBuffer{}

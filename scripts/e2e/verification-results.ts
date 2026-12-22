@@ -2461,7 +2461,10 @@ async function deliveryRow(number: number): Promise<Json> {
   return JSON.parse(raw) as Json;
 }
 
-/** These SQL-only owners are intentionally not attribution-event writers.
+/** These SQL-only owners append no attribution event in this setup: the head row already credits
+ *  the wanted owner, so the completion and the walk of the stored rows only copy its issue to the
+ *  delivery row. The walk does append an event, and moves the head row too, where the stored
+ *  inputs credit another issue than the head row.
  *  Each path is observed independently; an incorrect owner does not hide the next path. */
 async function deliveryProof(
   number: number,
@@ -3299,13 +3302,16 @@ await runCase("dash-refused-every-flag", async () => {
   step += 1;
   const listed = await runDispatch(listing);
   if (listed.code !== 0) return stepFailed(step, listing, listed, 0);
+  // A command's name is one word or more, one blank between two words (`issue blocker add`), and
+  // two blanks or more after its last word.
   const commands = listed.stdout
     .split("\n")
-    .flatMap((line) => /^ {2}([a-z][a-z0-9-]*) {2,}\S/.exec(line)?.[1] ?? []);
+    .flatMap((line) => /^ {2}([a-z][a-z0-9-]*(?: [a-z][a-z0-9-]*)*) {2,}\S/.exec(line)?.[1] ?? []);
   let commandsCalled = 0;
   let flagsCalled = 0;
   for (const command of commands) {
-    const helping = [command, "--help"];
+    const words = command.split(" ");
+    const helping = [...words, "--help"];
     step += 1;
     const help = await runDispatch(helping);
     if (help.code !== 0) return stepFailed(step, helping, help, 0);
@@ -3323,7 +3329,7 @@ await runCase("dash-refused-every-flag", async () => {
       const value = rows.get(flag);
       if (value === undefined || value === "<json>") continue;
       if (command === "artifact" && fileFlag === "--path-file") continue;
-      const argv = [command, flag, "-", "--dry-run"];
+      const argv = [...words, flag, "-", "--dry-run"];
       step += 1;
       const run = await runDispatch(argv);
       const lined = run.stdout.split("\n").includes(dashLine(flag));

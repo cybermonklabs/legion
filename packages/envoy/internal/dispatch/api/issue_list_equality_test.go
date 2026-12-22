@@ -12,15 +12,16 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // The laterals and resolution rules below freeze main's SQL rather than reading the package's
 // constants: building the oracle from those would make both sides agree however the rule changed.
-// The listing projection independently includes the creator, the creation time and the closing
-// time now required by the summary contract; the inherited joins, filters and ordering stay
-// unchanged.
+// The listing projection independently includes the creator, the creation time, the closing
+// time and the delivery-rank revision (0 for an issue with no revision row) now required by the
+// summary contract; the inherited joins, filters and ordering stay unchanged.
 // parentDepthCap is written as the 32 main spliced into them for the same reason.
 const mainIssueComponentsLateral = `
 	left join lateral (
@@ -94,7 +95,9 @@ const mainIssueStatusCase = `case i.status
 const mainIssueSummaryHead = `
 	select i.key, i.title, i.status, i.priority, i.rank, i.labels, i.parent_key,
 	       coalesce((select array_agg(l.target_key order by l.target_key) from issue_links l where l.issue_key = i.key and l.kind = 'blocked_by'), '{}'),
-	       i.assignee, i.route, i.updated_at, i.last_seq, i.created_by, i.created_at,
+	       i.assignee, i.route, i.updated_at, i.last_seq,
+	       coalesce((select r.revision from delivery_rank_issue_revisions r where r.issue_key = i.key), 0),
+	       i.created_by, i.created_at,
 	       coalesce((select a.id::text from artifacts a where a.issue_key = i.key and a.is_primary), ''),
 	       i.claimed_by, i.claimed_at,
 	       count(a.id) filter (where i.closed_at is null),
@@ -224,10 +227,11 @@ func TestTheIssueListAnswersWhatMainsStatementDid(t *testing.T) {
 
 // The four listing statements as main wrote them at 8d354c25, the commit the byte order of the
 // listing's component terms (issueComponentsTermsWith) is built on, with the due_date column
-// (to_char(i.due_date, 'YYYY-MM-DD'), over i.due_date in the unpaged forms' filtered rows) added:
+// (to_char(i.due_date, 'YYYY-MM-DD'), over i.due_date in the unpaged forms' filtered rows) and the
+// delivery-rank revision after last_seq (store.IssueRankRevisionOf("i.key")'s text) added:
 // the unpaged walking text (listingTextsV1.walk.unpaged), the paged one (.paged) and the pinned
 // forms of both (.pinned, .pinnedPaged), each frozen in testdata (sha256
-// debfd635…, c1f77132…, 662851a8… and a818bf46…) so no change to the package moves them. They take
+// 00b11757…, 1a1fdd01…, e6e61b1f… and 1f2381a8…) so no change to the package moves them. They take
 // the arguments today's texts take: $1 to $17, the pinned forms' login at $18, and the paged texts'
 // page after them.
 //
@@ -420,7 +424,7 @@ func TestTheListedClosedIssueHoldsAnOpenAsk(t *testing.T) {
 	if open == 0 {
 		t.Fatalf("%s holds no open ask, so the listing's closed-issue rule is not under test", fixture.closed)
 	}
-	listed := decodeBody[[]model.IssueSummary](t, dispatchRequest(t, fixture.handler, http.MethodGet, "/api/v1/issues?project=LIST", nil, "alice"))
+	listed := decodeBody[[]displaymodel.IssueSummary](t, dispatchRequest(t, fixture.handler, http.MethodGet, "/api/v1/issues?project=LIST", nil, "alice"))
 	for _, issue := range listed {
 		if issue.Key == fixture.closed && issue.OpenAsks != 0 {
 			t.Fatalf("the closed %s lists %d open asks, want 0 while it holds %d", issue.Key, issue.OpenAsks, open)

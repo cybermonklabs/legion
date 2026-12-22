@@ -87,6 +87,76 @@ test("a message that only quotes a reminder, or carries none, is left as it is",
   expect(newestMessage(body())).toBe("null");
 });
 
+// People's answers as pi-envoy appends them: the failure line a read that missed its 800 ms
+// appends, as the pr-10206 merge group's request carried it, and a list from its marker to its
+// closing sentence (session-answers.ts, session-answers-context.ts).
+const FAILURE_LINE =
+  "[Dispatch: people's answers from the last 72 hours could not be read (Dispatch did not answer within 800 ms); run `dispatch answers`.]";
+const LIST_MARKER =
+  "[Dispatch: what people wrote to this session in the last 72 hours, newest first, word for word. Reference, not a new request.]";
+const LIST_END =
+  "This list replaces every earlier list of people's answers in this conversation, and every earlier line saying the list could not be read: read only the newest one as current.";
+const LIST_TEXT = `${LIST_MARKER}\n\n2026-12-18T18:05:20.181Z · user alice · answered your ask\nA second answer.`;
+
+test("people's answers after the newest message are not the newest message, in each form pi-envoy appends them", () => {
+  const turn = { role: "user", content: [{ type: "text", text: "Settle now." }] };
+  const forms = [
+    { role: "user", content: FAILURE_LINE },
+    { role: "user", content: [{ type: "text", text: FAILURE_LINE }] },
+    // A list's two blocks, and the same list as one string, as the host joins them.
+    {
+      role: "user",
+      content: [
+        { type: "text", text: LIST_TEXT },
+        { type: "text", text: LIST_END, cache_control: { type: "ephemeral" } },
+      ],
+    },
+    { role: "user", content: `${LIST_TEXT}\n${LIST_END}` },
+  ];
+  for (const answers of forms) {
+    expect(newestMessage(body(turn, answers))).toBe(JSON.stringify(turn));
+    expect(ownMessages(body(turn, answers))).toHaveLength(2);
+  }
+  expect(newestMessage(body({ role: "user", content: FAILURE_LINE }))).toBe("null");
+});
+
+test("a message that only begins like people's answers is the newest message", () => {
+  const turn = { role: "user", content: [{ type: "text", text: "Settle now." }] };
+  const kept = [
+    // The failure line cut short, and the failure line with a request after it in one message.
+    { role: "user", content: FAILURE_LINE.slice(0, -2) },
+    { role: "user", content: `${FAILURE_LINE}\nSettle now.` },
+    // The failure line's block beside a block of the turn's own.
+    {
+      role: "user",
+      content: [
+        { type: "text", text: FAILURE_LINE },
+        { type: "text", text: "Settle now." },
+      ],
+    },
+    // A list's marker with no closing sentence, and one with words after the sentence.
+    { role: "user", content: `${LIST_MARKER} and then a request.` },
+    { role: "user", content: `${LIST_TEXT}\n${LIST_END}\nSettle now.` },
+    // The failure line as the assistant's words.
+    { role: "assistant", content: [{ type: "text", text: FAILURE_LINE }] },
+    // A message quoting the line.
+    { role: "user", content: `Read this: ${FAILURE_LINE}` },
+  ];
+  for (const message of kept) {
+    expect(newestMessage(body(turn, message))).toBe(JSON.stringify(message));
+  }
+  // A side question before a request that only begins like the failure line is not the newest.
+  const question = {
+    role: "user",
+    content: [{ type: "text", text: "<btw>\nWhat is up?\n</btw>" }],
+  };
+  const request: Request = {
+    path: "/anthropic/v1/messages",
+    body: body(question, { role: "user", content: `${FAILURE_LINE}\nSettle now.` }),
+  };
+  expect(isSelfCheck(request)).toBe(false);
+});
+
 test("a side question is a side question when the host sends its reminder after it", () => {
   const question = {
     role: "user",
@@ -119,26 +189,32 @@ test("a transcript's entries of one custom type carry the moment the host wrote 
 
 /**
  * A relay frame over a NATS connection whose `answer` makes the outcome of each request, numbered
- * from 1, recording each request's subject and timeout, what the row had left when the request
- * was made (`timeLeft()`), and the header set it was sent with. `asks` counts the reads of
- * `stopped.error`: at this head the send's wait reads it once at each ask while the run goes on,
- * so two reads after the ask that sent are two asks after it. `end` makes the run's end what the
- * next read finds. A row that proves a frame is not sent again counts the requests the rig was
- * sent (`sent`), which a resend fails; `asks` only says when that count is read.
+ * from 1, recording each request's subject and timeout, what the row had left (`timeLeft()`) at
+ * the ask that sent it (`before`) and when the request was made (`left`), and the header set it
+ * was sent with. `asks` counts the reads of `stopped.error`: at this head the send's wait reads it
+ * once at each ask while the run goes on, just before the ask sends, so two reads after the ask
+ * that sent are two asks after it. `end` makes the run's end what the next read finds. A row that
+ * proves a frame is not sent again counts the requests the rig was sent (`sent`), which a resend
+ * fails; `asks` only says when that count is read.
  */
 function relayRig(answer: (attempt: number) => Promise<{ readonly data: Uint8Array }>) {
   const sent: {
     readonly subject: string;
     readonly timeout: number | undefined;
+    readonly before: number;
     readonly left: number;
   }[] = [];
   const headerSets: Map<string, string>[] = [];
   let asks = 0;
+  // What the row had left at the latest ask, which the next request uses up: a request with no
+  // ask of its own before it compares against nothing (NaN), and fails the row that checks it.
+  let leftAtAsk = Number.NaN;
   let ended: unknown;
   const frame: RelayFrame = {
     connection: {
       request: (subject, _payload, options) => {
-        sent.push({ subject, timeout: options?.timeout, left: timeLeft() });
+        sent.push({ subject, timeout: options?.timeout, before: leftAtAsk, left: timeLeft() });
+        leftAtAsk = Number.NaN;
         return answer(sent.length);
       },
     },
@@ -155,6 +231,7 @@ function relayRig(answer: (attempt: number) => Promise<{ readonly data: Uint8Arr
     stopped: {
       get error() {
         asks += 1;
+        leftAtAsk = timeLeft();
         return ended;
       },
     },
@@ -191,14 +268,18 @@ test("a frame goes again, as the one frame it is, until the session has subscrib
     Array(3).fill(deliverSubject("ses_relay"))
   );
   // Each request may wait as long as the row has left, in whole milliseconds and never below the
-  // 1 ms nats.js accepts: its timeout is the floor of what the row had left when it was made,
-  // which the rig reads a moment after the send read it.
-  for (const { timeout, left } of rig.sent) {
+  // 1 ms nats.js accepts: its timeout is the floor of what the row had left when the send made it.
+  // The rig reads what the row had left at the ask that sent and again when the request is made,
+  // and the time left never rises between two readings (`timeLeft`), so the send's reading lies
+  // between the two however long the machine takes between them.
+  for (const { timeout, before, left } of rig.sent) {
     expect(Number.isInteger(timeout) && (timeout ?? 0) >= 1, `timeout ${timeout}`).toBe(true);
-    expect(
-      Math.abs((timeout ?? 0) - Math.floor(left)),
-      `timeout ${timeout}, left ${left}`
-    ).toBeLessThanOrEqual(1);
+    expect(timeout ?? 0, `timeout ${timeout}, left at the ask ${before}`).toBeLessThanOrEqual(
+      Math.floor(before)
+    );
+    expect(timeout ?? 0, `timeout ${timeout}, left at the request ${left}`).toBeGreaterThanOrEqual(
+      Math.floor(left)
+    );
   }
   expect(rig.headerSets.map((headers) => Object.fromEntries(headers))).toEqual(
     Array(3).fill({

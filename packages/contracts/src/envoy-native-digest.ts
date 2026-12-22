@@ -1,5 +1,11 @@
 import { decodeEnvelope } from "./envelope.generated";
-import { isDigestHex, isWellFormedText, nestsPastGoDepth, textBytes } from "./envoy-native-text";
+import {
+  isDigestHex,
+  isWellFormedText,
+  nestsPastGoDepth,
+  textBytes,
+  wireText,
+} from "./envoy-native-text";
 import { sha256Hex } from "./sha256";
 
 /**
@@ -94,16 +100,6 @@ export function sourcePublicationId(
   }
 }
 
-/** `value`'s text: bytes decoded strictly, or a string that has a UTF-8 encoding. Anything else
- *  is refused, since a lenient decoder would write U+FFFD for it, a text the wire never held. */
-function wireText(value: string | Uint8Array, what: string): string {
-  if (typeof value !== "string") {
-    return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(value);
-  }
-  if (!isWellFormedText(value)) throw new TypeError(`${what} has no UTF-8 encoding`);
-  return value;
-}
-
 /**
  * The stated sender `publicationDigest` takes: `sender.session_id`, unchanged, of a body that is a
  * supported envelope as `EnvelopeSchema` reads it (`decodeEnvelope`), and the empty sender for any
@@ -191,8 +187,10 @@ export function publicationDigest(
   publicationId: PublicationId | { readonly kind: "msg_id"; readonly text: Uint8Array },
   destinationSubject: string
 ): string {
+  if (!Object.hasOwn(PUBLICATION_ID_KINDS, publicationId.kind)) {
+    throw new TypeError(`${publicationId.kind} is no publication id kind`);
+  }
   const kind = PUBLICATION_ID_KINDS[publicationId.kind];
-  if (kind === undefined) throw new TypeError(`${publicationId.kind} is no publication id kind`);
   return domainDigest(PUBLICATION_DIGEST_TAG, [
     { text: sender },
     { kind },

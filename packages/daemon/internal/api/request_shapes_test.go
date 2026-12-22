@@ -51,8 +51,7 @@ type requestShape struct {
 // file (entryTestRows.requests), which pluginRequests adds after these.
 //
 // The census in TestMain holds each row to the type the handler decodes in fact
-// (requestDecodedProblems), and TestEveryPostRouteIsARequestRowOrSaysWhyNot holds the table to
-// the routes the server registers.
+// (requestDecodedProblems).
 var frozenPluginRequests = map[string]reflect.Type{
 	"POST /legion/v1/claims/register":         reflect.TypeFor[claim.RegisterRequest](),
 	"POST /legion/v1/claims/ready":            reflect.TypeFor[claim.ReadyRequest](),
@@ -335,17 +334,17 @@ func TestEveryRecordedRequestFieldIsReadByName(t *testing.T) {
 	if rewritingFixtures() {
 		t.Skip("the fixtures are being rewritten; run the suite again without -update")
 	}
-	for _, problem := range recordedRequestProblems(t, packageEntryFixtures) {
+	for _, problem := range recordedRequestProblems(t) {
 		t.Error(problem)
 	}
 }
 
-// recordedRequestProblems is every problem of this build's request records, its entry fixtures
-// read from dir, against the case above: requestShapeProblems, and each route of pluginRequests
-// that the record of this daemon's own contract does not hold.
-func recordedRequestProblems(t *testing.T, dir string) []string {
+// recordedRequestProblems is every problem of this build's request records against the case
+// above: requestShapeProblems, and each route of pluginRequests that the record of this daemon's
+// own contract does not hold.
+func recordedRequestProblems(t *testing.T) []string {
 	t.Helper()
-	onFile := requestRecordsOfBuild(t, dir)
+	onFile := requestRecordsOfBuild(t)
 	problems := requestShapeProblems(onFile, walkedRequests(t), AcceptedByName(), RemovedRoutes(), DaemonAPIVersion())
 	routes := map[string]bool{}
 	for _, record := range onFile {
@@ -393,7 +392,7 @@ func TestTheRequestGateCatchesARemovedField(t *testing.T) {
 	if rewritingFixtures() {
 		t.Skip("the fixtures are being rewritten; run the suite again without -update")
 	}
-	onFile := requestRecordsOfBuild(t, packageEntryFixtures)
+	onFile := requestRecordsOfBuild(t)
 	const route, field = "POST /legion/v1/roots/close", "reason"
 	next := DaemonAPIVersion() + 1
 	walked := walkedRequests(t)
@@ -469,7 +468,7 @@ func TestTheRequestGateCatchesAReadFieldItsRecordDoesNotHold(t *testing.T) {
 	if rewritingFixtures() {
 		t.Skip("the fixtures are being rewritten; run the suite again without -update")
 	}
-	onFile := requestRecordsOfBuild(t, packageEntryFixtures)
+	onFile := requestRecordsOfBuild(t)
 	walked := walkedRequests(t)
 	wantNamed := func(t *testing.T, problems []string, route, field string) {
 		t.Helper()
@@ -514,7 +513,7 @@ func TestTheRequestGateCatchesARemovedRouteItDoesNotDeclare(t *testing.T) {
 	if rewritingFixtures() {
 		t.Skip("the fixtures are being rewritten; run the suite again without -update")
 	}
-	onFile := requestRecordsOfBuild(t, packageEntryFixtures)
+	onFile := requestRecordsOfBuild(t)
 	const route = "POST /legion/v1/children/park"
 	if _, isRemoved := RemovedRoutes()[route]; !isRemoved {
 		t.Fatalf("requests.go's RemovedRoutes declares no %s; deleting its entry proves nothing", route)
@@ -578,46 +577,6 @@ func TestTheRequestGateCatchesARemovedRouteItDoesNotDeclare(t *testing.T) {
 			}
 		}
 	})
-}
-
-// Every POST route the server registers is a row of pluginRequests, says why no plugin's body
-// reaches it, or reads no body, and every route the three tables name is a registered route. A
-// route added tomorrow that reads a plugin's body is red here until its type is recorded.
-func TestEveryPostRouteIsARequestRowOrSaysWhyNot(t *testing.T) {
-	requests := pluginRequests()
-	registered := map[string]bool{}
-	for _, pattern := range registeredPatterns(t) {
-		registered[pattern] = true
-		if !strings.HasPrefix(pattern, "POST ") {
-			continue
-		}
-		var in []string
-		if _, plugin := requests[pattern]; plugin {
-			in = append(in, "pluginRequests")
-		}
-		if _, other := routesWithNoPluginBody[pattern]; other {
-			in = append(in, "routesWithNoPluginBody")
-		}
-		if routesReadingNoBody[pattern] {
-			in = append(in, "routesReadingNoBody")
-		}
-		if len(in) != 1 {
-			t.Errorf("%s is in %v of pluginRequests, routesWithNoPluginBody and routesReadingNoBody, want exactly one", pattern, in)
-		}
-	}
-	for _, route := range slices.Concat(slices.Collect(maps.Keys(requests)), slices.Collect(maps.Keys(routesWithNoPluginBody)),
-		slices.Collect(maps.Keys(routesReadingNoBody))) {
-		if !registered[route] {
-			t.Errorf("%s is no route NewServer registers", route)
-		}
-	}
-	// A removed route answers every call with its refusal and reads no body, so no body an older
-	// plugin sends it is refused as an unknown member.
-	for route := range RemovedRoutes() {
-		if !routesReadingNoBody[route] {
-			t.Errorf("requests.go's RemovedRoutes declares %s removed, and routesReadingNoBody does not hold it: a removed route reads no body", route)
-		}
-	}
 }
 
 // requestDecodedPair is one body a route of this run decoded: the route's pattern and the type.

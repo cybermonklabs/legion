@@ -1,0 +1,63 @@
+{
+  "get": {
+    "description": "The caller's own agree marks, newest mark first: each row names the marked answer by its ask and answer_event_id, with the answer's at, when the mark's maker marked it, whether it is still the ask's current answer, change, the first answer the ask took after it (its answer_event_id, at and the actor that gave it), absent while it took none, and through_token, the agent that made the mark, a personal token or a signed-in session (its session, and token_name for a personal token), absent on a mark made in the browser: only a mark without through_token is the person's own agreement. ask narrows the list to one comma list of at most 200 ask ids; pages with limit (1-200, default 50) and offset; {rows, total, limit, offset}. This route keeps no history and answers the present only. It refuses as_of with 400 AS_OF_NOT_SERVED, and a read-only token that carries a cut with 403 AS_OF_TOKEN_NOT_SERVED.",
+    "operationId": "getApiV1MeAgreements",
+    "parameters": [
+      {
+        "name": "ask",
+        "in": "query",
+        "schema": {
+          "type": "string"
+        }
+      },
+      {
+        "name": "limit",
+        "in": "query",
+        "schema": {
+          "type": "integer"
+        }
+      },
+      {
+        "name": "offset",
+        "in": "query",
+        "schema": {
+          "type": "integer"
+        }
+      },
+      {
+        "name": "session",
+        "in": "query",
+        "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+        "schema": {
+          "type": "string"
+        }
+      }
+    ],
+    "responses": {
+      "default": {
+        "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorBody"
+            }
+          }
+        }
+      },
+      "200": {
+        "description": "OK",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/MyAgreementsResponse"
+            }
+          }
+        }
+      }
+    },
+    "x-auth": "any",
+    "x-oauth-scopes": [
+      "person"
+    ]
+  }
+}

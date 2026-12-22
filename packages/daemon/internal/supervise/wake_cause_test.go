@@ -169,6 +169,7 @@ func (h *harness) wantJoinLine(m *Machine, queue string, turnsAhead, passes, mes
 // line's cause named by the Go type of its event (fmt's %T) fails on the pause's stop, which then
 // names supervise.RequestSuspend rather than request_suspend.
 func TestAPacedWakeLogsEachCauseOfItsWait(t *testing.T) {
+	t.Parallel()
 	const (
 		pausedToken  claim.Token = "legion-LEGION-209-paused"
 		refusedToken claim.Token = "legion-LEGION-209-refused"
@@ -226,7 +227,7 @@ func TestAPacedWakeLogsEachCauseOfItsWait(t *testing.T) {
 	otherJoin := h.wantJoinLine(other, "other", 0, 0, 0, 1)
 	messageWake := func(token claim.Token) *Machine {
 		m := h.machineFor(wakeClaim(token, StateSuspended))
-		h.mustPostTo(m, MessageMarked{Claim: token, At: h.clock.Now()})
+		h.markMessage(m, h.clock.Now())
 		h.mustPostTo(m, RequestRuleResume{Claim: token, Reason: "an Envoy message waits for its role"})
 		return m
 	}
@@ -370,6 +371,7 @@ func aLaunchLetOutBeforeItsBindLogsItsJoin(t *testing.T, held bool) {
 // alone: the operator's launch then names no laterThanDue, and the late decision
 // names 0 and no turnLate.
 func TestAWakeRanLineReadsWhenItsWorkStarted(t *testing.T) {
+	t.Parallel()
 	const (
 		pulledToken  claim.Token = "legion-LEGION-209-pulled"
 		lateToken    claim.Token = "legion-LEGION-209-late"
@@ -451,6 +453,7 @@ func TestAWakeRanLineReadsWhenItsWorkStarted(t *testing.T) {
 // writes none for the first. A cause named by the Go type of the event in flight (fmt's %T) names
 // supervise.Timer for the pause's stop, and <nil> for the two drops outside Handle.
 func TestEveryLoggedJoinThatNeverRunsWritesOneDropLine(t *testing.T) {
+	t.Parallel()
 	const (
 		heldToken     claim.Token = "legion-LEGION-209-held-at-its-turn"
 		refusedToken  claim.Token = "legion-LEGION-209-park-refused"
@@ -536,7 +539,7 @@ func TestEveryLoggedJoinThatNeverRunsWritesOneDropLine(t *testing.T) {
 	refusingOutside := &refusingStore{memStore: h.store, err: checkRefusal()}
 	refusingOutside.refuseWhere(func(method string, c Claim) bool { return method == "PutClaim" })
 	outside.deps.Store = refusingOutside
-	if err := outside.EntryGiven(h.ctx, 1); err == nil {
+	if err := outside.EntryGiven(h.ctx, "", 1); err == nil {
 		t.Fatal("the entry whose claim write the store refused answered nil, want the refusal")
 	}
 	if calls := refusingOutside.since(0); !slices.Contains(calls, "PutClaim"+refusedCall) {
@@ -566,6 +569,7 @@ func TestEveryLoggedJoinThatNeverRunsWritesOneDropLine(t *testing.T) {
 //
 // A drop line here would be a false one: each of these launches ran.
 func TestAWakeTakenUpAgainAtItsPlaceWritesNoDropLine(t *testing.T) {
+	t.Parallel()
 	const (
 		forgotToken claim.Token = "legion-LEGION-209-forgot"
 		heldToken   claim.Token = "legion-LEGION-209-held-then-let-out"
@@ -626,6 +630,7 @@ func TestAWakeTakenUpAgainAtItsPlaceWritesNoDropLine(t *testing.T) {
 // names the report's own join's due time, later than the boot's place's, beside the boot's place's
 // counts.
 func TestARelaunchMovedToAnEarlierPlaceLogsThatPlacesWait(t *testing.T) {
+	t.Parallel()
 	h := pacedHarness(t, wakeRate)
 	h.reach(StateReady)
 	queueAhead(h, 1)

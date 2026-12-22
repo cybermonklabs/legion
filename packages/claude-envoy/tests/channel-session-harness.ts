@@ -17,7 +17,12 @@ import {
   type TemporaryDirectoryMaker,
   temporaryDirectories,
 } from "@legion/test-fixtures/temporary-directories"
+<<<<<<< a91fd6e5a7acee5d22580fa28f24e6e1b84ef092
 import { errors } from "@nats-io/nats-core"
+||||||| 2c843cd0ac79b744dff6d68f94af34223fb7e93f
+=======
+import { until } from "@legion/test-fixtures/wait"
+>>>>>>> 46ca9037265a3fb1cbaba03c7eb8cc18a52c332f
 import type {
   ChannelBrokerMessage,
   ChannelConnection,
@@ -410,36 +415,23 @@ export function settled(): Promise<void> {
 }
 
 /**
- * Polls `condition` every 5 ms until it holds; fails after `deadlineMs` (5 s by default) naming
- * `what`, followed by what `state` reports at that moment (an `observedClient`'s `describe`, the
- * test's own fakes). Real time on purpose: the awaited conditions are filesystem writes the
- * server's own heartbeat performs, which no fake clock can advance. The
- * deadline is read from the monotonic clock, which `setSystemTime` leaves alone.
- *
- * The package's `test` script gives each test 150 s (`--timeout=150000`), above the longest chain of
- * waits one test makes: a wait that succeeds can take up to its 5 s, so a stuck wait names its step
- * only once every wait before it has had its time. The longest is eleven, counting the waits of
- * `boot` and `reconnect` (envoy-channel-replay.test.ts, "a stored frame the channel never takes is
- * named in one notice…"): 11 × 5 s, and 5 s more covers startup and shutdown. A test that chains
- * more, or gives a wait a longer deadline (a whole server process, which a loaded machine starts
- * slowly), must still end before the command's wait deadline, the guard less 7.5 s: 142.5 s. The
- * guard is the claude-envoy job's room for one hang (the package's `"//"` note), so it is not
- * raised: a test that needs more takes a guard of its own (`useRowGuard`, docs/testing.md) only
- * where that guard also fits that room, and otherwise it runs where a room has space for it. Under
- * bun's default of 5 s its own timeout fired first, and a stuck wait never said which step it was.
+ * Waits until `condition` holds, through `@legion/test-fixtures/wait`'s `until`, which takes no
+ * duration: the wait ends at the fact or at its row's deadline, the command's guard (or the row's
+ * own, `useRowGuard`) less the shared margin, and then fails naming `what`, followed by what
+ * `state` reports at that moment (an `observedClient`'s `describe`, the test's own fakes).
  */
 export async function waitFor(
   condition: () => Promise<boolean>,
   what: string,
   state?: () => string,
-  deadlineMs = 5_000,
 ): Promise<void> {
-  const deadline = performance.now() + deadlineMs
-  while (!(await condition())) {
-    if (performance.now() > deadline) {
-      throw new Error(`timed out waiting for ${what}${state === undefined ? "" : ` (${state()})`}`)
-    }
-    await Bun.sleep(5)
+  try {
+    await until(what, condition)
+  } catch (error) {
+    if (state === undefined) throw error
+    throw new Error(`${error instanceof Error ? error.message : String(error)} (${state()})`, {
+      cause: error,
+    })
   }
 }
 

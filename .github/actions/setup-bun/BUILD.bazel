@@ -1,6 +1,15 @@
-# Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
+load("//bazel/go:defs.bzl", "all_files")  # keep
+
+# This package's all_files, context_files and go_files, and its aggregates (bazel/go/defs.bzl).
+all_files()
+
+# This package's files but this BUILD file, for targets that key on what the action runs
+# (//:dispatch_browser_runtime_inputs): a change to this file alone changes no such key.
 filegroup(
-    name = "all_files",
-    srcs = glob(["**"]),
+    name = "non_build_files",
+    srcs = glob(
+        ["**"],
+        exclude = ["BUILD.bazel"],
+    ),
     visibility = ["//visibility:public"],
 )

@@ -21,8 +21,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// idleRigListener is the real Envoy listener of packages/envoy/cmd/listener, built once per test
-// process (testbuild.EnvoyBinary) and run as its own process for the rig: the one component that
+// idleRigListener is the real Envoy listener of packages/envoy/cmd/listener, supplied by
+// testbuild.EnvoyBinary and run as its own process for the rig: the one component that
 // sees a message published to a role topic no live session holds and a message sent to the agent
 // subject of a session that is gone, and reports both to the daemon on notifications.legion.wake.
 //
@@ -36,7 +36,8 @@ import (
 type idleRigListener struct {
 	t   *testing.T
 	url string
-	// ctx bounds every request the rig makes of the listener (idleRigRequestContext).
+	// ctx bounds every request the rig makes of the listener (replyContext, cancelled when the
+	// test ends).
 	ctx context.Context
 	// socket is the test's descriptor of the listening socket on port, which each start inherits
 	// as ENVOY_LISTEN_FD.
@@ -56,27 +57,6 @@ type idleRigListener struct {
 // wait (idleRigStopDelay), so the listener's report of its stored copy comes during the release,
 // as the send route's report does.
 const idleRigAgentWait = 10 * time.Second
-
-// idleRigRequestSpare is how long before the test binary's deadline the rig's requests to the
-// listener and to the daemon's API end: half of testwait's margin. Every wait of the rig gives up
-// at that margin, 30 s before the deadline, and asks its question once more as it does, so a
-// question that is a request must still be answered then: a request that ended with the waits
-// would fail its parent test as a request error from inside the wait, and the wait's own failure,
-// which names what it waited for, would never be written. Ending 15 s before the deadline still
-// leaves the failure and the cleanups time to run before Go's alarm.
-const idleRigRequestSpare = 15 * time.Second
-
-// idleRigRequestContext is the context of the rig's requests to the listener and to the daemon's
-// API: cancelled when t ends, and ending idleRigRequestSpare before the test binary's deadline,
-// after every wait of the rig has given up. Under -timeout 0 it has no deadline.
-func idleRigRequestContext(t *testing.T) context.Context {
-	ctx, cancel := context.WithCancel(context.Background())
-	if deadline, bounded := t.Deadline(); bounded {
-		ctx, cancel = context.WithDeadline(context.Background(), deadline.Add(-idleRigRequestSpare))
-	}
-	t.Cleanup(cancel)
-	return ctx
-}
 
 // startIdleRigListener runs a listener of machine id against natsURL until t ends, and returns it
 // once /healthz answers healthy. env is each NAME=VALUE the listener is started with beside the
@@ -145,10 +125,13 @@ func startIdleRigListenerOn(t *testing.T, natsURL, machine string, socket *os.Fi
 		defer close(done)
 		_ = cmd.Wait()
 	}()
-	// Every request the rig makes of the listener carries idleRigRequestContext and no timeout of
-	// the rig's own, so a listener a loaded machine answers late is answered, and a wait that asks
-	// the listener as it gives up still has its answer.
-	l := &idleRigListener{t: t, url: "http://127.0.0.1:" + fmt.Sprint(port), ctx: idleRigRequestContext(t), socket: socket, logs: logs, cmd: cmd, port: port}
+	// Every request the rig makes of the listener carries replyContext's context and no timeout of
+	// the rig's own, so a listener a loaded machine answers late is answered, and a poll that asks
+	// the listener as it gives up, no later than 30 s before the test binary's deadline, still has
+	// its answer.
+	replies, cancelReplies := replyContext(t)
+	t.Cleanup(cancelReplies)
+	l := &idleRigListener{t: t, url: "http://127.0.0.1:" + fmt.Sprint(port), ctx: replies, socket: socket, logs: logs, cmd: cmd, port: port}
 	// The stop kills the process (exec's default Cancel, SIGKILL) and returns only once it has
 	// ended, so its NATS clients are gone before the test's server checks that it holds none
 	// (testnats' leak check). It waited a fixed 15 s before, and on a loaded machine (load5 1,100
@@ -243,13 +226,30 @@ func idleRigProcessState(pid int) string {
 // 202 kept or 404, and either answer says what the listener found of the role's holder.
 func (l *idleRigListener) publish(body map[string]any) (int, string) {
 	l.t.Helper()
-	return l.call("/v1/messages/publish", body)
+	return l.stored("/v1/messages/publish", body)
 }
 
 // send sends one message to a session's agent subject, as a sender's envoy_send does.
 func (l *idleRigListener) send(body map[string]any) (int, string) {
 	l.t.Helper()
-	return l.call("/v1/messages/send", body)
+	return l.stored("/v1/messages/send", body)
+}
+
+// stored makes a send or publish of the listener, and makes it again under the same body while
+// the listener answers 503 maybe_stored, until the end of testwait.Remaining: the stream did not
+// acknowledge the publish in time, so it may hold the message. The daemon sends such a message
+// again too (its publisher reads that answer as one to retry, notify.HTTPPublisher), and the stream
+// drops the repeat of a copy it stored as a duplicate of its idempotency key. Every other answer is
+// the caller's to read, and so is a maybe_stored one still standing at that end.
+func (l *idleRigListener) stored(path string, body map[string]any) (int, string) {
+	l.t.Helper()
+	var status int
+	var answer string
+	testwait.Holds(testwait.Remaining(l.t), testwait.Poll, func() bool {
+		status, answer = l.call(path, body)
+		return status != http.StatusServiceUnavailable || !strings.Contains(answer, `"code":"maybe_stored"`)
+	})
+	return status, answer
 }
 
 // freeClaims removes a session's interest record and frees every role claim the session holds,

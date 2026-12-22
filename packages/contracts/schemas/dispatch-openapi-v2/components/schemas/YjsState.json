@@ -1,0 +1,24 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "live": {
+      "format": "base64",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "stored": {
+      "format": "base64",
+      "type": [
+        "null",
+        "string"
+      ]
+    }
+  },
+  "required": [
+    "live",
+    "stored"
+  ],
+  "type": "object"
+}

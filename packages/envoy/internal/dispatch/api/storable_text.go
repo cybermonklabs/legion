@@ -7,10 +7,10 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/text/nuljson"
 )
@@ -28,7 +28,8 @@ import (
 // nulAsReplacement).
 
 // unstorableText refuses value when it holds U+0000 or a byte that is not UTF-8, naming field and
-// where the first such character stands, counted from 1 in UTF-16 units as the caps count (len16).
+// where the first such character stands, counted from 1 in UTF-16 units as the caps count
+// (text.Units16).
 func unstorableText(field, value string) *apiError {
 	if text.Storable(value) {
 		return nil
@@ -38,10 +39,10 @@ func unstorableText(field, value string) *apiError {
 		switch {
 		case char == 0:
 			return errorf(apicode.NULCharacter,
-				"%s holds a NUL character (U+0000) at character %d, which Dispatch cannot store", field, itemblocks.Units16(value[:at])+1)
+				"%s holds a NUL character (U+0000) at character %d, which Dispatch cannot store", field, text.Units16(value[:at])+1)
 		case char == utf8.RuneError && width == 1:
 			return errorf(apicode.InvalidUTF8,
-				"%s holds a byte that is not UTF-8 (0x%02X) at character %d, which Dispatch cannot store", field, value[at], itemblocks.Units16(value[:at])+1)
+				"%s holds a byte that is not UTF-8 (0x%02X) at character %d, which Dispatch cannot store", field, value[at], text.Units16(value[:at])+1)
 		}
 		at += width
 	}
@@ -76,15 +77,32 @@ func unstorableForm(values map[string][]string) *apiError {
 // patternWildcard is a ServeMux pattern's {name} or {name...}.
 var patternWildcard = regexp.MustCompile(`\{([^}.$]+)(?:\.\.\.)?\}`)
 
+// wildcardsByPattern holds wildcardNames's answer for each pattern it has read. Every server of a
+// process mounts the same patterns, and patternWildcard's match allocates its backtracking state
+// on every call, so a match for each route of each server would be nearly half of what building a
+// server allocates.
+var wildcardsByPattern sync.Map
+
+// wildcardNames names the path parameters of a ServeMux pattern, in order: patternWildcard's
+// names. Every caller of one pattern shares the slice it answers, so no caller writes to it.
+func wildcardNames(pattern string) []string {
+	if wildcards, read := wildcardsByPattern.Load(pattern); read {
+		return wildcards.([]string)
+	}
+	var wildcards []string
+	for _, match := range patternWildcard.FindAllStringSubmatch(pattern, -1) {
+		wildcards = append(wildcards, match[1])
+	}
+	stored, _ := wildcardsByPattern.LoadOrStore(pattern, wildcards)
+	return stored.([]string)
+}
+
 // refuseUnstorableParameters serves handler only when none of the request's path or query
 // parameters holds text unstorableText refuses: a parameter reaches a query as text, where
 // PostgreSQL refuses it on a read as on a write. pattern is the route's ServeMux pattern, whose
 // wildcards name the path parameters.
 func (s *server) refuseUnstorableParameters(pattern string, handler http.HandlerFunc) http.HandlerFunc {
-	var wildcards []string
-	for _, match := range patternWildcard.FindAllStringSubmatch(pattern, -1) {
-		wildcards = append(wildcards, match[1])
-	}
+	wildcards := wildcardNames(pattern)
 	return func(w http.ResponseWriter, r *http.Request) {
 		if refusal := unstorableParameter(r, wildcards); refusal != nil {
 			s.writeHandlerError(w, r, refusal)

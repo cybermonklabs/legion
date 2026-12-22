@@ -53,8 +53,9 @@ import { outage } from "./http-status";
  *  maker gave it, and may hold either alone: no mint gives either scope by default. A credential
  *  holding `approve` holds `person` too. Of the broker-issued tokens, only a Dispatch sign-in's
  *  holds `p0`, where its person approved it (`DISPATCH_SIGN_IN_SCOPES`). A Dispatch sign-in's holds
- *  `issue-create` where its person approved it too, and so does a project controller's own token
- *  whose account entry the broker's `BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS` marks. The
+ *  `issue-create` where its person approved it too, and so does the token of the pod the broker's
+ *  `BROKER_EXCHANGE_ISSUE_CREATE_PODS` names for its account, such as a project's controller pod,
+ *  when that pod proves its registered key and does not ask for `read`. The
  *  consent page starts `p0` unticked. A confirmed box sign-in's token holds `approve` but creates and
  *  approves no credential. The approve-only token calls the approve list's routes and
  *  caller-introspection routes. The broker's proxy spends it and never gives it to the box.
@@ -321,8 +322,8 @@ export const INBOX_DISMISSED_PAGE = 200;
 
 /** The two kinds of thread row the Inbox holds, as `GET /api/v1/me/replies`'s `?kind=` and the
  *  Mark all read body both name them: a Reply row, a thread the reader wrote in where
- *  somebody else has written since, and an Agent row, a one-off message they sent a session
- *  that it answered. */
+ *  somebody else has written since, and an Agent row, a direct message they sent a session
+ *  that it answered. A `/` or `!` command taken as a turn is not an Agent row. */
 export const INBOX_THREAD_KINDS = ["reply", "agent"] as const;
 
 /** The types the Inbox draws a thread row as, which `POST /api/v1/me/inbox/read-by-type` and
@@ -427,10 +428,13 @@ export const REFERENCE_TARGETS_MAX = 256;
  * `IDEMPOTENCY_LEASE_MS`) is `409 IDEMPOTENCY_KEY_IN_FLIGHT` with `Retry-After: 1`, which a client
  * asks again after. A 5xx, 401, 408 or 429 is not stored, so the next attempt runs the request
  * again - unless the first attempt's write committed before its answer was lost, which a repeat
- * is answered `409 IDEMPOTENCY_KEY_COMMITTED` for, or the first attempt was a `POST
- * /api/v1/definitions` that had called its model, whose 5xx is stored, so a repeat is answered it,
- * or the definition it committed, and the model is not called again. Keys belong to the signed-in
- * login that sent them and are kept `IDEMPOTENCY_KEY_TTL_MS`.
+ * is answered `409 IDEMPOTENCY_KEY_COMMITTED` for. A `POST /api/v1/definitions` that has called
+ * its model keeps its 5xx answer, so a repeat receives that answer or the definition it committed,
+ * without another model call. `503 CHECK_STATES_UNSETTLED` is also stored: a `test` handoff's
+ * verdict that its wait ran out, from a release whose `test` handoff waits for its issue's check
+ * states. A repeat under that key receives the refusal again and never writes the handoff after a
+ * later settle.
+ * Keys belong to the signed-in login that sent them and are kept `IDEMPOTENCY_KEY_TTL_MS`.
  * Five routes answer a repeat from the record they made rather than the stored body: `POST
  * /api/v1/agents/{session_id}/messages`, `POST /api/v1/broadcasts`, `POST
  * /api/v1/issues/{key}/messages`, `POST /api/v1/issues/{key}/comments` and `POST
@@ -494,16 +498,30 @@ export const DISPATCH_LOGIN_HEADER = "Dispatch-Login";
 export const DISPATCH_LOGIN_CHANGED = "LOGIN_CHANGED";
 
 /**
+ * The code of the `503` a `test` handoff (`POST /api/v1/issues/{key}/handoffs/test`, and `POST
+ * /api/v2/issues/{key}/handoffs` with phase `test`) answers, in a release whose `test` handoff
+ * waits for its issue's check states, when the check states its issue's results changed are not
+ * all published within its wait (30 s): nothing is recorded. It is a verdict, not an outage:
+ * Dispatch stores it under the request's `IDEMPOTENCY_KEY_HEADER`, so a repeat under that key is
+ * answered it again (with `IDEMPOTENCY_REPLAYED_HEADER`) and never writes the handoff once the
+ * states settle later. The caller writes the handoff again under a new key. Generated into Go as
+ * `contracts.CheckStatesUnsettled`, which the server's keyed layer stores.
+ */
+export const CHECK_STATES_UNSETTLED = "CHECK_STATES_UNSETTLED";
+
+/**
  * Whether an attempt Dispatch answered with `status` (and `code`, its error body's) ended without
  * Dispatch's verdict on the key, so a client asks again under the same key: an outage (`outage`: a
  * 5xx, a 408 or a 429, which Dispatch does not store, `IDEMPOTENCY_KEY_HEADER`), or
  * `409 IDEMPOTENCY_KEY_IN_FLIGHT` (the first request under the key is still running), which is
- * Dispatch's keyed-write layer rather than an outage. Any other answer is Dispatch's verdict, and
- * the same key would be answered with it again. The page and the `dispatch` command both retry by
- * this one rule, but for the one 5xx Dispatch stores, a Define's after its model call, which the
- * page reads as Dispatch's refusal before it asks this rule.
+ * Dispatch's keyed-write layer rather than an outage. `503 CHECK_STATES_UNSETTLED` is a stored
+ * verdict, so this rule does not retry it. Any other answer outside those outage statuses is
+ * Dispatch's verdict, and the same key would be answered with it again. The page and the
+ * `dispatch` command both retry by this rule. The page first classifies a Define's stored 5xx
+ * after its model call as Dispatch's refusal, before consulting this rule.
  */
 export function retriesUnderKey(status: number, code: string | undefined): boolean {
+  if (status === 503 && code === CHECK_STATES_UNSETTLED) return false;
   return outage(status) || (status === 409 && code === IDEMPOTENCY_KEY_IN_FLIGHT);
 }
 
@@ -540,9 +558,12 @@ export const IDEMPOTENCY_KEY_TTL_MS = 24 * 60 * 60 * 1000;
  * (`agent.<session>.<key>`), the envelope's `dedupe_key`. A Retry of a send that already landed -
  * in the same mode, or in any mode at all for a mention - therefore repeats that frame's dedupe
  * key, and only that: the listener mints a new
- * `event_id` for every send. Two things recognise the repeat inside this window, both only for a
- * key that names its event (`dedupeKeyNamesItsEvent` in `envelope.ts`, which every Dispatch key
- * does), and a recipient is protected by whichever of them sits between it and the bus:
+ * `event_id` for every send. Two things recognise the repeat inside this window. The notification
+ * stream recognises a repeat of every send or publish that names its `idempotency_key` on the
+ * listener's routes, whatever the key's form, and of every key that names its event
+ * (`dedupeKeyNamesItsEvent` in `envelope.ts`, which every Dispatch key does). Each host recognises
+ * only a key that names its event. A recipient is protected by whichever of them sits between it
+ * and the bus:
  *
  * - The notification stream stores such a frame under a MsgId of its dedupe key and topic, so it
  *   keeps one copy and answers the repeat as a duplicate, which the attempt records as
@@ -576,11 +597,12 @@ export const IDEMPOTENCY_KEY_TTL_MS = 24 * 60 * 60 * 1000;
  * one window when it was set, so a host reaches it only once traffic grows past that or a
  * producer floods a topic it follows.
  *
- * Past the window neither remembers the key, and a same-mode retry is a second delivery, so the
- * dashboard makes the promise only inside it, and names the restart
- * (`packages/dispatch/web/src/features/conversation/delivery.ts`). `scripts/gen-go.ts` emits this
- * as `contracts.DeliveryDuplicateWindow`, which `bus/stream.go` uses for both the stream's
- * duplicate window and its retention.
+ * Past the window neither remembers the key, and a same-mode retry is a second delivery. A repeat
+ * under a key of the caller's own form is recognised by the stream alone, so after this window it
+ * is stored and delivered again. The dashboard makes the promise only inside the window, and names
+ * the restart (`packages/dispatch/web/src/features/conversation/delivery.ts`).
+ * `scripts/gen-go.ts` emits this as `contracts.DeliveryDuplicateWindow`, which `bus/stream.go`
+ * uses for both the stream's duplicate window and its retention.
  *
  * It also bounds webhook redelivery dedupe: a GitHub or Slack envelope is stored under a MsgId
  * of its delivery id, and GitHub redelivers deliveries up to three days old, so a window shorter
@@ -695,6 +717,12 @@ export const SEARCH_OPERATORS = [
   SEARCH_OPERATOR_EXCLUDE,
 ] as const;
 
+/** The line a client shows beside the hits of a broadened answer (`query.broadened`): it names the
+ *  conditions the search dropped, not what each hit holds. The dashboard, `dispatch search` and
+ *  the `dispatch_search` tool's description word it once, here. */
+export const SEARCH_BROADENED_NOTICE =
+  "No item met the phrase, -word or OR as written, so those conditions were dropped.";
+
 /** The members `GET /api/v1/search` carried before `GET /api/v1/search/results` was added.
  *  `session` is among them because `openapi.go` declares it on every operation of every build
  *  and `actingPerson` reads it on every route, so a request carrying it is one an older build
@@ -735,10 +763,14 @@ export const AUTH_NO_IDENTITY = "NO_IDENTITY";
  * the secrets broker minted from a read entry or narrowed when its trade asked for `read`,
  * and a personal token minted with `read`.
  * Dispatch admits such a token on the GET routes it classes as reads and on caller-introspection
- * routes. It refuses the token on every other route and on `GET /ws/live`, before the handler
- * runs and before the idempotency key is read. The refused request claims no key and writes
- * only the record of the token's use: a broker token's spent DPoP proof or a personal token's
- * last use. No sign-in or other scope makes the refused request possible for that token.
+ * routes. It refuses the token on every other route, on `GET /ws/live` and on
+ * `GET /ws/doc/{room}`, before the handler runs and before the idempotency key is read. The
+ * refused request claims no key and writes only the record of the token's use: a broker token's
+ * spent DPoP proof or a personal token's last use. No sign-in or other scope makes the refused
+ * request possible for that token. The document socket reads no personal token, so there this
+ * code refuses only a read-only token the secrets broker issued, and a read-only personal token
+ * with no sign-in beside it gets `401 DOC_SOCKET_CREDENTIAL_REFUSED`, as every personal token
+ * does there.
  */
 export const DISPATCH_READ_ONLY_TOKEN = "READ_ONLY_TOKEN";
 
@@ -753,15 +785,25 @@ export const DISPATCH_READ_ONLY_TOKEN = "READ_ONLY_TOKEN";
 export const DISPATCH_APPROVE_ONLY_TOKEN = "APPROVE_ONLY_TOKEN";
 
 /**
+ * The code of a `403` when a delegated session token requests an operation, body or project
+ * outside its delegation policy. Dispatch permits session reads, text-only answer-loop writes
+ * in the token's project and authorized projectless delivery replies. The listener permits
+ * only a direct send from the subject session. Refused requests run no handler effect and
+ * claim or replay no idempotency key.
+ */
+export const DISPATCH_DELEGATION_ONLY_TOKEN = "DELEGATION_ONLY_TOKEN";
+
+/**
  * The code of the `403` for a request by a read-only token that carries a cut (the broker's
- * `as_of`: the past time the token reads at) to `GET /ws/live` or to a read that holds no past
- * answer, except `GET /api/v1/whoami`, `GET /api/v2/me` and the caller-introspection routes.
- * A route that answers `as_of` answers such a token as of its cut, whatever `as_of` the request
- * sends. `GET /api/v1/whoami` and `GET /api/v2/me` name the cut; caller-introspection routes,
- * currently `GET /api/v2/openapi`, answer with no cut. No `/api/v2` route answers `as_of`.
- * Dispatch refuses the request before the handler runs and names the cut rather than answering
- * with the present. Outside the read class and the caller-introspection routes, it refuses
- * the same token with `DISPATCH_READ_ONLY_TOKEN`, except on `GET /ws/live` as above.
+ * `as_of`: the past time the token reads at) to `GET /ws/live`, to `GET /ws/doc/{room}` or to a
+ * read that holds no past answer, except `GET /api/v1/whoami`, `GET /api/v2/me` and the
+ * caller-introspection routes. A route that answers `as_of` answers such a token as of its cut,
+ * whatever `as_of` the request sends. `GET /api/v1/whoami` and `GET /api/v2/me` name the cut;
+ * caller-introspection routes, currently `GET /api/v2/openapi`, answer with no cut. No `/api/v2`
+ * route answers `as_of`. Dispatch refuses the request before the handler runs and names the cut
+ * rather than answering with the present. Outside the read class and the caller-introspection
+ * routes, it refuses the same token with `DISPATCH_READ_ONLY_TOKEN`, except on `GET /ws/live` and
+ * `GET /ws/doc/{room}` as above.
  */
 export const DISPATCH_AS_OF_TOKEN_NOT_SERVED = "AS_OF_TOKEN_NOT_SERVED";
 
@@ -803,12 +845,13 @@ export const DOCUMENT_NEWER_CONTENT_CLOSE_REASON = "DOC_NEWER_CONTENT";
  * admission held against has joined or rolled away, so that page may no longer write
  * (`RunSchemaAdmission`). The close carries this code and
  * `DOCUMENT_ADMISSION_REVOKED_CLOSE_REASON`; what that close waits for, and what a peer too slow
- * to take it reads instead, are in `packages/envoy/cmd/dispatch/README.md`, "Two builds at once",
- * which is the one statement of that rule. The pinned `@hocuspocus/provider` (2.15) stops
- * reconnecting only on 4401, 4403 and 1009 (`HocuspocusProviderWebsocket.ts` `onClose`), so the
- * page reconnects on this code, presents its numbers again and is admitted again: read-only,
- * unless a live process admits it. 412 is HTTP's "Precondition Failed", which the admission the
- * fleet withdrew is. The socket closes with it too once the Identity-Aware Proxy assertion its
+ * to take it reads instead, are in `docs/site/src/content/docs/dispatch/server/processes.md`,
+ * "Stored documents: the document socket, and ygo's encoding" under "Two builds at once".
+ * The pinned `@hocuspocus/provider` (2.15) stops reconnecting only on 4401, 4403 and 1009
+ * (`HocuspocusProviderWebsocket.ts` `onClose`), so the page reconnects on this code, presents
+ * its numbers again and is admitted again: read-only, unless a live process admits it.
+ * 412 is HTTP's "Precondition Failed", which the admission the fleet withdrew is.
+ * The socket closes with it too once the Identity-Aware Proxy assertion its
  * upgrade carried expires (`DISPATCH_IDENTITY=iap`): the reconnect carries a fresh assertion, which
  * is judged again. Generated into Go as `contracts.DocumentAdmissionRevokedCloseCode`.
  */
@@ -828,10 +871,11 @@ export const DOCUMENT_ADMISSION_REVOKED_CLOSE_REASON = "DOC_ADMISSION_REVOKED";
 export const ID_AMBIGUOUS = "ID_AMBIGUOUS";
 
 /** The close code Dispatch ends a live socket with once the socket reaches its age, a random point
- *  in [LIVE_SOCKET_MIN_AGE_MS, LIVE_SOCKET_MAX_AGE_MS), or once the Identity-Aware Proxy assertion
- *  its upgrade carried expires (`DISPATCH_IDENTITY=iap`). It is in the private 4000-4999 range,
- *  apart from the 4000 a page closes a silent socket with: the page reopens at once and resumes
- *  every subscription, showing no pill and refreshing nothing. */
+ *  in [LIVE_SOCKET_MIN_AGE_MS, LIVE_SOCKET_MAX_AGE_MS), once the Identity-Aware Proxy assertion
+ *  its upgrade carried expires (`DISPATCH_IDENTITY=iap`), or once a broker-issued token's check
+ *  has no answer from the broker one check past the verifier's kept answer. It is in the private
+ *  4000-4999 range, apart from the 4000 a page closes a silent socket with: the page reopens at
+ *  once and resumes every subscription, showing no pill and refreshing nothing. */
 export const LIVE_SOCKET_MAX_AGE_CLOSE = 4001;
 
 /** How a verified service token's subject reads wherever an actor is shown.

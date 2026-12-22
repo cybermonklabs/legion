@@ -11,8 +11,10 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
@@ -67,8 +69,9 @@ func lastAdmissionMessage(t *testing.T, r *admissionStateRig) (stateMessage, any
 //
 // The deadline is real time a few seconds out, which the test waits for: the pass reads the
 // admission's own clock, and the deadline is what that clock must pass.
+//
+//nolint:paralleltest // it holds its first pass to end within 4 s of real time, before the linger's deadline, and the change to commit within 5 s after it, bounds the load of tests running beside it could push it past.
 func TestTheAdmissionBlockALingerDeadlineChangesIsPublishedAtTheDeadline(t *testing.T) {
-	// Not parallel: it holds its first pass to end within 4 s of real time, before the linger's deadline, and the change to commit within 5 s after it, bounds the load of tests running beside it could push it past.
 	const root, child = "LEGION-100", "LEGION-101"
 	r := newAdmissionStateRig(t)
 	w := &workflowRuntime{pool: r.pool, handlers: r.handlers, dispatchProject: "LEGION", bootID: "linger-wake-test",
@@ -76,7 +79,7 @@ func TestTheAdmissionBlockALingerDeadlineChangesIsPublishedAtTheDeadline(t *test
 	r.admission.UseLingerWake(w.lingerWake.arm)
 	running, stop := context.WithCancel(context.Background())
 	stopped := make(chan struct{})
-	go func() { w.wakeAtLingerDeadlines(store.ForConcurrentWorker(running)); close(stopped) }()
+	go func() { w.wakeAtLingerDeadlines(pg.Worker(running, pg.ClassSupervise)); close(stopped) }()
 	t.Cleanup(func() { stop(); <-stopped })
 
 	// A tree a person parked while it ran: its root left the workflow at backlog, its linger armed
@@ -84,8 +87,11 @@ func TestTheAdmissionBlockALingerDeadlineChangesIsPublishedAtTheDeadline(t *test
 	until := time.Now().Add(4 * time.Second).UTC().Truncate(time.Microsecond)
 	r.seed(t, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
 		parked := r.root(root, "A", "backlog")
-		parked.Phase, parked.LingerUntil = phase.Done, &until
-		if err := records.PutIssue(ctx, tx, parked); err != nil {
+		parked.LingerUntil = &until
+		if _, err := seedIssueAt(ctx, tx, records, parked, phase.Done); err != nil {
+			return err
+		}
+		if err := testpg.TakeExclusive(ctx, tx); err != nil {
 			return err
 		}
 		if _, err := records.OpenTreeLifecycle(ctx, tx, "legion", root, treelifecycle.AuthorityWorkflow); err != nil {
@@ -94,7 +100,7 @@ func TestTheAdmissionBlockALingerDeadlineChangesIsPublishedAtTheDeadline(t *test
 		member := r.root(child, "B", "todo")
 		parent := root
 		member.Tree, member.Parent = root, &parent
-		return records.PutIssue(ctx, tx, member)
+		return recordtest.WriteIssue(ctx, tx, records, member)
 	})
 	r.apply(t, "entry-sweep", "sweep", intake.EntrySweep{})
 	r.drain(t)

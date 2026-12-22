@@ -16,6 +16,7 @@ not json
 `
 
 func TestDescribeReadsTitleHeaderAndRoleClaim(t *testing.T) {
+	t.Parallel()
 	d := Describe([]byte(describedSession))
 	want := Description{
 		Title: "Legion tester · INFRA-204", TitleSource: "auto", ID: "0001", Timestamp: "2026-10-26T00:00:00.000Z", Cwd: "/work",
@@ -53,6 +54,7 @@ func TestDescribeReadsTitleHeaderAndRoleClaim(t *testing.T) {
 }
 
 func TestDescribeFileLimitsTheHeadRead(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "session.jsonl")
 	content := strings.Repeat("x", headBytes+1) + "\n" + `{"type":"session","id":"0001"}` + "\n"
 	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
@@ -69,6 +71,7 @@ func TestDescribeFileLimitsTheHeadRead(t *testing.T) {
 // The table's sessions list with the title column where Oh My Pi set one, and otherwise the title
 // slot of the content Import copied.
 func TestTitlesListsTheColumnOrTheContentsTitle(t *testing.T) {
+	t.Parallel()
 	conn := connect(t)
 	ctx := context.Background()
 	if titled, err := Titles(ctx, conn); err != nil || len(titled) != 0 {
@@ -96,6 +99,7 @@ func TestTitlesListsTheColumnOrTheContentsTitle(t *testing.T) {
 }
 
 func TestTitlesLimitsTheHeadToBytesAcrossParts(t *testing.T) {
+	t.Parallel()
 	conn := connect(t)
 	ctx := context.Background()
 	const path = "/s/long-head.jsonl"

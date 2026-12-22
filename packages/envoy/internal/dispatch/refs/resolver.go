@@ -243,12 +243,13 @@ func (r *Reader) scope() (string, error) {
 
 // Items is the whole id of each short id the text writes, resolved within the owner the reference
 // itself names and not across the whole kind, among the items the reader's writer may see
-// (resolveItem, which reads them as ResolvePrefix does, for the writer and as the zero Viewer: the
-// index writes the graph every authenticated caller reads, so it reads no direct message's first
-// line). An item the writer may not see is no candidate, so a prefix it alone carries names
-// nothing and one it shares with a visible item names that item, as ResolvePrefix answers the
-// writer. A prefix that names nothing, one two items or more carry, and one whose owner no Scope
-// holds are all left out of the answer, which leaves the mention as the text wrote it.
+// (resolveItem, which reads them as ResolvePrefix does, for the writer and as a Viewer that is no
+// person and no session and reads every project: the index writes the graph every authenticated
+// caller reads, so it reads no direct message's first line). An item the writer may not see is no
+// candidate, so a prefix it alone carries names nothing and one it shares with a visible item
+// names that item, as ResolvePrefix answers the writer. A prefix that names nothing, one two items
+// or more carry, and one whose owner no Scope holds are all left out of the answer, which leaves
+// the mention as the text wrote it.
 func (r *Reader) Items(prefixes []mentions.Prefix) (map[int]string, error) {
 	resolved := make(map[int]string, len(prefixes))
 	for index, prefix := range prefixes {
@@ -282,7 +283,7 @@ func (r *Reader) Items(prefixes []mentions.Prefix) (map[int]string, error) {
 // one error is a candidate reader's failure reaching the database, and no refusal that quotes the
 // prefix a body wrote is built on the way to the log (Reader.failed).
 func (r *Reader) resolveItem(key prefixKey) (string, error) {
-	found, err := readPrefixCandidates(r.ctx, r.q, r.writer, key.kind, key.scope, key.prefix, Viewer{})
+	found, err := readPrefixCandidates(r.ctx, r.q, r.writer, key.kind, key.scope, key.prefix, Viewer{Projects: *model.ServerViewer})
 	if err != nil {
 		return "", err
 	}

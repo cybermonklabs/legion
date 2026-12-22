@@ -6,6 +6,9 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -18,10 +21,12 @@ import (
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // fakeAnswerer is the model of these tests: it answers with the frames the test named, and, when
@@ -34,11 +39,17 @@ type fakeAnswerer struct {
 	// searches, when set, is what the run searches for before it emits anything; the hits and
 	// their bodies are kept for the test to read.
 	searches string
+	// again, with searches set, has the run search the same words once more after its first search,
+	// as a model's own search may; that search's hits are kept apart (againHits).
+	again bool
 
-	mu     sync.Mutex
-	asked  []string
-	hits   []going.Hit
-	bodies map[string]string
+	mu        sync.Mutex
+	asked     []string
+	hits      []going.Hit
+	againHits []going.Hit
+	bodies    map[string]going.Body
+	// searchBegan and searched are the wall clock as the run's search began and as it returned.
+	searchBegan, searched time.Time
 }
 
 func (f *fakeAnswerer) Run(ctx context.Context, request going.Request, emit func(going.Event) error) error {
@@ -46,7 +57,12 @@ func (f *fakeAnswerer) Run(ctx context.Context, request going.Request, emit func
 	f.asked = append(f.asked, request.Words)
 	f.mu.Unlock()
 	if f.searches != "" {
+		began := time.Now()
 		hits, err := request.Search(ctx, f.searches)
+		searched := time.Now()
+		f.mu.Lock()
+		f.searchBegan, f.searched = began, searched
+		f.mu.Unlock()
 		if err != nil {
 			return emit(going.Fault(contracts.GoingErrorAnswerFailed))
 		}
@@ -57,6 +73,15 @@ func (f *fakeAnswerer) Run(ctx context.Context, request going.Request, emit func
 		f.mu.Lock()
 		f.hits, f.bodies = hits, bodies
 		f.mu.Unlock()
+		if f.again {
+			hits, err := request.Search(ctx, f.searches)
+			if err != nil {
+				return emit(going.Fault(contracts.GoingErrorAnswerFailed))
+			}
+			f.mu.Lock()
+			f.againHits = hits
+			f.mu.Unlock()
+		}
 	}
 	for _, frame := range f.frames {
 		if err := emit(frame); err != nil {
@@ -67,7 +92,7 @@ func (f *fakeAnswerer) Run(ctx context.Context, request going.Request, emit func
 }
 
 // read answers what the run was asked, the hits it was given and their bodies.
-func (f *fakeAnswerer) read() ([]string, []going.Hit, map[string]string) {
+func (f *fakeAnswerer) read() ([]string, []going.Hit, map[string]going.Body) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.asked, f.hits, f.bodies
@@ -190,6 +215,180 @@ func seedGoingProject(t *testing.T, handler http.Handler, project string) (strin
 	}](t, issue).Key, title
 }
 
+// TestTheShortAnswersWindowStaysAt30SecondsUntilItsLimitsShip: a run of the short answer lasts its
+// whole window on s.detached, which shutdown waits for with no bound, and nothing limits how many
+// runs one person starts or how many streams poll them. A window past 30 s needs those limits
+// first: shutdown that ends each run in flight, one run for each person and 32 at once, and the
+// stream ending with the server's lifetime. The pull request that ships them raises the window and
+// changes this test.
+func TestTheShortAnswersWindowStaysAt30SecondsUntilItsLimitsShip(t *testing.T) {
+	t.Parallel()
+	if contracts.GoingRunWindow > 30*time.Second {
+		t.Fatalf("contracts.GoingRunWindow is %v: a window past 30 s ships with the limits it needs (shutdown ending runs in flight, one run for each person, 32 at once, streams that end with the server), and this build has none of them", contracts.GoingRunWindow)
+	}
+}
+
+// writeGoingFrozenSearch writes a frozen search file holding one question, words asked of
+// project, whose one read is answer, and loads it as the server loads it.
+func writeGoingFrozenSearch(t *testing.T, project, words string, answer displaymodel.SearchResponse) *GoingFrozenSearch {
+	t.Helper()
+	line, err := json.Marshal(map[string]any{
+		"project": project, "words": words,
+		"reads": []map[string]any{{"read_at": "2026-12-20T01:26:06Z", "answer": answer}},
+	})
+	if err != nil {
+		t.Fatalf("marshal the frozen search: %v", err)
+	}
+	path := filepath.Join(t.TempDir(), "frozen-search.jsonl")
+	if err := os.WriteFile(path, append(line, '\n'), 0o600); err != nil {
+		t.Fatalf("write the frozen search: %v", err)
+	}
+	frozen, err := LoadGoingFrozenSearch(path)
+	if err != nil {
+		t.Fatalf("load the frozen search: %v", err)
+	}
+	return frozen
+}
+
+// frozenGoingHits are three hits of production's search that the local store does not hold: an
+// issue, a document whose match is a block, and a comment.
+func frozenGoingHits() []displaymodel.SearchResult {
+	block := "b-4f1c2d"
+	return []displaymodel.SearchResult{
+		{Kind: "issue", ID: "GFZ-7", Owner: model.SearchOwner{Kind: "issue", Key: "GFZ-7", Title: "The heron count"},
+			Snippet: "the herons", Href: "/issues/GFZ-7?q=herons"},
+		{Kind: "document", ID: "5d2a8f0e-6f8b-4a4e-9a51-0c6b2b3c9d10", BlockID: &block,
+			Owner:   model.SearchOwner{Kind: "document", Key: "GFZ-2", Name: "spec.md"},
+			Snippet: "the herons return in March", Href: "/issues/GFZ-2/spec?q=herons#b-4f1c2d"},
+		{Kind: "comment", ID: "8b0c1e7a-3d9f-4c2b-b6a5-1e2f3a4b5c6d", Owner: model.SearchOwner{Kind: "issue", Key: "GFZ-3", Title: "Counting days"},
+			Snippet: "count them at dawn", Href: "/issues/GFZ-3#comment-8b0c1e7a-3d9f-4c2b-b6a5-1e2f3a4b5c6d"},
+	}
+}
+
+// TestTheFrozenSearchIsTheCardsSeed: on a test process given production's frozen answer to a
+// question (DISPATCH_TEST_GOING_FROZEN_SEARCH), the card's seeding search of that question is
+// exactly the frozen answer's hits, each with production's href and so its block, though the
+// local store holds an issue the local search would find for those words and none of the frozen
+// hits.
+func TestTheFrozenSearchIsTheCardsSeed(t *testing.T) {
+	t.Parallel()
+	const words = "when do the pelicans arrive?"
+	answerer := &fakeAnswerer{searches: words, frames: []going.Event{going.Text("Frozen."), going.End(1, 0)}}
+	frozen := writeGoingFrozenSearch(t, "GFZ", words, displaymodel.SearchResponse{Results: frozenGoingHits(), Total: 3, Limit: 20})
+	handler, database, deps, _ := newRegisteredTestServer(t, testServerOptions{answerer: answerer, clock: clocktest.Held(), goingFrozenSearch: frozen})
+	rig := goingRoutesRig{handler: handler, server: directServer(deps), database: database}
+	seedGoingProject(t, rig.handler, "GFZ")
+
+	response := rig.ask(t, "alice", map[string]any{"words": words, "project": "GFZ"})
+	if response.Code != http.StatusCreated {
+		t.Fatalf("ask: status=%d body=%s", response.Code, response.Body.String())
+	}
+	frames := rig.awaitTerminal(t, decodeBody[askedRun](t, response).ID)
+	_, hits, _ := answerer.read()
+	want := []going.Hit{
+		{Kind: "issue", ID: "GFZ-7", Title: "The heron count", Href: "/issues/GFZ-7?q=herons", Snippet: "the herons"},
+		{Kind: "document", ID: "5d2a8f0e-6f8b-4a4e-9a51-0c6b2b3c9d10", Title: "spec.md", Href: "/issues/GFZ-2/spec?q=herons#b-4f1c2d", Snippet: "the herons return in March", Block: "b-4f1c2d"},
+		{Kind: "comment", ID: "8b0c1e7a-3d9f-4c2b-b6a5-1e2f3a4b5c6d", Title: "Counting days", Href: "/issues/GFZ-3#comment-8b0c1e7a-3d9f-4c2b-b6a5-1e2f3a4b5c6d", Snippet: "count them at dawn"},
+	}
+	if !reflect.DeepEqual(hits, want) {
+		t.Fatalf("the run ended %v with the seed %+v, want the frozen answer's hits %+v", frames, hits, want)
+	}
+}
+
+// TestAFrozenSearchHoldsForItsTookMS: a frozen answer reaches the card no earlier than the
+// took_ms production's search took for it, so the card's first word still waits for production's
+// search. The server runs on the wall clock, so the hold is a real one.
+func TestAFrozenSearchHoldsForItsTookMS(t *testing.T) {
+	t.Parallel()
+	const words = "when do the pelicans arrive?"
+	answerer := &fakeAnswerer{searches: words, frames: []going.Event{going.Text("Frozen."), going.End(1, 0)}}
+	frozen := writeGoingFrozenSearch(t, "GFH", words, displaymodel.SearchResponse{Results: frozenGoingHits(), Total: 3, Limit: 20, TookMS: 1000})
+	handler, database, deps, _ := newRegisteredTestServer(t, testServerOptions{answerer: answerer, goingFrozenSearch: frozen})
+	rig := goingRoutesRig{handler: handler, server: directServer(deps), database: database}
+	seedGoingProject(t, rig.handler, "GFH")
+
+	response := rig.ask(t, "alice", map[string]any{"words": words, "project": "GFH"})
+	if response.Code != http.StatusCreated {
+		t.Fatalf("ask: status=%d body=%s", response.Code, response.Body.String())
+	}
+	rig.awaitTerminal(t, decodeBody[askedRun](t, response).ID)
+	answerer.mu.Lock()
+	held := answerer.searched.Sub(answerer.searchBegan)
+	answerer.mu.Unlock()
+	if held < time.Second {
+		t.Fatalf("the frozen answer of took_ms 1000 reached the card %v after its search began, want at least 1s", held)
+	}
+}
+
+// TestAQuestionTheFrozenSearchDoesNotHoldFailsTheRun: on a test process with a frozen search, the
+// seeding search of a question the file does not hold fails the run, and the card is never seeded
+// from the local search, though the local store holds an issue that search would find.
+func TestAQuestionTheFrozenSearchDoesNotHoldFailsTheRun(t *testing.T) {
+	t.Parallel()
+	const words = "when do the pelicans arrive?"
+	answerer := &fakeAnswerer{searches: words, frames: []going.Event{going.Text("Unreachable."), going.End(1, 0)}}
+	frozen := writeGoingFrozenSearch(t, "GFN", "another question entirely", displaymodel.SearchResponse{Results: frozenGoingHits(), Total: 3, Limit: 20})
+	handler, database, deps, _ := newRegisteredTestServer(t, testServerOptions{answerer: answerer, clock: clocktest.Held(), goingFrozenSearch: frozen})
+	rig := goingRoutesRig{handler: handler, server: directServer(deps), database: database}
+	seedGoingProject(t, rig.handler, "GFN")
+
+	response := rig.ask(t, "alice", map[string]any{"words": words, "project": "GFN"})
+	if response.Code != http.StatusCreated {
+		t.Fatalf("ask: status=%d body=%s", response.Code, response.Body.String())
+	}
+	frames := rig.awaitTerminal(t, decodeBody[askedRun](t, response).ID)
+	_, hits, _ := answerer.read()
+	if len(hits) != 0 || len(frames) != 1 || !strings.Contains(frames[0], contracts.GoingErrorAnswerFailed) {
+		t.Fatalf("the run ended %v with the seed %+v, want it failed with no seed", frames, hits)
+	}
+}
+
+// TestARunTakesOneFrozenRead: a run's later search with the question's own words, as a model's own
+// search may make, is the local search's, so one run takes one frozen read; and the server logs
+// which of the question's reads it served the run, which the harness pairs with the run.
+func TestARunTakesOneFrozenRead(t *testing.T) {
+	t.Parallel()
+	const words = "when do the pelicans arrive?"
+	logged, logger := serverLog()
+	answerer := &fakeAnswerer{searches: words, again: true, frames: []going.Event{going.Text("Frozen."), going.End(1, 0)}}
+	frozen := writeGoingFrozenSearch(t, "GFO", words, displaymodel.SearchResponse{Results: frozenGoingHits(), Total: 3, Limit: 20})
+	handler, database, deps, _ := newRegisteredTestServer(t, testServerOptions{
+		answerer: answerer, clock: clocktest.Held(), goingFrozenSearch: frozen, logger: logger,
+	})
+	rig := goingRoutesRig{handler: handler, server: directServer(deps), database: database}
+	seedGoingProject(t, rig.handler, "GFO")
+
+	response := rig.ask(t, "alice", map[string]any{"words": words, "project": "GFO"})
+	if response.Code != http.StatusCreated {
+		t.Fatalf("ask: status=%d body=%s", response.Code, response.Body.String())
+	}
+	run := decodeBody[askedRun](t, response).ID
+	rig.awaitTerminal(t, run)
+	answerer.mu.Lock()
+	seed, again := answerer.hits, answerer.againHits
+	answerer.mu.Unlock()
+	if len(seed) != len(frozenGoingHits()) {
+		t.Fatalf("the run's seed is %+v, want the frozen answer's %d hits", seed, len(frozenGoingHits()))
+	}
+	for _, hit := range again {
+		if hit.ID == "GFZ-7" {
+			t.Fatalf("the run's second search with the same words answered %+v, a frozen hit, want the local search's", again)
+		}
+	}
+	served := 0
+	for line := range strings.Lines(logged.String()) {
+		if strings.Contains(line, "the frozen seed") {
+			served++
+			if !strings.Contains(line, "run="+run) || !strings.Contains(line, "read=1") {
+				t.Errorf("the frozen seed's line is %q, want this run and read 1", line)
+			}
+		}
+	}
+	if served != 1 {
+		t.Fatalf("the server logged %d frozen seeds for one run, want 1: %s", served, logged.String())
+	}
+}
+
 // The POST records the question and answers its run, and the answer that runs behind it reaches
 // the record: the words, the hits of the project's own search and each hit's text are what the
 // answerer is given, and every frame it emits is stored in order, the last of them ending the
@@ -256,8 +455,10 @@ func TestGoingRequestRecordsTheQuestionAndItsFramesReachTheRecord(t *testing.T) 
 	if found.Title != issueTitle || found.Href == "" {
 		t.Errorf("the issue hit is %+v, want the issue's own title %q and its href", *found, issueTitle)
 	}
-	if body := bodies[found.Key()]; !strings.Contains(body, "pelicans arrive in spring") {
-		t.Errorf("the hit's body is %q, want the issue's own text", body)
+	// An issue hit's body is search's snippet of it as its passage and its fields apart
+	// (goingItemText).
+	if body := bodies[found.Key()]; !strings.Contains(body.Passage, "pelican") || !strings.HasPrefix(body.Fields, "status: ") {
+		t.Errorf("the hit's body is %+v, want its snippet as its passage and its fields apart", body)
 	}
 }
 
@@ -673,24 +874,30 @@ func TestGoingStreamEndsARunWhosePodIsGone(t *testing.T) {
 	}
 }
 
-// The capability route says whether a model is configured and nothing else, to any caller
-// Dispatch admits - a pod holding nothing but an agent token included - so no endpoint,
-// deployment name or credential can be read from it.
-func TestGoingCapabilitySaysWhetherAModelIsConfigured(t *testing.T) {
+// TestTheCapabilityRouteNamesTheGroupsModel: the v1 capability route says whether the card has a
+// model and names the model the command bar's group asks, so an operator compares deployments;
+// the v2 text-model route says whether a model is configured and nothing else. Neither names an
+// endpoint or a credential, and any caller Dispatch admits reads them, a pod holding nothing but an
+// agent token included.
+func TestTheCapabilityRouteNamesTheGroupsModel(t *testing.T) {
 	t.Parallel()
 	none, _, _, _ := newRegisteredTestServer(t, testServerOptions{})
-	response := sessionRequest(t, none, http.MethodGet, "/api/v1/going/capability", nil)
-	if response.Code != http.StatusOK || strings.TrimSpace(response.Body.String()) != `{"model_configured":false}` {
-		t.Fatalf("with no model: status=%d body=%s, want {\"model_configured\":false}", response.Code, response.Body.String())
+	for path, want := range map[string]string{
+		"/api/v1/going/capability":    `{"model_configured":false,"answer":{"configured":false,"model":""}}`,
+		"/api/v2/settings/text-model": `{"model_configured":false}`,
+	} {
+		if response := sessionRequest(t, none, http.MethodGet, path, nil); response.Code != http.StatusOK || strings.TrimSpace(response.Body.String()) != want {
+			t.Fatalf("%s with no model: status=%d body=%s, want %s", path, response.Code, response.Body.String(), want)
+		}
 	}
-
-	configured, _, _, _ := newRegisteredTestServer(t, testServerOptions{answerer: &fakeAnswerer{}})
-	answered := sessionRequest(t, configured, http.MethodGet, "/api/v1/going/capability", nil)
-	if answered.Code != http.StatusOK || strings.TrimSpace(answered.Body.String()) != `{"model_configured":true}` {
-		t.Fatalf("with a model: status=%d body=%s, want {\"model_configured\":true}", answered.Code, answered.Body.String())
-	}
-	if body := answered.Body.String(); strings.Contains(body, "fake:model") || strings.Contains(body, "identity") {
-		t.Fatalf("the capability names a configured value: %s", body)
+	configured, _, _, _ := newRegisteredTestServer(t, testServerOptions{answerer: &fakeAnswerer{}, answerModel: "claude-opus-5-5"})
+	for path, want := range map[string]string{
+		"/api/v1/going/capability":    `{"model_configured":true,"answer":{"configured":true,"model":"claude-opus-5-5"}}`,
+		"/api/v2/settings/text-model": `{"model_configured":true}`,
+	} {
+		if response := sessionRequest(t, configured, http.MethodGet, path, nil); response.Code != http.StatusOK || strings.TrimSpace(response.Body.String()) != want {
+			t.Fatalf("%s with a model: status=%d body=%s, want %s", path, response.Code, response.Body.String(), want)
+		}
 	}
 	if unauthenticated := dispatchRequest(t, configured, http.MethodGet, "/api/v1/going/capability", nil, ""); unauthenticated.Code != http.StatusUnauthorized {
 		t.Fatalf("with no credential: status=%d body=%s, want 401", unauthenticated.Code, unauthenticated.Body.String())
@@ -913,7 +1120,7 @@ func (c *cursorAnswerer) Run(ctx context.Context, _ going.Request, emit func(goi
 // The run the POST detaches reads the store on a connection mark of its own and never on the
 // request's. The request's mark is still in use when the run begins: keyedWrites settles the
 // Idempotency-Key with an Exec on it the moment this handler returns, and the pool refuses a
-// second connection under a mark that already holds one (store.ErrNestedAcquire), so a run
+// second connection under a mark that already holds one (poolguard.ErrNestedAcquire), so a run
 // sharing it would take that settle's connection away for the length of its first search and
 // the key would store no answer - a repeat would then be recorded as a second question instead
 // of being answered this run's id. Here the run's cursor is held open while the settle's own
@@ -930,7 +1137,7 @@ func TestGoingRequestGivesItsRunAConnectionMarkOfItsOwn(t *testing.T) {
 
 	// The mark every route's handler runs under (server.Register), held here so the test can
 	// run the settle's statement on it.
-	marked := store.WithTransactionTracking(context.Background())
+	marked := poolguard.WithTransactionTracking(context.Background())
 	request := httptest.NewRequestWithContext(marked, http.MethodPost, "/api/v1/going/requests",
 		strings.NewReader(`{"words":"who holds the connection?"}`))
 	request.Header.Set("Content-Type", "application/json")
@@ -956,10 +1163,10 @@ func TestGoingRequestGivesItsRunAConnectionMarkOfItsOwn(t *testing.T) {
 
 // A POST whose run cannot be given a connection mark of its own answers that failure and
 // records nothing. The mark is taken before the question is recorded, as every other caller of
-// store.ForConcurrentRead answers its refusal (comment_create.go): a run nothing will answer
+// poolguard.ForConcurrentRead answers its refusal (comment_create.go): a run nothing will answer
 // must not leave a caller a 201 and a stream that only runs out its deadline. Here the
 // request's own context already holds one of the pool's connections, which is the one thing
-// ForConcurrentRead refuses (store.ErrNestedAcquire). Its caller is resolved before the hold, as
+// ForConcurrentRead refuses (poolguard.ErrNestedAcquire). Its caller is resolved before the hold, as
 // keyedWrites resolves a keyed write's caller before its handler (resolvedCallerKey): resolving
 // alice reads the people table, which the held mark would refuse first, and the row would then
 // prove only the identity lookup's refusal. The same mark refuses the record too, so this row
@@ -976,7 +1183,7 @@ func TestGoingRequestAnswersTheFailureWhenItsRunCannotBeDetached(t *testing.T) {
 		t.Fatalf("resolve alice before the hold: %v", err)
 	}
 	resolved := context.WithValue(context.Background(), resolvedCallerKey{}, resolvedCaller{actor: actor, human: human})
-	held, release := store.HoldsConnection(resolved)
+	held, release := poolguard.HoldsConnection(resolved)
 	defer release()
 
 	request := httptest.NewRequestWithContext(held, http.MethodPost, "/api/v1/going/requests",

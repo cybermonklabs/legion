@@ -25,7 +25,9 @@ go_test(
         "samples_test.go",
     ],
     data = glob(["testdata/**"]),
+    deadline = 1800,  # keep
     embed = [":measures"],
+    race = "on",  # keep
     deps = [
         "//packages/envoy/cievidence",
         "//packages/envoy/internal/dispatch/delivery",

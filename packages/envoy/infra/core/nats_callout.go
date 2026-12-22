@@ -33,6 +33,7 @@ type AuthCallout struct {
 // (server/const.go AUTH_TIMEOUT): the auth service must answer a client within 1.5 s. A longer
 // timeout would promise the service time a Go client does not wait. nats-server sends a client its
 // first PING 2 s after it connects, plus up to 20% (server/client.go setFirstPingTimer), also while
+<<<<<<< a91fd6e5a7acee5d22580fa28f24e6e1b84ef092
 // the client's CONNECT still waits for the callout, and nats.go's handshake reads anything but PONG
 // as an error ("nats: expected 'PONG', got 'PING'"), so a Go client fails at about 2 s whatever
 // timeout is set (nats_callout_timeout_live_test.go). nats.js answers that PING and goes on waiting
@@ -41,6 +42,24 @@ type AuthCallout struct {
 // 3.5 s. No nats-server 2.15.1 setting delays the first PING past 2 s: a ping_interval below 2 s
 // moves it earlier, and DisableShortFirstPing is `json:"-"` in server/opts.go
 // (server/client.go:7122-7139).
+||||||| 2c843cd0ac79b744dff6d68f94af34223fb7e93f
+// the client's CONNECT still waits for the callout, and nats.go's handshake reads anything but PONG
+// as an error ("nats: expected 'PONG', got 'PING'"), so a Go client fails at about 2 s whatever
+// timeout is set (nats_callout_timeout_live_test.go). nats.js 2.29.3 waits out that PING and was
+// admitted on an answer at 1.0 s, 1.8 s and, under a 5 s timeout, 3.5 s. No nats-server 2.15.1
+// setting delays the first PING past 2 s: a ping_interval below 2 s moves it earlier, and
+// DisableShortFirstPing is `json:"-"` in server/opts.go (server/client.go:7122-7139).
+=======
+// the client's CONNECT still waits for the callout, and the handshake of nats.go v1.56.0 and
+// earlier reads anything but PONG as an error ("nats: expected 'PONG', got 'PING'"), so such a Go
+// client fails at about 2 s whatever timeout is set (nats_callout_timeout_live_test.go). The
+// nats.go this module pins, v1.56.1-0.20261214110948-3817e088bf1f, answers that PING and keeps
+// waiting (nats-io/nats.go#2301), but a client built on an earlier one does not, so the budget
+// stays. nats.js 2.29.3 waits out that PING and was
+// admitted on an answer at 1.0 s, 1.8 s and, under a 5 s timeout, 3.5 s. No nats-server 2.15.1
+// setting delays the first PING past 2 s: a ping_interval below 2 s moves it earlier, and
+// DisableShortFirstPing is `json:"-"` in server/opts.go (server/client.go:7122-7139).
+>>>>>>> 46ca9037265a3fb1cbaba03c7eb8cc18a52c332f
 
 // calloutPingLines are the top-level options a callout adds after the authorization block: the
 // hub's backstop that drops a replica of the auth service that hangs from the callout's queue

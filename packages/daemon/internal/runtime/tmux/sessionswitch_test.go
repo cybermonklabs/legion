@@ -228,6 +228,7 @@ func warningLog(logs *strings.Builder) *slog.Logger {
 // daemon makes no search of its own: a file this process would find, which the helper says it
 // did not, is a session found nowhere.
 func TestAResumeUnderAPaneUserSearchesThroughTheSwitch(t *testing.T) {
+	t.Parallel()
 	name := "2026-11-19T22-12-27-829Z_" + resumeSessionID + ".jsonl"
 
 	t.Run("a recorded session the pane user's search finds", func(t *testing.T) {
@@ -440,6 +441,7 @@ func TestAResumeUnderAPaneUserSearchesThroughTheSwitch(t *testing.T) {
 // of this daemon's own panes, whatever directory holds it. And a session those panes kept under
 // this daemon's own user's sessions directory is carried whatever the pane variables name.
 func TestAResumeUnderAPaneUserCarriesASessionTheDaemonRecorded(t *testing.T) {
+	t.Parallel()
 	const warning = "tmux runtime: the session stands where the pane user cannot read it; carried into the pane's own sessions directory and resumed there"
 	name := "2026-11-19T22-12-27-829Z_" + resumeSessionID + ".jsonl"
 	written := time.Date(2026, 11, 19, 22, 12, 27, 0, time.UTC)

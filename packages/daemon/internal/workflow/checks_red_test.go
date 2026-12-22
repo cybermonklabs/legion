@@ -2,7 +2,11 @@ package workflow
 
 import (
 	"context"
+	"fmt"
+	"maps"
+	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -15,7 +19,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 // A CI settlement moves no issue, in any phase (dispatch://INFRA-714/spec R1): a failed check is
@@ -47,12 +52,16 @@ func TestASettlementMovesNothingAndTellsTheThreeRoles(t *testing.T) {
 	} {
 		t.Run(string(tc.from), func(t *testing.T) {
 			pool := migratedPool(t)
-			seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root",
-				Phase: tc.from, Generation: 1, Status: tc.status, Rank: "U"})
+			seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root",
+				Phase: tc.from, Generation: 1, Status: tc.status, Rank: "U"}, tc.from)
 			seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion",
 				Number: 42, Branch: "legion/LEGION-208", HeadSHA: "head"})
 			seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: "implement-claim"})
-			if role := RoleFor(tc.from); role != "" && role != claim.RoleImplementer {
+			role := recordtest.LineRole(tc.from)
+			if tc.from == phase.Admitted {
+				role = claim.RoleArchitect
+			}
+			if role != "" && role != claim.RoleImplementer {
 				seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: role, Claim: claim.Token(string(role) + "-claim")})
 			}
 			applyRefusingNothing(t, pool, mergingEngine(), settledAt("head", 1, "unit"))
@@ -77,6 +86,41 @@ func TestASettlementMovesNothingAndTellsTheThreeRoles(t *testing.T) {
 	}
 }
 
+// The CI message a live role is told carries the list a settlement wake's task carries
+// (checksListed): each check with its word and the App that posted its run, and the run id of a
+// check that failed, so a role reads the head's CI, a required check's App among it, from the
+// message rather than from GitHub. What is new is still the settlement's line (settledChecks), so
+// a settlement that changes no word tells nobody again.
+func TestTheCIMessageListsEachChecksAppAndFailedRun(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root",
+		Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "U"}, phase.Testing)
+	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion",
+		Number: 42, Branch: "legion/LEGION-208", HeadSHA: "head"})
+	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: "implement-claim"})
+	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleTester, Claim: "tester-claim"})
+	engine := mergingEngine()
+	runs := []record.AttemptRun{{Name: "build", ID: 1, AppID: 15368}, {Name: "ci-ok", ID: 3, AppID: 15368}, {Name: "unit", ID: 2}}
+	applyRefusingNothing(t, pool, engine, settledRunsAt("head", 1, runs, "unit"))
+	messages := roleMessagesOf(t, pool, "LEGION-208")
+	if len(messages) != 3 {
+		t.Fatalf("role messages = %+v, want one to each of the architect, the tester and the implementer", messages)
+	}
+	want := []listedCheck{{name: "unit", word: "failed", run: 2}, {name: "build", word: "succeeded", app: 15368}, {name: "ci-ok", word: "succeeded", app: 15368}}
+	for _, message := range messages {
+		if checks, left, _, _ := readListed(t, message.Body); !slices.Equal(checks, want) || left != 0 {
+			t.Fatalf("the message to %s lists %+v, %d left out; want %+v", message.Role, checks, left, want)
+		}
+	}
+	// The same runs settled again, an App aside, change no word: nobody is told again.
+	runs[2].AppID = 15368
+	applyRefusingNothing(t, pool, engine, settledRunsAt("head", 2, runs, "unit"))
+	if again := roleMessagesOf(t, pool, "LEGION-208"); len(again) != len(messages) {
+		t.Fatalf("role messages after a settlement that changes no word = %+v, want none new", again[len(messages):])
+	}
+}
+
 // A settlement on an issue of one task whose owner stopped it in testing tells the tester, the role
 // of the step the stop ended, beside the architect and the implementer: a stopped task's step is no
 // running step, so the roles told are read with the step its stop ended (record.WorkingRoles).
@@ -87,8 +131,9 @@ func TestASettlementTellsTheRoleOfTheStepAStopEnded(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-208"
 	pool := migratedPool(t)
-	seedIssue(t, pool, record.Issue{Key: key, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: key, Project: "LEGION", Title: "root",
-		Phase: phase.Held, Hold: &record.Hold{From: phase.Testing, Reason: record.HoldTaskStopped}, Generation: 1, Status: "testing", Rank: "U"})
+	issue := record.Issue{Key: key, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: key, Project: "LEGION", Title: "root",
+		Phase: phase.Held, Hold: &record.Hold{From: phase.Testing, Reason: record.HoldTaskStopped}, Generation: 1, Status: "testing", Rank: "U"}
+	seedIssue(t, pool, issue)
 	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: key, Repo: "sjawhar/legion",
 		Number: 42, Branch: "legion/" + key, HeadSHA: "head"})
 	seedPhase(t, pool, record.PhaseRow{Issue: key, Role: claim.RoleImplementer, Claim: "implement-claim"})
@@ -104,6 +149,7 @@ func TestASettlementTellsTheRoleOfTheStepAStopEnded(t *testing.T) {
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		return record.NewStore().PutPlan(t.Context(), tx, v, []record.PlanTask{task}, steps)
 	})
+	seedAt(t, pool, issue, phase.Held)
 	applyRefusingNothing(t, pool, mergingEngine(), settledAt("head", 1, "unit"))
 
 	want := make([]record.RoleMessage, 0, 3)
@@ -118,8 +164,8 @@ func TestASettlementTellsTheRoleOfTheStepAStopEnded(t *testing.T) {
 // ask does. In `coder tester`, coder a role of the plan of the type implementation, a settlement in
 // testing tells the architect, the tester and the coder, on the claim of the worker on the coder's
 // step; the role implementer, which no step names and no agent works, is told nothing. The control
-// is the same settlement on the default steps of a run with no plan rows, which tells the
-// implementer.
+// is the same settlement on the default plan, which a seed at testing writes (recordtest.SeedAt),
+// and which tells the implementer.
 func TestASettlementTellsTheAgentOfTheTasksImplementationStep(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -132,15 +178,21 @@ func TestASettlementTellsTheAgentOfTheTasksImplementationStep(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
-			seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root",
-				Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "U"})
+			root := record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root",
+				Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "U"}
+			if len(tc.steps) > 0 {
+				seedIssue(t, pool, root)
+			} else {
+				seedAt(t, pool, root, phase.Testing)
+			}
 			seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion",
 				Number: 42, Branch: "legion/LEGION-208", HeadSHA: "head"})
 			seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleTester, Claim: "tester-claim"})
 			if len(tc.steps) > 0 {
 				seedStepsPlanDefining(t, pool, "LEGION-208", 1, map[string]plan.Type{"coder": plan.TypeImplementation}, tc.steps...)
 				seedRecord(t, pool, func(tx pgx.Tx) error {
-					return record.NewStore().MoveTask(t.Context(), tx, "LEGION-208", 1, "a", record.TaskPlace{Kind: record.PlaceStep, Position: 2}, record.TaskRunning)
+					records := record.NewStore()
+					return records.MoveTask(t.Context(), tx, storedTaskID(t, tx, records, "LEGION-208", 1, "a"), record.TaskPlace{Kind: record.PlaceStep, Position: 2}, record.TaskRunning)
 				})
 			}
 			applyRefusingNothing(t, pool, mergingEngine(), settledAt("head", 1, "unit"))
@@ -163,8 +215,8 @@ func TestASettlementTellsTheAgentOfTheTasksImplementationStep(t *testing.T) {
 func TestASettlementThatSaysNothingNewTellsNobodyAgain(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root",
-		Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "U"})
+	seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root",
+		Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "U"}, phase.Testing)
 	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion",
 		Number: 42, Branch: "legion/LEGION-208", HeadSHA: "head"})
 	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: "implement-claim"})
@@ -204,20 +256,20 @@ func TestARedeliveredSettlementWhoseCheckNameHoldsNULAddsNoStepToTheHeadRun(t *t
 	t.Parallel()
 	const dev = "legion-implementer[bot]"
 	pool := migratedPool(t)
-	seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root",
-		Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "U"})
+	seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root",
+		Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "U"}, phase.Testing)
 	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208",
 		HeadSHA: "head-c", HeadUpdatedAt: lateApplied, CheckedHead: "head-c", Failing: []string{}, CheckRuns: []record.AttemptRun{{Name: "ci", ID: 1}}})
 	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: "implement-claim"})
 	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleTester, Claim: "test-claim"})
-	facts, engine := store.NewPool(pool), testEngine(config.DesignGateRootIssues, nil)
+	facts, engine := testpg.ForProject(pool), testEngine(config.DesignGateRootIssues, nil)
 	settlement := settledRunsAt("head-d", 1, []record.AttemptRun{{Name: "unit\x00tests", ID: 7}}, "unit\x00tests")
 	steps := func(after string) []record.RunStep {
 		t.Helper()
 		var pr *record.PullRequest
 		seedRecord(t, pool, func(tx pgx.Tx) error {
 			var err error
-			pr, err = record.NewStore().PullRequest(t.Context(), tx, "LEGION-208")
+			pr, err = record.NewStore().PullRequestOnBranch(t.Context(), tx, "LEGION-208", claim.IssueBranch("LEGION-208"))
 			return err
 		})
 		if pr == nil || pr.Run == nil {
@@ -229,7 +281,7 @@ func TestARedeliveredSettlementWhoseCheckNameHoldsNULAddsNoStepToTheHeadRun(t *t
 	// The head arrives before the push that moved it, which opens a head run the settlement is a
 	// step of.
 	for i, fact := range []intake.Fact{namedSync("head-c", "head-d", dev, lateApplied.Add(time.Minute)), settlement} {
-		if result, err := intake.ApplyFact(context.Background(), facts, "github", "delivery-"+strconv.Itoa(i), fact, engine, admissionStub{}); err != nil || result.Refusal != nil {
+		if result, err := intake.ApplyFact(context.Background(), testpg.ForProject(facts), "github", "delivery-"+strconv.Itoa(i), fact, engine, admissionStub{}); err != nil || result.Refusal != nil {
 			t.Fatalf("apply %T = %+v, %v; want it applied", fact, result.Refusal, err)
 		}
 	}
@@ -237,7 +289,7 @@ func TestARedeliveredSettlementWhoseCheckNameHoldsNULAddsNoStepToTheHeadRun(t *t
 	if last := settled[len(settled)-1]; last.Settlement == nil || len(last.Settlement.CheckRuns) != 1 || last.Settlement.CheckRuns[0].Name != "unit\uFFFDtests" {
 		t.Fatalf("the head run's last step is %+v, want the settlement of %q, as the store keeps its name", last, "unit\uFFFDtests")
 	}
-	if result, err := intake.ApplyFact(context.Background(), facts, "github", "redelivery", settlement, engine, admissionStub{}); err != nil || result.Refusal != nil {
+	if result, err := intake.ApplyFact(context.Background(), testpg.ForProject(facts), "github", "redelivery", settlement, engine, admissionStub{}); err != nil || result.Refusal != nil {
 		t.Fatalf("apply the redelivered settlement = %+v, %v; want it applied", result.Refusal, err)
 	}
 	if redelivered := steps("the redelivery"); len(redelivered) != len(settled) {
@@ -253,8 +305,8 @@ func TestARedeliveredSettlementWhoseCheckNameHoldsNULAddsNoStepToTheHeadRun(t *t
 func TestACheckGitHubNeverRanIsToldLikeAnyOtherConclusion(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root",
-		Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "U"})
+	seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root",
+		Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "U"}, phase.Testing)
 	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion",
 		Number: 42, Branch: "legion/LEGION-208", HeadSHA: "head"})
 	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: "implement-claim"})
@@ -284,11 +336,11 @@ func TestASettlementOfALingeringTreeTellsNobody(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	until := time.Date(2026, 9, 26, 0, 0, 0, 0, time.UTC)
-	seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root",
-		Phase: phase.Done, Generation: 1, Status: "done", Rank: "U", LingerUntil: &until})
+	seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root",
+		Phase: phase.Done, Generation: 1, Status: "done", Rank: "U", LingerUntil: &until}, phase.Done)
 	parent := "LEGION-208"
-	seedIssue(t, pool, record.Issue{Key: "LEGION-209", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Parent: &parent,
-		Project: "LEGION", Title: "child", Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "V"})
+	seedAt(t, pool, record.Issue{Key: "LEGION-209", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Parent: &parent,
+		Project: "LEGION", Title: "child", Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "V"}, phase.Testing)
 	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-209", Repo: "sjawhar/legion",
 		Number: 42, Branch: "legion/LEGION-209", HeadSHA: "head"})
 	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-209", Role: claim.RoleImplementer, Claim: "implement-claim"})
@@ -306,8 +358,8 @@ func TestASettlementOfALingeringTreeTellsNobody(t *testing.T) {
 func TestASettlementThatStandsForNoHeadTellsNobody(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root",
-		Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "U"})
+	seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root",
+		Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "U"}, phase.Testing)
 	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion",
 		Number: 42, Branch: "legion/LEGION-208", HeadSHA: "head"})
 	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: "implement-claim"})
@@ -340,8 +392,8 @@ func TestAPushThatCompletesItsMoveMovesNothingAndTellsNobody(t *testing.T) {
 			t.Run(tc.name+", in "+string(from), func(t *testing.T) {
 				pool := migratedPool(t)
 				status := map[phase.Phase]string{phase.Testing: "testing", phase.Merging: "retro"}[from]
-				seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root",
-					Phase: from, Generation: 1, Status: status, Rank: "U"})
+				seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root",
+					Phase: from, Generation: 1, Status: status, Rank: "U"}, from)
 				pr := record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion",
 					Number: 42, Branch: "legion/LEGION-208", HeadSHA: tc.head, CheckedHead: "code",
 					CheckRuns: []record.AttemptRun{{Name: "unit", ID: 1}}, Failing: []string{"unit"}}
@@ -375,8 +427,8 @@ func TestAPushThatCompletesItsMoveMovesNothingAndTellsNobody(t *testing.T) {
 func TestAReopenStartsTheCheckSettlementAfreshAndTellsItAgain(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root",
-		Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "U"})
+	seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root",
+		Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "U"}, phase.Testing)
 	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion",
 		Number: 42, Branch: "legion/LEGION-208", HeadSHA: "head", HeadUpdatedAt: time.Date(2026, 9, 24, 0, 0, 0, 0, time.UTC)})
 	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: "implement-claim"})
@@ -414,18 +466,18 @@ func TestACompletionHandsOnASettledHeadWithoutReadingIt(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
-			seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root",
-				Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U"})
+			seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root",
+				Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U"}, phase.Implementing)
 			seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion",
 				Number: 42, Branch: "legion/LEGION-208", HeadSHA: "head"})
-			seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: "implement-claim"})
+			seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: wakeTokenOf(t, "LEGION-208", claim.RoleImplementer)})
 			engine := testEngine(config.DesignGateRootIssues, nil)
 			applyRefusingNothing(t, pool, engine, settledAt("head", 1, tc.failing...))
 			if got := issuePhase(t, pool); got != phase.Implementing {
 				t.Fatalf("after the settlement the issue is in %s, want implementing", got)
 			}
 			applyRefusingNothing(t, pool, engine, intake.HandoffComplete{Generation: 1, Issue: "LEGION-208",
-				Role: claim.RoleImplementer, Claim: "implement-claim", Commit: "head", Summary: "implemented",
+				Role: claim.RoleImplementer, Claim: wakeTokenOf(t, "LEGION-208", claim.RoleImplementer), Commit: "head", Summary: "implemented",
 				HandoffRecord: "implement-1", HandoffVersion: 1})
 
 			if got := issuePhase(t, pool); got != phase.Testing {
@@ -483,8 +535,8 @@ func TestNoMergeabilityReadMovesTheIssue(t *testing.T) {
 			}
 			assertOutboxCount(t, pool, "supervise", 0)
 			assertOutboxCount(t, pool, "dispatch_status", 0)
-			if pass, rounds := implementerPass(t, pool), implementerRounds(t, pool); pass != 0 || rounds != 0 {
-				t.Fatalf("pass = %d, rounds = %d; want neither counted: nothing went back", pass, rounds)
+			if pass := implementerPass(t, pool); pass != 0 {
+				t.Fatalf("pass = %d, want none counted: nothing went back", pass)
 			}
 		})
 	}
@@ -541,10 +593,80 @@ func pushedFromTo(from, to, pusher string) intake.Fact {
 	return intake.Push{Repo: "sjawhar/legion", Branch: "legion/LEGION-208", Before: from, After: to, Pusher: pusher}
 }
 
-// toldBody is the whole message a role is sent for one settlement of pull request 42 (workflow's
-// tellChecks): what the settlement says, and that nothing moved on it.
+// toldBody stands for the whole message a role is sent for one settlement of pull request 42
+// (workflow's tellChecks), by settled, the line of that settlement (settledChecks). It is no text
+// of the message: assertRoleMessages holds a message to it by the data the message carries
+// (saysTheSettlement), so a test of who is told reads none of the message's words.
 func toldBody(settled string) string {
-	return "Pull request sjawhar/legion#42: " + settled + ". Nothing moved on it: decide whether to re-run the checks, wait for them, or fix the code."
+	return toldMarker + settled
+}
+
+// toldMarker begins what toldBody gives, which no message of the daemon begins with.
+const toldMarker = "\x00the CI message of: "
+
+// saysTheSettlement is why body, a CI message of pull request 42, does not carry what settled, a
+// settlement's line, says, and "" where it does: the head; each check with the word the line names
+// it by, and none left out; each commit status with its state, in order; the sentence that a
+// skipped check ran nothing where the line says it; and the message's last sentence. The line is
+// read as settledChecks writes it, and the message through its list's form (readListed).
+func saysTheSettlement(t *testing.T, body, settled string) string {
+	t.Helper()
+	pairs := func(list string) (names, words []string, after string) {
+		for {
+			quoted, err := strconv.QuotedPrefix(list)
+			if err != nil {
+				return names, words, list
+			}
+			name, _ := strconv.Unquote(quoted)
+			rest := strings.TrimPrefix(list[len(quoted):], " ")
+			end := strings.IndexAny(rest, ",;")
+			if end < 0 {
+				end = len(rest)
+			}
+			names, words = append(names, name), append(words, rest[:end])
+			list = strings.TrimPrefix(rest[end:], ", ")
+			if !strings.HasPrefix(rest[end:], ", ") {
+				return names, words, rest[end:]
+			}
+		}
+	}
+	rest := strings.TrimPrefix(settled, "CI settled at ")
+	head := rest[:strings.IndexAny(rest+":", ": ")]
+	rest = strings.TrimPrefix(strings.TrimPrefix(rest[len(head):], ": "), " reporting no check")
+	names, words, rest := pairs(rest)
+	wantChecks := make(map[string]string, len(names))
+	for i, name := range names {
+		wantChecks[name] = words[i]
+	}
+	var wantStatuses []listedStatus
+	if list, found := strings.CutPrefix(rest, "; commit statuses: "); found {
+		contexts, states, _ := pairs(list)
+		for i, context := range contexts {
+			wantStatuses = append(wantStatuses, listedStatus{context: context, state: states[i]})
+		}
+	}
+	switch {
+	case !strings.HasPrefix(body, "Pull request sjawhar/legion#42: "):
+		return "it is not of pull request 42"
+	case !strings.Contains(body, " "+head+listedChecksLead) && !strings.Contains(body, " "+head+listedNoChecks):
+		return "it does not name the head " + head + " before its list"
+	case strings.Contains(body, skippedRanNothing) != strings.Contains(settled, skippedRanNothing):
+		return "it does not say what a skipped check is as the line does"
+	case !strings.HasSuffix(body, ciMessageEnd):
+		return "it does not end with the message's last sentence"
+	}
+	checks, checksLeft, statuses, statusesLeft := readListed(t, body)
+	gotChecks := make(map[string]string, len(checks))
+	for _, check := range checks {
+		gotChecks[check.name] = check.word
+	}
+	if !maps.Equal(gotChecks, wantChecks) || checksLeft != 0 {
+		return fmt.Sprintf("it lists the checks %v, %d left out, where the line names %v", gotChecks, checksLeft, wantChecks)
+	}
+	if !slices.Equal(statuses, wantStatuses) || statusesLeft != 0 {
+		return fmt.Sprintf("it lists the statuses %v, %d left out, where the line names %v", statuses, statusesLeft, wantStatuses)
+	}
+	return ""
 }
 
 // roleToken is the Envoy role token of LEGION-208's role, the address a role message carries.
@@ -587,8 +709,17 @@ func assertRoleMessages(t *testing.T, pool *pgxpool.Pool, issue string, want []r
 		t.Fatalf("%d role messages %+v, want %d %+v", len(got), got, len(want), want)
 	}
 	for i, message := range got {
-		if message != want[i] {
+		settled, isCI := strings.CutPrefix(want[i].Body, toldMarker)
+		if !isCI && message != want[i] {
 			t.Fatalf("role message %d is %+v, want %+v", i+1, message, want[i])
+		}
+		if isCI && message.Role != want[i].Role {
+			t.Fatalf("role message %d goes to %s, want %s", i+1, message.Role, want[i].Role)
+		}
+		if isCI {
+			if why := saysTheSettlement(t, message.Body, settled); why != "" {
+				t.Fatalf("role message %d, %q, does not say %q: %s", i+1, message.Body, settled, why)
+			}
 		}
 	}
 }
@@ -655,22 +786,57 @@ func startTask(t *testing.T, pool *pgxpool.Pool, role claim.Role) string {
 // implementerPass is the implementer's count of the issue's moves back into an earlier phase.
 func implementerPass(t *testing.T, pool *pgxpool.Pool) int {
 	t.Helper()
-	var pass int
-	if err := pool.QueryRow(context.Background(), "select pass from phases where issue = 'LEGION-208' and role = 'implementer'").Scan(&pass); err != nil {
-		t.Fatalf("read the implementer's pass: %v", err)
-	}
-	return pass
+	return returnCountsOf(t, pool, "LEGION-208").Pass
 }
 
-// implementerRounds is the implementer's count of the review rounds, which review_round_cap
-// bounds (recordRound).
-func implementerRounds(t *testing.T, pool *pgxpool.Pool) int {
+// returnCountsOf is the counts of returns of key's one task at its generation, where the workflow
+// keeps them (record.Store.ReturnCounts): on the task of its plan of one task, or on its
+// implementer's phases row where its generation has no plan rows.
+func returnCountsOf(t *testing.T, pool *pgxpool.Pool, key string) record.ReturnCounts {
 	t.Helper()
-	var rounds int
-	if err := pool.QueryRow(context.Background(), "select rounds from phases where issue = 'LEGION-208' and role = 'implementer'").Scan(&rounds); err != nil {
-		t.Fatalf("read the implementer's rounds: %v", err)
+	var counts record.ReturnCounts
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		generation, task, err := countedTask(t.Context(), tx, key)
+		if err != nil {
+			return err
+		}
+		counts, err = record.NewStore().ReturnCounts(t.Context(), tx, key, generation, task)
+		return err
+	})
+	return counts
+}
+
+// seedReturnCounts writes counts as the counts of returns of key's one task at its generation,
+// where returnCountsOf reads them and the workflow counts on from them
+// (record.Store.PutReturnCounts): the counts of the moves back behind the issue before the test's
+// own moves.
+func seedReturnCounts(t *testing.T, pool *pgxpool.Pool, key string, counts record.ReturnCounts) {
+	t.Helper()
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		generation, task, err := countedTask(t.Context(), tx, key)
+		if err != nil {
+			return err
+		}
+		return record.NewStore().PutReturnCounts(t.Context(), tx, key, generation, task, counts)
+	})
+}
+
+// countedTask is key's generation and the task whose counts of returns it keeps there: the one
+// task of its plan, or defaultTask where its generation has no plan rows.
+func countedTask(ctx context.Context, tx pgx.Tx, key string) (uint64, string, error) {
+	records := record.NewStore()
+	issue, err := records.Issue(ctx, tx, key)
+	if err != nil || issue == nil {
+		return 0, "", fmt.Errorf("read %s for its counts of returns: %v", key, err)
 	}
-	return rounds
+	stored, err := records.Plan(ctx, tx, key, issue.Generation)
+	if err != nil || stored == nil {
+		return issue.Generation, defaultTask, err
+	}
+	if len(stored.Tasks) != 1 {
+		return 0, "", fmt.Errorf("%s's plan holds %d tasks, want one to count the returns of", key, len(stored.Tasks))
+	}
+	return issue.Generation, stored.Tasks[0].Task, nil
 }
 
 // recordedPR is issue's pull request as the store reads it back.
@@ -678,7 +844,7 @@ func recordedPR(t *testing.T, pool *pgxpool.Pool, issue string) record.PullReque
 	t.Helper()
 	var pr *record.PullRequest
 	seedRecord(t, pool, func(tx pgx.Tx) (err error) {
-		pr, err = record.NewStore().PullRequest(t.Context(), tx, issue)
+		pr, err = record.NewStore().PullRequestOnBranch(t.Context(), tx, issue, claim.IssueBranch(issue))
 		return err
 	})
 	if pr == nil {
@@ -707,9 +873,9 @@ func TestASettlementOfAHeldIssueTellsTheWorkerOfItsHeldPhase(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
-			seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+			seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 				Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Held, Hold: &tc.hold,
-				Generation: 1, Status: PhaseStatus(tc.hold.From), Rank: "U"})
+				Generation: 1, Status: PhaseStatus(tc.hold.From), Rank: "U"}, phase.Held)
 			seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion",
 				Number: 42, Branch: "legion/LEGION-208", HeadSHA: "head"})
 			applyRefusingNothing(t, pool, mergingEngine(), settledAt("head", 1, "unit"))
@@ -725,4 +891,35 @@ func TestASettlementOfAHeldIssueTellsTheWorkerOfItsHeldPhase(t *testing.T) {
 			assertOutboxCount(t, pool, "supervise", 0)
 		})
 	}
+}
+
+// CI still tells the implementer whose run ended when testing began. A legal plan-key revision
+// numbered that agent; resolving only active workers instead addresses the unsuffixed role.
+// Negative control: insert `to.worker = ""` just before tellChecks appends each role recipient.
+// addressRoles then uses OpenRuns/RoleWorker, and the recipient assertion ends in implementer,
+// not implementer-2.
+func TestASettlementTellsTheCompletedNumberedImplementerOfItsTask(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := stepEngine(nil)
+	root, implemented, tester := numberedImplementerAtTesting(t, pool, engine)
+	before := len(roleMessageTokens(t, pool))
+
+	applyRefusingNothing(t, pool, engine, settledAt("head", 1, "unit"))
+
+	got := roleMessageTokens(t, pool)[before:]
+	want := []string{treeRoleToken(t, root.Key, claim.RoleArchitect), string(tester.Claim), string(implemented.Claim)}
+	if !slices.Equal(got, want) {
+		t.Fatalf("the settlement's recipients = %q, want %q: the completed numbered implementer beside the tester and architect", got, want)
+	}
+	if at := issueAt(t, pool, root.Key); at != phase.Testing {
+		t.Fatalf("the settlement moved the task to %s, want testing unchanged", at)
+	}
+	onTask(t, pool, engine, root.Key, "a", func(ctx context.Context, tx pgx.Tx, scope TaskScope) error {
+		active, err := engine.taskWorkerOf(ctx, tx, scope, claim.RoleImplementer)
+		if err == nil && active == implemented.Claim {
+			t.Fatalf("active-worker lookup returned ended run %+v's claim %s", implemented.Ref, active)
+		}
+		return err
+	})
 }

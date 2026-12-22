@@ -3,19 +3,21 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
 // The Inbox's thread read and its count run on every page view and every badge refresh, so each
 // must read only the caller's own rows through the index its state has, never a scan of
 // user_threads, which holds a row for every thread anyone ever wrote in, and never a sort of what
-// it reads, since the index already answers in the state's own order: user_threads_unread
-// (migration 0095) for state=unread, user_threads_inbox (20261105093502) for state=inbox and
-// user_threads_dismissed (20261105093503) for state=dismissed, which is also the cursor the
-// Dismissed view resumes from.
+// it reads, since the index already answers in the state's own order: user_threads_unread_covering
+// for state=unread, user_threads_inbox for state=inbox, and user_threads_dismissed_covering for
+// state=dismissed. The last also serves the Dismissed cursor.
 //
 // The Agent half of each state is here too. Its rows come from the messages themselves, read one
 // root at a time (api/replies_agent.go), and the dismissal it tests is a row of
@@ -54,8 +56,9 @@ func TestMyRepliesQueriesReadTheirStatesIndex(t *testing.T) {
 	dismissedPage := myRepliesDismissedPage
 	cursorAt := "2026-11-05T09:00:00Z"
 	cursorThread := "7c9e6679-7425-40de-944b-e07fc1f90ae7"
+	viewer := access.VisibilityArgument(model.Viewer{Open: true, Sees: []string{"TEST"}})
 	replyArgs := func(extra ...any) []any {
-		return append([]any{"alice", "", nil}, extra...)
+		return append([]any{"alice", "", nil, viewer}, extra...)
 	}
 	agentArgs := func(extra ...any) []any {
 		return append([]any{"alice", "alice", nil}, extra...)
@@ -70,17 +73,17 @@ func TestMyRepliesQueriesReadTheirStatesIndex(t *testing.T) {
 		relation string
 		noSortOn string
 	}{
-		{"the unread count", myRepliesCountQuery, replyArgs(), "user_threads_unread", "user_threads", ""},
-		{"every unread row", myRepliesPageQuery, replyArgs(everyRow), "user_threads_unread", "user_threads", ""},
-		{"one issue's unread set", myRepliesPageQuery, append([]any{"alice", "TEST-1", nil}, &oneIssuesPage), "user_threads_unread", "user_threads", ""},
+		{"the unread count", myRepliesCountQuery, replyArgs(), "user_threads_unread_covering", "user_threads", ""},
+		{"every unread row", myRepliesPageQuery, replyArgs(everyRow), "user_threads_unread_covering", "user_threads", ""},
+		{"one issue's unread set", myRepliesPageQuery, []any{"alice", "TEST-1", nil, viewer, &oneIssuesPage}, "user_threads_unread_covering", "user_threads", ""},
 		{"the inbox count", myRepliesInboxCountQuery, replyArgs(), "user_threads_inbox", "user_threads", ""},
 		{"every row under state=inbox", myRepliesInboxPageQuery, replyArgs(everyRow), "user_threads_inbox", "user_threads", ""},
 		// The Dismissed view has no count: its total is the page it answers on /api/v1
 		// (listMyReplies) and null on /api/v2 (listMyThreadsV2).
-		{"the first page under state=dismissed", myRepliesDismissedPageQuery, replyArgs(&dismissedPage), "user_threads_dismissed", "user_threads", ""},
+		{"the first page under state=dismissed", myRepliesDismissedPageQuery, replyArgs(&dismissedPage), "user_threads_dismissed_covering", "user_threads", ""},
 		{
 			"a page under state=dismissed from its cursor", myRepliesDismissedFromQuery,
-			replyArgs(&dismissedPage, cursorAt, cursorThread), "user_threads_dismissed", "user_threads", "",
+			replyArgs(&dismissedPage, cursorAt, cursorThread), "user_threads_dismissed_covering", "user_threads", "",
 		},
 		// The Inbox's own states read the person's dismissal marks as one set rather than asking
 		// the table about one root at a time, so what answers them is the login index, not the
@@ -141,6 +144,102 @@ func TestMyRepliesQueriesReadTheirStatesIndex(t *testing.T) {
 			}
 		})
 	}
+	t.Run("the generic unread count reads only the index", func(t *testing.T) {
+		results, err := tx.Conn().PgConn().Exec(ctx, "explain (generic_plan, format json) "+myRepliesCountQuery).ReadAll()
+		if err != nil || len(results) != 1 || len(results[0].Rows) != 1 {
+			t.Fatalf("explain the generic unread count: %d results, error %v", len(results), err)
+		}
+		planJSON := results[0].Rows[0][0]
+		found := false
+		for _, node := range explaintest.Nodes(t, explaintest.OnePlan(t, planJSON)) {
+			if node.Relation != "user_threads" {
+				continue
+			}
+			if node.Type != "Index Only Scan" || node.Index != "user_threads_unread_covering" {
+				t.Fatalf("generic unread count reads user_threads outside its covering index:\n%s", planJSON)
+			}
+			found = true
+		}
+		if !found {
+			t.Fatalf("generic unread count did not read user_threads:\n%s", planJSON)
+		}
+	})
+
+	t.Run("forward Dismissed pages and filtered restores", func(t *testing.T) {
+		after := &myRepliesCursor{at: cursorAt, thread: cursorThread}
+		credential, err := access.CredentialArgument(model.Actor{Kind: "user", ID: "alice", Credential: &model.Credential{Scopes: model.Scopes}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		const replyIndex = "user_threads_dismissed_covering"
+		const agentIndex = "user_agent_thread_dismissed_login_dismissed_at"
+		type read struct {
+			name, sql, relation, cursorID string
+			args                          []any
+			indexes                       []string
+		}
+		reads := []read{
+			{"Reply page after its cursor", myRepliesDismissedForwardQuery(nil), "user_threads", "thread_id",
+				withAfter(replyArgs(&dismissedPage), after), []string{replyIndex}},
+			{"Agent page after its cursor", myAgentDismissedForwardQuery(nil), "user_agent_thread_dismissed", "message_id",
+				withAfter(agentArgs(&dismissedPage), after), []string{agentIndex}},
+			{"filtered Reply restore", inboxRestoreReplyThreads, "user_threads", "",
+				[]any{"alice", "", nil, cursorAt, nil, true, []string{"TEST"}, []string{"comment"}, credential},
+				[]string{replyIndex, "user_threads_dismissed"}},
+			{"filtered Agent restore", inboxRestoreAgentThreads, "user_agent_thread_dismissed", "",
+				agentArgs(cursorAt), []string{agentIndex}},
+		}
+		explain := func(t *testing.T, conn queryer, read read) json.RawMessage {
+			t.Helper()
+			var raw []byte
+			if err := conn.QueryRow(ctx, "explain (format json) "+read.sql, read.args...).Scan(&raw); err != nil {
+				t.Fatalf("explain %s: %v", read.name, err)
+			}
+			return explaintest.OnePlan(t, raw)
+		}
+		check := func(t testing.TB, read read, plan json.RawMessage) {
+			t.Helper()
+			if explaintest.SeqScansRelation(t, plan, read.relation) {
+				t.Errorf("%s scans %s:\n%s", read.name, read.relation, plan)
+			}
+			for _, node := range explaintest.Nodes(t, plan) {
+				if !slices.Contains(read.indexes, node.Index) || !strings.Contains(node.IndexCond, "login") {
+					continue
+				}
+				if read.cursorID == "" ||
+					strings.Contains(node.IndexCond, "dismissed_at") &&
+						strings.Contains(node.IndexCond, read.cursorID) && strings.Contains(node.IndexCond, " > ") {
+					return
+				}
+			}
+			t.Errorf("%s does not seek through a dismissal index %v:\n%s", read.name, read.indexes, plan)
+		}
+
+		// A forward page must seek to its cursor rather than walk the index from the beginning.
+		// A restore has no page, but must find the caller's dismissed rows through an index.
+		withoutIndexes, err := tx.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer withoutIndexes.Rollback(ctx)
+		if _, err := withoutIndexes.Exec(ctx, `drop index user_threads_dismissed_covering, user_threads_dismissed,
+			user_agent_thread_dismissed_login_dismissed_at`); err != nil {
+			t.Fatalf("drop the dismissal indexes for the plan control: %v", err)
+		}
+		for _, read := range reads {
+			plan := explain(t, withoutIndexes, read)
+			explaintest.RequireControlFails(t, read.name, "without dismissal indexes", "an indexed dismissal read from its fallback", plan,
+				func(t testing.TB) { check(t, read, plan) })
+		}
+		if err := withoutIndexes.Rollback(ctx); err != nil {
+			t.Fatalf("restore the dismissal indexes after the plan control: %v", err)
+		}
+		for _, read := range reads {
+			t.Run(read.name, func(t *testing.T) {
+				check(t, read, explain(t, tx, read))
+			})
+		}
+	})
 }
 
 // planSortKeys is the Sort Key of every Sort node of planJSON, at any depth, as the plan writes it.

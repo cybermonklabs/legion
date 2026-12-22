@@ -30,7 +30,7 @@ func (k writerKey) String() string {
 
 // registeredWriters is, for each package whose refusals a recorder records, each function that
 // writes one of them with the code the refusal's line and its count name: in the API package
-// writeError, writePageRefusal, writeLifetimeRefusal and writeSuccessorRefusal, whose JSON bodies
+// writeError, writePageRefusal, writeLifetimeRefusal, writeSuccessorRefusal and writeSessionRefusal, whose JSON bodies
 // carry the code, and writeHoldRefusal, the NATS writer hold's, whose body carries it in error; on the approval page
 // writeMessage, which notes the code each call passes it (answer.NoteCode); on the airlock's
 // proxy port Server.refuse, which writes the port's refusal line itself (its 407,
@@ -44,16 +44,19 @@ func (k writerKey) String() string {
 // A table is needed for the reason pageAnswerers is one: refgen parses with go/ast and runs no
 // type checker, so it names a writer by its package, its receiver and its name.
 var registeredWriters = map[string][]writerKey{
-	apiDir:      {{"", "writeError"}, {"", "writePageRefusal"}, {"", "writeHoldRefusal"}, {"", "writeLifetimeRefusal"}, {"", "writeSuccessorRefusal"}},
+	apiDir:      {{"", "writeError"}, {"", "writePageRefusal"}, {"", "writeHoldRefusal"}, {"", "writeLifetimeRefusal"}, {"", "writeSuccessorRefusal"}, {"", "writeSessionRefusal"}},
 	approvalDir: {{"", "writeMessage"}},
 	airlockDir:  {{"Server", "refuse"}},
 }
 
 // forwardingWrites is each write checkRefusalWrites leaves out, because the status it writes is
 // not the broker's own: proxy's statusWriter.WriteHeader, which only httputil.ReverseProxy
-// calls, with the status the upstream answered; and answerWriter.WriteHeader, the airlock
-// recorder's wrapper, which records the status its handler wrote and forwards it as it came.
+// calls, with the status the upstream answered; answerWriter.WriteHeader, the airlock
+// recorder's wrapper, which records the status its handler wrote and forwards it as it came; and
+// the API's writeCarried, which writes the status GitHub answered an App operation with, noted as
+// carried so its recorder counts it GitHub's (answer.Recorder.NoteCarried).
 var forwardingWrites = map[string][]writerKey{
+	apiDir:     {{"", "writeCarried"}},
 	airlockDir: {{"statusWriter", "WriteHeader"}, {"answerWriter", "WriteHeader"}},
 }
 

@@ -20,11 +20,12 @@
  *
  *  Every row that runs the driver skips where psql is not on PATH: the driver requires it before
  *  its guard and the guard asks each server through it. The rows that need a server also skip
- *  where LEGION_TEST_PG_DSN names none, as in CI's `dispatch-ui` job; the two of them the guard
- *  lets through run on a scratch database they make and drop on that server, as
- *  psql-session.test.ts does. The refusal rows that need none hold strings psql gets no answer
- *  through: a database named `mine`, which the pod's server does not hold, a port nothing listens
- *  on, or a string libpq refuses outright. One more row reads two source files and runs nothing.
+ *  where LEGION_TEST_PG_DSN names none, and fail so under GITHUB_ACTIONS, since
+ *  //packages/dispatch:bun_test_harness_cached starts its own Postgres; the two of them the guard
+ *  lets through run on a scratch database they make and drop on that server. The refusal rows
+ *  that need none hold strings psql gets no answer through: a database named `mine`, which the
+ *  pod's server does not hold, a port nothing listens on, or a string libpq refuses outright. One
+ *  more row reads two source files and runs nothing.
  *  Four rows put a stand-in psql first on PATH instead and need neither: it records what each read
  *  handed it, so they hold how a string reaches psql. A postgres:// URL reaches it without its
  *  password, which psql gets in PGPASSWORD alone; a key=value string with a password key is
@@ -36,7 +37,7 @@ import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { hostTool } from "@legion/test-fixtures/host-tools";
+import { type HostGate, hostGate, skipWithout } from "@legion/test-fixtures/host-tools";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 
 import { shellQuote } from "../../scripts/shell-quote";
@@ -52,36 +53,28 @@ const handOverPath = join(dispatchPackage, "e2e/local-instance-support.ts");
  *  unchanged, so the guard reads it through the driver's own strip of its quotes. */
 const exportedServer = process.env.LEGION_TEST_PG_DSN ?? "";
 /** The pod's shared test database, and the server the rows that need one make a database on. An
- *  issue pod names it, a developer names it, and CI's `dispatch-ui` job has no Postgres, so those
- *  rows skip there. It is LEGION_TEST_PG_DSN with one `"` or `'` taken off its start and one off
- *  its end, each whether or not the other was there. That is the same rule as the driver's own
+ *  issue pod names it, a developer names it, and //packages/dispatch:bun_test_harness_cached
+ *  starts one (its postgres_bun service). It is LEGION_TEST_PG_DSN with one `"` or `'` taken off
+ *  its start and one off its end, each whether or not the other was there. That is the same rule
+ *  as the driver's own
  *  strip of it, `${shared_dsn#[\"\']}` then `${shared_dsn%[\"\']}` in
  *  e2e/acceptance/replace-blocks.sh, before its guard reads it, so every row here reads the string
  *  the driver reads. */
 const server = exportedServer.replace(/^["']/, "").replace(/["']$/, "");
-/** Whether psql is missing from this host's PATH. The driver's DATABASE_URL branch requires it
- *  before its guard runs, so without it every row that runs the driver would see that refusal and
- *  not the guard's: they skip. */
-const withoutPsql = hostTool("psql") === null;
-/** Everything the rows that need a server need and this host or run does not have, in one list,
- *  so a host missing both reads one line naming both (psql-session.test.ts composes it the same
- *  way). */
-const missing = [
-  ...(withoutPsql ? ["psql on this host's PATH"] : []),
-  ...(server === ""
-    ? [
-        "LEGION_TEST_PG_DSN, naming the shared test database on a server this run may create a database on",
-      ]
-    : []),
-];
-const live = missing.length === 0;
-if (!live) {
-  console.warn(
-    `Skipped the tests in ${import.meta.path} that ` +
-      `${withoutPsql ? "run the driver" : "need a database server"}. This run does not have: ` +
-      `${missing.join("; ")}. Supply what is missing and run the tests again.`
-  );
-}
+/** Whether psql, a program, is missing from this host's PATH. The driver's DATABASE_URL branch
+ *  requires it before its guard runs, so without it every row that runs the driver would see that
+ *  refusal and not the guard's: they skip, on any host. */
+const withoutPsql = skipWithout("psql");
+/** With psql there and no server named, the rows that need a server skip outside CI and fail
+ *  under GITHUB_ACTIONS, naming the variable (hostGate): the CI target starts the server, so a skip
+ *  there would be a pass that tested nothing, and the remote cache would keep it. */
+const postgres = hostGate({
+  reason:
+    withoutPsql || server !== ""
+      ? ""
+      : "LEGION_TEST_PG_DSN names no shared test database on a server this run may create a database on.",
+});
+const databaseTest: HostGate["test"] = withoutPsql ? test.skip : postgres.test;
 
 /** The first line of the hand-over message e2e/local-instance.ts prints once the instance is up
  *  (`handOverMessage` in e2e/local-instance-support.ts), the message that holds DATABASE_URL. The
@@ -445,7 +438,7 @@ test.skipIf(withoutPsql)(
   rowLimit("short")
 );
 
-test.skipIf(!live)(
+databaseTest(
   "a refusal writes no password to stderr: a password of letters, with a percent escape in its query that reaches the shared database",
   async () => {
     const shared = sharedServer();
@@ -457,7 +450,7 @@ test.skipIf(!live)(
   rowLimit("short", "short")
 );
 
-test.skipIf(!live)(
+databaseTest(
   "a password that hides a dbname= keyword is refused for the shared database the server names",
   async () => {
     // The reviewer's string: libpq reads everything before the `@` as the userinfo, so it
@@ -479,7 +472,7 @@ test.skipIf(!live)(
   rowLimit("short", "short")
 );
 
-test.skipIf(!live)(
+databaseTest(
   "a scratch database on the shared server is let through to the start",
   async () => {
     await withScratchDatabase(async (scratch) => {
@@ -546,7 +539,7 @@ test("the hand-over heading is the line the instance writes and the line the dri
   ).toContain(cut);
 });
 
-test.skipIf(!live)(
+databaseTest(
   "a start that fails prints the instance's log without the hand-over message",
   async () => {
     await withScratchDatabase(async (scratch) => {

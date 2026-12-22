@@ -16,13 +16,16 @@
  *  the bulk of what the run wrote, go either way (`e2e/harness-pool.ts`). A run given
  *  `DISPATCH_E2E_KEEP_LOGS=1` keeps them whatever it did: dispatch-browser.yaml's shard legs set it
  *  (.github/scripts/dispatch-browser-shard-suite.sh), so the leg's record holds each stack's
- *  `postgres.log`, with every reset's own lines (e2e/seed.ts), red or green.
+ *  `postgres.log`, with every reset's own lines (e2e/reset.ts), red or green.
  *
  *  It also removes the manifest `e2e/global-setup.ts` wrote, because a second setup in this same
  *  process must read the environment the first one found. Playwright's UI mode is that process:
  *  a re-run tears the stacks down and starts them again without leaving the runner
  *  (node_modules/.bun/playwright@1.64.1/node_modules/playwright/lib/runner/index.js:6896-6915),
- *  and a manifest left behind would name the stopped stacks' ports and databases. */
+ *  and a manifest left behind would name the stopped stacks' ports and databases. It removes the
+ *  directory of the run's Chromium library too (e2e/chromium-network.ts), which a second setup
+ *  makes and builds again. */
+import { removeChromiumNetlinkLibrary } from "./chromium-network";
 import { stopStacks } from "./harness-pool";
 import { stacksVariable } from "./harness-ports";
 import { runPassed } from "./run-outcome";
@@ -30,4 +33,5 @@ import { runPassed } from "./run-outcome";
 export default async function globalTeardown(): Promise<void> {
   await stopStacks(!runPassed() || process.env.DISPATCH_E2E_KEEP_LOGS === "1");
   delete process.env[stacksVariable];
+  removeChromiumNetlinkLibrary();
 }

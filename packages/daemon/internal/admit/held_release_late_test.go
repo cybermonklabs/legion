@@ -9,7 +9,7 @@ import (
 
 // A release clears the holds it applied in a hook its transaction runs once it has committed, and
 // that hook can run late: on the commit watcher's goroutine, when the store could say only later
-// that the release committed (store.OnCommit). By then a newer event may have refreshed a held
+// that the release committed (pg.OnCommit). By then a newer event may have refreshed a held
 // key's summary, or a later Reconcile may have held the key again. Neither is what the release
 // applied, so each stays held for a release of its own.
 

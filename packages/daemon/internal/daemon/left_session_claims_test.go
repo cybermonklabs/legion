@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
@@ -167,6 +168,10 @@ func (d *leftDispatch) ReleaseClaim(_ context.Context, key string) error {
 	return nil
 }
 
+func (d *leftDispatch) SetStatusAtKeyed(ctx context.Context, issue dispatch.Issue, status, _ string) (dispatch.Issue, error) {
+	return d.SetStatusAt(ctx, issue, status)
+}
+
 func (d *leftDispatch) SetStatusAt(_ context.Context, issue dispatch.Issue, status string) (dispatch.Issue, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -295,7 +300,7 @@ type leftConn struct {
 	onPrompt func()
 }
 
-func (c *leftConn) Prompt(ctx context.Context, deliveryID, message string) error {
+func (c *leftConn) Prompt(ctx context.Context, deliveryID, message string) (string, error) {
 	c.mu.Lock()
 	hook := c.onPrompt
 	c.onPrompt = nil
@@ -375,7 +380,7 @@ func newLeftRig(t *testing.T) *leftRig {
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	clock := &leftClock{}
-	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Clock: clock.Now}, quietLogger())
+	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Clock: clock.Now}, quietLogger(), workflowtest.Core)
 	admission := admit.New(records, engine, 4, "LEGION", quietLogger())
 	handlers := []intake.Handler{engine, admission}
 	// The daemon's store as a daemon with a workflow runs it (daemon.go): a claim write that
@@ -391,7 +396,7 @@ func newLeftRig(t *testing.T) *leftRig {
 	sup.deps.Store = keptClaimStore{Store: st}
 	sup.deps.Specs = specs
 	w := &workflowRuntime{pool: pool, records: records, handlers: handlers, log: quietLogger()}
-	sup.deps.PhaseHolds = w.phaseHolds
+	sup.deps.StepStands = w.stepStands
 	sup.deps.RootHears = w.rootHears
 	sup.deps.RootTask = w.rootTask
 	sup.OnDurableState(w.terminal)
@@ -409,7 +414,7 @@ func newLeftRig(t *testing.T) *leftRig {
 		tokens: outboxTokens{}, stateDir: t.TempDir(), now: clock.Now, trees: st, githubAPI: newBranchGitHub(t, rt, branchExists).url,
 		acts: outboxActs{provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
 			return workspace.Workspace{Dir: workspaceDir, Bookmark: "legion/" + leftRoot}, nil
-		}}}
+		}}, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: clock.Now}
 	// The routes as the daemon wires them: the operator's `legion claims`, the controller's agent
 	// door, and the record route a role's read_record reads, over the daemon's own state source.
 	r.api = api.NewServer("127.0.0.1", 8437, api.Options{
@@ -517,7 +522,7 @@ func (r *leftRig) settle() {
 func (r *leftRig) launch(issue, tree string, role claim.Role) claim.Token {
 	r.t.Helper()
 	token := r.token(issue, role)
-	if _, _, err := r.sup.Create(r.ctx, supervise.Claim{Token: token, Project: "legion", Tree: tree, Issue: issue, Role: role,
+	if _, _, err := createPinnedForTest(r.t, r.sup, r.ctx, supervise.Claim{Token: token, Project: "legion", Tree: tree, Issue: issue, Role: role,
 		State: supervise.StateQueued}, ""); err != nil {
 		r.t.Fatalf("create the claim %s: %v", token, err)
 	}
@@ -840,7 +845,7 @@ func (r *leftRig) controllerFreshSession(issue string, role claim.Role) {
 // role's read_record reads the body: plain JSON. It is nil where the record names none.
 func (r *leftRig) claimLeft(key string) map[string]any {
 	r.t.Helper()
-	recorder := r.call(http.MethodGet, "/legion/v1/issues/"+key+"/record", nil, "")
+	recorder := r.call(http.MethodGet, "/legion/v1/issues/"+key+"/record", nil, leftOperatorToken)
 	if recorder.Code != http.StatusOK {
 		r.t.Fatalf("the record of %s = %d, want 200; body %s", key, recorder.Code, recorder.Body)
 	}
@@ -955,7 +960,7 @@ func (r *leftRig) seedClaim(c supervise.Claim) {
 	r.t.Helper()
 	r.token(c.Issue, c.Role)
 	holdSessionName(r.t, r.pool, c.Project, c.Session, string(c.Token))
-	if _, _, err := r.sup.Create(r.ctx, c, ""); err != nil {
+	if _, _, err := createPinnedForTest(r.t, r.sup, r.ctx, c, ""); err != nil {
 		r.t.Fatalf("create the claim %s: %v", c.Token, err)
 	}
 }
@@ -1637,7 +1642,7 @@ func (r *leftRig) controller(c supervise.Claim, maxAge time.Duration) claim.Toke
 	r.conns[token] = conn
 	r.sup.deps.Conns.(*fake.Conns).Register(token, conn)
 	holdSessionName(r.t, r.pool, "legion", c.Session, string(token))
-	if _, _, err := r.sup.Create(r.ctx, c, ""); err != nil {
+	if _, _, err := createPinnedForTest(r.t, r.sup, r.ctx, c, ""); err != nil {
 		r.t.Fatalf("create the controller's claim: %v", err)
 	}
 	return token

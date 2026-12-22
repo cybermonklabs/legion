@@ -1,6 +1,6 @@
-import { afterEach, describe, expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
+import { afterEach, describe, expect, jest, test } from "bun:test";
 import { join } from "node:path";
+import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock";
 import {
   recordTimers,
   type TimerOnTheWay,
@@ -27,6 +27,7 @@ import {
   outcomeOf,
 } from "./driven-dial-clock";
 import { type FakeNatsBehaviour, type FakeNatsServer, startFakeNats } from "./fake-nats-server";
+<<<<<<< a91fd6e5a7acee5d22580fa28f24e6e1b84ef092
 import {
   type HeldNatsTimers,
   holdNatsTimers,
@@ -34,8 +35,14 @@ import {
   NATS_ROOTS,
 } from "./held-nats-timers";
 import { nodeResolveHost, connectResolving as resolvingConnect } from "./resolving-connect";
+||||||| 2c843cd0ac79b744dff6d68f94af34223fb7e93f
+import { type HeldNatsTimers, holdNatsTimers, NATS_ROOT } from "./held-nats-timers";
+=======
+import { type HeldNatsTimers, holdNatsTimers, NATS_ROOT, natsUtilTimer } from "./held-nats-timers";
+>>>>>>> 46ca9037265a3fb1cbaba03c7eb8cc18a52c332f
 
 // Real nats.js against a local server that speaks only the handshake, so each row reads what
+<<<<<<< a91fd6e5a7acee5d22580fa28f24e6e1b84ef092
 // nats.js, as this repository patches it (patches/@nats-io%2Fnats-core@3.5.0.patch), does when a
 // server closes or refuses a dial. No verdict reads a clock. A row that holds nats.js to a time
 // reads the timers nats.js's own code armed and ran on the way
@@ -52,6 +59,42 @@ import { nodeResolveHost, connectResolving as resolvingConnect } from "./resolvi
 // Each wait for a fact goes through the shared wait, and a row that says nothing more happens
 // holds a named span where no state shows it: a dial nats.js did not start leaves no state to
 // read, and a closed connection orders no later effect after one.
+||||||| 2c843cd0ac79b744dff6d68f94af34223fb7e93f
+// nats.js 2.29.3, as this repository patches it, does when a server closes or refuses a dial. No
+// verdict reads a clock. A row that holds nats.js to a time reads the timers nats.js's own code
+// armed and ran on the way (`@legion/test-fixtures/timer-record`), each with the delay nats.js
+// chose, which a loaded machine cannot change; a dial that waited out its handshake's 10 s timeout
+// shows that timer there. The rows of a dial's bound run `connectNats`'s waits and bounds on a
+// clock the row drives (`./driven-dial-clock`), which holds each bound until the row ends it, and
+// hold nats.js's own timers (`./held-nats-timers`), which run only when the row runs them: so no
+// real time orders a bound against a handshake, or against nats.js's move to the next address,
+// and a row reads the bound and the handshake timers a dial armed and what ending each does. One
+// row runs a silent dial to its end on the process's own clock, nats.js's timers held, so the
+// bound is the one timer that can end it. Bun's fake clock does not fit real sockets: moved a
+// millisecond each turn of the event loop, it ran 1,356 ms ahead while a refused dial's socket was
+// read (merge6's pod run). Each wait for a fact goes through the shared wait, and a row that says
+// nothing more happens holds a named span where no state shows it: a dial nats.js did not start
+// leaves no state to read, and a closed connection orders no later effect after one.
+=======
+// nats.js 2.29.3, as this repository patches it, does when a server closes or refuses a dial. No
+// verdict reads a clock. A row that holds nats.js to a time reads the timers nats.js's own code
+// armed and ran on the way (`@legion/test-fixtures/timer-record`), each with the delay nats.js
+// chose, which a loaded machine cannot change; a dial that waited out its handshake's 10 s timeout
+// shows that timer there. The rows of a dial's bound run `connectNats`'s waits and bounds on a
+// clock the row drives (`./driven-dial-clock`), which holds each bound until the row ends it, and
+// hold nats.js's own timers (`./held-nats-timers`), which run only when the row runs them: so no
+// real time orders a bound against a handshake, or against nats.js's move to the next address,
+// and a row reads the bound and the handshake timers a dial armed and what ending each does. One
+// row runs a silent dial's bound on the process's own timers, nats.js's held, so the bound is the
+// one timer that can end it: on Bun's fake clock, which the row moves only once the server holds
+// the dial's connection, which it never answers, to a millisecond short of the bound and then to
+// it. A fake clock moved while a socket is read runs ahead of it: moved a millisecond each turn of
+// the event loop, it ran 1,356 ms ahead while a refused dial's socket was read (merge6's pod run).
+// Each other wait for a fact goes through the shared wait. A row that says no dial follows a close
+// waits for the end of nats.js's dial loop (`dialLoopEnd`), which comes after every dial the loop
+// makes; the row that says no second report of one reconnect follows holds a named span, since no
+// state shows it.
+>>>>>>> 46ca9037265a3fb1cbaba03c7eb8cc18a52c332f
 
 /** nats.js's own code and this package's, whose timers a row reads. */
 const TIMED_ROOTS = [...NATS_ROOTS, join(import.meta.dir, "..")];
@@ -154,6 +197,7 @@ async function dialedAtOnce(
   return dial;
 }
 
+<<<<<<< a91fd6e5a7acee5d22580fa28f24e6e1b84ef092
 /** Where nats.js arms its timers of a dial: the `setTimeout` of its `util.js` `timeout()`, as the
  *  timer record names an arming (`file:line`). */
 const TIMEOUT_TIMER = (() => {
@@ -166,6 +210,23 @@ const TIMEOUT_TIMER = (() => {
   if (at === -1) throw new Error(`no setTimeout of a timeout() in ${file}`);
   return `${file}:${at + 1}`;
 })();
+||||||| 2c843cd0ac79b744dff6d68f94af34223fb7e93f
+/** Where nats.js arms a dial's handshake timer: the `setTimeout` of its `util.js` `timeout()`, as
+ *  the timer record names an arming (`file:line`). */
+const HANDSHAKE_TIMER = (() => {
+  const file = join(NATS_ROOT, "lib/nats-base-client/util.js");
+  const lines = readFileSync(file, "utf8").split("\n");
+  const start = lines.findIndex((line) => line.startsWith("function timeout("));
+  const at = lines.findIndex(
+    (line, index) => start !== -1 && index > start && line.includes("setTimeout(")
+  );
+  if (at === -1) throw new Error(`no setTimeout of a timeout() in ${file}`);
+  return `${file}:${at + 1}`;
+})();
+=======
+/** Where nats.js arms a dial's handshake timer (`./held-nats-timers`' `natsUtilTimer`). */
+const HANDSHAKE_TIMER = natsUtilTimer("timeout");
+>>>>>>> 46ca9037265a3fb1cbaba03c7eb8cc18a52c332f
 
 /** The handshake timers nats.js armed between the steps at `after` and `before`, in order, each
  *  with the delay it was armed with: one for each address a dial tries. nats.js arms a
@@ -203,6 +264,20 @@ function connectsSettled(run: DrivenDial): () => boolean {
     settledAll = true;
   });
   return () => settledAll;
+}
+
+/**
+ * Settles once the dial loop nats.js runs for `nc` now has stopped. The loop's promise settles
+ * only after every dial the loop made has, and a closed connection starts no dial outside it
+ * (nats.js redials only from a disconnect of a connection that is not closed), so a count of dials
+ * read there holds every dial the close did not end. Read while the loop runs: a loop that already
+ * stopped fails the row here.
+ */
+function dialLoopEnd(nc: NatsConnection): Promise<unknown> {
+  if (!(nc instanceof NatsConnectionImpl)) throw new Error("the connection is no nats.js one");
+  const loop = nc.protocol.connectPromise;
+  if (loop === null) throw new Error("nats.js runs no dial loop for the connection");
+  return outcomeOf(loop);
 }
 
 /** Counts each status of `type` on `nc`, calling `seen` at each. */
@@ -323,6 +398,7 @@ describe("a NATS dial that the server closes during the handshake", () => {
     // The close comes in the turn the server takes the reconnect's connection, so no timer runs
     // between the two: nats.js's handshake timer cannot run out before it.
     await settled("the reconnect's dial", server.opened(2));
+    const loopEnd = dialLoopEnd(nc);
     const asked = record.mark("close");
     const closing = outcomeOf(nc.close());
     await settled("the connection's close", nc.closed());
@@ -332,10 +408,7 @@ describe("a NATS dial that the server closes during the handshake", () => {
       `the timers that ran out between the close and its end: ${JSON.stringify(ran)}`
     ).toBeLessThan(1_000);
     await closing;
-    await span(
-      3_000,
-      "a dial the close did not end leaves no state but the server's count of connections"
-    );
+    await settled("the reconnect's dial loop to stop", loopEnd);
     expect(server.connections()).toBe(2);
   });
 
@@ -372,19 +445,19 @@ describe("a NATS dial that the server closes during the handshake", () => {
     ).protocol;
     const processPong = handler.processPong.bind(handler);
     let armed = true;
+    let loopEnd: Promise<unknown> | undefined;
     handler.processPong = () => {
       processPong();
       if (!armed) return;
       armed = false;
+      loopEnd = dialLoopEnd(nc);
       void nc.close();
     };
     server.dropAll();
     await until("the reconnect's PONG", () => !armed);
     await settled("the connection's close", nc.closed());
-    await span(
-      300,
-      "a reconnect the close did not end leaves no state but the handler's own fields read below"
-    );
+    if (loopEnd === undefined) throw new Error("the close ran outside the reconnect's dial loop");
+    await settled("the reconnect's dial loop to stop", loopEnd);
     expect(handler.connected).toBe(false);
     expect(handler.heartbeats.timer).toBeUndefined();
   });
@@ -396,27 +469,21 @@ describe("a NATS dial that the server closes during the handshake", () => {
     const inReconnectLookup = Promise.withResolvers<void>();
     // The reconnect's lookup is held until the row has closed the connection, then answers.
     const lookupAnswers = Promise.withResolvers<void>();
-    const reconnectLookupDone = Promise.withResolvers<void>();
     const nc = await connectResolving(async () => {
       lookups += 1;
       if (lookups > 1) {
         // The reconnect's lookup: the row closes while it is held here, then lets it answer.
         inReconnectLookup.resolve();
         await lookupAnswers.promise;
-        reconnectLookupDone.resolve();
       }
       return ["127.0.0.1"];
     })({ ...options([`nats://fake.test:${port}`]), reconnectTimeWait: 200, reconnectJitter: 0 });
     server.dropAll();
     await settled("the reconnect's name lookup", inReconnectLookup.promise);
+    const loopEnd = dialLoopEnd(nc);
     await settled("the connection's close", nc.close());
     lookupAnswers.resolve();
-    await settled("the held lookup to answer", reconnectLookupDone.promise);
-    // An absence: a dial the close did not end would open its connection within this window.
-    await span(
-      1_000,
-      "a dial the close did not end leaves no state but the server's count of connections"
-    );
+    await settled("the reconnect's dial loop to stop", loopEnd);
     expect(server.connections()).toBe(1);
   });
 
@@ -432,11 +499,9 @@ describe("a NATS dial that the server closes during the handshake", () => {
     // The close comes in the turn the server takes the first address's connection, so nats.js's
     // handshake timer for that address cannot run out before it.
     await settled("the reconnect's first address", server.opened(2));
+    const loopEnd = dialLoopEnd(nc);
     await settled("the connection's close", nc.close());
-    await span(
-      2_000,
-      "a dial the close did not end leaves no state but the server's count of connections"
-    );
+    await settled("the reconnect's dial loop to stop", loopEnd);
     expect(server.connections()).toBe(2);
   });
 });
@@ -447,11 +512,14 @@ describe("a NATS dial's bound", () => {
     expect(options(["nats://127.0.0.1:4222"]).timeout).toBe(10_000);
   });
 
-  // On the process's own clock, to its end, with nats.js's own timers held: the one timer that can
-  // run out is the bound connectNats armed, so the dial waited that whole bound, and the bound's
-  // error ended it. nats.js's own handshake timer was armed with the same timeout.
+  // On Bun's fake clock, with nats.js's own timers held: the one timer that can run out is the
+  // bound connectNats armed. The row moves the clock only once the silent server holds the dial's
+  // connection, which it never answers: a millisecond short of the bound the dial has not ended
+  // and no timer has run, and the last millisecond runs the bound, whose error ends the dial.
+  // nats.js's own handshake timer was armed with the same timeout.
   test("a server that never answers fails the dial when the bound armed with NATS_DIAL_TIMEOUT_MS, 10 s, runs out", async () => {
     const server = fake(() => "silent");
+<<<<<<< a91fd6e5a7acee5d22580fa28f24e6e1b84ef092
     holdNats();
     const record = recordTimed();
     const dialed = record.mark("dial");
@@ -468,6 +536,63 @@ describe("a NATS dial's bound", () => {
     expect(dial.error?.message).toBe(
       `the NATS dial did not complete within ${NATS_DIAL_TIMEOUT_MS} ms`
     );
+||||||| 2c843cd0ac79b744dff6d68f94af34223fb7e93f
+    holdNats();
+    const record = recordTimed();
+    const dialed = record.mark("dial");
+    const dial = await settled(
+      "the silent dial",
+      outcomeOf(connectNats(connect, options([server.url]), ONCE))
+    );
+    const failed = record.mark("failed");
+    const ran = ranBetween(record.steps, dialed, failed);
+    expect(ran, `the timers that ran out on the way: ${JSON.stringify(ran)}`).toEqual([
+      { delayMs: NATS_DIAL_TIMEOUT_MS, from: expect.stringContaining("/src/nats-connection.ts:") },
+    ]);
+    expect(handshakeTimers(record.steps, dialed, failed)).toEqual([NATS_DIAL_TIMEOUT_MS]);
+    expect(dial.error?.message).toBe(
+      `the NATS dial did not complete within ${NATS_DIAL_TIMEOUT_MS} ms`
+    );
+=======
+    jest.useFakeTimers();
+    try {
+      holdNats();
+      const record = recordTimed();
+      const dialed = record.mark("dial");
+      let dial: Outcome<NatsConnection> | undefined;
+      void outcomeOf(connectNats(connect, options([server.url]), ONCE)).then((ended) => {
+        dial = ended;
+      });
+      await turnsUntil(
+        "the silent server holding the dial's connection",
+        () => server.connections() === 1
+      );
+      jest.advanceTimersByTime(NATS_DIAL_TIMEOUT_MS - 1);
+      await turn();
+      const short = record.mark("a millisecond short of the bound");
+      expect(dial, "the dial a millisecond short of its bound").toBeUndefined();
+      const early = ranBetween(record.steps, dialed, short);
+      expect(early, `the timers that ran out short of the bound: ${JSON.stringify(early)}`).toEqual(
+        []
+      );
+      jest.advanceTimersByTime(1);
+      await turnsUntil("the dial's end at its bound", () => dial !== undefined);
+      const failed = record.mark("failed");
+      const ran = ranBetween(record.steps, dialed, failed);
+      expect(ran, `the timers that ran out on the way: ${JSON.stringify(ran)}`).toEqual([
+        {
+          delayMs: NATS_DIAL_TIMEOUT_MS,
+          from: expect.stringContaining("/src/nats-connection.ts:"),
+        },
+      ]);
+      expect(handshakeTimers(record.steps, dialed, failed)).toEqual([NATS_DIAL_TIMEOUT_MS]);
+      expect(dial?.error?.message).toBe(
+        `the NATS dial did not complete within ${NATS_DIAL_TIMEOUT_MS} ms`
+      );
+    } finally {
+      jest.useRealTimers();
+    }
+>>>>>>> 46ca9037265a3fb1cbaba03c7eb8cc18a52c332f
   });
 
   // nats.js's own timers are held, so the bound is ended while nats.js still waits on the first

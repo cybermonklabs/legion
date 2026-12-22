@@ -62,11 +62,12 @@ func (e reconnectingSend) Unwrap() []error { return []error{ErrReconnecting, e.r
 //     (sessionAck);
 //   - a publish, JetStream or core, and a core request (Client.refused, window.unsent,
 //     SessionConsumers.Publish);
-//   - a call through a KV bucket's handles (kvAnswer, KeyValue.Status, KeyValue.ReadStreamState,
-//     wrapKeyValue).
+//   - a call through a KV bucket's handles (watchedOn): each call of a KeyValue, the open of its
+//     jetstream handle (wrapKeyValue) and a watcher's stop (KeyWatcher.Stop); and a watcher's
+//     create, which goes through no watchedOn (kvAnswer).
 //
 // A caller that sends through a nats.go handle none of these cover names its error with it too,
-// such as kvwatch's delete of a watcher's consumer and cmd/listener's relay socket's publishes.
+// such as cmd/listener's relay socket's publishes.
 func Reconnecting(err error) error {
 	if err == nil {
 		return nil
@@ -81,30 +82,36 @@ func Reconnecting(err error) error {
 	return err
 }
 
-// namedRequests is a legacy JetStream context whose requests name their error (namedWith): each
-// method below sends one or more JetStream API requests on the context's connection, and answers an
-// error it returns while nats.go connects or reconnects that connection as the ErrReconnecting it
-// is. It is the one place this package names the error of such a request, so no call through the
-// context names it again. Every other method is the context's own: a publish names its own error
-// (Client.refused, window.unsent), and ConsumerNames answers no error.
-//
-// conn is the connection the context sends on, whose state namedWith reads.
+// namedRequests names a legacy JetStream request's reconnect error and ends an in-flight request
+// at the loss of its connection. Subscribe alone keeps the durable bind's own bound.
 type namedRequests struct {
 	nats.JetStreamContext
-	conn *nats.Conn
+	conn             *nats.Conn
+	bucketCreateWait time.Duration
+	unwatched        bool
 }
 
-// JetStreamOn is conn's legacy JetStream context, built with opts, with its requests named
-// (namedRequests). Every legacy JetStream context this package builds is built here. A caller
-// outside the package that sends a request through a context of its own builds the context here
-// too, so the request's error names a reconnect as every other does: the known-session store's
-// lookup of its bucket (internal/session openKnownBucket).
+func (j namedRequests) connection() *nats.Conn { return j.conn }
+
+// JetStreamOn is conn's legacy JetStream context, built with opts. Its requests name reconnects
+// and, when a bus client owns conn, end an in-flight wait at that connection's loss
+// (namedRequests). Every legacy JetStream context this package builds is built here; a caller
+// outside the package that sends requests through its own context builds it here too.
 func JetStreamOn(conn *nats.Conn, opts ...nats.JSOpt) (nats.JetStreamContext, error) {
+	return jetStreamOn(conn, 0, opts...)
+}
+
+// jetStreamOn builds a context with named requests. A nonzero bucketCreateWait sets MaxWait
+// and enables raw copied-bucket creates. That caller uses the default API subject prefix.
+func jetStreamOn(conn *nats.Conn, bucketCreateWait time.Duration, opts ...nats.JSOpt) (nats.JetStreamContext, error) {
+	if bucketCreateWait != 0 {
+		opts = append(opts, nats.MaxWait(bucketCreateWait))
+	}
 	js, err := conn.JetStream(opts...)
 	if err != nil {
 		return nil, err
 	}
-	return namedRequests{JetStreamContext: js, conn: conn}, nil
+	return namedRequests{JetStreamContext: js, conn: conn, bucketCreateWait: bucketCreateWait}, nil
 }
 
 // namedJetStream is js, a context a caller handed this package, with its requests named
@@ -122,8 +129,145 @@ func namedJetStream(conn *nats.Conn, js nats.JetStreamContext) nats.JetStreamCon
 	case refusalReads:
 		wrapped.JetStreamContext = namedJetStream(conn, wrapped.JetStreamContext)
 		return wrapped
+	case contextRequests:
+		wrapped.JetStreamContext = namedJetStream(conn, wrapped.JetStreamContext)
+		return wrapped
 	}
 	return namedRequests{JetStreamContext: js, conn: conn}
+}
+
+// unwatchedJetStream leaves the stream ensure's own context and hang guard in charge of its
+// requests. The marker belongs to the context, since some ensure calls pass no nats.Context.
+func unwatchedJetStream(js nats.JetStreamContext) nats.JetStreamContext {
+	switch wrapped := js.(type) {
+	case namedRequests:
+		wrapped.unwatched = true
+		return wrapped
+	case refusalReads:
+		wrapped.unwatched = true
+		wrapped.JetStreamContext = unwatchedJetStream(wrapped.JetStreamContext)
+		return wrapped
+	case contextRequests:
+		wrapped.JetStreamContext = unwatchedJetStream(wrapped.JetStreamContext)
+		return wrapped
+	}
+	return js
+}
+
+func jetStreamUnwatched(js nats.JetStreamContext) bool {
+	switch wrapped := js.(type) {
+	case namedRequests:
+		return wrapped.unwatched
+	case refusalReads:
+		return wrapped.unwatched
+	case contextRequests:
+		return jetStreamUnwatched(wrapped.JetStreamContext)
+	}
+	return false
+}
+
+type watchedRequestKey struct{}
+
+func alreadyWatched(ctx context.Context) bool {
+	watched, _ := ctx.Value(watchedRequestKey{}).(bool)
+	return watched
+}
+
+// watchedRequest takes no pre-send reconnect wait: nats.go still refuses a request made while it
+// reconnects at once, and namedOn keeps that refusal ErrReconnecting. Both the watch's reads of
+// nats.go and the call run beside the wait, so a held handshake cannot hold the caller past ctx.
+//
+// The connection's life is taken before the send, on the caller's goroutine, when something
+// already follows the connection (followedLife), which reads no state of nats.go's. The goroutine
+// beside the call that takes the rest of the watch can run only after the call has sent its
+// request and the connection has dropped. Without that life it found the drop already made, took
+// the connection for one down before the send, and left a request the drop had lost to wait out
+// its own bound. A connection nats.go is connecting when that goroutine runs is waited for beside
+// that life alone, so its end is the loss, whether or not it has ended by then: nats.go marks the
+// connection reconnecting in the same hold of its lock in which it hands its report of the drop to
+// the life's listener (nats.go@v1.55.0 nats.go:3653-3661, 6903-6909), and the life ends only once
+// the drain takes that report (connLife.drain), so a goroutine that reads the connection
+// reconnecting can still find the life current. A call made while the connection is down is
+// waited for the same way, since nothing tells it from a call the drop cut off: it answers nats.go's
+// refusal of its send (the client keeps no reconnect buffer), with its reconnect name, when that
+// refusal comes first, and the loss when the life it took ends first. The life can end first when
+// the call took it in the drain's lag after a drop, and when a reconnect attempt whose handshake
+// fails reports the connection reconnecting again while the call's send waits for nats.go's lock,
+// which nats.go holds through the attempt (nats.go@v1.55.0 nats.go:3554-3587). Either answer comes
+// without the call's own bound; the loss says the request may have been sent, though nothing was,
+// and its caller answers it as it answers any loss. A client follows each connection it installs
+// (followStatus), but a call can come before that follow has registered the connection's life
+// (lifeOf): the install of a background dial follows its connection on a goroutine of its own, and
+// the install of a replacement for a closed connection follows it only once the replacement is
+// already the client's connection, within its caller's context, which can end first. A connection
+// nothing follows gives the caller's goroutine no life to take, and following it waits for
+// nats.go's connection lock (lifeOf). So the call's own goroutine follows it and takes its life
+// right before the send, and hands that life to the goroutine that reads the watch, which waits
+// for it: until the call has taken it, the call has sent nothing, and the caller's wait is still
+// bounded by ctx. A call on a connection nats.go has closed takes no life, since no report of
+// nats.go's ends a closed connection's life: while the client still serves with that connection,
+// the watch follows it as watchOwnedConnection reads it, and nats.go's answer for the close is the
+// loss (closedUnder); a connection the client has replaced is owned by no client, and a call on it
+// is made with no watch. Otherwise the watch the goroutine takes follows the life taken before the
+// send.
+func watchedRequest[T any](j namedRequests, ctx context.Context, call func() (T, error)) (T, error) {
+	if j.unwatched || alreadyWatched(ctx) || ctx.Err() != nil {
+		return call()
+	}
+	return watchedBy(j, ctx, clientOwning(j.conn), call)
+}
+
+// watchedBy is watchedRequest once owner, the client that owns j's connection (clientOwning), has
+// been read: call as it is when no client owns it. watchedOn reads the owner itself, since it
+// compares it with the client its handle was built on.
+func watchedBy[T any](j namedRequests, ctx context.Context, owner *Client, call func() (T, error)) (T, error) {
+	if owner == nil {
+		return call()
+	}
+	life := followedLife(j.conn)
+	send := call
+	var taken chan (<-chan struct{})
+	if life == nil {
+		taken = make(chan (<-chan struct{}), 1)
+		send = func() (T, error) {
+			var current <-chan struct{}
+			if !j.conn.IsClosed() {
+				current = lifeOf(j.conn).current()
+			}
+			taken <- current
+			return call()
+		}
+	}
+	read := func() connWatch {
+		life := life
+		if taken != nil {
+			life = <-taken
+		}
+		if connecting(j.conn) {
+			return connWatch{client: owner, conn: j.conn, life: life}
+		}
+		watch, _ := watchOwnedConnection(j.conn)
+		if life != nil && watch.conn == j.conn {
+			watch.life = life
+		}
+		return watch
+	}
+	watch := read
+	if owner.watchRead != nil {
+		watch = func() connWatch { return owner.watchRead(read) }
+	}
+	value, _, err := boundedBeside(ctx, owner.log, watch, send)
+	// The outer wait can reach ctx's end before the inner named request does. Keep that
+	// request's reconnect name too, without renaming a server refusal read above it.
+	if ctx.Err() != nil && err == ctx.Err() {
+		err = namedOn(ctx, j.conn, err)
+	}
+	return value, err
+}
+
+func namedCall[T any](j namedRequests, ctx context.Context, call func() (T, error)) (T, error) {
+	value, err := watchedRequest(j, ctx, call)
+	return value, namedOn(ctx, j.conn, err)
 }
 
 // namedWith is err, the answer of a request j made with opts, named by the state of j's connection
@@ -167,7 +311,11 @@ func requestContext[O any](opts []O) context.Context {
 // never comes, and answers its caller's deadline. The error nats.go gave stays in the chain
 // (reconnectingSend), so a caller that reads it still finds it. An error that is ErrReconnecting
 // already is returned as it is, such as a wait for the connection that ended first
-// (reconnectWaitEnded).
+// (reconnectWaitEnded), and so is a request lost with its connection
+// (ErrRequestLostWithConnection), which reads no state: the loss is known, nats.go having reported
+// the connection dropped, and the request may have reached the server, which ErrReconnecting says
+// no send did. A read of the state then would also wait for nats.go's connection lock, which
+// nats.go holds through the reconnect's handshake, and hold the request past its loss.
 //
 // A nil conn names nats.go's refusal alone and reads no state: connecting would panic on it. The
 // one caller that can pass one is streamRead.wait, which passes its client's connection
@@ -190,7 +338,7 @@ func requestContext[O any](opts []O) context.Context {
 // waits for such a request another call made (streamRead.wait), and the create of a bucket's
 // stream, whose check of the server's version is no request of a context (createBucket).
 func namedOn(ctx context.Context, conn *nats.Conn, err error) error {
-	if err == nil || errors.Is(err, ErrReconnecting) || conn == nil {
+	if err == nil || errors.Is(err, ErrReconnecting) || errors.Is(err, ErrRequestLostWithConnection) || conn == nil {
 		return Reconnecting(err)
 	}
 	if reconnecting, answered := readWithin(ctx, func() bool { return connecting(conn) }); answered && !reconnecting {
@@ -200,13 +348,28 @@ func namedOn(ctx context.Context, conn *nats.Conn, err error) error {
 }
 
 func (j namedRequests) AddStream(cfg *nats.StreamConfig, opts ...nats.JSOpt) (*nats.StreamInfo, error) {
-	info, err := j.JetStreamContext.AddStream(cfg, opts...)
-	return info, namedWith(j, err, opts)
+	return namedCall(j, requestContext(opts), func() (*nats.StreamInfo, error) {
+		return j.JetStreamContext.AddStream(cfg, opts...)
+	})
+}
+
+// createStream names the error of a copied bucket's STREAM.CREATE, including when the
+// underlying context offers only the legacy AddStream. Either send is made through namedCall, as
+// every other request of j is, so the loss of j's connection ends a create still in flight
+// (watchedRequest).
+func (j namedRequests) createStream(cfg *nats.StreamConfig) (streamCreateOutcome, error) {
+	return namedCall(j, context.Background(), func() (streamCreateOutcome, error) {
+		if j.bucketCreateWait != 0 {
+			return requestStreamCreate(j.conn, j.bucketCreateWait, cfg)
+		}
+		return createStream(j.JetStreamContext, cfg)
+	})
 }
 
 func (j namedRequests) UpdateStream(cfg *nats.StreamConfig, opts ...nats.JSOpt) (*nats.StreamInfo, error) {
-	info, err := j.JetStreamContext.UpdateStream(cfg, opts...)
-	return info, namedWith(j, err, opts)
+	return namedCall(j, requestContext(opts), func() (*nats.StreamInfo, error) {
+		return j.JetStreamContext.UpdateStream(cfg, opts...)
+	})
 }
 
 // namedRead bounds the call with the context in its options.
@@ -223,13 +386,25 @@ func namedRead[T any](j namedRequests, opts []nats.JSOpt, read func(...nats.JSOp
 			}
 		}
 	}
-	value, _, err := Bounded(ctx, nil, func() (T, error) { return read(opts...) })
-	return value, namedOn(ctx, j.conn, err)
+	return namedCall(j, ctx, func() (T, error) {
+		value, _, err := Bounded(ctx, nil, func() (T, error) { return read(opts...) })
+		return value, err
+	})
 }
 
 func (j namedRequests) StreamInfo(stream string, opts ...nats.JSOpt) (*nats.StreamInfo, error) {
 	return namedRead(j, opts, func(opts ...nats.JSOpt) (*nats.StreamInfo, error) {
 		return j.JetStreamContext.StreamInfo(stream, opts...)
+	})
+}
+
+// StreamNameBySubject reads the name of the stream whose subjects capture subject, a STREAM.NAMES
+// request filtered by subject: sendStored's read of whether a stream will take a send no stream
+// took (streamAssigned). Promoted from the legacy context, it would wait out its own bound through
+// a drop that lost its reply. A refusalReads context passes it through to this method.
+func (j namedRequests) StreamNameBySubject(subject string, opts ...nats.JSOpt) (string, error) {
+	return namedRead(j, opts, func(opts ...nats.JSOpt) (string, error) {
+		return j.JetStreamContext.StreamNameBySubject(subject, opts...)
 	})
 }
 
@@ -240,7 +415,17 @@ func (j namedRequests) AccountInfo(opts ...nats.JSOpt) (*nats.AccountInfo, error
 }
 
 func (j namedRequests) PurgeStream(stream string, opts ...nats.JSOpt) error {
-	return namedWith(j, j.JetStreamContext.PurgeStream(stream, opts...), opts)
+	_, err := namedCall(j, requestContext(opts), func() (struct{}, error) {
+		return struct{}{}, j.JetStreamContext.PurgeStream(stream, opts...)
+	})
+	return err
+}
+
+func (j namedRequests) DeleteStream(stream string, opts ...nats.JSOpt) error {
+	_, err := namedCall(j, requestContext(opts), func() (struct{}, error) {
+		return struct{}{}, j.JetStreamContext.DeleteStream(stream, opts...)
+	})
+	return err
 }
 
 func (j namedRequests) GetLastMsg(stream, subject string, opts ...nats.JSOpt) (*nats.RawStreamMsg, error) {
@@ -250,13 +435,15 @@ func (j namedRequests) GetLastMsg(stream, subject string, opts ...nats.JSOpt) (*
 }
 
 func (j namedRequests) AddConsumer(stream string, cfg *nats.ConsumerConfig, opts ...nats.JSOpt) (*nats.ConsumerInfo, error) {
-	info, err := j.JetStreamContext.AddConsumer(stream, cfg, opts...)
-	return info, namedWith(j, err, opts)
+	return namedCall(j, requestContext(opts), func() (*nats.ConsumerInfo, error) {
+		return j.JetStreamContext.AddConsumer(stream, cfg, opts...)
+	})
 }
 
 func (j namedRequests) UpdateConsumer(stream string, cfg *nats.ConsumerConfig, opts ...nats.JSOpt) (*nats.ConsumerInfo, error) {
-	info, err := j.JetStreamContext.UpdateConsumer(stream, cfg, opts...)
-	return info, namedWith(j, err, opts)
+	return namedCall(j, requestContext(opts), func() (*nats.ConsumerInfo, error) {
+		return j.JetStreamContext.UpdateConsumer(stream, cfg, opts...)
+	})
 }
 
 func (j namedRequests) ConsumerInfo(stream, consumer string, opts ...nats.JSOpt) (*nats.ConsumerInfo, error) {
@@ -266,22 +453,27 @@ func (j namedRequests) ConsumerInfo(stream, consumer string, opts ...nats.JSOpt)
 }
 
 func (j namedRequests) DeleteConsumer(stream, consumer string, opts ...nats.JSOpt) error {
-	return namedWith(j, j.JetStreamContext.DeleteConsumer(stream, consumer, opts...), opts)
+	_, err := namedCall(j, requestContext(opts), func() (struct{}, error) {
+		return struct{}{}, j.JetStreamContext.DeleteConsumer(stream, consumer, opts...)
+	})
+	return err
 }
 
 // KeyValue looks the bucket up: a STREAM.INFO of its stream, after a check of the server's version.
 // The call takes no options, so it is made with no nats.Context.
 func (j namedRequests) KeyValue(bucket string) (nats.KeyValue, error) {
-	kv, err := j.JetStreamContext.KeyValue(bucket)
-	return kv, namedWith[nats.JSOpt](j, err, nil)
+	return namedCall(j, context.Background(), func() (nats.KeyValue, error) {
+		return j.JetStreamContext.KeyValue(bucket)
+	})
 }
 
 // CreateKeyValue creates the bucket: after a check of the server's version, the account's
 // JetStream info, then its stream's create. The call takes no options, so it is made with no
 // nats.Context.
 func (j namedRequests) CreateKeyValue(cfg *nats.KeyValueConfig) (nats.KeyValue, error) {
-	kv, err := j.JetStreamContext.CreateKeyValue(cfg)
-	return kv, namedWith[nats.JSOpt](j, err, nil)
+	return namedCall(j, context.Background(), func() (nats.KeyValue, error) {
+		return j.JetStreamContext.CreateKeyValue(cfg)
+	})
 }
 
 // Subscribe binds or creates the subscription's consumer: a CONSUMER.INFO, and a CONSUMER.CREATE
@@ -289,6 +481,20 @@ func (j namedRequests) CreateKeyValue(cfg *nats.KeyValueConfig) (nats.KeyValue, 
 func (j namedRequests) Subscribe(subject string, handler nats.MsgHandler, opts ...nats.SubOpt) (*nats.Subscription, error) {
 	sub, err := j.JetStreamContext.Subscribe(subject, handler, opts...)
 	return sub, namedWith(j, err, opts)
+}
+
+// Publish and PublishMsg wait for the stream's acknowledgement. sendStored reads publish refusals
+// itself; these methods add only the watch and the shared reconnect name.
+func (j namedRequests) Publish(subject string, data []byte, opts ...nats.PubOpt) (*nats.PubAck, error) {
+	return namedCall(j, requestContext(opts), func() (*nats.PubAck, error) {
+		return j.JetStreamContext.Publish(subject, data, opts...)
+	})
+}
+
+func (j namedRequests) PublishMsg(msg *nats.Msg, opts ...nats.PubOpt) (*nats.PubAck, error) {
+	return namedCall(j, requestContext(opts), func() (*nats.PubAck, error) {
+		return j.JetStreamContext.PublishMsg(msg, opts...)
+	})
 }
 
 // reconnectWaitEnded is the error of a wait for a connection nats.go is reconnecting whose ctx
@@ -392,11 +598,14 @@ func waitWhileConnecting(ctx context.Context, conn *nats.Conn) error {
 // and BoundedOn's (awaitConnected, endedUnsent), the client's wait for a connection
 // (ensureConnWithContext), a core publish's reads before and after its send (publishConfirmed,
 // confirmPublished), a window request's read before its send, which its own deadline bounds
-// (window.observeToSend), a request's read of the connection it watches for a loss
-// (watchConnectionWithin: requestConfirmed, RequestCore, RequestOnConnection), the read that
-// names a request's error (namedOn), and the read of the connection's advertised max payload
-// (advertisedMaxPayload) by a publish before its send (checkEnvelopePayload) and by the early check
-// of an envelope past the cached limit (TooLargeToPublish).
+// (window.observeToSend), a request's read of the connection it watches for a loss and its
+// registration of that connection's status listener (watchConnectionWithin: requestConfirmed,
+// RequestCore, RequestOnConnection), the read that names a request's error (namedOn), and the
+// marker gate's reads by a consumer call before its send (markerUnreadWithin) and by a registration
+// that opens the gate (OpenMarker). The read of the installed connection's max payload
+// (readPayloadLimit) takes the same rule, but no caller's ctx bounds it: payloadLimit makes it under
+// context.Background(), which readPayloadLimit bounds by ConnLockWait, so every size check
+// (checkSend, TooLargeToPublish) answers within that wait whatever is left of its caller's ctx.
 //
 // The wait lasts at least ConnLockWait from the start (readFloor), whatever ctx does. A read with
 // the lock free answers in that time, so a ctx that has ended already, or that ends a moment after
@@ -414,15 +623,14 @@ func waitWhileConnecting(ctx context.Context, conn *nats.Conn) error {
 // nats.go takes the lock before it starts any timer of the call's or waits on its context, so a
 // timeout or a nats.Context passed to such a call bounds only what follows the lock:
 //   - a core publish and its flush (publishConfirmed, confirmFlushed), a window's request publish
-//     (window.request) and its probe's flush (window.Probe), and legacy JetStream writes other
-//     than sendStored's publishes under nats.Context. A send left running could still go out
+//     (window.request) and its probe's flush (window.Probe). A send left running could still go out
 //     after its caller was told it did not;
 //   - the subscribe of a request's reply inbox (requestConfirmedOn, RequestCore, window.request,
-//     StartRequestStoredTo), the status listener a request of the client's own registers before
-//     it on a connection nothing follows yet (lifeOf), and the unsubscribe of one a reply answered
-//     (endReplies);
-//   - a legacy JetStream read or stored publish with no context that can end (namedRead,
-//     sendStored), including its read of the connection's state (namedOn);
+//     StartRequestStoredTo), a legacy JetStream Subscribe, and the unsubscribe of an inbox a reply
+//     answered (endReplies);
+//   - an unwatched legacy JetStream call with no context that can end, including its read of the
+//     connection's state (namedOn). Owned requests otherwise wait beside their connection's watch
+//     (watchedRequest), and a forward takes its watch within ctx (watchConnectionWithin);
 //   - SubOK, CoreSubOK and a recovery's subscriptionsHealthy, which hold no lock of the client's
 //     across the read (connOpen). Connected reads no state of nats.go's at all
 //     (Client.ConnectedConn).

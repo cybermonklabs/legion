@@ -16,9 +16,10 @@ func elementPlace(task string) Place { return Place{Kind: PlaceElement, Task: ta
 
 // under is a task block id that stands directly under the block parent, "" for none, with the
 // sub-owner owner, "" for none. Its `parent` names parent in the plan's document, which FromBlocks
-// reads (ParentOf).
+// reads (ParentOf). A block with no sub-owner names an implementer and a reviewer that attests its
+// work, so Validate refuses it for nothing but its place.
 func under(id, parent, owner string) Block {
-	attributes := map[string]string{"steps": "implementer"}
+	attributes := map[string]string{"steps": "implementer reviewer"}
 	if owner != "" {
 		attributes = map[string]string{"owner": owner}
 	}
@@ -221,7 +222,7 @@ func TestFromBlocksPlacesEachTaskBlockByItsParent(t *testing.T) {
 	atTheTop := Block{ID: element.ID, Type: element.Type, Text: element.Text,
 		Attributes: map[string]string{"serves": "dispatch://ACME-1/spec#b-r1", "needs": needWord("a")}}
 	gone := Block{ID: "gone", Type: "requirement", Text: "A requirement the plan dropped."}
-	needsAnElement := Block{ID: "b", Type: TaskBlockType, Attributes: map[string]string{"steps": "implementer", "needs": needWord("t1")}, Text: "What block b says."}
+	needsAnElement := Block{ID: "b", Type: TaskBlockType, Attributes: map[string]string{"steps": "implementer reviewer", "needs": needWord("t1")}, Text: "What block b says."}
 	for _, tc := range []struct {
 		name   string
 		blocks []Block
@@ -290,7 +291,7 @@ func TestFromBlocksPlacesEachTaskBlockByItsParent(t *testing.T) {
 		// and refused as such (#4948), and neither as a need of an element.
 		{name: "a need of another issue's block and of another document's with an element's id",
 			blocks: []Block{under("a", "", ""), withParent(Block{ID: "t1", Type: TaskBlockType}, "a"), {ID: "b", Type: TaskBlockType,
-				Attributes: map[string]string{"steps": "implementer", "needs": "dispatch://ACME-2/artifact/plan-md#b-t1 dispatch://ACME-1/spec#b-t1"}}},
+				Attributes: map[string]string{"steps": "implementer reviewer", "needs": "dispatch://ACME-2/artifact/plan-md#b-t1 dispatch://ACME-1/spec#b-t1"}}},
 			placed: map[string]string{"a": "", "b": ""}, elements: []Element{{ID: "t1", Of: "a", Under: "a"}},
 			refused: []Refusal{
 				{Task: "b", Reason: "task b needs dispatch://ACME-1/spec#b-t1, which names no task of this plan."},

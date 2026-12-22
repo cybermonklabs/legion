@@ -1,0 +1,25 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "body": {
+      "additionalProperties": {},
+      "description": "the JSON body the single read named by read answers, as its own route answers it: that route's success body, or its refusal at status",
+      "type": "object"
+    },
+    "read": {
+      "type": "string"
+    },
+    "retry_after": {
+      "type": "string"
+    },
+    "status": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "read",
+    "status",
+    "body"
+  ],
+  "type": "object"
+}

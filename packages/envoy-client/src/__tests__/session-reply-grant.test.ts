@@ -69,7 +69,7 @@ const CLOSE_MS = 5_000;
 // reach nobody, which is the control that the grant is enforced and that the watcher hears what
 // the session publishes.
 //
-// Docker-backed: CI runs this package's tests with LEGION_E2E=1 after pulling the image.
+// Docker-backed: this package's Bazel target runs it with LEGION_E2E=1 on the NATS image it loads.
 describe.skipIf(process.env.LEGION_E2E !== "1")("a session's replies under its own grant", () => {
   const user = nkeys.createUser();
   const seed = new TextDecoder().decode(user.getSeed());

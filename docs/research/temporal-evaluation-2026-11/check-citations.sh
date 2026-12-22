@@ -31,8 +31,8 @@
 # The grammar it implements, which both documents follow (the directory's README lists
 # the kinds of citation; this header is where their grammar is written):
 #
-#   Code         (`packages/daemon/internal/record/store.go`, `record.Postgres.Enqueue`)
-#                `record.Postgres.Enqueue` (`packages/daemon/internal/record/store.go`)
+#   Code         (`packages/daemon/internal/record/store_outbox_queue.go`, `record.Postgres.Enqueue`)
+#                `record.Postgres.Enqueue` (`packages/daemon/internal/record/store_outbox_queue.go`)
 #                Two forms, one rule. Either a repository-rooted path in a code span, a
 #                comma and a space, then a dotted identifier in a code span, all in
 #                parentheses; or the identifier in a code span first and its path in a
@@ -925,7 +925,7 @@ readonly broken_fixture_citations=14
 
 well_formed_fixture() {
 	cat <<'EOF'
-Code: (`packages/daemon/internal/record/store.go`, `record.Postgres.Enqueue`).
+Code: (`packages/daemon/internal/record/store_outbox_queue.go`, `record.Postgres.Enqueue`).
 Code, the other way round: `supervise.Delivery` (`packages/daemon/internal/supervise/delivery.go`).
 Literal: (`packages/daemon/internal/intake/facts.go`, `"HANDOFF_STALE_ENTRY"`).
 Stored state: the `lease_token` column of `outbox`, and the `pending_task_deliveries` table.
@@ -933,7 +933,7 @@ Dispatch: dispatch://INFRA-1546.
 Web: https://docs.temporal.io/evaluate/development-production-features (read 2026-11-07)
 Code, a struct field: (`packages/daemon/internal/record/record.go`, `record.Issue.Generation`).
 Code, a member of a grouped const: (`packages/daemon/internal/daemon/outbox.go`, `daemon.outboxSettleTimeout`).
-Code, a method in an interface: (`packages/daemon/internal/record/record.go`, `record.Store.PutGate`).
+Code, a method in an interface: (`packages/daemon/internal/record/record_store.go`, `record.Store.PutGate`).
 EOF
 }
 

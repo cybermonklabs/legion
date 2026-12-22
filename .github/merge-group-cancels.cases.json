@@ -37,6 +37,34 @@
       "cancels": [41871000100]
     },
     {
+      "name": "started: a repository whose objects GitHub names in SHA-256, its queue branches and heads 64 hex digits",
+      "mode": "started",
+      "asking": {
+        "id": 41871500200,
+        "headBranch": "gh-readonly-queue/main/pr-2700-04cec161128c5a1cdada47ba40626f02b1fdbe3804cec161128c5a1c",
+        "headSha": "062c6a459be8cd5eaed216886ddc9b93883d8d8f062c6a459be8cd5eaed21688"
+      },
+      "runs": [
+        {
+          "databaseId": 41871500100,
+          "event": "merge_group",
+          "headBranch": "gh-readonly-queue/main/pr-2700-7f3b9c2d5e8a1b4c6d9e0f2a3b5c7d8e9f0a1b2c7f3b9c2d5e8a1b4c",
+          "headSha": "25c0f077b0d702f7260f16dee46a6ba15ee619b525c0f077b0d702f7260f16de",
+          "status": "in_progress",
+          "createdAt": "2026-11-04T19:00:00Z"
+        },
+        {
+          "databaseId": 41871500200,
+          "event": "merge_group",
+          "headBranch": "gh-readonly-queue/main/pr-2700-04cec161128c5a1cdada47ba40626f02b1fdbe3804cec161128c5a1c",
+          "headSha": "062c6a459be8cd5eaed216886ddc9b93883d8d8f062c6a459be8cd5eaed21688",
+          "status": "in_progress",
+          "createdAt": "2026-11-04T19:05:00Z"
+        }
+      ],
+      "cancels": [41871500100]
+    },
+    {
       "name": "started: the list does not hold the asking run yet",
       "mode": "started",
       "asking": {

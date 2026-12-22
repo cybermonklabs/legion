@@ -42,12 +42,20 @@ const (
 	// connection means the session table is absent. The caller owns the stage,
 	// connection state, and bound on attempts.
 	SessionStoreRepair Op = "session_store_repair"
+
+	// TreeLockFallback sorts the failure of a write that held a scope of the project barrier
+	// (treelock.Next): Transient where the same scope may clear on its next attempt (LGT02, a
+	// placement refusal; 40P01, a deadlock; 40001, a serialization failure), Permanent where only
+	// the exclusive barrier can serve the write (LGT01, a fence; LGT03, an unrecorded tree; 25P02, a
+	// transaction already aborted), each with the fallback's name as its code. Any other failure is
+	// no fallback, and the write's own error returns to its caller.
+	TreeLockFallback Op = "tree_lock_fallback"
 )
 
 const (
 	// NotCommitted is the caller's proof that a transaction with a lost reply did not commit.
 	NotCommitted = "not_committed"
-	// NestedAcquire is store.ErrNestedAcquire's code. No retry can fix that write.
+	// NestedAcquire is poolguard.ErrNestedAcquire's code. No retry can fix that write.
 	NestedAcquire = "nested_acquire"
 	// NotPostgres returns a write's own error to its caller rather than rerunning
 	// the write when PostgreSQL or pgx supplied no evidence for retrying.
@@ -195,6 +203,10 @@ func postgresCallerCode(in postgresInput) string { return in.code }
 
 func postgresErrorIs(want error) func(postgresInput) bool {
 	return func(in postgresInput) bool { return errors.Is(in.err, want) }
+}
+
+func postgresSQLStateIs(want string) func(postgresInput) bool {
+	return func(in postgresInput) bool { return in.sqlstate == want }
 }
 
 func hasPostgresAnswer(in postgresInput) bool { return in.answer != nil }
@@ -380,6 +392,15 @@ var postgresRows = [...]ruleRow[postgresInput]{
 			input: "42P01 on a usable connection", class: Gone, code: "42P01",
 			matches: func(in postgresInput) bool { return in.sqlstate == "42P01" },
 		},
+	}},
+	{TreeLockFallback, Controller, []rule[postgresInput]{
+		{input: "LGT02", class: Transient, code: "placement", matches: postgresSQLStateIs("LGT02")},
+		{input: "40P01", class: Transient, code: "deadlock", matches: postgresSQLStateIs("40P01")},
+		{input: "40001", class: Transient, code: "aborted", matches: postgresSQLStateIs("40001")},
+		{input: "LGT01", class: Permanent, code: "fence", matches: postgresSQLStateIs("LGT01")},
+		{input: "LGT03", class: Permanent, code: "unrecorded", matches: postgresSQLStateIs("LGT03")},
+		{input: "25P02", class: Permanent, code: "aborted", matches: postgresSQLStateIs("25P02")},
+		{input: "any other failure"},
 	}},
 }
 

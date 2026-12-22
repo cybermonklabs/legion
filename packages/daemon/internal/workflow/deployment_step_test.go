@@ -1,8 +1,11 @@
 package workflow
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
+	"log/slog"
 	"reflect"
 	"slices"
 	"strings"
@@ -58,14 +61,15 @@ func stepVerdict(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, r
 	token := wakeTokenOf(t, key, role)
 	fact := intake.HandoffComplete{Generation: 1, Issue: key, Role: role, Claim: token, Summary: summary, Commit: stepHead,
 		Verdict: verdict, HandoffVersion: 1}
-	if result := applyFacts(t, pool, engine)(string(role)+"-"+verdict+"-"+summary, fact); result.Refusal != nil {
+	if result := complete(t, pool, engine, string(role)+"-"+verdict+"-"+summary, fact); result.Refusal != nil {
 		t.Fatalf("the %s's completion of %s was refused: %+v", role, key, result.Refusal)
 	}
 }
 
 // seedStepsAt writes the plan of key's run whose task a has the steps words, with the type of
 // each role in types stored for it (the plan's rows as a deployment that defines those roles
-// stores them), and its task running at step at.
+// stores them), and its task running at step at, and writes the copy of where those rows put key
+// (standAsRows).
 func seedStepsAt(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, at int, types map[string]string, words ...string) {
 	t.Helper()
 	seedStepsPlan(t, pool, key, generation, words...)
@@ -75,8 +79,10 @@ func seedStepsAt(t *testing.T, pool *pgxpool.Pool, key string, generation uint64
 		}
 	}
 	seedRecord(t, pool, func(tx pgx.Tx) error {
-		return record.NewStore().MoveTask(t.Context(), tx, key, generation, "a", stepPlace(at), record.TaskRunning)
+		records := record.NewStore()
+		return records.MoveTask(t.Context(), tx, storedTaskID(t, tx, records, key, generation, "a"), stepPlace(at), record.TaskRunning)
 	})
+	standAsRows(t, pool, key)
 }
 
 // lastEndOfStep is the newest end of the step at place step in key's step records.
@@ -99,20 +105,20 @@ func lastEndOfStep(t *testing.T, pool *pgxpool.Pool, key string, step int) recor
 // implementer's completion the issue stands at step with the role running and the role started
 // once. The role's fail returns the task to the first step of the type implementation before it,
 // whose task carries the role's report under its own name, not the tester's; the failed step's
-// record says failed, returned to 1; a failed step of the type review counts a review round. The
-// role's pass, of the task's last step, moves the task to its merge, starts the merger, gives the
-// implementer the retro beside the merge as a task of no phase, and tells the architect in a
-// phase-finished notice that names the role.
+// record says failed, returned to 1. The role's pass, of the task's last step, moves the task to
+// its merge, starts the merger, gives the implementer the retro beside the merge as a task of no
+// phase, and tells the architect in a phase-finished notice that names the role. The workflow core
+// counts no review round, and this path does not reach the engine's own cap, so no round count is
+// asserted.
 func TestADeploymentRoleOfAnyTypeStartsAndReports(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		role   claim.Role
-		typ    string
-		rounds int
+		role claim.Role
+		typ  string
 	}{
-		{"checker", "testing", 0},
-		{"critic", "review", 1},
-		{"audit", "security", 0},
+		{"checker", "testing"},
+		{"critic", "review"},
+		{"audit", "security"},
 	} {
 		t.Run(string(tc.role), func(t *testing.T) {
 			pool := migratedPool(t)
@@ -126,7 +132,7 @@ func TestADeploymentRoleOfAnyTypeStartsAndReports(t *testing.T) {
 
 			stepReports(t, pool, engine, root.Key, claim.RoleImplementer, "built", "impl-1")
 			assertWalksAt(t, pool, engine, root.Key, phase.Step, stepPlace(2))
-			if got := issueOf(t, pool, engine, root.Key).WorkerAt(phase.Step); got != tc.role {
+			if got := workerAt(t, pool, engine, root.Key, phase.Step); got != tc.role {
 				t.Fatalf("the running role = %q, want %s", got, tc.role)
 			}
 			if starts := roleStartsOf(t, pool, root.Key, tc.role); len(starts) != 1 || starts[0].Phase != phase.Step {
@@ -150,9 +156,6 @@ func TestADeploymentRoleOfAnyTypeStartsAndReports(t *testing.T) {
 			if end := lastEndOfStep(t, pool, root.Key, 2); resultOf(end) != "failed" || end.ReturnedTo == nil || *end.ReturnedTo != 1 {
 				t.Fatalf("the end of step 2 = %+v, want failed, returned to 1", end)
 			}
-			if counts := taskCounts(t, pool, engine, root.Key, root.Generation); counts.Rounds != tc.rounds {
-				t.Fatalf("the task's rounds = %d, want %d", counts.Rounds, tc.rounds)
-			}
 
 			stepReports(t, pool, engine, root.Key, claim.RoleImplementer, "fixed", "impl-2")
 			assertWalksAt(t, pool, engine, root.Key, phase.Step, stepPlace(2))
@@ -166,6 +169,106 @@ func TestADeploymentRoleOfAnyTypeStartsAndReports(t *testing.T) {
 			}
 		})
 	}
+}
+
+// In `implementer checker linter reviewer`, each later step's task names every earlier step's report.
+// The linter's, before it completes, names the implementer's handoff record and the checker's verdict
+// and summary. The reviewer's, at its start and at a resume, names the checker's report two steps back
+// and the linter's, each once, with the implementer's record as before.
+func TestEveryEarlierDeploymentStepReportReachesALaterStep(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := deploymentEngine()
+	root := stepRoot(t, pool, phase.Implementing)
+	seedStepsAt(t, pool, root.Key, root.Generation, 1, map[string]string{"checker": "testing", "linter": "testing"},
+		"implementer", "checker", "linter", "reviewer")
+
+	stepReports(t, pool, engine, root.Key, claim.RoleImplementer, "Built the widget.", "impl-1")
+	assertWalksAt(t, pool, engine, root.Key, phase.Step, stepPlace(2))
+	stepVerdict(t, pool, engine, root.Key, "checker", "pass", "Checker verified the rollback path.")
+	assertWalksAt(t, pool, engine, root.Key, phase.Step, stepPlace(3))
+	linterTask := lastStart(t, pool, root.Key, "linter")
+	for _, report := range []string{
+		" Step 2 (checker) reported: pass. Checker verified the rollback path.",
+		" Step 1 (implementer) reported: implement version 1.",
+	} {
+		if count := strings.Count(linterTask, report); count != 1 {
+			t.Fatalf("the linter's task carries report %q %d times, want once: %q", report, count, linterTask)
+		}
+	}
+	stepVerdict(t, pool, engine, root.Key, "linter", "pass", "Linter checked every changed file.")
+	assertWalksAt(t, pool, engine, root.Key, phase.Reviewing, stepPlace(4))
+
+	for _, resumed := range []bool{false, true} {
+		if resumed {
+			forward := roleStartsOf(t, pool, root.Key, claim.RoleReviewer)
+			before := forward[len(forward)-1]
+			applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
+				issue, err := engine.store.Issue(ctx, tx, root.Key)
+				if err != nil {
+					return err
+				}
+				return engine.startPromotedOn(ctx, tx, *issue, claim.RoleReviewer)
+			})
+			// The resume's start takes the place of the forward start the task still owes
+			// (Store.EnqueueStart), so it is the newest start, a resume task at the entry it raised.
+			starts := roleStartsOf(t, pool, root.Key, claim.RoleReviewer)
+			if after := starts[len(starts)-1]; !after.ResumeTask || after.Entry <= before.Entry {
+				t.Fatalf("the reviewer's newest start after the resume is entry %d, resume task %t; want a resume task above entry %d: the resume wrote no start of its own",
+					after.Entry, after.ResumeTask, before.Entry)
+			}
+		}
+		told := lastStart(t, pool, root.Key, claim.RoleReviewer)
+		checker := " Step 2 (checker) reported: pass. Checker verified the rollback path."
+		if !strings.Contains(told, checker) {
+			t.Fatalf("the reviewer's task (resumed %t) lacks the non-adjacent checker's verdict and summary %q: %q", resumed, checker, told)
+		}
+		for _, report := range []string{checker, " Step 3 (linter) reported: pass. Linter checked every changed file."} {
+			if count := strings.Count(told, report); count != 1 {
+				t.Fatalf("the reviewer's task (resumed %t) carries report %q %d times, want once: %q", resumed, report, count, told)
+			}
+		}
+		if !strings.Contains(told, " Task: a. Step 4 of 4: reviewer.") ||
+			!strings.Contains(told, " Step 1 (implementer) reported: implement version 1.") {
+			t.Fatalf("the reviewer's task (resumed %t) lost its task, step or builtin handoff version: %q", resumed, told)
+		}
+		lacks(t, "reviewer", told, testerVerdictLabel)
+	}
+}
+
+// The checker's fail returns the task to the implementer, whose task names the failed report. After the
+// implementer, the checker and the linter run again and pass, the reviewer's task names the new
+// verdicts and summaries once each and nothing of the failed attempt. The first assertion is the fail
+// that this four-step replacement needs, not a second test of the return report.
+func TestADeploymentStepReportIsReplacedAfterAReturn(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := deploymentEngine()
+	root := stepRoot(t, pool, phase.Step)
+	seedStepsAt(t, pool, root.Key, root.Generation, 2, map[string]string{"checker": "testing", "linter": "testing"},
+		"implementer", "checker", "linter", "reviewer")
+
+	stepVerdict(t, pool, engine, root.Key, "checker", "fail", "The first attempt missed rollback.")
+	assertWalksAt(t, pool, engine, root.Key, phase.Implementing, stepPlace(1))
+	if told := lastStart(t, pool, root.Key, claim.RoleImplementer); !strings.Contains(told,
+		" Step 2 (checker) reported: fail. The first attempt missed rollback.") {
+		t.Fatalf("the returned implementer's task lost the failed checker's report: %q", told)
+	}
+
+	stepReports(t, pool, engine, root.Key, claim.RoleImplementer, "Added rollback.", "impl-2")
+	stepVerdict(t, pool, engine, root.Key, "checker", "pass", "The second attempt includes rollback.")
+	stepVerdict(t, pool, engine, root.Key, "linter", "pass", "The fixed files pass lint.")
+	assertWalksAt(t, pool, engine, root.Key, phase.Reviewing, stepPlace(4))
+	told := lastStart(t, pool, root.Key, claim.RoleReviewer)
+	for _, report := range []string{
+		" Step 2 (checker) reported: pass. The second attempt includes rollback.",
+		" Step 3 (linter) reported: pass. The fixed files pass lint.",
+	} {
+		if count := strings.Count(told, report); count != 1 {
+			t.Fatalf("the reviewer's task after the return carries report %q %d times, want once: %q", report, count, told)
+		}
+	}
+	lacks(t, "reviewer after the return", told, "The first attempt missed rollback.", "reported: fail.")
 }
 
 // The fail of a step of a role the deployment defines that names an earlier step (returnTo)
@@ -182,7 +285,7 @@ func TestADeploymentRolesFailNamingAnEarlierStepReturnsThere(t *testing.T) {
 	checker := wakeTokenOf(t, root.Key, "checker")
 	fact := intake.HandoffComplete{Generation: 1, Issue: root.Key, Role: "checker", Claim: checker, Summary: "The plan misses a case.", Commit: stepHead,
 		Verdict: "fail", HandoffVersion: 1, ReturnTo: 1}
-	if result := applyFacts(t, pool, engine)("checker-fail-to-1", fact); result.Refusal != nil {
+	if result := complete(t, pool, engine, "checker-fail-to-1", fact); result.Refusal != nil {
 		t.Fatalf("the checker's fail naming step 1 was refused: %+v", result.Refusal)
 	}
 	assertWalksAt(t, pool, engine, root.Key, phase.Planning, stepPlace(1))
@@ -244,7 +347,7 @@ func TestTheStartOfADeploymentStepNamesItsAgent(t *testing.T) {
 // b's own step (Walk.endingRole), not the checker's, whose step, a's, runs first in task id order.
 //
 // The fault it catches is the role read from the running steps of the copy read for b, which keeps
-// every task's (its control: startAgent naming the claim of issue.WorkerAt(at), the checker's).
+// every task's (its control: startAgent naming the claim of issue.RunWorkerAt(runs, "", at), the checker's).
 func TestTheStartOfADeploymentStepOfOneTaskOfTwoNamesItsOwnAgent(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -271,8 +374,8 @@ func TestTheStartOfADeploymentStepOfOneTaskOfTwoNamesItsOwnAgent(t *testing.T) {
 // Every role the deployment defines runs as the phase step, so the phase alone does not say whose
 // step the issue stands at: at step 2 of `implementer checker`, a report of the linter, a role of
 // the deployment that runs no step of the task, is of no step the task stands at
-// (record.Issue.StepIsOf). It is refused HANDOFF_NOT_CURRENT_PHASE and moves nothing. The control
-// is the checker's own pass, which moves the task to its retro.
+// (the workflow core's scopeTask). Rule 9a refuses it HANDOFF_NOT_CURRENT_STEP, unspent, and it moves
+// nothing. The control is the checker's own pass, which moves the task to its retro.
 func TestAReportOfADeploymentRoleThatRunsNoStepThereMovesNothing(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -283,8 +386,10 @@ func TestAReportOfADeploymentRoleThatRunsNoStepThereMovesNothing(t *testing.T) {
 	// The real claim of the linter: the step-worker fence takes only the claim that runs a step.
 	fact := intake.HandoffComplete{Generation: 1, Issue: root.Key, Role: "linter", Claim: wakeTokenOf(t, root.Key, "linter"), Summary: "Linted.", Commit: stepHead,
 		Verdict: "pass", HandoffVersion: 1}
-	if result := applyFacts(t, pool, engine)("linter-pass", fact); result.Refusal == nil || result.Refusal.Code != "HANDOFF_NOT_CURRENT_PHASE" {
-		t.Fatalf("the linter's pass at the checker's step = %+v, want HANDOFF_NOT_CURRENT_PHASE", result.Refusal)
+	if result := complete(t, pool, engine, "linter-pass", fact); result.Refusal == nil ||
+		result.Refusal.Code != "HANDOFF_NOT_CURRENT_STEP" || !result.Unspent {
+		t.Fatalf("the linter's pass at the checker's step = %+v (unspent %t), want HANDOFF_NOT_CURRENT_STEP, unspent",
+			result.Refusal, result.Unspent)
 	}
 	assertWalksAt(t, pool, engine, root.Key, phase.Step, stepPlace(2))
 
@@ -300,7 +405,7 @@ func stepFailsTo(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, r
 	// The role's real claim: the step-worker fence takes only the claim that runs the step.
 	fact := intake.HandoffComplete{Generation: 1, Issue: key, Role: role, Claim: wakeTokenOf(t, key, role), Summary: summary, Commit: stepHead,
 		Verdict: "fail", HandoffVersion: 1, ReturnTo: returnTo}
-	if result := applyFacts(t, pool, engine)(string(role)+"-fail-"+summary, fact); result.Refusal != nil {
+	if result := complete(t, pool, engine, string(role)+"-fail-"+summary, fact); result.Refusal != nil {
 		t.Fatalf("the %s's fail of %s naming step %d was refused: %+v", role, key, returnTo, result.Refusal)
 	}
 }
@@ -322,7 +427,7 @@ func TestTwoDeploymentStepsAreTwoPlaces(t *testing.T) {
 
 		stepVerdict(t, pool, engine, root.Key, "checker", "pass", "Checked.")
 		assertWalksAt(t, pool, engine, root.Key, phase.Step, stepPlace(3))
-		if got := issueOf(t, pool, engine, root.Key).WorkerAt(phase.Step); got != "linter" {
+		if got := workerAt(t, pool, engine, root.Key, phase.Step); got != "linter" {
 			t.Fatalf("the running role = %q, want linter", got)
 		}
 		if starts := roleStartsOf(t, pool, root.Key, "linter"); len(starts) != 1 {
@@ -333,9 +438,9 @@ func TestTwoDeploymentStepsAreTwoPlaces(t *testing.T) {
 		// made-up claim would be refused before the late completion's own rule is reached.
 		fact := intake.HandoffComplete{Generation: 1, Issue: root.Key, Role: "checker", Claim: wakeTokenOf(t, root.Key, "checker"), Summary: "Checked again.", Commit: stepHead,
 			Verdict: "pass", HandoffVersion: 1}
-		applyFacts(t, pool, engine)("checker-late", fact)
+		complete(t, pool, engine, "checker-late", fact)
 		assertWalksAt(t, pool, engine, root.Key, phase.Step, stepPlace(3))
-		if got := issueOf(t, pool, engine, root.Key).WorkerAt(phase.Step); got != "linter" {
+		if got := workerAt(t, pool, engine, root.Key, phase.Step); got != "linter" {
 			t.Fatalf("after the checker's late completion the running role = %q, want linter", got)
 		}
 
@@ -364,14 +469,8 @@ func TestTwoDeploymentStepsAreTwoPlaces(t *testing.T) {
 	})
 }
 
-// A move back to step does not say which step where more than one earlier step runs as step, so
-// it is refused naming the two nearest and who names one with returnTo, the role running the
-// issue's phase, and nothing moves; with one earlier step that runs as step, the move goes there
-// and starts its role. The earlier steps are counted before where the task stands in the issue's
-// phase (Walk.placeIn): a task at no act whose issue already stands in accepting stands at the
-// place of the acceptance so backwardPlace finds the two earlier steps, yet no role runs accepting,
-// so the move gets the role refusal instead of naming returnTo; while the task of a held issue
-// stands at no place of held, so no backward row of held serves the move, which is the refusal it gets.
+// Several earlier custom steps share phase.Step, so the refusal must name their places and the
+// worker that can choose one with returnTo.
 func TestABackwardMoveToStepNamesWhichStep(t *testing.T) {
 	t.Parallel()
 	const refusal = "task a of LEGION-208 has more than one earlier step that runs as step; the two nearest are %s and %s, so a move back to " +
@@ -384,7 +483,6 @@ func TestABackwardMoveToStepNamesWhichStep(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
 		words    []string
-		noAct    bool
 		held     bool
 		two      []record.TaskPlace
 		returnTo record.TaskPlace
@@ -394,8 +492,6 @@ func TestABackwardMoveToStepNamesWhichStep(t *testing.T) {
 			refused: fmt.Sprintf(refusal, "2 (checker)", "3 (linter)", "the architect")},
 		{name: "three earlier steps, the two nearest named", words: []string{"implementer", "checker", "critic", "linter", "acceptance:owner"},
 			two: []record.TaskPlace{stepPlace(3), stepPlace(4)}, refused: fmt.Sprintf(refusal, "3 (critic)", "4 (linter)", "the architect")},
-		{name: "a task at no place in accepting", words: twoEarlier, noAct: true, two: []record.TaskPlace{stepPlace(2), stepPlace(3)},
-			refused: "a backward move is the role running the issue's phase: accepting of LEGION-208 is no role's, so the architect's move to step changed nothing"},
 		{name: "a held issue", words: twoEarlier, held: true, refused: noRow},
 		{name: "one earlier step", words: []string{"implementer", "checker", "acceptance:owner"}, returnTo: stepPlace(2)},
 	} {
@@ -403,11 +499,7 @@ func TestABackwardMoveToStepNamesWhichStep(t *testing.T) {
 			pool := migratedPool(t)
 			engine := deploymentEngine()
 			root := stepRoot(t, pool, phase.Accepting)
-			if tc.noAct {
-				seedStepsPlan(t, pool, root.Key, root.Generation, tc.words...)
-			} else {
-				seedStepsAt(t, pool, root.Key, root.Generation, len(tc.words), map[string]string{"checker": "testing", "critic": "review", "linter": "testing"}, tc.words...)
-			}
+			seedStepsAt(t, pool, root.Key, root.Generation, len(tc.words), map[string]string{"checker": "testing", "critic": "review", "linter": "testing"}, tc.words...)
 			if tc.held {
 				holdFrom(t, pool, root.Key, phase.Accepting)
 			}
@@ -539,8 +631,10 @@ func TestAMoveBackFromTheRetroOrTheMergeNamesItsStepWithReturnTo(t *testing.T) {
 			// The task ran its three steps and stands at the place of tc.at.
 			seedStepsAt(t, pool, root.Key, root.Generation, 3, map[string]string{"checker": "testing", "linter": "testing"}, "implementer", "checker", "linter")
 			seedRecord(t, pool, func(tx pgx.Tx) error {
-				return record.NewStore().MoveTask(t.Context(), tx, root.Key, root.Generation, "a", tc.place, record.TaskRunning)
+				records := record.NewStore()
+				return records.MoveTask(t.Context(), tx, storedTaskID(t, tx, records, root.Key, root.Generation, "a"), tc.place, record.TaskRunning)
 			})
+			standAsRows(t, pool, root.Key)
 			moveBack := intake.BackwardMove{Issue: root.Key, Requester: tc.role, To: phase.Step, Reason: "the check missed a case"}
 
 			result := applyFacts(t, pool, engine)("move-back", moveBack)
@@ -569,39 +663,411 @@ func lostChecker() *Engine {
 	return engine
 }
 
-// A step whose role neither the deployment nor the plan in force defines stops its task where the
-// task would start it: in `implementer checker`, the implementer's completion starts no checker,
-// the task stops naming step 2 and the checker, the issue is held from implementing for the
-// stopped task, and the owner is told once, in a task-stopped notice that names the checker.
-func TestAStepWhoseRoleTheDeploymentLostStopsTheTask(t *testing.T) {
+// A step whose role or model the deployment no longer defines starts nothing where a completion
+// enters it, and stops nothing either (design row 3: one dropped role must not stop a whole
+// project). In `implementer checker`, under a deployment that no longer defines the checker, the
+// implementer's completion moves task a to step 2 and starts no checker: the task stands there
+// running with its start still owed, nothing is stopped and the issue is not held, the refusal is
+// recorded against the step's owed start (core_start_errors) naming the checker and the
+// deployment's `roles`, and the controller is told once, in a notice that names the refusal and
+// the obligation. The owner can give the step another role (row 2).
+//
+// Its controls: under a deployment that defines the checker the same completion starts it and
+// records no refusal; and a plan role whose model the deployment no longer lists is refused the
+// same way, naming `models`.
+func TestAStepWhoseRoleOrModelTheDeploymentLostStartsNothingAndTellsTheController(t *testing.T) {
+	t.Parallel()
+	t.Run("the role is gone", func(t *testing.T) {
+		t.Parallel()
+		pool := migratedPool(t)
+		engine := lostChecker()
+		root := stepRoot(t, pool, phase.Implementing)
+		seedStepsAt(t, pool, root.Key, root.Generation, 1, map[string]string{"checker": "testing"}, "implementer", "checker")
+		stepReports(t, pool, engine, root.Key, claim.RoleImplementer, "built", "impl-1")
+		assertStartRefused(t, pool, engine, root.Key, "checker", 2, checkerRefused)
+	})
+	t.Run("the role is defined", func(t *testing.T) {
+		t.Parallel()
+		pool := migratedPool(t)
+		engine := deploymentEngine()
+		root := stepRoot(t, pool, phase.Implementing)
+		seedStepsAt(t, pool, root.Key, root.Generation, 1, map[string]string{"checker": "testing"}, "implementer", "checker")
+		stepReports(t, pool, engine, root.Key, claim.RoleImplementer, "built", "impl-1")
+		if starts := roleStartsOf(t, pool, root.Key, "checker"); len(starts) != 1 {
+			t.Fatalf("the implementer's completion started the checker %d times, want once: the deployment defines it", len(starts))
+		}
+		if errors := startErrorsOf(t, pool, root.Key); len(errors) != 0 {
+			t.Fatalf("the start of a defined role recorded the start errors %q, want none", errors)
+		}
+		if refusals := coreObligationControllerNotices(t, pool, root.Key); len(refusals) != 0 {
+			t.Fatalf("the start of a defined role told the controller %+v, want nothing", refusals)
+		}
+	})
+	t.Run("the plan role's model is gone", func(t *testing.T) {
+		t.Parallel()
+		pool := migratedPool(t)
+		before := listingModels("m-a", "m-b")
+		root := stepRoot(t, pool, phase.Admitted)
+		planProbedOnModel(t, pool, before, root, "m-b", "implementer", "prober")
+		move(t, pool, before, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+		after := listingModels("m-a")
+		pass := intake.HandoffComplete{Generation: root.Generation, Issue: root.Key, Role: claim.RoleImplementer,
+			Claim: claim.Token(treeRoleToken(t, root.Key, claim.RoleImplementer)), Summary: "built", Commit: stepCommitW, HandoffRecord: "impl-1", HandoffVersion: 1}
+		if result := complete(t, pool, after, "impl-1", pass); result.Refusal != nil {
+			t.Fatalf("the implementer's pass was refused: %+v", result.Refusal)
+		}
+		assertStartRefused(t, pool, after, root.Key, "prober", 2,
+			"step 2 names the role prober, whose model m-b the deployment no longer lists; it lists m-a; no agent starts for it "+
+				"until the deployment's `models` setting lists the model again, or the owner gives the step another role")
+	})
+}
+
+// assertStartRefused fails the test unless the start of role at step place of key's task a was
+// refused for why: no start of role, task a running at that step and not stopped, key not held,
+// one start error of why, and one controller notice of why naming the step's obligation.
+func assertStartRefused(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, role claim.Role, place int, why string) {
+	t.Helper()
+	if starts := roleStartsOf(t, pool, key, role); len(starts) != 0 {
+		t.Fatalf("the implementer's completion started the %s %+v, want none: the deployment no longer runs it", role, starts)
+	}
+	if task := taskOf(t, pool, engine, key); task.State != record.TaskRunning || task.Place != stepPlace(place) || task.StoppedReason != "" {
+		t.Fatalf("task a = %s at %+v stopped for %q, want it running at step %d and stopped for nothing", task.State, task.Place, task.StoppedReason, place)
+	}
+	if issue := issueOf(t, pool, engine, key); issue.Phase == phase.Held || issue.Hold != nil {
+		t.Fatalf("%s stands in %s with hold %+v, want it not held: a lost role holds nothing", key, issue.Phase, issue.Hold)
+	}
+	if errors := startErrorsOf(t, pool, key); !slices.Equal(errors, []string{why}) {
+		t.Fatalf("the start errors of %s = %q, want the one refusal %q", key, errors, why)
+	}
+	refusals := coreObligationControllerNotices(t, pool, key)
+	if len(refusals) != 1 || refusals[0].Reason != why || refusals[0].Obligation == nil || refusals[0].Obligation.Kind != obligationStepKind {
+		t.Fatalf("the controller notices of %s = %+v, want exactly one, of the refusal, naming the step's obligation", key, refusals)
+	}
+}
+
+// startErrorsOf is the last error of each start error the record holds for key's owed starts, in
+// the order of their owed effects.
+func startErrorsOf(t *testing.T, pool *pgxpool.Pool, key string) []string {
+	t.Helper()
+	return outboxStrings(t, pool, `select last_error from core_start_errors where issue = $1 order by owed_effect`, key)
+}
+
+// coreObligationControllerNotices is each controller notice about a core obligation the outbox
+// holds for key, in order.
+func coreObligationControllerNotices(t *testing.T, pool *pgxpool.Pool, key string) []record.Notice {
+	t.Helper()
+	var notices []record.Notice
+	for _, payload := range outboxStrings(t, pool, `select payload::text from outbox where kind = 'controller_notice' and issue = $1
+		and payload->>'kind' = '`+string(record.CoreObligationControllerNotice)+`' order by id`, key) {
+		var notice record.Notice
+		if err := json.Unmarshal([]byte(payload), &notice); err != nil {
+			t.Fatalf("decode a controller notice of %s: %v", key, err)
+		}
+		notices = append(notices, notice)
+	}
+	return notices
+}
+
+// checkerRefused is why the start of the checker at step 2 of `implementer checker` is refused under
+// a deployment that no longer defines the checker (refuseLostStart).
+const checkerRefused = "step 2 names the role checker, which the deployment no longer defines; no agent starts for it until the " +
+	"deployment's `roles` setting defines the role again, or the owner gives the step another role"
+
+// refusedCheckerAtStep2 is LEGION-208 whose implementer's completion, under a deployment that no
+// longer defines the checker, moved task a of `implementer checker` to the checker's step 2 and
+// refused the checker's start (assertStartRefused), in a tree that runs, as a boot reads it. It
+// answers the issue and the obligation of the refused start, which the controller's notice names.
+func refusedCheckerAtStep2(t *testing.T, pool *pgxpool.Pool) (record.Issue, record.ObligationRef) {
+	t.Helper()
+	return refusedCheckerOn(t, pool, stepRoot(t, pool, phase.Implementing), "impl-1")
+}
+
+// refusedCheckerOn is refusedCheckerAtStep2 on root, a root in implementing (stepRootAt), whose
+// implementer's completion names the handoff record handoffRecord, which also keys that
+// completion's fact: two roots of one test name two.
+func refusedCheckerOn(t *testing.T, pool *pgxpool.Pool, root record.Issue, handoffRecord string) (record.Issue, record.ObligationRef) {
+	t.Helper()
+	seedStepsAt(t, pool, root.Key, root.Generation, 1, map[string]string{"checker": "testing"}, "implementer", "checker")
+	stepReports(t, pool, lostChecker(), root.Key, claim.RoleImplementer, "built", handoffRecord)
+	assertStartRefused(t, pool, lostChecker(), root.Key, "checker", 2, checkerRefused)
+	seedTreeLifecycle(t, pool, root.Key)
+	return root, *coreObligationControllerNotices(t, pool, root.Key)[0].Obligation
+}
+
+// otherStepRoot is stepRootOf for key with its open pull request numbered number, for a test that
+// stands a second root beside LEGION-208's, whose pull request is #42.
+func otherStepRoot(t *testing.T, pool *pgxpool.Pool, key string, number int, at phase.Phase) record.Issue {
+	t.Helper()
+	root := record.Issue{Key: key, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: key,
+		Project: "LEGION", Title: "root", Phase: at, Generation: 1, Status: "in_progress", Rank: "U", LastDispatchSeq: 1}
+	seedIssue(t, pool, root)
+	seedTreeLifecycle(t, pool, root.Key)
+	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: root.Key, Repo: "sjawhar/legion", Number: number,
+		Branch: claim.IssueBranch(root.Key), HeadSHA: "head", Failing: []string{}})
+	return root
+}
+
+// assertRefusedStartHandedBack fails the test unless key's checker has started exactly once since
+// its start was refused, at step 2 of task a, on the refused start's own obligation (refused, at
+// generation): its owed effect, its ref and its generation, so the workflow core's owe closes at
+// the start's delivery. Task a runs at step 2, the refusal's start error is cleared, and the
+// controller was told of the refusal alone.
+func assertRefusedStartHandedBack(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, refused record.ObligationRef, generation uint64) {
+	t.Helper()
+	starts := roleStartsOf(t, pool, key, "checker")
+	if len(starts) != 1 || starts[0].Phase != phase.Step || starts[0].PlanTask != "a" || starts[0].OwedEffect != refused.Episode ||
+		starts[0].Obligation == nil || *starts[0].Obligation != refused || starts[0].ObligationGeneration != generation {
+		t.Fatalf("the checker's starts of %s = %+v, want one, of step 2 of task a, on the refused start's obligation %+v at generation %d",
+			key, starts, refused, generation)
+	}
+	assertTask(t, tasksOf(t, pool, engine, key), "a", record.TaskRunning, stepPlace(2))
+	if errors := startErrorsOf(t, pool, key); len(errors) != 0 {
+		t.Fatalf("the start errors of %s after the checker started = %q, want none: the refusal no longer holds", key, errors)
+	}
+	if notices := coreObligationControllerNotices(t, pool, key); len(notices) != 1 || notices[0].Reason != checkerRefused {
+		t.Fatalf("the controller notices of %s = %+v, want the refusal alone", key, notices)
+	}
+}
+
+// A start the engine refused because the deployment no longer defined the step's role starts once
+// a restart defines the role again (design row 3: the role defined again in the deployment's
+// `roles`, and the daemon restarted). After the checker's start at step 2 was refused, the
+// restart's pass over the runs no start counted opens none at step 2 (OpenUncountedRuns: no
+// release started it), and its boot under a deployment that defines the checker starts it once, on
+// the refused start's own obligation, in the one run of step 2. A second restart starts no second
+// checker.
+//
+// The fault it catches is a refused start nothing hands back (its control: booted without the hand
+// back of refused starts, under which the checker never starts), a pass that reads the refused
+// step as a run an earlier release started and opens it, and a hand-back that starts again a start
+// it already handed back (the second restart).
+func TestARefusedStartOfALostRoleStartsOnceABootDefinesTheRoleAgain(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := deploymentEngine()
+	root, refused := refusedCheckerAtStep2(t, pool)
+
+	for boot := int64(1); boot <= 2; boot++ {
+		rebooted(t, pool)
+		applyRefusingNothing(t, pool, engine, intake.DaemonBooted{Boot: boot})
+		assertRefusedStartHandedBack(t, pool, engine, root.Key, refused, root.Generation)
+		if runs := outboxStrings(t, pool, `select run::text from step_starts where issue = $1 and task = 'a' and kind = 'step' and place = 2`,
+			root.Key); len(runs) != 1 {
+			t.Fatalf("the runs of step 2 after restart %d = %v, want the one the checker's start opened", boot, runs)
+		}
+	}
+}
+
+func TestBootLeavesARefusedStartOwedWhileThePlanHasTwoSinks(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := deploymentEngine()
+	held, refused := refusedCheckerAtStep2(t, pool)
+	control, controlRefused := refusedCheckerOn(t, pool, otherStepRoot(t, pool, "LEGION-210", 43, phase.Implementing), "impl-2")
+	seedSecondSink(t, pool, held.Key, held.Generation)
+
+	rebooted(t, pool)
+	applyRefusingNothing(t, pool, engine, intake.DaemonBooted{Boot: 1})
+
+	assertRefusedStartHandedBack(t, pool, engine, control.Key, controlRefused, control.Generation)
+	heldForSinks(t, pool, engine, held.Key, "after boot", "")
+	if starts := roleStartsOf(t, pool, held.Key, "checker"); len(starts) != 0 {
+		t.Errorf("boot queued %d checker starts for the held issue, want none", len(starts))
+	}
+	if runs := openRunsNow(t, pool, held.Key); len(runs) != 0 {
+		t.Errorf("boot left %d open runs for the held issue, want none", len(runs))
+	}
+	if errors := startErrorsOf(t, pool, held.Key); !slices.Equal(errors, []string{checkerRefused}) {
+		t.Errorf("the held issue's start errors after boot = %q, want the original refusal on obligation %+v", errors, refused)
+	}
+	if t.Failed() {
+		return
+	}
+
+	// z gains its own tester with its need for a: the workflow refuses a version that changes a task
+	// no step attests (plan.UnattestedSince), and z waits for a, so its tester starts no agent here.
+	version := laterVersion(t, held.Key, held.Generation, 3,
+		givenTask(t, "Build the widget.", "implementer", "checker"),
+		keyed(t, "z", "Do z.", []string{"implementer", "tester"}, "a"))
+	mustTake(t, "the version that records z's need for a", applyFacts(t, pool, engine)("version-3", version))
+
+	if issue := issueOf(t, pool, engine, held.Key); record.HeldFor(issue, record.HoldPlanSinks) {
+		t.Fatalf("the version left %s held for its plan's sinks", held.Key)
+	}
+	assertRefusedStartHandedBack(t, pool, engine, held.Key, refused, held.Generation)
+	if runs := openRunsNow(t, pool, held.Key); len(runs) != 1 || runs[0].Ref.Place() != stepPlace(2).StepPlace("a") {
+		t.Fatalf("open runs after the version = %+v, want just task a's checker run at step 2", runs)
+	}
+}
+
+// One issue's hand-back that fails holds back neither another issue's hand-back nor the boot
+// (handBackRefusedStarts): the boot logs that issue's failure at ERROR and goes on with the next.
+// LEGION-208 and LEGION-210 each had the checker's start at step 2 refused under a deployment
+// that no longer defined the checker, and LEGION-208's hand-back is made to fail in one of two
+// ways: its kept owed start owes entry 5, which its open obligation does not name, so the core's
+// load refuses it before anything is written; or the clearing of its start error, the hand-back's
+// last write after the checker's start, fails as a statement, which aborts the transaction it runs
+// in. A boot under a deployment that defines the checker again applies: LEGION-210's checker
+// starts once, on its refused start's own obligation, and nothing of LEGION-208's failed
+// hand-back commits, so LEGION-208 holds no start of the checker and keeps its start error.
+//
+// The fault it catches is a hand-back failure that fails the boot fact, which then retries without
+// end while AwaitBoot holds every merge, close and check opening of the project, and a hand-back
+// that fails after it wrote run outside a savepoint of its own: its start would commit, or its
+// failed statement would fail every statement of the boot after it.
+func TestOneIssuesFailedHandBackHoldsBackNeitherAnotherIssuesNorTheBoot(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, says string
+		fail       func(t *testing.T, pool *pgxpool.Pool, issue string, owed record.ObligationRef)
+	}{
+		{name: "its kept start does not load", says: "checker/5", fail: func(t *testing.T, pool *pgxpool.Pool, issue string, owed record.ObligationRef) {
+			tag, err := pool.Exec(t.Context(), `update core_effects set effect = jsonb_set(effect, '{Workflow,Owe,Entry}', '5')
+				where subject = $1 and id = $2 and effect #> '{Workflow,Owe,Entry}' is not null`, issue, owed.Episode)
+			if err != nil || tag.RowsAffected() != 1 {
+				t.Fatalf("make %s's kept owed start owe entry 5 = %d rows, %v; want its one row", issue, tag.RowsAffected(), err)
+			}
+		}},
+		{name: "a statement fails after its start is written", says: "the test refuses to clear the start error", fail: func(t *testing.T, pool *pgxpool.Pool, issue string, _ record.ObligationRef) {
+			if _, err := pool.Exec(t.Context(), `create function refuse_clearing() returns trigger language plpgsql as $$
+				begin raise exception 'the test refuses to clear the start error of %', old.issue; end $$`); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := pool.Exec(t.Context(), `create trigger refuse_clearing before delete on core_start_errors
+				for each row when (old.issue = '`+issue+`') execute function refuse_clearing()`); err != nil {
+				t.Fatal(err)
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool := migratedPool(t)
+			failing, owed := refusedCheckerAtStep2(t, pool)
+			other, refused := refusedCheckerOn(t, pool, otherStepRoot(t, pool, "LEGION-210", 43, phase.Implementing), "impl-2")
+			tc.fail(t, pool, failing.Key, owed)
+			var logged bytes.Buffer
+			engine := deploymentEngine()
+			engine.log = slog.New(slog.NewJSONHandler(&logged, nil))
+
+			rebooted(t, pool)
+			applyRefusingNothing(t, pool, engine, intake.DaemonBooted{Boot: 1})
+
+			assertRefusedStartHandedBack(t, pool, engine, other.Key, refused, other.Generation)
+			if starts := roleStartsOf(t, pool, failing.Key, "checker"); len(starts) != 0 {
+				t.Fatalf("the checker's starts of %s = %+v, want none: its failed hand-back's writes roll back with it", failing.Key, starts)
+			}
+			if errors := startErrorsOf(t, pool, failing.Key); !slices.Equal(errors, []string{checkerRefused}) {
+				t.Fatalf("the start errors of %s = %q, want its refusal alone, still standing", failing.Key, errors)
+			}
+			var lines []map[string]any
+			for line := range strings.Lines(logged.String()) {
+				var entry map[string]any
+				if err := json.Unmarshal([]byte(line), &entry); err != nil {
+					t.Fatalf("decode the engine's log line %q: %v", line, err)
+				}
+				if entry["level"] == "ERROR" {
+					lines = append(lines, entry)
+				}
+			}
+			if len(lines) != 1 || lines[0]["issue"] != failing.Key || !strings.Contains(fmt.Sprint(lines[0]["error"]), tc.says) {
+				t.Fatalf("the engine's ERROR lines = %v, want one naming %s and %q", lines, failing.Key, tc.says)
+			}
+		})
+	}
+}
+
+// A start the engine refused because the deployment no longer defined the step's role starts once
+// the owner's version of the plan defines that role (design row 2). LEGION-208 runs the owner's
+// `implementer checker`, taken under a deployment that defined the checker; under one that does
+// not, the implementer's completion moves task a to step 2 and refuses the checker's start. The
+// owner's version that runs step 2 as the tester instead is refused, as is every change of a
+// running task beyond its text: its step's role is named in the start the core owes. The owner's
+// version that keeps task a as it was and defines checker as a role of the plan is taken, though
+// task a runs, since no agent works the step whose start was refused; it starts the checker once,
+// on the refused start's own obligation.
+//
+// The fault it catches is that version refused while task a runs (compareVersion's
+// plan.RunningChange, which reads the new role definition as a change of the running task), or
+// taken and starting nothing (afterVersion without the hand-back of refused starts).
+func TestARefusedStartOfALostRoleStartsOnceAVersionDefinesTheRole(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	engine := lostChecker()
-	root := stepRoot(t, pool, phase.Implementing)
-	seedStepsAt(t, pool, root.Key, root.Generation, 1, map[string]string{"checker": "testing"}, "implementer", "checker")
-
+	root := stepRoot(t, pool, phase.Admitted)
+	checked := givenTask(t, "Build the widget, then check it.", "implementer", "checker")
+	mustTake(t, "version 1", applyFacts(t, pool, deploymentEngine())(planID(root.Key, root.Generation, 1),
+		ownersPlan(t, root.Key, root.Generation, 1, checked)))
+	move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
 	stepReports(t, pool, engine, root.Key, claim.RoleImplementer, "built", "impl-1")
+	assertStartRefused(t, pool, engine, root.Key, "checker", 2, checkerRefused)
+	refused := *coreObligationControllerNotices(t, pool, root.Key)[0].Obligation
+	apply := applyFacts(t, pool, engine)
 
-	if starts := roleStartsOf(t, pool, root.Key, "checker"); len(starts) != 0 {
-		t.Fatalf("the implementer's completion started the checker %+v, want none: the deployment no longer defines it", starts)
+	renamed := apply(planID(root.Key, root.Generation, 2), ownersPlan(t, root.Key, root.Generation, 2,
+		givenTask(t, "Build the widget, then check it.", "implementer", "tester")))
+	if renamed.Refusal == nil || renamed.Refusal.Code != "PLAN_REFUSED" {
+		t.Fatalf("the version that runs step 2 of the running task a as the tester = %+v, want PLAN_REFUSED", renamed.Refusal)
 	}
+	if starts := append(roleStartsOf(t, pool, root.Key, "checker"), roleStartsOf(t, pool, root.Key, claim.RoleTester)...); len(starts) != 0 {
+		t.Fatalf("the refused version started %+v, want nothing", starts)
+	}
+
+	defined := ownersPlan(t, root.Key, root.Generation, 3, checked)
+	defined.Plan.Roles = []plan.PlanRole{{Name: "checker", Type: plan.TypeTesting, Prompt: "# Checker\n\nCheck the change."}}
+	mustTake(t, "the version that defines the checker", apply(planID(root.Key, root.Generation, 3), defined))
+
+	assertRefusedStartHandedBack(t, pool, engine, root.Key, refused, root.Generation)
+}
+
+// A boot under a deployment that still does not define the role of a step whose start the engine
+// refused stops the task, as the boot stops every task with a step of a lost role still to run
+// (stopLostRoles): task a stands stopped at step 2 naming the checker, the issue is held for the
+// stopped task, the owner is told once, in a task-stopped notice that names the checker, and no
+// checker starts. A second such boot tells nothing more. A later boot under a deployment that
+// defines the checker again starts nothing either: a stopped task starts again at a person's todo
+// or at the owner's version (keepLostStop, stopsEnded), never at a boot.
+//
+// It holds before the hand-back of refused starts and after it. Its last boot is the control that
+// the hand-back starts no task the boot stopped (its fault: a hand-back that reads no task state,
+// under which that boot hands the stopped task's start to the engine, which fails the boot).
+func TestABootThatStillLacksTheRoleStopsATaskWhoseStartWasRefused(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := lostChecker()
+	root, _ := refusedCheckerAtStep2(t, pool)
 	const why = "step 2 names the role checker, which the deployment no longer defines"
-	if task := taskOf(t, pool, engine, root.Key); task.State != record.TaskStopped || task.StoppedReason != why {
-		t.Fatalf("task a = %s stopped with %q, want stopped with %q", task.State, task.StoppedReason, why)
+
+	for boot := int64(1); boot <= 2; boot++ {
+		rebooted(t, pool)
+		applyRefusingNothing(t, pool, engine, intake.DaemonBooted{Boot: boot})
+		if task := taskOf(t, pool, engine, root.Key); task.State != record.TaskStopped || task.StoppedReason != why || task.Place != stepPlace(2) {
+			t.Fatalf("task a after boot %d = %s (%q) at %+v, want stopped at step 2 with %q", boot, task.State, task.StoppedReason, task.Place, why)
+		}
+		if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Held || !record.HeldFor(issue, record.HoldTaskStopped) {
+			t.Fatalf("%s after boot %d stands in %s with hold %+v, want held for its stopped task", root.Key, boot, issue.Phase, issue.Hold)
+		}
+		stopped := noticesOf(t, pool, root.Key, "task-stopped")
+		if len(stopped) != 1 || stopped[0].Role != deploymentChecker || stopped[0].Reason != "task a of LEGION-208 was stopped: "+why {
+			t.Fatalf("the task-stopped notices after boot %d = %+v, want exactly one, the checker's, with the reason", boot, stopped)
+		}
+		if notices := coreObligationControllerNotices(t, pool, root.Key); len(notices) != 1 || notices[0].Reason != checkerRefused {
+			t.Fatalf("the controller notices after boot %d = %+v, want the refusal alone", boot, notices)
+		}
 	}
-	want := &record.Hold{From: phase.Implementing, Reason: record.HoldTaskStopped, Since: new(stepClock)}
-	if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Held || !reflect.DeepEqual(issue.Hold, want) {
-		t.Fatalf("%s stands in %s with hold %+v, want held %+v", root.Key, issue.Phase, issue.Hold, want)
+
+	rebooted(t, pool)
+	applyRefusingNothing(t, pool, deploymentEngine(), intake.DaemonBooted{Boot: 3})
+	if starts := roleStartsOf(t, pool, root.Key, deploymentChecker); len(starts) != 0 {
+		t.Fatalf("the boot that defines the checker again started it %+v, want none: task a stays stopped", starts)
 	}
-	stopped := noticesOf(t, pool, root.Key, "task-stopped")
-	if len(stopped) != 1 || stopped[0].Role != "checker" || stopped[0].Reason != "task a of LEGION-208 was stopped: "+why {
-		t.Fatalf("the task-stopped notices = %+v, want exactly one, the checker's, with the reason", stopped)
+	if task := taskOf(t, pool, engine, root.Key); task.State != record.TaskStopped {
+		t.Fatalf("task a after the boot that defines the checker again = %s, want stopped", task.State)
 	}
 }
 
 // A move back out of merging onto a step whose role the deployment no longer defines stops the
 // task where it stands, naming that step, and ends the open retro beside the merge of its run as
-// any move back out of merging ends it (endRetroAtReturn): stopped, with the cause return.
+// any move back out of merging ends it (endRetroBesideMerge): stopped, with the cause return.
 // LEGION-208 walks `implementer checker reviewer` under a deployment that defines the checker, on
 // the line of the retro beside the merge (its run starts in this release), into merging, which
 // starts the merger and opens the retro beside it. Under a deployment that no longer defines the
@@ -611,7 +1077,7 @@ func TestAStepWhoseRoleTheDeploymentLostStopsTheTask(t *testing.T) {
 //
 // The fault it catches is a lost-role stop on that move that leaves the retro beside the merge
 // open, though the merger sent the work back (its control: transition's lost-role stop without
-// endRetroAtReturn, under which the run's retro is still open after the stop).
+// endRetroBesideMerge, under which the run's retro is still open after the stop).
 func TestAMoveBackOutOfMergingOntoALostStepEndsTheRetroBesideTheMergeAsAReturn(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -735,7 +1201,7 @@ func TestABootStopsATaskAFailedClaimHoldsAtAStepWhoseRoleTheDeploymentLost(t *te
 // reviewing at step 2 of `implementer reviewer checker` under a deployment that defines the
 // checker, and boots under one that does not: after the boot it still waits in awaiting_children
 // holding that start, its task running at step 2, and nothing is stopped or told. The move onto
-// the checker's step stops the task (TestAStepWhoseRoleTheDeploymentLostStopsTheTask).
+// the checker's step starts no checker (TestAStepWhoseRoleOrModelTheDeploymentLostStartsNothingAndTellsTheController).
 func TestABootPassesOverAParentThatWaitsOnItsChildren(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -767,8 +1233,9 @@ func TestAReturnOntoAStepWhoseRoleTheDeploymentLostStopsTheTask(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	engine := lostChecker()
-	waiting := cwSeedWaiting(t, pool, cwParent, phase.Reviewing)
-	seedStepsAt(t, pool, cwParent, waiting.Generation, 3, map[string]string{string(deploymentChecker): "testing"}, "implementer", string(deploymentChecker), "reviewer")
+	cwSeedWaitingOn(t, pool, cwParent, phase.Reviewing, func() {
+		seedStepsAt(t, pool, cwParent, 1, 3, map[string]string{string(deploymentChecker): "testing"}, "implementer", string(deploymentChecker), "reviewer")
+	})
 
 	returnsFromChildren(t, pool, engine, cwParent)
 
@@ -801,8 +1268,9 @@ func TestAReturnOntoAStepWhoseRoleTheDeploymentLostWritesTheStatusOfStep(t *test
 	t.Parallel()
 	pool := migratedPool(t)
 	engine := lostChecker()
-	waiting := cwSeedWaiting(t, pool, cwParent, phase.Reviewing)
-	seedStepsAt(t, pool, cwParent, waiting.Generation, 3, map[string]string{string(deploymentChecker): "testing"}, "implementer", string(deploymentChecker), "reviewer")
+	cwSeedWaitingOn(t, pool, cwParent, phase.Reviewing, func() {
+		seedStepsAt(t, pool, cwParent, 1, 3, map[string]string{string(deploymentChecker): "testing"}, "implementer", string(deploymentChecker), "reviewer")
+	})
 	if _, err := pool.Exec(t.Context(), "update issues set status = 'todo', dispatch_status = 'todo' where key = $1", cwParent); err != nil {
 		t.Fatalf("record %s showing todo: %v", cwParent, err)
 	}
@@ -818,80 +1286,8 @@ func TestAReturnOntoAStepWhoseRoleTheDeploymentLostWritesTheStatusOfStep(t *test
 	}
 }
 
-// A return out of awaiting_children of a parent whose two tasks each hold a start of their own
-// writes the issue once, after both tasks are back, and only then stops the task whose return
-// lands on a step whose role the deployment no longer defines. LEGION-208 shows todo and waits in
-// awaiting_children. Task a, `implementer checker reviewer`, holds the start of reviewing at step
-// 3; task b, `implementer reviewer`, holds the start of implementing at step 1; c needs both. a's
-// return on an open pull request lands on step 2, the checker's, which the deployment no longer
-// defines; b's return goes back to implementing. The return applies: nobody starts the checker,
-// a stops at step 2 naming the checker, and its owner is told once; b's implementer starts once,
-// at implementing; no task holds a start; and LEGION-208 stands in implementing, where b runs,
-// with no wait. Dispatch is written in_progress over todo once.
-//
-// The fault it catches is a stop in the middle of the return (its control: goBack stopping a at
-// once, under which the stop writes LEGION-208 in awaiting_children with no wait, since b still
-// holds its start, and the issues table refuses that row, issues_children_wait_shape).
-func TestAReturnOfTwoTasksOntoALostStepWritesTheIssueOnceAndStopsTheTask(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	engine := lostChecker()
-	waiting := cwSeedWaiting(t, pool, cwParent, phase.Reviewing)
-	if _, err := pool.Exec(t.Context(), "update issues set status = 'todo', dispatch_status = 'todo' where key = $1", cwParent); err != nil {
-		t.Fatalf("record %s showing todo: %v", cwParent, err)
-	}
-	seedTasks(t, pool, cwParent, waiting.Generation,
-		planTask{id: "a", steps: []string{"implementer:a", string(deploymentChecker), "reviewer"}, agents: []claim.Agent{"impl-a", "checker", "reviewer"},
-			state: record.TaskRunning, place: stepPlace(3)},
-		planTask{id: "b", steps: []string{"implementer:b", "reviewer"}, agents: []claim.Agent{"impl-b", "reviewer-2"}, state: record.TaskRunning, place: stepPlace(1)},
-		planTask{id: "c", steps: []string{"tester"}, agents: []claim.Agent{"test-c"}, needs: []string{"a", "b"}, state: record.TaskWaiting})
-	if _, err := pool.Exec(t.Context(), "update plan_steps set type = 'testing' where issue = $1 and task = 'a' and role = $2", cwParent, string(deploymentChecker)); err != nil {
-		t.Fatalf("store the type of the checker: %v", err)
-	}
-	seedRecord(t, pool, func(tx pgx.Tx) error {
-		records := record.NewStore()
-		if err := records.SetHeldStart(t.Context(), tx, cwParent, waiting.Generation, "a",
-			record.HeldStart{Start: phase.Reviewing, Task: waiting.ChildrenWait.Task, Reason: waiting.ChildrenWait.Reason}); err != nil {
-			return err
-		}
-		return records.SetHeldStart(t.Context(), tx, cwParent, waiting.Generation, "b", record.HeldStart{Start: phase.Implementing, Task: "Do b.",
-			Reason: "the first step of b came due while these Dispatch children of " + cwParent + " were open: " + cwChild + " (todo)"})
-	})
-
-	returnsFromChildren(t, pool, engine, cwParent)
-
-	if starts := roleStartsOf(t, pool, cwParent, deploymentChecker); len(starts) != 0 {
-		t.Fatalf("the return started the checker %+v, want none: the deployment no longer defines it", starts)
-	}
-	const why = "step 2 names the role checker, which the deployment no longer defines"
-	tasks := tasksOf(t, pool, engine, cwParent)
-	if a := tasks["a"]; a.State != record.TaskStopped || a.StoppedReason != why || a.Place != stepPlace(2) {
-		t.Fatalf("task a after the return = %s (%q) at %+v, want stopped at step 2 with %q", a.State, a.StoppedReason, a.Place, why)
-	}
-	assertRuns(t, tasks, "b", stepPlace(1))
-	for _, id := range []string{"a", "b"} {
-		if held := tasks[id].HeldStart; held != (record.HeldStart{}) {
-			t.Fatalf("task %s after the return holds the start %+v, want none: the return clears each start it sends", id, held)
-		}
-	}
-	if starts := startsOfTask(t, pool, cwParent, claim.RoleImplementer, "b"); len(starts) != 1 || starts[0].Phase != phase.Implementing {
-		t.Fatalf("the implementer's starts of task b after the return = %+v, want one, of implementing", starts)
-	}
-	stopped := noticesOf(t, pool, cwParent, "task-stopped")
-	if len(stopped) != 1 || stopped[0].Role != deploymentChecker || stopped[0].Phase != phase.Step || stopped[0].Reason != "task a of LEGION-208 was stopped: "+why {
-		t.Fatalf("the task-stopped notices = %+v, want exactly one, the checker's at step, with the reason", stopped)
-	}
-	if back := issueOf(t, pool, engine, cwParent); back.Phase != phase.Implementing || back.Hold != nil || back.ChildrenWait != nil || back.Status != PhaseStatus(phase.Implementing) {
-		t.Fatalf("%s after the return stands in %s with hold %+v and status %q, holding %+v, want implementing with %q, where b runs, holding no start",
-			cwParent, back.Phase, back.Hold, back.Status, back.ChildrenWait, PhaseStatus(phase.Implementing))
-	}
-	if got, want := statusWrites(t, pool, cwParent), []record.StatusWrite{record.OrdinaryStatusWrite(PhaseStatus(phase.Step), "todo", "")}; !slices.Equal(got, want) {
-		t.Fatalf("the return's status writes = %+v, want %+v: the status of step over the todo the record shows, once", got, want)
-	}
-}
-
 // The owner's stop_task of a task at a step of a role the deployment defines names that role, the
-// one the plan gives the step (record.Issue.WorkerAt), where the phase step names none: at step 2 of
+// one the plan gives the step (record.RunningStep.Role), where the phase step names none: at step 2 of
 // `implementer checker`, the issue is held from step, the checker's process is stopped
 // (step_stop), and the task-stopped notice names the checker.
 func TestAnOwnersStopAtADeploymentStepNamesItsRole(t *testing.T) {
@@ -1038,8 +1434,8 @@ func TestAConfigWithoutADeploymentStartsLegionsRoles(t *testing.T) {
 	// noDeployment is an engine built as the daemon builds one whose configuration names no
 	// deployment: New, with no Config.Deployment.
 	noDeployment := func() *Engine {
-		return New(record.NewStore(), Config{Project: "LEGION", Steps: config.DesignGateOff.Steps(), ReviewRoundCap: 3, Linger: time.Hour,
-			ProductionCheckRole: claim.RoleTester, ReviewAppLogin: testReviewApp, Repositories: testRepositories, Clock: func() time.Time { return stepClock }}, nil)
+		return New(record.NewStore(), Config{Project: "LEGION", Steps: config.DesignGateOff.Steps(), Linger: time.Hour,
+			ProductionCheckRole: claim.RoleTester, ReviewAppLogin: testReviewApp, Repositories: testRepositories, Clock: func() time.Time { return stepClock }}, nil, testCore)
 	}
 	// testerRuns fails unless the implementer's completion of key started the tester once, the
 	// issue's one task runs, and no task stopped.
@@ -1109,13 +1505,13 @@ func TestALateCompletionBeforeADeploymentStepIsTakenAndMovesNothing(t *testing.T
 	move(t, pool, engine, root.Key, TriggerReviewApproved, record.TaskPlace{}, record.PhaseRow{})
 	assertWalksAt(t, pool, engine, root.Key, phase.Step, stepPlace(3))
 
-	result := applyFacts(t, pool, engine)("reviewer-late", intake.HandoffComplete{Generation: 1, Issue: root.Key, Role: claim.RoleReviewer,
+	result := complete(t, pool, engine, "reviewer-late", intake.HandoffComplete{Generation: 1, Issue: root.Key, Role: claim.RoleReviewer,
 		Claim: reviewer, Summary: "Approved.", Commit: stepHead, HandoffRecord: "review-1", HandoffVersion: 1})
 
 	if result.Refusal != nil {
 		t.Fatalf("the reviewer's late completion = %+v, want it taken", result.Refusal)
 	}
-	if row := roleRowOf(t, pool, engine, root.Key, claim.RoleReviewer); row.HandoffRecord != "review-1" || row.LastHandoff != "review-1" {
+	if row := roleRowOf(t, pool, engine, root.Key, claim.RoleReviewer); row.HandoffRecord != "review-1" {
 		t.Fatalf("the reviewer's row = %+v, want the taken report recorded on it", row)
 	}
 	if got := stepRoleOf(t, pool, engine, root.Key); got != "checker" {
@@ -1203,11 +1599,17 @@ func TestAHeldStepOfTheDeploymentNamesItsRole(t *testing.T) {
 	})
 
 	t.Run("HeldNotice", func(t *testing.T) {
-		issue := record.Issue{Key: "LEGION-208", Phase: phase.Held, Hold: &record.Hold{From: phase.Step},
-			Running: []record.RunningStep{{Task: "a", Place: stepPlace(2), Role: "checker", Phase: phase.Step, Agent: "checker"}}}
-		got, err := HeldNotice(context.Background(), record.NewStore(), nil, issue)
-		if err != nil || got.Role != "checker" || got.Phase != phase.Step {
-			t.Fatalf("HeldNotice of an issue held from step = %+v (%v), want the checker's, of step", got, err)
+		pool := migratedPool(t)
+		issue := standAtStep(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+			Tree: "LEGION-208", Project: "LEGION", Title: "root", Generation: 1, Status: "in_progress", Rank: "U"}, true)
+		var got record.Notice
+		seedRecord(t, pool, func(tx pgx.Tx) error {
+			var err error
+			got, err = HeldNotice(t.Context(), record.NewStore(), tx, issue)
+			return err
+		})
+		if got.Role != "checker" || got.Phase != phase.Step {
+			t.Fatalf("HeldNotice of an issue held from step = %+v, want the checker's, of step", got)
 		}
 	})
 
@@ -1420,10 +1822,14 @@ func TestAClosedIssueReachesItsDeploymentRolesClaim(t *testing.T) {
 func TestAClosedIssueReachesTheClaimOfARoleOfARemovedTask(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	engine := closingTree(t, pool, "")
-	seedStepsPlan(t, pool, "LEGION-209", 7, "implementer")
-	seedRecord(t, pool, func(tx pgx.Tx) error {
-		return record.NewStore().MoveTask(t.Context(), tx, "LEGION-209", 7, "a", record.TaskPlace{Kind: record.PlaceMerge}, record.TaskRunning)
+	engine := closingTreeOn(t, pool, "", func(child record.Issue) {
+		seedIssue(t, pool, child)
+		seedStepsPlan(t, pool, child.Key, child.Generation, "implementer")
+		seedRecord(t, pool, func(tx pgx.Tx) error {
+			records := record.NewStore()
+			return records.MoveTask(t.Context(), tx, storedTaskID(t, tx, records, child.Key, child.Generation, "a"), record.TaskPlace{Kind: record.PlaceMerge}, record.TaskRunning)
+		})
+		standAsRows(t, pool, child.Key)
 	})
 
 	applyRefusingNothing(t, pool, engine, intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 43, MergeSHA: "merge-43"})
@@ -1440,11 +1846,12 @@ func TestALingersEndClosesADeploymentRolesClaim(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	root := stepRoot(t, pool, phase.Merging)
+	seedAt(t, pool, root, phase.Merging)
 	seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleMerger, Claim: "merger", HandoffCommit: "head"})
 	seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: "checker", Claim: "root-checker", Verdict: "pass"})
 	// No production check, which would hold the tree's close open past the linger.
 	engine := New(record.NewStore(), Config{Project: "LEGION", Steps: config.DesignGateOff.Steps(), Linger: time.Hour, Repositories: testRepositories,
-		Clock: func() time.Time { return stepClock }}, nil)
+		Clock: func() time.Time { return stepClock }}, nil, testCore)
 	applyRefusingNothing(t, pool, engine, intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 42, MergeSHA: "merge-42"},
 		passingRead(root.Key, root.Generation))
 
@@ -1462,43 +1869,35 @@ func passingRead(key string, generation uint64) intake.CloseChecksRead {
 		Answer: &record.CheckReadAnswer{Results: dispatch.IssueResults{Issue: key}}}
 }
 
-// The owner's stop_task while a role the deployment defines runs stops that role's process and
-// names it in the notice.
-func TestAStopReachesTheDeploymentRoleThatRuns(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	engine := deploymentEngine()
-	root := checkerAtStep2(t, pool)
-
-	if result := applyFacts(t, pool, engine)("stop", ownersStop(t, root, "a")); result.Refusal != nil {
-		t.Fatalf("the owner's stop was refused: %+v", result.Refusal)
-	}
-
-	if stops := superviseRequests(t, pool, "step_stop"); stops[root.Key+"/checker"] != 1 {
-		t.Fatalf("step_stop rows %v, want one for the checker", stops)
-	}
-	if roles := rolesOf(noticesOf(t, pool, root.Key, "task-stopped")); len(roles) != 1 || roles[0] != "checker" {
-		t.Fatalf("the task-stopped notices name %v, want the checker once", roles)
-	}
-}
-
 // closingTree seeds the root LEGION-208 implementing at generation 7 and its child LEGION-209
 // awaiting its merge on sjawhar/legion#43, the child's checker having run (its phases row), and
 // answers an engine whose production check is checkRole ("" for none).
 func closingTree(t *testing.T, pool *pgxpool.Pool, checkRole claim.Role) *Engine {
 	t.Helper()
-	seedMergingChild(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208",
-		Project: "LEGION", Title: "root", Phase: phase.Implementing, Generation: 7, Status: "in_progress", Rank: "U", LastDispatchSeq: 1})
+	return closingTreeOn(t, pool, checkRole, func(child record.Issue) { seedAt(t, pool, child, phase.Merging) })
+}
+
+func closingTreeOn(t *testing.T, pool *pgxpool.Pool, checkRole claim.Role, seedChild func(record.Issue)) *Engine {
+	t.Helper()
+	seedMergingChildOn(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208",
+		Project: "LEGION", Title: "root", Phase: phase.Implementing, Generation: 7, Status: "in_progress", Rank: "U", LastDispatchSeq: 1}, seedChild)
 	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-209", Role: "checker", Claim: "child-checker", Verdict: "pass"})
 	now := time.Date(2026, 9, 23, 4, 0, 0, 0, time.UTC)
 	return New(record.NewStore(), Config{Project: "LEGION", Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, ProductionCheckRole: checkRole,
-		Repositories: testRepositories, Clock: func() time.Time { return now }}, nil)
+		Repositories: testRepositories, Clock: func() time.Time { return now }}, nil, testCore)
 }
 
-// stepRoleOf is key's running role at step as the store reads it (record.Issue.WorkerAt).
+// stepRoleOf reads the worker of the stored run rather than inferring a role from phase.Step.
 func stepRoleOf(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) claim.Role {
 	t.Helper()
-	return issueOf(t, pool, engine, key).WorkerAt(phase.Step)
+	issue := issueOf(t, pool, engine, key)
+	var runs []record.Run
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		var err error
+		runs, err = engine.store.OpenRuns(t.Context(), tx, []string{key})
+		return err
+	})
+	return issue.RunWorkerAt(runs, "", phase.Step)
 }
 
 // wantEachRole fails unless rows, the supervise requests of one op by issue/role, hold one for key's

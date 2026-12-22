@@ -8,6 +8,8 @@
 // the client's injected clock, so no row sleeps.
 
 import { expect, test } from "bun:test";
+import { randomBytes } from "node:crypto";
+import { scrub } from "@legion/contracts/held-secrets";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { until } from "@legion/test-fixtures/wait";
 import { newDpopKey } from "../dpop";
@@ -91,9 +93,9 @@ test("a sign-in is traded for the proxy placeholder and how the session reaches 
   const rows: Record<string, (answer: Record<string, unknown>) => void> = {
     "an answer whose name entry names no variables": () => {},
     "an answer whose name entry names its variables": (answer) => {
-      const proxy = answer["proxy"] as { names: Record<string, Record<string, unknown>> };
-      proxy.names["DISPATCH_APPROVE_TOKEN"] = {
-        ...proxy.names["DISPATCH_APPROVE_TOKEN"],
+      const proxy = answer.proxy as { names: Record<string, Record<string, unknown>> };
+      proxy.names.DISPATCH_APPROVE_TOKEN = {
+        ...proxy.names.DISPATCH_APPROVE_TOKEN,
         variables: ["GH_TOKEN"],
       };
     },
@@ -105,6 +107,7 @@ test("a sign-in is traded for the proxy placeholder and how the session reaches 
       const held = await client.proxyPlaceholder();
       expect(held, row).toEqual({
         placeholder: PLACEHOLDER,
+        proxyPassword: PLACEHOLDER,
         proxyUrl: "http://proxy.example:3128",
         caCertificate: AUTHORITY,
         names: { DISPATCH_APPROVE_TOKEN: { hosts: ["dispatch.example"] } },
@@ -117,52 +120,90 @@ test("a sign-in is traded for the proxy placeholder and how the session reaches 
       expect(form?.get("actor_token_type"), row).toBe(ACTOR_TOKEN_TYPE_MACHINE);
       expect(form?.get("session"), row).toBe("ada-box-1");
       expect(form?.get("grant_type"), row).toBe(GRANT_TYPE_TOKEN_EXCHANGE);
-      expect(broker.trades[0]?.proofClaims["htm"], row).toBe("POST");
+      expect(broker.trades[0]?.proofClaims.htm, row).toBe("POST");
     } finally {
       broker.stop();
     }
   }
 });
 
+test("the proxy password is read independently of the application placeholder and held for redaction", async () => {
+  const password = `airlock-${randomBytes(16).toString("hex")}-a-`;
+  const broker = stubBroker(() => ({
+    body: placeholderAnswer((answer) => {
+      (answer.proxy as Record<string, unknown>).proxy_password = password;
+    }),
+  }));
+  try {
+    const held = await (await personClient(broker.url)).proxyPlaceholder();
+    expect(held.placeholder).toBe(PLACEHOLDER);
+    expect(held.proxyPassword).toBe(password);
+    expect(scrub(`proxy password: ${password}`)).toBe("proxy password: <withheld>");
+  } finally {
+    broker.stop();
+  }
+});
+
 test("an answer that is not a proxy placeholder is refused and never handed out", async () => {
   const rows: Record<string, (answer: Record<string, unknown>) => void> = {
     "an access token's type": (answer) => {
-      answer["issued_token_type"] = "urn:ietf:params:oauth:token-type:access_token";
+      answer.issued_token_type = "urn:ietf:params:oauth:token-type:access_token";
     },
     "a DPoP token_type": (answer) => {
-      answer["token_type"] = "DPoP";
+      answer.token_type = "DPoP";
     },
     "no expires_in": (answer) => {
-      delete answer["expires_in"];
+      delete answer.expires_in;
     },
     "a placeholder without the placeholder prefix": (answer) => {
-      answer["access_token"] = "a-real-looking-token";
+      answer.access_token = "a-real-looking-token";
     },
     "a refresh token": (answer) => {
-      answer["refresh_token"] = "never-issued";
+      answer.refresh_token = "never-issued";
     },
     "no grant id": (answer) => {
-      delete answer["grant_id"];
+      delete answer.grant_id;
     },
     "no proxy": (answer) => {
-      delete answer["proxy"];
+      delete answer.proxy;
     },
-    "a proxy password other than the placeholder": (answer) => {
-      (answer["proxy"] as Record<string, unknown>)["proxy_password"] = "another";
+    "no proxy password": (answer) => {
+      delete (answer.proxy as Record<string, unknown>).proxy_password;
+    },
+    "a non-string proxy password": (answer) => {
+      (answer.proxy as Record<string, unknown>).proxy_password = 42;
+    },
+    "an empty proxy password": (answer) => {
+      (answer.proxy as Record<string, unknown>).proxy_password = "";
+    },
+    "a distinct proxy password shorter than 22 ASCII characters": (answer) => {
+      (answer.proxy as Record<string, unknown>).proxy_password = "p".repeat(21);
+    },
+    "a proxy password with URL punctuation": (answer) => {
+      (answer.proxy as Record<string, unknown>).proxy_password = `${"p".repeat(22)}@`;
+    },
+    "a proxy password with a non-ASCII letter": (answer) => {
+      (answer.proxy as Record<string, unknown>).proxy_password = `${"p".repeat(22)}é`;
+    },
+    "a proxy password with a trailing newline": (answer) => {
+      (answer.proxy as Record<string, unknown>).proxy_password = `${"p".repeat(22)}\n`;
+    },
+    "a proxy password longer than 43 ASCII characters": (answer) => {
+      (answer.proxy as Record<string, unknown>).proxy_password = "p".repeat(44);
     },
     "a proxy URL that is no http URL": (answer) => {
-      (answer["proxy"] as Record<string, unknown>)["proxy_url"] = "ftp://proxy.example";
+      (answer.proxy as Record<string, unknown>).proxy_url = "ftp://proxy.example";
     },
     "no authority": (answer) => {
-      (answer["proxy"] as Record<string, unknown>)["ca_certificate"] = "";
+      (answer.proxy as Record<string, unknown>).ca_certificate = "";
     },
     "a name with no host": (answer) => {
-      (answer["proxy"] as Record<string, unknown>)["names"] = {
+      (answer.proxy as Record<string, unknown>).names = {
         DISPATCH_APPROVE_TOKEN: { value: PLACEHOLDER, hosts: [] },
       };
     },
     "a name whose value is not the placeholder": (answer) => {
-      (answer["proxy"] as Record<string, unknown>)["names"] = {
+      (answer.proxy as Record<string, unknown>).names = {
         DISPATCH_APPROVE_TOKEN: { value: "another", hosts: ["dispatch.example"] },
       };
     },

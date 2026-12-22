@@ -39,14 +39,17 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	planmodel "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/stream"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 type layoutCaptureRun struct {
@@ -89,8 +92,8 @@ func (layoutBundleTokens) InstalledOwners(context.Context, appauth.AppRole) ([]s
 	return []string{burstableLiveRepository.Owner()}, nil
 }
 
+//nolint:paralleltest // fixtureenv.Live restores the process environment, and t.Setenv fixes stall timers.
 func TestClaudePluginLayoutOnAnOlderWorkerLive(t *testing.T) {
-	// Not parallel: fixtureenv.Live restores the process environment, and t.Setenv fixes stall timers.
 	fixtureenv.Live(t)
 	if os.Getenv("LEGION_E2E_CAPTURE_DIR") == "" {
 		t.Skip("scripts/e2e/claude-plugin-layout-kind.sh supplies the private cluster and capture directory")
@@ -152,8 +155,14 @@ func TestClaudePluginLayoutOnAnOlderWorkerLive(t *testing.T) {
 	r.suspend(c)
 }
 
+// layoutCaptureSpan is the span of the capture's context and of its waits for a launch on kind:
+// the driver's -test.timeout of 90 minutes (scripts/e2e/claude-plugin-layout-kind.sh), which
+// TestClaudePluginLayoutOnAnOlderWorkerLive requires, so a launch the cluster makes slow is
+// still waited for within the run.
+const layoutCaptureSpan = testwait.Span(90 * time.Minute)
+
 func newLayoutCaptureRun(t *testing.T) *layoutCaptureRun {
-	r := &layoutCaptureRun{t: t, ctx: testwait.Context(t), dir: roleProfileEnv(t, "LEGION_E2E_CAPTURE_DIR"), work: t.TempDir(),
+	r := &layoutCaptureRun{t: t, ctx: testwait.Context(t, layoutCaptureSpan), dir: roleProfileEnv(t, "LEGION_E2E_CAPTURE_DIR"), work: t.TempDir(),
 		headImage: roleProfileEnv(t, "LEGION_E2E_IMAGE"), kubectl: roleProfileEnv(t, "LEGION_E2E_KUBECTL_BIN"),
 		kubeconfig: roleProfileEnv(t, "LEGION_E2E_KUBECONFIG"), kubeContext: roleProfileEnv(t, "LEGION_E2E_KUBE_CONTEXT")}
 	if roleProfileEnv(t, "LEGION_E2E_OLD_IMAGE") != layoutOlderImage || !strings.HasPrefix(r.kubeContext, "kind-") {
@@ -165,7 +174,7 @@ func newLayoutCaptureRun(t *testing.T) *layoutCaptureRun {
 		t.Fatal(err)
 	}
 	r.storeDSN = testDSN(t)
-	if r.st, err = store.Open(r.ctx, r.storeDSN); err != nil {
+	if r.st, err = testpg.OpenStore(r.ctx, r.storeDSN); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(r.st.Close)
@@ -177,7 +186,6 @@ func newLayoutCaptureRun(t *testing.T) *layoutCaptureRun {
 		envoyToken: "claude-layout-" + randomSuffix(t), repo: burstableLiveRepository}
 	r.tools.operatorTokenFile = r.tools.secretFile("operator-token", testOperatorToken)
 	r.tools.envoyTokenFile = r.tools.secretFile("envoy-token", r.tools.envoyToken)
-	r.tools.dispatchTokenFile = r.tools.secretFile("dispatch-token", "placeholder-layout-dispatch")
 	r.board = newLiveDispatch(t, r.project)
 	r.front = serveRoleProfileDispatch(t, r.tools)
 	r.front.use(r.board, r.project)
@@ -196,7 +204,7 @@ func newLayoutCaptureRun(t *testing.T) *layoutCaptureRun {
 		if _, ok := r.model.take(w, req); !ok {
 			return
 		}
-		streamAnthropicBlocks(w, stepModelsClaudeModel, "end_turn", anthropicText("WAITING on the capture driver's next task."))
+		streamAnthropicBlocks(w, stepModelsClaudeModel, "end_turn", anthropicText("Standing by for the capture driver's next task."))
 	}))
 	r.tools.natsURL = r.tools.startNATS()
 	r.tools.startListener()
@@ -273,7 +281,7 @@ func (r *layoutCaptureRun) configuration(image string) config.Config {
 		Dir: r.work, Project: r.project, StateDir: filepath.Join(r.work, "state"), DSN: r.storeDSN,
 		Bind: r.tools.bind, AdvertiseHost: r.tools.host, Port: r.apiPort, WorkerStreamPort: r.streamPort,
 		DaemonURL: r.answers.url, EnvoyURL: r.tools.listener, DispatchURL: r.front.url, NatsURLs: []string{r.tools.natsURL},
-		EnvoyTokenFile: r.tools.envoyTokenFile, OperatorTokenFile: r.tools.operatorTokenFile, DispatchFile: r.tools.dispatchTokenFile,
+		EnvoyTokenFile: r.tools.envoyTokenFile, OperatorTokenFile: r.tools.operatorTokenFile, Broker: kindBrokerFromEnv(r.t),
 		Image: image, Kubeconfig: r.kubeconfig, Context: r.kubeContext, PodEnv: podEnv,
 		ProviderKeys: map[string]string{claudeKeyVariable: "ANTHROPIC_API_KEY_STANDIN"},
 	})
@@ -310,6 +318,7 @@ func (r *layoutCaptureRun) boot(name, image string) {
 				opts.GitHubBundles = appauth.GitHubBundles(layoutBundleTokens{}, func(repo ghrepo.Repository) bool {
 					return strings.EqualFold(repo.String(), burstableLiveRepository.String())
 				}, ghrepo.Renames{}, nil, nil, opts.RoleApps, opts.Log)
+
 			})
 			return rt, err
 		},
@@ -329,7 +338,7 @@ func (r *layoutCaptureRun) seed(number int, configured bool) claim.Token {
 		Title: "Claude plugin layout capture", Phase: phase.Implementing, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress",
 		HandedOver: true, Rank: "U"}
 	if err := seedTransact(r.ctx, r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		if err := records.PutIssue(ctx, tx, member); err != nil {
+		if err := recordtest.WriteIssue(ctx, tx, records, member); err != nil {
 			return err
 		}
 		if err := (&liveProof{records: records}).admit(ctx, tx, issue); err != nil || !configured {
@@ -354,7 +363,7 @@ func (r *layoutCaptureRun) seed(number int, configured bool) claim.Token {
 			record.NameAgents(nil, nil, nil, rows)); err != nil {
 			return err
 		}
-		engine := workflow.New(records, engineConfig(r.cfg, "", nil), r.log)
+		engine := workflow.New(records, engineConfig(r.cfg, "", nil), r.log, workflowtest.Core)
 		return startRoles(ctx, tx, records, engine, member, []claim.Role{claim.RoleImplementer})
 	}); err != nil {
 		r.t.Fatalf("record issue %s: %v", issue, err)
@@ -374,6 +383,7 @@ func (r *layoutCaptureRun) seed(number int, configured bool) claim.Token {
 }
 
 func (r *layoutCaptureRun) advanceToChecker(implementer claim.Token) claim.Token {
+	// The pod starts on kind and the implementer registers within the run (layoutCaptureSpan).
 	held := testwait.Until(r.t, string(implementer)+": the configured task's implementer is ready", func() (api.OperatorClaim, bool) {
 		for _, c := range r.d.claims() {
 			if c.Token == implementer {
@@ -382,7 +392,7 @@ func (r *layoutCaptureRun) advanceToChecker(implementer claim.Token) claim.Token
 			}
 		}
 		return api.OperatorClaim{}, false
-	})
+	}, layoutCaptureSpan)
 	r.awaitStartupDrained(string(implementer), held)
 	status, body := r.d.request(http.MethodPost, "/legion/v1/grants",
 		api.GrantRequest{SessionID: held.Session, Secret: r.answers.secret(held), Tree: held.Tree, Issue: held.Issue}, false)
@@ -393,10 +403,9 @@ func (r *layoutCaptureRun) advanceToChecker(implementer claim.Token) claim.Token
 	if err := json.Unmarshal(body, &granted); err != nil {
 		r.t.Fatalf("decode the implementer's completion grant: %v", err)
 	}
-	handoff := r.board.handoff(held.Issue, "implement", held.Session)
 	status, _ = r.d.request(http.MethodPost, "/legion/v1/handoff/complete", api.HandoffCompleteRequest{
 		GrantID: granted.GrantID, Summary: "The capture task is ready for its configured checker.", Commit: repositoriesGitHubHead,
-		HandoffID: handoff, HandoffVersion: 1,
+		Report: handoffReport(held.Issue, held.Session, "implement"),
 	}, false)
 	if status != http.StatusOK {
 		r.t.Fatalf("advance %s from implementer to checker: status %d", held.Issue, status)
@@ -420,7 +429,7 @@ func (r *layoutCaptureRun) advanceToChecker(implementer claim.Token) claim.Token
 	})
 	r.writeJSON(filepath.Join(r.dir, "progression-"+held.Issue+".json"), map[string]any{
 		"at": time.Now().UTC(), "issue": held.Issue, "implementer": implementer, "session": held.Session,
-		"launchGeneration": held.Generation, "handoffID": handoff, "handoffVersion": 1, "commit": repositoriesGitHubHead,
+		"launchGeneration": held.Generation, "commit": repositoriesGitHubHead,
 		"completionStatus": status, "phaseAfter": phase.Step, "checker": checker,
 	})
 	r.suspend(implementer)
@@ -470,7 +479,7 @@ func (r *layoutCaptureRun) keepCheckerStep(dir string, held api.OperatorClaim) {
 		steps[1].Role != "checker" || steps[1].Type != planmodel.TypeTesting {
 		r.t.Fatalf("the checker is not running step 2 of implementer checker: phase %s, task %+v, steps %+v", issue.Phase, task, steps)
 	}
-	token, err := record.PlaceClaim(r.ptoken, issue.Key, held.Role, steps[1], true)
+	token, err := record.StepRunClaim(r.project, issue.Key, held.Role, steps[1], true)
 	if err != nil || token != held.Token {
 		r.t.Fatalf("the configured checker step runs on %s, not %s: %v", token, held.Token, err)
 	}
@@ -518,6 +527,7 @@ func (r *layoutCaptureRun) capture(name string, token claim.Token, image string,
 		r.t.Fatal(err)
 	}
 	var resumed time.Time
+	// The pod starts on kind and the claim registers within the run (layoutCaptureSpan).
 	held := testwait.Until(r.t, name+": registration 200, ready 204 and an idle claim", func() (api.OperatorClaim, bool) {
 		c := r.d.claim(token)
 		r.requireNotFailed(c)
@@ -527,7 +537,7 @@ func (r *layoutCaptureRun) capture(name string, token claim.Token, image string,
 		}
 		newGeneration := previous == nil || c.Generation > previous.Generation
 		return c, newGeneration && c.State == string(supervise.StateIdle) && r.answers.ready(token, c.Generation)
-	})
+	}, layoutCaptureSpan)
 	capture.Role = held.Role
 	capture.Generation, capture.Session = held.Generation, held.Session
 	uid := ""
@@ -547,7 +557,8 @@ func (r *layoutCaptureRun) capture(name string, token claim.Token, image string,
 		r.keepCheckerStep(dir, held)
 	}
 	capture.DeliveredAt = time.Now().UTC()
-	r.requireAccepted(token, "deliver", api.DeliverRequest{Task: capture.TaskMarker + ": end your turn with WAITING on the capture driver."})
+	r.requireAccepted(token, "deliver", api.DeliverRequest{Task: capture.TaskMarker + ": end your turn with one line saying you wait on the capture driver."})
+	// A turn of the real Claude Code in its gVisor pod, within the driver's 90-minute deadline.
 	held = testwait.Until(r.t, name+": model task marker and a fresh completed turn", func() (api.OperatorClaim, bool) {
 		c := r.d.claim(token)
 		r.requireNotFailed(c)
@@ -557,7 +568,7 @@ func (r *layoutCaptureRun) capture(name string, token claim.Token, image string,
 		completed := c.State == string(supervise.StateIdle) && c.Pending == nil && c.LastTurnStart != nil && c.LastTurnEnd != nil &&
 			!c.LastTurnStart.Before(capture.DeliveredAt) && !c.LastTurnEnd.Before(*c.LastTurnStart)
 		return c, completed && r.model.requestsHolding(capture.TaskMarker) > 0
-	})
+	}, testwait.Span(10*time.Minute))
 	capture.LastTurnStart, capture.LastTurnEnd, capture.ClaimState = held.LastTurnStart, held.LastTurnEnd, held.State
 	capture.MarkerRequests = r.model.requestsHolding(capture.TaskMarker)
 	capture.Pod = r.requirePod(held, image, capture.Pod.UID)
@@ -613,6 +624,7 @@ func (r *layoutCaptureRun) awaitStartupDrained(name string, ready api.OperatorCl
 	r.t.Helper()
 	records := record.NewStore()
 	eventID := terminalEventID(supervise.Claim{Token: ready.Token, Generation: ready.Generation}, supervise.StateReady)
+	// Startup work can be a phase task, a turn of the real Claude Code in its gVisor pod.
 	testwait.Until(r.t, name+": committed Ready and no queued or pending startup work", func() (api.OperatorClaim, bool) {
 		var committed bool
 		var run record.RoleRun
@@ -658,7 +670,7 @@ func (r *layoutCaptureRun) awaitStartupDrained(name string, ready api.OperatorCl
 		}
 		return held, len(run.Queued) == 0 && run.Claim.State == supervise.StateIdle && run.Claim.Pending == nil &&
 			held.State == string(supervise.StateIdle) && held.Pending == nil
-	})
+	}, testwait.Span(10*time.Minute))
 }
 
 func (r *layoutCaptureRun) requirePod(held api.OperatorClaim, image, uid string) layoutPodCapture {

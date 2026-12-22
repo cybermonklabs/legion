@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // A person's changes request on the version of an ancestor's document that a step of a root
@@ -81,7 +82,7 @@ func TestTheAncestorsCopyOfABasisChangesRequestIsToldOnlyWhileItStands(t *testin
 			steps := config.DesignGateRootIssues.Steps()
 			var workflowLog bytes.Buffer
 			engine := workflow.New(rig.records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: steps},
-				slog.New(slog.NewTextHandler(&workflowLog, nil)))
+				slog.New(slog.NewTextHandler(&workflowLog, nil)), workflowtest.Core)
 			applyFacts(t, rig.pool, engine, tc.queued)
 
 			root, ancestor := basisChangesRows(t, rig.pool, basisSeedRoot), basisChangesRows(t, rig.pool, basisSeedAncestor)
@@ -115,7 +116,7 @@ func TestTheAncestorsCopyOfABasisChangesRequestIsToldOnlyWhileItStands(t *testin
 
 			sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 			for _, key := range []string{basisSeedRoot, basisSeedAncestor} {
-				if _, _, err := sup.Create(ctx, supervise.Claim{Token: mustClaimToken(t, key, claim.RoleArchitect), Project: "legion", Tree: key, Issue: key,
+				if _, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: mustClaimToken(t, key, claim.RoleArchitect), Project: "legion", Tree: key, Issue: key,
 					Role: claim.RoleArchitect, State: supervise.StateWorking}, ""); err != nil {
 					t.Fatalf("create the architect claim of %s: %v", key, err)
 				}
@@ -125,7 +126,7 @@ func TestTheAncestorsCopyOfABasisChangesRequestIsToldOnlyWhileItStands(t *testin
 			var logged bytes.Buffer
 			clock := time.Now()
 			runner := &outbox{log: slog.New(slog.NewTextHandler(&logged, nil)), pool: rig.pool, dispatchProject: "LEGION", records: rig.records,
-				notices: publisher, supervisor: sup, project: "legion", gatedSteps: steps, now: func() time.Time { return clock }}
+				notices: publisher, supervisor: sup, trees: outboxTreeStore(t, rig.pool), project: "legion", gatedSteps: steps, now: func() time.Time { return clock }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return clock }}
 			if err := runner.RunOnce(ctx); err != nil {
 				t.Fatalf("first attempt: %v", err)
 			}

@@ -18,7 +18,7 @@ import (
 // carry then fails naming the op and the bound, and the helper is gone. The launch's context is
 // the background one, as a launch's start context has no deadline of its own.
 //
-// Not parallel: each row gives its op a bound of its own (paneusertest.Bound).
+//nolint:paralleltest // each row gives its op a bound of its own (paneusertest.Bound).
 func TestTheSessionSearchAndCarryEndAtTheirBound(t *testing.T) {
 	acts := []struct {
 		name string

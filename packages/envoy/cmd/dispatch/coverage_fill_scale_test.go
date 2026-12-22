@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
@@ -36,14 +37,14 @@ const (
 	coverageRecountFailedLine  = `level=ERROR msg="dispatch embedqueue: coverage counts recount failed; it runs again later"`
 )
 
-// The test's own bounds, none of them the check's: how long a start at scale may take to listen,
-// its migrations and boot included; how long after it listens the counts loop's first run may
-// take to log its start; and how long past the timeout that start line names the test waits for
-// the run's end or its failure, which a run that reaches its timeout logs at that timeout.
+// The test's own bounds, none of them the check's: how long after it listens the counts loop's
+// first run may take to log its start, and how long past the timeout that start line names the
+// test waits for the run's end or its failure, which a run that reaches its timeout logs at that
+// timeout. How long a start at scale takes to listen, its migrations and boot included, has no
+// bound of the test's own: the wait for it gives up only before the test binary's deadline.
 const (
-	fillLengthListenWithin = 10 * time.Minute
-	fillLengthStartWithin  = 2 * time.Minute
-	fillLengthEndMargin    = 2 * time.Minute
+	fillLengthStartWithin = 2 * time.Minute
+	fillLengthEndMargin   = 2 * time.Minute
 )
 
 // countsStart is what one start of the server logged, read from its own lines: when it listened
@@ -78,8 +79,9 @@ func (s countsStart) endedAfterListening() time.Duration { return s.ended.Sub(s.
 // is less than four times the fill's time; the second start fails it when it logged a fill, when
 // it listened after its recount ended, when the recount failed or reached its bound, or when
 // coverageRecountTimeout is less than four times the recount's time.
+//
+//nolint:paralleltest // load can slow the fill or recount past a quarter of its timeout, which the test checks.
 func TestTheServerFillsTheCoverageCountsAtScale(t *testing.T) {
-	// Not parallel: load can slow the fill or recount past a quarter of its timeout, which the test checks.
 	databaseURL := os.Getenv(coverageFillURLEnv)
 	if databaseURL == "" {
 		t.Skip(coverageFillURLEnv + " is unset: it must name the copy of the corpus at scale S that " +
@@ -167,8 +169,8 @@ func TestTheServerFillsTheCoverageCountsAtScale(t *testing.T) {
 // value it should.
 func readCountsStart(t *testing.T, p *dispatchProcess, start, run, started, ended, failed string) countsStart {
 	t.Helper()
-	if err := p.healthyWithin(fillLengthListenWithin); err != nil {
-		failFillLength(t, nil, "%s never listened within %v: %v", start, fillLengthListenWithin, err)
+	if err := p.healthyOrGiveUp(); err != nil {
+		failFillLength(t, nil, "%s never listened: %v", start, err)
 	}
 	var read countsStart
 	listening := requireLogLine(t, p, start, p.listeningLine())
@@ -192,7 +194,7 @@ func readCountsStart(t *testing.T, p *dispatchProcess, start, run, started, ende
 	runEnd := awaitLogLine(t, p, read.timeout+fillLengthEndMargin, start, run+"'s end", failed, ended)
 	if strings.Contains(runEnd, failed) {
 		reached := ""
-		if strings.Contains(runEnd, "timed_out=true") || strings.Contains(runEnd, "deadline exceeded") || strings.Contains(runEnd, "SQLSTATE 57014") {
+		if strings.Contains(runEnd, "timed_out=true") || strings.Contains(runEnd, "deadline exceeded") || store.TextNamesSQLState(runEnd, pgerrcode.QueryCanceled) {
 			reached = " and reached its timeout"
 		}
 		failFillLength(t, p, "%s: the %s failed%s: %s", start, run, reached, runEnd)

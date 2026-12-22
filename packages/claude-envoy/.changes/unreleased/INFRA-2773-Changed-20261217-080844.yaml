@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  The agent-secrets skill says that the use command waits on a request already waiting for a
+  decision on one of its names, whatever its `--ttl`, and asks nothing more, and that only
+  `agent-secrets request` stops on `REQUEST_PENDING`; exit 75 also covers a wait on such a
+  request that ran out.
+time: 2026-12-17T08:08:44Z
+custom:
+    Issue: INFRA-2773

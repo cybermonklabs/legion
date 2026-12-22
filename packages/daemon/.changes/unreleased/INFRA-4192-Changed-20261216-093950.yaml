@@ -1,0 +1,28 @@
+kind: Changed
+body: |-
+  A launch reads its repository's role file, `.legion/roles/<role>.md`, at the commit the daemon
+  holds for the default branch, which it learns from the pushes to that branch, and asks GitHub
+  nothing when it holds a copy read at that commit. Launches before the daemon has heard a push to
+  the branch since a launch first read the branch read the branch's head and the file, as before,
+  and so does the first launch after that push, which teaches the daemon the commit where the head
+  names the commit the push left the branch at. A head read that names another commit, as GitHub
+  can answer in the seconds after a push, is read once more a few seconds later and teaches the
+  daemon nothing unless it then names the pushed commit; an hour after the newest push the daemon
+  heard, a head read naming another commit is a push it never heard, and teaches that commit. After
+  a push that moves the branch on from the commit the daemon holds, the first launch of each role
+  reads only the file at the pushed commit, once, with no read of the head, and the controller
+  walks its skills again at the new commit; launches between pushes read nothing. A push that does
+  not follow the held commit, such as one redelivered after a later push, a deletion of the branch,
+  or an hour since the daemon last learned the commit sends the next launch back to the head and
+  the file, which bounds how long a push the daemon never hears leaves a launch on an older file.
+  GitHub's 404 `Not Found` for a role file still means the repository holds no file for that role.
+  A 404 saying GitHub knows no such commit, as it can answer just after a push, whether at a pushed
+  commit or at the head's, is read once more a few seconds later, and a second such answer gives
+  the launch the copy it last read; with no copy, a launch at a pushed commit reads the head and the
+  file, and one at the head's commit fails and is retried. A 404 with any other message gives the
+  launch no file with a WARN and keeps no copy, so the next launch reads the file again. The
+  `role_file` count in `core_own` of the daemon's `github_rate_reading` lines falls to one file
+  read for each role launched after each push, up to seven roles, plus the controller's skills.
+time: 2026-12-16T09:39:50Z
+custom:
+    Issue: INFRA-4192

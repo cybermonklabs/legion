@@ -12,10 +12,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // A root whose plan has no acceptance step is held before its retro for the issue beneath it, and
@@ -55,7 +58,7 @@ func TestTheRetroThatEndsAChildrenHoldLandsOnTheBoard(t *testing.T) {
 			records := record.NewStore()
 			now := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
 			engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories,
-				Linger: time.Hour, Clock: func() time.Time { return now }}, quietLogger())
+				Linger: time.Hour, Clock: func() time.Time { return now }}, quietLogger(), workflowtest.Core)
 			admission := admit.New(records, engine, 1, "LEGION", quietLogger())
 			parent := rootKey
 			root := record.Issue{Key: rootKey, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: rootKey, Project: "LEGION",
@@ -64,7 +67,7 @@ func TestTheRetroThatEndsAChildrenHoldLandsOnTheBoard(t *testing.T) {
 			child := record.Issue{Key: childKey, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: rootKey, Project: "LEGION",
 				Title: "child", Parent: &parent, Phase: phase.Reviewing, Generation: 1, Status: "needs_review", DispatchStatus: "needs_review",
 				Rank: "B", LastDispatchSeq: 1, HandedOver: true}
-			if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+			if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), pool, func(ctx context.Context, tx pgx.Tx) error {
 				version := record.PlanVersion{Issue: rootKey, Generation: 1, Version: 1, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
 					GivenBy: mustClaimToken(t, rootKey, claim.RoleArchitect), GivenAt: now.Add(-time.Hour)}
 				task := record.PlanTask{Issue: rootKey, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Build the widget.",
@@ -73,14 +76,23 @@ func TestTheRetroThatEndsAChildrenHoldLandsOnTheBoard(t *testing.T) {
 					{Issue: rootKey, Generation: 1, Task: "a", Position: 1, Role: "implementer", Type: "implementation"},
 					{Issue: rootKey, Generation: 1, Task: "a", Position: 2, Role: "reviewer", Type: "review"},
 				}
+				seed := func(issue record.Issue) error {
+					_, err := seedIssueAt(ctx, tx, records, issue, issue.Phase)
+					return err
+				}
+				// The root's own plan is written first, so the seed places its task in it, held at
+				// the retro for the issue beneath it.
 				for _, put := range []error{
-					records.PutIssue(ctx, tx, root),
-					records.PutIssue(ctx, tx, child),
 					records.PutPlan(ctx, tx, version, []record.PlanTask{task}, steps),
+					seed(root),
+					seed(child),
 				} {
 					if put != nil {
 						return put
 					}
+				}
+				if err := testpg.TakeExclusive(ctx, tx); err != nil {
+					return err
 				}
 				_, err := records.OpenTreeLifecycle(ctx, tx, "legion", rootKey, treelifecycle.AuthorityWorkflow)
 				return err
@@ -89,7 +101,7 @@ func TestTheRetroThatEndsAChildrenHoldLandsOnTheBoard(t *testing.T) {
 			}
 			board := &boardDispatch{status: "needs_review"}
 			runner := &outbox{pool: pool, records: records, dispatch: board, dispatchProject: "LEGION",
-				handlers: []intake.Handler{engine, admission}, log: quietLogger()}
+				handlers: []intake.Handler{engine, admission}, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
 			apply := func(id string, fact intake.DispatchIssue) {
 				t.Helper()
 				if result, err := intake.ApplyFact(ctx, pool, "dispatch", id, fact, engine, admission); err != nil || result.Refusal != nil {

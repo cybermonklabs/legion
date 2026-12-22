@@ -243,17 +243,6 @@ describe("sessionSettings", () => {
     );
   });
 
-  test("a checkout's askgate section is said", async () => {
-    const file = writeFile(path.join(tempDir(), "envoy.json"), { dispatch: dispatchOn });
-    const cwd = tempDir();
-    const checkout = writeFile(path.join(cwd, ".envoy", "envoy.json"), {
-      askgate: { enabled: false },
-    });
-    const settings = await sessionSettings({ path: file, error: null }, {}, { cwd });
-    expect(settings.dispatch.enabled).toBe(true);
-    expect(settings.notice).toContain(`askgate in ${checkout} is not read; set it in ${file}`);
-  });
-
   test("a checkout's askNudge section is said only in the startup notice", async () => {
     const file = writeFile(path.join(tempDir(), "envoy.json"), {
       dispatch: dispatchOn,

@@ -18,8 +18,10 @@
 // The cells rest on what Dispatch does (`packages/envoy/internal/dispatch/api/request_keys.go`):
 // every answer its keyed layer gives a keyed POST or PATCH carries the key back, a 5xx included; a
 // repeat under a key is answered from what the key holds (the stored answer, `409 KEY_IN_FLIGHT`,
-// `422 KEY_REUSED`) and never run twice; a 401, 408, 429 or 5xx is never stored; Dispatch's auth and
-// its old builds' "no route" answer before the keyed layer runs. And on what the secrets broker's
+// `422 KEY_REUSED`) and never run twice; a 401, 408, 429 or 5xx is never stored, but for
+// `503 CHECK_STATES_UNSETTLED`, a test handoff's wait that ran out, which recorded nothing and
+// which the keyed layer keeps as its verdict (`storedAnswer`); Dispatch's auth and its old builds'
+// "no route" answer before the keyed layer runs. And on what the secrets broker's
 // trade does (`packages/cipher-client/src/token-client.ts`): a fail-fast caller is told the trade's
 // last failure at once while the trade goes on in the background (`TradeRetryingError`); a trade
 // not yet answered and a registration still pending are told only once the caller's signal ends.
@@ -44,9 +46,10 @@ export type WriteEvent =
    *  request's key back, as every answer of Dispatch's keyed layer does: an answer marked
    *  `Idempotency-Replayed: ?1` (a stored or a recovery replay), `409 KEY_COMMITTED`,
    *  `422 KEY_REUSED` (every attempt of a call carries its bytes, so a key held under another
-   *  digest was claimed by no attempt of it), or a fresh answer with a 4xx Dispatch stores (not
-   *  401, 408 or 429) and none of `KEY_IN_FLIGHT`, `KEY_COMMITTED` or `KEY_REUSED`. It holds once
-   *  every replica runs `b1c42d1d7d`; an older one could land an attempt unkeyed. */
+   *  digest was claimed by no attempt of it), or a fresh answer Dispatch stores, a 4xx (not 401,
+   *  408 or 429) or `503 CHECK_STATES_UNSETTLED`, with none of `KEY_IN_FLIGHT`, `KEY_COMMITTED` or
+   *  `KEY_REUSED`. It holds once every replica runs `b1c42d1d7d`; an older one could land an
+   *  attempt unkeyed. */
   | "judged"
   /** A non-2xx answer without that proof: a page, a refusal made before the key claim (none
    *  echoes the key), an answer echoing another key or none, a second dead token, or a 1xx. */
@@ -68,7 +71,8 @@ export type WriteEvent =
   | "body-malformed"
   /** A 5xx or a 408 (`mayHaveReachedServer`): asked again under the key. A 5xx can come after
    *  Dispatch committed the write, and a 408 from a hop in front of it after the hop forwarded
-   *  the write. */
+   *  the write. `503 CHECK_STATES_UNSETTLED` is none: it is Dispatch's stored verdict (`judged`)
+   *  and is never asked again (`retriesUnderKey`). */
   | "may-have-run"
   /** Dispatch's `409 KEY_IN_FLIGHT`: an earlier attempt still runs under the key. */
   | "in-flight"

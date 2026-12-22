@@ -3,6 +3,7 @@ package architecture
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"reflect"
 	"regexp"
@@ -14,10 +15,12 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/logtest"
 )
 
 // One import pass imports every enabled source, two of one project included, and a source whose
@@ -139,6 +142,205 @@ func TestAnImportPassOverUnchangedHeadsFetchesNothingAndTouchesEachSourceOnce(t 
 	}
 	if framing != 2*touches {
 		t.Fatalf("the pass over unchanged heads ran %d transaction statements around %d freshness stamps; want each stamp's own begin and commit and no other transaction", framing, touches)
+	}
+}
+
+// pushImport hands importer a push of CORE's source's branch, as the delivery intake does, and
+// returns once the import it started has answered.
+func pushImport(t *testing.T, importer *Importer) {
+	t.Helper()
+	if err := importer.Pushed(context.Background(), archRepo, "main"); err != nil {
+		t.Fatalf("Pushed answered %v; want nil", err)
+	}
+	waitForPushWorkers(t, importer)
+}
+
+// ageSync moves every source's last sync, and the success recorded with it, back by age, a
+// PostgreSQL interval: each source then reads as synced that long ago.
+func ageSync(t *testing.T, database *store.Store, age string) {
+	t.Helper()
+	if _, err := database.Pool.Exec(context.Background(), `
+		update architecture_sources
+		set last_sync_at = last_sync_at - $1::interval, succeeded_at = succeeded_at - $1::interval
+	`, age); err != nil {
+		t.Fatalf("age the sources' syncs by %s: %v", age, err)
+	}
+}
+
+// holdPushIntake writes the delivery intake's hold (delivery.PushIntakeHold) as the process that
+// delivers from the intake's durable keeps it, live for a minute, or, where lapsed, as a stopped or
+// dead holder leaves it, lapsed a second ago.
+func holdPushIntake(t *testing.T, database *store.Store, lapsed bool) {
+	t.Helper()
+	expires := "now() + interval '1 minute'"
+	if lapsed {
+		expires = "now() - interval '1 second'"
+	}
+	if _, err := database.Pool.Exec(context.Background(), `
+		insert into duty_holds (name, holder, expires_at) values ($1, gen_random_uuid(), `+expires+`)
+	`, delivery.PushIntakeHold()); err != nil {
+		t.Fatalf("write the delivery intake's hold: %v", err)
+	}
+}
+
+// A pass sends GitHub nothing for a source whose last sync succeeded 10 minutes ago, whatever
+// started it - the pass itself, a Refresh that found the head unchanged, or a push - while a
+// process's delivery intake holds its durable, since a push of the branch would have imported it
+// since. It reads as before a source synced 61 minutes ago, one whose latest import failed, one a
+// person saved again since its sync, and one never synced, and a source synced 10 minutes ago
+// where no intake holds its durable live, which no push then reaches: none ever took the hold, or
+// its holder stopped and the hold lapsed. Each row has a database and a fake GitHub of its own,
+// and counts the pass's requests at the fake's installation and head lookups, the two a sync sends
+// first.
+func TestAnImportPassReadsASourceAtMostHourlyAfterASuccessfulSync(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name string
+		// intake is the delivery intake's hold the row leaves: held live where empty, "lapsed", or
+		// "none" where no process ever took it.
+		intake string
+		// arrange leaves CORE's source as the row names it.
+		arrange func(t *testing.T, fake *fakeSource, importer *Importer, database *store.Store)
+		read    bool
+	}{{
+		name: "a source the pass imported 10 minutes ago",
+		arrange: func(t *testing.T, _ *fakeSource, importer *Importer, database *store.Store) {
+			syncAll(context.Background(), importer)
+			ageSync(t, database, "10 minutes")
+		},
+	}, {
+		name: "a source whose unchanged head a Refresh found 10 minutes ago",
+		arrange: func(t *testing.T, _ *fakeSource, importer *Importer, database *store.Store) {
+			if _, err := importer.Sync(context.Background(), "CORE", archRepo); err != nil {
+				t.Fatalf("import the source: %v", err)
+			}
+			if results, err := importer.SyncProject(context.Background(), "CORE"); err != nil || len(results) != 1 || results[0].Err != nil {
+				t.Fatalf("refresh the source: %+v, %v", results, err)
+			}
+			ageSync(t, database, "10 minutes")
+		},
+	}, {
+		name: "a source a push imported 10 minutes ago",
+		arrange: func(t *testing.T, _ *fakeSource, importer *Importer, database *store.Store) {
+			pushImport(t, importer)
+			ageSync(t, database, "10 minutes")
+		},
+	}, {
+		name: "a source the pass imported 61 minutes ago",
+		arrange: func(t *testing.T, _ *fakeSource, importer *Importer, database *store.Store) {
+			syncAll(context.Background(), importer)
+			ageSync(t, database, "61 minutes")
+		},
+		read: true,
+	}, {
+		name: "a source whose latest import failed",
+		arrange: func(t *testing.T, fake *fakeSource, importer *Importer, _ *store.Store) {
+			syncAll(context.Background(), importer)
+			// No request to the fake is in flight once the pass has returned.
+			fake.branchMissing = true
+			pushImport(t, importer)
+		},
+		read: true,
+	}, {
+		name: "a source a person saved again after a sync",
+		arrange: func(t *testing.T, _ *fakeSource, importer *Importer, _ *store.Store) {
+			syncAll(context.Background(), importer)
+			reSaveSource(t, importer)
+		},
+		read: true,
+	}, {
+		name:    "a source never synced",
+		arrange: func(*testing.T, *fakeSource, *Importer, *store.Store) {},
+		read:    true,
+	}, {
+		name:   "a source the pass imported 10 minutes ago, with no delivery intake's hold ever taken",
+		intake: "none",
+		arrange: func(t *testing.T, _ *fakeSource, importer *Importer, database *store.Store) {
+			syncAll(context.Background(), importer)
+			ageSync(t, database, "10 minutes")
+		},
+		read: true,
+	}, {
+		name:   "a source the pass imported 10 minutes ago, after the delivery intake's hold lapsed",
+		intake: "lapsed",
+		arrange: func(t *testing.T, _ *fakeSource, importer *Importer, database *store.Store) {
+			syncAll(context.Background(), importer)
+			ageSync(t, database, "10 minutes")
+		},
+		read: true,
+	}} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			fake := &fakeSource{t: t, files: validFiles()}
+			importer, database := newImporterFixture(t, fake)
+			if row.intake != "none" {
+				holdPushIntake(t, database, row.intake == "lapsed")
+			}
+			row.arrange(t, fake, importer, database)
+			installations, heads := fake.lookups()
+
+			syncAll(context.Background(), importer)
+
+			moreInstallations, moreHeads := fake.lookups()
+			want := 0
+			if row.read {
+				want = 1
+			}
+			if moreInstallations-installations != want || moreHeads-heads != want {
+				t.Fatalf("the pass looked up %d installations and %d heads; want %d of each",
+					moreInstallations-installations, moreHeads-heads, want)
+			}
+		})
+	}
+}
+
+func TestALeasedImportPassLogsGitHubRequestsForEveryEnabledSource(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	logged := &logtest.Buffer{}
+	fake := &fakeSource{t: t, installationStatus: http.StatusServiceUnavailable}
+	importer, database := newImporterFixture(t, fake)
+	importer.ScheduledLog = slog.New(slog.NewJSONHandler(logged, nil))
+	holdPushIntake(t, database, false)
+	if _, err := database.Pool.Exec(ctx, `
+		insert into architecture_sources
+			(project_key, repo, branch, installation_id, created_by, last_sync_at, succeeded_at, enabled)
+		values ('CORE', 'acme/covered', 'main', 11, '{"kind":"user","id":"alice"}', now(), now(), true),
+		       ('CORE', 'acme/disabled', 'main', 11, '{"kind":"user","id":"alice"}', now(), now(), false)
+	`); err != nil {
+		t.Fatalf("seed covered and disabled sources: %v", err)
+	}
+	pass, _ := leasedImports(t, importer, database)
+	pass()
+
+	if installations, heads := fake.lookups(); installations != 1 || heads != 0 {
+		t.Fatalf("GitHub saw %d installation requests and %d head requests, want one failed installation request", installations, heads)
+	}
+	var lines, passes []map[string]any
+	for _, line := range logtest.JSONLines(t, logged.String()) {
+		switch line["msg"] {
+		case "dispatch architecture: scheduled source":
+			lines = append(lines, line)
+		case "dispatch architecture: scheduled pass finished":
+			passes = append(passes, line)
+		}
+	}
+	if len(lines) != 2 {
+		t.Fatalf("scheduled source lines = %v, want two enabled sources", lines)
+	}
+	for i, want := range []struct {
+		repo string
+		due  bool
+		sent float64
+	}{{archRepo, true, 1}, {"acme/covered", false, 0}} {
+		line := lines[i]
+		if line["project"] != "CORE" || line["repo"] != want.repo || line["due"] != want.due || line["github_requests"] != want.sent {
+			t.Errorf("scheduled source line = %v, want CORE %s, due %t, %g GitHub requests", line, want.repo, want.due, want.sent)
+		}
+	}
+	if len(passes) != 1 || passes[0]["sources"] != float64(2) || passes[0]["pass_at"] == nil ||
+		lines[0]["pass_at"] != passes[0]["pass_at"] || lines[1]["pass_at"] != passes[0]["pass_at"] {
+		t.Fatalf("scheduled pass lines = %v, source lines = %v; want a finished pass covering both sources", passes, lines)
 	}
 }
 

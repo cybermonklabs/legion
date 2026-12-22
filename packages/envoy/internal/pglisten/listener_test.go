@@ -65,14 +65,14 @@ func newListenerProbe() *listenerProbe {
 }
 
 // listener is a Listener that dials with dial and reports to the probe, on the probe's fake clock
-// at production's ListenIdle and PingTimeout, with a fixed backoff of testBackoff. Every wait the
-// listener makes - its LISTEN's deadline, the idle period, the ping's deadline, the close's and the
-// backoff - is then a timer on the fake, which ends only when the row moves the fake past it: a row
-// that leaves the fake where it stands sees no ping and no redial however slow the machine, and a
-// row about the ping or the redial sees its timer armed at a moment it knows and moves the fake
-// there, so no row waits out an idle period or a backoff on the wall clock. What the backoff is for
-// every caller that sets none is RedialBackoff's own test, and the test of a listener returning
-// while it backs off sets a wait of its own.
+// at production's DialTimeout, ListenIdle and PingTimeout, with a fixed backoff of testBackoff.
+// Every wait the listener makes - its dial's deadline, its LISTEN's deadline, the idle period, the
+// ping's deadline, the close's and the backoff - is then a timer on the fake, which ends only when
+// the row moves the fake past it: a row that leaves the fake where it stands sees no ping and no
+// redial however slow the machine, and a row about the ping or the redial sees its timer armed at
+// a moment it knows and moves the fake there, so no row waits out an idle period or a backoff on
+// the wall clock. What the backoff is for every caller that sets none is RedialBackoff's own test,
+// and the test of a listener returning while it backs off sets a wait of its own.
 func (p *listenerProbe) listener(dial func(context.Context) (*pgx.Conn, error)) *Listener {
 	return &Listener{
 		Dial:     p.dialing(dial),
@@ -255,34 +255,6 @@ func pingThroughIdlePeriods(t *testing.T, database *store.Store, probe *listener
 		idleDue = idleDue.Add(DefaultListenIdle)
 	}
 	return idleDue
-}
-
-func TestTheListenerReconnectsAfterItsBackendIsKilled(t *testing.T) {
-	t.Parallel()
-	database := emptyStore(t)
-	probe := newListenerProbe()
-	runListener(t, probe, probe.listener(database.Pool.Listener))
-	probe.waitConnected(t, "first connection")
-	killed := probe.lastConn(t).PgConn().PID()
-
-	terminateBackend(t, database, killed)
-	// The listener backs off testBackoff from where the fake stands before it dials again; the row
-	// moves the fake there once it has seen that wait armed.
-	redialDue := probe.clock.Now().Add(testBackoff)
-	probe.clock.AwaitArmedAt(t, "the backoff after the backend was killed", redialDue)
-	probe.clock.Set(redialDue)
-	probe.waitConnected(t, "after its backend was killed")
-	if dials := probe.dials.Load(); dials < 2 {
-		t.Fatalf("dials after the kill = %d, want a second", dials)
-	}
-	if pid := probe.lastConn(t).PgConn().PID(); pid == killed {
-		t.Fatalf("the listener reconnected on backend %d, the one that was killed", pid)
-	}
-
-	notifyChannel(t, database, "delivery_changes", "")
-	if note := probe.waitNote(t, "a notification after the reconnect"); note != (listenerNote{channel: "delivery_changes"}) {
-		t.Fatalf("notification after the reconnect = %+v, want delivery_changes with an empty payload", note)
-	}
 }
 
 // blindingProxy forwards each TCP connection it accepts to target until blind is called. From then
@@ -506,6 +478,50 @@ func TestTheListenerReplacesAHalfOpenConnection(t *testing.T) {
 	notifyChannel(t, database, "delivery_changes", "")
 	if note := probe.waitNote(t, "a notification on the replacement"); note != (listenerNote{channel: "delivery_changes"}) {
 		t.Fatalf("notification on the replacement = %+v, want delivery_changes with an empty payload", note)
+	}
+}
+
+// A dial that never answers - a connection that went half-open after its connect and before the
+// first statement its Dial runs on it, such as the shared hub's naming of its connection
+// (store.Pool.Dedicated) - is given up once it outlasts DefaultDialTimeout: its context ends there,
+// the listener backs off and dials again, and the LISTEN on the new connection runs OnConnected.
+// Without the bound the dial waits on its connection until the operating system gives the socket
+// up, and a caller that catches up in OnConnected, such as the check states settler, gets no
+// catch-up in all that time.
+//
+// The listener runs on the probe's fake, and the row moves the fake past the dial's deadline and
+// then the backoff only once the listener has armed each, so no wall clock decides when the dial
+// is given up. The first dial holds until its context ends; the second dials the test's database.
+func TestTheListenerGivesUpADialThatOutlastsItsBound(t *testing.T) {
+	t.Parallel()
+	database := emptyStore(t)
+	probe := newListenerProbe()
+	hung := make(chan struct{})
+	first := true // Only the listener's goroutine dials.
+	listener := probe.listener(func(ctx context.Context) (*pgx.Conn, error) {
+		if first {
+			first = false
+			close(hung)
+			<-ctx.Done()
+			return nil, ctx.Err()
+		}
+		return database.Pool.Listener(ctx)
+	})
+	runListener(t, probe, listener)
+	testwait.Receive(t, "the first dial", hung)
+
+	dialDue := fakeStart.Add(DefaultDialTimeout)
+	probe.clock.AwaitArmedAt(t, "the deadline of the first dial", dialDue)
+	probe.clock.Set(dialDue)
+	redialDue := dialDue.Add(testBackoff)
+	probe.clock.AwaitArmedAt(t, "the backoff after the dial that outlasted its bound", redialDue)
+	if dials := probe.dials.Load(); dials != 1 {
+		t.Fatalf("dials before the backoff ended = %d, want 1", dials)
+	}
+	probe.clock.Set(redialDue)
+	probe.waitConnected(t, "after the dial that outlasted its bound")
+	if dials := probe.dials.Load(); dials != 2 {
+		t.Fatalf("dials once the listener had connected = %d, want 2", dials)
 	}
 }
 

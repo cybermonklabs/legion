@@ -14,12 +14,13 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
-	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -27,11 +28,10 @@ import (
 // release named (record.IssueWorkspaceCheck.Claim, else its role's own claim: checkedClaim) — a
 // process still running in the pod, because this row runs before the `release` rows that stop
 // them — to read whether the workspace every claim of the issue shares holds work that no branch
-// or tag on origin holds (runtime.WorkspaceWorkReader, workspace.WorkRevset): a commit under a
-// working copy or a local bookmark that no remote branch or tag reaches, or a change in the
-// working copy. The shim runs the `jj` of the workspace it already works in, and it dies with its
-// claim's process. The daemon keeps no copy of the workspace: a pod whose workspace holds such
-// work is not released at all.
+// or tag on origin holds (runtime.WorkspaceWorkReader, workspace.ReadWork): a commit under a working
+// copy, local bookmark, local tag or side head the clone made, or a working-copy change. The shim
+// runs the jj of the workspace it already works in, and it dies with its claim's process. The
+// daemon keeps no copy of the workspace: a release that would take the disk is declined for work.
 //
 // It is the first act of the release of a pod no claim owns too, where that release deletes the
 // disk (payload.Launcher, workflow.UnownedPodRelease's Read): no role process runs in that pod, so
@@ -226,8 +226,8 @@ func readPod(payload record.IssueWorkspaceCheck, work runtime.WorkspaceWork, fai
 // releaseConfirmationNow is the confirmation that lets an act over issue's pod pod go on where the
 // check's read found no path of that pod that can read the workspace, and whether one does: the
 // newest confirmation of pod that holds against the issue's claims and decline now
-// (store.Store.PodReleaseConfirmationNow), read in ctx's transaction, which holds the lifecycle
-// serializer. Only a check that names the pod it was queued over, the pod the read names, can go
+// (store.Store.PodReleaseConfirmationNow), read in ctx's transaction, which holds the project
+// barrier. Only a check that names the pod it was queued over, the pod the read names, can go
 // on by one: a confirmation over a pod the pass could not name may let the act take another pod's
 // disk (pods.IdleDecline.Confirmed reads it so too).
 func (r *outbox) releaseConfirmationNow(ctx context.Context, issue string, payload record.IssueWorkspaceCheck, pod string) (store.PodReleaseConfirmation, bool, error) {
@@ -301,10 +301,10 @@ func (r *outbox) holdsPod(issue, pod string) bool {
 // alone, and the confirmation records there that it let the close through
 // (useReleaseConfirmation), whatever the suspension then takes.
 //
-// The check takes the lifecycle serializer (treelifecycle.Serialize) before it touches a row of the
+// The check takes the project barrier (store.TransactScoped) before it touches a row of the
 // issue, as every writer of the issue's lifecycle does: a clean read that deleted the decline row
-// before ReleaseIdleIssueTx took the serializer would hold that row while waiting for the serializer,
-// and a decline written under the serializer by the lane that holds the row now would wait for that
+// before ReleaseIdleIssueTx took the barrier would hold that row while waiting for the barrier,
+// and a decline written under the barrier by the lane that holds the row now would wait for that
 // row, a deadlock. The decline itself, and the claim states a launcher's decline names, are read
 // before the transaction.
 //
@@ -338,12 +338,9 @@ func (r *outbox) checkLeftPodWorkspace(ctx context.Context, row record.OutboxRow
 			return err
 		}
 	}
-	return store.Transact(ctx, r.trees.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		if err := treelifecycle.Serialize(ctx, tx); err != nil {
-			return err
-		}
+	return store.TransactScoped(ctx, r.trees.Pool(), "check a left pod's workspace", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		// A read that found no reader goes on as a clean read where a person's confirmation of
-		// that very pod holds now, read under the serializer this transaction holds.
+		// that very pod holds now, read under the barrier this transaction holds.
 		var confirmed store.PodReleaseConfirmation
 		var byConfirmation bool
 		if noReader != nil {
@@ -363,7 +360,7 @@ func (r *outbox) checkLeftPodWorkspace(ctx context.Context, row record.OutboxRow
 				return err
 			}
 			if turned {
-				store.OnCommit(ctx, func() {
+				pg.OnCommit(ctx, func() {
 					r.log.Info("outbox: the close of the pod of an issue that left the workflow read work while a turn of its claims ran beside the read; the read is discarded, and the next pass reads again",
 						"issue", row.Issue, "reason", why, "role", payload.Role, "launcher", payload.Launcher)
 				})
@@ -377,7 +374,7 @@ func (r *outbox) checkLeftPodWorkspace(ctx context.Context, row record.OutboxRow
 				Reason: hold.String(), Detail: why, At: r.now().UTC()}); err != nil {
 				return err
 			}
-			store.OnCommit(ctx, func() {
+			pg.OnCommit(ctx, func() {
 				line := "outbox: the close of the pod of an issue that left the workflow is declined, and the pod stays with its workspace"
 				if decline.NoReader != nil {
 					line = "outbox: the close of the pod of an issue that left the workflow is declined: no path of the pod can read its workspace, so the pod stays with its workspace and no timer reads it again"
@@ -398,7 +395,7 @@ func (r *outbox) checkLeftPodWorkspace(ctx context.Context, row record.OutboxRow
 					return err
 				}
 			}
-			store.OnCommit(ctx, func() {
+			pg.OnCommit(ctx, func() {
 				if byConfirmation {
 					r.log.Info("outbox: no path of the pod can read the workspace of an issue that left the workflow, and a person confirmed that the workspace can go; the close goes on, authorized by that confirmation",
 						append([]any{"issue", row.Issue, "pod", noReader.PodUID, "role", payload.Role, "launcher", payload.Launcher, "closing", closed},
@@ -619,9 +616,9 @@ func keptWorkWords(kept store.DeclinedWork) string {
 	var found []string
 	switch {
 	case kept.Commits == 1:
-		found = append(found, "one commit on a working copy or a bookmark that origin does not hold")
+		found = append(found, "one commit that origin does not hold")
 	case kept.Commits > 1:
-		found = append(found, fmt.Sprintf("%d commits on a working copy or a bookmark that origin does not hold", kept.Commits))
+		found = append(found, fmt.Sprintf("%d commits that origin does not hold", kept.Commits))
 	}
 	if kept.Changed {
 		found = append(found, "a change in the working copy")
@@ -660,10 +657,10 @@ func noReaderCaseOf(noReader *runtime.NoWorkspaceReaderError, kept store.Decline
 // noReaderRules is the last sentence of each notice of a pod no path can read, and of the
 // controller's pod-wait-held notice of such a pod (podWaitDeclinedWords): where the operator's
 // full rules of such a pod are.
-const noReaderRules = "The full rules are in “A pod no reader can read” in docs/kubernetes.md."
+const noReaderRules = "The full rules are in “A pod no reader can read” in docs/kubernetes/a-pod-no-reader-can-read.md."
 
 // noReaderCarryWork names the runbook that carries the work a decline keeps out of the pod by hand.
-const noReaderCarryWork = "The steps that carry that work out of the pod by hand are in “Carrying unpushed work out of an issue's pod” in docs/kubernetes.md."
+const noReaderCarryWork = "The steps that carry that work out of the pod by hand are in “Carrying unpushed work out of an issue's pod” in docs/kubernetes/carrying-unpushed-work-out-of-an-issues-pod.md."
 
 // noReaderArchitectSteps is what the architect's copy of the notice of issue's pod pod tells the
 // issue's owning architect to do for what the read shows. The architect asks a person only where
@@ -768,7 +765,7 @@ func noReaderAsk(issue, pod, quote string) []string {
 		fmt.Sprintf("Name pod %s in the question.", pod),
 		fmt.Sprintf("Quote %s in the question.", quote),
 		"Say that a deletion of the disk can lose work that nobody can trace.",
-		"Say that “Carrying unpushed work out of an issue's pod” in docs/kubernetes.md keeps that work first.",
+		"Say that “Carrying unpushed work out of an issue's pod” in docs/kubernetes/carrying-unpushed-work-out-of-an-issues-pod.md keeps that work first.",
 		"Give it the option `Done: the workspace of the pod may go, with the work that roles write in it until the daemon releases it`.",
 		"Give it the option `Can't: the pod stays`.",
 	}
@@ -841,7 +838,7 @@ func farSideQuoted(text string) string {
 // claim the check names (checkedClaim). Its pod is the one the runtime holds for the issue now, so
 // a later pass can tell a decline taken in a pod a relaunch since replaced
 // (pods.IdleDecline.Stands). That claim is told that the release waits for its push
-// (declineMessage): two claims of one issue can hold one role (record.WorkerClaim: a numbered agent
+// (declineMessage): two claims of one issue can hold one role (record.Run.Claim: a numbered agent
 // `<role>-<n>` of it beside the role's own claim) — so the role alone could tell the other one. The
 // decline itself stays keyed by its role. The store queues that message only where the decline
 // names other work than the decline on record (store's recordDecline). A read that failed tells
@@ -867,6 +864,7 @@ func (r *outbox) roleDecline(issue string, payload record.IssueWorkspaceCheck, r
 	if err != nil {
 		return store.IdleReleaseDecline{}, hold, "", fmt.Errorf("encode the message of %s's declined release: %w", issue, err)
 	}
+	decline.Claim = token
 	decline.Message = &store.IdleReleaseRow{Kind: string(message.Kind), Payload: message.Payload}
 	return decline, hold, why, nil
 }
@@ -908,8 +906,8 @@ func keptNoticeDecline(issue, pod string, readAt time.Time, work runtime.Workspa
 }
 
 // declineRelease ends a release whose workspace check found work that no branch or tag on origin
-// holds on a working copy or a local bookmark (failed nil), or could not read the workspace
-// (failed, the read's error). A decline at the check's first attempt cancels the release before any
+// holds (failed nil), or could not read the workspace (failed, the read's error). A decline at the
+// check's first attempt cancels the release before any
 // role stopped, so the pod stays exactly as it was; where that attempt failed and the same pass's
 // role stop has run, a later attempt's decline queues each stopped role's resume, as a cancel does.
 // In the cancel's own transaction the store records the decline
@@ -923,24 +921,19 @@ func keptNoticeDecline(issue, pod string, readAt time.Time, work runtime.Workspa
 // cancel's carries none, and is otherwise recorded as a cancel's is (cancelRelease), as is its line.
 //
 // A read that found no path of the pod that can read the workspace (noReaderOf) is decided in that
-// transaction first, under the lifecycle serializer: where a person's confirmation of that pod
-// holds (releaseConfirmationNow), the release goes on as after a clean read, the decline on record
-// is forgotten and the confirmation records that it let the idle release through
-// (useReleaseConfirmation), whatever the teardown then takes, and the line says the release goes
-// on by that confirmation. Otherwise the decline is recorded
+// transaction first, under the project barrier the transaction holds: where a person's
+// confirmation of that pod holds (releaseConfirmationNow), the release goes on as after a clean
+// read, the decline on record is forgotten and the confirmation records that it let the idle
+// release through (useReleaseConfirmation), whatever the teardown then takes, and the line says
+// the release goes on by that confirmation. Otherwise the decline is recorded
 // with the read's record and its two notices (noReaderDecline), and the role is told nothing.
 func (r *outbox) declineRelease(ctx context.Context, issue string, payload record.IssueWorkspaceCheck, readAt time.Time, work runtime.WorkspaceWork, failed error) error {
 	decline, hold, why, err := r.declineFor(ctx, issue, payload, readAt, work, failed)
 	if err != nil {
 		return err
 	}
-	return store.Transact(ctx, r.trees.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+	return store.TransactScoped(ctx, r.trees.Pool(), "decline a release", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		if decline.NoReader != nil {
-			// The serializer comes before the decline row is touched, as in every writer of the
-			// issue's lifecycle (checkLeftPodWorkspace says why).
-			if err := treelifecycle.Serialize(ctx, tx); err != nil {
-				return err
-			}
 			confirmed, ok, err := r.releaseConfirmationNow(ctx, issue, payload, decline.PodUID)
 			if err != nil {
 				return err
@@ -952,7 +945,7 @@ func (r *outbox) declineRelease(ctx context.Context, issue string, payload recor
 				if err := r.useReleaseConfirmation(ctx, issue, decline.PodUID, confirmed, store.PodReleaseIdleRelease); err != nil {
 					return err
 				}
-				store.OnCommit(ctx, func() {
+				pg.OnCommit(ctx, func() {
 					r.log.Info("outbox: no path of the pod can read the issue's workspace, and a person confirmed that the workspace can go; the release goes on, authorized by that confirmation",
 						append([]any{"issue", issue, "pod", decline.PodUID, "role", payload.Role, "launcher", payload.Launcher},
 							confirmationAttrs(heldConfirmationOf(confirmed))...)...)
@@ -966,7 +959,7 @@ func (r *outbox) declineRelease(ctx context.Context, issue string, payload recor
 			return err
 		}
 		if !declined.Declined {
-			store.OnCommit(ctx, func() {
+			pg.OnCommit(ctx, func() {
 				r.log.Info("outbox release workspace check finished without acting: the pod's release was over when it declined",
 					"issue", issue, "hold", hold.String(), "reason", why)
 			})
@@ -976,7 +969,7 @@ func (r *outbox) declineRelease(ctx context.Context, issue string, payload recor
 			Reason: hold.String(), Detail: why, At: r.now().UTC()}); err != nil {
 			return err
 		}
-		store.OnCommit(ctx, func() {
+		pg.OnCommit(ctx, func() {
 			// A launcher's decline (payload.Launcher) is of the release of a pod no claim owns,
 			// told to the issue's architect once for the pod; a role's tells that role, and no
 			// release is asked again until a role of the issue starts a turn. A decline of a pod
@@ -994,8 +987,8 @@ func (r *outbox) declineRelease(ctx context.Context, issue string, payload recor
 }
 
 // declineReason is what the hold record and the log line say a read that found work found: the
-// count of commits on a working copy or a local bookmark that no branch or tag on origin holds, and
-// whether the working copy holds a change, on the working-copy commit the read was made at; then
+// count of commits that no branch or tag on origin holds, and whether the working copy holds a
+// change, on the working-copy commit the read was made at; then
 // the commits it named, the first shimwire.MaxWorkspaceWorkCommits of that count
 // (runtime.WorkspaceWork.Commits), and the merged heads the read was sent
 // (runtime.WorkspaceWork.MergedHeads). So a reader of the log or the record can tell which commits
@@ -1029,11 +1022,10 @@ func declineMessage(issue string, work runtime.WorkspaceWork) string {
 	return strings.Join(found, " ")
 }
 
-// workFound is what a read that found work found, in sentences, of a workspace that still holds it
-// (workSentences): the change in the working copy, and the commits on a working copy or a bookmark
-// that origin does not hold.
+// workFound is what a read found in a workspace that still holds it: the working-copy change and
+// the commits origin does not hold, without asserting which workspace root reaches each commit.
 func workFound(work runtime.WorkspaceWork) []string {
-	return workSentences(work, "holds", "on a working copy or a bookmark that origin does not hold")
+	return workSentences(work, "holds", "that origin does not hold")
 }
 
 // workSentences is the work a read found, in the sentences of a notice: the change in the working

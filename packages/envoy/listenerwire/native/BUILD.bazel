@@ -1,4 +1,6 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test")
+
+# gazelle:build_tags natslive
 
 go_library(
     name = "native",
@@ -94,6 +96,16 @@ go_test(
         "@com_github_nats_io_nats_go//jetstream",
         "@com_github_stretchr_testify//require",
     ],
+)
+
+# The tests of native_test's //go:build natslive files, in its build with that tag. Each
+# starts its NATS server in the test process (internal/testnats), on localhost.
+# keep
+go_tagged_test(
+    name = "native_natslive_test",
+    of = "native_test",
+    deadline = 600,
+    tag = "natslive",
 )
 
 # The files gen-go.ts --check compares with its renders and the Bun tests of //packages/contracts

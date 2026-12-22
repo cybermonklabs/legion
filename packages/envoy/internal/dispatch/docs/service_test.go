@@ -24,6 +24,7 @@ import (
 	"github.com/reearth/ygo/persistence"
 	ygws "github.com/reearth/ygo/provider/websocket"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -32,6 +33,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -47,7 +49,7 @@ var testOrigins = text.NewOrigins("https://dispatch.example")
 
 // headerIdentity is the test header identity that records each named person in the database.
 func headerIdentity(database *store.Store) identity.HeaderIdentity {
-	return identity.HeaderIdentity{People: store.NewPgPeopleStore(database.Pool, testSigningKey, nil)}
+	return identity.HeaderIdentity{People: peoplestore.NewPgPeopleStore(database.Pool, testSigningKey, nil)}
 }
 
 // testServiceDeps are the dependencies every document service of this package's tests is built
@@ -675,7 +677,7 @@ func TestSettlementRecordsMalformedAskAndRepairsIt(t *testing.T) {
 		return tree
 	})
 	// The edit reaches the store as a room append, so the wait is the room's own idle signal and
-	// the count is read once it has landed (docs/testing.md, "A document test that waits for a
+	// the count is read once it has landed (docs/testing/a-document-test-that-waits-for-a-rooms-appends.md, "A document test that waits for a
 	// room's appends").
 	waitForLandedAppends(t, service, artifactID)
 	if updates := storedUpdateCount(t, service.store, artifactID); updates <= 1 {
@@ -4072,10 +4074,9 @@ func TestReplaceCarriesAnAskTheBrowserLeftUnreadable(t *testing.T) {
 // elements one write may make (pmdoc.MaxDocumentElements), as an upload must: twenty asks over tables
 // whose spans took the render's whole budget would make some 400,000, and their upload is refused
 // when it is parsed, before any ask is checked.
+//
+//nolint:paralleltest // it holds what the whole process allocates across the asks' check (runtime.MemStats TotalAlloc) to 512 MiB, which the allocations of the tests beside it would add to.
 func TestAnUploadOfTheDocumentsOwnMarkdownKeepsAsksOverSpannedTables(t *testing.T) {
-	// Not parallel: it holds what the whole process allocates across the asks' check
-	// (runtime.MemStats TotalAlloc) to 512 MiB, which the allocations of the tests beside it would
-	// add to.
 	var source strings.Builder
 	for index := range 20 {
 		fmt.Fprintf(&source, ":::ask{#ask-%d urgency=\"med\" multiple=\"false\" state=\"open\"}\nWhich %d?\n\n- A\n- B\n:::\n\n", index, index)
@@ -5403,7 +5404,7 @@ func settleCurrentGeneration(t *testing.T, service *Service, artifactID string) 
 
 // appendStall is how long awaitRoomAppends lets the service land no append at all, while the room
 // it waits for still counts one, before it fails: three times the longest such stall measured, as
-// docs/testing.md asks of a bound. With this bound lifted to 10 min, the package as CI runs it, on
+// docs/testing/a-document-test-that-waits-for-a-rooms-appends.md asks of a bound. With this bound lifted to 10 min, the package as CI runs it, on
 // a 288-CPU machine at a load of 230 when it began (2026-11-16), had 927 of these waits go more
 // than 1 s with no append landing and the room's counts unchanged, 231 more than 3 s and 22 5 s
 // or more; the longest went 5.363 s.
@@ -5927,16 +5928,27 @@ func TestShutdownThatCutsASettlementShortLeavesItToTheNextLoad(t *testing.T) {
 		t.Fatalf("load live document: %v", err)
 	}
 	// The settlement Shutdown runs stops once it holds the document's locks, and stays stopped
-	// past the shutdown budget, as a settlement that renders 1 MiB under load does.
+	// past the shutdown budget, as a settlement that renders 1 MiB under load does. The budget is a
+	// fake clock's, which the settlement moves past its end once it holds those locks, so the
+	// budget ends while the settlement is stopped there, however long a loaded machine takes to
+	// reach them; Shutdown's own drain, which the settlement runs under, ends at the test's give-up
+	// rather than ShutdownDrainBudget's 9 s of the wall clock, so it does not end that settlement
+	// first. A budget of 300 ms on the wall clock ran out first on a loaded runner, while the
+	// settlement still read the document's latest version, and Shutdown never ran it to its locks.
+	service.shutdownDrain = clock.DeadlineAt(testwait.GiveUpAt(t))
+	budget := clocktest.New(time.Now())
+	ctx, cancel := budget.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
 	entered := make(chan struct{})
 	release := make(chan struct{})
 	var enteredOnce sync.Once
 	service.afterSettleLock = func(string) {
-		enteredOnce.Do(func() { close(entered) })
+		enteredOnce.Do(func() {
+			close(entered)
+			budget.Advance(300 * time.Millisecond)
+		})
 		<-release
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
-	defer cancel()
 	err := service.Shutdown(ctx)
 	close(release)
 	if !errors.Is(err, context.DeadlineExceeded) {
@@ -6100,7 +6112,7 @@ func waitForDatabaseLock(t *testing.T, database *store.Store) {
 
 // databaseLockWaiters reads how many backends of database's own database wait on a lock, as the
 // reading of a wait for one: the tests beside this one hold the same tables and lock keys in
-// databases cloned from one template, so the predicate names this database (docs/testing.md). It
+// databases cloned from one template, so the predicate names this database (docs/testing/a-test-in-internaldispatchapi-internaldispatchdocs-or-the-daemons-internalintake-runs-beside-the-others.md). It
 // reads the wait through lockwaittest (storetest.CountLockWaits), as every lock wait of the three
 // modules is read.
 func databaseLockWaiters(t *testing.T, database *store.Store) (string, bool) {
@@ -6167,6 +6179,28 @@ func (s failingVersionedStore) DocumentStamp(ctx context.Context, room string) (
 		return DocumentStamp{Version: 1}, nil
 	}
 	return s.VersionedStore.DocumentStamp(ctx, room)
+}
+
+// DocumentStamps answers every room as DocumentStamp answers it: the same injected failure or
+// stand-in stamp, else the store's own batch.
+func (s failingVersionedStore) DocumentStamps(ctx context.Context, rooms []string) ([]DocumentStamp, error) {
+	if len(rooms) == 0 {
+		return nil, nil
+	}
+	if s.respectContext && ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	if s.loadErr != nil {
+		return nil, s.loadErr
+	}
+	if s.loadUpdate != nil {
+		stamps := make([]DocumentStamp, len(rooms))
+		for index := range stamps {
+			stamps[index] = DocumentStamp{Version: 1}
+		}
+		return stamps, nil
+	}
+	return s.VersionedStore.DocumentStamps(ctx, rooms)
 }
 
 func (s failingVersionedStore) LoadDocument(ctx context.Context, room string) (LoadedDocument, error) {
@@ -6413,12 +6447,36 @@ func joinedReplaceText(service *Service, artifactID, markdown string, actor mode
 // joinedReplaceTextNaming is joinedReplaceText for a test that read the token itself: one
 // counting what a write reads, where this helper's own read would be one read more.
 func joinedReplaceTextNaming(service *Service, artifactID, markdown string, actor model.Actor, precondition *model.EditPrecondition) (string, error) {
-	var canonical string
+	var stored Stored
 	err := joinedWrite(service, func(ctx context.Context) (err error) {
-		canonical, err = service.ReplaceText(ctx, artifactID, markdown, actor, precondition)
+		stored, err = service.ReplaceText(ctx, artifactID, markdown, actor, precondition)
 		return err
 	})
-	return canonical, err
+	return stored.Markdown, err
+}
+
+// ownTextUpload is an upload of a document's own text with a line added, beside a browser's copy
+// of a typed block that repeats the block's id, whose opening line opens with opening, `{#<id> `.
+// act reads the document's text and uploads it so, as alice, with the ids the parse mints counted
+// minted-1, minted-2, ... (installCounterIDs); want is the text the document then reads, before
+// being the text act read. The upload's id repair keeps the id for the first block in document
+// order, whose paragraph, unchanged, keeps its own id, so the copy, the last block opening with
+// opening, takes minted-1.
+func ownTextUpload(opening string) (act func(*testing.T, *Service, string) error, want func(before string) string) {
+	act = func(t *testing.T, service *Service, artifactID string) error {
+		current, err := service.Text(context.Background(), artifactID)
+		if err != nil {
+			return err
+		}
+		installCounterIDs(t, "minted")
+		_, err = joinedReplaceText(service, artifactID, current+"\nAn added line.\n", model.Actor{Kind: "user", ID: "alice"})
+		return err
+	}
+	want = func(before string) string {
+		copied := strings.LastIndex(before, opening)
+		return before[:copied] + "{#minted-1 " + before[copied+len(opening):] + "\nAn added line.\n"
+	}
+	return act, want
 }
 
 func joinedApplyOps(service *Service, artifactID string, ops []model.EditOp, actor model.Actor, precondition *model.EditPrecondition) (EditOutcome, error) {
@@ -6551,7 +6609,7 @@ func persistedProofTree(t *testing.T, database *store.Store, artifactID string) 
 // waitForPersistedProofText waits until the document the store holds renders as want. What it
 // waits for is a room append, which queues behind every other room's on the service's
 // room-appends pool, so it sets no span of its own: its bound is the test binary's deadline, and
-// its failure prints the text the store held when it last read (docs/testing.md, "A document
+// its failure prints the text the store held when it last read (docs/testing/a-document-test-that-waits-for-a-rooms-appends.md, "A document
 // test that waits for a room's appends").
 func waitForPersistedProofText(t *testing.T, database *store.Store, artifactID, want string) {
 	t.Helper()

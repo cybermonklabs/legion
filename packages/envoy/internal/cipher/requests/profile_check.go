@@ -94,8 +94,8 @@ func gitHubProfile(served policy.Secret) bool {
 // Create answers, and nil both for profiles the broker could mint and for any it could not
 // decide. names are the names the request asks for, set the snapshot Create evaluates them
 // against, facts what Dispatch answered for them (projectFacts, resolved before this), reason
-// the request object's own reason and target the target its signed locations name (the zero
-// record.Target for none), all as Create holds them. It runs
+// the request object's own reason, and target the target its signed locations name.
+// It runs
 // after reuseLiveGrant, which asks nobody for a grant that already exists, and before the
 // transaction, so a refusal writes no request row, makes no credential-request record and
 // interrupts no person; it also holds no row lock while it waits on GitHub, which is the rule
@@ -170,8 +170,8 @@ func (m *Machine) checkProfiles(ctx context.Context, enr enrollmentRow, names []
 	return nil
 }
 
-// checkProfile is the check mint's verdict on one GitHub profile, for the scope in effect: the
-// request's target, or the profile's own where it names none (gitHubScope). checked
+// checkProfile is the check mint's verdict on the target's or profile's scope (gitHubScope).
+// checked
 // is true with no refusal where GitHub would serve its release, and true with the refusal Create
 // answers where it would not. checked is false where trouble ended the check instead — a stored
 // value that could not be read or that the minter cannot mint from, an answer that is neither a
@@ -242,11 +242,16 @@ func (m *Machine) checkProfile(ctx context.Context, mint Minter, enrollmentID, n
 	case errors.Is(err, secrets.ErrMintStoredValue):
 		// The stored value was read and the minter cannot mint from it: for a github-app secret
 		// it is no JSON object of an app_id and a private_key, or the key does not parse; for a
-		// github-installations one it is no installation tokens the decoder reads. The secret's
-		// owner stores a new value, and the release says the same thing again. GitHub said nothing
-		// here either, and the error holds no part of the value.
+		// github-app-kms one no object of an app_id and a Cloud KMS key version, or a key version
+		// GitHub answers another App for; for a github-installations one it is no installation
+		// tokens the decoder reads. The secret's owner stores a new value, and the release says the
+		// same thing again. Nothing GitHub said is about the profile, and the error holds no part of
+		// the value.
 		why := "the stored value is not an App id and private key the minter can read"
-		if served.Type() == policy.TypeGitHubInstallations {
+		switch served.Type() {
+		case policy.TypeGitHubAppKMS:
+			why = "the stored value is not an App id and Cloud KMS key version of that App the minter can sign with"
+		case policy.TypeGitHubInstallations:
 			why = "the stored value is not installation tokens the minter can read"
 		}
 		m.skippedNarrowingCheck(enrollmentID, name, why, err)

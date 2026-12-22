@@ -26,8 +26,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // intakeOperatorToken is the bearer of the daemons the `legion intake` tests reach.
@@ -255,7 +257,7 @@ func TestIntakeCommandsReplayAndDiscardRecordedGiveUps(t *testing.T) {
 	t.Parallel()
 	const project = "LEGION"
 	ctx := context.Background()
-	st, err := store.Open(ctx, testdb.Database(t, "legion_intake_commands"))
+	st, err := testpg.OpenStore(ctx, testdb.Database(t, "legion_intake_commands"))
 	if err != nil {
 		t.Fatalf("open the store: %v", err)
 	}
@@ -265,7 +267,7 @@ func TestIntakeCommandsReplayAndDiscardRecordedGiveUps(t *testing.T) {
 	}
 	records := record.NewStore()
 	quiet := slog.New(slog.NewTextHandler(io.Discard, nil))
-	engine := workflow.New(records, workflow.Config{Project: project, Repositories: resolvedRepositories{}, Steps: config.DesignGateRootIssues.Steps()}, quiet)
+	engine := workflow.New(records, workflow.Config{Project: project, Repositories: resolvedRepositories{}, Steps: config.DesignGateRootIssues.Steps()}, quiet, workflowtest.Core)
 	// The fake Dispatch each give-up's event is read back from by its replay
 	// (intake.ConsumerSpec.ReadDispatchEvent): given stores the event as it gives it up.
 	var stored dispatchtest.Feed

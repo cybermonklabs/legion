@@ -7,8 +7,6 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"net/http/httputil"
-	"net/url"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -18,7 +16,9 @@ import (
 // Both builds share dependency storage during a roll. Servers before link merges ignore new
 // PATCH members, so the CLI must not mistake their unchanged answer for an applied change.
 func TestTwoBuildsKeepADependencyBothWays(t *testing.T) {
+	t.Parallel()
 	builds := newTwoBuilds(t)
+	dispatchSlots.reserve(t, 2)
 	previous := builds.startPrevious(t, nil)
 	current := builds.startCurrent(t, nil)
 	project := uniqueProjectKey(t, "DEP")
@@ -105,18 +105,13 @@ func TestTwoBuildsKeepADependencyBothWays(t *testing.T) {
 		}
 		reset(t)
 
-		upstream, err := url.Parse(previous.url(""))
-		if err != nil {
-			t.Fatal(err)
-		}
-		proxy := httputil.NewSingleHostReverseProxy(upstream)
-		transport := http.DefaultTransport.(*http.Transport).Clone()
-		t.Cleanup(transport.CloseIdleConnections)
-		proxy.Transport = transport
+		// The retired flags send nothing. Their runs go to a front that counts each request and
+		// answers it 500 without passing it on, so a regression that sent the retired write fails
+		// the count and cannot replace the shared issue's list.
 		var requests atomic.Int64
 		front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			requests.Add(1)
-			proxy.ServeHTTP(w, r)
+			http.Error(w, "the retired issue-update flags send no request", http.StatusInternalServerError)
 		}))
 		t.Cleanup(front.Close)
 		observed := *previous

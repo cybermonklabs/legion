@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -277,7 +278,7 @@ func checkerWaitBeforeMessageMark(t *testing.T, r *retroOutboxRig, before func()
 		t.Fatalf("open the checker wake's interleaving pool: %v", err)
 	}
 	t.Cleanup(raw.Close)
-	r.runner.pool = store.NewPool(raw)
+	r.runner.pool = testpg.ForProject(raw).(*store.Pool)
 }
 
 type checkerWakeMessageMark struct {
@@ -286,7 +287,7 @@ type checkerWakeMessageMark struct {
 }
 
 func (h *checkerWakeMessageMark) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	if strings.Contains(data.SQL, "with marked as (") && strings.Contains(data.SQL, "update claims set message_mark_at") {
+	if strings.Contains(data.SQL, "update claims set message_mark_at") {
 		h.once.Do(h.before)
 	}
 	return ctx

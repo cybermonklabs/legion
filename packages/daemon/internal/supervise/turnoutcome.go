@@ -134,7 +134,7 @@ func (c Claim) LastRefusal() string {
 // A turn that ran no prompt of the daemon's — a phase reminder the plugin sent (pi.sendMessage),
 // an Envoy message, a background job's result — is held to dispatch://INFRA-4508's R1 as a
 // prompt's turn is. A refusal whose status cannot clear (classifyProviderError) fails the claim at
-// once with CauseProviderError, so the workflow holds the issue for its architect, and the
+// once with CauseProviderError; the workflow decides how to handle that failure, and the
 // plugin's reminders end: the daemon answers their owed check that a failed claim owes nothing
 // (api's claimOwed), which drops every reminder. A refusal that can clear, one the producer
 // classed as OpenAI's cyber-policy refusal (RequestTurnOutcome.Code) whatever its status among
@@ -156,12 +156,16 @@ func (c Claim) LastRefusal() string {
 // turn's report is of a turn before that one, and ends no later run whose report has arrived. A
 // prompt's result never enters the window, though, so a clean report that arrives after a later
 // prompt's error result, and before that prompt's own report, still ends the run that error began.
-// The reverse holds too: a clean prompt result ends the run with no such guard (promptResulted), so
-// one that arrives after a later plugin turn's refused report was counted ends the run that refusal
-// began. Either way the notice at providerErrorRunTold comes later, or not at all for a run of
-// exactly six, and no claim fails or is held for it. A refused report marked prompted is still
-// judged by nothing: its prompt's result counts it. The same two bounds hold for every judgment:
-// new to the window, and of the generation the claim runs now.
+// The reverse holds too: a clean prompt result that names no report ends the run with no such guard
+// (promptResulted), so one that arrives after a later plugin turn's refused report was counted ends
+// the run that refusal began. Either way the notice at providerErrorRunTold comes later, or not at
+// all for a run of exactly six, and no claim fails or is held for it. A result the Claude Code
+// bridge numbers with its turn's report (StreamPromptResult.TurnSequence) is compared with the
+// reports the window already holds: an errorless one does not end the run when the newest report
+// held is a refused report numbered after its turn (refusedTurnAfter), and an error one counts in
+// no run when a clean report numbered after its turn is already held (providerErrored). A refused
+// report marked prompted is still judged by nothing: its prompt's result counts it. The same two
+// bounds hold for every judgment: new to the window, and of the generation the claim runs now.
 func turnOutcome(m *Machine, ctx context.Context, ev Event) error {
 	r := ev.(RequestTurnOutcome)
 	m.turnOutcomeFailed = false
@@ -204,6 +208,21 @@ func (m *Machine) cleanTurnAfter(o TurnOutcome) bool {
 	return false
 }
 
+// refusedTurnAfter is whether the newest report the claim's window holds is a refused report of a
+// turn that ran after the prompt turn the Claude Code bridge numbered sequence in the claim's
+// generation (StreamPromptResult.TurnSequence): the provider failed that turn after the prompt's
+// turn ended, so a result of the prompt with no error object, whatever its status, ends no run that
+// refusal is part of (promptResulted). A later clean report means the run has already ended, so
+// only the newest report counts. A sequence of 0 names no report, and the answer is false.
+func (m *Machine) refusedTurnAfter(sequence uint64) bool {
+	window := m.claim.TurnOutcomes
+	if sequence == 0 || len(window) == 0 {
+		return false
+	}
+	newest := window[len(window)-1]
+	return newest.Refused && compareTurnOutcomes(newest, TurnOutcome{Generation: m.claim.Generation, Sequence: sequence}) > 0
+}
+
 // freshSession is whether a retry starts a new session rather than relaunching the recorded one,
 // and why, for the line it logs: when the retry asks for one, with `legion claims retry
 // --fresh-session` or the controller's fresh_session, since a new session is an operator's or the
@@ -211,12 +230,14 @@ func (m *Machine) cleanTurnAfter(o TurnOutcome) bool {
 // retry_or_escalate, the next start of its role, an operator's retry that asks for nothing —
 // resumes the recorded session with fresh budgets, but for the two cases at the end, whatever the
 // claim's run of refused turns (dispatch://INFRA-4508's R5). That run is no sign that the session
-// is bad: a refusal that cannot clear fails the claim on the turn it ends, and holds the issue, so
+// is bad: a refusal that cannot clear fails the claim on the turn it ends, so
 // a run is mostly refusals that can clear or carry no status, such as a team limit's 429, which
 // refuses every session of the team alike. A claim failed on a refusal that cannot clear resumes
 // too; if its session is refused again, it fails again at once. A claim a daemon before this one
-// failed on OpenAI's cyber-policy refusal resumes as well: the refused model's cooldown in the
-// session's transcript decides when the session goes back to that model
+// failed on OpenAI's cyber-policy refusal resumes as well: the pinned Oh My Pi keeps no routing
+// limit for that refusal past the request it answers (RefusalWalk in refusal-walk.ts), so only a
+// route cooldown recorded in the session's transcript (#restoreRecordedCooldowns) holds the
+// session off the refused model
 // (dispatch://LINUX-2296/comment/7ff463a6-225f-4e14-9e4b-3f213e7eff98).
 //
 // The two cases at the end are the project controller's, and each is decided in the launch, not

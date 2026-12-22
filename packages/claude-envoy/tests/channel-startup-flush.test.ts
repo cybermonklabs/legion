@@ -4,7 +4,12 @@
 // channel for good.
 import { expect, test } from "bun:test"
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery"
+<<<<<<< a91fd6e5a7acee5d22580fa28f24e6e1b84ef092
 import { errors } from "@nats-io/nats-core"
+||||||| 2c843cd0ac79b744dff6d68f94af34223fb7e93f
+=======
+import { settled } from "@legion/test-fixtures/wait"
+>>>>>>> 46ca9037265a3fb1cbaba03c7eb8cc18a52c332f
 import { startChannelSession } from "../src/envoy-channel-server"
 import { SessionIdentity } from "../src/session-identity"
 import {
@@ -70,8 +75,9 @@ async function startOutcome(nats: FakeNats, signal: AbortSignal, calls: string[]
       startSignal: signal,
     }),
   )
-  const late = Bun.sleep(3_000).then(() => "still starting" as const)
-  const outcome = await Promise.race([
+  // A start that never ends fails at the row's deadline, naming this wait.
+  const outcome = await settled(
+    "the start's outcome",
     started.then(
       async (session) => {
         await session.shutdown()
@@ -79,8 +85,7 @@ async function startOutcome(nats: FakeNats, signal: AbortSignal, calls: string[]
       },
       (error: unknown) => (error instanceof Error ? error.message : String(error)),
     ),
-    late,
-  ])
+  )
   return { outcome, registered: calls.some((call) => call.startsWith("subscribe ses_stop_")) }
 }
 

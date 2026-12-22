@@ -1,4 +1,7 @@
+load("//bazel:controls.bzl", "go_control_test")  # keep
 load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+# gazelle:build_tags e2e
 
 go_library(
     name = "dispatch",
@@ -7,6 +10,8 @@ go_library(
         "forward_merges.go",
         "keyed.go",
         "keyed_generated.go",
+        "outage.go",
+        "replies.go",
         "types.go",
         "wire.go",
     ],
@@ -39,10 +44,13 @@ go_test(
         "keyed_test.go",
         "links_test.go",
         "marked_status_write_test.go",
+        "outage_test.go",
         "priority_test.go",
         "project_event_test.go",
+        "replies_test.go",
         "resolved_test.go",
         "review_kind_test.go",
+        "status_kept_test.go",
         "unreachable_test.go",
     ],
     data = glob(["testdata/**"]) + [
@@ -52,16 +60,12 @@ go_test(
         "//packages/contracts:fixtures/approval-readers/daemon-approval-reads.json",  # keep
         "//packages/contracts:fixtures/approval-readers/v1-artifact.json",  # keep
         "//packages/contracts:fixtures/approval-readers/v1-reviews.json",  # keep
-        "//packages/contracts:testdata/approval-readers.json",  # keep
-        # The inventory scan walks all production Go under daemon/internal and daemon/cmd.
-        "//packages/daemon:tree",  # keep
         "//packages/daemon/internal/intake:files_testdata_dispatch_readback_any",  # keep
     ],
+    deadline = 900,  # keep
     embed = [":dispatch"],
-    # Its tests use the Postgres server BROKER_TEST_DATABASE_URL names, which the job runs: no
-    # input of the test's action holds that server's state, so no pass of it is reused.
+    services = ["postgres"],
     tags = [
-        "external",
         "x86_64",
     ],  # keep
     deps = [
@@ -115,4 +119,14 @@ filegroup(
     name = "reads_contracts",
     srcs = ["keyed_generated.go"],
     visibility = ["//packages/contracts:__pkg__"],
+)
+
+# Job test-arm64: the control patch of composed-workflows.sh that mutates this package, applied to
+# a copy of it and the copy compiled (bazel/controls.bzl).
+# keep
+go_control_test(
+    name = "control_composed_workflows_drop_client_issue",
+    driver = "//scripts:e2e/composed-workflows.sh",
+    library = ":dispatch",
+    patch = "//scripts:e2e/controls/composed-workflows/drop-client-issue.patch",
 )

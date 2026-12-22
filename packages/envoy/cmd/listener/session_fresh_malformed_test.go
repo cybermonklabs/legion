@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -35,7 +36,7 @@ func awaitKeyHolds(t *testing.T, conn *natsgo.Conn, key string, holds func([]byt
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	js, err := jetstream.New(conn)
+	js, err := jetstream.New(conn, testnats.RequestTimeout(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -78,7 +79,7 @@ func copyStoredMessage(t *testing.T, conn *natsgo.Conn, stream, from, key string
 	if err != nil {
 		t.Fatal(err)
 	}
-	stored, err := conn.Request("$JS.API.DIRECT.GET."+stream, request, 5*time.Second)
+	stored, err := conn.RequestWithContext(testnats.Context(t), "$JS.API.DIRECT.GET."+stream, request)
 	if err != nil {
 		t.Fatalf("the direct get of %s from %s: %v", from, stream, err)
 	}
@@ -99,7 +100,12 @@ func copyStoredMessage(t *testing.T, conn *natsgo.Conn, stream, from, key string
 
 // freshDelivery is a listener's session-consumer connection in the fresh naming mode on uri over
 // a selection bucket whose cutover is done, and register asks it for sessionID's consumer as a
-// registration does.
+// registration does. These rows assert what a registration selects or refuses, not how soon, so
+// its calls wait until the give-up, as a rig's do: the connection takes heldClient's bounds (each
+// stream read and consumer request in place of the bus's 5 s), and each registration's consumer
+// calls take what is left of the binary's deadline (budgetsUntilTheDeadline's budget) in place of
+// the 5 s a deployment gives them (registrationCallBudgetOr). On a loaded machine the consumer's
+// create can take longer than 5 s.
 func freshDelivery(t *testing.T, uri string) (*sessionDelivery, func(sessionID string) (*deliveryRefusal, sessionDeliveryOutcome)) {
 	t.Helper()
 	client, err := bus.ConnectOwningStream([]string{uri}, bus.WithConsumerNames(consumernames.ModeFresh))
@@ -107,13 +113,14 @@ func freshDelivery(t *testing.T, uri string) (*sessionDelivery, func(sessionID s
 		t.Fatalf("connect the listener's client: %v", err)
 	}
 	t.Cleanup(client.Close)
-	delivery, err := connectSessionDelivery([]string{uri}, bus.SessionConsumerInactiveThreshold, client, logging.NewWithWriter("test", io.Discard))
+	delivery, err := connectSessionDelivery([]string{uri}, bus.SessionConsumerInactiveThreshold, client, logging.NewWithWriter("test", io.Discard), heldClient(t)...)
 	if err != nil {
 		t.Fatalf("open the session-consumer connection: %v", err)
 	}
 	t.Cleanup(delivery.close)
+	delivery.registrationCallBudget = testwait.Remaining(t, budgetsUntilTheDeadlineMargin)
 	return delivery, func(sessionID string) (*deliveryRefusal, sessionDeliveryOutcome) {
-		outcome, refusal, unlock := delivery.consumerFor(context.Background(), listenerwire.SubscribeRequest{
+		outcome, refusal, unlock := delivery.consumerFor(context.Background(), nil, listenerwire.SubscribeRequest{
 			SessionID: sessionID,
 			Delivery:  &listenerwire.SubscribeDelivery{Consumer: true},
 		}, []string{contracts.LegacyAgentSubject(sessionID)}, false)
@@ -128,7 +135,7 @@ func selectionHub(t *testing.T) (string, *natsgo.Conn) {
 	_, uri := testnats.Start(t)
 	admin := testnats.Connect(t, uri)
 	t.Cleanup(admin.Close)
-	if _, err := consumernames.CreateSessionBucket(context.Background(), admin, 1, consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: 1}); err != nil {
+	if _, err := consumernames.CreateSessionBucket(testwait.Context(t), admin, bus.ConnRequester{Conn: admin}, 1, consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: 1}); err != nil {
 		t.Fatal(err)
 	}
 	return uri, admin
@@ -138,7 +145,7 @@ func selectionHub(t *testing.T) (string, *natsgo.Conn) {
 // a name carrying it as its logical name.
 func consumersOf(t *testing.T, conn *natsgo.Conn, sessionID string) []string {
 	t.Helper()
-	js, err := conn.JetStream()
+	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -202,7 +209,7 @@ func TestAFreshSessionKeyHoldingACopiedLeaseMessageIsRefusedForThatSessionAlone(
 	t.Parallel()
 	uri, admin := selectionHub(t)
 	ctx := context.Background()
-	js, err := jetstream.New(admin)
+	js, err := jetstream.New(admin, testnats.RequestTimeout(t))
 	if err != nil {
 		t.Fatal(err)
 	}

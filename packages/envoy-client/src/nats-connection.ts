@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
+<<<<<<< a91fd6e5a7acee5d22580fa28f24e6e1b84ef092
 import type { ConnectionOptions, NatsConnection } from "@nats-io/nats-core";
 // Not part of nats.js's public surface: nats-core's `/internal` export, which nats.js keeps for
 // its transports, has its connection and its server list. A move would fail the typecheck here,
@@ -16,6 +17,24 @@ import {
   natsFailureReason,
   natsRefusal,
 } from "./errors";
+||||||| 2c843cd0ac79b744dff6d68f94af34223fb7e93f
+import { type ConnectionOptions, ErrorCode, type NatsConnection } from "nats";
+// Not part of nats.js's public surface; nats 2.29.x has them where its connection and server list
+// are. A move would fail the typecheck here, and the rows that dial real nats.js
+// (nats-connection-log and nats-handshake tests) would fail on a change of what they return.
+import { NatsConnectionImpl } from "nats/lib/nats-base-client/nats";
+import { hostPort } from "nats/lib/nats-base-client/servers";
+import { LoggableError, natsFailureReason } from "./errors";
+=======
+import { type ConnectionOptions, ErrorCode, type NatsConnection } from "nats";
+// Not part of nats.js's public surface; nats 2.29.x has them where its connection and server list
+// are. A move would fail the typecheck here, and the rows that dial real nats.js
+// (nats-connection-log and nats-handshake tests) would fail on a change of what they return.
+import { NatsConnectionImpl } from "nats/lib/nats-base-client/nats";
+import { hostPort } from "nats/lib/nats-base-client/servers";
+import { WsTransport } from "nats.ws/transport";
+import { LoggableError, natsFailureReason } from "./errors";
+>>>>>>> 46ca9037265a3fb1cbaba03c7eb8cc18a52c332f
 import { natsAuthOptions } from "./nats-auth";
 import {
   type BrokerNatsCredential,
@@ -93,6 +112,24 @@ export function clientConnectionName(name: string, build: string | undefined): s
   return build === undefined ? name : `${name} ${build}`;
 }
 
+/** A WebSocket server or advertisement, retaining TLS even on a reconnect. */
+function wssServerUrl(source: string): string {
+  const text = source.trim();
+  const address = /^[a-z][a-z0-9+.-]*:\/\//i.test(text) ? text : `wss://${text}`;
+  let url: URL;
+  try {
+    url = new URL(address);
+  } catch {
+    throw new LoggableError("a NATS WebSocket server address is invalid");
+  }
+  if (url.protocol !== "wss:" || url.username !== "" || url.password !== "" || url.hash !== "") {
+    throw new LoggableError(
+      "a NATS WebSocket server must use WSS without URL credentials or a fragment"
+    );
+  }
+  return `wss://${url.hostname}:${url.port || "443"}${url.pathname}${url.search}`;
+}
+
 /** The `connect` options every session plugin dials NATS with: its credential (`natsAuthOptions`:
  * a seed's nkey user, the session's broker token, or none), reconnect attempts without limit, the
  * ping check above, and, for the broker token alone, never giving up over a refused credential. A
@@ -100,7 +137,10 @@ export function clientConnectionName(name: string, build: string | undefined): s
  * twice in a row still closes the connection for good, as below; a broker token presented to a
  * server that sends no nonce fails the CONNECT (`noAuthService`, `./nats-credential`).
  *
- * That last one matters on a hub whose connections an auth service admits
+ * WSS uses a per-connection WebSocket transport and ignores cluster advertisements: its configured
+ * addresses are the reachable load-balancer route. A WSS server list cannot include TCP addresses.
+ *
+ * The broker-token nonce check matters on a hub whose connections an auth service admits
  * (packages/envoy/internal/cipher/natscallout): while that service is away, which a restart of the
  * hub itself causes, or while the session's token lapses with the broker away, the server refuses
  * the session. nats.js closes a connection for good on an authorization error that follows another
@@ -124,8 +164,23 @@ export function natsConnectionOptions(input: {
   readonly name: string;
   readonly credential: NatsCredential;
 }): ConnectionOptions {
+  const websocket = input.servers.some((server) => /^wss:\/\//i.test(server.trim()));
+  if (websocket) {
+    if (input.servers.some((server) => !/^wss:\/\//i.test(server.trim()))) {
+      throw new LoggableError("NATS WebSocket servers cannot be mixed with other transports");
+    }
+    for (const server of input.servers) wssServerUrl(server);
+  }
   return {
     servers: [...input.servers],
+    ...(websocket
+      ? {
+          resolve: false,
+          ignoreClusterUpdates: true,
+          urlParseFn: wssServerUrl,
+          transportFactory: () => new WsTransport(),
+        }
+      : {}),
     name: input.name,
     ...natsAuthOptions(input.credential),
     timeout: NATS_DIAL_TIMEOUT_MS,
@@ -310,6 +365,7 @@ export function brokerRedialDelays(
 }
 
 /**
+<<<<<<< a91fd6e5a7acee5d22580fa28f24e6e1b84ef092
  * The host and port nats.js dials for `server`, as nats.js itself finds them: the entry its own
  * server list (`Servers`, servers.js) makes of it, as each connection's list does of every server
  * it is given, with no URL parser: a list's default is the transport's parser, and the node
@@ -322,12 +378,41 @@ export function brokerRedialDelays(
  * reaches (the e2e bridge's upstream) checks this one. Undefined where nats.js cannot read the
  * server either, which it refuses before it dials. Never for a log: no line names any part of a
  * server (`natsServersForLog`).
+||||||| 2c843cd0ac79b744dff6d68f94af34223fb7e93f
+ * The host and port nats.js dials for `server`, as nats.js itself finds them: its own `hostPort`
+ * (servers.js), the function its server list calls for every entry. It takes what follows the
+ * last `://`, takes the port from the first `:` followed by digits anywhere in it (a password's
+ * included), and reads the rest as an http: URL, which ends the host at `\`, takes the last of a
+ * comma list written in one entry, percent-decodes, writes a Unicode name in punycode and
+ * lowercases. So the address a URL parse names can differ from the one dialed; a caller that
+ * checks which host a server reaches (the e2e bridge's upstream) checks this one. Undefined where
+ * nats.js cannot read the server either, which it refuses before it dials. Never for a log: no
+ * line names any part of a server (`natsServersForLog`).
+=======
+ * The host and port nats.js dials for `server`: WSS first supplies its default port 443; otherwise
+ * nats.js finds the address with its own `hostPort` (servers.js), which takes what follows the
+ * last `://`, takes the port from the first `:` followed by digits anywhere in it (a password's
+ * included), and reads the rest as an http: URL, which ends the host at `\`, takes the last of a
+ * comma list written in one entry, percent-decodes, writes a Unicode name in punycode and
+ * lowercases. So the address a URL parse names can differ from the one dialed; a caller that
+ * checks which host a server reaches (the e2e bridge's upstream) checks this one. Undefined where
+ * nats.js cannot read the server either, which it refuses before it dials. Never for a log: no
+ * line names any part of a server (`natsServersForLog`).
+>>>>>>> 46ca9037265a3fb1cbaba03c7eb8cc18a52c332f
  */
 export function natsDialedAddress(server: string): { host: string; port: number } | undefined {
   try {
+<<<<<<< a91fd6e5a7acee5d22580fa28f24e6e1b84ef092
     const list = new Servers();
     list.setServers([server]);
     const { hostname, port } = list.getCurrentServer();
+||||||| 2c843cd0ac79b744dff6d68f94af34223fb7e93f
+    const { hostname, port } = hostPort(server);
+=======
+    const { hostname, port } = hostPort(
+      /^wss:\/\//i.test(server.trim()) ? wssServerUrl(server) : server
+    );
+>>>>>>> 46ca9037265a3fb1cbaba03c7eb8cc18a52c332f
     return { host: hostname.toLowerCase(), port };
   } catch {
     return undefined;

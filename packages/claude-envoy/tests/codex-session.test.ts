@@ -14,6 +14,7 @@ import type {
   RenderInboundResult,
 } from "@legion/envoy-client/delivery"
 import { type DispatchClient, DispatchWriteLandedError } from "@legion/envoy-client/dispatch-http"
+import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
 import { settled, until } from "@legion/test-fixtures/wait"
 import { errors } from "@nats-io/nats-core"
@@ -336,18 +337,30 @@ describe("the Codex live view", () => {
     let clock = 1_000
     const stream = startCodexAgentStream({ connection, now: () => clock++, sessionId: "s1" })
     stream.event({ at: 10, effort: null, kind: "settings", model: "gpt-x" })
-    stream.expect("ship it", "message-1")
-    stream.event({ at: 11, id: "u1", kind: "user", text: "ship it" })
+    stream.event({
+      at: 11,
+      dispatchMessageId: "message-1",
+      id: "u1",
+      kind: "user",
+      text: "ship it",
+    })
     stream.event({ at: 12, id: "a1", kind: "assistant", text: "on it" })
     stream.event({
       arguments: '{"cmd":"ls"}',
       at: 13,
       callId: "c1",
+      id: "c1",
       kind: "tool-call",
       name: "exec_command",
     })
     stream.event({ at: 14, callId: "c1", kind: "tool-result", output: "README.md" })
-    stream.delivered("mid-turn words", "message-2")
+    stream.event({
+      at: 15,
+      dispatchMessageId: "message-2",
+      id: "hook-message",
+      kind: "user",
+      text: "mid-turn words",
+    })
     control("watch")
     await Bun.sleep(10)
     control("replay", "_INBOX.1")
@@ -569,6 +582,7 @@ describe("the Codex live view", () => {
   // view takes the subject again a second later (`../src/control-subscription`), and takes nothing
   // for an id it moved off, or once it stopped, while that retake waits.
   test("a control subscription that ends on a live connection is taken again a second later, and not after a /new or a stop", async () => {
+    useRowGuard(15_000)
     const nats = new FakeNats()
     const stream = startCodexAgentStream({ connection: nats, sessionId: "s15", warn: () => {} })
     const subject = agentStreamControlSubject("s15")
@@ -676,9 +690,9 @@ describe("the Codex router of a person's messages", () => {
             return { body, delivery: "steer", message_id: id }
           },
         }) as unknown as DispatchClient,
-      taken: (take) => {
+      taken: async (take) => {
         if (!options.recordTakes) return
-        void recordTakenMessage(takeDirectory, take).catch((error) => warnings.push(String(error)))
+        await recordTakenMessage(takeDirectory, take).catch((error) => warnings.push(String(error)))
       },
       reply: async (_delivery, result, acceptingSessionId) => {
         await options.beforeReply?.()

@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -47,9 +48,9 @@ func TestAPullRequestHeadRepositoryControlsIssueAttribution(t *testing.T) {
 				pool := migratedPool(t)
 				openTree(t, pool)
 				parent := "LEGION-208"
-				seedIssue(t, pool, record.Issue{Key: "LEGION-209", Tree: parent, Parent: &parent, Project: "LEGION", Title: "child",
+				seedAt(t, pool, record.Issue{Key: "LEGION-209", Tree: parent, Parent: &parent, Project: "LEGION", Title: "child",
 					Repo: "sjawhar/legion", GitHubRepo: "sjawhar/legion", DefaultBranch: "main", Phase: phase.Implementing,
-					Generation: 1, Status: "in_progress", Rank: "V"})
+					Generation: 1, Status: "in_progress", Rank: "V"}, phase.Implementing)
 				if recorded {
 					seedPR(t, pool, record.PullRequest{Issue: "LEGION-209", Repo: "sjawhar/legion", Number: 42,
 						Branch: "legion/LEGION-209", HeadSHA: "own-head", State: record.PullRequestOpen, Failing: []string{}, Generation: 1})
@@ -100,7 +101,7 @@ func headRepositoryPublisher(t *testing.T, pool *pgxpool.Pool, repo string, rena
 	spec := intake.ConsumerSpec{Project: "CAPTURE", Repositories: heard, Renames: renames, AckWait: testwait.Remaining(t), Logger: slog.Default(),
 		ReadDispatchEvent:        dispatchtest.NoStoredEventsReader(t, "headRepositoryPublisher"),
 		ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(t, "headRepositoryPublisher")}
-	consumers, err := intake.OpenConsumers(t.Context(), js, pool, spec)
+	consumers, err := intake.OpenConsumers(t.Context(), js, testpg.ForProject(pool), spec)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
@@ -97,7 +98,7 @@ func seedTwoOnTheBranch(t *testing.T, pool *store.Pool) {
 	t.Helper()
 	records := record.NewStore()
 	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := records.PutIssue(ctx, tx, record.Issue{Key: "CAPTURE-1", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "CAPTURE-1",
+		if err := recordtest.WriteIssue(ctx, tx, records, record.Issue{Key: "CAPTURE-1", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "CAPTURE-1",
 			Project: "CAPTURE", Title: "root", Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "U"}); err != nil {
 			return err
 		}
@@ -175,8 +176,9 @@ func TestEachReadByBranchTakesEveryOpenPullRequestOnIt(t *testing.T) {
 		assertOpenOnItsBase(t, pool, "the read of the branch", 87, secondBase, "handoff")
 		var own *record.PullRequest
 		if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
+			records := record.NewStore()
 			var err error
-			own, err = record.NewStore().PullRequestOfTask(ctx, tx, "CAPTURE-1", "")
+			own, err = records.PullRequestOfTask(ctx, tx, storedTaskID(t, tx, records, "CAPTURE-1", 1, "default"))
 			return err
 		}); err != nil {
 			t.Fatalf("read the pull request of CAPTURE-1's work: %v", err)

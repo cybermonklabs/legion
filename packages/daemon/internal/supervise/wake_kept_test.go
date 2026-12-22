@@ -33,6 +33,7 @@ func waitingPlace(t *testing.T, m *Machine) *wakepace.Place {
 // The negative control is the next launch joining the back of its queue: it then waits behind the
 // younger place, under a join of its own.
 func TestASuspendedOrStoppedLaunchKeepsItsPositionForTheNextLaunch(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name     string
 		stop     bool
@@ -93,7 +94,7 @@ func TestASuspendedOrStoppedLaunchKeepsItsPositionForTheNextLaunch(t *testing.T)
 			}
 			younger := pacer.Join(queue)
 			if tc.ownFirst {
-				h.must(MessageMarked{Claim: h.token, At: h.clock.Now()})
+				h.markMessage(h.m, h.clock.Now())
 			}
 			if tc.fresh {
 				h.must(RequestForgetSession{Claim: h.token, By: SuspendedByController})
@@ -132,6 +133,7 @@ func TestASuspendedOrStoppedLaunchKeepsItsPositionForTheNextLaunch(t *testing.T)
 // Leaving the kept place in the second queue lets the younger first-queue wake run first; joining
 // afresh in the first queue does too. Resetting the join loses the old time or the turn while stopped.
 func TestASignOffPromotesAKeptSecondPlaceWithoutLosingItsPosition(t *testing.T) {
+	t.Parallel()
 	h := pacedHarnessOf(t, mergerClaim(mergerToken, StateQueued))
 	pacer := h.deps.WakePace.Pacer
 	pacer.Join(wakepace.Second) // Spend the burst.
@@ -150,7 +152,7 @@ func TestASignOffPromotesAKeptSecondPlaceWithoutLosingItsPosition(t *testing.T) 
 	h.clock.Advance(2 * (wakeInterval + wakePart))
 	pacer.Join(wakepace.Second) // Spend the refilled burst after the old turn.
 	younger := h.machineFor(wakeClaim(secondToken, StateSuspended))
-	h.mustPostTo(younger, MessageMarked{Claim: secondToken, At: h.clock.Now()})
+	h.markMessage(younger, h.clock.Now())
 	h.mustPostTo(younger, RequestRuleResume{Claim: secondToken, Reason: "a waiting message"})
 	other := h.machineFor(wakeClaim(thirdToken, StateQueued))
 	h.mustPostTo(other, RequestSpawn{Claim: thirdToken})
@@ -198,6 +200,7 @@ func TestASignOffPromotesAKeptSecondPlaceWithoutLosingItsPosition(t *testing.T) 
 // The negative control is the retry waiting at the kept position: the claim then holds a wake and
 // has not started.
 func TestAnOperatorsRetryOfAStoppedKeptLaunchIsStillImmediate(t *testing.T) {
+	t.Parallel()
 	h := pacedHarness(t, wakeRate)
 	pacer := h.deps.WakePace.Pacer
 	pacer.Join(wakepace.Second)
@@ -222,6 +225,7 @@ func TestAnOperatorsRetryOfAStoppedKeptLaunchIsStillImmediate(t *testing.T) {
 // The negative control is the suspension keeping the position of the place already let out: the
 // next launch then goes ahead of the younger place on a turn spent twice.
 func TestALetOutKeptPlaceCannotBeKeptAgain(t *testing.T) {
+	t.Parallel()
 	for _, by := range []SuspendSource{SuspendedByController, SuspendedByDaemon} {
 		t.Run(string(by), func(t *testing.T) {
 			h := pacedHarness(t, wakeRate)
@@ -256,6 +260,7 @@ func TestALetOutKeptPlaceCannotBeKeptAgain(t *testing.T) {
 // The negative control is the return starting the place's join again: the line then names no
 // wait and no turn.
 func TestAKeptPlaceReturnedToAnIdlePacerKeepsItsOldJoinTime(t *testing.T) {
+	t.Parallel()
 	h := pacedHarness(t, wakeRate)
 	pacer := h.deps.WakePace.Pacer
 	pacer.Join(wakepace.Second)
@@ -279,6 +284,7 @@ func TestAKeptPlaceReturnedToAnIdlePacerKeepsItsOldJoinTime(t *testing.T) {
 // machine then holds no position after the daemon's suspension, and the next launch joins the back
 // of its queue, behind the later place.
 func TestADaemonSuspensionOfAReturnedLaunchLeavesItsKeptPositionToTheNextLaunch(t *testing.T) {
+	t.Parallel()
 	h := pacedHarness(t, wakeRate)
 	pacer := h.deps.WakePace.Pacer
 	pacer.Join(wakepace.Second)
@@ -320,6 +326,7 @@ func TestADaemonSuspensionOfAReturnedLaunchLeavesItsKeptPositionToTheNextLaunch(
 // The negative control is the run's let-out forgetting the kept position before the line is
 // written: the line then names no keptPlace.
 func TestAnOperatorsRetryOfAReturnedWaitingLaunchNamesItsKeptPlace(t *testing.T) {
+	t.Parallel()
 	h := pacedHarness(t, wakeRate)
 	pacer := h.deps.WakePace.Pacer
 	pacer.Join(wakepace.Second)
@@ -355,6 +362,7 @@ func TestAnOperatorsRetryOfAReturnedWaitingLaunchNamesItsKeptPlace(t *testing.T)
 // The negative control is joinedAt named for a kept place alone, or a mark that starts the place's
 // join again.
 func TestAPacerLetOutNamesItsFirstJoinThroughAMark(t *testing.T) {
+	t.Parallel()
 	h := pacedHarness(t, wakeRate)
 	pacer := h.deps.WakePace.Pacer
 	pacer.Join(wakepace.Second) // Spend the burst.
@@ -367,7 +375,7 @@ func TestAPacerLetOutNamesItsFirstJoinThroughAMark(t *testing.T) {
 	if _, out := place.Let(); out || place.Queue() != wakepace.Second {
 		t.Fatal("the launch did not wait out the turn ahead of it in the second queue")
 	}
-	h.must(MessageMarked{Claim: h.token, At: h.clock.Now()})
+	h.markMessage(h.m, h.clock.Now())
 	if place.Queue() != wakepace.First {
 		t.Fatal("the mark did not move the launch to the first queue")
 	}
@@ -443,6 +451,7 @@ func wantFreshPlaceBehind(t *testing.T, h *harness, younger *wakepace.Place, joi
 //
 // The negative control is the resume reusing the spent position ahead of the younger place.
 func TestAReleasedKeptPositionIsNotReusedWhenAPauseOpens(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		restore func(h *harness)
@@ -516,6 +525,7 @@ func TestAReleasedKeptPositionIsNotReusedWhenAPauseOpens(t *testing.T) {
 //
 // The negative control is the rebuilt launch reusing the spent position ahead of the younger place.
 func TestAReleasedKeptPositionIsNotReusedAfterARefusedWrite(t *testing.T) {
+	t.Parallel()
 	h, s := refusingHarness(t, queuedClaim(), func(h *harness) {
 		h.pace = pacedDeps(wakeRate)
 		h.pace(&h.deps)
@@ -557,4 +567,40 @@ func TestAReleasedKeptPositionIsNotReusedAfterARefusedWrite(t *testing.T) {
 	h.advance(wakePart)
 
 	wantFreshPlaceBehind(t, h, younger, joined, "the refused write's rebuild", keptAfter)
+}
+
+func TestARestartedLaunchPrefersItsSavedPlaceToTheBootsCarriedPlace(t *testing.T) {
+	t.Parallel()
+	h := pacedHarness(t, wakeRate)
+	old := h.deps.WakePace.Pacer
+	old.SetBoot(1)
+	old.Join(wakepace.Second)
+	kept, waiting := old.Join(wakepace.Second).Keep()
+	if !waiting {
+		t.Fatal("the original position was not waiting")
+	}
+	saved := kept.Save()
+	if saved == nil {
+		t.Fatal("the original position was not saved")
+	}
+	h.restart()
+	pacer := h.deps.WakePace.Pacer
+	pacer.SetBoot(2)
+	restored, err := pacer.Restore(*saved)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pacer.Join(wakepace.Second)
+	carried := pacer.Join(wakepace.Second)
+	younger := pacer.Join(wakepace.Second)
+	h.m.mu.Lock()
+	h.m.keptPlace = restored
+	returned := h.m.placeFor(carried, h.clock.Now())
+	h.m.mu.Unlock()
+	if returned == carried || !returned.Before(younger) || !returned.JoinedAt().Equal(saved.JoinedAt) {
+		t.Fatal("the boot's carried place replaced the saved position instead of preserving it")
+	}
+	if !carried.Estimate().IsZero() {
+		t.Fatal("the unused boot place still occupies the queue")
+	}
 }

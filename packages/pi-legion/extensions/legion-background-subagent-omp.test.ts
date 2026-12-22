@@ -51,9 +51,23 @@ import { errors } from "@nats-io/nats-core";
 // LEGION_* environment against a stand-in daemon, real NATS, and no `--config` overlay and no
 // `async` or `bash` settings in the profile, so the pin's own `--mode rpc` defaults decide.
 // LEGION_TEST_OMP names the binary and LEGION_TEST_NATS_URL the NATS server, as in
+<<<<<<< a91fd6e5a7acee5d22580fa28f24e6e1b84ef092
 // controller-start-omp.test.ts. A run without both skips, except on GitHub Actions, where the
 // pi-legion job supplies both (`ompNatsGuard`). The message is published over the core NATS
 // client protocol on a socket of the file's own (`natsRelay`).
+||||||| 2c843cd0ac79b744dff6d68f94af34223fb7e93f
+// controller-start-omp.test.ts. A run without both skips, except on GitHub Actions, where the
+// pi-legion job supplies both (`ompNatsGuard`). The message is published over the core NATS
+// client protocol on a socket rather than through the `nats` package: extensions/legion.test.ts
+// and extensions/legion-role-claim.test.ts replace `nats` for their whole process, and a socket
+// keeps this case green in a run that loads them.
+=======
+// controller-start-omp.test.ts. A run without both skips, except on GitHub Actions, where ci.yaml's
+// test-x86_64 leg supplies both (`ompNatsGuard`). The message is published over the core NATS
+// client protocol on a socket rather than through the `nats` package: extensions/legion.test.ts
+// and extensions/legion-role-claim.test.ts replace `nats` for their whole process, and a socket
+// keeps this case green in a run that loads them.
+>>>>>>> 46ca9037265a3fb1cbaba03c7eb8cc18a52c332f
 const { skip, setup } = ompNatsGuard();
 
 /** The pane's role, tree and issue; the stand-in daemon answers that this claim owes nothing. */

@@ -20,15 +20,15 @@ import (
 	"time"
 )
 
-// margin is how long before the test binary's deadline a bound given that deadline runs out: the
+// Margin is how long before the test binary's deadline a bound given that deadline runs out: the
 // time a row whose program never answered has to fail by name, and its cleanups to run, before go
 // test's alarm panics the binary. It is testwait.Receive's.
-const margin = 30 * time.Second
+const Margin = 30 * time.Second
 
 // linkedDeadline is the deadline of the test binary that built this binary, in RFC 3339 with
 // nanoseconds, linked in by the tests that build `legion` alone (`-ldflags "-X
 // github.com/sjawhar/legion/daemon/internal/programbound.linkedDeadline=<t>"`): cmd/legion's
-// (legionLinkFlags) and the push step's harness in internal/leakguard (buildKit); empty in every
+// (legionLinkFlags); empty in every
 // other build, release and image builds included.
 var linkedDeadline string
 
@@ -65,7 +65,7 @@ func Register(bounds ...*time.Duration) {
 
 // Of is the bound a wait that starts now takes: *bound, unless a test binary's deadline is set
 // and *bound is registered and still holds its registered value, when it is what is left of that
-// deadline less margin. A bound a test has set to a value of its own, to read its stop, keeps that
+// deadline less Margin. A bound a test has set to a value of its own, to read its stop, keeps that
 // value.
 func Of(bound *time.Duration) time.Duration {
 	mu.RLock()
@@ -73,16 +73,21 @@ func Of(bound *time.Duration) time.Duration {
 	if product, ok := registered[bound]; !ok || deadline.IsZero() || *bound != product {
 		return *bound
 	}
-	return time.Until(deadline) - margin
+	return time.Until(deadline) - Margin
 }
 
-// SetDeadline gives every registered bound no test has set the deadline end (Of). Only a test
-// binary calls it, from its TestMain, before any test runs; anywhere else it panics, so no
-// production caller can stretch every bound (testing.Testing).
+// SetDeadline gives every registered bound no test has set the deadline end (Of), and the zero
+// time takes it away. Only a test binary calls it: from its TestMain, before any test runs, or
+// from a serial test, which sets back what it found before the parallel tests run. Anywhere else
+// it panics, so no production caller can stretch every bound (testing.Testing).
 func SetDeadline(end time.Time) {
 	if !testing.Testing() {
 		panic("programbound: SetDeadline outside a test binary")
 	}
+	setDeadline(end)
+}
+
+func setDeadline(end time.Time) {
 	mu.Lock()
 	defer mu.Unlock()
 	deadline = end

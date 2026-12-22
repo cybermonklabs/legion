@@ -441,7 +441,9 @@ test("queryTmux is bounded even by a tmux that ignores SIGTERM", () => {
   const marker = join(directory, "ran")
   writeFileSync(
     join(directory, "tmux"),
-    `#!/bin/sh\ntrap "" TERM\ntouch ${shellQuote(marker)}\nsleep 5\n`,
+    // The marker first, as the ps stub below writes its own: the call kills this tmux at its
+    // bound, and a step before the marker can leave a run that happened unrecorded.
+    `#!/bin/sh\ntouch ${shellQuote(marker)}\ntrap "" TERM\nsleep 5\n`,
     { mode: 0o755 },
   )
   // A child of its own, so the stub is first on the PATH it starts with, wherever the spawn looks
@@ -890,14 +892,17 @@ test.each([
       join(pane.directory, "ps"),
       `#!/bin/sh
 if [ "$4" = "pgid=,tpgid=" ] && [ "${phase}" = leader ]; then
-  sleep 0.75
+  sleep 3
   printf '800 800\\n'
   exit 0
 fi
-trap "" TERM
-sleep 5 &
-printf '%s' "$!" > "$FOREGROUND_DESCENDANT.tmp" && mv "$FOREGROUND_DESCENDANT.tmp" "$FOREGROUND_DESCENDANT"
+# The marker first: the lookup kills this ps at its bound, so a step before the marker can leave
+# the run unrecorded on a loaded runner, and the assertion that the ps ran would read a file
+# nothing wrote.
 printf started > "$FOREGROUND_STARTED"
+trap "" TERM
+sleep 10 &
+printf '%s' "$!" > "$FOREGROUND_DESCENDANT.tmp" && mv "$FOREGROUND_DESCENDANT.tmp" "$FOREGROUND_DESCENDANT"
 wait
 `,
       { mode: 0o755 },
@@ -920,7 +925,13 @@ wait
     )
     try {
       if (ending === "abort") {
-        await waitFor(async () => existsSync(marker), "the uncooperative ps to start")
+        // After the trap and the fork, which the stand-in records last: an abort sent earlier
+        // would reach a ps that still dies on TERM and has no descendant holding its pipe. In the
+        // leader rows that comes after the fixture's start and the 3 s ids answer.
+        await waitFor(
+          async () => existsSync(descendant),
+          "the uncooperative ps to start its descendant",
+        )
         child.stdin.write("abort")
       }
       child.stdin.end()
@@ -934,9 +945,12 @@ wait
       const result = JSON.parse(output) as { elapsed: number; ready: number; reason: string }
       expect(result.reason).toContain("foreground")
       expect(result.ready).toBe(0)
-      if (ending === "timeout") expect(result.elapsed).toBeGreaterThanOrEqual(900)
-      // Giving each ps its own second would take at least 1.75 s in the leader case.
-      expect(result.elapsed).toBeLessThan(1_600)
+      // The fixture's bound is 6 s in the timeout rows and 20 s in the abort rows
+      // (fixtures/foreground-timeout.ts).
+      if (ending === "timeout") expect(result.elapsed).toBeGreaterThanOrEqual(5_400)
+      // Timeout rows: giving each ps its own 6 s would take at least 9 s in the leader case.
+      // Abort rows: an abort that misses the ps leaves the call to the stand-in's 10 s child.
+      expect(result.elapsed).toBeLessThan(8_500)
       expect(existsSync(marker)).toBe(true)
       expect(existsSync(pane.sent)).toBe(false)
     } finally {
@@ -1063,11 +1077,13 @@ test.each([
 
 test("ps uses the actual leader's exact spelling and commits only after the final lookup", async () => {
   const order: string[] = []
+  const bounds: number[] = []
   const pane = foregroundPane(
     {
       platform: "darwin",
       parentPid: () => 900,
-      ps: async (args) => {
+      ps: async (args, _signal, timeoutMs) => {
+        bounds.push(timeoutMs)
         if (args[1] === "900" && args[3] === "pgid=,tpgid=") {
           order.push("ids")
           return "  800\t800  \r\n"
@@ -1097,6 +1113,9 @@ test("ps uses the actual leader's exact spelling and commits only after the fina
     }),
   ).toBe(true)
   expect(order).toEqual(["ids", "leader", "ready", "ids", "leader", "current", "beforeWrite"])
+  // The bound production gives the first ps: the fixture rows set a wider one of their own.
+  expect(bounds[0]).toBeGreaterThan(0)
+  expect(bounds[0]).toBeLessThanOrEqual(1_000)
 })
 
 test("a beforeWrite exception sends no key and readiness is not retried", async () => {

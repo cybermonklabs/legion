@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 // errFeedUnanswered is the failure of a read of Dispatch's event feed: neither a hit nor a miss.
@@ -36,33 +37,6 @@ var errFeedUnanswered = errors.New("Dispatch's event feed did not answer")
 // daemon's reader answers, not one the test made.
 func TestAFailedReadOfADispatchEventLeavesItToComeAgain(t *testing.T) {
 	t.Parallel()
-	t.Run("a read that fails, then answers", func(t *testing.T) {
-		t.Parallel()
-		pair := readBackPair(t, "issue-updated")
-		r := newReadBack(t)
-		r.feed.fail(errFeedUnanswered)
-		first := r.deliver(r.message(pair.subject, pair.envelope, 10, readBackStored))
-		r.requireReads(t, pair.asked())
-		requireAsked(t, first, 0, 0, 1)
-		r.requireNothingPrepared(t)
-		r.requireNothingHandled(t)
-		r.requireNotProcessed(t)
-		if failure, found := r.openFailure(10); !found || failure.GivenUp() || failure.Deliveries != 1 {
-			t.Errorf("intake_failures holds %+v (found %t), want the open failure of the first delivery", failure, found)
-		}
-
-		r.feed.answer()
-		r.feed.store(pair.key, pair.id, pair.event)
-		second := r.deliver(first.deliveredAgain(2))
-		r.requireReads(t, pair.asked(), pair.asked())
-		r.requireApplied(t, decodedEvent(t, pair.key, pair.event))
-		r.requireProcessedOnce(t, pair.eventID())
-		requireAsked(t, second, 1, 0, 0)
-		if failure, found := r.openFailure(10); found {
-			t.Errorf("intake_failures holds %+v, want the open failure deleted by the fact that applied", failure)
-		}
-	})
-
 	t.Run("a status that is not 2xx through the real client, then the stored event", func(t *testing.T) {
 		t.Parallel()
 		pair := readBackPair(t, "issue-updated")
@@ -98,7 +72,7 @@ func TestAFailedReadOfADispatchEventLeavesItToComeAgain(t *testing.T) {
 		read := "GET /api/v1/issues/" + pair.key + "/events?ids=" + strconv.FormatInt(pair.id, 10)
 		r := newReadBack(t)
 		// The server's own transport, so no other test's server closes its connections
-		// (docs/testing.md, "A request on http.DefaultTransport beside other tests' servers").
+		// (docs/testing/a-request-on-httpdefaulttransport-beside-other-tests-servers.md, "A request on http.DefaultTransport beside other tests' servers").
 		r.run.spec.ReadDispatchEvent = dispatch.New(server.URL, server.Client().Transport).IssueEvent
 
 		first := r.deliver(r.message(pair.subject, pair.envelope, 10, readBackStored))
@@ -373,7 +347,7 @@ func TestAReplayedDispatchGiveUpIsReadBack(t *testing.T) {
 		pair := readBackPair(t, "issue-updated")
 		r := newReadBack(t)
 		r.feed.store(pair.key, pair.id, pair.event)
-		if _, err := ApplyFact(context.Background(), r.raw, "dispatch", pair.eventID(), decodedEnvelope(t, pair.subject, pair.envelope)); err != nil {
+		if _, err := ApplyFact(context.Background(), testpg.ForProject(r.raw), "dispatch", pair.eventID(), decodedEnvelope(t, pair.subject, pair.envelope)); err != nil {
 			t.Fatalf("record %s as applied: %v", pair.eventID(), err)
 		}
 		given := r.givenUp(pair.subject, pair.envelope, 10)

@@ -1,7 +1,5 @@
 package main
 
-//ci:reads packages/envoy/scripts/fixtures/github/recorded/** TestTheGitHubPayloadMatchesItsActionLabel reads and plants action fields in copies of the committed GitHub bodies
-
 import (
 	"bytes"
 	"os"

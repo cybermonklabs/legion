@@ -28,7 +28,7 @@ func roundReportServed(t *testing.T, body []byte) (carried map[string]int, views
 	return carried, views
 }
 
-// The route authenticates nobody, so it knows a plugin by the pod the request came from, and a
+// A credential shapes no answer, so it knows a plugin by the pod the request came from, and a
 // caller that states its own contract is placed by what it states. A caller below
 // shapedAnswersContract is served neither part this contract added: no `lowestPluginContract` on
 // the body, and no claim view carrying `updateState` or `wake`. That caller's plugin reads the

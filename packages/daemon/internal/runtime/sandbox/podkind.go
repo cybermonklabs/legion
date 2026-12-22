@@ -237,7 +237,7 @@ func (issuePod) claimToken(project, issue string, slot claim.Agent) (claim.Token
 
 // issueSlots adds to the slots of the pod l launches into (l.roles, the kind's roles) where that
 // pod is an issue's: a slot for each agent of its plan in force that gets one (agentSlots: each
-// agent whose first step's role names an App on the issue, a role that plan defines included),
+// agent whose own role names an App on the issue, a role that plan defines included),
 // then l's own claim's slot (below). A slot is never shared: each agent runs in the slot of its
 // own name, so no start ends another agent's process. The controller's pod keeps its one slot,
 // and reads no plan.
@@ -281,15 +281,11 @@ func (r *Runtime) issueSlots(ctx context.Context, l *launch) {
 	}
 }
 
-// agentSlots are the agents of the plan in force of issue that get a slot of an issue pod beyond
-// roles: each name that no role of roles has, in the order of names, whose first step's role
-// names an App on issue (namesApp over Store.PlanAgents). A role that plan defines names the App
-// of its type there, so its own (`coder`) and numbered (`coder-2`) agents get their slots. An agent whose first step's
-// role names no App — a role that neither Legion, the deployment nor the issue's plan defines —
-// gets no slot: no App is there to write into it before a claim of the agent runs
-// (gitHubBundles), and a build that asked for one would fail the whole launch. A plan whose agents
-// are all roles has none. A read of that plan that fails is the error, and no slot is judged on
-// it.
+// agentSlots are the plan agents beyond roles whose own role names an App on issue, in name order.
+// Store.PlanAgents supplies the stored claim's role or, before the claim exists, its first current
+// step's role. Plan-defined roles use the App of their type. A name already in roles keeps that
+// role's own slot and App. An undefined role gets no slot, because minting its credentials would
+// fail the whole build. A failed plan read is returned without judging any slot.
 func (r *Runtime) agentSlots(ctx context.Context, issue string, roles []claim.Role, agents map[claim.Agent]claim.Role) ([]claim.Agent, error) {
 	var slots []claim.Agent
 	byRole := make(map[claim.Role]bool)
@@ -693,15 +689,17 @@ func roleHomesVolumes() []corev1.Volume {
 // agentEnv tells each agent its tree, issue and workspace (the issue workspace, which every role
 // is told and starts in, internal/launcher's roleWorkspace), the issue key it stamps into its
 // commits where the project names its repository (LEGION_ISSUE_TRAILER, left out of an agent that
-// stamps none), and, to a reviewer the daemon gives a recorded head, that head and the pull
-// request's base tip (workspace.ReviewHeadEnv, workspace.ReviewBaseEnv); then where its gh reads
-// its credentials, and uv's directories on the issue's volume.
+// stamps none), and, to a review role (launch.reviewRole: the reviewer, or a role of type review
+// the deployment or the issue's plan defines) the daemon gives a recorded head, that head and the
+// pull request's base tip (workspace.ReviewHeadEnv, workspace.ReviewBaseEnv), by which its
+// role-init knows to prepare them (internal/launcher's roleWorkspace); then where its gh reads its
+// credentials, and uv's directories on the issue's volume.
 func (issuePod) agentEnv(l launch) []corev1.EnvVar {
 	var trailer, review []corev1.EnvVar
 	if l.spec.IssueTrailer != "" {
 		trailer = []corev1.EnvVar{{Name: "LEGION_ISSUE_TRAILER", Value: l.spec.IssueTrailer}}
 	}
-	if l.spec.Role == claim.RoleReviewer && l.spec.ReviewHead != "" {
+	if l.reviewRole() && l.spec.ReviewHead != "" {
 		review = []corev1.EnvVar{
 			{Name: workspace.ReviewHeadEnv, Value: l.spec.ReviewHead},
 			{Name: workspace.ReviewBaseEnv, Value: l.spec.ReviewBase},
@@ -904,7 +902,7 @@ func (k controllerPod) launcherContainer(r *Runtime, l launch, resolved []corev1
 		Command:         slices.Concat(command, []string{"--stop-grace", r.terminationGrace.String()}, r.sessionProxyFlags()),
 		Env:             resolved,
 		WorkingDir:      l.workspace,
-		VolumeMounts:    slices.Concat(mounts, providersMounts, agentSecretsMounts(r.agentSecrets, role), r.pod.VolumeMounts),
+		VolumeMounts:    slices.Concat(mounts, providersMounts, agentSecretsMounts(r.agentSecrets, role, r.exchangeIn()), r.pod.VolumeMounts),
 		Resources:       k.resources(r),
 		SecurityContext: restrictedContainer(),
 	}

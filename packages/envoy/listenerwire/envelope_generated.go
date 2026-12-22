@@ -18,6 +18,7 @@ type Envelope struct {
 	Source            string                `json:"source"`
 	SourceEventID     string                `json:"source_event_id"`
 	SourceSession     string                `json:"source_session,omitempty"`
+	SourceDedupeKey   string                `json:"source_dedupe_key,omitempty"`
 	Topic             string                `json:"topic"`
 	DedupeKey         string                `json:"dedupe_key"`
 	IssuedAt          int64                 `json:"issued_at"`
@@ -68,6 +69,9 @@ func (e Envelope) Validate() error {
 	}
 	if strings.TrimSpace(e.TraceID) == "" {
 		return fmt.Errorf("trace_id is required")
+	}
+	if e.SourceDedupeKey != "" && strings.TrimSpace(e.SourceDedupeKey) == "" {
+		return fmt.Errorf("source_dedupe_key must not be empty")
 	}
 	if e.Role != "" && strings.TrimSpace(e.Role) == "" {
 		return fmt.Errorf("role must not be empty")
@@ -148,6 +152,9 @@ func DecodeEnvelope(body []byte) (Envelope, error) {
 		if err := json.Unmarshal(raw, &format); err != nil {
 			return Envelope{}, err
 		}
+		// format has its own rule, EnvelopeFormat's, which takes any JSON spelling of a whole number
+		// such as 1.0; the shape judges the remaining fields, whose integers are decimal.
+		delete(fields, "format")
 	}
 	if format > 1 {
 		return Envelope{}, &UnsupportedEnvelopeFormatError{Format: float64(format)}
@@ -187,6 +194,8 @@ var envelopeWireShape = envelopeShape{kind: "object",
 		"source_event_id": {kind: "string",
 			minLength: 1},
 		"source_session": {kind: "string"},
+		"source_dedupe_key": {kind: "string",
+			minLength: 1},
 		"topic": {kind: "string",
 			minLength: 1},
 		"dedupe_key": {kind: "string",
@@ -259,10 +268,6 @@ func (s envelopeShape) holds(raw json.RawMessage) bool {
 		}
 		return true
 	case "integer":
-		if s.minimum > 0 {
-			var value EnvelopeFormat
-			return json.Unmarshal(raw, &value) == nil
-		}
 		_, err := strconv.ParseInt(string(raw), 10, 64)
 		return err == nil
 	case "array":

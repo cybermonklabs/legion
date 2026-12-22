@@ -1,4 +1,10 @@
+<<<<<<< a91fd6e5a7acee5d22580fa28f24e6e1b84ef092
 import { afterAll, expect, test } from "bun:test";
+||||||| 2c843cd0ac79b744dff6d68f94af34223fb7e93f
+import { afterAll, beforeAll, expect, test } from "bun:test";
+=======
+import { afterAll, afterEach, beforeAll, expect, test } from "bun:test";
+>>>>>>> 46ca9037265a3fb1cbaba03c7eb8cc18a52c332f
 import { randomUUID } from "node:crypto";
 import { realpathSync } from "node:fs";
 import { readFile } from "node:fs/promises";
@@ -19,11 +25,21 @@ import {
   writeStandinProfile,
 } from "@legion/pi-shared/test/omp-harness";
 import { shellQuote } from "@legion/pi-shared/test/test-paths";
+import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
+<<<<<<< a91fd6e5a7acee5d22580fa28f24e6e1b84ef092
 import { settled, span, until as waitUntil } from "@legion/test-fixtures/wait";
 import { errors, headers, type NatsConnection } from "@nats-io/nats-core";
 import { connect } from "@nats-io/transport-node";
+||||||| 2c843cd0ac79b744dff6d68f94af34223fb7e93f
+import { settled, span, until as waitUntil } from "@legion/test-fixtures/wait";
+import { connect, ErrorCode, headers, type NatsConnection, NatsError, StringCodec } from "nats";
+=======
+import { settled, span, timeLeft, until as waitUntil } from "@legion/test-fixtures/wait";
+import { connect, ErrorCode, headers, type NatsConnection, NatsError, StringCodec } from "nats";
+>>>>>>> 46ca9037265a3fb1cbaba03c7eb8cc18a52c332f
 import { z } from "zod";
+import { DISPATCH_FIRST_ENTRY } from "../src/transcript-messages";
 import { SHELL_RECORD_FILE, type ShellCommandRecord } from "../src/typed-shell";
 import { NO_WINDOW_MODEL } from "../test/no-window-provider";
 
@@ -38,8 +54,24 @@ import { NO_WINDOW_MODEL } from "../test/no-window-provider";
 // Dispatch relay reads them, and the reply over the stand-in Dispatch. What reached the model is
 // read off the requests the binary sends the stand-in gateway, each held until the test answers it.
 // LEGION_TEST_OMP names the binary, as in card-delivery-omp.test.ts, and LEGION_TEST_NATS_URL the
+<<<<<<< a91fd6e5a7acee5d22580fa28f24e6e1b84ef092
 // NATS server. A run without both skips, except on GitHub Actions, where the pi-envoy job
 // supplies both.
+||||||| 2c843cd0ac79b744dff6d68f94af34223fb7e93f
+// NATS server. A run without both skips, except on GitHub Actions, where the pi-envoy job
+// supplies both.
+// This file needs a `bun test` process of its own (in packages/pi-envoy,
+// `bun test extensions/session-surface-omp.test.ts`): envoy.test.ts's `mock.module("nats", …)`
+// replaces `nats` for the whole process, and a file loaded after it gets the mock's `connect`,
+// which the check below turns into one clear failure.
+=======
+// NATS server. A run without both skips, except on GitHub Actions, where the target declares both,
+// the omp tool and its own NATS service.
+// This file needs a `bun test` process of its own (in packages/pi-envoy,
+// `bun test extensions/session-surface-omp.test.ts`): envoy.test.ts's `mock.module("nats", …)`
+// replaces `nats` for the whole process, and a file loaded after it gets the mock's `connect`,
+// which the check below turns into one clear failure.
+>>>>>>> 46ca9037265a3fb1cbaba03c7eb8cc18a52c332f
 const omp = process.env.LEGION_TEST_OMP;
 const natsUrl = process.env.LEGION_TEST_NATS_URL;
 const onActions = process.env.GITHUB_ACTIONS === "true";
@@ -58,9 +90,16 @@ function setup(): { readonly binary: string; readonly nats: string } {
  *  check names (`ENVOY_CONTEXT_FRAME_INTERVAL_MS`). */
 const CONTEXT_INTERVAL_MS = 2_000;
 
-/** How long a `!command` runs in the shell session before it is stopped
+/** How long a `!command` runs before it is stopped in the session of a row about that limit
  *  (`ENVOY_SHELL_COMMAND_LIMIT_MS`), the limit the check names. */
 const SHELL_LIMIT_MS = 2_000;
+
+/** The command's one guard: the `--timeout 266000` each test command of package.json sets. */
+const COMMAND_GUARD_MS = 266_000;
+
+/** The limit a session stops a `!command` at when nothing sets `ENVOY_SHELL_COMMAND_LIMIT_MS`:
+ *  two minutes (`SHELL_COMMAND_LIMIT_MS` in extensions/envoy.ts). */
+const DEFAULT_SHELL_LIMIT_MS = 120_000;
 
 /** The sessions these cases share are torn down once, at the end: each boot costs the real
  *  binary's startup, and every case of a session leaves it settled for the next one. */
@@ -68,6 +107,30 @@ const cleanup: Cleanup = [];
 afterAll(async () => {
   for (const step of cleanup.splice(0).reverse()) await step();
 });
+
+/** Runs every step of `steps`, the last registered first, whichever step failed before it, and
+ *  throws the failures once every step has run: one as it is, several together. A step that fails
+ *  must not leave running the Oh My Pi a later step stops. */
+async function runSteps(steps: Cleanup): Promise<void> {
+  const failures: unknown[] = [];
+  for (const step of steps.splice(0).reverse()) {
+    try {
+      await step();
+    } catch (error) {
+      failures.push(error);
+    }
+  }
+  if (failures.length === 1) throw failures[0];
+  if (failures.length > 1) {
+    throw new AggregateError(failures, `${failures.length} cleanup steps failed`);
+  }
+}
+
+/** A session of one case's own is torn down as that case ends (`startSession`'s `teardown`): each
+ *  is a whole Oh My Pi, 630 to 800 MiB resident in an issue pod, and the cases that start one of
+ *  their own would otherwise hold every one of them to the file's end. */
+const caseCleanup: Cleanup = [];
+afterEach(() => runSteps(caseCleanup));
 
 function text(reply: string): Block {
   return { type: "text", text: reply };
@@ -195,9 +258,10 @@ async function until<T>(
  * handed the two directories before the binary starts, for a case whose point is a file the
  * binary must read at its launch. `noWindowModel` loads test/no-window-provider.ts beside
  * envoy.ts and enables its provider, so `set_model` can switch the session to `NO_WINDOW_MODEL`,
- * whose context window is zero. Resolves once the session has registered its id with the
- * listener, the test holds a NATS connection, and this test's subscription to the session's
- * stream is live.
+ * whose context window is zero. `teardown` is the list the session's teardown goes on: the file's
+ * shared one, unless a case tears its own session down as it ends (`caseCleanup`). Resolves once
+ * the session has registered its id with the listener, the test holds a NATS connection, and this
+ * test's subscription to the session's stream is live.
  */
 async function startSession(
   options: {
@@ -208,14 +272,15 @@ async function startSession(
       readonly home: string;
       readonly workspace: string;
     }) => Promise<void>;
+    readonly teardown?: Cleanup;
   } = {}
 ): Promise<SurfaceSession> {
-  const { config = [], env = {}, noWindowModel = false, prepare } = options;
+  const { config = [], env = {}, noWindowModel = false, prepare, teardown = cleanup } = options;
   const { binary, nats } = setup();
   const { home, workspace, sessions, root } = await ompRoot(
     binary,
     "session-surface-omp-",
-    cleanup
+    teardown
   );
   const shellRecordFile = path.join(root, "shell-record.jsonl");
   await prepare?.({ home, workspace });
@@ -223,7 +288,7 @@ async function startSession(
   const turns: Turn[] = [];
   /** The body and mode each published message id carries, which the accept answers with. */
   const stored = new Map<string, { readonly body: string; readonly mode: "aside" | "steer" }>();
-  const { requests, base } = serveStandin(cleanup, async (url, body) => {
+  const { requests, base } = serveStandin(teardown, async (url, body) => {
     if (url.pathname === "/anthropic/v1/messages") {
       const index = turns.length;
       const answer = Promise.withResolvers<string>();
@@ -277,7 +342,7 @@ async function startSession(
   });
   // A request still held at the end (an aborted one, a command's own turn) is answered, so the
   // server stops at once.
-  cleanup.push(async () => {
+  teardown.push(async () => {
     for (const turn of turns) turn.reply([text("Case over.")]);
   });
   await writeStandinProfile(home, base, config, {
@@ -318,7 +383,7 @@ async function startSession(
           }
         },
       },
-      cleanup
+      teardown
     );
     life.closed.catch((error: unknown) => {
       if (rpc === life) closed.error = error;
@@ -337,7 +402,7 @@ async function startSession(
     closed
   );
   const connection: NatsConnection = await connect({ servers: nats });
-  cleanup.push(() => connection.close());
+  teardown.push(() => connection.close());
   // No stream another suite left on this server may answer the frames
   // (`deleteRelayCapturingStreams`).
   await deleteRelayCapturingStreams(connection);
@@ -495,7 +560,7 @@ async function startSession(
       const ping = setInterval(() => {
         connection.publish(control, JSON.stringify({ type: "watch", v: 1 }));
       }, 5_000);
-      cleanup.push(async () => clearInterval(ping));
+      teardown.push(async () => clearInterval(ping));
     },
     async replay() {
       const answer = await until(
@@ -752,8 +817,8 @@ async function settledReading(session: SurfaceSession): Promise<Reading | undefi
 // before it; the numbers rise by at least one and by no more than the whole intervals between two
 // frames on the session's clock, so no two frames share an interval and no number is missing that
 // the clock does not account for; a reading taken inside the interval the frame before it opened
-// goes out under the number after that frame's; the turn's frame comes before the turn's first
-// message; and the figure after the reply comes after the reply's own message and carries what the
+// goes out under the number after that frame's; the turn's frame comes before the person's
+// prompt; and the figure after the reply comes after the reply's own message and carries what the
 // reply added. The row reads no clock of its own. envoy.test.ts's "the session's context frame"
 // rows hold the interval with a host stand-in.
 test.skipIf(skip)(
@@ -824,14 +889,15 @@ test.skipIf(skip)(
         )
         .map(({ frame }) => frame.interval)
     ).toEqual([]);
-    // In the order the session numbered them: the turn's frame went out when the turn started,
-    // ahead of the person's message the host ends after that, and the figure after the reply
-    // after the reply's own message.
+    // The request's context hook can publish supplemental journal rows before `turn_start`.
+    // The turn's own frame still precedes its first ordinary message, the person's prompt.
     const first = turnFrames[0] as Reading;
-    const firstMessage = messageFrames(session.frames.slice(from)).sort(
-      (one, other) => one.seq - other.seq
-    )[0];
-    if (firstMessage === undefined) throw new Error("the turn published no message frame");
+    const firstMessage = messageFrames(session.frames.slice(from))
+      .filter(({ message }) => typeof message.id === "string" && !message.id.startsWith("e:"))
+      .sort((one, other) => one.seq - other.seq)[0];
+    if (firstMessage === undefined) throw new Error("the turn published no ordinary message");
+    expect(firstMessage.message.role).toBe("user");
+    expect(frameText(firstMessage.message)).toBe("What is the first case?");
     expect(first.seq).toBeLessThan(firstMessage.seq);
     expect(after.seq).toBeGreaterThan(reply.seq);
     expect(first.contextWindow).toBe(200_000);
@@ -973,10 +1039,38 @@ test.skipIf(skip)(
       return published.length > 0 ? published[0] : undefined;
     });
     await session.settled();
+    const recorded = (await session.entries())
+      .filter(Boolean)
+      .map((line) => JSON.parse(line) as Record<string, unknown>)
+      .findLast((entry) => entry.type === "compaction");
+    expect(recorded?.summary).toContain("The conversation so far.");
 
-    // Nothing of the conversation drove it: no message was written after the compaction's summary
-    // call, no turn of the conversation ran, and the frame carries figures of its own.
-    expect(messageFrames(session.frames.slice(from))).toEqual([]);
+    // Only the summary enters the stream: no new conversation turn ran or repeated an old reply.
+    expect(
+      session.frames
+        .slice(from)
+        .map(({ frame }) => frame)
+        .filter(
+          ({ kind }) =>
+            kind === "message" || kind === "tool-result" || kind === "conversation-cleared"
+        )
+        .map(({ kind, message }) => {
+          if (kind !== "message") return { kind };
+          const { id, parts, role, streaming } = message as Record<string, unknown>;
+          return { kind, id, parts, role, streaming };
+        })
+    ).toEqual([
+      {
+        kind: "message",
+        id: `e:omp:${recorded?.id}`,
+        parts: [
+          { text: "Oh My Pi compaction summary:", type: "text" },
+          { text: recorded?.summary, type: "text" },
+        ],
+        role: "user",
+        streaming: false,
+      },
+    ]);
     expect(
       session.turns.slice(summary.index + 1).filter((call) => !isSummarization(call.request))
     ).toEqual([]);
@@ -1053,13 +1147,18 @@ test.skipIf(skip)(
   }
 );
 
-/** The shell session, booted once: the `ENVOY_SHELL_COMMAND_LIMIT_MS` the check names, and a
- *  viewer attached, since a `!command`'s own frame is the live view's copy of it. */
+/** The shell session, booted once, with a viewer attached, since a `!command`'s own frame is the
+ *  live view's copy of it. Its `!command` limit is the command's one guard: a command starts
+ *  inside its row, so counted from that start the limit runs past the row's deadline and Bun's
+ *  guard, and the session stops no command while a row waits on it. A machine that starts the
+ *  shell late answers the command late rather than stopped, and a row that runs long fails at the
+ *  wait it ran out on. The plugin reads one limit for all of a session's commands as it loads, so
+ *  the row about the limit runs its command in a session of its own. */
 let shellSessionPromise: Promise<SurfaceSession> | undefined;
 async function shellSession(): Promise<SurfaceSession> {
   shellSessionPromise ??= (async () => {
     const session = await startSession({
-      env: { ENVOY_SHELL_COMMAND_LIMIT_MS: String(SHELL_LIMIT_MS) },
+      env: { ENVOY_SHELL_COMMAND_LIMIT_MS: String(COMMAND_GUARD_MS) },
     });
     await session.arm();
     return session;
@@ -1208,19 +1307,31 @@ test.skipIf(skip)(
 // That environment is the host's own for a child shell, not the binary's whole process
 // environment. The host drops the git location variables from it, because forwarding `GIT_DIR`
 // makes a `git` the command runs ignore its `cwd` and write to the worktree or index that names,
-// and it drops the values the launch directory's `.env` files loaded. This session is launched
-// under a `GIT_DIR` and over a workspace holding an `.env`, and neither value reaches the
+// and it drops the values the launch directory's `.env` files loaded. The first session is
+// launched under a `GIT_DIR` and over a workspace holding an `.env`, and neither value reaches the
 // command. That the binary did load that `.env` is read off the other name in it: the command
-// limit this session stops a command at, where the default is two minutes.
+// limit, which the session's own record says it armed the command with, where the default is two
+// minutes. That limit is the time the row has left as the session starts (one millisecond more
+// where the two are equal), so a machine that starts the shell late answers the command late
+// rather than stopped. The second session's `.env` holds the 2 s limit the check names alone, and
+// the session stops a `!sleep 600` at it, which its stop message names: a limit a `.env` sets
+// holds for a command that does not end. One limit holds for every command of a session, so the
+// two commands run in two sessions.
 test.skipIf(skip)(
   "a Send reading `GIT_DIR` and a launch `.env` value answers with neither set",
   async () => {
+    let limitMs = 0;
+    const firstCleanup: Cleanup = [];
+    caseCleanup.push(() => runSteps(firstCleanup));
     const session = await startSession({
       env: { GIT_DIR: "/elsewhere/.git" },
+      teardown: firstCleanup,
       prepare: async ({ workspace }) => {
+        const left = Math.ceil(timeLeft());
+        limitMs = left === DEFAULT_SHELL_LIMIT_MS ? left + 1 : left;
         await Bun.write(
           path.join(workspace, ".env"),
-          `LEGION_SURFACE_DOTENV=from the launch directory\nENVOY_SHELL_COMMAND_LIMIT_MS=${SHELL_LIMIT_MS}\n`
+          `LEGION_SURFACE_DOTENV=from the launch directory\nENVOY_SHELL_COMMAND_LIMIT_MS=${limitMs}\n`
         );
       },
     });
@@ -1229,8 +1340,21 @@ test.skipIf(skip)(
     expect(await session.reply(sent, "the reply to the command reading the two")).toBe(
       `${command}\n\n\`\`\`\nunset|unset\n\`\`\``
     );
-    const slept = await session.send("!sleep 600");
-    expect(await session.reply(slept, "the reply to `!sleep 600` under the `.env` limit")).toBe(
+    // The session's one command, armed with the `.env`'s limit, and ended by its own end.
+    expect(await session.shellRecord()).toEqual([{ index: 0, armedMs: limitMs, endedBy: "exit" }]);
+    await runSteps(firstCleanup);
+
+    const limited = await startSession({
+      teardown: caseCleanup,
+      prepare: async ({ workspace }) => {
+        await Bun.write(
+          path.join(workspace, ".env"),
+          `ENVOY_SHELL_COMMAND_LIMIT_MS=${SHELL_LIMIT_MS}\n`
+        );
+      },
+    });
+    const slept = await limited.send("!sleep 600");
+    expect(await limited.reply(slept, "the reply to `!sleep 600` under the `.env` limit")).toBe(
       `!sleep 600\n\nThe command printed nothing.\n\nThe command was stopped after ${SHELL_LIMIT_MS} ms.`
     );
   }
@@ -1239,11 +1363,15 @@ test.skipIf(skip)(
 // No login shell: a login shell reads the profile of the HOME it runs with, and this session's
 // HOME holds one that prints a banner and runs a `cd` of its own, under each of the three names
 // the shells this machine resolves read. The command answers with the session's own directory
-// and with nothing but its own output, which is what R4 asks of it.
+// and with nothing but its own output, which is what R4 asks of it. The session's limit on a
+// `!command` is the time the row has left as it starts, so counted from the command's own later
+// start it runs past the row's deadline: a machine that starts the shell late answers the
+// command late rather than stopped, and a row that runs long fails at the wait it ran out on.
 test.skipIf(skip)(
   "a Send of `!pwd -P` answers the session's directory, though its HOME holds a profile",
   async () => {
     const session = await startSession({
+      env: { ENVOY_SHELL_COMMAND_LIMIT_MS: String(Math.ceil(timeLeft())) },
       prepare: async ({ home }) => {
         const profile = `printf 'a banner\\n'\ncd ${shellQuote(home)}\n`;
         for (const name of [".profile", ".bash_profile", ".zprofile"]) {
@@ -1315,7 +1443,9 @@ test.skipIf(skip)(
 );
 
 // A command that would run for ten minutes is stopped at the session's limit, and the answer says
-// so rather than leaving the person waiting. That the command ran to the limit rather than being
+// so rather than leaving the person waiting. One limit holds for every command of a session, and
+// the shell session's is the command's guard, so this row's command runs in a session of its own
+// whose limit is the 2 s the check names. That the command ran to the limit rather than being
 // cut short is the session's own record of it (`SHELL_RECORD_FILE`, src/typed-shell.ts), written
 // as the command ends and so before the reply is posted: the delay the session armed the limit
 // for, and that the limit's timer, not a stop or the command's own end, is what ended it (the
@@ -1324,7 +1454,10 @@ test.skipIf(skip)(
 // all, inside the deadline every wait in this file shares. src/typed-shell.test.ts holds the
 // limit's timer on a fake clock.
 test.skipIf(skip)("a Send of `!sleep 600` is stopped at the limit and says when", async () => {
-  const session = await shellSession();
+  const session = await startSession({
+    env: { ENVOY_SHELL_COMMAND_LIMIT_MS: String(SHELL_LIMIT_MS) },
+    teardown: caseCleanup,
+  });
   const recorded = (await session.shellRecord()).length;
   const sent = await session.send("!sleep 600");
   const reply = await session.reply(sent, "the reply to `!sleep 600`");
@@ -1340,15 +1473,20 @@ test.skipIf(skip)("a Send of `!sleep 600` is stopped at the limit and says when"
 
 // One command runs for a session at a time: a second is answered naming the first rather than
 // queued behind it. The first runs until the case releases it, on a session whose limit is the
-// default two minutes, so it is still running when the second is taken however long that takes.
-// On the shell session's 2 s limit the first `!sleep 600` could end before the second was taken,
-// and the second then ran; the limit's own answer is the row above's. The case releases the
-// first in a `finally`, and its loop also ends once the workspace is gone with the `holding` it
-// wrote, so a case that fails leaves no shell spinning after the binary is stopped.
+// time the row has left as the session starts, so it is still running when the second is taken
+// however long that takes: from the first command's own start that limit runs past the row's
+// deadline, so the session never stops it while the row waits, and a row that runs long fails at
+// the wait it ran out on. On the 2 s limit of the row above, the first command could end before
+// the second was taken, and the second then ran; the limit's own answer is that row's. The case
+// releases the first in a `finally`, and its loop also ends once the workspace is gone with the
+// `holding` it wrote, so a case that fails leaves no shell spinning after the binary is stopped.
 test.skipIf(skip)(
   "a second `!` sent while one runs is answered naming the command still running",
   async () => {
-    const session = await startSession();
+    const session = await startSession({
+      env: { ENVOY_SHELL_COMMAND_LIMIT_MS: String(Math.ceil(timeLeft())) },
+      teardown: caseCleanup,
+    });
     const released = path.join(session.workspace, "released");
     const command =
       "!: > holding; while [ ! -f released ] && [ -f holding ]; do sleep 0.05; done; printf released";
@@ -1447,12 +1585,18 @@ test.skipIf(skip)("a broadcast runs no command", async () => {
 
 // A `!command` runs on its own promise, never inside the queued delivery task (D11): a command
 // that runs for minutes must not hold the session's other Dispatch messages behind it. This
-// session's limit is the default two minutes, and the command ends when the case says so, so the
-// second message is answered with the first command demonstrably still running. The case
-// releases it in a `finally`, and its loop also ends once the workspace is gone with the
-// `holding` it wrote, so a case that fails leaves no shell spinning after the binary is stopped.
+// session's limit on a `!command` is the time the row has left as the session starts, so from the
+// command's own start it runs past the row's deadline: the session never stops the command while
+// the row waits on it, and a row that runs long fails at the wait it ran out on. The command ends
+// when the case says so, so the second message is answered with the first command demonstrably
+// still running. The case releases it in a `finally`, and its loop also ends once the workspace
+// is gone with the `holding` it wrote, so a case that fails leaves no shell spinning after the
+// binary is stopped.
 test.skipIf(skip)("a `!sleep` holds none of the session's other Dispatch messages", async () => {
-  const session = await startSession();
+  const session = await startSession({
+    env: { ENVOY_SHELL_COMMAND_LIMIT_MS: String(Math.ceil(timeLeft())) },
+    teardown: caseCleanup,
+  });
   const release = path.join(session.workspace, "release");
   try {
     const waiting = await session.send(
@@ -1489,6 +1633,7 @@ test.skipIf(skip)("a `!sleep` holds none of the session's other Dispatch message
 test.skipIf(skip)(
   "the brief a role message brings is in the live view's replay, saying who sent it, before the reply it started",
   async () => {
+    useRowGuard(120_000);
     const session = await startSession();
     await session.arm();
     const brief = [
@@ -1533,19 +1678,19 @@ test.skipIf(skip)(
     expect(frameText(messages[card] ?? {})).toBe(`Envoy message from envoy:\n\n${brief}`);
     const reply = messages.findIndex((message) => frameText(message) === "ready");
     expect(reply).toBeGreaterThan(card);
-  },
-  120_000
+  }
 );
 
 // A pod's restart ends the session's omp and starts another on the same session with
 // `--continue`, which resumes it from its transcript: the terminal shows every earlier turn, and
 // the live view replayed none of them (dispatch://INFRA-5990, R1). The replay after the restart
-// holds the message frames the replay before it held, each the same but for the number its own
-// process gave it: a prompt and its reply, a person's Send, still tagged with its Dispatch message
-// so the page shows it once, and an Envoy card with the reply it started.
+// holds the same message frames in the same order, apart from process-local ordering numbers:
+// the Dispatch instructions marker, a prompt and its reply, a person's Send still tagged with
+// its Dispatch message so the page shows it once, and an Envoy card with the reply it started.
 test.skipIf(skip)(
   "after omp restarts on the session it resumes, the live view's replay holds the turns it held before",
   async () => {
+    useRowGuard(120_000);
     const session = await startSession();
     await session.arm();
     await session.command({ type: "prompt", message: "What is the first question?" });
@@ -1579,7 +1724,24 @@ test.skipIf(skip)(
     const conversationOf = async () =>
       (await session.replay()).frames
         .filter((frame) => frame.kind === "message")
-        .map(({ seq: _seq, ...frame }) => frame as { readonly message: Record<string, unknown> });
+        .map(({ seq: _seq, message, ...frame }) => {
+          const { order: _order, ...visible } = message as Record<string, unknown>;
+          return { ...frame, message: visible };
+        });
+    const markerSchema = z.object({
+      id: z.string().min(1),
+      timestamp: z.string(),
+      data: z.object({ content: z.string().min(1) }),
+      content: z.undefined().optional(),
+    });
+    const instructionEntries = async () =>
+      (await session.entries())
+        .filter(Boolean)
+        .map((line) => JSON.parse(line) as Record<string, unknown>)
+        .filter((entry) => entry.type === "custom" && entry.customType === DISPATCH_FIRST_ENTRY)
+        .map((entry) => markerSchema.parse(entry));
+    const isInstructionsRow = ({ message }: { readonly message: Record<string, unknown> }) =>
+      message.id === "e:omp:dispatch-first";
     const before = await conversationOf();
     const said = before.map((frame) => frameText(frame.message));
     expect(said).toEqual(
@@ -1596,14 +1758,39 @@ test.skipIf(skip)(
       (frame) => frameText(frame.message) === "What is the second question?"
     );
     expect(send?.message.dispatchMessageId).toBe(sent.messageID);
+    const markers = await instructionEntries();
+    expect(markers).toHaveLength(1);
+    expect(markers[0]?.data.content).toContain("<dispatch-first-skill>");
+    const instructions = before.filter(isInstructionsRow);
+    expect(instructions).toMatchObject([
+      {
+        kind: "message",
+        message: {
+          at: Date.parse(markers[0]?.timestamp ?? ""),
+          id: "e:omp:dispatch-first",
+          parts: [
+            { text: "Envoy Dispatch instructions:", type: "text" },
+            { text: markers[0]?.data.content, type: "text" },
+          ],
+          role: "user",
+          streaming: false,
+        },
+      },
+    ]);
 
     await session.restart();
     await session.arm();
     const after = await conversationOf();
     // A card the new process shows as it starts comes after every turn before it.
     expect(after.slice(0, before.length)).toEqual(before);
-  },
-  120_000
+    expect(after.filter(isInstructionsRow)).toEqual(instructions);
+    expect(await instructionEntries()).toEqual(markers);
+    await session.command({ type: "prompt", message: "What is the question after restart?" });
+    (await session.nextTurn("the prompt after restart")).reply([text("The answer after restart.")]);
+    await session.settled();
+    expect((await conversationOf()).filter(isInstructionsRow)).toEqual(instructions);
+    expect(await instructionEntries()).toEqual(markers);
+  }
 );
 
 // A take-up of a session this process is already serving — a `/new` and a `/resume` back onto it
@@ -1618,6 +1805,7 @@ test.skipIf(skip)(
 test.skipIf(skip)(
   "after omp moves off the session and back onto it, the replay holds each turn once, the newest last",
   async () => {
+    useRowGuard(120_000);
     const session = await startSession();
     await session.arm();
     await session.command({ type: "prompt", message: "What is the first question?" });
@@ -1653,6 +1841,5 @@ test.skipIf(skip)(
     // A card the take-up shows comes after every frame the view held before it: nothing the ring
     // held was dropped, replaced or said twice.
     expect(after.slice(0, before.length)).toEqual(before);
-  },
-  120_000
+  }
 );

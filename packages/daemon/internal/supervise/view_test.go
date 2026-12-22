@@ -17,6 +17,7 @@ import (
 // with no process yet — and once the decision ends, as the decision left it. A reader of every
 // claim reads it, so one claim's relaunch never holds the others' answer (LEGION-650).
 func TestViewAnswersWhileARelaunchWaitsInTheRuntime(t *testing.T) {
+	t.Parallel()
 	h := newBareHarness(t)
 	gated := &gatedResume{Runtime: h.rt, entered: make(chan struct{}, 1), release: make(chan struct{})}
 	h.deps.Runtime = gated
@@ -67,6 +68,7 @@ func TestViewAnswersWhileARelaunchWaitsInTheRuntime(t *testing.T) {
 // The control (the pull request records the run): HoldsItsSession under the machine's lock, as
 // round 14 first wrote it; the read waits for the relaunch, and the test fails.
 func TestHoldsItsSessionAnswersWhileARelaunchWaitsInTheRuntime(t *testing.T) {
+	t.Parallel()
 	h := newBareHarness(t)
 	gated := &gatedResume{Runtime: h.rt, entered: make(chan struct{}, 1), release: make(chan struct{})}
 	h.deps.Runtime = gated
@@ -116,6 +118,7 @@ func TestHoldsItsSessionAnswersWhileARelaunchWaitsInTheRuntime(t *testing.T) {
 // View does not say it is stopping: notice routing reads Stopping, and a sub-architect being
 // relaunched would otherwise lose its notices to the architect above it (LEGION-650).
 func TestViewSaysAProcessIsStoppingOnlyWhenItsClaimDoesNotRunAgain(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name     string
 		reach    ClaimState
@@ -172,6 +175,7 @@ func TestViewSaysAProcessIsStoppingOnlyWhenItsClaimDoesNotRunAgain(t *testing.T)
 // taken out: the claim then reads ready, as the delivery's decision left it, while the store holds
 // it working.
 func TestATurnsStartIsPublishedAsItIsWrittenWithTheTaskItCarries(t *testing.T) {
+	t.Parallel()
 	h := newBareHarness(t)
 	// reached says which came first: the step record's write, held, or the decision's return.
 	reached := make(chan string, 2)
@@ -251,6 +255,7 @@ func (s *stepHeldStore) PutClaimStep(ctx context.Context, token claim.Token, ste
 // control is the publish put back before the stored call: each field then reads as the claim held
 // it.
 func TestTheJointWriteOfAClaimAndItsTaskPublishesTheClaimTheStoreTakes(t *testing.T) {
+	t.Parallel()
 	h := newBareHarness(t)
 	if err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
 		t.Fatal(err)

@@ -28,6 +28,8 @@ var contractQueries = []string{
 	"head_sha=" + strings.Repeat("a", 40) + "&head_sha=" + strings.Repeat("b", 40),
 	"head_sha=" + strings.Repeat("a", 40) + "&branch=main",
 	"head_sha=" + strings.Repeat("a", 39),
+	"head_sha=" + strings.Repeat("a", 64),
+	"head_sha=" + strings.Repeat("a", 63),
 	"",
 }
 
@@ -113,7 +115,7 @@ func renderContract() []byte {
 		WorkflowRunsQuery:  workflowRunsQuery.String(),
 		WorkflowRunsCommit: workflowRunsCommit,
 		WorkflowRunsChecks: verdicts(runsGroup, contractQueries),
-		ErrorCodes:         []string{codeMethodNotAllowed, codePathRefused, codeTokenUnavailable, codeUpstream, codeRateLimited},
+		ErrorCodes:         []string{codeMethodNotAllowed, codePathRefused, codeAppNotInstalled, codeTokenUnavailable, codeUpstream, codeRateLimited},
 		CheckRuns:          fieldsOf(reflect.TypeFor[checkRuns]()),
 		WorkflowRuns:       fieldsOf(reflect.TypeFor[workflowRuns]()),
 	}

@@ -8,12 +8,14 @@ import (
 
 // TestTheBackfillReadsTheTrailersOfAStoredRowThatHasNone: a delivery row stored before
 // 20261128154633 added the trailer keys, or by the release before this one while both run, holds
-// null in both trailer columns, which the batch reads as no trailer, while its four other inputs
-// are stored. A backfill that took only a row whose inputs are all unread passed it over for good,
-// so the row stayed credited to the issue its body only mentions, while its head row, read again
-// under rule 10, was credited to the issue its trailer names: two rows of one pull request
-// disagreeing for good. The backfill reads such a row from GitHub once more and stores its trailer
-// keys, and the batch then credits it as the head row is credited.
+// null in both trailer columns, which the batch would read as no trailer, while its four other
+// inputs are stored. A backfill that took only a row whose inputs are all unread passed it over
+// for good, so the row stayed credited to the issue its body only mentions, while its head row,
+// read again under rule 10, was credited to the issue its trailer names: two rows of one pull
+// request disagreeing for good. The backfill reads such a row from GitHub once more and stores its
+// trailer keys, and the batch then credits it as the head row is credited. Until that read the
+// batch leaves the row as it is stored: each move it makes appends an event, and a move by the
+// mentions alone would be one the read then takes back.
 func TestTheBackfillReadsTheTrailersOfAStoredRowThatHasNone(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -25,11 +27,11 @@ func TestTheBackfillReadsTheTrailersOfAStoredRowThatHasNone(t *testing.T) {
 	}
 	storeFirstSourceDelivery(t, ctx, pool, number, pull, nil)
 	eraseFirstSourceTrailerKeys(t, ctx, pool, number)
-	if _, err := NewAttributor().AttributePullRequests(ctx, pool, AttributionResolveBatch); err != nil {
+	if _, err := NewAttributor().AttributePullRequests(ctx, pool, nil, AttributionResolveBatch); err != nil {
 		t.Fatalf("attribute the stored rows: %v", err)
 	}
-	if got := storedIssueKey(t, ctx, pool, "acme/gadgets", number); got != issues.bystander {
-		t.Fatalf("#%d with no trailer keys is credited to %q, want %s, the issue its body mentions first", number, got, issues.bystander)
+	if got := storedIssueKey(t, ctx, pool, "acme/gadgets", number); got != "none" {
+		t.Fatalf("#%d with no trailer keys is credited to %q, want none, as it was stored, until its read", number, got)
 	}
 
 	fake := newFakeGitHub(t)
@@ -38,7 +40,7 @@ func TestTheBackfillReadsTheTrailersOfAStoredRowThatHasNone(t *testing.T) {
 	if err := reconcile.reconcileAttributionInputs(ctx); err != nil {
 		t.Fatalf("read the unread attribution inputs: %v", err)
 	}
-	if _, err := NewAttributor().AttributePullRequests(ctx, pool, AttributionResolveBatch); err != nil {
+	if _, err := NewAttributor().AttributePullRequests(ctx, pool, nil, AttributionResolveBatch); err != nil {
 		t.Fatalf("attribute the stored rows again: %v", err)
 	}
 	var trailers []string

@@ -1,9 +1,19 @@
+<<<<<<< a91fd6e5a7acee5d22580fa28f24e6e1b84ef092
 import { afterEach, describe, expect, test } from "bun:test";
 import { settled, until } from "@legion/test-fixtures/wait";
 import { type NatsConnection, nkeys } from "@nats-io/nats-core";
 import { connect } from "@nats-io/transport-node";
 import { natsConnectionOptions } from "../nats-connection";
 import { type FakeNatsBehaviour, type FakeNatsServer, startFakeNats } from "./fake-nats-server";
+||||||| 2c843cd0ac79b744dff6d68f94af34223fb7e93f
+import { describe, expect, test } from "bun:test";
+import { nkeys } from "nats";
+import { natsConnectionOptions } from "../nats-connection";
+=======
+import { describe, expect, test } from "bun:test";
+import { nkeys } from "nats";
+import { natsConnectionOptions, natsDialedAddress } from "../nats-connection";
+>>>>>>> 46ca9037265a3fb1cbaba03c7eb8cc18a52c332f
 
 // R12 of the auth service's spec (unchanged without the callout): a hub configured with no auth
 // service, and clients configured with none, run exactly as they run today. Today (the merge base,
@@ -45,6 +55,7 @@ describe("natsConnectionOptions without a credential the auth service decides (R
     expect(options.reconnectTimeWait).toBe(2_000);
   });
 });
+<<<<<<< a91fd6e5a7acee5d22580fa28f24e6e1b84ef092
 
 // The same rule on real nats.js, against a server that refuses chosen reconnects: two
 // authorization refusals in a row close the connection, while nats-server's authentication
@@ -119,3 +130,38 @@ describe("a connection with no credential that the server refuses on reconnect, 
     ).toEqual(["AuthorizationError", "Authorization Violation"]);
   });
 });
+||||||| 2c843cd0ac79b744dff6d68f94af34223fb7e93f
+=======
+
+test("a WSS session cannot fall back to a TCP or cleartext WebSocket server", () => {
+  for (const servers of [
+    ["wss://hub.example:443", "nats://hub.example:4222"],
+    ["nats://hub.example:4222", "wss://hub.example:443"],
+    ["wss://hub.example:443", "ws://hub.example:80"],
+  ]) {
+    expect(() =>
+      natsConnectionOptions({ servers, name: "test", credential: { kind: "seed", seed } })
+    ).toThrow();
+  }
+});
+
+test("the address a WSS dial reaches uses port 443 by default", () => {
+  expect(natsDialedAddress("wss://hub.example/")).toEqual({ host: "hub.example", port: 443 });
+  expect(natsDialedAddress("wss://hub.example:8443/")).toEqual({ host: "hub.example", port: 8443 });
+});
+
+test("WSS reconnects only through configured servers while TCP discovery is unchanged", () => {
+  const wss = natsConnectionOptions({
+    servers: ["wss://hub.example"],
+    name: "test",
+    credential: { kind: "seed", seed },
+  });
+  const tcp = natsConnectionOptions({
+    servers: ["nats://hub.example:4222"],
+    name: "test",
+    credential: { kind: "seed", seed },
+  });
+  expect(wss.ignoreClusterUpdates).toBe(true);
+  expect(tcp.ignoreClusterUpdates).toBeUndefined();
+});
+>>>>>>> 46ca9037265a3fb1cbaba03c7eb8cc18a52c332f

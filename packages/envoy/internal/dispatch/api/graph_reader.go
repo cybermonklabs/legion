@@ -1,10 +1,12 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
 	"slices"
+	"sync"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
@@ -58,7 +60,7 @@ func (s *server) actingViewer(w http.ResponseWriter, r *http.Request) (model.Act
 		s.writeAuthenticationError(w, r, err)
 		return model.Actor{}, model.Viewer{}, false
 	}
-	viewer, err := s.viewerOf(r, actor)
+	viewer, err := s.viewerOf(r.Context(), actor)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return model.Actor{}, model.Viewer{}, false
@@ -85,31 +87,156 @@ func (s *server) readsProjectOf(w http.ResponseWriter, r *http.Request, resolve 
 		s.writeHandlerError(w, r, fmt.Errorf("read the project of %s: %w", r.URL.Path, err))
 		return false
 	}
-	if project == "" || !viewer.All && !slices.Contains(viewer.Sees, project) {
+	if project == "" || !viewerReads(viewer, project) {
 		s.writeHandlerError(w, r, missing)
 		return false
 	}
 	return true
 }
 
+// readsDocumentProjectOf holds the documents r's path names to the rule readsProjectOf holds a
+// comment to: where resolve answers the project they belong to and the caller of r does not read it
+// now, it hands the request to hidden, the answer of a hidden document (withinSeenDocument), and
+// answers false. The caller is the request's own credential as optionalActor resolves it, whose
+// projects are the request's (requestViewer, read through access.Resolve where no layer outside read
+// them): a personal token or a broker token is held to what it reads, never to what its person reads
+// at a browser. A credential that does not resolve is refused first, as actingViewer refuses it,
+// before anything of the path is read: so it gets the same 401 or 503 whether the document,
+// issue or project the path names exists or not, and never a handler's refusal of its input that a
+// missing target would get and an existing one would not. A path that resolves to no project - a
+// file of an agent's conversation, which no project owns, or a document, an issue or a project that
+// no row holds - is the handler's to answer, as it always was, and reads no projects here. resolve
+// reads the rows as they stand now (asof.WithoutCut), since nothing moves a document between
+// projects, and the viewer is today's (viewerOf). A failed read of the project is a 500. The
+// request it answers carries the caller it resolved (withResolvedCaller); once the path resolves to
+// a project, that request and the one it hands hidden carry that caller's projects too
+// (withRequestViewer), so the handler resolves neither again.
+// withinSeenDocument asks it for every route whose path names a document.
+func (s *server) readsDocumentProjectOf(w http.ResponseWriter, r *http.Request, resolve projectResolver, hidden http.HandlerFunc) (*http.Request, bool) {
+	r = s.withResolvedCaller(r)
+	caller, _, err := s.optionalActor(r)
+	if err != nil {
+		s.writeAuthenticationError(w, r, err)
+		return r, false
+	}
+	project, _, err := resolve(asof.WithoutCut(r.Context()), s.deps.Store.Pool, r)
+	if err != nil {
+		s.writeHandlerError(w, r, fmt.Errorf("read the project of %s: %w", r.URL.Path, err))
+		return r, false
+	}
+	if project == "" {
+		return r, true
+	}
+	r = requestWithViewer(r, caller)
+	viewer, err := s.requestViewer(r.Context())
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return r, false
+	}
+	if !viewerReads(viewer, project) {
+		hidden(w, r)
+		return r, false
+	}
+	return r, true
+}
+
+func viewerReads(viewer model.Viewer, project string) bool {
+	return viewer.All || slices.Contains(viewer.Sees, project)
+}
+
 // callerViewer is the projects the caller of a request a gate already admitted may read now
 // (viewerOf), for a helper that writes no refusal of its own. It resolves that caller again on a
-// context its access-log line is masked from (accesslog.Detached), as a socket's heartbeat does
-// (whileCallerResolves): the line names the caller the request was admitted as, and a bearer's
-// second resolution would otherwise replace the session its write named with the token alone.
+// context its access-log line is masked from (accesslog.Detached), as a socket's credential
+// check does (whileCallerResolves): the line names the caller the request was admitted as, and
+// a bearer's second resolution would otherwise replace the session its write named with the
+// token alone.
 func (s *server) callerViewer(r *http.Request) (model.Viewer, error) {
 	caller, _, err := s.optionalActor(r.WithContext(accesslog.Detached(r.Context())))
 	if err != nil {
 		return model.Viewer{}, err
 	}
-	return s.viewerOf(r, caller)
+	return s.viewerOf(r.Context(), caller)
 }
 
-// viewerOf resolves the caller's present access. WithoutCut keeps the pool from binding the
-// resolution query to a past cut; VisibleProjectsSQL also names public.projects explicitly so
-// other callers of Resolve read present projects even under a cut.
-func (s *server) viewerOf(r *http.Request, caller model.Actor) (model.Viewer, error) {
-	return access.Resolve(asof.WithoutCut(r.Context()), s.deps.Store.Pool, caller)
+func (s *server) requestCredentialArgument(r *http.Request) ([]byte, error) {
+	caller, _, err := s.optionalActor(r.WithContext(accesslog.Detached(r.Context())))
+	if err != nil {
+		return nil, err
+	}
+	return access.CredentialArgument(caller)
+}
+
+// viewerOf resolves the caller's present access, and a request's one read of it (requestViewer)
+// is this read. WithoutCut keeps the pool from binding the resolution query to a past cut;
+// VisibleProjectsSQL also names public.projects explicitly so other callers of Resolve read
+// present projects even under a cut.
+func (s *server) viewerOf(ctx context.Context, caller model.Actor) (model.Viewer, error) {
+	return access.Resolve(asof.WithoutCut(ctx), s.deps.Store.Pool, caller)
+}
+
+// requestViewerKey is the request-context key of the projects the request's caller reads
+// (withRequestViewer).
+type requestViewerKey struct{}
+
+// lazyViewer is the projects caller reads now, read the first time a read asks for them
+// (requestViewer) and kept for every later one.
+type lazyViewer struct {
+	caller model.Actor
+	once   sync.Once
+	viewer model.Viewer
+	err    error
+}
+
+// errNoRequestViewer means the context lacks the viewer (requestViewer) or the authenticated
+// caller needed to resolve it (conversationVisibility). Return 500 rather than treating the
+// caller as someone who reads nothing.
+var errNoRequestViewer = errors.New("api: the caller's projects were read on a request that carries none")
+
+// errViewerCallerMismatch is the failure of a read of the caller's projects on a context that
+// carries another caller's (withRequestViewer): a request has one caller, so a second is a fault of
+// the code, answered 500 rather than with the first caller's projects.
+var errViewerCallerMismatch = errors.New("api: the caller's projects were read on a request that carries another caller's")
+
+// withRequestViewer is ctx carrying the projects caller reads now (viewerOf), read the first time
+// a read on ctx, or on a context made from it, asks for them (requestViewer) and kept for every
+// later read: so a request that needs them in more than one place reads them once, and never where
+// nothing asks. caller is the request's own credential as optionalActor resolves it; a request
+// has one caller (resolvedCallerKey), so a ctx that already carries the projects of a caller
+// access.Resolve reads alike (access.ResolvesAlike) is answered as it stands, and one that carries
+// another caller's is answered a context whose every read of the caller's projects fails
+// (errViewerCallerMismatch).
+func withRequestViewer(ctx context.Context, caller model.Actor) context.Context {
+	if carried, ok := ctx.Value(requestViewerKey{}).(*lazyViewer); ok {
+		if access.ResolvesAlike(carried.caller, caller) {
+			return ctx
+		}
+		refused := &lazyViewer{caller: caller, err: errViewerCallerMismatch}
+		refused.once.Do(func() {})
+		return context.WithValue(ctx, requestViewerKey{}, refused)
+	}
+	return context.WithValue(ctx, requestViewerKey{}, &lazyViewer{caller: caller})
+}
+
+// requestWithViewer is r whose context carries the projects caller reads (withRequestViewer), and
+// r itself where it already carries them.
+func requestWithViewer(r *http.Request, caller model.Actor) *http.Request {
+	if ctx := withRequestViewer(r.Context(), caller); ctx != r.Context() {
+		return r.WithContext(ctx)
+	}
+	return r
+}
+
+// requestViewer is the projects the caller ctx carries reads now (withRequestViewer), read with no
+// cut (viewerOf) the first time any read asks, on the context of that read.
+func (s *server) requestViewer(ctx context.Context) (model.Viewer, error) {
+	lazy, carried := ctx.Value(requestViewerKey{}).(*lazyViewer)
+	if !carried {
+		return model.Viewer{}, errNoRequestViewer
+	}
+	lazy.once.Do(func() {
+		lazy.viewer, lazy.err = s.viewerOf(ctx, lazy.caller)
+	})
+	return lazy.viewer, lazy.err
 }
 
 // requestReader is the credential actingReader resolves, for a helper that holds the request

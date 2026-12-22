@@ -4,18 +4,20 @@ import (
 	"cmp"
 	"context"
 	"log/slog"
+	"maps"
 	"slices"
 	"strings"
 	"time"
 
 	"golang.org/x/sync/errgroup"
 
+	"github.com/sjawhar/envoy/internal/dispatch/checkapply"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // results_comparison.go says what each check compares its results with and where each result's
@@ -61,10 +63,8 @@ func (s *server) resultsNow() time.Time {
 // comparisonReader answers one read of one issue's results: for each check the bases its
 // results are compared with, and for each result where its commit stands among them.
 //
-// A `before_merge` check is compared with every pull request head Dispatch holds for the
-// check's own issue (delivery.Attributor.HeadsAttributedTo), open or merged: the pull requests
-// attributed to it, and those its external links name in a repository it does not resolve to,
-// which the attribution can never give it. A check that names its repository in
+// A `before_merge` check is compared with the pull request heads it applies to
+// (checkapply.ChecksForPR), open or merged. A check that names a repository in
 // `ci_repo` is compared with the heads of that repository alone (headBases). The issue a
 // result was recorded on counts for nothing here, so a child's pull request never answers for a
 // check of its parent. A child carrying part of a parent's requirement proves it with a check of
@@ -141,7 +141,7 @@ func (s *server) resultsNow() time.Time {
 // one key for both would collapse into whichever was asked first. Across reads, a repository's
 // default branch, a commit's place on a branch, whether a commit holds a merge and the last
 // read-through of a commit's pull requests are held by delivery (server.branches, branch_commits,
-// commit_holds and server.commitPulls).
+// commit_holds, server.commitPulls and, for every process, commit_pull_reads).
 // A read-only caller's read writes none of those: it reads them as a
 // writer's read does, and carries what a writer's read would write for the rest of its own
 // request alone (answers, carried).
@@ -158,7 +158,11 @@ type comparisonReader struct {
 	at             string
 	repos          map[string]repositoryAnswer
 	defaults       map[string]defaultBranchAnswer
-	bases          map[[3]string]comparison
+	bases          map[comparisonKey]comparison
+	issueHeads     map[string][]delivery.AttributedHead
+	docs           map[string]checkapply.Doc
+	applying       map[applyKey][]string
+	gateHeads      *gateOpenHeads
 	headGeneration uint64
 	linkedBases    map[[3]string]comparison
 	linkedMerges   map[string]linkedMergesAnswer
@@ -230,6 +234,27 @@ type comparisonReader struct {
 	// may hold a stored head those bases lack, and one completed at or before it holds none
 	// (readThroughHead, discover).
 	completionMark uint64
+	// answeredElsewhere is each repository-and-commit pair, by its repository lowercased, whose
+	// stored answer from GitHub a writer's read of any process recorded as still standing
+	// (delivery.AnsweredCommitPulls), read once before this read read any bases
+	// (prefetchCommitPulls), and whether that record is a held answer (delivery.AnsweredCommitPulls
+	// tells). Such a pair is held off GitHub as a completion at or before completionMark is, and
+	// its store is in this read's bases already (answeredElsewhereHolds, discover).
+	answeredElsewhere map[[2]string]bool
+	// eventsArrive is whether the delivery intake applied a GitHub pull_request delivery within the
+	// last delivery.CommitPullHeldMost (delivery.PullRequestEventsArrive), read once where a writer's
+	// read first asks it (holdsUntilHeadMoves), and nil before it and after a read the request's end cut short.
+	eventsArrive *bool
+}
+
+type applyKey struct {
+	issue, repo, branch string
+}
+
+// An empty branches key means a before_merge check that names no branch, and an empty repo key a
+// check that names no repository in `ci_repo` (ciRepoScope).
+type comparisonKey struct {
+	issue, when, branches, repo string
 }
 
 // noCommitNamed is the `at` of a read that named no commit, which is every read but the one a
@@ -285,6 +310,7 @@ type comparison struct {
 	mergeUnread  string
 	subjects     []headSubject
 	unordered    bool
+	headReadErr  error
 	ci           map[ciHeadKey]*model.CheckCI
 	live         bool
 	program      string
@@ -353,7 +379,10 @@ func newComparisonReader(ctx context.Context, s *server, at string) *comparisonR
 	reader := &comparisonReader{
 		server: s, readOnly: readOnlyCredential(ctx) != nil, at: at, repos: map[string]repositoryAnswer{},
 		defaults:     map[string]defaultBranchAnswer{},
-		bases:        map[[3]string]comparison{},
+		bases:        map[comparisonKey]comparison{},
+		issueHeads:   map[string][]delivery.AttributedHead{},
+		docs:         map[string]checkapply.Doc{},
+		applying:     map[applyKey][]string{},
 		linkedBases:  map[[3]string]comparison{},
 		linkedMerges: map[string]linkedMergesAnswer{},
 		mergeSets:    map[[2]string]mergeSet{},
@@ -484,7 +513,7 @@ func fetchSideBySide(ctx context.Context, count int, fetch func(ctx context.Cont
 			break
 		}
 		group.Go(func() error {
-			if fetchCtx, err := store.ForConcurrentRead(groupCtx); err == nil && fetchCtx.Err() == nil {
+			if fetchCtx, err := poolguard.ForConcurrentRead(groupCtx); err == nil && fetchCtx.Err() == nil {
 				fetch(fetchCtx, index)
 			}
 			return nil
@@ -501,13 +530,11 @@ func checkWordsMoved(check *displaymodel.CheckBlock, result *displaymodel.CheckR
 	return check.SHA256 != result.CheckSHA256 && check.Version != result.CheckVersion
 }
 
-// comparedWith is the bases of one check, read once per issue, `when` and repository scope: two
-// `before_merge` checks of one issue compare with the same heads, and two `default_branch` checks
-// with the same branch. Every head GitHub had to be asked for is in that memo before the first
-// check is answered (learn), so the two checks name one list and not two.
+// comparedWith returns a check's bases, memoized by issue, when, repository scope and, for a
+// before_merge check, its branch scope.
 //
-// The scope is the repository a check names in `ci_repo`, lower-cased (ciRepoScope), or ""
-// where it names none. Ordinary and CI-derived checks share this applicability rule and memo.
+// The repository scope is the repository a check names in `ci_repo`, lower-cased (ciRepoScope),
+// or "" where it names none. Ordinary and CI-derived checks share this applicability rule and memo.
 //
 // A reader that named a commit is answered that commit and nothing else, for every check of
 // the issue and whatever its `when`, and no read of GitHub is made for it.
@@ -516,7 +543,7 @@ func (c *comparisonReader) comparedWith(ctx context.Context, check displaymodel.
 		return comparison{bases: []model.CheckBasis{{Kind: model.CheckBasisNamed, Commit: c.at}}}
 	}
 	scope := ciRepoScope(check)
-	key := [3]string{check.IssueKey, check.When, scope}
+	key := comparisonKeyFor(check, scope)
 	for {
 		if c.headGeneration != c.fills.generation {
 			c.clearHeadComparisons()
@@ -525,7 +552,7 @@ func (c *comparisonReader) comparedWith(ctx context.Context, check displaymodel.
 		compared, held := c.bases[key]
 		if !held {
 			if check.When == docs.CheckWhenBeforeMerge {
-				compared = c.headBases(ctx, check.IssueKey, scope)
+				compared = c.headBases(ctx, check, scope)
 			} else {
 				compared = c.branchBases(ctx, check)
 			}
@@ -544,6 +571,7 @@ func (c *comparisonReader) comparedWith(ctx context.Context, check displaymodel.
 // clearHeadComparisons keeps every head-derived memo on the same learned head generation.
 func (c *comparisonReader) clearHeadComparisons() {
 	clear(c.bases)
+	clear(c.issueHeads)
 	clear(c.linkedBases)
 	clear(c.linkedMerges)
 	clear(c.mergeSets)
@@ -722,15 +750,8 @@ func (c *comparisonReader) nothingReason(ctx context.Context, issueKey string) s
 // are its bases too. Every check is answered on the heads as they stand after this read's
 // read-throughs, both callers alike.
 //
-// It is what stops a result recorded at a commit before any pull request carried it from
-// standing at no basis for ever (dispatch://INFRA-1240). It runs over the whole document
-// before any check is answered, so every `before_merge` check of one issue names the same
-// list of heads: a head one check's result taught Dispatch is a basis the sibling check is
-// read against too, whichever came first in the document. It runs before any check CI proves
-// is derived, too (deriveCIResults), which reads the issue's newest pull request head after it
-// (delivery.NewestPullRequestHead): a head learned here is the head such a check is derived at, as it
-// is another check's basis. The checks' results it reads are the recorded ones, since a derived
-// result is at that newest head and has nothing left to learn.
+// Learning happens before any check is answered, so a head learned from one result can be a
+// basis of another check. CI derives only after learning has finished.
 //
 // A reader that named a commit asks GitHub nothing at all, and learns nothing here.
 //
@@ -744,6 +765,7 @@ func (c *comparisonReader) learn(ctx context.Context, checks []displaymodel.Chec
 	if c.at != noCommitNamed {
 		return
 	}
+	c.learnDocs(checks)
 	reads := c.prefetchCommitPulls(ctx, checks)
 	if c.server.resultsPrefetched != nil {
 		c.server.resultsPrefetched()
@@ -777,6 +799,79 @@ func (c *comparisonReader) learn(ctx context.Context, checks []displaymodel.Chec
 	if learned {
 		c.clearHeadComparisons()
 	}
+	if ctx.Err() != nil {
+		c.keepFetched(ctx, reads)
+	}
+}
+
+func (c *comparisonReader) learnDocs(checks []displaymodel.CheckBlock) {
+	grouped := make(map[string][]checkapply.Check)
+	converted := checkapplyChecks(checks)
+	for i, check := range checks {
+		grouped[check.IssueKey] = append(grouped[check.IssueKey], converted[i])
+	}
+	for issue, blocks := range grouped {
+		c.docs[issue] = checkapply.DocOf(blocks)
+	}
+}
+
+func (c *comparisonReader) appliesTo(issueKey, repo, branch string) []string {
+	key := applyKey{issue: issueKey, repo: strings.ToLower(repo), branch: branch}
+	if checks, ok := c.applying[key]; ok {
+		return checks
+	}
+	checks := checkapply.ChecksForPR(c.docs[issueKey], repo, branch)
+	c.applying[key] = checks
+	return checks
+}
+
+// keepFetchedBound bounds the stores of the answers a read cut short had in hand. A database that
+// stops answering cannot hold the read's slot (takeResultsRead) for ever; a pass the bound cuts
+// keeps what it applied before it.
+const keepFetchedBound = 30 * time.Second
+
+// keepFetched keeps, for a writer's read whose request ended under learn, each answer its
+// speculative reads (prefetchCommitPulls) had from GitHub before the request ended and that the
+// walk did not apply. It follows the planning order, discarding an answer at a head an earlier
+// application already stored as the walk does. It applies each remaining answer under a claim of
+// its own (storeClaimed): the answer is stored, the claim completed or settled, and the pair recorded as
+// answered for every process (delivery.RecordCommitPullAnswered), or, for an ask GitHub failed,
+// the claim failed. So the next read, on this process or another, asks GitHub about the rest of
+// the commits alone, and a read that needs longer than its caller waits finishes after a few asks
+// rather than asking GitHub again from the first commit at each. It asks GitHub nothing: a fetch
+// the request's end reached before it returned (commitPullRead.whole) was cut short rather than
+// answered, and nothing is applied for it. It runs on the request's values without its
+// cancellation, bounded by keepFetchedBound, since the request that would have bounded it has
+// ended. A read-only caller's read keeps nothing, as it stores nothing (plan D32).
+func (c *comparisonReader) keepFetched(ctx context.Context, reads map[[2]string]commitPullRead) {
+	if c.readOnly || len(reads) == 0 {
+		return
+	}
+	keeping, cancel := c.server.clock().WithTimeout(context.WithoutCancel(ctx), keepFetchedBound)
+	defer cancel()
+	pairs := slices.SortedFunc(maps.Keys(reads), func(a, b [2]string) int {
+		return cmp.Compare(reads[a].order, reads[b].order)
+	})
+	for _, pair := range pairs {
+		read := reads[pair]
+		if _, asked := c.askedPulls[pair]; asked || !read.whole {
+			continue
+		}
+		if keeping.Err() != nil {
+			return
+		}
+		stored, unattributed, err := c.headStoredAt(keeping, pair[0], pair[1], read.issue)
+		if err != nil || (stored && !unattributed) {
+			continue
+		}
+		claimed := c.server.resultsNow()
+		if !c.server.commitPulls.Claim(pair[0], pair[1], claimed) {
+			continue
+		}
+		if c.storeClaimed(keeping, keeping, pair[0], pair[1], read.issue, claimed, read).cancelled {
+			return
+		}
+	}
 }
 
 // readThroughKey is learn's memo key of a result, which prefetchCommitPulls plans by too: the
@@ -791,12 +886,17 @@ func (c *comparisonReader) readThroughKey(ctx context.Context, result displaymod
 	return [3]string{result.CheckIssueKey, c.commitRepositoryName(ctx, result.CheckIssueKey, result.CommitRepo), result.CommitSHA}
 }
 
-// commitPullRead is a pure fetch's outcome. Only learn's walk may apply it.
+// commitPullRead is a pure fetch's outcome. Only learn's walk may apply it, and keepFetched where
+// the request ended before the walk reached it. issue is the issue of the result the fetch was
+// planned for, whose read-through the walk would have applied it to first; order is that fetch's
+// place in the plan; and whole is whether the fetch returned while its request stood, so no part
+// of it was cut short by the request's end.
 type commitPullRead struct {
-	repo, sha string
-	pulls     delivery.CommitPulls
-	err       error
-	fetched   bool
+	repo, sha, issue string
+	order            int
+	pulls            delivery.CommitPulls
+	err              error
+	fetched, whole   bool
 }
 
 // prefetchCommitPulls inspects the initial state without claiming. In particular, a head present
@@ -805,13 +905,15 @@ type commitPullRead struct {
 // A discarded answer costs its whole fetch, including attribution's commit-message reads, which
 // the read's memo shares with the walk (messages). A commit a stored head names is fetched only
 // where that row is unattributed for the result's issue (delivery.HeadStoredAt), as the walk reads
-// it through.
+// it through. Nor is a pair fetched that a writer's read of any process recorded as answered
+// (answeredElsewhere), which it reads first, before any base.
 // Two requests planning before either claims can both fetch a pair; only apply takes the claim.
 // A result is planned once, by learn's memo key (readThroughKey).
 func (c *comparisonReader) prefetchCommitPulls(ctx context.Context, checks []displaymodel.CheckBlock) map[[2]string]commitPullRead {
 	if c.server.deps.GitHub == nil {
 		return nil
 	}
+	c.readAnsweredElsewhere(ctx, checks)
 	var reads []commitPullRead
 	planned := map[[2]string]bool{}
 	walked := map[[3]string]bool{}
@@ -835,13 +937,13 @@ func (c *comparisonReader) prefetchCommitPulls(ctx context.Context, checks []dis
 				continue
 			}
 			planned[key] = true
-			if c.server.commitPulls.Refuses(repo, result.CommitSHA, c.server.resultsNow()) {
+			if c.server.commitPulls.Refuses(repo, result.CommitSHA, c.server.resultsNow()) || c.answeredElsewhereHolds(repo, result.CommitSHA) {
 				continue
 			}
 			stored, unattributed, err := delivery.HeadStoredAt(c.server.storedHeadsReadOn(ctx, repo, result.CommitSHA),
 				c.server.deps.Store.Pool, repo, result.CommitSHA, result.CheckIssueKey, c.answers)
 			if err == nil && (!stored || unattributed) {
-				reads = append(reads, commitPullRead{repo: repo, sha: result.CommitSHA})
+				reads = append(reads, commitPullRead{repo: repo, sha: result.CommitSHA, issue: result.CheckIssueKey, order: len(reads)})
 			}
 		}
 	}
@@ -852,7 +954,7 @@ func (c *comparisonReader) prefetchCommitPulls(ctx context.Context, checks []dis
 		read := &reads[index]
 		read.pulls, read.err = c.server.deps.Attributor.ReadCommitPulls(
 			fetchCtx, c.server.deps.Store.Pool, c.server.deps.GitHub, &c.messages, read.repo, read.sha, c.server.resultsNow())
-		read.fetched = true
+		read.fetched, read.whole = true, fetchCtx.Err() == nil
 	})
 	fetched := make(map[[2]string]commitPullRead, len(reads))
 	for _, read := range reads {
@@ -861,6 +963,60 @@ func (c *comparisonReader) prefetchCommitPulls(ctx context.Context, checks []dis
 		}
 	}
 	return fetched
+}
+
+// readAnsweredElsewhere reads which of the document's before_merge result commits a writer's read
+// of any process recorded as answered and still standing (answeredElsewhere). It runs before the
+// read reads any base, so every store such a record stands for is in those bases. A read of the
+// records that fails is logged and holds nothing off GitHub.
+func (c *comparisonReader) readAnsweredElsewhere(ctx context.Context, checks []displaymodel.CheckBlock) {
+	var shas []string
+	for _, check := range checks {
+		if check.When != docs.CheckWhenBeforeMerge {
+			continue
+		}
+		for _, result := range check.Results {
+			shas = append(shas, result.CommitSHA)
+		}
+	}
+	if len(shas) == 0 {
+		return
+	}
+	slices.Sort(shas)
+	answered, err := delivery.AnsweredCommitPulls(ctx, c.server.deps.Store.Pool, slices.Compact(shas), c.server.resultsNow())
+	if err != nil {
+		slog.Warn("dispatch: read which result commits' pull requests a read of any process stored", "error", err)
+		return
+	}
+	c.answeredElsewhere = answered
+}
+
+// answeredElsewhereHolds is whether a writer's read of any process recorded the pair as answered,
+// still standing before this read read any bases (answeredElsewhere), in a record this read takes.
+// A claim's span and a settle hold every read, as this process's own would. A held answer holds
+// only while the repository this request read keeps its name: a hold recorded before a rename ends
+// at no head write, since a pull request's events then write its heads under the current name
+// (delivery.UpsertPullRequestHead), which the stored heads under the name read do not show, so the
+// read asks GitHub under that name as before the hold. A renamed repository records no held answer
+// of its own (holdsUntilHeadMoves), and the first writer that asks after the rename replaces the
+// hold with its short record (recordAnswered), which then holds every process. In the hold's last
+// delivery.CommitPullSettledFor it reads as a settle and holds the read, as main's settle would.
+// Each caller reads the repository first (readThroughRepository).
+func (c *comparisonReader) answeredElsewhereHolds(repo, sha string) bool {
+	held, answered := c.answeredElsewhere[[2]string{strings.ToLower(repo), sha}]
+	if !answered {
+		return false
+	}
+	return !held || !c.server.branches.RepositoryFacts(c.branchCarry(), repo).Renamed
+}
+
+// branchCarry is where this read's repository reads put what GitHub answered (defaultBranchIn):
+// a read-only caller's carry, and nil for a writer's, whose reads put it in the process's cache.
+func (c *comparisonReader) branchCarry() *delivery.BranchCarry {
+	if c.readOnly {
+		return &c.carried
+	}
+	return nil
 }
 
 // commitStands is where one result's commit stands: at one of the bases its check named, at
@@ -923,7 +1079,11 @@ func (c *comparisonReader) prefetchCommitPulls(ctx context.Context, checks []dis
 func (c *comparisonReader) commitStands(
 	ctx context.Context, check displaymodel.CheckBlock, compared comparison, result displaymodel.CheckResult,
 ) model.ResultCommitStands {
-	if scope := ciRepoScope(check); scope != "" {
+	scope, valid := checkapply.RepoScope(check.CIRepo)
+	if !valid {
+		return model.ResultCommitStands{Answer: model.CommitOtherCommit}
+	}
+	if scope != "" {
 		repo := c.commitRepositoryName(ctx, check.IssueKey, result.CommitRepo)
 		if repo == "" {
 			own, answered := c.repositoryOf(ctx, check.IssueKey)
@@ -948,7 +1108,7 @@ func (c *comparisonReader) commitStands(
 		// A comparison left unread is answered below, whether or not it named a basis, so its
 		// unknown answer can name the linked repository whose discovery failed.
 		switch compared.reason {
-		case model.ReasonNoPullRequestOrBranch, model.ReasonNotMerged:
+		case model.ReasonNoPullRequestOrBranch, model.ReasonNotMerged, model.ReasonNoPullRequestOnBranches:
 			return model.ResultCommitStands{Answer: model.CommitOtherCommit}
 		case model.ReasonRepositoryUnreadable, model.ReasonReadFailed:
 			return model.ResultCommitStands{Answer: model.CommitUnknown, Reason: compared.reason}
@@ -1154,16 +1314,21 @@ func (c *comparisonReader) onNamedBranch(
 //     not stop another opening from the same head. A row at the commit is a head this read's
 //     bases lack, since no basis names the commit, and another read may have stored it after this
 //     read took its bases, so the read reads them again.
-//   - Or a read within the last delivery.CommitPullSettledFor has asked GitHub about that
-//     repository and commit and been told of a pull request whose head is another commit, every
-//     such pull request read from every source of its attribution or credited to the result's
-//     issue (delivery.CommitPullReads.Settle, a completed hold Claim refuses from): GitHub has
-//     answered about this commit for now — its answer put the pull request's head past it — so
-//     the answer is believed for that span and nothing a read inside it can learn repairs the
-//     result. It is a span and not for ever because a pull request opened later can have its
-//     head at that commit, which the next read after the span sees. GitHub naming no pull
-//     request at all is held for the claim's span alone, since one may open at the commit a
-//     moment later.
+//   - Or a writer's read has asked GitHub about that repository and commit and been told of no
+//     pull request headed at it: of none at all, or of pull requests whose heads are other
+//     commits, every such pull request read from every source of its attribution or credited to
+//     the result's issue. A result there moves only once an open or merged head at the commit is
+//     stored, and a `pull_request` event writes such a head, which ends the hold
+//     (delivery.UpsertPullRequestHead). So where Dispatch hears those events
+//     (holdsUntilHeadMoves), the answer holds every process until a head is written at the commit
+//     or a backstop of at most delivery.CommitPullHeldMost passes (delivery.CommitPullHeldUntil),
+//     which bounds what a lost delivery costs. Where it may hear of none, the answer naming a pull
+//     request headed elsewhere is held for delivery.CommitPullSettledFor
+//     (delivery.CommitPullReads.Settle, a completed hold Claim refuses from), and one naming none
+//     for the claim's span alone, since a pull request may open at the commit a moment later. A
+//     writer's read records each such hold for every process on the database
+//     (delivery.RecordCommitPullAnswered), and a read of any process takes a pair recorded before
+//     it read any bases as this process's own completion (answeredElsewhere, discover).
 //
 // What holds the pair decides what a read refused its claim answers the commit with, a writer's
 // and a read-only caller's alike (discover):
@@ -1181,16 +1346,20 @@ func (c *comparisonReader) onNamedBranch(
 //
 // A read-only caller's read that nothing holds answers the commit for its own request alone, as
 // one refused by a claim in flight does. A writer's read granted the claim stores GitHub's answer
-// and completes the claim, or settles it where GitHub named a pull request whose head is another
-// commit (storeClaimed). An ask of GitHub that fails, after the part attributed before the failure
-// is stored, fails the claim (Fail), which holds every read inside the span off GitHub with the
-// discovery failed, and so does an answer naming an open or merged pull request headed past the
-// commit whose attribution its read could not complete and which credits another issue or none
-// (unattributedPast): that pull request may be the issue's, and no settle may stand on it. A store
-// that fails after GitHub answered leaves the answer in answers, so this request answers as
-// though it had stored it, and releases the claim, so the next read asks GitHub at once; what the
-// store wrote before it failed stands. A request that ends while it holds the claim releases it
-// and records nothing.
+// and completes the claim, recording a held answer's backstop for every process, or settles it
+// where GitHub named a pull request whose head is another commit and Dispatch may hear of no event
+// that moves it (storeClaimed). An ask of GitHub that fails, after the part attributed before the
+// failure is stored, fails the claim (Fail), which holds every read inside the span off GitHub
+// with the discovery failed, and so does an answer naming an open or merged pull request headed
+// past the commit whose attribution its read could not complete and which credits another issue
+// or none (unattributedPast): that pull request may be the issue's, and no settle may stand on
+// it. A store that fails after GitHub answered leaves the answer in answers, so this request
+// answers as though it had stored it, and releases the claim, so the next read asks GitHub at
+// once; what the store wrote before it failed stands. A request that ends before the walk
+// finishes storing an answer releases its claim and leaves no terminal hold; heads
+// StoreCommitPulls already committed remain. A successful store completes its claim and records
+// the shared answer even if the request then ends (recordAnswered). Separately, keepFetched
+// applies the speculative answers the walk had not applied under claims of its own.
 //
 // A discovery fails where the read of the repository failed for a reason other than the App not
 // seeing it (delivery.RepositoryReadFailed, readThroughRepository), GitHub's answer did not come
@@ -1284,14 +1453,19 @@ type commitDiscovery struct {
 
 // discover reads one commit's pull requests through for issue's result once nothing stored holds
 // it off GitHub: under the claim a writer's read is granted (storeClaimed), and else as what holds
-// the pair says (readThroughHead).
+// the pair says (readThroughHead). A pair a writer's read of any process recorded as answered
+// before this read read any bases (answeredElsewhere) is held as a completion at or before this
+// read's mark is: its store is in this read's bases and its first read of the stored heads.
 func (c *comparisonReader) discover(ctx context.Context, repo, sha, issue string, read commitPullRead) commitDiscovery {
+	if c.answeredElsewhereHolds(repo, sha) {
+		return commitDiscovery{}
+	}
 	now := c.server.resultsNow()
 	if !c.readOnly && c.server.commitPulls.Claim(repo, sha, now) {
 		if c.server.resultsClaimed != nil {
 			c.server.resultsClaimed(ctx, repo, sha)
 		}
-		return c.storeClaimed(ctx, repo, sha, issue, now, read)
+		return c.storeClaimed(ctx, nil, repo, sha, issue, now, read)
 	}
 	switch c.server.commitPulls.Held(repo, sha, now) {
 	case delivery.CommitPullCompleted:
@@ -1329,8 +1503,11 @@ func (c *comparisonReader) pullsOf(ctx context.Context, repo, sha string, now ti
 // storeClaimed applies GitHub's answer for sha's pull requests in repo under the claim a writer's
 // read was granted at claimed, and ends the claim by what came of it for issue's result
 // (readThroughHead): an ask of GitHub that failed, and an answer holding a head past the commit
-// that may be the issue's pull request (unattributedPast), each fail it.
-func (c *comparisonReader) storeClaimed(ctx context.Context, repo, sha, issue string, claimed time.Time, read commitPullRead) commitDiscovery {
+// that may be the issue's pull request (unattributedPast), each fail it. A claim it completes or
+// settles it records for every process too, with the same moment, or with the backstop for a held
+// answer (recordAnswered). recordOn is keepFetched's existing bounded context, or nil for the
+// walk's separately bounded shared record.
+func (c *comparisonReader) storeClaimed(ctx, recordOn context.Context, repo, sha, issue string, claimed time.Time, read commitPullRead) commitDiscovery {
 	claims := &c.server.commitPulls
 	pulls, readErr := c.pullsOf(ctx, repo, sha, claimed, read)
 	if ctx.Err() != nil {
@@ -1341,6 +1518,9 @@ func (c *comparisonReader) storeClaimed(ctx context.Context, repo, sha, issue st
 	if storeErr != nil && ctx.Err() != nil {
 		claims.Release(repo, sha, claimed)
 		return commitDiscovery{cancelled: true}
+	}
+	if storeErr == nil && c.server.resultsStored != nil {
+		c.server.resultsStored(ctx, repo, sha)
 	}
 	if readErr != nil {
 		logFailedDiscovery(repo, sha, readErr)
@@ -1360,12 +1540,81 @@ func (c *comparisonReader) storeClaimed(ctx context.Context, repo, sha, issue st
 	case failed:
 		claims.Fail(repo, sha, claimed)
 		return commitDiscovery{learned: written > 0, failed: true}
+	case !pulls.AtHead && c.holdsUntilHeadMoves(ctx, repo, pulls):
+		if _, accepted := claims.Complete(repo, sha, claimed); accepted {
+			c.recordAnswered(ctx, recordOn, repo, sha, delivery.CommitPullHeldUntil(sha, claimed))
+		}
 	case written > 0 && !pulls.AtHead:
-		claims.Settle(repo, sha, claimed)
+		if until, accepted := claims.Settle(repo, sha, claimed); accepted {
+			c.recordAnswered(ctx, recordOn, repo, sha, until)
+		}
 	default:
-		claims.Complete(repo, sha, claimed)
+		if until, accepted := claims.Complete(repo, sha, claimed); accepted {
+			c.recordAnswered(ctx, recordOn, repo, sha, until)
+		}
 	}
 	return commitDiscovery{learned: written > 0, recheck: unattributedAt(pulls, sha)}
+}
+
+// holdsUntilHeadMoves is whether a writer's answer about a commit of repo that names no pull
+// request headed at it can be held until a head is written at the commit: whether Dispatch hears
+// every change that can move it. A result at the commit moves only where an open or merged head
+// at it is stored, and a `pull_request` event writes such a head, which ends the hold
+// (delivery.UpsertPullRequestHead). Dispatch may hear of no such event where no GitHub
+// pull_request delivery reached its intake within the last delivery.CommitPullHeldMost
+// (delivery.PullRequestEventsArrive: a listener that publishes no GitHub lane, or a Dispatch with
+// no intake), where repo is a fork, whose parent's pull requests can take a head at the commit and
+// whose events reach the parent's name, where GitHub names repo otherwise than the name read, whose
+// events reach its current name, and where GitHub named a pull request of another repository,
+// whose later heads reach that one. Each of those keeps the short spans. Every caller reaches it
+// only after this process's DefaultBranchOf answered RepositoryReadable for repo
+// (readThroughRepository), and that read put the facts it reads (delivery.Branches.RepositoryFacts).
+// A read of the evidence that fails is logged and counts as none for the rest of the read, so a
+// database that refuses it costs one query and one warning a read; one that failed because the
+// request ended counts for that answer alone, so keepFetched, which runs on a context of its own,
+// reads the evidence itself.
+func (c *comparisonReader) holdsUntilHeadMoves(ctx context.Context, repo string, pulls delivery.CommitPulls) bool {
+	if pulls.OtherBase {
+		return false
+	}
+	if facts := c.server.branches.RepositoryFacts(c.branchCarry(), repo); facts.Fork || facts.Renamed {
+		return false
+	}
+	if c.eventsArrive == nil {
+		arrive, err := delivery.PullRequestEventsArrive(ctx, c.server.deps.Store.Pool)
+		if err != nil {
+			slog.Warn("dispatch: read whether GitHub's pull request deliveries arrive", "error", err)
+			if ctx.Err() != nil {
+				return false
+			}
+		}
+		c.eventsArrive = &arrive
+	}
+	return *c.eventsArrive
+}
+
+// recordAnsweredBound bounds a shared record after its answer is stored, so a stalled database
+// cannot hold the results-read slot indefinitely after its caller has left.
+const recordAnsweredBound = 5 * time.Second
+
+// recordAnswered records for every process that GitHub's answer about sha's pull requests in repo
+// is stored and holds every read of the pair off GitHub before notBefore
+// (delivery.RecordCommitPullAnswered). A writer whose read of the repository found it renamed
+// replaces a held answer recorded before the rename. The walk records on a fresh bound the request
+// cannot cancel; keepFetched gives recordOn its existing detached bound so the recovery's total
+// bound stands. A record that fails is logged: this process's own claim still holds the pair, and
+// another process asks GitHub about it.
+func (c *comparisonReader) recordAnswered(ctx, recordOn context.Context, repo, sha string, notBefore time.Time) {
+	if recordOn == nil {
+		var cancel context.CancelFunc
+		recordOn, cancel = c.server.clock().WithTimeout(context.WithoutCancel(ctx), recordAnsweredBound)
+		defer cancel()
+	}
+	renamed := c.server.branches.RepositoryFacts(c.branchCarry(), repo).Renamed
+	if err := delivery.RecordCommitPullAnswered(recordOn, c.server.deps.Store.Pool, repo, sha, notBefore, c.server.resultsNow(), renamed); err != nil {
+		slog.Warn("dispatch: record for every process that a result commit's pull requests are stored",
+			"repo", repo, "commit", sha, "error", err)
+	}
 }
 
 // answerAlone answers sha's pull requests in repo for issue's result for this request alone

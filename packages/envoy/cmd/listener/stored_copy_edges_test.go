@@ -184,17 +184,18 @@ func awaitARepeatStoredOnceForgotten(t *testing.T, rig *senderLimitRig, sender, 
 // stream updates: one to a second more than window, then one to window itself. config is the
 // stream's own, as StreamInfo answered it, and is left as it was.
 //
-// Two updates work around a defect of nats-server v2.15.1 and v2.15.3, not a choice of style. A
+// Two updates work around a defect of nats-server v2.15.1 to v2.15.4, not a choice of style. A
 // stream update whose duplicate window changes re-arms the stream's purge of remembered ids to
-// fire in a microsecond (server/stream.go:2795-2800) before it stores the new window
-// (server/stream.go:2979-2981). It holds the dedupe lock during each of those steps and drops it
-// between them; across both it holds the stream's own lock, which the purge
-// (server/stream.go:5628) never takes, so a purge can run between the two and read the window
-// being replaced. After a cut from 72 hours it keeps the id and re-arms itself for about 72
-// hours, and the duplicate check is a lookup of the id with no test of its age
-// (server/stream.go:5619), so the stream never forgets the id and every repeat answers the
-// stored-copy 503. The second update re-arms the purge once the first one's window is stored, so
-// whichever window that purge reads, the old or the new, is seconds long.
+// fire in a microsecond (server/stream.go:2795-2800 in v2.15.1, :2836-2840 in v2.15.4) before it
+// stores the new window (server/stream.go:2979-2981 in v2.15.1, :3023 in v2.15.4). It holds the
+// dedupe lock during each of those steps and drops it between them; across both it holds the
+// stream's own lock, which the purge (server/stream.go:5628 in v2.15.1) never takes, so a purge
+// can run between the two and read the window being replaced. After a cut from 72 hours it keeps
+// the id and re-arms itself for about 72 hours, and the duplicate check is a lookup of the id with
+// no test of its age (server/stream.go:5619 in v2.15.1), so the stream never forgets the id and
+// every repeat answers the stored-copy 503. The second update re-arms the purge once the first
+// one's window is stored, so whichever window that purge reads, the old or the new, is seconds
+// long.
 //
 // This cut can go back to one update when packages/envoy/go.mod moves to a nats-server release
 // that stores the new window before it re-arms the purge. The proof to run then is the

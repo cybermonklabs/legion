@@ -2,6 +2,8 @@ package api
 
 import (
 	"net/http"
+
+	"github.com/sjawhar/envoy/commitid"
 )
 
 var _ = declareRow(func(s *server) routeRow {
@@ -16,7 +18,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"its words last changed in and their digest, and results, the results recorded against it from any issue, " +
 			"newest first by when the recording transaction began. Each check carries compared_with, the commits and " +
 			"branches its results are compared with: for a before_merge check the pull request heads Dispatch holds " +
-			"for the check's issue, merged true " +
+			"for the check's issue on a branch the check applies to, with merged true " +
 			"on a merged pull request's final head: the open and merged " +
 			"pull requests attributed to the issue, and those its external links name " +
 			"(https://github.com/<owner>/<repo>/pull/<n>) in a repository it does not resolve to, a linked one's head " +
@@ -35,13 +37,18 @@ var _ = declareRow(func(s *server) routeRow {
 			"all unscoped required-head obligations. Ordinary checks derive no CI result. " +
 			"Where that list is empty the check carries compared_nothing: no_pull_request (the check's issue holds no pull request), no_repository (the issue " +
 			"resolves to no repository), repository_unreadable (Dispatch's GitHub App cannot read the repository), " +
-			"read_failed (a read Dispatch makes did not answer) or not_merged (an after_merge check whose issue " +
-			"Dispatch holds no merge of, in its own repository or through a linked pull request). Each check carries " +
+			"read_failed (a read Dispatch makes did not answer), not_merged (an after_merge check whose issue " +
+			"Dispatch holds no merge of, in its own repository or through a linked pull request), " +
+			"or no_pull_request_on_branches (no pull request of the issue is on a branch a before_merge check applies to: " +
+			"one it names, or, for a check that names none, one that no check names; its pass_stands answers no " +
+			"with that reason). A branch name in branches matches in every repository " +
+			"of the issue; `<owner>/<repo>:<branch>` matches only in that repository. Repository names ignore case. " +
+			"Branch names match exactly. Each check carries " +
 			"pass_stands, yes with the roles whose passes stand, and no_role true where a pass of a session that held " +
 			"no role of its recording issue stands, which roles never names as an empty role; no; or unknown. A " +
 			"before_merge check compared " +
 			"with pull request heads names its subjects, the heads a pass must stand at: the head of each open pull " +
-			"request of the issue, or with none open the final head of the newest merged one, the one that merged " +
+			"request in scope, or with none open the final head of the newest merged one in scope, the one that merged " +
 			"last; its state from the results at its own commit " +
 			"alone: yes, no for fail or no_result, or unknown for pass_and_fail (a pass and a fail at that commit) or " +
 			"read_failed (a check CI proves whose check runs at that head could not be read). A pass of the check " +
@@ -80,11 +87,16 @@ var _ = declareRow(func(s *server) routeRow {
 			"with and its subjects, and Dispatch reads no check run of another repository for it. ci is the read " +
 			"of the open pull request of the highest number among its heads, each subject carries " +
 			"the read at its own head, and a result is derived from the run at each head on every read, standing at " +
-			"the head it was read at. ci's line, on the check and on each subject, marks each run of consecutive " +
-			"dropped words with one … in its place. Where Dispatch holds no head of the issue, or none in the check's ci_repo " +
-			"where it carries one (the case no_head), ci names no " +
+			"the head it was read at. A run of ci-ok's (named ci-ok, or ci-ok (<why>)) that started at or after " + ciOKEvidenceEndText +
+			", or carries no started_at, derives no result and reads as case absent: a check names the job or the test " +
+			"target that proves it, and ci-ok, which judges every job of its run, names neither. Of a head's runs of " +
+			"ci-ok's, the newest that started before then decides, whatever later run " +
+			"of the name the head holds. ci's line, on the check and on each subject, marks each run of consecutive " +
+			"dropped words with one … in its place. A check takes these reads only at the heads of the pull requests " +
+			"it applies to. Where Dispatch holds no head of " +
+			"the issue, or none in the check's ci_repo where it carries one (the case no_head), ci names no " +
 			"commit, and names the check's ci_repo as repo where the check carries one. at=<commit> compares the " +
-			"checks with that one commit, 40 lowercase hex characters (400 INVALID_QUERY " +
+			"checks with that one commit, " + commitid.Words + " (400 INVALID_QUERY " +
 			"otherwise), and a check CI proves is then read at that commit too, in each repository where it heads " +
 			"an open or a merged pull request of the issue (in the check's ci_repo alone where it carries one), and " +
 			"carries as ci the read at the first head that commit is " +

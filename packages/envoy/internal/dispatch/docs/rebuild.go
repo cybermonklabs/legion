@@ -123,7 +123,7 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 	if err != nil {
 		return RebuildReport{}, VersionResult{}, err
 	}
-	if err := retiredWriteRefusal(ctx, tx, artifactID, owner); err != nil {
+	if err := s.retiredWriteRefusal(ctx, tx, artifactID, owner); err != nil {
 		return RebuildReport{}, VersionResult{}, err
 	}
 	latest, err := latestVersion(ctx, tx, artifactID)
@@ -138,8 +138,9 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 	if markdown == nil {
 		// The version's markdown is the server's own, not the caller's, so an element this build
 		// does not know in it is newer content, as every read of the document answers it, not
-		// invalid markdown.
-		parsed, parseErr := pmdoc.ParseRendering(latest.markdown)
+		// invalid markdown; so is a version that declares a schema version this build does not
+		// read, which is refused before any parse (versions.Stored.Tree).
+		parsed, parseErr := latest.stored().Tree()
 		if newer := documentSchemaError(parseErr); errors.Is(newer, ErrDocNewerContent) {
 			return RebuildReport{}, VersionResult{}, newer
 		}
@@ -219,13 +220,26 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 		// introduces over the latest version is checked: the rules that read a check block alone
 		// first, then those that read the database. That version is read back as the tree before
 		// the write; one that does not read back holds no pointer, no check block and no reading.
-		// The check blocks the write introduces are found once, for both refusals that read them.
+		// A version this build cannot read because a newer build wrote it - it holds an element
+		// this build does not know, or declares a schema version this build does not read - is
+		// refused as the rebuild from it is (DOC_NEWER_CONTENT): a rebuild would replace content
+		// this build cannot read (cmd/dispatch/README.md, "No route repairs, replaces or rebuilds
+		// such a document"). The check blocks the write introduces are found once, for both
+		// refusals that read them.
+		latestTree, err := latest.stored().Tree()
+		if newer := documentSchemaError(err); errors.Is(newer, ErrDocNewerContent) {
+			return RebuildReport{}, VersionResult{}, newer
+		}
 		var prior *pmdoc.Node
-		if latestTree, err := pmdoc.ParseRendering(latest.markdown); err == nil {
+		if err == nil {
 			prior = latestTree
 		}
-		introduced := introducedCIChecks(tree, prior)
+		checks := checkBlockNodes(tree)
+		introduced := introducedCIChecks(checks, prior)
 		if err := refuseCICheckText(introduced); err != nil {
+			return RebuildReport{}, VersionResult{}, err
+		}
+		if err := refuseCheckBranches(checks, prior); err != nil {
 			return RebuildReport{}, VersionResult{}, err
 		}
 		if err := refuseBlockPointers(ctx, tx, artifactID, tree, prior, offsets); err != nil {
@@ -382,7 +396,7 @@ func (s *Service) holdRoomForRebuild(ctx context.Context, tx pgx.Tx, artifactID 
 }
 
 // The shared causes of person-directed and automatic rebuild refusals, and the next steps of
-// liveRebuildRefusal and uploadRebuildRefused.
+// liveRebuildRefusal and capRebuildRefused (an upload's or an edit's).
 const (
 	roomOpenHere       = "is open in this Dispatch process, or its last editor left it less than two minutes ago"
 	roomOpenElsewhere  = "is open in another Dispatch process, or its last editor left it less than two minutes ago"
@@ -395,6 +409,10 @@ const (
 	uploadAfterAnswer  = "Upload again after two minutes"
 	uploadAfterDeploy  = "Upload again once the deploy has ended, in a few minutes"
 	readThenUpload     = "Read the document again, then upload again"
+	closeThenEdit      = "Close it in every browser, then edit again after two minutes"
+	editAfterAnswer    = "Edit again after two minutes"
+	editAfterDeploy    = "Edit again once the deploy has ended, in a few minutes"
+	readThenEdit       = "Read the document again, then edit again"
 )
 
 // liveRebuildRefusal is every ErrDocumentLive refusal of a rebuild that names what a rebuild would

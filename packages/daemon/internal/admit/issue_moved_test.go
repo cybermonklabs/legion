@@ -14,10 +14,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // movedAtVersion is the version of the migration that adds the column, so the last part of the
@@ -60,7 +64,7 @@ func TestTheRecordKeepsWhenAnIssueLastMoved(t *testing.T) {
 	// exactly those monotone no-ops, and no assertion below is answered by one of them.
 	now := fixedNow
 	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,
-		Clock: func() time.Time { return now }}, nil)
+		Clock: func() time.Time { return now }}, nil, workflowtest.Core)
 	admission := New(record.NewStore(), engine, 1, testProject, nil)
 	admission.now = func() time.Time { return fixedNow }
 
@@ -76,7 +80,8 @@ func TestTheRecordKeepsWhenAnIssueLastMoved(t *testing.T) {
 		t.Fatalf("the record of %s carries no movement before any fact: the column is not null and every row is stamped when it is written", movedIssue)
 	}
 
-	base := recorded.Add(time.Minute)
+	// A completion's moment is the workflow core's, which counts whole milliseconds (core.Time).
+	base := recorded.Add(time.Minute).Truncate(time.Millisecond)
 	at := func(minutes int) time.Time { return base.Add(time.Duration(minutes) * time.Minute) }
 	assertMoved := func(what string, want time.Time) {
 		t.Helper()
@@ -106,7 +111,7 @@ func TestTheRecordKeepsWhenAnIssueLastMoved(t *testing.T) {
 	// change below so that this one write is the only thing that could have marked the movement.
 	now = at(3)
 	applyMovement(t, pool, admission, engine, "api", "tester-handoff", intake.HandoffComplete{Issue: movedIssue,
-		Role: claim.RoleTester, Generation: 1, HandoffRecord: "handoff-test"})
+		Role: claim.RoleTester, Claim: roleToken(t, movedIssue, claim.RoleTester), Generation: 1, HandoffRecord: "handoff-test"})
 	if got := issue(t, pool, movedIssue).Phase; got != phase.Testing {
 		t.Fatalf("%s stands in %s after the tester's handoff, want testing still: the fact must record a handoff and move nothing else", movedIssue, got)
 	}
@@ -140,7 +145,7 @@ func TestTheRecordKeepsWhenAnIssueLastMoved(t *testing.T) {
 	// issue on to testing.
 	now = at(6)
 	applyMovement(t, pool, admission, engine, "api", "implementer-handoff", intake.HandoffComplete{Issue: movedIssue,
-		Role: claim.RoleImplementer, Generation: 1, Commit: "c1", HandoffRecord: "handoff-implement", Summary: "written"})
+		Role: claim.RoleImplementer, Claim: roleToken(t, movedIssue, claim.RoleImplementer), Generation: 1, Commit: "c1", HandoffRecord: "handoff-implement", Summary: "written"})
 	if got := issue(t, pool, movedIssue).Phase; got != phase.Testing {
 		t.Fatalf("%s stands in %s after the implementer's completion, want testing: the completion must be the one that ends a phase", movedIssue, got)
 	}
@@ -159,7 +164,7 @@ func TestTheRecordKeepsWhenAnIssueLastMoved(t *testing.T) {
 	// further down, carrying a time of its own that stands ahead of the record's, which is the
 	// only shape in which it could fail.
 	seedArchitectClaim(t, pool, movedIssue, true)
-	records, err := store.Open(ctx, pool.Config().ConnString())
+	records, err := testpg.OpenStore(ctx, pool.Config().ConnString())
 	if err != nil {
 		t.Fatalf("open the store: %v", err)
 	}
@@ -293,7 +298,7 @@ func TestTheRecordKeepsWhenAnIssueLastMoved(t *testing.T) {
 		intake.PullRequestSynchronized{Repo: "acme/widgets", Number: 7, Branch: claim.IssueBranch(movedIssue),
 			HeadSHA: "a1", UpdatedAt: at(26)})
 	inTx(t, pool, func(tx pgx.Tx) {
-		pr, err := record.NewStore().PullRequest(ctx, tx, movedIssue)
+		pr, err := record.NewStore().PullRequestOnBranch(ctx, tx, movedIssue, claim.IssueBranch(movedIssue))
 		if err != nil || pr == nil {
 			t.Fatalf("read the pull request of %s = %+v, %v", movedIssue, pr, err)
 		}
@@ -328,7 +333,7 @@ func TestTheRecordKeepsWhenAnIssueLastMoved(t *testing.T) {
 		intake.PullRequestChecks{Repo: "acme/widgets", Number: 7, HeadSHA: "a1", Generation: 1, Snapshot: "settled-a1",
 			CheckRuns: []record.AttemptRun{{Name: "unit", ID: 70}}, Failing: []string{}, Cancelled: []string{}})
 	inTx(t, pool, func(tx pgx.Tx) {
-		pr, err := record.NewStore().PullRequest(ctx, tx, movedIssue)
+		pr, err := record.NewStore().PullRequestOnBranch(ctx, tx, movedIssue, claim.IssueBranch(movedIssue))
 		if err != nil || pr == nil {
 			t.Fatalf("read the pull request of %s = %+v, %v", movedIssue, pr, err)
 		}
@@ -360,7 +365,7 @@ func TestTheRecordKeepsWhenAnIssueLastMoved(t *testing.T) {
 		t.Helper()
 		var got record.PullRequest
 		inTx(t, pool, func(tx pgx.Tx) {
-			pr, err := record.NewStore().PullRequest(ctx, tx, movedIssue)
+			pr, err := record.NewStore().PullRequestOnBranch(ctx, tx, movedIssue, claim.IssueBranch(movedIssue))
 			if err != nil || pr == nil {
 				t.Fatalf("read the pull request of %s = %+v, %v", movedIssue, pr, err)
 			}
@@ -450,10 +455,13 @@ func TestTheRecordKeepsWhenAnIssueLastMoved(t *testing.T) {
 			GitHubRepo: "acme/widgets", Project: testProject, Title: readmitted, Tree: readmitted,
 			Phase: phase.Done, Generation: 1, Status: record.DoneStatus, DispatchStatus: record.DoneStatus,
 			Rank: "W", HandedOver: true, LastDispatchSeq: 1})
+		// The closed root holds no merge in its record: a person confirmed that its work never
+		// merged (D17), so the todo below re-admits it as today.
+		confirmNeverMerged(t, pool, readmitted)
 
 		var engineNow, passNow time.Time
 		engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,
-			Clock: func() time.Time { return engineNow }}, nil)
+			Clock: func() time.Time { return engineNow }}, nil, workflowtest.Core)
 		admission := New(record.NewStore(), engine, 2, testProject, nil)
 		admission.now = func() time.Time { return passNow }
 
@@ -538,7 +546,7 @@ func TestTheRecordKeepsWhenAnIssueLastMoved(t *testing.T) {
 		const issueKey = "LEGION-780"
 		now := fixedNow
 		engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,
-			Clock: func() time.Time { return now }}, nil)
+			Clock: func() time.Time { return now }}, nil, workflowtest.Core)
 		admission := New(record.NewStore(), engine, 1, testProject, nil)
 		admission.now = func() time.Time { return fixedNow }
 
@@ -584,7 +592,7 @@ func TestTheRecordKeepsWhenAnIssueLastMoved(t *testing.T) {
 	// last stepped past the bound this deployment gives it, and writes again the start that sends
 	// it its phase's task, built where every start of a phase worker is built (workflow's
 	// Engine.started, through workflow.StartOrOwe's own body). The claim here is level with the
-	// entry its phases row names, so the start is the phase's resume task at no entry of its own,
+	// entry its run stands on, so the start is the phase's resume task at no entry of its own,
 	// the repair's own branch; a claim behind that entry is sent the entry's work through the one
 	// function every send of an owed entry is written by, which is the eighth kind below. Either
 	// start is the daemon re-asserting work the record already owes the worker, and R3 counts the
@@ -614,7 +622,7 @@ func TestTheRecordKeepsWhenAnIssueLastMoved(t *testing.T) {
 		const issueKey = "LEGION-781"
 		now := fixedNow
 		engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,
-			Clock: func() time.Time { return now }}, nil)
+			Clock: func() time.Time { return now }}, nil, workflowtest.Core)
 		admission := New(record.NewStore(), engine, 1, testProject, nil)
 		admission.now = func() time.Time { return fixedNow }
 
@@ -660,22 +668,27 @@ func TestTheRecordKeepsWhenAnIssueLastMoved(t *testing.T) {
 				issueKey, got.Format(time.RFC3339Nano), before.Format(time.RFC3339Nano))
 		}
 
-		// The control: an ordinary start of the same worker, through the same Engine.started.
+		// The control: an ordinary start of the same worker, through the same Engine.started, in a
+		// transaction opened as the daemon opens a fact's (store.TransactScoped), whose commit scope
+		// the start's settle applies its core event in (corerun.Runner.ApplyIn).
 		started := resent.Add(time.Minute)
 		now = started
-		inTx(t, pool, func(tx pgx.Tx) {
+		if err := store.TransactScoped(ctx, testpg.ForProject(pool), "start the implementer again", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 			fact := engine.OpenFact(ctx)
 			s, err := engine.PromotedScope(fact, tx, issue(t, pool, issueKey), claim.RoleImplementer)
 			if err != nil {
-				t.Fatalf("read the scope of %s's implementer: %v", issueKey, err)
+				return fmt.Errorf("read the scope of %s's implementer: %w", issueKey, err)
 			}
 			if _, err := engine.StartPromotedWorker(fact, tx, s, claim.RoleImplementer, false, nil); err != nil {
-				t.Fatalf("start the implementer of %s again: %v", issueKey, err)
+				return fmt.Errorf("start the implementer of %s again: %w", issueKey, err)
 			}
 			if err := engine.SettleFact(fact, tx); err != nil {
-				t.Fatalf("settle the start of %s: %v", issueKey, err)
+				return fmt.Errorf("settle the start of %s: %w", issueKey, err)
 			}
-		})
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
 		if got := movedAt(t, pool, issueKey); !got.Equal(started) {
 			t.Fatalf("after an ordinary start of %s's implementer the record says the issue last moved at %s, want %s, the moment of that start: only the resend is no movement",
 				issueKey, got.Format(time.RFC3339Nano), started.Format(time.RFC3339Nano))
@@ -684,7 +697,7 @@ func TestTheRecordKeepsWhenAnIssueLastMoved(t *testing.T) {
 
 	// An owed entry the daemon sends, which is the eighth kind, and the fact that made it owed,
 	// which is its control. A transition raises the entry of the role it starts and writes that
-	// entry's work on the role's phases row in its own transaction (workflow's enter), and the
+	// entry's work on the run its start begins, in its own transaction (workflow's enter), and the
 	// daemon then closes any difference between that entry and the one the role's claim was
 	// given: every admission pass and a sweep of its own each minute (intake.EntrySweep) send
 	// the work of the entry to a role behind it (workflow's sendOwedEntry, through
@@ -715,7 +728,7 @@ func TestTheRecordKeepsWhenAnIssueLastMoved(t *testing.T) {
 		const issueKey = "LEGION-782"
 		now := fixedNow
 		engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,
-			Clock: func() time.Time { return now }}, nil)
+			Clock: func() time.Time { return now }}, nil, workflowtest.Core)
 		admission := New(record.NewStore(), engine, 1, testProject, nil)
 		admission.now = func() time.Time { return fixedNow }
 
@@ -798,7 +811,7 @@ func TestTheRecordKeepsWhenAnIssueLastMoved(t *testing.T) {
 		const issueKey = "LEGION-783"
 		now := fixedNow
 		engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,
-			Clock: func() time.Time { return now }}, nil)
+			Clock: func() time.Time { return now }}, nil, workflowtest.Core)
 		admission := New(record.NewStore(), engine, 1, testProject, nil)
 		admission.now = func() time.Time { return fixedNow }
 
@@ -810,7 +823,7 @@ func TestTheRecordKeepsWhenAnIssueLastMoved(t *testing.T) {
 			t.Helper()
 			var got record.PullRequest
 			inTx(t, pool, func(tx pgx.Tx) {
-				pr, err := record.NewStore().PullRequest(ctx, tx, issueKey)
+				pr, err := record.NewStore().PullRequestOnBranch(ctx, tx, issueKey, claim.IssueBranch(issueKey))
 				if err != nil || pr == nil {
 					t.Fatalf("read the pull request of %s = %+v, %v", issueKey, pr, err)
 				}
@@ -905,7 +918,7 @@ func TestTheRecordKeepsWhenAnIssueLastMoved(t *testing.T) {
 		const issueKey = "LEGION-784"
 		now := fixedNow
 		engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,
-			Clock: func() time.Time { return now }}, nil)
+			Clock: func() time.Time { return now }}, nil, workflowtest.Core)
 		admission := New(record.NewStore(), engine, 1, testProject, nil)
 		admission.now = func() time.Time { return fixedNow }
 
@@ -950,14 +963,18 @@ func TestTheRecordKeepsWhenAnIssueLastMoved(t *testing.T) {
 	t.Run("the migration stamps every issue written before it", func(t *testing.T) {
 		pool := migratedPool(t)
 		// The table as it stood before the change, so the rows below are written as the release
-		// before this one wrote them: PutIssue names the column nowhere, so it writes them
+		// before this one wrote them: PutStanding names the column nowhere, so it writes them
 		// unchanged against a table that has not got it.
 		if _, err := pool.Exec(ctx, "alter table issues drop column moved_at"); err != nil {
 			t.Fatalf("take the column off the migrated pool: %v", err)
 		}
 		for _, key := range []string{"LEGION-301", "LEGION-302"} {
-			putIssue(t, pool, record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-				Project: testProject, Title: key, Tree: key, Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U"})
+			inTx(t, pool, func(tx pgx.Tx) {
+				if err := recordtest.WriteIssue(ctx, tx, record.NewStore(), record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+					Project: testProject, Title: key, Tree: key, Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U"}); err != nil {
+					t.Fatalf("write %s before the movement column: %v", key, err)
+				}
+			})
 		}
 
 		// The change's own migration, run in one transaction as store's apply runs it, so now()
