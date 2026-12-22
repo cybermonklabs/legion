@@ -328,6 +328,51 @@ test.each([true, false])(
   }
 );
 
+test.each([
+  { stored: true, clipped: true },
+  { stored: false, clipped: true },
+  { stored: true, clipped: false },
+  { stored: false, clipped: false },
+])(
+  "a preview (stored=$stored, clipped=$clipped) never turns part of a key into another issue",
+  async ({ stored, clipped }) => {
+    const markdown = `See ${clipped ? `${"a".repeat(501)} ` : ""}**CORE-2345**.`;
+    const getIssue = spyOn(api, "getIssue").mockResolvedValue({
+      ...issue("CORE-1", "Design decision"),
+      artifacts: [artifact("spec", "spec-md", true)],
+    });
+    const getText = spyOn(api, "getArtifactText").mockResolvedValue({
+      markdown,
+      ...(stored ? { markdown_tree: displayTree(markdown) } : {}),
+      token: "spec-token",
+      unsettled: false,
+      version: 1,
+    });
+    const readSummary = spyOn(api, "getIssueSummary").mockImplementation(async (key) => ({
+      documents: [],
+      key,
+      project: "CORE",
+      status: "in_progress",
+      title: "A cited issue",
+    }));
+    const view = render(<Harness />);
+    try {
+      await act(async () => screen.getByRole("link", { name: "first" }).focus());
+      const card = await screen.findByRole("tooltip");
+      await waitFor(() =>
+        expect(card.querySelector("[data-markdown-preview]")).toHaveTextContent("See")
+      );
+      expect(readSummary.mock.calls.map(([key]) => key)).toEqual(clipped ? [] : ["CORE-2345"]);
+      expect(card.querySelector('[data-dispatch-ref="dispatch://CORE-2"]')).toBeNull();
+    } finally {
+      view.unmount();
+      readSummary.mockRestore();
+      getText.mockRestore();
+      getIssue.mockRestore();
+    }
+  }
+);
+
 // The hover asks for its target before the card opens, so a card that opens on a target whose
 // read failed shows the reference's short form rather than asking the same read a second time.
 test("a hover over a target whose read fails asks for it once, not again when its card opens", async () => {

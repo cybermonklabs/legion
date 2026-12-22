@@ -265,7 +265,19 @@ test("a preview node budget cuts a long prefix of textless blocks", () => {
     type: "doc",
   };
   expect(treeHead(source, 512)).toBe(source);
-  expect(treeHead(source, 512, 4).content).toEqual([rule, rule, rule]);
+  expect(treeHead(source, 512, { maxNodes: 4 }).content).toEqual([rule, rule, rule]);
+});
+
+test("a preview never keeps the first half of a word split across a mark boundary", () => {
+  const text = { text: "See CORE-2", type: "text" };
+  const marked = { marks: [{ type: "strong" }], text: "345", type: "text" };
+  const source: DisplayTree = {
+    content: [{ content: [text, marked], type: "paragraph" }],
+    type: "doc",
+  };
+  const head = treeHead(source, text.text.length, { wholeWords: true });
+  expect(head.content).toEqual([{ content: [{ text: "See …", type: "text" }], type: "paragraph" }]);
+  expect(treeHead(source, 512, { wholeWords: true })).toBe(source);
 });
 
 test("the version mode keeps the attributes the server wrote, where the latest reading drops them", () => {

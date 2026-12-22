@@ -124,10 +124,12 @@ export function firstWordedBlock(reading: DisplayTree): DisplayTree | undefined 
 interface CutNode {
   readonly node?: DisplayTree;
   readonly left: number;
+  readonly splitWord?: boolean;
 }
 
 interface NodeBudget {
   left: number;
+  readonly wholeWords?: boolean;
 }
 
 /** How many characters of text a node holds, counted no further than `limit`: a node holding
@@ -160,25 +162,49 @@ function textLength(node: DisplayTree, limit: number, nodes: NodeBudget): number
  * it into the element as literal text, which a screen reader then reads as the row's whole
  * name. Bounding it keeps that fallback the same length as the tree the preview usually draws.
  */
-export function textHead(text: string, max: number): string {
+export function textHead(text: string, max: number, wholeWords = false): string {
   if (text.length <= max) {
     return text;
   }
   const space = /\s\S*$/u.exec(text.slice(0, max + 1))?.index ?? -1;
+  if (wholeWords) return space < 0 ? "" : text.slice(0, space).trimEnd();
   return cutText(text, space >= max / 2 ? space : max).trimEnd();
+}
+
+/** Strip a word that continues into a dropped text run, including across adjacent marks. */
+function trimLastWord(kept: DisplayTree[]): void {
+  for (let at = kept.length - 1; at >= 0; at -= 1) {
+    const node = kept[at];
+    if (node === undefined) break;
+    const text = textOf(node);
+    if (text === undefined) break;
+    const word = /\S+$/u.exec(text);
+    if (word === null) break;
+    if (word.index > 0) {
+      kept[at] = { ...node, text: text.slice(0, word.index) };
+      break;
+    }
+    kept.pop();
+  }
 }
 
 /** One node cut to what is left of the budget: a text node whole where it fits and cut by
  *  `textHead` otherwise, a node with children keeping the children that fit. */
 function cutNode(node: DisplayTree, left: number, nodes: NodeBudget): CutNode {
-  if (nodes.left-- <= 0) return { left: 0 };
+  if (nodes.left-- <= 0) {
+    return { left: 0, splitWord: nodes.wholeWords === true && /^\S/u.test(textOf(node) ?? "") };
+  }
   const text = textOf(node);
   if (text !== undefined) {
     if (text.length <= left) {
       return { left: left - text.length, node };
     }
-    const kept = textHead(text, left);
-    return { left: 0, node: kept === "" ? undefined : { ...node, text: kept } };
+    const kept = textHead(text, left, nodes.wholeWords);
+    return {
+      left: 0,
+      node: kept === "" ? undefined : { ...node, text: kept },
+      splitWord: nodes.wholeWords === true && kept === "" && /^\S/u.test(text),
+    };
   }
   const children = childrenOf(node);
   if (children === undefined) {
@@ -186,13 +212,22 @@ function cutNode(node: DisplayTree, left: number, nodes: NodeBudget): CutNode {
   }
   const kept: DisplayTree[] = [];
   let remaining = left;
-  for (const child of children) {
+  for (let index = 0; index < children.length; index += 1) {
+    const child = children[index];
+    if (child === undefined) continue;
     const cut = cutNode(child, remaining, nodes);
     remaining = cut.left;
     if (cut.node !== undefined) {
       kept.push(cut.node);
     }
     if (remaining <= 0) {
+      const next = children[index + 1];
+      const exactSplit =
+        cut.node === child &&
+        textOf(child) !== undefined &&
+        next !== undefined &&
+        /^\S/u.test(textOf(next) ?? "");
+      if (nodes.wholeWords && (cut.splitWord || exactSplit)) trimLastWord(kept);
       break;
     }
   }
@@ -229,11 +264,15 @@ function closedWithEllipsis(node: DisplayTree): DisplayTree | undefined {
  * A node limit also bounds the work for trees with many leaves that contain no text, such as
  * a document that opens with images.
  */
-export function treeHead(tree: DisplayTree, max: number, maxNodes = Infinity): DisplayTree {
+export function treeHead(
+  tree: DisplayTree,
+  max: number,
+  { maxNodes = Infinity, wholeWords = false }: { maxNodes?: number; wholeWords?: boolean } = {}
+): DisplayTree {
   if (textLength(tree, max + 1, { left: maxNodes }) <= max) {
     return tree;
   }
-  const { node } = cutNode(tree, max, { left: maxNodes });
+  const { node } = cutNode(tree, max, { left: maxNodes, wholeWords });
   if (node === undefined) {
     return tree;
   }

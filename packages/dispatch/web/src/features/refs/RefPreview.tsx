@@ -424,7 +424,7 @@ function Body({
 
 // Leave room for three wrapped lines without scanning and drawing the whole spec.
 const SPEC_PREVIEW_CHARS = 512;
-const SPEC_PREVIEW_NODES = 384;
+const SPEC_PREVIEW_BOUND = { maxNodes: 384, wholeWords: true };
 
 /** The issue's full read, not the summary its links share: the card shows priority, labels, open
  *  asks and the spec, and holds that read only while it is shown. The hover that opens the card
@@ -447,7 +447,7 @@ function IssuePreview({ route }: { route: DispatchReferenceRoute }): ReactNode {
   const sourceTree =
     specText !== undefined && "markdown_tree" in specText ? specText.markdown_tree : undefined;
   const head = useMemo(
-    () => sourceTree && treeHead(sourceTree, SPEC_PREVIEW_CHARS, SPEC_PREVIEW_NODES),
+    () => sourceTree && treeHead(sourceTree, SPEC_PREVIEW_CHARS, SPEC_PREVIEW_BOUND),
     [sourceTree]
   );
   const [drawn, setDrawn] = useState<{
@@ -463,7 +463,7 @@ function IssuePreview({ route }: { route: DispatchReferenceRoute }): ReactNode {
       if (pending) return;
       if (engine !== undefined && parsed !== undefined) {
         const tree =
-          head ?? treeHead(parsed.toJSON() as DisplayTree, SPEC_PREVIEW_CHARS, SPEC_PREVIEW_NODES);
+          head ?? treeHead(parsed.toJSON() as DisplayTree, SPEC_PREVIEW_CHARS, SPEC_PREVIEW_BOUND);
         const excerpt = head === undefined ? engine.draw(tree) : parsed;
         if (excerpt !== undefined) {
           // Bare references are scanned from the Markdown of the same excerpt that is drawn.
@@ -471,7 +471,7 @@ function IssuePreview({ route }: { route: DispatchReferenceRoute }): ReactNode {
           return;
         }
       }
-      const literal = textHead(markdown, SPEC_PREVIEW_CHARS);
+      const literal = textHead(markdown, SPEC_PREVIEW_CHARS, true);
       setDrawn({
         answer: specText,
         markdown: literal,
