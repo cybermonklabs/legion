@@ -103,6 +103,16 @@ func TestDefaultStepsAreReadAndRefused(t *testing.T) {
 		t.Fatalf("DefaultSteps = %+v, want %+v", got, want)
 	}
 
+	// Default steps that implement nothing and need no task are taken.
+	cfg, err = Load(writeConfigFile(t, defaultStepsFile("{default_steps: [tester]}")), noEnv)
+	if err != nil {
+		t.Fatalf("Load([tester]): %v", err)
+	}
+	want = []plan.Step{{Role: "tester"}}
+	if got := cfg.Projects["ACME"].DefaultSteps; !reflect.DeepEqual(got, want) {
+		t.Fatalf("DefaultSteps = %+v, want %+v", got, want)
+	}
+
 	const yet = " This release of Legion does not carry it out yet."
 	for _, tc := range []struct {
 		name, value, refusal string
@@ -112,8 +122,8 @@ func TestDefaultStepsAreReadAndRefused(t *testing.T) {
 			refusal: "projects.ACME.default_steps: step 2 of task default names the role checker, which neither the deployment nor the plan defines."},
 		{name: "a step that reads a pull request before the implementer", value: "[reviewer, implementer]",
 			refusal: "projects.ACME.default_steps: step 1 of task default names reviewer before step 2 (implementer), its last implementation step; a test or review there must run again at the final head." + yet},
-		{name: "a cause of each check", value: "[checker, reviewer]",
-			refusal: "projects.ACME.default_steps: task default has no step implementer and needs no task, so its steps have no work to read." + yet +
+		{name: "a cause of each check", value: "[checker, implementer:owner]",
+			refusal: "projects.ACME.default_steps: step 2 of task default names the key owner." + yet +
 				" step 1 of task default names the role checker, which neither the deployment nor the plan defines."},
 		{name: "the key owner on a role but acceptance", value: "[implementer:owner, reviewer]",
 			refusal: "projects.ACME.default_steps: step 1 of task default names the key owner." + yet},
@@ -156,9 +166,9 @@ func ownerKeyedSteps(role string, typ plan.Type) []string {
 // the words "does not carry it out yet" and no configuration loaded: one plan for each family the
 // release refuses (plan.Supported), (a) a key owner on a role but acceptance, one row for each role
 // plan.BuiltinRoles lists but acceptance, built from the roles themselves so that a new role gets
-// its row (ownerKeyedSteps), (b1) acceptance with no key, (b2) acceptance with another key, (c) no
-// step implementer, (d) a review step before any implementer and (f) an acceptance with no step
-// before it. A project's default_steps names no role a plan defines.
+// its row (ownerKeyedSteps), (b1) acceptance with no key, (b2) acceptance with another key, (d) a
+// review step before any implementer and (f) an acceptance with no step before it. A project's
+// default_steps names no role a plan defines.
 //
 // The control: the causes of these families deleted from plan.stepReasons, on a scratch copy, make
 // each row load.
@@ -181,7 +191,6 @@ func TestEachDefaultStepsThisReleaseDoesNotCarryOutYetIsRefused(t *testing.T) {
 	families = append(families,
 		family{name: "acceptance with no key", value: "[implementer, reviewer, acceptance]"},
 		family{name: "acceptance with another key", value: "[implementer, reviewer, acceptance:x]"},
-		family{name: "no step implementer", value: "[tester]"},
 		family{name: "a review step before any implementer", value: "[reviewer, implementer]"},
 		family{name: "an acceptance with no step before it", value: "[acceptance]"},
 	)

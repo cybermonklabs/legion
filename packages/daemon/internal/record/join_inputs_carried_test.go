@@ -43,6 +43,37 @@ func TestAJoinReadsACarriedUnmergedNeedAsNoInput(t *testing.T) {
 	}
 }
 
+// A join reads a need with no work (StoredPlan.NoWork: a, the owner's acceptance alone, needing no
+// task) as no input once its steps passed, so x joins the base; before a passed, the join waits for
+// it as for any need. The fault it catches is a join that waits for ever for the head of a need
+// that has none. Its control: the same need with an implementation step, passed at h1, joins at h1.
+func TestAJoinReadsANeedWithNoWorkAsNoInput(t *testing.T) {
+	t.Parallel()
+	x := PlanTask{Task: "x", Needs: []string{"a"}, State: TaskRunning}
+	accept := []PlanStep{{Task: "a", Position: 1, Role: "acceptance", AgentKey: "owner", Type: "review"}}
+	implement := []PlanStep{{Task: "a", Position: 1, Role: "implementer", Type: "implementation"}}
+	for _, tc := range []struct {
+		name   string
+		a      PlanTask
+		steps  []PlanStep
+		inputs map[string]string
+		ready  bool
+	}{
+		{"done, with no work", PlanTask{Task: "a", State: TaskDone}, accept, map[string]string{}, true},
+		{"running, with no work", PlanTask{Task: "a", State: TaskRunning}, accept, nil, false},
+		{"control: done, at a head of its implementation", PlanTask{Task: "a", State: TaskDone, PassedHead: "h1"}, implement, map[string]string{"a": "h1"}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			stored := &StoredPlan{Tasks: []PlanTask{tc.a, x}, Steps: map[string][]PlanStep{"a": tc.steps}}
+			inputs, ready := stored.JoinInputs("x")
+			if ready != tc.ready || !maps.Equal(inputs, tc.inputs) {
+				t.Fatalf("the join of x over a %+v = %v (ready %t), want %v (ready %t)", tc.a, inputs, ready, tc.inputs, tc.ready)
+			}
+		})
+	}
+}
+
 // The carried mark round-trips through the record: MarkEndedUnmerged marks a task of the plan,
 // Plan reads it back, a carry that carries its run copies it, a copy that starts its plan fresh
 // holds none, a task the plan does not hold is refused naming it, and an empty list writes nothing.

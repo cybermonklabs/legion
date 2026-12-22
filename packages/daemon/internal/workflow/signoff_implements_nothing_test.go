@@ -17,9 +17,9 @@ import (
 // and the owner signs it off. The sign-off of a task that implements nothing writes as its passed
 // head what the task joined: the head its join recorded (record.PlanTask.JoinedHead, written at the
 // end of its join, task_copy.go's taskJoined): its needs' merged work, or the base head its branch
-// started at where the join merged nothing in. A task with no implementer must need a task
-// (plan/validate_steps.go's noImplementer), so every such task joins. The sign-off is taken and
-// moves B past its acceptance (LEGION, 2026-12-19 06:55:33Z).
+// started at where the join merged nothing in. B needs A, so it joins; a task that implements
+// nothing and needs no task has no join and no head at all, and its sign-off ends it done. The
+// sign-off is taken and moves B past its acceptance (LEGION, 2026-12-19 06:55:33Z).
 //
 //   - The planner before the acceptance, no pull request: a person merges A's pull request into
 //     main before B's join ends, so the outbox opens no pull request for B

@@ -91,9 +91,9 @@ func (p *StoredPlan) AttestedInputs(task string, position int) []string {
 }
 
 // JoinInputs snapshots both the direct needs and the implementation inputs carried through
-// non-implementing needs. Empty heads are not usable join inputs. A need carried from an ended
-// change whose work did not merge (CarriedUnmerged) is no input at all: a task that needs it joins
-// only what merged, the base where nothing did, as the workflow core's joinInputs reads it.
+// non-implementing needs. Empty heads are not usable join inputs. A need that joins as nothing
+// (JoinsAsNothing) is no input at all: a task that needs it joins only what merged, the base where
+// nothing did, as the workflow core's joinInputs reads it.
 func (p *StoredPlan) JoinInputs(task string) (map[string]string, bool) {
 	row, ok := p.TaskOf(task)
 	if !ok {
@@ -102,7 +102,7 @@ func (p *StoredPlan) JoinInputs(task string) (map[string]string, bool) {
 	inputs := make(map[string]string, len(row.Needs))
 	for _, id := range slices.Concat(row.Needs, p.ImplementationInputs(task)) {
 		need, ok := p.TaskOf(id)
-		if ok && need.CarriedUnmerged() {
+		if ok && p.JoinsAsNothing(need) {
 			continue
 		}
 		if !ok || !need.State.StepsPassed() || need.PassedHead == "" {
@@ -114,6 +114,14 @@ func (p *StoredPlan) JoinInputs(task string) (map[string]string, bool) {
 		}
 	}
 	return inputs, true
+}
+
+// JoinsAsNothing says whether need, a task of p that another task needs, has passed its steps
+// with nothing for a join to read: it was carried from an ended change whose work did not merge
+// (CarriedUnmerged), or it has no work at all (NoWork) and its pass named no head. A need of either
+// kind that has not passed yet still holds the join, which waits for its pass as for any need's.
+func (p StoredPlan) JoinsAsNothing(need PlanTask) bool {
+	return need.CarriedUnmerged() || p.NoWork(need) && need.State.StepsPassed() && need.PassedHead == ""
 }
 
 // CarriedUnmerged says whether t, a need, was carried from an ended change whose work did not merge

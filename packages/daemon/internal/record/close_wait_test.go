@@ -997,3 +997,20 @@ func TestRepositoryApplicabilityUsesRecordedRepositoryMerges(t *testing.T) {
 		t.Fatal("a missing recorded source merge counted")
 	}
 }
+
+// The production term of an issue with no merge, whose work ended with no pull request, is none:
+// no production check is of a merge it never made (R22), so its close waits for the checks of its
+// goal alone. The fault it catches is a close that waits for ever for the opening of a check no
+// merge opens. Its control: the same facts with the merge recorded and no check yet wait for the
+// opening.
+func TestAnIssueWithNoMergeHasNoProductionTerm(t *testing.T) {
+	t.Parallel()
+	facts := CloseFacts{Repo: cwRepo, Generation: cwGeneration, ProductionOn: true}
+	if got := productionTerm(facts); got != "" {
+		t.Fatalf("the production term of an issue with no merge = %q, want none", got)
+	}
+	facts.Merge = cwMerge()
+	if got := productionTerm(facts); got != ProductionOpening {
+		t.Fatalf("control: the production term of a merged issue with no check = %q, want %q", got, ProductionOpening)
+	}
+}

@@ -377,12 +377,30 @@ func carriedUnmerged(u Task) bool {
 	return u.EndedUnmerged && stepsPassed(u)
 }
 
-// joinIds is the ids t's join reads: each need and each implementation input, but a carried need
-// that did not merge (carriedUnmerged).
+// noWork says whether t implements nothing, needs no task and has no pull request, as an
+// `acceptance:owner` alone does (record.StoredPlan.NoWork): its line holds no merge, it is done at
+// its last step (doneState), and a join of a task that needs it reads none of it (joinsAsNothing).
+// A line with a review step reads a pull request, which registration refuses for such a task
+// (plan's reviewNoPullRequest), so a task whose line reviews is never one with no work.
+func noWork(t Task) bool {
+	return len(t.Needs) == 0 && len(t.Line) > 0 && !implements(t) && t.PullState == "" && t.PullHead == "" &&
+		!slices.ContainsFunc(t.Line, func(step LineStep) bool { return step.Phase == Reviewing })
+}
+
+// joinsAsNothing says whether u, a need, passed its steps with nothing for a join to read
+// (record.StoredPlan.JoinsAsNothing): carried from an ended change whose work did not merge
+// (carriedUnmerged), or with no work at all (noWork) and no head its pass named. Until it passes,
+// a join waits for it as for any need.
+func joinsAsNothing(u Task) bool {
+	return carriedUnmerged(u) || noWork(u) && stepsPassed(u) && u.PassedHead == ""
+}
+
+// joinIds is the ids t's join reads: each need and each implementation input, but a need that
+// joins as nothing (joinsAsNothing).
 func joinIds(tasks []Task, t Task) []string {
 	var ids []string
 	for _, id := range slices.Concat(t.Needs, implementationInputs(tasks, t)) {
-		if need, _ := taskOf(tasks, id); !carriedUnmerged(need) {
+		if need, _ := taskOf(tasks, id); !joinsAsNothing(need) {
 			ids = append(ids, id)
 		}
 	}
@@ -866,9 +884,10 @@ func (st *stepping) passAttested(ti int) bool {
 }
 
 // doneState is the state of t past its last place: passed, waiting for attestation, on an
-// attesting plan where t does not merge, since only the merge's gate attests the task that merges.
+// attesting plan where t does not merge, since only the merge's gate attests the task that merges;
+// done where t has no work (noWork), since no step attests it and no head of it is read.
 func doneState(s State, t Task) TaskState {
-	if s.Attests && !Merges(t) {
+	if s.Attests && !Merges(t) && !noWork(t) {
 		return TaskPassed
 	}
 	return TaskDone
@@ -1111,8 +1130,10 @@ func tasksWaitingOn(tasks []Task, task string) []string {
 // passes alone, from the stepping that sign-off pass left; a pass that moves a task on lowers the
 // count of tasks that run and wait for their attestation, which no pass raises, and the pass after a
 // pass that moves no task changes nothing (the copy's SettleFixpoint.settle_bound). Reaching the
-// bound right after a round that changed something leaves a fixpoint too.
+// bound right after a round that changed something leaves a fixpoint too. Once the rounds end, an
+// issue whose work ended with no merge enters verifying (verifyUnmerged).
 func (st *stepping) settleAttestations() {
+	defer st.verifyUnmerged()
 	for range len(st.s.Tasks) + 1 {
 		// putTask clones the task list (step.go), so before keeps the round's input tasks, and the
 		// done and verifying counts are read only for a round that added no effect.
@@ -1123,6 +1144,28 @@ func (st *stepping) settleAttestations() {
 			return
 		}
 	}
+}
+
+// verifyUnmerged moves the issue into verifying where its work ended with no merge (R22): every task
+// of its plan is done, no task's line holds a merge, and each task no task needs has no work
+// (noWork), as the record leaves such a task out of the merge (record.StoredPlan.MergingTask), so
+// no pull request of its plan merges and its close waits for the checks of its goal alone. Its own
+// state becomes verifying, where it stands over the done of its tasks (issueStanding), and the
+// runner enters that wait (EffectVerifyUnmerged), opening no production check, since none is of a
+// merge. An issue whose own state is verifying or done, a run with no plan rows, whose one task
+// merges, and a tree that lingers are left as they stand.
+func (st *stepping) verifyUnmerged() {
+	if st.s.OwnState != "" || st.s.Lingers || len(st.s.Tasks) == 0 {
+		return
+	}
+	for _, t := range st.s.Tasks {
+		needed := slices.ContainsFunc(st.s.Tasks, func(u Task) bool { return slices.Contains(u.Needs, t.ID) })
+		if t.ID == "" || t.State != TaskDone || Merges(t) || !needed && !noWork(t) {
+			return
+		}
+	}
+	st.s.OwnState = ownStateVerifying
+	st.emit(Effect{Kind: EffectVerifyUnmerged})
 }
 
 // settlePass is one whole pass of the settle: tasks whose attestation is complete are done

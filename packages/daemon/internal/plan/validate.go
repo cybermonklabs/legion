@@ -139,6 +139,7 @@ const (
 	needsItself
 	waitsAttester
 	waitsCycle
+	reviewNoPullRequest
 	causes // how many kinds there are
 )
 
@@ -151,7 +152,7 @@ var causeWords = [causes]string{
 	taskIssue:              "tasks that bind another issue's workflow",
 	acceptanceNoKey:        "steps that name acceptance with no key",
 	stepKey:                "steps that name a key this release does not take",
-	noImplementer:          "tasks with no step implementer that need no task or have a step of the type implementation",
+	noImplementer:          "tasks with no step implementer that have a step of the type implementation",
 	readsBeforeImplementer: "testing or review steps before the last implementation step, or extra acceptance steps",
 	joinOff:                "joins of steps",
 	joinRole:               "joins of a step of a role but the tester and the reviewer",
@@ -176,6 +177,7 @@ var causeWords = [causes]string{
 	needsItself:            "sets of tasks that need each other",
 	waitsAttester:          "attesting steps that need a waiter on the merge they attest",
 	waitsCycle:             "cycles of plan waits",
+	reviewNoPullRequest:    "reviewer steps of a task that implements nothing and needs no task",
 }
 
 // reasons is the reasons of one refusal of a plan, as Supported and Validate find them: of each

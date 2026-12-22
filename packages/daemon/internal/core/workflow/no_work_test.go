@@ -1,0 +1,99 @@
+package workflow
+
+import (
+	"slices"
+	"testing"
+)
+
+// noWorkIssue is an issue whose plan is one task a, the owner's acceptance alone, at that
+// acceptance with its run open: a task that implements nothing and needs no task, whose line holds
+// no retro and no merge (record.StoredPlan.MergingTask answers none for it).
+func noWorkIssue(attests bool) State {
+	accept := LineStep{Phase: Accepting, Role: Architect, Claim: owner, Owner: true}
+	return State{Issue: issueKey, Tree: treeKey, Generation: 3, Owner: owner, Attests: attests, MovedAt: 100,
+		Tasks: []Task{{ID: "a", Line: []LineStep{accept}, At: 1, State: TaskRunning}},
+		Runs:  []Run{{Task: "a", Place: 1, Role: Architect, Claim: owner}},
+	}
+}
+
+// The owner's sign-off of a task with no work ends it done at its acceptance, on a plan that
+// attests and on one that does not, and moves its issue into verifying with no merge: the issue's
+// own state is verifying, it stands there over the done task, and the runner is asked once to enter
+// that wait (EffectVerifyUnmerged). No merger and no retro is owed, and a settle after it asks
+// nothing again.
+//
+// The faults it catches are a task with no work left passed, waiting for an attestation no step
+// gives (doneState); an issue left at done with no wait for its checks, or closed with no check
+// read (verifyUnmerged); and the wait entered twice. Its control: a task that implements and whose
+// line holds the retro and the merge moves into its retro at the sign-off, and its issue does not
+// verify.
+func TestATaskWithNoWorkEndsAtItsSignOffAndItsIssueVerifies(t *testing.T) {
+	t.Parallel()
+	for _, attests := range []bool{false, true} {
+		signed, effects := Step(noWorkIssue(attests), NewSignOff(300, "a"))
+		if a := signed.Tasks[0]; a.State != TaskDone || a.At != 1 {
+			t.Fatalf("attests %t: the sign-off left a %s at %d, want it done at its acceptance, 1", attests, a.State, a.At)
+		}
+		if signed.OwnState != ownStateVerifying || issueStanding(signed) != Verifying {
+			t.Fatalf("attests %t: the sign-off left the issue's own state %q, standing in %s; want verifying", attests, signed.OwnState, issueStanding(signed))
+		}
+		if n := countKind(effects, EffectVerifyUnmerged); n != 1 {
+			t.Fatalf("attests %t: the sign-off answered %s, want one verify_unmerged", attests, encoded(effects))
+		}
+		for _, f := range effects {
+			if f.Kind == EffectOweTask && (f.Owe.Role == Merger || f.Owe.Phase == Retro) {
+				t.Fatalf("attests %t: the sign-off owes %s at %s, want no merger and no retro: %s", attests, f.Owe.Role, f.Owe.Phase, encoded(effects))
+			}
+		}
+		if _, again := Step(signed, NewSettle(400)); countKind(again, EffectVerifyUnmerged) != 0 {
+			t.Fatalf("attests %t: a settle of the verifying issue answered %s, want no second verify_unmerged", attests, encoded(again))
+		}
+	}
+
+	impl := LineStep{Phase: Implementing, Role: Implementer, Claim: "i", Implements: true, Type: TypeImplementation}
+	merging := with(noWorkIssue(false), func(s *State) {
+		s.Tasks[0].Line = []LineStep{impl, s.Tasks[0].Line[0], {Phase: Retro, Role: Implementer, Claim: "i"}, {Phase: Merging, Role: Merger, Claim: "m"}}
+		s.Tasks[0].At = 2
+		s.Runs = []Run{{Task: "a", Place: 2, Role: Architect, Claim: owner}}
+	})
+	signed, effects := Step(merging, NewSignOff(300, "a"))
+	if a := signed.Tasks[0]; a.At != 3 || signed.OwnState != "" || countKind(effects, EffectVerifyUnmerged) != 0 {
+		t.Fatalf("control: the sign-off of a task that merges left it at %d with the issue's own state %q and answered %s, "+
+			"want it at its retro, 3, and no verifying", a.At, signed.OwnState, encoded(effects))
+	}
+}
+
+// A join reads nothing of a need with no work once that need passed: b, which implements and
+// needs a, the owner's acceptance alone, joins no head of a, so its join is ready with no input of a.
+// Before a's sign-off the join waits for a, as for any need. The fault it catches is a join that
+// waits for ever for the head of a need that has none. Its control: a need that implements, passed
+// at its head, is one input of the join at that head.
+func TestAJoinReadsNothingOfANeedWithNoWork(t *testing.T) {
+	t.Parallel()
+	accept := LineStep{Phase: Accepting, Role: Architect, Claim: owner, Owner: true}
+	impl := LineStep{Phase: Implementing, Role: Implementer, Claim: "i", Implements: true, Type: TypeImplementation}
+	a := Task{ID: "a", Line: []LineStep{accept}, At: 1, State: TaskRunning}
+	b := Task{ID: "b", Line: []LineStep{impl}, Needs: []string{"a"}}
+	if _, ready := joinInputs([]Task{a, b}, b); ready {
+		t.Fatalf("b's join is ready before its need a passed, want it waiting for a")
+	}
+	a.State = TaskDone
+	if inputs, ready := joinInputs([]Task{a, b}, b); !ready || len(inputs) != 0 {
+		t.Fatalf("b's join once a is done = %+v (ready %t), want it ready with no input", inputs, ready)
+	}
+	worked := Task{ID: "a", Line: []LineStep{impl}, At: 1, State: TaskDone, PassedHead: "a1"}
+	if inputs, ready := joinInputs([]Task{worked, b}, b); !ready || !slices.Equal(inputs, []Input{{Key: "a", Head: "a1"}}) {
+		t.Fatalf("control: b's join of a need that implements = %+v (ready %t), want a at a1", inputs, ready)
+	}
+}
+
+// countKind is how many of effects are of kind.
+func countKind(effects []Effect, kind EffectKind) int {
+	n := 0
+	for _, f := range effects {
+		if f.Kind == kind {
+			n++
+		}
+	}
+	return n
+}

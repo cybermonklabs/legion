@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+
+	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
 // joinKeyReasons adds to found each key that two or more steps of one join of t name, the joins in
@@ -60,18 +62,19 @@ func stepReasons(t Task, defs map[string]RoleDef, found *reasons) {
 			lastImplementation = at
 		}
 	}
-	if implementerAt == 0 {
-		switch {
-		case len(t.Needs) == 0:
-			found.yet(noImplementer, t.ID, func() string {
-				return fmt.Sprintf("task %s has no step implementer and needs no task, so its steps have no work to read.", t.ID)
-			})
-		case firstImplementation > 0:
-			found.yet(noImplementer, t.ID, func() string {
-				return fmt.Sprintf("task %s has no step implementer and names %s at step %d, a step of the type implementation: a task with no step implementer has no step of that type in this release.",
-					t.ID, quoted(t.Steps[firstImplementation-1].Role), firstImplementation)
-			})
-		}
+	if implementerAt == 0 && firstImplementation > 0 {
+		found.yet(noImplementer, t.ID, func() string {
+			return fmt.Sprintf("task %s has no step implementer and names %s at step %d, a step of the type implementation: a task with no step implementer has no step of that type in this release.",
+				t.ID, quoted(t.Steps[firstImplementation-1].Role), firstImplementation)
+		})
+	}
+	// The reviewer's round is decided by a review of its task's pull request, and a task that
+	// implements nothing and needs no task has none, so such a step could never end.
+	if reviewAt := slices.IndexFunc(t.Steps, func(step Step) bool { return RunsAs(step.Role) == phase.Reviewing }) + 1; reviewAt > 0 &&
+		firstImplementation == 0 && len(t.Needs) == 0 {
+		found.add(reviewNoPullRequest, t.ID, func() string {
+			return fmt.Sprintf("task %s implements nothing and needs no task, so its reviewer step (step %d) has no pull request to review.", t.ID, reviewAt)
+		})
 	}
 	acceptanceSeen := false
 	for i, step := range t.Steps {

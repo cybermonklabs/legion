@@ -57,6 +57,7 @@ go_test(
         "merged_gate_table_test.go",
         "merged_stands_table_test.go",
         "no_dead_end_test.go",
+        "no_work_test.go",
         "on_main_follows_head_test.go",
         "on_main_table_test.go",
         "owe_leaves_place_table_test.go",

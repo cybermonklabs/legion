@@ -1239,8 +1239,8 @@ func ownerKeyedSteps(role string, typ plan.Type) string {
 // for each family the release refuses (plan.Supported), (a) a key owner on a role but acceptance,
 // one row for each role plan.BuiltinRoles lists but acceptance, built from the roles themselves so
 // that a new role gets its row (ownerKeyedSteps), (b1) acceptance with no key, (b2) acceptance with
-// another key, (c) no step implementer, (d) a review step before any implementer and (f) an
-// acceptance with no step before it. Its family (a) rows are built from Legion's own roles
+// another key, (d) a review step before any implementer and (f) an acceptance with no step before
+// it. Its family (a) rows are built from Legion's own roles
 // (plan.BuiltinRoles), so none names a role of the deployment or a role a plan defines.
 // A plan's role block is taken (plan.Supported refuses none), and the key owner on a step of a role
 // the plan defines is refused by the same cause as on one of Legion's (plan.stepReasons).
@@ -1266,7 +1266,6 @@ func TestEachPlanThisReleaseDoesNotCarryOutYetIsRefused(t *testing.T) {
 	families = append(families,
 		family{name: "acceptance with no key", steps: "implementer reviewer acceptance"},
 		family{name: "acceptance with another key", steps: "implementer reviewer acceptance:x"},
-		family{name: "no step implementer", steps: "tester"},
 		family{name: "a review step before any implementer", steps: "reviewer implementer"},
 		family{name: "an acceptance with no step before it", steps: "acceptance"},
 	)

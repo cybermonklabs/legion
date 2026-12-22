@@ -628,16 +628,29 @@ func sinksOf(tasks []PlanTask) []string {
 }
 
 // MergingTask is the task of p whose work is the issue's that merges (MergingTaskOf): none where p
-// is nil. It is the one rule by which the record reads the task that merges: the read of an issue's
-// merge pull request (MergePullRequest), the task that takes the issue's branch before its start
-// (takesIssueBranch), the merge a clear saves (clearedMerge) and the line of each task (Line), whose
-// retro and merge are that task's alone (Running, and the workflow's walk of each task,
-// Walk.Merges).
+// is nil, and none where that task has no work (NoWork), which ends at its last step with no pull
+// request and no merge. It is the one rule by which the record reads the task that merges: the
+// read of an issue's merge pull request (MergePullRequest), the task that takes the issue's branch
+// before its start (takesIssueBranch), the merge a clear saves (clearedMerge) and the line of each
+// task (Line), whose retro and merge are that task's alone (Running, and the workflow's walk of
+// each task, Walk.Merges).
 func (p *StoredPlan) MergingTask() (string, bool) {
 	if p == nil {
 		return "", false
 	}
-	return MergingTaskOf(p.Tasks)
+	id, ok := MergingTaskOf(p.Tasks)
+	if task, held := p.TaskOf(id); ok && held && p.NoWork(task) {
+		return "", false
+	}
+	return id, ok
+}
+
+// NoWork says whether task, a task of p, implements nothing and needs no task, as an
+// `acceptance:owner` alone does: it has no pull request, so its work merges nowhere and no task
+// that needs it joins any of it. A plan read without its steps (a pull request's reader decodes
+// the rows alone) holds no steps of task, which NoWork reads as work.
+func (p StoredPlan) NoWork(task PlanTask) bool {
+	return len(task.Needs) == 0 && OwnersRetro(p.Steps[task.Task])
 }
 
 // MergingTaskOf is the task of a plan of tasks whose work is the issue's that merges: the one task

@@ -596,6 +596,11 @@ const EffectReadMergeState EffectKind = "read_merge_state"
 // task's pull request as the issue's own: no merger starts, and the issue enters verifying.
 const EffectTakeMerge EffectKind = "take_merge"
 
+// EffectVerifyUnmerged has the runner enter the wait of an issue whose work ended with no merge
+// (verifyUnmerged): its close waits for the checks of its goal, and no production check opens, since
+// none is of a merge. It carries no payload.
+const EffectVerifyUnmerged EffectKind = "verify_unmerged"
+
 // EffectCarryDefects has the carrier record the open defects of the task's generation, which a move
 // back out of the retro or the merge carries and the start of the place it reaches names, before it
 // carries that start. Step names the task, the place it left and that place's role.

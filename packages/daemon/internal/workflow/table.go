@@ -174,7 +174,8 @@ func TableOf(line []phase.Phase) []Row {
 	// the merge: the line of the task that merges. The merge closes the issue only where its close
 	// waits for nothing (closeWaitsNot). Else the issue waits in verifying, on no slot and with no
 	// role, until the judge finds that the checks of its goal passed (judgeClose), which closes it
-	// out of verifying. A line with no merge never reaches verifying, so it holds none of the three.
+	// out of verifying. A line with no merge holds none of the three: an issue whose work ended with
+	// no merge is closed out of verifying at its task's own place (closeOnChecks, checksPassedRow).
 	// Each of the three is from the merge and to it, where the merge leaves the task done. In
 	// verifying the task stays where it stands, done: at its merge after a merge, or where the end
 	// of a next change with no pull request left it (endChange); Walk.row reads an issue in
@@ -186,10 +187,16 @@ func TableOf(line []phase.Phase) []Row {
 				FromPlace: merge, ToPlace: merge, Effects: []EffectKind{EffectSuspend, EffectNotice, EffectLinger}},
 			Row{From: phase.Merging, Trigger: TriggerPullRequestMerged, Guard: closeWaits, To: phase.Verifying,
 				FromPlace: merge, ToPlace: merge, Effects: []EffectKind{EffectNotice}},
-			Row{From: phase.Verifying, Trigger: TriggerChecksPassed, Guard: allow, To: phase.Done,
-				FromPlace: merge, ToPlace: merge, Effects: []EffectKind{EffectSuspend, EffectNotice, EffectLinger}})
+			checksPassedRow(merge))
 	}
 	return append(rows, backwardRows(line)...)
+}
+
+// checksPassedRow is the row out of verifying at place on the judge's answer that the checks of
+// the issue's goal passed: the issue is done, its pod suspended, and the owner told.
+func checksPassedRow(place record.TaskPlace) Row {
+	return Row{From: phase.Verifying, Trigger: TriggerChecksPassed, Guard: allow, To: phase.Done,
+		FromPlace: place, ToPlace: place, Effects: []EffectKind{EffectSuspend, EffectNotice, EffectLinger}}
 }
 
 // StoredTableOf is the table of a stored walk's line (Walk.table): TableOf(line), every row with

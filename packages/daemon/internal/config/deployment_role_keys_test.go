@@ -222,7 +222,7 @@ func TestAHooksRolesAndDefaultStepsTakeARoleOfTheDeployment(t *testing.T) {
 			"projects.DEMO.default_steps: step 2 of task default names the role checker, which neither the deployment nor the plan defines."},
 		{"default_steps of a testing role of the deployment before the implementer", writeConfigFile(t, steps("  DEMO: {default_steps: [checker, implementer]}\n")+checkerRole),
 			"projects.DEMO.default_steps: step 1 of task default names checker before step 2 (implementer), its last implementation step; a test or review there must run again at the final head. This release of Legion does not carry it out yet."},
-		{"a refusal of an earlier key first", writeConfigFile(t, steps("  DEMO: {default_steps: [tester]}\n")+"admission_cap: 0\n"),
+		{"a refusal of an earlier key first", writeConfigFile(t, steps("  DEMO: {default_steps: [acceptance]}\n")+"admission_cap: 0\n"),
 			"admission_cap must be a positive integer"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -233,7 +233,7 @@ func TestAHooksRolesAndDefaultStepsTakeARoleOfTheDeployment(t *testing.T) {
 	}
 
 	t.Run("the project whose key sorts first", func(t *testing.T) {
-		path := writeConfigFile(t, steps("  DEMO: {}\n  BETA: {default_steps: [tester]}\n  ACME: {default_steps: [tester]}\n"))
+		path := writeConfigFile(t, steps("  DEMO: {}\n  BETA: {default_steps: [acceptance]}\n  ACME: {default_steps: [acceptance]}\n"))
 		for range 20 {
 			if _, err := Load(path, noEnv); err == nil || !strings.HasPrefix(err.Error(), "projects.ACME.default_steps: ") {
 				t.Fatalf("Load = %v, want the refusal of projects.ACME.default_steps", err)

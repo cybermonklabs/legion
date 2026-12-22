@@ -89,6 +89,13 @@ var carriers = map[workflow.EffectKind]carrier{
 		}
 		return c.flow.JudgeClose(ctx, tx, issue)
 	}},
+	workflow.EffectVerifyUnmerged: {carry: func(c Core, ctx context.Context, tx pgx.Tx, subject string, _ workflow.Effect) error {
+		issue, err := c.issue(ctx, tx, subject)
+		if err != nil {
+			return err
+		}
+		return c.flow.EnterVerifyingUnmerged(ctx, tx, issue)
+	}},
 	workflow.EffectReadMergeState: {carry: func(c Core, ctx context.Context, _ pgx.Tx, _ string, f workflow.Effect) error {
 		c.flow.ReadMergeStateOnCommit(ctx, f.Read.Repo, int(f.Read.Number))
 		return nil

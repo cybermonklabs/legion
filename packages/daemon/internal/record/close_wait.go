@@ -618,9 +618,9 @@ func (f CloseFacts) subjectAtHead(check dispatch.CheckBlock, merge Merge) (dispa
 // otherwise. Once it opens, an open check, a not_run and a defect each still hold the close.
 // The check of the newest merge is the one ProductionCheck.CountsFor reads, which the workflow's
 // opening of a check in verifying reads too, so the term never waits for an opening that passes
-// over it.
+// over it. An issue with no merge has no term: no check is of a merge it never made (R22).
 func productionTerm(f CloseFacts) string {
-	if !f.ProductionOn {
+	if !f.ProductionOn || !f.Merge.Merged() {
 		return ""
 	}
 	var holds string

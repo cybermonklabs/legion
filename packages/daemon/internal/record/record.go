@@ -278,8 +278,8 @@ type Issue struct {
 	// next change keeps the merge it continues.
 	Merge Merge
 	// CloseWaitSince is since when the issue's close waits: GitHub's merged_at at an entry from a
-	// merge, or the time the request applied for a change a request started. Nil for an issue
-	// whose close waits for nothing.
+	// merge, the time the request applied for a change a request started, or the moment of the entry
+	// of an issue whose work ended with no merge. Nil for an issue whose close waits for nothing.
 	CloseWaitSince *time.Time
 	// CloseWait is the stored wait, the record close-wait.md renders: each item the close waits for
 	// with its state and since when it stands, the time of the issue's newest entry into

@@ -256,7 +256,8 @@ func TestAOneTaskPlanThatSaysWhetherItMergesIsTaken(t *testing.T) {
 // Each cause this release does not carry out yet (Supported), with its exact text and its task.
 // Each cause gets one reason, so a plan with two causes gets two. The taken plans keep the
 // implementer before each tester, reviewer and acceptance step, and the other steps at any place,
-// and one of them names a key on a role but acceptance.
+// or implement nothing and need no task with no reviewer, and one of them names a key on a role
+// but acceptance.
 func TestSupportedRefusesWhatThisReleaseDoesNotCarryOut(t *testing.T) {
 	t.Parallel()
 	implementer, _ := ParseSteps("implementer")
@@ -278,8 +279,13 @@ func TestSupportedRefusesWhatThisReleaseDoesNotCarryOut(t *testing.T) {
 		{name: "needs that lead to one task", plan: planOf(t, 1, taskNeeding("a", "b", "dispatch://ACME-1/artifact/plan-md#b-c"), taskNeeding("b"), taskNeeding("c"))},
 		{name: "a step that reads a pull request before the implementer", plan: oneTask("a", "reviewer implementer"),
 			want: []Refusal{{Task: "a", Reason: "step 1 of task a names reviewer before step 2 (implementer), its last implementation step; a test or review there must run again at the final head." + yet}}},
-		{name: "a task that needs no task and has no implementer", plan: oneTask("a", "tester reviewer"), want: []Refusal{
-			{Task: "a", Reason: "task a has no step implementer and needs no task, so its steps have no work to read." + yet},
+		{name: "a task that implements nothing and needs no task, the owner's acceptance alone", plan: oneTask("a", "acceptance:owner")},
+		{name: "a task that implements nothing and needs no task, a tester and the owner's acceptance", plan: oneTask("a", "tester acceptance:owner")},
+		// A reviewer's round is decided by a review of its task's pull request, which a task that
+		// implements nothing and needs no task never has; its control is the row above, the same
+		// kind of task with no reviewer, taken.
+		{name: "a task that implements nothing and needs no task, with a reviewer", plan: oneTask("a", "tester reviewer"), want: []Refusal{
+			{Task: "a", Reason: "task a implements nothing and needs no task, so its reviewer step (step 2) has no pull request to review."},
 		}},
 		{name: "a role two times in a task", plan: oneTask("a", "implementer reviewer reviewer")},
 		{name: "acceptance with no key", plan: oneTask("a", "implementer acceptance"),
@@ -741,13 +747,10 @@ func TestAStepThatReadsAPullRequestNeedsAnImplementerBeforeIt(t *testing.T) {
 	if r := Supported(oneTask("a", "implementer planner"), builtin); len(r) != 0 {
 		t.Fatalf("Supported(implementer planner) = %+v, want none", r)
 	}
-	// The plan `tester` alone needs no task, so it has the one cause of a task with no implementer
-	// that attests nothing, and its tester's step has no implementer to stand after.
-	want := []Refusal{
-		{Task: "a", Reason: "task a has no step implementer and needs no task, so its steps have no work to read." + yet},
-	}
-	if r := Supported(oneTask("a", "tester"), builtin); !reflect.DeepEqual(r, want) {
-		t.Fatalf("Supported(tester) =\n%+v\nwant\n%+v", r, want)
+	// The plan `tester` alone implements nothing and needs no task: its tester runs on no pull
+	// request, and no implementer stands after it.
+	if r := Supported(oneTask("a", "tester"), builtin); len(r) != 0 {
+		t.Fatalf("Supported(tester) = %+v, want none", r)
 	}
 }
 
@@ -775,8 +778,8 @@ func TestATaskThatNeedsAnotherTaskMayHaveNoImplementer(t *testing.T) {
 			stepsNeeding("e", "tester", "d"))},
 		{name: "a review and the owner's acceptance of the task it needs", plan: planOf(t, 1, stepsNeeding("a", "implementer"),
 			stepsNeeding("b", "reviewer acceptance:owner", "a"))},
-		{name: "a task that needs no task and has no implementer", plan: oneTask("a", "tester reviewer acceptance:owner"), want: []Refusal{
-			{Task: "a", Reason: "task a has no step implementer and needs no task, so its steps have no work to read." + yet},
+		{name: "a task that needs no task and has no implementer, with a reviewer", plan: oneTask("a", "tester reviewer acceptance:owner"), want: []Refusal{
+			{Task: "a", Reason: "task a implements nothing and needs no task, so its reviewer step (step 2) has no pull request to review."},
 		}},
 		{name: "a review before the implementer of a task that needs another", plan: planOf(t, 1, stepsNeeding("a", "implementer"),
 			stepsNeeding("b", "reviewer implementer", "a")), want: []Refusal{
