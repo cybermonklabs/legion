@@ -4,6 +4,7 @@ third-party notices and the version paths of the legion release.
 Each is a target of //.github/scripts: its BUILD.bazel calls release_targets()."""
 
 load("@rules_go//go:def.bzl", "go_binary", "go_cross_binary")
+load("//bazel/go:defs.bzl", "go_test")
 load("//bazel/go:srcs.bzl", "go_srcs")
 load("//bazel/sh:defs.bzl", "harness_test")
 load("//bazel/tools:defs.bzl", "tool_harness_test")
@@ -144,25 +145,30 @@ def release_targets():
         ],
     )
 
-    tool_harness_test(
+    go_test(
         name = "release_concurrency_test",
-        src = "release-concurrency.test.py",
+        srcs = [
+            "release_concurrency_expressions_test.go",
+            "release_concurrency_receipts_test.go",
+            "release_concurrency_test.go",
+            "release_concurrency_workflows_test.go",
+        ],
         data = [
-            "gh-read.sh",
             "release-bump.sh",
             "release-push.sh",
             "release-tree-check.sh",
-            "workflow_expressions.py",
             "//:.github/workflows/ci.yaml",
             "//:.github/workflows/image-candidate.yaml",
-            "//:.github/workflows/main-bypass-check.yaml",
             "//:.github/workflows/release-envoy-infra.yaml",
             "//:.github/workflows/release-envoy-listener.yaml",
             "//:.github/workflows/release-tree-tested.yaml",
             "//:.github/workflows/release.yaml",
             "//:.github/workflows/worker-image.yaml",
         ],
-        tools = ["pyyaml"],
+        deps = ["@in_gopkg_yaml_v3//:yaml_v3"],
+        # The default import path is this package's, .github/scripts, and Go's linker panics on a
+        # generic instance's type named under a path that starts with a dot.
+        importpath = "github.com/sjawhar/legion/releaseconcurrency",
     )
 
     # Job test-arm64: the changelog fragment warnings, which read each fragment with the declared
