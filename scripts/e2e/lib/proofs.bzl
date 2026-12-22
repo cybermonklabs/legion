@@ -133,7 +133,13 @@ def fixture_proof_test(script, judges, fixtures, size, deadline):
 def live_proofs():
     """Declares a test for each entry script of the lists above, and the two fixture judges."""
     for script, size in DAEMON_PROOFS.items():
-        daemon_proof_test(script = script, size = size, deadline = _DEADLINES[size], envoy = _DAEMON_PROOF_ENVOY.get(script, []))
+        daemon_proof_test(
+            script = script,
+            size = size,
+            deadline = _DEADLINES[size],
+            envoy = _DAEMON_PROOF_ENVOY.get(script, []),
+            tools = ["gh", "git", "tmux"],
+        )
     fixture_proof_test(
         script = "consumer-lag-judge-fixtures.sh",
         judges = ["consumer-lag-judge.sh", "consumer-lag-sample.sh"],
