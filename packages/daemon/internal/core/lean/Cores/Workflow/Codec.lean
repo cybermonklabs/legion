@@ -241,6 +241,24 @@ instance : Wire MergeEntryPull where
     pure (⟨known, key, state, mergedIntoIssueBase⟩, bs)
   get_put x rest := by simp [bind, Option.bind]
 
+/-- Go puts a presence Boolean in front of an optional value, even if that value encodes an empty list. -/
+private def presenceWire [Wire α] : Wire (Option α) where
+  put
+    | none, rest => Wire.put false rest
+    | some x, rest => Wire.put true (Wire.put x rest)
+  get bs := do
+    let (present, bs) ← Wire.get (α := Bool) bs
+    if present then
+      let (x, bs) ← Wire.get (α := α) bs
+      pure (some x, bs)
+    else
+      pure (none, bs)
+  get_put x rest := by cases x <;> simp [bind, Option.bind]
+
+instance : Wire (Option (List String)) := presenceWire
+
+/-- The task's wire has the presence-encoded attestation targets, followed by the selected merge,
+taken witness, and early-notice phase. -/
 instance : Wire Task where
   put x rest := Wire.put x.id <| Wire.put x.line <| Wire.put x.at <| Wire.put x.state <|
     Wire.put x.pass <| Wire.put x.ownersRetro <| Wire.put x.retroHeldTold <|
@@ -249,7 +267,8 @@ instance : Wire Task where
     Wire.put x.pullState <| Wire.put x.pullHead <| Wire.put x.pullMergeForward <| Wire.put x.pullMergedIntoIssueBase <|
     Wire.put x.agentHeldByChildren <| Wire.put x.retroHeldMovedBack <| Wire.put x.passedHeadOnMain <|
     Wire.put x.readCompared <| Wire.put x.readComparedKnown <| Wire.put x.pullRepo <| Wire.put x.pullNumber <|
-    Wire.put x.endedUnmerged <| Wire.put x.departingPull <| Wire.put x.takenMerge <| Wire.put x.mergeNoticePhase rest
+    Wire.put x.endedUnmerged <| Wire.put x.attestationTargets <| Wire.put x.departingPull <|
+    Wire.put x.takenMerge <| Wire.put x.mergeNoticePhase rest
   get bs := do
     let (id, bs) ← Wire.get (α := String) bs
     let (line, bs) ← Wire.get (α := List LineStep) bs
@@ -278,13 +297,14 @@ instance : Wire Task where
     let (pullRepo, bs) ← Wire.get (α := String) bs
     let (pullNumber, bs) ← Wire.get (α := Int64) bs
     let (endedUnmerged, bs) ← Wire.get (α := Bool) bs
+    let (attestationTargets, bs) ← Wire.get (α := Option (List String)) bs
     let (departingPull, bs) ← Wire.get (α := MergeEntryPull) bs
     let (takenMerge, bs) ← Wire.get (α := PullRequestKey) bs
     let (mergeNoticePhase, bs) ← Wire.get (α := Phase) bs
     pure (⟨id, line, at_, state, pass, ownersRetro, retroHeldTold, needs, passedHead,
       joinedHead, joinedInputs, joinAttempt, wait, joinBlocked, joinUnqueued, pullState, pullHead, pullMergeForward,
       pullMergedIntoIssueBase, agentHeldByChildren, retroHeldMovedBack, passedHeadOnMain, endedUnmerged, readCompared,
-      readComparedKnown, pullRepo, pullNumber, departingPull, takenMerge, mergeNoticePhase⟩, bs)
+      readComparedKnown, pullRepo, pullNumber, attestationTargets, departingPull, takenMerge, mergeNoticePhase⟩, bs)
   get_put x rest := by simp [bind, Option.bind]
 
 /-- Go's `putAuxiliaryRead` and `getAuxiliaryRead` (`workflow/leancopy/codec.go:1233–1257`). -/
@@ -404,9 +424,20 @@ instance : Wire RoleEntry where
     pure (⟨role, entry⟩, bs)
   get_put x rest := by simp [bind, Option.bind]
 
+instance : Wire AuxiliaryHandoff where
+  put x rest := Wire.put x.phase <| Wire.put x.record rest
+  get bs := do
+    let (phase, bs) ← Wire.get (α := Phase) bs
+    let (record, bs) ← Wire.get (α := String) bs
+    pure (⟨phase, record⟩, bs)
+  get_put x rest := by simp [bind, Option.bind]
+
+instance : Wire (Option AuxiliaryHandoff) := presenceWire
+
+/-- `workflow/leancopy/codec.go`, `PutHandoff`, `GetHandoff`, and `MarkHandoff`. -/
 instance : Wire Handoff where
   put x rest := Wire.put x.word <| Wire.put x.version <| Wire.put x.role <| Wire.put x.session <|
-    Wire.put x.head <| Wire.put x.verdict <| Wire.put x.summary <| Wire.put x.body rest
+    Wire.put x.head <| Wire.put x.verdict <| Wire.put x.summary <| Wire.put x.body <| Wire.put x.auxiliary rest
   get bs := do
     let (word, bs) ← Wire.get (α := String) bs
     let (version, bs) ← Wire.get (α := Int64) bs
@@ -416,7 +447,8 @@ instance : Wire Handoff where
     let (verdict, bs) ← Wire.get (α := String) bs
     let (summary, bs) ← Wire.get (α := String) bs
     let (body, bs) ← Wire.get (α := String) bs
-    pure (⟨word, version, role, session, head, verdict, summary, body⟩, bs)
+    let (auxiliary, bs) ← Wire.get (α := Option AuxiliaryHandoff) bs
+    pure (⟨word, version, role, session, head, verdict, summary, body, auxiliary⟩, bs)
   get_put x rest := by simp [bind, Option.bind]
 instance : Wire FailedInput where
   put x rest := Wire.put x.task <| Wire.put x.place <| Wire.put x.input <| Wire.put x.head <|
@@ -1083,7 +1115,8 @@ instance : Mark Task where
     Mark.mark (p + 20) x.agentHeldByChildren, Mark.mark (p + 21) x.retroHeldMovedBack,
     Mark.mark (p + 22) x.passedHeadOnMain, Mark.mark (p + 27) x.endedUnmerged, Mark.mark (p + 23) x.readCompared,
     Mark.mark (p + 24) x.readComparedKnown, Mark.mark (p + 25) x.pullRepo, Mark.mark (p + 26) x.pullNumber,
-    Mark.mark (p + 28) x.departingPull, Mark.mark (p + 29) x.takenMerge, Mark.mark (p + 30) x.mergeNoticePhase⟩
+    x.attestationTargets.map (Mark.mark (p + 28)), Mark.mark (p + 29) x.departingPull,
+    Mark.mark (p + 30) x.takenMerge, Mark.mark (p + 31) x.mergeNoticePhase⟩
 
 /-- Go's `markAuxiliaryRead` (`workflow/leancopy/codec.go:1259–1270`). -/
 instance : Mark (Option AuxiliaryRead) where
@@ -1124,7 +1157,8 @@ instance : Mark RoleEntry where
 instance : Mark Handoff where
   mark p x := ⟨Mark.mark (p + 1) x.word, Mark.mark (p + 2) x.version, Mark.mark (p + 3) x.role,
     Mark.mark (p + 4) x.session, Mark.mark (p + 5) x.head, Mark.mark (p + 6) x.verdict,
-    Mark.mark (p + 7) x.summary, Mark.mark (p + 8) x.body⟩
+    Mark.mark (p + 7) x.summary, Mark.mark (p + 8) x.body,
+    x.auxiliary.map (fun a => ⟨Mark.mark (p + 9) a.phase, Mark.mark (p + 10) a.record⟩)⟩
 instance : Mark FailedInput where
   mark p x := ⟨Mark.mark (p + 1) x.task, Mark.mark (p + 2) x.place, Mark.mark (p + 3) x.input,
     Mark.mark (p + 4) x.head, Mark.mark (p + 5) x.reviewHead, Mark.mark (p + 6) x.reviewBody,

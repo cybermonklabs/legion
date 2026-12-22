@@ -13,9 +13,10 @@ namespace Workflow.PullRequestMergeWitness
 def before : State :=
   { (default : State) with
     issue := "LEG-7"
-    pullRequest := { (default : PullRequest) with state := PullRequestOpen, head := "h" }
+    pullRequest := { (default : PullRequest) with state := PullRequestOpen, head := "h", repo := "o/r", number := 7 }
     tasks := [{ (default : Task) with
       id := "a", «at» := 1, state := TaskRunning, pullState := PullRequestMerged, pullHead := "h"
+      pullRepo := "o/r", pullNumber := 7
       line := [{ (default : LineStep) with phase := Implementing, role := Implementer, implements := true },
                { (default : LineStep) with phase := Merging, role := Merger }] }]
     rows := [{ (default : Row) with task := "a", place := 1, role := Implementer, commit := "h" }]
@@ -25,7 +26,7 @@ def before : State :=
 /-- The task's own pull request (it has `before`'s Repo and Number), merged at `h`. -/
 def merged : Event := NewPullRequest 100
   { task := "a", tells := false,
-    pullRequest := { (default : PullRequest) with state := PullRequestMerged, head := "h" } }
+    pullRequest := { (default : PullRequest) with state := PullRequestMerged, head := "h", repo := "o/r", number := 7 } }
 
 theorem merged_event_enters_merge :
     before.pullRequest.state = PullRequestOpen ∧ (before.tasks.getD 0 default).pullState = PullRequestMerged ∧
