@@ -187,6 +187,47 @@ func (r *importedRig) recordsName(task string, kinds ...string) {
 	})
 }
 
+// reviewAndMergePullRequest walks the plan of reviewPullRequestPlan once it is registered: the
+// reviewer of t's step 1 is told P and launched at P's head, in a checkout of importedBranch at the
+// bot's head; its pass attests t; the owner accepts t once and the merger merges P, whose head
+// main then holds. No implementer starts, nothing writes a branch or opens a pull request, and
+// Dispatch's records of t's steps and merge name P.
+func (r *importedRig) reviewAndMergePullRequest() {
+	t := r.t
+	t.Helper()
+	r.openGate(phase.Reviewing)
+	reviewer, step := r.nextStep("the reviewer of task t")
+	if step.task != "t" || step.phase != string(phase.Reviewing) || step.place != 1 || step.branch != importedBranch ||
+		step.dir == "" || !strings.Contains(step.text, "#"+strconv.Itoa(r.number)) || r.openPullOf(step.branch) != r.number {
+		t.Fatalf("reviewer received %+v, want step 1 of t on %s for %s", step, importedBranch, r.pullRequest())
+	}
+	var launchHead string
+	for _, call := range r.rt.Calls() {
+		if (call.Method == "Spawn" || call.Method == "Resume") && call.Spec.Role == claim.RoleReviewer && call.Spec.BootToken == reviewer.bootToken {
+			launchHead = call.Spec.ReviewHead
+		}
+	}
+	if checkout := r.inPod(step.dir, "rev-parse", "HEAD"); checkout != r.head || launchHead != r.head {
+		t.Fatalf("reviewer checkout at %s and launch head %s, want %s at %s", checkout, launchHead, r.pullRequest(), r.head)
+	}
+	t.Logf("reviewer received %s at %s in its checkout of %s", r.pullRequest(), r.head, step.branch)
+	r.workStep(reviewer, step)
+	r.walkImported("t")
+	r.noImplementer()
+	r.nothingWritten()
+	if got := r.took("t", phase.Accepting); got != 1 {
+		t.Errorf("owner accepted task t %d times, want 1", got)
+	}
+	if got := r.attestationsOf("t"); !slices.Equal(got, []string{"t@1"}) {
+		t.Errorf("task t has attestations %v, want only its review at step 1", got)
+	}
+	if merged := r.merged[r.number]; merged == "" || !r.ancestor(r.head, "main") {
+		t.Errorf("%s merged as %q; want its head %s on main", r.pullRequest(), merged, r.head)
+	}
+	r.recordsName("t", "step", "merge")
+	t.Logf("steps: %s; merge of %s: %s", strings.Join(r.walkedLines(), "; "), r.pullRequest(), r.merged[r.number])
+}
+
 // Check v-existing-pr (first part). The architect gives task t P as its work with the steps reviewer
 // and acceptance:owner; Legion takes the plan and starts no implementer. The reviewer of t reads P's
 // head on deps/x and its pass attests t; the owner accepts that head and the merger merges P. The
@@ -198,22 +239,7 @@ func TestAnArchitectRunsTheImportedPullRequestAsItsTask(t *testing.T) {
 	if status, body := r.registerPlan(artifact, 1); status != http.StatusOK {
 		t.Fatalf("register_plan of a task whose work is %s = %d %s, want 200", r.pullRequest(), status, body)
 	}
-	r.openGate(phase.Reviewing)
-	r.walkImported("t")
-
-	r.noImplementer()
-	r.nothingWritten()
-	if merged := r.merged[r.number]; merged == "" || !r.ancestor(r.head, "main") {
-		t.Errorf("P #%d merged as %q, main holds the bot's head %s: %v", r.number, merged, r.head, r.ancestor(r.head, "main"))
-	}
-	if got := r.attestationsOf("t"); !slices.Equal(got, []string{"t@1"}) {
-		t.Errorf("the passes that attest t are %v, want its reviewer's at step 1", got)
-	}
-	reviewed := r.stepOf("t", phase.Reviewing, 1)
-	if !strings.Contains(reviewed.text, "#"+strconv.Itoa(r.number)) {
-		t.Errorf("the reviewer of t is told no P #%d:\n%s", r.number, reviewed.text)
-	}
-	r.recordsName("t", "step", "merge")
+	r.reviewAndMergePullRequest()
 }
 
 // Check v-refusal, case 14 as amended: a task whose work is P and that no step attests runs as

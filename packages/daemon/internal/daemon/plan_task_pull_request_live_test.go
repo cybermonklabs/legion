@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
-	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 )
 
@@ -55,7 +54,7 @@ func TestPlanTaskPullRequestLive(t *testing.T) {
 			})
 			t.Logf("issue %s, Dispatch %s, Envoy %s, Legion %s, bot pull request %s at %s", r.key, r.dispatch.base, listener, r.d.base, r.pullRequest(), r.head)
 			control := run.name == "control"
-			checkPullRequestProof(t, run.name+"/served-schema", func() {
+			r.check(run.name+"/served-schema", func() {
 				schema := readSizeSchema(r.ownerStepsRig)
 				attr := schema.attribute(t, "plan_task", "pull_request")
 				if attr.Kind != "string" || attr.Since < 1 || attr.Since > schema.Version || attr.CreatableSince != writerVersion {
@@ -67,14 +66,19 @@ func TestPlanTaskPullRequestLive(t *testing.T) {
 				t.Logf("served schema version %d; plan_task.pull_request is readable from %d and writable from %d", schema.Version, attr.Since, writerVersion)
 			})
 			var artifact string
-			checkPullRequestProof(t, run.name+"/architect-cli-write", func() {
+			r.check(run.name+"/architect-cli-write", func() {
 				artifact = writePullRequestPlan(r, checkout, logs, control)
 			})
-			checkPullRequestProof(t, run.name+"/plan-taken", func() {
+			r.check(run.name+"/plan-taken", func() {
 				registerPullRequestPlan(r, artifact, control)
 			})
 			if !control {
-				checkPullRequestProof(t, run.name+"/runs-on-the-pr", func() { walkPullRequestPlan(r) })
+				r.check(run.name+"/runs-on-the-pr", func() {
+					r.reviewAndMergePullRequest()
+					if t.Failed() {
+						t.FailNow()
+					}
+				})
 			}
 			completed = true
 		})
@@ -85,24 +89,6 @@ func TestPlanTaskPullRequestLive(t *testing.T) {
 			t.Fatalf("%s run did not judge its checks", run.name)
 		}
 	}
-}
-
-func checkPullRequestProof(t *testing.T, name string, check func()) {
-	t.Helper()
-	fmt.Printf("== %s\n", name)
-	completed := false
-	defer func() {
-		if t.Failed() || !completed {
-			fmt.Printf("FAIL %s\n", name)
-		} else {
-			fmt.Printf("ok %s\n", name)
-		}
-	}()
-	check()
-	if t.Failed() {
-		t.FailNow()
-	}
-	completed = true
 }
 
 func writePullRequestPlan(r *importedRig, checkout, logs string, control bool) string {
@@ -196,40 +182,4 @@ func registerPullRequestPlan(r *importedRig, artifact string, control bool) {
 		t.Fatalf("register_plan = %s, want a recorded version 1 with task t and its two steps", body)
 	}
 	t.Logf("register_plan = %d %s", status, body)
-}
-
-func walkPullRequestPlan(r *importedRig) {
-	t := r.t
-	t.Helper()
-	r.openGate(phase.Reviewing)
-	reviewer, step := r.nextStep("the reviewer of task t")
-	if step.task != "t" || step.phase != string(phase.Reviewing) || step.place != 1 || step.branch != importedBranch ||
-		step.dir == "" || !strings.Contains(step.text, "#"+strconv.Itoa(r.number)) || r.openPullOf(step.branch) != r.number {
-		t.Fatalf("reviewer received %+v, want step 1 of t on %s for %s", step, importedBranch, r.pullRequest())
-	}
-	var launchHead string
-	for _, call := range r.rt.Calls() {
-		if (call.Method == "Spawn" || call.Method == "Resume") && call.Spec.Role == claim.RoleReviewer && call.Spec.BootToken == reviewer.bootToken {
-			launchHead = call.Spec.ReviewHead
-		}
-	}
-	if checkout := r.inPod(step.dir, "rev-parse", "HEAD"); checkout != r.head || launchHead != r.head {
-		t.Fatalf("reviewer checkout at %s and launch head %s, want %s at %s", checkout, launchHead, r.pullRequest(), r.head)
-	}
-	t.Logf("reviewer received %s at %s in its checkout of %s", r.pullRequest(), r.head, step.branch)
-	r.workStep(reviewer, step)
-	r.walkImported("t")
-	r.noImplementer()
-	r.nothingWritten()
-	if got := r.took("t", phase.Accepting); got != 1 {
-		t.Errorf("owner accepted task t %d times, want 1", got)
-	}
-	if got := r.attestationsOf("t"); !slices.Equal(got, []string{"t@1"}) {
-		t.Errorf("task t has attestations %v, want only its review at step 1", got)
-	}
-	if merged := r.merged[r.number]; merged == "" || !r.ancestor(r.head, "main") {
-		t.Errorf("%s merged as %q; want its head %s on main", r.pullRequest(), merged, r.head)
-	}
-	r.recordsName("t", "step", "merge")
-	t.Logf("steps: %s; merge of %s: %s", strings.Join(r.walkedLines(), "; "), r.pullRequest(), r.merged[r.number])
 }

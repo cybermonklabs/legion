@@ -22,8 +22,8 @@ See the [hosted runner guide](github-hosted-runner.md#proof-scripts) to download
 ## What the checks judge
 
 The control runs first.
-It builds Dispatch with a Go overlay that sets the block schema to one version before `plan_task.pull_request` first becomes writable and removes elements that version cannot read.
-The build does not change the checkout's manifest.
+It builds Dispatch with a Go overlay that replaces the block manifest with the one of the reader release before `plan_task.pull_request` first becomes writable, read whole from its pinned commit (`reader_commit` in the script), which the script fetches one commit deep when a shallow checkout lacks it.
+The script refuses a pinned manifest whose version is not the one before the first writer, and the build does not change the checkout's manifest.
 The head run uses the checkout's unmodified Dispatch build and starts only after every control check returns its expected negative result.
 
 Both runs use the issue's registered architect session with the fixture's Dispatch agent token and run the real command-line client under Bun.
