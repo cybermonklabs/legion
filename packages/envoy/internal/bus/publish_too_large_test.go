@@ -89,7 +89,10 @@ func TestPublishRefusesAnEnvelopeNATSCannotTakeWhole(t *testing.T) {
 }
 
 // sizeRig is a client owning the stream on a server of the package's shared ones, and that
-// server's max payload, which the size tests below share.
+// server's max payload, which the size tests below share. The client's own clock and its
+// acknowledgement clock stand still until the test's give-up (movedAtTheGiveUp), so a publish a row
+// needs stored, and its wait for the stream's answer, end there and not at publishBound's five
+// seconds on the wall clock.
 type sizeRig struct {
 	client     *Client
 	url        string
@@ -99,7 +102,8 @@ type sizeRig struct {
 func newSizeRig(t *testing.T) sizeRig {
 	t.Helper()
 	url := testnats.URL(t)
-	client, err := ConnectOwningStream([]string{url}, answered(t)...)
+	heldClock := movedAtTheGiveUp(t, clocktest.New(time.Now()))
+	client, err := ConnectOwningStream([]string{url}, answered(t, WithClock(heldClock), WithPublishAcknowledgementClock(heldClock))...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -438,13 +442,15 @@ func TestEverySendRefusesAMessagePastTheMaxPayloadBeforeItWaitsOrReadsItsContext
 	rig := newSizeRig(t)
 	ended, cancel := context.WithCancel(context.Background())
 	cancel()
-	// freshWindow is a publish window of its own under a live deadline, so a send on it pins the
-	// connection only once it is past every refusal of its own.
+	// freshWindow is a publish window of its own whose deadline is the test's give-up, so a send on
+	// it pins the connection only once it is past every refusal of its own, and no loaded machine
+	// ends the window before that send.
+	windowEnd := time.Now().Add(untilGiveUp(t))
 	freshWindow := func() *window {
-		return rig.client.WindowUntil(func() time.Time { return time.Now().Add(time.Minute) }).(*window)
+		return rig.client.WindowUntil(func() time.Time { return windowEnd }).(*window)
 	}
 	spentWindow := rig.client.WindowUntil(func() time.Time { return time.Now().Add(-time.Second) })
-	consumers, err := ConnectSessionConsumers([]string{rig.url}, 0, nil)
+	consumers, err := ConnectSessionConsumers([]string{rig.url}, 0, nil, answered(t)...)
 	if err != nil {
 		t.Fatalf("connect the session consumers: %v", err)
 	}
