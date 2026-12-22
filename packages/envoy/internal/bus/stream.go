@@ -105,13 +105,16 @@ const (
 	// it is in no ListenerBuckets list: no listener copies, watches or keeps it, and its grant is
 	// narrower than KVWrite (natsgrant.ConsumerRepairs).
 	ConsumerRepairsBucket = "envoy_consumer_repairs"
-	// PrivateProjectsBucket holds one key per private project, its value the repositories
-	// Dispatch names for it, and a key exists exactly while its project is private: Dispatch writes
-	// it and the listeners read it to hold each session to its token's projects. It is deliberately
-	// in no list of the buckets a static grant reaches (ListenerBuckets): only the auth service
-	// grants its calls, so a hub that runs none refuses both its write and its read, which both
-	// sides read as no project being private.
-	PrivateProjectsBucket = "envoy_private_projects"
+	// PrivateProjectsBucket holds one key for each private Dispatch project, the project's key,
+	// present exactly while Dispatch's database holds the project private and deleted once it is
+	// public or gone, beside the writer's completion marker (PrivateProjectsSyncedKey). Each
+	// project key's value is the bytes "private", which no reader reads: a listener reads the keys
+	// alone, to hold each session to the projects its token names. The topology provisioner creates
+	// the bucket and Dispatch alone writes its keys. It is not a copied bucket (CopiedBuckets) and
+	// no static listener grant reaches it (ListenerBuckets). The auth service grants its calls to
+	// Dispatch and the listeners. Before a listener first sees a synced listing, a missing or
+	// unsynced bucket is absent; thereafter either is a failed read.
+	PrivateProjectsBucket = topology.PrivateProjectsBucket
 )
 
 // ListenerBuckets reports the KV buckets envoy-listener opens, in the order its NATS grant lists
@@ -745,7 +748,8 @@ var streamCarriedSubjects = slices.Concat(streamSubjects, listenerOwnStreamLanes
 
 // privateStreamSubjects are the subjects of streamCarriedSubjects a topic under which ever carries
 // one agent session's private payload, read from the code that publishes it. A session may register
-// no interest reaching one but its own agent subject and its own project's controller notice lane
+// no interest reaching one but its own agent subject, exact task-subagent subjects it owns, and
+// its own project's controller notice lane
 // (ReachesPrivateStreamSubject, which POST /v1/interests/subscribe applies), since a registered
 // interest is any topic a caller names and the stored topics drive both the listener's fan-out and
 // the session's own consumer filter. Every other stream subject is deliberately absent, which
@@ -839,12 +843,23 @@ func NamesControllerNoticeLane(topics []string) bool {
 	})
 }
 
+// IsTaskSubagentAgentTopic includes malformed aliases so they cannot fall back to ordinary agent subjects.
+func IsTaskSubagentAgentTopic(topic string) bool {
+	rest, ok := strings.CutPrefix(topic, contracts.AgentTopicPrefix)
+	if !ok {
+		return false
+	}
+	_, target, _ := strings.Cut(rest, ".")
+	return strings.HasPrefix(rest, contracts.TaskSubagentPrefix) || strings.HasPrefix(target, contracts.TaskSubagentPrefix)
+}
+
 // ReachesPrivateStreamSubject reports whether a topic sessionID registers as an interest reaches a
 // private stream subject (privateStreamSubjects) that is not its own: it overlaps one under NATS
 // wildcard rules (subjectsOverlap), so another session's inbox, a failed-delivery lane (a session's
 // own included), another project's controller notice lane, and wildcards reaching any of them
-// (notifications.>, notifications.*.<x>, notifications.envoy.>) count. Two literal subjects are a
-// session's own: its agent subject, in either form (contracts.LegacyAgentSubject, and
+// (notifications.>, notifications.*.<x>, notifications.envoy.>) count. It permits an exact
+// task-subagent subject that names this session as parent, with no wildcard in either form. It
+// also permits the session's agent subject, in either form (contracts.LegacyAgentSubject, and
 // contracts.AgentSubject under a project, NoProject or a wildcard over every project, whose old
 // form contracts.LegacyTwin reads back), and the controller notice lane of a project whose
 // controller role roles names (ControllerNoticeRole), which its holder registers because a session
@@ -860,6 +875,10 @@ func ReachesPrivateStreamSubject(sessionID, topic string, roles []string) bool {
 	}
 	if role, lane := ControllerNoticeRole(topic); lane {
 		return !slices.Contains(roles, role)
+	}
+	if IsTaskSubagentAgentTopic(topic) {
+		owner, ok := contracts.TaskSubagentTopicOwner(topic)
+		return !ok || owner != sessionID || strings.ContainsAny(topic, "*>")
 	}
 	own := contracts.LegacyAgentSubject(sessionID)
 	twin, _ := contracts.LegacyTwin(topic)
@@ -1226,10 +1245,11 @@ func subjectsOverlap(a, b string) bool {
 
 // SubjectsOverlap reports whether some subject matches both patterns a and b (subjectsOverlap), for
 // a caller outside this package. No production code calls it: the listener weighs a session's
-// filters through SessionConsumerReduction, which records which topics fed each merge. The
-// listener's reduction test reads it to check that each of its rows overlaps as the case says
-// (cmd/listener's TestAFilterWhoseTopicsReduceToAnotherSessionsSubjectsLeavesThemOut), and it stays
-// exported because a test in another package cannot reach the unexported one.
+// filters through SessionConsumerReduction, which records which topics fed each merge. Its callers
+// are the listener's reduction test, which checks that each of its rows overlaps as the case says
+// (cmd/listener's TestAFilterWhoseTopicsReduceToAnotherSessionsSubjectsLeavesThemOut), and the CI
+// load rig's keeper check (loadtest/cmd/ci-webhook-replay's keeper), which weighs each filter of
+// the stream's retention keeper against the CI copies' pattern.
 func SubjectsOverlap(a, b string) bool {
 	return subjectsOverlap(a, b)
 }

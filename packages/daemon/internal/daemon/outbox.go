@@ -42,6 +42,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -199,6 +200,15 @@ type outbox struct {
 	// where no claim records a pod, a process in it or a launch that waits on it, is told to the
 	// controller (podlessWaitNotice).
 	idleReleases bool
+	// pauseStopViews is the daemon's one reading of the machines of an issue's claims
+	// (supervision.issueStopViews): the stops of a project's pauses they owe the store, and the
+	// first claim whose machine is in a decision. A release's teardown reads it under the
+	// runtime's pod lock, just before the transaction that commits the release, which reads the
+	// store's stopped rows itself (releaseIssue), and the release passes read its owed stops before
+	// their own transaction (workflowRuntime.owedPauseStops). attachIdleRelease sets it with
+	// idleReleases; a runner a test builds by hand leaves it nil, which reads no stop owed and no
+	// machine deciding.
+	pauseStopViews func(issue string) stopViews
 	// readPullRequest reads one pull request from GitHub (one GET /pulls/{number}) and answers the
 	// implement App's client of its repository with it. The merge-queue read uses applyMergeability,
 	// its head-bound prepare-and-apply callback. The conflict confirm follows an open head with
@@ -423,7 +433,7 @@ type outboxTrees interface {
 	Pool() *store.Pool
 	IssueSuspension(ctx context.Context, project string, closing store.IssueClose, outOfWorkflow func(status string) bool) (bool, error)
 	IssueRelease(ctx context.Context, project string, release store.IssueReleased, outOfWorkflow func(status string) bool) (store.ReleaseDecision, error)
-	CommitIssueRelease(ctx context.Context, project string, release store.IssueReleased, outOfWorkflow func(status string) bool) (store.ReleaseDecision, error)
+	CommitIssueRelease(ctx context.Context, project string, release store.IssueReleased, fence store.PauseStopFence, outOfWorkflow func(status string) bool) (store.ReleaseDecision, error)
 	IssueReleaseStop(ctx context.Context, project, issue string, row int64) (store.ReleaseDecision, error)
 	IssueReleaseCheck(ctx context.Context, project, issue string, row int64) (store.ReleaseDecision, error)
 	ReleaseSuspendedClaim(ctx context.Context, project, issue string, token claim.Token, row int64) error
@@ -4765,6 +4775,18 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 	if err != nil {
 		return err
 	}
+	var check *record.ProductionCheck
+	var whyLookEnded string
+	if payload.Op == "start" && payload.CheckLook > 0 {
+		var worker claim.Token
+		check, worker, whyLookEnded, err = r.checkLookHolds(ctx, row, payload, issue)
+		if err != nil {
+			return err
+		}
+		if check != nil {
+			payload.Role, payload.Claim = check.Role, worker
+		}
+	}
 	// The row's claim and slot, resolved once here (claim.ResolveSlot), so a claim of another
 	// project is refused before reservedTreeClose reserves the tree's cleanup. pauseStop, dispatched
 	// above, reads its own claim on the claim's issue (ClaimIssue).
@@ -4804,7 +4826,6 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 	// agent the idle release released, on the run's open retro and its agent (retroHolds), and the
 	// wake of a tree root's architect for a finding that retro publishes (RetroWake) on the tree's
 	// open retros (retroWakeHolds).
-	var check *record.ProductionCheck
 	// roleRun is the run the start's claim runs, or last ran, at the issue's generation (startEntry,
 	// record.Store.RunOfClaim), read once for the entry fence below; the design gate's fence of a
 	// first phase reads its move from the same run (firstPhaseStart). A start the fence does not
@@ -4829,22 +4850,20 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		defer release()
 	}
 	switch {
-	case payload.CheckLook > 0:
-		// A look start that no longer holds may still be the one start of a claim the project
-		// release stopped: a next change of an issue in verifying closes its check as not run. It
-		// then starts that claim with no task where the boot would start it (releaseStoppedInRun).
-		var why string
-		if check, why, err = r.checkLookHolds(ctx, row, payload, issue, token); err != nil {
+	case check != nil:
+		if found && !check.IsReportRole(machine.Published().Role) {
+			return fmt.Errorf("start look %d of %s's production check: claim %s cannot report as %s",
+				check.Looks, issue.Key, token, check.Role)
+		}
+	case whyLookEnded != "":
+		// A rejected look still covers the original claim's boot start if a project release
+		// stopped it. That start has no look task and does not use the check's recipient.
+		started, run, err := r.releaseStoppedInRun(ctx, token, payload, issue, "production check start finishes without acting",
+			"serves a look that does not hold", "row", row.ID, "issue", row.Issue, "look", payload.CheckLook, "why", whyLookEnded)
+		if err != nil || !run {
 			return err
 		}
-		if check == nil {
-			started, run, err := r.releaseStoppedInRun(ctx, token, payload, issue, "production check start finishes without acting",
-				"serves a look that does not hold", "row", row.ID, "issue", row.Issue, "look", payload.CheckLook, "why", why)
-			if err != nil || !run {
-				return err
-			}
-			payload = started
-		}
+		payload = started
 	case checkWaitStart(payload):
 		var waiting *record.ProductionCheck
 		if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
@@ -5132,7 +5151,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		// The shared rule resolved the claim and its slot above; a second agent's slot
 		// (`implementer-2`) need not be the role of its step. A role of the plan needs that slot
 		// alone, since it has no deployment-owned resources (roleWaitsForItsPod).
-		if err := r.roleWaitsForItsPod(ctx, row, issue, targetSlot, payload.Role); err != nil {
+		if held, err := r.roleWaitsForItsPod(ctx, row, issue, targetSlot, payload.Role, check); err != nil || held {
 			return err
 		}
 		// A child carried into a tree of its own — a finished root's hand-over, or a person's label
@@ -5248,7 +5267,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 				Token: token, Project: r.project, Tree: issue.Tree, Issue: issue.Key, Role: payload.Role, State: supervise.StateQueued,
 			}, "")
 			if err != nil {
-				return fmt.Errorf("create claim %s: %w", token, err)
+				return r.checkLookStartError(ctx, row, issue, check, fmt.Errorf("create claim %s: %w", token, err))
 			}
 			defer releaseCreated()
 			// The create may race a leave or a linger, so the issue is read again now
@@ -5265,6 +5284,10 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 						"row", row.ID, "issue", issue.Key, "role", payload.Role, "claim", token)
 					return r.owedRowDropped(ctx, issue.Key, payload)
 				}
+			}
+			if check != nil && machine.Published().Role != check.Role {
+				return fmt.Errorf("start look %d of %s's production check: claim %s cannot report as %s",
+					check.Looks, issue.Key, token, check.Role)
 			}
 		}
 		// The task this start gives the claim, nil for a start that carries none. It is built here,
@@ -5551,7 +5574,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			return nil
 		}
 		if brought != nil {
-			return brought
+			return r.checkLookStartError(ctx, row, issue, check, brought)
 		}
 		// A claim that, once brought back above, still holds a task of this row's phase and run that
 		// it will work is given that task: one not yet confirmed (a claim whose process is gone keeps
@@ -6480,24 +6503,50 @@ func (r *outbox) podDeleted(ctx context.Context, issue, why string) error {
 // A release takes the pod it was marked over or nothing (record.IssueRelease.PodUID): the pod its
 // check read and found clean, through a role or the pod's launcher, or the pod a person's
 // confirmation let go where no path could read it. Whether the runtime still holds that pod is
-// read under its pod lock, before the store is. Where the runtime no longer holds it, the store is
-// read without a commit (store.Store.IssueRelease), which cancels a release for two causes only,
+// read under its pod lock, before the store is. Where the release's workspace check read the disk
+// (teardownScope), the teardown then reads the stops of the project's pauses over the pod it takes,
+// the pod the check names, else the pod the runtime holds for the issue now (livePod), in two
+// halves, owed views first and the store's rows second, as the release passes read them. A pause
+// that began after the check can have stopped a role in the pod before the release's own role stop
+// reached it, and that role can have left a commit that only the read of every head counts.
+//
+//   - The claims' machines are read first, on their published views (pauseStopViews,
+//     supervision.issueStopViews), never waiting on a decision. A machine of the issue's claims in
+//     a decision at that reading keeps the pod, whatever the check's scope, as a replacement by
+//     issue gives itself up for one (issuePodKept): the decision can be a pause's stop it has not
+//     published yet. The teardown takes nothing, commits nothing and runs again on the row's
+//     backoff (wait.ErrWaiting, teardownDecidingWait), by which time the decision has ended. The
+//     stops the machines owe the store, whose records did not land, go to the commit.
+//   - The commit (store.Store.CommitIssueRelease) makes the one decision, handed the pod, whether
+//     the check read every head clean and the owed stops (store.PauseStopFence). It reads the
+//     store's stopped rows in its own transaction, and a stop that covers the pod, one a machine
+//     owes or one whose record committed before that commit, even after the reading of the views,
+//     cancels the release over any other check, with store.ReleaseCausePauseStopped, and commits
+//     nothing. A stop after it finds the release committed, which no stop undoes. Such a cancel
+//     records workflow.IdleHoldPauseStoppedAfterCheck, and its line names the issue, the pod, the
+//     scope of the check's read and that hold (pauseStoppedAfterCheckLine). The pod and its roles
+//     stay as any cancel leaves them, and the next pass decides the pod afresh, with the read of
+//     every head, since the stop covers it.
+//
+// Where the runtime no longer holds the pod the release was marked over, the store is read without
+// a commit (store.Store.IssueRelease), which cancels a release for two causes only,
 // store.ReleaseCauseOvertaken and store.ReleaseCauseUnauthorized (store.ReleaseCausePaused is the
 // workspace check's alone, IssueReleaseCheck), and the daemon changes one answer of it:
 // store.ReleaseActs for a mark that is neither committed nor recorded (!Committed && !PodTaken)
-// becomes a cancel with store.ReleaseCauseOvertaken, since the pod in the old pod's place is one
-// no read showed clean and no person confirmed, and a line says so. Every other answer stands, and
-// a cancel keeps the hold that releaseHold gives its cause:
+// becomes a cancel for store.ReleaseCauseOvertaken, since the pod in the old pod's place is one no
+// read showed clean and no person confirmed. A line names the pod and the scope of the check's
+// read. Every other answer stands, and a cancel keeps the hold that releaseHold gives its cause:
 //
 //   - store.ReleaseOver, a release whose mark no row holds any more, does nothing and records no
 //     hold;
 //   - a cancel for store.ReleaseCauseOvertaken, where the pod was given work after the mark,
 //     records workflow.IdleHoldOvertaken, the hold the changed answer records too;
-//   - a cancel for store.ReleaseCauseUnauthorized, where the run the release was taken against
-//     moved on, the issue left the workflow, its tree lingers or its cleanup is reserved, records
+//   - a cancel for store.ReleaseCauseUnauthorized, where the issue started verifying, its run
+//     moved on, it left the workflow, its tree lingers or its cleanup is reserved, records
 //     workflow.IdleHoldUnauthorized;
 //   - store.ReleaseActs for a mark that is committed or recorded acts, since an earlier attempt was
-//     authorized to take that pod, and the teardown finishes the release as above.
+//     authorized to take that pod, and the teardown finishes the release as above, whatever the
+//     stops and the machines say now.
 //
 // A teardown of the release of a pod no role can use that took nothing records no pod release and
 // logs no release line, which would count one release twice, and logs instead that it found no
@@ -6539,29 +6588,55 @@ func (r *outbox) releaseIssue(ctx context.Context, row record.OutboxRow, payload
 	// it can fail once the pod is gone, and the teardown that runs again then acts and never
 	// cancels.
 	//
+	// Where the check read the disk, the teardown first reads the claims' machines on their views
+	// (stopViewsOf): a machine in a decision keeps the pod for this attempt (teardownDecidingWait),
+	// and the stops the machines owe go to the commit with the pod and the check's proof
+	// (store.PauseStopFence). The commit reads the store's stopped rows itself, after these views,
+	// so a stop whose record lands between the two is in one of them, and it decides the cancel for
+	// a stop of either.
+	//
 	// Where the runtime no longer holds the pod the release was marked over (record.IssueRelease.PodUID),
 	// that read commits nothing, since a committed release cannot be cancelled, and the daemon
 	// changes one answer of it only: store.ReleaseActs for a mark that is neither committed nor
-	// recorded (!Committed && !PodTaken) becomes a cancel with store.ReleaseCauseOvertaken.
-	// store.ReleaseOver, a cancel the store decided (store.ReleaseCauseOvertaken or
-	// store.ReleaseCauseUnauthorized, the only causes this read gives) and store.ReleaseActs for a
-	// committed or recorded mark keep their answers, and a cancel keeps the hold releaseHold gives
-	// its cause. The comment of releaseIssue says what each answer does.
+	// recorded (!Committed && !PodTaken) becomes a cancel for store.ReleaseCauseOvertaken.
+	// store.ReleaseOver, a cancel the store decided and store.ReleaseActs for a committed or
+	// recorded mark keep their answers, and a cancel keeps the hold releaseHold gives its cause.
+	// The comment of releaseIssue says what each answer does.
 	decision := first
+	scope := teardownScope(payload, !first.SuspendsNoRole)
 	authorize := func(ctx context.Context) (bool, error) {
-		gone := payload.PodUID != "" && !r.holdsPod(row.Issue, payload.PodUID)
-		read := r.trees.CommitIssueRelease
-		if gone {
-			read = r.trees.IssueRelease
+		pod := payload.PodUID
+		if pod != "" && !r.holdsPod(row.Issue, pod) {
+			inner, err := r.trees.IssueRelease(ctx, r.project, releasing, record.OutOfWorkflow)
+			if err != nil {
+				return false, err
+			}
+			if inner.Act == store.ReleaseActs && !inner.Committed && !inner.PodTaken {
+				r.log.Info("outbox: the pod the release was marked over is no longer the issue's pod; the teardown takes nothing and the release is cancelled",
+					"issue", row.Issue, "readPod", pod, "workspaceReadScope", scope)
+				inner.Act, inner.Cause = store.ReleaseCancel, store.ReleaseCauseOvertaken
+			}
+			decision = inner
+			return inner.Act == store.ReleaseActs, nil
 		}
-		inner, err := read(ctx, r.project, releasing, record.OutOfWorkflow)
+		var fence store.PauseStopFence
+		if scope != "" {
+			if pod == "" {
+				pod = livePod(r.supervisor.deps.Runtime, row.Issue)
+			}
+			views := r.stopViewsOf(row.Issue)
+			if views.deciding.token != "" {
+				return false, wait.Errorf("%s: issue %s, pod %q, the machine of claim %s", teardownDecidingWait, row.Issue, pod, views.deciding.token)
+			}
+			fence = store.PauseStopFence{Pod: pod, AllHeadsClean: scope == shimwire.ReadScopeAllHeads && !payload.ReadConfirmed, Owed: views.owed}
+		}
+		inner, err := r.trees.CommitIssueRelease(ctx, r.project, releasing, fence, record.OutOfWorkflow)
 		if err != nil {
 			return false, err
 		}
-		if gone && inner.Act == store.ReleaseActs && !inner.Committed && !inner.PodTaken {
-			r.log.Info("outbox: the pod the release was marked over is no longer the issue's pod; the teardown takes nothing and the release is cancelled",
-				"issue", row.Issue, "readPod", payload.PodUID)
-			inner.Act, inner.Cause = store.ReleaseCancel, store.ReleaseCauseOvertaken
+		if inner.Act == store.ReleaseCancel && inner.Cause == store.ReleaseCausePauseStopped {
+			r.log.Info(pauseStoppedAfterCheckLine,
+				"issue", row.Issue, "pod", pod, "workspaceReadScope", scope, "hold", workflow.IdleHoldPauseStoppedAfterCheck.String())
 		}
 		decision = inner
 		return inner.Act == store.ReleaseActs, nil
@@ -6624,7 +6699,8 @@ func (r *outbox) releaseIssue(ctx context.Context, row record.OutboxRow, payload
 	// the record (recordGivenUp) and finishes the steps below, and its last write is the settle, in
 	// place of the clear of the mark (settleGivenUp). A release that suspended no role records no
 	// roles. The release line follows the record's first write, and a retry whose record was
-	// already written logs it no second time (recordPodRelease).
+	// already written logs it no second time (recordPodRelease). The line names the read the
+	// release's workspace check made before it (teardownRead): its scope, the pod and what it found.
 	//
 	// unrecorded is the record's error where this teardown gave up on the record, and nil
 	// otherwise: the last write settles the release where it is set and clears the mark where it
@@ -6642,16 +6718,23 @@ func (r *outbox) releaseIssue(ctx context.Context, row record.OutboxRow, payload
 			}
 			unrecorded = err
 		}
+		read := teardownRead(scope, payload.PodUID, payload.ReadConfirmed)
 		switch {
 		case wrote && decision.SuspendsNoRole:
 			r.log.Info("outbox: released the pod of an issue no role can use; the release suspended no role, and a role that a pause or an earlier release stopped comes back at its own next wake, in a new pod",
-				"issue", row.Issue, "tree", payload.Tree, "generation", payload.Generation,
-				"sandbox", sandboxName, "claims", claims)
+				append([]any{"issue", row.Issue, "tree", payload.Tree, "generation", payload.Generation,
+					"sandbox", sandboxName, "claims", claims}, read...)...)
+		case wrote && payload.ReadConfirmed:
+			// The check found no path of the pod that can read the workspace, and a person's
+			// confirmation let the release go on (declineRelease): the line says so, and never that
+			// the read found nothing.
+			r.log.Info("outbox: released the idle pod of an issue that no path could read, on a person's confirmation that its workspace could go; its roles resume in the same sessions at the next wake",
+				append([]any{"issue", row.Issue, "tree", payload.Tree, "generation", payload.Generation}, read...)...)
 		case wrote:
 			// A release that stops live roles reaches teardown only after its workspace check
 			// found no work (store.IssueRelease).
 			r.log.Info("outbox: released the idle pod of an issue, whose workspace held no unpushed commit on a working copy or a bookmark and no working-copy change; its roles resume in the same sessions at the next wake",
-				"issue", row.Issue, "tree", payload.Tree, "generation", payload.Generation)
+				append([]any{"issue", row.Issue, "tree", payload.Tree, "generation", payload.Generation}, read...)...)
 		}
 	}
 	// The pod is gone, whichever act took it: the hold a project's pause had on it holds nothing
@@ -6691,6 +6774,86 @@ func (r *outbox) releaseIssue(ctx context.Context, row record.OutboxRow, payload
 		return err
 	}
 	return r.clearOrSettleRelease(ctx, row.Issue, decision.Release, unrecorded)
+}
+
+// teardownRead is the read the release's workspace check made before the teardown, as the release's
+// line names it in the words of the check's and the update round's lines (workspaceRead.attrs):
+// what it found, nothing that origin lacks, since a check that found work or failed cancelled the
+// release, but for a read that a person's confirmation let through (below), and the teardown waits
+// for the check (store.IssueRelease); its scope (teardownScope,
+// which releaseIssue reads once); and podUID, the pod it was made over, the pod the teardown takes
+// (record.IssueRelease.PodUID), the pod the pass read the runtime holding, whoever made the read,
+// and "" where the runtime could not name it. A release whose check read no disk (scope "") names
+// none. A check that found no path of the pod that can read it and went on by a person's
+// confirmation (confirmed, record.IssueRelease.ReadConfirmed) made a read that failed, so the line
+// says so and that the confirmation let it through, never that the read found nothing.
+func teardownRead(scope, podUID string, confirmed bool) []any {
+	switch {
+	case scope == "":
+		return []any{"workspaceRead", "none"}
+	case confirmed:
+		return []any{"workspaceRead", "failed", "workspaceReadScope", scope, "workspaceReadPod", podUID,
+			"workspaceReadError", "no path of the pod could read its workspace", "workspaceReadConfirmed", true}
+	}
+	return []any{"workspaceRead", "found no work", "workspaceReadScope", scope, "workspaceReadPod", podUID}
+}
+
+// readScopeUnrecorded is no read's scope and no row's value: it is only the word a release's
+// teardown logs for the scope of a row that binds a pod and names no scope, which a release older
+// than the row's scope field wrote over its launcher's read (teardownScope). A row's validation
+// refuses it (internal/record's IssueRelease.ReadScope), and nothing reads it as the read of every
+// head.
+const readScopeUnrecorded = "unrecorded"
+
+// teardownScope is the scope of the read the release's workspace check made before payload's
+// teardown (record.IssueRelease.ReadScope), and "" where the check read no disk. The teardown
+// reads it once, for its stop fence and for each of its lines. idle is whether the release is an
+// idle release, every one of which reads the disk first: its row with no scope is one the release
+// before wrote, whose check made the ordinary read. A release of a pod no claim owns whose row
+// names no scope and binds no pod read no disk, as one whose Sandbox keeps the volume; one whose
+// row binds a pod but names no scope is one the release before wrote over its launcher's read,
+// whose scope that release did not record (it read every head where a pause's hold stood), and
+// its scope is readScopeUnrecorded: a word of the teardown's lines alone, which the fence does not
+// read as the clean read of every head.
+func teardownScope(payload record.IssueRelease, idle bool) string {
+	switch {
+	case payload.ReadScope != "":
+		return payload.ReadScope
+	case idle:
+		return shimwire.ReadScopeOrdinary
+	case payload.PodUID != "":
+		return readScopeUnrecorded
+	}
+	return ""
+}
+
+// pauseStoppedAfterCheck is why a release's teardown takes nothing where a stop of a project's
+// pause covers the pod over a workspace check that did not read every head of its disk clean
+// (store.ReleaseCausePauseStopped, releaseIssue): the reason of the release's cancel
+// (cancelRelease, releaseHold), and the cause the teardown's line of that cancel names
+// (pauseStoppedAfterCheckLine).
+const pauseStoppedAfterCheck = "a project's pause stopped a role in the pod after the release's workspace check, which did not read every head of its disk"
+
+// pauseStoppedAfterCheckLine is the line the teardown writes where it cancels the release for such
+// a stop (releaseIssue's authorize), with the issue, the pod, the check's scope and the hold.
+const pauseStoppedAfterCheckLine = "outbox: " + pauseStoppedAfterCheck + "; the teardown takes nothing and the release is cancelled"
+
+// teardownDecidingWait is the wait of a release's teardown that found the machine of a claim of the
+// issue in a decision at its reading of the claims' views (releaseIssue's authorize, stopViewsOf): the
+// decision can be a pause's stop that the machine has not published, neither owed nor recorded, so
+// the teardown takes nothing and commits nothing, and its row runs again on the outbox's backoff
+// (wait.ErrWaiting), as a replacement by issue gives itself up for a machine in a decision
+// (issuePodKept).
+const teardownDecidingWait = "the release's teardown takes nothing while the machine of a claim of its issue is in a decision, which may be a pause's stop that it has not published yet"
+
+// stopViewsOf is the daemon's one reading of the machines of issue's claims (pauseStopViews,
+// supervision.issueStopViews), and none where no reading is wired: no stop owed and no machine
+// deciding.
+func (r *outbox) stopViewsOf(issue string) stopViews {
+	if r.pauseStopViews == nil {
+		return stopViews{}
+	}
+	return r.pauseStopViews(issue)
 }
 
 // issueSandboxName is the name the runtime holds issue's Sandbox under, and "" where there is
@@ -7970,40 +8133,36 @@ func (r *outbox) designGateStandsInDispatch(ctx context.Context, issue record.Is
 // its next try asks again. Where the release is on and no decline holds the pod, the idle release
 // of a pod no claim holds ends the wait, and its pass tells a suspension that holds the pod
 // (releaseUnownedPod).
-func (r *outbox) roleWaitsForItsPod(ctx context.Context, row record.OutboxRow, issue record.Issue, slot claim.Agent, role claim.Role) error {
-	podRoles, ok := r.supervisor.deps.Runtime.(runtime.IssuePodRoles)
-	if !ok {
-		return nil
-	}
-	judged := role
-	if runtime.OtherSlot(slot, role) {
-		_, defined, err := planRoleOnPool(r.pool).of(ctx, issue.Key, role)
-		if err != nil {
-			err = fmt.Errorf("start %s of %s: read whether its plan defines the role %s: %w", role, issue.Key, role, err)
-			if row.AwaitsPodSince == nil {
-				return err
-			}
-			r.log.Warn("outbox start that waits for its pod could not read whether its plan defines the role of its step; it keeps its wait, and its next try reads the plan again",
-				"row", row.ID, "issue", issue.Key, "role", role, "slot", slot, "error", err)
-			return wait.Errorf("%w", heldPodWait(row.LastError))
+// A check on an issue that has left the workflow needs no row retry when replacing its pod
+// requires an operator: the check's bound supplies its last chance to run.
+func (r *outbox) roleWaitsForItsPod(ctx context.Context, row record.OutboxRow, issue record.Issue, slot claim.Agent, role claim.Role, check *record.ProductionCheck) (bool, error) {
+	pod, made, err := r.missingStartPodRole(ctx, issue, slot, role)
+	if err != nil {
+		if row.AwaitsPodSince == nil {
+			return false, err
 		}
-		judged = runtime.JudgedRole(defined, slot, role)
+		r.log.Warn("outbox start that waits for its pod could not read whether its plan defines the role of its step; it keeps its wait, and its next try reads the plan again",
+			"row", row.ID, "issue", issue.Key, "role", role, "slot", slot, "error", err)
+		return false, wait.Errorf("%w", heldPodWait(row.LastError))
 	}
-	pod, lack := podRoles.PodLacks(issue.Key, slot, judged)
-	if !lack.Any() {
-		return nil
+	if made == "" {
+		return false, nil
 	}
-	lack = runtime.JudgedLack(lack, judged, role)
-	made := podMade(lack, slot, role)
 	told := row.AwaitsPodSince != nil && strings.HasPrefix(row.LastError, startWaitToldPrefix)
-	if !told {
-		notice, err := r.podlessWaitNotice(ctx, issue.Key, role, pod, made)
-		if err == nil && notice != nil {
-			err = r.enqueueNotice(ctx, issue.Key, notice.Kind, *notice)
-			told = err == nil
+	mayHoldCheck := check != nil && !record.InWorkflow(issue)
+	if !told || mayHoldCheck {
+		notice, holdCheck, err := r.podlessWaitNotice(ctx, issue.Key, role, pod, made, mayHoldCheck)
+		if err == nil && notice.Kind != "" {
+			if holdCheck {
+				return true, r.endUnreportedCheckLook(ctx, row, *check, notice.Reason, true)
+			}
+			if !told {
+				err = r.enqueueNotice(ctx, issue.Key, notice.Kind, notice)
+				told = err == nil
+			}
 		}
 		if err != nil {
-			r.log.Warn("outbox start waits: could not tell the controller of a start that waits for its pod; its next try asks again",
+			r.log.Warn("outbox could not handle the pod wait; the next start attempt tries again",
 				"row", row.ID, "issue", issue.Key, "role", role, "slot", slot, "pod", pod, "made", made, "error", err)
 		}
 	}
@@ -8011,7 +8170,28 @@ func (r *outbox) roleWaitsForItsPod(ctx context.Context, row record.OutboxRow, i
 	if told {
 		prefix = startWaitToldPrefix
 	}
-	return wait.Errorf("%s%s of %s, in the pod %s built %s: %w", prefix, role, issue.Key, pod, made, runtime.ErrAwaitsPodUpdate)
+	return false, wait.Errorf("%s%s of %s, in the pod %s built %s: %w", prefix, role, issue.Key, pod, made, runtime.ErrAwaitsPodUpdate)
+}
+
+// A check's probe and a real start use the same slot and role test. This read starts nothing.
+func (r *outbox) missingStartPodRole(ctx context.Context, issue record.Issue, slot claim.Agent, role claim.Role) (pod, made string, err error) {
+	podRoles, ok := r.supervisor.deps.Runtime.(runtime.IssuePodRoles)
+	if !ok {
+		return "", "", nil
+	}
+	judged := role
+	if runtime.OtherSlot(slot, role) {
+		_, defined, err := planRoleOnPool(r.pool).of(ctx, issue.Key, role)
+		if err != nil {
+			return "", "", fmt.Errorf("start %s of %s: read whether its plan defines the role %s: %w", role, issue.Key, role, err)
+		}
+		judged = runtime.JudgedRole(defined, slot, role)
+	}
+	pod, lack := podRoles.PodLacks(issue.Key, slot, judged)
+	if !lack.Any() {
+		return "", "", nil
+	}
+	return pod, podMade(runtime.JudgedLack(lack, judged, role), slot, role), nil
 }
 
 // heldPodWait is the wait for its pod a start's last try left (record.OutboxRow.LastError), which
@@ -8035,52 +8215,62 @@ func podMade(lack runtime.PodLack, slot claim.Agent, role claim.Role) string {
 	return "before the deployment defined " + string(role)
 }
 
-// podlessWaitNotice is what the controller is told of the wait of a start of role on pod, issue's
-// pod, and nil where nothing is told. The issue's claims are read as the walk groups them
-// (podUpdateGroups), with the hold a project's pause has on the pod (store.Store.PausePodHoldOf),
-// and whether that hold holds the pod is read by the walk's own rule (podHolds.held, through
-// podHolds.lacked): a hold that stands over a pod that nothing needs any more (the store's
-// unusedPausePod), or that only roles the pod was built without still need (store's
-// PausePodHold.RolesOnly), holds nothing, for the walk, the unowned release and here alike. Where
-// the walk owns the pod (walkOwnsPod answers other than walkOwnsNoPod) nothing
-// is told, since the walk decides the wait. Where the walk does not own the pod, no round can
-// open: under no idle release the wait is told as one nothing ends until an operator acts
-// (podWaitWithNoReleaseWords); with the release on, the decline on record is read by the rule the
-// idle release of a pod no claim holds reads it by, over the facts that release reads
-// (podlessDeclineHold), and where it holds the pod against that release the wait is told with what
-// the decline found and what ends it (podWaitDeclinedWords); otherwise that release
-// (releaseUnownedPod, which takes a pod under an unused hold too) ends the wait, and nothing is
-// told.
-func (r *outbox) podlessWaitNotice(ctx context.Context, issue string, role claim.Role, pod, made string) (*record.ControllerNotice, error) {
+type podStartWait struct {
+	idleReleaseOff bool
+	decline        workflow.IdleHold
+}
+
+// holdsCheck distinguishes the waits that need operator action from ordinary pod waits.
+func (w podStartWait) holdsCheck(mayHoldCheck bool) bool {
+	return mayHoldCheck && (w.idleReleaseOff ||
+		w.decline == workflow.IdleHoldUnownedUnpushedWork || w.decline == workflow.IdleHoldUnownedWorkspaceNoReader)
+}
+
+func (r *outbox) podlessWaitNotice(ctx context.Context, issue string, role claim.Role, pod, made string, mayHoldCheck bool) (
+	record.ControllerNotice, bool, error,
+) {
+	w, err := r.readPodStartWait(ctx, issue, role, pod)
+	if err != nil || !w.idleReleaseOff && w.decline == workflow.IdleHoldNone {
+		return record.ControllerNotice{}, false, err
+	}
+	holdCheck := w.holdsCheck(mayHoldCheck)
+	var reason string
+	if w.idleReleaseOff {
+		reason = podWaitWithNoReleaseWords(issue, pod, role, made, holdCheck)
+	} else {
+		reason = podWaitDeclinedWords(issue, pod, role, made, w.decline, holdCheck)
+	}
+	return record.ControllerNotice{Kind: record.PodWaitHeldNotice, Role: role, Reason: reason}, holdCheck, nil
+}
+
+// readPodStartWait leaves a walk-owned pod to the walk. Otherwise the same
+// decline that protects the workspace controls both a start and a held check's probe.
+func (r *outbox) readPodStartWait(ctx context.Context, issue string, role claim.Role, pod string) (podStartWait, error) {
 	claims, err := r.supervisor.IssueClaims(ctx, issue)
 	if err != nil {
-		return nil, fmt.Errorf("read the claims of %s for the wait of its %s: %w", issue, role, err)
+		return podStartWait{}, fmt.Errorf("read the claims of %s for the wait of its %s: %w", issue, role, err)
 	}
 	_, byIssue := r.supervisor.podUpdateGroups(claims)
 	group := byIssue[issue]
 	hold, stands, err := r.supervisor.store.PausePodHoldOf(ctx, r.dispatchProject, issue)
 	if err != nil {
-		return nil, fmt.Errorf("read the pause's hold of the pod of %s for the wait of its %s: %w", issue, role, err)
+		return podStartWait{}, fmt.Errorf("read the pause's hold of the pod of %s for the wait of its %s: %w", issue, role, err)
 	}
 	var holds podHolds
 	if stands {
 		holds = podHolds{hold}.lacked(issue, r.supervisor.deps.Runtime)
 	}
 	if ownership, _ := walkOwnsPod(group, holds.held()); ownership != walkOwnsNoPod {
-		return nil, nil
+		return podStartWait{}, nil
 	}
 	if !r.idleReleases {
-		return &record.ControllerNotice{Kind: record.PodWaitHeldNotice, Role: role, Reason: podWaitWithNoReleaseWords(issue, pod, role, made)}, nil
+		return podStartWait{idleReleaseOff: true}, nil
 	}
 	declined, err := r.supervisor.store.IdleDeclineOf(ctx, r.project, issue)
 	if err != nil {
-		return nil, fmt.Errorf("read the decline of the pod of %s for the wait of its %s: %w", issue, role, err)
+		return podStartWait{}, fmt.Errorf("read the decline of the pod of %s for the wait of its %s: %w", issue, role, err)
 	}
-	held := r.podlessDeclineHold(issue, pod, claims, declined)
-	if held == workflow.IdleHoldNone {
-		return nil, nil
-	}
-	return &record.ControllerNotice{Kind: record.PodWaitHeldNotice, Role: role, Reason: podWaitDeclinedWords(issue, pod, role, made, held)}, nil
+	return podStartWait{decline: r.podlessDeclineHold(issue, pod, claims, declined)}, nil
 }
 
 // podlessDeclineHold is the hold that declined, the decline on record of issue's pod, puts on pod
@@ -8123,10 +8313,14 @@ const startWaitToldPrefix = pods.StartWaitsForPodPrefix + "the controller is tol
 // built without (made, runtime.PodLacks' answer, naming the slot of the claim's agent where that
 // is what it lacks), what is true now, and that the pod's disk can hold work a role did not push.
 // It tells nobody to take the pod away.
-func podWaitWithNoReleaseWords(issue, pod string, role claim.Role, made string) string {
+func podWaitWithNoReleaseWords(issue, pod string, role claim.Role, made string, holdCheck bool) string {
+	wait := ""
+	if !holdCheck {
+		wait = fmt.Sprintf("The start of %s waits until an operator acts. ", role)
+	}
 	return fmt.Sprintf("%s of %s cannot start. The pod %s of %s was made %s, and no role runs in that pod now. "+
-		"The idle release of this deployment is off (idle_minutes: 0), so the daemon keeps that pod. The start of %s waits until an operator acts. "+
-		"The disk of that pod can hold work that a role did not push.", role, issue, pod, issue, made, role)
+		"The idle release of this deployment is off (idle_minutes: 0), so the daemon keeps that pod. %s"+
+		"The disk of that pod can hold work that a role did not push.", role, issue, pod, issue, made, wait)
 }
 
 // podWaitDeclinedWords is what the controller is told of role of issue that waits on pod, the
@@ -8140,7 +8334,7 @@ func podWaitWithNoReleaseWords(issue, pod string, role claim.Role, made string) 
 // and none waits on it, so no update round opens, and the idle release, which reads the same
 // decline by the same rule, holds the pod. The controller agent reads it in its session and people
 // read it in its history, so it follows ASD-STE100.
-func podWaitDeclinedWords(issue, pod string, role claim.Role, made string, hold workflow.IdleHold) string {
+func podWaitDeclinedWords(issue, pod string, role claim.Role, made string, hold workflow.IdleHold, holdCheck bool) string {
 	if hold == workflow.IdleHoldUnownedWorkspaceNoReader {
 		return fmt.Sprintf("%s of %s cannot start. The pod %s of %s was made %s. "+
 			"No path in the pod can read its workspace, so the daemon cannot show that the workspace holds nothing that no branch or tag on origin holds. "+
@@ -8149,7 +8343,10 @@ func podWaitDeclinedWords(issue, pod string, role claim.Role, made string, hold 
 			role, issue, pod, issue, made, noReaderRules)
 	}
 	found := "The last read of its workspace that did not fail found work that no branch or tag on origin holds."
-	ends := fmt.Sprintf("The wait ends when a role of %s starts or runs a turn, or when the pod goes. Have a role push that work first.", issue)
+	ends := "Have a role push that work first."
+	if !holdCheck {
+		ends = fmt.Sprintf("The wait ends when a role of %s starts or runs a turn, or when the pod goes. %s", issue, ends)
+	}
 	then := "Then the idle release reads the workspace again before it releases the pod. " +
 		fmt.Sprintf("If no role of %s runs, start one in this pod, for example with `legion claims resume`.", issue)
 	if hold == workflow.IdleHoldUnownedWorkspaceUnread {
@@ -8177,38 +8374,45 @@ func (r *outbox) enqueueNotice(ctx context.Context, issue string, kind record.No
 	return nil
 }
 
-// checkLookHolds reads the check, opening, look and look ID named by the start row.
-// A current retained-merge reassessment may run beside its next change, but not on token, the
-// row's claim, while that claim works a step of the change: the start then waits
-// (supervise.ErrDeliveryPending), so a reassessment owns no phase work, and its wake cannot retry
-// a failed testing claim and redeliver that claim's held phase task. Old looks of an ordinary
-// rerun cannot resume that run's claims, and their own bounds end them rather than keeping an
-// obsolete look alive indefinitely. For a rejected row it answers why, which the look fence logs
-// as it finishes the row without acting, unless releaseStoppedInRun starts the claim in its
-// place. Rejected rows log the reason, never the ID or task.
-func (r *outbox) checkLookHolds(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest, issue record.Issue, token claim.Token) (*record.ProductionCheck, string, error) {
-	check, err := r.productionCheck(ctx, row.Issue, payload.CheckOpenedAt)
-	if err != nil {
-		return nil, "", err
-	}
+// checkLookHolds fences the look before choosing which claim to start. Its retained-merge
+// reassessment must wait for the selected checker, not for work held by a past recipient.
+func (r *outbox) checkLookHolds(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest, issue record.Issue) (
+	check *record.ProductionCheck, worker claim.Token, why string, err error,
+) {
 	look := supervise.CheckLook{Look: payload.CheckLook, OpenedAt: payload.CheckOpenedAt}
-	if why := record.WhyLookDoesNotHold(&issue, check, look, payload.LookID); why != "" {
-		return nil, why, nil
-	}
-	if record.OnNextChange(issue) {
-		var working bool
-		if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-			run, found, err := r.records.RunOfClaim(ctx, tx, issue.Key, issue.Generation, token)
-			working = found && run.Mark == record.RunOpen
+	err = store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		check, err = r.records.ProductionCheckAt(ctx, tx, row.Issue, payload.CheckOpenedAt)
+		if err != nil {
 			return err
-		}); err != nil {
-			return nil, "", fmt.Errorf("read %s's phase work for the production assessment: %w", token, err)
 		}
-		if working {
-			return nil, "", fmt.Errorf("production assessment of %s waits for %s's phase work: %w", issue.Key, token, supervise.ErrDeliveryPending)
+		role := payload.Role
+		if check != nil {
+			role = check.Role
 		}
+		why = record.WhyLookDoesNotHold(&issue, check, role, look, payload.LookID)
+		if why != "" {
+			return nil
+		}
+		worker, err = record.CheckWorker(ctx, r.records, tx, issue.Key, issue.Project, *check)
+		if err != nil || !record.OnNextChange(issue) {
+			return err
+		}
+		run, found, err := r.records.RunOfClaim(ctx, tx, issue.Key, issue.Generation, worker)
+		if err != nil {
+			return err
+		}
+		if found && run.Mark == record.RunOpen {
+			return fmt.Errorf("production assessment of %s waits for %s's phase work: %w", issue.Key, worker, supervise.ErrDeliveryPending)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, "", "", fmt.Errorf("resolve the reporting claim for %s's production check: %w", issue.Key, err)
 	}
-	return check, "", nil
+	if why != "" {
+		return nil, "", why, nil
+	}
+	return check, worker, "", nil
 }
 
 // retroHolds is whether a start of the retro Legion runs as a task of no phase (record.
@@ -8353,9 +8557,22 @@ func (r *outbox) checkLookHeld(ctx context.Context, row record.OutboxRow, payloa
 	holds supervise.SuspendSource) error {
 	r.log.Info("production check start finishes without acting", "row", row.ID, "issue", row.Issue, "look", payload.CheckLook,
 		"why", fmt.Sprintf("the %s suspended the check's role; the look ends", holds))
-	if _, err := intake.ApplyFact(ctx, r.pool, "outbox", fmt.Sprintf("check-look-hold:%s:%s:%d", row.Issue, check.ID(), payload.CheckLook),
-		intake.CheckLookEnded{Issue: row.Issue, Look: payload.CheckLook, Cause: string(holds) + " hold", OpenedAt: check.OpenedAt}, r.handlers...); err != nil {
-		return fmt.Errorf("end look %d of %s's production check on the %s's hold: %w", payload.CheckLook, row.Issue, holds, err)
+	return r.endUnreportedCheckLook(ctx, row, check, string(holds)+" hold", false)
+}
+
+func (r *outbox) checkLookStartError(ctx context.Context, row record.OutboxRow, issue record.Issue, check *record.ProductionCheck, err error) error {
+	if check == nil || record.InWorkflow(issue) ||
+		!errors.Is(err, treelifecycle.ErrLifecycleAbsent) && !errors.Is(err, treelifecycle.ErrLifecycleClosed) {
+		return err
+	}
+	cause := fmt.Sprintf("Legion cannot start %s because the issue's tree has no open lifecycle.", check.Role)
+	return r.endUnreportedCheckLook(ctx, row, *check, cause, true)
+}
+
+func (r *outbox) endUnreportedCheckLook(ctx context.Context, row record.OutboxRow, check record.ProductionCheck, cause string, startHeld bool) error {
+	if _, err := intake.ApplyFact(ctx, r.pool, "outbox", fmt.Sprintf("check-look-hold:%s:%s:%d", row.Issue, check.ID(), check.Looks),
+		intake.CheckLookEnded{Issue: row.Issue, Look: check.Looks, Cause: cause, OpenedAt: check.OpenedAt, StartHeld: startHeld}, r.handlers...); err != nil {
+		return fmt.Errorf("end look %d of %s's production check (%s): %w", check.Looks, row.Issue, cause, err)
 	}
 	return nil
 }
@@ -8461,18 +8678,89 @@ func (r *outbox) lookBoundAfterPause(ctx context.Context, row record.OutboxRow, 
 // at is woken (intake.CheckWakeDue), which starts the next look where the check is still open at
 // the look and the instance the row names, with no look open and its issue out of the workflow,
 // and otherwise changes nothing or queues the row again, as the workflow decides
-// (workflow.checkWakeDue). The row carries the check instance it was named for, so nothing is
-// read here before the fact: the workflow reads the check in the fact's own transaction, where no
-// report can land between the read and the look it starts. The event is the issue and this row,
-// as the check's bound is (checkBound), since the workflow queues the wake again as a new row
-// while the issue runs again, and that row's apply must be fresh rather than a duplicate of this
-// one's.
+// (workflow.checkWakeDue). A held check's wake reads whether the role can start before sending
+// the fact. The workflow checks the opening and look again in the fact's transaction. The event
+// is keyed by issue and row because a deferred wake has a new row and must apply again.
 func (r *outbox) checkWake(ctx context.Context, row record.OutboxRow, payload record.CheckWakeDue) error {
+	if payload.RecheckHold {
+		start, err := r.checkHoldCleared(ctx, row.Issue, payload)
+		if err != nil || !start {
+			return err
+		}
+	}
 	if _, err := intake.ApplyFact(ctx, r.pool, "outbox", fmt.Sprintf("check-wake:%s:%d", row.Issue, row.ID),
 		intake.CheckWakeOf(row.Issue, payload), r.handlers...); err != nil {
 		return fmt.Errorf("wake %s's production check at look %d: %w", row.Issue, payload.Look, err)
 	}
 	return nil
+}
+
+// checkHoldCleared retries the probe on the same row while the start would still be held.
+// It lets the normal start arrange automatic pod replacement once that hold clears.
+func (r *outbox) checkHoldCleared(ctx context.Context, key string, payload record.CheckWakeDue) (bool, error) {
+	if r.supervisor == nil {
+		return false, errors.New("cannot recheck the production check without a claim supervisor")
+	}
+	now := r.now().UTC()
+	var check *record.ProductionCheck
+	var issue *record.Issue
+	var worker claim.Token
+	var blocked bool
+	_, checksPods := r.supervisor.deps.Runtime.(runtime.IssuePodRoles)
+	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		check, err = r.records.ProductionCheckAt(ctx, tx, key, payload.OpenedAt)
+		if err != nil || !check.CanRecheckHold(payload.Look, now) {
+			return err
+		}
+		issue, err = r.records.Issue(ctx, tx, key)
+		if err != nil || issue == nil {
+			return err
+		}
+		if record.RunsAgain(*issue) && !check.Reassesses(*issue) {
+			blocked = true
+			return nil
+		}
+		life, found, err := r.records.TreeLifecycle(ctx, tx, r.project, issue.Tree)
+		if err != nil {
+			return err
+		}
+		blocked = !found || life.CleanupStarted
+		if !blocked && checksPods {
+			worker, err = record.CheckWorker(ctx, r.records, tx, key, issue.Project, *check)
+		}
+		return err
+	}); err != nil {
+		return false, fmt.Errorf("recheck the start hold of %s's production check: %w", key, err)
+	}
+	if issue == nil {
+		return false, nil
+	}
+	if !blocked && checksPods {
+		_, slot, err := claim.ResolveSlot(r.project, key, check.Role, worker)
+		if err != nil {
+			return false, err
+		}
+		pod, made, err := r.missingStartPodRole(ctx, *issue, slot, check.Role)
+		if err != nil {
+			return false, err
+		}
+		if made != "" {
+			w, err := r.readPodStartWait(ctx, key, check.Role, pod)
+			if err != nil {
+				return false, err
+			}
+			blocked = w.holdsCheck(!record.InWorkflow(*issue))
+		}
+	}
+	if !blocked {
+		return true, nil
+	}
+	next := now.Add(workflow.CheckLookBound)
+	if !next.Before(check.BoundAt) {
+		return false, nil
+	}
+	return false, wait.Until(next, "the production check's recorded role still cannot start")
 }
 
 // checkBound is the whole check's bound coming due (record.CheckBound): intake.CheckBound, under

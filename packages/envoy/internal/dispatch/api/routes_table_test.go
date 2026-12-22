@@ -183,6 +183,9 @@ func TestWriteRouteIndexCarriesEveryRouteTheTableHas(t *testing.T) {
 func TestRoutesTablePinsEveryRegisteredRoute(t *testing.T) {
 	t.Parallel()
 	routes := (&server{}).routes()
+	if refused := sightClassRefusals(routes); len(refused) != 0 {
+		t.Fatalf("the registered route table has invalid sight classes: %v", refused)
+	}
 	seen := make(map[string]struct{}, len(routes))
 	for _, route := range routes {
 		key := route.Method + " " + route.Pattern
