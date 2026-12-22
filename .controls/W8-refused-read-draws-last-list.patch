@@ -1,0 +1,22 @@
+--- a/packages/dispatch/web/src/features/inbox/ThreadBody.tsx
++++ b/packages/dispatch/web/src/features/inbox/ThreadBody.tsx
+@@ -1356,9 +1356,7 @@
+   const drawn = byRoot
+     ? answered
+       ? focused.data
+-      : refused
+-        ? undefined
+-        : last?.data
++      : last?.data
+     : messages.data;
+   const drawnAt = byRoot
+     ? answered
+@@ -1403,7 +1401,7 @@
+       </p>
+     );
+   }
+-  if (messages.isError || refused) {
++  if (messages.isError) {
+     return <p className={`mt-2 text-sm ${dangerText}`}>Could not load this conversation.</p>;
+   }
+   return (
