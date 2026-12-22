@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -41,6 +42,24 @@ type Client struct {
 // NewClient is a client of the server at base, an http(s) URL of its HTTP interface, as login.
 func NewClient(base string, login Login) *Client {
 	return &Client{url: strings.TrimRight(base, "/") + "/", login: login, http: &http.Client{Timeout: requestTimeout}}
+}
+
+// NewClientAt is NewClient whose every request goes to address, one IP address of base's host,
+// rather than to whichever address a lookup of the host answers, so that every statement reaches
+// the same server of a name that resolves to several. It dials no proxy, and TLS still checks
+// base's host name.
+func NewClientAt(base string, login Login, address string) *Client {
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.Proxy = nil
+	dialer := &net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}
+	transport.DialContext = func(ctx context.Context, network, hostPort string) (net.Conn, error) {
+		_, port, err := net.SplitHostPort(hostPort)
+		if err != nil {
+			return nil, err
+		}
+		return dialer.DialContext(ctx, network, net.JoinHostPort(address, port))
+	}
+	return &Client{url: strings.TrimRight(base, "/") + "/", login: login, http: &http.Client{Timeout: requestTimeout, Transport: transport}}
 }
 
 // Error is a statement ClickHouse refused: the HTTP status, the exception code (0 where the answer

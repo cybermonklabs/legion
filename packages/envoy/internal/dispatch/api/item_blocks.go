@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -34,6 +35,9 @@ func (s *server) getMessageBlocks(w http.ResponseWriter, r *http.Request) {
 	s.writeItemBlocks(w, r, refs.ItemMessage)
 }
 
+// writeItemBlocks answers the blocks read of the post the path's {id} names. Each block carries
+// the display tree of its text, read as the piece of the body it is, for a caller that sent the
+// header and for no other (withItemBlockTrees).
 func (s *server) writeItemBlocks(w http.ResponseWriter, r *http.Request, kind refs.ItemKind) {
 	who, ok := s.actingReader(w, r)
 	if !ok {
@@ -44,6 +48,7 @@ func (s *server) writeItemBlocks(w http.ResponseWriter, r *http.Request, kind re
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	s.withItemBlockTrees(r, &answer)
 	WriteJSON(w, http.StatusOK, answer)
 }
 
@@ -53,34 +58,34 @@ func (s *server) writeItemBlocks(w http.ResponseWriter, r *http.Request, kind re
 // index, or whose index was made from another body than the one it stores, answers Indexed false
 // and no blocks, and the dashboard's editor then edits without carrying block ids. Each block's
 // text, From and To are its place in the stored body (indexedBlocks).
-func (s *server) itemBlocks(ctx context.Context, q queryer, who model.Actor, kind refs.ItemKind, id string) (model.ItemBlocks, error) {
+func (s *server) itemBlocks(ctx context.Context, q queryer, who model.Actor, kind refs.ItemKind, id string) (displaymodel.ItemBlocks, error) {
 	stored, err := readItemBlockRows(ctx, q, kind, id)
 	if err != nil {
-		return model.ItemBlocks{}, err
+		return displaymodel.ItemBlocks{}, err
 	}
 	item, found, err := refs.Node(ctx, q, who, string(kind), id, false)
 	if err != nil {
-		return model.ItemBlocks{}, err
+		return displaymodel.ItemBlocks{}, err
 	}
 	if !found {
 		// Deleted between the two reads.
-		return model.ItemBlocks{}, pgx.ErrNoRows
+		return displaymodel.ItemBlocks{}, pgx.ErrNoRows
 	}
-	answer := model.ItemBlocks{Item: item, Blocks: []model.ItemBlock{}}
+	answer := displaymodel.ItemBlocks{Item: item, Blocks: []displaymodel.ItemBlock{}}
 	if kind == refs.ItemComment {
 		revision := stored.commentRevision()
 		answer.Revision = &revision
 	}
 	indexed, ok, err := indexedBlocks(kind, id, stored)
 	if err != nil {
-		return model.ItemBlocks{}, err
+		return displaymodel.ItemBlocks{}, err
 	}
 	if !ok {
 		return answer, nil
 	}
-	blocks := make([]model.ItemBlock, len(indexed))
+	blocks := make([]displaymodel.ItemBlock, len(indexed))
 	for index, block := range indexed {
-		blocks[index] = model.ItemBlock{
+		blocks[index] = displaymodel.ItemBlock{
 			ID:              block.row.blockID,
 			Type:            block.row.nodeType,
 			Text:            block.text,
@@ -93,7 +98,7 @@ func (s *server) itemBlocks(ctx context.Context, q queryer, who model.Actor, kin
 	}
 	embedding, err := refs.BlockEmbeddingStates(ctx, q, kind.WindowKind(), kind.WindowOwnerKey(id))
 	if err != nil {
-		return model.ItemBlocks{}, err
+		return displaymodel.ItemBlocks{}, err
 	}
 	for index := range blocks {
 		blocks[index].Embedding = blockEmbedding(embedding, blocks[index].ID)
@@ -186,7 +191,7 @@ func (stored storedItemBlocks) commentRevision() int {
 
 // itemBlockRow is one current block row of an item; a message's query reads neither changed
 // fact, since a message records no revisions and its blocks route answers neither
-// (model.ItemBlock), though message_blocks.changed_at stands at the edit that last rewrote the
+// (displaymodel.ItemBlock), though message_blocks.changed_at stands at the edit that last rewrote the
 // block and the block's graph node carries it (refs/item_block_nodes.go).
 type itemBlockRow struct {
 	blockID, nodeType, textSHA256 string
