@@ -143,15 +143,10 @@ func scanSeen(row pgx.Row, what string) (bool, bool, error) {
 // whose {id} is a thread's root and so an ask's where it names an ask - is marked by its id
 // (markedByID). An issue the {key} of a comment's create names is marked by its key
 // (markPathKeyHidden), and the comment write's reads of the issue answer it as a key no issue has
-// (issueStatus, requireIssueV2). A route the sight gate holds on the row its path names for every
-// caller (sightPath, holdsEveryCaller) - the ask reads and the agreement PUT - is held there alone,
-// by the same clause of an ask (sightAskStatement), so this check adds no second one; it holds the
-// ask writes a project-scoped token makes, which the gate leaves to the project check, and the
-// routes the gate admits every full member to (sightUntilPrivate).
+// (issueStatus, requireIssueV2). It is the one check of that row for every caller: on a sightPath
+// route the sight gate reads no second one (holdToSightClass), and the project check refuses a
+// project-scoped token's write to a row this marked (hidesPathTarget).
 func (s *server) seenTargetOf(route apiRoute, handler http.HandlerFunc) (seenResolver, http.HandlerFunc) {
-	if route.Sight == sightPath && holdsEveryCaller(route) {
-		return nil, nil
-	}
 	switch {
 	case route.Method == http.MethodPost && strings.HasSuffix(route.Pattern, "/issues/{key}/comments"):
 		return seenIssue, func(w http.ResponseWriter, r *http.Request) { handler(w, markPathKeyHidden(r)) }
@@ -161,6 +156,13 @@ func (s *server) seenTargetOf(route apiRoute, handler http.HandlerFunc) (seenRes
 		return seenMarkedAsk, markedByID(handler, missingAskAnswer(route))
 	}
 	return nil, nil
+}
+
+// heldByTheHiddenTargetCheck reports whether withinSeenTarget holds route (seenTargetOf), the one
+// check of the row its path names, which the sight gate then reads no second check of.
+func (s *server) heldByTheHiddenTargetCheck(route apiRoute) bool {
+	seen, _ := s.seenTargetOf(route, nil)
+	return seen != nil
 }
 
 // markedByID is handler handed a request marked with the id its path's {id} names (markPathIDHidden),

@@ -28,7 +28,9 @@ const (
 	sightUnset sightClass = iota
 	// sightPath is a route whose path names one row (ProjectOf): a caller that does not see that
 	// row is answered as for a row nobody holds, and every other caller reaches the handler, which
-	// answers its own 404 for a row that does not exist (sightOf).
+	// answers its own 404 for a row that does not exist (sightOf). A route the hidden-target check
+	// holds (seenTargetOf: an ask by its {id}, and a comment's create by its issue) is held there
+	// alone, for every caller, and the gate reads no second check of that row.
 	sightPath
 	// sightFiltered is a route whose handler's statements bind the caller's viewer themselves
 	// (access.ProjectClause and the clauses over thread rows): search, the search records, the
@@ -521,8 +523,7 @@ func (s *server) holdToSight(route apiRoute, next http.HandlerFunc) http.Handler
 
 // holdsEveryCaller reports whether holdToSight holds route to its class for every caller, leaving
 // no project-scoped credential's write to the project check: every read, every write that is no
-// project's (scopeProject), and a route of the caller's own rows or of the deployment's. On such a
-// sightPath route the gate is the one check of the row its path names (seenTargetOf).
+// project's (scopeProject), and a route of the caller's own rows or of the deployment's.
 func holdsEveryCaller(route apiRoute) bool {
 	return route.Method == http.MethodGet || route.Scope != scopeProject || route.Sight == sightOwn || route.Sight == sightDeployment
 }
@@ -535,14 +536,7 @@ func (s *server) holdToSightClass(route apiRoute, next http.HandlerFunc) http.Ha
 	case sightOwn, sightDeployment:
 		return next
 	case sightFiltered:
-		return func(w http.ResponseWriter, r *http.Request) {
-			r, _, _, err := s.requestViewerOf(r)
-			if err != nil {
-				s.writeAuthenticationError(w, r, err)
-				return
-			}
-			next(w, r)
-		}
+		return s.carryViewer(next)
 	case sightUntilPrivate:
 		return s.holdUntilPrivate(name, s.requestViewerOf, s.writeAuthenticationError, next)
 	case sightOpenOnly:
@@ -559,6 +553,13 @@ func (s *server) holdToSightClass(route apiRoute, next http.HandlerFunc) http.Ha
 			next(w, r)
 		}
 	case sightPath:
+		if s.heldByTheHiddenTargetCheck(route) {
+			// The hidden-target check outside (withinSeenTarget) holds the row this path names to
+			// every caller by that row's own clause, and the project check behind it holds a
+			// project-scoped token's write to it: a second read of the row here would judge it
+			// twice. The gate carries the viewer that check read.
+			return s.carryViewer(next)
+		}
 		read, addressed := s.sightOf(route.ProjectOf)
 		if !addressed {
 			// register refuses such a table (sightClassRefusals); a route built by hand is
@@ -599,6 +600,20 @@ func (s *server) holdToSightClass(route apiRoute, next http.HandlerFunc) http.Ha
 		}
 	}
 	return next
+}
+
+// carryViewer is next behind a read of its caller's viewer (requestViewerOf), which it carries on
+// the request for every layer behind and the handler: a credential that does not resolve is
+// refused as the gate refuses it, and nothing else is.
+func (s *server) carryViewer(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		r, _, _, err := s.requestViewerOf(r)
+		if err != nil {
+			s.writeAuthenticationError(w, r, err)
+			return
+		}
+		next(w, r)
+	}
 }
 
 // holdUntilPrivate admits every caller of a sightUntilPrivate route but a restricted member, whom

@@ -331,8 +331,6 @@ var sightBlindExempt = map[string]string{
 		"403 SERVICE_CALLER_REQUIRED before anything is read",
 	"GET /api/v2/access/projects/{key}/repositories": "a listed reader's alone: every person, the control viewer among them, is refused " +
 		"403 PROJECT_REPOSITORY_READER_REQUIRED before anything is read",
-	"GET /api/v2/projects/{key}/exclusion-roster": "the configured broker service's alone: every person, the control viewer among them, " +
-		"is refused 403 SERVICE_CALLER_REQUIRED before anything is read",
 	"GET /api/v2/ci-verification": "the walk's query values fail its required issue, owner, repo, number and sha with 400 before " +
 		"its viewer statement runs; TestCIVerificationAuthorizesBeforeReadingCI holds a hidden issue as 404, with a naming token as its control",
 	"GET /api/v1/ci-verification": "the walk's query values fail its required issue, owner, repo, number and sha with 400 before " +
@@ -525,13 +523,15 @@ func TestTheMountedServerHoldsAHiddenViewerOnEveryRow(t *testing.T) {
 				case route.Sight == sightPath:
 					// A row the caller does not see answers as the same call at a row nobody
 					// holds: one status, one set of headers, and one body once the two rows'
-					// values are one placeholder, the gate's 404 for both.
+					// values are one placeholder. That is the gate's 404 for both, or, on a row the
+					// hidden-target check holds (withinSeenTarget), the route's own answer of a
+					// missing row for both, since the gate reads no second check there.
 					missingCall := f.missingCall(route, call)
 					missing := f.serve(route, missingCall, login)
 					hidden, absent := sightNormalized(response.Body.String(), call), sightNormalized(missing.Body.String(), missingCall)
-					if response.Code != missing.Code || hidden != absent || !sightSameHeaders(response.Header(), call, missing.Header(), missingCall) ||
-						!refusedByTheGate(route, response) {
-						t.Errorf("%s at %s as %s answered %d %v %.600s, and at a row nobody holds (%s) %d %v %.600s; want the gate's 404 for both",
+					judged := f.rig.served.heldByTheHiddenTargetCheck(route) || refusedByTheGate(route, response)
+					if response.Code != missing.Code || hidden != absent || !sightSameHeaders(response.Header(), call, missing.Header(), missingCall) || !judged {
+						t.Errorf("%s at %s as %s answered %d %v %.600s, and at a row nobody holds (%s) %d %v %.600s; want one answer for both, the gate's 404 or the hidden-target check's",
 							name, call.target, login, response.Code, response.Header(), hidden, missingCall.target, missing.Code, missing.Header(), absent)
 					}
 				case !refusedByTheGate(route, response):

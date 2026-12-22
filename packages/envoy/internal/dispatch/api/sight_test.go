@@ -119,6 +119,17 @@ func TestEveryRowHoldsAHiddenViewerByItsClass(t *testing.T) {
 							t.Errorf("%s at %s as %s: ran %d times, answered %d %s; want the 404 of an id nobody holds",
 								name, path, login, runs, response.Code, response.Body.String())
 						}
+					case refused && route.Sight == sightPath && fixture.rig.served.heldByTheHiddenTargetCheck(route):
+						// The hidden-target check outside the gate (withinSeenTarget) is the one check
+						// of this row: it hands a request for a row its caller does not see on marked
+						// (markedByID, markPathKeyHidden), to be answered as a missing one, and the gate
+						// reads no second check of it. So the handler runs only marked, where no layer
+						// before it refuses the probe as it refuses a missing row's, and the gate's own
+						// refusal is no answer here.
+						if runs != 0 && !marked || refusedByTheGate(route, response) {
+							t.Errorf("%s (%s) at %s as %s: ran %d times (marked hidden %t), answered %d %s; want the hidden-target check's answer of a missing row",
+								name, route.Sight, path, login, runs, marked, response.Code, response.Body.String())
+						}
 					case refused:
 						if runs != 0 || !refusedByTheGate(route, response) {
 							t.Errorf("%s (%s) at %s as %s: ran %d times, answered %d %s; want the gate's own answer",
