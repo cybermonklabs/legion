@@ -1259,8 +1259,8 @@ func TestWarmCodegraphIndexReadsACodegraphASignalEndedAsOneThatAnsweredNothing(t
 	// until "release", and kills its own shell, and the child marks "gone" once the shell is
 	// reaped. Only then does the test end the bound, and only after that does it write "release".
 	// codegraphStopGrace, the real WaitDelay that would close the held pipes on its own, is
-	// lengthened to what is left of the test binary's deadline, so it is the release that ends the
-	// run, at the moment the test sets.
+	// lengthened to testwait.Remaining, so it is the release that ends the run, at the moment the
+	// test sets.
 	t.Run("a build a signal ended before its bound, its pipes held past it: the signal named", func(t *testing.T) {
 		grace := codegraphStopGrace
 		codegraphStopGrace = testwait.Remaining(t)

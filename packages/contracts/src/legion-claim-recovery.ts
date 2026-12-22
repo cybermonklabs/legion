@@ -59,22 +59,18 @@ export const legionStepRole = z.string().refine(isStepRole, {
  * first, bar under the controller's `compact`, which the door lets past it. `stop` and `suspend`
  * start nothing and still run.
  *
- * `claim` (the agent-door-claim contract entry) names the claim by its token, as a notice of
- * provider errors names it: two claims of one issue can hold one role — the agent of a key on a
- * step of another role, beside that role's own claim of an earlier version of the plan — and
- * `issue` and `role` alone reach the one that works the role's step. The daemon refuses a `claim`
- * that is not the token of an agent of `issue` (400 `INVALID_CLAIM`), answers a token of that form
- * that no claim it supervises holds `NO_CLAIM` (404), and refuses a claim that holds another role
- * (409 `CLAIM_NOT_OF_ROLE`). Leave it out for the step's worker: a daemon below that entry
- * refuses the member as unknown.
+ * `claim` names an agent by its claim token, as `read_state` and `legion claims list` show it.
+ * When two non-retired claims of the issue hold the same role, the daemon refuses a request
+ * without `claim` or `planTask` (409 `CLAIM_REQUIRED`) and lists the tokens.
+ * A token that is not of the issue is `INVALID_CLAIM` (400); one the daemon does not supervise
+ * is `NO_CLAIM` (404); one that holds another role is `CLAIM_NOT_OF_ROLE` (409).
  *
- * `planTask` (the claim-by-plan-task contract entry, 20261204104720) names the task of the
- * issue's plan whose step of `role` the request reaches. Two or more open runs of that role
- * require `planTask` or `claim` (409 `TASK_REQUIRED`); without either, the request reaches the
- * one open run's claim, or the role's own claim where none is open. A `planTask` on an issue with
- * no registered plan, one that is no task of the plan, or one whose task has no step of the role,
- * is refused 409 `PLAN_TASK_NOT_OF_ROLE`, even with `claim`, whatever the plan's count of tasks.
- * Leave the field out for a daemon below that entry.
+ * Without `claim`, `planTask` names the task whose step of `role` the request reaches. A task not
+ * in the plan or without a step of that role is refused `PLAN_TASK_NOT_OF_ROLE` (409), even with `claim`.
+ * With fewer than two non-retired claims and no selector, multiple open runs are refused
+ * `TASK_REQUIRED` (409).
+ * A daemon predating the agent-door-claim or claim-by-plan-task entry refuses the corresponding
+ * field, so leave it out when calling that daemon.
  *
  * For the step's worker, compaction and fresh session check under the claim's lock that the
  * claim still works the step. A fresh session that cancels a start in flight checks at the
