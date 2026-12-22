@@ -8,7 +8,9 @@ body: |-
   `_wait_part_ranks`, `_queue_times`, `_queue_removals`, `_rework`, `_rework_summary`,
   `_runner_minutes` and `_merges`, each read as `events.<view>(repository = …, since = …, until = …)`
   (the wait views also take the required checks), each with a `_public` view that `legion_reader`
-  reads and that keeps a repository out as `events.ci_jobs_public` does. The merge queue's moves are
+  reads and that keeps a repository out as `events.ci_jobs_public` does. A pull-request run that an
+  edit of the pull request's title or body started is typed `edit_triggered` and counts in no
+  head's wait, which gives such runs apart (`edit_runs`, `edit_run_seconds`). The merge queue's moves are
   timed by when Envoy received the delivery, since the pull request's `updated_at` does not move when
   the queue takes or drops it. Prices, build-cluster parts, ceilings, R5's list-based counts and
   completeness have no source in the store yet, so no view gives them (REFERENCE.md, "Repository CI").

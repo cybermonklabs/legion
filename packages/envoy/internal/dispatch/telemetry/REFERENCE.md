@@ -887,12 +887,13 @@ Each run attempt whose time is in the window: a first attempt's `created_at`, a 
 | `status`, `conclusion` | As GitHub gave them last. |
 | `created_at`, `attempt_at` | The run's creation, and the attempt's time that places it in the window. |
 | `completed_at` | The attempt's `updated_at` once it completed; null before. |
+| `edit_triggered` | 1 for a pull-request run that an edit of the pull request's title or body started. GitHub's run names its event and not the event's action, so the store reads the trigger from the pull request's deliveries in `events.github_deliveries`: the one received last before the run's creation, at most 120 s before it and 0.5 s after it, is an `edited` delivery. On cybermonklabs/legion's runs of 2026-12-20 and 2026-12-21 the rule typed 4,599 of the 4,692 runs of `pr-title.yaml`, which runs on `edited` alone, as edit-triggered, and 70 of the 6,264 runs of `ci.yaml`, which never runs on it: an edit and a push or label received within the same second cannot be told apart. |
 
 A run with no job is a run of this view that no row of `events.repository_ci_jobs` names; `events.repository_ci_rework` counts its jobs.
 
 ### events.repository_ci_jobs
 
-Each job of the attempts of `events.repository_ci_runs`, with its run's `workflow`, `path`, `event`, `kind`, `pull_request`, creation (`run_created_at`) and status (`run_status`), and INFRA-4858's R3 time.
+Each job of the attempts of `events.repository_ci_runs`, with its run's `workflow`, `path`, `event`, `kind`, `pull_request`, creation (`run_created_at`), status (`run_status`), end (`run_completed_at`) and `edit_triggered`, and INFRA-4858's R3 time.
 
 | Column | Meaning |
 | --- | --- |
@@ -914,11 +915,11 @@ INFRA-4858's R3 job times: for each workflow file (`path`), `name` and `kind`, t
 
 ### events.repository_ci_heads
 
-Each pull-request head and merge group whose first run of a required workflow was made in the window. A required workflow's run is a first attempt on the head with a job named one of `required`. The head's runs and jobs are read from a day before `since` to a day after `until`, so a head at the window's edge keeps them all. A head is open while one of those runs or jobs has not completed. `jobs` holds each completed job of those runs as (`run_id`, `job_id`, `path`, `name`, `queued_at`, `started_at`, `completed_at`, `ran`, `steps_read`, `steps`), and `run_times` each run's (`run_id`, `created_at`).
+Each pull-request head and merge group whose first run of a required workflow was made in the window. A required workflow's run is a first attempt on the head with a job named one of `required`. A run an edit of the pull request started (`edit_triggered`) leaves the head's code as it was, so it is no part of the wait: `edit_runs` counts such runs of a required workflow on the head, and `edit_run_seconds` adds their times, each from its creation to its end. The head's runs and jobs are read from a day before `since` to a day after `until`, so a head at the window's edge keeps them all. A head is open while one of its other runs or their jobs has not completed. `jobs` holds each completed job of those runs as (`run_id`, `job_id`, `path`, `name`, `queued_at`, `started_at`, `completed_at`, `ran`, `steps_read`, `steps`), and `run_times` each run's (`run_id`, `created_at`).
 
 ### events.repository_ci_waits
 
-The wait of each pull-request head and merge group, as INFRA-4858's R3 holds it: from the creation of the head's first run of a required workflow to the end of the last job of those runs, first attempts only.
+The wait of each pull-request head and merge group, as INFRA-4858's R3 holds it: from the creation of the head's first run of a required workflow to the end of the last job of those runs, first attempts only, leaving out each run an edit of the pull request started, which the head's edit-run figures give apart.
 
 | Column | Meaning |
 | --- | --- |
@@ -927,6 +928,7 @@ The wait of each pull-request head and merge group, as INFRA-4858's R3 holds it:
 | `wait_seconds` | The wait; null while it is open. |
 | `is_open` | 1 while one of its runs or jobs has not completed. |
 | `runs`, `job_count` | Its required runs and their completed jobs. |
+| `edit_runs`, `edit_run_seconds` | The head's runs of a required workflow that an edit of the pull request started, and their times added, each from its creation to its end; none of them counts in the wait. |
 
 ### events.repository_ci_wait_summary
 

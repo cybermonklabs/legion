@@ -27,6 +27,8 @@ const repositoryCIVersion = 20261222064550
 // Pull request 7 entered the merge queue twice, left it once on CI_FAILURE and merged 0.5 s after
 // its last removal; 9 merged on its removal of reason MERGE; 8 was dropped by hand; 11 merged into
 // release, and 14 closed unmerged. A queue delivery's updated_at is hours before its receipt.
+// In acme/edits, head 5555 of pull request 21 has a CI run its push started and, 20 minutes later,
+// a PR title run its edit started: each run is made just after the delivery that started it.
 const repositoryCIFixture = `INSERT INTO events.ci_runs (repository, run_id, run_attempt, action, action_rank, status, conclusion, name, path, event, head_branch, head_sha, pull_requests, created_at, run_started_at, updated_at, delivery_id, received_at, written_at) VALUES
 ('acme/widgets', 100, 1, 'completed', 3, 'completed', 'success', 'CI', '.github/workflows/ci.yml', 'pull_request', 'work', 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', [7], '2026-12-10 10:00:00', '2026-12-10 10:00:05', '2026-12-10 10:26:05', 'r100', '2026-12-10 10:26:05', now64(3)),
 ('acme/widgets', 101, 1, 'completed', 3, 'completed', 'success', 'PR title', '.github/workflows/pr-title.yml', 'pull_request_target', 'work', 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', [7], '2026-12-10 10:00:02', '2026-12-10 10:00:03', '2026-12-10 10:00:45', 'r101', '2026-12-10 10:00:45', now64(3)),
@@ -76,7 +78,16 @@ INSERT INTO events.github_deliveries (fact_key, delivery_id, event_id, repositor
 ('github.q10', 'q10', 'e10', 'acme/widgets', 'pr', 'dequeued', 8, '2026-12-10 13:30:00', '{"action":"dequeued","number":8,"base_ref":"main","reason":"MANUAL","updated_at":"2026-12-10T13:00:00Z"}', 'notifications.github.acme.widgets.pull_request', now64(3)),
 ('github.q11', 'q11', 'e11', 'acme/widgets', 'pr', 'closed', 11, '2026-12-10 18:00:01', '{"action":"closed","number":11,"base_ref":"release","merged":"true","merged_at":"2026-12-10T18:00:00Z","updated_at":"2026-12-10T18:00:00Z"}', 'notifications.github.acme.widgets.pull_request', now64(3)),
 ('github.q12', 'q12', 'e12', 'acme/widgets', 'pr', 'closed', 14, '2026-12-10 19:00:01', '{"action":"closed","number":14,"base_ref":"main","merged":"false","updated_at":"2026-12-10T19:00:00Z"}', 'notifications.github.acme.widgets.pull_request', now64(3)),
-('github.q13', 'q13', 'e13', 'acme/gadgets', 'pr', 'closed', 7, '2026-12-10 12:00:01', '{"action":"closed","number":7,"base_ref":"main","merged":"true","merged_at":"2026-12-10T12:00:00Z","updated_at":"2026-12-10T12:00:00Z"}', 'notifications.github.acme.gadgets.pull_request', now64(3));`
+('github.q13', 'q13', 'e13', 'acme/gadgets', 'pr', 'closed', 7, '2026-12-10 12:00:01', '{"action":"closed","number":7,"base_ref":"main","merged":"true","merged_at":"2026-12-10T12:00:00Z","updated_at":"2026-12-10T12:00:00Z"}', 'notifications.github.acme.gadgets.pull_request', now64(3));;
+INSERT INTO events.ci_runs (repository, run_id, run_attempt, action, action_rank, status, conclusion, name, path, event, head_branch, head_sha, pull_requests, created_at, run_started_at, updated_at, delivery_id, received_at, written_at) VALUES
+('acme/edits', 2100, 1, 'completed', 3, 'completed', 'success', 'CI', '.github/workflows/ci.yml', 'pull_request', 'edit', '5555555555555555555555555555555555555555', [21], '2026-12-10 09:00:01', '2026-12-10 09:00:02', '2026-12-10 09:10:05', 'r2100', '2026-12-10 09:10:05', now64(3)),
+('acme/edits', 2101, 1, 'completed', 3, 'completed', 'success', 'PR title', '.github/workflows/pr-title.yml', 'pull_request_target', 'edit', '5555555555555555555555555555555555555555', [21], '2026-12-10 09:20:00', '2026-12-10 09:20:01', '2026-12-10 09:20:40', 'r2101', '2026-12-10 09:20:40', now64(3));
+INSERT INTO events.ci_jobs (repository, run_id, run_attempt, job_id, action, action_rank, status, conclusion, name, workflow_name, head_branch, head_sha, labels, runner_name, created_at, started_at, completed_at, delivery_id, received_at, written_at, runner_group_name, default_branch, steps, steps_read) VALUES
+('acme/edits', 2100, 1, 21001, 'completed', 4, 'completed', 'success', 'ci-ok', 'CI', 'edit', '5555555555555555555555555555555555555555', ['ubuntu-24.04'], 'GitHub Actions 21', '2026-12-10 09:00:05', '2026-12-10 09:00:10', '2026-12-10 09:10:00', 'j21001', '2026-12-10 09:10:00', now64(3), 'GitHub Actions', 'main', [], 1),
+('acme/edits', 2101, 1, 21011, 'completed', 4, 'completed', 'success', 'pr-title', 'PR title', 'edit', '5555555555555555555555555555555555555555', ['ubuntu-24.04'], 'GitHub Actions 22', '2026-12-10 09:20:02', '2026-12-10 09:20:05', '2026-12-10 09:20:35', 'j21011', '2026-12-10 09:20:35', now64(3), 'GitHub Actions', 'main', [], 1);
+INSERT INTO events.github_deliveries (fact_key, delivery_id, event_id, repository, kind, action, number, received_at, payload, subject, written_at) VALUES
+('github.e1', 'e1', 'ee1', 'acme/edits', 'pr', 'synchronize', 21, '2026-12-10 09:00:00.200', '{"action":"synchronize","number":21,"head_sha":"5555555555555555555555555555555555555555"}', 'notifications.github.acme.edits.pull_request', now64(3)),
+('github.e2', 'e2', 'ee2', 'acme/edits', 'pr', 'edited', 21, '2026-12-10 09:20:00.100', '{"action":"edited","number":21,"head_sha":"5555555555555555555555555555555555555555"}', 'notifications.github.acme.edits.pull_request', now64(3));`
 
 // repositoryCIDay is the window of the fixture's day, the arguments of a read of a view.
 const repositoryCIDay = "repository = 'Acme/Widgets', since = '2026-12-10 00:00:00', until = '2026-12-11 00:00:00'"
@@ -226,9 +237,12 @@ func TestTheCIJobsTableTypesEachJobsStepsRunnerGroupAndDefaultBranch(t *testing.
 // and ci-ok of CI, lint off the path, each job's runner wait, steps and the rest of its time, with
 // the 5 s between jobs; eeee's job, whose steps were not collected, is one part; ffff's path starts
 // with the 600 s its CI run was made later. The ranks over the heads at or above the 90th percentile
-// put ffff's ci-ok first. Controls: with no required check the summary reads "no required check";
+// put ffff's ci-ok first. In acme/edits, head 5555 waits 599 s, to its push run's end, and its
+// later run, which an edit started, is its one edit run of 40 s. Controls: with no required check
+// the summary reads "no required check";
 // with Slow's job as the required check aaaa waits 3,600 s; and with a path rule that takes every
-// earlier job of the run, lint joins aaaa's path, so its parts are not the ones above.
+// earlier job of the run, lint joins aaaa's path, so its parts are not the ones above; and with no
+// run typed edit-triggered, 5555's wait ends at its edit run's end, 1,234 s.
 func TestRepositoryCIWaitsSplitIntoTheirCriticalPaths(t *testing.T) {
 	store := migratedStore(t)
 	store.StopReader(t)
@@ -265,6 +279,16 @@ func TestRepositoryCIWaitsSplitIntoTheirCriticalPaths(t *testing.T) {
 		t.Errorf("events.repository_ci_wait_part_ranks:\n%s\nwant:\n%s", got, want)
 	}
 
+	const edits = "SELECT head_sha, wait_seconds, runs, edit_runs, edit_run_seconds FROM events.repository_ci_waits(repository = 'acme/edits', since = '2026-12-10 00:00:00', until = '2026-12-11 00:00:00', required = ['ci-ok', 'pr-title'])"
+	const pushOnly = "5555555555555555555555555555555555555555\t599\t1\t1\t40"
+	if got := query(edits); got != pushOnly {
+		t.Errorf("the head with an edit-triggered run: %q, want its wait to end at its push run's end: %q", got, pushOnly)
+	}
+	const typed = "SELECT run_id, edit_triggered FROM events.repository_ci_runs(repository = 'acme/edits', since = '2026-12-10 00:00:00', until = '2026-12-11 00:00:00') ORDER BY run_id"
+	if got, want := query(typed), "2100\t0\n2101\t1"; got != want {
+		t.Errorf("acme/edits' runs typed:\n%s\nwant:\n%s", got, want)
+	}
+
 	none := "SELECT kind, state, ifNull(toString(waits), 'null'), ifNull(toString(p90_seconds), 'null') FROM events.repository_ci_wait_summary(" + repositoryCIDay + ", required = []) ORDER BY kind"
 	if got, want := query(none), "merge_group\tno required check\tnull\tnull\npull_request\tno required check\tnull\tnull"; got != want {
 		t.Errorf("control: with no required check the summary reads:\n%s\nwant:\n%s", got, want)
@@ -280,6 +304,12 @@ func TestRepositoryCIWaitsSplitIntoTheirCriticalPaths(t *testing.T) {
 		t.Errorf("control: with every earlier job of the run on the path, aaaa's parts are:\n%s\nwant lint among them", got)
 	} else {
 		t.Log("control: with every earlier job of the run on the path, lint joins aaaa's parts")
+	}
+	replaceRepositoryCIView(t, store, "repository_ci_runs", "[1].1 = 'edited'", "[1].1 = 'no action'")
+	if got, want := query(edits), "5555555555555555555555555555555555555555\t1234\t2\t0\t0"; got != want {
+		t.Errorf("control: with no run typed edit-triggered, the head with an edit run reads %q, want %q", got, want)
+	} else {
+		t.Logf("control: with no run typed edit-triggered, head 5555 waits 1234 s, to its edit run's end, not 599 s")
 	}
 }
 

@@ -91,35 +91,60 @@ WHERE (SELECT count() FROM events.project_visibility WHERE is_snapshot = 1) > 0
 -- pull_request_target), merge_group for a merge-queue run, and the event otherwise. A merge group's
 -- pull request is the one its branch names (gh-readonly-queue/<base>/pr-<N>-<sha>); a pull-request
 -- run's is the first its payload lists, 0 where it lists none (a fork's run).
+--
+-- edit_triggered is 1 for a pull-request run that an edit of the pull request's title or body
+-- started. GitHub's run names its event and not the event's action, so the trigger is read from
+-- the pull request's deliveries: the one received last before the run's creation, at most 120 s
+-- before it and 0.5 s after it (created_at counts whole seconds), is an `edited` delivery. On
+-- cybermonklabs/legion's runs of 2026-12-20 and 2026-12-21 the rule typed 4,599 of the 4,692 runs
+-- of pr-title.yaml, which runs on `edited` alone, as edit-triggered, and 70 of the 6,264 runs of
+-- ci.yaml, which never runs on it: an edit and a push or label received within the same second
+-- cannot be told apart.
 CREATE OR REPLACE VIEW events.repository_ci_runs
 DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
-SELECT repository, run_id, run_attempt, name AS workflow, path, event,
-    multiIf(event IN ('pull_request', 'pull_request_target'), 'pull_request', event) AS kind,
-    multiIf(event = 'merge_group', toUInt64OrZero(extract(head_branch, '^gh-readonly-queue/.+/pr-([0-9]+)-[0-9a-f]+$')),
-        empty(pull_requests), toUInt64(0), pull_requests[1]) AS pull_request,
-    head_branch, head_sha, status, conclusion, created_at, attempt_at, if(status = 'completed', updated_at, NULL) AS completed_at
+SELECT r.repository AS repository, r.run_id AS run_id, r.run_attempt AS run_attempt, r.workflow AS workflow, r.path AS path,
+    r.event AS event, r.kind AS kind, r.pull_request AS pull_request, r.head_branch AS head_branch, r.head_sha AS head_sha,
+    r.status AS status, r.conclusion AS conclusion, r.created_at AS created_at, r.attempt_at AS attempt_at, r.completed_at AS completed_at,
+    toUInt8(r.kind = 'pull_request' AND r.pull_request > 0 AND ifNull(arrayReverseSort(x -> x.2, arrayFilter(
+        x -> x.2 >= r.created_at - INTERVAL 120 SECOND AND x.2 <= r.created_at + INTERVAL 500 MILLISECOND, d.moves))[1].1 = 'edited', false)) AS edit_triggered
 FROM (
-    SELECT *, if(run_attempt > 1, ifNull(run_started_at, created_at), created_at) AS attempt_at
-    FROM events.ci_runs FINAL
-    WHERE repository = lower({repository:String})
-        AND attempt_at >= {since:DateTime64(3, 'UTC')} AND attempt_at < {until:DateTime64(3, 'UTC')}
-);
+    SELECT repository, run_id, run_attempt, name AS workflow, path, event,
+        multiIf(event IN ('pull_request', 'pull_request_target'), 'pull_request', event) AS kind,
+        multiIf(event = 'merge_group', toUInt64OrZero(extract(head_branch, '^gh-readonly-queue/.+/pr-([0-9]+)-[0-9a-f]+$')),
+            empty(pull_requests), toUInt64(0), pull_requests[1]) AS pull_request,
+        head_branch, head_sha, status, conclusion, created_at, attempt_at, if(status = 'completed', updated_at, NULL) AS completed_at
+    FROM (
+        SELECT *, if(run_attempt > 1, ifNull(run_started_at, created_at), created_at) AS attempt_at
+        FROM events.ci_runs FINAL
+        WHERE repository = lower({repository:String})
+            AND attempt_at >= {since:DateTime64(3, 'UTC')} AND attempt_at < {until:DateTime64(3, 'UTC')}
+    )
+) AS r
+LEFT JOIN (
+    SELECT number, groupArray((action, received_at)) AS moves
+    FROM events.github_deliveries
+    WHERE repository = lower({repository:String}) AND kind = 'pr' AND action NOT IN ('enqueued', 'dequeued')
+        AND received_at >= {since:DateTime64(3, 'UTC')} - INTERVAL 7 DAY AND received_at < {until:DateTime64(3, 'UTC')} + INTERVAL 1 DAY
+    GROUP BY number
+) AS d ON d.number = r.pull_request;
 
 -- Each job of those run attempts, with its run's workflow, path, event, kind, pull request,
--- creation and status, and INFRA-4858's R3 time. A job ran when a runner took it (runner_name set)
--- and it completed with both times; a job that got no runner did not run, and GitHub gives it a
--- start equal to its creation. Its runner wait is its creation to its start, or to its end where it
--- did not run. Its runner-minutes are its time rounded up to a whole minute, 0 where it did not
--- run. The store holds no job's ceiling (timeout-minutes), so a cancelled job timed out when it ran
--- 360 minutes, GitHub's default ceiling. counted is R3's rule: a job that ran and did not end
--- cancelled, or that timed out. runner_kind is GitHub-hosted standard for runner group "GitHub
--- Actions", GitHub-hosted larger for runner group "proofs", self-hosted for any other group, none
--- for a job no runner took, and not collected for a row written before its runner group was read.
+-- creation, status, end and edit_triggered, and INFRA-4858's R3 time. A job ran when a runner took
+-- it (runner_name set) and it completed with both times; a job that got no runner did not run, and
+-- GitHub gives it a start equal to its creation. Its runner wait is its creation to its start, or
+-- to its end where it did not run. Its runner-minutes are its time rounded up to a whole minute, 0
+-- where it did not run. The store holds no job's ceiling (timeout-minutes), so a cancelled job timed
+-- out when it ran 360 minutes, GitHub's default ceiling. counted is R3's rule: a job that ran and
+-- did not end cancelled, or that timed out. runner_kind is GitHub-hosted standard for runner group
+-- "GitHub Actions", GitHub-hosted larger for runner group "proofs", self-hosted for any other
+-- group, none for a job no runner took, and not collected for a row written before its runner
+-- group was read.
 CREATE OR REPLACE VIEW events.repository_ci_jobs
 DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
 SELECT j.repository AS repository, j.run_id AS run_id, j.run_attempt AS run_attempt, j.job_id AS job_id,
     r.workflow AS workflow, r.path AS path, j.name AS name, r.event AS event, r.kind AS kind, r.pull_request AS pull_request,
-    j.head_sha AS head_sha, r.created_at AS run_created_at, r.status AS run_status, j.status AS status, j.conclusion AS conclusion,
+    j.head_sha AS head_sha, r.created_at AS run_created_at, r.status AS run_status, r.completed_at AS run_completed_at,
+    r.edit_triggered AS edit_triggered, j.status AS status, j.conclusion AS conclusion,
     j.created_at AS queued_at, j.started_at AS started_at, j.completed_at AS completed_at,
     j.runner_name AS runner_name, j.runner_group_name AS runner_group_name,
     multiIf(j.runner_name = '', 'none', j.steps_read = 0, 'not collected', j.runner_group_name = 'GitHub Actions', 'GitHub-hosted standard',
@@ -165,7 +190,10 @@ FROM (
 -- workflow's run is a first attempt on the head with a job whose name is one of them. The head's
 -- runs are read from a day before since to a day after until, so a head at the window's edge keeps
 -- all of its runs. A head is open while one of those runs or jobs has not completed, and its wait
--- is then null. jobs holds each completed job of those runs: (run_id, job_id, path, name,
+-- is then null. A run an edit of the pull request started (edit_triggered) leaves the head's code
+-- as it was, so it is no part of the wait: edit_runs counts such runs of a required workflow on the
+-- head, and edit_run_seconds adds their times, each from its creation to its end. jobs holds each
+-- completed job of the other runs: (run_id, job_id, path, name,
 -- queued_at, started_at, completed_at, ran, steps_read, steps), and run_times each run's (run_id,
 -- created_at).
 CREATE OR REPLACE VIEW events.repository_ci_heads
@@ -174,14 +202,18 @@ SELECT repository, kind, head_sha, pull_request, first_run_at, runs, length(jobs
     toUInt8(open_runs > 0 OR open_jobs > 0 OR empty(jobs)) AS is_open,
     if(is_open, NULL, arrayMax(x -> x.7, jobs)) AS last_job_at,
     if(is_open, NULL, dateDiff('millisecond', first_run_at, assumeNotNull(last_job_at)) / 1000) AS wait_seconds,
-    run_times, jobs
+    edit_runs, edit_run_seconds, run_times, jobs
 FROM (
-    SELECT repository, kind, head_sha, max(pull_request) AS pull_request, min(assumeNotNull(run_created_at)) AS first_run_at,
-        uniqExact(run_id) AS runs, uniqExactIf(run_id, run_status != 'completed') AS open_runs,
-        countIf(status != 'completed' OR completed_at IS NULL OR queued_at IS NULL) AS open_jobs,
+    SELECT repository, kind, head_sha, max(pull_request) AS pull_request, minIf(assumeNotNull(run_created_at), edit_triggered = 0) AS first_run_at,
+        uniqExactIf(run_id, edit_triggered = 0) AS runs, uniqExactIf(run_id, run_status != 'completed' AND edit_triggered = 0) AS open_runs,
+        countIf((status != 'completed' OR completed_at IS NULL OR queued_at IS NULL) AND edit_triggered = 0) AS open_jobs,
         groupArrayIf((run_id, job_id, path, name, assumeNotNull(queued_at), assumeNotNull(ifNull(started_at, queued_at)),
-            assumeNotNull(completed_at), ran, steps_read, steps), status = 'completed' AND completed_at IS NOT NULL AND queued_at IS NOT NULL) AS jobs,
-        groupUniqArray((run_id, assumeNotNull(run_created_at))) AS run_times
+            assumeNotNull(completed_at), ran, steps_read, steps),
+            status = 'completed' AND completed_at IS NOT NULL AND queued_at IS NOT NULL AND edit_triggered = 0) AS jobs,
+        groupUniqArrayIf((run_id, assumeNotNull(run_created_at)), edit_triggered = 0) AS run_times,
+        uniqExactIf(run_id, edit_triggered = 1) AS edit_runs,
+        arraySum(arrayMap(x -> x.2, groupUniqArrayIf((run_id, dateDiff('millisecond', assumeNotNull(run_created_at), assumeNotNull(run_completed_at)) / 1000),
+            edit_triggered = 1 AND run_completed_at IS NOT NULL))) AS edit_run_seconds
     FROM (
         SELECT *, max(has({required:Array(String)}, name)) OVER (PARTITION BY run_id) AS required_run
         FROM events.repository_ci_jobs(repository = {repository:String}, since = {since:DateTime64(3, 'UTC')} - INTERVAL 1 DAY,
@@ -190,15 +222,16 @@ FROM (
     )
     WHERE required_run
     GROUP BY repository, kind, head_sha
-    HAVING first_run_at >= {since:DateTime64(3, 'UTC')} AND first_run_at < {until:DateTime64(3, 'UTC')}
+    HAVING runs > 0 AND first_run_at >= {since:DateTime64(3, 'UTC')} AND first_run_at < {until:DateTime64(3, 'UTC')}
 );
 
 -- The wait of each pull-request head and merge group (INFRA-4858's R3): from the creation of the
 -- first run on it of a required workflow to the end of the last job of those runs, first attempts
--- only.
+-- only, leaving out each run an edit of the pull request started, which edit_runs and
+-- edit_run_seconds give apart.
 CREATE OR REPLACE VIEW events.repository_ci_waits
 DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
-SELECT repository, kind, head_sha, pull_request, first_run_at, last_job_at, wait_seconds, is_open, runs, job_count
+SELECT repository, kind, head_sha, pull_request, first_run_at, last_job_at, wait_seconds, is_open, runs, job_count, edit_runs, edit_run_seconds
 FROM events.repository_ci_heads(repository = {repository:String}, since = {since:DateTime64(3, 'UTC')}, until = {until:DateTime64(3, 'UTC')},
     required = {required:Array(String)});
 
