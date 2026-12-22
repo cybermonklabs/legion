@@ -58,10 +58,11 @@ The check is not finished without that document version.
      Compare fixing it now with delivering the next result first.
      An ordinary continuous integration failure or merge conflict is not enough: show the repeated cost and its effect on the goal.
 
-3. **Test the findings against each other.**
+3. **Cross-check findings.**
    Start three new `task(agent="goal-council")` subagents together, one per perspective.
-   Give each the same references, pull request step and perspective, plus the findings from all three members.
-   Ask each to answer the other findings against the records, especially any speed proposal that would remove an approved outcome.
+   Keep the references, pull request step and perspective.
+   Paste all three members' round-one findings into each prompt's text, not a file.
+   Ask each to answer the others from the records, especially proposals that trade an approved outcome for speed.
    Use `wait` until all three respond.
 
 4. **Decide from the evidence.**
