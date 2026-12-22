@@ -8,10 +8,10 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/intake"
-	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/wait"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 // stackedCarryRead runs a stacked carry read (record.StackedCarryRead): the merge of an issue's
@@ -20,11 +20,13 @@ import (
 // opens that check or spends the wait (intake.StackedCarryReadDone, workflow's stackedCarryRead).
 //
 // Each attempt first reads the row's issue, and finishes the row without reading GitHub where the
-// record holds no such issue or holds it not done: the fact would decide nothing. Otherwise it asks
-// GitHub, in the issue's repository with the implement App (branchClient), for the compare of the
-// waiting merge's commit with the head of the pull request that merged into the default branch,
-// the ancestry read the join makes of its inputs (taskBranch): ahead or identical where that head
-// holds the commit. A read that fails, or answers a status GitHub does not define, is
+// record holds no such issue or one whose stacked waits can open no check
+// (workflow.StackedWaitsCanOpen), as after a leave at a status other than done: the fact would
+// decide nothing. Otherwise it asks GitHub, in the issue's repository with the implement App
+// (branchClient), for the compare of the waiting merge's commit with the head of the pull request
+// that merged into the default branch, the ancestry read the join makes of its inputs
+// (taskBranch): ahead or identical where that head holds the commit. A read that fails, or answers
+// a status GitHub does not define, is
 // read again after the runtime's wait, or after GitHub's Retry-After when that is longer
 // (readAgainAfter), up to mergeStateLadderReads attempts in all; the last attempt applies its
 // failure in the fact (Unread), which spends the wait, so the architect is told whatever GitHub
@@ -44,8 +46,8 @@ func (r *outbox) stackedCarryRead(ctx context.Context, row record.OutboxRow, pay
 		return fmt.Errorf("read the record of %s: %w", row.Issue, err)
 	}
 	merged := fmt.Sprintf("%s#%d", payload.Repo, payload.Number)
-	if issue == nil || issue.Phase != phase.Done {
-		r.log.Info("outbox stacked carry read finished: the issue is not done, so nothing is read",
+	if issue == nil || !workflow.StackedWaitsCanOpen(*issue) {
+		r.log.Info("outbox stacked carry read finished: the issue is not closed as done, so nothing is read",
 			"row", row.ID, "issue", row.Issue, "merged", merged, "base", payload.Base)
 		return nil
 	}

@@ -1509,10 +1509,18 @@ func (e *Engine) stackedCheckWaitsOn(ctx context.Context, tx pgx.Tx, project, re
 }
 
 // checkCanOpen is whether a merge in repo of an issue of project can still open the production
-// check that issue's stacked wait holds: the issue is of project, done, and of that repository.
+// check that issue's stacked wait holds: the issue is of project, its waits can open a check
+// (StackedWaitsCanOpen), and it is of that repository.
 func (e *Engine) checkCanOpen(issue *record.Issue, project, repo string) bool {
-	return issue != nil && issue.Project == project && issue.Phase == phase.Done && issue.Status == record.DoneStatus &&
-		e.sameRepository(issue.GitHubRepo, repo)
+	return issue != nil && issue.Project == project && StackedWaitsCanOpen(*issue) && e.sameRepository(issue.GitHubRepo, repo)
+}
+
+// StackedWaitsCanOpen says whether a stacked check wait of issue can still open its production
+// check: the issue is at done and closed as done. A leave at any other status spends each of its
+// waits (leaveSteps), so a stacked carry read of an issue for which it answers false has nothing
+// to decide, and the outbox finishes one without reading GitHub.
+func StackedWaitsCanOpen(issue record.Issue) bool {
+	return issue.Phase == phase.Done && issue.Status == record.DoneStatus
 }
 
 // carryWait moves or spends issue's wait at the merge of merged, a merge of the branch it waits

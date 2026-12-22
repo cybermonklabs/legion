@@ -126,16 +126,18 @@ import (
 //
 // Last, once every write above is made, the leave drops in tx each read of the
 // issue that waits to run and that nothing will use (dropUnreadRows): the read of its checks where
-// neither a judge nor an open production check's look reads it (ChecksReadUsed), and the read of an
+// neither a judge nor an open production check's look reads it (ChecksReadUsed), the read of an
 // ancestor's approval request where no step of it waits on that request any more, which a root's
-// own leave ends (leaveBases). Left queued, such a read would run, and fail and retry while its
-// route fails, with nobody to use what it read. A row a lane runs now is left to its executor,
-// which asks the same question before and after its call.
+// own leave ends (leaveBases), and the stacked carry read where the leave's status is not done,
+// since such a leave spends each stacked wait of the issue (leaveSteps). Left queued, such a
+// read would run, and fail and retry while its route fails, with nobody to use what it read. A
+// row a lane runs now is left to its executor, which asks the same question before and after its
+// call.
 func (e *Engine) leave(ctx context.Context, tx pgx.Tx, issue record.Issue, status, by string) error {
 	if err := e.leaveSteps(ctx, tx, issue, status, by); err != nil {
 		return err
 	}
-	return e.dropUnreadRows(ctx, tx, issue.Key)
+	return e.dropUnreadRows(ctx, tx, issue.Key, status)
 }
 
 // leaveSteps is every write of the leave but its drop of the reads nothing will use (leave).
@@ -428,12 +430,16 @@ func (e *Engine) leaveSteps(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 }
 
 // dropUnreadRows deletes the rows of key that wait to run and whose read nothing will use, reading
-// the issue as the leave left it: each read of its checks where nothing reads them
-// (ChecksReadUsed), and each read of an ancestor's approval request no step waits on
-// (dropUnwaitedBasisSeeds). Only a row no live lease holds is deleted (record.Store.OutboxWaiting),
-// since a deleted row's call already on the wire would go on, and its lane would log the row as one
-// another lane finished: such a row ends at its own run, whose executor asks the same question.
-func (e *Engine) dropUnreadRows(ctx context.Context, tx pgx.Tx, key string) error {
+// the issue as the leave at status left it: each read of its checks where nothing reads them
+// (ChecksReadUsed), each stacked carry read where status is not done, and each read of an
+// ancestor's approval request no step waits on (dropUnwaitedBasisSeeds). The stacked carry read
+// goes by the leave's status, not the record's: admission records the status Dispatch shows only
+// after the engine, so a close at done still holds its earlier status here, and the read that
+// close queued (openChecksIfMerged) is the one its check waits for. Only a row no live lease holds
+// is deleted (record.Store.OutboxWaiting), since a deleted row's call already on the wire would go
+// on, and its lane would log the row as one another lane finished: such a row ends at its own run,
+// whose executor asks the same question.
+func (e *Engine) dropUnreadRows(ctx context.Context, tx pgx.Tx, key, status string) error {
 	issue, err := e.store.Issue(ctx, tx, key)
 	if err != nil || issue == nil {
 		return err
@@ -443,18 +449,25 @@ func (e *Engine) dropUnreadRows(ctx context.Context, tx pgx.Tx, key string) erro
 		return err
 	}
 	if !used {
-		if err := e.dropUnreadCloseReads(ctx, tx, *issue); err != nil {
+		if err := e.dropWaitingRows(ctx, tx, *issue, record.OutboxKindCloseRead,
+			"workflow: an issue that left the workflow drops the read of its checks that waits to run; nothing reads it"); err != nil {
+			return err
+		}
+	}
+	if status != record.DoneStatus {
+		if err := e.dropWaitingRows(ctx, tx, *issue, record.OutboxKindStackedCarryRead,
+			"workflow: an issue that left the workflow drops the stacked carry read that waits to run; no wait of it can open a check"); err != nil {
 			return err
 		}
 	}
 	return e.dropUnwaitedBasisSeeds(ctx, tx, key)
 }
 
-// dropUnreadCloseReads deletes each read of issue's checks that waits to run. It stops where the
-// store refuses a delete, since the next read would answer the same row again.
-func (e *Engine) dropUnreadCloseReads(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
+// dropWaitingRows deletes each row of kind of issue that waits to run, and logs each with line. It
+// stops where the store refuses a delete, since the next read would answer the same row again.
+func (e *Engine) dropWaitingRows(ctx context.Context, tx pgx.Tx, issue record.Issue, kind record.OutboxKind, line string) error {
 	for {
-		row, found, err := e.store.OutboxWaiting(ctx, tx, issue.Key, record.OutboxKindCloseRead)
+		row, found, err := e.store.OutboxWaiting(ctx, tx, issue.Key, kind)
 		if err != nil || !found {
 			return err
 		}
@@ -462,8 +475,7 @@ func (e *Engine) dropUnreadCloseReads(ctx context.Context, tx pgx.Tx, issue reco
 		if err != nil || !dropped {
 			return err
 		}
-		e.logOnCommit(ctx, "workflow: an issue that left the workflow drops the read of its checks that waits to run; nothing reads it",
-			"issue", issue.Key, "row", row.ID, "attempts", row.Attempts, "phase", issue.Phase, "status", issue.Status)
+		e.logOnCommit(ctx, line, "issue", issue.Key, "row", row.ID, "attempts", row.Attempts, "phase", issue.Phase, "status", issue.Status)
 	}
 }
 

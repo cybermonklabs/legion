@@ -14,7 +14,10 @@ body: >-
   head of that pull request holding the child's merge commit, whether the pull request was merged
   or squashed; otherwise, or where the read fails, the wait is spent,
   no check opens, and the child's architect is told in `pr-merged-into-base` that Legion cannot
-  confirm the change reached the default branch.
+  confirm the change reached the default branch. A child that leaves the workflow at a status other
+  than done before that read runs has the read dropped, with `workflow: an issue that left the
+  workflow drops the stacked carry read that waits to run; no wait of it can open a check`, and a
+  read that runs for it then reads nothing of GitHub.
 time: 2026-12-20T19:40:13Z
 custom:
     Issue: pr11337

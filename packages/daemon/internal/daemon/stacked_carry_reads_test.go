@@ -50,9 +50,12 @@ func (c *carriedReads) applied() []intake.StackedCarryReadDone {
 //     the failure (Unread) with no status.
 //   - not_done: the issue is no longer done, so the row finishes without reading GitHub and
 //     applies nothing.
+//   - left_at_backlog: the issue left the workflow at the backlog, which keeps its phase at done
+//     and spends its waits, so the row finishes without reading GitHub and applies nothing.
 //
-// The fault it catches is a read that decides the carry without GitHub's compare, or one that
-// gives up on a failed read without telling the engine, which would leave the wait for good.
+// The fault it catches is a read that decides the carry without GitHub's compare, one that gives
+// up on a failed read without telling the engine, which would leave the wait for good, or one that
+// reads GitHub for an issue whose waits a leave spent.
 func TestAStackedCarryReadAppliesGitHubsCompareOfTheWaitingMerge(t *testing.T) {
 	t.Parallel()
 	const branch = "legion/LEGION-208.b"
@@ -66,7 +69,9 @@ func TestAStackedCarryReadAppliesGitHubsCompareOfTheWaitingMerge(t *testing.T) {
 		// unknown names a waiting commit the repository does not hold.
 		unknown bool
 		done    bool
-		status  string
+		// left keeps the phase at done under the status backlog, as a leave at the backlog does.
+		left   bool
+		status string
 	}{
 		{name: "held", head: onBranch, done: true, status: "ahead"},
 		{name: "not_held", done: true, status: "diverged", head: func(t *testing.T, rig *taskBranchRig) string {
@@ -74,6 +79,7 @@ func TestAStackedCarryReadAppliesGitHubsCompareOfTheWaitingMerge(t *testing.T) {
 		}},
 		{name: "unknown_commit", head: onBranch, unknown: true, done: true},
 		{name: "not_done", head: onBranch},
+		{name: "left_at_backlog", head: onBranch, left: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -90,7 +96,10 @@ func TestAStackedCarryReadAppliesGitHubsCompareOfTheWaitingMerge(t *testing.T) {
 				mergeStateWait: func() time.Duration { return 0 }, handlers: []intake.Handler{reads}}
 			child := record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION",
 				Tree: "LEGION-208", Title: "child", Phase: phase.Done, Status: record.DoneStatus, Generation: 1, Rank: "B"}
-			if !tc.done {
+			switch {
+			case tc.left:
+				child.Status = "backlog"
+			case !tc.done:
 				child.Phase, child.Status = phase.Merging, "retro"
 			}
 			putOutboxIssue(t, rig.pool, rig.records, child)
