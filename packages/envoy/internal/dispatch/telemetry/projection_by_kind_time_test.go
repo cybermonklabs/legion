@@ -111,9 +111,13 @@ func readWithProjections(t *testing.T, store *telemetrytest.Store, login telemet
 // same way and none of the private repository's rows. Control: the same read with the projections
 // off (optimize_use_projections = 0) reads the table in its own order. The store holds
 // kindTimeDeliveries, inserted in one block, so its part has the projection from its insert. The
-// migration's statements run again over what they made.
+// migration's statements run again over what they made. The store runs on 2 GiB
+// (volumeClickHouseMemory): the insert of one block went past the 819 MiB cap of a 1 GiB server in
+// CI (runs 51085437231 and 51155846925).
 func TestAClosedPullRequestReadReadsTheKindTimeProjection(t *testing.T) {
-	store := migratedStore(t)
+	options := telemetrytest.EnvOptions()
+	options.ClickHouseMemory = volumeClickHouseMemory
+	store := migratedStoreWith(t, options)
 	ctx := t.Context()
 	if err := telemetry.StoreSnapshot(ctx, store.Client(telemetrytest.Schema), []telemetry.Visibility{
 		{Project: "PV", Visibility: model.ProjectPrivate, EventID: 2, Repositories: []string{"acme/private"}},
