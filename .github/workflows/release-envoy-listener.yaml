@@ -967,7 +967,7 @@ jobs:
               fi
             fi
 
-            # Promote only this run's SHA and digest, which the tree_tested gate checked.
+            # Promote only this run's SHA and digest.
             promote_sha="$GITHUB_SHA"
             promote_digest="$OWN_DIGEST"
             test -n "$promote_digest"

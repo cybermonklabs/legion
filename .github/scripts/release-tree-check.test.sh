@@ -119,9 +119,9 @@ staging_push_response() {
       check_suite_id: $suite}]}'
 }
 
-# Train dispatch CI run.
+# Train dispatch CI run, on train_branch unless a second argument names another branch.
 train_dispatch_response() {
-  jq -n --argjson id "$train_run_id" --arg branch "$train_branch" \
+  jq -n --argjson id "$train_run_id" --arg branch "${2:-$train_branch}" \
     --arg head "$train_head" --arg tree "$1" --argjson suite "$train_suite" \
     '{"workflow_runs": [{id: $id, event: "workflow_dispatch", head_branch: $branch,
       head_sha: $head, head_commit: {tree_id: $tree}, conclusion: "success",
@@ -242,6 +242,16 @@ export "STUB_CHECK_RUNS_${train_head}=$(passing_ci_ok_suite "ci-ok (dispatch)" "
 run_tree_check "$tested_sha" "$tested_tree"
 check "decides" "$(is "$status" 0)"
 check "tested" "$(is "$out" "tested=true")"
+
+echo "case: a dispatch on the train's prefix in another letter case is NOT released"
+# ci.yaml's conditions read Force-March/ as the train's prefix, as GitHub's startsWith ignores
+# case, and start ci-ok there for a train actor whatever the dispatch names. The passing ci-ok
+# (dispatch) the case above seeded counts only under the prefix as written.
+STUB_DISPATCH_RUNS=$(train_dispatch_response "$tested_tree" Force-March/gM77)
+export STUB_DISPATCH_RUNS
+run_tree_check "$tested_sha" "$tested_tree"
+check "decides" "$(is "$status" 0)"
+check "not tested" "$(is "$out" "tested=false")"
 
 # =============================================================================
 echo "=== No runs at all ==="

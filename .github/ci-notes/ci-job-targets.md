@@ -66,7 +66,8 @@ The run follows the group route's rules, but for a re-run: `private-names` runs 
 The queue's own merge group on `gh-readonly-queue/main/` still arrives as a `merge_group` event and routes as before.
 `gh workflow run ci.yaml --ref <branch> -f job=test-x86_64 -f fresh=true` runs that complete class with `--nocache_test_results`.
 This changes test-cache reuse, not selection or route.
-A dispatch that names a job or release comparison has no aggregate `ci-ok` verdict.
+A dispatch that names a job or release comparison has no aggregate `ci-ok` verdict, but for one case: `ci-route.sh` compares `TRAIN_PREFIX` exactly, while ALL's `startsWith` ignores case, so on a train actor's dispatch of `refs/heads/Force-March/x` that names a job or `two-builds-previous`, the route is `named` or `release` and every test job and `ci-ok` still start, and its `ci-ok (dispatch)` can pass.
+`release-tree-check.sh` and `main-bypass-check.sh`, which read that check, compare the branch exactly and count no such run.
 Release and named runs are evidence for that workload, not full CI passes; running the graph checks changes neither population.
 
 ## The pull-request gate

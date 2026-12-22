@@ -11,7 +11,7 @@ In the text moved here, "this workflow" and "this file" refer to
 ## What the image check covers
 
 `.github/scripts/check-image-trigger-paths.sh` fails the build when the image target's declared data misses a file the image build reads.
-The workflow runs on every push to main (no path filter); the `tree_tested` gate skips the production image pushes and `release_publish` on untested prefix trees, so only the last commit of a merge-bot group publishes images and moves `latest`.
+The workflow runs on every push to main (no path filter); the `tree_tested` gate skips the production image pushes and `release_publish` on untested prefix trees.
 Each build's version step decides which commits cut a version.
 
 ## Why only the newest waiting push builds, and why a dispatch is never replaced
@@ -73,8 +73,7 @@ script changes an artifact this release publishes, and the target lists decide t
 take a patch release; packages/envoy/infra is excluded, since release-envoy-infra.yaml releases it
 and no archive this workflow releases compiles it in. The image does, as /usr/local/bin/envoy-infra:
 a push that changes only the module's files the image builds from publishes the image under its
-commit and moves `latest`, as every tested main push does, and cuts no legion-envoy-v
-release.
+commit and moves `latest`, and cuts no legion-envoy-v release.
 
 ## What the targets job reads and derives, and why it is a build job
 
@@ -622,21 +621,19 @@ manifests, and that new index has no attestation.
 
 So once the GitHub release of `legion-envoy-vX.Y.Z` exists, Tag the Envoy image with the release
 version tags `envoy:X.Y.Z` on this run's attested index, as release.yaml's worker_image_release tags
-the worker image: it verifies the index's attestation, makes the tag with `--prefer-index=false`,
-which with one source writes a copy of the source's manifest rather than a new index, and fails
-unless the tag names that same digest. A registry can answer `not found`, or the digest a tag named
-before, for a moment after it writes the tag, so the step reads the tag up to six times, after waits
-of 1, 2, 4, 8 and 16 seconds, and fails unless one of those reads names the digest; it writes the
-tag once. It tags only the index this run built and attested, so
-`envoy:X.Y.Z` is the build of the commit `legion-envoy-vX.Y.Z` names. The merge-window image
-gets no version tag: its pin follows the commit
+the worker image: it verifies the index's attestation, and writes the tag once with
+`--prefer-index=false`, which with one source writes a copy of the source's manifest rather than a
+new index. A registry can answer `not found`, or the digest a tag named before, for a moment after
+it writes the tag, so the step reads the tag up to six times, after waits of 1, 2, 4, 8 and 16
+seconds, and fails unless one of those reads names the index's digest. It tags only the index this
+run built and attested, so `envoy:X.Y.Z` is the build of the commit `legion-envoy-vX.Y.Z` names.
+The merge-window image gets no version tag: its pin follows the commit
 of the Dispatch release it is paired with, not a release order of its own. `latest` and its
 annotation stay as they are for their readers. A failure of this step leaves the release whole. A
 failed attestation check comes before any registry write, so this attempt writes no version tag,
 though one that an earlier attempt of the same release wrote stays. From `imagetools create` on, a
-failure can leave the tag written: a client error after the registry accepted the write, a
-read-back that found no tag in all six reads, or a digest mismatch, which leaves the tag naming
-another digest.
+failure can leave the tag written: a client error after the registry accepted the write, or six
+reads that each found another digest or nothing buildx could read.
 
 ## Why release_publish dispatches the Dispatch builds of ci-caches.yaml
 

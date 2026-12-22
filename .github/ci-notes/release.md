@@ -21,7 +21,11 @@ A tree counts as tested when any of:
 
 - the commit is the head of a merge-group CI run that concluded success, and the commit carries a ci-ok check run that concluded success (the merge queue landed it);
 
-- a CI run whose head's tree equals this commit's tree concluded success and has a passing ci-ok (or ci-ok (dispatch)) check run in its own check suite (a merge-bot staging push on `automation/merge-bot/**`, a train dispatch on `force-march/**` or a bypass dispatch on main tested a tree this commit names).
+- a CI run whose head's tree equals this commit's tree concluded success and has a passing ci-ok (or ci-ok (dispatch)) check run in its own check suite (a merge-bot staging push on `automation/merge-bot/**`, a train dispatch on `force-march/**` or a bypass dispatch on main tested a tree this commit names); a dispatch counts only on `main` or on a branch under `force-march/`, each compared exactly.
+
+A run does not record its route, and a dispatch that names a job or `two-builds-previous` tests one class of tests or the release comparison alone.
+On `main` and under `force-march/` such a dispatch posts no passing ci-ok: ci-ok runs there only for a dispatch of main that names neither, and for the train, where `.github/scripts/ci-route.sh` refuses both.
+GitHub's expressions ignore case, so ci.yaml's conditions read a train actor's dispatch of `Force-March/x` as the train too and start ci-ok there, while `ci-route.sh` compares the prefix exactly and routes such a dispatch that names a job or `two-builds-previous` as `named` or `release`: its `ci-ok (dispatch)` can pass, so the check compares the branch exactly, as `ci-route.sh` and `.github/scripts/main-bypass-check.sh` do.
 
 Off main the check skips its lookup and leaves `tested` empty. The production jobs that require
 `tested == 'true'` skip, and off-main listener candidate builds proceed.

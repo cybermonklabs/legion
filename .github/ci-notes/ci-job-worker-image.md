@@ -147,8 +147,8 @@ certificate names the branch, never `refs/heads/main`.
 ## Why the CI build pushes and attests nothing
 
 The image target builds the run's commit into the runner's builder and stops there: the
-Dockerfile's last step has run `legion probe-image` on the image by then, and the target passes
-buildx no push. A merge group's commit is the one main gets when the group merges: the queue lands
+Dockerfile has run `legion probe-image` on the image by then, and the target passes buildx no
+push. A merge group's commit is the one main gets when the group merges: the queue lands
 a group by pushing its tested head onto main (.github/workflows/main-bypass-check.yaml says so),
 and main takes a group's commits as the group built them (scripts/daemon-contract-order.sh). A push
 from the group would publish a `sha-<12>` tag of main's next commit that no run of main attested; a

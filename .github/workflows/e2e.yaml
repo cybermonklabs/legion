@@ -18,9 +18,9 @@ run-name: ${{ inputs.request_id && format('{0} · {1}', github.workflow, inputs.
 #     or without the `.sh`. One proof runs, on the head of the branch the dispatch names (`--ref`).
 #   * `workflow_dispatch` with go_test and expected_sha: run only those named tests at the exact
 #     requested commit, with PostgreSQL and NATS JetStream only by request.
-#   * a nightly schedule, which runs every hosted proof. GitHub starts a scheduled run from the
-#     default branch alone, so the nightly is main's copy of this file, of the list beside it and
-#     of the scripts, never a pull request's.
+#   * a nightly schedule, which runs every hosted proof but the `dispatch_only` rows. GitHub starts
+#     a scheduled run from the default branch alone, so the nightly is main's copy of this file, of
+#     the list beside it and of the scripts, never a pull request's.
 #
 # A hosted row marked `dispatch_only` runs on a script dispatch alone, `gh workflow run e2e.yaml
 # --ref <branch> -f script=<name>`, whose checkout is that branch's head: the nightly checks out

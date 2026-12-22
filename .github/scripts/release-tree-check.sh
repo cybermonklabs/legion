@@ -13,12 +13,14 @@
 #   B. a CI run whose head's tree equals this commit's tree concluded success and has a
 #      passing ci-ok (or ci-ok (dispatch)) check run in its own check suite: a merge-bot
 #      staging push (automation/merge-bot/**), a train dispatch (force-march/**) or a
-#      bypass dispatch on main tested a tree this commit names.
+#      bypass dispatch on main tested a tree this commit names. A dispatch counts only on
+#      main or on a branch under force-march/, each compared exactly: there alone a passing
+#      ci-ok shows that the dispatch named no job and no two-builds-previous.
+# why: .github/ci-notes/release.md#why-a-release-is-cut-only-from-a-tested-tree
 #
 # The ci-ok name follows ci.yaml's: plain "ci-ok" for merge-group events, push events (the
-# merge bot's staging) and main dispatches; "ci-ok (dispatch)" only for off-main
-# workflow_dispatch (trains on force-march/**). The script reads each matched run's ci-ok
-# from its own check suite.
+# merge bot's staging) and main dispatches; "ci-ok (dispatch)" for the train's dispatches.
+# The script reads each matched run's ci-ok from its own check suite.
 #
 # Inputs (env):
 #   COMMIT_SHA              the commit to check (defaults to GITHUB_SHA).
@@ -91,12 +93,13 @@ for event in push workflow_dispatch; do
     suite=$(jq -r .checkSuiteId <<<"$run")
     run_event=$(jq -r .event <<<"$run")
     branch=$(jq -r .headBranch <<<"$run")
-    # ci-ok (dispatch) only for off-main workflow_dispatch; push events and main dispatches
-    # use the plain ci-ok name, as ci.yaml's ci-ok job does (ci.yaml:975).
-    if [ "$run_event" = workflow_dispatch ] && [ "$branch" != main ]; then
+    if [ "$run_event" != workflow_dispatch ] || [ "$branch" = main ]; then
+      ci_ok_name="ci-ok"
+    elif [[ $branch == force-march/* ]]; then
       ci_ok_name="ci-ok%20(dispatch)"
     else
-      ci_ok_name="ci-ok"
+      echo "run $(jq -r .id <<<"$run"), a dispatch of $branch, is on neither main nor a branch under force-march/: not counted" >&2
+      continue
     fi
     ci_ok=$(_gh api \
       "repos/$GITHUB_REPOSITORY/commits/$head/check-runs?check_name=$ci_ok_name&filter=all&per_page=100" \
