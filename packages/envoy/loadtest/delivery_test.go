@@ -46,7 +46,7 @@ func TestJoinDelivery(t *testing.T) {
 	}
 	watchers := map[string]int{"LGA-1": 2, "LGA-2": 3}
 
-	got := joinDelivery(writes, commits, receipts, watchers, 10)
+	got, _ := (deliveryJoin{writes: writes, commits: commits, receipts: receipts, watchers: watchers, durationS: 10}).join()
 
 	if got.Offered != 4 || got.Committed != 3 {
 		t.Fatalf("offered %d committed %d, want 4 and 3 (the timed-out edit committed; the 500 did not)", got.Offered, got.Committed)
@@ -100,7 +100,7 @@ func TestJoinDeliveryCountsClockAnomalies(t *testing.T) {
 	commits := []commitRow{{EventID: 70, Type: "artifact.version", Marker: 7, CommitNs: 4990 * msNs}}
 	receipts := []receipt{{EventID: 70, Recv: 5300 * msNs}, {EventID: 70, Recv: 5310 * msNs}}
 
-	got := joinDelivery(writes, commits, receipts, map[string]int{"LGB-3": 2}, 1)
+	got, _ := (deliveryJoin{writes: writes, commits: commits, receipts: receipts, watchers: map[string]int{"LGB-3": 2}, durationS: 1}).join()
 
 	if got.ClockAnomalies != 2 {
 		t.Fatalf("clock anomalies %d, want 2: both receipts' event committed before its write arrived", got.ClockAnomalies)
@@ -248,7 +248,8 @@ func TestJoinDeliveryCountsTheClassesApart(t *testing.T) {
 // what it always has, and summary.json carries no by_class at all.
 func TestJoinDeliveryWithoutSessionsCarriesNoClass(t *testing.T) {
 	writes, commits := loopWrite(1, 50, "LGA-1", 5000*msNs)
-	got := joinDelivery(writes, commits, []receipt{{EventID: 50, Recv: 5100 * msNs}}, map[string]int{"LGA-1": 2}, 10)
+	got, _ := (deliveryJoin{writes: writes, commits: commits, receipts: []receipt{{EventID: 50, Recv: 5100 * msNs}},
+		watchers: map[string]int{"LGA-1": 2}, durationS: 10}).join()
 	if got.ByClass != nil {
 		t.Fatalf("by_class %+v, want none", got.ByClass)
 	}

@@ -353,7 +353,8 @@ func TestCodepathsOutageBuckets(t *testing.T) {
 		t.Errorf("23:30: %+v; want 5 minutes, mean 37, max 39 beside 13.79", b)
 	}
 	if !codepathMeasurementNear(o.ReplayCores, 12) || !codepathMeasurementNear(o.ResidualCoresLow, -0.9) || !codepathMeasurementNear(o.ResidualCoresHigh, 1.8) || !codepathMeasurementNear(o.ReplayMemoryGiB, 39) || !codepathMeasurementNear(o.ResidualMemoryGiB, 13.8-39) {
-		t.Errorf("totals: cores %v, residual %v to %v, memory %v, residual %v", deref(o.ReplayCores), deref(o.ResidualCoresLow), deref(o.ResidualCoresHigh), deref(o.ReplayMemoryGiB), deref(o.ResidualMemoryGiB))
+		t.Errorf("totals: cores %s, residual %s to %s, memory %s, residual %s", codepathNumber(o.ReplayCores),
+			codepathNumber(o.ResidualCoresLow), codepathNumber(o.ResidualCoresHigh), codepathNumber(o.ReplayMemoryGiB), codepathNumber(o.ResidualMemoryGiB))
 	}
 	// A window starting at 23:00 puts the 23:00 bucket at its minutes 0-9, and 23:30 past its end.
 	o = outage(5)
@@ -619,6 +620,13 @@ func TestCodepathsCommand(t *testing.T) {
 
 func codepathMeasurementNear(a *float64, want float64) bool {
 	return a != nil && math.Abs(*a-want) < 1e-9
+}
+
+func codepathNumber(v *float64) string {
+	if v == nil {
+		return "absent"
+	}
+	return fmt.Sprint(*v)
 }
 
 func readCodepathReport(t *testing.T, path string) string {
