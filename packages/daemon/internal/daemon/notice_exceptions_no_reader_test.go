@@ -3,8 +3,11 @@ package daemon
 import (
 	"context"
 	"fmt"
+	"net/url"
+	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/notify"
@@ -12,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
@@ -306,4 +310,81 @@ func TestAReholdOfANoticeOfAPodNoPathCanReadRecordsHowItEnded(t *testing.T) {
 		noCopy(t, rig)
 		rig.wantOutcome(t, "after the answer", stoppedOutcome, time.Time{})
 	})
+}
+
+// The architect's notice of a pod no path can read whose architect failed, in a tree that does not
+// linger, ends locally: no holder takes the publish and the claim will not hold its role again. An
+// earlier listener's report that the forward of the row's first publish failed (its 200 or its
+// finish lost, so the row ran again) can land after the run and before the row's finish commits.
+// That re-hold finds the logical notice not ended, queues a copy and clears the record; the finish
+// then ends the logical notice, which deletes the copy. The record must still say how the notice
+// ended: a record with no outcome and no row queued is a notice nothing will ever end.
+func TestALocalEndOfANoticeOfAPodNoPathCanReadKeepsItsOutcomeAcrossAReportBeforeItsFinish(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	publisher := &holderPublisher{}
+	rig := newNoReaderReholdRig(t, false, publisher)
+	publisher.setAbsent(architectTopic(t, "LEGION-1"))
+	failed, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	architectClaimOn(t, failed, "LEGION-1", supervise.StateFailed, "ses_arch")
+	rig.runner.supervisor = failed
+	reported := false
+	var reholdErr error
+	rig.runner.failFinish = func(row record.OutboxRow) error {
+		if row.ID == rig.row && !reported {
+			reported = true
+			reholdErr = rig.runner.rehold(ctx, rig.report(t, "evt-before-finish", 0))
+		}
+		return nil
+	}
+
+	if err := rig.runner.RunOnce(ctx); err != nil {
+		t.Fatalf("run the architect's row: %v", err)
+	}
+	if !reported || reholdErr != nil {
+		t.Fatalf("the report before the finish ran: %t, rehold = %v; want it run once, with no error", reported, reholdErr)
+	}
+	if copies := rig.copies(t); copies != 0 {
+		t.Fatalf("%d copies of the architect's notice queued after its finish, want none: the finish ends the logical notice", copies)
+	}
+	if left := rig.observed(t).Architect; left.Queued {
+		t.Fatalf("the architect's record after its finish = %+v, want no row queued", left)
+	}
+	rig.wantOutcome(t, "after the finish",
+		"not delivered: its architect legion-legion-legion-1-architect will not hold its role again: its claim has failed, retired, or is not supervised",
+		time.Time{})
+}
+
+// The message bus stream's refusal is a far side's text, and the architect's notice of a pod no
+// path can read writes it into its outcome on the store's record of that read as the store keeps
+// any far side's error (storetext.FarSideError, as settle keeps a row's error): with no URL
+// credential, and cut to the bound. Kept as the listener sent it, the record, which outlives the
+// row, would hold a credential the bus named in its reason, and the whole text.
+func TestTheStreamsRefusalOfANoticeOfAPodNoPathCanReadIsRecordedAsTheStoreKeepsAFarSidesError(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	bus := (&url.URL{Scheme: "nats", User: url.UserPassword("bus", "hunter2"), Host: "nats.internal.example:4222"}).String()
+	refusal := "envoy: the message bus stream refused the message: " + bus + " refused it " +
+		strings.Repeat("x", storetext.FarSideErrorRunes)
+	rig := newNoReaderReholdRig(t, false, &outboxPublisher{err: fmt.Errorf("publish notice: listener returned 409 Conflict: %w",
+		notify.ErrStreamRefused{Message: refusal})})
+
+	if err := rig.runner.RunOnce(ctx); err != nil {
+		t.Fatalf("run the architect's row: %v", err)
+	}
+	got, delivered := rig.architectOutcome(t)
+	const opening = "not delivered: the message bus stream refused the notice ("
+	if !strings.HasPrefix(got, opening+"envoy: the message bus stream refused the message: ") || delivered != nil {
+		t.Fatalf("architect_outcome = %q, architect_delivered_at = %v; want the stream's refusal with no moment of delivery", got, delivered)
+	}
+	if strings.Contains(got, "hunter2") {
+		t.Fatalf("architect_outcome = %q, want it without the URL's credential", got)
+	}
+	if runes, want := utf8.RuneCountInString(got), utf8.RuneCountInString(opening+")")+storetext.FarSideErrorRunes; runes != want || !strings.HasSuffix(got, "…)") {
+		t.Fatalf("architect_outcome holds %d runes and ends %q; want %d, ending \"…)\": the opening and the refusal cut to %d runes",
+			runes, got[max(0, len(got)-8):], want, storetext.FarSideErrorRunes)
+	}
+	if copies := rig.copies(t); copies != 0 {
+		t.Fatalf("%d copies of the architect's notice queued, want none: the refusal ends it", copies)
+	}
 }

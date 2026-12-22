@@ -200,6 +200,8 @@ func argumentCalls(records *Postgres, st *store.Store, pods *store.PodRecords) m
 			_, err := records.countIntakeGiveUp(ctx, tx, "TEST", NoticeGiveUp{ID: 1, Consumer: "legion-go-TEST-dispatch"}, time.Now())
 			return err
 		},
+		"record NoticeSendState": func(ctx context.Context, tx pgx.Tx) error { _, err := NoticeSendState(ctx, tx, 1); return err },
+		"record LockKeptClaims":  func(ctx context.Context, tx pgx.Tx) error { return LockKeptClaims(ctx, tx, 1) },
 		"record Postgres.PauseHeldRows": func(ctx context.Context, tx pgx.Tx) error {
 			_, err := records.PauseHeldRows(ctx, tx, "TEST", time.Now())
 			return err

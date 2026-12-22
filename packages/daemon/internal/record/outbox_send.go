@@ -35,6 +35,9 @@ func LockNoticeSend(ctx context.Context, tx pgx.Tx, id int64) error {
 // UnclaimedKept, before any logical-key or outbox-row lock. A copy may then move those claims
 // without waiting for an unlocked decision while holding its logical key.
 func LockKeptClaims(ctx context.Context, tx pgx.Tx, rows ...int64) error {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return err
+	}
 	if _, err := tx.Exec(ctx, `select 1 from parked_decisions where claimed_by = any($1)
 		order by issue, ref for update`, rows); err != nil {
 		return fmt.Errorf("lock outbox decisions: %w", err)
@@ -50,6 +53,9 @@ func LockKeptClaims(ctx context.Context, tx pgx.Tx, rows ...int64) error {
 // A normal successful source may already be gone; its subsequent exception still uses this key.
 func NoticeSendState(ctx context.Context, tx pgx.Tx, id int64) (OutboxSendState, error) {
 	var state OutboxSendState
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return state, err
+	}
 	err := tx.QueryRow(ctx, `select
 		exists(select 1 from processed_events where source=$1 and event_id=$2),
 		(select max(retry_after_at) from outbox where kind='notice' and `+noticeLogicalID+`=$3)`,

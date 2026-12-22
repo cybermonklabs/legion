@@ -715,12 +715,15 @@ func classifyRoleRefusal(err error) *roleRefusal {
 	return &refusal
 }
 
+// noticeOutcome is what a notice of a pod no path can read writes on the store's record of that
+// read for f (noReaderRefusalEnd). The stream's refusal is a far side's text, and the record
+// outlives the row, so it keeps that text as the row keeps its error (storetext.FarSideError).
 func (f *roleRefusal) noticeOutcome() string {
 	if f == nil {
 		return "not delivered: the listener refuses the notice however often it is sent"
 	}
 	if f.stream {
-		return fmt.Sprintf("not delivered: the message bus stream refused the notice (%s)", f.detail)
+		return fmt.Sprintf("not delivered: the message bus stream refused the notice (%s)", storetext.FarSideError(f.detail))
 	}
 	answer := notify.ErrPublishRefused{Status: f.status, Code: f.code}
 	return fmt.Sprintf("not delivered: the listener refused the notice (%s)", answer.Error())
@@ -826,8 +829,7 @@ func (r *outbox) settle(ctx context.Context, row record.OutboxRow, err error) {
 		return
 	}
 	if errors.Is(err, record.ErrNoticeEnded) {
-		var endedHere noticeEndedLocally
-		if finishErr := r.finishEndedNotice(ctx, row, !errors.As(err, &endedHere)); finishErr != nil {
+		if finishErr := r.finishEndedNotice(ctx, row, err); finishErr != nil {
 			r.log.Error("outbox notice terminal end not recorded; it runs again when its lease expires", "row", row.ID, "error", finishErr)
 		}
 		return
@@ -872,7 +874,7 @@ func (r *outbox) settle(ctx context.Context, row record.OutboxRow, err error) {
 			return
 		}
 		if err := r.retry(ctx, row, err); errors.Is(err, record.ErrNoticeEnded) {
-			if finishErr := r.finishEndedNotice(ctx, row, true); finishErr != nil {
+			if finishErr := r.finishEndedNotice(ctx, row, err); finishErr != nil {
 				r.log.Error("outbox notice terminal end not recorded; it runs again when its lease expires", "row", row.ID, "error", finishErr)
 			}
 		} else if err != nil {
@@ -3616,7 +3618,7 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 	}
 	if errors.Is(err, errNoticeUnroutable) {
 		r.log.Error("outbox notice finished undelivered: it has no architect", "row", row.ID, "kind", payload.Kind, "issue", row.Issue, "error", err)
-		return r.endNoticeLocally(ctx, row, payload, "not delivered: the issue has no architect the notice can reach")
+		return r.endNoticeLocally(row, payload, "not delivered: the issue has no architect the notice can reach")
 	}
 	if err != nil {
 		return err
@@ -3715,7 +3717,7 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 	// A row waits here while its architect's pod is released or relaunching, and a re-held copy
 	// comes through here too, so every attempt asks again, of the issue as the read that routed it
 	// holds it (treeSnapshot.phaseRead). A notice no longer true of its issue finishes with one line
-	// before anything wakes its architect, and ends no record (noReaderNoticeEnded): a close-wait
+	// before anything wakes its architect, and ends no record (endNoticeLocally): a close-wait
 	// notice is never the notice of a pod no path can read. Its finish is the local end of its
 	// logical notice (noticeEndedLocally), so no later report of an earlier publish holds it again.
 	if read := tree.phaseRead; read != nil && !read.holds {
@@ -3748,7 +3750,7 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 		}
 		r.log.Info("outbox notice finished undelivered: its architect stopped with its finished tree",
 			"row", row.ID, "kind", payload.Kind, "issue", row.Issue, "architect", architect, "state", held.State, "stopping", held.Stopping)
-		return r.endNoticeLocally(ctx, row, payload, "not delivered: its architect stopped with its finished tree")
+		return r.endNoticeLocally(row, payload, "not delivered: its architect stopped with its finished tree")
 	}
 	// A notice whose owning architect's pod was released is that architect's still (holdsRole),
 	// and this is the wake that brings it back for it: the row waits on its backoff, as it waits
@@ -4703,9 +4705,10 @@ func (r *outbox) publishToRole(ctx context.Context, row record.OutboxRow, key, t
 // other projects at earlier releases; this daemon publishes nothing there.
 //
 // A controller notice of a pod that no path can read (record.WorkspaceNoReaderNotice) writes its
-// delivery on the controller's half of the store's record of that read (noReaderNoticeEnded), and
-// the reason a final refusal ended it in that refusal's finish (noReaderRefusalEnd). While it
-// waits, it writes nothing.
+// delivery, at this run's moment, on the controller's half of the store's record of that read
+// (noReaderRecordEnded), the one word of how it ended that stays once its row is deleted; a write
+// that fails fails the run, and the row runs again. It writes the reason a final refusal ended it
+// in that refusal's finish (noReaderRefusalEnd). While it waits, it writes nothing.
 func (r *outbox) controllerNotice(ctx context.Context, row record.OutboxRow, payload record.ControllerNotice) error {
 	class, _ := record.ControllerNoticeClass(payload.Kind)
 	if class == record.ClassAlert {
@@ -4776,7 +4779,7 @@ func (r *outbox) controllerNotice(ctx context.Context, row record.OutboxRow, pay
 	case err != nil:
 		return fmt.Errorf("publish the controller notice for %s to %s: %w", row.Issue, topic, err)
 	}
-	return r.noReaderNoticeEnded(ctx, row, record.Notice(payload), store.NoReaderController, store.NoReaderDelivered)
+	return r.noReaderRecordEnded(ctx, row.Issue, row.ID, record.Notice(payload), store.NoReaderController, "", store.NoReaderDelivered)
 }
 
 // alertText is the text of the alert line a controller notice of an alert kind is written as: its

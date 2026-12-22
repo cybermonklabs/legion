@@ -201,9 +201,10 @@ func (r *outbox) rehold(ctx context.Context, data []byte) error {
 // ERROR line and no follow-up of the kind (messageRefused, permanentRefusal, finishRefused) but the
 // record below. Any other failure is the row's, retried on its backoff. A notice of a pod that no
 // path can read writes how each ending handled here that finishes its row ended on the store's
-// record of that read (noReaderNoticeEnded), and a refused finish writes how the listener refused
-// it (noReaderRefusalEnd); where the re-hold queues a copy, the copy writes the record when it ends,
-// and where it queues none, the re-hold writes it (reholdNotice). A delivery
+// record of that read: a delivery as the listener answers (noReaderNoticeDelivered), an end that
+// nobody will hear in the row's finish (endNoticeLocally), and a refused finish how the listener
+// refused it (noReaderRefusalEnd); where the re-hold queues a copy, the copy writes the record
+// when it ends, and where it queues none, the re-hold writes it (reholdNotice). A delivery
 // writes nothing over a report of the same publish's failed forward that a re-hold already
 // handled, since an earlier listener can send that report before its answer reaches this
 // executor (noReaderNoticeDelivered).
@@ -307,19 +308,30 @@ func (r *outbox) noticeAnswered(ctx context.Context, row record.OutboxRow, paylo
 		}
 		r.log.Info("outbox notice finished undelivered: its architect will not hold its role again",
 			"row", row.ID, "kind", payload.Kind, "issue", row.Issue, "architect", architect, "because", ended)
-		return r.endNoticeLocally(ctx, row, payload,
+		return r.endNoticeLocally(row, payload,
 			fmt.Sprintf("not delivered: its architect %s will not hold its role again: %s", architect, ended))
 	}
 	return fmt.Errorf("%w: %s holds no role for %s: %w", errNoticeWaits, architect, row.Issue, published)
 }
 
-// endNoticeLocally answers the row's terminal signal only after its no-reader outcome commits.
-// A failed lifecycle write remains an error for the row's retry, never an ended notice.
-func (r *outbox) endNoticeLocally(ctx context.Context, row record.OutboxRow, notice record.Notice, outcome string) error {
-	if err := r.noReaderNoticeEnded(ctx, row, notice, store.NoReaderArchitect, outcome); err != nil {
-		return err
+// endNoticeLocally is the local end (noticeEndedLocally) of row's notice, which nobody will hear,
+// for outcome, the reason it ended undelivered. A notice of a pod no path can read writes outcome
+// on the store's record of that read (store.EndNoReaderNoticeTx), under the row the store queued
+// with it, so a copy a re-hold queued (record.Notice.ResendOf) writes the record of the row it
+// copies; the outbox deletes a row it finishes, so this record is the one word of how the notice
+// ended that stays. The write is the first of the row's finish (finishEndedNotice, endNotice), in
+// its transaction: a re-hold of an earlier publish that commits before the logical end clears the
+// record and queues a copy, which that end then deletes, so a record written before the finish
+// would be left with no outcome and no row to write one. A write that fails fails the finish, and
+// the row runs again once its lease expires. A notice of any other kind writes nothing.
+func (r *outbox) endNoticeLocally(row record.OutboxRow, notice record.Notice, outcome string) error {
+	observed, ok := noReaderNoticeRow(row.ID, notice)
+	if !ok {
+		return noticeEndedLocally{}
 	}
-	return noticeEndedLocally{}
+	return noticeEndedLocally{noReader: func(ctx context.Context, tx pgx.Tx) error {
+		return r.noReaderRecordEndedTx(ctx, tx, row.Issue, observed, store.NoReaderArchitect, "", outcome)
+	}}
 }
 
 // leasedNoticeSettle runs a settlement of notice row under the lease that ran it (leasedSettle).
@@ -334,36 +346,6 @@ func (r *outbox) leasedNoticeSettle(ctx context.Context, row record.OutboxRow, n
 	return store.TransactScoped(ctx, r.pool, "settle a no-reader notice", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		return r.leasedSettle(ctx, row, lock, write)
 	})
-}
-
-// noReaderNoticeEnded writes how the notice row row of a pod no path can read ended for recipient,
-// on the store's record of that read (store.EndNoReaderNoticeTx): outcome is store.NoReaderDelivered
-// where the listener took the controller's publish, at this run's moment, or the reason the row
-// ended undelivered. The architect's delivery is noReaderNoticeDelivered's, which a re-hold's
-// report of the same publish fences. A notice of any other kind writes nothing. The record names
-// the row the store queued with it, so a copy the re-hold queued (record.Notice.ResendOf) writes
-// the record of the row it copies. The outbox deletes a row it finishes, so this record is the one
-// word of how the notice ended that stays; a write that fails fails the run, and the row runs
-// again. A row that waits writes nothing. A row whose copy is queued in its place, or that a
-// re-hold ends with no copy, writes nothing here either: the re-hold clears the record while the
-// copy waits, or writes how the notice ended (reholdNotice). The controller's row writes the
-// controller's record (controllerNotice), never the architect's. A row ended by a final answer, the
-// listener's refusal of the message itself among them, writes its record in its refused finish's
-// own transaction instead (noReaderRefusalEnd).
-func (r *outbox) noReaderNoticeEnded(ctx context.Context, row record.OutboxRow, notice record.Notice, recipient store.NoReaderRecipient, outcome string) error {
-	observed, ok := noReaderNoticeRow(row.ID, notice)
-	if !ok {
-		return nil
-	}
-	if recipient != store.NoReaderArchitect {
-		return r.noReaderRecordEnded(ctx, row.Issue, row.ID, notice, recipient, "", outcome)
-	}
-	if err := r.leasedNoticeSettle(ctx, row, notice, settleLocks{}, func(ctx context.Context, tx pgx.Tx) error {
-		return r.noReaderRecordEndedTx(ctx, tx, row.Issue, observed, recipient, "", outcome)
-	}); err != nil {
-		return fmt.Errorf("record how the %s's notice row %d of %s's pod that no path can read ended: %w", recipient, observed, row.Issue, err)
-	}
-	return nil
 }
 
 // noReaderNoticeRow selects the record's original outbox row for a notice of a pod no path can
