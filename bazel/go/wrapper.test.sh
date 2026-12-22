@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Under deadline.sh, the Go wrapper keeps a checked inner's output after TERM and gives the inner
-# the seconds left after its runner's work. An expired deadline gives 1 s, never 0.
+# the seconds left in the budget (5 s before TERM), less one. An expired budget gives 1 s, never 0.
 # At the deadline a checked inner can ignore TERM and write a goroutine dump before it exits;
 # the dump must still reach the test output and inner.log, while the inner's child stops.
 #   shard           with --shard 1 3 the inner runs as shard 1 of 3 (TEST_TOTAL_SHARDS,
@@ -122,13 +122,13 @@ check "the check never ran" "$( [ ! -e "$work/check.args" ] && echo true || echo
 check "it ended once the inner ended, not at the KILL" "$( [ $((SECONDS - start)) -lt 10 ] && echo true || echo false)"
 
 echo "time spent before the inner"
-# A runner that spends 3 s of a deadline of 30 s before it runs wrapper.sh: 30 s less 3 s, less
-# the rounding and one second.
+# A runner that spends 3 s of a deadline of 30 s spends 3 s of its 25 s budget before
+# wrapper.sh subtracts one second.
 run spent "$deadline" 30 bash -c 'sleep 3; exec "$@"' runner "$wrapper" "$work/inner"
 left=$(timeout_of spent)
 check "it passes" "$(is "$(cat "$work/spent.status")" 0)"
-check "the inner reads the seconds left as TEST_TIMEOUT, 24 to 26 (read $left)" \
-  "$( [ "$left" -ge 24 ] && [ "$left" -le 26 ] && echo true || echo false)"
+check "the inner reads the seconds left of the budget as TEST_TIMEOUT, 19 to 21 (read $left)" \
+  "$( [ "$left" -ge 19 ] && [ "$left" -le 21 ] && echo true || echo false)"
 run no_deadline env -u LEGION_DEADLINE_END TEST_TIMEOUT=300 "$wrapper" "$work/inner"
 check "with no deadline, the inner reads the TEST_TIMEOUT it was given" "$(is "$(timeout_of no_deadline)" 300)"
 run past env LEGION_DEADLINE_END=$(($(date +%s) - 5)) TEST_TIMEOUT=30 "$wrapper" "$work/inner"

@@ -2388,11 +2388,14 @@ the cache. `//packages/envoy/scripts:dispatch_previous_release`, `:dispatch_firs
 the releases. `:dispatch_newest_release` is the newest-release scenario's: the release
 `NEWEST_RELEASE_COMMIT` of `@dispatch_build_pins` names, which no line of the pins file holds.
 Where `DISPATCH_NEWEST_RELEASE=resolve`, as `.bazelrc`'s `ci` config sets it, the rule resolves it
-from the checkout's history: `bazel/dispatch-newest-release.sh` runs `dispatch-build-prepare.sh
-resolve previous` on a scratch repository that borrows the checkout's objects, so the fetch writes
-nothing of the checkout's, and refuses a commit that origin's main does not hold.
-`DISPATCH_NEWEST_RELEASE_COMMIT=<sha>` names it ahead of that; with neither it is the pinned previous
-release. Where the two commits are one, `:dispatch_newest_release` is an alias of
+from the checkout's history: `bazel/newest_release/dispatch-newest-release.sh` runs
+`dispatch-build-prepare.sh resolve previous` on a scratch repository that borrows the checkout's
+objects, so the fetch writes nothing of the checkout's. Main is the checkout's origin/main, which
+CI's test legs point at the run's change base in a pull request's run and a group run alike, or
+origin's main where the checkout holds none; it refuses a commit that main does not hold, and
+fails, giving no release, where it can read neither.
+`DISPATCH_NEWEST_RELEASE_COMMIT=<sha>` names it ahead of that; with neither variable it is the
+pinned previous release. Where the two commits are one, `:dispatch_newest_release` is an alias of
 `:dispatch_previous_release`, since an action's key holds its output path, which names its target,
 so the two scenarios read one cache entry. The newest-release scenario names
 `:dispatch_newest_release_commit`, a file of that commit, in `commits`, so its test fails before any

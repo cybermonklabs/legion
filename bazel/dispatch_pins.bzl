@@ -12,11 +12,13 @@ alone.
 PINS also holds NEWEST_RELEASE_COMMIT, which is no line of the file: the release that
 dispatch_twobuild_newest_release_test runs beside. Where DISPATCH_NEWEST_RELEASE is resolve, as
 .bazelrc's ci config sets it, the rule resolves it from the checkout's history
-(bazel/dispatch-newest-release.sh): the release TWO_BUILDS_PREVIOUS names where it is set (a ci.yaml
-dispatch's two-builds-previous input), else the newest legion-envoy-v* release in the history of the
-merge base of HEAD and origin's main; a commit that origin's main does not hold fails the fetch.
-DISPATCH_NEWEST_RELEASE_COMMIT=<sha> names it ahead of both. With neither, as in a local run, it is
-the pinned previous release, and the rule reads no git.
+(bazel/newest_release/dispatch-newest-release.sh): the release TWO_BUILDS_PREVIOUS names where it is
+set (a ci.yaml dispatch's two-builds-previous input), else the newest legion-envoy-v* release in the
+history of the merge base of HEAD and main, which is the checkout's origin/main (CI's test legs
+point it at the run's change base), or origin's main where the checkout holds none; a commit that
+main does not hold fails the fetch, and so does a main the reader cannot read, never giving the
+pinned release in its place. DISPATCH_NEWEST_RELEASE_COMMIT=<sha> names it ahead of both. With
+neither, as in a local run, it is the pinned previous release, and the rule reads no git.
 
 Repository variables, not build settings: a build setting is part of the configuration, so a new
 release would move every output of the graph to a new path and miss the cache, while a change of
@@ -65,7 +67,7 @@ def _git(rctx, checkout, *arguments):
     return result.stdout.strip()
 
 def _resolve(rctx):
-    """The newest release, resolved from the checkout's history by bazel/dispatch-newest-release.sh."""
+    """The newest release, resolved from the checkout's history by dispatch-newest-release.sh."""
     checkout = str(rctx.path(rctx.attr._workspace).dirname)
     git_dir = _git(rctx, checkout, "rev-parse", "--absolute-git-dir")
     common = _git(rctx, checkout, "rev-parse", "--path-format=absolute", "--git-common-dir")
@@ -113,7 +115,7 @@ dispatch_build_pins = repository_rule(
         "pins": attr.label(allow_single_file = True, mandatory = True, doc = "The pins file: //packages/envoy/scripts:dispatch-build-pins.txt."),
         "_build": attr.label(default = "//packages/envoy/scripts:build-dispatch-build.sh", allow_single_file = True),
         "_prepare": attr.label(default = "//packages/envoy/scripts:dispatch-build-prepare.sh", allow_single_file = True),
-        "_reader": attr.label(default = "//bazel:dispatch-newest-release.sh", allow_single_file = True),
+        "_reader": attr.label(default = "//bazel/newest_release:dispatch-newest-release.sh", allow_single_file = True),
         "_workspace": attr.label(default = "//:MODULE.bazel", allow_single_file = True),
     },
     doc = "pins.bzl, whose PINS holds each NAME=value line of the pins file and NEWEST_RELEASE_COMMIT.",

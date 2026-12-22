@@ -1,0 +1,21 @@
+load("//bazel/go:defs.bzl", "all_files")  # keep
+load("//bazel/sh:defs.bzl", "harness_test")
+
+# dispatch-newest-release.sh, the reader of dispatch_pins.bzl's newest release, over scratch
+# repositories: the newest release in the history of a branch's merge base with main from a whole,
+# a shallow and a partial clone, with nothing of the clone's written; main read as the checkout's
+# origin/main, so a pull request's run and a group's run at one change base read one release; the
+# release TWO_BUILDS_PREVIOUS names, and one that main does not hold refused by that name; and no
+# release where neither origin/main nor origin's main can be read.
+harness_test(
+    name = "dispatch_newest_release_test",
+    src = "dispatch-newest-release.test.sh",
+    data = [
+        "dispatch-newest-release.sh",
+        "//.github/scripts:test-lib.sh",
+        "//packages/envoy/scripts:dispatch_build_prepare",
+    ],
+)
+
+# This package's all_files, context_files and go_files, and its aggregates (bazel/go/defs.bzl).
+all_files()
