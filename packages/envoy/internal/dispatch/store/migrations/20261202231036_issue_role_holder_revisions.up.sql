@@ -23,7 +23,9 @@
 -- (api/issue_role_holders.go). So its repair of a copy in issue_role_holders that a roll left
 -- behind the by-session set (migration 20261203183106_issue_role_holders_by_session) leaves the
 -- revision. The setting is not legion.role_holders_by_session, which the builds since that
--- migration set too. issue_role_holders_revise runs after each row that a statement inserts or
+-- migration set too. Migration 20261222211500_issue_role_session_holder_revisions runs the same
+-- function from the same triggers on issue_role_session_holders, the table the routes fold the set
+-- from. issue_role_holders_revise runs after each row that a statement inserts or
 -- deletes, and after each update whose old and new pair differ in role or session: Postgres fires
 -- an `update of role, session` trigger for `set session = session` too, so the when clause is what
 -- keeps an update that leaves each pair as it was from raising it. An update of daemon_proven

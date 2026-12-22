@@ -1040,9 +1040,10 @@ func publishAsTheReleaseBefore(t *testing.T, database *store.Store, issue string
 // seedRoleHoldersBeforeTheTriggers writes holders as issue's set the way a set stood when the
 // migration of issue_role_holder_revisions applied, as the later migrations carried it: rows of
 // issue_role_holders that no revision trigger saw, and their copy in issue_role_session_holders,
-// which the reads fold. Only the insert's revision trigger is off, for this transaction alone, so
-// the mirror trigger (role_holders_mirror) writes that copy as migration
-// 20261203183106_issue_role_holders_by_session's backfill wrote it.
+// which the reads fold. The transaction sets legion.role_holder_revision, which every revision
+// trigger skips for, and not legion.role_holders_by_session, so the mirror trigger
+// (role_holders_mirror) writes that copy as migration 20261203183106_issue_role_holders_by_session's
+// backfill wrote it.
 func seedRoleHoldersBeforeTheTriggers(t *testing.T, database *store.Store, issue string, holders []issueRoleHolder) {
 	t.Helper()
 	ctx := context.Background()
@@ -1051,17 +1052,14 @@ func seedRoleHoldersBeforeTheTriggers(t *testing.T, database *store.Store, issue
 		t.Fatalf("begin the seed of %s: %v", issue, err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	if _, err := tx.Exec(ctx, `alter table issue_role_holders disable trigger issue_role_holders_revise_insert`); err != nil {
-		t.Fatalf("turn the revision trigger of issue_role_holders off: %v", err)
+	if _, err := tx.Exec(ctx, `set local legion.role_holder_revision = 'on'`); err != nil {
+		t.Fatalf("mark the seed of %s for the revision triggers: %v", issue, err)
 	}
 	for _, holder := range holders {
 		if _, err := tx.Exec(ctx, `insert into issue_role_holders (issue_key, role, session) values ($1, $2, $3)`,
 			issue, holder.Role, holder.Session); err != nil {
 			t.Fatalf("seed %s %s on %s: %v", holder.Role, holder.Session, issue, err)
 		}
-	}
-	if _, err := tx.Exec(ctx, `alter table issue_role_holders enable trigger issue_role_holders_revise_insert`); err != nil {
-		t.Fatalf("turn the revision trigger of issue_role_holders on: %v", err)
 	}
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit the seed of %s: %v", issue, err)
@@ -1076,18 +1074,20 @@ func inRoleOrder(holders []issueRoleHolder) []issueRoleHolder {
 // TestTheRoleHolderRevisionFollowsEveryChangeOfTheSet: the read and the PUT of an issue's
 // role-holder set answer the set's revision, at /api/v1 and at /api/v2 (issue_role_holder_revisions).
 // This release's write raises it by one where it changes a pair of the fold it answers, and
-// nothing else; the triggers on issue_role_holders raise it by one for every other transaction
-// that changes a pair of that table. A set that no write changed reads 0, a set stored before the
-// migration among them. Each transaction that inserts or deletes a pair, or changes a pair's role
-// or session, raises it by one, an update in place, which no build writes, included. Each /api/v1
-// publication of the release before this one, which knows no revision, deletes and inserts the
-// whole set, so it raises the revision by one, also with the stored pairs, and the read answers
-// the pairs it stored. A republication of the stored pairs by this release, a change of
-// daemon_proven and an update that writes each pair as it was leave it. A write that changes the
-// answered fold where issue_role_holders does not move, as after a roll left a session in the
-// by-session set alone, raises it by one too; a write of this release that repairs a copy left
-// behind and keeps the answered fold leaves it, where the statement that left the copy behind,
-// which changed a pair of issue_role_holders, raised it by one. A cleared set keeps its
+// nothing else; the triggers on issue_role_holders and issue_role_session_holders raise it by one
+// for every other transaction that changes a pair of either table. A set that no write changed
+// reads 0, a set stored before the migration among them. Each transaction that inserts or deletes
+// a pair, or changes a pair's role or session, raises it by one, an update in place, which no build
+// writes, included; a change of a by-session pair's claim, works_step or daemon_proven alone leaves
+// it. Each /api/v1 publication of the release before this one, which knows no revision, deletes and
+// inserts the whole set, so it raises the revision by one, also with the stored pairs, and the read
+// answers the pairs it stored; its publication of no holder over a fold whose copy in
+// issue_role_holders is gone raises it by one too. A republication of the stored pairs by this
+// release, a change of daemon_proven and an update that writes each pair as it was leave it. A
+// write that changes the answered fold where issue_role_holders does not move, as after a roll left
+// a session in the by-session set alone, raises it by one too; a write of this release that repairs
+// a copy left behind and keeps the answered fold leaves it, where the statement that left the copy
+// behind, which changed a pair of issue_role_holders, raised it by one. A cleared set keeps its
 // row, and an issue's delete takes the row with it and fails nothing. A PUT that names
 // expected_revision stores only at the stored revision: at another it answers 409
 // ROLE_HOLDERS_CHANGED and stores nothing, also with the stored pairs, and of two PUTs at once that
@@ -1271,7 +1271,7 @@ func TestTheRoleHolderRevisionFollowsEveryChangeOfTheSet(t *testing.T) {
 				// The state a roll leaves (TestRoleHolderV2ChecksRepairADriftedFold builds it with a
 				// by-session publication and then the release before's delete of the fold's winner):
 				// a session in the by-session set with no row in issue_role_holders, so the fold the
-				// routes answer names it and the copy the triggers count does not.
+				// routes answer names it and issue_role_holders does not.
 				issue := rig.issue(t, nil, "", "")
 				execInOneTransaction(t, rig.database, issue, `
 					insert into issue_role_session_holders (issue_key, role, session, claim, works_step, recorded_at)
@@ -1309,6 +1309,36 @@ func TestTheRoleHolderRevisionFollowsEveryChangeOfTheSet(t *testing.T) {
 				requireRevision(t, issue, revision+1, "the repair of the copy")
 				if next := stores(t, shared, issue, second, revision+1); next != revision+2 {
 					t.Errorf("the PUT that changes a pair after the repair answered revision %d, want %d", next, revision+2)
+				}
+			})
+
+			t.Run("the release before's publication of no holder over a fold whose copy is gone raises it by one", func(t *testing.T) {
+				// Over the same drift, the by-session release's publication deletes the by-session set
+				// and finds no row of issue_role_holders to delete; the triggers on
+				// issue_role_session_holders count the clear of the answered fold.
+				issue := rig.issue(t, nil, "", "")
+				execInOneTransaction(t, rig.database, issue, `
+					insert into issue_role_session_holders (issue_key, role, session, claim, works_step, recorded_at)
+					values ($1, 'tester', 'ses-o', '', false, now())`)
+				revision, _ := read(t, issue)
+				publishAsTheReleaseBefore(t, rig.database, issue, []issueRoleHolder{})
+				if cleared, pairs := read(t, issue); cleared != revision+1 || len(pairs) != 0 {
+					t.Errorf("after the release before's publication of no holder, %s reads revision %d with %v, want %d with none", issue, cleared, pairs, revision+1)
+				}
+				requireRefused(t, put(t, shared, issue, first, revision), http.StatusConflict, "ROLE_HOLDERS_CHANGED")
+			})
+
+			t.Run("a change of a claim, of works_step or of daemon_proven alone in the by-session set leaves it", func(t *testing.T) {
+				issue := rig.issue(t, nil, "", "")
+				revision := stores(t, shared, issue, first)
+				for _, statement := range []string{
+					`update issue_role_session_holders set claim = 'claim-of-another', works_step = true where issue_key = $1`,
+					`update issue_role_session_holders set claim = '', works_step = false where issue_key = $1`,
+					`update issue_role_session_holders set daemon_proven = not daemon_proven where issue_key = $1`,
+					`update issue_role_session_holders set role = role, session = session where issue_key = $1`,
+				} {
+					execInOneTransaction(t, rig.database, issue, statement)
+					requireRevision(t, issue, revision, statement)
 				}
 			})
 

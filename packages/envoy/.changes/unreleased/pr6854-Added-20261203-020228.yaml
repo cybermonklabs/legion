@@ -40,9 +40,11 @@ body: |-
 
   An issue's role-holder set carries a `revision` (`issue_role_holder_revisions`, migration
   `20261202231036_issue_role_holder_revisions`), raised once by this build's write where it changes
-  a pair of the answered set, and by triggers on `issue_role_holders` for each other write of that
-  table, which does not set this build's `legion.role_holder_revision` (0 before any pair changes;
-  this build's repair of a drifted `issue_role_holders` that keeps the answered set leaves it).
+  a pair of the answered set, and by triggers on `issue_role_holders` and
+  `issue_role_session_holders` (migration `20261222211500_issue_role_session_holder_revisions`) for
+  each other write that changes a pair of either table, which does not set this build's
+  `legion.role_holder_revision` (0 before any pair changes; this build's repair of a drifted
+  `issue_role_holders` that keeps the answered set leaves it).
   `GET` and `PUT` of `/api/v1/issues/{key}/role-holders` and `/api/v2/issues/{key}/role-holder-set`
   return `revision`, and `PUT` accepts optional
   `expected_revision` (a named exception to the two-builds unknown-member rule, since no client
