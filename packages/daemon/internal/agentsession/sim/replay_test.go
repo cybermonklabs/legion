@@ -205,7 +205,7 @@ func (r *replayRun) step(st modelreplay.State, prev, next modelState) error {
 		if err != nil {
 			return err
 		}
-		got := unfinishedStarted(snap)
+		got := unfinishedExecutorStarts(snap)
 		var want []string
 		for _, c := range next.Inbox {
 			if c.Kind == "reconcile" && c.Epoch == epoch && c.Driver == d {
@@ -571,13 +571,15 @@ func toolArgsJSON(token string) json.RawMessage {
 	return raw
 }
 
-// unfinishedStarted is each call a Load shows started with no result.
-func unfinishedStarted(snap sessionlog.Snapshot) []string {
+// unfinishedExecutorStarts excludes starts written by the driver, which need no executor command.
+func unfinishedExecutorStarts(snap sessionlog.Snapshot) []string {
 	started := map[string]bool{}
 	for _, ev := range slices.Concat(snap.Calls, snap.Tail) {
 		switch ev.Kind {
 		case event.KindToolStarted:
-			started[callOf(ev)] = true
+			if ev.Author == event.AuthorExecutor {
+				started[callOf(ev)] = true
+			}
 		case event.KindToolResult:
 			delete(started, callOf(ev))
 		}

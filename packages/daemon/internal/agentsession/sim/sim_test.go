@@ -28,8 +28,9 @@ const randomSchedules = 12
 func TestSimulation(t *testing.T) {
 	t.Run("quint", func(t *testing.T) {
 		db := openDatabase(t, time.Hour)
-		replayQuint(t, db, modelreplay.RunOptions{Main: modelMain, Module: modelModule, Seed: "0x1234", Traces: 200, Samples: 200, Steps: 60})
+		replayQuint(t, db, modelreplay.RunOptions{Main: modelMain, Module: "agentsessionCoreReplay", Seed: "0x1234", Traces: 200, Samples: 200, Steps: 60})
 	})
+	t.Run("extensions", replayExtensions)
 	t.Run("saved", func(t *testing.T) {
 		db := openDatabase(t, simLease)
 		for _, p := range savedPlans {

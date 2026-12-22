@@ -1,12 +1,12 @@
 # executor-may-have-run-without-start: the executor treats an unreleased call as a lost response, breaking ExecutorMayHaveRunOnlyAfterStart.
 --- a/tests/models/agentsession/protocol.qnt
 +++ b/tests/models/agentsession/protocol.qnt
-@@ -758,7 +758,7 @@
-   // A running executor call can be MCP: the request went out, but its response was lost.
+@@ -771,7 +771,7 @@
    // Unlike driver recovery, the executor can report this before discarding the terminal record.
    action exMCPLostResponse(c: str): bool = all {
--    records.get(c) == "running",
-+    records.get(c) == "running" or records.get(c) == "not_started",
+     executorMCP.contains(c),
+-    records.get(c).in(Set("running", "mcp_cancelled")),
++    records.get(c).in(Set("none", "starting", "not_started", "running", "mcp_cancelled")),
      not(finished(c)),
-     records' = records.set(c, "may_have_run"),
+     records' = records.set(c, if (records.get(c) == "mcp_cancelled") "mcp_cancelled" else "may_have_run"),
      results' = results.set(c, results.get(c) + 1),

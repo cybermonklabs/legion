@@ -17,6 +17,7 @@ start-without-fenced-write) run='^TestSimulation$/^quint$' want='returned before
 act-before-saving) run='^TestSimulation$/^saved$/^kill-during-tool$' want='SavedBeforeActed:' ;;
 rerun-in-doubt) run='^TestSimulation$/^saved$/^lost-record$' want='NoSecondStart:' ;;
 result-after-cancel) run='^TestSimulation$/^saved$/^cancel-running$' want='CancelEndsTurn:' ;;
+resend-mcp-call) run='^TestSimulation$/^extensions$/^driver_recovery$' want='NoMCPResend: server received 2 calls' ;;
 *)
   echo "control $control: no such control" >&2
   exit 2

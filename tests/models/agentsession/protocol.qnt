@@ -40,9 +40,9 @@ module protocol {
   var drvKilled: str -> Set[str]
   var drvMissing: str -> Set[str]
   // The executor's memory (inbox, the Run it is starting), the newest epoch it has seen for the
-  // session, which it keeps in a file, and its records, which toolwrap keeps on disk: none;
-  // starting (toolwrap holds the tool at its gate); running (released); or exited as ok,
-  // cancelled or not_started (toolwrap ended before it released the tool).
+  // session, which it keeps in a file, and the toolwrap or executor records. `starting` is
+  // before release; `running` is after release or request issue. Terminal records remain
+  // until collection, including the MCP executor's `may_have_run` and `mcp_cancelled`.
   var inbox: Set[Cmd]
   var busyCall: str
   var busyEpoch: int
@@ -80,6 +80,8 @@ module protocol {
 
   var hooked: Set[str]
   var mcp: Set[str]
+  var executorMCP: Set[str]
+  var mcpDropped: Set[str]
   // A hook answer belongs to the lease that ran it, even before it is in the log.
   var hookPending: str -> (int, str)
   var hookFacts: str -> (int, str, int)
@@ -93,7 +95,8 @@ module protocol {
   pure val NO_HOOK = (0, "")
   pure val NO_FACT = (0, "", 0)
 
-  action keepHookConfig = all { hooked' = hooked, mcp' = mcp }
+  action keepExtensionPlacement = all { hooked' = hooked, mcp' = mcp, executorMCP' = executorMCP }
+  action keepHookConfig = all { keepExtensionPlacement, mcpDropped' = mcpDropped }
   action keepHooks = all { keepHookConfig, hookPending' = hookPending, hookFacts' = hookFacts }
   action keepMCP = all { mcpSends' = mcpSends, mcpApplied' = mcpApplied, earlySend' = earlySend }
   action keepExtensions = all { keepHooks, keepMCP, earlyUse' = earlyUse }
@@ -214,11 +217,14 @@ module protocol {
   pure val EXECUTOR_MAY_HAVE_RUN = "executor_may_have_run"
 
   val ExecutorMayHaveRunOnlyAfterStart = CALLS.forall(c =>
-    statuses.get(c).contains(EXECUTOR_MAY_HAVE_RUN) implies (startedIn(c) and not(mcp.contains(c))))
+    statuses.get(c).contains(EXECUTOR_MAY_HAVE_RUN) implies (starts.get(c) == 1 and executorMCP.contains(c)))
 
   val InvExtensions = all {
-    hooked.union(mcp).forall(c => planned(c)),
-    CALLS.forall(c => statuses.get(c).contains(EXECUTOR_MAY_HAVE_RUN) implies not(mcp.contains(c))),
+    hooked.union(mcp).union(executorMCP).forall(c => planned(c)),
+    mcp.intersect(executorMCP) == Set(),
+    mcpDropped.subseteq(executorMCP),
+    CALLS.forall(c => statuses.get(c).contains(EXECUTOR_MAY_HAVE_RUN) implies (executorMCP.contains(c) and starts.get(c) == 1)),
+    CALLS.forall(c => records.get(c) == "mcp_cancelled" implies (executorMCP.contains(c) and starts.get(c) == 1)),
     CALLS.forall(c => all {
       (hookPending.get(c) != NO_HOOK or hookFacts.get(c) != NO_FACT) implies hooked.contains(c),
       hookPending.get(c)._1 <= leaseEpoch,
@@ -245,6 +251,7 @@ module protocol {
   pure val HOOK_VERDICTS = HOOK_OUTCOMES.union(Set(""))
   val ExtensionTypes = all {
     hooked.in(CALLS.powerset()), mcp.in(CALLS.powerset()),
+    executorMCP.in(CALLS.powerset()), mcpDropped.in(CALLS.powerset()),
     hookPending.in(CALLS.setOfMaps(tuples(0.to(MAX_EPOCH), HOOK_VERDICTS))),
     hookFacts.in(CALLS.setOfMaps(tuples(0.to(1), HOOK_VERDICTS, 0.to(MAX_EPOCH)))),
     mcpSends.in(CALLS.setOfMaps(0.to(1))),
@@ -254,6 +261,7 @@ module protocol {
 
   action initExtensions = all {
     hooked' = Set(), mcp' = Set(),
+    executorMCP' = Set(), mcpDropped' = Set(),
     hookPending' = CALLS.mapBy(_ => NO_HOOK), hookFacts' = CALLS.mapBy(_ => NO_FACT),
     mcpSends' = CALLS.mapBy(_ => 0), mcpApplied' = CALLS.mapBy(_ => 0),
     earlyUse' = false, earlySend' = false,
@@ -273,9 +281,10 @@ module protocol {
   def localMissing(e: int): Set[str] = unfinishedMCP.filter(c => startEpoch.get(c) < e)
 
   // Preserve the placement chosen at planning, including across a lease change.
-  action addExtensions(beforeHooks: Set[str], driverMCP: Set[str]): bool = all {
+  action addExtensions(beforeHooks: Set[str], driverMCP: Set[str], executorCalls: Set[str]): bool = all {
     hooked' = hooked.union(beforeHooks),
     mcp' = mcp.union(driverMCP),
+    executorMCP' = executorMCP.union(executorCalls), mcpDropped' = mcpDropped,
     hookPending' = hookPending, hookFacts' = hookFacts,
     keepMCP, earlyUse' = earlyUse,
   }
@@ -444,9 +453,10 @@ module protocol {
   // One model call's reply, saved with its planned calls in one fenced Write. A reply that plans
   // no call is final and ends the turn in the same Write. Each planned call keeps which reply made
   // it, and the calls planned and finished before that reply, which compact reads.
-  action reply(d: str, calls: Set[str], beforeHooks: Set[str], driverMCP: Set[str]): bool = all {
+  action reply(d: str, calls: Set[str], beforeHooks: Set[str], driverMCP: Set[str], executorCalls: Set[str]): bool = all {
     beforeHooks.subseteq(calls),
     driverMCP.subseteq(calls),
+    executorCalls.subseteq(calls.exclude(driverMCP)),
     drvPhase.get(d) == "active",
     fenceOk(drvEpoch.get(d)),
     val t = running
@@ -470,7 +480,7 @@ module protocol {
     turns' = turns, cancelAsked' = cancelAsked, cancelledTurns' = cancelledTurns,
     noteWrite(drvEpoch.get(d)),
     keepStarted, keepResults, keepCheckpoint,
-    addExtensions(beforeHooks, driverMCP),
+    addExtensions(beforeHooks, driverMCP, executorCalls),
     keepGateway, keepLease, keepDrivers, keepEx, keepCrashes, keepGhost,
   }
 
@@ -481,7 +491,8 @@ module protocol {
     nondet calls = replyPicks.oneOf()
     nondet beforeHooks = calls.powerset().oneOf()
     nondet driverMCP = calls.powerset().oneOf()
-    reply(d, calls, beforeHooks, driverMCP)
+    nondet executorCalls = calls.exclude(driverMCP).powerset().oneOf()
+    reply(d, calls, beforeHooks, driverMCP, executorCalls)
 
   // RunTool: a planned call that never started, at most once per epoch. The driver does not read
   // its lease here; the executor's fenced write does.
@@ -728,7 +739,7 @@ module protocol {
       newest' = if (stale(cmd)) newest else newestWith(cmd),
       records' =
         if (stale(cmd)) records
-        else if (r == "running") records.set(cmd.call, "cancelled")
+        else if (r == "running") records.set(cmd.call, if (executorMCP.contains(cmd.call)) "mcp_cancelled" else "cancelled")
         else if (r == "starting") records.set(cmd.call, "not_started")
         else records,
     },
@@ -756,12 +767,13 @@ module protocol {
     keepGw, keepLease, keepDrivers, keepEx, keepCrashes, keepGhost,
   }
 
-  // A running executor call can be MCP: the request went out, but its response was lost.
+  // An executor-side MCP request went out but was cancelled or lost its response.
   // Unlike driver recovery, the executor can report this before discarding the terminal record.
   action exMCPLostResponse(c: str): bool = all {
-    records.get(c) == "running",
+    executorMCP.contains(c),
+    records.get(c).in(Set("running", "mcp_cancelled")),
     not(finished(c)),
-    records' = records.set(c, "may_have_run"),
+    records' = records.set(c, if (records.get(c) == "mcp_cancelled") "mcp_cancelled" else "may_have_run"),
     results' = results.set(c, results.get(c) + 1),
     statuses' = statuses.set(c, Set(EXECUTOR_MAY_HAVE_RUN)),
     inbox' = inbox, busyCall' = busyCall, busyEpoch' = busyEpoch, newest' = newest,
@@ -771,7 +783,7 @@ module protocol {
 
   // Once the log holds a call's result, the executor deletes the call's record.
   action exForget(c: str): bool = all {
-    exited(records.get(c)) or records.get(c) == "may_have_run",
+    exited(records.get(c)) or records.get(c).in(Set("may_have_run", "mcp_cancelled")),
     finished(c),
     records' = records.set(c, "none"),
     inbox' = inbox, busyCall' = busyCall, busyEpoch' = busyEpoch, newest' = newest,
@@ -791,22 +803,34 @@ module protocol {
   def crashRecords(released: bool): str -> str =
     if (released and busyCall != "") records.set(busyCall, "running") else records
 
+  def interruptedMCP(rs: str -> str): Set[str] =
+    executorMCP.filter(c => rs.get(c).in(Set("starting", "running", "mcp_cancelled")) and not(finished(c)))
+
+  action rememberMCPDrop(calls: Set[str]): bool = all {
+    mcpDropped' = mcpDropped.union(calls),
+    keepExtensionPlacement, hookPending' = hookPending, hookFacts' = hookFacts,
+  }
+
   // The executor process dies and restarts: its memory goes; toolwrap, the records and the file of
   // the newest epoch stay. At the restart the executor follows each starting record whose toolwrap
   // lives, and drops each one whose toolwrap died while it was down (dropped), which then counts
   // as none.
   action exCrashWith(released: bool, dropped: Set[str]): bool = all {
     crashes < MAX_CRASHES,
-    inbox != Set() or busyCall != "",
+    inbox != Set() or busyCall != "" or interruptedMCP(records) != Set(),
     released implies busyCall != "",
     dropped.subseteq(startingIn(crashRecords(released))),
     inbox' = Set(), busyCall' = "", busyEpoch' = 0, newest' = newest,
-    records' = without(crashRecords(released), dropped),
+    val gone = interruptedMCP(crashRecords(released))
+    all {
+      records' = without(crashRecords(released), dropped.union(gone)),
+      rememberMCPDrop(gone),
+    },
     if (released) recordStart(busyCall, busyEpoch) else keepStarts,
     reconciledAt' = reconciledAt, dupSeen' = dupSeen,
     crashes' = crashes + 1,
     earlyUse' = (earlyUse or (if (released) not(hookAllows(busyCall)) else false)),
-    keepGateway, keepHooks, keepMCP, keepLease, keepDrivers, keepLog,
+    keepGateway, keepMCP, keepLease, keepDrivers, keepLog,
   }
 
   // Whether a crash inside a Run's release window came after the go line, and the starting records
@@ -838,9 +862,13 @@ module protocol {
     records.get(cmd.call) == "none",
     dropped.subseteq(startingIn(runCrashRecords(cmd))),
     inbox' = Set(), busyCall' = "", busyEpoch' = 0, newest' = newestWith(cmd),
-    records' = without(runCrashRecords(cmd), dropped),
+    val gone = interruptedMCP(runCrashRecords(cmd))
+    all {
+      records' = without(runCrashRecords(cmd), dropped.union(gone)),
+      rememberMCPDrop(gone),
+    },
     crashes' = crashes + 1,
-    keepGw, keepLease, keepDrivers, keepLog, keepGhost,
+    keepGateway, keepMCP, earlyUse' = earlyUse, keepLease, keepDrivers, keepLog, keepGhost,
   }
 
   // The executor's machine dies: the processes, the records and the file of the newest epoch go
@@ -1074,7 +1102,7 @@ module protocol {
 
   val staleDriverActive = DRIVERS.exists(d => drvPhase.get(d) == "active" and drvEpoch.get(d) < leaseEpoch)
 
-  // A newer epoch reconciled a running call and the executor then logged its real result.
+  // A newer epoch reconciled a call; the executor then logged its terminal result.
   val attachedAfterReconcile = CALLS.exists(c => reconciledAt.get(c) > startEpoch.get(c) and
     statuses.get(c).exists(s => s == "ok" or s == "cancelled" or s == "not_started" or s == EXECUTOR_MAY_HAVE_RUN))
 
@@ -1092,4 +1120,9 @@ module protocol {
 
   val executorMayHaveRunWithRecord = CALLS.exists(c =>
     statuses.get(c).contains(EXECUTOR_MAY_HAVE_RUN) and records.get(c) == "may_have_run")
+
+  val executorMCPCancelInDoubt = executorMCP.exists(c =>
+    records.get(c) == "mcp_cancelled" and statuses.get(c).contains(EXECUTOR_MAY_HAVE_RUN))
+
+  val executorMCPRestartInDoubt = mcpDropped.exists(c => statuses.get(c).contains("may_have_run"))
 }

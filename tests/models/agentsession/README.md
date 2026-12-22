@@ -52,7 +52,7 @@ The wrapper's `step` takes `stepWeighted`'s branches with its weights.
 | `exCrash`, `exRunCrash`, `machineLost` | The executor restarts and loses its memory; the records, `toolwrap` and the epoch file stay. A crash inside a `Run` after the fenced write comes after the go line (the tool runs, record running) or before it (`toolwrap` holds the tool at its gate, record starting); `exRunCrash` is a crash after the spawn and before the fenced write. At the restart the executor scans its records: it follows each starting record whose `toolwrap` lives, and drops each one whose `toolwrap` died while it was down (the crash's `dropped` set), which then counts as no record. The machine dies with its processes, records and epoch file. |
 | `toolwrapGateClosed`, `toolwrapDie` | A followed `toolwrap` that holds its tool at the gate reads the end of its input and records the call not started, or dies and the follower's `markLost` records the call not started. Both give not started: the record never said running, so the tool never ran. |
 | `runHook`, `writeHookFact` | A before-tool hook can allow, deny or fail. Its answer belongs to the lease that ran it. The driver commits an allow fact before it sends `Run` or writes a driver-side `tool_started`. On deny or failure it commits the fact and an `error` result in the same transaction. A committed fact survives lease loss. |
-| `exMCPLostResponse` | The executor issued an MCP request, but did not receive its response. It appends `tool_result{may_have_run}` unfenced and keeps its terminal record until `exForget`. It never resends. |
+| `exMCPLostResponse` | An executor-side MCP request was issued, then cancelled or lost its response. The executor appends `tool_result{may_have_run}` unfenced and keeps its terminal record until `exForget`. After a restart drops an in-flight MCP record, driver recovery writes `may_have_run` instead. |
 | `writeDriverStarted`, `sendMCP`, `applyMCP`, `writeMCPResult` | A driver writes the fenced `tool_started` first. Only the driver that wrote it may send the call, once. The server can apply the send even if its driver has stopped. The original driver writes a successful result only while it holds the lease; a new driver never sends the call again. |
 
 The bounds are 2 drivers, 2 deliveries, 2 tool calls, 1 checkpoint, 1 cancel, 2 lease epochs (`MAX_EPOCH`) and 2 crashes of any part in one run (`MAX_CRASHES`).
@@ -137,9 +137,9 @@ Keep each list on one line.
 | `OneHookFact` | At most one before-tool fact is committed for a call and hook. |
 | `NoMCPResend` | At most one MCP send occurs for a call, whether the driver or executor sends it, even after takeover. |
 | `NoSendWithoutStarted` | At each driver-side MCP send, the call's `tool_started` at the sender's own epoch is already committed. |
-| `ExecutorMayHaveRunOnlyAfterStart` | An executor writes `may_have_run` only after its call's fenced `tool_started` commits. |
+| `ExecutorMayHaveRunOnlyAfterStart` | An executor writes `may_have_run` only for an executor-side MCP request issued after its fenced `tool_started` commits. |
 
-Each witness shows that the runs reach a state a property must survive: `duplicateAcknowledged`, `staleDriverActive`, `attachedAfterReconcile`, `attachedWhileStarting`, `mayHaveRunMarked`, `checkpointCoversCall`, `cancelKilledRunning`, `notStartedReported` and `executorMayHaveRunWithRecord`.
+The witnesses cover acknowledgement, stale drivers, executor reconciliation, checkpoints, cancellation and driver recovery. `executorMayHaveRunWithRecord`, `executorMCPCancelInDoubt` and `executorMCPRestartInDoubt` distinguish a lost response with a retained record, cancellation after issue, and driver recovery after restart drops the record.
 
 ## The inductive invariant
 
@@ -151,12 +151,12 @@ So each property holds in every reachable state of the model at these bounds, at
 - `TypeOK` gives each variable a finite set, and `Bounds` keeps two of those ranges closed under a step: there are at most as many turns as committed deliveries, and at most as many call-planning replies as planned calls.
 - `InvGateway`: an input to acknowledge is committed, and no delivery is sent more than its bound.
 - `InvTurns`: no turn means no ended turn and no cancel; a cancelled turn has started; the newest turn, once cancelled, is over.
-- `InvCalls`: a call that started, finished or has a record was planned; reply numbers count replies; a call's `tool_started` and reconcile are no newer than the lease; a result has a status; a starting or not-started record means no start, and a running, ok or cancelled one means one; a not-started result means no start, and a may-have-run result a `tool_started`; no `tool_started` follows a `cancel_applied`.
+- `InvCalls`: a call that started, finished or has a record was planned; reply numbers count replies; a call's `tool_started` and reconcile are no newer than the lease. Starting and not-started records imply no release; running, successful, cancelled and in-doubt records imply one release. In-doubt results require `tool_started`, and no `tool_started` follows `cancel_applied`.
 - `InvDrivers`: a driver is idle exactly when it holds no epoch; two drivers never hold one epoch; what a driver sent or killed was planned; what a reconciled driver will mark has no record and started.
 - `InvInbox`: one driver holds each epoch and sends a call's `Run` or `Kill` once in it; a `Run` of a started call is older than the `Run` that started it, so the executor refuses it as stale; a reconcile names started calls.
 - `InvBusy`: a `Run` between its fenced write and the release holds a starting record of its own epoch, its call has no result and no start, nothing newer reached the session, and no newer driver has its `Reconcile` answer.
 - `InvSafety`: the facts of the properties that no other clause implies.
-- `InvExtensions`: a prepared driver-side call and every queued executor `Run` are allowed by the hook; driver-side calls never have executor records. A driver that sent a request used the epoch that wrote `tool_started`, and its per-lease sent set still records the call if that driver holds the epoch. The server applies only requests already sent. The counts and start-time observations are checked even if a future step could write the missing fact.
+- `InvExtensions`: a prepared driver-side call and every queued executor `Run` are allowed by the hook. Driver-side calls never have executor records. An executor's in-doubt result belongs to an executor-side MCP call with one issue. The sending driver uses the epoch that wrote `tool_started`; its per-lease sent set still records the call if it holds that epoch. The server applies only requests already sent.
 
 ## What ties the replayed module to the proved step
 
@@ -236,6 +236,7 @@ The properties hold for this protocol, so the Go code must keep each rule the mo
 - A driver sends `Run` for a call at most once in its lease epoch, and never once the log holds the call's `tool_started`. A retried `Run` whose first try reached `toolwrap` starts the tool twice.
 - The before-tool allow fact commits before `Run` or a driver-side `tool_started` write. A denial or failure commits the fact and the error result in one transaction.
 - Only the driver that wrote `tool_started` sends the driver-side MCP request, once.
+- An executor sends an MCP request only after its fenced `tool_started` commits. A lost response or a cancellation after issue gives the executor's unfenced `may_have_run`; the executor keeps its record until the result commits and does not resend. If an executor restart drops the record, the recovering driver instead commits the fenced `may_have_run`.
 - Before a driver can write decisions on recovery, it reconciles unfinished executor starts and reads unfinished driver starts from the log. It resends `Reconcile` if a restarted executor dropped it.
   For a driver-side MCP start without a result, it writes `may_have_run`; it must not send the call again.
   For a before-tool hook with a committed fact, it uses that fact rather than running the hook again.
@@ -253,7 +254,7 @@ The properties hold for this protocol, so the Go code must keep each rule the mo
 - A `Reconcile` that reaches a starting record after its `toolwrap` died and before the follower's `markLost` drops the record and reports the call missing, so the driver marks it may-have-run. The model has no action for that race, in which the follower loses; marking a call that never ran as may-have-run is conservative, so no property depends on it.
 - A crash of the executor drops the commands it had not handled, a `Kill` included, and the driver does not send it again; a call that was running at the cancel can then run to its end and log `ok`.
 - Before-tool hooks are modelled as at most one hook per call. Hook selection and placement are fixed at planning. `runHook` covers both a local hook and the driver's request to run an executor-placed hook; it leaves out the executor's separate epoch refusal. The step requires a live lease, unlike `sendRun`; a stale driver's fact write would be fenced out anyway. Other hook points, hook input and output bytes, and the order of multiple hooks are outside the model.
-- An executor-side MCP call follows an executor `Run`, with its send represented by the release step. The model distinguishes it from a process when its response is lost; it does not track the executor-side server separately. The model omits cancellation of a driver-side call and an error or `may_have_run` written by the sending driver after a failed send. An issued request may remain unapplied, so the model proves safety, not eventual delivery or completion. The model leaves out SDK setup, the server's current-epoch authorization check, and a paused driver's send after a replacement has already written `may_have_run`.
+- An executor-side MCP call follows `Run`; the release step represents issuing the request. The runtime keeps its MCP record `starting` throughout the request and tracks the call in memory; the model uses `running` for that combination. The model does not track the executor-side server separately, driver-side cancellation and error results, SDK setup, the server's current-epoch authorization check, or a paused driver's send after replacement has already recorded `may_have_run`. An issued request may remain unapplied: the model proves safety, not eventual delivery or completion.
 - Deadlines, provider errors and fallbacks, documents, subagents and the child-end outbox, Envoy, and ACP streaming.
 - A compaction covers to the newest boundary that splits no pair; the core may choose an older one.
 - The proof covers this instance's bounds, not every number of drivers, calls, deliveries, epochs and crashes.
@@ -283,7 +284,7 @@ quint verify tests/models/agentsession/agentsession.qnt --main agentsessionInd -
 The witness pair, and `Agrees` over sampled runs:
 
 ```sh
-W='duplicateAcknowledged staleDriverActive attachedAfterReconcile mayHaveRunMarked checkpointCoversCall cancelKilledRunning attachedWhileStarting notStartedReported executorMayHaveRunWithRecord'
+W='duplicateAcknowledged staleDriverActive attachedAfterReconcile mayHaveRunMarked checkpointCoversCall cancelKilledRunning attachedWhileStarting notStartedReported executorMayHaveRunWithRecord executorMCPCancelInDoubt executorMCPRestartInDoubt'
 quint run tests/models/agentsession/agentsession.qnt --main agentsessionSim --max-samples 10000 --max-steps 40 --seed 0x51a7 --witnesses $W
 quint run tests/models/agentsession/agentsession.qnt --main agentsession --max-samples 10000 --max-steps 40 --seed 0x51a7 --witnesses $W
 quint run tests/models/agentsession/agentsession.qnt --main agentsession --max-samples 10000 --max-steps 40 --seed 0x51a7 --invariant Agrees
