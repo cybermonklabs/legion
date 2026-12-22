@@ -10,12 +10,13 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
-	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -27,7 +28,7 @@ func settleLine(t *testing.T, cfg config.Config, project, name string, rows []co
 	seedConflicts(t, cfg.PostgresDSN, project, rows, holds, args...)
 	if len(open) > 0 {
 		ctx := context.Background()
-		st, err := store.Open(ctx, cfg.PostgresDSN)
+		st, err := testpg.OpenStore(ctx, cfg.PostgresDSN)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -62,7 +63,7 @@ func settleLine(t *testing.T, cfg config.Config, project, name string, rows []co
 func operatorSQL(t *testing.T, dsn, statement, conforming string) int64 {
 	t.Helper()
 	ctx := context.Background()
-	st, err := store.Open(ctx, dsn)
+	st, err := testpg.OpenStore(ctx, dsn)
 	if err != nil {
 		t.Fatal(err)
 	}
