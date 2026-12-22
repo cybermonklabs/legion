@@ -542,9 +542,8 @@ func (m *Manager) mintFromCommand(ctx context.Context, app config.GitHubApp, req
 	return Lease{Token: installation.token, ExpiresAt: installation.expiresAt, Minted: m.now(), Identity: identity, Installation: installation.id}, nil
 }
 
-// anyInstallation is one installation of the release of every installation app's token_command
-// gives, the first by account login: AppLogin needs a token of any installation, and no
-// owner's.
+// anyInstallation takes a token to identify the App at boot only when no App operations
+// endpoint is configured. No particular owner is needed for that check.
 //
 // It is the one release the daemon asks for that names no owner, and it is the write profile's:
 // the run is told no owner and no read-only flag. The release is what lists the installations
