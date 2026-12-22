@@ -1220,6 +1220,9 @@ type ControllerTick struct {
 	// ordinary wake that writes nothing, which is almost every turn, and also what a failed read
 	// leaves.
 	Observed []IssueStatus
+	// BlockerMerges carries the tick's Dispatch and GitHub evidence, written by the mirror
+	// before admission judges the links. A partial read carries Known false, not a verdict.
+	BlockerMerges []record.BlockerMerge
 }
 
 func (ControllerTick) namedIssue() (string, bool) { return "", false }
