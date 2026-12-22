@@ -111,6 +111,13 @@ func (st *stepping) endHold(ti int, reason string, worked StepRecord) {
 	t := st.s.Tasks[ti]
 	worked.Result, worked.ReturnedTo = ResultFailed, t.At
 	if st.group != nil {
+		// A member that waits again still stands at its place, so a later settle cannot
+		// distinguish its old run from a running member. End the exact old run here.
+		st.endSelectedRuns(func(r OpenRun) bool {
+			return r.Generation == st.s.Generation && namesRun(worked, r)
+		}, func(r OpenRun) {
+			worked.Claim, worked.Generation = r.Claim, r.Generation
+		})
 		st.emit(Effect{Kind: EffectEndStep, Step: worked})
 		st.enterMember(t, t.At, true, Handoff{}, reason, Notice{}, false, FailedInput{})
 		return

@@ -12,9 +12,11 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	coreworkflow "github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -210,6 +212,67 @@ func TestAGitHubHeadReleasesAHeldImplementerJoinedToAPlanner(t *testing.T) {
 		Base: root.DefaultBranch, Before: headOne, HeadSHA: headTwo, UpdatedAt: stepClock.Add(time.Minute)})
 	if got := issueOf(t, pool, engine, root.Key); got.Phase != phase.Testing {
 		t.Fatalf("the pull request synchronized to %s but %s stayed in %s; want testing", headTwo, root.Key, got.Phase)
+	}
+}
+
+func TestAClosedPullRequestRetiresTheBusyJoinedImplementersPriorRun(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		busy bool
+	}{{"agent already queued", true}, {"agent free control", false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool := migratedPool(t)
+			engine, _ := waitEngine()
+			root := stepRoot(t, pool, phase.Planning)
+			seedKeyed(t, pool, root.Key, root.Generation,
+				keyedTask{id: "a", steps: []string{"planner", plan.JoinMark + "implementer:k", "tester"}, state: record.TaskRunning, place: stepPlace(1)},
+				keyedTask{id: "b", steps: []string{"implementer:k"}, state: record.TaskWaiting},
+				keyedTask{id: "z", steps: []string{"tester"}, needs: []string{"a", "b"}, state: record.TaskWaiting})
+			seedRecord(t, pool, func(tx pgx.Tx) error {
+				return record.NewStore().DeletePullRequest(t.Context(), tx, root.Repo, 42)
+			})
+			seedTaskPRs(t, pool, root.Key, "a", "b")
+			assertSupportedPlan(t, pool, root.Key, root.Generation)
+			onTask(t, pool, engine, root.Key, "a", func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
+				return engine.start(ctx, tx, s, claim.RolePlanner, record.WaitedStart{}, taskPull{})
+			})
+			deliverStart(t, pool, root.Key, "a", claim.RoleImplementer)
+			report := completedBy(t, root.Key, claim.RoleImplementer, "k", "a", "")
+			report.Entry = taskRoleRun(t, pool, engine, root.Key, "a", claim.RoleImplementer).Entry.Entry
+			report.Commit, report.HandoffRecord, report.GitHubUnread = "unseen-a", "held-implementation-a", true
+			mustTake(t, "the hold at an unread head", completeRaw(t, pool, engine, "hold-a", report))
+			if tc.busy {
+				coreWait(t, pool, engine, root.Key, "b", stepPlace(1), claim.RoleImplementer)
+			}
+			before := committedCoreState(t, pool, engine, root.Key)
+			isImplementation := func(r coreworkflow.OpenRun) bool {
+				return r.Task == "a" && r.Place == 2 && r.Role == coreworkflow.Implementer && r.Generation == int64(root.Generation)
+			}
+			isPriorRun := func(r coreworkflow.OpenRun) bool {
+				return isImplementation(r) && r.Entry == report.Entry
+			}
+			if !slices.ContainsFunc(before.OpenRuns, isPriorRun) || !slices.ContainsFunc(before.Rows, func(r coreworkflow.Row) bool {
+				return r.Task == "a" && r.Place == 2 && r.Commit == report.Commit && r.Completed != 0
+			}) {
+				t.Fatal("the joined implementation needs both a held completion and its open run before the close")
+			}
+			pr := pullRequestsOf(t, pool, root.Key)[44]
+			closedAt := stepClock.Add(time.Minute)
+			mustTake(t, "the own pull request close", applyFactsRaw(t, pool, engine)("close-a", intake.PullRequestClosed{
+				Repo: pr.Repo, Number: pr.Number, HeadSHA: pr.HeadSHA, UpdatedAt: closedAt, ClosedAt: closedAt,
+			}))
+			after := committedCoreState(t, pool, engine, root.Key)
+			waited := slices.ContainsFunc(after.AgentWaiters, func(w coreworkflow.AgentWaiter) bool {
+				return w.Task == "a" && w.Place == 2 && w.Episode != 0
+			})
+			if waited != tc.busy || slices.ContainsFunc(after.OpenRuns, isImplementation) == tc.busy ||
+				slices.ContainsFunc(after.OpenRuns, isPriorRun) {
+				t.Fatalf("after close: a/2 waits = %t, open runs %+v; want prior run %d ended and a/2 wait = %t",
+					waited, after.OpenRuns, report.Entry, tc.busy)
+			}
+		})
 	}
 }
 
