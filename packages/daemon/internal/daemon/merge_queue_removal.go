@@ -312,13 +312,22 @@ func (r *outbox) heldMessageHold(ctx context.Context, row record.OutboxRow, m he
 // heldStartHold is what holds the core's start of m's role: a merger is held by the rule that
 // holds its start (mergerWaitsForTheDesignGate: the design gate, and the news of the approved design
 // it is owed), since a merger the gate holds may not know the gate closed, and started by this
-// message it would work against the gate.
+// message it would work against the gate. Any other role whose session ended is held while the
+// record shows its tree's design gate closed (designGateClosed): started by this message, it would
+// work against the gate too.
 func (r *outbox) heldStartHold(ctx context.Context, m heldMessage) error {
 	if m.stale != "" {
 		return wait.Errorf("%s is no longer owed (%s): its %s is not started for it", m.what, m.stale, m.role)
 	}
 	if m.role == claim.RoleMerger {
 		return r.mergerWaitsForTheDesignGate(ctx, m.issue, m.role)
+	}
+	closed, err := r.designGateClosed(ctx, m.issue)
+	if err != nil {
+		return err
+	}
+	if closed {
+		return wait.Errorf("%s waits for the design gate of %s to open before it starts the %s", m.what, m.issue.Tree, m.role)
 	}
 	return nil
 }

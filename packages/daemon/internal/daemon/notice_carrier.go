@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/wait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -178,12 +179,18 @@ func (r *outbox) startTarget(ctx context.Context, t notice.Target, job noticeJob
 	return nil
 }
 
+// startQueuedBound is how long the core's start of a role waits for a start of it already queued
+// before it reads the role again (startSessionEnded).
+const startQueuedBound = 30 * time.Second
+
 // startSessionEnded queues one start of token's claim where its session ended (queued, its session
 // kept) and its issue can run it: the issue and its tree's root are in the workflow, backlog not
 // among it, and the tree does not linger. The start resumes the session the claim kept
-// (workflow.SessionEndedStartRow). A start that brings the role work, already queued
-// (record.RoleRun.StartQueued), takes the start, and a claim that is not queued (launching,
-// running, failed) or keeps no session starts nothing here.
+// (workflow.SessionEndedStartRow). While a start that brings the role work is already queued
+// (record.RoleRun.StartQueued) it queues none and answers a routine wait, so the core's start stays
+// owed and is read again: a queued start that is dropped before it runs is replaced at the row's
+// next attempt. A claim that is not queued (launching, running, failed) or keeps no session starts
+// nothing here.
 func (r *outbox) startSessionEnded(ctx context.Context, token claim.Token, what string) error {
 	if r.pool == nil || r.records == nil {
 		return nil
@@ -195,7 +202,8 @@ func (r *outbox) startSessionEnded(ctx context.Context, token claim.Token, what 
 	if held.State != supervise.StateQueued || held.Session == "" {
 		return nil
 	}
-	return store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+	var waitsFor string
+	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		issue, err := r.records.Issue(ctx, tx, held.Issue)
 		if err != nil || issue == nil {
 			return err
@@ -214,6 +222,7 @@ func (r *outbox) startSessionEnded(ctx context.Context, token claim.Token, what 
 			return err
 		}
 		if run.StartQueued() {
+			waitsFor = fmt.Sprintf("%s waits for the start queued for %s's %s to run", what, issue.Key, held.Role)
 			return nil
 		}
 		named, err := record.SuperviseClaimNamed(r.project, issue.Key, held.Role, token)
@@ -231,7 +240,13 @@ func (r *outbox) startSessionEnded(ctx context.Context, token claim.Token, what 
 			r.log.Info("outbox notice starts the role whose session ended", "issue", issue.Key, "claim", string(token), "what", what)
 		})
 		return nil
-	})
+	}); err != nil {
+		return err
+	}
+	if waitsFor != "" {
+		return routineWaiting{err: wait.Until(r.now().UTC().Add(startQueuedBound), waitsFor)}
+	}
+	return nil
 }
 
 func (r *outbox) noticeOnIssue(ctx context.Context, row record.OutboxRow, job noticeJob) error {
