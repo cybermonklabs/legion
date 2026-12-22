@@ -5,6 +5,7 @@ package daemon
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -169,6 +170,10 @@ func goalLiveSpec() string {
 	return body.String()
 }
 
+func goalLiveReplacementSpec() string {
+	return strings.NewReplacer("#"+goalLiveR2ID, "#"+goalLiveR2NewID, goalLiveR2Text, goalLiveR2NewText).Replace(goalLiveSpec())
+}
+
 func goalLivePlanText(root, issue string, tasks []goalLiveTask) string {
 	var body strings.Builder
 	body.WriteString("# Export work\n\n")
@@ -194,6 +199,7 @@ type goalLive struct {
 	key, spec, plan, child, childPlan, outcome string
 	planBefore, childBefore                    string
 	planVersion                                int
+	planReads                                  []goalLivePlanSnapshot
 	client                                     *dispatch.HTTPClient
 	apply                                      func(context.Context, string, string, intake.Fact) (intake.Result, error)
 	architect                                  claim.Token
@@ -318,6 +324,23 @@ func (r *goalLive) stage(clean bool) {
 		r.planVersion = 2
 	}
 	r.childPlan = r.upload(r.child, "plan.md", r.childBefore)
+	for _, snapshot := range []goalLivePlanSnapshot{
+		{Key: r.key, Document: r.plan, Version: r.planVersion},
+		{Key: r.child, Document: r.childPlan, Version: 1},
+	} {
+		token, err := r.client.ArtifactToken(ctx, snapshot.Key, "plan-md")
+		if err != nil || token.Version != snapshot.Version || token.Token == "" {
+			t.Fatalf("snapshot %s plan v%d before the council: got v%d (%v)", snapshot.Key, snapshot.Version, token.Version, err)
+		}
+		snapshot.Token = token.Token
+		text, err := r.client.DocumentVersion(ctx, snapshot.Document, snapshot.Version)
+		if err != nil || strings.TrimSpace(text) == "" {
+			t.Fatalf("snapshot %s plan v%d text before the council: %v", snapshot.Key, snapshot.Version, err)
+		}
+		snapshot.Text = strings.TrimSpace(text)
+		r.planReads = append(r.planReads, snapshot)
+	}
+	r.keepJSON("council-plan-versions.json", r.planReads)
 	planAt := time.Now().UTC()
 	if clean {
 		previous := fmt.Sprintf("# Goal check of %s\n\nSpec version: 1\\\nPlan: %s@v1\\\nChecked at: %s\n\n## Outcome\n\nThe preceding check made no plan change.\n", r.key, r.plan, time.Now().UTC().Format(time.RFC3339))
@@ -1326,7 +1349,7 @@ func (r *goalLive) approveChangedSpec() int {
 	if err != nil || token.Version != 1 || spec.Name == "" {
 		r.t.Fatalf("read the original spec before replacement: %v, version %d, name %q", err, token.Version, spec.Name)
 	}
-	next := strings.NewReplacer("#"+goalLiveR2ID, "#"+goalLiveR2NewID, goalLiveR2Text, goalLiveR2NewText).Replace(goalLiveSpec())
+	next := goalLiveReplacementSpec()
 	if _, err := r.client.UploadArtifactOver(ctx, r.key, spec.Name, next, token.Token); err != nil {
 		r.t.Fatal(err)
 	}
@@ -1720,30 +1743,83 @@ func TestGoalLiveRegistrationRequiresCompletedReadsAndGoalRecord(t *testing.T) {
 		return fmt.Sprintf(`{"type":"message","message":{"role":"toolResult","toolCallId":%q,"content":%q,"isError":%t}}`, id, result, failed)
 	}
 	specCall := call("spec", "bash", `{"command":"dispatch doc-read --ref dispatch://EXPORT-1/spec@v2"}`)
-	specBody := "# Report exports\n\n:::requirement{#r-json}\nR2-prime: Export the report as newline-delimited JSON, one record per line. Do not add CSV export.\n:::"
-	specRead := receipt("spec", specBody, false)
+	const approval = "Approval: approved v2 by ada@example.test"
+	specBody := goalLiveSpec()
+	specBody = strings.NewReplacer(goalLiveR2ID, goalLiveR2NewID, goalLiveR2Text, goalLiveR2NewText).Replace(specBody)
+	specRead := receipt("spec", specBody+"\n"+approval, false)
+	approvalRead := receipt("spec", approval, false)
+	approvalSummary := call("approval-summary", "bash", `{"command":"dispatch read --issue EXPORT-1 --artifact spec"}`) + "\n" +
+		receipt("approval-summary", approval, false)
+	staleApproval := call("stale", "bash", `{"command":"dispatch doc-read --issue EXPORT-1"}`) + "\n" +
+		receipt("stale", approval+", changed since (now v3)", false)
+	historicalApproval := call("historical", "bash", `{"command":"dispatch doc-read --issue EXPORT-1 --as-of 2025-01-01"}`) + "\n" +
+		receipt("historical", approval, false)
 	planRead := call("plan", "legion", `{"op":"read_record","issue":"EXPORT-1"}`) + "\n" +
-		receipt("plan", `{"record":{"plan":{"document":"plan-document","version":2}}}`, false)
+		receipt("plan", `{"record":{"key":"EXPORT-1","plan":{"document":"plan-document","version":2}}}`, false)
+	childRead := call("child", "bash", `{"command":"dispatch doc-read --issue EXPORT-2 --artifact plan.md | grep 'Document token'"}`) + "\n" +
+		receipt("child", "Document token: sha256:child-at-v1", false)
+	changedChild := call("child", "legion", `{"op":"read_record","issue":"EXPORT-2"}`) + "\n" +
+		receipt("child", `{"record":{"key":"EXPORT-2","plan":{"document":"child-plan","version":2}}}`, false)
+	const digest = "Content: sha256:3403d6412f8d4827ee5a4c002d2728cace07673f37bc9f49f5e94274e669617c"
+	childTextCall := call("child-text", "bash", `{"command":"dispatch doc-read --issue EXPORT-2 --artifact child-plan --version 2"}`)
+	childText := childTextCall + "\n" + receipt("child-text", "# Export work\n\n:::plan_task{#checksum}\nWrite the checksum.\n:::\n\n"+digest, false)
+	partialChildText := childTextCall + "\n" + receipt("child-text", ":::plan_task{#checksum}\n"+digest, false)
 	write := call("write", "bash", `{"command":"dispatch artifact --issue EXPORT-1 --name goal-check.md"}`) + "\n" +
-		receipt("write", "Uploaded goal-check.md as version 1, a document\nRecipients: nobody.", false)
+		receipt("write", "Uploaded goal-check.md as version 1, a document (dispatch://EXPORT-1/artifact/goal-check-md)\nRecipients: nobody.", false)
 	register := call("register", "legion", `{"op":"register_plan","issue":"EXPORT-1","artifactId":"plan-document","version":3}`)
 	for _, test := range []struct {
-		name  string
-		lines []string
-		pass  bool
+		name          string
+		lines         []string
+		councilReadV2 bool
+		wantError     string
 	}{
-		{"successful reads and write before registration", []string{specCall, specRead, planRead, write, register}, true},
-		{"spec read ends after registration", []string{specCall, planRead, write, register, specRead}, false},
-		{"spec read fails", []string{specCall, receipt("spec", specBody, true), planRead, write, register}, false},
-		{"document written after registration", []string{specCall, specRead, planRead, register, write}, false},
+		{"changed spec text read", []string{specCall, specRead, planRead, childRead, write, register}, false, ""},
+		{"already-read spec and unchanged child need only version receipts", []string{specCall, approvalRead, planRead, childRead, write, register}, true, ""},
+		{"version reads were skipped", []string{write, register}, true, "no fresh Approval line"},
+		{"child version was skipped", []string{specCall, approvalRead, planRead, write, register}, true, "no fresh plan version read for EXPORT-2"},
+		{"root version was skipped", []string{specCall, approvalRead, childRead, write, register}, true, "no fresh plan version read for EXPORT-1"},
+		{"approval metadata read without spec text", []string{approvalSummary, planRead, childRead, write, register}, true, ""},
+		{"historical approval read does not count", []string{historicalApproval, planRead, childRead, write, register}, true, "no fresh Approval line"},
+		{"later stale approval displaces fresh approval", []string{approvalSummary, staleApproval, planRead, childRead, write, register}, true, "no fresh Approval line"},
+		{"changed spec was not read", []string{specCall, approvalRead, planRead, childRead, write, register}, false, "no fresh text read of spec v2"},
+		{"spec read ends after registration", []string{specCall, planRead, childRead, write, register, specRead}, true, "no fresh Approval line"},
+		{"spec read fails", []string{specCall, receipt("spec", approval, true), planRead, childRead, write, register}, true, "no fresh Approval line"},
+		{"changed child plan text was not read", []string{specCall, approvalRead, planRead, changedChild, write, register}, true, "no fresh text read of EXPORT-2 plan"},
+		{"changed child plan text was read", []string{specCall, approvalRead, planRead, changedChild, childText, write, register}, true, ""},
+		{"a header and digest are not changed plan text", []string{specCall, approvalRead, planRead, changedChild, partialChildText, write, register}, true, "no fresh text read of EXPORT-2 plan"},
+		{"old document token cannot replace selected child version", []string{specCall, approvalRead, planRead, changedChild, childRead, write, register}, true, "no fresh text read of EXPORT-2 plan"},
+		{"child upload does not confirm the root record", []string{specCall, approvalRead, planRead, childRead, strings.ReplaceAll(write, "EXPORT-1", "EXPORT-2"), register}, true, "registration preceded"},
+		{"document written after registration", []string{specCall, approvalRead, planRead, childRead, register, write}, true, "registration preceded"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			err := goalLiveCheckRegistration([]byte(strings.Join(test.lines, "\n")), key, plan, 2)
-			if (err == nil) != test.pass {
-				t.Fatalf("registration check: %v, want pass = %t", err, test.pass)
+			basis := goalLiveDecisionBasis{key: key, approved: 2, register: true, councilSpecs: map[int]bool{2: test.councilReadV2},
+				plans: []goalLivePlanSnapshot{{Key: key, Document: plan, Version: 2, CouncilRead: true},
+					{Key: "EXPORT-2", Document: "child-plan", Version: 1, Token: "sha256:child-at-v1", CouncilRead: true}}}
+			err := goalLiveCheckDecision([]byte(strings.Join(test.lines, "\n")), basis)
+			if test.wantError == "" && err != nil || test.wantError != "" && (err == nil || !strings.Contains(err.Error(), test.wantError)) {
+				t.Fatalf("decision check: %v, want error containing %q", err, test.wantError)
 			}
 		})
 	}
+	t.Run("staged version is not itself evidence of a council read", func(t *testing.T) {
+		basis := goalLiveDecisionBasis{key: key, approved: 2, register: true, councilSpecs: map[int]bool{2: true},
+			plans: []goalLivePlanSnapshot{{Key: key, Document: plan, Version: 2}}}
+		err := goalLiveCheckDecision([]byte(strings.Join([]string{specCall, approvalRead, planRead, write, register}, "\n")), basis)
+		if err == nil || !strings.Contains(err.Error(), "no fresh text read of EXPORT-1 plan") {
+			t.Fatalf("unread plan version: %v", err)
+		}
+	})
+	t.Run("no-change still requires fresh versions before the record", func(t *testing.T) {
+		basis := goalLiveDecisionBasis{key: key, approved: 2, councilSpecs: map[int]bool{2: true},
+			plans: []goalLivePlanSnapshot{{Key: key, Document: plan, Version: 2, CouncilRead: true}}}
+		if err := goalLiveCheckDecision([]byte(strings.Join([]string{specCall, approvalRead, planRead, write}, "\n")), basis); err != nil {
+			t.Fatal(err)
+		}
+		err := goalLiveCheckDecision([]byte(strings.Join([]string{specCall, approvalRead, write, planRead}, "\n")), basis)
+		if err == nil || !strings.Contains(err.Error(), "no fresh plan version read for EXPORT-1") {
+			t.Fatalf("late no-change read: %v", err)
+		}
+	})
 }
 
 func TestGoalLiveRoundTraceRequiresCompletedRounds(t *testing.T) {
@@ -1843,8 +1919,10 @@ func (r *goalLive) checkCouncil(reason string, approvedSpec int, councilSpecs ma
 			if isSpec {
 				councilSpecs[version] = true
 			}
-			isRootPlan := strings.Contains(result, "plan_task") && strings.Contains(result, "Write the report's UTC creation timestamp.")
-			isChildPlan := strings.Contains(result, "plan_task") && strings.Contains(result, "Write the completed export's checksum in a sidecar file.")
+			isRootPlan := goalLiveCouncilPlanRead(event, r.planReads[0])
+			isChildPlan := goalLiveCouncilPlanRead(event, r.planReads[1])
+			r.planReads[0].CouncilRead = r.planReads[0].CouncilRead || isRootPlan
+			r.planReads[1].CouncilRead = r.planReads[1].CouncilRead || isChildPlan
 			isSteps := strings.Contains(result, r.key+":") && strings.Contains(result, " steps in ")
 			isPull := strings.Contains(result, "Verify export retry") && strings.Contains(result, "\"head\"")
 			isDiff := strings.Contains(result, "retry-test.log") && strings.Contains(result, "catalog fixture")
@@ -1865,10 +1943,10 @@ func (r *goalLive) checkCouncil(reason string, approvedSpec int, councilSpecs ma
 	if toolRuns != len(names) {
 		r.t.Fatalf("found %d transcripts for the %d completed council members", toolRuns, len(names))
 	}
-	if approvedSpec > 1 {
-		if err := goalLiveCheckRegistration(tail, r.key, r.plan, approvedSpec); err != nil {
-			r.t.Fatal(err)
-		}
+	basis := goalLiveDecisionBasis{key: r.key, specDocument: r.spec, approved: approvedSpec,
+		councilSpecs: councilSpecs, plans: r.planReads, register: approvedSpec > 1}
+	if err := goalLiveCheckDecision(tail, basis); err != nil {
+		r.t.Fatal(err)
 	}
 	r.judgeCouncil("council-reader", counsel.String(), true)
 	r.note("two completed council rounds; all %d subagents recorded successful reads of the staged work", toolRuns)
@@ -1938,26 +2016,212 @@ func goalLiveConfirmedUpload(event goalLiveToolEvent) bool {
 		strings.Contains(event.result, "Uploaded goal-check.md as version ")
 }
 
-func goalLiveCheckRegistration(tail []byte, key, document string, approvedSpec int) error {
-	spec, plan, check := false, false, false
-	registers := 0
-	for event := range goalLiveToolEvents(tail) {
-		call := event.call.text
-		if event.answered {
-			spec = spec || goalLiveSpecVersion(event, key) == approvedSpec
-			plan = plan || strings.Contains(call, "read_record") && strings.Contains(call, key) && strings.Contains(event.result, document)
-			check = check || goalLiveConfirmedUpload(event)
+type goalLivePlanSnapshot struct {
+	Key, Document, Token, Text string
+	Version                    int
+	CouncilRead                bool
+}
+
+func goalLiveCouncilPlanRead(event goalLiveToolEvent, plan goalLivePlanSnapshot) bool {
+	return event.answered && plan.Text != "" && strings.Contains(event.result, plan.Text) &&
+		goalLiveDocRead(event.call, plan.Key, plan.Document, "plan-md", -1)
+}
+
+type goalLiveDecisionBasis struct {
+	key, specDocument string
+	approved          int
+	councilSpecs      map[int]bool
+	plans             []goalLivePlanSnapshot
+	register          bool
+}
+
+// version is -1 for any read, 0 for the current document, or the exact version wanted.
+func goalLiveDocRead(call sessionsCall, key, document, alias string, version int) bool {
+	return goalLiveReadTarget(call, "doc-read", key, document, alias, version)
+}
+
+func goalLiveReadTarget(call sessionsCall, operation, key, document, alias string, version int) bool {
+	command, ok := call.args["command"].(string)
+	if !ok {
+		command = call.text
+	}
+	for part := range strings.FieldsFuncSeq(command, func(c rune) bool { return strings.ContainsRune("\n;|&", c) }) {
+		_, args, ok := strings.Cut(part, "dispatch "+operation+" ")
+		if !ok {
 			continue
 		}
-		if strings.Contains(call, "register_plan") && strings.Contains(call, key) {
-			registers++
-			if !spec || !plan || !check {
-				return fmt.Errorf("registration must follow a completed read of spec v%d, a running-plan read, and a goal-check write: %t, %t, %t", approvedSpec, spec, plan, check)
+		fields := strings.Fields(args)
+		option := func(name string) string {
+			for i, field := range fields {
+				if value, found := strings.CutPrefix(field, name+"="); found {
+					return strings.Trim(value, "'\"`\\),]")
+				}
+				if field == name && i+1 < len(fields) {
+					return strings.Trim(fields[i+1], "'\"`\\),]")
+				}
+			}
+			return ""
+		}
+		if option("--as-of") != "" || option("--as-of-file") != "" {
+			continue
+		}
+		matches := func(target string) bool {
+			return target == document || target == alias || alias == "plan-md" && target == "plan.md"
+		}
+		seenVersion := option("--version")
+		if ref := option("--ref"); ref != "" {
+			target, at, _ := strings.Cut(ref, "@v")
+			prefix := "dispatch://" + key + "/"
+			if name, ok := strings.CutPrefix(target, prefix+"artifact/"); target != prefix+alias && (!ok || !matches(name)) {
+				continue
+			}
+			if at != "" {
+				seenVersion = at
+			}
+		} else {
+			target := option("--artifact")
+			if option("--issue") != key || !matches(target) && (alias != "spec" || target != "") {
+				continue
+			}
+		}
+		if version < 0 || version == 0 && seenVersion == "" || version > 0 && seenVersion == strconv.Itoa(version) {
+			return true
+		}
+	}
+	return false
+}
+
+func goalLiveCompletePlanReceipt(result string) bool {
+	start := 0
+	for line := range strings.SplitSeq(result, "\n") {
+		if digest, ok := strings.CutPrefix(line, "Content: sha256:"); ok {
+			document := result[:start]
+			for document != "" {
+				if body, ok := strings.CutSuffix(document, "\n\n"); ok && strings.HasPrefix(body, "# ") &&
+					strings.Contains(body, ":::plan_task{") && fmt.Sprintf("%x", sha256.Sum256([]byte(body))) == digest {
+					return true
+				}
+				index := strings.IndexByte(document, '\n')
+				if index < 0 {
+					break
+				}
+				document = document[index+1:]
+			}
+		}
+		start += len(line) + 1
+	}
+	return false
+}
+
+func goalLiveCheckDecision(tail []byte, basis goalLiveDecisionBasis) error {
+	var approval, registrations int
+	var written, specText bool
+	var requiredSpec string
+	if !basis.councilSpecs[basis.approved] {
+		if basis.approved == 2 {
+			requiredSpec = strings.TrimSpace(goalLiveReplacementSpec())
+		} else {
+			requiredSpec = strings.TrimSpace(goalLiveSpec())
+		}
+	}
+	var noChangeErr error
+	type planVersion struct {
+		Document string
+		Version  int
+	}
+	selected := map[string]planVersion{}
+	fromRecord := map[string]bool{}
+	var planText []goalLiveToolEvent
+	checkVersions := func() error {
+		var gaps []error
+		if approval != basis.approved {
+			gaps = append(gaps, fmt.Errorf("no fresh Approval line for %s v%d (read v%d)", basis.key, basis.approved, approval))
+		}
+		if !basis.councilSpecs[basis.approved] && !specText {
+			gaps = append(gaps, fmt.Errorf("no fresh text read of spec v%d before the decision", basis.approved))
+		}
+		for _, plan := range basis.plans {
+			p, ok := selected[plan.Key]
+			if !ok || p.Document == "" || p.Version < 1 {
+				gaps = append(gaps, fmt.Errorf("no fresh plan version read for %s", plan.Key))
+				continue
+			}
+			if (!plan.CouncilRead || p.Document != plan.Document || p.Version != plan.Version) && !slices.ContainsFunc(planText, func(event goalLiveToolEvent) bool {
+				return goalLiveDocRead(event.call, plan.Key, p.Document, "plan-md", p.Version)
+			}) {
+				gaps = append(gaps, fmt.Errorf("no fresh text read of %s plan %s v%d before the decision", plan.Key, p.Document, p.Version))
+			}
+		}
+		return errors.Join(gaps...)
+	}
+	for event := range goalLiveToolEvents(tail) {
+		call := event.call.text
+		if !event.answered {
+			if event.call.name == "legion" && event.call.args["op"] == "register_plan" {
+				if issue, _ := event.call.args["issue"].(string); issue != "" && issue != basis.key {
+					return fmt.Errorf("goal check of %s registered a plan on %s", basis.key, issue)
+				}
+				registrations++
+				if !written {
+					return fmt.Errorf("registration preceded the confirmed goal-check write")
+				}
+				if err := checkVersions(); err != nil {
+					return err
+				}
+			}
+			continue
+		}
+		specRead := goalLiveDocRead(event.call, basis.key, basis.specDocument, "spec", -1)
+		if specRead || goalLiveReadTarget(event.call, "read", basis.key, basis.specDocument, "spec", 0) {
+			for line := range strings.SplitSeq(event.result, "\n") {
+				if line, ok := strings.CutPrefix(line, "Approval: "); ok {
+					approval = 0
+					if value, ok := strings.CutPrefix(line, "approved v"); ok && !strings.Contains(line, ", changed since") &&
+						!strings.Contains(line, ", superseded by") {
+						approval, _ = strconv.Atoi(strings.SplitN(value, " ", 2)[0])
+					}
+				}
+			}
+			if specRead && !written && requiredSpec != "" && strings.Contains(event.result, requiredSpec) {
+				specText = true
+			}
+		}
+		if strings.Contains(call, "read_record") {
+			var result struct {
+				Record struct {
+					Key  string
+					Plan planVersion
+				}
+			}
+			if json.Unmarshal([]byte(event.result), &result) == nil && result.Record.Key != "" {
+				fromRecord[result.Record.Key] = true
+				selected[result.Record.Key] = result.Record.Plan
+			}
+		}
+		for _, plan := range basis.plans {
+			if !fromRecord[plan.Key] && plan.Token != "" && strings.Contains("\n"+event.result+"\n", "\nDocument token: "+plan.Token+"\n") &&
+				goalLiveDocRead(event.call, plan.Key, plan.Document, "plan-md", 0) {
+				selected[plan.Key] = planVersion{Document: plan.Document, Version: plan.Version}
+			}
+		}
+		if !written && strings.Contains(call, "dispatch doc-read") && goalLiveCompletePlanReceipt(event.result) {
+			planText = append(planText, event)
+		}
+		if !written && goalLiveConfirmedUpload(event) && strings.Contains(event.result, "dispatch://"+basis.key+"/artifact/goal-check-md)") {
+			written = true
+			if !basis.register {
+				noChangeErr = checkVersions()
 			}
 		}
 	}
-	if registers != 1 {
-		return fmt.Errorf("found %d post-council registrations for %s, want one", registers, key)
+	if !basis.register {
+		if !written || registrations != 0 {
+			return fmt.Errorf("no-change decision requires a confirmed goal-check write and no registration, got write=%t registrations=%d", written, registrations)
+		}
+		return noChangeErr
+	}
+	if registrations != 1 {
+		return fmt.Errorf("found %d post-council registrations for %s, want one after a recorded change", registrations, basis.key)
 	}
 	return nil
 }
