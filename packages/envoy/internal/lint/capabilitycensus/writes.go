@@ -27,13 +27,14 @@ import (
 //
 // The route's transaction is the variable the handler's read-only BeginTx answers, followed down
 // each call that hands it to a parameter. A statement sent there passes where each of its
-// statements reads, or writes only what read-only mode refuses: an insert, an update, a delete, a
-// merge or a copy into a table that is not temporary, or DDL (statementReads). Any other statement
-// reports, such as a set, a prepare, a listen or a write of a temporary table, since the
-// transaction runs it, and it can change what the check's later statements read or outlive the
-// check on its connection; and so does a copy of pgx, whose table the census does not read. A
-// statement sent elsewhere, on the pool or on a transaction of its own, is judged by its SQL: a
-// read (a select, a with ... select, values or table that holds no write) passes; a
+// statements reads, or is one read-only mode refuses whatever it names: DDL, a select into among
+// it, of a temporary table too (statementReads). Any other statement reports: a write, and a call
+// of a function of keyedwrite.WritingSQLFunctions, since Postgres runs it there where its table is
+// temporary, which a name with no schema is once the session has made one; and a set, a prepare, a
+// listen and the like, which can change what the check's later statements read or outlive the check
+// on its connection. So does a copy of pgx, whose table the census does not read. A statement sent
+// elsewhere, on the pool or on a transaction of its own, is judged by its SQL: a read (a select, a
+// with ... select, values or table that holds no write and no into) passes; a
 // write (keyedwrite.Writes, or a call of a function of keyedwrite.WritingSQLFunctions) passes only
 // at a site of the caller resolution's list (Census.Resolution) that the walk from the handler
 // reaches and no judge does, with the table and the columns the list names; and any other
