@@ -4,10 +4,15 @@ import (
 	"maps"
 	"slices"
 	"testing"
+	"time"
 
+	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // The rows below count what a message too large to frame comes to once the relay sends its notice
@@ -172,6 +177,47 @@ func TestANakedTooLargeNoticeCountsOneNakAndOneRefusalForTwoCopies(t *testing.T)
 	done := rig.after(outcomeCounts{sentOutcome: 3, receivedOutcome: 1, doneOutcome: 1, nakOutcome: 1, refusedOutcome: 1, tooLargeRefusal: 1})
 	awaitCounts(t, met, done.of(sentOutcome))
 	requireCounts(t, met, done)
+}
+
+// An edge socket that holds a notice it cannot show to be the message's answers it nak, marked
+// withheld under the hold's reason (relaySocket.withhold), and that answer can reach the relay
+// after the notice's publish and before sendFrame counts the message's refusal. It is the message's
+// too_large refusal all the same: one refusal, under too_large and none under other, and no receipt,
+// completion or nak; the relay's own count after it counts nothing more. The relay's logger holds
+// the relay at the notice's WARN line, which publishTooLargeNotice writes after the publish and
+// before sendFrame counts (pausedLine), until the marked nak has counted; the copy sent, counted
+// once the publish returns after the count, fences the relay's own count. The relay sends the
+// message again no sooner than relayNakDelayMax, 30 s, after the nak, its nak delay set past that
+// cap (relayNakDelayFor), and the row reads its last count within about a second of the nak (five
+// runs of the row took 3.9 s), so the copies sent are the row's alone.
+func TestAHeldNoticeAnsweredBeforeItsRefusalCountsIsATooLargeRefusal(t *testing.T) {
+	t.Parallel()
+	var paused *pausedLine
+	rig := newTooLargeOutcomeRig(t, "ses_too_large_outcome_held", func(counted *outcomeRig) {
+		paused = newPausedLine(t, counted.harness.logs, "session relay sent a notice in place of a message too large to relay")
+		counted.relays.logger = logging.NewWithWriter("test-machine", paused)
+		counted.relays.nakDelay = time.Hour
+	})
+	met := rig.counted.met
+	testwait.Receive(t, "the relay held at its notice's WARN line", paused.reached)
+	requireCounts(t, met, rig.after(nil).of(refusedOutcome))
+	notice := rig.notice(t)
+	held := &natsgo.Msg{Subject: notice.msg.Reply, Header: natsgo.Header{}, Data: []byte(bus.RelayReplyNak)}
+	held.Header.Set(relayHeaderAnswer, relayAnswerWithheld)
+	held.Header.Set(relayHeaderAnswerReason, withheldNoticeUnread)
+	if err := rig.standIn.conn.PublishMsg(held); err != nil {
+		t.Fatalf("answer the notice as a holding edge socket does: %v", err)
+	}
+	answered := rig.after(outcomeCounts{refusedOutcome: 1, tooLargeRefusal: 1})
+	answered[refusalSeries(metrics.Other)] = 0
+	awaitCounts(t, met, answered.of(refusedOutcome))
+	requireCounts(t, met, answered.of(refusedOutcome, tooLargeRefusal, refusalSeries(metrics.Other), receivedOutcome, doneOutcome, nakOutcome))
+
+	paused.letGo()
+	counted := rig.after(outcomeCounts{sentOutcome: 1, refusedOutcome: 1, tooLargeRefusal: 1})
+	counted[refusalSeries(metrics.Other)] = 0
+	awaitCounts(t, met, counted.of(sentOutcome))
+	requireCounts(t, met, counted.of(sentOutcome, refusedOutcome, tooLargeRefusal, refusalSeries(metrics.Other), receivedOutcome, doneOutcome, nakOutcome, redeliveredOutcome))
 }
 
 // A message too large to frame that is the first frame after a gap goes out as its notice under
