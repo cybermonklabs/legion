@@ -164,7 +164,13 @@ func restingRun(t *testing.T, v restingVariant, registrationFirst bool) {
 	}
 	fallbacks := fallbackLines(t)
 	takes := &takeRecord{}
-	useTakeHolds(t, takes.hook)
+	foreignCovered := false
+	useTakeHolds(t, func(ctx context.Context, scope treelock.Scope, roots []string) error {
+		if marked("sign-off")(ctx, scope, roots) && scope.Kind == treelock.KindExclusive {
+			foreignCovered = slices.Contains(treelock.HeldOf(ctx).Projects(), rootProject)
+		}
+		return takes.hook(ctx, scope, roots)
+	})
 
 	basis := record.GateBasis{Issue: restingAncestor, ArtifactID: "artifact-legion-1", Version: 3,
 		Approval: record.EventMark{Seq: 40, At: time.Date(2026, 11, 20, 10, 0, 0, 0, time.UTC)}, Approver: "user:alice",
@@ -256,6 +262,11 @@ func restingRun(t *testing.T, v restingVariant, registrationFirst bool) {
 	}
 	if registrationFirst {
 		want["sign-off"] += " exclusive"
+		if !v.signOffExclusive && rootProject != "LEGION" {
+			// The shared take never resolved the foreign root. The first exclusive attempt
+			// discovers its project and retries with that project's barrier too.
+			want["sign-off"] += " exclusive"
+		}
 	}
 	if v.registrationFallsBack {
 		want["registration"] = "trees exclusive"
@@ -270,9 +281,15 @@ func restingRun(t *testing.T, v restingVariant, registrationFirst bool) {
 			reason = "fence"
 		}
 		wantFallbacks = append(wantFallbacks, "intake.SignOff ("+reason+")")
+		if !v.signOffExclusive && rootProject != "LEGION" {
+			wantFallbacks = append(wantFallbacks, "intake.SignOff (fence)")
+		}
 	}
 	if got := fallbacks(); !slices.Equal(got, wantFallbacks) {
-		t.Errorf("fall backs = %v, want %v", got, wantFallbacks)
+		t.Errorf("fallbacks = %v, want %v", got, wantFallbacks)
+	}
+	if registrationFirst && rootProject != "LEGION" && !foreignCovered {
+		t.Errorf("the sign-off's final exclusive take did not include the resting root's project %s", rootProject)
 	}
 	for name, kinds := range want {
 		var took []string
