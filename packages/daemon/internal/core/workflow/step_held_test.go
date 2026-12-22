@@ -230,6 +230,46 @@ func TestAHoldEndedOnMainKeepsTheOnMainFactOnlyAtItsHead(t *testing.T) {
 	}
 }
 
+func TestMainLosesAncestryBeforeAnAcceptedReturn(t *testing.T) {
+	t.Parallel()
+	start := held()
+	a := &start.Tasks[0]
+	a.Line = append(a.Line[:2:2], a.Line[5])
+	a.PassedHead, a.PassedHeadOnMain = "h0", true
+	if !onMain(*a) || !implements(*a) {
+		t.Fatal("the probe must start with an implementing task on main")
+	}
+	backward := NewBackward(400, Backward{Task: "a", Role: Merger, To: Implementing,
+		ReturnTo: 2, Reason: "redo", By: cMerger})
+	pr := heldPullRequest("h1")
+	pr.State = PullRequestMerged
+	middle, _ := Step(start, pullRequestAt(300, pr, true, true))
+	if a := middle.Tasks[0]; a.At != 3 || onMain(a) {
+		t.Fatalf("hold release left task at %d, on main %v; want its merge, off main", a.At, onMain(a))
+	}
+	back, effects := Step(middle, backward)
+	if a := back.Tasks[0]; a.At != 2 || a.Pass != start.Tasks[0].Pass+1 {
+		t.Fatalf("backward left task at %d with %d returns, effects %v", a.At, a.Pass, effectKinds(effects))
+	}
+	run, _ := entryRun(back.Runs, "a", 2, Implementer)
+	final, effects := Step(back, NewReport(500, Report{Key: "implementation-after-return",
+		Claim: cImplementer, Role: Implementer, Task: "a", Generation: start.Generation, Serving: start.Generation,
+		Entry: run.Entry, Commit: pr.Head, Record: "record-after-return", Version: 2, Body: implBody}))
+	if a := final.Tasks[0]; a.At != 3 || onMain(a) || a.Pass != start.Tasks[0].Pass+1 {
+		t.Fatalf("new completion left task at %d, on main %v, after %d returns, effects %v", a.At, onMain(a), a.Pass, effectKinds(effects))
+	}
+
+	pr.State = PullRequestClosed
+	control, _ := Step(start, pullRequestAt(300, pr, true, true))
+	if a := control.Tasks[0]; a.At != 3 || !onMain(a) {
+		t.Fatalf("control did not reach its merge retaining ancestry: %+v", a)
+	}
+	controlBack, _ := Step(control, backward)
+	if a := controlBack.Tasks[0]; a.At != 3 || a.Pass != start.Tasks[0].Pass {
+		t.Fatalf("control allowed a backward move despite keeping ancestry: %+v", a)
+	}
+}
+
 // heldPullRequest is task a's pull request #42, open at head on the issue's own branch, whose
 // working copy is the issue's.
 func heldPullRequest(head string) PullRequest {
