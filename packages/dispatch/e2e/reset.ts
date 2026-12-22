@@ -56,7 +56,7 @@ const tables = [
   "ci_merged_head_runs",
   // The CI record of check runs, the CI-lane messages the intake parked, the stream ranges it never
   // read and the held claims pending their holder's acknowledgement (migration
-  // 20261222062635_ci_check_runs): no foreign key reaches them, and a row a scenario left would serve
+  // 20261222141718_ci_check_runs): no foreign key reaches them, and a row a scenario left would serve
   // as the next scenario's run of the same id or head, replay into it, read its statuses as
   // incomplete, or take its delivery's copy as live work.
   "ci_check_runs",
@@ -488,9 +488,9 @@ const kept: Readonly<Record<string, string>> = {
   ci_reconcile_passes:
     "a live process's CI reconcile passes, keyed by no row a scenario writes, whose identity a restart would hand to a pass still running (internal/dispatch/cireconcile/passes.go)",
   ci_event_positions:
-    "a live process's position on its CI-lane durable (migration 20261222062635_ci_check_runs), keyed by no row a scenario writes: emptied, the intake's next gap check would read the stream it already read as one it never read",
+    "a live process's position on its CI-lane durable (migration 20261222141718_ci_check_runs), keyed by no row a scenario writes: emptied, the intake's next gap check would read the stream it already read as one it never read",
   ci_event_projections:
-    "the version of each CI-lane kind's handler whose rederive a live process ran (migration 20261222062635_ci_check_runs), keyed by no row a scenario writes: emptied, the next bind would run each one again",
+    "the version of each CI-lane kind's handler whose rederive a live process ran (migration 20261222141718_ci_check_runs), keyed by no row a scenario writes: emptied, the next bind would run each one again",
   embedder_active: "a live process's embedder, keyed by no row a scenario writes",
   embeddings_rate_limit:
     "the embedder's token bucket, which the migration seeds and the server only updates (internal/dispatch/embedqueue/claim.go)",
