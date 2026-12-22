@@ -13,6 +13,8 @@ body: |-
     ids it minted, and drops `core_obligation_tables.now`; its way back joins the issue tables into
     the project table again, its counter above every id minted since, and must run before the way
     back of 20261218200127_legacy_agent_waits. Queued `core_point` rows stay both ways.
+    The issue tables carry both write fences: a row write must be in scope, and a fenced
+    transaction cannot truncate the table.
     The daemon's minute log reports `composedPeak`, the most composed transactions that held
     their locks at once.
 time: 2026-12-22T03:49:45Z
