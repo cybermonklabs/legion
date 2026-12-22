@@ -7,6 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	coreworkflow "github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
@@ -58,8 +59,7 @@ func (e *Engine) logUnprovedStart(ctx context.Context, s TaskScope, reason strin
 // whether it went back, Walk.MovesBack), which a step that waits for its agent keeps whole for the
 // start after the wait; notices, the notice of the move, and for the move of a join the end of each
 // of its steps (endNotices), which Engine.notice sends after the news and of which a zero Notice is
-// left unsent; and skipsMergeForward, a move that leaves the record's merge forward as it stands,
-// where every other move applies the merge policy of the phase it entered (mergeForwardOnEntry).
+// left unsent; and skipsMergeForward, the old writer's marker for a serial held release.
 type moveStart struct {
 	into              phase.Phase
 	role              claim.Role
@@ -111,7 +111,7 @@ type moveStart struct {
 //     verifying (giveRetroBesideMerge). Where a link of the set holds the close of a merge already
 //     made, the retro is beside the merger the move started.
 //   - The reconcile of the tree's news (queueMovedNews), then the move's notice.
-//   - The merge forward (mergeForwardOnEntry): a move into the task's implementation step drops
+//   - The core's merge-forward observation (raiseEntry): a move into the implementation step drops
 //     it, a move while another role's merge forward of the head is open holds the worker it
 //     starts, and a move at a head held in a confirmed conflict asks for it where the merge comes
 //     next or where an ask made at the implementation step no longer covers the step the task
@@ -190,10 +190,12 @@ func (e *Engine) startMove(ctx context.Context, tx pgx.Tx, s TaskScope, pr *reco
 			return err
 		}
 	}
-	if !move.skipsMergeForward {
-		if err := e.mergeForwardOnEntry(ctx, tx, s); err != nil {
-			return err
-		}
+	entry := coreworkflow.EntryMove
+	if move.skipsMergeForward || (move.into == phase.Merging && (move.start.StepWaitFrom == phase.Held || move.start.StepWaitFrom == phase.AwaitingChildren)) {
+		entry = coreworkflow.EntryHeldRelease
+	}
+	if err := e.raiseEntry(ctx, tx, s, entry); err != nil {
+		return err
 	}
 	if !mergeClosesAtMove(pr, move.into) {
 		return nil

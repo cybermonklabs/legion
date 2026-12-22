@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/classify"
+	coreworkflow "github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -457,7 +458,7 @@ func TestAConflictUsesItsTasksStandingWhenAnotherTaskIsEarlier(t *testing.T) {
 				Phase: phase.Testing, Why: record.ConflictRequiresCurrent, AskedAt: firstConflictRead}
 			seedPR(t, pool, pr)
 			onTask(t, pool, engine, root.Key, "b", func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
-				return engine.mergeForwardOnEntry(ctx, tx, s)
+				return engine.raiseEntry(ctx, tx, s, coreworkflow.EntryMove)
 			})
 			if got := ownTaskPullRequest(t, pool, "b").MergeForward; got == nil || !got.Withdrawn {
 				t.Fatalf("the testing entry kept %+v, want the implementer's earlier ask withdrawn", got)

@@ -4078,6 +4078,7 @@ func applyFactAttempt(ctx context.Context, pool store.TxPool, source, eventID st
 			return err
 		}
 		fact := settled
+		ctx = withFactKey(ctx, source, eventID)
 		ctx, settle := OpenSettlers(ctx, handlers...)
 		applied, err := ApplyHandlers(ctx, tx, fact, handlers)
 		if err != nil {
@@ -4115,6 +4116,28 @@ func applyFactAttempt(ctx context.Context, pool store.TxPool, source, eventID st
 		return Result{}, err
 	}
 	return result, nil
+}
+
+type factKeyContext struct{}
+
+type factOccurrence struct {
+	source, id string
+	next       int
+}
+
+func withFactKey(ctx context.Context, source, id string) context.Context {
+	return context.WithValue(ctx, factKeyContext{}, &factOccurrence{source: source, id: id})
+}
+
+// NextFactOccurrence names the processed event and the next occurrence a writer records in it.
+// A kept fact replayed inside another transaction still has its own key and count.
+func NextFactOccurrence(ctx context.Context) (key string, occurrence int) {
+	fact, ok := ctx.Value(factKeyContext{}).(*factOccurrence)
+	if !ok {
+		return "", 0
+	}
+	fact.next++
+	return fmt.Sprintf("%q:%q", fact.source, fact.id), fact.next
 }
 
 // beforeNextFactKey is the context key of the hooks that a fact ApplyFact runs in its own

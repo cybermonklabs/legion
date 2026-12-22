@@ -79,6 +79,8 @@ type CoreEvents interface {
 	// one done task no other done task needs. It writes nothing where a task is named, outside
 	// verifying, for a run with no plan rows, and where more than one task fits.
 	NameVerifyingTask(ctx context.Context, tx pgx.Tx, issue string) error
+	// Entry selects the merge-forward writes of one entry, after its starts, in the fact.
+	Entry(ctx context.Context, tx pgx.Tx, issue, key string, e coreworkflow.EntryApplied) error
 }
 
 // OwedStartFinished tells the workflow core that the fact finished unrun start, an outbox row that

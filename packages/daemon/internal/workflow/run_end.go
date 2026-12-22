@@ -68,17 +68,19 @@ type runAt struct {
 // issue's key and the task, which the start of the place that return reaches names (EnterStep).
 // slotStarts is each issue the settle wrote a start of that waits for a slot (SlotStartsAtSettle).
 type factRuns struct {
-	ends          map[runAt]StepEnd
-	closed        map[string]bool
-	unrested      []string
-	handOffs      []handOff
-	after         []afterStart
-	settled       bool
-	owesSlot      bool
-	parentChanged bool
-	endedRuns     map[string]bool
-	carried       map[string][]record.Defect
-	slotStarts    []string
+	ends            map[runAt]StepEnd
+	closed          map[string]bool
+	unrested        []string
+	handOffs        []handOff
+	after           []afterStart
+	settled         bool
+	owesSlot        bool
+	parentChanged   bool
+	endedRuns       map[string]bool
+	carried         map[string][]record.Defect
+	slotStarts      []string
+	entryOccurrence int
+	entryNonce      string
 }
 
 // afterStart is a part of a move of issue that reads the start the move made (afterStarts).
@@ -88,10 +90,9 @@ type afterStart struct {
 }
 
 // afterStarts holds then, a part of a move of issue that reads what the move's start wrote (the
-// check of owed news, queueMovedNews; the merge forward's hold of the started worker,
-// mergeForwardOnEntry), where ctx's fact holds a start of issue for the workflow core: that start is
-// made, or held on the core's wait for its agent, only at the fact's settle (giveStarts), which runs
-// then once it has given the core every start of issue it holds, in the order the fact held them.
+// check of owed news or the entry observation), where ctx's fact holds a start of issue for the
+// workflow core. That start is made, or held for its agent, at giveStarts, which runs then once
+// it has given the core every start it holds for the issue, in the order the fact held them.
 // It says whether it held then; where it did not, the caller goes on at once. then runs on the
 // settle's transaction, never on the one its move held: a move a joined write made ran under a
 // savepoint (store.TransactWith), which is released, and so closed, before the fact settles.

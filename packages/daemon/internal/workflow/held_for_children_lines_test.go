@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/classify"
+	coreworkflow "github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
@@ -653,7 +654,7 @@ func heldParentReaders() []heldParentReader {
 			}
 			return answers
 		}},
-		{"workflow mergeForwardOnEntry: the merge policy of an entry at a confirmed conflict, with no ask and with each kind of ask on record", func(t *testing.T, h heldParent) any {
+		{"core EntryApplied: the merge policy of an entry at a confirmed conflict, with no ask and with each kind of ask on record", func(t *testing.T, h heldParent) any {
 			var answers []string
 			for _, ask := range noneAndEachAsk {
 				answers = append(answers, h.mergeForwardLeft(t, ask, func(ctx context.Context, tx pgx.Tx, issue record.Issue, _ *record.PullRequest) error {
@@ -661,7 +662,7 @@ func heldParentReaders() []heldParentReader {
 					if err != nil {
 						return err
 					}
-					return h.r.engine.mergeForwardOnEntry(ctx, tx, s)
+					return h.r.engine.raiseEntry(ctx, tx, s, coreworkflow.EntryMove)
 				}))
 			}
 			return answers
@@ -837,7 +838,7 @@ func heldParentReaders() []heldParentReader {
 					if err != nil {
 						return nil, err
 					}
-					again, err := askAgain(ctx, h.r.engine.store, h.r.engine.log, tx, issue, s.plan, role, token, 7, h.r.engine.now(), runs)
+					again, err := askAgain(ctx, h.r.engine.store, h.r.engine.log, tx, issue, s.plan, role, token, 7, h.r.engine.now(), runs, nil)
 					if err != nil {
 						return nil, err
 					}

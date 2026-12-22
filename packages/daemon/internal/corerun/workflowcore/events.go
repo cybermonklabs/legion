@@ -391,3 +391,12 @@ func handedOff(ctx context.Context, subject string, o workflow.Owe) (handOff, bo
 	h, ok := ctx.Value(handOffKey{}).(handOff)
 	return h, ok && h.issue == subject && h.task == o.Task && h.place == o.Place
 }
+
+// Entry applies exactly one move writer's post-start observation in the fact's transaction.
+func (e Events) Entry(ctx context.Context, tx pgx.Tx, issue, key string, entry workflow.EntryApplied) error {
+	result, err := e.runner.ApplyIn(ctx, tx, issue, key, Event(issue, workflow.NewEntryApplied(TimeOf(e.core.flow.Now()), entry)))
+	if err != nil {
+		return fmt.Errorf("apply the entry of %s/%s at place %d: %w", issue, entry.Task, entry.Place, err)
+	}
+	return heldApply(result, "apply the entry of "+issue+"/"+entry.Task)
+}
