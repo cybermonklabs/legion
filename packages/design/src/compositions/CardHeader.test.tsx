@@ -5,11 +5,15 @@ import { CardHeader, type CardHeaderPlace, type CardHeaderProps } from "./index"
 test("CardHeader carries all seven supplied values", () => {
   const values = {
     issue: { kind: "issue", issueKey: "CORE-1", title: "Review the plan", href: "/issues/CORE-1" },
-    urgency: { level: 1, urgency: "high" },
+    urgency: { level: 1, urgency: "high", onPriorityChange: () => {} },
     kind: { kind: "question", word: "Question" },
     who: { author: { kind: "person", name: "Alice" } },
     time: { relative: "2h ago", full: "2026-12-18 10:30 UTC" },
-    status: { write: { word: "Saving" } },
+    status: {
+      issue: { domain: "issue", state: "todo" },
+      record: { word: "Answered" },
+      write: { word: "Saving" },
+    },
     actions: [{ kind: "button", label: "Snooze", onPress: () => {} }],
   } satisfies CardHeaderProps;
   const { container } = render(<CardHeader {...values} />);
@@ -19,7 +23,7 @@ test("CardHeader carries all seven supplied values", () => {
     kind: /Question/,
     who: /Alice/,
     time: /2h ago/,
-    status: /Saving/,
+    status: /Answered/,
     actions: /Snooze/,
   };
   for (const [name, text] of Object.entries(expected)) {
@@ -29,6 +33,9 @@ test("CardHeader carries all seven supplied values", () => {
     "/issues/CORE-1"
   );
   expect(screen.getByRole("button", { name: "Snooze" })).toBeDefined();
+  const badge = container.querySelector("[data-card-badge-room]");
+  expect(badge?.textContent).toContain("Saving");
+  expect(container.querySelector("header")?.textContent).not.toContain("Saving");
 });
 
 const element = <span />;

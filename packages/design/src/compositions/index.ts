@@ -1,10 +1,15 @@
 export {
   CARD_HEADER_PLACES,
   CardHeader,
+  type CardHeaderAction,
   type CardHeaderIssue,
+  CardHeaderIssueName,
+  type CardHeaderKind,
   type CardHeaderPlace,
   type CardHeaderProps,
+  type CardHeaderSnooze,
   type CardHeaderStatus,
+  type CardHeaderUrgency,
   type CardHeaderWho,
 } from "./CardHeader";
 export { EmptyState, type EmptyStateProps, type EmptyValue } from "./EmptyState";

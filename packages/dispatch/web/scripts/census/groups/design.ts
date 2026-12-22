@@ -102,11 +102,20 @@ function componentAt(node: ts.Node): string | undefined {
   return undefined;
 }
 
-function drawnBy(files: readonly { path: string; text: string }[]) {
+function drawnBy(
+  files: readonly { path: string; text: string }[],
+  handHeaders: ReadonlyMap<string, ReadonlySet<number>>
+) {
   const callers = new Map(DRAWN.map((name) => [name, [] as string[]]));
   const components = new Set<string>();
   for (const file of files) {
-    if (!/\.[cm]?[jt]sx?$/.test(file.path) || !file.text.includes("@legion/design")) continue;
+    const headers = handHeaders.get(file.path);
+    if (
+      !/\.[cm]?[jt]sx?$/.test(file.path) ||
+      (headers === undefined && !file.text.includes("@legion/design"))
+    ) {
+      continue;
+    }
     const source = ts.createSourceFile(file.path, file.text, ts.ScriptTarget.Latest, true);
     const locals = new Map<string, string>();
     const namespaces = new Set<string>();
@@ -134,6 +143,13 @@ function drawnBy(files: readonly { path: string; text: string }[]) {
     const drawn = new Set<string>();
     const visit = (node: ts.Node) => {
       if (ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) {
+        const line = source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1;
+        if (headers?.has(line)) {
+          const component = componentAt(node);
+          components.add(
+            `component with hand-drawn header: ${file.path}:${line}${component === undefined ? "" : ` ${component}`}`
+          );
+        }
         const tag = node.tagName;
         const imported = ts.isIdentifier(tag)
           ? locals.get(tag.text)
@@ -147,7 +163,6 @@ function drawnBy(files: readonly { path: string; text: string }[]) {
           drawn.add(imported);
           if (imported !== "Tooltip") {
             const component = componentAt(node);
-            const line = source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1;
             components.add(
               `component drawing ${imported}: ${file.path}:${line}${component === undefined ? "" : ` ${component}`}`
             );
@@ -156,7 +171,7 @@ function drawnBy(files: readonly { path: string; text: string }[]) {
       }
       ts.forEachChild(node, visit);
     };
-    if (locals.size > 0 || namespaces.size > 0) visit(source);
+    if (locals.size > 0 || namespaces.size > 0 || headers !== undefined) visit(source);
     for (const name of drawn) callers.get(name)?.push(file.path);
   }
   return { callers, components };
@@ -193,8 +208,14 @@ const group: CensusGroup = {
     );
     const entries = paths.length > 0 ? [] : pendingEntries(repoRoot);
 
+    const handHeaders = new Map<string, Set<number>>();
     const hits: CensusHit[] = [];
     for (const violation of violations) {
+      if (violation.rule === "handHeader") {
+        const lines = handHeaders.get(violation.file) ?? new Set<number>();
+        lines.add(violation.line);
+        handHeaders.set(violation.file, lines);
+      }
       if (entries.some(({ entry }) => covers(entry, violation.file))) continue;
       hits.push({
         path: violation.file,
@@ -212,7 +233,7 @@ const group: CensusGroup = {
       }
       counts[`pending ${file} ${entry}`] = covered.length;
     }
-    const inventory = drawnBy(files);
+    const inventory = drawnBy(files, handHeaders);
     for (const [name, callers] of inventory.callers) {
       console.log(`callers of ${name}: ${callers.length > 0 ? callers.join(", ") : "none"}`);
     }
