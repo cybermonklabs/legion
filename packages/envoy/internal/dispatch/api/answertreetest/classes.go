@@ -41,6 +41,9 @@ type Case struct {
 // the same answer the page can read its document from. A part whose holder depends on what the
 // answer holds (a graph node's own text, or its parent's where the node is a block) names each.
 type Part struct {
+	// Answer limits the match to one route and status when two answers reuse a part
+	// at the same path but supply its document from different holders.
+	Answer  string
 	Schema  string
 	Path    string
 	Holders []string
@@ -129,7 +132,8 @@ func (c Classes) Check(answers map[string][]Object) []Finding {
 			}
 			named := object.QuestionDocument || object.AskQuestionDocument
 			part := slices.IndexFunc(c.Parts, func(part Part) bool {
-				return part.Schema == object.Schema && part.Path == object.Path
+				return part.Schema == object.Schema && part.Path == object.Path &&
+					(part.Answer == "" || part.Answer == answer)
 			})
 			var own, unowned []string
 			for _, tree := range object.Trees {

@@ -1004,7 +1004,7 @@ var scopedTextParts = slices.Concat(
 	scopedAskParts("threads[]", true),
 	scopedAskParts("", true),
 	scopedAskParts("items[]", true),
-	scopedAskParts("items[].ask", true),
+	scopedInboxAskParts(),
 	scopedAskParts("open_questions[]", true),
 	scopedAskParts("open_asks[]", true),
 	scopedAskParts("ask", false),
@@ -1012,11 +1012,17 @@ var scopedTextParts = slices.Concat(
 		{Schema: "AskAnswerWithTrees", Path: "answers[]", Holders: []string{"ask"}},
 		{Schema: "AskEditPreviousWithTrees", Path: "edits[].previous", Holders: []string{"ask"}},
 		{Schema: "AskOptionWithTrees", Path: "edits[].previous.options[]", Holders: []string{"ask"}},
+		// Decisions' entries and v2 comment/message blocks use the source of their record.
+		{Schema: "AskOptionWithTrees", Path: "entries[].options[]", Holders: []string{"entries[]"}},
+		{Schema: "AskResolutionWithTrees", Path: "entries[].resolution", Holders: []string{"entries[]"}},
+		{Schema: "ItemBlock", Path: "blocks.blocks[]", Holders: []string{""}},
 		// A /me/answers row stands for its ask (ask_id) and holds the ask's answer; a search hit
 		// stands for its text and, for an ask, holds the ask's answer.
 		{Schema: "AskAnswerWithTrees", Path: "rows[].answer", Holders: []string{"rows[]"}},
 		{Schema: "AskAnswerWithTrees", Path: "results[].ask.answer", Holders: []string{"results[]"}},
-		{Schema: "AskAnswerWithTrees", Path: "items[].ask.answer", Holders: []string{"items[]"}},
+		{Schema: "AskResolutionWithTrees", Path: "results[].ask.resolution", Holders: []string{"results[]"}},
+		{Answer: "GET /api/v2/search-results 200", Schema: "AskAnswerWithTrees", Path: "items[].ask.answer", Holders: []string{"items[]"}},
+		{Answer: "GET /api/v2/search-results 200", Schema: "AskResolutionWithTrees", Path: "items[].ask.resolution", Holders: []string{"items[]"}},
 		// An edge's excerpt and the read node's pin take their holder as excerptSource
 		// (packages/dispatch/web/src/features/refs/text-references.ts) and BlockPreview
 		// (packages/dispatch/web/src/features/refs/RefPreview.tsx) read it: the node's parent where
@@ -1038,11 +1044,24 @@ var scopedTextParts = slices.Concat(
 	},
 )
 
+// The Inbox holds the scope inside its Ask; Search uses the scope on the surrounding hit.
+func scopedInboxAskParts() []answertreetest.Part {
+	const holder = "items[].ask"
+	parts := scopedAskParts(holder, true)
+	for index := range parts {
+		parts[index].Answer = "GET /api/v2/me/inbox 200"
+	}
+	return parts
+}
+
 // scopedAskParts are the parts of the ask at path, held by it: its answer, options and resolution,
 // and where thread, the answers and earlier questions of its thread.
 func scopedAskParts(path string, thread bool) []answertreetest.Part {
 	parts := []answertreetest.Part{
 		{Schema: "AskAnswerWithTrees", Path: "answer"}, {Schema: "AskOptionWithTrees", Path: "options[]"},
+		// AskBody renders the original wording and options with the displayed Ask's source.
+		{Schema: "TextWordingWithTrees", Path: "rewrite.original"},
+		{Schema: "AskOptionWithTrees", Path: "rewrite.original.options[]"},
 		{Schema: "AskResolutionWithTrees", Path: "resolution"},
 	}
 	if thread {
@@ -1069,6 +1088,10 @@ var scopedOwnTexts = map[string]string{
 	"IssueDetails.components_reason_tree": "the reason an issue's components attachment gives, the issue's own text, " +
 		"which IssueComponentsLine.tsx draws with no text source (issue-components-reason)",
 	"IssueReadV2.components_reason_tree": "the same reason as IssueDetails.components_reason_tree, in the /api/v2 issue read",
+	"TextAsk.answer_tree": "an embedded decision block's answer belongs to the enclosing artifact " +
+		"(artifacts[].asks[] or items[].artifact.asks[]); ProofDocument uses that artifact's document source",
+	"TextAsk.selected_trees": "an embedded decision block's selected labels use the same enclosing " +
+		"artifact source as TextAsk.answer_tree",
 }
 
 // requireScopedTreeCoverage is the coverage step over the generated contracts, the committed

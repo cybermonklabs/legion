@@ -243,6 +243,36 @@ func syntheticClasses() Classes {
 	}
 }
 
+func TestPartsWithTheSamePathCanUseDifferentAnswerHolders(t *testing.T) {
+	t.Parallel()
+	const inbox = "GET /api/v2/me/inbox 200"
+	const search = "GET /api/v2/search-results 200"
+	const ask = "items[].ask"
+	const hit = "items[]"
+	part := Object{Schema: "AskAnswerWithTrees", Path: ask + ".answer", Trees: []string{"text_tree"}}
+	answers := map[string][]Object{
+		inbox:  {{Path: ask, Trees: []string{"question_tree"}, QuestionDocument: true}, part},
+		search: {{Path: hit, Trees: []string{"body_tree"}, QuestionDocument: true}, part},
+	}
+	c := Classes{
+		Cases: map[Case]bool{
+			{Answer: inbox, Path: ask, Member: QuestionDocument}:  true,
+			{Answer: search, Path: hit, Member: QuestionDocument}: true,
+		},
+		Parts: []Part{
+			{Answer: inbox, Schema: part.Schema, Path: part.Path, Holders: []string{ask}},
+			{Answer: search, Schema: part.Schema, Path: part.Path, Holders: []string{hit}},
+		},
+	}
+	if findings := c.Check(answers); len(findings) != 0 {
+		t.Fatalf("the same part in two answers must use each answer's holder: %v", findings)
+	}
+	c.Parts[0].Answer = ""
+	if findings := c.Check(answers); len(findings) == 0 {
+		t.Fatal("a shared part without the answer qualifier let the Inbox holder match Search")
+	}
+}
+
 // Each object that holds a tree, in each answer, is in exactly one class; each holder of a part
 // names its document and is judged by a case; each entry of the two lists matches an object; and
 // each case names an object of its answer that has its member. Each way of breaking that is found,
