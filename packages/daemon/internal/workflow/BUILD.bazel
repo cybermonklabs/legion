@@ -12,6 +12,7 @@ go_library(
         "ask_mirror.go",
         "attestation.go",
         "attestation_gate.go",
+        "auxiliary_attestation.go",
         "awaiting_children.go",
         "awaiting_person.go",
         "awaiting_reconcile.go",

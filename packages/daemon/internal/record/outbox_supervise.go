@@ -65,6 +65,8 @@ type SuperviseRequest struct {
 	// one that names none, or one of a task the plan no longer holds, so the starts of two tasks'
 	// steps stand side by side.
 	PlanTask string `json:"planTask,omitempty"`
+	// Auxiliary keeps an extra step's queued start separate from ordinary standing and other ordinals.
+	Auxiliary bool `json:"auxiliary,omitempty"`
 	// Branch is the start's task branch, where it is not the issue's own: the branch of the plan
 	// task of a phase start (workflow's nameStartBranch), whose working copy its delivery adopts,
 	// or of the retro beside the merge (workflow's handRetroTask), a task of no phase whose delivery

@@ -157,7 +157,7 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 	if s.Rows, err = c.rows(ctx, tx, *issue, lines); err != nil {
 		return workflow.State{}, err
 	}
-	if s.Runs, err = c.runs(ctx, tx, *issue, lines, s.Tasks, e.Report.Claim); err != nil {
+	if s.Runs, err = c.runs(ctx, tx, *issue, lines, s.Tasks, e.Report); err != nil {
 		return workflow.State{}, err
 	}
 	s.MergerOwed = mergerDebts(*issue, stored, s.Tasks, s.Runs)
@@ -191,7 +191,7 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 	if s.MergeCannotLand, err = c.flow.MergeCannotLand(ctx, tx, *issue); err != nil {
 		return workflow.State{}, err
 	}
-	if s.AgentWaiters, err = c.agentWaiters(ctx, tx, *issue, stored, lines, s); err != nil {
+	if s.AgentWaiters, err = c.agentWaiters(ctx, tx, *issue, stored, lines, s, kept.Effects); err != nil {
 		return workflow.State{}, err
 	}
 	switch e.Kind {
@@ -756,7 +756,7 @@ func signOffRows(issue record.Issue, lines []line, signOffs []record.SignOff) []
 // (the loader's contract on runs: the later run of a task, place and role is current, by the runs'
 // start, and the loader gives it alone). All are at a place of their task's line, in the order of
 // task, place, role and entry.
-func (c Core) runs(ctx context.Context, tx pgx.Tx, issue record.Issue, lines []line, tasks []workflow.Task, token string) ([]workflow.Run, error) {
+func (c Core) runs(ctx context.Context, tx pgx.Tx, issue record.Issue, lines []line, tasks []workflow.Task, report workflow.Report) ([]workflow.Run, error) {
 	entries, err := c.store.EntryRuns(ctx, tx, []string{issue.Key})
 	if err != nil {
 		return nil, err
@@ -781,8 +781,8 @@ func (c Core) runs(ctx context.Context, tx pgx.Tx, issue record.Issue, lines []l
 		})
 		runs = append(runs, read)
 	}
-	if token != "" {
-		run, ran, err := c.store.RunOfClaim(ctx, tx, issue.Key, issue.Generation, claim.Token(token))
+	if report.Claim != "" {
+		run, ran, err := c.store.RunOfClaim(ctx, tx, issue.Key, issue.Generation, claim.Token(report.Claim))
 		if err != nil {
 			return nil, err
 		}
@@ -791,6 +791,18 @@ func (c Core) runs(ctx context.Context, tx pgx.Tx, issue record.Issue, lines []l
 				(held.Entry == read.Entry || held.Entry == 0 || read.Entry == 0)
 		}) {
 			runs = append(runs, read)
+		}
+		if report.Entry > 0 {
+			exact, found, err := c.store.RunOfEntry(ctx, tx, issue.Key, issue.Generation, claim.Token(report.Claim), claim.Role(report.Role), report.Entry)
+			if err != nil {
+				return nil, err
+			}
+			if read, ok := c.runOf(issue, lines, exact); found && ok && exact.AuxiliaryRead != nil &&
+				!slices.ContainsFunc(runs, func(r workflow.Run) bool {
+					return r.Role == read.Role && r.Claim == read.Claim && r.Entry == read.Entry
+				}) {
+				runs = append(runs, read)
+			}
 		}
 	}
 	slices.SortFunc(runs, func(x, y workflow.Run) int {
@@ -845,10 +857,14 @@ func (c Core) runOf(issue record.Issue, lines []line, run record.Run) (workflow.
 		return workflow.Run{}, false
 	}
 	ran, _ := run.Phase()
+	var auxiliary *workflow.AuxiliaryRead
+	if a := run.AuxiliaryRead; a != nil {
+		auxiliary = &workflow.AuxiliaryRead{Head: a.Head, Inputs: inputsOf(a.Inputs)}
+	}
 	return workflow.Run{Task: l.task.Task, Place: l.place(record.TaskPlace{Kind: run.Ref.Kind(), Position: run.Ref.Position()}),
 		Role: string(run.Role), Claim: string(run.Claim), Entry: run.Entry.Entry, MovedBack: run.Entry.MovedBack, Given: run.Entry.Task != "",
 		Reviewed: c.flow.ProvenReview(run), Phase: workflow.Phase(ran), ReviewType: plan.Type(run.Kept.Type) == plan.TypeReview,
-		BeforeWait: issue.ChildrenWaitedAt != nil && TimeOf(run.StartedAt) < TimeOf(*issue.ChildrenWaitedAt)}, true
+		BeforeWait: issue.ChildrenWaitedAt != nil && TimeOf(run.StartedAt) < TimeOf(*issue.ChildrenWaitedAt), AuxiliaryRead: auxiliary}, true
 }
 
 // pullRequestRow is the pull request of task as the engine's completion reads it: the one the

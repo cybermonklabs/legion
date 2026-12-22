@@ -636,24 +636,28 @@
 // the merge's gate is read: where it is shut T waits for attestation and the move stops there. The
 // wait withdraws the starts still owed at T's place and role (moot, entry superseded); the wait's
 // release owes a fresh entry. A task that moves on leaves its step's Wait behind.
-// The merge's gate opens where each task of the issue but T is done or stands as on main (its steps
-// passed and its work on main, whoever put it there: such a task holds no task, and
-// its needs read it as done too), and T's work is on main (T stands as merged at its
-// gate, also where the read of its own head lacks an input or no read of it stands, so the move into
-// its merge takes the merge already made) or T's attestation is complete:
+// The merge's gate reads only T and the tasks it needs directly or through other tasks. Each of
+// those inputs must be done or have passed its steps and be on main. No extra attestation run of
+// T can be pending. An already-merged T takes its own merge without a fresh ancestry read.
+// Otherwise T's attestation must be complete:
 // T's own head is current (its pull request stands at its JoinedHead, and an ancestry read of that
 // head stands for the inputs T needs now: JoinedInputs names it under "head:" and T's id, and the
 // inputs it compared, ReadCompared where ReadComparedKnown, are T's join's inputs and the heads at
 // which its inputs were attested by an attester that does not read T, all ready; neither the inputs
 // a pass carried nor a merge of the pull request proves it, and a read answers only for the inputs
-// it compared), its needs are done, its join is current, every attester of
-// T and of each input they co-read covered its inputs, and T's join holds the head at which each
+// it compared), its needs are done, its join is current, and all attesting steps that read T or
+// any of its inputs passed at those inputs' current heads. T's join holds the head at which each
 // input was attested by an attester that does not read T. A merge into another issue's branch is no
 // merge to main. Before the gate is read, each task whose attestation is complete is made done, and,
 // where T's work is not on main, the ancestry read T's attestation waits for is asked
 // (read_attestations), once in a step, where no read of T's own current head stands for the inputs
 // it needs now: a head is read once for those inputs. No read of a task on main is asked at its gate:
 // no read can send merged work back.
+// After the settle's ordinary returns, a blocked gate can repair stale evidence of a finished
+// non-merging input at its stored passed head. An off-main attester rejoins once. An attester
+// on main cannot move back: the core owes each stale ordinal its own extra entry, with only the
+// affected input heads needed by the waiting gates. The completion writes only that entry's
+// result. If any input has moved, the core discards the report and settles the gate at the new head.
 // To return: where Attests, T implements nothing and its step attests inputs, the work goes back to
 // the inputs instead (below). Otherwise to place
 // ReturnTo; else to the first step place before T's whose step Implements; else, where no such step

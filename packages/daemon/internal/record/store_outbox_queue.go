@@ -357,6 +357,11 @@ func (s *Postgres) EnqueueStart(ctx context.Context, tx pgx.Tx, row OutboxRow) e
 			delete from outbox where id = (select id from outbox
 				where `+pendingPhaseStart+`
 					and coalesce(payload->>'needsSlot', 'false') = coalesce(($2::jsonb)->>'needsSlot', 'false')
+					and coalesce(payload->>'auxiliary', 'false') = coalesce(($2::jsonb)->>'auxiliary', 'false')
+					and (not coalesce((payload->>'auxiliary')::boolean, false)
+						or (payload->>'role' = ($2::jsonb)->>'role' and payload->>'entry' = ($2::jsonb)->>'entry'
+							and payload->>'generation' = ($2::jsonb)->>'generation'
+							and `+queuedStartClaimSQL("outbox")+` = ($2::jsonb)->>'claim'))
 					and (coalesce(payload->>'planTask', '') in ('', coalesce(($2::jsonb)->>'planTask', ''))
 						or not exists (select from plan_tasks where plan_tasks.issue = $1
 							and plan_tasks.generation = coalesce((($2::jsonb)->>'generation')::bigint, 0)

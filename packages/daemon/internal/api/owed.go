@@ -320,6 +320,15 @@ func owedBy(c supervise.Claim, position completionPosition, owner claim.Token) O
 	if role == claim.RoleArchitect {
 		return nothing
 	}
+	if position.run.AuxiliaryRead != nil {
+		entry := position.run.Entry.Entry
+		run, serving, _ := position.claimServes(c, role, entry)
+		if !position.lingers && c.Token == position.run.Claim && run == issue.Generation && serving == entry &&
+			position.stands(role, entry) {
+			return OwedResponse{Owes: true, Work: fmt.Sprintf("the extra attestation at step %d of task %s", position.run.Ref.Position(), position.task), Architect: owner}
+		}
+		return nothing
+	}
 	works := issue.RunsAt(at, role)
 	notTheStepsWorker := position.stepClaim != "" && c.Token != "" && c.Token != position.stepClaim
 	if position.lingers || !works || notTheStepsWorker {

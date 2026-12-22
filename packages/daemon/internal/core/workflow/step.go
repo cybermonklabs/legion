@@ -92,12 +92,21 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 	if r.Role == Architect {
 		return st.refuseSpent(r, "ACCEPTANCE_IS_SIGN_OFF", signOffWords(s.Issue))
 	}
+	if run, ok := exactAuxiliaryRun(s, r); ok {
+		if run.Task != r.Task {
+			return st.refuse(409, "HANDOFF_NOT_CURRENT_STEP", "the extra attestation belongs to another task")
+		}
+		return st.completeAuxiliary(run, r)
+	}
 	site, found := ReportSiteOf(s, r)
 	if !found {
 		return st.refuseSpent(r, "HANDOFF_NOT_CURRENT_PHASE", noStepOfPlanWords(r.Role, s.Issue))
 	}
 	ti := site.Task
 	t := s.Tasks[ti]
+	if r.Role == Merger && auxiliaryPending(s, t.ID, 0) {
+		return st.refuse(409, "ATTESTATION_WAITING", attestationWaitingWords)
+	}
 	if t.State == TaskPassed {
 		return st.refuseSpent(r, "HANDOFF_NOT_CURRENT_PHASE", passedWords(t.ID, s.Issue))
 	}
@@ -458,7 +467,7 @@ func (st *stepping) enterReady(t Task, step LineStep, claim string, movedBack bo
 			st.s.Rows = putRow(st.s.Rows, row)
 		}
 	}
-	st.mootOwed(func(o Owed) bool { return o.Task == t.ID && o.Place == t.At && o.Role == step.Role }, core.EntrySuperseded)
+	st.mootOwed(func(o Owed) bool { return !o.Auxiliary && o.Task == t.ID && o.Place == t.At && o.Role == step.Role }, core.EntrySuperseded)
 	if step.Phase == Merging && takesMergeAtMove(st.s, t) {
 		st.takeMerge(t, step, claim, ended)
 		return
@@ -509,7 +518,7 @@ func agentBusyUnder(s State, t Task, step LineStep, claim string, identity agent
 	}
 	if s.RunningAgentsKnown {
 		for _, w := range s.AgentWaiters {
-			if w.Task != t.ID && w.Generation == s.Generation && !w.ChildrenHeld &&
+			if (w.Task != t.ID || w.Start.AuxiliaryRead != nil) && w.Generation == s.Generation && !w.ChildrenHeld &&
 				invalidAgentWait(s, w) == "" && agentsMatch(identity, agentIdentity{planned: w.Agent, claim: w.ClaimAgent}) {
 				return true
 			}
@@ -530,6 +539,9 @@ func agentBusyUnder(s State, t Task, step LineStep, claim string, identity agent
 // another task's merge whose merger works it (mergerHeld); for any other step, the running agents
 // (agentRunning).
 func agentHeld(s State, except string, step LineStep, identity agentIdentity) bool {
+	if auxiliaryAgentHeld(s, identity) {
+		return true
+	}
 	if step.Phase == Merging {
 		return mergerHeld(s, except, identity)
 	}
@@ -630,7 +642,8 @@ func (st *stepping) owe(kind EffectKind, o Owe) {
 	id := st.emit(Effect{Kind: kind, Owe: o})
 	st.emit(Effect{Kind: EffectOpen, Open: core.Open{Kind: ObligationStep, Subject: subjectOf(st.s.Issue, o.Task, o.Place, o.Role, o.Entry),
 		Episode: int64(id), Owner: st.s.Owner, WorkLimit: core.DeliverBound}})
-	st.s.Owed = append(slices.Clone(st.s.Owed), Owed{Effect: id, Claim: o.Claim, Task: o.Task, Place: o.Place, Role: o.Role, Entry: o.Entry})
+	st.s.Owed = append(slices.Clone(st.s.Owed), Owed{Effect: id, Claim: o.Claim, Task: o.Task, Place: o.Place, Role: o.Role,
+		Entry: o.Entry, Auxiliary: o.AuxiliaryRead != nil})
 }
 
 // closeOwed closes, with outcome, the obligation of each owed task match takes, in Owed's order, and
@@ -888,14 +901,14 @@ func reportedRun(s State, r Report) (Run, bool) {
 	}
 	var found *Run
 	for i, run := range s.Runs {
-		if run.Claim == r.Claim && run.Role == r.Role && run.Entry == r.Entry && r.Entry > 0 {
+		if run.AuxiliaryRead == nil && run.Claim == r.Claim && run.Role == r.Role && run.Entry == r.Entry && r.Entry > 0 {
 			found = &s.Runs[i]
 			break
 		}
 	}
 	if found == nil {
 		for i, run := range s.Runs {
-			if run.Claim == r.Claim && (found == nil || run.Entry > found.Entry) {
+			if run.AuxiliaryRead == nil && run.Claim == r.Claim && (found == nil || run.Entry > found.Entry) {
 				found = &s.Runs[i]
 			}
 		}
@@ -983,6 +996,13 @@ type ReportSite struct {
 // (roleEntryRun). It is false where no task of s is r's. The workflow core's adapter reads a report
 // the step applied on the same site.
 func ReportSiteOf(s State, r Report) (ReportSite, bool) {
+	if run, ok := exactAuxiliaryRun(s, r); ok {
+		if i, found := taskIndex(s.Tasks, r.Task); found && run.Task == r.Task {
+			return ReportSite{Task: i, Place: run.Place, Row: Row{Task: run.Task, Place: run.Place, Role: run.Role},
+				Entry: run, Ran: true}, true
+		}
+		return ReportSite{}, false
+	}
 	ti, found := taskIndex(s.Tasks, scopeTask(s, r))
 	if !found {
 		return ReportSite{}, false
@@ -1003,7 +1023,7 @@ func entryRun(runs []Run, task string, place int64, role string) (Run, bool) {
 	var found Run
 	ran := false
 	for _, run := range runs {
-		if run.Task == task && run.Place == place && run.Role == role && (!ran || run.Entry > found.Entry) {
+		if run.AuxiliaryRead == nil && run.Task == task && run.Place == place && run.Role == role && (!ran || run.Entry > found.Entry) {
 			found, ran = run, true
 		}
 	}
@@ -1016,7 +1036,7 @@ func roleEntryRun(runs []Run, role string) (Run, bool) {
 	var found Run
 	ran := false
 	for _, run := range runs {
-		if run.Role == role && (!ran || cmp.Or(cmp.Compare(run.Entry, found.Entry), cmp.Compare(run.Task, found.Task), cmp.Compare(run.Place, found.Place)) > 0) {
+		if run.AuxiliaryRead == nil && run.Role == role && (!ran || cmp.Or(cmp.Compare(run.Entry, found.Entry), cmp.Compare(run.Task, found.Task), cmp.Compare(run.Place, found.Place)) > 0) {
 			found, ran = run, true
 		}
 	}

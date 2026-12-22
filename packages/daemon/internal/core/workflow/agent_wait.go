@@ -166,6 +166,14 @@ func invalidAgentWait(s State, w AgentWaiter) core.Withdrawal {
 		return core.TaskWithdrawn
 	}
 	t := s.Tasks[ti]
+	if w.Start.AuxiliaryRead != nil {
+		step, ok := stepAt(t, w.Place)
+		if !ok || !isStepPlace(t, w.Place) || !step.Attests || step.Role != w.Role || claimOf(s, t, w.Place) != w.Claim ||
+			!auxiliaryInputsCurrent(s, w.Start.AuxiliaryRead) || s.Lingers || s.OutOfWorkflow {
+			return core.NoLongerWanted
+		}
+		return ""
+	}
 	if t.Wait != WaitAgent || t.At != w.Place {
 		return core.EntrySuperseded
 	}
@@ -254,10 +262,14 @@ func agentAvailable(s State, at core.Time, generation int64, point *WorkPoint) (
 		}
 		ti, _ := taskIndex(st.s.Tasks, w.Task)
 		t := st.s.Tasks[ti]
-		step, _ := stepAt(t, t.At)
+		step, _ := stepAt(t, w.Place)
 		st.emit(Effect{Kind: EffectClose, Close: core.Close{Kind: "start", Subject: agentWaitSubject(st.s.Issue, w),
 			Episode: int64(w.Episode), Outcome: core.Started}})
 		st.removeAgentWait(i)
+		if w.Start.AuxiliaryRead != nil {
+			st.giveAuxiliary(w.Start)
+			continue
+		}
 		t.Wait = ""
 		st.s.Tasks = putTask(st.s.Tasks, ti, t)
 		// The re-entry runs the same entry checks as a direct entry: a child that opened while the
@@ -288,15 +300,20 @@ func waiterAt(waiters []AgentWaiter, i int) AgentWaiter {
 func agentWaitReady(s State, index int) bool {
 	w := s.AgentWaiters[index]
 	ti, ok := taskIndex(s.Tasks, w.Task)
-	if !ok || s.Tasks[ti].State != TaskRunning || w.ChildrenHeld || s.Tasks[ti].AgentHeldByChildren {
+	auxiliary := w.Start.AuxiliaryRead != nil
+	if !ok || !auxiliary && s.Tasks[ti].State != TaskRunning || w.ChildrenHeld || s.Tasks[ti].AgentHeldByChildren ||
+		auxiliary && aTaskVerifies(s.Tasks) {
 		return false
 	}
 	identity := agentIdentity{planned: w.Agent, claim: w.ClaimAgent}
 	step, found := stepAt(s.Tasks[ti], w.Place)
-	if found {
+	except := w.Task
+	if auxiliary {
+		except = ""
+	} else if found {
 		identity = startIdentity(s, s.Tasks[ti], step, w.Claim)
 	}
-	if agentHeld(s, w.Task, step, identity) {
+	if agentHeld(s, except, step, identity) {
 		return false
 	}
 	for _, earlier := range s.AgentWaiters[:index] {
@@ -304,7 +321,7 @@ func agentWaitReady(s State, index int) bool {
 			continue
 		}
 		ti, ok := taskIndex(s.Tasks, earlier.Task)
-		if ok && s.Tasks[ti].State == TaskRunning && !s.Tasks[ti].AgentHeldByChildren &&
+		if ok && (s.Tasks[ti].State == TaskRunning || earlier.Start.AuxiliaryRead != nil) && !s.Tasks[ti].AgentHeldByChildren &&
 			agentsMatch(identity, agentIdentity{planned: earlier.Agent, claim: earlier.ClaimAgent}) {
 			return false
 		}
@@ -335,6 +352,11 @@ func awaitAgent(s State, at core.Time, start Owe) (State, []Effect) {
 	}
 	t := s.Tasks[ti]
 	step, ok := stepAt(t, start.Place)
+	if start.AuxiliaryRead != nil {
+		st := &stepping{s: s, at: at}
+		st.requestAuxiliary(t, start.Place, start.AuxiliaryRead)
+		return st.s, st.effects
+	}
 	if !ok || t.At != start.Place || t.State != TaskRunning || step.Role != start.Role || step.Phase != start.Phase ||
 		claimOf(s, t, start.Place) != start.Claim {
 		return s, nil

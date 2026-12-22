@@ -256,8 +256,15 @@ type Run struct {
 	Reviewed  string
 	Phase     Phase
 
-	ReviewType bool
-	BeforeWait bool
+	ReviewType    bool
+	BeforeWait    bool
+	AuxiliaryRead *AuxiliaryRead `json:",omitempty"`
+}
+
+// AuxiliaryRead is the tested head and the exact input heads of an extra attesting run.
+type AuxiliaryRead struct {
+	Head   string
+	Inputs []Input
 }
 
 type Row struct {
@@ -289,12 +296,13 @@ type Applied struct {
 // Owed is a task owed to a claim and not yet delivered: the run it is for, and the effect that owed
 // it, whose id is also the episode of its obligation.
 type Owed struct {
-	Effect core.EffectID
-	Claim  string
-	Task   string
-	Place  int64
-	Role   string
-	Entry  int64
+	Effect    core.EffectID
+	Claim     string
+	Task      string
+	Place     int64
+	Role      string
+	Entry     int64
+	Auxiliary bool `json:",omitempty"`
 }
 
 // AgentOccupant is a running step's two agent identities, and the place on its task's line it runs
@@ -656,6 +664,7 @@ type StepRecord struct {
 	Rating     int64
 	Reason     string
 	Generation int64
+	Auxiliary  bool `json:",omitempty"`
 }
 
 type Owe struct {
@@ -686,7 +695,8 @@ type Owe struct {
 	// Fresh says the start this owe makes retries its claim in a fresh session, as a retry asks: a
 	// start held for a busy agent keeps it, its release owes it so, and the sessions core reads it
 	// when it starts the agent.
-	Fresh bool
+	Fresh         bool
+	AuxiliaryRead *AuxiliaryRead `json:",omitempty"`
 }
 
 // Handoff is the report a next task carries: the record's word and version, its author's role and

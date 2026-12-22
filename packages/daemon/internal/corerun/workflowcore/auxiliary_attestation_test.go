@@ -1,0 +1,77 @@
+package workflowcore_test
+
+import (
+	"context"
+	"reflect"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/core/workflow"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/record"
+)
+
+func TestAnAuxiliaryRunKeepsTheOriginalTaskAndReportAcrossLoads(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, phase.Implementing, nil)
+	records := record.NewStore()
+	const generation = 7
+	r.write(func(ctx context.Context, tx pgx.Tx) error {
+		if err := putContractPlan(ctx, tx, true,
+			contractTask{id: "b", roles: []string{"implementer"}},
+			contractTask{id: "m", needs: []string{"t"}, roles: []string{"implementer"}},
+			contractTask{id: "t", needs: []string{"b"}, roles: []string{"tester"}}); err != nil {
+			return err
+		}
+		for _, id := range []string{"b", "t"} {
+			if err := standTask(ctx, tx, id, contractStep(1), record.TaskDone); err != nil {
+				return err
+			}
+			if err := records.SetPassedHead(ctx, tx, issueKey, generation, id, "h"+id); err != nil {
+				return err
+			}
+		}
+		if err := standTask(ctx, tx, "m", contractStep(1), record.TaskRunning); err != nil {
+			return err
+		}
+		return records.PutPhase(ctx, tx, record.PhaseRow{Issue: issueKey, Role: claim.RoleTester,
+			StepTask: "t", StepPlace: 1, HandoffCommit: "ht", HandoffRecord: "ordinary-report", CompletedAt: epoch.Add(-time.Minute)})
+	})
+	r.seedEntry(claim.RoleTester, record.RunEntry{Entry: 5, Task: "t", Given: "ordinary work"})
+	r.write(func(ctx context.Context, tx pgx.Tx) error {
+		old, found, err := records.LatestRun(ctx, tx, issueKey, record.StepPlace{Task: "t", Kind: record.PlaceStep, Place: 1})
+		if err != nil || !found {
+			return err
+		}
+		_, _, err = records.EndRun(ctx, tx, old.Ref, "ht")
+		return err
+	})
+	before := r.load(workflow.Event{})
+	worker := before.Tasks[2].Line[0].Claim
+	read := &workflow.AuxiliaryRead{Head: "ht", Inputs: []workflow.Input{{Key: "b", Head: "hb"}}}
+	asked := workflow.NewAwaitAgent(ms(epoch), workflow.Owe{Task: "t", Place: 1, Phase: workflow.Testing,
+		Role: workflow.Tester, Claim: worker, AuxiliaryRead: read})
+	r.apply("extra-at-hb", asked)
+	starts := r.starts()
+	if len(starts) != 1 || starts[0].PlanTask != "t" || starts[0].Role != claim.RoleTester ||
+		string(starts[0].Claim) != worker || starts[0].Entry != 6 || !starts[0].Auxiliary {
+		t.Fatalf("want one exact start of t at fresh entry 6; got %+v", starts)
+	}
+	open := r.load(workflow.Event{})
+	if !reflect.DeepEqual(before.Tasks, open.Tasks) || !reflect.DeepEqual(before.Rows, open.Rows) || len(open.OpenRuns) != 1 ||
+		!open.OpenRuns[0].Auxiliary || open.OpenRuns[0].Entry != 6 {
+		t.Fatalf("starting the extra step changed standing or lost its open run: %s runs=%+v", describeTasks(open), open.OpenRuns)
+	}
+	const recorded = "extra-report"
+	r.apply("extra-at-hb-complete", workflow.NewReport(ms(epoch), workflow.Report{Key: "extra-report", Task: "t", Claim: worker,
+		Role: workflow.Tester, Entry: 6, Serving: generation, Generation: generation, Commit: "ht", Verdict: workflow.VerdictPass, Record: recorded,
+		Read: workflow.AttestationRead{Task: "t", Position: 1, Entry: 6, Head: read.Head, Inputs: read.Inputs}}))
+	after := r.load(workflow.Event{})
+	if !reflect.DeepEqual(before.Tasks, after.Tasks) || !reflect.DeepEqual(before.Rows, after.Rows) || len(after.OpenRuns) != 0 || len(after.Evidence) != 1 ||
+		after.Evidence[0].Entry != 6 || after.Evidence[0].SourceHead != "hb" || after.Evidence[0].Report != recorded {
+		t.Fatalf("exact report was not taken independently: tasks=%s runs=%+v evidence=%+v", describeTasks(after), after.OpenRuns, after.Evidence)
+	}
+}
