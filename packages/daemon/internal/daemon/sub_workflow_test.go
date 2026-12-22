@@ -192,6 +192,13 @@ func TestStagedChildBindingFencesAnOldStartAndReplaysItsOutcome(t *testing.T) {
 				})
 			} else {
 				noRootLaunch(r, child)
+				managed := r.d.state().Issues[child]
+				var startTree string
+				err := r.st.Pool().QueryRow(t.Context(), `select payload->>'tree' from outbox where id=$1`, oldStart).Scan(&startTree)
+				if managed.Tree != parent || startTree != parent || err != nil {
+					t.Fatalf("committed child %s belongs to %s and its original pending start %d names %s (%v); both must name %s before any launch",
+						child, managed.Tree, oldStart, startTree, err, parent)
+				}
 			}
 			owner.endTurn()
 			r.restartAttestation()
@@ -239,7 +246,8 @@ func TestStagedChildBindingFencesAnOldStartAndReplaysItsOutcome(t *testing.T) {
 				return r.claims[childOwner] != nil
 			})
 			if got := r.issueLaunches(child); len(got) != 1 || r.claims[childOwner].tree != parent {
-				t.Fatalf("the child has another launch or manager after replay: %v", got)
+				t.Fatalf("child %s has launches %v and architect in tree %s after replay; want one launch and tree %s",
+					child, got, r.claims[childOwner].tree, parent)
 			}
 			noRootLaunch(r, child)
 			r.checkSubOwnerPrompt(childOwner)
