@@ -98,8 +98,17 @@ func TestBoundReferenceStartsWithoutAParentLine(t *testing.T) {
 			return err
 		}
 		binding, found, err := engine.store.SubWorkflowForTask(ctx, tx, issue.Key, issue.Generation, "f")
-		if err == nil && (!found || !binding.Started) {
+		if err != nil {
+			return err
+		}
+		if !found || !binding.Started {
 			t.Fatalf("binding after starting F: %+v (found %t); want started", binding, found)
+		}
+		runs, err := engine.store.OpenRuns(ctx, tx, []string{issue.Key})
+		for _, run := range runs {
+			if run.Ref.Place().Task == "f" {
+				t.Fatalf("reference has an open parent run: %+v", run)
+			}
 		}
 		return err
 	})
@@ -149,12 +158,25 @@ func TestOnlyTheSubOwnerCanSignOffItsTask(t *testing.T) {
 	if refusal := judge(); refusal == nil || refusal.Code != "SIGN_OFF_NOT_THE_OWNER" || !strings.Contains(refusal.Message, "f") {
 		t.Fatalf("the parent architect's sign-off was refused %+v; want SIGN_OFF_NOT_THE_OWNER naming F", refusal)
 	}
+	apply := func() intake.Result {
+		t.Helper()
+		result, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "api", "sub-owner-signoff", fact, engine, admissionStub{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return result
+	}
+	if result := apply(); result.Refusal == nil || result.Refusal.Code != "SIGN_OFF_NOT_THE_OWNER" || !result.Unspent {
+		t.Fatalf("the parent architect's fact returned %+v; want SIGN_OFF_NOT_THE_OWNER without spending the key", result)
+	}
 	assertTask(t, tasksOf(t, pool, engine, issue.Key), "f", record.TaskRunning, stepPlace(2))
 	fact.By = agentClaim(t, issue.Key, "sub-owner")
 	if refusal := judge(); refusal != nil {
 		t.Fatalf("the same sign-off from the task owner was refused %+v", refusal)
 	}
-	applyRefusingNothing(t, pool, engine, fact)
+	if result := apply(); result.Refusal != nil || result.Duplicate {
+		t.Fatalf("the task owner's fact could not take the unchanged acceptance: %+v", result)
+	}
 	if row := tasksOf(t, pool, engine, issue.Key)["f"]; row.State == record.TaskRunning && row.Place == stepPlace(2) {
 		t.Fatal("the successful sign-off left F at its acceptance")
 	}
@@ -190,5 +212,45 @@ func TestAnOpenBoundViewDoesNotHoldTheTasksSignOff(t *testing.T) {
 	})
 	if refusal := judge(); refusal != nil {
 		t.Fatalf("the open view still holds F's acceptance: %+v", refusal)
+	}
+}
+
+// An owner-run retro beside the merge uses the same claim that owned the work. The same retro
+// on a task without a sub-owner uses the issue's architect.
+func TestRetroBesideMergeUsesTheTaskOwner(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct{ name, owner, role string }{
+		{"inline owner", "planner", "sub-owner"},
+		{"issue owner", "", "planner"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			pool := migratedPool(t)
+			issue := stepRoot(t, pool, phase.Merging)
+			engine := testEngine(config.DesignGateRootIssues, nil)
+			seedSubOwnerPlan(t, pool, []record.PlanTask{
+				{Task: "f", Owner: test.owner, Needs: []string{"need"}, Merges: true, State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceMerge}},
+				{Task: "need", State: record.TaskDone, Place: stepPlace(1)},
+			}, []record.PlanStep{
+				{Task: "f", Position: 1, Role: test.role, Agent: claim.Agent(test.role)},
+				{Task: "need", Position: 1, Role: "planner", Agent: "planner-2"},
+			}, nil)
+			seedRecord(t, pool, func(tx pgx.Tx) error {
+				return engine.store.MarkRunStarted(t.Context(), tx, issue.Key, issue.Generation, issue.Tree, stepClock, true)
+			})
+			want := claim.Token(treeRoleToken(t, issue.Key, claim.RoleArchitect))
+			if test.owner != "" {
+				want = agentClaim(t, issue.Key, "sub-owner")
+			}
+			onTask(t, pool, engine, issue.Key, "f", func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
+				if !s.walk.RetroBesideMerge {
+					t.Fatal("fixture does not have a retro beside the merge")
+				}
+				_, worker, err := engine.retroAgent(ctx, tx, s)
+				if err == nil && worker != want {
+					t.Errorf("retro worker = %s, want %s", worker, want)
+				}
+				return err
+			})
+		})
 	}
 }

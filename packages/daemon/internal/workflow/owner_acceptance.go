@@ -336,7 +336,8 @@ func (e *Engine) ownerSilent(ctx context.Context, tx pgx.Tx, fact intake.WorkerS
 	}
 	if fact.Role == claim.RoleSubOwner {
 		run, found, err := e.store.RunOfClaim(ctx, tx, issue.Key, issue.Generation, fact.Claim)
-		if err != nil || !found || run.Mark != record.RunOpen || run.Phase != phase.Accepting {
+		at, _ := run.Phase()
+		if err != nil || !found || run.Mark != record.RunOpen || at != phase.Accepting {
 			return intake.Result{}, err
 		}
 		scope, err = e.scopeOf(ctx, tx, *issue, run.Ref.Place().Task)

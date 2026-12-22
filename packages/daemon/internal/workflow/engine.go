@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/issuelock"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
@@ -574,7 +575,8 @@ func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 			if err != nil {
 				return intake.Result{}, err
 			}
-			if ok && run.Mark == record.RunOpen && run.Phase == phase.Accepting {
+			at, _ := run.Phase()
+			if ok && run.Mark == record.RunOpen && at == phase.Accepting {
 				return e.ownerSilent(ctx, tx, fact)
 			}
 		}
