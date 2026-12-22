@@ -224,13 +224,17 @@ func (r *outbox) recoveryGuard(ctx context.Context, tx pgx.Tx, run recoveryRun) 
 }
 
 func (r *outbox) recoveryHold(ctx context.Context, tx pgx.Tx, issue record.Issue) (string, error) {
-	members, err := r.records.TreeIssues(ctx, tx, issue.Tree)
+	return readRecoveryHold(ctx, tx, r.records, issue, r.recoveryStops, r.recoveryRootMissing)
+}
+
+func readRecoveryHold(ctx context.Context, tx pgx.Tx, records record.Store, issue record.Issue, stops record.RecoveryStops, logMissing func(string, string)) (string, error) {
+	members, err := records.TreeIssues(ctx, tx, issue.Tree)
 	if err != nil {
 		return "", err
 	}
-	hold := record.RecoveryHeld(issue, members, r.recoveryStops)
-	if hold.MissingRoot != "" && r.recoveryRootMissing != nil {
-		r.recoveryRootMissing(issue.Key, hold.MissingRoot)
+	hold := record.RecoveryHeld(issue, members, stops)
+	if hold.MissingRoot != "" && logMissing != nil {
+		logMissing(issue.Key, hold.MissingRoot)
 	}
 	return hold.Reason, nil
 }
@@ -263,8 +267,7 @@ func (r *outbox) finishRecovery(ctx context.Context, run recoveryRun, failed sup
 	return r.settling(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		ref := run.payload.Recovery
 		last := endedStep.Step == len(record.RecoveryLadder(ref.Case))
-		completed := false
-		complete := func(ctx context.Context, tx pgx.Tx) error {
+		finish := func(ctx context.Context, tx pgx.Tx) error {
 			mark, found, err := r.records.RecoveryMark(ctx, tx, run.token, ref.Case)
 			if err != nil {
 				return err
@@ -278,35 +281,134 @@ func (r *outbox) finishRecovery(ctx context.Context, run recoveryRun, failed sup
 			if err := r.followRecovery(ctx, tx, run, failed, endedStep, outcome, refusal, guard, last, ended); err != nil {
 				return err
 			}
-			if err := r.records.FinishLeasedOutbox(ctx, tx, run.row.ID, run.row.LeaseToken); err != nil {
-				return err
-			}
-			completed = true
-			return nil
+			return r.records.FinishLeasedOutbox(ctx, tx, run.row.ID, run.row.LeaseToken)
 		}
 		if guard || !last || outcome != record.RecoveryRefused || ref.Case != record.RecoveryFailedWorker {
-			return complete(ctx, tx)
+			return finish(ctx, tx)
 		}
 		if failed.Token != run.token || failed.Token != run.payload.Claim || failed.Generation != ref.FailedLaunch ||
 			failed.Issue != run.row.Issue || failed.Role != run.payload.Role {
 			return fmt.Errorf("settle the refused recovery of %s: no exact live failed worker in the refusal snapshot", run.token)
 		}
-		failure := intake.ClaimFailedOf(failed, r.supervisor.deps.Limits)
-		failure.Claim, failure.Run, failure.Entry = run.token, run.payload.Generation, run.payload.Entry
-		fact := intake.RecoveryRefused{Failed: failure, Refusal: refusal, Tree: run.payload.Tree,
-			QueuedPlanTask: run.payload.PlanTask, Complete: complete}
-		result, err := intake.ApplyHandlers(ctx, tx, fact, r.handlers)
-		if err != nil {
+		return applyRecoveryRefusal(ctx, tx, r.handlers, r.supervisor.deps.Limits, failed,
+			run.payload.Tree, run.payload.PlanTask, run.payload.Generation, run.payload.Entry, refusal, finish)
+	})
+}
+
+// refuseLingeringRecoveryRestart handles a leased fresh start whose phase restart
+// was accepted before its root began to linger. The admission pass uses the same
+// completion for a start that has not yet obtained a lease.
+func (r *outbox) refuseLingeringRecoveryRestart(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest) (bool, error) {
+	if !payload.RecoveryRestart {
+		return false, nil
+	}
+	token, err := payload.ClaimOf(r.project, row.Issue)
+	if err != nil {
+		return false, err
+	}
+	if r.refuseLingeringRecoveryRestartIn == nil {
+		return false, errors.New("cannot settle a recovery restart without its workflow")
+	}
+	start := record.OwedStart{ID: row.ID, LeaseToken: row.LeaseToken, Issue: row.Issue, Claim: token,
+		Role: payload.Role, Phase: payload.Phase, Tree: payload.Tree, Generation: payload.Generation,
+		PlanTask: payload.PlanTask, Entry: payload.Entry, RecoveryRestart: true, OwedEffect: payload.OwedEffect}
+	var handled bool
+	err = r.settling(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		handled, err = r.refuseLingeringRecoveryRestartIn(ctx, tx, start)
+		if err != nil || !handled {
 			return err
 		}
-		if result.Refusal != nil {
-			return fmt.Errorf("settle the refused recovery of %s: %+v", run.token, result.Refusal)
-		}
-		if !completed {
-			return fmt.Errorf("the workflow did not settle the refused recovery of %s", run.token)
-		}
-		return nil
+		return r.engine.OwedStartFinished(ctx, tx, start)
 	})
+	return handled, err
+}
+
+// Only linger makes this a refused recovery. If the issue really stopped, or
+// the start no longer owns its issue and launch, the usual stale-start fences
+// drop it without applying a fact to work that has replaced it.
+func (w *workflowRuntime) refuseLingeringRestart(ctx context.Context, tx pgx.Tx, start record.OwedStart, limits supervise.Limits) (bool, error) {
+	lingers, err := record.TreeLingers(ctx, w.records, tx, start.Tree)
+	if err != nil || !lingers {
+		return false, err
+	}
+	issue, err := w.records.Issue(ctx, tx, start.Issue)
+	if err != nil || issue == nil {
+		return false, err
+	}
+	if issue.Tree != start.Tree || issue.Generation != start.Generation {
+		return false, nil
+	}
+	if why, err := readRecoveryHold(ctx, tx, w.records, *issue, w.recoveryStops, w.recoveryRootMissing); err != nil || why != "" {
+		return false, err
+	}
+	if w.bootStore == nil {
+		return false, errors.New("cannot read the failed claim of a daemon recovery restart")
+	}
+	mark, found, err := w.records.RecoveryMark(ctx, tx, start.Claim, record.RecoveryFailedWorker)
+	if err != nil {
+		return false, err
+	}
+	if !found {
+		return false, fmt.Errorf("recovery restart row %d has no failed-worker mark", start.ID)
+	}
+	if mark.Outcome != record.RecoveryActing && mark.Outcome != record.RecoveryRan {
+		return false, nil
+	}
+	project, err := claim.ProjectToken(issue.Project)
+	if err != nil {
+		return false, err
+	}
+	failed, found, err := w.bootStore.ClaimOfProjectTx(ctx, tx, project, start.Claim)
+	if err != nil || !found {
+		return false, err
+	}
+	if failed.Generation != mark.FailedLaunch || failed.Tree != start.Tree || failed.Issue != start.Issue ||
+		failed.Role != start.Role || !supervise.RunsNothingState(failed.State) {
+		return false, nil
+	}
+	if _, live, err := workflow.RecoveryWorkerRun(ctx, tx, w.records, *issue, failed.Token, start.Role, &start.PlanTask, start.Entry); err != nil || !live {
+		return false, err
+	}
+	const refusal = "the tree's root lingers before the replacement process could start"
+	err = applyRecoveryRefusal(ctx, tx, w.handlers, limits, failed, start.Tree, start.PlanTask, start.Generation, start.Entry, refusal,
+		func(ctx context.Context, tx pgx.Tx) error {
+			spent, err := w.records.RefuseRecoveryRestart(ctx, tx, start.Claim, failed.Generation, refusal, w.engine.Now())
+			if err != nil {
+				return err
+			}
+			if !spent {
+				return fmt.Errorf("refuse recovery start row %d: its mark no longer belongs to launch %d", start.ID, failed.Generation)
+			}
+			return w.records.FinishLeasedOutbox(ctx, tx, start.ID, start.LeaseToken)
+		})
+	return err == nil, err
+}
+
+func applyRecoveryRefusal(ctx context.Context, tx pgx.Tx, handlers []intake.Handler, limits supervise.Limits,
+	failed supervise.Claim, tree, planTask string, run uint64, entry int64, refusal string, finish func(context.Context, pgx.Tx) error) error {
+	failure := intake.ClaimFailedOf(failed, limits)
+	failure.Claim, failure.Run, failure.Entry = failed.Token, run, entry
+	completed := false
+	fact := intake.RecoveryRefused{Failed: failure, Refusal: refusal, Tree: tree, QueuedPlanTask: planTask,
+		Complete: func(ctx context.Context, tx pgx.Tx) error {
+			if err := finish(ctx, tx); err != nil {
+				return err
+			}
+			completed = true
+			return nil
+		}}
+	result, err := intake.ApplyHandlers(ctx, tx, fact, handlers)
+	if err != nil {
+		return err
+	}
+	if result.Refusal != nil {
+		return fmt.Errorf("settle the refused recovery of %s: %+v", failed.Token, result.Refusal)
+	}
+	if !completed {
+		return fmt.Errorf("the workflow did not settle the refused recovery of %s", failed.Token)
+	}
+	return nil
 }
 
 func (r *outbox) followRecovery(ctx context.Context, tx pgx.Tx, run recoveryRun, c supervise.Claim, mark record.RecoveryMark,

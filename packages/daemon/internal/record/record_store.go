@@ -770,6 +770,9 @@ type Store interface {
 	StartFallback(ctx context.Context, tx pgx.Tx, token claim.Token, c RecoveryCase, fromStep, toStep int, launch uint64) error
 	EndRecovery(ctx context.Context, tx pgx.Tx, token claim.Token, c RecoveryCase, queuedStep, endedStep int, op SuperviseOp, outcome RecoveryOutcome, refusal string, endedAt time.Time) error
 	SpendRecovery(ctx context.Context, tx pgx.Tx, token claim.Token, c RecoveryCase, at time.Time) (bool, error)
+	// RefuseRecoveryRestart spends the acting or ran failed-worker step for failedLaunch.
+	// It reports whether the mark matched and does not change the notice receipt.
+	RefuseRecoveryRestart(ctx context.Context, tx pgx.Tx, token claim.Token, failedLaunch uint64, refusal string, at time.Time) (bool, error)
 	// ProviderOutageTold reports whether another claim of the project has at least
 	// six consecutive provider errors and a provider-errors mark with ToldAt set.
 	ProviderOutageTold(ctx context.Context, tx pgx.Tx, project string, except claim.Token) (bool, error)

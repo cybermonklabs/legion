@@ -127,6 +127,7 @@ func (w *workflowRuntime) attach(supervision *supervision) {
 	w.outbox.engine = w.engine
 	w.outbox.recoveryRootMissing = w.recoveryRootMissing
 	w.outbox.recoveryStops = w.recoveryStops
+	w.outbox.refuseLingeringRecoveryRestartIn = w.refuseLingeringRecoveryRestartIn
 	w.outbox.spendProviderRecovery = w.spendProviderRecovery
 	if w.admission != nil {
 		w.outbox.tellRefusedArchitectRecovery = w.admission.TellRefusedArchitectRecovery

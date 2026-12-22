@@ -444,6 +444,12 @@ type OwedStart struct {
 	// 0 for none: a writer that finishes the row unrun tells the core (workflow's
 	// OwedStartFinished), which would otherwise owe the start for good.
 	OwedEffect int64
+	// RecoveryRestart is true only for a readable recovery resend. Tree, PlanTask
+	// and Entry are the queued payload's own bindings, not the current issue's.
+	RecoveryRestart bool
+	Tree            string
+	PlanTask        string
+	Entry           int64
 }
 
 // OutboxPayload is the sealed vocabulary of payloads a workflow may enqueue. The unexported

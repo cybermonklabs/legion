@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -497,6 +498,8 @@ func (s *Postgres) EnqueueStart(ctx context.Context, tx pgx.Tx, row OutboxRow) e
 // daemon's clock, which the deployment keeps on the same time.
 // Claim and Stands project the queued payload's actual claim and shared task/run fence without
 // filtering stale rows out: admission still needs each stale row's own lease token to finish it.
+// Only readable recovery resends can trigger a refusal. The projection leaves
+// other rows in the line, including rows with unreadable recovery fields.
 func (s *Postgres) OwedStarts(ctx context.Context, tx pgx.Tx, project string) ([]OwedStart, error) {
 	if err := treelock.ProjectRead(ctx); err != nil {
 		return nil, err
@@ -509,9 +512,25 @@ func (s *Postgres) OwedStarts(ctx context.Context, tx pgx.Tx, project string) ([
 	var owed []OwedStart
 	for rows.Next() {
 		var start OwedStart
+		var entry string
+		var restartPayload []byte
 		if err := rows.Scan(&start.Issue, &start.CreatedAt, &start.ID, &start.Role, &start.Phase,
-			&start.Generation, &start.LeaseToken, &start.Claim, &start.Stands, &start.OwedEffect); err != nil {
+			&start.Generation, &start.LeaseToken, &start.Claim, &start.Stands, &start.OwedEffect,
+			&start.Tree, &start.PlanTask, &entry, &restartPayload); err != nil {
 			return nil, fmt.Errorf("list the starts %s owes its workers: %w", project, err)
+		}
+		if entry != "" {
+			if n, err := strconv.ParseInt(entry, 10, 64); err == nil {
+				start.Entry = n
+			}
+		}
+		if restartPayload != nil {
+			payload, unreadable := DecodeOutboxPayload(OutboxRow{
+				ID: start.ID, Kind: OutboxKindSupervise, Issue: start.Issue, Payload: restartPayload,
+			})
+			if restart, ok := payload.(SuperviseRequest); unreadable == nil && ok {
+				start.RecoveryRestart = restart.RecoveryRestart
+			}
 		}
 		owed = append(owed, start)
 	}

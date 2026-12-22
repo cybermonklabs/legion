@@ -58,6 +58,8 @@ type Admission struct {
 	recoveryRootMissing func(issue, root string)
 	recoveryStops       record.RecoveryStops
 
+	refuseRecoveryRestart func(context.Context, pgx.Tx, record.OwedStart) (bool, error)
+
 	// mu guards pending, stamps, target, catchingUp, retroHeldReads, retroHeldPass, waitsLogged,
 	// waitsPass, unclassifiedLogged, the catch-up releases and the owed pass's state.
 	// Pollers and commit hooks can access these while an admission operation runs.
@@ -218,6 +220,12 @@ func (a *Admission) UseRecoveryRootMissing(log func(issue, root string)) {
 // UseRecoveryStops installs the workflow's stop predicates before admission runs.
 func (a *Admission) UseRecoveryStops(stops record.RecoveryStops) {
 	a.recoveryStops = stops
+}
+
+// UseRecoveryRestartRefusal installs the daemon's scoped refusal of a recovery start.
+// A handled refusal finishes the outbox row; admission still clears its original owed effect.
+func (a *Admission) UseRecoveryRestartRefusal(refuse func(context.Context, pgx.Tx, record.OwedStart) (bool, error)) {
+	a.refuseRecoveryRestart = refuse
 }
 
 // ReportCapabilities registers open, whose answer every tick controller notice carries as its
@@ -5522,6 +5530,9 @@ func (a *operation) convergeEntries(ctx context.Context, tx pgx.Tx) error {
 // issue stood in the line's first part with the old row's place and took a slot ahead of its
 // own root.
 //
+// Before dropping a recovery restart, ask the daemon to check the actual root and restart
+// identity. It can finish the row as a refusal instead of silently dropping it.
+//
 // It runs before the waiting line is judged, and so before the cap loop hands out any slot
 // (promoteHolds). That is what keeps the line and this repair from disagreeing: the line offers
 // a slot to any unslotted issue that owes a start and reads no claim at all (record.Waiting), so
@@ -5542,17 +5553,30 @@ func (a *Admission) finishFencedStarts(ctx context.Context, tx pgx.Tx, issues []
 			owed.Generation == issue.Generation && owed.Stands {
 			continue
 		}
-		// No live lease holds the row (record.Store.OwedStarts), so the token it carries is
-		// either none at all or the one a dead lane left on it, and the delete names that token:
-		// a lane that took the row between this pass's read and this write keeps it, and the
-		// next pass repairs what is left.
-		if err := a.store.FinishOutbox(ctx, tx, owed.ID, owed.LeaseToken); err != nil {
-			return finished, fmt.Errorf("finish the start %s owed a worker it can no longer reach: %w", owed.Issue, err)
+		handled := false
+		if owed.RecoveryRestart && a.refuseRecoveryRestart != nil {
+			var err error
+			handled, err = a.refuseRecoveryRestart(ctx, tx, owed)
+			if err != nil {
+				return finished, fmt.Errorf("refuse recovery restart %d for %s: %w", owed.ID, owed.Issue, err)
+			}
+		}
+		if !handled {
+			// No live lease holds the row (record.Store.OwedStarts), so the token it carries is
+			// either none at all or the one a dead lane left on it, and the delete names that token:
+			// a lane that took the row between this pass's read and this write keeps it, and the
+			// next pass repairs what is left.
+			if err := a.store.FinishOutbox(ctx, tx, owed.ID, owed.LeaseToken); err != nil {
+				return finished, fmt.Errorf("finish the start %s owed a worker it can no longer reach: %w", owed.Issue, err)
+			}
 		}
 		if err := a.engine.OwedStartFinished(ctx, tx, owed); err != nil {
 			return finished, err
 		}
 		finished = true
+		if handled {
+			continue
+		}
 		pg.OnCommit(ctx, func() {
 			a.log.Info("admission: finished a held start whose issue has moved past it", "issue", owed.Issue, "row", owed.ID,
 				"role", owed.Role, "phase", owed.Phase, "generation", owed.Generation)

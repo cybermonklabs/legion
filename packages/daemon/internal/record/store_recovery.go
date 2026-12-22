@@ -112,6 +112,16 @@ func (s *Postgres) SpendRecovery(ctx context.Context, tx pgx.Tx, token claim.Tok
 	return tag.RowsAffected() == 1, nil
 }
 
+func (s *Postgres) RefuseRecoveryRestart(ctx context.Context, tx pgx.Tx, token claim.Token, failedLaunch uint64, refusal string, at time.Time) (bool, error) {
+	tag, err := tx.Exec(ctx, `update recoveries set outcome = 'spent', refusal = $4, ended_at = $5
+		where claim = $1 and recovery = $2 and step = 1 and failed_launch = $3 and outcome in ('acting', 'ran')`,
+		string(token), string(RecoveryFailedWorker), failedLaunch, refusal, at)
+	if err != nil {
+		return false, fmt.Errorf("refuse recovery restart of %s at launch %d: %w", token, failedLaunch, err)
+	}
+	return tag.RowsAffected() == 1, nil
+}
+
 func (s *Postgres) ProviderOutageTold(ctx context.Context, tx pgx.Tx, project string, except claim.Token) (bool, error) {
 	if err := treelock.ProjectRead(ctx); err != nil {
 		return false, err

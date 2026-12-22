@@ -108,20 +108,21 @@ type outbox struct {
 	// connection while its transaction holds one is refused at that call
 	// (poolguard.ErrNestedAcquire). A transaction whose body calls a transaction-owning trees method
 	// opens on trees.Pool(), so that method joins it even in a rig whose tree store is separate.
-	pool                         *store.Pool
-	records                      record.Store
-	dispatch                     dispatch.Client
-	notices                      outboxNotices
-	catchUps                     *catchUpPacing
-	supervisor                   *supervisor
-	trees                        outboxTrees
-	tokens                       appauth.Tokens
-	handlers                     []intake.Handler
-	recoveries                   atomic.Pointer[api.Recoveries]
-	recoveryRootMissing          func(issue, root string)
-	recoveryStops                record.RecoveryStops
-	spendProviderRecovery        func(context.Context, pgx.Tx, record.Issue, supervise.Claim, string, time.Time) error
-	tellRefusedArchitectRecovery func(context.Context, pgx.Tx, record.Issue, claim.Token, record.RecoveryRef, string, time.Time) error
+	pool                             *store.Pool
+	records                          record.Store
+	dispatch                         dispatch.Client
+	notices                          outboxNotices
+	catchUps                         *catchUpPacing
+	supervisor                       *supervisor
+	trees                            outboxTrees
+	tokens                           appauth.Tokens
+	handlers                         []intake.Handler
+	recoveries                       atomic.Pointer[api.Recoveries]
+	recoveryRootMissing              func(issue, root string)
+	recoveryStops                    record.RecoveryStops
+	refuseLingeringRecoveryRestartIn func(context.Context, pgx.Tx, record.OwedStart) (bool, error)
+	spendProviderRecovery            func(context.Context, pgx.Tx, record.Issue, supervise.Claim, string, time.Time) error
+	tellRefusedArchitectRecovery     func(context.Context, pgx.Tx, record.Issue, claim.Token, record.RecoveryRef, string, time.Time) error
 	// Only a broker-enabled outbox may claim or send controller publications.
 	putProjectController func(context.Context, string, *string, int64) (dispatch.ProjectControllerRecord, error)
 	// controllerP0 is `controller_p0` (config.Config.ControllerP0): a controller publication sends
@@ -4174,6 +4175,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			// (leftWithUnstartedClaims, which says why): where it has left the workflow or its tree
 			// lingers, the start finishes without acting and the new claim stays queued, running
 			// nothing. A check start is fenced by its check instead, and a retro's start by its retro.
+			// A recovery restart rechecks before recording the start, without the generic linger drop.
 			if workflowStart(payload) && !payload.RecoveryRestart {
 				left, err := r.leftWithUnstartedClaims(ctx, issue.Key)
 				if err != nil {
@@ -4298,6 +4300,14 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			}
 			if why != "" {
 				return r.owedRowDropped(ctx, issue.Key, payload)
+			}
+			// Linger can begin after validation. Settle it before recording or launching the start.
+			handled, err := r.refuseLingeringRecoveryRestart(ctx, row, payload)
+			if err != nil {
+				return err
+			}
+			if handled {
+				return errRecoverySettled
 			}
 		}
 		if err := machine.StartedBy(ctx, row.ID, task); err != nil {

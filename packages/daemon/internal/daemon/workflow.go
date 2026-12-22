@@ -48,15 +48,16 @@ type workflowRuntime struct {
 	// lanes and callbacks open comes from it, and each of them marks a context of its own so a
 	// second connection asked for under a held one is refused at that call rather than waited for
 	// (poolguard.ErrNestedAcquire).
-	pool             *store.Pool
-	records          record.Store
-	engine           *workflow.Engine
-	admission        *admit.Admission
-	handlers         []intake.Handler
-	dispatch         dispatch.Client
-	recoveryRootOnce sync.Once
-	missingRoots     *intake.RecentKeys[string]
-	recoveryStops    record.RecoveryStops
+	pool                             *store.Pool
+	records                          record.Store
+	engine                           *workflow.Engine
+	admission                        *admit.Admission
+	handlers                         []intake.Handler
+	dispatch                         dispatch.Client
+	recoveryRootOnce                 sync.Once
+	missingRoots                     *intake.RecentKeys[string]
+	recoveryStops                    record.RecoveryStops
+	refuseLingeringRecoveryRestartIn func(context.Context, pgx.Tx, record.OwedStart) (bool, error)
 	// runner is the workflow core's runner (workflowcore.RunnerUnder, under coreLimits), which
 	// decides what a phase worker's completion advances and is told each delivery of a task it owed.
 	runner *corerun.Runner[coredaemon.WorkflowState, coredaemon.WorkflowEvent, coredaemon.WorkflowEffect]
@@ -737,6 +738,11 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, run s
 	// already seen (Engine.dispatchIssue), which is exactly the blocked-by-only edit the mirror
 	// exists for, and admission runs second in any case.
 	w.handlers, w.reviewAppLogin = handlers, reviewAppLogin
+	limits := supervise.Limits{LaunchFailures: cfg.LaunchFailureLimit, PromptFailures: cfg.PromptFailureLimit, PromptRetires: cfg.PromptRetireLimit}
+	w.refuseLingeringRecoveryRestartIn = func(ctx context.Context, tx pgx.Tx, start record.OwedStart) (bool, error) {
+		return w.refuseLingeringRestart(ctx, tx, start, limits)
+	}
+	w.admission.UseRecoveryRestartRefusal(w.refuseLingeringRecoveryRestartIn)
 	w.gatedSteps = cfg.Gates.Steps()
 	// The boot records itself, with the reset after an earlier release's boot and the run's boot
 	// event, before its first write of a record and before any fact (recordBoot). A step after it

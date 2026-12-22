@@ -1256,7 +1256,13 @@ var joinRoles = plan.RolesThatRunTogether()
 
 var owedStartsSQL = builtSQL(`select issue, created_at, id, coalesce(payload->>'role', ''),
 		coalesce(payload->>'phase', ''), coalesce((payload->>'generation')::bigint, 0), lease_token,
-		` + queuedStartClaimSQL("outbox") + `, ` + queuedStartStandsSQL("outbox") + `, coalesce((payload->>'owedEffect')::bigint, 0)
+		` + queuedStartClaimSQL("outbox") + `, ` + queuedStartStandsSQL("outbox") + `, coalesce((payload->>'owedEffect')::bigint, 0),
+		case when jsonb_typeof(payload->'tree') = 'string' then payload->>'tree' else '' end,
+		case when jsonb_typeof(payload->'planTask') = 'string' then payload->>'planTask' else '' end,
+		case when jsonb_typeof(payload->'entry') = 'number' then payload->>'entry' else '' end,
+		case when payload->'recoveryRestart' = 'true'::jsonb then
+			case when ` + string(outboxReadable) + ` then payload end
+		end
 	from outbox where kind = '` + string(OutboxKindSupervise) + `' and project = $1
 		and payload->>'op' = 'start' and payload->>'needsSlot' = 'true'
 		and (lease_until is null or lease_until <= now())

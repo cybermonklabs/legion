@@ -206,10 +206,21 @@ func (r *outbox) workflowStartStale(ctx context.Context, row record.OutboxRow, p
 	}
 	if payload.RecoveryRestart {
 		why, err := r.recoveryRestartBlocked(ctx, issue.Key)
-		if err != nil || why == "" {
+		if err != nil {
 			return "", err
 		}
-		return r.owedDropped(ctx, issue.Key, payload, why)
+		if why != "" {
+			return r.owedDropped(ctx, issue.Key, payload, why)
+		}
+		// A lingering root alone calls for a recovery refusal, not a stale-start drop.
+		handled, err := r.refuseLingeringRecoveryRestart(ctx, row, payload)
+		if err != nil {
+			return "", err
+		}
+		if handled {
+			return "", errRecoverySettled
+		}
+		return "", nil
 	}
 	// A tree that lingers has left the workflow, and linger holds each member where it stood: a
 	// start that reaches its claim after the close (queued before it and backing off) finishes
