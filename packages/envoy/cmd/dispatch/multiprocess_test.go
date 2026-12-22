@@ -2936,7 +2936,9 @@ func (f *githubFake) URL() string { return f.server.URL }
 // The delivery reconcile reads GitHub from whichever process takes its lease. Its first pass is
 // jittered over its first five minutes, so without a knob it lands inside this row's window
 // only now and then; DISPATCH_TEST_RECONCILE_AT_START runs it as each process starts, so every
-// run of this row meets it, and neither process may log a delivery error for it.
+// run of this row meets it, and neither process may log a delivery error for it. Each intake's
+// try to take its durable ends at the test's own give-up (takeTriesEndAtTheGiveUp), since this row
+// reads how the intakes bind and stand by, not that try's own bounds.
 //
 // Every failure prints both processes' whole output (pair.buffers), so the state that failed is
 // in the job that failed.
@@ -2949,6 +2951,7 @@ func TestOneProcessBindsEachDeliveryDurableAndTheOtherStandsBy(t *testing.T) {
 	fake.Release()
 	env := githubAppEnv(t, fake.URL())
 	env["DISPATCH_TEST_RECONCILE_AT_START"] = "1"
+	takeTriesEndAtTheGiveUp(t, env)
 	pair.start(t, env)
 
 	conn := testnats.Connect(t, pair.nats)
@@ -3019,9 +3022,9 @@ func TestOneProcessBindsEachDeliveryDurableAndTheOtherStandsBy(t *testing.T) {
 // A process starts its delivery intakes before it joins the registry of live server processes, so
 // a process that waits for admission (processes.Register: a live peer refuses its signing keys)
 // can already deliver from both durables. A deploy that stops it in that wait stops its intakes
-// too: each hold is released, not left to lapse with the stopped process's deliver subject as its
-// token, and the process standing by takes each durable over within one bind interval. The peer
-// that refuses it has no GitHub App, so its intakes take nothing.
+// too: each hold is deleted rather than left to expire. The standby then takes over both durables.
+// The peer that refuses admission has no GitHub App, so its intakes take nothing.
+// The delivery package tests the standby's first poll separately, using a clock it controls.
 func TestAProcessStoppedWhileWaitingForAdmissionReleasesItsDurables(t *testing.T) {
 	t.Parallel()
 	// Three Dispatch processes at once: the peer, the process waiting for admission and the standby.
@@ -3038,7 +3041,7 @@ func TestAProcessStoppedWhileWaitingForAdmissionReleasesItsDurables(t *testing.T
 	// stand-by wait below. A `go build` of envoy-dispatch took 14 s on an idle two-core host and
 	// over 30 s on a loaded one, so the three starts share one binary built here, before the refusal,
 	// and the standby's own boot is all that budget spends.
-	binary := cmdtest.Build(t, "envoy-dispatch")
+	binary := cmdtest.Build(t, "envoy-dispatch", serverTag)
 	peer := startDispatchProcessWith(t, pair.databaseURL(t), dispatchOptions{NATSURL: pair.nats, SkipProvision: true, SigningKey: multiprocessSigningKey, Binary: binary})
 	peer.waitHealthy(t)
 
@@ -3052,6 +3055,17 @@ func TestAProcessStoppedWhileWaitingForAdmissionReleasesItsDurables(t *testing.T
 		standby.waitForLog(t, 10*time.Second, `msg="dispatch delivery: NATS consumer held by another process; standing by"`, "name="+durable)
 	}
 
+	// Keep the standby from replacing the old rows before we can read them. Expiry alone
+	// leaves a row in PostgreSQL, so even a late read can distinguish expiry from release.
+	standby.signal(t, syscall.SIGSTOP)
+	resumed := false
+	defer func() {
+		if !resumed {
+			_ = standby.Cmd.Process.Signal(syscall.SIGCONT)
+		}
+	}()
+	waitFrozen(t, standby, 10*time.Second)
+
 	conn := testnats.Connect(t, pair.nats)
 	js, err := conn.JetStream()
 	if err != nil {
@@ -3059,11 +3073,11 @@ func TestAProcessStoppedWhileWaitingForAdmissionReleasesItsDurables(t *testing.T
 	}
 	subjects := map[string]string{}
 	for _, durable := range deliveryDurables {
-		info, err := js.ConsumerInfo(bus.Stream, durable)
-		if err != nil {
-			t.Fatalf("read %s: %v", durable, err)
+		binding := readDurableBinding(t, pair, js, durable)
+		if !binding.bound() {
+			t.Fatalf("%s does not have a live hold and binding before the stop: %s", durable, binding)
 		}
-		subjects[durable] = info.Config.DeliverSubject
+		subjects[durable] = binding.subject
 	}
 	if waiting.logged(`msg="dispatch: listening"`) {
 		t.Fatalf("the process refused admission serves; the row needs it still waiting:\n%s", waiting.Output.String())
@@ -3084,18 +3098,18 @@ func TestAProcessStoppedWhileWaitingForAdmissionReleasesItsDurables(t *testing.T
 		t.Fatalf("a process stopped while waiting for admission exited %d, want 0:\n%s", code, waiting.Output.String())
 	}
 	for _, durable := range deliveryDurables {
-		var left int
-		if err := pair.database.Pool.QueryRow(context.Background(),
-			`select count(*) from duty_holds where name = $1 and token = $2`, "delivery-intake-"+durable, subjects[durable]).Scan(&left); err != nil {
-			t.Fatalf("read the hold of %s: %v", durable, err)
-		}
-		if left != 0 {
-			t.Errorf("the stopped process left its hold of %s in place, naming its deliver subject %s", durable, subjects[durable])
+		if hold := readDurableHold(t, pair.database, durable); hold.found {
+			t.Fatalf("the stopped process left its hold of %s in place: %s", durable, hold)
 		}
 	}
-	// One bind interval (delivery.durableBindInterval, 2 s) and a margin, not the hold's 15 s TTL.
+	standby.signal(t, syscall.SIGCONT)
+	resumed = true
 	for _, durable := range deliveryDurables {
-		standby.waitForLog(t, 4*time.Second-time.Since(stopped), `msg="dispatch delivery: NATS consumer bound"`, "name="+durable)
+		standby.awaitLog(t, `msg="dispatch delivery: NATS consumer bound"`, "name="+durable)
+		if binding := readDurableBinding(t, pair, js, durable); !binding.bound() || binding.subject == subjects[durable] {
+			t.Errorf("the standby logged a bind for %s, but NATS and PostgreSQL report %s; want a live binding on a fresh subject, not %s",
+				durable, binding, subjects[durable])
+		}
 	}
 	t.Logf("the standby bound both durables %v after the stop", time.Since(stopped))
 }
@@ -3595,7 +3609,8 @@ func waitForTakeOver(t *testing.T, pair *dispatchPair, js natsgo.JetStreamContex
 // one WARN ("process event", naming the envelope's subject) and acknowledges the message
 // (delivery.Intake.deliver): the 404 is redelivered to nobody, neither process logs a delivery
 // error for the durable, which this row requires, as the one-binder row does, and the row counts
-// those WARN lines across the two processes (intakeHandlings).
+// those WARN lines across the two processes (intakeHandlings). Each intake's try to take its
+// durable ends at the test's own give-up (takeTriesEndAtTheGiveUp), as in the one-binder row.
 //
 // It counts no GET of the fake. The delivery reconcile runs its pass as each process starts
 // (DISPATCH_TEST_RECONCILE_AT_START), long before this row's envelope is published. That pass
@@ -3628,6 +3643,7 @@ func TestAProcessBackFromANATSCutKeepsDeliveryEventsAndDeliversThemOnce(t *testi
 	fake.Release()
 	env := githubAppEnv(t, fake.URL())
 	env["DISPATCH_TEST_RECONCILE_AT_START"] = "1"
+	takeTriesEndAtTheGiveUp(t, env)
 	pair.start(t, env)
 
 	conn := testnats.Connect(t, pair.nats)
@@ -3736,6 +3752,17 @@ func TestAProcessBackFromANATSCutKeepsDeliveryEventsAndDeliversThemOnce(t *testi
 		}
 	}
 	pair.requireRunning(t)
+}
+
+// takeTriesEndAtTheGiveUp has the processes started with env end each try of their intakes to take
+// their durables, the read and take of the hold and the step before a take-over, at the test's own
+// give-up (DISPATCH_TEST_INTAKE_TAKE_DEADLINE) rather than 5 s and 3 s after the try's start. A row
+// that requires no delivery error of either process reads how the intakes bind and stand by, not
+// those bounds: a machine or a database that stalls a process's statements for longer ends such a
+// try there, and the product rightly logs the try it ended at ERROR and tries again later.
+func takeTriesEndAtTheGiveUp(t *testing.T, env map[string]string) {
+	t.Helper()
+	env["DISPATCH_TEST_INTAKE_TAKE_DEADLINE"] = clock.DeadlineAt(testwait.GiveUpAt(t)).String()
 }
 
 // deliveryHoldSurvivesACutFor is how long a holder cut off from NATS is watched still holding its
@@ -4443,7 +4470,7 @@ const (
 // by a table lock this test takes, or by the GitHub listing the fake holds - which is the only way
 // two processes' passes are made to overlap on purpose rather than by luck.
 //
-// Five of the sixteen leases are observable here inside a window a test can wait out, and they
+// Five of the fifteen leases are observable here inside a window a test can wait out, and they
 // keep different rules once the hold lets go. webhook-redelivery, block-index and
 // search-term-stats are timer loops whose first pass is immediate, and what this row holds them
 // to is per period: at least one pass across the two processes, and no period served twice.
@@ -4455,7 +4482,7 @@ const (
 // pglisten.Hub wake after its first LISTEN: the process that found the lease held retries (every
 // two seconds, its MinGap) until it runs a pass of its own, because the other's pass may have
 // read before whatever woke it, so after the release each process runs at least one pass and no
-// count is held to one. The other eleven are not observable, and this row says so rather than
+// count is held to one. The other ten are not observable, and this row says so rather than
 // pretending: refs-forms-result is a timer loop whose passes, on a database owing nothing, are
 // a read of each of its four live queues and a count of each, and one pass of its bootstrap queue,
 // which it then stops reading, so whether the two processes' passes meet is luck;
@@ -4481,12 +4508,10 @@ const (
 // stored texts, walks each by keyset over its primary key, storing the tree of each row written
 // before the pass began with a rest after each batch, and records its version done,
 // which a later pass reads, running only a retention that finds nothing, so on this row's few
-// stored texts the passes take milliseconds and whether two of them meet is luck; hnsw-freeze's
+// stored texts the passes take milliseconds and whether two of them meet is luck; and hnsw-freeze's
 // first pass is at each process's start, and on a database whose HNSW tables are below the freeze
 // threshold it reads the catalog and runs no vacuum
-// (TestHNSWFreezeRunsOneVacuumAcrossTwoServerProcesses holds its lease); and parent-status-fix is
-// taken only at a boot with DISPATCH_PARENT_STATUS_RULE on, which this row does not set
-// (api.TestTheFixRunsOnceUnderItsLeaseBesideASecondProcess holds what its lease is for).
+// (TestHNSWFreezeRunsOneVacuumAcrossTwoServerProcesses holds its lease).
 func TestALeasedLoopsPassesNeverOverlapAcrossBothProcesses(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 2)
@@ -4595,7 +4620,6 @@ func TestALeasedLoopsPassesNeverOverlapAcrossBothProcesses(t *testing.T) {
 		{"server-processes", "its pass is one delete on server_processes, which every process's heartbeat writes, so holding it would hold the heartbeats too"},
 		{"text-tree-fill", "its first pass is at each process's start; it counts the source kinds that hold stored texts, walks each by keyset over its primary key with a rest after each batch, and records its version done, which a later pass reads, running only a retention that finds nothing, so on this row's few stored texts whether two passes meet is luck"},
 		{"hnsw-freeze", "its first pass is at each process's start, and on a database whose HNSW tables are below the freeze threshold it reads the catalog and runs no vacuum; TestHNSWFreezeRunsOneVacuumAcrossTwoServerProcesses holds its lease"},
-		{"parent-status-fix", "it is taken only at a boot with DISPATCH_PARENT_STATUS_RULE on, which this row does not set; api.TestTheFixRunsOnceUnderItsLeaseBesideASecondProcess holds its lease"},
 	} {
 		if ran := countLease(pair.a, leaseRan, unobserved.lease) + countLease(pair.b, leaseRan, unobserved.lease); ran > 0 {
 			t.Logf("%s ran %d times in the window, which this row does not hold to a count: %s",
@@ -5204,7 +5228,7 @@ func TestAStagedKeyRotationAcrossThreeAppliesKeepsPeopleSignedIn(t *testing.T) {
 	pair := newPair(t)
 	// Every process of the walk runs the same unstamped build, and only its DISPATCH_SIGNING_KEY
 	// differs, so the binary is built once rather than once per start.
-	binary := cmdtest.Build(t, "envoy-dispatch")
+	binary := cmdtest.Build(t, "envoy-dispatch", serverTag)
 	start := func(setting string) *dispatchProcess {
 		t.Helper()
 		process := startDispatchProcessWith(t, pair.databaseURL(t), dispatchOptions{
@@ -5327,8 +5351,8 @@ func TestTwoProcessesAnnounceTheirBuildOnce(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 2)
 	pair := newPair(t)
-	c1 := cmdtest.BuildStamped(t, "envoy-dispatch-c1", fleetBuildC1)
-	c2 := cmdtest.BuildStamped(t, "envoy-dispatch-c2", fleetBuildC2)
+	c1 := cmdtest.BuildStamped(t, "envoy-dispatch-c1", fleetBuildC1, serverTag)
+	c2 := cmdtest.BuildStamped(t, "envoy-dispatch-c2", fleetBuildC2, serverTag)
 	start := func(binary string) *dispatchProcess {
 		t.Helper()
 		process := startDispatchProcessWith(t, pair.databaseURL(t), dispatchOptions{
@@ -8425,7 +8449,7 @@ func TestAWebhookRedeliveryWhoseProcessDiedAfterItsClaimIsRequestedAgain(t *test
 	env["DISPATCH_APP_PEM_B64"] = base64.StdEncoding.EncodeToString([]byte(pemText))
 	env["NATS_URLS"] = natsURL
 	env["DATABASE_URL"] = databaseURLOf(t, storetest.Open(t))
-	binary := cmdtest.Build(t, "envoy-dispatch")
+	binary := cmdtest.Build(t, "envoy-dispatch", serverTag)
 
 	first := startRedeliverWebhooks(t, binary, env)
 	select {

@@ -90,7 +90,10 @@ go_test(
     deadline = 900,  # keep
     embed = [":store"],
     services = ["postgres"],
+    # The test and its Postgres server used nearly four CPUs at their busiest.
     tags = [
+        "cpu:4",
+        "resources:memory:1000",
         "x86_64",
     ],  # keep
     deps = [

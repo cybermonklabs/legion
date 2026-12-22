@@ -21,6 +21,7 @@ go_test(
     srcs = [
         "classify_imports_test.go",
         "credential_argument_test.go",
+        "intake_sql_test.go",
         "joined_run_readers_test.go",
         "test_executables_test.go",
         "transaction_boundary_test.go",

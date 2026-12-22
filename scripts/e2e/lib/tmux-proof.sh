@@ -212,14 +212,18 @@ agent_descendant() {
 # last read whose every change it delivered, so an unchanged list costs no request of the rate
 # limit; it keeps those of the run's own project (head branch legion/<project>-…); and for each
 # change GitHub shows it reads that pull request whole and posts a `pull_request` delivery to the
-# run's own listener, signed with the run's own webhook secret: `opened` for one it has not seen,
-# `synchronize` for a new head, with `before` the head it last saw, `closed` once GitHub shows it
-# closed, merged or not, and `reopened`. A delivery's `pull_request` and `repository` are GitHub's
-# objects as its API answered them, and its sender is GitHub's `merged_by` of a merged pull request
-# and its `user` otherwise.
+# run's own listener, signed with the run's own webhook secret: `opened` for one it first sees open,
+# `reopened` for one open again, `synchronize` for an open one's new head, with `before` the head of
+# the last change it sent and `after` the new head, and `closed` for one it first sees closed and
+# for any change of a closed one, merged or not, since GitHub moves a closed pull request's head
+# only through a reopen. A delivery's `pull_request` and `repository` are GitHub's objects as its
+# API answered them, and its sender is GitHub's `merged_by` of a merged pull request and its `user`
+# otherwise.
 # Each delivery is a line of $evidence/github-deliveries.log with the listener's answer; a read that
-# fails is a line of $evidence/github-relay-errors.log. A pull request's state is its state, head and
-# whether it merged, and each change is judged against the last state the relay sent the listener,
+# fails is a line of $evidence/github-relay-errors.log. The relay tracks whether each pull request
+# is open or closed, its head and whether it merged, as its whole read of the pull request answers
+# them: the list only says which to read, so one read is what a change is judged on, sent and
+# recorded as. Each change is judged against the last of those the relay sent the listener,
 # answered 2xx or not: a merge after an unmerged close is a `closed` of its own, and a reopen after
 # a close the listener took but did not answer 2xx is a `reopened`. A change whose read fails is
 # posted at a later poll that still shows it; one the listener does not answer 2xx is sent again
@@ -250,7 +254,7 @@ relay_post() {
   [[ $status == 2[0-9][0-9] ]]
 }
 github_relay() {
-  local dir=$work/github-relay etag='' answer listed delivered number state head merged key seen posted prev action before id
+  local dir=$work/github-relay etag='' answer listed delivered number state head merged key listed_key seen posted prev action before id
   set +e
   trap - ERR
   mkdir -p "$dir"
@@ -269,16 +273,30 @@ github_relay() {
       }
       # seen.tsv holds each pull request's last change the listener answered 2xx, and pending.tsv
       # the change sent after it that the listener did not, with its delivery id, action and
-      # `before`: a change is judged against the last one sent, answered or not.
+      # `before`: a change is judged against the last one sent, answered or not. A single read that
+      # answers other than the list row leaves the poll undelivered, so the next poll reads the list
+      # whole again rather than take the list's ETag for a change it showed and nothing sent.
       while IFS=$'\t' read -r number state head merged; do
         key="$number"$'\t'"$state"$'\t'"$head"$'\t'"$merged"
         seen=$(awk -F '\t' -v n="$number" '$1 == n' "$dir/seen.tsv")
         posted=$(awk -F '\t' -v n="$number" '$1 == n' "$dir/pending.tsv")
         [ -n "$posted" ] || [ "$seen" != "$key" ] || continue
+        listed_key=$key
         timeout 60 gh api "repos/$repo/pulls/$number" >"$dir/pull.json" 2>>"$evidence/github-relay-errors.log" || {
           delivered=
           continue
         }
+        # The fields are checked before the split: read merges empty tab-separated fields, so an
+        # empty state or head would shift the rest into its place.
+        IFS=$'\t' read -r state head merged < <(jq -r 'select((.state | type) == "string" and .state != "" and (.head.sha | type) == "string" and .head.sha != "")
+          | [.state, .head.sha, (.merged_at != null)] | @tsv' "$dir/pull.json")
+        [ -n "$state" ] && [ -n "$head" ] || {
+          delivered=
+          continue
+        }
+        key="$number"$'\t'"$state"$'\t'"$head"$'\t'"$merged"
+        [ "$key" = "$listed_key" ] || delivered=
+        [ -n "$posted" ] || [ "$seen" != "$key" ] || continue
         if [ -n "$posted" ] && [ "$(cut -f1-4 <<<"$posted")" = "$key" ]; then
           id=$(cut -f5 <<<"$posted") action=$(cut -f6 <<<"$posted") before=$(cut -f7 <<<"$posted")
         else
@@ -286,11 +304,10 @@ github_relay() {
           if [ -z "$prev" ]; then
             action=opened
             [ "$state" = open ] || action=closed
-          elif [ "$(cut -f2 <<<"$prev")" != "$state" ]; then
+          elif [ "$state" = closed ]; then
             action=closed
-            [ "$state" = open ] && action=reopened
-          elif [ "$state" = closed ] && [ "$(cut -f4 <<<"$prev")" != "$merged" ]; then
-            action=closed
+          elif [ "$(cut -f2 <<<"$prev")" != open ]; then
+            action=reopened
           else
             action=synchronize
           fi
@@ -400,10 +417,11 @@ keep() {
   mkdir -p "$evidence/checks/$1"
   tee "$evidence/checks/$1/$2"
 }
-# fact NAME [VALUE] keeps VALUE as a fact a later check reads, or prints the one kept.
+# fact NAME [VALUE] keeps VALUE as a fact a later check reads, or prints the one kept, and nothing
+# for one no check kept.
 fact() {
   mkdir -p "$work/facts"
-  if [ $# -ge 2 ]; then printf '%s\n' "$2" >"$work/facts/$1"; else cat "$work/facts/$1" 2>/dev/null; fi
+  if [ $# -ge 2 ]; then printf '%s\n' "$2" >"$work/facts/$1"; elif [ -f "$work/facts/$1" ]; then cat "$work/facts/$1"; fi
 }
 # runs_of STEPS TASK ROLE [KIND] prints the runs of TASK's steps of ROLE (and KIND, `step` unless
 # given) in Dispatch's steps answer STEPS, oldest first.
@@ -450,8 +468,10 @@ pull() {
 
 # ---- the scenario's checks -----------------------------------------------------------------------
 # jq_time defines t, a timestamp's seconds, for an RFC 3339 time in UTC with or without a fraction,
-# as Dispatch and GitHub write them.
-jq_time='def t: capture("^(?<s>[0-9T:-]+)(?<f>\\.[0-9]+)?Z$") | ((.s + "Z") | fromdateiso8601) + ((.f // "0") | tonumber);'
+# as Dispatch and GitHub write them. A string its pattern does not match, such as an offset other
+# than Z, stops jq with an error when a check compares it, so a window bounded by such a time fails
+# its check rather than pass.
+jq_time='def t: (capture("^(?<s>[0-9T:-]+)(?<f>\\.[0-9]+)?Z$") // error("not a time this proof reads: \(.)")) | ((.s + "Z") | fromdateiso8601) + ((.f // "0") | tonumber);'
 
 # scenario NAME [NEED…] -- FUNCTION runs one scenario check: FUNCTION in a subshell of its own under
 # `set -e`, so its fail ends it alone, and prints `ok NAME` or the fail's line. A check one of whose
@@ -649,11 +669,15 @@ proof_rig() {
     head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n' >"$work/postgres-password")
   chmod 0600 "$work"/*token "$work"/*-header "$work/postgres-password"
   # Every binary of the deployment is the release's. A caller's GOWORK names another tree's
-  # workspace, so each go command of the release's tree finds that tree's own.
+  # workspace, so each go command of the release's tree finds that tree's own. Dispatch is built
+  # with the testhooks tag, the tag of the Bazel server builds that tests start (_SERVER_TAG in
+  # packages/envoy/cmd/dispatch/BUILD.bazel, which dispatch_test_plain and the stamped dispatch_test_*
+  # targets build with); in a release where no file's build constraint names the tag, it changes no
+  # file Go compiles.
   (cd "$release/packages/daemon" && env -u GOWORK go build -o "$work/legion" ./cmd/legion) >>"$evidence/logs/build.log" 2>&1 ||
     fail "the release's legion did not build; see $evidence/logs/build.log"
   (cd "$release/packages/envoy" && env -u GOWORK go build -o "$work/envoy-listener" ./cmd/listener &&
-    env -u GOWORK go build -o "$work/envoy-dispatch" ./cmd/dispatch &&
+    env -u GOWORK go build -tags testhooks -o "$work/envoy-dispatch" ./cmd/dispatch &&
     env -u GOWORK go build -o "$work/fixturebuckets" ./internal/testnats/cmd/fixturebuckets) >>"$evidence/logs/build.log" 2>&1 ||
     fail "the release's listener, Dispatch or fixturebuckets did not build; see $evidence/logs/build.log"
   built=$(bash "$root/scripts/e2e/lib/built-from.sh" "$release" "$work/legion" "$work/envoy-listener" "$work/envoy-dispatch") ||

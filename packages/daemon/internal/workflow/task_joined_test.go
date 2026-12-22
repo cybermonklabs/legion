@@ -135,7 +135,8 @@ func TestTheEndOfAJoinStartsTheStepThatWaits(t *testing.T) {
 // Where the agent of the step whose join ends runs a step of another task, the step waits for its
 // agent instead: task m runs its step of agent k, and d's step, of agent k too, waits for its join.
 // The end of d's join writes its conflicts and moves its wait to its agent: no start of d's step is
-// counted or queued.
+// counted or queued. Task z, needing d and m and not started, is the plan's one task that no task
+// needs, as intake requires (record.HoldPlanSinks).
 func TestTheEndOfAJoinWhoseAgentIsBusyWaitsForTheAgent(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -145,7 +146,8 @@ func TestTheEndOfAJoinWhoseAgentIsBusyWaitsForTheAgent(t *testing.T) {
 	seedKeyed(t, pool, root.Key, root.Generation,
 		keyedTask{id: "c", steps: []string{"reviewer"}, state: record.TaskDone, place: stepPlace(1)},
 		keyedTask{id: "d", steps: []string{"tester:k"}, needs: []string{"c"}, state: record.TaskRunning, place: stepPlace(1)},
-		keyedTask{id: "m", steps: []string{"implementer:k"}, state: record.TaskRunning, place: stepPlace(1)})
+		keyedTask{id: "m", steps: []string{"implementer:k"}, state: record.TaskRunning, place: stepPlace(1)},
+		keyedTask{id: "z", steps: []string{"reviewer"}, needs: []string{"d", "m"}, state: record.TaskWaiting})
 	seedTaskBranch(t, pool, root.Key, "d", "legion/"+root.Key+".d")
 	joinWaits(t, pool, root.Key, root.Generation, "d")
 

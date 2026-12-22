@@ -54,7 +54,7 @@ func TestMain(m *testing.M) {
 	if deadline, ok := testwait.BinaryDeadline(); ok {
 		programbound.SetDeadline(deadline)
 	}
-	os.Exit(m.Run())
+	os.Exit(testwait.Run(m))
 }
 
 // Every test of this package calls t.Parallel() as its first statement or says why not

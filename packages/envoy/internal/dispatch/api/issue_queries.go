@@ -2244,7 +2244,8 @@ type issueDetail struct {
 	// (issuePullRequestStatement). omitzero leaves a nil pointer out. The OpenAPI emitter marks
 	// the field optional, so a value typed before the field still type-checks.
 	// It comes before the lists below, so a reader that keeps only the start of a long read still
-	// has it.
+	// has it: merge-bot-check's verdict-time stops reading at artifacts
+	// (TestIssueDetailWritesThePullRequestBeforeTheArtifacts).
 	PullRequest *issuePullRequest `json:"pull_request,omitzero"`
 	// ApprovalGate lists this issue's document approvals in the order its project gates them.
 	ApprovalGate []model.ApprovalGateLine `json:"approval_gate,omitempty"`
@@ -2985,8 +2986,9 @@ func issueChildrenStatementAt(ctx context.Context) string {
 // the filter of the walk's first issues, $1's direct children, whose key, status and updated_at it
 // reads unqualified; step is the from list of the walk's recursive term, which joins each walked
 // issue, aliased s, to its own children, aliased i; answers is the from list of the direct
-// children the statement answers, aliased i, each joined to its rollup, aliased r; and answered is
-// the statement's where clause with a space after it ("" for none).
+// children the statement answers, aliased i, each joined to its rollup, aliased r; answered is
+// the statement's where clause with a space after it ("" for none). The blocker lookup reads
+// issues, which is shadowed at a cut. The lateral fences each lookup.
 func issueChildrenSelect(children, step, answers, answered string) string {
 	return `
 		with recursive subtree as (
@@ -3005,12 +3007,19 @@ func issueChildrenSelect(children, step, answers, answered string) string {
 		)
 		select i.key, i.title, i.status, r.done, r.total, r.active_at,
 		       ` + issueRowLinksColumn + `,
-		       blockers.keys,
+		       blockers.keys, blockers.details,
 		       ` + issueClaimColumns + `
 		from ` + answers + `
 		left join lateral (
-			select array_agg(l.target_key order by l.target_key) as keys
-			from issue_links l where l.issue_key = i.key and l.kind = 'blocked_by'
+			select array_agg(l.target_key order by l.target_key) as keys,
+			       coalesce(json_agg(json_build_object('key', b.key, 'title', b.title, 'status', b.status)
+			                         order by b.key) filter (where b.key is not null), '[]') as details
+			from issue_links l
+			left join lateral (
+				select b.key, b.title, b.status from issues b
+				where b.key = l.target_key offset 0
+			) b on true
+			where l.issue_key = i.key and l.kind = 'blocked_by'
 		) blockers on true
 		` + answered + `order by i.key
 	`
@@ -3018,21 +3027,24 @@ func issueChildrenSelect(children, step, answers, answered string) string {
 
 // scanIssueChildren reads the rows issueChildrenStatement and issueChildrenStatementAtCut return.
 // An issue with no child keeps a non-nil empty list, which the response carries as []. A child
-// waiting on nothing scans a null array, so its Needs stays nil and the answer leaves it out, as
-// it does a claim nobody holds.
+// waiting on nothing scans a null array for Needs and [] for Blockers. The answer leaves Needs
+// out, as it does a claim nobody holds.
 func scanIssueChildren(rows pgx.Rows) ([]model.IssueChild, error) {
 	children := []model.IssueChild{}
 	for rows.Next() {
 		var child model.IssueChild
-		var links []byte
+		var links, blockers []byte
 		var claim claimScan
 		targets := []any{&child.Key, &child.Title, &child.Status,
-			&child.SubtreeDone, &child.SubtreeTotal, &child.ActiveAt, &links, &child.Needs}
+			&child.SubtreeDone, &child.SubtreeTotal, &child.ActiveAt, &links, &child.Needs, &blockers}
 		if err := rows.Scan(append(targets, claim.targets()...)...); err != nil {
 			return nil, err
 		}
 		if err := json.Unmarshal(links, &child.ExternalLinks); err != nil {
 			return nil, err
+		}
+		if err := json.Unmarshal(blockers, &child.Blockers); err != nil {
+			return nil, fmt.Errorf("decode issue %s blockers: %w", child.Key, err)
 		}
 		claimed, err := claim.resolve(child.Key)
 		if err != nil {

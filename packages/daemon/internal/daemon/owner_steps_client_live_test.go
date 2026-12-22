@@ -63,6 +63,10 @@ import (
 // tester, so a failed tester's returnTo has an earlier step to name.
 var clientPlan = []string{"implementer", "tester"}
 
+// ownerStepsClientLive is one run: the rig over its issues, the person's CLI over the same rig
+// (reads), the checkout the client runs from and the bun that runs it, the tree and contract of
+// the release before, which older-client-tree builds, and the home, the git and jj runner and, by
+// issue, the working copy of the clones each completion reports from.
 type ownerStepsClientLive struct {
 	*ownerStepsRig
 	reads       *stepRecordsLive

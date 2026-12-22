@@ -202,7 +202,8 @@ At a former address, at any port:
 
 - `/auth/start` and `/auth/callback` answer `404`.
 
-- Every write that carries a session cookie or an Identity-Aware Proxy assertion, and no `Authorization` header, answers `403` "invalid request origin", whatever its `Origin`.
+- Every write that carries a session cookie or an Identity-Aware Proxy assertion, and no `Authorization` header, other than a browser's CSP report (`POST /api/csp-reports`), answers `403` "invalid request origin", whatever its `Origin`.
+  So does such a `POST` to `/api/v2/rum/forward`, `/auth/github/start` or `/auth/github/complete` that carries an `Authorization` header, since those routes read only a person's identity.
 
 - A document socket (`GET /ws/doc/<id>`) opened with a session cookie or an Identity-Aware Proxy assertion answers the same `403`, because it carries edits as the person.
 
@@ -638,19 +639,24 @@ counts.
 It serves counters and gauges in the Prometheus text format.
 `envoy_dispatch_outbox_publish_failures_total` counts each destination of an event publish that
 was not reached, labelled `reason`. `denied` is a publish NATS refused under the server's own
-grant, `refused` one NATS refuses however often it is retried, `unanswered` a forward NATS took
-whose stored copy the stream did not acknowledge - which is the whole of a forward's answer, for
-every holder alike - and `failed` any other failure. A denied publish
-also logs `dispatch outbox: publish event` at ERROR, naming the subject.
+grant, `refused` one NATS refuses however often it is retried, `holder` a copy the outbox holds
+for a mention whose send did not settle, unsent because of the state of its role's holder,
+`unanswered` a forward NATS took whose stored copy the stream did not acknowledge - which is the
+whole of a forward's answer, for every holder alike - and `failed` any other failure. A denied
+publish also logs at ERROR, naming the subject: `dispatch outbox: publish event` for an event,
+`dispatch outbox: publish fallback copy` for a mention's fallback copy, and
+`dispatch outbox: publish expired copy` for an expired copy.
 
 `envoy_dispatch_outbox_role_forwards_held_total` counts a role-routed event the outbox held
 rather than sent, labelled `holder_state` with the state its holder was in: `unresponsive` for a
 holder that stopped answering, `undated` for one nothing dates, `unresolved` for a claim or
-session read that did not answer. A hold is a wait and not a failure - nothing was sent, the
-holder keeps its claim, and the event is retried until the session answers - so it is counted
+session read that did not answer. An event's hold is a wait and not a failure - nothing was sent,
+the holder keeps its claim, and the event is retried until the session answers - so it is counted
 here rather than with the failures above, and its event's back-off is logged at INFO
-(`dispatch outbox: event waits for its role's holder`). An event that reaches the dead-letter
-threshold logs at ERROR however it was held.
+(`dispatch outbox: event waits for its role's holder`). An expired copy held in these states is
+counted here too, and logged at INFO (`dispatch outbox: an expired copy waits for its role's
+holder`); a mention's fallback copy held in them counts with the failures above, as `holder`. An
+event that reaches the dead-letter threshold logs at ERROR however it was held.
 
 A copy of a comment's mention waits until every earlier event of its issue that its recipient may
 take first has been published, so the recipient takes them in order. The recipient is the
@@ -1063,9 +1069,10 @@ it for each project that has none, and makes it the column's default, which the 
 project created after it takes, whichever release creates the project. It appends one
 `project.updated` to every project, with the project row as every `project.updated` carries it,
 whether or not the project has a Legion setting (`legion_settings`), as Dispatch's system actor
-`delivery-rank-cutover`, and the outbox publishes each under the summary `delivery rank: one board
-order across projects`. It reads the projects under the table lock its default takes, which waits
-for every project create in flight and holds the next one back until the cutover commits, so it
+`delivery-rank-cutover`, and the outbox publishes each under the summary `project updated:
+delivery rank: one board order across projects`. It reads the projects under the table lock its
+default takes, which waits for every project create in flight and holds the next one back until
+the cutover commits, so it
 sees every project created before the cutover, and it takes their owner locks then, before its
 first append. Those events move every project's `last_seq`, the cutover's one write of `projects`,
 so a Legion daemon that read a decision before the cutover discards it once it hears its project's

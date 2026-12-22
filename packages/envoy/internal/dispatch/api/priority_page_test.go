@@ -84,7 +84,7 @@ func TestAPriorityPageReadsOnlyItsRowsAndCountsFromTheIndex(t *testing.T) {
 				}
 				reading := forced.explain(t, statement, forced.warm(t, page.target, began, planStableWarmBudget))
 				where := fmt.Sprintf("%s's open issues, %d a page, %s, %s", largest, priorityPageRows, page.name, plan.name)
-				requirePriorityPageRowsFromTheIndex(t, reading, where)
+				requirePriorityPageRowsFromTheIndex(t, reading, where, priorityPageRows+1)
 				requirePriorityPageCountFromTheIndex(t, reading, where)
 			})
 		}
@@ -93,8 +93,8 @@ func TestAPriorityPageReadsOnlyItsRowsAndCountsFromTheIndex(t *testing.T) {
 
 // requirePriorityPageRowsFromTheIndex holds the rows of a page of one priority's issues, the plan's
 // `CTE priority_page`, to an Index Scan of priority_members_order in the index's order, at most
-// priorityPageRows + 1 rows of priority_members read in all, and no sort, and prints their line.
-func requirePriorityPageRowsFromTheIndex(t *testing.T, reading forcedPlanReading, where string) {
+// maxRows rows of priority_members read in all, and no sort, and prints their line.
+func requirePriorityPageRowsFromTheIndex(t *testing.T, reading forcedPlanReading, where string, maxRows int) {
 	t.Helper()
 	rows := readingSubplan(t, reading, "CTE priority_page")
 	var (
@@ -119,9 +119,9 @@ func requirePriorityPageRowsFromTheIndex(t *testing.T, reading forcedPlanReading
 	if ordered == nil {
 		t.Errorf("the page's rows (%s) read no Index Scan using %s forward; they read %v:\n%s", where, priorityPageIndex, reads, reading.plan)
 	}
-	if read > priorityPageRows+1 {
-		t.Errorf("the page's rows (%s) read %.0f rows of priority_members, want at most %d, the page's and the one past it: %v:\n%s",
-			where, read, priorityPageRows+1, reads, reading.plan)
+	if read > float64(maxRows) {
+		t.Errorf("the page's rows (%s) read %.0f rows of priority_members, want at most %d, including rows skipped by the offset: %v:\n%s",
+			where, read, maxRows, reads, reading.plan)
 	}
 	if len(sort) > 0 {
 		t.Errorf("the page's rows (%s) sort: %v, where the index answers in the page's order:\n%s", where, sort, reading.plan)

@@ -472,5 +472,6 @@ Traces contain only the actions that the model took, so test refused actions sep
 The [lock test](../../packages/envoy/modelreplay/fixturelock/lock_test.go) shows both comparisons.
 Declare each repository file the test reads in the `data` of its `go_test` in the package's `BUILD.bazel`, so a change to that file reaches the test.
 The package that holds the file makes it visible to the test's package: an `exports_files` entry for one file or a `filegroup` for several, with the test's package in its `visibility`.
+A file of the root package needs neither: the root `BUILD.bazel` exports every file of its own to every package.
 The [lock test's target](../../packages/envoy/modelreplay/fixturelock/BUILD.bazel) names `//tests/models:fixture/fixture.qnt`, which [`tests/models/BUILD.bazel`](BUILD.bazel) exports to `//packages/envoy/modelreplay/fixturelock`.
 Name the Go check in `go_tests` and refer to it from a `hold` property's `go_test` field.

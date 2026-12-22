@@ -56,7 +56,8 @@ import {
 rowWaits(libRowBoundMs);
 
 // The parser is fetched into this file's own directory, which its afterAll removes: bun test runs
-// no `exit` handler, so a directory of the scan's own would outlive the run.
+// no `exit` handler, so a directory of the scan's own would outlive the run. Under Bazel the shfmt
+// tool names the parser in LEGION_TEST_SHFMT, and nothing is fetched.
 const shfmtHome = temporaryDirectory("source-scan-shfmt");
 beforeAll(() => fetchShfmtIn(shfmtHome));
 afterAll(() => fetchShfmtIn(undefined));
@@ -157,9 +158,9 @@ sentinel=${JSON.stringify(sentinel)}
 database_url="postgres://dispatch:$sentinel@127.0.0.1:5999/dispatch"
 # The service: it writes its pid and then waits, so its arguments can be read while it runs. It
 # writes the pid last, from the program it then waits in, and execs nothing after: a pid written
-# before an exec can be read while that exec's environment still reads empty (untilExecDone,
-# lib/own-group.ts). It waits in bash's own read, on a fifo it holds open at both ends, for at
-# most 600 s. It is given the descriptor a held start hands over and never binds a port itself.
+# before an exec can be read while that exec's environment still reads empty. It waits in bash's
+# own read, on a FIFO it holds open at both ends, for at most 600 s. It takes the descriptor from
+# the held start and never binds a port itself.
 service="$work/service.sh"
 cat >"$service" <<'SERVICE'
 #!/usr/bin/env bash
@@ -2355,7 +2356,6 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
           "scripts/e2e/share-volumes-kind.sh:264: sh \"printf '%s\\n' '$token' >/mnt/scratch/from-issue-pod && ls -ln /mnt/scratch/from-issue-pod\": a command string that is not literal text, which this reader does not read",
           'scripts/e2e/share-volumes-kind.sh:76: sh "$shutdown": a command string that is not literal text, which this reader does not read',
           'scripts/e2e/shared-clone-kind.sh:341: sh "$role_enter_sh": a command string that is not literal text, which this reader does not read',
-          'scripts/e2e/shared-clone-kind.sh:350: sh "cd $clone && jj log --ignore-working-copy --no-graph --color=never -r \'master@origin\' -T \'commit_id ++ \\" \\" ++ description.first_line() ++ \\"\\\\n\\"\'": a command string that is not literal text, which this reader does not read',
           'scripts/e2e/shared-clone-kind.sh:359: sh "cd \\"$clone\\" && jj git fetch": a command string that is not literal text, which this reader does not read',
           ...[408, 412].map(
             (line) =>
@@ -2683,9 +2683,9 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
         ],
       },
       {
-        why: "read_to runs one read of the run's own, named at each of its calls in capture: dispatch_get, daemon_state, claims_list, dispatch_events, dispatch_steps, operations or run_pulls.",
+        why: "read_to runs one read of the run's own, named at each of its calls in capture: dispatch_get, daemon_state, claims_list, dispatch_events, dispatch_steps and pull.",
         refused: [
-          'scripts/e2e/workflow-production.sh:314: ""$@"": a command word whose value may name a shell, eval, trap, mapfile or xargs, whose text this reader does not read',
+          'scripts/e2e/workflow-production.sh:328: ""$@"": a command word whose value may name a shell, eval, trap, mapfile or xargs, whose text this reader does not read',
         ],
       },
     ];
@@ -2710,7 +2710,7 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
       withoutLines([
         "scripts/e2e/lib/dispatch-spec-job-container.sh:110: . .github/scripts/ci-tools.sh: a relative path reads the working directory",
         'scripts/e2e/lib/host-tools.sh:40: "$program" which "${candidate##*/}" 2>/dev/null: its name may be `source`: a command substitution this scan does not run',
-        'scripts/e2e/lib/tmux-proof.sh:424: "$@": its name may be `source`: the arguments here are not known',
+        'scripts/e2e/lib/tmux-proof.sh:501: "$@": its name may be `source`: the arguments here are not known',
         'scripts/e2e/plan-pointer-drive.sh:288: eval "args=( $(cat "$dir/arg.txt") )": eval runs text this scan does not parse, which may source a library',
       ])
     );

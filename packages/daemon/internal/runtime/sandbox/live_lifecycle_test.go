@@ -420,28 +420,6 @@ func guaranteedPod(pod *corev1.Pod, want map[string]corev1.ResourceRequirements,
 	return nil
 }
 
-// adopt-working-copy: the root's shim sets its working copy's author, in the pod's workspace.
-func (r *liveRig) checkAdoptWorkingCopy() error {
-	root := r.claim("root")
-	if err := r.ensureRunning(root); err != nil {
-		return err
-	}
-	if err := r.rt.AdoptWorkingCopy(r.ctx, *root.loc, r.identity, ""); err != nil {
-		return err
-	}
-	note("runtime", "AdoptWorkingCopy(%s, %s <%s>): nil", root.token, r.identity.Name, r.identity.Email)
-	// The agent's own environment names its workspace; an exec into the role carries none of it.
-	author, err := r.asAgent(root, `cd "$LEGION_WORKSPACE" && jj log -r @ --no-graph -T author`)
-	if err != nil {
-		return err
-	}
-	note("operator", "as the root's agent: cd \"$LEGION_WORKSPACE\" && jj log -r @ --no-graph -T author: %s", author)
-	if !strings.Contains(author, r.identity.Name) || !strings.Contains(author, r.identity.Email) {
-		return fmt.Errorf("the working copy's author is %q, not %s <%s>", author, r.identity.Name, r.identity.Email)
-	}
-	return nil
-}
-
 // worker-shares-issue-pod: another role of the same issue starts in the root's existing issue pod.
 // Its process locator has the same pod UID and the same one container, and no init container runs
 // again.

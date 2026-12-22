@@ -1,6 +1,6 @@
-// enrolled_key_test.go is the one way a trade writes under a session name another principal
-// holds and leaves it theirs: a machine's own trade whose token names no person, with a DPoP proof
-// signed with the key the holder's own live session enrollment of that name holds
+// enrolled_key_test.go is the enrolled-key way a trade writes under a session name another
+// principal holds and leaves it theirs: a machine's own trade whose token names no person, with a
+// DPoP proof signed with the key the holder's own live session enrollment of that name holds
 // (oauthstore.ExchangeClaim.Key). A person's launcher enrols a box's key under the box's session
 // name, which binds the name to the person, and the box then trades its machine's Google identity
 // under that name. Every process that cannot read the key is refused.
@@ -299,7 +299,7 @@ func TestTheHoldersDispatchHoldStopsTheBoxsTokens(t *testing.T) {
 //   - A trade without the key that takes the name once the person's hold on it lapsed, by main's
 //     rule, is not held to the person's hold: its token stays unheld when Dispatch holds them.
 //   - While the person's hold cannot be kept, a trade without the key meets the plain held-name
-//     refusal, telling the caller nothing of the holder, and one with the key is
+//     refusal, telling the caller the holder's kind alone, and one with the key is
 //     temporarily_unavailable, naming no one.
 //   - While Dispatch refuses the broker's own account, a trade with the key is server_error, as
 //     every trade that asks Dispatch is, and one without it again meets the plain refusal.

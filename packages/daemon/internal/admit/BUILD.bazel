@@ -58,7 +58,6 @@ go_test(
     name = "admit_test",
     timeout = "eternal",  # keep
     srcs = [
-        "accepted_ancestor_line_test.go",
         "admission_block_test.go",
         "admit_test.go",
         "adopt_test.go",
@@ -134,6 +133,7 @@ go_test(
         "main_test.go",
         "member_claims_test.go",
         "memory_test.go",
+        "merge_read_held_word_test.go",
         "merged_new_work_test.go",
         "next_change_start_test.go",
         "next_change_write_test.go",

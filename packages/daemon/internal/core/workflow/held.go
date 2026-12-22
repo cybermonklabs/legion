@@ -13,7 +13,7 @@ import "github.com/sjawhar/legion/daemon/internal/core"
 // had then (endHold); where the task's work is on main, it ends by applying the task's step as work
 // on main instead (applyOnMain). While the tree lingers, nothing ends a hold.
 func pullRequestEvent(s State, at core.Time, p PullRequestEvent) (State, []Effect) {
-	if !p.Own {
+	if !s.OwnsPullRequest(p.PullRequest) {
 		return s, nil
 	}
 	st := &stepping{s: s, at: at}
@@ -23,12 +23,15 @@ func pullRequestEvent(s State, at core.Time, p PullRequestEvent) (State, []Effec
 		return st.s, nil
 	}
 	t := s.Tasks[ti]
-	// A passed task whose own pull request merged to main stands as on main: its own pull request's
-	// event moves nothing, since no step changes such a task except to close it.
-	if onMain(t) && stepsPassed(t) {
+	// A passed task holds no completion, on main or not: its own pull request's event moves nothing
+	// and tells nothing (record.PhaseAt reads a passed task as done, so main's engine never raised it).
+	if stepsPassed(t) {
 		return st.s, nil
 	}
-	row := rowAt(s.Rows, t.ID, rolePlace(t, Implementer), Implementer)
+	// The row of the step t stands at, as the settle reads it, and that step's run: another step's
+	// completion moves no step.
+	row := stepRow(s, t)
+	step, _ := stepAt(t, t.At)
 	if row.Commit == "" && row.Record == "" {
 		return st.s, nil
 	}
@@ -37,13 +40,10 @@ func pullRequestEvent(s State, at core.Time, p PullRequestEvent) (State, []Effec
 	// A pull request that can change no more holds no completion: one closed without merging, or
 	// merged at another head, ends the hold as the refusal the completion would have had then. Where
 	// the task's work is on main, the hold ends by applying the task's step as work on main, so no
-	// task on main is sent back. A task whose steps passed holds no completion to end (standing reads
-	// a passed task at its implementation step as implementing), so its settled pull request changes
-	// nothing more: ending its hold would owe its implementer's start again and leave it passed, which
-	// the copy's one-live-start guarantee refutes (Workflow.Faults.PassedHoldEnd).
+	// task on main is sent back.
 	case pr.State == PullRequestClosed || pr.State == PullRequestMerged && row.Commit != pr.Head:
-		if !s.Lingers && !stepsPassed(t) {
-			entry, _ := entryRun(s.Runs, t.ID, row.Place, Implementer)
+		if !s.Lingers {
+			entry, _ := entryRun(s.Runs, t.ID, t.At, step.Role)
 			ended, worked := endingOf(s, t, Implementing, row, entry)
 			if onMain(t) || mergedToMain(pr) {
 				word, _ := handoffOf(Implementing)
@@ -57,7 +57,7 @@ func pullRequestEvent(s State, at core.Time, p PullRequestEvent) (State, []Effec
 		if !s.Lingers && appliesImplementation(pr) {
 			word, _ := handoffOf(Implementing)
 			st.s.MovedAt = at
-			entry, _ := entryRun(s.Runs, t.ID, row.Place, Implementer)
+			entry, _ := entryRun(s.Runs, t.ID, t.At, step.Role)
 			ended, worked := endingOf(s, t, Implementing, row, entry)
 			st.moveOn(ti, Handoff{Word: word, Version: row.Version, Role: row.Role, Session: row.Session, Head: row.Commit,
 				Verdict: row.Verdict, Summary: row.Summary, Body: row.Report}, ended, worked)
@@ -72,7 +72,7 @@ func pullRequestEvent(s State, at core.Time, p PullRequestEvent) (State, []Effec
 // change no more and does not hold its commit (closed without merging, or merged at another head),
 // as the refusal that completion would have had then (reason, the words of that refusal). The task,
 // its wait cleared and its pass count raised, enters its place again moved back, carrying no report,
-// since the refusal is of the one it held, so the implementer's start is owed again with reason, and
+// since the refusal is of the one it held, so the start of its step is owed again with reason, and
 // the held run worked ends failed, returned to that place.
 func (st *stepping) endHold(ti int, reason string, worked StepRecord) {
 	t := st.s.Tasks[ti]
@@ -105,8 +105,9 @@ func mainHead(t Task, pr PullRequest) string {
 // applyOnMain ends the hold of a task whose work is on main by applying the task's step as work on
 // main (R7: no more work is asked of a merged task). The task at ti moves on as a report's move does,
 // and its passed head is the head on main. A changed head clears PassedHeadOnMain; the loader
-// currently leaves that field false. The held commit, on no merged head, stays in the implementer's
-// row and the run's end (worked.Commit), where the close's loader reads it as an unmerged head.
+// currently leaves that field false. The held commit, on no merged head, stays in the step's row,
+// the implementer's (plan.RunsAs runs only the implementer as implementing), and in the run's end
+// (worked.Commit), where the close's loader reads it as an unmerged head.
 func (st *stepping) applyOnMain(at core.Time, ti int, carried Handoff, ended Notice, worked StepRecord, head string) {
 	st.s.MovedAt = at
 	st.moveOn(ti, carried, ended, worked)
@@ -119,6 +120,14 @@ func (st *stepping) applyOnMain(at core.Time, ti int, carried Handoff, ended Not
 func (st *stepping) tellPullRequestAtAnotherHead(t Task, commit string, pr PullRequest) {
 	st.emit(Effect{Kind: EffectNotice, Notice: Notice{To: st.s.Owner, Kind: NoticePullRequestMissing, Task: t.ID, Place: t.At,
 		Why: pullRequestAtAnotherHeadWords(st.s.Issue, commit, pr, st.s.Implementer)}})
+}
+
+// OwnsPullRequest says whether pr, a pull request event's, is the task's own pull request: the one
+// the loader read into s.PullRequest (State "" is none), by Repo and Number. The event carries the
+// stored row (workflowcore's Events.PullRequest), and the loader reads the same row, so both name the
+// repository as the record does, and this is identity.
+func (s State) OwnsPullRequest(pr PullRequest) bool {
+	return s.PullRequest.State != "" && pr.Repo == s.PullRequest.Repo && pr.Number == s.PullRequest.Number
 }
 
 // letsImplementationMove is record.LetsImplementationMove: a pull request merged into another

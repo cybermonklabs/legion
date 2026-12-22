@@ -14,10 +14,10 @@
 # Each case is delivered twice, in a subtest of its own (telemetrytest.Case.DeliverTwice):
 #   - first, the stream delivers each message again that the reader took and did not
 #     acknowledge: one publish at a time, each durable that reads it waits 1 s for an
-#     acknowledgement while the reader's insert takes 2.5 s. Each message must reach events.bus at
-#     least twice, the stream must hold only what the publish stored, each durable must deliver
-#     more than the messages it holds, and each owner id the publish gives a typed table must
-#     carry exactly the insert times of its copies in events.bus;
+#     acknowledgement while the reader's first insert takes 2.5 s. Redeliveries are not held.
+#     Each message must reach events.bus at least twice, the stream must hold only what the
+#     publish stored, each durable must deliver more than the messages it holds, and each owner
+#     id the publish gives a typed table must carry exactly the insert times of its copies;
 #   - then each publish is sent again through its route: the stream must store what the route
 #     answers, and the case's rows read with FINAL must not change.
 # After each way every check of every case must hold.

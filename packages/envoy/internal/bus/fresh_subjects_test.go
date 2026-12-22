@@ -432,7 +432,7 @@ func TestAPublishsTransportDoesNotWaitOnAnUnansweredSubjectsRead(t *testing.T) {
 	relay.Arm(1)
 	waiting := make(chan bool, 1)
 	go func() { waiting <- client.AskDeployedSubjects().Uncaptured(context.Background(), uncaptured) }()
-	awaitRelaySent(t, relay, 1, "the judgement that started the read (its answer: whether no stream captures "+uncaptured+")", waiting)
+	testnats.AwaitSent(t, relay, 1, "the judgement that started the read (its answer: whether no stream captures "+uncaptured+")", waiting)
 
 	envelope := contracts.Envelope{
 		EventID:        "evt-transport-in-flight",

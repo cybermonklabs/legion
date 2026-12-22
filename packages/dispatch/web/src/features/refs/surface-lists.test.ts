@@ -2230,6 +2230,28 @@ const NOT_STORED_TEXTS: readonly { file: string; written: string; holds: string 
     written: "submitReason",
   },
   {
+    file: `${FEATURES}/going/card/AnswerPanel.tsx`,
+    holds: "the dashboard's error explanation for a short answer",
+    written: "errorText(answer.error, offered)",
+  },
+  {
+    file: `${FEATURES}/going/card/AnswerPanel.tsx`,
+    holds: "the dashboard's status message for a short answer's failure",
+    written: "text",
+  },
+  {
+    file: `${FEATURES}/search/blocks/AgentStatusBlock.tsx`,
+    holds:
+      "an agent session's title in a roster block of the bar's answer, beside which no schema of the contract declares a tree (`TREE_PAIRS`)",
+    written: "cellText(row.title)",
+  },
+  {
+    file: `${FEATURES}/search/blocks/IssueListBlock.tsx`,
+    holds:
+      "an issue's title in an issue-list block of the bar's answer, beside which no schema of the contract declares a tree (`TREE_PAIRS`)",
+    written: "cellText(row.title)",
+  },
+  {
     file: `${FEATURES}/conversation/held-sends.ts`,
     holds: "the words a mention was typed as, matched against the draft and drawn nowhere",
     written: "mention.text",
@@ -2501,7 +2523,7 @@ interface UntreedRow {
 const UNTREED_ROWS: readonly UntreedRow[] = [
   {
     surface: "agent-turn-text",
-    why: "A session's live transcript, which Dispatch stores nothing of, so the server has no text to read a tree of.",
+    why: "A model turn or answer handled as a live transcript: the renderer reads the text as frames arrive, before a stored tree could exist.",
   },
   {
     surface: "agent-turn-reasoning",

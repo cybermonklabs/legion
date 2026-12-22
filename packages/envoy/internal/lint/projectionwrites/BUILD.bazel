@@ -15,19 +15,10 @@ go_library(
 go_analysis_test(
     name = "projectionwrites_test",
     srcs = ["projectionwrites_test.go"],
-    data = glob(["testdata/**"]) + [
-        # The census test stats each module file or package directory the analyzer's data names:
-        # the go_files of each package that holds one (internal/lint/internal/linttest).
-        "//packages/envoy/consumernames/pgstore:go_files",  # keep
-        "//packages/envoy/cmd/dispatch-seed:go_files",  # keep
-        "//packages/envoy/internal/cipher/natshold:go_files",  # keep
-        "//packages/envoy/internal/dispatch/api:go_files",  # keep
-        "//packages/envoy/internal/dispatch/docs:go_files",  # keep
-        "//packages/envoy/internal/dispatch/refs:go_files",  # keep
-        "//packages/envoy/internal/dispatch/store:go_files",  # keep
-        "//packages/envoy/internal/pgmigrate/pgmigratetest:go_files",  # keep
-        "//packages/envoy/internal/pgmigrate:go_files",  # keep
-    ],
+    # The census test, which stats each file or package directory of the module the analyzer's
+    # data names: it runs on this test's binary with the module's paths alone (go_analysis_test).
+    census = ["TestEveryEntryNamesAFileOfTheModule"],  # keep
+    data = glob(["testdata/**"]),
     embed = [":projectionwrites"],
     deps = [
         "//packages/envoy/internal/lint/internal/linttest",

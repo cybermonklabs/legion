@@ -34,7 +34,7 @@ The run's work directory is under `TMPDIR` too, and the daemon's tmux server lis
 `MULTI_TASK_RELEASE_TREE` names a git checkout of the release under test: a published tag's commit or any other.
 Unset, it is this checkout.
 `prerequisites` refuses a tree that is no git checkout, one whose tracked files have changes, and one that holds no `.omp-pin`, no `scripts/e2e/lib/install-plugin-profile.sh` and no daemon, Dispatch or listener command.
-The run builds `legion`, the listener, Dispatch and `fixturebuckets` from that tree, packs both Oh My Pi plugins with that tree's own `lib/install-plugin-profile.sh`, runs the Oh My Pi build its `.omp-pin` names, and notes the commit, every tag at it and each binary's build stamp ([`lib/built-from.sh`](./lib/built-from.md#libbuilt-fromsh)), which the evidence keeps as `release.txt`.
+The run builds `legion`, the listener, Dispatch (with `-tags testhooks`, the tag of the Bazel server builds that tests start: `_SERVER_TAG` in `packages/envoy/cmd/dispatch/BUILD.bazel`, which `dispatch_test_plain` and the stamped `dispatch_test_*` targets build with) and `fixturebuckets` from that tree, packs both Oh My Pi plugins with that tree's own `lib/install-plugin-profile.sh`, runs the Oh My Pi build its `.omp-pin` names, and notes the commit, every tag at it and each binary's build stamp ([`lib/built-from.sh`](./lib/built-from.md#libbuilt-fromsh)), which the evidence keeps as `release.txt`.
 This checkout's script and libraries drive it, so one harness judges every release by the same checks: main, the release before the one that carries a feature, and that release.
 Dispatch starts with the run's project in `DISPATCH_PARENT_STATUS_RULE_PROJECTS`, as a project's move to the release that carries the parent-status rule lists it; a release that reads no such setting ignores it.
 
@@ -48,13 +48,13 @@ So the run's `github_relay` stands in for GitHub's delivery, and for nothing els
 
 - it keeps only the run's own pull requests, those whose head branch starts `legion/<project>-`;
 
-- for each change GitHub shows, it reads that pull request whole and posts one `pull_request` delivery to the run's own listener's `/webhook/github`, signed with the run's own webhook secret: `opened`, `synchronize` (with `before`, the head it last saw), `closed` (merged or not) or `reopened`;
+- for each change GitHub shows, it reads that pull request whole and posts one `pull_request` delivery to the run's own listener's `/webhook/github`, signed with the run's own webhook secret: `opened` for one it first sees open, `reopened` for one open again, `synchronize` for an open one's new head (with `before`, the head of the last change it sent, and `after`, the new head), and `closed` for one it first sees closed and for any change of a closed one, merged or not;
 
-- each delivery's `pull_request` and `repository` are the objects GitHub's API answered, and its sender is GitHub's `merged_by` of a merged pull request and the pull request's `user` otherwise: it adds no field GitHub did not return but the action and `before`.
+- each delivery's `pull_request` and `repository` are the objects GitHub's API answered, and its sender is GitHub's `merged_by` of a merged pull request and the pull request's `user` otherwise: it adds no field GitHub did not return but the action, and `before` and `after` on a synchronize.
 
 The listener starts with its GitHub route on (`ENVOY_WEBHOOKS=github`, a secret of the run's own, and the review role's App as its verdict App).
 Each delivery is a line of `github-deliveries.log` in the evidence with the listener's answer, and `gh`'s error output for each read of GitHub that did not answer 200, an unchanged list's 304 among them, goes to `github-relay-errors.log`.
-Each change is judged against the last state, head and merge the relay sent the listener, answered 2xx or not, so a merge after an unmerged close is a `closed` of its own and a reopen after a close the listener took but did not answer 2xx is a `reopened`.
+The list only says which pull requests to read: each is judged, sent and recorded as its single read answers it, open or closed, its head and whether it merged, against the last of those the relay sent the listener, answered 2xx or not, so a merge after an unmerged close is a `closed` of its own, a reopen after a close the listener took but did not answer 2xx is a `reopened`, and a synchronize's `before` is the head last sent.
 A change whose read fails is posted at a later poll that still shows it, and one the listener does not answer 2xx is sent again under the same delivery id while the pull request still shows it, as GitHub redelivers an event.
 The relay marks each pull request seen once its own change is delivered, and keeps the list's ETag only once every change the list showed was delivered.
 
@@ -97,7 +97,7 @@ A failure in `prerequisites`, `rig`, `issues` or `start-second-child` ends the r
 | :--- | :--- | :--- | :--- |
 | `p-child-started-by-architect` | | P's architect starts C1 by writing `todo` in Dispatch itself: the status change that moved C1 out of `backlog` names a session of P's architect, never the daemon's `legion-daemon:<project>`, which is how `release_children` writes it; C2 stays in `backlog` | C1's event log; P's architect's sessions, from the claim events of P's log (a relaunch claims again) and the claims list |
 | `m-plan-taken` | | the daemon holds M's four tasks in force, and Dispatch's steps of M, once the daemon's outbox has written them, give `checks` the needs `early`, `left`, `right` and the steps `tester`, `reviewer` and `acceptance:owner`; a refused plan fails it, quoting the architect's `Plan refused:` comment and the answer `register_plan` gave where it was called | the daemon's record of M; Dispatch's steps of M; M's event log (the architect's `comment.created`); the `PLAN_REFUSED` text of a tool result in the architect's transcript, the one record of `register_plan`'s 409 |
-| `p-own-task-ends` | | P's own task merges while C2 stands in `backlog`; the start of that merge run opens the window the checks below judge | Dispatch's steps of P (its merge run); C2's status |
+| `p-own-task-ends` | | P's own task merges while C2 stands in `backlog`; the start of that merge run opens the window `p-quiet-while-child-open` judges | Dispatch's steps of P (its merge run); C2's status |
 | `m-tasks-at-once` | `m-plan-taken` | `left`'s and `right`'s implementer steps ran at one time: the later start before the earlier end | Dispatch's steps of M |
 | `m-early-merges-first` | `m-plan-taken` | `early`'s pull request merged into `main` before `checks`' first step started | Dispatch's steps of M (early's merge run, checks' first start); the daemon's record of M (early's pull request number); GitHub's pull request |
 | `m-joined-test-and-review` | `m-plan-taken` | `checks`' tester and reviewer ran at one time on one head, and that head holds `early`'s merge commit and the final commits of `left` and `right` | Dispatch's steps of M; the daemon's record of M (early's pull request number); GitHub's pull request and its compare of each commit to the head |
@@ -107,7 +107,7 @@ A failure in `prerequisites`, `rig`, `issues` or `start-second-child` ends the r
 | `c1-done` | | C1 stands `done`, with a merge run that passed | C1's issue and steps |
 | `p-quiet-while-child-open` | `p-own-task-ends` | since P's merge run started, while C2 stands open and P has no open task, the daemon wrote no status of P, and its record of P waits on C2 | P's event log, by time; the daemon's record of P (`closeWait.openChildren`) |
 | `c2-done` | | C2, which the person started, stands `done` | C2's issue |
-| `p-done-once` | `c1-done`, `c2-done` | the daemon wrote P `done` once, after both children closed, and since P's merge run started wrote no status of P but that `done` and a `testing` after the last child closed | the event logs of P, C1 and C2 |
+| `p-done-once` | `c1-done`, `c2-done` | the daemon wrote P `done` once, after both children closed, and since P's merge run started wrote no status of P but that `done` and any `testing`, which must follow the last child's close | the event logs of P, C1 and C2; Dispatch's steps of P (its merge run's start) |
 | `p-tree-closes-at-once` | `p-done-once` | P's tree closed at once: the daemon's record of P has no `lingerUntil` and its tree runs no more, P is out of `admission.trees`, and C1 and C2 still stand in P's tree | the daemon's state |
 | `every-launch-endpoint-checked` | | the daemon launched a pane, and every pane it launched was endpoint-checked before it registered | the watcher's record against the daemon's launches |
 
