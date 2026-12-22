@@ -62,7 +62,8 @@ theorem KeepsMain.reenterReview {a x : Stepping} {ti : Nat} (h : KeepsMain a x)
   dsimp only
   split
   · have hT : TaskMain a.s ti { x.s.tasks.getD ti default with wait := "" } :=
-      TaskMain.waitOff (h.task ti) rfl rfl rfl rfl (by decide)
+      TaskMain.waitOff (h.task ti) rfl rfl rfl rfl
+        (by change ("" : String) ≠ WaitAttestation ∧ "" ≠ WaitVerifying; decide)
     refine KeepsMain.mk (KeepsMain.enter (KeepsMain.put h rfl hT) ?_) rfl
     exact KeepsMain.enter_at h hti rfl hT
   · exact h

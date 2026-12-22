@@ -1618,6 +1618,7 @@ MODULES = {
     "Cores.Workflow.SettleHolds": [
         "Cores.Workflow.C5Reach",
         "Cores.Workflow.SettleAttest",
+        "Cores.Workflow.SettleWaits",
     ],
     "Cores.Workflow.SettleKeeps": [
         "Cores.Workflow.SettleRules",

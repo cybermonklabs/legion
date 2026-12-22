@@ -285,11 +285,12 @@ theorem rejoin_task (st : Stepping) (j : Nat) (hj : j < st.s.tasks.length) (carr
   · exact Or.inr (Or.inr ⟨hp, hv, hw, he⟩)
   · exact Or.inr (Or.inl ⟨hw hj, he⟩)
 
-/-- A review entered again leaves the task at its index waiting for nothing or for its agent, not for its
-attestation. -/
-theorem reenter_wait (x : Stepping) (n : Nat) (hn : n < x.s.tasks.length) (hN : (x.s.tasks.map (·.id)).Nodup)
+/-- A review entered again leaves the task at its index waiting for nothing or for its agent. -/
+theorem reenter_wait_cases (x : Stepping) (n : Nat) (hn : n < x.s.tasks.length)
+    (hN : (x.s.tasks.map (·.id)).Nodup)
     (hp : (stepAt (x.s.tasks.getD n default) (x.s.tasks.getD n default).«at»).1.phase = Reviewing) :
-    ((reenterReview x n).s.tasks.getD n default).wait ≠ WaitAttestation := by
+    ((reenterReview x n).s.tasks.getD n default).wait = "" ∨
+      ((reenterReview x n).s.tasks.getD n default).wait = WaitAgent := by
   rw [reenterReview_eq x n hn hN hp]
   dsimp only
   generalize hT : x.s.tasks.getD n default = T
@@ -302,7 +303,13 @@ theorem reenter_wait (x : Stepping) (n : Nat) (hn : n < x.s.tasks.length) (hN : 
     rw [this]
   have hE := enter_wait { x with s.tasks := putTask x.s.tasks n { T with wait := "" } } { T with wait := "" } false
     default "" default n hti hl2 (putTask_getD hn)
-  rcases hE with hE | hE <;> rw [hE] <;> simp [WaitAttestation, WaitAgent]
+  exact hE
+
+/-- Review re-entry ends the task's attestation wait. -/
+theorem reenter_wait (x : Stepping) (n : Nat) (hn : n < x.s.tasks.length) (hN : (x.s.tasks.map (·.id)).Nodup)
+    (hp : (stepAt (x.s.tasks.getD n default) (x.s.tasks.getD n default).«at»).1.phase = Reviewing) :
+    ((reenterReview x n).s.tasks.getD n default).wait ≠ WaitAttestation := by
+  rcases reenter_wait_cases x n hn hN hp with h | h <;> rw [h] <;> simp [WaitAttestation, WaitAgent]
 
 /-- One pass of the settle leaves each task it holds running and waiting for its attestation as it found it. -/
 theorem waits_pass (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) : Waits st (settlePass st) := by

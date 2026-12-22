@@ -1,4 +1,5 @@
 import Cores.Workflow.SettleAttest
+import Cores.Workflow.SettleWaits
 import Cores.Workflow.C5Reach
 
 /-!
@@ -201,12 +202,35 @@ theorem settlePass_holds (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) {
           refine verifies_frame hF h fun hnv => ?_
           rw [hxr] at hnv
           exact absurd hnv (by decide)
+    have hreenter
+        (hp : (stepAt (x.s.tasks.getD n default) (x.s.tasks.getD n default).«at»).1.phase = Reviewing)
+        (k : Nat) (hk : ((reenterReview x n).s.tasks.getD k default).wait = WaitVerifying) :
+        (st.s.tasks.getD k default).wait = WaitVerifying ∨ aTaskVerifies (reenterReview x n).s.tasks = true := by
+      have hF := (reenter_frame x n hxl hxN hp).1
+      by_cases hkn : k = n
+      · rw [hkn] at hk
+        rcases SettleWaits.reenter_wait_cases x n hxl hxN hp with h | h <;> rw [h] at hk
+        · exact absurd hk (by decide : ("" : String) ≠ WaitVerifying)
+        · exact absurd hk (by decide : WaitAgent ≠ WaitVerifying)
+      · rcases hxQ k (waits_frame hF hkn hk) with h | h
+        · exact Or.inl h
+        · right
+          refine verifies_frame hF h fun hv => ?_
+          rw [hxr] at hv
+          exact absurd hv (by decide)
     repeat' split
     all_goals refine ⟨_, rfl, ?_⟩
     all_goals first
       | with_reducible exact ⟨hxI.skip, hxQ⟩
       | with_reducible exact ⟨rejoin_step hxI (fun _ _ _ _ => hS n), hrej _⟩
       | with_reducible exact ⟨move_step hxI hS hxl hxN hr hwt _ _ _ (endingOf_task _ _ _ _ _), hmove _ _ _⟩
+      | (rename_i hg
+         have hp : (stepAt ((finishAttested st).s.tasks.getD n default)
+             ((finishAttested st).s.tasks.getD n default).«at»).1.phase = Reviewing := by
+           with_reducible exact review_of_guard hg
+         have hpx : (stepAt (x.s.tasks.getD n default) (x.s.tasks.getD n default).«at»).1.phase = Reviewing :=
+           by rw [hxS]; exact hp
+         with_reducible exact ⟨reenter_step hxI hS hxl hxN hr hwt hp, hreenter hpx⟩)
 
 /-- A task verifies after a part of the settle where one did before it, where the part keeps the tasks' ids and leaves
 each verifying task as it was. -/

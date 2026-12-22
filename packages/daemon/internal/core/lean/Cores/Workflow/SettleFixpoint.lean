@@ -360,7 +360,7 @@ theorem settle_pass_quiet (x : Stepping) (hN : (x.s.tasks.map (·.id)).Nodup) (h
     · rw [hm0] at hf; exact absurd hf List.not_mem_nil
     · obtain ⟨-, hw, -⟩ := reenters_after_pass_wait x hN ha hl k hkx hR
       rw [hh] at hw
-      exact absurd hw (by decide)
+      exact (by decide : ¬ (WaitVerifying = ("" : String) ∨ WaitVerifying = WaitAgent)) hw
   have hstep : ∀ k, k < n → settleAt x (k + 1) = settleAt x k ∨
       (SettleAttest.MovesOn x.s (x.s.tasks.getD k default) ∧
         settleAt x (k + 1) = waitAttestation (gateRead (settleAt x k) k) k) ∨
