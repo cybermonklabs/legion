@@ -148,8 +148,37 @@ theorem noJoin_rejected : ¬ AttestationsSettled rejoinCase noJoinOut := by
   -- no task of `rejoinCase` verifies, so the clause asks the rejoin and its join
   exact absurd (h2.1 (by decide +kernel)).2 (by decide +kernel)
 
-theorem rejoin_copy_accepted : AttestationsSettled rejoinCase (settleAttestations rejoinCase) :=
-  copy_settled rejoinCase (by decide)
+private theorem rejoinCase_ids : (rejoinCase.s.tasks.map (·.id)).Nodup := by
+  change (["i", "a"] : List String).Nodup
+  decide
+
+private theorem rejoinCase_no_move : SettleStill.NoMove rejoinCase := by
+  intro k hk hm
+  change k < 2 at hk
+  have hk' : k = 0 ∨ k = 1 := by omega
+  have hw : (rejoinCase.s.tasks.getD k default).wait = "" := by
+    rcases hk' with rfl | rfl <;> rfl
+  exact False.elim ((by decide : "" ≠ WaitAttestation) (hw.symm.trans hm.1.2.1))
+
+private theorem fixed_rounds {x : Stepping} (h : settlePass x = x) (fuel : Nat) : settleRounds fuel x = x := by
+  cases fuel with
+  | zero => rfl
+  | succ n =>
+    unfold settleRounds
+    dsimp only
+    rw [h]
+    simp
+
+private theorem settle_eq_first_at_fixpoint {x : Stepping} (h : settlePass (settlePass x) = settlePass x) :
+    settleAttestations x = settlePass x := by
+  unfold settleAttestations settleRounds
+  dsimp only
+  rw [fixed_rounds h] <;> split <;> rfl
+
+theorem rejoin_copy_accepted : AttestationsSettled rejoinCase (settleAttestations rejoinCase) := by
+  have hfixed := SettleStill.pass_after_still rejoinCase rejoinCase_ids rfl rfl rejoinCase_no_move
+  rw [settle_eq_first_at_fixpoint hfixed]
+  exact copy_settled rejoinCase rejoinCase_ids
 
 /-! ## Work that stands, and the old guard
 

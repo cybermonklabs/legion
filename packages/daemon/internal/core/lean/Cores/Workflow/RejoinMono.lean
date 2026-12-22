@@ -460,7 +460,7 @@ plan's attests and the implementation inputs, and keeps a carried mark only wher
 rejoin ends the mark (`Rejoined`), which adds the task to the reads of each step that reads it, and a hold keeps it. -/
 theorem attestedInputs_thins {sa sb : State} (h : Rej sa sb) (t : Task) (p : Int64) :
     Thins (· = ·) (attestedInputs sb t p) (attestedInputs sa t p) := by
-  unfold attestedInputs
+  simp only [attestedInputs_eq]
   rw [h.attests, implementationInputs_rej h.tasks t]
   generalize stepAt t p = sp
   obtain ⟨step, ok⟩ := sp
@@ -488,14 +488,14 @@ theorem attestedInputs_rej {sa sb : State} (h : Rej sa sb) (t : Task) (p : Int64
       else (attestedInputs sb t p).filter fun id => !(Workflow.taskOf sa.tasks id).1.endedUnmerged := by
   by_cases h3 : implements t = true
   · rw [if_pos h3]
-    unfold attestedInputs
+    simp only [attestedInputs_eq]
     rw [h.attests]
     generalize stepAt t p = sp
     obtain ⟨step, ok⟩ := sp
     dsimp only
     rw [if_pos h3, if_pos h3]
   · rw [if_neg h3]
-    unfold attestedInputs
+    simp only [attestedInputs_eq]
     rw [h.attests, implementationInputs_rej h.tasks t]
     generalize stepAt t p = sp
     obtain ⟨step, ok⟩ := sp
@@ -650,11 +650,21 @@ theorem reads_rej {a b : List Task} (h : RejoinLe a b) (fr to : String) : reads 
   unfold reads
   rw [hneeds, visitReads_rej h]
 
+theorem attestationNamed_rej {a b : List Task} (h : RejoinLe a b) (e : Attestation) :
+    attestationNamed b e = attestationNamed a e := by
+  obtain ⟨hfound, hv⟩ := h.taskOf e.attester
+  have hv' : (taskOf b e.attester).1.id = (taskOf a e.attester).1.id ∧
+      (taskOf b e.attester).1.needs = (taskOf a e.attester).1.needs ∧
+      (taskOf b e.attester).1.line = (taskOf a e.attester).1.line := by
+    rcases hv with he | he | he <;> rw [he] <;> exact ⟨rfl, rfl, rfl⟩
+  apply attestationNamed_congr e hfound hv'.1 hv'.2.2
+  rw [implementationInputs_rej h, implementationInputs_congr_needs hv'.2.1]
+
 theorem containsAttestationHeads_rej {sa sb : State} (h : Rej sa sb) (t : Task) :
     containsAttestationHeads sb t = containsAttestationHeads sa t := by
   unfold containsAttestationHeads
   rw [implementationInputs_rej h.tasks t, h.evidence]
-  simp only [reads_rej h.tasks]
+  simp only [reads_rej h.tasks, attestationNamed_rej h.tasks]
   congr 3
   funext x r
   obtain ⟨hok, hv⟩ := h.tasks.taskOf x.task
@@ -670,7 +680,7 @@ theorem neededAttestationHeads_rej {sa sb : State} (h : Rej sa sb) (t : Task) :
     neededAttestationHeads sb t = neededAttestationHeads sa t := by
   unfold neededAttestationHeads
   rw [implementationInputs_rej h.tasks t, h.evidence]
-  simp only [reads_rej h.tasks]
+  simp only [reads_rej h.tasks, attestationNamed_rej h.tasks]
   congr 3
   funext x r
   obtain ⟨hok, hv⟩ := h.tasks.taskOf x.task
