@@ -40,7 +40,7 @@ func (e *Engine) tellNonMergingBranches(ctx context.Context, tx pgx.Tx, fact int
 			return err
 		}
 		if fresh {
-			reason := violation.Reason(false)
+			reason := violation.Reason()
 			told = append(told, strings.ToUpper(reason[:1])+reason[1:])
 		}
 	}
@@ -84,11 +84,11 @@ func assignedBranches(issue string, stored *record.StoredPlan) map[string]string
 	return assigned
 }
 
-func verificationBranchRefusals(violations []plan.NonMergingBranch, includeVersion bool) []plan.Refusal {
+func verificationBranchRefusals(violations []plan.NonMergingBranch) []plan.Refusal {
 	shown := min(len(violations), plan.MostReasons)
 	refusals := make([]plan.Refusal, 0, shown+1)
 	for _, violation := range violations[:shown] {
-		refusals = append(refusals, plan.Refusal{Task: violation.Task, Reason: violation.Reason(includeVersion)})
+		refusals = append(refusals, plan.Refusal{Task: violation.Task, Reason: violation.Reason()})
 	}
 	if rest := len(violations) - shown; rest > 0 {
 		refusals = append(refusals, plan.Refusal{Reason: fmt.Sprintf("There are %d more check branch entries on nonmerging tasks.", rest)})

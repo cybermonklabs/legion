@@ -129,8 +129,6 @@ func TestRegisterGateStepRefusals(t *testing.T) {
 			for id := range statuses.approvals {
 				statuses.documents[id] = "LEGION-208"
 			}
-			statuses.plans = map[string]dispatch.DocumentVersion{}
-			statuses.givePlan(verificationDoc, 4)
 			seedTree(t, h, "LEGION-208")
 			architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
 

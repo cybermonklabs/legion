@@ -6,28 +6,21 @@ import (
 	"strings"
 )
 
-// CheckBranches carries the numbered version, branches and optional ci_repo scope of a Verification check.
+// CheckBranches carries the branches and optional ci_repo scope of a Verification check.
 type CheckBranches struct {
 	Check    string
 	Branches string
 	Repo     string
-	Version  int
 }
 
 // NonMergingBranch keeps the entry shown to the architect separate from the task's unqualified
 // branch, so two spellings of the same branch do not cause a repeat notice.
 type NonMergingBranch struct {
 	Check, Branch, Entry, Task string
-	Version                    int
 }
 
-func (b NonMergingBranch) Reason(includeVersion bool) string {
-	const reason = "check %s names branch %s, but task %s does not merge by itself."
-	check, entry, task := quoted(b.Check), quoted(b.Entry), quoted(b.Task)
-	if includeVersion {
-		return fmt.Sprintf("version %d: "+reason, b.Version, check, entry, task)
-	}
-	return fmt.Sprintf(reason, check, entry, task)
+func (b NonMergingBranch) Reason() string {
+	return fmt.Sprintf("check %s names branch %s, but task %s does not merge by itself.", quoted(b.Check), quoted(b.Entry), quoted(b.Task))
 }
 
 // NonMergingCheckBranches finds checks that name branches of tasks that do not merge alone.
@@ -68,7 +61,7 @@ func NonMergingCheckBranches(issue, repo string, sameRepo func(string, string) b
 				branch = name
 			}
 			if task, ok := owners[branch]; ok {
-				match := NonMergingBranch{Check: check.Check, Branch: branch, Entry: entry, Task: task, Version: check.Version}
+				match := NonMergingBranch{Check: check.Check, Branch: branch, Entry: entry, Task: task}
 				if _, duplicate := seen[match]; duplicate {
 					continue
 				}

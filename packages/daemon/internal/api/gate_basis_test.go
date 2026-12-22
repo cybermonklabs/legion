@@ -138,9 +138,6 @@ func basisWorld(seq int64) statusRecorder {
 			rSpec:         {4: rViewSpec},
 			rVerification: {2: checkBlockOf("k1", p2)},
 		},
-		plans: map[string]dispatch.DocumentVersion{
-			planVersion(rVerification, 2): {ArtifactID: rVerification, IssueKey: basisR, Version: 2},
-		},
 		artifacts: map[string][]dispatch.Artifact{
 			basisR: {
 				{ID: rSpec, Slug: "spec", Kind: "doc", Primary: true, LatestVersion: 4},

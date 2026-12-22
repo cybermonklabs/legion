@@ -1,5 +1,5 @@
 kind: Added
-body: Record daemon contract entry `20261221123028` (verification-branch-entry). The daemon refuses `register_plan` (409 `PLAN_REFUSED`) and `register_gate` (409 `GATE_NON_MERGING_CHECK_BRANCH`) when a Verification check names the branch of a task that does not merge by itself, and tells the issue's architect once, in a notice of the kind `verification-branch-entry`, when a person approves such a check for a plan already in force. Daemon HTTP answer shapes are unchanged.
+body: Record daemon contract entry `20261221123028` (verification-branch-entry). The daemon refuses `register_plan` (409 `PLAN_REFUSED`) when a Verification check names the branch of a task that does not merge by itself, and tells the issue's architect once, in a notice of the kind `verification-branch-entry`, when a person approves such a check for a plan already in force. Daemon HTTP answer shapes are unchanged.
 time: 2026-12-21T13:26:56Z
 custom:
     Issue: INFRA-3570

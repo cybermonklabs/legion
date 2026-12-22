@@ -3764,9 +3764,7 @@ export const LegionOperatorPodReleaseConfirmationRequest = z.strictObject({
  * all (`BASIS_INCOMPLETE`), and the daemon checks the basis against what Dispatch shows before it
  * records anything, refusing one it cannot take with a code that names what Dispatch shows
  * (`BASIS_*`, `ROOT_VERSION_NOT_LATEST`, `ROOT_CHANGES_REQUESTED`, `VIEW_*`, `REASON_INVALID`,
- * `REASON_HOLDS_DECISION_BLOCK`). From entry 20261221123028 (verification-branch-entry) it refuses
- * a Verification version whose check names the branch of a task of the plan in force that does not
- * merge by itself (`GATE_NON_MERGING_CHECK_BRANCH`), naming the check, the branch and the task. */
+ * `REASON_HOLDS_DECISION_BLOCK`). */
 export const LegionGateRegisterRequest = z.strictObject({
   grantId: nonEmptyString,
   issue: nonEmptyString,

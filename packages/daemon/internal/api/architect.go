@@ -541,17 +541,6 @@ func (s *server) gateRegister(w http.ResponseWriter, r *http.Request) {
 		RequestAsk: approval.AskID, RequestWaitsOnAgent: approval.AskID != "" && approval.WaitingOn == "agent",
 		DigestOwed: read.DigestOwed, Verdict: read.Verdict, VerdictMark: read.VerdictMark, CurrentSHA256: read.CurrentSHA256,
 		By: grant.Claim, Generation: recorded.Generation}
-	if approval.Role == dispatch.ArtifactRoleVerification {
-		// The gate takes the later of the requested and Dispatch's latest version (workflow's
-		// gateRegistered), so the checks of both are judged.
-		for _, version := range slices.Compact([]int{req.Version, approval.LatestVersion}) {
-			checks, ok := s.verificationBranches(w, r, req.Issue, artifactID, version, "register_gate")
-			if !ok {
-				return
-			}
-			fact.VerificationBranches = append(fact.VerificationBranches, checks...)
-		}
-	}
 	switch read.Kind {
 	case intake.DispatchArtifactApproved:
 		fact.ApprovedVersion, fact.ApprovedMark = read.Version, read.Mark

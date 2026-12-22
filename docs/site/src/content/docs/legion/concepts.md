@@ -261,8 +261,8 @@ A later task can join the work of its needed tasks for testing and review, and i
 
 A branch in a Verification check, bare or qualified with the issue's own repository, can name a task's branch only when that task's work merges by itself.
 For example, if only task `b` merges and it needs task `a`, name `legion/ACME-1.b`, not `legion/ACME-1.a`.
-Legion refuses a plan or Verification registration that pairs the check with the nonmerging task and names both in its answer.
-If a person approves such a check for a plan already in force, or a plan comes into force under such an approved check, Legion tells the architect once without changing the plan.
+Legion refuses a plan registration that pairs the check with the nonmerging task and names both in its answer.
+If a person approves such a check for a plan already in force, or a plan comes into force under such an approved check, Legion tells the architect once without changing the plan or refusing the Verification registration.
 The check holds the issue's close, not another task's pull request.
 
 The owner writes the plan as the issue's `plan.md` document, with a `plan_task` block for each task,

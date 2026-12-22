@@ -2368,9 +2368,6 @@ type GateRegistered struct {
 	Verdict       *bool
 	VerdictMark   record.EventMark
 	CurrentSHA256 string
-	// VerificationBranches carries each check with its version, the requested Verification
-	// version or Dispatch's latest. A refusal must identify which version to correct.
-	VerificationBranches []plan.CheckBranches
 	// By and Generation are the architect's register_gate (api's gateRegister): its claim and the
 	// root's generation its route read, which the workflow judges again under the fact lock
 	// (ArchitectRequest). A registration the workflow makes itself carries neither.
@@ -3393,24 +3390,11 @@ type Refusal struct {
 // (MergeMovedFromRunningTask). The message holds every reason given, in its order, so a reader of
 // the sentence alone reads every reason the list holds.
 func PlanRefused(reasons []plan.Refusal) *Refusal {
-	return &Refusal{Status: 409, Code: "PLAN_REFUSED", Message: "Legion refused this plan and recorded nothing: " + reasonsText(reasons), Reasons: reasons}
-}
-
-// GateBranchEntryRefused is register_gate's 409 GATE_NON_MERGING_CHECK_BRANCH refusal of a
-// Verification version whose checks name the branch of a task of the plan in force that does not
-// merge by itself. Its message holds every reason, and it carries no reasons list, as no gate
-// refusal does.
-func GateBranchEntryRefused(reasons []plan.Refusal) *Refusal {
-	return &Refusal{Status: 409, Code: "GATE_NON_MERGING_CHECK_BRANCH",
-		Message: "Legion refused this Verification registration and recorded nothing: " + reasonsText(reasons)}
-}
-
-func reasonsText(reasons []plan.Refusal) string {
 	texts := make([]string, len(reasons))
 	for i, reason := range reasons {
 		texts[i] = reason.Reason
 	}
-	return strings.Join(texts, " ")
+	return &Refusal{Status: 409, Code: "PLAN_REFUSED", Message: "Legion refused this plan and recorded nothing: " + strings.Join(texts, " "), Reasons: reasons}
 }
 
 // MergeMovedFromRunningTask is the reason a later version of the plan is refused when it moves the

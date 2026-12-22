@@ -333,20 +333,15 @@ func TestRegisterPlanRefusesChecksOnNonMergingTaskBranches(t *testing.T) {
 	}
 }
 
-func TestRegisterGateRefusesTheRequestedVerificationVersion(t *testing.T) {
+// register_gate takes a Verification version whose check names the branch of a task that does not
+// merge by itself, whether the version requested or Dispatch's latest names it: the owner hears of
+// it when a person approves such a version, and the check holds the issue's close.
+func TestRegisterGateTakesAVerificationVersionNamingANonMergingBranch(t *testing.T) {
 	for _, tc := range []struct {
 		name, requestedBranch, latestBranch string
-		refusedVersion                      string
-		registerLatest                      bool
 	}{
-		{
-			name: "invalid requested version", requestedBranch: "legion/LEGION-208.a",
-			latestBranch: "legion/LEGION-208.b", refusedVersion: "version 1:", registerLatest: true,
-		},
-		{
-			name: "invalid Dispatch latest version", requestedBranch: "legion/LEGION-208.b",
-			latestBranch: "legion/LEGION-208.a", refusedVersion: "version 2:",
-		},
+		{name: "requested version names the nonmerging task's branch", requestedBranch: "legion/LEGION-208.a", latestBranch: "legion/LEGION-208.b"},
+		{name: "Dispatch's latest version names the nonmerging task's branch", requestedBranch: "legion/LEGION-208.b", latestBranch: "legion/LEGION-208.a"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			w := newPlanWorld(t, true)
@@ -367,26 +362,16 @@ func TestRegisterGateRefusesTheRequestedVerificationVersion(t *testing.T) {
 			board.givePlan(verificationDoc, 1, check)
 			check.Attributes = map[string]string{"branches": tc.latestBranch}
 			board.givePlan(verificationDoc, 2, check)
-			register := func(version int) *httptest.ResponseRecorder {
-				return w.h.request(http.MethodPost, "/legion/v1/gates/register", GateRegisterRequest{
-					GrantID: grant, Issue: issue, ArtifactID: verificationDoc, Version: version, Step: record.DesignStepCriteria,
-				}, nil)
-			}
-			answer := register(1)
-			body := answer.Body.String()
-			if answer.Code != http.StatusConflict || !strings.Contains(body, "GATE_NON_MERGING_CHECK_BRANCH") ||
-				!strings.Contains(body, "working-check") || !strings.Contains(body, "task a") || !strings.Contains(body, tc.refusedVersion) {
-				t.Errorf("register Verification version 1: %d %s; want 409 GATE_NON_MERGING_CHECK_BRANCH naming %s check working-check and task a", answer.Code, body, tc.refusedVersion)
+			answer := w.h.request(http.MethodPost, "/legion/v1/gates/register", GateRegisterRequest{
+				GrantID: grant, Issue: issue, ArtifactID: verificationDoc, Version: 1, Step: record.DesignStepCriteria,
+			}, nil)
+			if answer.Code != http.StatusOK {
+				t.Fatalf("register Verification version 1: %d %s; want it taken", answer.Code, answer.Body)
 			}
 			var count int
 			if err := w.h.store.Pool().QueryRow(t.Context(),
-				`select count(*) from design_gates where issue = $1 and artifact_id = $2`, issue, verificationDoc).Scan(&count); err != nil || count != 0 {
-				t.Fatalf("refused version left %d gates, read error %v", count, err)
-			}
-			if tc.registerLatest {
-				if answer := register(2); answer.Code != http.StatusOK {
-					t.Fatalf("register corrected Verification version: %d %s", answer.Code, answer.Body)
-				}
+				`select count(*) from design_gates where issue = $1 and artifact_id = $2`, issue, verificationDoc).Scan(&count); err != nil || count != 1 {
+				t.Fatalf("registered Verification left %d gates, read error %v; want one", count, err)
 			}
 		})
 	}
