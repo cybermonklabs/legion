@@ -10379,12 +10379,10 @@ type identifierInventoryModeRecord struct {
 // held differing between the two databases B answers on before B's requests
 // (famMiscPriorStateDiffs): an h-writes row left out of the comparison of rows, any other one failing
 // the case. Class is the case's strongest class and RowsByClass counts its differing rows by their
-// own; RowsByHold counts them by the strongest read that held each (famMiscHoldOf): the request's
-// own seed or writes, a keyed read or the viewer, a classified whole-table read, or one the census
-// could not classify. Rows names the first idRefMixedBuildRowsKept of them, findings first, each by
-// its table and the SHA-256 of its key, which can hold a protected identifier, with why the check
-// held it. Unread names each side whose prior rows its capture did not read. Selection is which rows
-// the check held, and why.
+// own; RowsByHold counts them by the strongest read that held each (famMiscHoldOf). Rows names the
+// first idRefMixedBuildRowsKept of them, findings first, each by its table and the SHA-256 of its
+// key, which can hold a protected identifier, with why the check held it. Unread names each side
+// whose prior rows its capture did not read. Selection is which rows the check held, and why.
 type identifierMixedBuildRecord struct {
 	Entry       string                         `json:"entry"`
 	Outcome     string                         `json:"outcome"`

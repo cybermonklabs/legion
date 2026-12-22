@@ -27,6 +27,7 @@ import (
 	"syscall"
 	"testing"
 	"time"
+	"unicode"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -559,6 +560,7 @@ func famMiscRunMixedBuild(t *testing.T, h *identifierRefusalsHarness) {
 	idRefRegistryMu.Unlock()
 	m := famMiscMixed{h: h, builders: builders, settler: settler, warningCodes: famKeyedWarningCodes(t), refusedOnBase: famMiscRefusedOnBaseControls(t, h),
 		census: famMiscLoadReadCensus(t, h.Inputs.Base.DispatchCommit), windows: &famMiscWindowLog{}, writers: writers}
+	famMiscRequireCountSources(t, m.census.BaseCommit)
 
 	ownUnit := h.Inputs.holds(identifierShardUnit{Kind: identifierUnitFamily, Name: famMiscMixedBuildFamily})
 	var plain, hooked, grouped, apps, noControl []identifierInventoryEntry
@@ -2970,6 +2972,118 @@ type famMiscPriorInput struct {
 	logf       func(format string, args ...any)
 }
 
+func famMiscIsUUID(token string) bool { return identifierUUIDPattern.FindString(token) == token }
+
+// famMiscRowValue is the value of row, a row of table on one side whose xmin is xmin, as the
+// prior-state check and the binding pass both read it: each column as famMiscPriorValue reads it,
+// then each reading of what a writer mints in place of what it minted (a token's prefix, an
+// ask.opened event's own id, a resolution's at, a sign-in's secrets), so a row pairs by what its
+// builder wrote whichever of the two checks reads it.
+func famMiscRowValue(table, xmin string, row map[string]json.RawMessage, identities famMiscIdentities, writers []famMiscWriterWindow) map[string]any {
+	value := make(map[string]any, len(row))
+	for col, raw := range row {
+		value[col] = famMiscPriorValue(table, col, raw, identities)
+	}
+	famMiscTokenPrefixImage(table, value)
+	famMiscOpenedEventImage(table, value)
+	famMiscResolutionAtImage(table, value, xmin, writers)
+	famMiscSignInImage(table, value, xmin, writers)
+	return value
+}
+
+// famMiscPriorImage is v, a value of a prior-state row of side, as two rows pair by it: what each
+// database or writer generates on its own (a time, an unbound UUID, an integer identity of the
+// row's own table) is masked, and what binder has bound is written as its B-shared counterpart, so
+// rows pair by what their builders wrote.
+func famMiscPriorImage(v any, side int, binder *identifierIDBinder) any {
+	switch tv := v.(type) {
+	case map[string]any:
+		out := make(map[string]any, len(tv))
+		for k, x := range tv {
+			out[k] = famMiscPriorImage(x, side, binder)
+		}
+		return out
+	case []any:
+		out := make([]any, len(tv))
+		for i, x := range tv {
+			out[i] = famMiscPriorImage(x, side, binder)
+		}
+		return out
+	case famMiscIntID:
+		token := tv.token()
+		right, leftBound := binder.leftToRight[token]
+		_, rightBound := binder.rightToLeft[token]
+		switch {
+		case side == 0 && leftBound:
+			return right
+		case side == 1 && rightBound:
+			return token
+		case side == 0 && rightBound && !tv.own:
+			// B-own's unbound id has the text of a B-shared id bound to another, so its raw value
+			// would meet that id's holders.
+			return "\x00unbound:" + token
+		case !tv.own:
+			return token
+		}
+		return "\x00id:" + tv.space
+	case string:
+		if famMiscIsTimestamp(tv) {
+			return "\x00time"
+		}
+		var b strings.Builder
+		for _, token := range identifierEmbeddedTokens(tv) {
+			right, leftBound := binder.leftToRight[token]
+			_, rightBound := binder.rightToLeft[token]
+			switch {
+			case side == 0 && leftBound:
+				token = right
+			case side == 1 && rightBound:
+			case famMiscIsUUID(token):
+				token = "\x00uuid"
+			}
+			b.WriteString(token)
+		}
+		return b.String()
+	}
+	return v
+}
+
+// famMiscPriorBind binds the UUIDs and the own-table integer identities l and r, the values of a B-own
+// and a B-shared row of table that pair, hold at the same places, in order.
+func famMiscPriorBind(table string, l, r any, binder *identifierIDBinder) error {
+	switch lv := l.(type) {
+	case map[string]any:
+		rv, _ := r.(map[string]any)
+		for _, k := range slices.Sorted(maps.Keys(lv)) {
+			if err := famMiscPriorBind(table, lv[k], rv[k], binder); err != nil {
+				return err
+			}
+		}
+	case []any:
+		rv, _ := r.([]any)
+		for i := range min(len(lv), len(rv)) {
+			if err := famMiscPriorBind(table, lv[i], rv[i], binder); err != nil {
+				return err
+			}
+		}
+	case famMiscIntID:
+		if rv, ok := r.(famMiscIntID); ok && lv.own && rv.own && lv.space == rv.space {
+			return binder.BindPair(lv.token(), rv.token(), "b-on-h-database prior state "+table+" integer identity")
+		}
+	case string:
+		rs, _ := r.(string)
+		lt, rt := identifierEmbeddedTokens(lv), identifierEmbeddedTokens(rs)
+		for i := range min(len(lt), len(rt)) {
+			if famMiscIsUUID(lt[i]) && famMiscIsUUID(rt[i]) {
+				if err := binder.BindPair(lt[i], rt[i], "b-on-h-database prior state "+table); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	return nil
+}
+
 // famMiscPriorStateDiffs is each row the two sides hold (in.kept) that pairs with no held row of
 // the other side's, once binder binds what is generated. Rows pair where their images agree: each
 // value with every timestamp masked, each token binder holds replaced by its right-hand
@@ -3015,17 +3129,10 @@ func famMiscPriorStateDiffs(own, shared identifierEffectSnapshot, in famMiscPrio
 				logf("prior state %s doc_updates: "+format, append([]any{famMiscPriorSides[side]}, args...)...)
 			})
 		}
-		value := make(map[string]any, len(got.Rows[key]))
-		for col, raw := range got.Rows[key] {
-			value[col] = famMiscPriorValue(table, col, raw, in.identities)
-		}
+		value := famMiscRowValue(table, got.XMin[key], got.Rows[key], in.identities, in.writers[side])
 		if document, ok := documents[side][key]; ok && table == "doc_updates" {
 			value["update"] = document
 		}
-		famMiscTokenPrefixImage(table, value)
-		famMiscOpenedEventImage(table, value)
-		famMiscResolutionAtImage(table, value, got.XMin[key], in.writers[side])
-		famMiscSignInImage(table, value, got.XMin[key], in.writers[side])
 		if table == "issue_facts_computed" && in.factsAt != nil {
 			famMiscBindFactsBuild(side, key, value, in.factsAt, logf)
 		}
@@ -3052,94 +3159,6 @@ func famMiscPriorStateDiffs(own, shared identifierEffectSnapshot, in famMiscPrio
 		}
 	}
 	famMiscBindKeptCountStorage(counts, binder, logf)
-	uuid := func(token string) bool { return identifierUUIDPattern.FindString(token) == token }
-	var image func(v any, side int) any
-	image = func(v any, side int) any {
-		switch tv := v.(type) {
-		case map[string]any:
-			out := make(map[string]any, len(tv))
-			for k, x := range tv {
-				out[k] = image(x, side)
-			}
-			return out
-		case []any:
-			out := make([]any, len(tv))
-			for i, x := range tv {
-				out[i] = image(x, side)
-			}
-			return out
-		case famMiscIntID:
-			token := tv.token()
-			right, leftBound := binder.leftToRight[token]
-			_, rightBound := binder.rightToLeft[token]
-			switch {
-			case side == 0 && leftBound:
-				return right
-			case side == 1 && rightBound:
-				return token
-			case side == 0 && rightBound && !tv.own:
-				// B-own's unbound id has the text of a B-shared id bound to another, so its raw value
-				// would meet that id's holders.
-				return "\x00unbound:" + token
-			case !tv.own:
-				return token
-			}
-			return "\x00id:" + tv.space
-		case string:
-			if famMiscIsTimestamp(tv) {
-				return "\x00time"
-			}
-			var b strings.Builder
-			for _, token := range identifierEmbeddedTokens(tv) {
-				right, leftBound := binder.leftToRight[token]
-				_, rightBound := binder.rightToLeft[token]
-				switch {
-				case side == 0 && leftBound:
-					token = right
-				case side == 1 && rightBound:
-				case uuid(token):
-					token = "\x00uuid"
-				}
-				b.WriteString(token)
-			}
-			return b.String()
-		}
-		return v
-	}
-	var bind func(table string, l, r any) error
-	bind = func(table string, l, r any) error {
-		switch lv := l.(type) {
-		case map[string]any:
-			rv, _ := r.(map[string]any)
-			for _, k := range slices.Sorted(maps.Keys(lv)) {
-				if err := bind(table, lv[k], rv[k]); err != nil {
-					return err
-				}
-			}
-		case []any:
-			rv, _ := r.([]any)
-			for i := range min(len(lv), len(rv)) {
-				if err := bind(table, lv[i], rv[i]); err != nil {
-					return err
-				}
-			}
-		case famMiscIntID:
-			if rv, ok := r.(famMiscIntID); ok && lv.own && rv.own && lv.space == rv.space {
-				return binder.BindPair(lv.token(), rv.token(), "b-on-h-database prior state "+table+" integer identity")
-			}
-		case string:
-			rs, _ := r.(string)
-			lt, rt := identifierEmbeddedTokens(lv), identifierEmbeddedTokens(rs)
-			for i := range min(len(lt), len(rt)) {
-				if uuid(lt[i]) && uuid(rt[i]) {
-					if err := binder.BindPair(lt[i], rt[i], "b-on-h-database prior state "+table); err != nil {
-						return err
-					}
-				}
-			}
-		}
-		return nil
-	}
 	names := slices.Sorted(maps.Keys(held))
 	// pair pairs table's unpaired rows of each image both sides hold, where unique asks for exactly
 	// one row of each side, and reports whether it took any.
@@ -3150,7 +3169,7 @@ func famMiscPriorStateDiffs(own, shared identifierEffectSnapshot, in famMiscPrio
 				if r.paired || r.refused {
 					continue
 				}
-				sig, _ := json.Marshal(image(r.value, side))
+				sig, _ := json.Marshal(famMiscPriorImage(r.value, side, binder))
 				groups[side][string(sig)] = append(groups[side][string(sig)], r)
 			}
 		}
@@ -3162,7 +3181,7 @@ func famMiscPriorStateDiffs(own, shared identifierEffectSnapshot, in famMiscPrio
 			}
 			for i := range min(len(l), len(r)) {
 				took = true
-				if bind(table, l[i].value, r[i].value) != nil {
+				if famMiscPriorBind(table, l[i].value, r[i].value, binder) != nil {
 					l[i].refused, r[i].refused = true, true
 					continue
 				}
@@ -3223,7 +3242,7 @@ func famMiscPriorStateDiffs(own, shared identifierEffectSnapshot, in famMiscPrio
 				for _, token := range identifierEmbeddedTokens(tv) {
 					if counterpart, bound := through(token, side); bound {
 						token = counterpart
-					} else if uuid(token) {
+					} else if famMiscIsUUID(token) {
 						return "", false
 					}
 					b.WriteString(token)
@@ -3308,8 +3327,8 @@ func famMiscPriorStateDiffs(own, shared identifierEffectSnapshot, in famMiscPrio
 		}
 		var differ []string
 		for _, col := range slices.Sorted(maps.Keys(cols)) {
-			mine, _ := json.Marshal(image(r.value[col], side))
-			theirs, _ := json.Marshal(image(o.value[col], 1-side))
+			mine, _ := json.Marshal(famMiscPriorImage(r.value[col], side, binder))
+			theirs, _ := json.Marshal(famMiscPriorImage(o.value[col], 1-side, binder))
 			if col != masked && string(mine) != string(theirs) {
 				differ = append(differ, col)
 			}
@@ -3641,11 +3660,6 @@ func famMiscBindKeptCountStorage(values [2][]map[string]any, binder *identifierI
 		logf("prior state backlink_counts: storage binds no pair: %v", err)
 	}
 }
-
-// famMiscCoverageCountTables is the table each coverage kind that counts every row of its table
-// counts (notIndexedKinds' kept kinds, embedqueue/coverage.go:780-789 at B da72fb0f), whose count the
-// counts loop keeps in search_coverage_counts (its fold, embedqueue/counts.go:278 at B).
-var famMiscCoverageCountTables = map[string]string{"component": "components", "document_version": "artifact_versions", "result": "check_results", "handoff": "handoffs"}
 
 // famMiscWriterOf is the first of writers whose window holds xmin, the writer
 // famMiscPriorStateClass names a row of that xmin by.
@@ -4099,78 +4113,455 @@ func famMiscDocUpdateImage(snap identifierEffectSnapshot, table, key string) str
 		row["artifact_id"], row["version"], row["content_changed"], sha256HexString(string(row["update"]))[:16])
 }
 
-// famMiscIssueCoverageKind is the coverage kind of issues (issueKind, embedqueue/coverage.go:41 at B
-// da72fb0f), whose count the counts loop keeps from the issues' state rows (issueClasses).
-const famMiscIssueCoverageKind = "issue"
-
-// famMiscIssueClass is the class of an issue's coverage: its search_coverage_issues row's model,
-// matched and dead.
-type famMiscIssueClass struct {
+// famMiscCountClass is a class the counts fold keeps a count of: the part of a
+// search_coverage_counts key past its kind, model, matched and dead.
+type famMiscCountClass struct {
 	model         string
 	matched, dead bool
 }
 
-// famMiscIssueClassOf is the class issueClasses' predicate gives row, a search_coverage_issues row
-// (embedqueue/counts.go:158-161 at B da72fb0f: grouped by model, matched and dead where has_text),
-// read from the row's own columns (store/migrations/20261124011834_search_coverage_counts.up.sql:
-// 171-179); ok is false for a row without text, which holds no class, and for none.
-func famMiscIssueClassOf(row map[string]json.RawMessage) (class famMiscIssueClass, ok bool) {
+// famMiscSourceLines is lines from to of file under internal/dispatch/embedqueue at B, as text.
+type famMiscSourceLines struct {
+	file     string
+	from, to int
+	text     string
+}
+
+// famMiscCountKind is how the counts fold counts a kind it keeps (countsGroups,
+// embedqueue/counts.go:175-190 at B da72fb0f): the state table whose rows it counts, the rows of
+// that table that are the kind's (holds; nil for every row), the class its group's predicate gives
+// such a row (ok false for one the predicate leaves out), why a row's class cannot be read where it
+// cannot (unsure; nil for a kind whose class always can), the columns of the row that predicate
+// reads, and the predicate's source lines at B. An H re-class may change only the columns; the
+// state row's key stays its identity, so it is none of them. famMiscCountSourceDrift reads each
+// column in the kind's source lines and the lines in B's source.
+type famMiscCountKind struct {
+	table   string
+	holds   func(row map[string]json.RawMessage) bool
+	class   func(row map[string]json.RawMessage) (famMiscCountClass, bool)
+	unsure  func(row map[string]json.RawMessage) string
+	columns []string
+	source  []famMiscSourceLines
+}
+
+// famMiscCountKinds is every kind the counts fold keeps, by name, all at B da72fb0f:
+//   - issue: search_coverage_issues rows with text, by model, matched and dead (issueClasses,
+//     counts.go:160-161, issueKind, coverage.go:41); its columns are has_text, model, matched and
+//     dead beside the key (the table at store/migrations/20261124011834_search_coverage_counts.up.sql:171-179);
+//   - the window kinds: each embeddings row of the kind with something to embed, matched where it
+//     holds a vector of its current text and then of its model, by dead too (windowClasses,
+//     counts.go:148-156; windowKindArray, coverage.go:143; windowCoverageKinds, :94; windowItems,
+//     :135-137; somethingToEmbed, queue.go:687-693); its columns are text_snapshot, embedding,
+//     embedded_hash, content_hash, model and dead beside the key (kind, id) (the table at
+//     store/migrations/0072_embeddings_core.up.sql:32-46);
+//   - each kept not-indexed kind: every row of its table in one class (counts.go:180-188,
+//     notIndexedKinds, coverage.go:780-789), a count that reads no column (the tables at
+//     0037_architecture_projection.up.sql:30-39, 0001_init.up.sql:26-27,
+//     20261102122200_check_results.up.sql:52-53 and 20261101144901_handoffs.up.sql:34-35).
+var famMiscCountKinds = func() map[string]famMiscCountKind {
+	kinds := map[string]famMiscCountKind{
+		"issue": {table: "search_coverage_issues", class: famMiscIssueClassOf, columns: []string{"has_text", "matched", "model", "dead"}, source: famMiscIssueSource},
+	}
+	for _, kind := range []string{"document_block", "comment_block", "message_block", "ask_part"} {
+		kinds[kind] = famMiscCountKind{table: "embeddings", holds: famMiscEmbeddingsOf(kind), class: famMiscWindowClassOf(kind), unsure: famMiscWindowTextUnsure,
+			columns: []string{"text_snapshot", "embedding", "embedded_hash", "content_hash", "model", "dead"}, source: famMiscWindowSource}
+	}
+	for kind, table := range map[string]string{"component": "components", "document_version": "artifact_versions", "result": "check_results", "handoff": "handoffs"} {
+		kinds[kind] = famMiscCountKind{table: table, class: func(map[string]json.RawMessage) (famMiscCountClass, bool) { return famMiscCountClass{}, true }, source: famMiscNotIndexedSource}
+	}
+	return kinds
+}()
+
+var famMiscIssueSource = []famMiscSourceLines{
+	{file: "counts.go", from: 160, to: 161, text: "const issueClasses = `select '` + issueKind + `'::text, model, matched, dead, count(*)\n\tfrom search_coverage_issues where has_text group by model, matched, dead`"},
+	{file: "coverage.go", from: 41, to: 41, text: "const issueKind = \"issue\""},
+}
+
+var famMiscWindowSource = []famMiscSourceLines{
+	{file: "counts.go", from: 148, to: 156, text: "var windowClasses = `\n\tselect (` + windowKindArray + `)[windows.position], windows.model, windows.matched, windows.dead, count(*)\n\tfrom (select array_position(` + windowKindArray + `, kind) as position,\n\t             coalesce(embedding is not null and embedded_hash = content_hash, false) as matched,\n\t             case when embedding is not null and embedded_hash = content_hash then coalesce(model, '') else '' end as model,\n\t             dead\n\t      from embeddings\n\t      where (` + windowEmbedded + `) or (` + windowUnembedded + `)) windows\n\tgroup by windows.position, windows.model, windows.matched, windows.dead`"},
+	{file: "coverage.go", from: 94, to: 94, text: "var windowCoverageKinds = []string{\"document_block\", \"comment_block\", \"message_block\", \"ask_part\"}"},
+	{file: "coverage.go", from: 135, to: 137, text: "\twindowItems      = \"kind ~ '^(\" + strings.Join(windowCoverageKinds, \"|\") + \")$' and \" + somethingToEmbed(\"text_snapshot\")\n\twindowEmbedded   = windowItems + \" and embedding is not null and embedded_hash = content_hash\"\n\twindowUnembedded = windowItems + \" and (embedding is null or embedded_hash is distinct from content_hash)\""},
+	{file: "coverage.go", from: 143, to: 143, text: "var windowKindArray = \"'{\" + strings.Join(windowCoverageKinds, \",\") + \"}'::text[]\""},
+	{file: "queue.go", from: 687, to: 693, text: "func somethingToEmbed(expr string) string {\n\treturn expr + \" ~ \" + somethingToEmbedPattern\n}\n\n// somethingToEmbedPattern is the one pattern nothingToEmbed and somethingToEmbed test a text\n// against: a character that is not white space.\nconst somethingToEmbedPattern = `'[^[:space:]]'`"},
+}
+
+var famMiscNotIndexedSource = []famMiscSourceLines{
+	{file: "counts.go", from: 180, to: 188, text: "\tfor _, kind := range notIndexedKinds {\n\t\tif !kind.kept {\n\t\t\tcontinue\n\t\t}\n\t\tgroups = append(groups, countsGroup{\n\t\t\tkinds:     []string{kind.kind},\n\t\t\tstatement: recountStatement(\"select '\" + kind.kind + \"'::text, ''::text, false, false, \" + kind.items),\n\t\t})\n\t}"},
+	{file: "coverage.go", from: 780, to: 789, text: "var notIndexedKinds = []struct {\n\tkind, items string\n\tkept        bool\n}{\n\t{\"component\", \"(select count(*) from components)\", true},\n\t{\"session\", \"coalesce((select jsonb_array_length(sessions) from route_roster), 0)\", false},\n\t{\"document_version\", \"(select count(*) from artifact_versions)\", true},\n\t{\"result\", \"(select count(*) from check_results)\", true},\n\t{\"handoff\", \"(select count(*) from handoffs)\", true},\n}"},
+}
+
+// famMiscIssueClassOf is the class issueClasses gives row, a search_coverage_issues row; ok is
+// false for a row without text, which holds no class, and for none.
+func famMiscIssueClassOf(row map[string]json.RawMessage) (class famMiscCountClass, ok bool) {
 	var hasText bool
 	if json.Unmarshal(row["has_text"], &hasText) != nil || !hasText {
-		return famMiscIssueClass{}, false
+		return famMiscCountClass{}, false
 	}
 	if json.Unmarshal(row["model"], &class.model) != nil || json.Unmarshal(row["matched"], &class.matched) != nil || json.Unmarshal(row["dead"], &class.dead) != nil {
-		return famMiscIssueClass{}, false
+		return famMiscCountClass{}, false
 	}
 	return class, true
 }
 
-// famMiscDeriveCounts names each row of diffs a background pass derives from rows H wrote, which
-// famMiscPriorRecord classes h-writes under that name; any other row keeps its class. A
-// search_coverage_counts class both sides hold, of a kind that counts every row of its table
-// (famMiscCoverageCountTables), is derived where B-shared's items exceed B-own's by exactly
-// B-shared's rows of that table, in the full prior snapshot, whose xmin committed in an H window,
-// less B-own's. One of kind issue is derived where B-shared's items less B-own's is, over each
-// search_coverage_issues key whose B-shared row committed in an H window, one for that row where
-// its class is the count's, less one for B-own's row of the same key where its class is
-// (famMiscIssueClassOf), so an issue H's write moved between classes counts on both; where either
-// side's snapshot holds no search_coverage_issues the count fails by name, and so does, as a diff
-// of its own that famMiscDeriveCounts answers, each issue state row B-own holds and B-shared does
-// not, which has no xmin there to class. A backlink_counts row of B-shared's is derived where it
-// counts an ask that is a B-shared asks row whose xmin committed in an H window, with count 0 and no
-// keys or deltas: the kept-count worker's row of an ask H wrote (refs/kept_counts.go at B
-// da72fb0f).
-func famMiscDeriveCounts(diffs []famMiscPriorDiff, prior [2]identifierEffectSnapshot, writers [2][]famMiscWriterWindow) []famMiscPriorDiff {
-	row := func(side int, table, key string) map[string]json.RawMessage {
-		got, _ := famMiscPriorTable(prior[side], table)
-		return got.Rows[key]
+func famMiscEmbeddingsOf(kind string) func(row map[string]json.RawMessage) bool {
+	return func(row map[string]json.RawMessage) bool {
+		var k string
+		return json.Unmarshal(row["kind"], &k) == nil && k == kind
 	}
-	issues := func(class famMiscIssueClass) (int64, bool) {
-		shared, sharedOK := famMiscPriorTable(prior[1], "search_coverage_issues")
-		own, ownOK := famMiscPriorTable(prior[0], "search_coverage_issues")
-		var n int64
-		for key, r := range shared.Rows {
-			if !famMiscHWrote(shared.XMin[key], writers[1]) {
-				continue
+}
+
+// famMiscWindowClassOf is the class windowClasses gives an embeddings row of kind, ok false for one
+// with nothing to embed: matched where it holds a vector and its embedded_hash is its content_hash,
+// then of its model, the empty string otherwise, and dead as it is.
+func famMiscWindowClassOf(kind string) func(row map[string]json.RawMessage) (famMiscCountClass, bool) {
+	return func(row map[string]json.RawMessage) (famMiscCountClass, bool) {
+		var text string
+		var dead bool
+		if !famMiscEmbeddingsOf(kind)(row) || json.Unmarshal(row["text_snapshot"], &text) != nil || json.Unmarshal(row["dead"], &dead) != nil {
+			return famMiscCountClass{}, false
+		}
+		if has, _ := famMiscTextClass(text); !has {
+			return famMiscCountClass{}, false
+		}
+		var embedded, content, model *string
+		_ = json.Unmarshal(row["embedded_hash"], &embedded)
+		_ = json.Unmarshal(row["content_hash"], &content)
+		_ = json.Unmarshal(row["model"], &model)
+		vector := len(row["embedding"]) > 0 && string(row["embedding"]) != "null"
+		class := famMiscCountClass{matched: vector && embedded != nil && content != nil && *embedded == *content, dead: dead}
+		if class.matched && model != nil {
+			class.model = *model
+		}
+		return class, true
+	}
+}
+
+// famMiscTextClass reads text as somethingToEmbedPattern, [^[:space:]], reads it in the database:
+// has is whether text holds a character that is not white space, and unsure whether that depends
+// on the database's locale. PostgreSQL's [:space:] is the six ASCII spaces under every locale and
+// any other character by the locale (pg_wc_isspace, src/backend/regex/regc_pg_locale.c): none under
+// C, White_Space under the builtin provider, iswspace under libc, and under ICU u_isspace, the Z
+// categories and the controls U+0009-U+000D, U+001C-U+001F and U+0085 (IS_THAT_CONTROL_SPACE,
+// icu4c common/uchar.cpp). U+180E was a space separator before Unicode 6.3, so a locale built from
+// older Unicode data may class it as one. So any other character is text under every locale, and a
+// text whose other characters are ASCII spaces but which holds one of these characters is unsure.
+func famMiscTextClass(text string) (has, unsure bool) {
+	for _, r := range text {
+		switch {
+		case strings.ContainsRune(" \t\n\v\f\r", r):
+		case unicode.Is(unicode.White_Space, r) || (r >= '\u001c' && r <= '\u001f') || r == '\u180e':
+			unsure = true
+		default:
+			return true, false
+		}
+	}
+	return false, unsure
+}
+
+// famMiscWindowTextUnsure is why the class of an embeddings row cannot be read: its text_snapshot
+// has something to embed under some database locales and nothing under others (famMiscTextClass);
+// "" where the class can be read.
+func famMiscWindowTextUnsure(row map[string]json.RawMessage) string {
+	var text string
+	if json.Unmarshal(row["text_snapshot"], &text) != nil {
+		return ""
+	}
+	if _, unsure := famMiscTextClass(text); unsure {
+		return "has a text whose only characters that are not ASCII spaces are spaces under some database locales, so its class depends on the locale"
+	}
+	return ""
+}
+
+// famMiscCountStateTables are the state tables of famMiscCountKinds, which each B request's capture
+// reads, since every capture reads search_coverage_counts (defaultSnapshotTables).
+var famMiscCountStateTables = func() []string {
+	var tables []string
+	for _, kind := range famMiscCountKinds {
+		if !slices.Contains(tables, kind.table) {
+			tables = append(tables, kind.table)
+		}
+	}
+	slices.Sort(tables)
+	return tables
+}()
+
+// famMiscCountSourceDrift is why the harness's encoding of kinds no longer holds at B, read file by
+// file of internal/dispatch/embedqueue there through read; none where it holds. The harness derives
+// each count from its own copy of the predicate, so a predicate B changed, or a column a kind's
+// re-class may change that its recorded predicate does not read, would derive a count B does not
+// keep: each such range or column is named with its kinds.
+func famMiscCountSourceDrift(kinds map[string]famMiscCountKind, read func(file string) (string, error)) []string {
+	byLines := map[famMiscSourceLines][]string{}
+	var drift []string
+	for _, name := range slices.Sorted(maps.Keys(kinds)) {
+		var text strings.Builder
+		for _, src := range kinds[name].source {
+			byLines[src] = append(byLines[src], name)
+			text.WriteString(src.text)
+		}
+		for _, col := range kinds[name].columns {
+			if !strings.Contains(text.String(), col) {
+				drift = append(drift, fmt.Sprintf("the column %s that kind %s's re-class may change is in none of its predicate's recorded lines", col, name))
 			}
-			if c, ok := famMiscIssueClassOf(r); ok && c == class {
-				n++
+		}
+	}
+	for _, src := range slices.SortedFunc(maps.Keys(byLines), func(a, b famMiscSourceLines) int {
+		return cmp.Or(cmp.Compare(a.file, b.file), cmp.Compare(a.from, b.from))
+	}) {
+		text, err := read(src.file)
+		if err != nil {
+			drift = append(drift, fmt.Sprintf("embedqueue/%s of kinds %s is unread: %v", src.file, strings.Join(byLines[src], ", "), err))
+			continue
+		}
+		lines := strings.Split(text, "\n")
+		if src.to > len(lines) || strings.Join(lines[src.from-1:src.to], "\n") != src.text {
+			drift = append(drift, fmt.Sprintf("embedqueue/%s:%d-%d, the predicate of kinds %s, no longer reads as recorded", src.file, src.from, src.to, strings.Join(byLines[src], ", ")))
+		}
+	}
+	return drift
+}
+
+// famMiscRequireCountSources fails t where B's source at commit, the read census's, no longer reads
+// the predicates famMiscCountKinds encodes (famMiscCountSourceDrift), fetching the commit where the
+// checkout lacks it.
+func famMiscRequireCountSources(t *testing.T, commit string) {
+	t.Helper()
+	read := func(file string) (string, error) {
+		if exec.Command("git", "cat-file", "-e", commit+"^{commit}").Run() != nil {
+			if out, err := exec.Command("git", "fetch", "-q", "--no-tags", "--depth=1", "origin", commit).CombinedOutput(); err != nil {
+				return "", fmt.Errorf("fetch %s: %v: %s", commit, err, out)
 			}
-			if c, ok := famMiscIssueClassOf(own.Rows[key]); ok && c == class {
+		}
+		out, err := exec.Command("git", "show", commit+":packages/envoy/internal/dispatch/embedqueue/"+file).Output()
+		return string(out), err
+	}
+	if drift := famMiscCountSourceDrift(famMiscCountKinds, read); len(drift) > 0 {
+		t.Fatalf("mixed-build: the counts fold at B %s is not the one the harness encodes: %s", commit, strings.Join(drift, "; "))
+	}
+}
+
+// famMiscStateBinding is a kind's state rows on the two sides (famMiscCountKind), bound to each
+// other (famMiscBindStateRows): by side, its rows by key and their xmins, whether both sides read
+// its table, the B-own key of the counterpart of each B-shared row that has one, the pairs an H
+// re-class bound, B-own's key then B-shared's, and the findings binding left.
+type famMiscStateBinding struct {
+	kind      famMiscCountKind
+	read      bool
+	rows      [2]map[string]map[string]json.RawMessage
+	xmin      [2]map[string]string
+	ownOf     map[string]string
+	reclassed [][2]string
+	findings  []famMiscPriorDiff
+	hWrote    func(key string) bool
+}
+
+// expected is the difference, B-shared's items less B-own's, the count of class owes the rows H
+// wrote: over each B-shared row in an H window, one where it is of class, less one where its
+// B-own counterpart is.
+func (s *famMiscStateBinding) expected(class famMiscCountClass) int64 {
+	var n int64
+	for key, row := range s.rows[1] {
+		if !s.hWrote(key) {
+			continue
+		}
+		if c, ok := s.kind.class(row); ok && c == class {
+			n++
+		}
+		if own, ok := s.ownOf[key]; ok {
+			if c, ok := s.kind.class(s.rows[0][own]); ok && c == class {
 				n--
 			}
 		}
-		return n, sharedOK && ownOK
 	}
-	hRows := func(side int, table string) (int64, bool) {
-		got, ok := famMiscPriorTable(prior[side], table)
-		var n int64
-		for key := range got.Rows {
-			if famMiscHWrote(got.XMin[key], writers[side]) {
-				n++
+	return n
+}
+
+// famMiscBindStateRows binds the state rows of kind, name, on the two sides through binder by the
+// one row value and image the prior-state check pairs rows by (famMiscRowValue, famMiscPriorImage,
+// famMiscPriorBind), without joining them to the comparison, so each count is derived from rows
+// paired by what B wrote, never from the counts. A row B's block-index pass wrote on B-shared over
+// what H wrote is H's (famMiscPassOverH), as the prior-state check classes it. Only an H re-class
+// may change a column the kind's predicate reads, and a row binds only where its pairing is one to
+// one: a pairing that could be another is not guessed, and each row left unbound, each re-class
+// whose ids the binder refuses, each row B-own holds that nothing explains B-shared lacking, and
+// each row whose class the database's locale decides (kind.unsure) and that can move a count, one
+// H wrote on B-shared or its B-own counterpart, fails by name, held for the count's state rows
+// (famMiscCountStateReason).
+func famMiscBindStateRows(name string, kind famMiscCountKind, prior [2]identifierEffectSnapshot, writers [2][]famMiscWriterWindow, identities famMiscIdentities, binder *identifierIDBinder) *famMiscStateBinding {
+	s := &famMiscStateBinding{kind: kind, ownOf: map[string]string{}}
+	for side := range 2 {
+		table, ok := famMiscPriorTable(prior[side], kind.table)
+		if !ok {
+			return s
+		}
+		s.rows[side], s.xmin[side] = map[string]map[string]json.RawMessage{}, table.XMin
+		for key, row := range table.Rows {
+			if kind.holds == nil || kind.holds(row) {
+				s.rows[side][key] = row
 			}
 		}
-		return n, ok
+	}
+	s.read = true
+	overH := func(key string) bool {
+		return famMiscPassOverH(prior[1], kind.table, s.rows[1][key], s.xmin[1][key], writers[1])
+	}
+	s.hWrote = func(key string) bool { return famMiscHWrote(s.xmin[1][key], writers[1]) || overH(key) }
+	bWrote := func(side int, key string) bool {
+		w, ok := famMiscWriterOf(s.xmin[side][key], writers[side])
+		return ok && w.build == "B" && (side == 0 || !overH(key))
+	}
+	mapped := func(side int, key string) string {
+		var b strings.Builder
+		for _, token := range identifierEmbeddedTokens(key) {
+			if side == 0 {
+				token = cmp.Or(binder.leftToRight[token], token)
+			} else {
+				token = cmp.Or(binder.rightToLeft[token], token)
+			}
+			b.WriteString(token)
+		}
+		return b.String()
+	}
+	bound := func(side int, key string) bool {
+		_, ok := s.rows[1-side][mapped(side, key)]
+		return ok
+	}
+	value := func(side int, key string, drop []string) map[string]any {
+		v := famMiscRowValue(kind.table, s.xmin[side][key], s.rows[side][key], identities, writers[side])
+		for _, col := range drop {
+			delete(v, col)
+		}
+		return v
+	}
+	image := func(side int, key string, drop []string) string {
+		sig, _ := json.Marshal(famMiscPriorImage(value(side, key, drop), side, binder))
+		return string(sig)
+	}
+	article := "a"
+	if strings.ContainsRune("aeiou", rune(kind.table[0])) {
+		article = "an"
+	}
+	finding := func(side int, key, why string) {
+		s.findings = append(s.findings, famMiscPriorDiff{table: kind.table, key: key, xmin: s.xmin[side][key], side: side,
+			reasons: []string{famMiscCountStateReason + name + " count"}, finding: fmt.Sprintf("%s %s state row of the %s count %s", article, kind.table, name, why)})
+	}
+	unbound := func(side int) []string {
+		var keys []string
+		for _, key := range slices.Sorted(maps.Keys(s.rows[side])) {
+			if bWrote(side, key) && !bound(side, key) {
+				keys = append(keys, key)
+			}
+		}
+		return keys
+	}
+	failed := map[[2]string]bool{}
+	groups := [2]map[string][]string{{}, {}}
+	for side := range 2 {
+		for _, key := range unbound(side) {
+			sig := image(side, key, nil)
+			groups[side][sig] = append(groups[side][sig], key)
+		}
+	}
+	for _, sig := range slices.Sorted(maps.Keys(groups[0])) {
+		own, shared := groups[0][sig], groups[1][sig]
+		if len(shared) == 0 {
+			continue
+		}
+		ok := len(own) == len(shared)
+		for i := 0; ok && i < min(len(own), len(shared)); i++ {
+			ok = famMiscPriorBind(kind.table, value(0, own[i], nil), value(1, shared[i], nil), binder) == nil
+		}
+		if !ok {
+			why := fmt.Sprintf("binds ambiguously: %d B-own and %d B-shared rows B wrote share its image", len(own), len(shared))
+			for side, keys := range [2][]string{own, shared} {
+				for _, key := range keys {
+					finding(side, key, why)
+					failed[[2]string{strconv.Itoa(side), key}] = true
+				}
+			}
+		}
+	}
+	var reclass []string
+	for _, key := range slices.Sorted(maps.Keys(s.rows[1])) {
+		if len(kind.columns) > 0 && s.hWrote(key) && !bound(1, key) {
+			reclass = append(reclass, key)
+		}
+	}
+	matches := func(side int, key string, others []string) []string {
+		var out []string
+		for _, other := range others {
+			if image(side, key, kind.columns) == image(1-side, other, kind.columns) {
+				out = append(out, other)
+			}
+		}
+		return out
+	}
+	ownLeft := slices.DeleteFunc(unbound(0), func(key string) bool { return failed[[2]string{"0", key}] })
+	for _, key := range ownLeft {
+		candidates := matches(0, key, reclass)
+		switch {
+		case len(candidates) == 1 && len(matches(1, candidates[0], ownLeft)) == 1:
+			if err := famMiscPriorBind(kind.table, value(0, key, kind.columns), value(1, candidates[0], kind.columns), binder); err != nil {
+				finding(0, key, "binds to the B-shared row H re-classed, whose ids the binder refuses: "+err.Error())
+				failed[[2]string{"0", key}] = true
+			} else {
+				s.reclassed = append(s.reclassed, [2]string{key, candidates[0]})
+			}
+		case len(candidates) > 0:
+			finding(0, key, fmt.Sprintf("binds ambiguously: it and %d B-shared rows H wrote differ only in the columns its predicate reads, not one to one", len(candidates)))
+			failed[[2]string{"0", key}] = true
+		}
+	}
+	for side := range 2 {
+		for _, key := range unbound(side) {
+			if !failed[[2]string{strconv.Itoa(side), key}] {
+				finding(side, key, "binds to no row of "+famMiscPriorSides[1-side])
+			}
+		}
+	}
+	for _, key := range slices.Sorted(maps.Keys(s.rows[0])) {
+		if !bWrote(0, key) && !bound(0, key) {
+			finding(0, key, "B-own holds and B-shared does not, which no B-shared xmin classes")
+		}
+	}
+	for key := range s.rows[1] {
+		if own := mapped(1, key); s.rows[0][own] != nil {
+			s.ownOf[key] = own
+		}
+	}
+	if kind.unsure != nil {
+		for _, key := range slices.Sorted(maps.Keys(s.rows[1])) {
+			if !s.hWrote(key) {
+				continue
+			}
+			if why := kind.unsure(s.rows[1][key]); why != "" {
+				finding(1, key, why)
+			}
+			if own, ok := s.ownOf[key]; ok {
+				if why := kind.unsure(s.rows[0][own]); why != "" {
+					finding(0, own, why)
+				}
+			}
+		}
+	}
+	return s
+}
+
+// famMiscDeriveCounts names each row of diffs a background pass derives from rows H wrote, which
+// famMiscPriorRecord classes h-writes under that name; any other row keeps its class. B's counts
+// are what the fold computed and so cannot vouch for themselves: a search_coverage_counts class is
+// derived only where B-shared's items less B-own's is what the kind's state rows H wrote owe it
+// (famMiscStateBinding.expected), from those rows bound wherever both prior states read their table
+// (famMiscBindStateRows), whether or not a count of the kind differs; each finding binding leaves,
+// which famMiscDeriveCounts answers, a count whose state rows were not read and a count of a kind
+// the harness does not encode fail by name. A held state row H re-classed, or its B-own
+// counterpart, is derived as that. A backlink_counts row of B-shared's is derived where it counts an
+// ask that is a B-shared asks row whose xmin committed in an H window, with count 0 and no keys or
+// deltas: the kept-count worker's row of an ask H wrote (refs/kept_counts.go at B da72fb0f).
+func famMiscDeriveCounts(diffs []famMiscPriorDiff, prior [2]identifierEffectSnapshot, writers [2][]famMiscWriterWindow, identities famMiscIdentities, binder *identifierIDBinder) []famMiscPriorDiff {
+	row := func(side int, table, key string) map[string]json.RawMessage {
+		got, _ := famMiscPriorTable(prior[side], table)
+		return got.Rows[key]
 	}
 	coverage := map[string][2]int{}
 	for i, d := range diffs {
@@ -4180,59 +4571,52 @@ func famMiscDeriveCounts(diffs []famMiscPriorDiff, prior [2]identifierEffectSnap
 			coverage[d.key] = p
 		}
 	}
-	var ownOnly []famMiscPriorDiff
-	ownOnlyRead := false
+	var findings []famMiscPriorDiff
+	states := map[string]*famMiscStateBinding{}
+	for _, name := range slices.Sorted(maps.Keys(famMiscCountKinds)) {
+		kind := famMiscCountKinds[name]
+		state := famMiscBindStateRows(name, kind, prior, writers, identities, binder)
+		states[name] = state
+		findings = append(findings, state.findings...)
+		for _, pair := range state.reclassed {
+			for i, d := range diffs {
+				if d.table == kind.table && d.key == pair[d.side] {
+					diffs[i].derived = "an H re-class of a B-written " + kind.table + " row"
+				}
+			}
+		}
+	}
 	for _, key := range slices.Sorted(maps.Keys(coverage)) {
 		p := coverage[key]
 		if p[0] == 0 || p[1] == 0 {
 			continue
 		}
-		var kind string
-		var items [2]int64
-		own, shared := row(0, "search_coverage_counts", key), row(1, "search_coverage_counts", key)
-		if json.Unmarshal(shared["kind"], &kind) != nil || json.Unmarshal(own["items"], &items[0]) != nil || json.Unmarshal(shared["items"], &items[1]) != nil {
-			continue
-		}
-		var expected int64
 		var name string
-		switch table := famMiscCoverageCountTables[kind]; {
-		case kind == famMiscIssueCoverageKind:
-			var class famMiscIssueClass
-			if json.Unmarshal(shared["model"], &class.model) != nil || json.Unmarshal(shared["matched"], &class.matched) != nil || json.Unmarshal(shared["dead"], &class.dead) != nil {
-				continue
-			}
-			n, ok := issues(class)
-			if !ok {
-				const unread = "a count of kind issue whose issue state rows, search_coverage_issues, the prior state did not read"
-				diffs[p[0]-1].finding, diffs[p[1]-1].finding = unread, unread
-				continue
-			}
-			if !ownOnlyRead {
-				ownOnlyRead = true
-				ownIssues, _ := famMiscPriorTable(prior[0], "search_coverage_issues")
-				sharedIssues, _ := famMiscPriorTable(prior[1], "search_coverage_issues")
-				for _, issue := range slices.Sorted(maps.Keys(ownIssues.Rows)) {
-					if _, held := sharedIssues.Rows[issue]; !held {
-						ownOnly = append(ownOnly, famMiscPriorDiff{table: "search_coverage_issues", key: issue, xmin: ownIssues.XMin[issue], side: 0,
-							finding: "an issue state row B-own holds and B-shared does not, which no B-shared xmin classes"})
-					}
-				}
-			}
-			expected, name = n, fmt.Sprintf("a count of the issues of its class, B-shared's %+d being issue state rows H wrote", n)
-		case table != "":
-			hOwn, ownOK := hRows(0, table)
-			hShared, sharedOK := hRows(1, table)
-			if !ownOK || !sharedOK {
-				continue
-			}
-			expected, name = hShared-hOwn, fmt.Sprintf("a count of every %s row, B-shared's %d more being rows H wrote", table, hShared-hOwn)
-		default:
+		var items [2]int64
+		var class famMiscCountClass
+		own, shared := row(0, "search_coverage_counts", key), row(1, "search_coverage_counts", key)
+		if json.Unmarshal(shared["kind"], &name) != nil || json.Unmarshal(own["items"], &items[0]) != nil || json.Unmarshal(shared["items"], &items[1]) != nil ||
+			json.Unmarshal(shared["model"], &class.model) != nil || json.Unmarshal(shared["matched"], &class.matched) != nil || json.Unmarshal(shared["dead"], &class.dead) != nil {
 			continue
 		}
+		kind, encoded := famMiscCountKinds[name]
+		if !encoded {
+			why := "a count of kind " + name + ", whose predicate the harness does not encode"
+			diffs[p[0]-1].finding, diffs[p[1]-1].finding = why, why
+			continue
+		}
+		state := states[name]
+		if !state.read {
+			why := fmt.Sprintf("a count of kind %s whose state rows, %s, the prior state did not read", name, kind.table)
+			diffs[p[0]-1].finding, diffs[p[1]-1].finding = why, why
+			continue
+		}
+		expected := state.expected(class)
 		if items[1]-items[0] != expected {
 			continue
 		}
-		diffs[p[0]-1].derived, diffs[p[1]-1].derived = name, name
+		derived := fmt.Sprintf("a count of kind %s of its class, B-shared's %+d being %s rows H wrote", name, expected, kind.table)
+		diffs[p[0]-1].derived, diffs[p[1]-1].derived = derived, derived
 	}
 	asks, _ := famMiscPriorTable(prior[1], "asks")
 	for i, d := range diffs {
@@ -4263,7 +4647,7 @@ func famMiscDeriveCounts(diffs []famMiscPriorDiff, prior [2]identifierEffectSnap
 			}
 		}
 	}
-	return ownOnly
+	return findings
 }
 
 // famMiscBlockIndexOwners is, by block-index table, the table of the row it indexes and the column
@@ -4276,37 +4660,82 @@ var famMiscBlockIndexOwners = map[string][2]string{
 	"ask_block_state":         {"asks", "ask_id"},
 }
 
+// famMiscWindowOwners is, by embeddings window kind, the table of the item a window of that kind
+// covers the blocks of and the prefix of the item's id in the window's owner key: a window's id
+// is "<owner key>#<suffix>", the owner key a document's artifact id or an item's "<kind>/<uuid>"
+// (writeWindows, refs/blocks.go:1313-1314 and :1391, ItemKind.WindowOwnerKey,
+// refs/item_blocks.go:135-137 at B 222d669e).
+var famMiscWindowOwners = map[string][2]string{
+	"document_block": {"artifacts", ""},
+	"comment_block":  {"comments", "comment/"},
+	"message_block":  {"messages", "message/"},
+	"ask_part":       {"asks", "ask/"},
+}
+
+// famMiscPassOwner is the owner of row, a row of table that B's block-index pass writes: the
+// table of the row it indexes and that row's id as JSON. A block-index table's row names its owner
+// in a column of its own (famMiscBlockIndexOwners), and an embeddings window in its id
+// (famMiscWindowOwners). ok is false for any other row.
+func famMiscPassOwner(table string, row map[string]json.RawMessage) (owner string, id json.RawMessage, ok bool) {
+	if index, indexes := famMiscBlockIndexOwners[table]; indexes {
+		id, ok = row[index[1]]
+		return index[0], id, ok
+	}
+	var kind, window string
+	if table != "embeddings" || json.Unmarshal(row["kind"], &kind) != nil || json.Unmarshal(row["id"], &window) != nil {
+		return "", nil, false
+	}
+	items, windows := famMiscWindowOwners[kind]
+	key, _, cut := strings.Cut(window, "#")
+	itemID, prefixed := strings.CutPrefix(key, items[1])
+	if !windows || !cut || !prefixed {
+		return "", nil, false
+	}
+	id, err := json.Marshal(itemID)
+	return items[0], id, err == nil
+}
+
+// famMiscPassOverH reports whether row, a row of table on B-shared whose xmin committed in B's
+// block-index pass window there (famMiscBlockIndexPassStep), indexes an owner (famMiscPassOwner)
+// that is a row of prior, the full prior snapshot of B-shared, whose xmin committed in a window of
+// H's: such a write is H's, since B's pass writes it over what H wrote.
+func famMiscPassOverH(prior identifierEffectSnapshot, table string, row map[string]json.RawMessage, xmin string, writers []famMiscWriterWindow) bool {
+	if w, ok := famMiscWriterOf(xmin, writers); !ok || w.build != "B" || w.step != famMiscBlockIndexPassStep {
+		return false
+	}
+	owner, id, ok := famMiscPassOwner(table, row)
+	if !ok {
+		return false
+	}
+	owners, _ := famMiscPriorTable(prior, owner)
+	for key, cols := range owners.Rows {
+		if string(cols["id"]) == string(id) && famMiscHWrote(owners.XMin[key], writers) {
+			return true
+		}
+	}
+	return false
+}
+
 // famMiscDerivePassRows names each B-shared row of diffs that B's block-index pass wrote over a
-// row H wrote, which famMiscPriorRecord classes h-writes under that name: a row of a block-index
-// table (famMiscBlockIndexOwners) whose xmin committed in B's block-index pass window there
-// (famMiscBlockIndexPassStep), and whose owner, the row of its owner table that holds its owner
-// id in its own id column, is a B-shared row whose xmin committed in a window of H's, in the full
-// prior snapshot. A row whose owner is no such row keeps its class.
+// row H wrote (famMiscPassOverH), which famMiscPriorRecord classes h-writes under that name. A row
+// whose owner is no such row keeps its class.
 func famMiscDerivePassRows(diffs []famMiscPriorDiff, prior [2]identifierEffectSnapshot, writers [2][]famMiscWriterWindow) {
 	for i, d := range diffs {
-		owner, indexes := famMiscBlockIndexOwners[d.table]
-		if !indexes || d.side != 1 {
-			continue
-		}
-		if w, ok := famMiscWriterOf(d.xmin, writers[1]); !ok || w.build != "B" || w.step != famMiscBlockIndexPassStep {
+		if d.side != 1 {
 			continue
 		}
 		got, _ := famMiscPriorTable(prior[1], d.table)
-		id, held := got.Rows[d.key][owner[1]]
-		owners, _ := famMiscPriorTable(prior[1], owner[0])
-		for key, cols := range owners.Rows {
-			if held && string(cols["id"]) == string(id) && famMiscHWrote(owners.XMin[key], writers[1]) {
-				diffs[i].derived = "B's block-index pass over a row H wrote"
-				break
-			}
+		if famMiscPassOverH(prior[1], d.table, got.Rows[d.key], d.xmin, writers[1]) {
+			diffs[i].derived = "B's block-index pass over a row H wrote"
 		}
 	}
 }
 
 // famMiscPriorValue is the value of column col of a row of table as the prior-state image reads it:
-// request_keys.response read through (famMiscStoredAnswer), a transaction id or a measured
-// duration masked where it is not null (famMiscIdentities.xids, famMiscMeasuredColumns), and an
-// integer of an identity column or of a column holding one as a famMiscIntID.
+// request_keys.response read through (famMiscStoredAnswer), search_coverage_issues.inputs read by
+// its parts (famMiscCoverageInputs), a transaction id or a measured duration masked where it is not
+// null (famMiscIdentities.xids, famMiscMeasuredColumns), and an integer of an identity column or of
+// a column holding one as a famMiscIntID.
 func famMiscPriorValue(table, col string, raw json.RawMessage, ids famMiscIdentities) any {
 	decoded, err := decodeStrictJSON(raw)
 	if err != nil {
@@ -4321,6 +4750,9 @@ func famMiscPriorValue(table, col string, raw json.RawMessage, ids famMiscIdenti
 	if table == "request_keys" && col == "response" {
 		decoded = famMiscStoredAnswer(decoded)
 	}
+	if table == "search_coverage_issues" && col == "inputs" {
+		decoded = famMiscCoverageInputs(decoded)
+	}
 	n, isInt := decoded.(json.Number)
 	if !isInt || !identifierDecimalInteger(n.String()) {
 		return decoded
@@ -4332,6 +4764,29 @@ func famMiscPriorValue(table, col string, raw json.RawMessage, ids famMiscIdenti
 		return famMiscIntID{space: target, value: n.String()}
 	}
 	return decoded
+}
+
+// famMiscCoverageInputs is a search_coverage_issues.inputs value read by its parts
+// (identifierParseCoverageInputs): the issue's created_at in seconds since the epoch, its
+// embeddings row's id and xmin, and its issue source, the id and xmin of its spec's newest version,
+// its embedding's content hash and its title, each "-" where there is none, joined by colons
+// (search_coverage_issue_inputs and issue_source, 20261124011834_search_coverage_counts.up.sql:200-205
+// and :262-263 at B 222d669e). Each database draws its own moments and transaction ids, so the moment
+// is read as a moment and each xmin as a transaction id, as every other column holding one is; the
+// rest is read as it stands, and a value of any other shape is kept whole.
+func famMiscCoverageInputs(v any) any {
+	in, ok := identifierParseCoverageInputs(v)
+	if !ok {
+		return v
+	}
+	xid := func(part string) string {
+		if part == "-" {
+			return part
+		}
+		return "\x00transaction id"
+	}
+	return map[string]any{"created_at": "\x00time", "embedding": in.embeddingID, "embedding_xmin": xid(in.embeddingXmin),
+		"spec_version": in.specID, "spec_version_xmin": xid(in.specXmin), "content_hash": in.contentHash, "title": in.title}
 }
 
 // famMiscStoredAnswer is a request_keys.response, the hex text of the bytea a row's JSON writes,
@@ -4506,7 +4961,7 @@ func famMiscPriorState(c famMiscPriorCase, binder *identifierIDBinder) (*identif
 		famMiscHoldNamedEvents(&kept[side], c.prior[side], c.identities)
 	}
 	diffs := famMiscPriorStateDiffs(c.prior[0], c.prior[1], famMiscPriorInput{kept: kept, identities: c.identities, factsAt: c.factsAt, writers: c.writers, logf: c.logf}, binder)
-	findings := famMiscDeriveCounts(diffs, c.prior, c.writers)
+	findings := famMiscDeriveCounts(diffs, c.prior, c.writers, c.identities, binder)
 	famMiscDerivePassRows(diffs, c.prior, c.writers)
 	for side := range 2 {
 		findings = append(findings, famMiscContinuationSeeds(c.prior[side], kept[side], side, c.writers[side])...)
@@ -4553,18 +5008,24 @@ const (
 	famMiscHoldOwn          = "own"
 	famMiscHoldTokenUse     = "token use"
 	famMiscHoldContinuation = "continuation"
+	famMiscHoldCountState   = "count state"
 	famMiscHoldKeyed        = "keyed"
 	famMiscHoldWhole        = "whole"
 	famMiscHoldUnclassified = "unclassified"
 )
 
+// famMiscCountStateReason begins the reason of a state row the binding pass holds for the count of
+// its kind it derives (famMiscBindStateRows), which the name of that kind and " count" end.
+const famMiscCountStateReason = "state rows of the "
+
 // famMiscHoldOf is the strongest of the reads that held d: the request's own seed or writes
 // (famMiscHoldOwn), the builder's use of a token (famMiscHoldTokenUse), a step's background work
-// (famMiscHoldContinuation), a keyed, matched or conflict read or the viewer (famMiscHoldKeyed), a
+// (famMiscHoldContinuation), a count's derivation from its kind's state rows
+// (famMiscHoldCountState), a keyed, matched or conflict read or the viewer (famMiscHoldKeyed), a
 // classified whole-table read (famMiscHoldWhole), or a read the census could not classify, or of a
 // route it does not hold (famMiscHoldUnclassified).
 func famMiscHoldOf(d famMiscPriorDiff, sites []famMiscReadSite) string {
-	rank := map[string]int{famMiscHoldOwn: 6, famMiscHoldTokenUse: 5, famMiscHoldContinuation: 4, famMiscHoldKeyed: 3, famMiscHoldWhole: 2, famMiscHoldUnclassified: 1}
+	rank := map[string]int{famMiscHoldOwn: 7, famMiscHoldTokenUse: 6, famMiscHoldContinuation: 5, famMiscHoldCountState: 4, famMiscHoldKeyed: 3, famMiscHoldWhole: 2, famMiscHoldUnclassified: 1}
 	best := famMiscHoldUnclassified
 	raise := func(hold string) {
 		if rank[hold] > rank[best] {
@@ -4584,6 +5045,9 @@ func famMiscHoldOf(d famMiscPriorDiff, sites []famMiscReadSite) string {
 			continue
 		case strings.HasPrefix(reason, "continuation of "):
 			raise(famMiscHoldContinuation)
+			continue
+		case strings.HasPrefix(reason, famMiscCountStateReason):
+			raise(famMiscHoldCountState)
 			continue
 		}
 		for _, s := range sites {
@@ -4647,11 +5111,6 @@ const famMiscResolvePos = "internal/dispatch/access/access.go:552"
 // store/accessrule/access_rule.go:28-41 at B da72fb0f and the head), which each B request's
 // capture reads so its prior state holds them for famMiscReadViewer.
 var famMiscViewerTables = []string{"projects", "people", "project_access", "access_group_members"}
-
-// famMiscCountStateTables are the state tables the issue count is derived from (famMiscDeriveCounts),
-// which each B request's capture reads, since every capture reads search_coverage_counts
-// (defaultSnapshotTables).
-var famMiscCountStateTables = []string{"search_coverage_issues"}
 
 // famMiscViewer is what B's code takes from VisibleProjectsSQL (access.Resolve, access.go:552-560):
 // every project the caller sees, whether it is a restricted member, whether any project is private,
@@ -5630,7 +6089,8 @@ func (f *famMiscFakeJudgeT) Logf(format string, args ...any) {
 // id (famMiscIdentities.xids), a measured duration (famMiscMeasuredColumns), a document's Yjs bytes,
 // which carry each writer's random client id (famMiscDocUpdateImages), and a token's prefix
 // (famMiscTokenPrefixImage). Each must-fail control takes a reading's input away, or changes the
-// document's text, and the rows it holds apart fail the case as b-seeds.
+// document's text, and the rows it holds apart fail the case: as b-seeds, or, a state row of a
+// count, as a B-written row the binding pass cannot bind (famMiscBindStateRows).
 func TestMixedBuildPriorStatePairsBsTwoSeeds(t *testing.T) {
 	t.Parallel()
 	const ownToken, sharedToken = "dsp_akfzhoZyOWNSECRET", "dsp_8rOd7sR4SHAREDSECRET"
@@ -5715,7 +6175,19 @@ func TestMixedBuildPriorStatePairsBsTwoSeeds(t *testing.T) {
 	apart("source_event read as a plain integer", check(own, shared, noHolder), "graph_nodes")
 	noXIDs := identities
 	noXIDs.xids = nil
-	apart("transaction ids read as they are", check(own, shared, noXIDs), "question_document_revisions", "artifact_versions")
+	unread := check(own, shared, noXIDs)
+	apart("transaction ids read as they are", unread, "question_document_revisions")
+	// Without the transaction-id reading the two artifact_versions rows differ in doc_update_row
+	// (7687 against 7569), so the binding pass, which binds every document_version state row, names
+	// each as a B-written row it cannot bind.
+	for side, sideName := range famMiscPriorSides {
+		other := famMiscPriorSides[1-side]
+		if unread == nil || !slices.ContainsFunc(unread.Rows, func(r identifierMixedBuildRow) bool {
+			return r.Table == "artifact_versions" && r.Side == sideName && r.Class == famMiscPriorUnclassed && strings.Contains(r.Writer, "binds to no row of "+other)
+		}) {
+			t.Errorf("transaction ids read as they are: artifact_versions's row on %s must be named a state row that binds to no row of %s: %+v", sideName, other, unread)
+		}
+	}
 	edited := shared
 	edited.documentText = "alpha beta!"
 	apart("a document whose text differs", check(own, edited, identities), "doc_updates")
@@ -6323,7 +6795,7 @@ func TestMixedBuildPriorStatePairsFirstWritesBySequence(t *testing.T) {
 	}
 }
 
-// TestMixedBuildPriorStateClassesBlockIndexPassRows holds the prior-state check to the ruling on
+// TestMixedBuildPriorStateClassesBlockIndexPassRows holds the prior-state check to the class of
 // the rows B's block-index pass writes on B-shared: a document_block_versions row written in B's
 // pass window whose artifact is a B-shared row of H's window is h-writes, named so, and the same
 // row whose artifact B's builder wrote, or with no artifact row at all, fails by name. A row in no
@@ -6386,6 +6858,102 @@ func TestMixedBuildPriorStateClassesBlockIndexPassRows(t *testing.T) {
 		if got := famMiscBetweenWriters(xmin, writers); got != want {
 			t.Errorf("an xmin %s in no recorded window must name %q, got %q", xmin, want, got)
 		}
+	}
+}
+
+// TestFamMiscCountsDeriveFromBsPassWindowsOverHsItems holds the count-state binding to the class of
+// B's block-index pass windows (famMiscPassOverH): an embeddings window B's pass wrote on B-shared
+// over an artifact, a comment, a message or an ask H wrote is H's, since B's pass writes it over
+// what H wrote, so it moves its kind's count as an H write and binds to no B-own row unnamed; the
+// same window over an artifact B's builder wrote is B's, and fails naming it as a state row that
+// binds to no row of B-own.
+func TestFamMiscCountsDeriveFromBsPassWindowsOverHsItems(t *testing.T) {
+	t.Parallel()
+	builders := [2]identifierXactWindow{{Before: "1201:1201:", After: "1210:1210:"}, {Before: "951:951:", After: "960:960:"}}
+	pass := famMiscWriterWindow{build: "B", entry: "r01-test", step: famMiscBlockIndexPassStep, xacts: identifierXactWindow{Before: "970:970:", After: "975:975:"}}
+	judge := func(kind, owner, window string, ownerRow famMiscTestRow) *famMiscFakeJudgeT {
+		count := func(side int) famMiscTestRow {
+			return famMiscTestRow{key: "kind=" + kind + ",model=,matched=false,dead=false", xmin: []string{"1300", "990"}[side],
+				cols: map[string]any{"kind": kind, "model": "", "matched": false, "dead": false, "items": side}}
+		}
+		windowRow := famMiscTestRow{key: fmt.Sprintf(`{"id":%q,"kind":%q}`, window, kind), xmin: "972", cols: map[string]any{"kind": kind, "id": window,
+			"text_snapshot": "a block", "content_hash": "h1", "embedded_hash": nil, "embedding": nil, "model": nil, "dead": false, "attempt_count": 0}}
+		snap := func(side int, rows map[string][]famMiscTestRow) identifierEffectSnapshot {
+			tables := map[string]famMiscTestTable{"search_coverage_counts": {pk: []string{"key"}, rows: []famMiscTestRow{count(side)}}}
+			for name, rs := range rows {
+				tables[name] = famMiscTestTable{pk: []string{"key"}, rows: rs}
+			}
+			return famMiscTestSnapshot(t, tables)
+		}
+		c := famMiscTestCase(snap(0, map[string][]famMiscTestRow{"embeddings": nil, owner: nil}),
+			snap(1, map[string][]famMiscTestRow{"embeddings": {windowRow}, owner: {ownerRow}}), famMiscTestSite("search_coverage_counts", "counts.go:1"))
+		c.writers = famMiscTestBWriters(c, "r01-test", builders)
+		c.writers[1] = append([]famMiscWriterWindow{pass}, c.writers[1]...)
+		c.seeds = builders
+		rec, sel := famMiscPriorState(c, newIdentifierIDBinder())
+		fake := &famMiscFakeJudgeT{fakeInventoryT: fakeInventoryT{name: "TestIdentifierRefusalsLive/mixed-build/r01-test"}}
+		famMiscJudgePriorState(fake, "r01-test", rec, sel, func(identifierInventoryT, identifierMixedBuildRecord) {})
+		fake.end()
+		return fake
+	}
+	item := func(id, xmin string) famMiscTestRow {
+		return famMiscTestRow{key: fmt.Sprintf(`{"id":%q}`, id), xmin: xmin, cols: map[string]any{"id": id}}
+	}
+	for _, c := range []struct{ kind, owner, window, id string }{
+		{"document_block", "artifacts", "A1#b1", "A1"},
+		{"comment_block", "comments", "comment/C1#b1", "C1"},
+		{"message_block", "messages", "message/M1#b1", "M1"},
+		{"ask_part", "asks", "ask/Q1#p1", "Q1"},
+	} {
+		if fake := judge(c.kind, c.owner, c.window, item(c.id, "900")); fake.Failed() {
+			t.Errorf("a %s window B's pass wrote over a row H wrote must count as H's write: errors=%v", c.kind, fake.errors)
+		}
+	}
+	fake := judge("document_block", "artifacts", "A1#b1", item("A1", "955"))
+	named := fmt.Sprintf(`embeddings[sha256=%s] on B-shared (`, sha256HexString(`{"id":"A1#b1","kind":"document_block"}`)[:16])
+	if !fake.Failed() || len(fake.errors) != 1 || !strings.Contains(fake.errors[0], named) || !strings.Contains(fake.errors[0], "binds to no row of B-own") {
+		t.Fatalf("a window B's pass wrote over a row B's builder wrote must fail naming it: errors=%v", fake.errors)
+	}
+	t.Logf("must-fail control a pass window over B's own row: %s", fake.errors[0])
+}
+
+// TestFamMiscCoverageInputsReadByTheirParts holds the prior-state image of a
+// search_coverage_issues.inputs value (famMiscCoverageInputs): the inputs B's builder writes for one
+// issue on each database, which differ in the issue's moment and in each xmin they name, its
+// embeddings row's and its spec version's, read alike, while inputs that differ in the issue's
+// content hash, its title, whether it has an embeddings row or whether it has a spec version do
+// not, and a value of another shape is kept whole.
+func TestFamMiscCoverageInputsReadByTheirParts(t *testing.T) {
+	t.Parallel()
+	image := func(inputs string) string {
+		raw, err := json.Marshal(inputs)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sig, _ := json.Marshal(famMiscPriorImage(famMiscPriorValue("search_coverage_issues", "inputs", raw, famMiscIdentities{}), 0, newIdentifierIDBinder()))
+		return string(sig)
+	}
+	own := "1766392200.123456:FMXB-1:8288:-:-:h1:Seeded issue: one"
+	if shared := "1766392260.654321:FMXB-1:7924:-:-:h1:Seeded issue: one"; image(own) != image(shared) {
+		t.Errorf("inputs that differ in the issue's moment and its embeddings row's xmin must read alike: %s, %s", image(own), image(shared))
+	}
+	const spec = "5f0c2a8e-6b1d-4c3e-9a7f-0d2b4e6f8a1c"
+	specOwn := "1766392200.123456:FMXB-1:8288:" + spec + ":8301:h1:Seeded issue: one"
+	if specShared := "1766392260.654321:FMXB-1:7924:" + spec + ":7930:h1:Seeded issue: one"; image(specOwn) != image(specShared) {
+		t.Errorf("inputs that differ in their spec version's xmin must read alike: %s, %s", image(specOwn), image(specShared))
+	}
+	for _, other := range []string{
+		"1766392200.123456:FMXB-1:8288:-:-:h2:Seeded issue: one",
+		"1766392200.123456:FMXB-1:8288:-:-:h1:Seeded issue: two",
+		"1766392200.123456:-:-:-:-:-:Seeded issue: one",
+		specOwn,
+	} {
+		if image(own) == image(other) {
+			t.Errorf("inputs %q must read apart from %q", other, own)
+		}
+	}
+	if whole := image("no parts here"); whole != `"no parts here"` {
+		t.Errorf("a value of another shape must be kept whole: %s", whole)
 	}
 }
 
@@ -6675,7 +7243,8 @@ func TestFamMiscContinuationsAreHeldInTheirOwnCaseOnly(t *testing.T) {
 // moved between classes passes on both counts; and fails the case by name where the difference is
 // one beyond that, where an issue H wrote of another class (matched, model or dead) or with no text
 // is counted, where the issue's move was not H's, for a kind with no rule, where the prior state
-// read no issue state rows, and for an issue state row B-own holds and B-shared does not.
+// read no issue state rows, and for an issue state row B-own holds and B-shared does not, whether
+// or not a count of the kind differs.
 func TestFamMiscIssueCountsDeriveFromTheIssuesHWrote(t *testing.T) {
 	t.Parallel()
 	type issue struct {
@@ -6736,7 +7305,9 @@ func TestFamMiscIssueCountsDeriveFromTheIssuesHWrote(t *testing.T) {
 	} {
 		failsNaming("an issue count one more by an issue H wrote "+what, judge(own, snap("990", []count{{"issue", true, 3}}, hWrote(cols))), countNamed(count{"issue", true, 3}))
 	}
-	failsNaming("a count of a kind no rule derives", judge(snap("1300", []count{{"ask", true, 2}}, base), snap("990", []count{{"ask", true, 3}}, hWrote(nil))), countNamed(count{"ask", true, 3}))
+	failsNaming("a count of a kind whose predicate the harness does not encode", judge(snap("1300", []count{{"ask", true, 2}}, base), snap("990", []count{{"ask", true, 3}}, hWrote(nil))),
+		fmt.Sprintf("search_coverage_counts[sha256=%s] on B-shared (unclassed; B builder of r01-test (b-seeds); a count of kind ask, whose predicate the harness does not encode; xmin 990;",
+			sha256HexString(countKey(count{"ask", true, 3}))[:16]))
 	movedOwn := snap("1300", []count{{"issue", false, 2}, {"issue", true, 1}}, []issue{{"K1", "700", false, nil}, {"K2", "700", true, nil}, {"K3", "700", false, nil}})
 	moved := func(xmin string) identifierEffectSnapshot {
 		return snap("990", []count{{"issue", false, 1}, {"issue", true, 2}}, []issue{{"K1", "700", false, nil}, {"K2", "700", true, nil}, {"K3", xmin, true, nil}})
@@ -6749,11 +7320,357 @@ func TestFamMiscIssueCountsDeriveFromTheIssuesHWrote(t *testing.T) {
 		return famMiscTestSnapshot(t, map[string]famMiscTestTable{"search_coverage_counts": {pk: []string{"key"}, rows: counts(countXMin, cs)}})
 	}
 	failsNaming("an issue count whose issue state rows the prior state did not read", judge(unread("1300", []count{{"issue", true, 2}}), unread("990", []count{{"issue", true, 3}})),
-		fmt.Sprintf("search_coverage_counts[sha256=%s] on B-shared (unclassed; B builder of r01-test (b-seeds); a count of kind issue whose issue state rows, search_coverage_issues, the prior state did not read; xmin 990;",
+		fmt.Sprintf("search_coverage_counts[sha256=%s] on B-shared (unclassed; B builder of r01-test (b-seeds); a count of kind issue whose state rows, search_coverage_issues, the prior state did not read; xmin 990;",
 			sha256HexString(countKey(count{"issue", true, 3}))[:16]))
 	ownOnly := snap("1300", []count{{"issue", true, 2}}, append(slices.Clone(base), issue{"K9", "700", true, map[string]any{"has_text": false}}))
 	failsNaming("an issue state row B-own holds and B-shared does not", judge(ownOnly, snap("990", []count{{"issue", true, 3}}, hWrote(nil))),
-		"search_coverage_issues[sha256="+sha256HexString("key=K9")[:16]+"] on B-own (unclassed; W's seeding (w-seeds); an issue state row B-own holds and B-shared does not")
+		"search_coverage_issues[sha256="+sha256HexString("key=K9")[:16]+"] on B-own (unclassed; W's seeding (w-seeds); a search_coverage_issues state row of the issue count B-own holds and B-shared does not")
+	failsNaming("an issue state row B-own holds and B-shared does not, where no count differs", judge(ownOnly, snap("990", []count{{"issue", true, 2}}, base)),
+		"search_coverage_issues[sha256="+sha256HexString("key=K9")[:16]+"] on B-own (unclassed; W's seeding (w-seeds); a search_coverage_issues state row of the issue count B-own holds and B-shared does not")
+}
+
+// TestFamMiscCountsDeriveFromEachKindsStateRows holds every kind the counts fold keeps to one rule
+// (famMiscCountKinds): a window kind's counts derive from its embeddings rows, a block B wrote whose
+// counterpart an H embedding pass matched binding to it (an H re-class) so both counts pass and the
+// held B-written row is derived as that; and they fail by name where the re-class also changed a
+// column the predicate does not read, where two rows H wrote could each be the counterpart, where
+// rows B wrote share an image in groups of unequal size, and where a row H wrote has no text or is
+// dead. A not-indexed kind's count fails by name where a row of its table B-own holds is missing
+// on B-shared and where its table was not read. The predicates' recorded source lines are read
+// again, and a changed or unread line is named.
+func TestFamMiscCountsDeriveFromEachKindsStateRows(t *testing.T) {
+	t.Parallel()
+	type block struct {
+		xmin, id string
+		cols     map[string]any
+	}
+	blockKey := func(id string) string { return fmt.Sprintf(`{"id":%q,"kind":"document_block"}`, id) }
+	type count struct {
+		model           string
+		matched, dead   bool
+		ownItems, items int
+	}
+	countKey := func(c count) string {
+		return fmt.Sprintf("kind=document_block,model=%s,matched=%t,dead=%t", c.model, c.matched, c.dead)
+	}
+	snap := func(side int, counts []count, blocks []block) identifierEffectSnapshot {
+		var countRows, blockRows []famMiscTestRow
+		for _, c := range counts {
+			items := []int{c.ownItems, c.items}[side]
+			countRows = append(countRows, famMiscTestRow{key: countKey(c), xmin: []string{"1300", "990"}[side],
+				cols: map[string]any{"kind": "document_block", "model": c.model, "matched": c.matched, "dead": c.dead, "items": items}})
+		}
+		for _, b := range blocks {
+			cols := map[string]any{"kind": "document_block", "id": b.id, "text_snapshot": "a block", "content_hash": "h1", "embedded_hash": nil, "embedding": nil,
+				"model": nil, "dead": false, "attempt_count": 0}
+			maps.Copy(cols, b.cols)
+			blockRows = append(blockRows, famMiscTestRow{key: blockKey(b.id), xmin: b.xmin, cols: cols})
+		}
+		return famMiscTestSnapshot(t, map[string]famMiscTestTable{
+			"search_coverage_counts": {pk: []string{"key"}, rows: countRows},
+			"embeddings":             {pk: []string{"key"}, rows: blockRows},
+		})
+	}
+	matched := map[string]any{"embedded_hash": "h1", "embedding": []float64{0.5}, "model": "m"}
+	ids := func(n int) string { return fmt.Sprintf("0195d1a0-3242-7000-8000-%012x#1", n) }
+	seeds := [2]identifierXactWindow{famMiscTestClosedBuilders[0].own, famMiscTestClosedBuilders[1].own}
+	site := famMiscTestSite("search_coverage_counts", "counts.go:1")
+	judge := func(counts []count, own, shared []block) *famMiscFakeJudgeT {
+		return famMiscJudgeClosedBuilders(t, snap(0, counts, own), snap(1, counts, shared), seeds, site)
+	}
+	judgeEarlier := func(counts []count, own, shared []block) *famMiscFakeJudgeT {
+		c := famMiscTestCase(snap(0, counts, own), snap(1, counts, shared), site)
+		earlier := func(from, to int) famMiscWriterWindow {
+			return famMiscWriterWindow{build: "B", entry: "r01-earlier", step: "builder", xacts: identifierXactWindow{Before: fmt.Sprintf("%d:%d:", from, from), After: fmt.Sprintf("%d:%d:", to, to)},
+				own: identifierXactWindow{Before: fmt.Sprintf("%d:%d:", from, from), After: fmt.Sprintf("%d:%d:", from+9, from+9)}}
+		}
+		c.writers = [2][]famMiscWriterWindow{{earlier(1101, 1150), famMiscTestClosedBuilders[0]}, append([]famMiscWriterWindow{earlier(901, 950), famMiscTestClosedBuilders[1]}, c.writers[1]...)}
+		c.seeds = seeds
+		rec, sel := famMiscPriorState(c, newIdentifierIDBinder())
+		fake := &famMiscFakeJudgeT{fakeInventoryT: fakeInventoryT{name: "TestIdentifierRefusalsLive/mixed-build/r01-test"}}
+		famMiscJudgePriorState(fake, "r01-test", rec, sel, func(identifierInventoryT, identifierMixedBuildRecord) {})
+		fake.end()
+		return fake
+	}
+	failsNaming := func(what string, fake *famMiscFakeJudgeT, named string) {
+		t.Helper()
+		if !fake.Failed() || len(fake.errors) != 1 || !strings.Contains(fake.errors[0], "prior-state finding") || !strings.Contains(fake.errors[0], named) {
+			t.Errorf("%s must fail the case naming %q: errors=%v logs=%v", what, named, fake.errors, fake.logs)
+			return
+		}
+		t.Logf("must-fail control %s: %s", what, fake.errors[0])
+	}
+	flipped := []count{{"", false, false, 1, 0}, {"m", true, false, 0, 1}}
+	ownBlock := block{"1205", ids(0xa), nil}
+	hBlock := func(id int, cols map[string]any) block {
+		c := maps.Clone(matched)
+		maps.Copy(c, cols)
+		return block{"900", ids(id), c}
+	}
+	fake := judge(flipped, []block{ownBlock}, []block{hBlock(0xb, nil)})
+	if fake.Failed() || !slices.ContainsFunc(fake.logs, func(l string) bool { return strings.Contains(l, "an H re-class of a B-written embeddings row") }) {
+		t.Errorf("an H embedding pass that matched a block B wrote must bind it and pass on both counts, the held row derived as a re-class: errors=%v logs=%v", fake.errors, fake.logs)
+	}
+	named := func(id, writer string) string {
+		return "embeddings[sha256=" + sha256HexString(blockKey(id))[:16] + "] on B-own (unclassed; " + writer + " (b-seeds); an embeddings state row of the document_block count "
+	}
+	ownNamed := named(ids(0xa), "B builder of r01-test")
+	failsNaming("a re-class that also changed a column the predicate does not read",
+		judge(flipped, []block{ownBlock}, []block{hBlock(0xb, map[string]any{"attempt_count": 1})}), ownNamed+"binds to no row of B-shared")
+	failsNaming("a re-class two rows H wrote could each be",
+		judge(flipped, []block{ownBlock}, []block{hBlock(0xb, nil), hBlock(0xc, nil)}), ownNamed+"binds ambiguously")
+	failsNaming("rows B wrote sharing an image in groups of unequal size",
+		judgeEarlier([]count{{"", false, false, 2, 1}}, []block{{"1105", ids(0xa), nil}, {"1106", ids(0xd), nil}}, []block{{"905", ids(0xe), nil}}),
+		named(ids(0xa), "B builder of r01-earlier")+"binds ambiguously: 2 B-own and 1 B-shared rows B wrote share its image")
+	countNamed := func(c count) string {
+		return fmt.Sprintf("search_coverage_counts[sha256=%s] on B-shared (b-seeds; B builder of r01-test; xmin 990;", sha256HexString(countKey(c))[:16])
+	}
+	failsNaming("a count one more by a block H wrote with no text",
+		judge([]count{{"", false, false, 0, 1}}, nil, []block{{"900", ids(0xf), map[string]any{"text_snapshot": "  "}}}), countNamed(count{"", false, false, 0, 1}))
+	failsNaming("a count one more by a block H wrote of another class",
+		judge([]count{{"", false, false, 0, 1}}, nil, []block{{"900", ids(0xf), map[string]any{"dead": true}}}), countNamed(count{"", false, false, 0, 1}))
+	if fake := judge([]count{{"", false, false, 0, 1}}, nil, []block{{"900", ids(0xf), nil}}); fake.Failed() {
+		t.Errorf("a count one more by a block H wrote of its class must be derived: %v", fake.errors)
+	}
+	versions := func(items int, rows ...famMiscTestRow) identifierEffectSnapshot {
+		return famMiscTestSnapshot(t, map[string]famMiscTestTable{
+			"artifact_versions":      {pk: []string{"key"}, rows: rows},
+			"search_coverage_counts": {pk: []string{"key"}, rows: []famMiscTestRow{{key: "kind=document_version", xmin: "1300", cols: map[string]any{"kind": "document_version", "model": "", "matched": false, "dead": false, "items": items}}}},
+		})
+	}
+	version := func(key, xmin string) famMiscTestRow {
+		return famMiscTestRow{key: key, xmin: xmin, cols: map[string]any{"id": key, "markdown": "x"}}
+	}
+	failsNaming("a version B-own holds and B-shared does not", famMiscJudgeClosedBuilders(t, versions(2, version("id=V0", "700"), version("id=V9", "700")), versions(1, version("id=V0", "700")), seeds, site),
+		"artifact_versions[sha256="+sha256HexString("id=V9")[:16]+"] on B-own (unclassed; W's seeding (w-seeds); an artifact_versions state row of the document_version count B-own holds and B-shared does not")
+	noVersions := func(items int) identifierEffectSnapshot {
+		return famMiscTestSnapshot(t, map[string]famMiscTestTable{"search_coverage_counts": {pk: []string{"key"}, rows: []famMiscTestRow{{key: "kind=document_version", xmin: "1300", cols: map[string]any{"kind": "document_version", "model": "", "matched": false, "dead": false, "items": items}}}}})
+	}
+	failsNaming("a version count whose table the prior state did not read", famMiscJudgeClosedBuilders(t, noVersions(1), noVersions(2), seeds, site),
+		"a count of kind document_version whose state rows, artifact_versions, the prior state did not read")
+	files := map[string][]string{}
+	for _, kind := range famMiscCountKinds {
+		for _, src := range kind.source {
+			lines := files[src.file]
+			for len(lines) < src.to {
+				lines = append(lines, "")
+			}
+			copy(lines[src.from-1:], strings.Split(src.text, "\n"))
+			files[src.file] = lines
+		}
+	}
+	read := func(changed string) func(string) (string, error) {
+		return func(file string) (string, error) {
+			if file == changed {
+				return "", errors.New("no such file")
+			}
+			return strings.Join(files[file], "\n"), nil
+		}
+	}
+	if drift := famMiscCountSourceDrift(famMiscCountKinds, read("")); len(drift) != 0 {
+		t.Errorf("the recorded source lines must read as recorded: %v", drift)
+	}
+	if drift := famMiscCountSourceDrift(famMiscCountKinds, read("queue.go")); len(drift) != 1 || !strings.Contains(drift[0], "embedqueue/queue.go of kinds ask_part, comment_block, document_block, message_block is unread") {
+		t.Errorf("an unread source file must be named with its kinds: %v", drift)
+	}
+	for _, c := range []struct {
+		file  string
+		line  int
+		named string
+	}{
+		{"coverage.go", 143, "embedqueue/coverage.go:143-143, the predicate of kinds ask_part, comment_block, document_block, message_block, no longer reads as recorded"},
+		{"coverage.go", 41, "embedqueue/coverage.go:41-41, the predicate of kinds issue, no longer reads as recorded"},
+		{"counts.go", 160, "embedqueue/counts.go:160-161, the predicate of kinds issue, no longer reads as recorded"},
+	} {
+		was := files[c.file][c.line-1]
+		files[c.file][c.line-1] = was + " // changed"
+		if drift := famMiscCountSourceDrift(famMiscCountKinds, read("")); len(drift) != 1 || !strings.Contains(drift[0], c.named) {
+			t.Errorf("a changed predicate line must be named with its kinds, %q: %v", c.named, drift)
+		} else {
+			t.Logf("must-fail control a changed predicate line: %s", drift[0])
+		}
+		files[c.file][c.line-1] = was
+	}
+	widened := maps.Clone(famMiscCountKinds)
+	blockKind := widened["document_block"]
+	blockKind.columns = append(slices.Clone(blockKind.columns), "attempt_count")
+	widened["document_block"] = blockKind
+	if drift := famMiscCountSourceDrift(widened, read("")); len(drift) != 1 || !strings.Contains(drift[0], "the column attempt_count that kind document_block's re-class may change is in none of its predicate's recorded lines") {
+		t.Errorf("a re-class column no recorded predicate line reads must be named: %v", drift)
+	} else {
+		t.Logf("must-fail control a re-class column the predicate does not read: %s", drift[0])
+	}
+}
+
+// TestFamMiscCountsDeriveForEveryKind holds each kind the counts fold keeps to the one rule on its
+// own state table (famMiscCountKinds): a count one more by a row of its class H wrote is derived,
+// and a count one beyond that, and a row B-own holds that B-shared lacks where no count differs,
+// held as a count's state row, fail by name. For each window kind it holds the rest of the window
+// rule: a count one more by a row H wrote of another matched or model class, or by a row whose class
+// moved with no H write, a count whose embeddings rows were not read, and rows B wrote on each side
+// that bind to nothing where no count differs fail by name. For document_block it also holds the
+// locale rule (famMiscTextClass), a row whose text the locale classes failing by name where it can
+// move a count, a row H wrote or the B-own counterpart of a row H re-classed, and passing where it
+// cannot, and the re-class binding: a re-class whose ids the binder refuses, and one whose B-own id
+// the binder bound to another row, fail by name.
+func TestFamMiscCountsDeriveForEveryKind(t *testing.T) {
+	t.Parallel()
+	type state struct {
+		key, xmin string
+		cols      map[string]any
+	}
+	type count struct {
+		kind            string
+		model           string
+		matched         bool
+		ownItems, items int
+	}
+	countKey := func(c count) string {
+		return fmt.Sprintf("kind=%s,model=%s,matched=%t,dead=false", c.kind, c.model, c.matched)
+	}
+	snap := func(side int, table string, counts []count, rows []state) identifierEffectSnapshot {
+		var countRows, stateRows []famMiscTestRow
+		for _, c := range counts {
+			countRows = append(countRows, famMiscTestRow{key: countKey(c), xmin: []string{"1300", "990"}[side],
+				cols: map[string]any{"kind": c.kind, "model": c.model, "matched": c.matched, "dead": false, "items": []int{c.ownItems, c.items}[side]}})
+		}
+		for _, r := range rows {
+			stateRows = append(stateRows, famMiscTestRow{key: r.key, xmin: r.xmin, cols: r.cols})
+		}
+		tables := map[string]famMiscTestTable{"search_coverage_counts": {pk: []string{"key"}, rows: countRows}}
+		if table != "" {
+			tables[table] = famMiscTestTable{pk: []string{"key"}, rows: stateRows}
+		}
+		return famMiscTestSnapshot(t, tables)
+	}
+	seeds := [2]identifierXactWindow{famMiscTestClosedBuilders[0].own, famMiscTestClosedBuilders[1].own}
+	judgeWith := func(binder *identifierIDBinder, table string, counts []count, own, shared []state) *famMiscFakeJudgeT {
+		c := famMiscTestCase(snap(0, table, counts, own), snap(1, table, counts, shared), famMiscTestSite("search_coverage_counts", "counts.go:1"))
+		c.writers = [2][]famMiscWriterWindow{{famMiscTestClosedBuilders[0]}, append([]famMiscWriterWindow{famMiscTestClosedBuilders[1]}, c.writers[1]...)}
+		c.seeds = seeds
+		rec, sel := famMiscPriorState(c, binder)
+		fake := &famMiscFakeJudgeT{fakeInventoryT: fakeInventoryT{name: "TestIdentifierRefusalsLive/mixed-build/r01-test"}}
+		famMiscJudgePriorState(fake, "r01-test", rec, sel, func(identifierInventoryT, identifierMixedBuildRecord) {})
+		fake.end()
+		return fake
+	}
+	judge := func(table string, counts []count, own, shared []state) *famMiscFakeJudgeT {
+		return judgeWith(newIdentifierIDBinder(), table, counts, own, shared)
+	}
+	passes := func(what string, fake *famMiscFakeJudgeT) {
+		t.Helper()
+		if fake.Failed() {
+			t.Errorf("%s must pass: errors=%v", what, fake.errors)
+		}
+	}
+	failsNaming := func(what string, fake *famMiscFakeJudgeT, named ...string) {
+		t.Helper()
+		if !fake.Failed() || len(fake.errors) != 1 || !strings.Contains(fake.errors[0], "prior-state finding") {
+			t.Errorf("%s must fail the case once, by its prior-state finding: errors=%v logs=%v", what, fake.errors, fake.logs)
+			return
+		}
+		for _, n := range named {
+			if !strings.Contains(fake.errors[0], n) {
+				t.Errorf("%s must fail the case naming %q: %s", what, n, fake.errors[0])
+				return
+			}
+		}
+		t.Logf("must-fail control %s: %s", what, fake.errors[0])
+	}
+	countNamed := func(c count) string {
+		return "search_coverage_counts[sha256=" + sha256HexString(countKey(c))[:16] + "] on B-shared ("
+	}
+	rowNamed := func(table, key, side string) string {
+		return table + "[sha256=" + sha256HexString(key)[:16] + "] on " + side + " ("
+	}
+	ids := func(n int) string { return fmt.Sprintf("0195d1a0-3242-7000-8000-%012x#1", n) }
+	window := func(kind string, id int, xmin string, cols map[string]any) state {
+		c := map[string]any{"kind": kind, "id": ids(id), "text_snapshot": "a block", "content_hash": "h1", "embedded_hash": nil, "embedding": nil,
+			"model": nil, "dead": false, "attempt_count": 0}
+		maps.Copy(c, cols)
+		return state{key: fmt.Sprintf(`{"id":%q,"kind":%q}`, ids(id), kind), xmin: xmin, cols: c}
+	}
+	matched := map[string]any{"embedded_hash": "h1", "embedding": []float64{0.5}, "model": "m"}
+	for _, kind := range []string{"document_block", "comment_block", "message_block", "ask_part"} {
+		h := window(kind, 0xb, "900", matched)
+		passes(kind+": a count one more by a row of its class H wrote", judge("embeddings", []count{{kind, "m", true, 0, 1}}, nil, []state{h}))
+		failsNaming(kind+": a count one beyond the row of its class H wrote", judge("embeddings", []count{{kind, "m", true, 0, 2}}, nil, []state{h}), countNamed(count{kind, "m", true, 0, 2}))
+		ownOnly := window(kind, 0x9, "700", nil)
+		failsNaming(kind+": a row B-own holds and B-shared lacks, where no count differs", judge("embeddings", nil, []state{ownOnly}, nil),
+			rowNamed("embeddings", ownOnly.key, "B-own")+"unclassed; W's seeding (w-seeds); an embeddings state row of the "+kind+" count B-own holds and B-shared does not",
+			famMiscHoldCountState+":1")
+		unmatched := window(kind, 0xb, "900", map[string]any{"embedded_hash": "h0", "embedding": []float64{0.5}, "model": "m"})
+		failsNaming(kind+": a count one more by a row H wrote of another matched class", judge("embeddings", []count{{kind, "m", true, 0, 1}}, nil, []state{unmatched}),
+			countNamed(count{kind, "m", true, 0, 1}))
+		otherModel := window(kind, 0xb, "900", map[string]any{"embedded_hash": "h1", "embedding": []float64{0.5}, "model": "n"})
+		failsNaming(kind+": a count one more by a row H wrote of another model", judge("embeddings", []count{{kind, "m", true, 0, 1}}, nil, []state{otherModel}),
+			countNamed(count{kind, "m", true, 0, 1}))
+		moved := []count{{kind, "", false, 1, 0}, {kind, "m", true, 0, 1}}
+		failsNaming(kind+": a row whose class moved with no H write", judge("embeddings", moved, []state{window(kind, 0xc, "700", nil)}, []state{window(kind, 0xc, "700", matched)}),
+			countNamed(moved[1]))
+		failsNaming(kind+": a count whose embeddings rows were not read", judge("", []count{{kind, "m", true, 0, 1}}, nil, nil),
+			"a count of kind "+kind+" whose state rows, embeddings, the prior state did not read")
+		ownB, sharedB := window(kind, 0xe, "1205", map[string]any{"text_snapshot": "B-own's text"}), window(kind, 0xf, "955", map[string]any{"text_snapshot": "B-shared's text"})
+		failsNaming(kind+": rows B wrote on each side that bind to nothing, where no count differs", judge("embeddings", nil, []state{ownB}, []state{sharedB}),
+			rowNamed("embeddings", ownB.key, "B-own"), "an embeddings state row of the "+kind+" count binds to no row of B-shared",
+			rowNamed("embeddings", sharedB.key, "B-shared"), "an embeddings state row of the "+kind+" count binds to no row of B-own")
+	}
+	for _, c := range []struct {
+		text        string
+		has, unsure bool
+	}{
+		{"a block", true, false},
+		{" \t\n\v\f\r", false, false},
+		{" \u00a0 ", false, true},
+		{"\u001c", false, true},
+		{"\u001f\u0085", false, true},
+		{"\u180e", false, true},
+		{"\u200b", true, false},
+		{"\u001ca", true, false},
+	} {
+		if has, unsure := famMiscTextClass(c.text); has != c.has || unsure != c.unsure {
+			t.Errorf("famMiscTextClass(%q) = %t, %t, want %t, %t", c.text, has, unsure, c.has, c.unsure)
+		}
+	}
+	unsure := window("document_block", 0xd, "900", map[string]any{"text_snapshot": " \u3000 "})
+	failsNaming("a row H wrote whose text the database's locale classes", judge("embeddings", nil, nil, []state{unsure}),
+		rowNamed("embeddings", unsure.key, "B-shared"), "has a text whose only characters that are not ASCII spaces are spaces under some database locales")
+	icu := window("document_block", 0xd, "900", map[string]any{"text_snapshot": "\u001c"})
+	failsNaming("a row H wrote whose text is a control ICU classes as space", judge("embeddings", nil, nil, []state{icu}),
+		rowNamed("embeddings", icu.key, "B-shared"), "has a text whose only characters that are not ASCII spaces are spaces under some database locales")
+	alike := window("document_block", 0xd, "700", map[string]any{"text_snapshot": " \u3000 "})
+	passes("a row whose text the locale classes, alike on both sides and written by neither builder", judge("embeddings", nil, []state{alike}, []state{alike}))
+	ownUnsure := window("document_block", 0xa, "1205", map[string]any{"text_snapshot": " \u3000 "})
+	failsNaming("the B-own counterpart of a row H re-classed, whose text the database's locale classes",
+		judge("embeddings", []count{{"document_block", "m", true, 0, 1}}, []state{ownUnsure}, []state{window("document_block", 0xb, "900", matched)}),
+		rowNamed("embeddings", ownUnsure.key, "B-own"), "has a text whose only characters that are not ASCII spaces are spaces under some database locales")
+	ownBlock := window("document_block", 0xa, "1205", nil)
+	flipped := []count{{"document_block", "", false, 1, 0}, {"document_block", "m", true, 0, 1}}
+	passes("a re-class the binder binds", judge("embeddings", flipped, []state{ownBlock}, []state{window("document_block", 0xb, "900", matched)}))
+	uuid := func(n int) string { return strings.TrimSuffix(ids(n), "#1") }
+	ownSourced := window("document_block", 0xa, "1205", map[string]any{"source": uuid(0xa)})
+	sharedSourced := window("document_block", 0xb, "900", map[string]any{"embedded_hash": "h1", "embedding": []float64{0.5}, "model": "m", "source": uuid(0xc)})
+	failsNaming("a re-class whose ids the binder refuses", judge("embeddings", flipped, []state{ownSourced}, []state{sharedSourced}),
+		rowNamed("embeddings", ownSourced.key, "B-own")+"unclassed; B builder of r01-test (b-seeds); an embeddings state row of the document_block count binds to the B-shared row H re-classed, whose ids the binder refuses")
+	boundElsewhere := newIdentifierIDBinder()
+	if err := boundElsewhere.BindPair(uuid(0xa), uuid(0x99), "the test's prior binding"); err != nil {
+		t.Fatal(err)
+	}
+	failsNaming("a re-class whose B-own id the binder bound to another row", judgeWith(boundElsewhere, "embeddings", flipped, []state{ownBlock}, []state{window("document_block", 0xb, "900", matched)}),
+		countNamed(flipped[0]), rowNamed("embeddings", ownBlock.key, "B-own")+"unclassed; B builder of r01-test (b-seeds); an embeddings state row of the document_block count binds to no row of B-shared")
+	for kind, table := range map[string]string{"component": "components", "document_version": "artifact_versions", "result": "check_results", "handoff": "handoffs"} {
+		row := func(id, xmin string) state { return state{key: "id=" + id, xmin: xmin, cols: map[string]any{"id": id}} }
+		article := "a "
+		if strings.ContainsRune("aeiou", rune(table[0])) {
+			article = "an "
+		}
+		both := []state{row("V0", "700")}
+		withH := []state{row("V0", "700"), row("V1", "900")}
+		passes(kind+": a count one more by a row H wrote", judge(table, []count{{kind, "", false, 1, 2}}, both, withH))
+		failsNaming(kind+": a count one beyond the row H wrote", judge(table, []count{{kind, "", false, 1, 3}}, both, withH), countNamed(count{kind, "", false, 1, 3}))
+		failsNaming(kind+": a row B-own holds and B-shared lacks, where no count differs", judge(table, nil, []state{row("V0", "700"), row("V9", "700")}, both),
+			rowNamed(table, "id=V9", "B-own")+"unclassed; W's seeding (w-seeds); "+article+table+" state row of the "+kind+" count B-own holds and B-shared does not")
+	}
 }
 
 // TestFamMiscTokenUseFollowsRecordUse holds a builder's stamps of its tokens' use to recordUse
