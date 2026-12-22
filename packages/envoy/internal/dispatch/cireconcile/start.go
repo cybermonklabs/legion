@@ -282,7 +282,7 @@ func (read *rollupRead) fail(err error) {
 // each query after the first it waits the share of GitHub's GraphQL time the query before it
 // leaves (githubapp.GraphQLWait, RollupGraphQLTimePerMinute) on the pass's clock, as the merge
 // window's reconcile waits between its own; no wait follows the last query. Then it reads the
-// shared limits on the token's scopes, as a head's read does (takeUpHead), and leaves the pause a
+// shared limits on the token's scopes, as a query reads them (queryLimited), and leaves the pause a
 // REST request leaves (pace): the queries are within the pass's bound, and the pass's first request
 // waits nothing. RollupShare states the read's share of the pass and every way the read ends
 // (askRollups).
@@ -413,7 +413,7 @@ func (r *Reconciler) askRollups(ctx context.Context, asked []rollupHead, c *coun
 			if r.cutShort(ctx, c) {
 				return
 			}
-			if at := r.limited(ctx, scopes(group.scope)...); at != nil {
+			if at := r.queryLimited(ctx, scopes(group.scope)...); at != nil {
 				read.fail(at.endedThe(rollupsRead))
 				return
 			}

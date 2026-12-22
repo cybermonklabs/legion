@@ -26,9 +26,9 @@ func PassLimits(t testing.TB, database *store.Store) {
 // minute where its answer names no wait, or a sweep's own doubled backoff. ahead is the row's
 // staged state for the database's clock, which judges the limit, and not a wait: the caller's
 // package names it and says why it outlasts any run of the package. The rows stay, strikes and
-// all. A named scope with no recorded limit, or no recorded limit at all when none is named,
-// fails the test. The row reads the wait a limit was recorded with (RecordedWait) before this
-// moves its end.
+// all, and each then holds every transport (migration 20261222141451's trigger). A named scope
+// with no recorded limit, or no recorded limit at all when none is named, fails the test. The row
+// reads the wait a limit was recorded with (RecordedWait) before this moves its end.
 func HoldLimits(t testing.TB, database *store.Store, ahead time.Duration, scopes ...string) {
 	t.Helper()
 	statement, arguments := `update github_rate_limits set until = now() + make_interval(secs => $1)`, []any{ahead.Seconds()}
@@ -44,6 +44,20 @@ func HoldLimits(t testing.TB, database *store.Store, ahead time.Duration, scopes
 		t.Fatalf("github_rate_limits holds no recorded rate limit to hold %v on", ahead)
 	case len(scopes) > 0 && held != int64(len(scopes)):
 		t.Fatalf("held %d recorded rate limits %v on, want one under each of %v: a scope holds none", held, ahead, scopes)
+	}
+}
+
+// RecordAsTheEarlierRelease records a limit of wait under scope with the statement every release
+// before migration 20261222141451 records each limit with, which says nothing of the limit's kind:
+// a row a reader must hold every transport on.
+func RecordAsTheEarlierRelease(t testing.TB, database *store.Store, scope string, wait time.Duration) {
+	t.Helper()
+	if _, err := database.Pool.Exec(context.Background(), `
+		insert into github_rate_limits as l (scope, until, updated_at)
+		values ($1, now() + make_interval(secs => $2), now())
+		on conflict (scope) do update set until = greatest(l.until, excluded.until), updated_at = now()
+	`, scope, wait.Seconds()); err != nil {
+		t.Fatalf("record the limit of %s as the earlier release does: %v", scope, err)
 	}
 }
 

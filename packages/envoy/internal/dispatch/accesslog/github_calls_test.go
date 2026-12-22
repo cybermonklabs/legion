@@ -198,7 +198,13 @@ func (appHeld) Wait(_ context.Context, scope string) (time.Duration, time.Time, 
 	return 0, time.Time{}, nil
 }
 
+func (h appHeld) SharedWait(ctx context.Context, scope string) (time.Duration, time.Time, error) {
+	return h.Wait(ctx, scope)
+}
+
 func (appHeld) Record(context.Context, string, time.Duration) error { return nil }
+
+func (appHeld) RecordRESTPrimary(context.Context, string, time.Duration) error { return nil }
 
 func (appHeld) Strike(context.Context, string, time.Duration) (ratelimit.Limit, error) {
 	return ratelimit.Limit{}, nil

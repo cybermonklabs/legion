@@ -529,9 +529,9 @@ func TestReadPastHoldRecordsALimitAfterTheTokensScopeIsPruned(t *testing.T) {
 }
 
 // holdingLimits is the shared ledger (Limits) with a limit in force on held for the next half hour
-// and on no other scope, none when held is empty. It keeps the scope of each limit it is asked to
-// record, in order, and by scope the last wait a limit was recorded with; a strike answers the
-// wait it was recorded with.
+// and on no other scope, none when held is empty; that limit holds every transport. It keeps the
+// scope of each limit it is asked to record, in order, and by scope the last wait a limit was
+// recorded with; a strike answers the wait it was recorded with.
 type holdingLimits struct {
 	held     string
 	mu       sync.Mutex
@@ -546,6 +546,10 @@ func (l *holdingLimits) Wait(_ context.Context, scope string) (time.Duration, ti
 	return 0, time.Time{}, nil
 }
 
+func (l *holdingLimits) SharedWait(ctx context.Context, scope string) (time.Duration, time.Time, error) {
+	return l.Wait(ctx, scope)
+}
+
 func (l *holdingLimits) Record(_ context.Context, scope string, wait time.Duration) error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -555,6 +559,10 @@ func (l *holdingLimits) Record(_ context.Context, scope string, wait time.Durati
 	}
 	l.waits[scope] = wait
 	return nil
+}
+
+func (l *holdingLimits) RecordRESTPrimary(ctx context.Context, scope string, wait time.Duration) error {
+	return l.Record(ctx, scope, wait)
 }
 
 func (l *holdingLimits) Strike(ctx context.Context, scope string, wait time.Duration) (ratelimit.Limit, error) {

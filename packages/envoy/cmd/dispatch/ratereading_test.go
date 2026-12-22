@@ -1473,7 +1473,8 @@ func TestARateReadingOfAnInstallationTheSharedLimitHoldsCarriesTheCounterGitHubA
 }
 
 // heldInstallation is the shared ledger of GitHub's rate limits (githubapp.Limits) with a limit
-// in force on scope for the next half hour and on no other scope, and that records nothing.
+// in force on scope for the next half hour and on no other scope, which holds every transport, and
+// that records nothing.
 type heldInstallation struct{ scope string }
 
 func (h heldInstallation) Wait(_ context.Context, scope string) (time.Duration, time.Time, error) {
@@ -1483,7 +1484,13 @@ func (h heldInstallation) Wait(_ context.Context, scope string) (time.Duration, 
 	return 0, time.Time{}, nil
 }
 
+func (h heldInstallation) SharedWait(ctx context.Context, scope string) (time.Duration, time.Time, error) {
+	return h.Wait(ctx, scope)
+}
+
 func (h heldInstallation) Record(context.Context, string, time.Duration) error { return nil }
+
+func (h heldInstallation) RecordRESTPrimary(context.Context, string, time.Duration) error { return nil }
 
 func (h heldInstallation) Strike(context.Context, string, time.Duration) (ratelimit.Limit, error) {
 	return ratelimit.Limit{}, nil

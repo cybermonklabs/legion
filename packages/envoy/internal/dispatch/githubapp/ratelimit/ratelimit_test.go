@@ -5,6 +5,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit/ratelimittest"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -187,4 +189,99 @@ func TestPreviewStrikeReadsTheResetAndWritesNothing(t *testing.T) {
 	if stored.Strikes != 2 {
 		t.Fatalf("the preview wrote the row: it holds %d strikes, want the 2 it held before", stored.Strikes)
 	}
+}
+
+// A GraphQL query waits for the part of a scope's hold that holds every transport (SharedWait),
+// and a REST call for the whole of it (Wait). A REST primary limit, which GitHub counts apart from
+// GraphQL points, is the only part a query does not wait for: a secondary limit holds a query for
+// its own wait, however long a REST primary limit beside it lasts, and a limit the release before
+// this one recorded holds a query as long as the whole row does, since nothing says which it is.
+func TestSharedWaitLeavesOutOnlyTheRESTPrimaryPartOfAHold(t *testing.T) {
+	const installation = "installation:7"
+	type write = func(*testing.T, *Store, *store.Store)
+	primary := func(t *testing.T, limits *Store, _ *store.Store) {
+		if err := limits.RecordRESTPrimary(t.Context(), installation, time.Hour); err != nil {
+			t.Fatalf("record a REST primary limit of %s: %v", installation, err)
+		}
+	}
+	recorded := func(t *testing.T, limits *Store, _ *store.Store) {
+		if err := limits.Record(t.Context(), installation, 10*time.Minute); err != nil {
+			t.Fatalf("record a limit of %s: %v", installation, err)
+		}
+	}
+	struck := func(t *testing.T, limits *Store, _ *store.Store) {
+		if _, err := limits.Strike(t.Context(), installation, 10*time.Minute); err != nil {
+			t.Fatalf("strike %s: %v", installation, err)
+		}
+	}
+	earlier := func(t *testing.T, _ *Store, database *store.Store) {
+		ratelimittest.RecordAsTheEarlierRelease(t, database, installation, 10*time.Minute)
+	}
+	recordedLonger := func(t *testing.T, limits *Store, _ *store.Store) {
+		if err := limits.Record(t.Context(), installation, 2*time.Hour); err != nil {
+			t.Fatalf("record a limit of %s: %v", installation, err)
+		}
+	}
+	struckLonger := func(t *testing.T, limits *Store, _ *store.Store) {
+		if _, err := limits.Strike(t.Context(), installation, 2*time.Hour); err != nil {
+			t.Fatalf("strike %s: %v", installation, err)
+		}
+	}
+	passed := func(t *testing.T, _ *Store, database *store.Store) {
+		ratelimittest.PassLimits(t, database)
+	}
+	held := func(t *testing.T, _ *Store, database *store.Store) {
+		ratelimittest.HoldLimits(t, database, 3*time.Hour)
+	}
+	for _, row := range []struct {
+		name   string
+		writes []write
+		// wait is what Wait answers, and shared what SharedWait answers, each within a minute below.
+		wait, shared time.Duration
+	}{
+		{name: "a REST primary limit", writes: []write{primary}, wait: time.Hour},
+		{name: "two REST primary limits", writes: []write{primary, primary}, wait: time.Hour},
+		{name: "a REST primary limit, then a recorded limit", writes: []write{primary, recorded}, wait: time.Hour, shared: 10 * time.Minute},
+		{name: "a REST primary limit, then a strike", writes: []write{primary, struck}, wait: time.Hour, shared: 10 * time.Minute},
+		{name: "a recorded limit, then a REST primary limit", writes: []write{recorded, primary}, wait: time.Hour, shared: 10 * time.Minute},
+		{name: "a strike, then a REST primary limit", writes: []write{struck, primary}, wait: time.Hour, shared: 10 * time.Minute},
+		{name: "a recorded limit", writes: []write{recorded}, wait: 10 * time.Minute, shared: 10 * time.Minute},
+		{name: "a limit the earlier release recorded", writes: []write{earlier}, wait: 10 * time.Minute, shared: 10 * time.Minute},
+		{name: "a limit the earlier release recorded, then a REST primary limit", writes: []write{earlier, primary}, wait: time.Hour, shared: 10 * time.Minute},
+		{name: "a REST primary limit, then a limit the earlier release recorded", writes: []write{primary, earlier}, wait: time.Hour, shared: time.Hour},
+		{name: "a REST primary limit, then a longer recorded limit", writes: []write{primary, recordedLonger}, wait: 2 * time.Hour, shared: 2 * time.Hour},
+		{name: "a REST primary limit, then a longer strike", writes: []write{primary, struckLonger}, wait: 2 * time.Hour, shared: 2 * time.Hour},
+		{name: "a longer recorded limit, then a REST primary limit", writes: []write{recordedLonger, primary}, wait: 2 * time.Hour, shared: 2 * time.Hour},
+		{name: "a recorded limit that passed, then a REST primary limit", writes: []write{recorded, passed, primary}, wait: time.Hour},
+		{name: "a REST primary limit and a recorded limit, held on by the test helper", writes: []write{primary, recorded, held}, wait: 3 * time.Hour, shared: 3 * time.Hour},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			database := storetest.Open(t)
+			limits := New(database.Pool)
+			for _, write := range row.writes {
+				write(t, limits, database)
+			}
+			wait, _, err := limits.Wait(t.Context(), installation)
+			if err != nil || !within(wait, row.wait) {
+				t.Errorf("Wait(%s) = %s, %v; want %s", installation, wait, err, row.wait)
+			}
+			shared, _, err := limits.SharedWait(t.Context(), installation)
+			if err != nil || !within(shared, row.shared) {
+				t.Errorf("SharedWait(%s) = %s, %v; want %s", installation, shared, err, row.shared)
+			}
+			limit, found, err := limits.SharedInForce(t.Context(), installation)
+			if err != nil || found != (row.shared > 0) || found && !within(limit.Wait, row.shared) {
+				t.Errorf("SharedInForce(%s) = %+v, %v, %v; want a limit of %s", installation, limit, found, err, row.shared)
+			}
+		})
+	}
+}
+
+// within is whether got, a wait read after it was recorded with want, is want less at most the
+// minute a slow machine can take between the two; a want of zero is no wait at all.
+func within(got, want time.Duration) bool {
+	if want == 0 {
+		return got == 0
+	}
+	return got <= want && got > want-time.Minute
 }

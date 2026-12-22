@@ -98,6 +98,7 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
 - **What a new process asks GitHub at its start.**
   The first pass then reads `statusCheckRollup` for uncarried or unjudged heads and for carried records waiting on an end (`readRollups`).
   Queries group heads by App installation, obey `rollupsPerQuery`, request pacing and shared App/installation/GraphQL limits, and wait between queries according to `RollupGraphQLTimePerMinute`.
+  A REST call's primary limit on the installation does not hold them, since GitHub counts REST requests apart from GraphQL points; a secondary limit holds them for its own wait (`ratelimit.Store.SharedInForce`).
   The read has its own `RollupShare` of the pass, begins no token lookup or query at or after that share ends, and sleeps no wait that would cross it.
   It does not cut a GitHub call already in flight; that call retains the client's own deadlines, and one shared-limit read and request pause can also follow the share check.
   With nothing to decide, no heads or one uncarried head, it sends and logs nothing; a lone carried head waiting on an end is still queried.
