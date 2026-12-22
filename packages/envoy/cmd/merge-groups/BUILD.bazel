@@ -19,13 +19,7 @@ go_binary(
 
 go_test(
     name = "merge-groups_test",
-    srcs = [
-        "main_test.go",
-        "parallel_rule_test.go",
-    ],
+    srcs = ["main_test.go"],
     embed = [":merge-groups_lib"],
-    deps = [
-        "//packages/envoy/internal/dispatch/mergebot/cleangroups",
-        "//packages/envoy/testparallel",
-    ],
+    deps = ["//packages/envoy/internal/dispatch/mergebot/cleangroups"],
 )

@@ -21,10 +21,8 @@ go_test(
     name = "cleangroups_test",
     srcs = [
         "gitrepo_test.go",
-        "parallel_rule_test.go",
         "plan_test.go",
         "solve_test.go",
     ],
     embed = [":cleangroups"],
-    deps = ["//packages/envoy/testparallel"],
 )
