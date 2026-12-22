@@ -17,9 +17,6 @@ import (
 // rigServerURL, an origin nothing dials, and the clients call the recording proxy; with it true,
 // DISPATCH_SERVER_URL is the scratch server's own address, so a client may call the server
 // directly with proofs naming that address.
-//
-// It holds only names of its own, so broker-boot-recovery.sh copies it into a base tree beside
-// that tree's own dispatch_broker_live_test.go.
 type brokerDispatchSetup struct {
 	root, binary, brokerURL, accountTokenFile string
 	ownOrigin                                 bool

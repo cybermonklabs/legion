@@ -38,12 +38,6 @@ What an earlier run left stays for [`lib/leftovers.sh`](./lib/leftovers.md#lible
 Every scratch Postgres keeps its data directory on `tmpfs`, so no run leaves a volume behind, and tmpfs is charged to the container's memory.
 Every scratch Postgres gets `--cpus 2 --memory 2g`.
 NATS gets `--cpus 1` `--memory 512m`, enough for one run's JetStream streams.
-`broker-boot-recovery.sh`'s nginx sidecars get `--memory 256m` in every arm.
-The original candidate positive and an already-fixed actual merge base get `--cpus 0.2` with one worker.
-A genuinely pre-fix actual merge base gets `--cpus 0.1` with `worker_processes auto`.
-The matched current-source paced and unpaced causal arms both get `--cpus 0.1` with one worker.
-Each sidecar's network-namespace sampler has its own cgroup, `--cpus 0.1 --memory 64m`, and runs only `sh` and `cat`.
-The proof's Docker owner/reaper serializes creates and starts, and removes objects by recorded ID, or by the exact random name for an unknown create; its EXIT trap removes no Docker objects.
 A kind proof's containers on the kind network get `--cpus 2 --memory 2g`:
 each runs one static binary from the work directory, a Go test driver that runs the daemon against the cluster or, in `share-volumes-kind.sh`'s probe, `legion probe-boot`.
 The one exception is kind's node container, which `kind create cluster` starts ([`lib/kind-sandbox.sh`](./lib/kind-sandbox.md#libkind-sandboxsh)):

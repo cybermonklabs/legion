@@ -466,7 +466,6 @@ control_inventory_test(
 exports_files(
     [
         "e2e/automatic-upgrade-kind.sh",
-        "e2e/broker-boot-recovery.sh",
         "e2e/issue-pod-start-kind.sh",
         "e2e/role-profile-kind.sh",
         "e2e/stage1-skeleton.sh",
