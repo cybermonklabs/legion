@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
@@ -82,6 +83,7 @@ var checkKinds = map[string]checkClass{
 	"ask_rewrites.ask_rewrites_state_check":                        words("model.RewriteStates", goWords(&model.RewriteStates), false),
 	"asks.asks_state_check":                                        words("asks.States", goWords(&asks.States), false),
 	"check_states.check_states_state_check":                        words("model.PassStandsYes, PassStandsNo and PassStandsUnknown, the answers passStandsOf gives and the check states settler stores (upsertCheckState)", func() []string { return []string{model.PassStandsYes, model.PassStandsNo, model.PassStandsUnknown} }, false),
+	"ci_event_parked.ci_event_parked_reason_check":                 words("cievents.ParkedReasons, the reasons the CI-lane intake parks a message for", goWords(&cievents.ParkedReasons), false),
 	"ci_reconcile_passes.ci_reconcile_passes_outcome_check":        words("cireconcile.PassOutcomes", goWords(&cireconcile.PassOutcomes), true),
 	"comment_deliveries.comment_deliveries_state_check":            words("model.DeliveryStates", goWords(&model.DeliveryStates), false),
 	"delivery_changes.delivery_changes_kind_check":                 changeWords("delivery.ChangeKinds", &delivery.ChangeKinds),
