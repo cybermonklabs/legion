@@ -1,0 +1,24 @@
+kind: Fixed
+body: |-
+  Search finds each word of a slash-joined token. Postgres reads `Dispatch/Legion/Envoy`,
+  `cybermonklabs/legion` and `packages/envoy/internal/search.go` as one token, so `legion` never
+  matched an issue titled `Write "The Spec" for Dispatch/Legion/Envoy`, and `write the spec for
+  legion` did not find it. The search table now keeps such a token and adds its words beside it,
+  in the text the BM25 indexes read, in the vector the conditions and the count read, and in an
+  issue's or a document's name, so the title list finds it too. A URL that ends a markdown link or a
+  sentence, which Postgres stored with the `)` or `.` after it, is added without it, so a query of
+  the URL finds it. A query that writes the token, a path or a URL whole matches as before. A
+  quoted phrase matches one token's words side by side, and matches across the end of the text or
+  of one token's words only where it writes eight stop words or more in a row there. A trigger on
+  the search table adds the words to every row written, so the rows the release before writes
+  during a roll or after a rollback hold them too, with the same name as this release writes. A
+  background refresh writes the rows stored before this release again, after the search items fill,
+  pausing while answers reads are slow; search answers throughout, from each row in the form it
+  holds. The rows it rewrites stay counted twice in the BM25 indexes' statistics until
+  `search_items` is repacked: once `search_items_refresh` reads done, the deployment's repack of
+  `search_items` runs, in the order
+  `packages/envoy/internal/dispatch/store/README.md` gives for the refresh and the repack, migration
+  `20261221014431_search_items_slash_words`.
+time: 2026-12-17T02:17:41Z
+custom:
+  Issue: search-slash-words

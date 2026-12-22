@@ -13,8 +13,8 @@ import (
 
 // fillLoop is what one boot fill names of its own for the loop that makes its pass, a pass the
 // boot starts in the background (cmd/dispatch/startup_store_loops.go) and that is over for good once the fill's
-// record reads done. runEmbeddingProjectKeyFillOn, runSearchItemsFillOn and
-// runMeaningVectorsFillOn each build one and hand it to runLeasedFill with its lease;
+// record reads done. runEmbeddingProjectKeyFillOn, runSearchItemsFillOn, runSearchItemsRefreshOn
+// and runMeaningVectorsFillOn each build one and hand it to runLeasedFill with its lease;
 // runUnleasedFill builds its own from a store.CursorFill and takes no lease.
 type fillLoop struct {
 	// fill makes the pass and answers how much of it its own batches did, the count the loop's
@@ -42,8 +42,8 @@ type fillLoop struct {
 
 // runLeasedFill makes fill's pass under lease, and keeps trying for that lease until the pass
 // reads done, whichever process finishes it, the progress row is gone, or ctx ends. Its wait
-// between two tries runs on c. The embeddings project_key, search items and meaning
-// vector fills make their passes through it.
+// between two tries runs on c. The embeddings project_key, search items and meaning vector fills
+// and the search items refresh make their passes through it.
 //
 // Why it tries again rather than making one attempt. duty.Exclusive makes exactly one: a
 // process that finds the lease held logs duty's own "leased pass skipped" line and is done with
@@ -137,10 +137,30 @@ func (fill fillLoop) waitThenDone(ctx context.Context, c clock.Clock) bool {
 	return done
 }
 
+// runLeasedUnlessDone reads whether fill's pass is done and, unless it is, makes it through
+// runLeasedFill under lease, its wait between tries on c: a finished pass, the state of every boot
+// after the one that made it, takes no lease and writes no line. A read of done that fails is
+// logged and the pass is tried anyway; ctx ending or the progress row gone returns at once.
+// runSearchItemsRefreshOn starts its pass through it.
+func (fill fillLoop) runLeasedUnlessDone(ctx context.Context, c clock.Clock, leases duty.Leases, lease string) {
+	done, err := fill.done(ctx)
+	if err != nil {
+		if ctx.Err() != nil || fill.progressRowGone(err) {
+			return
+		}
+		slog.Error(fill.doneFailedLine, "error", err)
+	} else if done {
+		return
+	}
+	runLeasedFill(ctx, c, leases, lease, fill)
+}
+
 // progressRowGone answers whether err carries fill.gone, the store's sentinel for that fill, and
 // writes the line that says so (fill.goneLine, with the error and the fill's progress table as
 // progress_table) instead of the failure's own line. Both loops call it on a failed pass, and
 // waitThenDone calls it on a failed completion read; the loop stops when it answers true.
+// runLeasedUnlessDone calls it too, on a failure of the read of done it makes before it tries for
+// the lease, and returns when it answers true.
 // What each absence means is the store's to say, in one sentinel, rather than in a SQLSTATE this
 // package would have to match for itself. The store wraps an error in the sentinel only on the
 // statements it passes through its own progressRowGone, and there it wraps the progress row gone
@@ -155,7 +175,8 @@ func (fill fillLoop) waitThenDone(ctx context.Context, c clock.Clock) bool {
 // embeddings_project_key_backfill (20261109120100), search_items_fill (20261201082431),
 // meaning_vectors_fill (20261212052520), priority_members_fill (20261203101734),
 // issue_resolved_fill (20261205103102), priority_members_fields_fill (20261206010102),
-// priority_members_order_fill (20261206095644). No statement outside the tests removes
+// priority_members_order_fill (20261206095644) and search_items_refresh (20261221014431). No
+// statement outside the tests removes
 // them. So a database without one is one somebody repaired by hand, one restored from a dump taken
 // before that migration, or one somebody is in the middle of moving; it is not a binary newer than
 // its database, since the boot migrates before it serves (cmd/dispatch/startup_database.go). Waiting does not

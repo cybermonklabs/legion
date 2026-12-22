@@ -17,13 +17,14 @@ import (
 
 // The indexes a search of the present reads on search_items (api/search_bm25.go) are built here,
 // after the boot's migrations, and not by a migration. Built by the migration runner, they held
-// the boot: at production's volume (3.84 GB of text in 696,000 rows), through store.Migrate with
-// its 1 GB maintenance_work_mem and no parallel maintenance worker, the ten builds of the bm25 and
-// GIN indexes took 18 min 22 s on a fast host (the bm25 index over every kind 498.6 s, the
-// documents' 350.0 s, the comments' 105.6 s, the GIN index 98.6 s, the issues' 36.5 s, the rest
-// seconds), past the 10 minutes pulumi-kubernetes waits for the app Deployment's rollout. And
-// pg_textsearch 1.5.1 builds a bm25 index serially under one LWLock it holds for the whole scan of
-// the table (src/access/build.c), so Postgres holds every interrupt until the scan ends:
+// the boot: on a copy of production (3.84 GB of text in 696,000 rows; production held about 1.05
+// million rows on 2026-12-17), through store.Migrate with its 1 GB maintenance_work_mem and no
+// parallel maintenance worker, the ten builds of the bm25 and GIN indexes took 18 min 22 s on a
+// fast host (the bm25 index over every kind 498.6 s, the documents' 350.0 s, the comments'
+// 105.6 s, the GIN index 98.6 s, the issues' 36.5 s, the rest seconds), past the 10 minutes
+// pulumi-kubernetes waits for the app Deployment's rollout. And pg_textsearch 1.5.1 builds a bm25
+// index serially under one LWLock it holds for the whole scan of the table (src/access/build.c),
+// so Postgres holds every interrupt until the scan ends:
 // pg_cancel_backend and pg_terminate_backend stop it only once its scan is over, when the backend
 // aborts and leaves the index INVALID. A process that stops or is killed in mid-build sends
 // neither, and its backend finishes the build (buildOutlivingContext). A build is still lost, its
