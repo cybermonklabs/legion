@@ -27,7 +27,6 @@ import (
 	"sort"
 	"strconv"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -188,7 +187,9 @@ type callerKindFacts struct {
 	// but the caller and the route's path, mounted as refuses is (refusingGate).
 	lateRefuses func(s *server, r *http.Request, actor model.Actor, human bool) bool
 	// lateGate is the late part's gate of a route of the kind, for a kind whose late part reads the
-	// request's body or the project the path names.
+	// request's body or the project the path names. It hands next the writer it was given and sets
+	// no header on a request it passes on, since the late part sets the route's Cache-Control
+	// around it for its refusals and takes it off for next (gateCallerRuleLate).
 	lateGate func(s *server, route apiRoute, next http.HandlerFunc) http.HandlerFunc
 	// socketGate is the whole gate of a socket of the kind, for a kind only a socket states: register
 	// refuses a row of the table that states it, since no part of a row's chain mounts it.
@@ -648,73 +649,27 @@ func (s *server) gateCallerRule(route apiRoute, next http.HandlerFunc) http.Hand
 // refusingGate is next behind refuses, a test of the caller the gate's scope part admitted
 // (admittedCaller): the early part of every kind that states one (callerKindFacts.refuses), and the
 // late part of a kind whose late part reads nothing more (lateRefuses). A caller it refuses gets
-// the rule's refusal in the place of the route's handler (refuseInTheHandlersPlace).
+// the rule's refusal in the place of the route's handler, with the Cache-Control that handler sets
+// before its checks (routeRow.CacheControl). It names no Idempotency-Key, and nothing is stored
+// under the key: the keyed layer behind the gate never judged it, and a client reads an answer
+// that names no key as a refusal made before the key's claim.
 func (s *server) refusingGate(route apiRoute, refuses func(s *server, r *http.Request, actor model.Actor, human bool) bool, next http.HandlerFunc) http.HandlerFunc {
 	// The closure keeps the few facts it reads, not the route (gateCallerScopes says why).
-	rule, place := route.Caller, handlersPlaceOf(route)
+	rule, cacheControl := route.Caller, route.CacheControl
 	return func(w http.ResponseWriter, r *http.Request) {
 		actor, human, ok := s.admittedCaller(w, r)
 		if !ok {
 			return
 		}
 		if refuses(s, r, actor, human) {
-			if !s.answeredByItsKey(w, r, place) {
-				place.write(w, r)
-				s.refuseCaller(w, r, rule)
+			if cacheControl != "" {
+				w.Header().Set("Cache-Control", cacheControl)
 			}
+			s.refuseCaller(w, r, rule)
 			return
 		}
 		next(w, r)
 	}
-}
-
-// handlersPlace is what a refusal the caller gate writes in the place of a route's handler
-// carries of the route: the Cache-Control its handler sets before its checks (routeRow.CacheControl),
-// and, on a keyed write (keyed), the keyed layer's rules of the route (keyedRoute), by which the
-// request's Idempotency-Key is judged before the refusal (answeredByItsKey) and named back on it.
-type handlersPlace struct {
-	cacheControl string
-	keyed        bool
-	route        keyedRoute
-}
-
-// handlersPlaceOf is route's handlersPlace. The keyed layer's rules are the route's own, never a
-// variant a decoded body selects (routeRow.KeyedFor): the early part runs before any body is read.
-func handlersPlaceOf(route apiRoute) handlersPlace {
-	return handlersPlace{cacheControl: route.CacheControl, keyed: keyedMethod(route),
-		route: keyedRoute{replay: route.Replay, reread: route.Reread, resumes: route.Resumes, refuse: route.RefuseKey}}
-}
-
-// writes is whether a refusal in place's route writes anything of it.
-func (place handlersPlace) writes() bool { return place.cacheControl != "" || place.keyed }
-
-// write sets on w what a refusal in place's route carries: its Cache-Control, and on a keyed write
-// the request's well-formed Idempotency-Key, named back as the keyed layer names it on every answer
-// it judges (keyedWrites). The refusal stores nothing under that key.
-func (place handlersPlace) write(w http.ResponseWriter, r *http.Request) {
-	if place.cacheControl != "" {
-		w.Header().Set("Cache-Control", place.cacheControl)
-	}
-	if place.keyed {
-		if key, present, err := requestKeyHeader(r); present && err == nil {
-			w.Header().Set(contracts.IdempotencyKeyHeader, key)
-		}
-	}
-}
-
-// answeredByItsKey answers a keyed write of place's route that the caller gate refuses from what
-// its well-formed Idempotency-Key holds, where that answers it (answerRefusedKey), before the
-// refusal. It is false where the request is no keyed write, carries no well-formed key, or its key
-// answers nothing, and the refusal follows.
-func (s *server) answeredByItsKey(w http.ResponseWriter, r *http.Request, place handlersPlace) bool {
-	if !place.keyed {
-		return false
-	}
-	key, present, err := requestKeyHeader(r)
-	if !present || err != nil {
-		return false
-	}
-	return s.answerRefusedKey(w, r, place.route, key)
 }
 
 // errNoAdmittedCaller is the fault of code behind the caller gate that reads the caller the gate

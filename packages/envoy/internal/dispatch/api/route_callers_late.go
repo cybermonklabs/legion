@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"io"
-	"maps"
 	"mime"
 	"net/http"
 	"strings"
@@ -86,9 +85,9 @@ import (
 //     is left to the handler: the upload's reader reads the actor of a form from its part, and the
 //     handler refuses the same mismatch as it builds the actor (requireActor).
 //
-// Every refusal of the late part, as of the early one, stands in the place of the route's handler
-// (refusingGate, lateRefusal): a keyed write's refusal is first held to what the request's key
-// holds (answerRefusedKey), and carries the route's Cache-Control and the key back (handlersPlace).
+// Every refusal of the late part, as of the early one (refusingGate), stands in the place of the
+// route's handler: it carries the route's Cache-Control and names no Idempotency-Key, since the
+// keyed layer behind the gate never judged the key, and nothing is stored under it.
 func (s *server) gateCallerRuleLate(route apiRoute, next http.HandlerFunc) http.HandlerFunc {
 	facts := route.Caller.Kind.facts()
 	var gate func(http.HandlerFunc) http.HandlerFunc
@@ -102,69 +101,23 @@ func (s *server) gateCallerRuleLate(route apiRoute, next http.HandlerFunc) http.
 	default:
 		return next
 	}
-	// Every answer such a part writes is a refusal in the place of the route's handler, written
-	// through lateRefusal; a request the part passes on reaches next on the writer it came with.
-	place := handlersPlaceOf(route)
-	if !place.writes() {
+	// Every refusal such a part writes is one in the place of the route's handler, and carries the
+	// Cache-Control that handler sets before its checks; a request the part passes on reaches next
+	// without it, and the handler sets its own. A late gate hands next the writer it was given and
+	// sets no header on a request it passes on (callerKindFacts.lateGate), so the one header set
+	// here is the one taken off.
+	cacheControl := route.CacheControl
+	if cacheControl == "" {
 		return gate(next)
 	}
 	gated := gate(func(w http.ResponseWriter, r *http.Request) {
-		if refusal, ok := w.(*lateRefusal); ok {
-			w = refusal.w
-		}
+		w.Header().Del("Cache-Control")
 		next(w, r)
 	})
 	return func(w http.ResponseWriter, r *http.Request) {
-		gated(&lateRefusal{s: s, w: w, r: r, place: place}, r)
+		w.Header().Set("Cache-Control", cacheControl)
+		gated(w, r)
 	}
-}
-
-// lateRefusal is the writer a late part of the caller gate answers on (gateCallerRuleLate), whose
-// every answer is a refusal in the place of the route's handler. A refusal, a 4xx, is first held to
-// what the request's key holds (answeredByItsKey): where the key answers the request, that answer
-// is written in its place and the refusal's headers and body are dropped. Otherwise, and for a 5xx,
-// the answer carries what place says a refusal carries (handlersPlace.write) beside the headers
-// the part set.
-type lateRefusal struct {
-	s      *server
-	w      http.ResponseWriter
-	r      *http.Request
-	place  handlersPlace
-	header http.Header
-	status int
-	// dropped is a refusal the key's answer stood in for.
-	dropped bool
-}
-
-func (l *lateRefusal) Header() http.Header {
-	if l.header == nil {
-		l.header = http.Header{}
-	}
-	return l.header
-}
-
-func (l *lateRefusal) WriteHeader(status int) {
-	if l.status != 0 {
-		return
-	}
-	l.status = status
-	if status >= 400 && status < 500 && l.s.answeredByItsKey(l.w, l.r, l.place) {
-		l.dropped = true
-		return
-	}
-	l.place.write(l.w, l.r)
-	maps.Copy(l.w.Header(), l.header)
-	l.w.WriteHeader(status)
-}
-
-func (l *lateRefusal) Write(body []byte) (int, error) {
-	if l.status == 0 {
-		l.WriteHeader(http.StatusOK)
-	}
-	if l.dropped {
-		return len(body), nil
-	}
-	return l.w.Write(body)
 }
 
 // gateDaemonWriter is the late part of callerLegionDaemon, callerRoleHolderDaemon and

@@ -20,7 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -272,10 +271,11 @@ type callerCase struct {
 // the body it sent whole, a JSON upload longer than the bound of a JSON body among them, which the
 // late part of the own-session rule leaves unread for the handler (uploadActor). Of each caller the
 // scope part admits, the rule's own parts answer the test's question (callerRuleAdmits) as the
-// whole gate answered it. Each request of a keyed write carries an Idempotency-Key, which holds
-// nothing: a refusal the rule's early or late part writes, in the handler's place, names it back
-// and carries the route's Cache-Control; the scope part's refusal and the session check's carry
-// neither, and nor does a request the gate passes on (handlersPlace).
+// whole gate answered it. Each request of a keyed write carries an Idempotency-Key, which no answer
+// of the gate names back, since the keyed layer behind it never judged the key. A refusal the
+// rule's early or late part writes, in the handler's place, carries the route's Cache-Control; the
+// scope part's refusal and the session check's do not, and nor does a request the gate passes on
+// (refusingGate, gateCallerRuleLate).
 func TestTheCallerGateRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 	t.Parallel()
 	routes := map[string]apiRoute{}
@@ -528,17 +528,14 @@ func TestTheCallerGateRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 		route  string
 		cases  []callerCase
 	}
-	// A refused keyed write's key is read before its refusal (answerRefusedKey); this database
-	// holds no key, so each is refused.
-	database := storetest.Open(t)
-	readers := &server{deps: Deps{Store: database, ProjectRepositoryReaders: []ServiceSubject{{Subject: listedReader}},
+	readers := &server{deps: Deps{ProjectRepositoryReaders: []ServiceSubject{{Subject: listedReader}},
 		ExclusionRosterReaders: map[string]string{"ACME": listedRosterReader}}}
 	var gated []gatedRoute
 	for _, rule := range rules {
 		gated = append(gated, gatedRoute{readers, rule.route, rule.cases})
 	}
 	for _, rule := range issueCreatorRules {
-		gated = append(gated, gatedRoute{&server{deps: Deps{Store: database, IssueCreateScope: rule.on}}, rule.route, rule.cases})
+		gated = append(gated, gatedRoute{&server{deps: Deps{IssueCreateScope: rule.on}}, rule.route, rule.cases})
 	}
 	for _, rule := range gated {
 		route, ok := routes[rule.route]
@@ -587,8 +584,8 @@ func TestTheCallerGateRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 					return !c.caller.actor.Credential.Holds(scope)
 				})
 				inHandlersPlace := scoped && !c.admitted && c.refusal != apicode.SessionScope
-				if named := response.Header().Get(contracts.IdempotencyKeyHeader) == callerCaseKey; named != (inHandlersPlace && keyedMethod(route)) {
-					t.Fatalf("the answer %d %s names the request's Idempotency-Key back: %t", response.Code, response.Body.String(), named)
+				if named := response.Header().Get(contracts.IdempotencyKeyHeader); named != "" {
+					t.Fatalf("the answer %d %s names the request's Idempotency-Key %q back", response.Code, response.Body.String(), named)
 				}
 				wantCacheControl := ""
 				if inHandlersPlace {
@@ -628,7 +625,8 @@ func TestTheCallerGateRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 				}
 				code := c.refusal
 				if code.IsZero() {
-					// A caller that resolves to nobody is refused as writeAuthenticationError answers it.
+					// A caller that resolves to nobody is refused as writeAuthenticationError
+					// answers it.
 					code, _ = identity.Refusal(identity.ErrNoIdentity)
 				}
 				name, status := renderCode(route.Version, code, 0)

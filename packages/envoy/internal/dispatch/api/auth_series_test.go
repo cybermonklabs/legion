@@ -242,10 +242,10 @@ var authCredentials = [...]authCredential{
 // Each request is observed once, under the credential it presented: a sign-in cookie on a cookie
 // server, a personal token, a broker-issued token, the shared token, a service-account token,
 // header identity on a header server, an IAP assertion on an IAP server, and a request that
-// presents nothing on a route that resolves its caller, which is none. An issue create, which
-// resolves its caller more than once (its caller gate, then requireActor), is one
-// observation too. Each row reads the series before and after its one request, so the requests a
-// server's setup sends are counted apart.
+// presents nothing on a route that resolves its caller, which is none. An issue create, whose
+// handler reads again the caller its gate resolved, is one observation too. Each row reads the
+// series before and after its one request, so the requests a server's setup sends are counted
+// apart.
 func TestEachRequestIsTimedOnceUnderItsCredential(t *testing.T) {
 	t.Parallel()
 	t.Run("on a header server", func(t *testing.T) {
@@ -312,14 +312,14 @@ func TestEachRequestIsTimedOnceUnderItsCredential(t *testing.T) {
 		if created := signedIn(http.MethodPost, "/api/v1/projects", map[string]string{"key": "TEST", "name": "Test"}); created.Code != http.StatusCreated {
 			t.Fatalf("create the project: status=%d body=%s", created.Code, created.Body.String())
 		}
-		// The sight gate decides the caller once for every layer behind it and the handler
-		// (resolvedCallerKey), so a route of the table resolves its caller once.
+		// The caller gate decides the caller once for every layer behind it and the handler
+		// (gateCallerScopes, resolvedCallerKey), so a route of the table resolves its caller once.
 		looked := logins.looked.Load()
 		authRow{"an issue create", authCookie, http.StatusCreated, func() *httptest.ResponseRecorder {
 			return signedIn(http.MethodPost, "/api/v1/issues", map[string]string{"project": "TEST", "title": "Timed once"})
 		}}.requireTimedOnce(t, registry)
 		if resolved := logins.looked.Load() - looked; resolved != 1 {
-			t.Errorf("the issue create resolved its caller %d times, want once: the sight gate decides it for the request", resolved)
+			t.Errorf("the issue create resolved its caller %d times, want once: the caller gate decides it for the request", resolved)
 		}
 		// A request that resolves its caller twice, through timeAuth as a row of the table mounts
 		// it, with nothing deciding the caller between the two: the row shows one observation of

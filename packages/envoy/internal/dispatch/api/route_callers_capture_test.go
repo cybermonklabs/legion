@@ -444,11 +444,12 @@ func callerMounts(t *testing.T) []callerMount {
 // (c) and (d).
 type callerRuleCheck struct {
 	// decided names the decision that changes the base's answer want for kind on mount, and the
-	// answer the decision gives in its place, which it reads off the base's answers alone (want;
-	// base, the base's answer to another kind of caller on the same mount and server; and public,
-	// the base's answer to a kind of caller on that mount in the world whose projects are public);
-	// ok is false where no decision changes it.
-	decided func(mount callerMount, kind capturedCaller, want callerAnswer, base, public func(caller string) (callerAnswer, bool)) (decision string, expected callerReply, ok bool)
+	// answer the decision gives in its place, which it reads off the base's answers (want; base,
+	// the base's answer to another kind of caller on the same mount and server; and public, the
+	// base's answer to a kind of caller on that mount in the world whose projects are public) and,
+	// for a decision that holds of the router's refusals alone, which judge then holds the answer
+	// to, off got, the head's answer; ok is false where no decision changes it.
+	decided func(mount callerMount, kind capturedCaller, want callerAnswer, got callerReply, base, public func(caller string) (callerAnswer, bool)) (decision string, expected callerReply, ok bool)
 	// judge sends built as kind through the mount's own chain once its answer is held, and
 	// records what passes (b), (c) and (d) find of it; want is the base's answer, or the one a
 	// decision gave in its place.
@@ -563,7 +564,7 @@ func (run *callerRun) take(got callerAnswer, mount callerMount, kind capturedCal
 	if callerRuleChecks != nil {
 		public := want
 		public.Projects = callerServer{public: true}.projectsSetting()
-		if decision, expected, decided := callerRuleChecks.decided(mount, kind, want, run.baseOf(want), run.baseOf(public)); decided {
+		if decision, expected, decided := callerRuleChecks.decided(mount, kind, want, got.reply(), run.baseOf(want), run.baseOf(public)); decided {
 			if got.reply() != expected {
 				run.fail(passBase, "%s answered %s; the base answered %s, which %s changes to %s", where, got.reply(), want.reply(), decision, expected)
 			} else {

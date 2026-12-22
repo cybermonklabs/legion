@@ -2779,11 +2779,11 @@ func (s *server) withResolvedCaller(r *http.Request) *http.Request {
 	return r.WithContext(context.WithValue(r.Context(), resolvedCallerKey{}, resolvedCaller{actor: actor, human: human, err: err}))
 }
 
-// asOfGate is the one place a request's as_of query parameter is read: register wraps every row
-// of the table in it, with the mounted route, whose "<method> <pattern>" names it and whose read
-// class (routeRow.Read) holds its as_of kind, the zero kind on every row that is not a GET row.
-// It runs just inside the route's caller gate (gateCallerScopes, gateCallerRule), which has resolved the caller and
-// carries it on every row whose caller rule is not callerNone, and inside the
+// asOfGate is the one place a request's as_of query parameter is read: register wraps every row of
+// the table in it, with the mounted route, whose "<method> <pattern>" names it and whose read class
+// (routeRow.Read) holds its as_of kind, the zero kind on every row that is not a GET row. It runs
+// just inside the route's caller gate (gateCallerScopes, gateCallerRule), which has resolved the
+// caller and carries it on every row whose caller rule is not callerNone, and inside the
 // limited-token gate (refuseLimitedToken) outside that, which has refused a read-only token outside
 // the read class except on caller-introspection routes. It runs outside the decoder's read of the
 // query, the stored-text check, the prefix layer, the write checks and the keyed layer.

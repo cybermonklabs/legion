@@ -20,6 +20,7 @@ package api
 
 import (
 	"cmp"
+	"context"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -51,36 +52,47 @@ const (
 // and before E1's missing answer to an ask its caller does not see (withinSeenTarget); a Legion
 // daemon's rule refuses a credential that holds person before the project check; and three /api/v1
 // writes answer a request with no credential the rule's 401 whether or not it carries an
-// Idempotency-Key. The base's handlers already refuse a request with no credential on every test
-// hook, so the decided 401 there changes no row.
+// Idempotency-Key; and the router's refusal of a keyed write names no key. The base's handlers
+// already refuse a request with no credential on every test hook, so the decided 401 there changes
+// no row.
 const (
 	decisionBeforeSight = "decided difference at point 4 of dispatch://INFRA-7328/comment/1ab99368-fa98-42ea-a453-4dfe23f33cbc: " +
-		"the caller gate answers a member before the sight gate, naming a keyed write's key back whether or not the row exists"
+		"the caller gate answers a member before the sight gate"
 	decisionDaemonPerson = "decided difference at dispatch://INFRA-7328/comment/34617589-2345-432c-9cc5-f5ea40a93c36: " +
 		"a Legion daemon's rule refuses a credential that holds person before the project check"
 	decisionUnkeyed = "decided difference at dispatch://INFRA-7328/comment/9c6bc8d8-141c-4c4c-98ac-8d83f33fb022: " +
 		"a request with no credential gets the rule's 401 whether or not it carries an Idempotency-Key"
+	decisionKeyUnnamed = "decided difference at dispatch://INFRA-7328/comment/0a781c73-b398-4c8a-aac7-f7e1500fd7e7: " +
+		"the router's refusal of a keyed write names no key and stores nothing under it"
 )
 
 // callerDecided is the decided difference that changes the base's answer want for kind on mount,
-// and the answer the head gives under it, read off the base's answers alone:
+// and the answer the head gives under it, read off the base's answers alone but for the last,
+// which reads got, the head's answer:
 //
 //   - The restricted member and the full member who does not see the row, where the base answered
 //     the sight gate's 404 or 403 RESTRICTED_MEMBER, on a mount whose rule refuses a person at a
 //     browser with its own code before the sight gate: the base's answer there to alice's own
 //     browser, which sees every row, and which the base refused with the rule's own code.
+//
 //   - Any caller the base answered 404 on a mount the hidden-target check holds, which the base
 //     refused with the rule's own code in the world whose projects are public, where it sees the
 //     ask: that refusal, which the head gives whether the ask is hidden or missing.
+//
 //   - A personal token that holds person, where the base answered 404, on a Legion daemon's mount,
 //     whose rule refuses a credential that holds person with its own code before the project
 //     check: again the base's answer to alice's browser.
+//
 //   - A request with no credential and no Idempotency-Key, where the base answered otherwise than
 //     the same request with one, which it answered 401: that 401.
 //
+//   - An answer of the base's that named the request's key back, where the head's answer is the
+//     same but names none: a refusal the router now makes in front of the keyed layer, which
+//     callerJudge holds to the router.
+//
 // The decided answer is always the rule's own refusal as the base gave it, never the head's answer,
-// with the row's own Cache-Control and token expiry (callerReply.refusedAs).
-func callerDecided(mount callerMount, kind capturedCaller, want callerAnswer, base, public func(string) (callerAnswer, bool)) (string, callerReply, bool) {
+// with the row's own headers and no key named back (callerReply.refusedAs).
+func callerDecided(mount callerMount, kind capturedCaller, want callerAnswer, got callerReply, base, public func(string) (callerAnswer, bool)) (string, callerReply, bool) {
 	rule := mount.rule()
 	switch kind.id {
 	case "restricted", "outsider":
@@ -104,18 +116,21 @@ func callerDecided(mount callerMount, kind capturedCaller, want callerAnswer, ba
 			return decisionBeforeSight, want.reply().refusedAs(seen.reply()), true
 		}
 	}
+	if expected := want.reply(); expected.namesKey && expected.status >= http.StatusBadRequest {
+		expected.namesKey = false
+		if got == expected {
+			return decisionKeyUnnamed, expected, true
+		}
+	}
 	return "", callerReply{}, false
 }
 
-// refusedAs is the row's answer reply given refusal, the rule's own refusal as the base gave it, in
-// its place: refusal's status, code, WWW-Authenticate and Connection, and reply's own
-// Cache-Control and token expiry, which the route and the limited-token gate set whoever refuses. The key echo is refusal's too, the decided
-// classes' one labeled exception to the row's headers: the caller gate names a keyed write's key
-// back on the rule's refusal whether or not the caller sees the row its path names, where the
-// base's sight gate refused before the keyed layer and named none (decisionBeforeSight).
+// refusedAs is the row's own answer reply with refusal, a refusal the router makes, in its place:
+// refusal's status and code, every header reply's own, and no key named back, since the router
+// refuses in front of the keyed layer (decisionKeyUnnamed).
 func (reply callerReply) refusedAs(refusal callerReply) callerReply {
-	refusal.cacheControl, refusal.namesExpiry = reply.cacheControl, reply.namesExpiry
-	return refusal
+	reply.status, reply.code, reply.namesKey = refusal.status, refusal.code, false
+	return reply
 }
 
 // refusesAlicesBrowser is the base's answer to alice's sign-in cookie on the mount, where it is the
@@ -304,8 +319,19 @@ func (i callerVerified) Principal(r *http.Request, email string) (auth.Principal
 func callerJudge(t *testing.T, run *callerRun, w *callerWorld, mount callerMount, kind capturedCaller, built callerBuilt, want callerReply) {
 	t.Helper()
 	rule := mount.rule()
-	where := callerAnswer{Method: mount.method, Pattern: mount.pattern, Caller: kind.id,
-		Hooks: callerSetting(w.server.hooks), IssueCreateScope: w.server.issueCreateScopeSetting(), Projects: w.server.projectsSetting()}.where()
+	row := callerAnswer{Method: mount.method, Pattern: mount.pattern, Caller: kind.id,
+		Hooks: callerSetting(w.server.hooks), IssueCreateScope: w.server.issueCreateScopeSetting(), Projects: w.server.projectsSetting()}
+	where := row.where()
+	if base, ok := run.baseOf(row)(kind.id); ok && base.NamesKey && !want.namesKey {
+		// The base named the key and the head names none, which only a refusal the router makes in
+		// front of the keyed layer may do (decisionKeyUnnamed).
+		if reply, ran := w.probe(t, mount, kind.present(t, w, built.send.rekeyed(), built.target)); ran > 0 || reply != want {
+			run.fail(passGate, "%s: the base answered %s and the head %s, naming no key, which only a refusal of the router's does; the route's own chain answered %s and ran the handler %d times",
+				where, base.reply(), want, reply, ran)
+		} else {
+			run.count(passGate, "a refusal of the router's, naming no key where the base's did, "+rule.Kind.String())
+		}
+	}
 	credential := w.credentialOf(t, mount, kind, built)
 	if credential.resolves {
 		switch _, inTable := callerRuleTable[rule.Kind]; {
@@ -405,6 +431,18 @@ func callerJudge(t *testing.T, run *callerRun, w *callerWorld, mount callerMount
 		run.fail(passGate, "%s: the base answered %s, %s, and the route's own chain answered %s", where, want, refusal, reply)
 	}
 	run.count(passGate, "refused by "+refusal)
+	if key := built.send.header.Get(contracts.IdempotencyKeyHeader); key != "" && keyedMethod(mount.route) {
+		// The router refuses in front of the keyed layer: its refusal names no key and leaves no
+		// row under it, so a repeat under the key is judged again.
+		var rows int
+		if err := w.database.Pool.QueryRow(context.Background(), `select count(*) from request_keys where idempotency_key = $1`, key).Scan(&rows); err != nil {
+			t.Fatalf("count the rows under the key %s: %v", key, err)
+		}
+		if want.namesKey || rows != 0 {
+			run.fail(passGate, "%s: the base answered %s, %s, and the router's refusal names the request's Idempotency-Key back (%t) or leaves %d rows under it",
+				where, want, refusal, want.namesKey, rows)
+		}
+	}
 	if !early {
 		return
 	}

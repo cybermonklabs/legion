@@ -95,17 +95,17 @@ func (s *server) readsProjectOf(w http.ResponseWriter, r *http.Request, resolve 
 // comment to: where resolve answers the project they belong to and the caller of r does not read it
 // now, it hands the request to hidden, the answer of a hidden document (withinSeenDocument), and
 // answers false. The caller is the one the route's caller gate admitted (admittedCaller), whose
-// projects are the request's (requestViewer, read through access.Resolve where no layer outside read
-// them): a personal token or a broker token is held to what it reads, never to what its person reads
-// at a browser. A path that resolves to no project - a
-// file of an agent's conversation, which no project owns, or a document, an issue or a project that
-// no row holds - is the handler's to answer, as it always was, and reads no projects here. resolve
-// reads the rows as they stand now (asof.WithoutCut), since nothing moves a document between
-// projects, and the viewer is today's (viewerOf). A failed read of the project is a 500. Once the
-// path resolves to a project, the request it answers and the one it hands hidden carry that
-// caller's projects (withRequestViewer), the read the sight gate in front of it made, so the handler
-// resolves neither again. withinSeenDocument asks it for a route the sight gate admits every full member to whose
-// path names one document: a person's read state of a document and a mark of one.
+// projects are the request's (requestViewer, read through access.Resolve where no layer outside
+// read them): a personal token or a broker token is held to what it reads, never to what its person
+// reads at a browser. A path that resolves to no project - a file of an agent's conversation, which
+// no project owns, or a document, an issue or a project that no row holds - is the handler's to
+// answer, as it always was, and reads no projects here. resolve reads the rows as they stand now
+// (asof.WithoutCut), since nothing moves a document between projects, and the viewer is today's
+// (viewerOf). A failed read of the project is a 500. Once the path resolves to a project, the
+// request it answers and the one it hands hidden carry that caller's projects (withRequestViewer),
+// the read the sight gate in front of it made, so the handler resolves neither again.
+// withinSeenDocument asks it for a route the sight gate admits every full member to whose path
+// names one document: a person's read state of a document and a mark of one.
 func (s *server) readsDocumentProjectOf(w http.ResponseWriter, r *http.Request, resolve projectResolver, hidden http.HandlerFunc) (*http.Request, bool) {
 	caller, _, ok := s.admittedCaller(w, r)
 	if !ok {

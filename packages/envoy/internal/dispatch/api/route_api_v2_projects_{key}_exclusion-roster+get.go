@@ -76,7 +76,7 @@ func (s *server) getProjectExclusionRoster(w http.ResponseWriter, r *http.Reques
 	if !ok {
 		return
 	}
-	key := r.PathValue("key")
+	key := r.PathValue(exclusionRosterPath)
 	if session := requestSession(r); session != "" && session != caller.Credential.Session {
 		writeError(w, r, apicode.ActorSessionMismatch,
 			"this request's credential acts for a session of its own, and its session parameter names another session; GET /api/v1/whoami names the credential's session")
