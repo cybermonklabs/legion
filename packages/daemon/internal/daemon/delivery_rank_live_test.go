@@ -236,6 +236,7 @@ func (b *rankBoardRig) projectOn(server *scratchDispatch, letter string, cap int
 	p0Bound := 1
 	cfg.AdmissionP0Bound = &p0Bound
 	cfg.EnvoyURL = "http://" + testport.Refused(t)
+	cfg.StateTokenFile = writeSecret(t, "state-token", "rank-state-"+randomSuffix(t)+randomSuffix(t))
 	if err := os.WriteFile(cfg.DispatchTokenFile, []byte(server.token+"\n"), 0600); err != nil {
 		t.Fatal(err)
 	}

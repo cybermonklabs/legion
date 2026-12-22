@@ -3,45 +3,20 @@ import Cores.Workflow.HeldCompletion
 /-!
 # The heads the close carries to the next change: passed heads and held commits on no merged head
 
-LEGION's decision of 2026-12-18 15:49Z (INFRA-3570, on ProgressProof's `mainGate`): an issue is never closed over a
-task's head that no merged head of the issue holds, since a close over it loses work (R16); it moves on to a next change
-whose input is that head (R22). The close core states it over its new fact, `Facts.unmerged`
-(`origin/infra-6532/close-unmerged-head` d9c54162, `Close/Rules.lean:103-106`): "each task of the plan in force whose
-passed head is an ancestor of no merged head of the issue, in plan order: the loader's input
-(`record.CloseFacts.Unmerged`, which no Go reads yet)". Its judge never closes over a non-empty list
-(`Close.Unmerged.ruled_no_close_unmerged`, `Close/Unmerged.lean:41`) and, with no change open, starts the next change
-carrying it (`Close.Unmerged.unmerged_starts_change`, `:91`).
+The close must not lose a task's work that no merged head holds. Its loader supplies such
+heads to `Close.Rules.Facts.unmerged`; the judge holds the close, and the next change carries
+those heads as inputs.
 
-LEGION's ruling of 2026-12-18 20:12Z adds a head: a held completion whose own pull request a person merges to main at
-another head ends the hold by applying the task's step as work on main, its passed head the merged head
-(`applyOnMain`), and the held commit `c`, on no merged head, is carried to the next change as an unmerged head. The copy
-keeps `c` in the implementer's row (`Row.commit`; the record's `phases.handoff_commit` of the task's implementer, which
-`applyOnMain` does not clear), so the close's fact reads it there.
+The loader returns one entry per distinct unmerged head, in plan order, under the first task
+that names it. A candidate is a task's passed head (`passedUnmerged`) or its implementer's
+held commit when that task's own pull request merged at another head (`heldUnmerged`). The
+copy reads the own pull request on each task and the completion row by task ID. It represents
+ancestry by recorded joins; Go reads it from GitHub.
 
-**The loader contract for `Facts.unmerged`, with the 20:12Z clause.** In plan order, one entry per task of the plan in
-force:
-
-1. a task whose steps passed and whose passed head no merged head holds: `(task, passed head)` (15:49Z; the copy's
-   reading is `passedUnmerged`, part 1's `unmergedHeads` of `origin/infra-6532/main-gate` 2fb471c5,
-   `Witnesses/MainGateRoute.lean:156`, verbatim);
-2. a task whose own pull request merged to main at another head than its implementer's completion commit `c`, `c` set,
-   where no merged head holds `c`: `(task, c)` (20:12Z; `heldUnmerged`).
-
-The two are disjoint: the first needs the task off main, the second its own pull request merged to main. The copy sees a
-merged head hold a head only as a merged task's own head or a join it recorded (trusted ancestry reads,
-`record/plan.go:326-328`); the loader asks GitHub (`ghbranch.Holds`).
-
-- `unmergedHeads` is that reading of the close's fact off a workflow state. On a state with no held commit it is part 1's
-  list (`passed_only_agrees`), so part 1's witness `route_ends_merged` (`unmergedHeads r5 = [("t", "h1")]`) holds of it
-  unchanged: its merged task `m` has no implementer.
-- `ListsHeldCommit` states clause 2 over a reading; `unmergedHeads_lists_held` proves it of `unmergedHeads`.
-- `passedOnly`, the 15:49Z reading alone, is the planted fault: `refutes_passed_only` refutes it at the joined witness.
-- `Witness`: the joined route. A completion held at `h2` with no pull request known; a person merges the task's own pull
-  request to main at `h7` (the engine's write); its event ends the hold as work on main; the issue's close
-  (`Settle`, `AgentAvailable`) is a fixpoint of the task's place, and the close's fact read off the state is
-  `[("a", "h2")]`, which the close refuses (`ruled_no_close_unmerged`: `f.unmerged ≠ []`) and the next change carries
-  (`unmerged_starts_change`). Its controls: at the merged head `h2` itself nothing is carried, and before the merge
-  nothing is.
+`unmergedHeads_first` gives the first task for each head and `unmergedHeads_distinct` excludes
+duplicate head entries. `unmergedHeads_lists_held` requires a held commit to appear under its
+first task, not under every task that names it. `passedOnly` omits held commits but still
+deduplicates; its witness fails when the task's merge did not include the held commit.
 -/
 
 namespace Workflow.UnmergedHeads
@@ -67,22 +42,28 @@ def heldUnmerged (s : State) (u : Task) : Bool :=
     !s.tasks.any (fun m => onMainByOwnPullRequest m &&
       (m.pullHead == heldCommit s u || headOf m.joinedInputs u.id == heldCommit s u))
 
-/-- The close's `unmerged` fact read off a workflow state by its loader contract, in plan order. -/
-def unmergedHeads (s : State) : List (String × String) :=
+/-- Unmerged candidates in plan order, before collapsing tasks that name the same commit. -/
+def candidates (s : State) : List (String × String) :=
   s.tasks.filterMap fun u =>
     if passedUnmerged s u then some (u.id, u.passedHead)
     else if heldUnmerged s u then some (u.id, heldCommit s u)
     else none
 
-/-- The 15:49Z reading alone (part 1's `unmergedHeads`): the planted fault of a loader that does not read held
-commits. -/
-def passedOnly (s : State) : List (String × String) :=
-  (s.tasks.filter (passedUnmerged s)).map fun u => (u.id, u.passedHead)
+private def firstHeads (seen : List String) : List (String × String) → List (String × String)
+  | [] => []
+  | x :: xs =>
+    if x.2 ∈ seen then firstHeads seen xs else x :: firstHeads (x.2 :: seen) xs
 
-/-- Clause 2 over a reading `f` of the close's fact: each task of the state whose held commit is unmerged is listed with
-it. -/
+def unmergedHeads (s : State) : List (String × String) := firstHeads [] (candidates s)
+
+/-- The planted fault: it deduplicates passed heads, but never reads held commits. -/
+def passedOnly (s : State) : List (String × String) :=
+  firstHeads [] ((s.tasks.filter (passedUnmerged s)).map fun u => (u.id, u.passedHead))
+
+/-- A held commit on no merged head must appear under its first candidate's task. -/
 def ListsHeldCommit (f : State → List (String × String)) : Prop :=
-  ∀ s u, u ∈ s.tasks → heldUnmerged s u = true → (u.id, heldCommit s u) ∈ f s
+  ∀ s u, u ∈ s.tasks → heldUnmerged s u = true →
+    ∃ entry, (candidates s).find? (·.2 == heldCommit s u) = some entry ∧ entry ∈ f s
 
 /-- A task whose held commit is unmerged is on main, so clause 1 does not list it. -/
 theorem passed_of_held {s : State} {u : Task} (h : heldUnmerged s u = true) : passedUnmerged s u = false := by
@@ -95,12 +76,56 @@ theorem passed_of_held {s : State} {u : Task} (h : heldUnmerged s u = true) : pa
   rw [hm]
   simp
 
-/-- `unmergedHeads` lists every unmerged held commit. -/
+private theorem find_firstHeads (head : String) (seen : List String)
+    (xs : List (String × String)) :
+    (firstHeads seen xs).find? (·.2 == head) =
+      if head ∈ seen then none else xs.find? (·.2 == head) := by
+  induction xs generalizing seen with
+  | nil => simp [firstHeads]
+  | cons x xs ih =>
+    by_cases he : x.2 = head
+    · subst head
+      by_cases hx : x.2 ∈ seen <;> simp [firstHeads, *]
+    · have hne : head ≠ x.2 := Ne.symm he
+      by_cases hx : x.2 ∈ seen <;> simp [firstHeads, *]
+
+theorem unmergedHeads_first (s : State) (head : String) :
+    (unmergedHeads s).find? (·.2 == head) = (candidates s).find? (·.2 == head) := by
+  simp [unmergedHeads, find_firstHeads]
+
+private theorem firstHeads_distinct (seen : List String) (xs : List (String × String)) :
+    ((firstHeads seen xs).map Prod.snd).Nodup := by
+  induction xs generalizing seen with
+  | nil => simp [firstHeads]
+  | cons x xs ih =>
+    by_cases hx : x.2 ∈ seen
+    · simpa [firstHeads, hx] using ih seen
+    · simp only [firstHeads, ite_eq_right hx, List.map_cons, List.nodup_cons]
+      refine ⟨?_, ih (x.2 :: seen)⟩
+      intro hm
+      obtain ⟨y, hy, he⟩ := List.mem_map.mp hm
+      have hn : (firstHeads (x.2 :: seen) xs).find? (·.2 == x.2) = none := by
+        simpa using find_firstHeads x.2 (x.2 :: seen) xs
+      have hh := List.find?_eq_none.1 hn y hy
+      simp [he] at hh
+
+theorem unmergedHeads_distinct (s : State) : ((unmergedHeads s).map Prod.snd).Nodup :=
+  firstHeads_distinct [] (candidates s)
+
 theorem unmergedHeads_lists_held : ListsHeldCommit unmergedHeads := by
   intro s u hu hh
-  unfold unmergedHeads
-  rw [List.mem_filterMap]
-  exact ⟨u, hu, by rw [passed_of_held hh, hh]; rfl⟩
+  have hm : (u.id, heldCommit s u) ∈ candidates s := by
+    unfold candidates
+    rw [List.mem_filterMap]
+    exact ⟨u, hu, by rw [passed_of_held hh, hh]; rfl⟩
+  cases hf : (candidates s).find? (·.2 == heldCommit s u) with
+  | none =>
+    have hn := List.find?_eq_none.1 hf _ hm
+    simp at hn
+  | some entry =>
+    have hFirst : (unmergedHeads s).find? (·.2 == heldCommit s u) = some entry :=
+      (unmergedHeads_first s (heldCommit s u)).trans hf
+    exact ⟨entry, rfl, List.mem_of_find?_eq_some hFirst⟩
 
 /-- Over any list of tasks none of whose held commits is unmerged, the reading's entries are clause 1's. -/
 theorem filterMap_agrees (s : State) (l : List Task) (h : ∀ u ∈ l, heldUnmerged s u = false) :
@@ -113,13 +138,13 @@ theorem filterMap_agrees (s : State) (l : List Task) (h : ∀ u ∈ l, heldUnmer
     have hu : heldUnmerged s u = false := h u (by simp)
     have hl := ih (fun v hv => h v (by simp [hv]))
     cases hp : passedUnmerged s u
-    · simp [List.filter_cons, hp, hu, hl]
-    · simp [List.filterMap_cons, hp, hu, hl]
+    · simp [hp, hu, hl]
+    · simp [hp, hl]
 
-/-- Where no task's held commit is unmerged, `unmergedHeads` is the 15:49Z reading. -/
+/-- With no held commit on the list, only the distinct passed heads remain. -/
 theorem passed_only_agrees (s : State) (h : ∀ u ∈ s.tasks, heldUnmerged s u = false) :
     unmergedHeads s = passedOnly s :=
-  filterMap_agrees s s.tasks h
+  congrArg (firstHeads []) (filterMap_agrees s s.tasks h)
 
 /-! ## The joined witness -/
 
@@ -169,6 +194,28 @@ theorem controls :
       unmergedHeads r1 = [] := by
   decide +kernel
 
+
+/-- `TestTheCloseReadNamesEachPassedHeadNoMergedHeadHolds`: `u` passed at `c`'s head,
+so their shared head is listed once, under whichever task comes first. -/
+theorem duplicate_passed_head_keeps_first :
+    let c : Task := { (default : Task) with id := "c", state := TaskPassed, passedHead := "hc" }
+    let u : Task := { c with id := "u" }
+    let t : Task := { c with id := "t", passedHead := "h1" }
+    unmergedHeads { r1 with tasks := [c, t, u] } = [("c", "hc"), ("t", "h1")] ∧
+    unmergedHeads { r1 with tasks := [u, t, c] } = [("u", "hc"), ("t", "h1")] := by
+  decide +kernel
+
+/-- `TestTheCloseReadJoinsEachTaskToItsOwnPullRequestByID`: only `a-b`'s completion row
+supplies a held commit, whichever order the merged tasks appear in. -/
+theorem held_commit_follows_task_id :
+    let template := r3.1.tasks.getD 0 default
+    let a : Task := { template with id := "a0", pullHead := "h0" }
+    let b : Task := { template with id := "a-b" }
+    let held := rowAt r3.1.rows template.id (rolePlace template Implementer) Implementer
+    let row := { held with task := b.id }
+    unmergedHeads { r3.1 with tasks := [a, b], rows := [row] } = [("a-b", "h2")] ∧
+    unmergedHeads { r3.1 with tasks := [b, a], rows := [row] } = [("a-b", "h2")] := by
+  decide +kernel
 end Witness
 
 /-- The 15:49Z reading alone does not list a held commit on no merged head. -/
@@ -176,7 +223,7 @@ theorem refutes_passed_only : ¬ ListsHeldCommit passedOnly := by
   intro h
   have hh : heldUnmerged Witness.r3.1 (Witness.r3.1.tasks.getD 0 default) = true := by decide +kernel
   have hu : Witness.r3.1.tasks.getD 0 default ∈ Witness.r3.1.tasks := by decide +kernel
-  have hm := h _ _ hu hh
+  obtain ⟨entry, -, hm⟩ := h _ _ hu hh
   have hn : passedOnly Witness.r3.1 = [] := by decide +kernel
   rw [hn] at hm
   exact absurd hm (List.not_mem_nil)
