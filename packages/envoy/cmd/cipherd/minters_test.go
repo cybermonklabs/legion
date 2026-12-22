@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -24,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secrets/secretstest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // appScope is the scope of a github-app profile of the one account that reads its repositories'
@@ -35,9 +37,10 @@ func appScope(account string) *secrets.GitHubScope {
 }
 
 // TestEachTypeReachesItsOwnMinter: the broker's minters send a github-app secret's value to the
-// GitHub App minter, a google-login secret's to the Google login minter and a
-// google-service-account secret's to the service account minter, each against an endpoint of its
-// own, so wiring a type to another type's minter, which would refuse the value, fails here. The
+// GitHub App minter, a google-login secret's to the Google login minter, a
+// google-service-account secret's to the service account minter and a userdata secret's to the
+// userdata minter, each against an endpoint of its own, so wiring a type to another type's
+// minter, which would refuse the value, fails here. The
 // GitHub endpoint lists what its installation holds and names what its token holds, as GitHub
 // does, since the minter cuts the profile's permissions to the one and checks the token against
 // the other.
@@ -83,6 +86,13 @@ func TestEachTypeReachesItsOwnMinter(t *testing.T) {
 			Accounts: map[string]string{"DEV_PERSON": "dev-aditya@example-identities.iam.gserviceaccount.com"},
 		},
 		&secrets.AnthropicFederation{},
+		// The userdata minter asks the same IAM stand-in for the bound account's token and trades
+		// it at the Google stand-in, which answers its access_token as the exchange does.
+		&secrets.UserData{
+			IAMBaseURL: iam.URL, STSURL: google.URL, HTTP: iam.Client(),
+			Source:   oauth2.StaticTokenSource(&oauth2.Token{AccessToken: brokerOwn}),
+			Accounts: map[string]string{"USER_DATA": "dev-aditya@example-identities.iam.gserviceaccount.com"},
+		},
 	)
 
 	app, err := json.Marshal(map[string]string{"app_id": "123456", "private_key": pemText})
@@ -103,6 +113,11 @@ func TestEachTypeReachesItsOwnMinter(t *testing.T) {
 	if err != nil || minted.Value != "service-account-access-token" {
 		t.Fatalf("google-service-account minter = %q, %v; want the IAM endpoint's access token", minted.Value, err)
 	}
+	userData := `{"service_account":"dev-aditya@example-identities.iam.gserviceaccount.com","bucket":"example-user-data","domain":"example.com"}`
+	minted, err = minters[policy.TypeUserData](context.Background(), secrets.MintRequest{Name: "USER_DATA", Source: "USER_DATA", Value: userData, Person: "ada@example.com"})
+	if err != nil || minted.Value != "google-access-token" {
+		t.Fatalf("userdata minter = %q, %v; want the exchange's downscoped token", minted.Value, err)
+	}
 }
 
 // TestTypeMinters: the map typeMinters answers holds one minter for every type the policy serves
@@ -110,7 +125,7 @@ func TestEachTypeReachesItsOwnMinter(t *testing.T) {
 // under a key no type names, fails here rather than when a session asks for that secret.
 func TestTypeMinters(t *testing.T) {
 	t.Parallel()
-	minters := typeMinters(secrets.GitHubApp{}, secrets.GoogleLogin{}, secrets.AzureLogin{}, &secrets.GoogleServiceAccount{}, &secrets.AnthropicFederation{})
+	minters := typeMinters(secrets.GitHubApp{}, secrets.GoogleLogin{}, secrets.AzureLogin{}, &secrets.GoogleServiceAccount{}, &secrets.AnthropicFederation{}, &secrets.UserData{})
 	for _, secretType := range policy.Types {
 		if minters[secretType] == nil {
 			t.Errorf("typeMinters has no minter for type %q, which the policy serves", secretType)
@@ -123,6 +138,33 @@ func TestTypeMinters(t *testing.T) {
 	}
 	if len(minters) != len(policy.Types) {
 		t.Errorf("typeMinters has %d minters for %d types: %v", len(minters), len(policy.Types), minters)
+	}
+}
+
+// TestRequestMachineUserDataUsesTheConfiguredBinding: the broker's own request machine gives the
+// userdata minter BROKER_SERVICE_ACCOUNT_SECRETS, so a secret bound there reaches the person check,
+// and a stored value naming another account is refused as unbound. Both refusals come before any
+// credential or call, so the test needs no endpoint. A minter built without the setting would
+// refuse both as unbound.
+func TestRequestMachineUserDataUsesTheConfiguredBinding(t *testing.T) {
+	t.Parallel()
+	const account = "prefix-minter@example-project.iam.gserviceaccount.com"
+	cfg := config.Config{
+		Secrets:             awsSecretsConfig(t, policytest.Prefix),
+		PolicyConfiguration: policy.Configuration{ServiceAccounts: map[string]string{"USER_DATA": account}},
+	}
+	mint := newRequestMachine(cfg, nil, nil, nil, nil, nil, nil, nil, nil, nil).Minters[policy.TypeUserData]
+	value := func(serviceAccount string) string {
+		return `{"service_account":"` + serviceAccount + `","bucket":"example-user-data","domain":"example.com"}`
+	}
+	ctx := testwait.Context(t)
+	_, err := mint(ctx, secrets.MintRequest{Name: "USER_DATA", Source: "USER_DATA", Type: policy.TypeUserData, Value: value(account)})
+	if !errors.Is(err, secrets.ErrMintRefused) || !strings.Contains(err.Error(), "no person") {
+		t.Fatalf("mint of the bound secret for no person = %v; want ErrMintRefused naming no person, which only a bound secret reaches", err)
+	}
+	_, err = mint(ctx, secrets.MintRequest{Name: "USER_DATA", Source: "USER_DATA", Type: policy.TypeUserData, Value: value("someone-else@example-project.iam.gserviceaccount.com"), Person: "ada@example.com"})
+	if !errors.Is(err, secrets.ErrMintNotBound) {
+		t.Fatalf("mint of a value naming another account = %v; want ErrMintNotBound", err)
 	}
 }
 
