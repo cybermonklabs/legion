@@ -1261,9 +1261,10 @@ func approvedOnReport(row Row) bool {
 }
 
 // finishAttested makes done, until a round makes none, each passed task whose needs are done, whose
-// join is current, whose every attester covered it and whose own head is current and holds its
-// inputs' attestation heads; before each round it tells the tasks that need each passed
-// implementation its attested heads, and asks the ancestry read each passed task waits for.
+// join is current, whose every attester covered it and whose own head is current and, where it
+// implements or merges, holds its inputs' attestation heads; before each round it tells the tasks
+// that need each passed implementation its attested heads, and asks the ancestry read each passed
+// task waits for.
 func (st *stepping) finishAttested() {
 	for {
 		round := st.s
@@ -1502,9 +1503,19 @@ func taskAttested(s State, task string) bool {
 	return true
 }
 
-// containsAttestationHeads says whether t's join holds the head at which each of its inputs was
-// attested by an attester that does not read t (record.StoredPlan.NeededAttestationHeads).
+// containsAttestationHeads is the attestation-head fence: where t implements or merges, its join
+// holds the head at which each of its inputs was attested by an attester that does not read it
+// (heldAttestationHeads). A task that does neither is not held to it, as the first task that
+// implements or merges after it on each path to the merge is held to every head it would ask: a
+// tester's sibling attests on a branch the tester's head never holds, so its fence would never be
+// met, while the merge task holds each tester's head through its joins.
 func containsAttestationHeads(s State, t Task) bool {
+	return !implements(t) && !Merges(t) || heldAttestationHeads(s, t)
+}
+
+// heldAttestationHeads says whether t's join holds the head at which each of its inputs was
+// attested by an attester that does not read t (record.StoredPlan.NeededAttestationHeads).
+func heldAttestationHeads(s State, t Task) bool {
 	inputs := implementationInputs(s.Tasks, t)
 	for _, a := range s.Evidence {
 		if !slices.Contains(inputs, a.Task) || a.Verdict != VerdictPass || reads(s.Tasks, a.Attester, t.ID) {
@@ -1523,8 +1534,11 @@ func containsAttestationHeads(s State, t Task) bool {
 
 // neededAttestationHeads is the heads at which t's implementation inputs passed their attestation by
 // an attester that does not read t, each under its key attestation:<input>:<attester>:<position>, in
-// key order: the inputs whose heads containsAttestationHeads asks t's join to hold (main's
-// record.StoredPlan.NeededAttestationHeads, record/attestations.go:207-224 at 22fa0ba1).
+// key order: the inputs whose heads heldAttestationHeads asks t's join to hold, and every task's read
+// compares (main's record.StoredPlan.NeededAttestationHeads, record/attestations.go:207-224 at
+// 22fa0ba1). Not scoped as the fence is: the loader reads the inputs a read compared back from
+// main's unscoped record.StoredPlan.ReadInputs (corerun/workflowcore/load.go readCompared), so a
+// tester's read stands (readStands) only where its compared inputs hold these too.
 func neededAttestationHeads(s State, t Task) []Input {
 	inputs := implementationInputs(s.Tasks, t)
 	var heads []Input
