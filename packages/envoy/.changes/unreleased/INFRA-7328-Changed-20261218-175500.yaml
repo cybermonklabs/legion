@@ -51,8 +51,10 @@ body: |-
   it, so a repeat under that key is judged again, where Dispatch's handler refused such a caller
   inside the keyed layer, naming the key and keeping the refusal. A client reads such an answer as
   a refusal made before the claim: on a first attempt the write ends with that refusal, and after
-  an attempt that may have landed it stays unsettled, so a Legion daemon's write the router refuses
-  is sent again up to its attempts and then reported unsettled.
+  an attempt that may have landed it stays unsettled. A Legion daemon's acceptance status write
+  the router refuses is sent again a bounded number of times and then left to its outbox, and a
+  write its outbox makes, such as an outage's, takes a 401 or 403 as no permanent refusal and
+  sends it again on backoff.
 time: 2026-12-18T17:55:00Z
 custom:
   Issue: INFRA-7328

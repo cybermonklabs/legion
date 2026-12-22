@@ -90,8 +90,9 @@ const (
 //     same but names none: a refusal the router now makes in front of the keyed layer, which
 //     callerJudge holds to the router.
 //
-// The decided answer is always the rule's own refusal as the base gave it, never the head's answer,
-// with the row's own headers and no key named back (callerReply.refusedAs).
+// The decided answer of each class but the last is the rule's own refusal as the base gave it,
+// never the head's answer, with the row's own headers and no key named back (callerReply.refusedAs);
+// the last is the base's own answer with no key named back.
 func callerDecided(mount callerMount, kind capturedCaller, want callerAnswer, got callerReply, base, public func(string) (callerAnswer, bool)) (string, callerReply, bool) {
 	rule := mount.rule()
 	switch kind.id {
@@ -301,8 +302,8 @@ func (i callerVerified) Principal(r *http.Request, email string) (auth.Principal
 	return i.PrincipalIdentity.Principal(r, email)
 }
 
-// callerJudge holds the base's answer want, or the one a decision gave in its place, to kind on
-// the mount. A 401, a 403 or a 409 LOGIN_CHANGED that is a refusal of the router's
+// callerJudge holds the base's answer want, or the one a decision gave in its place, to kind on the
+// mount. A 401, a 403 or a 409 LOGIN_CHANGED that is a refusal of the router's
 // (callerMount.routerRefusal) is sent again through the mount's own chain, its handler replaced by
 // a counter (probe): no handler may run, and the chain answers want (pass (b)); where the router
 // gives that refusal before any layer reads the request, the request is sent again with each of its
@@ -310,26 +311,55 @@ func (i callerVerified) Principal(r *http.Request, email string) (auth.Principal
 // among them, and runs no handler (pass (c)): path ids that name nothing answer as the ids of a row
 // the caller may not see. Any other 401 or 403 must be a check of a request value that
 // callerValueChecks names: where a layer of the router makes it (callerValueCheck.layer), the
-// request sent again through the route's own chain gets want with the handler not run; and the
-// same caller sent the request with that value changed (callerValueCheck.vary) passes, 2xx, or is
-// refused by the rule's late part as callerVary.moved allows. Or it must be a check of the
-// server's own state that callerHandlerChecks names, which the same caller passes, 2xx, on a server
-// whose state it admits (callerHandlerCheck.admit). For every send whose credential resolves, the
-// head's rule must admit and refuse the caller as callerRuleTable states (pass (d)).
+// request sent again through the route's own chain gets want with the handler not run; and the same
+// caller sent the request with that value changed (callerValueCheck.vary) passes, 2xx, or is
+// refused by the rule's late part as callerVary.moved allows. Or it must be a check of the server's
+// own state that callerHandlerChecks names, which the same caller passes, 2xx, on a server whose
+// state it admits (callerHandlerCheck.admit). Every refusal of a keyed write that the chain gives
+// with the handler not run, a refusal of the router's, must carry no Idempotency-Key and leave no
+// row under the key, and a base answer that named the key may name none only there (pass (b),
+// decisionKeyUnnamed). Each check that sends the request through the chain reads one probe of it.
+// For every send whose credential resolves, the head's rule must admit and refuse the caller as
+// callerRuleTable states (pass (d)).
 func callerJudge(t *testing.T, run *callerRun, w *callerWorld, mount callerMount, kind capturedCaller, built callerBuilt, want callerReply) {
 	t.Helper()
 	rule := mount.rule()
 	row := callerAnswer{Method: mount.method, Pattern: mount.pattern, Caller: kind.id,
 		Hooks: callerSetting(w.server.hooks), IssueCreateScope: w.server.issueCreateScopeSetting(), Projects: w.server.projectsSetting()}
 	where := row.where()
-	if base, ok := run.baseOf(row)(kind.id); ok && base.NamesKey && !want.namesKey {
-		// The base named the key and the head names none, which only a refusal the router makes in
-		// front of the keyed layer may do (decisionKeyUnnamed).
-		if reply, ran := w.probe(t, mount, kind.present(t, w, built.send.rekeyed(), built.target)); ran > 0 || reply != want {
-			run.fail(passGate, "%s: the base answered %s and the head %s, naming no key, which only a refusal of the router's does; the route's own chain answered %s and ran the handler %d times",
-				where, base.reply(), want, reply, ran)
-		} else {
-			run.count(passGate, "a refusal of the router's, naming no key where the base's did, "+rule.Kind.String())
+	// probed is the answer of the mount's own chain, its handler replaced by a counter, to the
+	// request sent again under a key of its own, and how often the handler ran; it is sent once, for
+	// the first check that asks.
+	var probed *callerProbed
+	probe := func() (callerReply, int) {
+		if probed == nil {
+			reply, ran := w.probe(t, mount, kind.present(t, w, built.send.rekeyed(), built.target))
+			probed = &callerProbed{reply: reply, ran: ran}
+		}
+		return probed.reply, probed.ran
+	}
+	if key := built.send.header.Get(contracts.IdempotencyKeyHeader); key != "" && keyedMethod(mount.route) && want.status >= http.StatusBadRequest {
+		// A refusal the router makes, which the mount's own chain gives with the handler not run,
+		// is made in front of the keyed layer: it carries no Idempotency-Key and leaves no row under
+		// the key, so a repeat under the key is judged again; and only such a refusal may name no
+		// key where the base's named it (decisionKeyUnnamed).
+		reply, ran := probe()
+		base, _ := run.baseOf(row)(kind.id)
+		switch {
+		case ran == 0:
+			var rows int
+			if err := w.database.Pool.QueryRow(context.Background(), `select count(*) from request_keys where idempotency_key = $1`, key).Scan(&rows); err != nil {
+				t.Fatalf("count the rows under the key %s: %v", key, err)
+			}
+			if reply.namesKey || want.namesKey || rows != 0 {
+				run.fail(passGate, "%s: the router refuses it, %s, and its refusal carries an Idempotency-Key (%t) or leaves %d rows under the key",
+					where, want, reply.namesKey || want.namesKey, rows)
+			} else {
+				run.count(passGate, "a refusal of the router's of a keyed write, naming no key and leaving no row, "+rule.Kind.String())
+			}
+		case base.NamesKey && !want.namesKey:
+			run.fail(passGate, "%s: the base answered %s and the head %s, naming no key, which only a refusal of the router's does; the route's own chain ran the handler %d times",
+				where, base.reply(), want, ran)
 		}
 	}
 	credential := w.credentialOf(t, mount, kind, built)
@@ -384,7 +414,7 @@ func callerJudge(t *testing.T, run *callerRun, w *callerWorld, mount callerMount
 			maker := "a handler's"
 			if check.layer != nil && check.layer(mount, credential) {
 				maker = "a router layer's"
-				if reply, ran := w.probe(t, mount, kind.present(t, w, built.send.rekeyed(), built.target)); ran > 0 || reply != want {
+				if reply, ran := probe(); ran > 0 || reply != want {
 					run.fail(passGate, "%s: the base answered %s, which %s gives in a layer of the router, and the route's own chain answered %s and ran the handler %d times",
 						where, want, check.check, reply, ran)
 					return
@@ -423,7 +453,7 @@ func callerJudge(t *testing.T, run *callerRun, w *callerWorld, mount callerMount
 			"nor a check that callerValueChecks or callerHandlerChecks names, nor a decided difference", where, want, whose, rule.Kind)
 		return
 	}
-	reply, ran := w.probe(t, mount, kind.present(t, w, built.send.rekeyed(), built.target))
+	reply, ran := probe()
 	switch {
 	case ran > 0:
 		run.fail(passGate, "%s: the base answered %s, %s, and the handler ran %d times through the route's own chain", where, want, refusal, ran)
@@ -431,18 +461,6 @@ func callerJudge(t *testing.T, run *callerRun, w *callerWorld, mount callerMount
 		run.fail(passGate, "%s: the base answered %s, %s, and the route's own chain answered %s", where, want, refusal, reply)
 	}
 	run.count(passGate, "refused by "+refusal)
-	if key := built.send.header.Get(contracts.IdempotencyKeyHeader); key != "" && keyedMethod(mount.route) {
-		// The router refuses in front of the keyed layer: its refusal names no key and leaves no
-		// row under it, so a repeat under the key is judged again.
-		var rows int
-		if err := w.database.Pool.QueryRow(context.Background(), `select count(*) from request_keys where idempotency_key = $1`, key).Scan(&rows); err != nil {
-			t.Fatalf("count the rows under the key %s: %v", key, err)
-		}
-		if want.namesKey || rows != 0 {
-			run.fail(passGate, "%s: the base answered %s, %s, and the router's refusal names the request's Idempotency-Key back (%t) or leaves %d rows under it",
-				where, want, refusal, want.namesKey, rows)
-		}
-	}
 	if !early {
 		return
 	}
@@ -458,6 +476,13 @@ func callerJudge(t *testing.T, run *callerRun, w *callerWorld, mount callerMount
 		}
 		run.count(passMalformed, spoil.name+", "+rule.Kind.String())
 	}
+}
+
+// callerProbed is what probe answered a request through the mount's own chain, and how often the
+// chain's handler, a counter, ran.
+type callerProbed struct {
+	reply callerReply
+	ran   int
 }
 
 // callerSpoils are the three ways pass (c) spoils a request: a query that no route reads, a body
@@ -553,7 +578,7 @@ func (w *callerWorld) probe(t *testing.T, mount callerMount, request *http.Reque
 	}
 	response := httptest.NewRecorder()
 	mux.ServeHTTP(response, request)
-	return callerReplyOf(response.Code, response.Header(), response.Body, request.Header.Get(contracts.IdempotencyKeyHeader)), ran
+	return callerReplyOf(response.Code, response.Header(), response.Body), ran
 }
 
 // callerProbedDocuments is the world's document service with its upgrade replaced by serve, and

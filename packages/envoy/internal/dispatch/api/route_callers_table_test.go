@@ -33,24 +33,23 @@ const (
 
 // callerReply is the parts of an answer the table holds: its status, the code of a refusal as the
 // mount's version names it, its WWW-Authenticate, Connection and Cache-Control headers, each empty
-// where the answer carries none, whether it names the request's Idempotency-Key back, as the
-// keyed layer names it on every answer it gives (keyedWrites), and whether it names a personal
-// token's expiry, as the limited-token gate names it on every answer once it has resolved one
-// (nameTokenExpiry); the expiry's value is the token's, so only its presence is held.
+// where the answer carries none, whether it carries an Idempotency-Key at all, which the keyed
+// layer sets to the request's own key on every answer it judges (keyedWrites), and whether it names
+// a personal token's expiry, as the limited-token gate names it on every answer once it has
+// resolved one (nameTokenExpiry); the expiry's value is the token's, so only its presence is held.
 type callerReply struct {
 	status                                    int
 	code, challenge, connection, cacheControl string
 	namesKey, namesExpiry                     bool
 }
 
-// callerReplyOf is the parts the table holds of an answer of status with header and body to a
-// request sent with the Idempotency-Key key, "" for none. A refusal's code is read off the head of
-// its body, where every refusal writes it (errorBody), so the refused upgrade of a socket, of whose
-// body the dialer keeps the first kilobyte, names its code too. An answer below 400 has none: a
-// member named code there is the resource's own.
-func callerReplyOf(status int, header http.Header, body io.Reader, key string) callerReply {
+// callerReplyOf is the parts the table holds of an answer of status with header and body. A
+// refusal's code is read off the head of its body, where every refusal writes it (errorBody), so
+// the refused upgrade of a socket, of whose body the dialer keeps the first kilobyte, names its
+// code too. An answer below 400 has none: a member named code there is the resource's own.
+func callerReplyOf(status int, header http.Header, body io.Reader) callerReply {
 	reply := callerReply{status: status, challenge: header.Get("WWW-Authenticate"), connection: header.Get("Connection"),
-		cacheControl: header.Get("Cache-Control"), namesKey: key != "" && header.Get(contracts.IdempotencyKeyHeader) == key,
+		cacheControl: header.Get("Cache-Control"), namesKey: header.Get(contracts.IdempotencyKeyHeader) != "",
 		namesExpiry: header.Get(tokenExpiresHeader) != ""}
 	if status < http.StatusBadRequest {
 		return reply

@@ -65,8 +65,8 @@ func readProjectController(ctx context.Context, q queryer, key string) (projectC
 // A credential that holds the person scope is refused even with the daemon's session: its writes
 // are a person's, and a person's close must never become one that the daemon can roll back. The
 // credential's own session must be the recorded actor, because a bearer that proves no session
-// can name the daemon's session in its body (actorFrom), and only the credential issued for that
-// session proves it.
+// can name the daemon's session in its body (recordedActor, bearerSessionActor), and only the
+// credential issued for that session proves it.
 func (writer issueWriter) provesProjectDaemon(project string) bool {
 	return writer.actor.Proven && credentialProvesSession(writer.actor) &&
 		writer.actor.ID == legionDaemonSessionPrefix+project && writer.callerProject == project &&
