@@ -223,13 +223,17 @@ func droppedVectors(t *testing.T, database *store.Store, ids []string, identity 
 // answers every deployment's every call with one unit vector per text, and the file of its
 // certificate, which a process trusts through SSL_CERT_FILE as it trusts a real endpoint's
 // authority: the process's embedder is the one DISPATCH_EMBEDDER=azure builds, unchanged.
+// Every text gets the same vector, but a text holding a word the fake was started with gets that
+// word's own, orthogonal to every other: a query of the word is near the texts holding it alone,
+// and every other text is at a cosine of 0, below search's meaning floor.
 type azureEmbeddingsFake struct {
 	endpoint string
 	roots    string
 }
 
-// startAzureEmbeddingsFake serves the fake until the test ends.
-func startAzureEmbeddingsFake(t *testing.T) *azureEmbeddingsFake {
+// startAzureEmbeddingsFake serves the fake, which tells apart the texts holding each of words,
+// until the test ends.
+func startAzureEmbeddingsFake(t *testing.T, words ...string) *azureEmbeddingsFake {
 	t.Helper()
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var request struct {
@@ -246,9 +250,16 @@ func startAzureEmbeddingsFake(t *testing.T) *azureEmbeddingsFake {
 		answer := struct {
 			Data []item `json:"data"`
 		}{}
-		for index := range request.Input {
+		for index, text := range request.Input {
 			vector := make([]float32, embed.Dimension)
-			vector[0] = 1
+			axis := 0
+			for at, word := range words {
+				if strings.Contains(text, word) {
+					axis = at + 1
+					break
+				}
+			}
+			vector[axis] = 1
 			answer.Data = append(answer.Data, item{Index: index, Embedding: vector})
 		}
 		w.Header().Set("Content-Type", "application/json")
