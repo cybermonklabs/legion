@@ -33,6 +33,8 @@ interface NavigationEventTrace {
 
 // It is no stubbed row: the row's own 503s are recorded beside the answer that follows them, and
 // a replay is given the first of them for every ask, so the page never opens.
+// The stubbed `shell.stub.e2e.ts` row covers initial failure; this row checks that a signed-in
+// reader can retry a failed whoami without leaving the app.
 test("a transient whoami failure shows a retry banner and keeps the app, not the sign-in page", async ({
   browser,
 }) => {
