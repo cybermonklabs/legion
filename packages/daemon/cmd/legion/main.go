@@ -554,8 +554,7 @@ func runState(ctx context.Context, c *operatorCall, asJSON bool, stdout, stderr 
 		fmt.Fprintln(stdout, line)
 	}
 	fmt.Fprintln(stdout, awaitingSummary(state.Issues))
-	fmt.Fprintln(stdout, checksSummary(openChecks(state.Issues)))
-	fmt.Fprintln(stdout, mergeWaitsSummary(mergeWaits(state.Issues)))
+	printStateVerification(ctx, stdout, state)
 	fmt.Fprintln(stdout, roundsSummary(state.Issues))
 	fmt.Fprintln(stdout, openCallsSummary(state.Issues))
 	fmt.Fprintln(stdout, entrySummary(state.Issues))
