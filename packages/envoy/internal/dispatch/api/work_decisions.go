@@ -24,6 +24,15 @@ func (s *server) postWorkDecision(w http.ResponseWriter, r *http.Request) {
 	kinds := make([]string, len(body.Actions))
 	ids := make([]string, len(body.Actions))
 	locksWorkTree := false
+	var workSources []string
+	var plans map[int]*engineevent.EnginePlanSelectAction
+	key := r.PathValue("key")
+	project := legionProjectOf(key)
+	addSource := func(source *string) {
+		if source != nil && *source != key && legionProjectOf(*source) == project {
+			workSources = append(workSources, *source)
+		}
+	}
 	for i, action := range body.Actions {
 		var head struct {
 			ActionID     string  `json:"action_id"`
@@ -36,11 +45,29 @@ func (s *server) postWorkDecision(w http.ResponseWriter, r *http.Request) {
 		}
 		kinds[i], ids[i] = head.Kind, head.ActionID
 		locksWorkTree = locksWorkTree || head.Kind == "plan_select" || (head.Kind == "session_request" && head.TaskIssueKey != nil)
+		addSource(head.TaskIssueKey)
+		if head.Kind == "plan_select" {
+			var plan engineevent.EnginePlanSelectAction
+			if err := json.Unmarshal(action, &plan); err != nil {
+				writeError(w, r, apicode.StatusWriteInput, "invalid plan selection")
+				return
+			}
+			if plans == nil {
+				plans = make(map[int]*engineevent.EnginePlanSelectAction)
+			}
+			plans[i] = &plan
+			for _, task := range plan.Tasks {
+				for _, need := range task.Needs {
+					addSource(need.IssueKey)
+				}
+			}
+		}
 	}
 	s.commitEngineRequest(w, r, r.PathValue("key"), engineRequest{
 		ID: body.RequestID, Kind: "work_decision", RunEpoch: body.RunEpoch,
 		ModeEpoch: body.ModeEpoch, ExpectedRevision: body.ExpectedRevision, MayClose: slices.Contains(kinds, "close"),
-		LocksWorkTree: locksWorkTree,
+		LocksWorkTree:    locksWorkTree,
+		WorkSourceIssues: workSources,
 	}, func(_ context.Context, _ pgx.Tx, issue engineIssue, actor model.Actor) (string, error) {
 		if actor.Credential.Holds(model.ScopeLegionStatus) {
 			writer := issueWriter{actor: actor, credential: actor.Credential, callerProject: projectOfWorkActor(actor)}
@@ -59,7 +86,7 @@ func (s *server) postWorkDecision(w http.ResponseWriter, r *http.Request) {
 		}
 		return workCustodianReason(issue, actor), nil
 	}, func(ctx context.Context, tx pgx.Tx, issue engineIssue, actor model.Actor) (engineevent.EngineHTTPAnswer, error) {
-		return s.applyWorkDecision(ctx, tx, issue, actor, body, kinds, ids)
+		return s.applyWorkDecision(ctx, tx, issue, actor, body, kinds, ids, plans)
 	})
 }
 
@@ -122,7 +149,7 @@ type workActionRefusal struct {
 
 func (r *workActionRefusal) Error() string { return r.reason }
 
-func (s *server) applyWorkDecision(ctx context.Context, tx pgx.Tx, issue engineIssue, actor model.Actor, body engineevent.EngineWorkDecisionRequest, kinds, ids []string) (engineevent.EngineHTTPAnswer, error) {
+func (s *server) applyWorkDecision(ctx context.Context, tx pgx.Tx, issue engineIssue, actor model.Actor, body engineevent.EngineWorkDecisionRequest, kinds, ids []string, plans map[int]*engineevent.EnginePlanSelectAction) (engineevent.EngineHTTPAnswer, error) {
 	var zero engineevent.EngineHTTPAnswer
 	revision, moved, err := advanceWorkRecord(ctx, tx, issue.Key, body.ExpectedRecordRevision)
 	if err != nil {
@@ -167,7 +194,7 @@ func (s *server) applyWorkDecision(ctx context.Context, tx pgx.Tx, issue engineI
 				bindingStillCurrent = false
 			}
 		}
-		action, reason, err := s.applyWorkAction(ctx, tx, issue, actor, decision, kind, ids[j], body.AuthorityEpoch, body.Actions[j])
+		action, reason, err := s.applyWorkAction(ctx, tx, issue, actor, decision, kind, ids[j], body.AuthorityEpoch, body.Actions[j], plans[j])
 		var refusal *workActionRefusal
 		if errors.As(err, &refusal) {
 			answer := engineAnswerRefused(refusal.reason)
@@ -191,7 +218,7 @@ func (s *server) applyWorkDecision(ctx context.Context, tx pgx.Tx, issue engineI
 	return committedWorkResult(result)
 }
 
-func (s *server) applyWorkAction(ctx context.Context, tx pgx.Tx, issue engineIssue, actor model.Actor, decision engineevent.EngineWorkDecision, kind, id string, authorityEpoch *int64, raw json.RawMessage) (engineevent.EngineDecisionActionResult, string, error) {
+func (s *server) applyWorkAction(ctx context.Context, tx pgx.Tx, issue engineIssue, actor model.Actor, decision engineevent.EngineWorkDecision, kind, id string, authorityEpoch *int64, raw json.RawMessage, plan *engineevent.EnginePlanSelectAction) (engineevent.EngineDecisionActionResult, string, error) {
 	result := engineevent.EngineDecisionActionResult{ActionID: id}
 	switch kind {
 	case "session_request":
@@ -243,11 +270,10 @@ func (s *server) applyWorkAction(ctx context.Context, tx pgx.Tx, issue engineIss
 		}
 		return result, "", s.cancelWorkSession(ctx, tx, issue, actor, decision, action)
 	case "plan_select":
-		var action engineevent.EnginePlanSelectAction
-		if err := json.Unmarshal(raw, &action); err != nil || issue.Mode != "a2" {
+		if issue.Mode != "a2" || plan == nil {
 			return result, "", errorf(apicode.StatusWriteInput, "invalid plan selection")
 		}
-		return result, "", s.selectA2WorkPlan(ctx, tx, issue, actor, decision, action)
+		return result, "", s.selectA2WorkPlan(ctx, tx, issue, actor, decision, *plan)
 	case "handover_acknowledge":
 		var action engineevent.EngineHandoverAcknowledgeAction
 		if err := json.Unmarshal(raw, &action); err != nil || action.ParentIssue == "" || issue.Mode != "a2" {

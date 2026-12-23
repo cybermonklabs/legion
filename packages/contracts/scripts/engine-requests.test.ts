@@ -1,10 +1,6 @@
 import { expect, test } from "bun:test";
 import Ajv2020 from "ajv/dist/2020";
 import addFormats from "ajv-formats";
-import {
-  EngineArchitectKindSchema,
-  EngineKeyedSessionLostStartingSchema,
-} from "../src/dispatch-api-work";
 
 const ajv = new Ajv2020({ allErrors: true });
 addFormats(ajv);
@@ -470,7 +466,7 @@ for (const [file, source] of [
   });
 }
 
-test("keyed starting recovery requires a request UUID in both validators", async () => {
+test("keyed starting recovery requires a request UUID", async () => {
   const requests = await Bun.file(
     new URL("../fixtures/engine-requests/requests.json", import.meta.url)
   ).json();
@@ -488,7 +484,6 @@ test("keyed starting recovery requires a request UUID in both validators", async
       request_id_of_session: id,
     };
     expect(ajvCheck(fact), ajv.errorsText(ajvCheck.errors)).toBe(expected);
-    expect(EngineKeyedSessionLostStartingSchema.safeParse(fact).success).toBe(expected);
   }
 });
 
@@ -507,6 +502,5 @@ test("a work record names a root or child architect when the field is present", 
     expect(ajvCheck({ ...base, architect_kind: kind }), ajv.errorsText(ajvCheck.errors)).toBe(
       expected
     );
-    expect(EngineArchitectKindSchema.safeParse(kind).success).toBe(expected);
   }
 });

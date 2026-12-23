@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 type engineRequest struct {
@@ -22,6 +21,7 @@ type engineRequest struct {
 	RunEpoch, ModeEpoch, ExpectedRevision int64
 	MayClose                              bool
 	LocksWorkTree                         bool
+	WorkSourceIssues                      []string
 }
 
 type engineIssue struct {
@@ -136,7 +136,7 @@ func (s *server) storeEngineRequest(
 			return answer, false, err
 		}
 	}
-	if err := store.LockOwner(ctx, tx, store.IssueOwner(key)); err != nil {
+	if err := lockPatchOwners(ctx, tx, key, req.WorkSourceIssues...); err != nil {
 		return answer, false, err
 	}
 	issue, err := scanEngineIssue(tx.QueryRow(ctx, `select `+engineIssueColumns+` from issues where key = $1 for update`, key))
