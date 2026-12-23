@@ -70,8 +70,7 @@ func (s *server) decideBrokerToken(handler http.HandlerFunc) http.HandlerFunc {
 }
 
 // brokerSocketKeptKey carries a broker-token socket's *brokerSocketKept on the request's context,
-// shared between the upgrade's verification (brokerTokenActor), the fresh ask an upgrade makes
-// once the answer that verification read has ended (brokerTokenLiveAtUpgrade), and each check
+// shared between the upgrade's verification (brokerTokenActor) and each check
 // (brokerTokenStillLive, which runs on a copy detached from the access-log line only, keeping
 // every other context value).
 type brokerSocketKeptKey struct{}
@@ -149,7 +148,7 @@ func (s *server) callerStillResolves(r *http.Request) error {
 // no kept end, for instance on a direct call or a full verifier cache, does it wait CredentialCheck
 // from now. An upgrade whose kept end had passed by the time it resolved its caller is admitted
 // only on the broker's fresh answer (brokerTokenLiveAtUpgrade), so no socket's checks start from an
-// end that passed by then. whileCallerResolves asks this only once the upgrade has
+// end that passed before it opened. whileCallerResolves asks this only once the upgrade has
 // resolved its caller, so no check's deadline ends the context the upgrade's verification waits
 // on. A fresh live answer by then updates the kept end and keeps the socket open; no answer by
 // then (ciphertoken.ErrBrokerUnreachable: slow or unreachable broker, or deadline elapsed even
@@ -200,25 +199,22 @@ func (s *server) brokerTokenLiveFrom(r *http.Request, kept *brokerSocketKept, fr
 }
 
 // brokerTokenLiveAtUpgrade admits a socket's upgrade whose broker-issued token's kept answer, the
-// one its verification read (brokerTokenActor), had ended by the time the upgrade resolved its
+// one its verification read (brokerTokenActor), has ended by the time the upgrade has resolved its
 // caller, as where the proof's spend outlasted it, only on the broker's fresh answer. The live
 // socket's sight gate (liveSocketViewer) and the document socket's caller
 // (decideDocumentSocketCaller) wait for it before anything admits the upgrade and before the
-// socket's checks start, so the checks ask nothing again for the end that passed.
+// socket's checks start, so no 101 and no frame goes out on an answer that has ended, and the
+// checks, which wake at the fresh answer's end (whileCallerResolves), ask nothing again for the
+// end that passed.
 //
 // It is one ask of the broker's answer alone, as a check's (brokerTokenLiveFrom), so the spent
-// proof is never presented again. The upgrade waits on it to resolve its caller, so it is a span
-// of the upgrade's time on authentication (authTime). It waits for the broker CredentialCheck from
-// now on the server's clock, and within socketCheckBound on the real clock (startBoundedCheck). A
-// live answer moves the kept end on and admits the upgrade; the broker's refusal is the one a
-// request with the token gets (brokerTokenRefusal), and no answer in time is errCheckPastBound,
-// which both sockets answer 500 INTERNAL (socketCheckRefusal).
-//
-// Where nothing has ended it asks nothing and admits the upgrade: r carries no kept end
-// (brokerSocketKept), its end is the zero time, or its end is still to come. An end still to come
-// can pass before the upgrade is answered, as during the live socket's viewer read. The socket's
-// first check then wakes at that end and, as for any open socket, closes it by that end plus one
-// CredentialCheck unless the broker answers it live (brokerTokenStillLive).
+// proof is never presented again. It waits for the broker CredentialCheck from now on the server's
+// clock, and within socketCheckBound on the real clock (startBoundedCheck). A live answer moves the
+// kept end on and admits the upgrade; the broker's refusal is the one a request with the token
+// gets (brokerTokenRefusal), and no answer in time is errCheckPastBound, which both sockets answer
+// 500 INTERNAL (socketCheckRefusal). Where nothing has ended it asks nothing and admits the
+// upgrade: r carries no kept end (brokerSocketKept), its end is the zero time, or its end is still
+// to come, which the socket's first check wakes at.
 func (s *server) brokerTokenLiveAtUpgrade(r *http.Request) error {
 	kept, _ := r.Context().Value(brokerSocketKeptKey{}).(*brokerSocketKept)
 	if kept == nil {
@@ -228,10 +224,7 @@ func (s *server) brokerTokenLiveAtUpgrade(r *http.Request) error {
 	if until.IsZero() || until.After(now) {
 		return nil
 	}
-	timed := authTimeOf(r.Context())
-	timed.start()
 	err := <-s.startBoundedCheck(r, func(r *http.Request) error { return s.brokerTokenLiveFrom(r, kept, now) })
-	timed.stop()
 	if err != nil {
 		return socketCheckRefusal(r, err)
 	}
