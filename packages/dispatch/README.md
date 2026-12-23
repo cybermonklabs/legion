@@ -885,6 +885,7 @@ one with no request.
 
 The whole-step time ends at the first visible draw, even if a live update draws it before the
 HTTP response arrives. A later response can confirm a draw measured before leaving the page.
+An issue comment sent from a document's margin is measured to its saved row in that margin.
 For a live-view Send, that draw is the person's own row once it names its stored message and is
 no longer held: a read that names the message while the write is still out does not end the step.
 Browser request time is the answering attempt's own: from that attempt's start until the browser
