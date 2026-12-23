@@ -472,6 +472,9 @@ func TestTheBootTellsAnOlderPluginsOwnerItsAcceptanceOnce(t *testing.T) {
 		r.eventually("the listener to take run 2's owner-step notice for the replacement", func() bool {
 			return noticesTaken(r, issue, old.Token) >= 1 || heldPut()
 		})
+		r.eventually("the telling of run 2's owner step to record whom it reached", func() bool {
+			return heldPut() || ownerStepReceipts(t, r, issue)[2] != ""
+		})
 		once := func() bool {
 			return !heldPut() && noticesTaken(r, issue, old.Token) == 1 && ownerStepReceipts(t, r, issue)[2] == session
 		}
