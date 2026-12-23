@@ -45,12 +45,11 @@ func agentModelPlugin(t *testing.T, dir string) string {
 // probe passes a route that gives every role Legion's shipped agents name a model, and a release
 // that ships one skill of the role table less is refused. The profile's providers listen nowhere,
 // so no model is called and no credential the machine carries decides the run. Each row's
-// directory, with its home and test plugins, sits under testbin.OMPDir, and the packed releases
+// directory, with its home and test plugins, sits under testbin.OMPDirForChild, and the packed releases
 // under pluginDir (promptreferences_omp_test.go). Neither holds a '?' or a '\': Bun, which Oh My
 // Pi runs on, loads no module from a path holding a '?' and reads a '\' as a separator.
-//
-//nolint:paralleltest // it sets environment variables of the whole process (testbin.OMPDir points TMPDIR at its directory).
 func TestTheAgentModelCheckOnTheRealOhMyPi(t *testing.T) {
+	t.Parallel()
 	omp := testbin.OMP(t)
 	const models = "providers:\n" +
 		"  fake:\n    baseUrl: http://127.0.0.1:9\n    auth: apiKey\n    api: anthropic-messages\n    apiKey: static-key\n" +
@@ -114,7 +113,8 @@ func TestTheAgentModelCheckOnTheRealOhMyPi(t *testing.T) {
 				"the role skill table names it, and this plugin must ship it"}},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
-			dir := testbin.OMPDir(t)
+			t.Parallel()
+			dir := testbin.OMPDirForChild(t)
 			home := filepath.Join(dir, "home")
 			testbin.OMPHome(t, omp, home)
 			agent := filepath.Join(home, ".omp", "profiles", "legion", "agent")
@@ -145,7 +145,7 @@ func TestTheAgentModelCheckOnTheRealOhMyPi(t *testing.T) {
 			} else {
 				root, envoyRoot = agentModelPlugin(t, dir), testEnvoyPlugin(t, dir, nil)
 			}
-			env := map[string]string{"HOME": home, "OMP_PROFILE": "legion", "PATH": "/usr/local/bin:/usr/bin:/bin", "AWS_EC2_METADATA_DISABLED": "true"}
+			env := map[string]string{"HOME": home, "TMPDIR": dir, "OMP_PROFILE": "legion", "PATH": "/usr/local/bin:/usr/bin:/bin", "AWS_EC2_METADATA_DISABLED": "true"}
 			for name, value := range testCase.env {
 				env[name] = value
 			}
@@ -159,11 +159,11 @@ func TestTheAgentModelCheckOnTheRealOhMyPi(t *testing.T) {
 				installPlugins(t, omp, environ, envoyRoot, root)
 				// A pane loads the plugins through discovery, as the daemon's boot gate on tmux
 				// probes it.
-				err = pluginGate{env: env, workDir: dir, invocation: shellprefix.Word(omp), timeout: defaultProbeTimeout, retry: bootprobe.Image,
+				err = pluginGate{env: env, workDir: dir, probeTempDir: dir, invocation: shellprefix.Word(omp), timeout: defaultProbeTimeout, retry: bootprobe.Image,
 					contract: contract, roleReferences: references, skipAgentModels: testCase.skip, log: log}.verify(context.Background())
 			} else {
 				err = ProbeImage(context.Background(), ImageProbe{Omp: shellprefix.Word(omp), Contract: contract, Env: env, WorkDir: dir, PluginRoot: root, EnvoyPluginRoot: envoyRoot,
-					SkipAgentModels: testCase.skip, RoleReferences: references, Log: log})
+					SkipAgentModels: testCase.skip, RoleReferences: references, Log: log, probeTempDir: dir})
 			}
 
 			if len(testCase.want) == 0 {
@@ -189,11 +189,10 @@ func TestTheAgentModelCheckOnTheRealOhMyPi(t *testing.T) {
 // (ImageProbe.RoleReferences, `legion probe-image --role-references`): an agent only the daemon's
 // prompts dispatch, which the image's plugin lacks, is refused naming the daemon's prompt file,
 // though the image's own prompts never name it.
-//
-//nolint:paralleltest // it sets environment variables of the whole process (testbin.OMPDir points TMPDIR at its directory).
 func TestTheImageProbeResolvesTheAgentsTheDaemonsPromptsName(t *testing.T) {
+	t.Parallel()
 	omp := testbin.OMP(t)
-	dir := testbin.OMPDir(t)
+	dir := testbin.OMPDirForChild(t)
 	home := filepath.Join(dir, "home")
 	testbin.OMPHome(t, omp, home)
 	agent := filepath.Join(home, ".omp", "profiles", "legion", "agent")
@@ -215,10 +214,10 @@ func TestTheImageProbeResolvesTheAgentsTheDaemonsPromptsName(t *testing.T) {
 	}
 	imageReferences := references("Consult `task(agent=\"oracle\")`.\n")
 	daemonReferences := references("Consult `task(agent=\"oracle\")`, then `task(agent=\"daemon-only\")`.\n")
-	env := map[string]string{"HOME": home, "OMP_PROFILE": "legion", "PATH": "/usr/local/bin:/usr/bin:/bin", "AWS_EC2_METADATA_DISABLED": "true"}
+	env := map[string]string{"HOME": home, "TMPDIR": dir, "OMP_PROFILE": "legion", "PATH": "/usr/local/bin:/usr/bin:/bin", "AWS_EC2_METADATA_DISABLED": "true"}
 	probe := func(references promptrefs.Names) error {
 		return ProbeImage(context.Background(), ImageProbe{Omp: shellprefix.Word(omp), Contract: 3, Env: env, WorkDir: dir, PluginRoot: root, EnvoyPluginRoot: envoyRoot,
-			RoleReferences: references, Log: slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil))})
+			RoleReferences: references, Log: slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil)), probeTempDir: dir})
 	}
 	if err := probe(imageReferences); err != nil {
 		t.Fatalf("ProbeImage on the image's own roles = %v, want a pass: they name only agents the plugin ships", err)
