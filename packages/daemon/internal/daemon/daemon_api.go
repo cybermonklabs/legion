@@ -155,6 +155,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 	state := stateSource(cfg, st, records, startedAt, s, p, architectStalls, catchUps, stateRun)
 	if workflow != nil {
 		state.flowReasons = workflow.flowReadingReasons
+		state.flowVersion = workflow.flowSnapshotVersion
 	}
 	server := api.NewServer(cfg.Bind, cfg.Port, api.Options{
 		State:                state,

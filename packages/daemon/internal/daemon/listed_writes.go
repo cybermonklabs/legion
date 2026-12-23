@@ -175,6 +175,7 @@ func (w *workflowRuntime) oweListedWrites(owed map[string]listedWriteOwed) {
 	w.listedWritesMu.Lock()
 	defer w.listedWritesMu.Unlock()
 	w.listedWritesOwed = owed
+	w.flowReasonVersion.Add(1)
 }
 
 // owesListedWrites says whether the retry after the boot owes any issue a read: the cause of the

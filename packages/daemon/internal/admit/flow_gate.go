@@ -29,6 +29,12 @@ func (a *Admission) FlowReadingReasons(ctx context.Context, tx pgx.Tx, at time.T
 	return a.flowReadingReasons(ctx, tx, at)
 }
 
+func (a *Admission) FlowPendingVersion() uint64 {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.stamps
+}
+
 func (a *Admission) FlowPendingIssues() []string {
 	a.mu.Lock()
 	defer a.mu.Unlock()

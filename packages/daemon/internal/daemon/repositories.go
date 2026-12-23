@@ -3198,6 +3198,7 @@ func (w *workflowRuntime) requestFollow() {
 	w.followMu.Lock()
 	w.followEvery = true
 	w.followRequested.Add(1)
+	w.flowReasonVersion.Add(1)
 	w.followMu.Unlock()
 	wake(w.followWake)
 }
@@ -3236,6 +3237,7 @@ func (w *workflowRuntime) requestFollowOf(key string) {
 	}
 	w.followOwed[key] = true
 	w.followRequested.Add(1)
+	w.flowReasonVersion.Add(1)
 	w.followMu.Unlock()
 	if !owed {
 		wake(w.followWake)
@@ -3277,6 +3279,7 @@ func (w *workflowRuntime) followRecorded(ctx context.Context) {
 	defer func() {
 		w.followMu.Lock()
 		w.followReadingEvery, w.followReading = false, nil
+		w.flowReasonVersion.Add(1)
 		w.followMu.Unlock()
 	}()
 	only := owed
@@ -3309,6 +3312,7 @@ func (w *workflowRuntime) oweFollows(every bool, keys map[string]bool) {
 	w.followMu.Lock()
 	defer w.followMu.Unlock()
 	w.followEvery = w.followEvery || every
+	w.flowReasonVersion.Add(1)
 	if len(keys) == 0 {
 		return
 	}

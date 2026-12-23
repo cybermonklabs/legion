@@ -4504,6 +4504,7 @@ func (a *Admission) clearReleased(releasing map[string]heldSummary) {
 	for key, applied := range releasing {
 		if a.pending[key].stamp == applied.stamp {
 			delete(a.pending, key)
+			a.stamps++
 		}
 	}
 }

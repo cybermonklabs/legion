@@ -26,7 +26,12 @@ func (w *workflowRuntime) flowReadingReasons(ctx context.Context, tx pgx.Tx, at 
 	w.followMu.Unlock()
 	w.issueReconcileMu.Lock()
 	reconcile := maps.Clone(w.issueReconcileOwed.issues)
-	reconcileAll := w.issueReconcileOwed.all
+	if reconcile == nil {
+		reconcile = maps.Clone(w.issueReconcileReading.issues)
+	} else {
+		maps.Copy(reconcile, w.issueReconcileReading.issues)
+	}
+	reconcileAll := w.issueReconcileOwed.all || w.issueReconcileReading.all
 	w.issueReconcileMu.Unlock()
 	w.listedWritesMu.Lock()
 	listed := maps.Clone(w.listedWritesOwed)
@@ -112,4 +117,12 @@ func (w *workflowRuntime) flowReadingReasons(ctx context.Context, tx pgx.Tx, at 
 		byRepo[repo] = slices.Compact(reasons)
 	}
 	return byRepo, nil
+}
+
+func (w *workflowRuntime) flowSnapshotVersion() [2]uint64 {
+	version := [2]uint64{w.flowReasonVersion.Load()}
+	if w.admission != nil {
+		version[1] = w.admission.FlowPendingVersion()
+	}
+	return version
 }

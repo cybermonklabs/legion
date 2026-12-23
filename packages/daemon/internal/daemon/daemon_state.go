@@ -216,6 +216,7 @@ type source struct {
 	// daemon with no workflow, which weighs no architect and serves no arm.
 	architectStalls architectStallReader
 	flowReasons     func(context.Context, pgx.Tx, time.Time) (map[string][]string, error)
+	flowVersion     func() [2]uint64
 	// stateRun is the id of this daemon run, the `run` every state message it publishes carries
 	// (workflowRuntime.stateRun), which State serves as `daemon.stateRun`; empty for a daemon with
 	// no workflow, which publishes no state event and serves no run.
@@ -760,4 +761,11 @@ func (s *source) flowState(ctx context.Context, tx pgx.Tx, at time.Time) (*api.F
 		return nil, err
 	}
 	return &api.FlowAdmission{Repositories: readings, Runs: runs}, nil
+}
+
+func (s *source) StateSnapshotVersion() [2]uint64 {
+	if s.flowVersion == nil {
+		return [2]uint64{}
+	}
+	return s.flowVersion()
 }

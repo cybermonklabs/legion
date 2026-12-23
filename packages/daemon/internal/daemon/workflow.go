@@ -355,6 +355,7 @@ type workflowRuntime struct {
 	repositories         *repositories
 	installs             appauth.Installations
 	followMu             sync.Mutex
+	flowReasonVersion    atomic.Uint64
 	followRequested      atomic.Uint64
 	followApplied        atomic.Uint64
 	followEvery          bool
@@ -382,10 +383,11 @@ type workflowRuntime struct {
 	// because the Dispatch consumer was created past a gap (intake.ConsumerSpec.DispatchGap).
 	// issueRepairs counts every field of a record the reconcile has repaired since the daemon
 	// started, which each repair's line carries.
-	issueReconcileWake chan struct{}
-	issueReconcileMu   sync.Mutex
-	issueReconcileOwed issueReconcileOwed
-	issueRepairs       atomic.Uint64
+	issueReconcileWake    chan struct{}
+	issueReconcileMu      sync.Mutex
+	issueReconcileOwed    issueReconcileOwed
+	issueReconcileReading issueReconcileOwed
+	issueRepairs          atomic.Uint64
 	// rereadWake, recoverWake, heardWake, heldWake, liveWake and followWake are the refresher's
 	// wakes, one request held at most each (wake): a bad answer kept outside the refresher (its
 	// second job's clock), a repository left unread or answered again (its third,

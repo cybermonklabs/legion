@@ -138,26 +138,38 @@ func (s *server) readSnapshot(w http.ResponseWriter, r *http.Request, reading co
 	// store.TransactWith: the begin, until the body runs; the statement bound; the read, which
 	// failed names; and the commit, for a failure after a body that succeeded.
 	failure := "api: begin state transaction failed"
-	err := store.TransactWith(reading, s.stateTransactions, pgx.TxOptions{
-		IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly,
-	}, func(ctx context.Context, tx pgx.Tx) error {
-		failure = "api: commit state transaction failed"
-		if _, err := tx.Exec(ctx, "set local statement_timeout = "+strconv.FormatInt(statementBound(s.stateBound), 10)); err != nil {
-			failure = "api: bound the state transaction's statements failed"
+	versioned, _ := s.state.(interface{ StateSnapshotVersion() [2]uint64 })
+	// A marker cleared after its database write must not disappear from an older snapshot.
+	for range 3 {
+		var version [2]uint64
+		if versioned != nil {
+			version = versioned.StateSnapshotVersion()
+		}
+		err := store.TransactWith(reading, s.stateTransactions, pgx.TxOptions{
+			IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly,
+		}, func(ctx context.Context, tx pgx.Tx) error {
+			failure = "api: commit state transaction failed"
+			if _, err := tx.Exec(ctx, "set local statement_timeout = "+strconv.FormatInt(statementBound(s.stateBound), 10)); err != nil {
+				failure = "api: bound the state transaction's statements failed"
+				return err
+			}
+			err := read(ctx, tx)
+			if err != nil {
+				failure = failed
+			}
 			return err
-		}
-		err := read(ctx, tx)
+		})
 		if err != nil {
-			failure = failed
+			s.logRequestFailure(r, err, failure)
+			s.refuse(w, r, http.StatusInternalServerError, "state unavailable")
+			return false
 		}
-		return err
-	})
-	if err != nil {
-		s.logRequestFailure(r, err, failure)
-		s.refuse(w, r, http.StatusInternalServerError, "state unavailable")
-		return false
+		if versioned == nil || version == versioned.StateSnapshotVersion() {
+			return true
+		}
 	}
-	return true
+	s.refuse(w, r, http.StatusServiceUnavailable, "state changed while reading")
+	return false
 }
 
 // stateRoute answers the whole state, or with `?view=observed` the observed view, which is what

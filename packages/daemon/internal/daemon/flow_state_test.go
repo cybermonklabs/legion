@@ -116,6 +116,7 @@ func TestStateFlowSnapshotRetriesAcrossFollowCommit(t *testing.T) {
 	}()
 	testwait.Receive(t, "the follow entered its listing", d.started)
 	r.src.flowReasons = w.flowReadingReasons
+	r.src.flowVersion = w.flowSnapshotVersion
 	var boundary sync.Once
 	r.src.now = func() time.Time {
 		boundary.Do(func() {
