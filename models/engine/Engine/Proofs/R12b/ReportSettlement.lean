@@ -208,6 +208,7 @@ private theorem afterEndMail (merge : OpaqueMerge.State) (faulty : Bool) :
     (configuredReportAfterEndShutdown merge faulty).sender 40 = finalMail merge faulty := by
   cases faulty <;> rfl
 
+set_option maxHeartbeats 1000000 in
 private theorem afterEndNonWorkReply (merge : OpaqueMerge.State) (faulty : Bool) (req : RuleRunner.RequestRef)
     (nonWork : ∀ id, req ≠ .work id) :
     RuleRunner.DurableReply (afterEndFinal merge faulty) req = RuleRunner.DurableReply (final merge faulty) req := by
@@ -222,6 +223,8 @@ private theorem afterEndLedger (merge : OpaqueMerge.State) (faulty : Bool) (i : 
     (∃ mode, (s.native.drain.ledger s.fleet i).phase = .active mode) ∧
     (s.native.drain.ledger s.fleet i).process = .running := by
   let s := afterEndFinal merge faulty
+  change (∃ mode, (s.native.drain.ledger s.fleet i).phase = .active mode) ∧
+    (s.native.drain.ledger s.fleet i).process = .running
   have untracked : s.native.drain.control i = none := by cases faulty <;> rfl
   unfold NativeDrain.State.ledger
   rw [untracked]
