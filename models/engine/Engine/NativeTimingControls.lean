@@ -75,7 +75,7 @@ private theorem quietFleetStep {rules : Rules} {s : State} {p : Part} {e : Timed
     (choiceStable : NativeChoice.observesFleet e = false := by rfl) :
     Step rules s p (.fleet e) { s with fleet := t, native := s.native.afterFleet s.fleet t } := by
   have actual : Step rules s p (.fleet e) { s with fleet := t, native := s.native.captureFleet s.fleet e t } :=
-    .fleet _ move (by simp [State.keepsMode, mode]) gap permits parent schedule (permitOnBlank blank quiet modes)
+    .fleet _ move (by simp [State.keepsModeAt, mode]) gap permits parent schedule (permitOnBlank blank quiet modes)
   simpa only [captureOnBlank blank quiet dutiesStable choiceStable] using actual
 
 private theorem tickStep {rules : Rules} (s : State) (gap : s.gap = none) (unattached : s.modeIssue = none)
@@ -350,7 +350,7 @@ private theorem startAfterReadingEpoch (merge : OpaqueMerge.State) {rules : Rule
     (fence : rules.permitsEpoch f key) :
     Step rules (wrap merge f) .daemon (.fleet (.start key id))
       { wrap merge f with fleet := t, native := (wrap merge f).native.captureFleet f (.start key id) t } :=
-  .fleet _ (.native launch) (by simp [wrap, State.keepsMode]) rfl trivial
+  .fleet _ (.native launch) (by simp [wrap, State.keepsModeAt]) rfl trivial
     (Or.inr (by simp [TimedFleet.ParentCapacityControls.removedRule]))
     ⟨trivial, by simp [Rules.permitsCompetingStart, wrap], fence⟩
     (NativeDrain.permitsBlankIntent (daemonKeepsModes launch))

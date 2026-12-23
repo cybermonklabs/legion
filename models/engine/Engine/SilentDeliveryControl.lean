@@ -101,7 +101,7 @@ private theorem tick (s : State) (gap : s.gap = none) (unattached : s.modeIssue 
         cases kind <;> cases impossible
       · rintro i ⟨kind, id⟩ impossible
         cases kind <;> cases impossible
-  exact .fleet s (.native (.tick _)) mode gap trivial (Or.inl rfl) native drain
+  exact .fleet s (.native (.tick _)) (State.keepsModeAtOfKeepsMode mode) gap trivial (Or.inl rfl) native drain
 
 /-- No new nudge is needed after late delivery. Three actual ticks exhaust
 the three-sample grace and enable replacement of exactly the delivered attempt. -/

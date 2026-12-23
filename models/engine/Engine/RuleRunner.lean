@@ -565,6 +565,10 @@ def Event.capturedFleet : Event → Option TimedFleet.Event
   | .eligibility verdict => some verdict.event
   | _ => none
 
+def Event.isFleetTick : Event → Bool
+  | .fleet .tick | .gap (.fleet .tick) => true
+  | _ => false
+
 def modeIsA2 (mode : OpaqueModeDrain.State) : Bool :=
   match mode.phase with
   | .active .a2 => true
@@ -613,6 +617,35 @@ def attachMode (fleet : TimedFleet.State) (merge : OpaqueMerge.State) (issue : I
 
 def State.keepsMode (s : State) (next : TimedFleet.State) : Prop :=
   ∀ issue, s.modeIssue = some issue → observeMode next issue s.mode
+
+/-- Before the attached issue is created, a clock sample has no issue-mode
+row to preserve. Every other event still needs ordinary mode agreement. -/
+def State.keepsModeAt (s : State) (event : Event) (next : TimedFleet.State) : Prop :=
+  ∀ issue, s.modeIssue = some issue →
+    if event.isFleetTick then
+      observeMode next issue s.mode ∨
+        s.fleet.fleet.engine.world.dispatch.issues issue = none ∧
+        next.fleet.engine.world.dispatch.issues issue = none
+    else observeMode next issue s.mode
+
+theorem State.keepsModeAtOfKeepsMode {s : State} {next : TimedFleet.State} {event : Event}
+    (kept : s.keepsMode next) : s.keepsModeAt event next := by
+  intro issue attached
+  split
+  · exact Or.inl (kept issue attached)
+  · exact kept issue attached
+
+theorem State.keepsModeAtPreserves {s : State} {next : TimedFleet.State} {event : Event}
+    (step : s.keepsModeAt event next) (before : s.keepsMode s.fleet) : s.keepsMode next := by
+  intro issue attached
+  have checked := step issue attached
+  split at checked
+  · rcases checked with observed | ⟨missing, _⟩
+    · exact observed
+    · obtain ⟨x, found, _, _⟩ := before issue attached
+      rw [missing] at found
+      cases found
+  · exact checked
 
 private theorem keepsReflectedMode (s : State) (i : IssueId) (next : OpaqueModeDrain.State)
     (bound : s.modeIssue = some i) (before : observeMode s.fleet i s.mode) (j : IssueId)
@@ -675,7 +708,7 @@ def Rules.afterWorkerClock (rules : Rules) (next : TimedFleet.State)
 
 inductive Step (rules : Rules) : State → Part → Event → State → Prop where
   | fleet (s : State) {p e t} (move : Audit.MoveWith rules.fleet s.fleet p e t)
-      (keepsMode : s.keepsMode t) (untracked : s.gap = none)
+      (keepsMode : s.keepsModeAt (.fleet e) t) (untracked : s.gap = none)
       (permits : rules.permitsFleetEvent s e)
       (parent : rules.parent.keeps e := by exact Or.inl rfl)
       (native : rules.permitsNativeFleet s e t := by trivial)
@@ -701,7 +734,7 @@ inductive Step (rules : Rules) : State → Part → Event → State → Prop whe
       Step rules s p (.fleet e) { s with fleet := t, native := s.native.captureFleet s.fleet e t }
   | gap (s : State) {p e t cursor} (tracked : s.gap = some cursor)
       (move : GapControls.Step rules.gap (cursor.withFleet s.fleet) p e t)
-      (keepsMode : s.keepsMode t.fleet)
+      (keepsMode : s.keepsModeAt (.gap e) t.fleet)
       (parent : match e with | .fleet action => rules.parent.keeps action | _ => True)
       (native : rules.permitsNativeGap s e t.fleet := by trivial)
       (drain : rules.permitsDrainGap s e t.fleet := by trivial) :
@@ -1127,11 +1160,13 @@ theorem Step.preservesModeAttachment {rules : Rules} {s t : State} {p : Part} {e
     (step : Step rules s p event t) :
     t.modeIssue = s.modeIssue ∧ (s.keepsMode s.fleet → t.keepsMode t.fleet) := by
   cases step
-  · exact ⟨rfl, fun _ => by assumption⟩
+  · expose_names
+    exact ⟨rfl, State.keepsModeAtPreserves keepsMode⟩
   · exact ⟨rfl, id⟩
   · exact ⟨rfl, fun _ issue tracked => keepsReflectedMode s _ _ (by assumption) (by assumption) issue tracked⟩
   · exact ⟨rfl, fun _ => by assumption⟩
-  · exact ⟨rfl, fun _ => by assumption⟩
+  · expose_names
+    exact ⟨rfl, State.keepsModeAtPreserves keepsMode⟩
   · exact ⟨rfl, id⟩
   · exact ⟨rfl, fun _ => by assumption⟩
   · exact ⟨rfl, id⟩
