@@ -241,3 +241,29 @@ func TestPathIsWhatTheFakeSees(t *testing.T) {
 		t.Errorf("Path(%q) = %q after its fake ended, want it as it is", ended+"/graphql", got)
 	}
 }
+
+// OwnPaths names the own path of each fake the process has served, the one serving and the one
+// that has ended alike, and no path no fake drew.
+func TestOwnPathsNamesEveryFakeServed(t *testing.T) {
+	own := func(base string) string {
+		parsed, err := url.Parse(base)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strings.TrimPrefix(parsed.Path, "/")
+	}
+	serving := own(Server(t, Spec{Handle: func(http.ResponseWriter, *http.Request) {}}))
+	var ended string
+	t.Run("a fake that ends", func(t *testing.T) {
+		ended = own(Server(t, Spec{Handle: func(http.ResponseWriter, *http.Request) {}}))
+	})
+	paths := OwnPaths()
+	for _, want := range []string{serving, ended} {
+		if !slices.Contains(paths, want) {
+			t.Errorf("OwnPaths() = %q lacks the own path %q", paths, want)
+		}
+	}
+	if slices.Contains(paths, "graphql") || !slices.IsSorted(paths) {
+		t.Errorf("OwnPaths() = %q must hold own paths alone, in order", paths)
+	}
+}
