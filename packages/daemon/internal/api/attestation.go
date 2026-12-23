@@ -32,10 +32,10 @@ func (p completionPosition) attestationPlace() record.TaskPlace {
 	return p.at
 }
 
-// attestationCaller is the caller kind (githubrate.WithCaller) of an attesting completion's reads
+// AttestationCaller is the caller kind (githubrate.WithCaller) of an attesting completion's reads
 // of its inputs' ancestry (readAttestation), which the daemon's rate reading counts its calls on
 // each installation by.
-const attestationCaller = "attestation"
+const AttestationCaller = "attestation"
 
 // readAttestation does GitHub I/O before the fact lock. An unchanged joined read already has
 // ancestry evidence from the outbox. Every other read must contain each recorded source SHA;
@@ -99,7 +99,7 @@ func (s *server) readAttestation(w http.ResponseWriter, r *http.Request, p compl
 		return nil, false
 	}
 	proof := &intake.AttestationRead{Task: p.task, Position: place.Position, Entry: p.readEntry(run, place.Position), Attempt: task.JoinAttempt, Head: head, Inputs: inputs}
-	ctx := githubrate.WithCaller(r.Context(), attestationCaller)
+	ctx := githubrate.WithCaller(r.Context(), AttestationCaller)
 	var github githubrest.Client
 	for id, source := range inputs {
 		if source == head || task.JoinedHead == head && task.JoinedInputs[id] == source {

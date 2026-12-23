@@ -104,6 +104,9 @@ type Engine interface {
 	LeftBehind(issue *record.Issue, pr *record.PullRequest) bool
 	// PutLinkedDecision writes the review decision a linked pull request holds of its own.
 	PutLinkedDecision(ctx context.Context, tx pgx.Tx, repo string, number int, decision *record.ReviewDecision) error
+	// DropDismissedDecisions clears each decision of task's review round whose review GitHub
+	// dismissed, once the task's step leaves the attestation wait that kept it.
+	DropDismissedDecisions(ctx context.Context, tx pgx.Tx, issue record.Issue, task string) error
 	// HeadChecks is the line of each check run GitHub reported on a pull request's head.
 	HeadChecks(pr record.PullRequest) string
 	// ProvenReview is the head a run proves a review read, "" for none.
