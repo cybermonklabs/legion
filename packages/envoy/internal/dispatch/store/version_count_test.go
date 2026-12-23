@@ -543,24 +543,44 @@ func TestTheVersionCountEqualsTheLiveCountAfterEveryWriter(t *testing.T) {
 		if later < earlier {
 			earlier, later = later, earlier
 		}
-		writer, _ := beginTitlesWrite(t, s, "the write of two files")
+		untouched := fileWithNoRow(t, "fill-cycle-untouched", 1)
+		const cycleGate = "select pg_advisory_xact_lock(hashtext('version count fill test gate'))"
+		if _, err := s.Pool.Exec(ctx, fmt.Sprintf(`
+			create function test_version_count_fill_gate() returns trigger language plpgsql as $$
+			begin
+				if pg_trigger_depth() = 1 and new.artifact_id = tg_argv[0]::uuid then
+					perform pg_advisory_xact_lock(hashtext('version count fill test gate'));
+					perform set_config('deadlock_timeout', '100ms', true);
+				end if;
+				return new;
+			end $$;
+			create trigger test_version_count_fill_gate before insert on artifact_version_counts
+				for each row execute function test_version_count_fill_gate('%s')
+		`, later)); err != nil {
+			t.Fatalf("install the fill's test gate: %v", err)
+		}
+		t.Cleanup(func() {
+			if _, err := s.Pool.Exec(ctx, `drop trigger test_version_count_fill_gate on artifact_version_counts;
+				drop function test_version_count_fill_gate()`); err != nil {
+				t.Errorf("drop the fill's test gate: %v", err)
+			}
+		})
+		gate, _ := beginTitlesWrite(t, s, "the fill's test gate")
+		if _, err := gate.Exec(ctx, cycleGate); err != nil {
+			t.Fatalf("hold the fill's test gate: %v", err)
+		}
+		writer, writerPID := beginTitlesWrite(t, s, "the write of two files")
+		if _, err := writer.Exec(ctx, `set local deadlock_timeout = '1h'`); err != nil {
+			t.Fatalf("let only the fill's deadlock detector fire during the test: %v", err)
+		}
 		if _, err := writer.Exec(ctx, insertFileVersion, later, 2); err != nil {
 			t.Fatalf("the write's version 2 of the later file: %v", err)
 		}
-		filled := startFill(t, "the write's row of the later file")
-		insertCtx, cancel := context.WithCancel(testwait.Context(t))
-		var wg sync.WaitGroup
-		t.Cleanup(func() {
-			cancel()
-			wg.Wait()
-		})
-		inserted := make(chan error, 1)
-		wg.Go(func() {
-			_, err := writer.Exec(insertCtx, insertFileVersion, earlier, 2)
-			inserted <- err
-		})
+		filled := startFill(t, "the gate before the later file")
+		inserted := startBehind(t, writer, writerPID, "the write's version 2 of the earlier file", insertFileVersion, earlier, 2)
+		endWrite(t, gate, "the fill's test gate", true)
 		if err := testwait.Receive(t, "the write's version 2 of the earlier file", inserted); err != nil {
-			t.Fatalf("the write's version 2 of the earlier file: %v; want the fill's statement, whose wait began first, ended in its place", err)
+			t.Fatalf("the write's version 2 of the earlier file: %v; want the fill to be the deadlock victim", err)
 		}
 		endWrite(t, writer, "the write of two files", true)
 		if err := testwait.Receive(t, "FillVersionCounts", filled); err != nil {
@@ -568,6 +588,7 @@ func TestTheVersionCountEqualsTheLiveCountAfterEveryWriter(t *testing.T) {
 		}
 		requireVersionCountEqualsLive(t, ctx, s.Pool, earlier, "the earlier file of the cycle", 2)
 		requireVersionCountEqualsLive(t, ctx, s.Pool, later, "the later file of the cycle", 2)
+		requireVersionCountEqualsLive(t, ctx, s.Pool, untouched, "the untouched file in the deadlocked batch", 1)
 		assertNoWrongVersionCount(t, ctx, s, "after the fill's batch ran again")
 	})
 
