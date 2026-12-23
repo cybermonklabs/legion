@@ -360,6 +360,7 @@ func (st *stepping) startCarriedTask(ti int, t Task) {
 	st.emit(Effect{Kind: EffectStartCarriedTask, CarriedTask: t.ID})
 }
 
+// The start pins the inputs. It does not prove that any pull request head contains them.
 func withInputSnapshot(t Task, inputs []Input) Task {
 	t.Wait, t.JoinedHead, t.JoinedInputs = "", "", inputs
 	t.ReadCompared, t.ReadComparedKnown = nil, false

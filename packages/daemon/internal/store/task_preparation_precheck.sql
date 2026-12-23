@@ -9,11 +9,15 @@ where p.source = 'owner'
   and exists (
     select 1 from plan_steps r
     where (r.issue, r.generation, r.task) = (t.issue, t.generation, t.task)
-      and r.role in ('tester', 'reviewer', 'acceptance')
+      and (r.role in ('tester', 'reviewer', 'acceptance') or cardinality(t.needs) > 1 or t.merges
+        or not exists (
+          select 1 from plan_tasks downstream
+          where (downstream.issue, downstream.generation) = (t.issue, t.generation)
+            and t.task = any(downstream.needs)))
       and not exists (
         select 1 from plan_steps w
         where (w.issue, w.generation, w.task) = (r.issue, r.generation, r.task)
-          and w.role = 'implementer' and w.position < r.position))
+        and w.role = 'implementer' and (r.role not in ('tester', 'reviewer', 'acceptance') or w.position < r.position)))
   and (not exists (
     select 1 from step_starts s
     where (s.issue, s.generation, s.task) = (t.issue, t.generation, t.task)

@@ -221,11 +221,9 @@ func TestJoinWaitMoveAPersonsApprovalAfterTheRejoinedReviewersJoin(t *testing.T)
 	}
 }
 
-// The rejoined reviewer's report after its join. C is joined again at its reviewer
-// (rejoinedAtItsReviewer, A passing again at its same head, C's pull request at headOne), and its
-// join ends: C's reviewer starts again, told to read the corrected joined inputs. The round before
-// the rejoin ended on a maintainer's request for changes at headOne. C's reviewer then reports on
-// the new join:
+// After A passes again at the same head, C's reviewer starts a new attempt and is told
+// to check the recorded pull request for the pinned inputs. The prior attempt ended on
+// a maintainer's request for changes at headOne. On the new attempt there is either:
 //
 //   - its own approval at headOne (the review App's review the daemon submitted for the reviewer's
 //     claim: joinWaitReviewersOwn), then its completion at headOne;

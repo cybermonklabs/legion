@@ -192,14 +192,11 @@ func withCurrentWorkerText(ctx context.Context, tx pgx.Tx, records record.Store,
 		if place, ok := branchBriefPlace(active, steps, run, target.phase); ok {
 			var own *record.PullRequest
 			branch := claim.IssueBranch(issue.Key)
-			if step, ok := record.StepAt(steps, place); ok && active.BranchOf(issue.Key) == branch && !record.OnNextChange(*issue) {
-				firstPlanner := step.Type == stepplan.TypePlanning && place.Position == 1 &&
-					stored.Version.Source == record.PlanSourceOwner && len(active.Needs) != 0
-				if step.Type == stepplan.TypeImplementation || firstPlanner {
-					own, err = records.PullRequestRowOnBranch(ctx, tx, issue.Key, branch)
-					if err != nil {
-						return "", err
-					}
+			if step, ok := record.StepAt(steps, place); ok && step.Role == string(claim.RoleImplementer) &&
+				active.BranchOf(issue.Key) == branch && !record.OnNextChange(*issue) {
+				own, err = records.PullRequestRowOnBranch(ctx, tx, issue.Key, branch)
+				if err != nil {
+					return "", err
 				}
 			}
 			task, err = workflow.UpgradeSavedBranchPreparation(*issue, stored, taskID, place, own, task)

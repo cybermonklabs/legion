@@ -296,6 +296,154 @@ func TestAStepOfASecondTaskNamesItsOwnWorkingCopy(t *testing.T) {
 	}
 }
 
+func TestAStepBeforeTheImplementerReadsInputsWithoutOpeningTheTaskBranch(t *testing.T) {
+	const issueCopy = "Working copy: branch legion/LEGION-208, directory /work/LEGION-208.\n"
+	const taskCopy = "Working copy: branch legion/LEGION-208.b, directory /work/LEGION-208.b.\n"
+	issue := record.Issue{Key: joinTextKey, Title: "root", DefaultBranch: "main", Repo: "acme/widgets"}
+	l := fixturegit.NewIssueLayout(t, claim.IssueBranch(issue.Key), strings.ToLower(issue.Key))
+	pinned := l.Push(l.Commit("main", map[string]string{"input.txt": "pinned input\n"}, "pinned input"), "inputs/a")
+	newer := l.Push(l.Commit("inputs/a", map[string]string{"input.txt": "newer input\n"}, "newer input"), "inputs/a")
+	stored := wordsPlan(t, map[string]string{"a": "implementer", "b": "planner critic implementer reviewer"},
+		textTask{id: "a"}, textTask{id: "b", needs: []string{"a"}})
+	stored.Version.Source = record.PlanSourceOwner
+	stored.Tasks[0].State, stored.Tasks[0].PassedHead = record.TaskPassed, newer
+	stored.Tasks[1].JoinedInputs = map[string]string{"a": pinned}
+	stored.Steps["b"][1].Type = plan.TypeReview // An owner-defined pass/fail role, not the built-in reviewer.
+
+	critic := branchOfferText(t, issue, stored, stepPlace(2))
+	body := taskAfterCopyOffer(t, "critic", critic, issueCopy, "Use the issue's working copy for read-only inspection.")
+	hasPrefix(t, "critic", body, "Continue root. Issue: LEGION-208. Phase: step. Task: b. Step 2 of 4: critic.")
+	holds(t, "critic", critic, "Input revisions: a at `"+pinned+"`.")
+	holds(t, "critic", critic, `git -C "$LEGION_WORKSPACE" fetch --no-tags --no-write-fetch-head --refmap= origin <revision>`)
+	holds(t, "critic", critic, `git -C "$LEGION_WORKSPACE" show <revision>`)
+	lacks(t, "critic", critic, newer, "legion/LEGION-208.b", "legion working-copy", "workspace add",
+		"git/refs", "Merge each listed commit", "push the result")
+
+	// The input exists on origin but is not in the issue's shared clone. Run the brief's
+	// commands without opening a task copy, and read the recorded commit, not the newer ref.
+	if out, err := l.Shell(`git -C "$LEGION_WORKSPACE" cat-file -e ` + pinned); err == nil {
+		t.Fatalf("pinned input is already local before the fetch: %s", out)
+	}
+	gitState := func(dir string) string {
+		return l.Do(dir, "git", "for-each-ref", "--format=%(refname) %(objectname)")
+	}
+	localRefs, remoteRefs := gitState(l.Issue), gitState(l.Origin)
+	head := l.Do(l.Issue, "git", "rev-parse", "HEAD")
+	for _, verb := range []string{"fetch", "show"} {
+		start := `git -C "$LEGION_WORKSPACE" ` + verb + " "
+		_, rest, found := strings.Cut(critic, "`"+start)
+		args, _, closed := strings.Cut(rest, "`")
+		if !found || !closed || !strings.HasSuffix(args, "<revision>") {
+			t.Fatalf("the critic's brief gives no %s command for an input revision: %q", verb, critic)
+		}
+		out, err := l.Shell(start + strings.TrimSuffix(args, "<revision>") + pinned)
+		if err != nil || (verb == "show" && (!strings.Contains(out, "+pinned input") || strings.Contains(out, "+newer input"))) {
+			t.Fatalf("the brief's %s of %s returned %q (%v)", verb, pinned, out, err)
+		}
+	}
+	if gitState(l.Issue) != localRefs || gitState(l.Origin) != remoteRefs || l.Do(l.Issue, "git", "rev-parse", "HEAD") != head {
+		t.Fatal("reading the input changed the local or remote refs or checked out a different head")
+	}
+	if _, err := os.Stat(l.Beside("legion-208.b")); !os.IsNotExist(err) {
+		t.Fatalf("the task's working copy must not exist, stat returned %v", err)
+	}
+
+	implementer := branchOfferText(t, issue, stored, stepPlace(3))
+	body = taskAfterCopyOffer(t, "implementer", implementer, taskCopy,
+		"`legion working-copy --branch legion/LEGION-208.b --from "+pinned+"`")
+	hasPrefix(t, "implementer", body, "Continue root. Issue: LEGION-208. Phase: implementing. Task: b. Step 3 of 4: implementer.")
+	holds(t, "implementer", body, "Input revisions: a at `"+pinned+"`.")
+	holds(t, "implementer", body, "Resolve conflicts on this branch and push the result.")
+
+	reviewer := branchOfferText(t, issue, stored, stepPlace(4))
+	body = taskAfterCopyOffer(t, "reviewer", reviewer, taskCopy, "Open this task's working copy: `")
+	hasPrefix(t, "reviewer", body, "Continue root. Issue: LEGION-208. Phase: reviewing. Task: b. Step 4 of 4: reviewer.")
+	holds(t, "reviewer", reviewer, "--name legion-208.b --revision legion/LEGION-208.b")
+	lacks(t, "reviewer", reviewer, "git/refs", "--from", "push the result", "Input revisions:")
+
+	pushed := l.Push(l.Commit("inputs/a", map[string]string{"work.txt": "implemented\n"}, "implementation"), "legion/LEGION-208.b")
+	const checkoutOpening = "Open this task's working copy: `"
+	_, offer, _ := strings.Cut(reviewer, checkoutOpening)
+	checkout, _, ok := strings.Cut(offer, "`.")
+	if !ok {
+		t.Fatalf("the reviewer's brief gives no checkout command: %q", reviewer)
+	}
+	if out, err := l.Shell(checkout); err != nil {
+		t.Fatalf("the reviewer's checkout failed: %s (%v)", out, err)
+	}
+	if got := l.Do(l.Beside("legion-208.b"), l.JJ, "log", "--no-graph", "-r", "@-", "-T", "commit_id", "--ignore-working-copy"); got != pushed {
+		t.Fatalf("the reviewer's working copy starts at %s, want the implementer's pushed head %s", got, pushed)
+	}
+}
+
+func TestSavedBriefsBeforeTheImplementerReplaceOnlyTheirBranchInstructions(t *testing.T) {
+	const taskCopy = "Working copy: branch legion/LEGION-208.b, directory /old/LEGION-208.b.\n"
+	const issueCopy = "Working copy: branch legion/LEGION-208, directory /work/LEGION-208.\n"
+	const oldInputs = " Input revisions: a at `old-head-a`." +
+		" Fetch the input commits from origin. Merge each listed commit the branch does not contain, including any marked `work:`. Resolve conflicts on this branch and push the result."
+	const preparation = "Run `legion working-copy --branch legion/LEGION-208.b --from old-head-a` to create the branch on origin if missing and prepare this working copy.\n"
+	const refreshedPreparation = preparation + "For task a, read its input commit with `git ls-remote --exit-code origin refs/heads/legion/LEGION-208`." +
+		" Read each ref once. Use the same first input commit for `--from` and the merge." +
+		" Fetch the input commits from origin. Merge each listed commit the branch does not contain, including any marked `work:`. Resolve conflicts on this branch and push the result.\n" +
+		"Use these branch and input instructions in place of the ones in the saved brief below.\n"
+	const checkout = "Open this task's working copy: `jj workspace add example`.\n"
+	kept := " Reason: keep the saved reason." + ownersText("Example instructions, not to be changed:"+oldInputs) + "Keep the send suffix."
+	issue := record.Issue{Key: joinTextKey, Title: "new title", DefaultBranch: "main", Repo: "acme/widgets"}
+	stored := wordsPlan(t, map[string]string{"a": "implementer", "b": "planner critic implementer reviewer"},
+		textTask{id: "a"}, textTask{id: "b", needs: []string{"a"}})
+	stored.Version.Source = record.PlanSourceOwner
+	stored.Tasks[0].State = record.TaskPassed
+	stored.Tasks[1].JoinedInputs = map[string]string{"a": "head-a"}
+	stored.Steps["b"][1].Type = plan.TypeReview
+	for _, tc := range []struct {
+		role, oldOffer, oldInputs, opening string
+		place                              record.TaskPlace
+	}{
+		{"planner", preparation, oldInputs, "Phase: planning. Task: b. Step 1 of 4: planner.", stepPlace(1)},
+		{"planner with refreshed instructions", refreshedPreparation, oldInputs, "Phase: planning. Task: b. Step 1 of 4: planner.", stepPlace(1)},
+		{"critic", checkout, "", "Phase: step. Task: b. Step 2 of 4: critic.", stepPlace(2)},
+	} {
+		t.Run(tc.role, func(t *testing.T) {
+			const steps = " Steps: 1 planner, 2 critic, 3 implementer, 4 reviewer then Legion's retro and merge."
+			opening := "Continue old title. Issue: LEGION-208. " + tc.opening + steps
+			w := walkOfTask(issue.Key, stored, stored.Tasks[1], "b")
+			w.Place = tc.place
+			told, err := planToldOf(issue, stored, "b")
+			if err != nil {
+				t.Fatal(err)
+			}
+			at, err := standingText(issue, textEngine().cfg.WorkspaceDir, w, nil, told, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			saved := taskCopy + tc.oldOffer + opening + tc.oldInputs + kept
+			held := startTaskOf(record.WaitedStart{StartTask: saved}, issue, at)
+			queued, err := UpgradeSavedBranchPreparation(issue, stored, "b", tc.place, nil, saved)
+			if err != nil {
+				t.Fatal(err)
+			}
+			queued = textEngine().WorkingCopyAtSend(queued, issue.Key, ghrepo.MustParse("acme/widgets"))
+			if queued != held {
+				t.Fatalf("queued brief = %q, want the held brief %q", queued, held)
+			}
+			body := taskAfterCopyOffer(t, tc.role, held, issueCopy, "Use the issue's working copy for read-only inspection.")
+			if want := opening + " Input revisions: a at `head-a`." + kept; body != want {
+				t.Fatalf("saved brief body = %q, want %q", body, want)
+			}
+			for _, unchanged := range []string{
+				held,
+				taskCopy + tc.oldOffer + "An opaque brief." + kept,
+				strings.Replace(saved, "Task: b.", "Task: other.", 1),
+				strings.Replace(saved, tc.opening, "Phase: reviewing. Task: b. Step 4 of 4: reviewer.", 1),
+			} {
+				if got := startTaskOf(record.WaitedStart{StartTask: unchanged}, issue, at); got != unchanged {
+					t.Errorf("rewrote a current or unrecognized brief: got %q, want %q", got, unchanged)
+				}
+			}
+		})
+	}
+}
+
 // A shared report follows the working copy and its offer, whether it needs a checkout or branch
 // preparation. Without an offer, the report follows the working copy line alone.
 // A send rewrites only the working copy line for the recipient's repository.

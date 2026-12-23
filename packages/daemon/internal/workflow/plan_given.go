@@ -392,7 +392,7 @@ func (e *Engine) compareVersion(ctx context.Context, tx pgx.Tx, fact intake.Plan
 			}
 		}
 		given.unattested = plan.Unattested(fact.Plan, e.cfg.Deployment)
-		if refused := append(plan.PreparationRefusals(fact.Plan, nil), given.unattested...); len(refused) > 0 {
+		if refused := append(plan.PreparationRefusals(fact.Plan, nil, ""), given.unattested...); len(refused) > 0 {
 			return intake.PlanRefused(refused), nil
 		}
 		return nil, nil
@@ -477,9 +477,8 @@ func (e *Engine) compareVersion(ctx context.Context, tx pgx.Tx, fact intake.Plan
 		}
 		refused = append(refused, moved...)
 	}
-	if len(given.changed) != 0 {
-		refused = append(refused, plan.PreparationRefusals(fact.Plan, given.changed)...)
-	}
+	previousMerge, _ := given.stored.MergingTask()
+	refused = append(refused, plan.PreparationRefusals(fact.Plan, given.changed, previousMerge)...)
 	if refused = append(refused, unattested...); len(refused) > 0 {
 		given.unattested = unattested
 		return intake.PlanRefused(refused), nil

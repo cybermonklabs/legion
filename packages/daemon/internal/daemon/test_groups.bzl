@@ -1903,6 +1903,7 @@ GROUPS = [
         "TestAPostPauseReleaseRetellsAWakeTakenAfterThePodWentButBeforeTheRecord",
         "TestAPostPauseRoundKeepsAnUnusedDiskBelowTheMergedHeadsEntryWhoseReadFindsWork",
         "TestAPostPauseUpdateRoundReadsAnArchitectOnlyPodBeforeItReplacesIt",
+        "TestAPreparedCustomCheckJoinsAndMergesItsInputs",
         "TestAPreparedTriageViewQueuesThePersonsHandoverItsOutdatedEventDoesNot",
         "TestAProjectServingNoRepositoryStartsServingOnceItsAppIsInstalled",
         "TestAPromotionsStartOfARoleThatRanComesBackAtAnotherRolesStep",

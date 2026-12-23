@@ -92,18 +92,11 @@ func TestAnUnreportedTesterRowIsNotRejoined(t *testing.T) {
 	}
 }
 
-// A request for changes after the rejoin, then a held approval: a maintainer requests changes again before
-// c's join ends, which returns a and puts c in its attestation wait over its join wait (the engine's
-// rejectedAttestation and returnAttested, written here as the record they leave); then a maintainer approves
-// c1 (held by the engine while c waits); then a passes again at a1. c's row holds only the completion the
-// rejoin kept, so no report on this join: the settle joins c again, whatever the person decided, and the held
-// approval stays on the row (rejoinedRow). Its reviewer then reports on the new join, and the approval decides
-// the round on that report: c passes. The control is the rejoin on a request for changes: with the second
-// request for changes as c's decision, the settle joins c again on the kept completion, the request for
-// changes cleared. The other control is the head check: the held approval decides only at the head it
-// approved. Where c's new join moves its pull request's head to c2, the reviewer's report at c2 meets an
-// approval of c1, which approves nothing (approvalStands, review.go; the settle's gate reads Decision.Head ==
-// PullHead, attest.go): c stays at its reviewer, waiting for a new decision.
+// A request for changes after the rejoin returns a and puts c in its attestation wait.
+// A later approval of c1 waits on the new reviewer's report. When a passes again, the
+// settle starts c with fresh input pins but no proved head. The approval decides the round
+// only when the new report proves it read those inputs at c1. A report at c2 still needs
+// a decision at c2; a second request for changes is cleared as the reviewer starts again.
 func TestAPersonsApprovalAfterTheRejoinWaitsForTheReviewersReport(t *testing.T) {
 	t.Parallel()
 	approval := ReviewDecision{State: DecisionApproved, Head: "c1", Body: "ok", Person: true}
@@ -114,7 +107,7 @@ func TestAPersonsApprovalAfterTheRejoinWaitsForTheReviewersReport(t *testing.T) 
 		moved    bool
 	}{
 		{name: "a person's approval on the report before the rejoin", decision: approval, held: approval},
-		{name: "control: the join moves c's head, and the held approval of c1 decides nothing", decision: approval,
+		{name: "control: c's pull request moves, and the held approval of c1 decides nothing", decision: approval,
 			held: approval, moved: true},
 		{name: "control: (2a), a request for changes after the rejoin joins c again",
 			decision: ReviewDecision{State: DecisionChangesRequested, Head: "c1", Body: "again", Person: true}},
@@ -147,23 +140,36 @@ func TestAPersonsApprovalAfterTheRejoinWaitsForTheReviewersReport(t *testing.T) 
 			if tc.held.State == "" {
 				return
 			}
-			// The join ends and c's reviewer, started on the new join (entry 2), reports at the head the join left:
-			// the held approval decides the round on that report where it approved that head, and nothing where the
-			// join moved it.
+			// The reviewer starts at entry 2. Changing the pull request does not prove
+			// ancestry at its new head; the completion must bring that proof.
 			head := "c1"
 			if tc.moved {
 				head = "c2"
-				out.PullRequest.Head, out.Tasks[1].PullHead, out.Tasks[1].JoinedHead = head, head, head
+				out.PullRequest.Head, out.Tasks[1].PullHead = head, head
 			}
-			out.Tasks[1].Wait = ""
 			out.Runs = putRun(out.Runs, Run{Task: "c", Place: 1, Role: Reviewer, Claim: "v", Entry: 2, MovedBack: true, Given: true})
 			report := Report{Key: "c-review-2", Claim: "v", Role: Reviewer, Task: "c", Generation: 3, Serving: 3, Entry: 2,
 				Commit: head, Summary: "review", Body: `{"review":2}`, Record: "c-review-2", Version: 2, Session: "s-rev"}
+			refused := func(r Report, code string) {
+				t.Helper()
+				next, effects := Step(out, NewReport(400, r))
+				if len(effects) != 1 || effects[0].Kind != EffectRefuse || effects[0].Refuse.Code != code || !slices.Equal(next.Applied, out.Applied) {
+					t.Fatalf("report with missing or stale proof: effects %+v, applied %v; want unspent %s", effects, next.Applied, code)
+				}
+			}
+			refused(report, "ATTESTATION_OLD_HEAD")
+			report.Read = AttestationRead{Task: "c", Position: 1, Entry: 2, Attempt: 2, Head: head,
+				Inputs: []Input{{Key: "a", Head: "a1"}}}
+			refused(report, "ATTESTATION_STALE_READ")
+			report.Read.Attempt = 3
 			passed, effects := Step(out, NewReport(400, report))
 			c = passed.Tasks[1]
 			end, _ = rowOf(passed.Rows, "c", 1, Reviewer)
 			t.Logf("after c's reviewer's report at %s: effects %v; c = state %s, place %d, wait %q, passed head %q; c's reviewer's row: commit %q, decision %+v",
 				head, kindsOf(effects), c.State, c.At, c.Wait, c.PassedHead, end.Commit, end.Decision)
+			if end.Commit != head || end.Record != report.Record || c.JoinedHead != head {
+				t.Fatalf("the review at %s was not recorded with its proved head: row %+v, task %+v, effects %v", head, end, c, kindsOf(effects))
+			}
 			if tc.moved {
 				if c.State != TaskRunning || c.At != 1 || c.Wait != "" {
 					t.Errorf("after c's reviewer's report at the moved head c2, c = state %s, place %d, wait %q (%v); want it running at its reviewer: the held approval of c1 approves nothing at c2",
@@ -179,10 +185,9 @@ func TestAPersonsApprovalAfterTheRejoinWaitsForTheReviewersReport(t *testing.T) 
 	}
 }
 
-// The rejoined reviewer's report: c's join ends and its reviewer starts on the new join (entry 2); the
-// reviewer then completes at c1. With no new decision, the round is undecided: the maintainer's request for
-// changes from before the rejoin must not reject it again and send a back. The control is the reviewer's own
-// approval of c1 before its completion, which passes c.
+// The reviewer completes at c1 with proof for its new run. With no current decision, the
+// request for changes from the earlier attempt must not send a back. The reviewer's own
+// approval at c1 before the same completion passes c.
 func TestTheRejoinedReviewersReportIsNotRejectedByTheDecisionBeforeTheRejoin(t *testing.T) {
 	t.Parallel()
 	report := Report{Key: "c-review-2", Claim: "v", Role: Reviewer, Task: "c", Generation: 3, Serving: 3, Entry: 2,
@@ -198,7 +203,9 @@ func TestTheRejoinedReviewersReportIsNotRejectedByTheDecisionBeforeTheRejoin(t *
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			s := rejoined(t, false)
-			s.Tasks[1].Wait = ""
+			report := report
+			report.Read = AttestationRead{Task: "c", Position: 1, Entry: 2, Attempt: 2, Head: "c1",
+				Inputs: []Input{{Key: "a", Head: "a1"}}}
 			s.Runs = putRun(s.Runs, Run{Task: "c", Place: 1, Role: Reviewer, Claim: "v", Entry: 2, MovedBack: true, Given: true})
 			if tc.own {
 				row, _ := rowOf(s.Rows, "c", 1, Reviewer)
@@ -207,19 +214,25 @@ func TestTheRejoinedReviewersReportIsNotRejectedByTheDecisionBeforeTheRejoin(t *
 			}
 			out, effects := Step(s, NewReport(300, report))
 			a, c := out.Tasks[0], out.Tasks[1]
+			row, _ := rowOf(out.Rows, "c", 1, Reviewer)
+			evidence, ok := evidenceOf(out.Evidence, "a", "c", 1)
+			if row.Commit != "c1" || row.Record != report.Record || !ok || evidence.Entry != 2 || evidence.Attempt != 2 ||
+				evidence.SourceHead != "a1" || evidence.ReadHead != "c1" {
+				t.Fatalf("the current review was not recorded with its ancestry proof: row %+v, evidence %+v, effects %v", row, evidence, kindsOf(effects))
+			}
 			if a.State != TaskPassed || a.Pass != 1 {
 				t.Errorf("after c's reviewer's report on the new join, a = state %s, pass %d (%v); want it passed at pass 1: the request for changes before the rejoin rejected the new round",
 					a.State, a.Pass, kindsOf(effects))
 			}
 			if tc.passes {
-				if c.State != TaskPassed {
-					t.Errorf("after the reviewer's own approval and report, c = state %s, wait %q; want it passed", c.State, c.Wait)
+				if c.State != TaskPassed || c.PassedHead != "c1" || evidence.Verdict != VerdictPass {
+					t.Errorf("after the reviewer's own approval and report, c = %s at head %q with evidence %+v; want a pass at c1", c.State, c.PassedHead, evidence)
 				}
 				return
 			}
-			if c.State != TaskRunning || c.At != 1 || c.Wait != "" {
-				t.Errorf("after the reviewer's completion with no new decision, c = state %s, place %d, wait %q; want it running at its reviewer, the round undecided",
-					c.State, c.At, c.Wait)
+			if c.State != TaskRunning || c.At != 1 || c.Wait != "" || evidence.Verdict != VerdictRead {
+				t.Errorf("after c's report with no new decision, c = %s at step %d waiting for %q with evidence %+v; want it still reviewing with only a read recorded",
+					c.State, c.At, c.Wait, evidence)
 			}
 		})
 	}

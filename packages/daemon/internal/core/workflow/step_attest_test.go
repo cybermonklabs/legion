@@ -888,7 +888,9 @@ func attestSequences() []sequence {
 				stepEnd(6, StepRecord{Task: "a", Place: 1, Role: Implementer, Claim: cImplA, Entry: 3, Result: ResultPassed, Record: "rec-a", Commit: "a2"}),
 				{ID: 7, Kind: EffectReadInputs, Inputs: ReadInputs{Task: "a", Position: 1, Entry: 3}},
 				{ID: 8, Kind: EffectStartCarriedTask, CarriedTask: "c", RestartFrom: Testing,
-					RestartReason: "Fetch the task branch and read the corrected joined inputs. Keep your own commits; do not reset the branch."},
+					RestartReason: "Check that the recorded pull request's head contains every pinned input commit. " +
+						"If the pull request or any input commit is missing, ask the architect to add an implementation step to prepare the pull request. " +
+						"Do not change the branch."},
 			}}},
 		},
 	}

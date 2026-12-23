@@ -3,9 +3,9 @@
 -- 20261223005610 retagged pending ancestry reads as task_attestation_read. Leave those rows
 -- untouched. The heads checkpoint lived in the deleted writer rows, not in a separate table.
 -- Keep the 'join' wait and its attempt legal so the workflow can recover tasks that were waiting.
--- An unstarted owner-plan task with a pull-request reader and no earlier implementer cannot
--- start on this release. A reader waiting to restart after branch preparation also needs an
--- open pull request. Check task_preparation_precheck.sql and clear affected plans on the earlier
+-- Do not remove preparation while an unstarted owner-plan task still needs it to read a pull
+-- request, merge, or join several inputs. A reader awaiting a saved restart needs an open pull
+-- request. Check task_preparation_precheck.sql and clear affected plans on the earlier
 -- release as described in docs/rollbacks/20261223034533_task_preparation_removed.md.
 --
 -- Run the way back with every daemon sharing this database stopped. It restores the previous
@@ -34,11 +34,15 @@ begin
   where p.source = 'owner'
     and (t.generation = 0 or (t.generation = i.generation and i.phase <> 'done'))
     and t.state in ('waiting', 'running', 'held', 'stopped')
-    and r.role in ('tester', 'reviewer', 'acceptance')
+    and (r.role in ('tester', 'reviewer', 'acceptance') or cardinality(t.needs) > 1 or t.merges
+      or not exists (
+        select 1 from plan_tasks downstream
+        where (downstream.issue, downstream.generation) = (t.issue, t.generation)
+          and t.task = any(downstream.needs)))
     and not exists (
       select 1 from plan_steps w
       where (w.issue, w.generation, w.task) = (r.issue, r.generation, r.task)
-        and w.role = 'implementer' and w.position < r.position)
+        and w.role = 'implementer' and (r.role not in ('tester', 'reviewer', 'acceptance') or w.position < r.position))
     and (not exists (
       select 1 from step_starts s
       where (s.issue, s.generation, s.task) = (t.issue, t.generation, t.task)

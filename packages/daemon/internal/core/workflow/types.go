@@ -612,7 +612,6 @@ type Effect struct {
 	Tell      Tell
 	Late      LateReview
 	Inputs    ReadInputs
-	Join      Join
 	AgentWait AgentWaitIdentity
 
 	Message Message

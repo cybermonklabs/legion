@@ -40,6 +40,8 @@ func TestTheOwnersSignOffOfATaskThatImplementsNothingMovesIt(t *testing.T) {
 				planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskRunning, place: stepPlace(1)},
 				planTask{id: "b", steps: tc.steps, agents: tc.agents, needs: []string{"a"}, state: record.TaskWaiting})
 			mustTake(t, "A's implementation", f.complete("a", claim.RoleImplementer, "impl-a", "", "a-report"))
+			// The acceptance-only case resumes work with an already prepared pull request.
+			// Finishing A pins its revision; it does not prove what B's head contains.
 			const implemented = "head-b"
 			if tc.implements {
 				deliverStart(t, f.pool, f.issue.Key, "b", claim.RoleImplementer)
@@ -64,6 +66,11 @@ func TestTheOwnersSignOffOfATaskThatImplementsNothingMovesIt(t *testing.T) {
 				passed := tasksOf(t, f.pool, f.engine, f.issue.Key)["b"]
 				seedRecord(t, f.pool, func(tx pgx.Tx) error {
 					return record.NewStore().SetJoinedHeads(t.Context(), tx, f.issue.Key, f.issue.Generation, "b", "head-b-rejoined", passed.JoinedInputs)
+				})
+			} else {
+				seedRecord(t, f.pool, func(tx pgx.Tx) error {
+					return record.NewStore().SetJoinedHeads(t.Context(), tx, f.issue.Key, f.issue.Generation, "b", implemented,
+						map[string]string{"a": "head-a"})
 				})
 			}
 			at := stepPlace(len(tc.steps))

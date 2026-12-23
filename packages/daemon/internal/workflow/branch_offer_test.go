@@ -28,21 +28,24 @@ func TestBranchOfferUsesTheRecordedStartingRef(t *testing.T) {
 	}
 }
 
-func TestAFirstPlannerPreparesItsImplementingTasksBranchAndInputs(t *testing.T) {
+func TestAFirstPlannerReadsItsImplementingTasksPinnedInputs(t *testing.T) {
 	issue := record.Issue{Key: joinTextKey, Title: "root", DefaultBranch: "main", Repo: "acme/widgets"}
 	stored := wordsPlan(t, map[string]string{"a": "implementer", "b": "planner implementer"},
 		textTask{id: "a"}, textTask{id: "b", needs: []string{"a"}})
 	stored.Version.Source = record.PlanSourceOwner
 	stored.Tasks[0].State = record.TaskPassed
-	stored.Tasks[1].JoinedInputs = map[string]string{"a": "head-a"}
+	stored.Tasks[0].PassedHead = "newer-head-a"
+	stored.Tasks[1].JoinedInputs = map[string]string{"a": "head-a", "work:a": "joined-a"}
 
 	text := branchOfferText(t, issue, stored, stepPlace(1))
 	body := taskAfterCopyOffer(t, "planner", text,
-		"Working copy: branch legion/LEGION-208.b, directory /work/LEGION-208.b.\n",
-		"`legion working-copy --branch legion/LEGION-208.b --from head-a`")
+		"Working copy: branch legion/LEGION-208, directory /work/LEGION-208.\n",
+		"Use the issue's working copy for read-only inspection.")
 	hasPrefix(t, "planner", body, "Continue root. Issue: LEGION-208. Phase: planning. Task: b. Step 1 of 2: planner.")
-	holds(t, "planner", body, "Input revisions: a at `head-a`.")
-	holds(t, "planner", body, "Merge each listed commit the branch does not contain")
+	holds(t, "planner", text, "Input revisions: a at `head-a`. work:a at `joined-a`.")
+	holds(t, "planner", text, `git -C "$LEGION_WORKSPACE" show <revision>`)
+	lacks(t, "planner", text, "newer-head-a", "legion/LEGION-208.b", "legion working-copy",
+		"workspace add", "git/refs", "Merge each listed commit", "push the result")
 }
 
 func TestTheDefaultPlannerGetsNoBranchPreparationOffer(t *testing.T) {
@@ -76,6 +79,37 @@ func TestAnImplementingTasksMergerAndRetroCanOpenItsWorkingCopy(t *testing.T) {
 			holds(t, place, text, "--name legion-208.b --revision legion/LEGION-208.b")
 			lacks(t, place, text, "legion working-copy", "git/refs")
 		})
+	}
+}
+
+func TestAnOwnMergeKeepsTheIssueBranchDeletedUntilTheNextChange(t *testing.T) {
+	const body = "Continue root. Issue: LEGION-208. Phase: implementing. Task: a. Step 1 of 1: implementer."
+	const copyLine = "Working copy: branch legion/LEGION-208, directory /work/LEGION-208.\n"
+	const preparation = "Run `legion working-copy --branch legion/LEGION-208 --from <revision>`"
+	issue := record.Issue{Key: joinTextKey, Generation: 1, Title: "root", DefaultBranch: "main", Repo: "acme/widgets"}
+	stored := wordsPlan(t, map[string]string{"a": "implementer"}, textTask{id: "a"})
+	given, err := UpgradeSavedBranchPreparation(issue, stored, "a", stepPlace(1), nil, copyLine+body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hasPrefix(t, "implementer before own merge", given, copyLine+preparation)
+
+	merged := &record.PullRequest{Repo: "acme/widgets", Branch: "legion/LEGION-208", State: record.PullRequestMerged}
+	resumed, err := UpgradeSavedBranchPreparation(issue, stored, "a", stepPlace(1), merged, given)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resumed != copyLine+body {
+		t.Fatalf("implementer after own merge got %q, want the saved brief without the creation offer", resumed)
+	}
+
+	issue.NextChange = issue.Generation
+	next, err := UpgradeSavedBranchPreparation(issue, stored, "a", stepPlace(1), merged, resumed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if next != given {
+		t.Fatalf("implementer on the next change got %q, want the creation offer back", next)
 	}
 }
 

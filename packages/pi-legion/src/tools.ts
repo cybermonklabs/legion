@@ -1115,8 +1115,9 @@ export function createLegionTool(deps: {
         "An earlier version that reads the block only reads a stored one. " +
         "Each `tester`, `reviewer` or `acceptance:owner` step follows the built-in `implementer`, which opens its pull request. " +
         "If a task has no implementation step but needs a pull request, add `implementer` before the first step that needs it and assign only preparation. " +
-        "A task with no needs or with any implementation step includes an `implementer`. Other implementation roles come before it. " +
-        "A dependent task that does not need a pull request can use a custom pass/fail step without an `implementer`. " +
+        "The task that merges and any task that joins several inputs include the built-in `implementer`. " +
+        "A task with no needs or with any implementation step also includes an `implementer`. Other implementation roles come before it. " +
+        "A non-merging task with one input may omit the implementer if its steps need no pull request. " +
         "A step may name a key after its role, as in `planner:k implementer:k tester reviewer`. Keys contain lowercase " +
         "letters, digits and hyphens, start with a letter, and have at most 32 bytes. Acceptance uses `owner`. Other roles " +
         "may use another key or no key. A key names one agent identity. Do not assign an implementation " +

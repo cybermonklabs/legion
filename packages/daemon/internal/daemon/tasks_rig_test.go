@@ -165,13 +165,12 @@ type walkedStep struct {
 	tasks   map[string]taskRow
 }
 
-// taskRow is one task of the issue's plan as the store holds it: its state, what its step waits
-// for (record.StepWait), none where it waits for nothing, and whether a run of its steps is open
-// (step_starts.run, record.RunOpen).
+// taskRow is the task's state, position, step wait, and whether its implementer's run is open.
 type taskRow struct {
-	state record.TaskState
-	wait  record.StepWait
-	open  bool
+	state    record.TaskState
+	position int
+	wait     record.StepWait
+	open     bool
 }
 
 // takenPrompt is a prompt an agent was given, with that agent.
@@ -1059,8 +1058,8 @@ func (r *tasksRig) taskStates() map[string]record.TaskState {
 // waits for, and whether a run of its steps is open.
 func (r *tasksRig) taskRows() map[string]taskRow {
 	r.t.Helper()
-	rows, err := r.st.Pool().Query(context.Background(), `select t.task, t.state, t.step_wait, exists (select 1 from step_starts s
-			where s.issue = t.issue and s.generation = t.generation and s.task = t.task and s.run = $2)
+	rows, err := r.st.Pool().Query(context.Background(), `select t.task, t.state, t.position, t.step_wait, exists (select 1 from step_starts s
+			where s.issue = t.issue and s.generation = t.generation and s.task = t.task and s.role = 'implementer' and s.run = $2)
 		from plan_tasks t where t.issue = $1 and t.generation = (select max(generation) from plan_tasks where issue = $1)`,
 		r.key, string(record.RunOpen))
 	if err != nil {
@@ -1070,11 +1069,12 @@ func (r *tasksRig) taskRows() map[string]taskRow {
 	tasks := map[string]taskRow{}
 	for rows.Next() {
 		var task, state, wait string
+		var position int
 		var open bool
-		if err := rows.Scan(&task, &state, &wait, &open); err != nil {
+		if err := rows.Scan(&task, &state, &position, &wait, &open); err != nil {
 			r.t.Fatal(err)
 		}
-		tasks[task] = taskRow{state: record.TaskState(state), wait: record.StepWait(wait), open: open}
+		tasks[task] = taskRow{state: record.TaskState(state), position: position, wait: record.StepWait(wait), open: open}
 	}
 	if err := rows.Err(); err != nil {
 		r.t.Fatal(err)

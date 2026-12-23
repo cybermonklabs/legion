@@ -42,13 +42,14 @@ import (
 // package outside this one gets a value of it from WorkingCopy alone.
 type Standing struct {
 	workingCopy, lines, owners string
-	// offer tells the worker how to prepare the branch and working copy named in workingCopy.
+	// offer tells the worker how to use or prepare the working copy named in workingCopy.
 	offer string
 	// offerCopy names the working copy whose saved branch instructions can be refreshed.
 	offerCopy    string
 	offerKind    copyOfferKind
 	legacyJoin   bool
 	branchInputs string
+	offerHeader  string
 	phase        phase.Phase
 	// pull is the line that names the pull requests of the worker's task, its own and, for the task
 	// that works the issue's links, each it links (pullRequestPart), which a resume names. own is
@@ -144,6 +145,7 @@ const (
 	checkoutCopyOffer
 	legacyCheckoutCopyOffer
 	keepIssueBranchDeletedOffer
+	readInputsOffer
 )
 
 func pastCopyOffer(text, name string) (string, copyOfferKind) {
@@ -153,6 +155,9 @@ func pastCopyOffer(text, name string) (string, copyOfferKind) {
 	}
 	if strings.HasPrefix(line, preparedCopyOpening) {
 		return rest, checkoutCopyOffer
+	}
+	if strings.HasPrefix(line, readInputsOpening) {
+		return rest, readInputsOffer
 	}
 	command := workingCopyCommand(claim.IssueBranch(name))
 	switch {
@@ -731,11 +736,12 @@ func (e *Engine) readTaskPull(ctx context.Context, tx pgx.Tx, s TaskScope, pull 
 	return readPull(pr), nil
 }
 
-// planTold carries the task's input snapshot and whether it implements.
+// planTold carries the task's input snapshot and the steps that can prepare or use its branch.
 type planTold struct {
 	inputs                 map[string]string
 	inputRefs              map[string]string
 	implements             bool
+	implementerAt          int
 	legacyJoin             bool
 	keepIssueBranchDeleted bool
 }
@@ -753,7 +759,10 @@ func planToldOf(issue record.Issue, stored *record.StoredPlan, task string) (pla
 		if len(inputs) == 0 {
 			inputs, _ = stored.JoinInputs(task)
 		}
-		told := planTold{inputs: inputs, implements: true, legacyJoin: of.JoinAttempt != 0}
+		implementerAt := slices.IndexFunc(stored.Steps[task], func(step record.PlanStep) bool {
+			return step.Role == string(claim.RoleImplementer)
+		}) + 1
+		told := planTold{inputs: inputs, implements: true, implementerAt: implementerAt, legacyJoin: of.JoinAttempt != 0}
 		if len(inputs) == 0 && !stored.TaskAttestations && len(of.Needs) != 0 {
 			told.inputRefs = make(map[string]string, len(of.Needs))
 			for _, id := range of.Needs {
@@ -831,7 +840,15 @@ func (e *Engine) acceptancePart(ctx context.Context, tx pgx.Tx, issue record.Iss
 // (pullRequestText); here the line of the task's pull requests names its own alone (Standing.pull).
 func standingText(issue record.Issue, dir WorkspaceDir, w Walk, rows []record.PhaseRow, told planTold, pr *record.PullRequest) (Standing, error) {
 	works := w.workPhase(issue)
-	at, err := taskWorkingCopy(issue, works, w.Branch, dir)
+	var place record.TaskPlace
+	if w.Stored {
+		var ok bool
+		place, ok = w.placeIn(works)
+		if !ok {
+			return Standing{}, fmt.Errorf("the task of a start of %s in %s: its task %s has no step, retro or merge in %s", issue.Key, works, w.Task, works)
+		}
+	}
+	at, err := taskBranchStanding(issue, works, dir, w, place, told)
 	if err != nil {
 		return Standing{}, fmt.Errorf("the task of a start of %s in %s: task %s: %w", issue.Key, works, w.Task, err)
 	}
@@ -843,28 +860,19 @@ func standingText(issue record.Issue, dir WorkspaceDir, w Walk, rows []record.Ph
 	if !w.Stored {
 		return at, nil
 	}
-	place, ok := w.placeIn(works)
-	if !ok {
-		return Standing{}, fmt.Errorf("the task of a start of %s in %s: its task %s has no step, retro or merge in %s", issue.Key, works, w.Task, works)
-	}
-	var stepType plan.Type
-	if place.Kind == record.PlaceStep {
-		stepType = w.Steps[place.Position-1].Type
-	}
-	at.taskBranchOffer(issue, w.Branch, w.Needs, told, stepType,
-		place.Position == 1 && w.Version.Source == record.PlanSourceOwner)
-	lines := taskSentence(w)
 	words := plan.Words(record.NamedSteps(w.Steps))
+	lines := taskStepText(w, words, place)
+	if at.offerKind == readInputsOffer {
+		at.offerHeader = lines
+	}
 	switch place.Kind {
 	case record.PlaceMerge:
-		at.lines = lines + stepsLine(words, w.Steps, w.Merges, w.RetroBesideMerge)
+		at.lines = lines
 		return at, nil
 	case record.PlaceRetro:
-		at.lines, at.owners = lines+stepsLine(words, w.Steps, w.Merges, w.RetroBesideMerge), ownersText(strings.TrimSpace(w.Text))
+		at.lines, at.owners = lines, ownersText(strings.TrimSpace(w.Text))
 		return at, nil
 	}
-	lines += fmt.Sprintf(" Step %d of %d: %s.", place.Position, len(w.Steps), words[place.Position-1])
-	lines += stepsLine(words, w.Steps, w.Merges, w.RetroBesideMerge)
 	lines += at.branchInputs
 	if !told.implements {
 		lines += inputRevisions(w.Needs, told.inputs)
@@ -890,32 +898,66 @@ func keepIssueBranchDeleted(issue record.Issue, branch string, own *record.PullR
 	return repo == "" || strings.EqualFold(repo, own.Repo)
 }
 
-// taskBranchOffer lets an implementation step prepare its branch. An owner's first
-// planning step prepares it too when the task implements and has inputs or its own copy.
-func (at *Standing) taskBranchOffer(issue record.Issue, branch string, needs []string, told planTold, stepType plan.Type, firstOwned bool) {
+// taskStepText anchors the generated branch instructions before the earlier steps' reports.
+func taskStepText(w Walk, words []string, place record.TaskPlace) string {
+	lines := taskSentence(w)
+	if place.Kind == record.PlaceStep {
+		lines += fmt.Sprintf(" Step %d of %d: %s.", place.Position, len(w.Steps), words[place.Position-1])
+	}
+	return lines + stepsLine(words, w.Steps, w.Merges, w.RetroBesideMerge)
+}
+
+const readInputsOpening = "Use the issue's working copy for read-only inspection."
+const missingInputRevisions = " Ask the architect for the missing input revisions before you continue."
+
+// Only the built-in implementer prepares the branch. Steps before it read the recorded inputs
+// in the issue's existing working copy even when the task will use a separate copy.
+func taskBranchStanding(issue record.Issue, workPhase phase.Phase, dir WorkspaceDir, w Walk, place record.TaskPlace, told planTold) (Standing, error) {
+	branch := w.Branch
 	if branch == "" {
 		branch = claim.IssueBranch(issue.Key)
 	}
-	name, _ := workingCopyName(issue.Key, branch)
+	name, ok := workingCopyName(issue.Key, branch)
+	if !ok {
+		return Standing{}, fmt.Errorf("its branch %q is of no task of %s", branch, issue.Key)
+	}
+	needs := w.Needs
+	if place.Kind == record.PlaceStep && place.Position < told.implementerAt {
+		at := workingCopyOf(issue, workPhase, issue.Key, dir)
+		if name == issue.Key && len(needs) == 0 {
+			return at, nil
+		}
+		at.offerCopy, at.offerKind = name, readInputsOffer
+		at.offer = readInputsOpening
+		at.branchInputs = inputRevisions(needs, told.inputs)
+		if at.branchInputs != "" {
+			at.offer += " If an input commit is missing locally, fetch it with `git -C \"$LEGION_WORKSPACE\" fetch --no-tags --no-write-fetch-head --refmap= origin <revision>`." +
+				" Replace `<revision>` with the listed commit ID. Inspect the commit with `git -C \"$LEGION_WORKSPACE\" show <revision>`."
+		}
+		if slices.ContainsFunc(needs, func(id string) bool { return told.inputs[id] == "" }) {
+			at.branchInputs += missingInputRevisions
+		}
+		at.offer += " Do not create or check out the task branch. Leave merges and pushes to the implementer." + workingCopyEnd
+		return at, nil
+	}
+	at := workingCopyOf(issue, workPhase, name, dir)
 	if name != issue.Key {
 		at.offerCopy = name
 	}
 	if !told.implements {
-		return
+		return at, nil
 	}
-	planning := stepType == plan.TypePlanning
-	firstPlanner := planning && firstOwned && (len(needs) != 0 || name != issue.Key)
-	if stepType != plan.TypeImplementation && !firstPlanner {
-		if !planning && name != issue.Key {
+	if place.Kind != record.PlaceStep || w.Steps[place.Position-1].Role != string(claim.RoleImplementer) {
+		if name != issue.Key {
 			at.offer = preparedCopyOffer(branch, name)
 			at.offerKind = checkoutCopyOffer
 		}
-		return
+		return at, nil
 	}
 	if told.keepIssueBranchDeleted {
 		at.offerCopy, at.offerKind = name, keepIssueBranchDeletedOffer
 		at.branchInputs = inputRevisions(needs, told.inputs)
-		return
+		return at, nil
 	}
 	if len(needs) == 0 {
 		at.offer = workingCopyOffer(issue, branch, name, "", "")
@@ -927,6 +969,7 @@ func (at *Standing) taskBranchOffer(issue record.Issue, branch string, needs []s
 		at.offerCopy, at.offerKind = name, branchPrepareOffer
 	}
 	at.legacyJoin = told.legacyJoin
+	return at, nil
 }
 
 // pullRequestPart is what the worker of a task at phase at is told of its pull requests
@@ -1037,6 +1080,9 @@ func stepsLine(words []string, steps []record.PlanStep, merges, besideMerge bool
 	return fmt.Sprintf(" %s: %s then %s.", stepsLabel, named.String(), after)
 }
 
+const mergeBranchInputs = " Fetch the input commits from origin. Merge each listed commit the branch does not contain, including any marked `work:`. Resolve conflicts on this branch and push the result."
+const keepFirstInput = " Read each ref once. Use the same first input commit for `--from` and the merge."
+
 // startsFrom names the input commits, or the refs of older tasks with no recorded revision.
 func startsFrom(needs []string, inputs, refs map[string]string) string {
 	if len(needs) == 0 {
@@ -1055,10 +1101,9 @@ func startsFrom(needs []string, inputs, refs map[string]string) string {
 		fmt.Fprintf(&missing, " For task %s, read its input commit with `git ls-remote --exit-code origin %s`.", id, shellprefix.Word(ref))
 	}
 	if missing.Len() != 0 {
-		missing.WriteString(" Read each ref once. Use the same first input commit for `--from` and the merge.")
+		missing.WriteString(keepFirstInput)
 	}
-	return inputRevisions(needs, inputs) + missing.String() +
-		" Fetch the input commits from origin. Merge each listed commit the branch does not contain, including any marked `work:`. Resolve conflicts on this branch and push the result."
+	return inputRevisions(needs, inputs) + missing.String() + mergeBranchInputs
 }
 
 func inputRevisions(needs []string, inputs map[string]string) string {

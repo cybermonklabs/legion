@@ -16,12 +16,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
-// A maintainer requests changes at an attester's first join: the attester X implements nothing and waits
-// for its first join, so it has no run yet and no joined head. The request takes the attesting path
-// (rejectedAttestation): A's fail evidence is written at entry 0 (the zero Run entryRunOn answers), A goes
-// back to its implementation, and X's attestation wait replaces its join wait (waitAttestation), as LEGION
-// ruled on 2026-12-19 at 11:30:16Z. Once A passes again, the settle joins X again: X has no report of its
-// own that could ever make its work stand, since its reviewer's start was the one held behind the join.
+// A maintainer can reject X's pull request at A's passed commit while X's first start
+// is still waiting. At that exact head the rejection fails A at entry 0 because X
+// has no reviewer run yet. The settle starts X with new input pins once A passes again.
 
 // settleOnce runs the workflow core's Settle of key once, in a transaction of its own.
 func settleOnce(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) {
@@ -107,6 +104,18 @@ func (j firstJoin) requestChanges(t *testing.T, app bool) map[string]record.Plan
 	if err != nil {
 		t.Fatalf("the request for changes: %v", err)
 	}
+	if result.Refusal != nil {
+		t.Fatalf("the request for changes was refused: %+v", result.Refusal)
+	}
+	failed, ok := evidenceOf(evidence, "a", "x", 1)
+	if app {
+		if row.Decision != nil || ok {
+			t.Fatalf("the unrecorded App review changed the round or attestation: row %+v, evidence %+v", row, evidence)
+		}
+	} else if !ok || failed.Entry != 0 || failed.Attempt != j.before.JoinAttempt ||
+		failed.SourceHead != j.a1 || failed.ReadHead != j.pullX.HeadSHA || failed.Verdict != "fail" {
+		t.Fatalf("the maintainer's rejection did not record failed input A for X's waiting attempt: evidence %+v", evidence)
+	}
 	return after
 }
 
@@ -128,9 +137,8 @@ func (j firstJoin) passAAgain(t *testing.T) map[string]record.PlanTask {
 	return later
 }
 
-// sentBack fails the test unless the request for changes took the attesting path the ruling keeps: A
-// went back to its implementation, and X waits for its attestation at its first attempt with the
-// joined head it had, its join's row the only one.
+// sentBack checks that A returned to implementation and X now waits for attestation at
+// the same attempt. The rejection must not create a branch preparation row.
 func (j firstJoin) sentBack(t *testing.T, after map[string]record.PlanTask) {
 	t.Helper()
 	x := after["x"]
@@ -146,9 +154,8 @@ func (j firstJoin) sentBack(t *testing.T, after map[string]record.PlanTask) {
 
 func TestARequestForChangesAtAnAttestersFirstJoin(t *testing.T) {
 	t.Parallel()
-	// The ruled clause: once A passes again, the settle joins X again at its reviewer, a join whose
-	// row acts, and counts the pass.
-	t.Run("X is joined again once A passes again", func(t *testing.T) {
+	// When A passes again, X starts once at the next attempt with A's revision pinned.
+	t.Run("X starts again once A passes again", func(t *testing.T) {
 		t.Parallel()
 		j := newFirstJoin(t, "")
 		j.sentBack(t, j.requestChanges(t, false))
@@ -159,7 +166,7 @@ func TestARequestForChangesAtAnAttestersFirstJoin(t *testing.T) {
 			t.Fatalf("A after its implementation again = state %s, passed head %q; want passed at %s", later["a"].State, later["a"].PassedHead, j.a1)
 		}
 		if x.State != record.TaskRunning || x.Place != stepPlace(1) || x.StepWait != record.StepWaitNone || x.JoinAttempt != 2 ||
-			x.Counts.Pass != 1 || len(attempts) != 0 || x.JoinedInputs["a"] != j.a1 || len(reviewerStarts(t, j)) != 1 {
+			x.Counts.Pass != 1 || len(attempts) != 0 || x.JoinedHead != "" || x.JoinedInputs["a"] != j.a1 || len(reviewerStarts(t, j)) != 1 {
 			t.Errorf("X after A passed again = %+v, wants one first reviewer start at attempt 2 with input %s and no branch rows", x, j.a1)
 		}
 	})
@@ -192,18 +199,23 @@ func TestARequestForChangesAtAnAttestersFirstJoin(t *testing.T) {
 				x.StepWait, x.JoinAttempt, x.Counts.Pass, x.JoinedHead, attempts)
 		}
 	})
-	// Control, ClassifyJoinWait's: the review App's request for changes that is not the reviewer's own
-	// decides nothing. X keeps its join wait, its row acts, and A is not sent back.
+	// An App review with no record of the daemon submitting it decides nothing.
+	// Only the settle releases X's saved start.
 	t.Run("the review App's request for changes, not the reviewer's own", func(t *testing.T) {
 		t.Parallel()
 		j := newFirstJoin(t, "")
 		after := j.requestChanges(t, true)
 		x := after["x"]
+		if after["a"].State != record.TaskPassed || x.StepWait != record.StepWaitJoin || x.JoinAttempt != 1 ||
+			len(reviewerStarts(t, j)) != 0 {
+			t.Fatalf("after the unrecorded App review: A = %s, X = %+v; want A passed and X still waiting with no start", after["a"].State, x)
+		}
+		settleOnce(t, j.f.pool, j.f.engine, j.key)
+		x = tasksOf(t, j.f.pool, j.f.engine, j.key)["x"]
 		attempts := joinRowAttempts(t, j.f.pool, j.key, "x")
-		if after["a"].State != record.TaskPassed || x.StepWait != record.StepWaitNone || x.JoinAttempt != 1 ||
+		if x.StepWait != record.StepWaitNone || x.JoinAttempt != 1 || x.JoinedHead != "" || x.JoinedInputs["a"] != j.a1 ||
 			len(attempts) != 0 || len(reviewerStarts(t, j)) != 1 {
-			t.Errorf("after the review App's request for changes A = state %s; X = wait %q, attempt %d, rows %v; want A passed and X's carried start delivered at attempt 1",
-				after["a"].State, x.StepWait, x.JoinAttempt, attempts)
+			t.Errorf("after settling X's saved start: X = %+v, branch rows %v; want one reviewer start at attempt 1 with A pinned and no proved head or branch rows", x, attempts)
 		}
 	})
 }
@@ -238,10 +250,9 @@ func reviewerStarts(t *testing.T, j firstJoin) []string {
 	return texts
 }
 
-// TestTheRejoinBeforeAFirstJoinKeepsTheFirstStart: X's reviewer never ran, so the rejoin joins again with
-// the whole start X's first join kept, as the engine does where an input's return overtakes a join
-// (taskJoined, requeueJoin): its reason, its first-start mark, not moved back. The control shows the
-// instrument reads that reason in a start's text.
+// X's reviewer has never run. When the input passes again, the settle sends the saved
+// first start with its original reason and first-start mark, not a moved-back start.
+// The control delivers the same reason without an intervening rejection.
 func TestTheRejoinBeforeAFirstJoinKeepsTheFirstStart(t *testing.T) {
 	t.Parallel()
 	t.Run("control: the first join's end tells the kept reason", func(t *testing.T) {

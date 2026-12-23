@@ -20,7 +20,9 @@ const (
 		"If the step takes no `report`, omit it. The tool uses the task workspace's `@-` for the commit. " +
 		"Then call `legion` with `op: handoff_complete`. " +
 		"This lets the daemon check ancestry for the current entry, attempt and submitted head."
-	rejoinReason = "Fetch the task branch and read the corrected joined inputs. Keep your own commits; do not reset the branch."
+	rejoinReason = "Check that the recorded pull request's head contains every pinned input commit. " +
+		"If the pull request or any input commit is missing, ask the architect to add an implementation step to prepare the pull request. " +
+		"Do not change the branch."
 )
 
 func failedTaskInvalidWords(id, task string) string {

@@ -815,43 +815,40 @@ func TestAPullRequestReaderNeedsAnImplementerInItsDependentTask(t *testing.T) {
 			}
 		})
 	}
-	p := planOf(t, 1, stepsNeeding("a", "implementer reviewer"), stepsNeeding("b", "checker", "a"))
-	if got := Refusals(p, withRole("checker", TypeTesting)); len(got) != 0 {
+	p := planOf(t, 1, stepsNeeding("a", "implementer reviewer"), stepsNeeding("b", "checker", "a"),
+		stepsNeeding("c", "implementer reviewer", "b"))
+	if got := Refusals(definingRole(p, "checker", TypeTesting), builtin); len(got) != 0 {
 		t.Errorf("custom pass/fail checker without a pull request: refusals = %+v, want none", got)
 	}
 }
 
-// withRole is Legion's own roles and one role of the deployment, name, of type typ.
-func withRole(name string, typ Type) Deployment {
-	roles := BuiltinRoles()
-	roles[name] = RoleDef{Name: name, Type: typ}
-	return Deployment{Roles: roles}
-}
-
-// Legion's retro is done by the implementer in this release, so a task whose last step of the
-// type implementation is a role of the deployment after the implementer is refused: its retro
-// would go to that role's agent, which this release does not carry out. A role of the deployment
-// of the type implementation before the implementer leaves the implementer the last step of that
-// type, and is taken with a reviewer that attests the work. The control: the same plan under a
-// deployment whose coder does testing work is taken, so the refusal reads the type the deployment
-// gives the role.
-func TestARetroOfAnotherRoleIsNotCarriedOutYet(t *testing.T) {
-	d := withRole("coder", TypeImplementation)
-	want := []Refusal{{Task: "a", Reason: "task a names coder at step 2, a step of the type implementation after the step implementer at step 1, and Legion's retro is done by the implementer in this release. This release of Legion does not carry it out yet."}}
-	if r := Supported(oneTask("a", "implementer coder"), d); !reflect.DeepEqual(r, want) {
-		t.Fatalf("Supported(implementer coder) =\n%+v\nwant\n%+v", r, want)
-	}
-	for _, taken := range []struct {
-		steps string
-		d     Deployment
+func TestACustomCheckNeedsPreparationWhenItMergesOrAttestsSeveralInputs(t *testing.T) {
+	t.Parallel()
+	inputA := stepsNeeding("a", "implementer reviewer")
+	inputB := stepsNeeding("b", "implementer reviewer")
+	for _, tc := range []struct {
+		name  string
+		tasks []Block
 	}{
-		{"coder implementer reviewer", d},
-		{"implementer coder", withRole("coder", TypeTesting)},
+		{"merges one input", []Block{inputA, stepsNeeding("check", "checker", "a")}},
+		{"attests two inputs without merging", []Block{inputA, inputB, stepsNeeding("check", "checker", "a", "b"),
+			stepsNeeding("merge", "implementer reviewer", "check")}},
 	} {
-		p := oneTask("a", taken.steps)
-		if r := Refusals(p, taken.d); len(r) != 0 {
-			t.Fatalf("Refusals(%s) under coder of type %s = %+v, want none", taken.steps, taken.d.Roles["coder"].Type, r)
-		}
+		t.Run(tc.name, func(t *testing.T) {
+			p := definingRole(planOf(t, 1, tc.tasks...), "checker", TypeTesting)
+			refused := Refusals(p, builtin)
+			if len(refused) != 1 || refused[0].Task != "check" || !strings.Contains(refused[0].Reason, "implementer") {
+				t.Fatalf("custom check without preparation: %v, want a refusal naming check's missing implementer", refused)
+			}
+			for i := range p.Tasks {
+				if p.Tasks[i].ID == "check" {
+					p.Tasks[i].Steps = append([]Step{{Role: "implementer"}}, p.Tasks[i].Steps...)
+				}
+			}
+			if refused := Refusals(p, builtin); len(refused) != 0 {
+				t.Fatalf("custom check with preparation: %v, want no refusal", refused)
+			}
+		})
 	}
 }
 

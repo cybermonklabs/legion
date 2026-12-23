@@ -39,12 +39,12 @@ func signOffMarks(t *testing.T, pool *pgxpool.Pool, key, task string) int {
 	return n
 }
 
-// acceptanceFirstWaiting plants an acceptance-first task's legacy wait while its input is running.
+// acceptanceFirstWaiting plants the saved acceptance start while its input is stopped.
 func acceptanceFirstWaiting(t *testing.T, attests bool) (*pgxpool.Pool, *Engine, string) {
 	t.Helper()
 	if attests {
 		f := newAttestationFixture(t,
-			planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskRunning, place: stepPlace(1)},
+			planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskStopped, place: stepPlace(1)},
 			planTask{id: "x", steps: []string{"acceptance:owner"}, agents: []claim.Agent{"owner"}, needs: []string{"a"}, state: record.TaskWaiting})
 		seedLegacyAcceptanceWait(t, f.pool, f.issue.Key, f.issue.Generation)
 		standAsRows(t, f.pool, f.issue.Key)
@@ -54,7 +54,7 @@ func acceptanceFirstWaiting(t *testing.T, attests bool) (*pgxpool.Pool, *Engine,
 	root := stepRoot(t, pool, phase.Implementing)
 	seedSlot(t, pool, record.Slot{Issue: root.Key, Index: 0})
 	seedTasks(t, pool, root.Key, root.Generation,
-		planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskRunning, place: stepPlace(1)},
+		planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskStopped, place: stepPlace(1)},
 		planTask{id: "x", steps: []string{"acceptance:owner"}, agents: []claim.Agent{"owner"}, needs: []string{"a"}, state: record.TaskWaiting})
 	seedTaskBranch(t, pool, root.Key, "a", "legion/"+root.Key)
 	seedLegacyAcceptanceWait(t, pool, root.Key, root.Generation)

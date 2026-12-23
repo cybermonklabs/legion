@@ -98,7 +98,6 @@ const (
 	EffectTell        EffectKind = "tell"
 	EffectLateReview  EffectKind = "late_review"
 	EffectReadInputs  EffectKind = "read_attestations"
-	EffectJoin        EffectKind = "join"
 	EffectReadForward EffectKind = "read_forward"
 )
 
@@ -162,18 +161,6 @@ type ReadInputs struct {
 	Attempt  int64
 	Position int64
 	Entry    int64
-}
-
-// Join is the former branch-preparation effect payload, retained for the Lean codec.
-type Join struct {
-	Task    string
-	Attempt int64
-	Role    string
-	Place   int64
-	Phase   Phase
-	From    Phase
-	Reason  string
-	Carried bool
 }
 
 // Forward is Dispatch's answer to the read of whether only merges of main lead from From to To on a

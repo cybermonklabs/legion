@@ -774,14 +774,20 @@ func TestStartedDependentsReceiveEachHeadOnceAcrossReplayAndRestart(t *testing.T
 	fix.Commit, fix.HandoffRecord = "fixed-a", "a-fixed"
 	mustTake(t, "the input's fix", completeRaw(t, f.pool, f.engine, "a-fixed", fix))
 	c := tasksOf(t, f.pool, f.engine, f.issue.Key)["c"]
+	if c.JoinAttempt == 0 || c.JoinedHead != "" || !maps.Equal(c.JoinedInputs, map[string]string{"a": "fixed-a"}) {
+		t.Fatalf("C's restart = %+v, want a new attempt with the repaired input pinned and no proved head", c)
+	}
 	pr = f.pulls["c"]
 	pr.HeadSHA = "corrected-c"
 	seedPR(t, f.pool, pr)
-	joined := intake.TaskJoined{Issue: f.issue.Key, Generation: 1, Task: "c", Branch: c.BranchOf(f.issue.Key), Needs: c.Needs,
-		Attempt: c.JoinAttempt, Head: "corrected-c", SourceHeads: map[string]string{"a": "fixed-a"}, Inputs: map[string]string{"a": "fixed-a"}}
-	mustTake(t, "the corrected joined read", applyFactsRaw(t, f.pool, f.engine)("corrected-join", joined))
 	passed := completedBy(t, f.issue.Key, claim.RoleTester, "test-c", "c", "pass")
 	passed.Commit, passed.HandoffRecord = "corrected-c", "c-passed"
+	passed.Entry = taskRoleRun(t, f.pool, f.engine, f.issue.Key, "c", claim.RoleTester).Entry.Entry
+	if got := completeRaw(t, f.pool, f.engine, "c-passed", passed); got.Refusal == nil || got.Refusal.Code != "ATTESTATION_OLD_HEAD" || !got.Unspent {
+		t.Fatalf("the corrected completion without ancestry proof = %+v; want an unspent ATTESTATION_OLD_HEAD refusal", got)
+	}
+	passed.AttestationRead = &intake.AttestationRead{Task: "c", Position: 1, Entry: passed.Entry, Attempt: c.JoinAttempt,
+		Head: "corrected-c", Inputs: map[string]string{"a": "fixed-a"}}
 	mustTake(t, "the first attestation of the corrected input", completeRaw(t, f.pool, f.engine, "c-passed", passed))
 	messages := attestationMessages(t, f.pool, f.issue.Key)
 	for _, agent := range []claim.Agent{"impl-d", "impl-f"} {

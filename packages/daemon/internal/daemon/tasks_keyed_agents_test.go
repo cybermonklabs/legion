@@ -25,14 +25,14 @@ import (
 
 // keyedAgentsPlan is the check's plan (Verification version 65): c has the steps implementer with
 // the key cd and reviewer with the key r; d needs c and has the same two steps; a has the steps
-// implementer and reviewer with no key; x and y need nothing and each has one step, implementer
-// with the key k; and e needs a, d, x and y and checks its inputs without a pull request, so the
-// plan has one last task. A step of the key owner other than acceptance is another issue's work,
+// implementer and reviewer with no key; x and y need nothing and each starts with implementer
+// with the key k; and e needs a, d, x and y, with an implementer preparing its branch for a
+// custom check. A step of the key owner other than acceptance is another issue's work,
 // which this head does not carry, so the plan holds none.
 var keyedAgentsPlan = tasksPlan{order: []string{"c", "d", "a", "x", "y", "e"},
 	needs: map[string][]string{"c": nil, "d": {"c"}, "a": nil, "x": nil, "y": nil, "e": {"a", "d", "x", "y"}},
 	steps: map[string]string{"c": "implementer:cd reviewer:r", "d": "implementer:cd reviewer:r", "a": "implementer reviewer",
-		"x": "implementer:k", "y": "implementer:k", "e": "input-check"}}
+		"x": "implementer:k reviewer", "y": "implementer:k reviewer", "e": "implementer input-check"}}
 
 // Check p9-agents-tasks (v-agents-tasks). The plan runs, the first review of a requesting changes,
 // until every step of c, d, a, x and y has run. The implementer of d runs in the session that
@@ -42,7 +42,7 @@ var keyedAgentsPlan = tasksPlan{order: []string{"c", "d", "a", "x", "y", "e"},
 // (copyFor). Each step of a runs in a session of its own, which no step of another task or of
 // a's other role runs in. After the failed review of a, its implementer's step runs again in the
 // same session. The step of y starts only after the step of x ended, in the same session: while
-// x's step runs, y's waits for its agent, and when y's starts x has passed its own steps.
+// x's implementer runs, y waits for its agent; when y starts, x's implementer has passed.
 //
 // Then the same plan runs again, on an issue of its own, and the session file of cd is deleted
 // before d starts: once c's implementer ended its step, its file leaves the pod's disk and its
@@ -116,8 +116,8 @@ func TestKeyedAgentsWorkAcrossTheTasksOfOnePlan(t *testing.T) {
 		if x.tasks["y"].wait != record.StepWaitAgent {
 			t.Fatalf("while the step of x ran, y stood %+v: want its step waiting for its agent, k", x.tasks["y"])
 		}
-		if stood := y.tasks["x"]; !stood.state.StepsPassed() || stood.wait != record.StepWaitNone || stood.open {
-			t.Fatalf("when the step of y started, x stood %+v: want x passed or done, with no open run of its step and no step wait", stood)
+		if stood := y.tasks["x"]; (stood.position < 2 && !stood.state.StepsPassed()) || stood.open {
+			t.Fatalf("when y started implementing, x stood %+v; want its implementation passed with no open implementation run", stood)
 		}
 		if y.session != x.session || y.token != x.token {
 			t.Fatalf("the step of y ran on %s in session %s, want the claim %s and the session %s of the step of x", y.token, y.session, x.token, x.session)

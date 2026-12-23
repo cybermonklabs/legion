@@ -18,7 +18,7 @@ import (
 // last task, needs both and checks their work without a pull request.
 var implementerTesterReviewer = tasksPlan{order: []string{"a", "b", "c"},
 	needs: map[string][]string{"a": nil, "b": nil, "c": {"a", "b"}},
-	steps: map[string]string{"a": "implementer", "b": "implementer tester reviewer", "c": "input-check"}}
+	steps: map[string]string{"a": "implementer reviewer", "b": "implementer tester reviewer", "c": "implementer input-check"}}
 
 // The tester and the reviewer of a task on its own branch work in the working copy its implementer
 // made. The implementer's turn runs the `legion working-copy --branch <task branch>` its task

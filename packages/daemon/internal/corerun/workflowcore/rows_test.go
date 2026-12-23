@@ -33,20 +33,20 @@ func TestARowReadAsTheRowOfNoStepIsWrittenBackThere(t *testing.T) {
 	}
 }
 
-// A task the step starts gets its branch first, as the engine's start of a ready task gives it: the
-// one task of the plan, waiting with no branch, takes the issue's own branch when the step starts
-// it waiting for its join.
+// Saving the move of a waiting task into its first step assigns the issue's branch
+// name to that task. It does not create a Git branch or introduce a preparation wait.
 func TestATaskTheStepStartsGetsItsBranch(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, phase.Planning, nil)
 	r.write(func(ctx context.Context, tx pgx.Tx) error {
-		_, err := tx.Exec(ctx, `update plan_tasks set state = 'waiting', branch = '' where issue = $1`, issueKey)
+		_, err := tx.Exec(ctx, `update plan_tasks set state = 'waiting', branch = '', running_kind = '', position = 0 where issue = $1`, issueKey)
 		return err
 	})
 	r.carry("start", func(s *workflow.State) {
-		s.Tasks[0].Wait, s.Tasks[0].JoinAttempt = workflow.WaitJoin, s.Tasks[0].JoinAttempt+1
-	}, workflow.Effect{Kind: workflow.EffectJoin, Join: workflow.Join{Task: "default", Attempt: 1, Role: "planner", Place: 1, Phase: workflow.Planning}})
-	if n := r.count(`select count(*) from plan_tasks where issue = $1 and branch = $2`, issueKey, claim.IssueBranch(issueKey)); n != 1 {
-		t.Fatalf("tasks on the issue's own branch = %d, want the started task's", n)
+		s.Tasks[0].State, s.Tasks[0].At = workflow.TaskRunning, 1
+	})
+	if n := r.count(`select count(*) from plan_tasks where issue = $1 and task = 'default' and branch = $2
+		and state = 'running' and running_kind = 'step' and position = 1 and step_wait = ''`, issueKey, claim.IssueBranch(issueKey)); n != 1 {
+		t.Fatalf("running tasks at step 1 on the issue's own branch without a wait = %d, want 1", n)
 	}
 }

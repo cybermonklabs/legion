@@ -180,47 +180,58 @@ func UnattestedSince(given, inForce Plan, d Deployment, held, kept StepTypes) (r
 }
 
 // readsPullRequest names the built-in roles that read the pull request their task's
-// implementer opens. A custom pass/fail role does not require a pull request.
+// implementer opens.
 var readsPullRequest = map[string]bool{"tester": true, "reviewer": true, "acceptance": true}
 
-// MissingPreparation identifies the first reader without an earlier implementer.
-func MissingPreparation[S any](task string, steps []S, stepOf func(S) Step) Refusal {
+// MissingPreparation checks a task's explicit steps. A reader needs an earlier implementer.
+// Even without such a step, merging and joining multiple inputs need branch preparation.
+func MissingPreparation[S any](task string, steps []S, merges bool, needs int, stepOf func(S) Step) Refusal {
 	for i, item := range steps {
 		step := stepOf(item)
 		if step.Role == "implementer" {
-			break
+			return Refusal{}
 		}
 		if readsPullRequest[step.Role] {
 			return Refusal{Task: task, Reason: fmt.Sprintf("task %s needs an implementer before step %d, %s, to prepare its branch and open its pull request.", task, i+1, quoted(step.String())) + notYet}
 		}
 	}
+	if len(steps) != 0 {
+		switch {
+		case merges:
+			return Refusal{Task: task, Reason: fmt.Sprintf("task %s needs an implementer to open the pull request that merges the issue's work.", task) + notYet}
+		case needs > 1:
+			return Refusal{Task: task, Reason: fmt.Sprintf("task %s needs an implementer to join its input commits before they are checked.", task) + notYet}
+		}
+	}
 	return Refusal{}
 }
 
-// PreparationRefusals checks all tasks when changed is nil, or the tasks named by changed,
-// which is sorted by task id. A version need not rewrite older tasks whose steps are kept.
-func PreparationRefusals(p Plan, changed []string) []Refusal {
+// PreparationRefusals checks all tasks when changed is nil. A later version checks the tasks
+// named by changed (sorted by id) and a task that takes the issue's merge from previousMerge.
+func PreparationRefusals(p Plan, changed []string, previousMerge string) []Refusal {
 	var found reasons
+	merging := Merging(p.Tasks)
 	for _, task := range p.Tasks {
-		if changed != nil {
+		merges := len(merging) == 1 && merging[0] == task.ID
+		if changed != nil && (!merges || task.ID == previousMerge) {
 			if _, ok := slices.BinarySearch(changed, task.ID); !ok {
 				continue
 			}
 		}
-		requirePreparation(task, &found)
+		requirePreparation(task, merges, &found)
 	}
 	return found.refusals()
 }
 
-func requirePreparation(t Task, found *reasons) {
-	if refusal := MissingPreparation(t.ID, t.Steps, func(s Step) Step { return s }); refusal.Reason != "" {
+func requirePreparation(t Task, merges bool, found *reasons) {
+	if refusal := MissingPreparation(t.ID, t.Steps, merges, len(t.Needs), func(s Step) Step { return s }); refusal.Reason != "" {
 		found.add(readsBeforeImplementer, t.ID, func() string { return refusal.Reason })
 	}
 }
 
 // stepReasons checks acceptance keys, repeated roles, the implementer's presence and order,
 // and public joins. For registration, the workflow checks preparation on the tasks it writes.
-func stepReasons(t Task, defs map[string]RoleDef, recorded bool, found *reasons) {
+func stepReasons(t Task, defs map[string]RoleDef, merges, recorded bool, found *reasons) {
 	firstAt := map[string]int{}
 	var roles []string // each role once, in the order of its first step
 	secondAt := map[string]int{}
@@ -267,7 +278,7 @@ func stepReasons(t Task, defs map[string]RoleDef, recorded bool, found *reasons)
 					t.ID, quoted(t.Steps[implementsAt-1].Role), implementsAt)
 			})
 		case !recorded:
-			requirePreparation(t, found)
+			requirePreparation(t, merges, found)
 		}
 	}
 	for i, step := range t.Steps {

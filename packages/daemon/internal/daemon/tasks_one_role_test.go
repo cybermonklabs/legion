@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -22,12 +23,12 @@ func (r *tasksRig) giveTasksPlanWithInputCheck(p tasksPlan) {
 	r.registeredRunning(r.document("plan.md", inputCheckRole+r.planText(p)), 1)
 }
 
-// threeOfOneRole is the plan of the check: tasks a, b and c need nothing and each has one step of
-// the role implementer with no key. Task d needs the three and attests their work without a pull
-// request, giving the plan one last task (plan.Supported's single sink).
+// threeOfOneRole starts a, b and c with independent implementers. Each has its own reviewer and
+// d needs all three. The implementer of d joins those inputs for the final custom check.
 var threeOfOneRole = tasksPlan{order: []string{"a", "b", "c", "d"},
 	needs: map[string][]string{"a": nil, "b": nil, "c": nil, "d": {"a", "b", "c"}},
-	steps: map[string]string{"a": "implementer", "b": "implementer", "c": "implementer", "d": "input-check"}}
+	steps: map[string]string{"a": "implementer reviewer", "b": "implementer reviewer", "c": "implementer reviewer", "d": "implementer input-check"},
+	text:  map[string]string{"d": prepareTaskText}}
 
 // Check p9-three-of-one-role (v-three-of-one-role). Once Legion takes the plan, the three steps run
 // at one time: the first step of each of a, b and c is given before any of them is done, and the
@@ -41,7 +42,7 @@ var threeOfOneRole = tasksPlan{order: []string{"a", "b", "c", "d"},
 // and Legion asks for no other pod (inOnePod).
 //
 // Its control (the check's own): the same test where the three steps name one key k, the plan's
-// steps of a, b and c each "implementer:k". One step then runs and the other two wait for k, and
+// steps of a, b and c each "implementer:k reviewer". One first step then runs and the other two wait for k, and
 // the test fails at noStepWaitsForItsAgent, naming both tasks whose first steps wait for the agent.
 func TestThreeTasksOfOneRoleRunAtOneTime(t *testing.T) {
 	t.Parallel()
@@ -97,6 +98,32 @@ func TestThreeTasksOfOneRoleRunAtOneTime(t *testing.T) {
 		t.Fatalf("the store holds %d claims of the implementer on %s, want 3", claims, r.key)
 	}
 	r.inOnePod()
+}
+
+func TestAPreparedCustomCheckJoinsAndMergesItsInputs(t *testing.T) {
+	t.Parallel()
+	r := newTasksRig(t, false)
+	r.giveTasksPlanWithInputCheck(threeOfOneRole)
+	r.openGate(phase.Implementing)
+	r.walkOn(func() bool { return r.took("d", phase.Implementing) == 1 })
+	checker, step := r.nextStep("the final custom check")
+	if step.task != "d" || step.phase != string(phase.Step) || checker.role != "input-check" {
+		t.Fatalf("the final step = %+v from %s, want d's input-check", step, checker.role)
+	}
+	head := r.inPod(step.dir, "rev-parse", "HEAD")
+	for _, task := range []string{"a", "b", "c"} {
+		if input := r.lasts[task]; input == "" || !r.ancestor(input, head) {
+			t.Errorf("%s at %s is not in the custom check's head %s", task, input, head)
+		}
+	}
+	if status, body := r.complete(checker, api.HandoffCompleteRequest{Summary: "Checked the three inputs.", Commit: head, Verdict: "pass"}); status != 200 {
+		t.Fatalf("complete the custom check on the prepared head: %d %s", status, body)
+	}
+	checker.endTurn()
+	r.walkOn(nil)
+	if !r.ancestor(head, r.repo.Head(t, "main")) {
+		t.Fatalf("main does not contain the checked head %s", head)
+	}
 }
 
 // noStepWaitsForItsAgent waits for each task's open step, or for one open step and all the other

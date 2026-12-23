@@ -37,6 +37,7 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"maps"
 	"net/http"
@@ -312,10 +313,13 @@ func (j *joinedRun) startAfterOwnPass() {
 // initialAncestry is the check joined-initial-ancestry: the head c's tester's working copy stands at
 // on its first step, brought up to c's branch as GitHub holds it (copyAt), is c's first joined
 // head, and a's and b's final implementation commits are each an ancestor of it.
+// Under joined-first-need-only, the tester submits at the incomplete head and the daemon must
+// refuse the handoff for missing b.
 func (j *joinedRun) initialAncestry() {
 	j.t.Helper()
 	inputs := []string{j.finalA, j.finalB}
-	if j.control == "joined-first-need-only" {
+	omitB := j.control == "joined-first-need-only"
+	if omitB {
 		j.note("control joined-first-need-only: c's preparation agent omits b's final commit %s", j.finalB)
 		inputs = inputs[:1]
 	}
@@ -325,6 +329,23 @@ func (j *joinedRun) initialAncestry() {
 		j.nothingRead("a's final commit %q, b's %q and c's first joined head %q: the walk recorded no such commit", j.finalA, j.finalB, head)
 	}
 	j.firstJoined = head
+	if omitB {
+		if remote := j.repo.Head(j.t, j.testStep.branch); remote != head {
+			j.t.Fatalf("the tester checked out %s, want the incomplete head %s pushed to %s", head, remote, j.testStep.branch)
+		}
+		if hasA, hasB := j.ancestor(j.finalA, head), j.ancestor(j.finalB, head); !hasA || hasB {
+			j.t.Fatalf("control checkout %s contains a at %s: %t, b at %s: %t; want only a", head, j.finalA, hasA, j.finalB, hasB)
+		}
+		req := j.firstTestRequest(j.tester, head)
+		status, body := j.complete(j.tester, req)
+		var refusal api.Failure
+		want := fmt.Sprintf("read head %s does not contain input b at %s;", head, j.finalB)
+		if err := json.Unmarshal([]byte(body), &refusal); err != nil || status != http.StatusConflict ||
+			refusal.Code != "ATTESTATION_OLD_HEAD" || !strings.HasPrefix(refusal.Error, want) {
+			j.t.Fatalf("tester handoff at %s = %d %s, want 409 ATTESTATION_OLD_HEAD for b at %s", head, status, body, j.finalB)
+		}
+		j.t.Fatalf("daemon refused the tester handoff: %d %s: %s", status, refusal.Code, refusal.Error)
+	}
 	for _, need := range []struct{ task, last string }{{"a", j.finalA}, {"b", j.finalB}} {
 		if !j.ancestor(need.last, head) {
 			j.t.Fatalf("c's first joined head %s, where its tester's working copy %s on %s stands, does not hold %s's final implementation commit %s",
@@ -1144,13 +1165,18 @@ func (j *joinedRun) copyAt(step taskStep, at string) string {
 	return j.inPod(step.dir, "rev-parse", "HEAD")
 }
 
+// firstTestRequest is c's first tester handoff at the head it read.
+func (j *joinedRun) firstTestRequest(c *stepClaimant, head string) api.HandoffCompleteRequest {
+	return api.HandoffCompleteRequest{Summary: joinedReport, Verdict: "fail", Commit: head, FailedTasks: []string{"a"},
+		Report: j.report(c.session, "test")}
+}
+
 // failTest is c's tester's first run, at the head its working copy stands at (copyAt), failing a
 // and passing b (joinedReport): its completion with the verdict fail at that head, naming a alone
 // among its failed inputs, which the walk sends again later as that attempt's delivery.
 func (j *joinedRun) failTest(c *stepClaimant, step taskStep) api.HandoffCompleteRequest {
 	j.t.Helper()
-	req := api.HandoffCompleteRequest{Summary: joinedReport, Verdict: "fail", Commit: j.copyAt(step, ""), FailedTasks: []string{"a"},
-		Report: j.report(c.session, "test")}
+	req := j.firstTestRequest(c, j.copyAt(step, ""))
 	if status, body := j.complete(c, req); status != http.StatusOK {
 		j.t.Fatalf("c's tester's completion failing a at %s = %d %s, want 200", req.Commit, status, body)
 	}

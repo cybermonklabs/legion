@@ -890,8 +890,8 @@ func cycleFrom(needs [][]int, component, parent []int, task int) (path []int) {
 // plan defines.
 //
 // Independent tasks run concurrently. A dependent task starts once its inputs pass their steps.
-// Built-in pull-request readers need an implementer before them. Other dependent tasks may
-// omit the implementer if they have no implementation step. The one sink merges the issue's work.
+// Built-in pull-request readers need an implementer before them. The task that merges and any
+// task that joins several inputs also need an implementer.
 //
 // Other keys name the agents of their steps (AgentOf). Unjoined steps may otherwise appear in any
 // order. A task with no steps uses the project's defaults, which pass these same checks.
@@ -907,21 +907,22 @@ func supported(p Plan, d Deployment, recorded bool) []Refusal {
 			return fmt.Sprintf("the plan has %d tasks that no task needs (%s), and this release allows only one such task.", len(sinks), listed(sinks))
 		})
 	}
-	if merging := Merging(p.Tasks); len(merging) > 1 {
+	merging := Merging(p.Tasks)
+	if len(merging) > 1 {
 		found.yet(manyMerges, "", func() string {
 			return fmt.Sprintf("the plan has %d tasks that merge (%s), and this release merges one task of an issue.", len(merging), listed(merging))
 		})
 	}
 	roles := RolesOf(p, d)
 	for _, task := range p.Tasks {
-		taskReasons(task, roles, recorded, &found)
+		taskReasons(task, roles, len(merging) == 1 && merging[0] == task.ID, recorded, &found)
 	}
 	return found.refusals()
 }
 
 // taskReasons adds Supported's causes in one task to found: its attributes first, then its steps
 // (stepReasons), each step's role as roles (RolesOf) answers it.
-func taskReasons(t Task, roles map[string]RoleDef, recorded bool, found *reasons) {
+func taskReasons(t Task, roles map[string]RoleDef, merges, recorded bool, found *reasons) {
 	if t.Owner != "" {
 		found.yet(taskOwner, t.ID, func() string { return fmt.Sprintf("task %s names owner.", t.ID) })
 	}
@@ -932,6 +933,6 @@ func taskReasons(t Task, roles map[string]RoleDef, recorded bool, found *reasons
 		found.yet(taskIssue, t.ID, func() string { return fmt.Sprintf("task %s binds workflow %s.", t.ID, quoted(t.IssueRef)) })
 	}
 	if t.NamesSteps() {
-		stepReasons(t, roles, recorded, found)
+		stepReasons(t, roles, merges, recorded, found)
 	}
 }

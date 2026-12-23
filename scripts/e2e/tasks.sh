@@ -133,7 +133,8 @@
 #                              steps: joined-start-after-own-pass fails, once the driver has
 #                              drained the daemon's work, on c, which never starts;
 #   joined-first-need-only     c's preparation agent omits b when joining its inputs and pushing
-#                              its branch: joined-initial-ancestry fails on b's final commit;
+#                              its branch. The tester submits at that head; the expected red marker
+#                              is `FAIL joined-initial-ancestry: 409 ATTESTATION_OLD_HEAD for input b`;
 #   joined-return-both         (source edit) c's failed test returns every input it attests, b
 #                              beside a: joined-only-a-returned fails on b's step;
 #   joined-old-rejoin          c's tester's working copy stands at the first joined head for its
@@ -208,6 +209,8 @@
 # deployed Dispatch. The run around the driver is lib/live-daemon-proof.sh's, in a subshell of its
 # own, so this script's own EXIT trap puts back a source edit; the driver's deadline is 30m, not
 # that run's 20m, since the joined case boots a second daemon and restarts it four times.
+# The joined-first-need-only control keeps this evidence in a fresh subdirectory when
+# TASKS_EVIDENCE_DIR is set, so its refusal check cannot read a previous run's proof.log.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
@@ -385,6 +388,26 @@ PY
 . "$root/scripts/e2e/lib/live-daemon-proof.sh"
 require_dispatch_cli
 apply_control_edit "${TASKS_CONTROL:-}"
+proof_evidence=${TASKS_EVIDENCE_DIR:-}
+if [ "${TASKS_CONTROL:-}" = joined-first-need-only ]; then
+  evidence_parent=${proof_evidence:-${TMPDIR:-/tmp}}
+  mkdir -p "$evidence_parent"
+  proof_evidence=$(mktemp -d "$evidence_parent/legion-e2e-tasks-evidence.XXXXXXXX")
+  set +e
+fi
 (
-  live_daemon_proof 'tasks' tasks TestTasksLive "${TASKS_EVIDENCE_DIR:-}" 30m
+  set -e
+  live_daemon_proof 'tasks' tasks TestTasksLive "$proof_evidence" 30m
 )
+status=$?
+if [ "${TASKS_CONTROL:-}" != joined-first-need-only ] || [ "$status" -gt 1 ]; then
+  exit "$status"
+fi
+set -e
+if [ "$status" -ne 1 ] ||
+  ! grep -sEq '^[[:space:]]+[^:]+:[0-9]+: daemon refused the tester handoff: 409 ATTESTATION_OLD_HEAD: read head [0-9a-f]{40} does not contain input b at [0-9a-f]{40};' "$proof_evidence/proof.log"; then
+  echo "FAIL control TASKS_CONTROL=joined-first-need-only: no 409 ATTESTATION_OLD_HEAD refusal for input b; see $proof_evidence/proof.log" >&2
+  exit 1
+fi
+echo "FAIL joined-initial-ancestry: 409 ATTESTATION_OLD_HEAD for input b" >&2
+exit 1

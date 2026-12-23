@@ -22,6 +22,8 @@ func TestTaskPreparationUpgradeStopsForUnstartedPullRequestReaders(t *testing.T)
 		began  bool
 		join   bool
 		pull   string
+		used   bool
+		multi  bool
 		refuse bool
 	}{
 		{name: "clean database"},
@@ -30,7 +32,9 @@ func TestTaskPreparationUpgradeStopsForUnstartedPullRequestReaders(t *testing.T)
 		{name: "held owner acceptance", phase: "held", task: "accept", gen: 1, role: "acceptance", refuse: true},
 		{name: "registered before admission", task: "review", gen: 0, role: "reviewer", refuse: true},
 		{name: "prepared plan", phase: "admitted", task: "review", gen: 1, role: "reviewer", prep: true},
-		{name: "custom pass or fail step", phase: "admitted", task: "check", gen: 1, role: "checker"},
+		{name: "custom pass or fail step with one input and no merge", phase: "admitted", task: "check", gen: 1, role: "checker", used: true},
+		{name: "custom pass or fail step that merges the issue", phase: "admitted", task: "check", gen: 1, role: "checker", refuse: true},
+		{name: "custom pass or fail step that reads two inputs", phase: "admitted", task: "check", gen: 1, role: "checker", used: true, multi: true, refuse: true},
 		{name: "reviewer already started", phase: "reviewing", task: "review", gen: 1, role: "reviewer", began: true},
 		{name: "reviewer saved restart has no pull request", phase: "reviewing", task: "review", gen: 1, role: "reviewer", began: true, join: true, refuse: true},
 		{name: "reviewer saved restart has a closed pull request", phase: "reviewing", task: "review", gen: 1, role: "reviewer", began: true, join: true, pull: "closed", refuse: true},
@@ -71,8 +75,18 @@ func TestTaskPreparationUpgradeStopsForUnstartedPullRequestReaders(t *testing.T)
 				} else if tc.phase == "held" {
 					state = "held"
 				}
+				needs := []string{"input"}
+				if tc.multi {
+					needs = append(needs, "second")
+				}
 				exec(`insert into plan_tasks (issue, generation, task, plan_version, block_text, needs, state, running_kind, position)
-					values ($1, $2, $3, 4, 'Read the input changes.', array['input'], $4, $5, $6)`, key, tc.gen, tc.task, state, kind, place)
+					values ($1, $2, $3, 4, 'Read the input changes.', $4, $5, $6, $7)`, key, tc.gen, tc.task, needs, state, kind, place)
+				if tc.used {
+					exec(`insert into plan_tasks (issue, generation, task, plan_version, block_text, needs, state)
+						values ($1, $2, 'merge', 4, 'Prepare and merge the changes.', array[$3::text], 'waiting')`, key, tc.gen, tc.task)
+					exec(`insert into plan_steps (issue, generation, task, position, role, type)
+						values ($1, $2, 'merge', 1, 'implementer', 'implementation')`, key, tc.gen)
+				}
 				readerAt := 1
 				if tc.prep {
 					exec(`insert into plan_steps (issue, generation, task, position, role, type)

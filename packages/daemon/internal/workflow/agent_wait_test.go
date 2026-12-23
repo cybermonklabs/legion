@@ -274,13 +274,9 @@ func TestAStepWaitsForItsAgentInAnotherTask(t *testing.T) {
 	assertStartOf(t, newestStart(t, pool, root.Key, claim.RoleReviewer), "z")
 }
 
-// The move of a task to its next step obeys the same rule as its first start: task x is
-// `implementer tester:k`, y is `tester:k` and needs p, an implementation task already done, so the
-// plan is one Legion takes (assertSupportedPlan), and z needs x and y. p holds the issue's branch,
-// and each of p, x and y has a pull request of its own (seedTaskPRs), p's in place of stepRoot's
-// #42. At the first step y's tester starts at once, for agent k. x's implementer passes: x stands
-// at its tester's step, which waits for k, with nothing of it started, and the one start of the
-// tester stands queued, y's. y's step ends: x's tester's step starts, for agent k.
+// The move of a task to its next step obeys the same rule as its first start. Y implements
+// and starts its tester:k. X then finishes implementing, but must wait instead of starting its
+// own tester:k. Once y's tester passes, x's tester starts.
 //
 // The owner's move back of a task to a step of k while k works another task waits the same way:
 // task m runs its step of k, and w, `implementer:k reviewer`, stands at its review; the owner moves
@@ -297,10 +293,10 @@ func TestATransitionToTheNextStepOfABusyAgentWaits(t *testing.T) {
 		root := stepRoot(t, pool, phase.Admitted)
 		seedSlot(t, pool, record.Slot{Issue: root.Key, Index: 0})
 		seedKeyed(t, pool, root.Key, root.Generation,
-			keyedTask{id: "p", steps: []string{"implementer:p"}, state: record.TaskDone, place: stepPlace(1)},
+			keyedTask{id: "p", steps: []string{"implementer:p", "reviewer"}, state: record.TaskDone, place: stepPlace(2)},
 			keyedTask{id: "x", steps: []string{"implementer", "tester:k"}, state: record.TaskWaiting},
-			keyedTask{id: "y", steps: []string{"tester:k"}, needs: []string{"p"}, state: record.TaskWaiting},
-			keyedTask{id: "z", steps: []string{"reviewer"}, needs: []string{"x", "y"}, state: record.TaskWaiting})
+			keyedTask{id: "y", steps: []string{"implementer", "tester:k"}, needs: []string{"p"}, state: record.TaskWaiting},
+			keyedTask{id: "z", steps: []string{"implementer", "reviewer"}, needs: []string{"x", "y"}, state: record.TaskWaiting})
 		assertSupportedPlan(t, pool, root.Key, root.Generation)
 		seedRecord(t, pool, func(tx pgx.Tx) error {
 			return engine.store.DeletePullRequest(t.Context(), tx, root.Repo, 42)
@@ -312,6 +308,7 @@ func TestATransitionToTheNextStepOfABusyAgentWaits(t *testing.T) {
 		assertWaits(t, tasks, "x", stepPlace(1), record.StepWaitNone)
 		assertWaits(t, tasks, "y", stepPlace(1), record.StepWaitNone)
 
+		taskMoves(t, pool, engine, root.Key, "y", TriggerImplementationReady, "")
 		taskMoves(t, pool, engine, root.Key, "x", TriggerImplementationReady, "")
 
 		starts := roleStartsOf(t, pool, root.Key, claim.RoleTester)
@@ -326,7 +323,7 @@ func TestATransitionToTheNextStepOfABusyAgentWaits(t *testing.T) {
 		taskMoves(t, pool, engine, root.Key, "y", TriggerTesterPassed, "")
 
 		tasks = tasksOf(t, pool, engine, root.Key)
-		assertTask(t, tasks, "y", record.TaskDone, stepPlace(1))
+		assertTask(t, tasks, "y", record.TaskDone, stepPlace(2))
 		assertWaits(t, tasks, "x", stepPlace(2), record.StepWaitNone)
 		assertStartOf(t, newestStart(t, pool, root.Key, claim.RoleTester), "x")
 	})
@@ -437,12 +434,9 @@ func TestAFreedAgentTakesTheStepThatWaitedLongest(t *testing.T) {
 	assertNothingStarted(t, pool, root.Key, "r", stepPlace(1))
 }
 
-// aWaitsWhileMWorks is the issue TestAStepThatWaitsIsNoRunningStep reads: task m does its step of
-// agent k, x, a tester's, has passed, and a, `implementer:k`, which needs x and comes before m in
-// task id order, waits for k. z, a reviewer's, needs a and m. x needs p, an implementation task
-// already done, whose head head-p the store records (seedTasks), so the plan is one Legion takes
-// (assertSupportedPlan). p worked on a branch of its own (seedTaskBranch), so m, the first task to
-// start, takes the issue's branch and stepRoot's #42 at head.
+// aWaitsWhileMWorks starts m at implementer:k and completes x's implementation and test.
+// A depends on x, so it becomes ready but must wait for k. Z is the plan's final task. M
+// uses the issue's branch and the pull request on it.
 func aWaitsWhileMWorks(t *testing.T) (*pgxpool.Pool, *Engine, record.Issue) {
 	t.Helper()
 	pool := migratedPool(t)
@@ -450,14 +444,16 @@ func aWaitsWhileMWorks(t *testing.T) (*pgxpool.Pool, *Engine, record.Issue) {
 	root := stepRoot(t, pool, phase.Admitted)
 	seedSlot(t, pool, record.Slot{Issue: root.Key, Index: 0})
 	seedKeyed(t, pool, root.Key, root.Generation,
-		keyedTask{id: "a", steps: []string{"implementer:k"}, needs: []string{"x"}, state: record.TaskWaiting},
-		keyedTask{id: "m", steps: []string{"implementer:k"}, state: record.TaskWaiting},
-		keyedTask{id: "p", steps: []string{"implementer:p"}, state: record.TaskDone, place: stepPlace(1)},
-		keyedTask{id: "x", steps: []string{"tester"}, needs: []string{"p"}, state: record.TaskWaiting},
-		keyedTask{id: "z", steps: []string{"reviewer"}, needs: []string{"a", "m"}, state: record.TaskWaiting})
+		keyedTask{id: "a", steps: []string{"implementer:k", "reviewer"}, needs: []string{"x"}, state: record.TaskWaiting},
+		keyedTask{id: "m", steps: []string{"implementer:k", "reviewer"}, state: record.TaskWaiting},
+		keyedTask{id: "p", steps: []string{"implementer:p", "reviewer"}, state: record.TaskDone, place: stepPlace(2)},
+		keyedTask{id: "x", steps: []string{"implementer", "tester"}, needs: []string{"p"}, state: record.TaskWaiting},
+		keyedTask{id: "z", steps: []string{"implementer", "reviewer"}, needs: []string{"a", "m"}, state: record.TaskWaiting})
 	assertSupportedPlan(t, pool, root.Key, root.Generation)
 	seedTaskBranch(t, pool, root.Key, "p", claim.TaskBranch(root.Key, "p"))
 	firstStep(t, pool, engine, root.Key)
+	seedTaskPRs(t, pool, root.Key, "x")
+	taskMoves(t, pool, engine, root.Key, "x", TriggerImplementationReady, "")
 	taskMoves(t, pool, engine, root.Key, "x", TriggerTesterPassed, "")
 
 	tasks := tasksOf(t, pool, engine, root.Key)
@@ -503,13 +499,12 @@ func bootOwners(t *testing.T, pool *pgxpool.Pool, engine *Engine) []suspendedOwn
 // claim of k (failedClaimOf) is m's lost worker: worker_lost holds nothing. m stays running on
 // its queued start, and a still waits without a start.
 // A completion of k that names no task, which the engine reads as the task of the step k runs, is
-// m's: m is done, and a is not. Its stored run names k's full claim, which the completion must
-// name too.
+// m's: m moves to its review and a starts its implementation. Its stored run names k's full claim.
 //
 // The fault it catches is a reader that gives a step that never started the work of its agent (its
 // control: the issue's read of its running steps without the filter of the wait, so a's step is
-// read as k's: the lost worker owes a's entry, whose step never started, and k's completion
-// makes a done and leaves m at work), and a boot that reads the owner of a step of one of several
+// read as k's and the lost worker owes a's entry, whose step never started), and a boot that reads
+// the owner of a step of one of several
 // tasks from the role's phases row (its control: suspendedPhaseOwners reading workers.of(step.Role),
 // under which the boot names the implementer's own claim, which works no step).
 func TestAStepThatWaitsIsNoRunningStep(t *testing.T) {
@@ -536,9 +531,11 @@ func TestAStepThatWaitsIsNoRunningStep(t *testing.T) {
 		starts := roleStartsOf(t, pool, root.Key, claim.RoleImplementer)
 		named := make([]string, 0, len(starts))
 		for _, start := range starts {
-			named = append(named, start.PlanTask)
+			if start.PlanTask == "a" || start.PlanTask == "m" {
+				named = append(named, start.PlanTask)
+			}
 		}
-		if len(starts) == 0 || slices.Contains(named, "a") || named[len(named)-1] != "m" {
+		if !slices.Equal(named, []string{"m"}) {
 			t.Fatalf("the implementer's starts after k's failure name %v, want m's and none of a's", named)
 		}
 	})
@@ -552,7 +549,7 @@ func TestAStepThatWaitsIsNoRunningStep(t *testing.T) {
 		mustTake(t, "k's completion", complete(t, pool, engine, "k-implemented", completed))
 
 		tasks := tasksOf(t, pool, engine, root.Key)
-		assertTask(t, tasks, "m", record.TaskDone, stepPlace(1))
+		assertTask(t, tasks, "m", record.TaskRunning, stepPlace(2))
 		assertTask(t, tasks, "a", record.TaskRunning, stepPlace(1))
 	})
 }

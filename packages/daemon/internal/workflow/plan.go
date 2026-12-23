@@ -199,8 +199,9 @@ func (e *Engine) takeFirstPlan(ctx context.Context, tx pgx.Tx, issue record.Issu
 // A fresh copy can reuse a legacy plan, but not a reader's preparation from the previous run.
 func (e *Engine) stopFreshUnpreparedReaders(ctx context.Context, tx pgx.Tx, issue record.Issue, earlier *record.StoredPlan) error {
 	var copied *record.StoredPlan
+	merging, _ := earlier.MergingTask()
 	for _, task := range earlier.Tasks {
-		refusal := plan.MissingPreparation(task.Task, earlier.Steps[task.Task], func(s record.PlanStep) plan.Step {
+		refusal := plan.MissingPreparation(task.Task, earlier.Steps[task.Task], task.Task == merging, len(task.Needs), func(s record.PlanStep) plan.Step {
 			return plan.Step{Role: s.Role, Key: s.AgentKey, Together: s.Together}
 		})
 		if refusal.Reason == "" {
