@@ -25,8 +25,8 @@ _BRACKET_FRAME = re.compile(r'\[(?:tool(?:[_ ]call)?|call) (?P<name>[\w.-]+)\]\s
 _SHELL_PART = r"(?:'[^']*'|\"(?:\\[^\n]|[^\"$`\\])*\"|\\[^\n]|[a-zA-Z0-9_./:@%+,=-]+)"
 _SHELL_WORD = re.compile(rf'{_SHELL_PART}+')
 _SHELL_FRAGMENT = re.compile(_SHELL_PART)
-_FLAG_ONLY = {'--approve', '--comment', '--create-if-none', '--draft', '--edit-last', '--multiple',
-              '--request-changes'}
+_FLAG_ONLY = {'--approve', '--clear-options', '--comment', '--create-if-none', '--draft', '--edit-last', '--multiple',
+              '--no-multiple', '--request-changes'}
 _NOT_A_SEND = {'--delete-last', '--dry-run', '--editor', '--help', '--web', '-e', '-h', '-w'}
 _HEREDOC = re.compile(r'''(?P<command>[^\n]+?)[ \t]*<<[ \t]*(?P<quote>['"])'''
                       r'(?P<delimiter>[A-Za-z_][A-Za-z0-9_-]*)(?P=quote)[ \t]*\n')
@@ -160,7 +160,7 @@ def _cli_message(command, recorded_files):
             continue
         if not equals:
             value = next(args, None)
-            if value is None:
+            if value is None or value.startswith('--'):
                 return None
         if flag in fields:
             if fields[flag] in observed:
