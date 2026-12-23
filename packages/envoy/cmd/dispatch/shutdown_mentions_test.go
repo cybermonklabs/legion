@@ -295,11 +295,14 @@ func waitForSent(t *testing.T, database *store.Store, process *dispatchProcess, 
 // internal/dispatch/api), so nothing here waits a claim lease out or needs a delivery sweep.
 // Each comment reaches its recipients within a claim lease and a sweep interval of the kill, the
 // outer bound this test holds the deployment to. Each resend repeats an idempotency key the
-// listener has seen, so it is answered as a duplicate and not handed over again: every recipient
-// is handed each comment exactly once. Both processes take one DISPATCH_SIGNING_KEY, as every
-// process of a deployment does: the killed process's registry row is still live when the next
-// starts, and a key the next minted in its own data dir would hold its start up to a live window,
-// until that row lapsed (processes.Register).
+// listener has seen, so it is answered as a duplicate and not handed over again: every recipient is
+// handed each comment exactly once, and the next process resends each held send once. The killed
+// process's own retry can come first: its call to the listener has a window (envoy.CallWindow), and
+// a kill that lands after the window finds the send made again under its key. So the test counts
+// the sends the listener took by the kill and wants one more of each. Both processes take one
+// DISPATCH_SIGNING_KEY, as every process of a deployment does: the killed process's registry row is
+// still live when the next starts, and a key the next minted in its own data dir would hold its
+// start up to a live window, until that row lapsed (processes.Register).
 //
 // The test runs in parallel from its start and holds one process slot: the killed process has
 // exited before the next one starts, and the next waits out the hold's six seconds rather than a
@@ -331,6 +334,7 @@ func TestSIGKILLWithMentionSendsInFlightHandsEachRecipientTheCommentOnce(t *test
 	}
 	<-killed.Exited
 	killedAt := time.Now()
+	atKill := listener.sendCounts()
 	listener.letAnswer()
 	next := startDispatchProcessWith(t, database.Pool.Config().ConnString(), options)
 	next.waitHealthy(t)
@@ -349,8 +353,9 @@ func TestSIGKILLWithMentionSendsInFlightHandsEachRecipientTheCommentOnce(t *test
 		t.Errorf("comments handed to each recipient = %v, want each of %v once", got, want)
 	}
 	for send, count := range listener.sendCounts() {
-		if send.comment == inFlight && count != 2 {
-			t.Errorf("the listener took %d sends of %v, want the killed process's and the one resend under its key", count, send)
+		if send.comment == inFlight && count-atKill[send] != 1 {
+			t.Errorf("the next process made %d sends of %v, want the one resend under its key (the listener took %d by the kill)",
+				count-atKill[send], send, atKill[send])
 		}
 	}
 }
