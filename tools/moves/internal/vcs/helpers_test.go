@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/legion/tools/moves/internal/gitx"
+	"github.com/sjawhar/legion/tools/moves/internal/testrepo"
 	"github.com/sjawhar/legion/tools/moves/internal/vcs"
 )
 
