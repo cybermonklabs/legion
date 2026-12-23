@@ -162,7 +162,6 @@ func repairAtBoot(ctx context.Context, deps Deps, projects []string) error {
 	deps.ParentStatusRule = rule
 	boot, err := runParentStatusRepairAtBoot(ctx, deps)
 	if boot != nil {
-		// A later fingerprint must not count this boot's comment display trees as another repair.
 		boot.detached.Wait()
 	}
 	return err
