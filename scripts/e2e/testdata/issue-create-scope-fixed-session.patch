@@ -1,11 +1,11 @@
 --- a/packages/envoy/internal/cipher/identity/kubernetes/pods.go
 +++ b/packages/envoy/internal/cipher/identity/kubernetes/pods.go
-@@ -196,7 +196,7 @@
+@@ -193,7 +193,7 @@
+ 	claims.LegionStatus = isLegionDaemon(entry)
  	if entry.IssueCreatePod != "" {
  		// The API server binds the signed pod name to its UID and account.
- 		podName, _ := boundPod["name"].(string)
--		claims.IssueCreate = podName == entry.IssueCreatePod
-+		claims.IssueCreate = podName == entry.IssueCreatePod && name == "receiver-controller"
+-		claims.IssueCreate = read.PodName == entry.IssueCreatePod
++		claims.IssueCreate = read.PodName == entry.IssueCreatePod && name == "receiver-controller"
  	}
  	if entry.Session == "" {
  		claims.Instance = uid
