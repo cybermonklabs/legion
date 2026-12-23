@@ -207,6 +207,7 @@ go_test(
     name = "loadtest_test",
     srcs = [
         "cloudsqlcpu_test.go",
+        "events_test.go",
         "fixture_json_test.go",
         "guard_test.go",
         "listener_census_test.go",
