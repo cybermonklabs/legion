@@ -466,7 +466,10 @@ func (r *famReplayRig) replay(c *famReplayCase) {
 	if c.SeedErr != "" {
 		return
 	}
-	ans, obs, _ := famReplaySend(r.t, r.stack, *c, r.stack.nextUserAgent("fam-replay-w-"+c.Template), r.inv)
+	ans, obs, lines := famReplaySend(r.t, r.stack, *c, r.stack.nextUserAgent("fam-replay-w-"+c.Template), r.inv)
+	for _, place := range famReplayWEchoPlaces(*c, ans, lines) {
+		r.t.Errorf("%s: W's repeat holds the lone CR its request sent at %s, outside the refusal's error", c.Name, place)
+	}
 	if rep := ans.header.Get(contracts.IdempotencyReplayedHeader); rep != "?1" {
 		r.t.Errorf("%s: W answered its own key's repeat %d with %s=%q, want ?1", c.Name, ans.status, contracts.IdempotencyReplayedHeader, rep)
 	}
@@ -474,6 +477,77 @@ func (r *famReplayRig) replay(c *famReplayCase) {
 		r.t.Errorf("%s: W's repeat modified the held request_keys row", c.Name)
 	}
 	c.WReplay = &obs
+}
+
+// famReplayWEchoPlaces scans W's repeat of a stored refusal whose lone CR no side token can name, a
+// role name's (T7, T10, T11 and T13, whose value must spell the role exactly), where the value is
+// sent: W's legacy refusal quotes the name it refuses in its error (api/artifacts.go:3030-3032 and
+// :3122, api/artifact_rename.go:154 at W 6cece6d2), so the scan leaves out that one member, and
+// every other place of W's answer and lines must hold no lone CR the request sent
+// (identifierLoneCRPlaces). It records the scan (identifierNoteLoneCRLayerScan), so the send is
+// covered in every run that seeds it, whether or not the run holds keyed/legacy-refusal-replay. A
+// repeat whose slot carries side tokens, or that sends no lone CR, is left to them.
+func famReplayWEchoPlaces(c famReplayCase, ans httpAnswer, lines []string) []string {
+	req := identifierBuiltRequest{Method: c.Method, Path: c.Path, Body: c.Body, Headers: famKeyedCloneHeaders(c.Headers)}
+	if len(famReplayRepeatTokens(c)) > 0 || !identifierRequestHoldsLoneCR(req) {
+		return nil
+	}
+	identifierNoteLoneCRLayerScan(req)
+	return identifierLoneCRPlaces(ans.body, ans.header, lines, []identifierStructuredException{{JSONPath: "$.error"}}, identifierSentBackslashRValues(req))
+}
+
+// TestFamReplayScansWsRepeatOfATokenlessLoneCRSeed holds W's repeat of a role-name seed to its scan
+// (famReplayWEchoPlaces): W's refusal quoting the name in its error passes and records the scan, so
+// the shared send path's check counts the send as scanned; the same answer scanned without leaving
+// out the error fails there, as does the lone CR in another member of the body or in a line; a seed
+// with side tokens is left to them and records nothing; and a token-less seed that no scan covered
+// still fails that check by its case's name.
+func TestFamReplayScansWsRepeatOfATokenlessLoneCRSeed(t *testing.T) {
+	seed := func(path string, tokens []identifierSideTokenPair) famReplayCase {
+		return famReplayCase{Name: "T13/r1-name-lone-cr", Method: http.MethodPatch, Path: path, Body: `{"name":"Plan\r.md"}`,
+			Headers: http.Header{"Content-Type": {"application/json"}}, SlotLoneCR: true, Tokens: tokens}
+	}
+	request := func(c famReplayCase) identifierBuiltRequest {
+		return identifierBuiltRequest{Method: c.Method, Path: c.Path, Body: c.Body, Headers: c.Headers}
+	}
+	refusal := `{"code":"ARTIFACT_ROLE_NAME","error":"\"Plan\\r.md\" gives the slug plan-md, the slug of the issue's plan document, which this document is not; give it another name"}`
+	answer := func(body string) httpAnswer {
+		return httpAnswer{status: http.StatusConflict, header: http.Header{"Content-Type": {"application/json"}}, body: []byte(body)}
+	}
+
+	scanned := seed("/api/v1/artifacts/fam-replay-w-echo-scanned", nil)
+	if places := famReplayWEchoPlaces(scanned, answer(refusal), []string{`msg="request" method=PATCH status=409`}); len(places) != 0 {
+		t.Fatalf("W's refusal quoting the name in its error must pass: %v", places)
+	}
+	if !identifierLoneCRLayerScanned(identifierRequestKey(request(scanned))) {
+		t.Fatal("the scan of W's repeat must be recorded for the shared send path's check")
+	}
+	if places := identifierLoneCRPlaces([]byte(refusal), nil, nil, nil, nil); !slices.ContainsFunc(places, func(p string) bool { return strings.HasPrefix(p, "body $.error ") }) {
+		t.Errorf("the refusal scanned without leaving out its error must fail there: %v", places)
+	}
+	echoed := strings.Replace(refusal, `{"code"`, `{"name":"Plan\r.md","code"`, 1)
+	if places := famReplayWEchoPlaces(scanned, answer(echoed), nil); !slices.ContainsFunc(places, func(p string) bool { return strings.HasPrefix(p, "body $.name ") }) {
+		t.Errorf("the lone CR in another member of W's answer must fail there: %v", places)
+	}
+	if places := famReplayWEchoPlaces(scanned, answer(refusal), []string{"msg=\"refused\" name=\"Plan\\r.md\""}); !slices.ContainsFunc(places, func(p string) bool { return strings.HasPrefix(p, "line") }) {
+		t.Errorf("the lone CR in one of W's lines must fail there: %v", places)
+	}
+	tokened := seed("/api/v1/artifacts/fam-replay-w-echo-tokens", famReplayTok("name", "Plan", ".md"))
+	if places := famReplayWEchoPlaces(tokened, answer(`{"name":"Plan\r.md"}`), nil); places != nil || identifierLoneCRLayerScanned(identifierRequestKey(request(tokened))) {
+		t.Errorf("a seed with side tokens must be left to them and record no scan: %v", places)
+	}
+
+	rig := &identifierSharedRig{}
+	rig.noteLoneCRSend("TestIdentifierRefusalsLive/keyed/legacy-refusal-replay/T13/r1-name-lone-cr/w-seed", "W", request(scanned))
+	unscanned := seed("/api/v1/artifacts/fam-replay-w-echo-unscanned", nil)
+	rig.noteLoneCRSend("TestIdentifierRefusalsLive/keyed/legacy-refusal-replay/T10/r1-name-lone-cr/w-seed", "W", request(unscanned))
+	counts, findings := rig.loneCRSendFindings()
+	if want := (identifierLoneCRSendCounts{Recorded: 2, LoneCRLayer: 1}); counts != want {
+		t.Errorf("counts %+v, want %+v", counts, want)
+	}
+	if len(findings) != 1 || !strings.HasSuffix(findings[0], "case TestIdentifierRefusalsLive/keyed/legacy-refusal-replay/T10/r1-name-lone-cr/w-seed") {
+		t.Errorf("the seed no scan covered must fail by its case's name, and only it: %q", findings)
+	}
 }
 
 func famReplayRecord(c famReplayCase) {
