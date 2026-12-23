@@ -9,7 +9,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 )
 
-// rulesClean is RuleFaults.clean of the close core's Lean model (Cores/Close/Faults/RuleFaults.lean):
+// rulesClean sets up
 // an issue merged as m1 into main of o/r, entered in generation 2 at second 1, whose read of
 // generation 2 at second 5 lists no check and holds no approval. Its close waits for nothing.
 func rulesClean(t *testing.T) CloseFacts {
@@ -29,11 +29,8 @@ func rulesAnswer(t *testing.T, answer CheckReadAnswer) json.RawMessage {
 	return encoded
 }
 
-// The ten cases of the close core's Cores/Close/RuleCases.lean, each over the Go judge: the facts
-// of each Lean case written as record.CloseFacts, and the answer the ruled judge
-// (Close.Rules.closeWaitOf) gives them. Each rule case changes the answer of today's judge but
-// CL-24's two, which hold that moving the replaced-assessment filter into the production term
-// changes nothing.
+// CloseWaitOf decides whether to wait when each close fact changes. The table also checks that
+// a replaced assessment does not affect the close decision.
 func TestTheCloseJudgeMeetsTheRuleCases(t *testing.T) {
 	t.Parallel()
 	block := dispatch.DocumentBlock{ID: "c1", Type: CheckBlockType, Text: "t"}

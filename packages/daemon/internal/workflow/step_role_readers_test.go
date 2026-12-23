@@ -21,15 +21,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// deploymentChecker is a role the deployment defines: no phase of Legion's is its, so a step of
-// it runs as the phase step, and the plan rows name it as the role of the issue's running step
-// (record.Issue.Running).
 const deploymentChecker claim.Role = "checker"
 
-// standAtStep writes issue standing at the phase step, or held from it (a failed claim's hold,
-// which keeps the phase it left), with the plan `implementer checker` of task a, placed at step 2
-// over that plan (seedAt), so the running role read with the issue is the checker. It answers the
-// issue as the store reads it.
 func standAtStep(t *testing.T, pool *pgxpool.Pool, issue record.Issue, held bool) record.Issue {
 	t.Helper()
 	issue.Phase, issue.Hold = phase.Step, nil
@@ -43,15 +36,12 @@ func standAtStep(t *testing.T, pool *pgxpool.Pool, issue record.Issue, held bool
 	return issue
 }
 
-// checkerRunning is the running steps of issue, standing at step or held from it, as the store
-// reads them from the plan rows standAtStep writes (record.RunningOf): the checker's step 2 of
-// task a.
 func checkerRunning(issue record.Issue) []record.RunningStep {
 	return record.RunningOf(record.PhaseCopy{Phase: issue.Phase, Hold: issue.Hold}, true,
 		[]pods.RunningRow{{Task: "a", Kind: record.PlaceStep, Position: 2, Role: string(deploymentChecker), At: 2}})
 }
 
-// An issue whose running step is of a role the deployment defines stands at step, which no role
+// An issue whose running step is of a role the issue's plan defines stands at step, which no role
 // of Legion's works, so each path that brings a worker back to its work reads the role of the
 // running step with the issue (OpenStepsOf, Issue.Running): the ready of a claim
 // (readyWorkerTask), the boot's resume by rule (booted, through suspendedPhaseOwners), the silence
@@ -101,7 +91,7 @@ func TestTheResumePathsGiveTheRunningDeploymentRoleItsWork(t *testing.T) {
 					Tree: key, Project: "LEGION", Title: "a root", Generation: 1, Status: "in_progress", Rank: "U"}, held)
 				seedTreeLifecycle(t, pool, key)
 				seedRuleSuspendedOwner(t, pool, project, key, deploymentChecker)
-				engine := withDeployment(testEngine(config.DesignGateRootIssues, nil))
+				engine := testEngine(config.DesignGateRootIssues, nil)
 
 				if _, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "daemon", "boot:LEGION:1", intake.DaemonBooted{Boot: 1}, engine, admissionStub{}); err != nil {
 					t.Fatalf("apply the boot: %v", err)
@@ -262,7 +252,7 @@ func TestTheWorkflowsOtherReadersNameTheRunningDeploymentRole(t *testing.T) {
 }
 
 // The architect's catch-up names the role that runs a member at step, beside its phase: step alone
-// does not say which role of the deployment works it. A member at a phase of Legion's names none.
+// does not say which role of the issue's plan works it. A member at a phase of Legion's names none.
 func TestTheCatchUpNamesTheRunningDeploymentRole(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

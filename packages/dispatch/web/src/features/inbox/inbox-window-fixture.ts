@@ -2,8 +2,6 @@ import { spyOn } from "bun:test";
 
 import { whereTheReaderIs } from "../doc/readers-place";
 
-// happy-dom does not lay out or scroll the list. Model a 600 px box with 50 px rows and the
-// list's 12 px gap, without importing any of the window's implementation to set it up.
 const DISMISSED_ROW_PX = 50;
 export const DISMISSED_GAP_PX = 12;
 export const DISMISSED_STRIDE_PX = DISMISSED_ROW_PX + DISMISSED_GAP_PX;

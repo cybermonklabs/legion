@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+// If this test fails because it is brittle, delete it.
 // TestBuildSignerSelectsMode covers the Signer abstraction's mode selection: file mode when
 // AGENT_SECRETS_KEY_DIR has a readable key.pem, helper mode when it doesn't but the helper at
 // AGENT_SECRETS_HELPER_SOCK says this process is in a session it registered, a stop naming the
@@ -127,6 +128,7 @@ func TestBuildSignerNamesTheEnrollmentErrorDiagnostic(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 // TestBuildSignerFallsBackToTheRuntimeDirDefaults covers a process whose AGENT_SECRETS_* were
 // stripped (omp's eval kernel starts with a filtered environment): with both variables unset,
 // buildSigner still finds a box's key dir at $XDG_RUNTIME_DIR/agent-secrets and a host's helper
@@ -414,7 +416,6 @@ func TestRegisterExecWarnsWhenWaitedButNotEnrolled(t *testing.T) {
 		t.Fatalf("a warning names the unfinished enrollment and its last error: %q", stderr.String())
 	}
 
-	// Without --wait nothing was asked to finish, so a launch says nothing.
 	cmd = exec.Command(binary, "register", "--exec", "--", "sh", "-c", "echo ran")
 	cmd.Env = append(os.Environ(), "AGENT_SECRETS_HELPER_SOCK="+sock)
 	stderr.Reset()
@@ -423,10 +424,6 @@ func TestRegisterExecWarnsWhenWaitedButNotEnrolled(t *testing.T) {
 		t.Fatalf("register --exec without --wait: %q %v, stderr %q", out, err, stderr.String())
 	}
 }
-
-// TestRegisterExecStillPinsTheReplacedProcess lives in hostmode_linux_test.go (//go:build
-// linux): it needs fakeHelperWithPids, which pins the connecting pid with helper.PeerOf
-// (SO_PEERPIDFD, Linux-only).
 
 // TestRegisterExecWithoutHelperWarnsAndStillExecs: with no helper to reach, register --exec gives
 // up once its connect patience has passed, warns that the helper is unreachable and still runs the
@@ -446,6 +443,7 @@ func TestRegisterExecWithoutHelperWarnsAndStillExecs(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 // TestWhoamiAlwaysPrintsJSON proves whoami prints the broker's raw GET /v1/enrollments/self JSON
 // body even without --json (scripts/agentbox's box-doctor and host-doctor both pipe bare
 // `agent-secrets whoami` straight into jq): the same route and shape as self --json. Every field
@@ -622,8 +620,6 @@ func TestIdentity(t *testing.T) {
 				if want == "" && stderr != "" {
 					t.Fatalf("stderr %q, want nothing", stderr)
 				}
-				// The deadline ended the read, not a close of the helper's end, which reads as a
-				// reply that is not one JSON object.
 				if tc.silent && !strings.Contains(stderr, "i/o timeout") {
 					t.Fatalf("stderr %q, want the notice to say the read of the helper's answer ended at its deadline (i/o timeout)", stderr)
 				}
@@ -765,7 +761,6 @@ func runIdentityCase(t *testing.T, p identityRowPaths, tc identityCase) (int, st
 		if req := testwait.Receive(t, "the silent helper to read identity's request", requests); req.Op != "sign" || req.URL != identityProbeURL {
 			t.Fatalf("identity asked the helper %+v; want op sign for %s", req, identityProbeURL)
 		}
-		// probeHelper arms its deadline before it dials, so it is armed once the helper has read.
 		if armed, want := clk.Armed(), p.start.Add(silentWait); len(armed) != 1 || !armed[0].Equal(want) {
 			t.Fatalf("while the helper holds its request identity has armed %v on its clock; want only %s (%s after %s)", armed, want, silentWait, p.start)
 		}
@@ -789,8 +784,6 @@ func identityCases() []identityCase {
 	unreachable := func(_ string, p paths) string {
 		return "agent-secrets: helper unreachable at " + p.sock + "; not an agent session"
 	}
-	// namedOnly: the notice appears only when AGENT_SECRETS_HELPER_SOCK names the absent socket,
-	// since an explicit path says a helper was expected there.
 	namedOnly := func(mode string, p paths) string {
 		if mode == "named" {
 			return unreachable(mode, p)

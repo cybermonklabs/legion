@@ -4,35 +4,48 @@ import (
 	"context"
 	"fmt"
 	"net/http"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// podWaitRigRole is the role the rig's deployment defines after its pod was built: no pod of the
-// rig holds a launcher, a Secret or a volume of it until a pod is built again.
+// podWaitRigRole is the role the plan of the rig's issue defines after its pod was built: no pod of
+// the rig holds a launcher, a Secret or a volume of it until a pod is built again.
 const podWaitRigRole = claim.Role("checker")
 
-// defineChecker gives the rig's configuration the role checker and restarts the daemon on it, as a
-// deployment that adds a role to its settings restarts: the restarted daemon's runtime runs the
-// role in every issue pod it builds from then on (sandbox.Options.DeploymentApps), and none it
-// built before. The checker launches with its own prompt file (prompt_file), as every role of the
-// deployment does (prompts.Composer.ComposeStep).
+// defineChecker gives issue, as an owner's register_plan does after its pod was built, version 1 of
+// a plan whose one task, `implementer checker`, stands at its implementer's step with the
+// implementer's run open, and whose role block defines checker, of the type testing; then it
+// restarts the daemon. The plan names the agent checker, so a pod built now has its slot and the
+// pod built before lacks it: a start of the checker is a start of a role its pod was built without.
 func (r *idleWakeRig) defineChecker(issue idleRigIssue) {
 	r.t.Helper()
-	prompt := filepath.Join(r.t.TempDir(), "checker.md")
-	if err := os.WriteFile(prompt, []byte("You are the checker of "+issue.key+". Check the work, then report pass or fail.\n"), 0o600); err != nil {
-		r.t.Fatal(err)
+	if err := store.Transact(context.Background(), r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		version := record.PlanVersion{Issue: issue.key, Generation: 1, Version: 1, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
+			GivenBy: r.roleToken(issue, claim.RoleArchitect), GivenAt: time.Now().UTC()}
+		task := record.PlanTask{Issue: issue.key, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Make the change, then check it.",
+			State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}}
+		steps := []record.PlanStep{
+			{Issue: issue.key, Generation: 1, Task: "a", Position: 1, Role: string(claim.RoleImplementer), Type: "implementation"},
+			{Issue: issue.key, Generation: 1, Task: "a", Position: 2, Role: string(podWaitRigRole), Type: "testing"},
+		}
+		if err := seedRunningPlan(ctx, tx, r.records, version, []record.PlanTask{task}, record.NameAgents(nil, nil, nil, steps), nil,
+			map[string]claim.Token{"a": r.roleToken(issue, claim.RoleImplementer)}); err != nil {
+			return err
+		}
+		return r.records.PutPlanRoles(ctx, tx, issue.key, 1, 1, []record.PlanRole{{Issue: issue.key, Generation: 1, PlanVersion: 1,
+			Role: string(podWaitRigRole), Type: "testing", Prompt: "You are the checker of " + issue.key + ". Check the work, then report pass or fail."}})
+	}); err != nil {
+		r.t.Fatalf("give %s the plan that names the checker: %v", issue.key, err)
 	}
-	r.cfg.Roles = append(r.cfg.Roles, config.Role{Name: podWaitRigRole, Type: "testing", PromptFile: prompt})
 	r.restart()
 	r.awaitListenerReady()
 }
@@ -224,7 +237,7 @@ func (r *idleWakeRig) quietExcept(token claim.Token) {
 	}
 }
 
-// A pod built before a role of the deployment is kept until the idle release of a pod no claim
+// A pod built before a role of the issue's plan is kept until the idle release of a pod no claim
 // holds (releaseUnownedPod) or the pod's update round ends it: the start of the role waits on its
 // row and makes no claim, so no launch replaces the pod with the issue's disk under it.
 //

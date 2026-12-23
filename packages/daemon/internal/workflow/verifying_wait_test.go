@@ -15,8 +15,7 @@ import (
 // attests m walks through real moves to its merge step (walkedMergeBesideTasks), and a person's merge
 // of m's own pull request takes the issue into verifying beside the other tasks. Then a's passed head
 // moves, so the join of its attester is stale, and a fact runs the settle (applyInTx, which writes only
-// the issue's record). The copy states the hold in LackingRules.lean (RejoinRecordsHold,
-// HeldRecorded), and Faults/HeldWithoutWait.lean refutes a hold that records no wait.
+// the issue's record).
 //
 //   - t, a passed tester of a: the guard holds its rejoin, and t records why: its step waits for the
 //     verifying (record.StepWaitVerifying), saved by the apply and loaded back as the core's wait.
@@ -91,8 +90,6 @@ func TestATaskTheVerifyingHoldsWaitsForItAndMovesWhenItEnds(t *testing.T) {
 	}
 }
 
-// settleFact applies a fact that writes only the issue's record, which runs the settle
-// (held_release_test.go).
 func settleFact(t *testing.T, rig *waitRig) {
 	t.Helper()
 	applyInTx(t, rig.pool, rig.engine, func(ctx context.Context, tx pgx.Tx) error {

@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -29,15 +30,10 @@ import (
 func TestEachStepRecordNamesTheVariantOfItsIssue(t *testing.T) {
 	t.Parallel()
 	walks := []struct {
-		name string
-		// from is the phase LEGION-208 stands at before the walk.
-		from phase.Phase
-		// walk drives LEGION-208 from there to where the walk ends, on pool.
-		walk func(t *testing.T, pool *pgxpool.Pool)
-		// writes is how many step record rows the walk queues: what this test reads.
+		name   string
+		from   phase.Phase
+		walk   func(t *testing.T, pool *pgxpool.Pool)
 		writes int
-		// marked is the member one row of the walk carries: the write the walk is here to read,
-		// which no other walk queues ("" for none).
 		marked string
 	}{
 		{name: "the planner's start and end, and the implementer's start", from: phase.Admitted, writes: 3, walk: func(t *testing.T, pool *pgxpool.Pool) {
@@ -55,11 +51,6 @@ func TestEachStepRecordNamesTheVariantOfItsIssue(t *testing.T) {
 				PlanRating: &record.PlanRating{Rating: 4, Reason: "The plan fit the work."}})
 			assertPhase(t, pool, phase.Merging)
 		}},
-		// The review's run is one the boot opens (OpenUncountedRuns, which bootBefore runs before
-		// each fact), so its start queues no row: the review started under the release before,
-		// which counted no start of it (startedUncounted). The reviewer's step started: that run
-		// holds the reviewer's entry and its task (entryOnOpenRun), so its completion after the
-		// approval is a late report of that step: a claim alone proves no start (the workflow core's ranUnreported).
 		{name: "the review's end, the acceptance's start, and the reviewer's late report", from: phase.Reviewing, writes: 3, marked: "report", walk: func(t *testing.T, pool *pgxpool.Pool) {
 			engine := returnEngine()
 			reviewer := seedPhaseWorker(t, pool, "LEGION-208", claim.RoleReviewer, "")
@@ -82,8 +73,6 @@ func TestEachStepRecordNamesTheVariantOfItsIssue(t *testing.T) {
 			}
 			t.Run(name, func(t *testing.T) {
 				pool := migratedPool(t)
-				// The root stands at from on the default plan, today's line, as the walk before
-				// it left it (seedAt).
 				seedAt(t, pool, stepRoot(t, pool, walk.from), walk.from)
 				if drawn {
 					drawnInto(t, pool, "LEGION-208", "planning", "b", "default")
@@ -148,7 +137,6 @@ func TestTheStartTheBootOpensNamesTheVariantOfItsIssue(t *testing.T) {
 	}
 }
 
-// stepRecordFields is the members of a step record's JSON, each as it is written.
 func stepRecordFields(t *testing.T, payload []byte) map[string]json.RawMessage {
 	t.Helper()
 	var fields map[string]json.RawMessage
@@ -158,8 +146,6 @@ func stepRecordFields(t *testing.T, payload []byte) map[string]json.RawMessage {
 	return fields
 }
 
-// assertNamesTheVariant holds fields, the members of the step record payload, to the variant b of
-// planning where drawn, and to neither key where the issue has no group.
 func assertNamesTheVariant(t *testing.T, payload []byte, fields map[string]json.RawMessage, drawn bool) {
 	t.Helper()
 	experiment, named := fields["experiment"]

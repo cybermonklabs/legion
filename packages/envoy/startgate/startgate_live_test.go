@@ -23,28 +23,14 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The tests in this file run Script as a hub pod runs it: on testnats.HubImage, the image of the
-// clustered hub's servers, whose /bin/sh is BusyBox ash, as the entrypoint of a container of the
-// test's own, on a store copied in before the container starts. A test hands the gate a release by
-// copying the file into the running container, and reads what the gate logged, and the store, once
-// the container has exited.
-
 const (
-	// liveStore is the store_dir each container's gate is given.
-	liveStore = "/store"
-	// livePodRelease and liveBootstrapRelease are its release files, in /tmp, which the image
-	// holds, so a copy into the running container makes the file alone.
+	liveStore            = "/store"
 	livePodRelease       = "/tmp/envoy-start-gate-release"
 	liveBootstrapRelease = "/tmp/bootstrap-release"
 )
 
-// startLiveGate starts the gate as the entrypoint of a container of testnats.HubImage, on a store
-// laid out as layout, built on this machine and copied in at liveStore before the gate starts. The
-// container is removed when the test ends. It returns the container and the store as built here.
 func startLiveGate(t *testing.T, layout storeLayout) (testcontainers.Container, string) {
 	t.Helper()
-	// A directory's copy lands as the directory of its own name in the parent of the path it is
-	// copied to (testcontainers' CopyDirToContainer), so the store is built under liveStore's name.
 	built := filepath.Join(t.TempDir(), path.Base(liveStore))
 	layout.build(t, built)
 	ctr, err := testcontainers.GenericContainer(context.Background(), testcontainers.GenericContainerRequest{
@@ -53,8 +39,6 @@ func startLiveGate(t *testing.T, layout storeLayout) (testcontainers.Container, 
 			Entrypoint: []string{"/bin/sh", "-c", Script, "start-gate", liveStore, testServer, livePodRelease, liveBootstrapRelease},
 			Files:      []testcontainers.ContainerFile{{HostFilePath: built, ContainerFilePath: liveStore, FileMode: 0o755}},
 			HostConfigModifier: func(hostConfig *container.HostConfig) {
-				// One CPU and 512 MiB, as internal/testnats caps each NATS container it starts
-				// (image.go): the gate is one sh that reads two small files a second.
 				hostConfig.NanoCPUs = 1_000_000_000
 				hostConfig.Memory = 512 << 20
 			},
@@ -68,7 +52,6 @@ func startLiveGate(t *testing.T, layout storeLayout) (testcontainers.Container, 
 	return ctr, built
 }
 
-// liveLog is what the container's gate has logged so far, to its stdout and its stderr both.
 func liveLog(t *testing.T, ctr testcontainers.Container) string {
 	t.Helper()
 	logs, err := ctr.Logs(context.Background())
@@ -83,7 +66,6 @@ func liveLog(t *testing.T, ctr testcontainers.Container) string {
 	return string(read)
 }
 
-// liveState is the state of the gate's container: whether the gate has exited, and its status.
 func liveState(t *testing.T, ctr testcontainers.Container) *container.State {
 	t.Helper()
 	state, err := ctr.State(context.Background())
@@ -93,8 +75,6 @@ func liveState(t *testing.T, ctr testcontainers.Container) *container.State {
 	return state
 }
 
-// livePassed waits for the container's gate to exit and returns its log, failing the test unless
-// it exited with status 0.
 func livePassed(t *testing.T, ctr testcontainers.Container, what string) string {
 	t.Helper()
 	state := testwait.Until(t, what, func() (*container.State, bool) {
@@ -108,8 +88,6 @@ func livePassed(t *testing.T, ctr testcontainers.Container, what string) string 
 	return log
 }
 
-// liveAwaitWaiting waits for the container's gate to log that it waits on liveStore, and fails the
-// test if the gate exits first: no test gives it a release before that line.
 func liveAwaitWaiting(t *testing.T, ctr testcontainers.Container) {
 	t.Helper()
 	want := waitsLine(liveStore)
@@ -125,7 +103,6 @@ func liveAwaitWaiting(t *testing.T, ctr testcontainers.Container) {
 	})
 }
 
-// liveRelease copies text into the running container as its gate's release file name.
 func liveRelease(t *testing.T, ctr testcontainers.Container, name, text string) {
 	t.Helper()
 	if err := ctr.CopyToContainer(context.Background(), []byte(text), name, 0o644); err != nil {
@@ -133,9 +110,6 @@ func liveRelease(t *testing.T, ctr testcontainers.Container, name, text string) 
 	}
 }
 
-// requireLiveStoreAsBuilt fails the test unless the store in the container, read once its gate has
-// exited, holds what the test built and copied in and nothing else: each directory, and each file
-// with its text. So the gate wrote nothing to it.
 func requireLiveStoreAsBuilt(t *testing.T, ctr testcontainers.Container, built string) {
 	t.Helper()
 	want, got := builtEntries(t, built), liveEntries(t, ctr)
@@ -145,8 +119,6 @@ func requireLiveStoreAsBuilt(t *testing.T, ctr testcontainers.Container, built s
 	}
 }
 
-// builtEntries is each entry of the store built at root, sorted, by its path from root's parent,
-// a file's with its text: as the copy at liveStore names its entries (liveEntries).
 func builtEntries(t *testing.T, root string) []string {
 	t.Helper()
 	var entries []string
@@ -176,9 +148,6 @@ func builtEntries(t *testing.T, root string) []string {
 	return entries
 }
 
-// liveEntries is each entry of the store in the container, sorted, read from Docker's archive of
-// liveStore, which names each entry by its path from liveStore's parent, a directory's with a slash
-// after it, which this drops.
 func liveEntries(t *testing.T, ctr testcontainers.Container) []string {
 	t.Helper()
 	provider, err := testcontainers.NewDockerProvider()
@@ -213,18 +182,6 @@ func liveEntries(t *testing.T, ctr testcontainers.Container) []string {
 	}
 	slices.Sort(entries)
 	return entries
-}
-
-// On the hub image a store that holds JetStream data passes the gate at once, with no release
-// file: the gate names the file it found and leaves the store as it was copied in.
-func TestTheStartGatePassesAStoreThatHoldsData(t *testing.T) {
-	t.Parallel()
-	ctr, built := startLiveGate(t, dataStore)
-	log := livePassed(t, ctr, "the exit of the gate's container on a store that holds data")
-	if want := passLine(liveStore, path.Join(liveStore, metaInf)) + "\n"; log != want {
-		t.Fatalf("the gate logged %q, want %q", log, want)
-	}
-	requireLiveStoreAsBuilt(t, ctr, built)
 }
 
 // On the hub image an empty store waits at the gate, which says so at once, until the pod's

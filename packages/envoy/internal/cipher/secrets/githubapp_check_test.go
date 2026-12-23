@@ -87,13 +87,9 @@ func TestAGitHubAppCheckOfAProfileBeforeApprovalReleasesNoToken(t *testing.T) {
 	value := githubAppValue(t, "123456", key)
 	lean := readScope("ada")
 	lean.Repositories = []string{"ada/lean"}
-	// leanWithIssues asks for issues too, which the stand-in's installation does not hold, so the
-	// cut leaves it out and the release names it.
 	leanWithIssues := readScope("ada")
 	leanWithIssues.Repositories = []string{"ada/lean"}
 	leanWithIssues.Permissions = map[string]string{"contents": "read", "issues": "write", "metadata": "read"}
-	// administration is a permission the stand-in's installation does not hold at all, so the cut
-	// keeps metadata alone, which every installation holds: an empty cut.
 	noneHeld := readScope("ada")
 	noneHeld.Permissions = map[string]string{"administration": "write", "metadata": "read"}
 	const (
@@ -125,30 +121,24 @@ func TestAGitHubAppCheckOfAProfileBeforeApprovalReleasesNoToken(t *testing.T) {
 			checkCalls:   []string{installations, tokenRequest, revoke},
 		},
 		{
-			name:  "a scope GitHub refuses",
-			scope: lean,
-			// The one token request is refused, so neither run holds a token and neither revokes
-			// one.
+			name:         "a scope GitHub refuses",
+			scope:        lean,
 			answer:       proxyrulestest.GitHubAnswer{Mode: proxyrulestest.GitHubTokensRefused},
 			class:        "narrowing",
 			releaseCalls: []string{installations, tokenRequest},
 			checkCalls:   []string{installations, tokenRequest},
 		},
 		{
-			name:  "a token GitHub mints wider than the scope",
-			scope: lean,
-			// The release revokes the token it will not hand over, and the check revokes the
-			// same token before it judges it, so the two make the same calls.
+			name:         "a token GitHub mints wider than the scope",
+			scope:        lean,
 			answer:       proxyrulestest.GitHubAnswer{Mode: proxyrulestest.GitHubTokensWider},
 			class:        "upstream",
 			releaseCalls: []string{installations, tokenRequest, revoke},
 			checkCalls:   []string{installations, tokenRequest, revoke},
 		},
 		{
-			name:  "a scope of every repository of an account the App is installed on",
-			scope: readScope("ada"),
-			// The check asks for the token as the release does, with the profile's permissions,
-			// and revokes it: GitHub's answer to that request can refuse the permissions.
+			name:         "a scope of every repository of an account the App is installed on",
+			scope:        readScope("ada"),
 			answer:       proxyrulestest.GitHubAnswer{Mode: proxyrulestest.GitHubTokensOrdinary},
 			releaseCalls: []string{installations, tokenRequest},
 			checkCalls:   []string{installations, tokenRequest, revoke},
@@ -162,7 +152,6 @@ func TestAGitHubAppCheckOfAProfileBeforeApprovalReleasesNoToken(t *testing.T) {
 			checkCalls:   []string{installations, tokenRequest, revoke},
 		},
 		{
-			// grace is an account the App is not installed on.
 			name:         "a scope of an account the App is not installed on",
 			scope:        readScope("grace"),
 			answer:       proxyrulestest.GitHubAnswer{Mode: proxyrulestest.GitHubTokensOrdinary},
@@ -193,8 +182,6 @@ func TestAGitHubAppCheckOfAProfileBeforeApprovalReleasesNoToken(t *testing.T) {
 				seen = len(requests)
 				return made
 			}
-			// wrapsAsWanted is whether err wraps the refusal the row names of the two, and not
-			// the other.
 			wrapsAsWanted := func(err error) bool {
 				for _, refusal := range []error{secrets.ErrMintNoInstallation, secrets.ErrMintEmptyCut} {
 					if errors.Is(err, refusal) != (tc.wraps == refusal) {
@@ -218,8 +205,6 @@ func TestAGitHubAppCheckOfAProfileBeforeApprovalReleasesNoToken(t *testing.T) {
 			if made := callsSince(); !reflect.DeepEqual(made, tc.releaseCalls) {
 				t.Fatalf("the release made the calls %v, want %v", made, tc.releaseCalls)
 			}
-			// The token the release handed over, which the check mints again below: a read made
-			// with it is what says whether the check left it live.
 			var token string
 			if releaseErr == nil {
 				var handed mintedGitHubApp
@@ -243,8 +228,6 @@ func TestAGitHubAppCheckOfAProfileBeforeApprovalReleasesNoToken(t *testing.T) {
 			if made := callsSince(); !reflect.DeepEqual(made, tc.checkCalls) {
 				t.Fatalf("the check made the calls %v, want %v", made, tc.checkCalls)
 			}
-			// A check that asked for no token minted none to read with, and the token the
-			// release handed over is the release's own.
 			if token == "" || !slices.Contains(tc.checkCalls, tokenRequest) {
 				return
 			}

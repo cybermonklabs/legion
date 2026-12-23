@@ -18,6 +18,7 @@ import (
 // claim (its suspension) are both read: every operator route renders a claim through
 // operatorView. A task that gives the id more than once has each of them withheld.
 func TestTheOperatorClaimViewWithholdsTheLookID(t *testing.T) {
+	t.Parallel()
 	for _, sent := range []bool{false, true} {
 		name := "before the send"
 		if sent {
@@ -87,9 +88,6 @@ func TestTheOperatorClaimViewWithholdsTheLookID(t *testing.T) {
 		}
 	})
 
-	// A look's task whose delivery holds no look id, or another look's — one the release before
-	// wrote after a rollback (withheldTask) — still gives the look's id on its look-id line
-	// (intake.LookIDLine), and that id is withheld by the line's form.
 	for _, tc := range []struct{ name, lookID string }{
 		{name: "a look's task whose delivery holds no look id"},
 		{name: "a look's task whose delivery holds another look's id", lookID: "ANOTHERLOOKIDOFLOOKONEABCD"},

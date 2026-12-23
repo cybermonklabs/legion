@@ -45,9 +45,6 @@ func TestAnUploadsRebuildRefusesWhereARoomMayBeOpen(t *testing.T) {
 		return err
 	}
 
-	// The test service runs no room sync, so it is no member. With no member at all, a live
-	// process of this build outnumbers the members, and one of another build is refused for the
-	// deploy.
 	gone := registerProcess(t, service.store, service.buildCommit)
 	refused("a live process that is no member", upload(func() {}), roomUnanswered, uploadAfterAnswer)
 	gone()
@@ -55,17 +52,13 @@ func TestAnUploadsRebuildRefusesWhereARoomMayBeOpen(t *testing.T) {
 	refused("a live process of another build", upload(func() {}), roomOtherBuild, uploadAfterDeploy)
 	gone()
 
-	// A member this process cannot hear, since it is no member itself.
 	leave := silentMember(t, service)
 	refused("a member this process cannot hear", upload(func() {}), roomUnanswered, uploadAfterAnswer)
 	leave()
 
-	// A rebuild that starts after the write's read: one that starts before it refuses the read
-	// itself (refuseIfRebuilding).
 	refused("another rebuild of the document", upload(func() { service.rebuilding.Store(artifactID, struct{}{}) }), roomRebuilding, readThenUpload)
 	service.rebuilding.Delete(artifactID)
 
-	// The room is loading, not resident: its load is held at the start of its hook.
 	var let func()
 	var loaded <-chan error
 	refused("a room loading here after the cold read", upload(func() {
@@ -117,20 +110,17 @@ func TestAnUploadsRebuildIsRefusedByARoomLoadingInAnotherProcess(t *testing.T) {
 // members and waits for every answer, and one that does not come is a room that may be open. The
 // service runs room sync, so it is a member that hears answers, and the refusal comes only after
 // the wait (askMembers' timer), where a process that cannot hear refuses at once.
+// If this test fails because it is brittle, delete it.
 func TestAnUploadsRebuildIsRefusedByAMemberSilentPastTheWait(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour
-	// Production's wait, which the silent member costs.
 	service.roomQueries.wait = roomQueryWait
 	seedServiceText(t, service, artifactID, "Text.\n")
 	runRoomSync(t, newRoomSync(service))
 	history := historyCountOf(t, service, artifactID)
 	silentMember(t, service)
 
-	// The wait is timed from the write's read of the document: its flush of other processes' rooms
-	// as it joins the document (flushOtherRooms) waits for the silent member as well, before the
-	// read and before the rebuild asks anything.
 	var started time.Time
 	_, err := attemptRebuild(service, artifactID, capRebuildUpload, func() { started = time.Now() })
 	if waited := time.Since(started); waited < roomQueryWait {
@@ -158,11 +148,6 @@ func TestAnUploadsRebuildCountsAProcessOnTwoListenerConnectionsOnce(t *testing.T
 	rebuildRefused(t, service, artifactID, "a live process hidden by a stale listener connection", err, roomUnanswered, uploadAfterAnswer, history)
 }
 
-// attemptRebuild calls rebuildUpload for a write of kind on artifactID's document inside a joined
-// write of service, after a cold read of it, and runs meanwhile between that read and the
-// rebuild. An edit's write carries a record of the text it inserted, as its batch leaves one
-// (recordInsertedText), and an upload's carries none; kept is the record the write carries once
-// the rebuild has returned.
 func attemptRebuild(service *Service, artifactID string, kind capRebuildKind, meanwhile func()) (kept *lossCheck, err error) {
 	err = joinedWrite(service, func(ctx context.Context) error {
 		op, err := service.openLiveOperation(ctx, artifactID)
@@ -186,8 +171,6 @@ func attemptRebuild(service *Service, artifactID string, kind capRebuildKind, me
 	return kept, err
 }
 
-// rebuildRefused fails the test named name unless err is the decode cap's refusal naming cause and
-// next, and artifactID's stored history is still history.
 func rebuildRefused(t *testing.T, service *Service, artifactID, name string, err error, cause, next string, history historyCount) {
 	t.Helper()
 	if !errors.Is(err, ErrDocumentTooLarge) || !strings.Contains(err.Error(), cause) || !strings.Contains(err.Error(), next) {
@@ -198,10 +181,6 @@ func rebuildRefused(t *testing.T, service *Service, artifactID, name string, err
 	}
 }
 
-// holdRoomLoad starts a load of artifactID's room on service and returns once the load is held at
-// the start of its hook: ygo holds the room in its table and hands out no document of it, so the
-// room is loading (roomHeld) and not resident. let lets the load go, and loaded is what the load
-// returns.
 func holdRoomLoad(t *testing.T, service *Service, artifactID string) (let func(), loaded <-chan error) {
 	t.Helper()
 	load := service.srv.OnLoadDocument
@@ -276,18 +255,11 @@ func TestARebuiltRoomRefusesTheHistoryItReplaced(t *testing.T) {
 	}
 }
 
-// silentMember connects to service's database as a room-sync member that answers no query: a
-// process whose listener connection stands but which does not answer (roomQueries.askMembers).
-// The returned func closes it; a test that fails first has it closed when it ends.
 func silentMember(t *testing.T, service *Service) func() {
 	t.Helper()
 	return listenerConnection(t, service, uuid.NewString())
 }
 
-// listenerConnection connects to service's database under the name of process id's listener
-// connection (ListenerApplicationPrefix), which is all membership reads. The returned func closes
-// it and returns once pg_stat_activity no longer lists it: pgx's Close does not wait for the
-// server's backend to exit. A test that fails first has it closed when it ends.
 func listenerConnection(t *testing.T, service *Service, id string) func() {
 	t.Helper()
 	conn, err := service.store.Pool.Dedicated(context.Background(), ListenerApplicationPrefix+id)
@@ -312,14 +284,11 @@ func listenerConnection(t *testing.T, service *Service, id string) func() {
 	}
 }
 
-// historyCount is a document's stored history as a test compares it: how many updates it holds,
-// and the version it stands at.
 type historyCount struct {
 	rows int
 	head int64
 }
 
-// historyCountOf is artifactID's stored history now.
 func historyCountOf(t *testing.T, service *Service, artifactID string) historyCount {
 	t.Helper()
 	var history historyCount
@@ -331,7 +300,6 @@ func historyCountOf(t *testing.T, service *Service, artifactID string) historyCo
 	return history
 }
 
-// savedVersionsOf is artifactID's saved versions, each number's markdown.
 func savedVersionsOf(t *testing.T, service *Service, artifactID string) map[int]string {
 	t.Helper()
 	rows, err := service.store.Pool.Query(context.Background(), `select number, coalesce(markdown, '') from artifact_versions where artifact_id = $1`, artifactID)
@@ -354,7 +322,6 @@ func savedVersionsOf(t *testing.T, service *Service, artifactID string) map[int]
 	return saved
 }
 
-// holdsMark reports whether tree's text carries a mark of kind whose id is id.
 func holdsMark(tree *pmdoc.Node, kind MarkKind, id string) bool {
 	found := false
 	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {

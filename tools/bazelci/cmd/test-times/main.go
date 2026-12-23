@@ -64,7 +64,6 @@ func run(args []string, stdout, stderr io.Writer) int {
 	return 2
 }
 
-// defaultRoot is the checkout `bazel run` was started in, or the working directory.
 func defaultRoot() string {
 	if root := os.Getenv("BUILD_WORKSPACE_DIRECTORY"); root != "" {
 		return root
@@ -73,8 +72,6 @@ func defaultRoot() string {
 	return root
 }
 
-// fromWorkingDirectory resolves a path the user gave against the directory `bazel run` was started
-// in, or the working directory.
 func fromWorkingDirectory(path string) string {
 	if path == "" || filepath.IsAbs(path) {
 		return path
@@ -87,7 +84,6 @@ func fromWorkingDirectory(path string) string {
 
 var runID = regexp.MustCompile(`^[1-9][0-9]*$`)
 
-// runIDs is a flag of run ids, separated by commas or spaces, and repeatable.
 type runIDs []string
 
 func (r *runIDs) String() string { return strings.Join(*r, ",") }

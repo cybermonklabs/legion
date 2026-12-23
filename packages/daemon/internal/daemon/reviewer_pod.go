@@ -1,6 +1,6 @@
 package daemon
 
-// A review role the deployment or an issue's plan defines needs a pod whose role-init prepares its
+// A review role an issue's plan defines needs a pod whose role-init prepares its
 // recorded review commits and tells it LEGION_REVIEW_GIT for it, as every role-init does for the
 // built-in reviewer (sandbox.Contracts.ReviewRolesGap): a pod made below that capability prepares
 // them for the built-in reviewer alone. Such a pod is replaced through its normal update round,
@@ -27,8 +27,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
-// reviewRolePods holds the tasks and held messages of a review role the deployment or the issue's
-// plan defines whose issue's live pod lacks the role-init that prepares its recorded review
+// reviewRolePods holds the tasks and held messages of a review role the issue's plan defines
+// whose issue's live pod lacks the role-init that prepares its recorded review
 // commits. For each issue it records the pod its review roles await and, for each delivery held
 // there, the claim it is held for and when that hold began: a claim's machine names its pending
 // task by its one source (supervise.PendingTaskHold), and the outbox names each row by its own id
@@ -79,8 +79,8 @@ func newReviewRolePods(rt runtime.Runtime, now func() time.Time, log *slog.Logge
 	return p
 }
 
-// waits holds new tasks and held messages for a review role the deployment or c's issue's plan
-// defines whose live pod's role-init prepares no recorded review commits
+// waits holds new tasks and held messages for a review role c's issue's plan defines
+// whose live pod's role-init prepares no recorded review commits
 // (supervise.Deps.DeliveryWaits, outbox.deliverHeld). reviews is the caller's answer to whether
 // c's role is a review role on its issue (supervise's sendPending takes it from the claim's
 // machine, deliverHeld from the outbox's one read of the attempt, by the claim's role), so this
@@ -127,7 +127,7 @@ func (p *reviewRolePods) hold(issue, pod string, key reviewHoldKey, reason runti
 	if !first {
 		return
 	}
-	p.log.Info("supervise: the issue pod is replaced before a review role the deployment or the issue's plan defines starts, because its role-init prepares no recorded review commits for that role",
+	p.log.Info("supervise: the issue pod is replaced before a review role the issue's plan defines starts, because its role-init prepares no recorded review commits for that role",
 		"issue", issue, "pod", pod, "reason", reason.Text)
 }
 

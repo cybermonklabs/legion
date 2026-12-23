@@ -103,8 +103,6 @@ func TestEachTaskStartsWhenItsNeedsAreDone(t *testing.T) {
 	}
 }
 
-// stopTasks stops each of tasks of the plan of key at generation for its owner, as the store
-// writes a stop (record.Store.StopTask).
 func stopTasks(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, tasks ...string) {
 	t.Helper()
 	seedRecord(t, pool, func(tx pgx.Tx) error {
@@ -118,16 +116,12 @@ func stopTasks(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, 
 	})
 }
 
-// laterVersion is register_plan's fact for key at its generation: version of the document the
-// plan seedTasks writes ("plan-artifact"), holding tasks, given by the architect of LEGION-208.
 func laterVersion(t *testing.T, key string, generation uint64, version int, tasks ...plan.Task) intake.PlanGiven {
 	t.Helper()
 	return intake.PlanGiven{Issue: key, Generation: generation, GivenBy: claim.Token(treeRoleToken(t, "LEGION-208", claim.RoleArchitect)),
 		Plan: plan.Plan{ArtifactID: "plan-artifact", Version: version, Tasks: tasks}}
 }
 
-// block is the plan_task block of task id as a version gives it: "Do <id>." with text added, the
-// steps of one implementer of key id, and needs.
 func block(id, text string, needs ...string) plan.Task {
 	return plan.Task{ID: id, Text: "Do " + id + "." + text, Needs: needs, Steps: []plan.Step{{Role: "implementer", Key: id}}}
 }
@@ -268,14 +262,9 @@ func TestARestartedTaskDisclosesCarriedDefectsAfterItsNeedsAreDone(t *testing.T)
 					fixing := func(text string) plan.Task {
 						return keyed(t, fixingID, text, []string{"implementer:" + fixingID, "tester:" + fixingID}, "need")
 					}
-					// Every task's own tester attests its implementation, so each is done at its tester's pass.
 					need := keyed(t, "need", "", []string{"implementer:need", "tester:need"})
 					sibling := keyed(t, "sibling", "", []string{"implementer:sibling", "tester:sibling"}, "need")
-					// close, needing the fixing task and the sibling and never started, is the
-					// version's one task that no task needs, as intake requires (record.HoldPlanSinks);
-					// its own tester attests it, since the version adds it.
 					closing := keyed(t, "close", "", []string{"implementer:close", "tester:ct"}, fixingID, "sibling")
-					// The internal fact exercises needs without changing register_plan's public gate.
 					given := laterVersion(t, root.Key, root.Generation, 2, fixing(" Fix the retry."), need, sibling, closing)
 					mustTake(t, "version 2", apply("version-2", given))
 					fixText := given.Plan.Tasks[0].Text
@@ -295,8 +284,6 @@ func TestARestartedTaskDisclosesCarriedDefectsAfterItsNeedsAreDone(t *testing.T)
 					tasks := identity(fixingID, "close", "need", "sibling")
 					assertTask(t, tasks, fixingID, record.TaskWaiting, record.TaskPlace{})
 					assertTask(t, tasks, "need", record.TaskRunning, stepPlace(1))
-					// The need is another task that starts in the same fact, after the restart carried the defect.
-					// Only the restarted task's own start takes that defect; the need's start names none of it.
 					needStarts := startsOfTask(t, pool, root.Key, claim.RoleImplementer, "need")
 					if len(needStarts) != 1 {
 						t.Fatalf("the need's implementer starts = %+v, want one", needStarts)
@@ -369,8 +356,6 @@ func TestARestartedTaskDisclosesCarriedDefectsAfterItsNeedsAreDone(t *testing.T)
 							t.Fatalf("multi-task plan with an unbound child holds start %+v, want no child hold", issue.ChildrenWait)
 						}
 					}
-					// Each task's open run binds the pull request of its own branch. A
-					// task cannot finish implementation before that request exists.
 					taskPull := func(id string) record.PullRequest {
 						t.Helper()
 						read := func() *record.PullRequest {
@@ -639,7 +624,7 @@ func TestTheGatesOpeningWritesItsRowsInOneOrderForEveryPlan(t *testing.T) {
 }
 
 // The gate's opening starts the role of a ready task's first step whatever role it names, a role
-// the deployment defines among them: of the plan `critic implementer`, whose critic's step runs as
+// the plan defines among them: of the plan `critic implementer`, whose critic's step runs as
 // step, the gate's opening moves task a to its step 1 and the issue into step, and starts the
 // critic there once, for task a. The role is read on the task's walk at its first step
 // (startReady, Walk.endingRole), the step's own role.
@@ -647,13 +632,11 @@ func TestTheGatesOpeningWritesItsRowsInOneOrderForEveryPlan(t *testing.T) {
 // The fault it catches is a gate's opening that starts no worker where the phase of the first step
 // names no role (its control: startReady reading the role today's line gives the phase alone,
 // recordtest.LineRole(steps[0]), which is none at step, so no critic starts).
-func TestTheGatesOpeningStartsADeploymentRoleThatIsATasksFirstStep(t *testing.T) {
+func TestTheGatesOpeningStartsAPlanRoleThatIsATasksFirstStep(t *testing.T) {
 	t.Parallel()
 	const critic = claim.Role("critic")
 	pool := migratedPool(t)
 	engine := returnEngine()
-	// The deployment defines the critic, so its step is no step of a role the deployment lost.
-	engine.cfg.Deployment = checkerAndCriticDeployment()
 	root := stepRoot(t, pool, phase.Admitted)
 	seedSlot(t, pool, record.Slot{Issue: root.Key, Index: 0})
 	seedStepsPlan(t, pool, root.Key, root.Generation, string(critic), "implementer")
@@ -672,8 +655,6 @@ func TestTheGatesOpeningStartsADeploymentRoleThatIsATasksFirstStep(t *testing.T)
 	}
 }
 
-// startClaims is the claim each start of role in key's outbox stands for (startClaim: a start of
-// a role's own claim names none), oldest first.
 func startClaims(t *testing.T, pool *pgxpool.Pool, key string, role claim.Role) []claim.Token {
 	t.Helper()
 	var claims []claim.Token
@@ -727,17 +708,17 @@ func TestAReadyStartReadsThePlanTwice(t *testing.T) {
 	}
 }
 
-// A task of several whose first step names a role the deployment no longer defines stops where it
-// stands when its needs are done, as a move into such a step stops a task: task x's review passes,
-// which leaves x done and b, `checker`, ready, so b stops naming step 1 and the checker, the
-// checker is never started, and the owner is told once; a runs on, so the issue stands in
-// implementing with no hold. The engine's deployment is lostChecker's: Legion's own roles alone,
-// so it defines each role of the plan but the checker. A step is lost by its role alone
-// (lostRole), so the names of the plan's agents lose no step.
+// A task of several whose first step names a role whose model the deployment no longer lists stops
+// where it stands when its needs are done, as a move into such a step stops a task: task x's
+// review passes, which leaves x done and b, `checker`, ready, so b stops naming step 1 and the
+// checker, the checker is never started, and the owner is told once; a runs on, so the issue
+// stands in implementing with no hold. The plan defines the checker on m-b (loseCheckersModel),
+// and the engine's deployment lists m-a alone (lostChecker). A step is lost by the model of its
+// role alone (lostWork), so the names of the plan's agents lose no step.
 //
-// The fault it catches is the start of a role nobody defines (its control: startReady without the
-// check of the lost role, which starts b's checker).
-func TestALostRoleAtTheFirstStepOfATaskOfSeveralStopsIt(t *testing.T) {
+// The fault it catches is the start of a role on a model nobody lists (its control: startReady
+// without the check of the lost step, which starts b's checker).
+func TestALostModelAtTheFirstStepOfATaskOfSeveralStopsIt(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	engine := lostChecker()
@@ -747,18 +728,19 @@ func TestALostRoleAtTheFirstStepOfATaskOfSeveralStopsIt(t *testing.T) {
 		planTask{id: "b", steps: []string{"checker"}, agents: []claim.Agent{"checker"}, needs: []string{"x"}, state: record.TaskWaiting},
 		planTask{id: "c", steps: []string{"tester:c"}, agents: []claim.Agent{"test-c"}, needs: []string{"a", "b"}, state: record.TaskWaiting},
 		planTask{id: "x", steps: []string{"reviewer:x"}, agents: []claim.Agent{"rev-x"}, state: record.TaskRunning, place: stepPlace(1)})
+	loseCheckersModel(t, pool, root.Key)
 
 	taskMoves(t, pool, engine, root.Key, "x", TriggerReviewApproved, "")
 
 	tasks := tasksOf(t, pool, engine, root.Key)
 	assertTask(t, tasks, "x", record.TaskDone, stepPlace(1))
 	assertTask(t, tasks, "a", record.TaskRunning, stepPlace(1))
-	const why = "step 1 names the role checker, which the deployment no longer defines"
+	why := lostCheckerWhy(1)
 	if b := tasks["b"]; b.State != record.TaskStopped || b.StoppedReason != why {
 		t.Fatalf("task b = %s stopped for %q, want stopped for %q", b.State, b.StoppedReason, why)
 	}
 	if starts := roleStartsOf(t, pool, root.Key, "checker"); len(starts) != 0 {
-		t.Fatalf("the checker's starts of %s = %+v, want none: the deployment no longer defines it", root.Key, starts)
+		t.Fatalf("the checker's starts of %s = %+v, want none: the deployment no longer lists its model", root.Key, starts)
 	}
 	if stopped := noticesOf(t, pool, root.Key, "task-stopped"); len(stopped) != 1 || stopped[0].Role != "checker" || stopped[0].Reason != "task b of LEGION-208 was stopped: "+why {
 		t.Fatalf("the task-stopped notices of %s = %+v, want exactly one, the checker's, with the reason", root.Key, stopped)

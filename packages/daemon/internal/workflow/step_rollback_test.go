@@ -30,8 +30,6 @@ func TestAStepTheEarlierReleaseStartedEndsInARecordOfItsOwn(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name string
-		// open is whether the tester's first run, which this release counted, was still running
-		// at the rollback.
 		open bool
 	}{
 		{name: "its place's run had ended at the rollback"},
@@ -45,27 +43,15 @@ func TestAStepTheEarlierReleaseStartedEndsInARecordOfItsOwn(t *testing.T) {
 				move(t, pool, stepEngine(nil), "LEGION-208", TriggerTesterFailed, record.TaskPlace{}, record.PhaseRow{})
 			}
 			before := len(stepWrites(t, pool, "LEGION-208"))
-			// The rollback's moment is the database's clock when the way back runs.
 			rollBackFrom := databaseNow(t, pool)
 			rollBackStepRecords(t, pool)
 			rollBackTo := databaseNow(t, pool)
-			// The earlier release runs the tester again, from its own transitions: the tester's
-			// second entry, raised at secondRun, and for the run still open at the rollback, its
-			// fail and the implementer's round that brought the work back to testing first. It
-			// writes the issue's phase itself, and moves the task to the tester's step on the plan
-			// rows in its own columns, which the way back leaves it: this release's move
-			// (record.Store.MoveTask) names plan_tasks.hold_origin_unknown, which the way back drops.
 			secondRun := stepClock.Add(time.Hour)
 			execSQL(t, pool, `update issues set phase = 'testing' where key = 'LEGION-208'`)
 			execSQL(t, pool, `update plan_tasks set running_kind = 'step', position = 3, state = 'running'
 				where issue = 'LEGION-208' and generation = 1 and task = 'default'`)
 			execSQL(t, pool, `update phases set entry = entry + 1, entry_raised_at = $1 where issue = 'LEGION-208' and role = 'tester'`, secondRun)
 			rollForwardStepRecords(t, pool)
-			// The run open at the rollback is the one the earlier release ended first: the
-			// implementer's, which the tester's fail had started, where the tester's run had
-			// ended, and the tester's own where it was still open. The roll forward ends it. The
-			// implementer's run the tester's fail started is the second of its place: the first is
-			// the run the seed at implementing opened (seedAt), which the move into testing ended.
 			counted := StepID("LEGION-208", 1, placeOf("step", 3), 1)
 			abandoned, abandonedStep, abandonedRole := counted, 3, claim.RoleTester
 			if !tc.open {
@@ -81,10 +67,6 @@ func TestAStepTheEarlierReleaseStartedEndsInARecordOfItsOwn(t *testing.T) {
 				t.Fatalf("the roll forward's end = %+v, want the record %s, its %s and its start at %s, stopped at the rollback, between %s and %s",
 					ended[0], abandoned, abandonedRole, stepClock, rollBackFrom, rollBackTo)
 			}
-			// The fail the earlier release took counts the pass every release's move back counts
-			// (recordPass). This release's code reads the table the roll forward writes, so it counts
-			// that pass here, after the roll forward, as a fact of the newer image after its boot;
-			// the roll forward judged the tester's run by the entry the earlier release raised.
 			if tc.open {
 				engine := stepEngine(nil)
 				applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
@@ -103,7 +85,6 @@ func TestAStepTheEarlierReleaseStartedEndsInARecordOfItsOwn(t *testing.T) {
 			before = len(stepWrites(t, pool, "LEGION-208"))
 			move(t, pool, stepEngine(nil), "LEGION-208", TriggerTesterPassed, record.TaskPlace{}, record.PhaseRow{})
 			after := stepWrites(t, pool, "LEGION-208")[before:]
-			// The run this release counted has its end; nothing after the roll forward names it.
 			for _, w := range after {
 				if w.ID == counted {
 					t.Fatalf("a write after the roll forward names the run this release counted (%s): %+v", counted, w)
@@ -146,8 +127,6 @@ func TestAMembersMergeRunsOnThroughARootReadmittedAcrossARollback(t *testing.T) 
 	}
 	merge := writes[1].ID
 	rollBackStepRecords(t, pool)
-	// The earlier release re-admits the root (admit's readmit): a new generation, its linger
-	// cleared, and no promotion yet.
 	execSQL(t, pool, `update issues set generation = generation + 1, linger_until = null, phase = 'admitted', status = 'todo' where key = $1`, root.Key)
 	rollForwardStepRecords(t, pool)
 	if after := stepWrites(t, pool, "LEGION-209")[len(writes):]; len(after) != 0 {
@@ -173,9 +152,6 @@ func TestALateReviewersReportLandsOnItsCountedRecordAcrossARollback(t *testing.T
 	pool := migratedPool(t)
 	seedReview(t, pool, "green")
 	engine := testEngine(config.DesignGateRootIssues, nil)
-	// The start this release counted is in the store before the daemon boots: the reviewer's run
-	// the seed at reviewing opened (seedAt), as the entry into reviewing opens it, so the boot finds
-	// the run open and opens nothing.
 	apply := applyFacts(t, pool, engine)
 	apply("review", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: "approved", CommitID: headOne, Author: testReviewApp,
 		Body: "the review", Submitted: reviewerSubmitted(headOne)})
@@ -183,10 +159,6 @@ func TestALateReviewersReportLandsOnItsCountedRecordAcrossARollback(t *testing.T
 		t.Fatalf("LEGION-208 stands at %s after the approval, want accepting", got)
 	}
 	rollBackStepRecords(t, pool)
-	// The earlier release signs the issue off: accepting moves to the retro, whose start raises
-	// the implementer's entry. It writes the issue's phase itself, and moves the task to its retro
-	// on the plan rows in its own columns, which the way back leaves it: this release's move
-	// (record.Store.MoveTask) names plan_tasks.hold_origin_unknown, which the way back drops.
 	execSQL(t, pool, `update issues set phase = 'retro' where key = 'LEGION-208'`)
 	execSQL(t, pool, `update plan_tasks set running_kind = 'retro', position = 0, state = 'running'
 		where issue = 'LEGION-208' and generation = 1 and task = 'default'`)
@@ -204,7 +176,6 @@ func TestALateReviewersReportLandsOnItsCountedRecordAcrossARollback(t *testing.T
 	}
 }
 
-// execSQL runs one statement on pool, with args.
 func execSQL(t *testing.T, pool *pgxpool.Pool, sql string, args ...any) {
 	t.Helper()
 	if _, err := pool.Exec(t.Context(), sql, args...); err != nil {
@@ -212,7 +183,6 @@ func execSQL(t *testing.T, pool *pgxpool.Pool, sql string, args ...any) {
 	}
 }
 
-// databaseNow is the database's clock, which the way back stamps the rollback's moment with.
 func databaseNow(t *testing.T, pool *pgxpool.Pool) time.Time {
 	t.Helper()
 	var now time.Time
@@ -222,36 +192,16 @@ func databaseNow(t *testing.T, pool *pgxpool.Pool) time.Time {
 	return now
 }
 
-// stepRunsMigration is the version of the migration that keeps one row of step_starts for each run
-// of a step (20261207052831_step_runs.up.sql), which stands above the step records' roll forward.
 const stepRunsMigration = 20261207052831
 
-// legacyReviewerRunsMigration is the version of the migration that writes the ended run of a
-// reviewer's step that no start recorded (20261210084214_legacy_reviewer_runs.up.sql), on the run
-// rows the step runs make, which stands above the step runs.
 const legacyReviewerRunsMigration = 20261210084214
 
-// signOffTimeMigration is the version of the migration that keeps the moment of each sign-off on
-// step_sign_offs (20261217084900_step_sign_off_time.up.sql), a table the step runs make, which
-// stands above the step runs.
 const signOffTimeMigration = 20261217084900
 
-// noRoundCountMigration is the version of the migration that drops the round counts of phases and
-// plan_tasks (20261217084908_no_round_count.up.sql), columns the step runs copy, which stands above
-// the sign-off moment.
 const noRoundCountMigration = 20261217084908
 
-// generationBoundsMigration is the version of the migration that bounds the generation of a run
-// and of a plan (20261215102522_plan_run_generation_bounds.up.sql). It replaces the check the step
-// runs write on step_starts.generation, so a rollback runs its way back before theirs, and the roll
-// forward applies it again after them.
 const generationBoundsMigration = 20261215102522
 
-// rollBackStepRecords runs the way back the roll forward's migration carries in its header
-// (migrations.WayBack), as an operator runs it with the daemon stopped. The round counts', the
-// sign-off moment's, the generation bounds', the legacy reviewer runs' and the step runs' ways
-// back run first, newest first, folding step_starts to its latest run of each place in the shape
-// the earlier release reads (docs/rollbacks/20261207052831_step_runs.md).
 func rollBackStepRecords(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 	for _, version := range []int{noRoundCountMigration, signOffTimeMigration, generationBoundsMigration, legacyReviewerRunsMigration, stepRunsMigration, migrations.StepRecordsRollForward} {
@@ -263,10 +213,6 @@ func rollBackStepRecords(t *testing.T, pool *pgxpool.Pool) {
 	}
 }
 
-// rollForwardStepRecords is the newer image's boot over the store the earlier release left: its
-// Migrate, which applies the six migrations the ways back re-armed, the roll forward, the step
-// runs, the legacy reviewer runs, the generation bounds, the sign-off moment and the round counts'
-// drop, in that order, and those alone, and the boot that follows it (rebooted).
 func rollForwardStepRecords(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 	st, err := testpg.OpenStore(t.Context(), pool.Config().ConnString())
