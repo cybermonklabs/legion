@@ -193,6 +193,8 @@ var HelperSites = map[string][]string{
 	"internal/dispatch/api/issue_parent.go":                          {"lockDeploymentIssueDependencies", "lockProjectIssueDependencies"},
 	"internal/dispatch/api/message_delivery.go":                      {"lockDeliveredMessage", "lockWithdrawnMessages"},
 	"internal/dispatch/api/own_dismiss.go":                           {"ownAgentReplyLockRoot", "queueOwnAgentReplyRootLock"},
+	"internal/dispatch/api/relay_comment_intent.go":                  {"lockCommentAttemptTx"},
+	"internal/dispatch/api/relay_message_intent.go":                  {"lockMessageAttemptTx"},
 	"internal/dispatch/api/reply_blocks.go":                          {"queueReplyParentMessageLock"},
 	"internal/dispatch/api/spec_terms.go":                            {"lockSpecTerms"},
 	"internal/dispatch/api/state.go":                                 {"lockPersonMarks"},
@@ -264,7 +266,6 @@ var Exemptions = map[string]map[string][]exemption{
 	"internal/dispatch/api/comment_delivery.go": {
 		"answerCommentDelivery": {{"from comment_deliveries where comment_id = $1 and target = $2 and attempt = $3 for update", rowLockReadsItsAnswer}},
 		"claimCommentDeliveryAttempt": {
-			{"from comment_deliveries where comment_id = $1 and target = $2 and attempt = $3 for update", rowLockReadsItsAnswer},
 			{"where comment_id = $1 and target = $2 and state = 'pending' order by attempt limit 1 for update", rowLockReadsItsAnswer},
 			{"select delivery from comment_mentions where comment_id = $1 and target = $2 for update", rowLockReadsItsAnswer}}},
 	"internal/dispatch/api/going.go": {
@@ -275,9 +276,9 @@ var Exemptions = map[string]map[string][]exemption{
 	"internal/dispatch/api/inbox_read.go": {
 		"markInboxReadAgentReplies": {{"with locked as materialized ( select user_agent_reply_read.reply_id from user_agent_reply_read,", lockInsideALargerStatement}}},
 	"internal/dispatch/api/message_delivery.go": {
+		"acceptDeliveryAs":      {{"from message_deliveries where message_id = $1 and attempt = $2 for update", rowLockReadsItsAnswer}},
 		"answerMessageDelivery": {{"from message_deliveries where message_id = $1 and attempt = $2 for update", rowLockReadsItsAnswer}},
 		"recordPendingMessageDelivery": {
-			{"where message_id = $1 and attempt = $2 and state = 'pending' for update", rowLockReadsItsAnswer},
 			{"where message_id = $1 and state = 'pending' order by attempt limit 1 for update", rowLockReadsItsAnswer},
 			{"select target from messages where id = $1 for no key update", rowLockReadsItsAnswer},
 			{"select target, body, edited_at, deleted_at is not null from messages where id = $1 for no key update", rowLockReadsItsAnswer}}},
@@ -287,6 +288,10 @@ var Exemptions = map[string]map[string][]exemption{
 	"internal/dispatch/api/related_terms.go": {
 		"refreshSearchTermStats": {{"from search_term_totals where project_key = $1 for update", rowLockReadsItsAnswer}},
 		"searchTermTotalsMode":   {{"from search_term_totals where project_key = $1 for update", rowLockReadsItsAnswer}}},
+	"internal/dispatch/api/relay_comment_intent.go": {
+		"inspectAndClaim": {{"from comment_deliveries d where d.comment_id = $1 and d.target = $2 and d.attempt = $3 for update", rowLockReadsItsAnswer}}},
+	"internal/dispatch/api/relay_message_intent.go": {
+		"inspectAndClaim": {{"from message_deliveries d where d.message_id = $1 and d.attempt = $2 for update", rowLockReadsItsAnswer}}},
 	"internal/dispatch/api/search_opened_hits.go": {
 		"storeSearchOpenedHit": {{"from search_records where id = $1::uuid for key share", rowLockReadsItsAnswer}}},
 	"internal/dispatch/api/state.go": {

@@ -56,7 +56,7 @@ func TestScaledPoolSizesUseTheBudgetAndKeepEveryMinimum(t *testing.T) {
 	}
 
 	minPlusOne := PoolSizes{
-		Shared: 3, Rooms: 1, RoomAppends: 1, Leases: 4, Outbox: 1, Compaction: 1, TextTrees: 1, Horizon: 1,
+		Shared: 3, Rooms: 1, RoomAppends: 1, Leases: 4, Outbox: 1, Relay: 1, Compaction: 1, TextTrees: 1, Horizon: 1,
 		GitHubGraphQLBulk: 1, GitHubGraphQLTargeted: 1,
 	}
 	if sizes, err := ScaledPoolSizes(MinBudget() + 1); err != nil || sizes != minPlusOne {
@@ -123,6 +123,10 @@ func TestOpenWithPoolBudgetSizesEveryPoolToItsBudget(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if err := pool.OpenRelay(); err != nil {
+		t.Fatal(err)
+	}
+	relay := pool.relay.Load()
 	compaction, err := pool.Compaction()
 	if err != nil {
 		t.Fatal(err)
@@ -152,6 +156,7 @@ func TestOpenWithPoolBudgetSizesEveryPoolToItsBudget(t *testing.T) {
 		"room appends":            {appends.Config().MaxConns, want.RoomAppends},
 		"leases":                  {callers.pool.pool.Config().MaxConns, want.Leases},
 		"outbox":                  {outbox.Config().MaxConns, want.Outbox},
+		"relay":                   {relay.Config().MaxConns, want.Relay},
 		"compaction":              {compaction.Config().MaxConns, want.Compaction},
 		"text trees":              {textTrees.Config().MaxConns, want.TextTrees},
 		"horizon":                 {horizon.Config().MaxConns, want.Horizon},

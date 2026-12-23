@@ -19,7 +19,7 @@ import (
 
 // TestTheMetricsCarryEveryPoolThatConnectionsPerProcessCounts is the pool-metrics inventory: with
 // every pool of the store opened and a process registered, scraping /metrics carries the three
-// connection gauges for exactly the thirteen pools (twelve of store.Pool.Stats plus registry),
+// connection gauges for exactly the fourteen pools (thirteen of store.Pool.Stats plus registry),
 // reports a held connection of the shared pool in dispatch_db_pool_in_use_conns{pool="requests"},
 // and sums every pool's max_conns but listen's, plus store.ListenerConnections,
 // store.HNSWFreezeConnections and store.HealthRetirementConnections, to
@@ -61,6 +61,9 @@ func TestTheMetricsCarryEveryPoolThatConnectionsPerProcessCounts(t *testing.T) {
 	t.Cleanup(func() { _ = listener.Close(context.Background()) })
 	if _, err := database.Pool.Leases(); err != nil {
 		t.Fatalf("open leases pool: %v", err)
+	}
+	if err := database.Pool.OpenRelay(); err != nil {
+		t.Fatalf("open relay pool: %v", err)
 	}
 	if _, err := database.Pool.Outbox(); err != nil {
 		t.Fatalf("open outbox pool: %v", err)
@@ -137,6 +140,7 @@ func TestTheMetricsCarryEveryPoolThatConnectionsPerProcessCounts(t *testing.T) {
 		"listen",
 		"outbox",
 		"registry",
+		"relay",
 		"requests",
 		"room-appends",
 		"rooms",

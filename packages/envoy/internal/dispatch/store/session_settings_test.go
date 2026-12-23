@@ -174,6 +174,10 @@ func eachSessionDispatchOpens(t *testing.T, ctx context.Context, s *Store, read 
 		t.Fatalf("open the events outbox pool: %v", err)
 	}
 	read("the events outbox pool", outbox.QueryRow)
+	if err := s.Pool.OpenRelay(); err != nil {
+		t.Fatalf("open the delivery relay pool: %v", err)
+	}
+	read("the delivery relay pool", s.Pool.relay.Load().QueryRow)
 	trees, err := s.Pool.TextTrees()
 	if err != nil {
 		t.Fatalf("open the display tree fill pool: %v", err)

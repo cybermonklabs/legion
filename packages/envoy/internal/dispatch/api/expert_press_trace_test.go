@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestExpertPressStatementCounts(t *testing.T) {
@@ -90,6 +91,10 @@ func TestExpertPressStatementCounts(t *testing.T) {
 	// same viewer, so it adds no statement here, where no project is private and that viewer sees
 	// every row; where one is, it reads whether the caller sees the ask or the issue too
 	// (seenAskStatement, seenIssueStatement).
+	// The Send commits its attempt and its delivery intent and sends nothing itself: after its
+	// commit it reads its attempt once the outbox's relay has settled it (the rig's
+	// afterDeliveryCommit), then the receipt that settle appended (awaitRelayOutcome, relayReceipts),
+	// and the listener's send and its settle are the relay's, on no request (dispatch://INFRA-7343).
 	// The change of the block's answer rewrites the answer's part, a block the ask's index held, so
 	// its batch ends with the mark of the replies naming that part (refs.ItemIndexing.Queue, one
 	// statement in the batch's last round trip); the first answer only adds the part, which no
@@ -105,7 +110,7 @@ func TestExpertPressStatementCounts(t *testing.T) {
 		expertPressKeptComments:      9,
 		"cookie-post-answer":         36 + 4*timeoutBookkeepingStatements,
 		"cookie-post-comment":        35 + 4*timeoutBookkeepingStatements,
-		expertPressSendName:          37 + 2*timeoutBookkeepingStatements,
+		expertPressSendName:          26 + 2*timeoutBookkeepingStatements,
 		expertPressBlockAnswer:       50 + 6*timeoutBookkeepingStatements,
 		expertPressBlockAnswerChange: 56 + 6*timeoutBookkeepingStatements,
 		expertPressAskReply:          37 + 4*timeoutBookkeepingStatements,
@@ -132,7 +137,7 @@ func TestExpertPressStatementCounts(t *testing.T) {
 		expertPressKeptComments:      9,
 		"cookie-post-answer":         12,
 		"cookie-post-comment":        11,
-		expertPressSendName:          22,
+		expertPressSendName:          12,
 		expertPressBlockAnswer:       17,
 		expertPressBlockAnswerChange: 21,
 		expertPressAskReply:          12,
@@ -468,15 +473,37 @@ func newExpertPressRig(t *testing.T, database *store.Store, sessionsJSON string)
 	}
 	// The settle delay is past every -timeout this package runs under (xidFixtureSettlesNothing),
 	// so no settlement runs on its own timer during a test and the quiet wait counts none armed;
-	// a test settles a document when it needs it settled (settle).
+	// a test settles a document when it needs it settled (settle). The relay runs beside the
+	// server: the baseline's answers carry each press's side question as the relay sent it.
 	var deps Deps
-	rig.handler, _, deps = newTestServer(t, testServerOptions{
+	var served *server
+	rig.handler, _, deps, served = newRegisteredTestServer(t, testServerOptions{
 		store:    database,
 		tracer:   tracer,
 		identity: identity.CookieIdentity{SigningKey: testSigningKey, Sessions: sessions},
 		envoyURL: listener.URL,
 		settle:   xidFixtureSettlesNothing,
+		relay:    true,
 	})
+	// A Send commits its delivery intent and sends nothing itself; its request then reads its
+	// attempt until the outbox's relay beside the server has settled it (awaitRelayOutcome): once
+	// where the relay settled first, twice where it settled while the request waited. The rig holds
+	// each such request between its commit and its wait until the relay has settled the attempt,
+	// read on a context no trace counts, so the request reads it once, settled, on every run.
+	served.afterDeliveryCommit = func(_ context.Context, write deliveryWrite) {
+		if write.PostKind != model.IntentPostMessage {
+			return
+		}
+		testwait.Until(t, "the relay to settle the send's attempt", func() (string, bool) {
+			var state string
+			if err := database.Pool.QueryRow(t.Context(), `
+				select state from message_deliveries where message_id = $1 order by attempt desc limit 1
+			`, write.PostID).Scan(&state); err != nil {
+				t.Fatalf("read the send's attempt: %v", err)
+			}
+			return state, state != model.DeliveryStatePending
+		})
+	}
 	var ok bool
 	if rig.documents, ok = deps.Docs.(*docs.Service); !ok {
 		t.Fatalf("the test server's document service is a %T, want *docs.Service", deps.Docs)

@@ -6,7 +6,7 @@ import (
 )
 
 // TestStatsNamesEveryPoolOfTheStore holds Pool.Stats to reporting only opened pools and, once
-// every separate pool has been opened, naming all twelve pools of the store in one fixed order,
+// every separate pool has been opened, naming all thirteen pools of the store in one fixed order,
 // each with its own configured MaxConns.
 func TestStatsNamesEveryPoolOfTheStore(t *testing.T) {
 	t.Parallel()
@@ -32,6 +32,9 @@ func TestStatsNamesEveryPoolOfTheStore(t *testing.T) {
 	}
 	if _, err := database.Pool.Outbox(); err != nil {
 		t.Fatalf("open outbox pool: %v", err)
+	}
+	if err := database.Pool.OpenRelay(); err != nil {
+		t.Fatalf("open relay pool: %v", err)
 	}
 	if _, err := database.Pool.Leases(); err != nil {
 		t.Fatalf("open leases pool: %v", err)
@@ -68,6 +71,7 @@ func TestStatsNamesEveryPoolOfTheStore(t *testing.T) {
 		{"listen", listenerPoolSize},
 		{"leases", LeasePoolSize},
 		{"outbox", outboxPoolSize},
+		{"relay", relayPoolSize},
 		{"compaction", compactionPoolSize},
 		{"horizon", horizonPoolSize},
 		{"text-trees", textTreePoolSize},

@@ -20,8 +20,9 @@ import (
 // store.WriteBatch.QueueLockWait, and the owner lock's own, lockIssueOwners through
 // store.LockOwnersAndRead): the write ahead holds it through its whole transaction
 // (storetest.RequireLockWaitsPastTheRolesDefault). A shared wait waits behind an exclusive hold.
-// The row locks take the rows of one message of a conversation and the caller's Inbox rows of its
-// thread, which the test writes first.
+// The row locks take the rows of one message of a conversation, the caller's Inbox rows of its
+// thread, an attempt of that message and an attempt of a mention on a conversation's file, which
+// the test writes first.
 //
 //nolint:paralleltest // it runs every statement under the 200 ms role default storetest.RequireLockWaitsPastTheRolesDefault sets, a wall-clock bound parallel tests' load could push past.
 func TestTheRequestWritersLocksWaitPastTheRolesDefault(t *testing.T) {
@@ -39,6 +40,28 @@ func TestTheRequestWritersLocksWaitPastTheRolesDefault(t *testing.T) {
 	`, login, message); err != nil {
 		t.Fatalf("write the caller's dismissal of the message's thread: %v", err)
 	}
+	if _, err := database.Pool.Exec(ctx, `
+		insert into message_deliveries (message_id, attempt, delivery, session_id, state) values ($1::uuid, 1, 'steer', 'ses_lock_waits', 'queued')
+	`, message); err != nil {
+		t.Fatalf("write an attempt of the message: %v", err)
+	}
+	var comment string
+	if err := database.Pool.QueryRow(ctx, `
+		with artifact as (
+			insert into artifacts (session_id, slug, name, kind, created_by)
+			values ('ses_lock_waits', 'held-png', 'held.png', 'image', '{"kind":"user","id":"alice"}')
+			returning id
+		), comment as (
+			insert into comments (artifact_id, author, body)
+			select id, '{"kind":"user","id":"alice"}', 'Held.' from artifact
+			returning id
+		)
+		insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state)
+		select id, 'role:reviewer', 1, 'aside', 'ses_lock_waits', 'failed' from comment
+		returning comment_id::text
+	`).Scan(&comment); err != nil {
+		t.Fatalf("write an attempt of a mention: %v", err)
+	}
 	marks := func(mode personMarksLock) func(context.Context, pgx.Tx) error {
 		return func(ctx context.Context, tx pgx.Tx) error { return lockPersonMarks(ctx, tx, login, mode) }
 	}
@@ -48,6 +71,10 @@ func TestTheRequestWritersLocksWaitPastTheRolesDefault(t *testing.T) {
 	delivered := func(ctx context.Context, tx pgx.Tx) error { return lockDeliveredMessage(ctx, tx, message) }
 	withdrawn := func(ctx context.Context, tx pgx.Tx) error { return lockWithdrawnMessages(ctx, tx, []string{message}) }
 	replyParent := func(ctx context.Context, tx pgx.Tx) error { return lockReplyParentMessage(ctx, tx, message) }
+	messageAttempt := func(ctx context.Context, tx pgx.Tx) error { return lockMessageAttemptTx(ctx, tx, message, 1) }
+	commentAttempt := func(ctx context.Context, tx pgx.Tx) error {
+		return lockCommentAttemptTx(ctx, tx, comment, "role:reviewer", 1)
+	}
 	agentRoots := func(ctx context.Context, tx pgx.Tx) error { return lockInboxAgentRoots(ctx, tx, []string{message}) }
 	agentThreads := func(ctx context.Context, tx pgx.Tx) error {
 		return lockInboxAgentThreads(ctx, tx, login, []string{message})
@@ -69,6 +96,8 @@ func TestTheRequestWritersLocksWaitPastTheRolesDefault(t *testing.T) {
 		{Name: "a delivered message's row (lockDeliveredMessage)", Hold: delivered, Wait: delivered},
 		{Name: "a stop's withdrawn messages (lockWithdrawnMessages)", Hold: withdrawn, Wait: withdrawn},
 		{Name: "a reply's parent message (lockReplyParentMessage)", Hold: replyParent, Wait: replyParent},
+		{Name: "a message attempt's row (lockMessageAttemptTx)", Hold: messageAttempt, Wait: messageAttempt},
+		{Name: "a mention attempt's row (lockCommentAttemptTx)", Hold: commentAttempt, Wait: commentAttempt},
 		{Name: "the root of the Agent thread a person's own reply marks read (queueOwnAgentReplyRootLock)", Hold: agentRoot, Wait: agentRoot},
 		{Name: "the Agent threads' roots (lockInboxAgentRoots)", Hold: agentRoots, Wait: agentRoots},
 		{Name: "the caller's Agent thread dismissals (lockInboxAgentThreads)", Hold: agentThreads, Wait: agentThreads},
