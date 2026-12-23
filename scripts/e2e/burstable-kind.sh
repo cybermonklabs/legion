@@ -1,24 +1,4 @@
 #!/usr/bin/env bash
-# The Burstable issue pod live proof on a throwaway kind cluster: an issue pod given a memory
-# request below its limit (`runtime.kubernetes.resources.issue`, here `issue: {memory: 32Gi,
-# memory_request: 8Gi}`) is one the API server admits, schedules and records as `Burstable`, its
-# one `roles` container carrying that reservation, and a file with no `resources` block keeps
-# its issue pod `Guaranteed`. The pods are built by Legion's own code: the daemon's loader reads
-# each legion.yaml, its sandboxOptions translates the reservation, and the Agent Sandbox runtime
-# launches the issue's root through Agent Sandbox v1.0.3's controller under gVisor
-# (internal/daemon/burstable_live_test.go). `legion config check` is run on each file and
-# on two broken variants. Each check prints `== <name>`, what it observed and `ok <name> (<s>s)`;
-# the first that fails ends the run non-zero, naming it.
-#
-# Run it from a checkout on an amd64 (x86_64) Linux host — the gVisor release and the static test
-# binary it builds are amd64 only — as
-#   LEGION_E2E_IMAGE=<worker image@sha256> bash scripts/e2e/burstable-kind.sh
-# with docker, go, kubectl, curl, zstd, a tar that supports --zstd, and kind (LEGION_E2E_KIND names
-# the binary when it is not on PATH) installed. The cluster is lib/kind-sandbox.sh's, the run's
-# own, and every kubectl call names its kubeconfig and context, so the caller's kubeconfig is never
-# read. The cluster is deleted on any exit;
-# BURSTABLE_EVIDENCE_DIR (default a fresh /tmp directory, kept and printed) keeps the transcript,
-# the two legion.yaml files and each pod's manifest as the API server holds it.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
@@ -43,9 +23,6 @@ note() { echo "   $*"; }
 pass() { echo "ok $check ($((SECONDS - check_started))s)"; }
 fail() { echo "FAIL $check: $*" >&2; exit 1; }
 
-# cleanup tears the run down and prints its last line through lib/run-verdict.sh: PASS only for a
-# run that reached run_end, the script's last statement. A run a signal ended reads FAIL, and the
-# teardown keeps the cluster's evidence for it as it does for a failure.
 cleanup() {
   local status=$?
   docker rm -f "$cluster-driver" >/dev/null 2>&1 || true
@@ -85,11 +62,6 @@ kind_sandbox_load_image "$image"
 pass
 
 begin launch
-# The driver runs in a container on the kind network, beside the node, and binds the worker
-# stream on that container's own address: the pods reach the kind network's containers, while a
-# host firewall can drop what they send the host at the network's gateway. So the driver is a
-# static test binary, and it reads the cluster through kind's internal kubeconfig, whose server is
-# the node's address on that network.
 CGO_ENABLED=0 go -C "$root/packages/daemon" test -c -tags e2e -o "$work/burstable.test" ./internal/daemon
 kind_sandbox_internal_kubeconfig "$work/kubeconfig-internal"
 result=$work/result

@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"log"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -67,7 +66,7 @@ func planVersionDocs(cfg runConfig, sf seedFile) []docVersions {
 
 // runPlanDocs prints the documents a step's in-window edits and uploads write the most versions
 // to, without a stack: the choice cluster.sh's browser typing needs before the step starts.
-func runPlanDocs(args []string) error {
+func runPlanDocs(args []string, out io.Writer) error {
 	fs := flag.NewFlagSet("plan-docs", flag.ExitOnError)
 	seedPath := fs.String("seed", "", "seed.json path (default $LOADTEST_ROOT/seed.json)")
 	events := fs.Float64("events", -1, "the step's events per second (required)")
@@ -131,12 +130,12 @@ func runPlanDocs(args []string) error {
 		docs = docs[:*top]
 	}
 	if *asJSON {
-		enc := json.NewEncoder(os.Stdout)
+		enc := json.NewEncoder(out)
 		enc.SetIndent("", "  ")
 		return enc.Encode(docs)
 	}
 	for _, d := range docs {
-		fmt.Println(d.Artifact)
+		fmt.Fprintln(out, d.Artifact)
 	}
 	return nil
 }

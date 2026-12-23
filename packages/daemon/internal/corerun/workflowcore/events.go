@@ -79,6 +79,27 @@ func heldApply(result corerun.Result[composed.WorkflowEffect], what string) erro
 	return fmt.Errorf("%s: %w: %s", what, corerun.ErrSubjectHeld, result.Held)
 }
 
+func (e Events) ShareReturn(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, failed record.Attestation, report record.PhaseRow, text string) error {
+	l, ok := lineOf(linesOf(stored), failed.Task)
+	if !ok {
+		return nil
+	}
+	task, err := e.core.task(ctx, tx, issue, l)
+	if err != nil {
+		return err
+	}
+	open, err := e.core.openRuns(ctx, tx, issue)
+	if err != nil {
+		return err
+	}
+	target, shared := workflow.SharedReturnTarget(workflow.State{Generation: int64(issue.Generation), OpenRuns: open}, task, failed.SourceHead)
+	if !shared {
+		return nil
+	}
+	target.Reviewed = failed.Attester
+	return e.core.queueSharedReturn(ctx, tx, issue, target, report, text)
+}
+
 // storedPullRequest is the row the record holds for pr, read in the order a read keyed by a
 // repository takes (ghrepo.Under): under pr's repository, then under the other name of the
 // configured rename that names it. A pull request the record holds under neither is an error.
@@ -124,7 +145,7 @@ func (e Events) Settle(ctx context.Context, tx pgx.Tx, issue, key string) error 
 // earliest start held for an agent no running step holds starts. The engine raises it after the
 // starts the fact's settle made are given (SettleFact), so a start the settle made has waited
 // behind each start held for its agent already, and holds that agent no more, before the hand-on
-// reads it (the held release, Cores/Workflow/HeldRelease.lean). An issue the record does not hold
+// reads it. An issue the record does not hold
 // hands nothing on, and neither does a record key that is no issue key. key names the fact's settle
 // of issue; the event spends no key (Core.Spent). Its source time is the engine's clock as it
 // raises it (Engine.Now).

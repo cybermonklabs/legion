@@ -273,11 +273,15 @@ func (s *PgPeopleStore) End(ctx context.Context, email string) error {
 
 // RetirePlainRefreshTokens retires every refresh token people holds in plain text (retire): one
 // stored before Dispatch sealed them, or by a task of that earlier release since, during a roll or
-// after a rollback. Dispatch runs it at every boot. It returns how many the pool revoked and how
-// many it did not, each of those logged at ERROR naming the person and left in its row for the next
-// boot; once ctx is done, each token not yet revoked fails at once. The error is the database's,
-// and stops the sweep.
-func (s *PgPeopleStore) RetirePlainRefreshTokens(ctx context.Context) (retired, failed int, err error) {
+// after a rollback. It returns how many the pool revoked and how many it did not. It logs each
+// failure at ERROR naming the person, and leaves the token for another pass. Once ctx is done,
+// each token not yet revoked fails at once. A database error stops the sweep.
+//
+// A retirement ends the person's sign-in where an earlier release confirmed it within the hour,
+// since it forgets the confirmation with the token, so forget, unless nil, is called with each
+// retired login once its write has committed, or failed after the pool revoked the token: the
+// caller drops what it keeps of that sign-in (identity.Cache.ForgetLogin).
+func (s *PgPeopleStore) RetirePlainRefreshTokens(ctx context.Context, forget func(login string)) (retired, failed int, err error) {
 	rows, err := s.pool.Query(ctx, `select email, refresh_token from people where refresh_token is not null and refresh_token not like '`+sealedRefreshTokenPrefix+`%' order by email`)
 	if err != nil {
 		return 0, 0, fmt.Errorf("read the refresh tokens stored in plain text: %w", err)
@@ -296,9 +300,16 @@ func (s *PgPeopleStore) RetirePlainRefreshTokens(ctx context.Context) (retired, 
 			slog.Error("dispatch: the sign-in pool did not revoke a refresh token stored in plain text", "email", p.email, "error", err)
 			failed++
 		case err != nil:
+			// The pool revoked the token, and the write that forgets it failed but may have landed.
+			if forget != nil {
+				forget(p.email)
+			}
 			return retired, failed, err
 		default:
 			retired++
+			if forget != nil {
+				forget(p.email)
+			}
 		}
 	}
 	return retired, failed, nil

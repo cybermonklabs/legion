@@ -3,8 +3,8 @@ load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 go_library(
     name = "model",
     # Every Go file of the directory but its tests: a structural move that splits a file of the
-    # directory applies with no patch of this list (tools/moves/README.md). Gazelle keeps the glob
-    # (keep) and still writes deps.
+    # directory applies with no edit here (tools/moves/README.md, "A Go file split"). Gazelle keeps
+    # the glob (keep) and still writes deps.
     srcs = glob(
         ["*.go"],
         exclude = ["*_test.go"],
@@ -16,6 +16,7 @@ go_library(
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/text",
         "//packages/envoy/internal/fold",
+        "@com_github_jackc_pgx_v5//:pgx",
     ],
 )
 
@@ -38,6 +39,7 @@ go_test(
         "check_state_payload_test.go",
         "command_line_test.go",
         "credential_person_test.go",
+        "delivery_intent_test.go",
         "event_body_test.go",
         "issue_relations_test.go",
         "reference_changes_test.go",

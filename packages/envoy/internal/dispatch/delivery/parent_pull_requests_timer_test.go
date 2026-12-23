@@ -797,7 +797,7 @@ func registerLiveProcess(t *testing.T, ctx context.Context, pool *store.Pool, co
 	t.Helper()
 	// Every live process holds the same signing key set, or the registry refuses the second
 	// (processes.ErrKeySetMismatch); only the commits differ here.
-	registration, err := processes.Register(ctx, pool, processes.Instance{Commit: commit, SigningKeys: []string{"k-delivery-test"}})
+	registration, err := processes.Register(ctx, pool, processes.Instance{Commit: commit, SigningKeys: []string{"k-delivery-test"}}, nil)
 	if err != nil {
 		t.Fatalf("register a process serving %s: %v", commit, err)
 	}

@@ -478,7 +478,7 @@ func routerFor(t *testing.T, boot bootConfig, built routes.AppContextOptions) ht
 	}
 	handler, background := routes.New(appCtx)
 	t.Cleanup(func() {
-		testwait.Returns(t, "the router's background work (api.Background.Wait: detached work, sockets, hub, relay, mention sender) to end once the test's lifetime ended", background.Wait)
+		testwait.Returns(t, "the router's background work (api.Background.Wait: detached work, sockets, hub, relay) to end once the test's lifetime ended", background.Wait)
 	})
 	return handler
 }
@@ -1190,4 +1190,19 @@ func TestACredentialPageWithAnUnreadableAccountTokenDoesNotBlameTheBroker(t *tes
 			}
 		})
 	}
+}
+
+func TestTheMigrateStepSettingTakesOnlyOnOrOff(t *testing.T) {
+	t.Parallel()
+	requireConfigCheck(t, nil, 0, "OK")
+	for _, value := range []string{"on", "off"} {
+		t.Run(value, func(t *testing.T) {
+			requireConfigCheck(t, map[string]string{"DISPATCH_MIGRATE_STEP": value}, 0, "OK")
+		})
+	}
+	requireConfigCheck(t, map[string]string{"DISPATCH_MIGRATE_STEP": ""}, 1, "DISPATCH_MIGRATE_STEP: invalid")
+	t.Run("invalid", func(t *testing.T) {
+		refusedWith(t, map[string]string{"DISPATCH_MIGRATE_STEP": "yes"}, "DISPATCH_MIGRATE_STEP")
+		requireConfigCheck(t, map[string]string{"DISPATCH_MIGRATE_STEP": "yes"}, 1, "DISPATCH_MIGRATE_STEP: invalid")
+	})
 }

@@ -1064,6 +1064,7 @@ func TestEvaluatorPostsEveryChangeBesideAnUnavailableSibling(t *testing.T) {
 	t.Parallel()
 	for _, sibling := range []string{"unread_sibling", "token_held_sibling"} {
 		t.Run(sibling, func(t *testing.T) {
+			t.Parallel()
 			for _, operation := range []string{"create", "patch"} {
 				t.Run(operation, func(t *testing.T) {
 					t.Parallel()

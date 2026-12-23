@@ -34,6 +34,10 @@ const (
 	// A person's own sign-in holds it. A personal token holds it only where its maker
 	// gave it, and a Dispatch sign-in's broker token only where its person ticked it.
 	ScopeP0 = "p0"
+	// ScopeSettings permits writing Dispatch settings. A personal token holds it only where its
+	// maker named it, as ScopeP0. Readers retain it on a Dispatch sign-in's token before the
+	// sign-in can grant it.
+	ScopeSettings = oauthwire.ScopeSettings
 	// ScopeIssueCreate permits issue creation where DISPATCH_ISSUE_CREATE_SCOPE is on.
 	// ScopePerson also permits it; neither scope bypasses access, P0 or parent rules. A
 	// credential that holds it and not ScopePerson and names one project creates in that project
@@ -57,7 +61,7 @@ const (
 // broker token's alone. A person-scoped broker token holds ScopePerson alone
 // (brokerPersonScopes), except a confirmed box sign-in and the approve-only token, which hold
 // ScopePerson and ScopeApprove (brokerSignInApproveScopes and brokerApproveOnlyScopes). A Dispatch
-// sign-in's token holds the ones of ScopePerson, ScopeP0 and ScopeIssueCreate
+// sign-in's token holds the ones of ScopePerson, ScopeP0, ScopeSettings and ScopeIssueCreate
 // its person approved, never this scope either. DISPATCH_SCOPES in @legion/contracts and the
 // check on agent_tokens.scopes do not name it either, so no personal token can hold it. The word
 // is the broker's own (oauthwire), so the scope the broker grants and the one Dispatch reads are
@@ -69,7 +73,7 @@ const ScopeLegionStatus = oauthwire.ScopeLegionStatus
 // sign-in holds. A personal token holds the set its row names, which may leave any of them out.
 // Read it, never write it — every such credential shares this one slice, as every surface shares
 // DISPATCH_SCOPES in @legion/contracts.
-var Scopes = []string{ScopePerson, ScopeApprove, ScopeP0, ScopeIssueCreate}
+var Scopes = []string{ScopePerson, ScopeApprove, ScopeP0, ScopeSettings, ScopeIssueCreate}
 
 // ScopeRead is the word that marks a read-only credential. GET /api/v1/whoami and GET /api/v2/me
 // list it among such a credential's scopes, and a read-only personal token's set holds it: POST
@@ -128,7 +132,7 @@ type Credential struct {
 	// A broker-issued token acting for its person holds ScopePerson alone
 	// (brokerPersonScopes), except a confirmed box sign-in or an approve-only token, which hold
 	// ScopePerson and ScopeApprove, and a Dispatch sign-in's token, which holds the ones of
-	// ScopePerson, ScopeP0 and ScopeIssueCreate its person approved, possibly none
+	// ScopePerson, ScopeP0, ScopeSettings and ScopeIssueCreate its person approved, possibly none
 	// (ciphertoken.Caller.Consented);
 	// no other broker-issued token holds ScopeP0. A named broker token (one the secrets broker
 	// scoped to a project) holds ScopeLegionStatus alone where the broker granted it, which the
@@ -201,11 +205,11 @@ type Credential struct {
 	// hand-on of that person's ask, and the close of another session's approval request
 	// (recordAnswer, recordDecline, handAskOn, recordResolution). False for every other credential.
 	PersonPod bool
-	// Projects is the credential's list, sorted: a broker token's ciphertoken.Caller.Projects, and
-	// nil for every other credential until a later slice sets a personal token's
-	// agent_tokens.projects. Empty is a credential that names none. What a list decides is
-	// access.CredentialCovers': for a full member's credential, and one that names no person, only
-	// which private projects it reaches; for a restricted member's, every project it reaches.
+	// Projects is the credential's list, sorted: a broker token's ciphertoken.Caller.Projects, a
+	// personal token's agent_tokens.projects, and nil for every other credential. Empty is a
+	// credential that names none. What a list decides is access.CredentialCovers': for a full
+	// member's credential, and one that names no person, only which private projects it reaches;
+	// for a restricted member's, every project it reaches.
 	Projects []string
 	// ResultsOnly is a broker-issued token that writes only the results of its project's spec
 	// checks (ciphertoken.ScopeResults): one the secrets broker minted from a result entry for one
@@ -350,6 +354,13 @@ const (
 // MemberKinds are the stored kinds of a member. MemberNone means there is no member row.
 var MemberKinds = []MemberKind{MemberFull, MemberRestricted}
 
+// Member is one person Dispatch holds, as the member routes answer it (GET /api/v2/members): the
+// email they signed in with and their member kind.
+type Member struct {
+	Email      string `json:"email"`
+	MemberKind string `json:"member_kind" enum:"full,restricted"`
+}
+
 // Viewer is what one caller may see, resolved once a request (access.Resolve). Sees is every
 // project it sees, sorted. Open is a viewer that is not a restricted member: it reads every row
 // that belongs to no project, as every caller did before projects could be private, whatever its
@@ -458,13 +469,16 @@ type ActorOrigin struct {
 }
 
 // AgentToken is the safely displayable metadata for a human-owned agent token. Scopes is the
-// OAuth scopes the token holds, the set its bearer may act within. ExpiresAt is the moment the
-// token stops working: from then on every request with it is refused 401 TOKEN_EXPIRED.
+// OAuth scopes the token holds, the set its bearer may act within, and Projects the projects it
+// lists, sorted and [] for none (access.CredentialCovers says what a list decides). ExpiresAt is
+// the moment the token stops working: from then on every request with it is refused 401
+// TOKEN_EXPIRED.
 type AgentToken struct {
 	ID         string     `json:"id"`
 	Name       string     `json:"name"`
 	Prefix     string     `json:"prefix"`
 	Scopes     []string   `json:"scopes"`
+	Projects   []string   `json:"projects"`
 	CreatedAt  time.Time  `json:"created_at"`
 	LastUsedAt *time.Time `json:"last_used_at"`
 	RevokedAt  *time.Time `json:"revoked_at"`
@@ -632,8 +646,8 @@ var ProjectVisibilities = []string{ProjectPublic, ProjectPrivate}
 
 // ProjectAccess is who may see one project and who changes that: its owner, its visibility, and
 // the people (lowercase emails) and groups its access list names, each list sorted and never
-// null. The access package's writes answer it (access.SetOwner); a later slice adds the route that
-// reads and writes it.
+// null. The access package's writes answer it (access.SetOwner), and GET and PUT
+// /api/v2/projects/{key}/access read and write it.
 type ProjectAccess struct {
 	Project    string   `json:"project"`
 	Owner      string   `json:"owner"`
@@ -651,12 +665,6 @@ type ProjectAccess struct {
 	// NotSignedIn are the people of People nobody has signed in as yet, sorted and never null: the
 	// rule admits each of them once they sign in.
 	NotSignedIn []string `json:"not_signed_in"`
-	// PrivateBeforeFullSwitch is true while the project is private before its full switch: the
-	// deployment names it in DISPATCH_PRIVATE_BEFORE_FULL_SWITCH and not in
-	// DISPATCH_PRIVATE_PROJECTS, so Dispatch hides it as any private project while its namespace,
-	// stores and bus gate come with its full switch. Absent for every other project, so a
-	// deployment that names no such project answers what it always answered.
-	PrivateBeforeFullSwitch bool `json:"private_before_full_switch,omitempty"`
 }
 
 // AccessGroup is a named list of full members that an access list can name: its one owner, the
@@ -682,8 +690,8 @@ type AccessGroupPage struct {
 	Next   string        `json:"next,omitempty"`
 }
 
-// AccessAnswer is the membership answer the secrets broker is to read, which a later slice
-// serves (access.Answer): one project's owner and visibility, the person's member kind
+// AccessAnswer is the membership answer the secrets broker reads (access.Answer, served by GET
+// /api/v1/projects/{key}/membership): one project's owner and visibility, the person's member kind
 // (MemberAnswerFull, MemberAnswerRestricted or MemberAnswerNone), whether the read rule lets that
 // person see the project at a browser, and the project's Slack channels. It names no
 // repositories: GitHub events carry no project, so no reader needs a project's repositories.
@@ -714,12 +722,12 @@ type PrivateProjectChannels struct {
 	SlackChannelsChangedAt *time.Time `json:"slack_channels_changed_at"`
 }
 
-// PersonAnswer is one person's member kind as the membership answer spells it, which a later
-// slice serves (access.PersonAnswer), with Holder as AccessAnswer carries it. AsOf is the database
-// time of the read the answer rests on. Held, whether Dispatch holds the person's personal tokens
-// and broker credentials until they sign in again, and NotHeldUntil, when an answer that is not
-// held stops being served under IAP identity, are left absent by access.PersonAnswer: the later
-// slice that holds a person's credentials sets them.
+// PersonAnswer is one person's member kind as the membership answer spells it (access.PersonAnswer,
+// served by GET /api/v1/access/person), with Holder as AccessAnswer carries it. AsOf is the
+// database time of the read the answer rests on. Held is whether Dispatch holds the person's
+// personal tokens and broker credentials until they sign in again: the route answers false, since
+// this Dispatch holds no person's. NotHeldUntil, when an answer that is not held stops being
+// served under IAP identity, is left absent.
 type PersonAnswer struct {
 	Person       string     `json:"person"`
 	MemberKind   string     `json:"member_kind" enum:"full,restricted,none"`
@@ -1247,19 +1255,19 @@ type SearchCoverageCounts struct {
 }
 
 // DispatchLimits is what GET /api/v1/limits and GET /api/v2/limit-set answer: the bounds the server
-// holds a write to, each read from the constant that enforces it. BlockUnits and AskUnits are
-// UTF-16 code units, as is EventBodyUnits, the longest body an event carries whole; ItemBlocks is
-// the most blocks one body may hold and AskOptions the most options one ask may have;
-// RequestBytes, DocumentBytes and HandoffBytes are UTF-8 bytes.
+// holds a write to, each read from the constant that enforces it. Fields named Units count
+// UTF-16 code units; fields named Bytes count UTF-8 bytes.
 type DispatchLimits struct {
-	BlockUnits     int   `json:"block_units"`
-	ItemBlocks     int   `json:"item_blocks"`
-	AskOptions     int   `json:"ask_options"`
-	AskUnits       int   `json:"ask_units"`
-	EventBodyUnits int   `json:"event_body_units"`
-	RequestBytes   int64 `json:"request_bytes"`
-	DocumentBytes  int   `json:"document_bytes"`
-	HandoffBytes   int   `json:"handoff_bytes"`
+	BlockUnits           int   `json:"block_units"`
+	ItemBlocks           int   `json:"item_blocks"`
+	AskOptions           int   `json:"ask_options"`
+	AskUnits             int   `json:"ask_units"`
+	AskQuestionUnits     int   `json:"ask_question_units" description:"Maximum length in UTF-16 code units of a question submitted to an ask creation endpoint."`
+	ApprovalSummaryUnits int   `json:"approval_summary_units" description:"Maximum length in UTF-16 code units of a summary submitted to an approval request endpoint."`
+	EventBodyUnits       int   `json:"event_body_units"`
+	RequestBytes         int64 `json:"request_bytes"`
+	DocumentBytes        int   `json:"document_bytes"`
+	HandoffBytes         int   `json:"handoff_bytes"`
 }
 
 // DuplicateCandidate is a potential duplicate issue proposed before creation.
@@ -2313,6 +2321,7 @@ type ArtifactHumanEditedEventPayload struct {
 // sets and nothing that only indexes blocks does.
 type ArtifactBlock struct {
 	ID            string                `json:"id"`
+	BlockID       string                `json:"block_id,omitempty"`
 	Type          string                `json:"type"`
 	From          int                   `json:"from"`
 	To            int                   `json:"to"`
@@ -2572,7 +2581,7 @@ func StateFileTokens(kind string, versions []Version) {
 // under that name, with no alias, as docs.ArtifactColumns names the table too, as the artifact
 // keeps it (its row of artifact_version_counts, which triggers on artifact_versions keep), and
 // counted only where the artifact has no row there: one whose versions were all written before
-// the triggers and that the boot's fill (store.FillVersionCounts) has not reached, or one with no
+// the triggers and that the release's fill (store.FillVersionCounts) has not reached, or one with no
 // version written since its creation. Postgres reads the count's subquery only for such an
 // artifact, so a kept count reads no version. At a cut the table answers no row (asof's
 // noRowAtAnyCut), so the count is of the versions made at or before the cut. It is never the
@@ -3488,13 +3497,26 @@ func CommentMentionIdempotencyKey(commentID, target, mentionMode string) string 
 	return commentID + ":" + target + ":" + mentionMode
 }
 
+// MessageIdempotencyKey is the idempotency key every send of a targeted message's attempt goes
+// under, <message>:<mode>. It is scoped to the message and the mode and stable across every
+// attempt of that pair, so a retry of a send that already landed repeats the key of the one that
+// landed and is recognised as the repeat it is (DELIVERY_DUPLICATE_WINDOW_MS in
+// packages/contracts); the listener scopes it further by recipient, which is what lets a role's
+// new holder still be reached. A direct message's writer, a broadcast copy's, a Retry's and the
+// outbox's adoption of an attempt an older build left all spell it through this one function, as
+// D2 asks of them (dispatch://INFRA-7343, plan v9).
+func MessageIdempotencyKey(messageID, mode string) string {
+	return messageID + ":" + mode
+}
+
 // DeliveryClaimLapse is the lease on a pending delivery attempt (a comment_deliveries or
 // message_deliveries row): a sender's claim older than this was left by a sender that never came
 // back, since a send is bounded by the listener client's own window and the short transaction that
-// records its outcome. The API's claim transactions and mention sender and the outbox's mention
-// rule read it through the delivery predicates below, so they agree on it: each predicate reads it
-// as DeliveryClaimLapseInterval. Go-side reads of the lease - the mention sender's claim refresh
-// period, the outbox's unnamedForwardBound - read this constant itself.
+// records its outcome. The API's writers and claim transactions, its relay, and the outbox's
+// mention rule read it through the delivery predicates below, so they agree on it: each predicate
+// reads it as DeliveryClaimLapseInterval. Go-side reads of the lease - the outbox's renewal of the
+// claims of pending intents (intentClaimRenewEvery, a sixth of it) and its unnamedForwardBound -
+// read this constant itself.
 const DeliveryClaimLapse = time.Minute
 
 // DeliveryClaimLapseSetting is the database setting DeliveryClaimLapseInterval reads first.
@@ -3600,24 +3622,12 @@ var DeliveryClaimFreeSQL = `(claimed_at is null or claimed_at < now() - ` + Deli
 // claim param names: the row was claimed no earlier than param and less than DeliveryClaimLapse
 // after it. A claim only moves forward, and another sender takes one only once the claim on the
 // row has lapsed (DeliveryClaimFreeSQL), so the claim it writes is more than a lease past every
-// claim the row carried before it, param among them; and the mention sender writes a claim again
-// only while the one it names is live (refreshMentionClaims in internal/dispatch/api), so each of
-// its own is less than a lease past the one before. A claim inside the lease after param is
-// therefore its holder's own, whether or not param is still live - a refresh that wrote the row
-// just before param lapsed leaves it the holder's. The mention sender's bound sends read it beside
-// DeliveryClaimFreeSQL (claimCommentDeliveryAttempt), with the claim it recorded as param: each
-// holds a claim from the moment its attempt was committed, so the attempt its lane finally sends is
-// claimed, and claimed by it. So does its re-read of a claim a refresh whose answer was lost may
-// have written (rereadMentionClaims).
+// claim the row carried before it, param among them. A claim inside the lease after param is
+// therefore its holder's own, whether or not param is still live. The delivery sweep's settle of
+// a superseded attempt reads it beside DeliveryClaimFreeSQL (supersedeCommentDelivery in
+// internal/dispatch/api), with the claim it recorded as param.
 func DeliveryClaimSinceSQL(param string) string {
 	return `(claimed_at >= ` + param + ` and claimed_at < ` + param + ` + ` + DeliveryClaimLapseInterval + `)`
-}
-
-// DeliveryClaimLiveSQL is true of the claim param names while it is live: written less than
-// DeliveryClaimLapse ago. The mention sender's refresh writes a claim again only while the one it
-// names is (refreshMentionClaims in internal/dispatch/api), so it never revives a lapsed one.
-func DeliveryClaimLiveSQL(param string) string {
-	return `(` + param + ` > now() - ` + DeliveryClaimLapseInterval + `)`
 }
 
 // mentionLaterAttemptSQL is true of the comment_deliveries row named row when a later attempt of
@@ -3666,10 +3676,24 @@ func MentionAttemptIsTheMentionsSQL(row string) string {
 	return `(` + MentionAttemptStandsSQL(row) + ` and ` + row + `.created_at > now() - ` + MentionSweepWindowInterval + `)`
 }
 
-// deliveryClaimFreeSQL is DeliveryClaimFreeSQL over the row named row, for a predicate that reads
-// the attempts of the same target beside it and so must qualify its columns.
-func deliveryClaimFreeSQL(row string) string {
+// DeliveryClaimFreeRowSQL is DeliveryClaimFreeSQL over the row named row, for a predicate that
+// reads the attempts of the same target beside it and so must qualify its columns.
+func DeliveryClaimFreeRowSQL(row string) string {
 	return `(` + row + `.claimed_at is null or ` + row + `.claimed_at < now() - ` + DeliveryClaimLapseInterval + `)`
+}
+
+// OwedMessageAttemptSQL is true of an owed attempt of a targeted message, read as the row named
+// row, with windowSeconds the statement's parameter holding contracts.DeliveryDuplicateWindow in
+// seconds: its message's latest attempt, pending, held by no sender, opened more than
+// DeliveryClaimLapse ago and less than that duplicate window ago. The delivery sweep's reads, the
+// outbox's adoption of an attempt a build before the delivery intents left, and the test that
+// reads what an older build's sweep would take all spell it here, so none of them can come to a
+// different answer about which attempt is owed (dispatch://INFRA-7343).
+func OwedMessageAttemptSQL(row, windowSeconds string) string {
+	return `(` + row + `.state = 'pending' and ` + DeliveryClaimFreeRowSQL(row) + `
+			  and ` + row + `.created_at < now() - ` + DeliveryClaimLapseInterval + `
+			  and ` + row + `.created_at > now() - make_interval(secs => ` + windowSeconds + `)
+			  and ` + row + `.attempt = (select max(attempt) from message_deliveries l where l.message_id = ` + row + `.message_id))`
 }
 
 // mentionAttemptPastClaimLapseSQL is true of a pending attempt that is the mention's
@@ -3681,28 +3705,32 @@ func mentionAttemptPastClaimLapseSQL(row string) string {
 		` and ` + row + `.created_at < now() - ` + DeliveryClaimLapseInterval + `)`
 }
 
-// OwedMentionAttemptSQL is true of a pending attempt the delivery sweep sends now: the mention's,
-// created at least DeliveryClaimLapse ago (mentionAttemptPastClaimLapseSQL), and held by no
-// sender, so an attempt its own process opened is left to that process for its first minute. The
-// sweep reads it, and the outbox counts it resumed beside every other pending attempt past that
-// same lease that is not abandoned, which it cannot tell from it (MentionResumedSQL).
+// OwedMentionAttemptSQL is true of a pending attempt the relay sends now: the mention's, created
+// at least DeliveryClaimLapse ago (mentionAttemptPastClaimLapseSQL), and held by no sender, so an
+// attempt its own process opened is left to that process for its first minute. An attempt a build
+// before the delivery intents left with no intent of its own is adopted by the outbox's intent
+// pass, which gives it the intent the relay sends it under (adoptOldBuildAttempts in
+// internal/dispatch/outbox); the delivery sweep's settle passes read it too, and the outbox counts
+// it resumed beside every other pending attempt past that same lease that is not abandoned, which
+// it cannot tell from it (MentionResumedSQL).
 func OwedMentionAttemptSQL(row string) string {
-	return `(` + mentionAttemptPastClaimLapseSQL(row) + ` and ` + deliveryClaimFreeSQL(row) + `)`
+	return `(` + mentionAttemptPastClaimLapseSQL(row) + ` and ` + DeliveryClaimFreeRowSQL(row) + `)`
 }
 
 // MentionResumedSQL is true of a pending mention attempt the outbox waits for no longer: it was
 // created more than DeliveryClaimLapse ago - the lease an attempt is left to the process that
 // opened it for - and is not abandoned (MentionAbandonedSQL). That is one of three sends the
-// outbox cannot tell apart: the mention's own, held by no sender, which the delivery sweep sends
-// next pass (OwedMentionAttemptSQL) under the mention's one idempotency key, which the listener
-// drops as a repeat when an earlier send landed; one a sender holds still, a send queued behind a
-// lane held longer than a lease, whose claim its process writes again every mentionClaimRefresh;
-// and one a later attempt overtook while its sender held it, which that sender sends when its
-// lane reaches it - a later attempt that failed may have landed, and this send repeats its key if
-// it did, so this one stands (MentionAttemptStandsSQL) - or settles superseded, once a later
-// attempt has been sent. The outbox waits for none of them, whoever holds the attempt and whether
-// or not a retry overtook it: it holds that session's copy as a comment_fallback_copies row, which
-// the fallback pass publishes should the send fail and settles with nothing sent once it lands.
+// outbox cannot tell apart: the mention's own, held by no sender, which the relay sends once the
+// intent pass has adopted it (OwedMentionAttemptSQL) under the mention's one idempotency key,
+// which the listener drops as a repeat when an earlier send landed; one a sender holds still, a
+// send queued behind a lane held longer than a lease, whose claim its process writes again every
+// mentionClaimRefresh; and one a later attempt overtook while its sender held it, which that
+// sender sends when its lane reaches it - a later attempt that failed may have landed, and this
+// send repeats its key if it did, so this one stands (MentionAttemptStandsSQL) - or settles
+// superseded, once a later attempt has been sent. The outbox waits for none of them, whoever
+// holds the attempt and whether or not a retry overtook it: it holds that session's copy as a
+// comment_fallback_copies row, which the fallback pass publishes should the send fail and settles
+// with nothing sent once it lands.
 func MentionResumedSQL(row string) string {
 	return `(` + row + `.created_at < now() - ` + DeliveryClaimLapseInterval +
 		` and not ` + MentionAbandonedSQL(row) + `)`
@@ -3725,17 +3753,18 @@ func MentionResumedSQL(row string) string {
 // first decides it: an outbox pass that settles it failed takes it from the sweep, and a sweep
 // that sends it leaves the outbox nothing to settle.
 func MentionAbandonedSQL(row string) string {
-	return `(not ` + MentionAttemptIsTheMentionsSQL(row) + ` and ` + deliveryClaimFreeSQL(row) + `)`
+	return `(not ` + MentionAttemptIsTheMentionsSQL(row) + ` and ` + DeliveryClaimFreeRowSQL(row) + `)`
 }
 
 // MentionLiveSQL is true of a pending mention attempt whose send is live and the outbox still
 // waits on: neither past the lease a send is waited out for (MentionResumedSQL) nor abandoned
 // (MentionAbandonedSQL), which is to say created within DeliveryClaimLapse and claimed, or
 // unclaimed and the mention's still. That is the mention's own attempt in the DeliveryClaimLapse
-// after its comment committed - claimed, which the mention sender does when the attempt is
-// committed and keeps doing while the send waits on its recipient's lane, or unclaimed, the shape
-// of an attempt whose send the sender refused - and, within that same lease, an attempt a later
-// one overtook while a sender holds it. The outbox holds a mentioned session's copy back while
+// after its comment committed - claimed, which the comment's write does as it commits the attempt
+// beside its delivery intent and the outbox's claim renewal keeps doing while the intent is
+// pending, or unclaimed, the shape of an attempt whose send an older build's sender refused - and,
+// within that same lease, an attempt a later one overtook while a sender holds it. The outbox holds
+// a mentioned session's copy back while
 // its attempt is live, so that wait is bounded by the lease, whoever holds the attempt.
 func MentionLiveSQL(row string) string {
 	return `(not ` + MentionResumedSQL(row) + ` and not ` + MentionAbandonedSQL(row) + `)`
@@ -3799,8 +3828,8 @@ const (
 // topic family would.
 //
 // It is the order the outbox keeps for its own sends (planChains), asked by the two roads a
-// mention's copy takes outside the outbox's chains: the API's send of the mention
-// (deliverResolvedCommentMention in internal/dispatch/api) and the outbox's fallback pass
+// mention's copy takes outside the outbox's chains: the relay's lane of delivery intents
+// (relayIntentLane) and the outbox's fallback pass
 // (decideFallbackCopy), each through copyrule.Holder and MentionCopyRuleSQL. The read walks the
 // partial index events_outbox_owner, whose predicate the query's own clauses spell, so it reads
 // the owner's unpublished events and no other, and the owner's newest seq backwards over its
@@ -4506,10 +4535,41 @@ type Handoff struct {
 
 // HandoffRecordedEventPayload is `handoff.recorded`: a session recorded Version of the issue's
 // Phase handoff, the record HandoffID. It never carries the body; a reader fetches the record.
+// WaitsFor is what the body says the handoff waits for (HandoffWaitsFor), as the body lists it, so
+// the event store can tell a handoff that waits inside its stage visit from one that ends it; it is
+// absent where the body names no wait, and on each event a release before it wrote.
 type HandoffRecordedEventPayload struct {
-	HandoffID string `json:"handoff_id"`
-	Phase     string `json:"phase"`
-	Version   int    `json:"version"`
+	HandoffID string   `json:"handoff_id"`
+	Phase     string   `json:"phase"`
+	Version   int      `json:"version"`
+	WaitsFor  []string `json:"waits_for,omitempty"`
+}
+
+// HandoffWaitsFor is the body's `waits_for` member where it is a non-empty list of texts, in the
+// body's order, and nil where the body is no JSON object or its `waits_for` is missing, null, an
+// empty list or anything but a list of texts. The member's name is matched exactly, as the
+// handoff's readers (agent-infra's issue-stages-fill.py) read it. The body is stored as text, which
+// holds an escaped U+0000 (`\u0000`) as written, but the event is jsonb, which holds no U+0000, so
+// each U+0000 a text decodes to rides the event as U+FFFD (text.StorableReplacement): the handoff
+// still waits, and its write never fails on the event.
+func HandoffWaitsFor(body string) []string {
+	var object map[string]json.RawMessage
+	if json.Unmarshal([]byte(body), &object) != nil {
+		return nil
+	}
+	var members []any
+	if json.Unmarshal(object["waits_for"], &members) != nil || len(members) == 0 {
+		return nil
+	}
+	waits := make([]string, 0, len(members))
+	for _, member := range members {
+		wait, ok := member.(string)
+		if !ok {
+			return nil
+		}
+		waits = append(waits, text.StorableReplacement(wait))
+	}
+	return waits
 }
 
 // StepRecord is one run of one step of an issue's workflow, as the Legion daemon wrote it at the
@@ -4598,9 +4658,10 @@ var RecordEventTypes = []string{StepRecordedEventType, PlanRecordedEventType}
 
 // RecordEventFields is the fields this build adds to events that existed before it, each
 // `<event type>:<field>`, which a server.started announcement carries as emits_fields and stores
-// in its row. This build adds none, and says so with an empty list rather than none, so a reader
-// tells it from a build of an earlier release.
-var RecordEventFields = []string{}
+// in its row: `handoff.recorded`'s `waits_for` (HandoffRecordedEventPayload). A build that adds
+// none says so with an empty list rather than none, so a reader tells it from a build of an
+// earlier release.
+var RecordEventFields = []string{"handoff.recorded:waits_for"}
 
 // StepRecordedEventPayload is `step.recorded`: one write of one run of one step of an issue's
 // workflow. It carries the record as the read of the issue's steps answers it (StepRecord), but for
@@ -4634,32 +4695,37 @@ type StepPlanDocument struct {
 // AttestationRecord is one attestation of an issue as the routes give it: the verdict one testing
 // or review step of the Legion daemon gave on the work of one task (PUT
 // /issues/{key}/attestations/{generation}/{task}/{attester}/{place}, which /api/v1 and /api/v2
-// both serve, writes it). Generation, Task, Attester and Place are its key: the plan's generation,
-// the attested task, the attesting task and the place of the attesting step in that task. Step is
-// the attesting run's step record id, Entry and Attempt that run's entry and join attempt, SourceHead
+// both serve, writes it). The key names the issue and the plan's generation, the attested
+// and attesting task slugs, and the place of the attesting step in its task. The optional
+// TaskBlockID and AttesterBlockID distinguish tasks that reuse those slugs. Step is the
+// attesting run's step record id, Entry and Attempt that run's entry and join attempt, SourceHead
 // the attested task's head the step read, ReadHead the head it read it at, Verdict its verdict
 // (read is a reviewer's completed read, no approval), and Report the handoff its completion named,
 // null for none. Writer and WrittenAt are the actor and the moment of the write that last set it.
 type AttestationRecord struct {
-	Issue      string    `json:"issue"`
-	Generation int64     `json:"generation"`
-	Task       string    `json:"task"`
-	Attester   string    `json:"attester"`
-	Place      int       `json:"place"`
-	Step       string    `json:"step"`
-	Entry      int64     `json:"entry"`
-	Attempt    int64     `json:"attempt"`
-	SourceHead string    `json:"source_head"`
-	ReadHead   string    `json:"read_head"`
-	Verdict    string    `json:"verdict" enum:"pass,fail,read"`
-	Report     *string   `json:"report"`
-	Writer     Actor     `json:"writer"`
-	WrittenAt  time.Time `json:"written_at"`
+	Issue           string    `json:"issue"`
+	Generation      int64     `json:"generation"`
+	Task            string    `json:"task"`
+	Attester        string    `json:"attester"`
+	TaskBlockID     string    `json:"task_block_id,omitempty"`
+	AttesterBlockID string    `json:"attester_block_id,omitempty"`
+	Place           int       `json:"place"`
+	Step            string    `json:"step"`
+	Entry           int64     `json:"entry"`
+	Attempt         int64     `json:"attempt"`
+	SourceHead      string    `json:"source_head"`
+	ReadHead        string    `json:"read_head"`
+	Verdict         string    `json:"verdict" enum:"pass,fail,read"`
+	Report          *string   `json:"report"`
+	Writer          Actor     `json:"writer"`
+	WrittenAt       time.Time `json:"written_at"`
 }
 
-// IssueAttestations is every attestation of one issue (GET /issues/{key}/attestations, which
-// /api/v1 and /api/v2 both serve), in the order of their generation, attested task, attesting task
-// and place; [] for an issue no daemon attested.
+// IssueAttestations is GET /issues/{key}/attestations on /api/v1 and /api/v2. It orders visible
+// verdicts by generation, attested task, attesting task and place. If the latest plan of a
+// generation gives any task a block ID, a verdict needs both block IDs and both must match.
+// If that plan has no block IDs or has not arrived, only verdicts without block IDs are visible.
+// An issue with no matching evidence answers [].
 type IssueAttestations struct {
 	Issue        string              `json:"issue"`
 	Attestations []AttestationRecord `json:"attestations"`
@@ -4721,6 +4787,7 @@ type IssueSteps struct {
 // workflowstore.PlanTask, which the route converts it from.
 type PlanTask struct {
 	ID        string          `json:"id"`
+	BlockID   string          `json:"block_id,omitempty"`
 	Steps     []string        `json:"steps"`
 	Needs     *[]string       `json:"needs"`
 	Attesters *[]PlanAttester `json:"attesters"`

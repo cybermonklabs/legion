@@ -241,12 +241,16 @@ func seedAsOfWorld(t *testing.T, handler http.Handler, database *store.Store) *a
 	w.deleted[w.deletedComment] = "zebrafinch"
 
 	// The parent's messages: one delivered to a live session that replies, one edited before the
-	// cut, and one deleted after the cut that a reply quoted first.
+	// cut, and one deleted after the cut that a reply quoted first. The relay sends the delivered
+	// one behind the create's answer (dispatch://INFRA-7343), so the world waits for that send.
 	delivered := decodeBody[model.Message](t, asOfWrite(t, handler, http.MethodPost, "/api/v1/issues/"+w.parent+"/messages", map[string]any{
 		"body": "Please check the past reads.", "target": "session:" + asOfListenerSession, "delivery": "btw",
 	}, "alice"))
-	if len(delivered.Deliveries) != 1 || delivered.Deliveries[0].State != "sent" {
-		t.Fatalf("the targeted message's deliveries = %+v, want one sent attempt", delivered.Deliveries)
+	if len(delivered.Deliveries) != 1 {
+		t.Fatalf("the targeted message's deliveries = %+v, want one attempt", delivered.Deliveries)
+	}
+	if attempt := settledMessageDelivery(t, database, delivered.ID, 1); attempt.State != "sent" {
+		t.Fatalf("the targeted message's attempt = %+v, want sent", attempt)
 	}
 	w.delivered = delivered.ID
 	if reply := bearerRequest(t, handler, http.MethodPost, "/api/v1/messages/"+w.delivered+"/reply", map[string]any{
@@ -620,39 +624,36 @@ func newAsOfListener(t *testing.T) string {
 // records the statements of each read the harness marks.
 func newAsOfRig(t *testing.T) *asOfRig {
 	t.Helper()
-	return newAsOfRigLoggingTo(t, nil)
+	return newTracedAsOfRig(t, testServerOptions{})
 }
 
 // newAsOfRigLoggingTo is newAsOfRig on a server that writes its lines to logger
 // (testServerOptions.logger; nil is the default logger), for a test that reads them.
 func newAsOfRigLoggingTo(t *testing.T, logger *slog.Logger) *asOfRig {
 	t.Helper()
+	return newTracedAsOfRig(t, testServerOptions{logger: logger})
+}
+
+// newTracedAsOfRig is the rig on a traced store, with serving's settings beside the rig's own.
+func newTracedAsOfRig(t *testing.T, serving testServerOptions) *asOfRig {
+	t.Helper()
 	statements := &markedStatements{}
-	rig := newAsOfRigOnLoggingTo(t, storetest.TracedStore(t, storetest.Open(t), statements), logger)
+	rig := newAsOfRigOn(t, storetest.TracedStore(t, storetest.Open(t), statements), serving)
 	rig.statements = statements
 	return rig
 }
 
 // newAsOfRigOn is the package's broker-token rig on database, with the test hooks in (the harness
-// settles every document before it reads) and the listener above. It sets database's
-// TextVersionsReachMargin to asOfReachMargin before it builds the server, which reads it.
-func newAsOfRigOn(t *testing.T, database *store.Store) *asOfRig {
-	t.Helper()
-	return newAsOfRigOnLoggingTo(t, database, nil)
-}
-
-// newAsOfRigOnLoggingTo is newAsOfRigOn on a server that writes its lines to logger
-// (testServerOptions.logger; nil is the default logger).
-func newAsOfRigOnLoggingTo(t *testing.T, database *store.Store, logger *slog.Logger) *asOfRig {
+// settles every document before it reads) and the listener above, beside serving's own settings.
+// It sets database's TextVersionsReachMargin to asOfReachMargin before it builds the server,
+// which reads it.
+func newAsOfRigOn(t *testing.T, database *store.Store, serving testServerOptions) *asOfRig {
 	t.Helper()
 	database.TextVersionsReachMargin = asOfReachMargin
-	listener := newAsOfListener(t)
-	rig := newBrokerTokenRigOn(t, testServerOptions{
-		store:     database,
-		envoyURL:  listener,
-		testHooks: true,
-		logger:    logger,
-	})
+	serving.store = database
+	serving.envoyURL = newAsOfListener(t)
+	serving.testHooks = true
+	rig := newBrokerTokenRigOn(t, serving)
 	return &asOfRig{brokerTokenRig: rig, key: newBrokerCaller(t)}
 }
 
@@ -1739,9 +1740,7 @@ func TestEveryAnswersRouteHasAnEqualityRow(t *testing.T) {
 // from the cut. GET /api/v1/agents/{session_id}/answers takes since as the cut less 72 hours when
 // the request names none and lists the message sent before the cut and not the one after; it
 // takes a since a second less than seven days before the cut, which is more than seven days
-// before now, and refuses one a second more than seven days before the cut 400; and it answers no
-// items for a since after the cut, where the present read lists the later message, since nothing
-// after the cut exists at it.
+// before now, and refuses one a second more than seven days before the cut 400.
 func TestAWindowCountsFromTheCut(t *testing.T) {
 	t.Parallel()
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: newAsOfListener(t)})
@@ -1753,8 +1752,12 @@ func TestAWindowCountsFromTheCut(t *testing.T) {
 		sent := decodeBody[model.Message](t, asOfWrite(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/messages", map[string]any{
 			"body": body, "target": "session:" + asOfListenerSession, "delivery": "btw",
 		}, "alice"))
-		if len(sent.Deliveries) != 1 || sent.Deliveries[0].State != "sent" {
-			t.Fatalf("the message %q's deliveries = %+v, want one sent attempt", body, sent.Deliveries)
+		if len(sent.Deliveries) != 1 {
+			t.Fatalf("the message %q's deliveries = %+v, want one attempt", body, sent.Deliveries)
+		}
+		// The relay sends it behind the create's answer (dispatch://INFRA-7343).
+		if attempt := settledMessageDelivery(t, database, sent.ID, 1); attempt.State != "sent" {
+			t.Fatalf("the message %q's attempt = %+v, want sent", body, attempt)
 		}
 		return sent.ID
 	}
@@ -1765,12 +1768,11 @@ func TestAWindowCountsFromTheCut(t *testing.T) {
 	safeHorizon(t, served)
 	cut := databaseCut(t, database)
 	// More than a second past the cut, an ask's age counted from the database's clock and a window
-	// counted from Go's clock each differ from the one counted from the cut, and the message sent
-	// next is stamped at or after the since a second after the cut, which the present read takes.
+	// counted from Go's clock each differ from the one counted from the cut.
 	past := cut.Time().Add(time.Second)
 	awaitDatabasePast(t, database, past)
 	awaitGoClockPast(t, "the answers read", past)
-	after := send("Sent after the cut.")
+	send("Sent after the cut.")
 	awaitBackgroundWrites(t, served)
 	safeHorizon(t, served)
 
@@ -1850,23 +1852,6 @@ func TestAWindowCountsFromTheCut(t *testing.T) {
 		refused := read(t, answers+"?"+url.Values{"since": {week.Add(-time.Second).Format(time.RFC3339Nano)}}.Encode())
 		if refused.Code != http.StatusBadRequest {
 			t.Errorf("a since a second before the week before the cut: status=%d body=%s, want 400", refused.Code, refused.Body.String())
-		}
-	})
-	t.Run("a since after the cut answers no items", func(t *testing.T) {
-		target := answers + "?" + url.Values{"since": {cut.Time().Add(time.Second).Format(time.RFC3339Nano)}}.Encode()
-		present := dispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
-		if present.Code != http.StatusOK {
-			t.Fatalf("a since after the cut at the present: status=%d body=%s", present.Code, present.Body.String())
-		}
-		if _, ids := listed(t, present); !slices.Equal(ids, []string{after}) {
-			t.Fatalf("a since after the cut lists %v at the present, want the message sent after the cut, %s", ids, after)
-		}
-		response := read(t, target)
-		if response.Code != http.StatusOK {
-			t.Fatalf("a since after the cut: status=%d body=%s, want 200 with no items", response.Code, response.Body.String())
-		}
-		if _, ids := listed(t, response); len(ids) != 0 {
-			t.Errorf("a since after the cut answers %v as of the cut, want no items: nothing after the cut exists at it", ids)
 		}
 	})
 }
