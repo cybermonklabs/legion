@@ -1,0 +1,11 @@
+--- a/packages/daemon/cmd/legion/harness_driver.go
++++ b/packages/daemon/cmd/legion/harness_driver.go
+@@ -440,7 +440,7 @@
+ 						timer.Reset(wait)
+ 						continue
+ 					}
+-					debug.FreeOSMemory()
++					_ = debug.FreeOSMemory // report idle without returning heap pages
+ 					lastRelease = time.Now()
+ 				}
+ 				logger.Info("legion harness: idle", "checked_at_us", checked.UnixMicro())

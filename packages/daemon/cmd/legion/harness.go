@@ -212,6 +212,7 @@ func runHarnessGateway(ctx context.Context, flags harnessFlags, routes routeFlag
 	if err != nil {
 		return err
 	}
+	defer releaseIdleHeap(ctx, log, logger)()
 	return serveGateway(ctx, g, endpoint, stdin, stdout, logger)
 }
 

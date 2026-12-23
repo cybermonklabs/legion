@@ -5,7 +5,6 @@ import (
 	"bytes"
 	"context"
 	"fmt"
-	"io"
 	"math"
 	"net/http"
 	"net/http/httptest"
@@ -41,7 +40,7 @@ const (
 // history. The two topologies use the same three checkpointed fixtures.
 func TestDriverMemoryA10(t *testing.T) {
 	forEachMode(t, func(t *testing.T, m mode) {
-		r := newConfiguredRig(t, m, rigOptions{memoryProbe: true})
+		r := newConfiguredRig(t, m, rigOptions{memoryTest: true})
 		r.startAll()
 		driver := r.proc(r.driverRole())
 
@@ -80,46 +79,32 @@ func TestDriverMemoryCheckpointHistorySplit(t *testing.T) { checkpointHistoryMem
 
 func turnsMemory(t *testing.T, m mode) {
 	t.Helper()
-	if os.Getenv("LEGION_HARNESS_E2E_COMPARE_SETTLING") != "1" {
-		measureSessionMemory(t, m, false)
-		return
-	}
-	// A collection changes the following busy sample too. Compare complete workloads
-	// in fresh drivers rather than subtracting an old idle value from a new busy value.
-	var old, collected populationGrowth
-	oldOK := t.Run("former_settling", func(t *testing.T) { old = measureSessionMemory(t, m, true) })
-	collectedOK := t.Run("explicit_collection", func(t *testing.T) { collected = measureSessionMemory(t, m, false) })
-	if !oldOK || !collectedOK {
-		t.Error("cannot establish agreement: a memory workload failed")
-		return
-	}
-	for _, metric := range []struct {
-		name                  string
-		old, collected, limit int64
-	}{
-		{"idle growth", old.idle, collected.idle, 16 << 20},
-		{"busy growth over idle", old.busy, collected.busy, 4 << 20},
-	} {
-		diff := metric.collected - metric.old
-		t.Logf("%s: %s, former settling %d bytes; explicit collection %d bytes; difference %d bytes",
-			m, metric.name, metric.old, metric.collected, diff)
-		if diff > metric.limit || diff < -metric.limit {
-			t.Errorf("%s differs by %s, outside its %s margin", metric.name, mib(diff), mib(metric.limit))
-		}
-	}
+	r := newConfiguredRig(t, m, rigOptions{memoryTest: true})
+	r.startAll()
+	r.sessionCountMemory(t, r.proc(r.driverRole()))
 }
 
-type populationGrowth struct{ idle, busy int64 }
+func TestDriverMemoryIdleReleaseRun(t *testing.T)   { idleReleaseMemory(t, together) }
+func TestDriverMemoryIdleReleaseSplit(t *testing.T) { idleReleaseMemory(t, apart) }
 
-func measureSessionMemory(t *testing.T, m mode, former bool) populationGrowth {
+func idleReleaseMemory(t *testing.T, m mode) {
 	t.Helper()
-	opts := rigOptions{memoryProbe: true}
-	if former {
-		opts.memorySpan = 8 * time.Minute
-	}
-	r := newConfiguredRig(t, m, opts)
+	// Disable the percentage-based GC trigger for this pressure witness, while
+	// keeping a runtime memory target. The clean and mutant processes both use it.
+	r := newConfiguredRig(t, m, rigOptions{memoryTest: true, idlePressure: true})
 	r.startAll()
-	return r.sessionCountMemory(t, r.proc(r.driverRole()), former)
+	driver := r.proc(r.driverRole())
+	// Warm the tool and model pools before taking the small-population reference.
+	r.idleSessions(50, 2)
+	r.requireSessionCount(t, 50)
+	at50 := r.idleMemory(driver)
+	r.idleSessions(950, 1)
+	r.requireSessionCount(t, 1000)
+	at1000 := r.idleMemory(driver)
+	t.Logf("%s: idle release at 50: %s; at 1,000: %s", m, mib(at50), mib(at1000))
+	if growth := at1000 - at50; growth > 16<<20 {
+		t.Errorf("idle memory grew beyond 16 MiB: %s over 950 completed sessions", mib(growth))
+	}
 }
 
 func checkpointHistoryMemory(t *testing.T, m mode) {
@@ -184,7 +169,7 @@ func checkpointHistoryMemory(t *testing.T, m mode) {
 		t.Cleanup(server.Close)
 		return server.URL
 	}
-	r := newConfiguredRig(t, m, rigOptions{memoryProbe: true, memorySpan: 10 * time.Minute, wrapModel: wrapModel})
+	r := newConfiguredRig(t, m, rigOptions{memoryTest: true, memorySpan: 10 * time.Minute, wrapModel: wrapModel})
 	r.prepareHistoryStorage()
 	r.startAll()
 	driver := r.proc(r.driverRole())
@@ -286,40 +271,35 @@ func checkpointHistoryMemory(t *testing.T, m mode) {
 	}
 }
 
-func (r *rig) sessionCountMemory(t *testing.T, driver *proc, former bool) populationGrowth {
+func (r *rig) sessionCountMemory(t *testing.T, driver *proc) {
 	t.Helper()
-	idle := r.idleMemory
-	if former {
-		idle = func(p *proc) int64 { return r.formerIdleMemory(p, 130*time.Second) }
-	}
 	c := r.dial()
 	held := make([]uuid.UUID, 8)
 	for i := range held {
 		held[i] = r.session(c)
 	}
-	r.idleSessions(50 - len(held))
+	r.idleSessions(50-len(held), 1)
 	r.requireSessionCount(t, 50)
-	at50 := idle(driver)
+	at50 := r.idleMemory(driver)
 	busy50 := r.memoryWithModelTurnsHeld(t, c, driver, held, 1)
 	t.Logf("%s: measured the 50-session population; preloading the next 950 idle sessions", r.mode)
 	started := time.Now()
-	r.idleSessions(950)
+	r.idleSessions(950, 1)
 	r.requireSessionCount(t, 1000)
 	t.Logf("%s: idle preload reached 1,000 sessions (950 in %s); sampling the driver", r.mode, time.Since(started).Round(time.Millisecond))
-	at1000 := idle(driver)
+	at1000 := r.idleMemory(driver)
 	busy1000 := r.memoryWithModelTurnsHeld(t, c, driver, held, 2)
 	delta50, delta1000 := busy50-at50, busy1000-at1000
-	growth := populationGrowth{idle: at1000 - at50, busy: delta1000 - delta50}
 	t.Logf("%s: idle at 50: %s, idle at 1,000: %s (target %s); 8 held turns over idle: %s and %s",
 		r.mode, mib(at50), mib(at1000), mib(driverIdleTarget), mib(delta50), mib(delta1000))
-	if growth.busy > 4<<20 {
+	if growth := delta1000 - delta50; growth > 4<<20 {
 		t.Errorf("busy memory grew with the session count: %s at 50, %s at 1,000 (over idle)", mib(delta50), mib(delta1000))
 	}
 	if at1000 > driverIdleTarget {
 		t.Logf("REPORT: over target: the idle driver holds %s, above %s", mib(at1000), mib(driverIdleTarget))
 	}
-	if growth.idle > 16<<20 {
-		t.Errorf("the idle driver's memory grew by %s over 950 sessions it served and left; an idle session must cost it nothing", mib(growth.idle))
+	if grew := at1000 - at50; grew > 16<<20 {
+		t.Errorf("the idle driver's memory grew by %s over 950 sessions it served and left; an idle session must cost it nothing", mib(grew))
 	}
 
 	busyTool := r.memoryWithToolsHeld(driver, len(held))
@@ -335,18 +315,13 @@ func (r *rig) sessionCountMemory(t *testing.T, driver *proc, former bool) popula
 		}
 	}
 	if r.mode == apart {
-		var exec int64
-		if former {
-			exec = r.formerIdleMemory(r.proc("executor"), 30*time.Second)
-		} else {
-			exec = r.idleMemory(r.proc("executor"))
-		}
+		exec := r.idleMemory(r.proc("executor"))
+		t.Logf("%s: the idle gateway holds %s anonymous", r.mode, mib(r.idleMemory(r.proc("gateway"))))
 		t.Logf("%s: the idle executor holds %s anonymous (target %s)", r.mode, mib(exec), mib(executorIdleTarget))
 		if exec > executorIdleTarget {
 			t.Logf("REPORT: over target: the idle executor holds %s, above %s", mib(exec), mib(executorIdleTarget))
 		}
 	}
-	return growth
 }
 
 func (r *rig) requireSessionCount(t *testing.T, want int) {
@@ -685,9 +660,8 @@ func percentile(ds []time.Duration, p int) time.Duration {
 
 func mib(n int64) string { return fmt.Sprintf("%.1f MiB", float64(n)/(1<<20)) }
 
-// Open n distinct sessions, each with one completed turn. Reuse one connection per
-// worker during preload and close all eight connections before sampling idle memory.
-func (r *rig) idleSessions(n int) {
+// Open n distinct sessions and finish their turns, eight sessions at a time.
+func (r *rig) idleSessions(n, turns int) {
 	t := r.t
 	t.Helper()
 	const workers = 8
@@ -695,14 +669,8 @@ func (r *rig) idleSessions(n int) {
 	var wg sync.WaitGroup
 	for i := range workers {
 		wg.Go(func() {
-			c, err := r.connect(r.ctx)
-			if err != nil {
-				errs <- err
-				return
-			}
-			defer c.close()
 			for j := i; j < n; j += workers {
-				if err := r.quickTurn(c); err != nil {
+				if err := r.quickTurns(turns); err != nil {
 					errs <- fmt.Errorf("preload session %d of %d: %w", j+1, n, err)
 					return
 				}
@@ -716,56 +684,60 @@ func (r *rig) idleSessions(n int) {
 	}
 }
 
-func (r *rig) quickTurn(c *client) error {
+func (r *rig) quickTurns(n int) error {
+	c, err := r.connect(r.ctx)
+	if err != nil {
+		return err
+	}
+	defer c.close()
 	sid, err := c.open(r.workDir)
 	if err != nil {
 		return err
 	}
-	end, err := c.prompt(sid, "e2e-idle: print 64 KiB.", "").end(2 * time.Minute)
-	if err != nil {
-		return err
-	}
-	if end.Code != string(event.CodeDone) {
-		return fmt.Errorf("the turn of %s ended %+v", sid, end)
+	for range n {
+		end, err := c.prompt(sid, "e2e-idle: print 64 KiB.", "").end(2 * time.Minute)
+		if err != nil {
+			return err
+		}
+		if end.Code != string(event.CodeDone) {
+			return fmt.Errorf("the turn of %s ended %+v", sid, end)
+		}
 	}
 	return nil
 }
 
-// Wait for lease release, then have the measured process collect and return unused memory before
-// reading the same kernel counter used for busy memory. Do not collect during a busy sample.
+// Sample anonymous RSS once the process has reported quiescence after the last
+// durable event. The test does not ask the process to collect anything.
 func (r *rig) idleMemory(p *proc) int64 {
 	t := r.t
 	t.Helper()
-	waitForMemoryCondition(t, "every lease to be released", func() bool { return r.heldLeases() == 0 })
-	deadline := time.Now().Add(testwait.Bounded(t, 3*time.Second, memoryTeardown))
-	if err := p.memoryRequest.SetWriteDeadline(deadline); err != nil {
+	conn, err := pgxConnect(r.ctx, r.dsn)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := p.memoryReply.SetReadDeadline(deadline); err != nil {
-		t.Fatal(err)
+	var last time.Time
+	err = conn.QueryRow(r.ctx, `select max(at) from events`).Scan(&last)
+	_ = conn.Close(r.ctx)
+	if err != nil {
+		t.Fatalf("read the last committed event time: %v", err)
 	}
-	command := [1]byte{1}
-	if _, err := p.memoryRequest.Write(command[:]); err != nil {
-		t.Fatalf("%s[%d]: request memory collection: %v", p.role, p.pid(), err)
-	}
-	var ack [1]byte
-	if _, err := io.ReadFull(p.memoryReply, ack[:]); err != nil || ack != command {
-		t.Fatalf("%s[%d]: no memory collection acknowledgement: %v (read %v)", p.role, p.pid(), err, ack)
-	}
+	waitForMemoryCondition(t, p.role+" to report idle after its workload", func() bool {
+		data, err := os.ReadFile(p.log)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for line := range bytes.Lines(data) {
+			if bytes.Contains(line, []byte(`msg="legion harness: idle"`)) {
+				_, stamp, _ := bytes.Cut(bytes.TrimSpace(line), []byte(" checked_at_us="))
+				at, err := strconv.ParseInt(string(stamp), 10, 64)
+				if err == nil && at >= last.UnixMicro() {
+					return true
+				}
+			}
+		}
+		return false
+	})
 	return anonMemory(t, p.pid())
-}
-
-// formerIdleMemory reproduces the old sampling only in the opt-in comparison.
-func (r *rig) formerIdleMemory(p *proc, window time.Duration) int64 {
-	t := r.t
-	t.Helper()
-	testwait.Eventually(t, "every lease to be released", func() bool { return r.heldLeases() == 0 })
-	least := anonMemory(t, p.pid())
-	for end := time.Now().Add(window); time.Now().Before(end); {
-		time.Sleep(time.Second)
-		least = min(least, anonMemory(t, p.pid()))
-	}
-	return least
 }
 
 func waitForMemoryCondition(t *testing.T, what string, ready func() bool) {

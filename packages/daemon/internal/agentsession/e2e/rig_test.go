@@ -157,7 +157,7 @@ type rig struct {
 	driverArgs        []string
 	callerTokens      map[string]string
 	noAutoCompaction  bool
-	memoryProbe       bool
+	idlePressure      bool
 
 	mu       sync.Mutex
 	procs    map[string]*proc
@@ -168,9 +168,10 @@ type rig struct {
 const memoryTeardown = 3 * time.Second
 
 type rigOptions struct {
-	memoryProbe bool
-	memorySpan  time.Duration
-	wrapModel   func(string) string
+	memoryTest   bool
+	memorySpan   time.Duration
+	idlePressure bool
+	wrapModel    func(string) string
 }
 
 func newRig(t *testing.T, m mode) *rig {
@@ -181,7 +182,7 @@ func newRig(t *testing.T, m mode) *rig {
 func newConfiguredRig(t *testing.T, m mode, opts rigOptions) *rig {
 	t.Helper()
 	var ctx context.Context
-	if opts.memoryProbe {
+	if opts.memoryTest {
 		// The 60-second Bazel wrapper already leaves time for teardown.
 		span := opts.memorySpan
 		if span == 0 {
@@ -193,7 +194,7 @@ func newConfiguredRig(t *testing.T, m mode, opts rigOptions) *rig {
 	} else {
 		ctx = testwait.Context(t)
 	}
-	r := &rig{t: t, ctx: ctx, mode: m, memoryProbe: opts.memoryProbe, dir: t.TempDir(), procs: map[string]*proc{}}
+	r := &rig{t: t, ctx: ctx, mode: m, idlePressure: opts.idlePressure, dir: t.TempDir(), procs: map[string]*proc{}}
 	r.dsn = testdb.PlainDatabase(t, "harness_e2e")
 	r.dsnFile = r.file("dsn", r.dsn+"\n")
 	proxyDSN, dbRead := testdb.Counted(t, r.dsn)
@@ -209,7 +210,7 @@ func newConfiguredRig(t *testing.T, m mode, opts rigOptions) *rig {
 	}
 	t.Cleanup(log.Close)
 	r.log = log
-	r.model = startMockModel(t, r.dir, !opts.memoryProbe)
+	r.model = startMockModel(t, r.dir, !opts.memoryTest)
 	modelURL, modelSpec := r.model.url, "vision: true"
 	if opts.wrapModel != nil {
 		modelURL = opts.wrapModel(modelURL)
@@ -414,14 +415,8 @@ func (r *rig) spawnCommand(name, workDir string, args []string) *proc {
 	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + filepath.Join(r.dir, "home"), "TMPDIR=" + os.TempDir()}
 	cmd.Stdout, cmd.Stderr = out, out
 	p := &proc{role: name, cmd: cmd, log: logPath, exited: make(chan struct{})}
-	if r.memoryProbe && (name == r.driverRole() || name == "executor") {
-		request, send := probePipe(r.t)
-		ack, reply := probePipe(r.t)
-		defer request.Close()
-		defer reply.Close()
-		cmd.ExtraFiles = []*os.File{request, reply}
-		cmd.Env = append(cmd.Env, "LEGION_HARNESS_E2E_MEMORY_PROBE=1")
-		p.memoryRequest, p.memoryReply = send, ack
+	if r.idlePressure {
+		cmd.Env = append(cmd.Env, "GOGC=off", "GOMEMLIMIT=768MiB")
 	}
 	if err := cmd.Start(); err != nil {
 		_ = out.Close()
@@ -436,19 +431,6 @@ func (r *rig) spawnCommand(name, workDir string, args []string) *proc {
 	r.procs[name] = p
 	r.mu.Unlock()
 	return p
-}
-
-func probePipe(t *testing.T) (read, write *os.File) {
-	t.Helper()
-	read, write, err := os.Pipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		_ = read.Close()
-		_ = write.Close()
-	})
-	return read, write
 }
 
 func (r *rig) waitListening(p *proc, addr string) {
@@ -470,12 +452,11 @@ func (r *rig) waitListening(p *proc, addr string) {
 
 // proc is one harness process the rig started.
 type proc struct {
-	role                       string
-	cmd                        *exec.Cmd
-	log                        string
-	exited                     chan struct{}
-	err                        error
-	memoryRequest, memoryReply *os.File
+	role   string
+	cmd    *exec.Cmd
+	log    string
+	exited chan struct{}
+	err    error
 }
 
 func (p *proc) pid() int { return p.cmd.Process.Pid }
@@ -678,22 +659,6 @@ func resultText(res event.ToolResult) string {
 		parts = append(parts, c.Text)
 	}
 	return strings.Join(parts, "\n")
-}
-
-// heldLeases is the number of the rig's sessions whose lease a holder has not released or let
-// expire, by the database's clock.
-func (r *rig) heldLeases() int {
-	r.t.Helper()
-	conn, err := pgxConnect(r.ctx, r.dsn)
-	if err != nil {
-		r.t.Fatal(err)
-	}
-	defer conn.Close(r.ctx)
-	var n int
-	if err := conn.QueryRow(r.ctx, `select count(*) from sessions where lease_owner is not null and lease_expires_at > clock_timestamp()`).Scan(&n); err != nil {
-		r.t.Fatal(err)
-	}
-	return n
 }
 
 // anonMemory is the anonymous memory a process holds resident, RssAnon of /proc/<pid>/status, in

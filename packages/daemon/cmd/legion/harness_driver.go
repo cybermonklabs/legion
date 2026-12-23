@@ -14,6 +14,8 @@ import (
 	"os/user"
 	"path/filepath"
 	"regexp"
+	"runtime/debug"
+	"runtime/metrics"
 	"strconv"
 	"strings"
 	"time"
@@ -376,6 +378,78 @@ func newHarnessRunCommand(stdout, stderr io.Writer) *cobra.Command {
 	return cmd
 }
 
+// releaseIdleHeap observes committed harness work. It checks durable quiescence
+// only after a quiet period, not on every event or while the log stays idle.
+// A shared log makes the check conservative for split or replicated harnesses.
+func releaseIdleHeap(ctx context.Context, log *sessionlog.PG, logger *slog.Logger) func() {
+	ctx, cancel := context.WithCancel(ctx)
+	notices, err := log.Follow(ctx)
+	if err != nil {
+		logger.Warn("watching for harness idle", "error", err)
+		return cancel
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		const (
+			quiet       = 250 * time.Millisecond
+			minInterval = 10 * time.Second
+			minHeap     = 8 << 20
+		)
+		samples := []metrics.Sample{
+			{Name: "/memory/classes/heap/free:bytes"},
+			{Name: "/memory/classes/heap/objects:bytes"},
+			{Name: "/gc/heap/live:bytes"},
+		}
+		timer := time.NewTimer(quiet)
+		timer.Stop()
+		defer timer.Stop()
+		var lastRelease time.Time
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case _, ok := <-notices:
+				if !ok {
+					return
+				}
+				timer.Reset(quiet)
+			case <-timer.C:
+				idle, checked, err := log.Idle(ctx)
+				if err != nil || !idle {
+					timer.Reset(time.Second)
+					continue
+				}
+				// A commit that arrived during the snapshot restarts the quiet period.
+				select {
+				case _, ok := <-notices:
+					if !ok {
+						return
+					}
+					timer.Reset(quiet)
+					continue
+				default:
+				}
+				metrics.Read(samples)
+				free, objects, live := samples[0].Value.Uint64(), samples[1].Value.Uint64(), samples[2].Value.Uint64()
+				// Objects allocated since the last GC include both live and dead bytes;
+				// at quiescence they are a reason to check, not a promise of reclamation.
+				pressure := free >= minHeap || (objects > live && objects-live >= minHeap)
+				if pressure {
+					if wait := time.Until(lastRelease.Add(minInterval)); wait > 0 {
+						timer.Reset(wait)
+						continue
+					}
+					debug.FreeOSMemory()
+					lastRelease = time.Now()
+				}
+				logger.Info("legion harness: idle", "checked_at_us", checked.UnixMicro())
+			}
+		}
+	}()
+	return func() { cancel(); <-done }
+}
+
 func runHarness(ctx context.Context, hf harnessFlags, df driverFlags, ef executorFlags, stdin io.Reader, stdout io.Writer, logger *slog.Logger) error {
 	identity, err := ef.toolIdentity()
 	if err != nil {
@@ -443,6 +517,7 @@ func runHarness(ctx context.Context, hf harnessFlags, df driverFlags, ef executo
 		return err
 	}
 	driverCtx, stopDriver := context.WithCancel(ctx)
+	defer releaseIdleHeap(ctx, log, logger)()
 	driven := make(chan error, 1)
 	go func() { driven <- d.Run(driverCtx) }()
 	served := serveGateway(ctx, g, endpoint, stdin, stdout, logger)
@@ -508,6 +583,7 @@ func runHarnessDriver(ctx context.Context, dsnFile string, df driverFlags, toolU
 	if err != nil {
 		return err
 	}
+	defer releaseIdleHeap(ctx, log, logger)()
 	return d.Run(ctx)
 }
 
@@ -603,6 +679,7 @@ func runHarnessExecutor(ctx context.Context, dsnFile, id, listen, tokenFile, url
 		_ = ln.Close()
 		return fmt.Errorf("register executor %s: %w", id, err)
 	}
+	defer releaseIdleHeap(ctx, log, logger)()
 	logger.Info("legion harness executor: serving", "id", id, "url", url, "incarnation", incarnation)
 	srv := &http.Server{Handler: handler, ReadHeaderTimeout: 10 * time.Second}
 	served := make(chan error, 1)

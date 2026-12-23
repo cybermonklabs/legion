@@ -2156,53 +2156,8 @@ func environmentOf(environ []string) map[string]string {
 	return env
 }
 
-// A footprint test launches the measured harness process with two private pipes:
-// requests on descriptor 3, acknowledgements on descriptor 4. Nothing listens on
-// the network, and descendants cannot inherit the test's descriptors or setting.
-func startHarnessMemoryProbe() error {
-	const env = "LEGION_HARNESS_E2E_MEMORY_PROBE"
-	if os.Getenv(env) != "1" {
-		return nil
-	}
-	if err := os.Unsetenv(env); err != nil {
-		return err
-	}
-	request, reply := os.NewFile(3, "memory request"), os.NewFile(4, "memory reply")
-	for _, f := range []*os.File{request, reply} {
-		info, err := f.Stat()
-		if err != nil || info.Mode()&os.ModeNamedPipe == 0 {
-			return fmt.Errorf("%s requires private pipes on descriptors 3 and 4", env)
-		}
-		syscall.CloseOnExec(int(f.Fd()))
-	}
-	go func() {
-		defer request.Close()
-		defer reply.Close()
-		var signal [1]byte
-		for {
-			if _, err := io.ReadFull(request, signal[:]); err != nil || signal[0] != 1 {
-				return
-			}
-			debug.FreeOSMemory()
-			if _, err := reply.Write(signal[:]); err != nil {
-				return
-			}
-		}
-	}()
-	return nil
-}
-
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	if len(os.Args) > 2 && os.Args[1] == "harness" {
-		switch os.Args[2] {
-		case "run", "driver", "executor":
-			if err := startHarnessMemoryProbe(); err != nil {
-				fmt.Fprintln(os.Stderr, err)
-				os.Exit(1)
-			}
-		}
-	}
 	os.Exit(run(ctx, os.Args, os.Stdout, os.Stderr))
 }

@@ -17,6 +17,8 @@ STEP_TESTS = [
 MEMORY_PARTS = [
     ("turns_run", "TestDriverMemoryTurnsRun"),
     ("turns_split", "TestDriverMemoryTurnsSplit"),
+    ("idle_release_run", "TestDriverMemoryIdleReleaseRun"),
+    ("idle_release_split", "TestDriverMemoryIdleReleaseSplit"),
     ("checkpoint_history_run", "TestDriverMemoryCheckpointHistoryRun"),
     ("checkpoint_history_split", "TestDriverMemoryCheckpointHistorySplit"),
     ("a10", "TestDriverMemoryA10"),
