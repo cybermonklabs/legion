@@ -189,7 +189,7 @@ func ctl(ctx context.Context, args []string, out, errOut io.Writer) error {
 	case "delete":
 		result, err = c.DeleteActor(ctx, &ateapi.DeleteActorRequest{Actor: ref, Options: &ateapi.DeleteOptions{Uid: *uid}})
 	case "crash":
-		result, err = atefake.CrashRemote(ctx, conn, &ateapi.DeleteActorRequest{Actor: ref, Options: &ateapi.DeleteOptions{Uid: *uid}})
+		result, err = atefake.CrashRemote(ctx, conn, ref, *uid)
 	case "drain":
 		r, e := c.DrainWorker(ctx, &ateapi.DrainWorkerRequest{Worker: &ateapi.ObjectRef{Name: *worker}})
 		result, err = r.GetWorker(), e

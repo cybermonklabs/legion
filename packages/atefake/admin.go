@@ -10,8 +10,9 @@ import (
 const crashMethod = "/legion.atefake.Admin/Crash"
 
 // CrashRemote uses the fake-only admin service, not the upstream Control API.
-func CrashRemote(ctx context.Context, conn grpc.ClientConnInterface, req *ateapi.DeleteActorRequest) (*ateapi.Actor, error) {
+func CrashRemote(ctx context.Context, conn grpc.ClientConnInterface, actor *ateapi.ObjectRef, uid string) (*ateapi.Actor, error) {
 	result := new(ateapi.Actor)
+	req := &ateapi.DeleteActorRequest{Actor: actor, Options: &ateapi.DeleteOptions{Uid: uid}}
 	if err := conn.Invoke(ctx, crashMethod, req, result); err != nil {
 		return nil, err
 	}
