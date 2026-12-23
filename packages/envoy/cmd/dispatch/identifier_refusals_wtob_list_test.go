@@ -724,8 +724,9 @@ var (
 // either, any caller; and on WB-30's step and commits writes, a credential that holds the person
 // scope, which W refuses as it refuses every writer but the issue's daemon. A case whose request
 // records no credential cannot be placed on the routes of WB-12b and WB-14a, so it answers an error
-// naming the case. Row 3, a gap, comes first: a keyed 400 ACTOR_KIND in the states of WB-11a,
-// WB-14a and WB-31. Row 1 is the route entry's (wtobShapeRefusedWrite), with no key or a fresh
+// naming the case. Row 3, a gap, comes first: a keyed 400 ACTOR_KIND in the states of WB-11a and
+// WB-31; WB-14a's keyed only form, which B stores under its key, is row 1's refusal. Row 1 is the
+// route entry's (wtobShapeRefusedWrite), with no key or a fresh
 // one: every refusal B gives in those states and an object write of WB-11a, WB-14a, WB-30 or
 // WB-31, under either preference, because a refusal returns before the preference is read and the
 // preference does not change an object answer (api/write_recipients.go:159-161,194-196 at B); and
@@ -791,7 +792,7 @@ func identifierWToBClassify(c *identifierWToBCase) error {
 		case gated && removal && origin == wtobReplayBCreated && c.B.Status == http.StatusNoContent && !c.Preference:
 			c.Shape = wtobShapeRefusedWriteRepeat
 		case !gated && !restore || origin != wtobReplayNone && origin != wtobReplayFresh:
-		case origin == wtobReplayFresh && c.B.Status == http.StatusBadRequest && identifierWToBAnswerCode(c.B) == "ACTOR_KIND" && objectWrite:
+		case origin == wtobReplayFresh && c.B.Status == http.StatusBadRequest && identifierWToBAnswerCode(c.B) == "ACTOR_KIND" && objectWrite && !on(identifierWB14aRoutes):
 		case refusal(c.B),
 			objectWrite && success(c.B) && isObject,
 			removal && c.B.Status == http.StatusNoContent && !c.Preference:

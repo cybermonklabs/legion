@@ -1966,9 +1966,11 @@ func TestIdentifierWToBListV2Answers(t *testing.T) {
 		actorKind := func(lines []string) identifierObservedAnswer {
 			return wtobTestAnswer(1, 400, `{"code":"ACTOR_KIND","error":"`+wtobActorKindText+`"}`+"\n", wtobTestHeaders("Vary", lines, "Link", link))
 		}
+		keyedOnly := only.with(func(r *wtobTestRequest) { r.key, r.replay = "k-o", wtobReplayFresh })
 		wtobTestRunAnswers(t, []wtobTestAnswerCase{
 			{"only-form", wtobTestCase(only, wNoRoute, actorKind(vary), identifierWToBFixture{}), wtobShapeRefusedWrite, wtobWB14aAnswer, wtobTestPasses},
-			{"keyed-only-form", wtobTestCase(only.with(func(r *wtobTestRequest) { r.key, r.replay = "k-o", wtobReplayFresh }), wNoRoute, actorKind(merged), identifierWToBFixture{}), wtobShapeGap, wtobWB14aAnswer, wtobTestNoRule},
+			{"keyed-only-form", wtobTestCase(keyedOnly, wNoRoute, actorKind(merged), identifierWToBFixture{}), wtobShapeRefusedWrite, wtobWB14aAnswer, wtobTestPasses},
+			{"keyed-only-form-two-vary-lines", wtobTestCase(keyedOnly, wNoRoute, actorKind(vary), identifierWToBFixture{}), wtobShapeRefusedWrite, wtobWB14aAnswer, wtobTestFails},
 		})
 		t.Run("a-restore-b-answers-200", func(t *testing.T) {
 			restored := wtobTestCase(restore, wNoRoute, wtobTestAnswer(1, 200, `{"id":"d-1","slug":"doc","name":"Doc"}`+"\n", wtobTestHeaders("Vary", vary, "Link", link)), identifierWToBFixture{})
@@ -2051,6 +2053,28 @@ func TestIdentifierWToBListV2Answers(t *testing.T) {
 			sent := refusalBody("RESTORE_NOT_AVAILABLE", "doc", "Doc")
 			if err := requestKey(storedRow("alice", sent), storedRow("bob", sent)); err == nil || !strings.Contains(err.Error(), "B stored 2 request_keys rows") {
 				t.Errorf("a second row under the request's key must fail naming it, got %v", err)
+			}
+			// The keyed only form: B stores its 400 ACTOR_KIND under the request's key, and WB-11b's
+			// own rule holds that row to the answer B sent.
+			actorKindBody := `{"code":"ACTOR_KIND","error":"` + wtobActorKindText + `"}` + "\n"
+			onlyKey := func(body string) error {
+				row := wtobTestKeyRow("k-o", map[string]any{"status": json.Number("400"), "response": map[string]any{"raw": []byte(body)}})
+				row.Key = "login=agent-token,idempotency_key=k-o"
+				c := refused(keyedOnly, http.StatusBadRequest, actorKindBody, merged, map[string][]r4TableRow{"request_keys": {row}}, nil)
+				c.W.RequestEffects = wtobTestDelta(0, nil, nil)
+				wtobTestClassify(t, &c, wtobShapeRefusedWrite)
+				walk, err := wtobFxRefusedWriteOf(&c)
+				if err != nil || walk == nil {
+					return fmt.Errorf("WB-11b holds no walk of the keyed only form: %v", err)
+				}
+				walk.out = &identifierWToBRules{}
+				return walk.requestKey()
+			}
+			if err := onlyKey(actorKindBody); err != nil {
+				t.Errorf("the keyed only form's stored 400 must hold, got %v", err)
+			}
+			if err := onlyKey(`{"code":"ACTOR_KIND","error":"other"}` + "\n"); err == nil || !strings.Contains(err.Error(), "B's stored response is not its answer's body") {
+				t.Errorf("a stored answer that differs from the 400 B sent must fail naming it, got %v", err)
 			}
 			wtobFxExpect(t, "the same rules in B-to-H", false, wtobFxAnswers(compareBToH, recorded, wtobWB14aAnswer))
 			wtobFxExpect(t, "no rule", false, wtobFxAnswers(compareWToB, recorded))
