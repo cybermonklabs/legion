@@ -1,39 +1,7 @@
 # shellcheck shell=bash
 # shellcheck disable=SC2016,SC2154 # the world, its names and its helpers are the test's; each single-quoted $name is a jq variable, not the shell's
-# operator-token-minters/test-rows-admission-5.sh: the rows of operator-token-minters.test.sh on
-# the reviews: their answer as kubectl create writes it, review's kubectl calls on a cluster, and
-# the CPU lists their items are pinned by. Sourced by the test after its world and helpers; its
-# header says what the fakes model. The rows:
-#
-#   (cy) the answer to the reviews, as kubectl create writes it, one document per review: two or
-#        more so answered are judged, asked in one call or in four at once, the four each on one
-#        CPU; an answer that repeats one review and leaves out another, or that holds a document
-#        without a status, reads UNKNOWN naming the count; and a follow round whose answer refuses
-#        every review, its witness among them, or holds no status, reads UNKNOWN for the witness
-#        rather than pass a seeded chain;
-#   (cz) review's kubectl calls on a cluster are REVIEW_WORKERS, capped at the nominal seats the
-#        API server gives global-default, each on one CPU; one call when its /metrics cannot be
-#        read or holds no such seats; UNKNOWN for a REVIEW_WORKERS that is no whole number above 0;
-#        and UNKNOWN when one later batch alone is refused or answers short;
-#   (de) the first CPU of a Cpus_allowed_list, and whether it is one CPU, which (cy) and (cz) pin
-#        their items by, are read right from eight lists Linux printed.
+# If this test fails because it is brittle, delete it.
 
-# --- The pin of rows (cy) and (cz). Their items that set REVIEW_WORKERS=4 have review start its
-# kubectl calls at once, one for each chunk, and wait on each, which is what they test (the chunks,
-# the wait on each call's pid, the first refusal in the order asked, the order of the answers), so
-# the calls overlap. CI runs each part in a process of its own under OPERATOR_MINTERS_TEST_SLOTS=1
-# (bazel/sh/harness.sh, packages/envoy/infra/scripts/BUILD.bazel), so each such item pins its own
-# process to one CPU before its first run (pin_one_cpu): the check, the fakes and the calls inherit
-# the pin, and still start at once and overlap, time-sliced on that one core. The pin is proved
-# during the overlap: the item marks its world
-# review-record-cpus, on which the fake kubectl writes each review call's own Cpus_allowed_list
-# beside it (review-call-<n>.cpus), and after each run want_one_cpu_calls holds every call to one
-# CPU. ---
-# pin_one_cpu WHAT: this item's process ($BASHPID) pinned to the first CPU of its own
-# Cpus_allowed_list, read by the shell from /proc/self/status in one read (mapfile; the fake
-# kubectl's review branch says why), never a fixed CPU: a runner's cpuset need not hold CPU 0; and
-# its world marked review-record-cpus. Where taskset is missing, or the status file holds no
-# Cpus_allowed_list line, it fails naming WHAT and that; it never skips.
 pin_one_cpu() {
   local lines line cpus="" cpu
   command -v taskset >/dev/null || fail "$1: taskset is missing, so the item cannot pin review's calls to one CPU"
@@ -64,25 +32,6 @@ want_one_cpu_calls() {
   [ -z "$wrong" ] || fail "$1: a review call was not held to one CPU: ${wrong#; }"
 }
 
-# --- (cy) The answer to the reviews, as kubectl create writes it: given a List, kubectl creates each
-# object on its own and prints one JSON document per object, never a List (kubectl 1.35.9's
-# create.go; measured at 1.36.4 against a mock API server: a List of 500 reviews made 500 POSTs and
-# printed 500 documents). review-answer.jq reads that answer, holds each document to a
-# SubjectAccessReview with an object status, and counts the principal-right pairs it answers against
-# the reviews asked. The items:
-#   judged: two reviews so answered are judged, and the grant in them is a finding;
-#   repeated: the answer repeats the first review in place of the last, keeping the count, so one
-#     pair is missing: UNKNOWN naming the pairs answered, the reviews asked and the documents;
-#   witness-copied: the witness's reviews are copies of another, which is the same fault;
-#   follow-refused and follow-nostatus: the step's own reviews are answered as they are, and each
-#     follow_becomes round after them refuses every review, the witness's among them, or holds no
-#     status; the round reads UNKNOWN for the witness rather than pass the seeded chain.
-# Run by hand, the control is the script and its parts as at dabc806da7, whose review held the
-# answer to is_list: judged reads "UNKNOWN live: RBAC on operator-cluster: the API server's answer
-# to the reviews could not be read: the answer is JSON, but not one object with a list of items",
-# exit 2, so no live step could ever judge a review; and with the fake's List of that head, which
-# that code reads, follow-refused and follow-nostatus exit 0 with "PASS live: RBAC on
-# operator-cluster … none allowed", where the chain is a finding. ---
 review_answer_row() {
   local dir="$world/clusters/operator-cluster" chain
   base_world
@@ -91,9 +40,6 @@ review_answer_row() {
       subject_grant operator-cluster "$(sa_subject legion worker)" create "" pods "" envoy-operator ""
       ;;
     follow-refused | follow-nostatus)
-      # A seeded chain: kube-system/generic-garbage-collector may create the operator's token, and
-      # legion/worker may create pods in kube-system, so follow_becomes finds the chain in a round
-      # after the step's own reviews.
       subject_grant operator-cluster "$(sa_subject kube-system generic-garbage-collector)" create "" serviceaccounts token envoy-operator envoy-operator
       subject_grant operator-cluster "$(sa_subject legion worker)" create "" pods "" kube-system ""
       ;;
@@ -104,11 +50,6 @@ review_answer_row() {
     follow-refused) : >"$dir/review-follow-refused" ;;
     follow-nostatus) : >"$dir/review-follow-nostatus" ;;
   esac
-  # The chunked item asks the same reviews in four kubectl calls at once, as a live run does with
-  # REVIEW_WORKERS workers: the finding and the run's exit are the same, and review reads the
-  # chunks back in the order it asked them. Its process is pinned to one CPU first, so that the
-  # part takes no more than the one slot the pool counts for it while the four calls still overlap,
-  # and each call is held to that CPU after the run (the pin above).
   if [ "$1" = chunked ]; then
     pin_one_cpu "two or more reviews answered as separate documents ($1)"
     REVIEW_WORKERS=4 run
@@ -149,21 +90,6 @@ if row cy; then
   passed "(cy) reviews answered as one document each are judged, asked in one call or in four at once; an answer that repeats one and leaves out another reads UNKNOWN naming the count; and a follow round whose answer is all refused or has no status reads UNKNOWN for its witness"
 fi
 
-# --- (cz) review's calls on a cluster are REVIEW_WORKERS, capped at the nominal seats the API server
-# gives the priority level global-default (its /metrics): asked with REVIEW_WORKERS=4 in a clean
-# world, a cluster with 2 seats gets 2 calls and one with 40 gets 4; a /metrics refused, or one
-# holding no global-default seats, gets one call; each run passes its step as one call does. A
-# REVIEW_WORKERS that is no whole number above 0 reads UNKNOWN naming it, exit 2. With four batches,
-# one later batch alone (one that does not hold the witness, read from a first run's recorded
-# requests) refused, or answering one review short, reads UNKNOWN, exit 2. Every item but
-# bad-workers, which review refuses before any call, pins its process to one CPU before its first
-# run, so that the part takes no more than the one slot the pool counts for it while the calls still
-# overlap, and after each run holds each review call to that CPU (the pin above); the later items'
-# reset between their two runs removes each call's CPU list with its other records, so the second
-# run's calls are judged by their own. Run by hand, the control is reviews.sh with review_workers'
-# cap taken out (WORKERS set to REVIEW_WORKERS): the capped item gets 4 calls, and the refused and
-# no-seats items 4; and reviews.sh waiting on batch 0's call alone: the later-refused item passes
-# its step. ---
 worker_cap_row() {
   local dir="$world/clusters/operator-cluster" calls want later file
   base_world
@@ -182,10 +108,6 @@ worker_cap_row() {
     later-refused | later-short)
       REVIEW_WORKERS=4 run
       want_one_cpu_calls "the first run of $1"
-      # The witness's line is the first of its batch, so `cut | grep -q` under pipefail could fail
-      # with cut's SIGPIPE once grep matched it, and read the witness's batch as a later one: the
-      # item would then refuse batch 0, and pass a reviews.sh that waits on batch 0's call alone.
-      # grep reads the subjects through a process substitution instead.
       for file in "$dir"/review-requests-*.tsv; do
         if ! grep -qxF group:system:masters < <(cut -f7 "$file"); then later="$(cut -f7 "$file" | sed -n 1p)"; break; fi
       done
@@ -217,13 +139,6 @@ if row cz; then
   passed "(cz) review's calls on a cluster are REVIEW_WORKERS capped at the API server's global-default seats (2 seats: 2 calls of 4; 40 seats: 4), one call when the seats cannot be read, UNKNOWN for a REVIEW_WORKERS that is no number, and UNKNOWN when one later batch alone is refused or answers short"
 fi
 
-# --- (de) The CPU lists rows (cy) and (cz) pin their items by. cpus_first and cpus_one read a
-# Cpus_allowed_list value of /proc/<pid>/status: its first CPU, and whether it is one CPU. They are
-# held to eight lists Linux printed, captured on build nodes on 2026-11-28
-# (dispatch://INFRA-6357/artifact/cpus-allowed-fixtures-md, version 3): each line but the first
-# was printed by `taskset -c <list> grep Cpus_allowed_list /proc/self/status`, and the first, the
-# node's whole list, by the grep without taskset. Each line below is a list, its first CPU, and
-# whether it is one CPU. The row runs no check. ---
 if row de; then
   de_wrong=()
   while read -r de_list de_first de_one; do

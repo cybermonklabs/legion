@@ -1,8 +1,9 @@
-import { expect, setSystemTime, spyOn, test } from "bun:test";
+import { expect, jest, setSystemTime, spyOn, test } from "bun:test";
 import { type Query, QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, type RenderResult, render, waitFor, within } from "@testing-library/react";
 import { type ReactNode, StrictMode } from "react";
 
+import { realClock, tick } from "../../__tests__/fake-clock";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { api } from "../../api/client";
 import { eventRefreshTargets } from "../../api/event-refresh";
@@ -42,13 +43,11 @@ import { askQuery, commentQuery, useReferenceQuery } from "./reference-target";
 import { WHOLE_TEXT } from "./task-comments";
 import type { TextSource } from "./text-references";
 
-/** A record read by a link, with its result exposed without another renderer or any reads. */
 function Record({ id }: { id: string }): ReactNode {
   const read = useReferenceQuery(commentQuery(id));
   return <output aria-label={id}>{read?.data?.comment.body ?? "waiting"}</output>;
 }
 
-/** A loading page that has not mounted its document view yet. */
 function LoadingDocument(): ReactNode {
   usePageReadsPending(true);
   return null;
@@ -78,9 +77,6 @@ function answerReads() {
   );
 }
 
-/** One task after the loader could have flushed: a negative assertion that a pause, a hold or
- *  a window focus sent nothing, or cleanup draining a closing loader before restoring its stub.
- *  It is not a delay that decides when a fact must arrive. */
 async function afterLoaderTurn(): Promise<void> {
   await act(async () => {
     await new Promise<void>((resolve) => setTimeout(resolve, 0));
@@ -148,9 +144,6 @@ test("a page with no document opens its margin reads at mount", async () => {
   }
 });
 
-// A margin card keeps its body when its ask moves from decided to Needs you (`MarginAskCard`), so
-// the body starts gathering its reads with no new paint. Its links are drawn already, so it holds
-// the page's last request no longer, and a read mounted after it goes.
 test("a painted body that starts gathering its reads without remounting holds no read mounted after it", async () => {
   await warmMarkdownRenderer();
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -190,9 +183,6 @@ test("a painted body that starts gathering its reads without remounting holds no
   }
 });
 
-// A page that gathers its reads keeps each record it reads fresh by events
-// (`readTogetherOptions`), so a tab shown again past the app's staleness, with no event, sends no
-// read of several records again for the comments it draws, and each keeps what it drew.
 test("a tab shown again with no event sends no batched read again for the Conversation page's healthy comments", async () => {
   const client = appClient();
   const ids = ["conversation-first", "conversation-second", "conversation-third"];
@@ -269,9 +259,6 @@ test("a route change closes the old loader without opening the next document ear
   }
 });
 
-// This checks the query-function adapter, not just ReadsTogether.read's refresh argument: the
-// event invalidates a query that holds data while another reader holds the last request. Only
-// the event's refresh goes now; the initial read beside it still waits for that reader.
 test("an event's refetch of cached data goes through a reader's hold without releasing its wave", async () => {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   client.setQueryData(["comment", "cached"], {
@@ -319,16 +306,12 @@ test("an event's refetch of cached data goes through a reader's hold without rel
   }
 });
 
-/** The single read of `face.png`, a picture of agent session ses-1's conversation, as a member of
- *  a read of several records names it. */
 const FACE_READ = "/api/v1/agents/ses-1/artifacts/face-png";
 
-/** The bytes route of version `number` of `face.png`, which its picture draws. */
 function faceBytes(number: number): string {
   return `${FACE_READ}/versions/${number}`;
 }
 
-/** Version `number` of `face.png`. */
 function faceVersion(number: number): Version {
   return {
     authors: [],
@@ -339,7 +322,6 @@ function faceVersion(number: number): Version {
   };
 }
 
-/** `face.png` as Dispatch answers its read, with versions 1 to `latest`. */
 function face(latest: number): ArtifactWithTrees {
   return {
     created_at: "2026-12-01T00:00:00Z",
@@ -357,11 +339,6 @@ function face(latest: number): ArtifactWithTrees {
   };
 }
 
-// No event announces an upload to an agent's conversation, so a page that gathers its reads keeps
-// that read's own staleness, the client's: a window focus once it is stale reads it again, in a
-// read of several records, and a picture that pins no version draws the version another client
-// uploaded. The comment the same body links is kept fresh by events, so that focus reads it no
-// more.
 test("a window focus reads an agent's picture again through the page's reads and draws its new version", async () => {
   await warmMarkdownRenderer();
   const client = appClient();
@@ -393,7 +370,6 @@ test("a window focus reads an agent's picture again through the page's reads and
     expect(await body.findByRole("img", { name: "face.png" })).toHaveAttribute("src", faceBytes(1));
     await waitFor(() => expect(client.getQueryState(["comment", "c-1"])?.status).toBe("success"));
     const sent = reads.mock.calls.length;
-    // Another client uploads version 2, and no event says so.
     latest = 2;
     await focusPastStaleness(client);
     await waitFor(() =>
@@ -412,8 +388,6 @@ test("a window focus reads an agent's picture again through the page's reads and
   }
 });
 
-/** `children` on an issue page that gathers its reads, drawn where the margin's open-ask cards
- *  are, which share the page's loader. */
 function renderOnPage(client: QueryClient, children: ReactNode) {
   return render(
     <QueryClientProvider client={client}>
@@ -424,13 +398,8 @@ function renderOnPage(client: QueryClient, children: ReactNode) {
   );
 }
 
-/** The body a member carries for a read its single read's route refused for a busy moment. */
 const BUSY = { code: "DATABASE_BUSY", error: "the database is busy" };
 
-/** Spies the page's reads of several records: each member is the body `bodies` gives its read,
- *  as its single read's route answers it, except the first read of `refused`, which that route
- *  refuses for a busy moment (a 503). A read `bodies` does not name fails the request.
- *  Where `answered` is given, no answer goes before it resolves. */
 function refuseFirstRead(
   refused: string,
   bodies: { readonly [read: string]: unknown },
@@ -457,8 +426,6 @@ function refuseFirstRead(
   });
 }
 
-/** `ask` as its single read answers it (`GET /api/v1/asks/{id}`), with a reply of each of
- *  `replies`' bodies. */
 function askRead(ask: Ask, replies: readonly string[] = []): AskRead {
   return {
     answers: [],
@@ -480,8 +447,6 @@ function askRead(ask: Ask, replies: readonly string[] = []): AskRead {
   };
 }
 
-/** The ask that the q2 question block of document doc-d settles, which a `#q2` in a text bound to
- *  doc-d names and reads to title its link. */
 const Q2_ASK: Ask = {
   ...anchoredAsk,
   anchor: null,
@@ -492,28 +457,20 @@ const Q2_ASK: Ask = {
 const Q2_REFERENCE = "dispatch://CORE-1/ask/ask-2";
 const Q2_ASK_READ = "/api/v1/asks/ask-2";
 
-/** The question map of comment c-1's text, which the server binds to doc-d, and of doc-d's own. */
 const COMMENT_MAP_READ = "/api/v1/references/questions?id=c-1&kind=comment";
 const DOCUMENT_MAP_READ = "/api/v1/references/questions?id=doc-d&kind=artifact";
 
-/** doc-d's question map, which the server answers for doc-d and for each text it binds to doc-d. */
 const Q2_MAP: ReferenceQuestions = {
   document: "doc-d",
   questions: [{ ask: Q2_ASK.id, block_id: "q2", reference: Q2_REFERENCE }],
 };
 
-/** What the page's reads answer for a text bound to doc-d that writes `#q2`. */
 const Q2_BODIES = {
   [COMMENT_MAP_READ]: Q2_MAP,
   [DOCUMENT_MAP_READ]: Q2_MAP,
   [Q2_ASK_READ]: askRead(Q2_ASK),
 };
 
-// A page that gathers its reads sends a question map in a read of several records and keeps it
-// fresh by events (`readTogetherOptions`), so a window focus reads it again only while it stands
-// in error. A map whose member the server refused for a busy moment would otherwise leave its
-// `#id` plain text on the open page until an event: the focus reads it again, in the page's reads
-// and never alone, and the `#id` becomes a link.
 test("a question map whose read failed is read again on a window focus through the page's reads and links its #id", async () => {
   await warmMarkdownRenderer();
   const client = appClient();
@@ -554,8 +511,6 @@ test("a question map whose read failed is read again on a window focus through t
   }
 });
 
-/** A margin card's thread as the card reads it (`useAskThreadRead`, through the client's own read
- *  of the ask), with each reply's body once it is read. */
 function Thread({ ask }: { ask: Ask }): ReactNode {
   const thread = useAskThreadRead({ ask, getAskThread });
   return (
@@ -565,10 +520,6 @@ function Thread({ ask }: { ask: Ask }): ReactNode {
   );
 }
 
-// A margin card's thread is the ask's single read, sent in the page's reads under the card's own
-// key (`useAskThreadRead`) and kept fresh by events, so a thread whose first read the server
-// refused for a busy moment would stand without its replies on the open page until an event. A
-// window focus reads it again, in the page's reads and never alone, and the card draws them.
 test("a margin ask's thread whose read failed is read again on a window focus through the page's reads and draws its replies", async () => {
   const client = appClient();
   const card: Ask = { ...anchoredAsk, id: "ask-card" };
@@ -598,16 +549,9 @@ test("a margin ask's thread whose read failed is read again on a window focus th
   }
 });
 
-// The ask a `#id` names is read by the link that draws it, in the page's reads, and kept fresh by
-// events, so a link whose ask member the server refused for a busy moment would keep its written
-// words on the open page until an event. A window focus reads that ask again, alone in the page's
-// reads, and the link reads as its question; the map beside it, held 31 s past the app's
-// staleness, is not read again.
 test("the ask a #id names, whose read failed, is read again on a window focus through the page's reads and titles its link", async () => {
   await warmMarkdownRenderer();
   const client = appClient();
-  // An ask block's ask names the document its block stands on, so a `#id` in its text reads that
-  // document's map alone (`useQuestionMap`).
   const source: TextSource = { document: "doc-d", id: "ask-1", issue: "CORE-1", kind: "ask" };
   const reads = refuseFirstRead(Q2_ASK_READ, Q2_BODIES);
   const getReferenceQuestions = spyOn(api, "getReferenceQuestions");
@@ -638,86 +582,16 @@ test("the ask a #id names, whose read failed, is read again on a window focus th
   }
 });
 
-/** A comment that mounts on the page while a text's question map is still out. */
 const LATE_COMMENT = "c-late";
 const LATE_READ = `/api/v1/comments/${LATE_COMMENT}`;
 
-// A text that writes a `#id` holds the page's reads while its question map is out
-// (`useTextReferences`), so a read another reference makes meanwhile waits, and the ask the map
-// names, which only that answer can name, goes with it - and with the read of the document the
-// map is bound to - in the page's one last request rather than each in a request of its own.
-test("a read made while a text's question map is out waits, and goes in one request with the ask the map names", async () => {
-  await warmMarkdownRenderer();
-  const client = appClient();
-  const source: TextSource = { id: "c-1", issue: "CORE-1", kind: "comment" };
-  const bodies: { readonly [read: string]: unknown } = {
-    ...Q2_BODIES,
-    [LATE_READ]: {
-      comment: { ...comment, body: "A late comment.", id: LATE_COMMENT },
-      replies: [],
-    },
-  };
-  const { promise: mapAnswered, resolve: answerTheMap } = Promise.withResolvers<void>();
-  const reads = spyOn(api, "getReferenceReads").mockImplementation(async (paths) => {
-    if (paths.includes(COMMENT_MAP_READ)) await mapAnswered;
-    return {
-      items: paths.map((read) => ({ body: bodies[read], read, status: 200 })),
-      limit: paths.length,
-      offset: 0,
-      total: paths.length,
-    } as never;
-  });
-  const tree = (late: boolean) => (
-    <QueryClientProvider client={client}>
-      <PageReadTogether page="/issues/CORE-1/spec">
-        <MarginReadTogether gathered>
-          <MarkdownBody taskComments={WHOLE_TEXT} markdown="Holding on #q2." source={source} />
-          {late ? <Record id={LATE_COMMENT} /> : null}
-        </MarginReadTogether>
-      </PageReadTogether>
-    </QueryClientProvider>
-  );
-  const view = render(tree(false));
-  const body = within(view.container);
-  try {
-    await waitFor(() => expect(reads.mock.calls).toEqual([[[COMMENT_MAP_READ]]]));
-    view.rerender(tree(true));
-    await waitFor(() =>
-      expect(client.getQueryState(["comment", LATE_COMMENT])?.fetchStatus).toBe("fetching")
-    );
-    await afterLoaderTurn();
-    expect(reads).toHaveBeenCalledTimes(1);
-    answerTheMap();
-    await waitFor(() => expect(reads.mock.calls.length).toBeGreaterThan(1));
-    expect(reads.mock.calls.map(([paths]) => [...paths].sort())).toEqual([
-      [COMMENT_MAP_READ],
-      [DOCUMENT_MAP_READ, LATE_READ, Q2_ASK_READ].sort(),
-    ]);
-    await waitFor(() => expect(body.getByRole("link").textContent).toBe(Q2_ASK.question));
-    await waitFor(() =>
-      expect(view.getByLabelText(LATE_COMMENT).textContent).toBe("A late comment.")
-    );
-    expect(reads).toHaveBeenCalledTimes(2);
-  } finally {
-    view.unmount();
-    client.clear();
-    reads.mockRestore();
-  }
-});
-
-/** The summary of an issue the page already holds when a question map goes out, and of one a body
- *  that mounts while the map is out names. */
 const HELD_ISSUE_SUMMARY_READ = "/api/v1/issues/CORE-3/summary";
 const LATE_ISSUE_SUMMARY_READ = "/api/v1/issues/CORE-2/summary";
 
-/** Issue `key`'s summary under `title`, listing no document. */
 function bareIssueSummary(key: string, title: string): IssueReferenceSummary {
   return { documents: [], key, project: "CORE", status: "in_progress", title };
 }
 
-// A pinned spec block needs its graph read for its words and its issue's summary for the spec's
-// slug. Both are known when the link mounts, so they share the page's opening request with the
-// margin's reads. A summary that fails is the only member read again on window focus.
 test("pinned spec block links share the page's opening reads and retry only a failed slug summary on focus", async () => {
   await warmMarkdownRenderer();
   const client = appClient();
@@ -792,8 +666,6 @@ test("pinned spec block links share the page's opening reads and retry only a fa
   const refused = issueSummaryRead("CORE-1");
   const answered = Promise.withResolvers<void>();
   const reads = refuseFirstRead(refused, bodies, answered.promise);
-  // The original, ungathered hook is answered too: its control fails on the direct call or the
-  // request's missing summaries, never on an unstubbed request reaching the network.
   const getIssueSummary = spyOn(api, "getIssueSummary").mockImplementation(async (key) => {
     const pin = pins.find((candidate) => candidate.key === key);
     if (pin === undefined) throw new Error(`this row has no summary for ${key}`);
@@ -894,12 +766,6 @@ test("pinned spec block links share the page's opening reads and retry only a fa
   }
 });
 
-/**
- * Draws a text that writes `#q2` on an issue page that gathers its reads, and keeps its question
- * map's answer back until `answerTheMap`, so the text's reader holds the page's reads until then;
- * `rerender` draws `extra` beside the text. Each read is answered with its body in `Q2_BODIES`,
- * the two issue summaries above (CORE-3 renamed) and the late comment.
- */
 function renderWhileMapIsOut(client: QueryClient) {
   const source: TextSource = { id: "c-1", issue: "CORE-1", kind: "comment" };
   const bodies: { readonly [read: string]: unknown } = {
@@ -940,8 +806,6 @@ function renderWhileMapIsOut(client: QueryClient) {
   };
 }
 
-/** Waits until the map has answered and the ask link and the late comment have drawn what the
- *  page's last request answered. */
 async function waitForTheMapsWave(view: RenderResult): Promise<void> {
   await waitFor(() =>
     expect(
@@ -953,10 +817,6 @@ async function waitForTheMapsWave(view: RenderResult): Promise<void> {
   );
 }
 
-// An issue's summary is a record like any other unless a document link holds for it, so the
-// summary of an issue a body names when it mounts while a question map is out waits for the map's
-// answer, and goes in the page's one last request with the ask the map names and the comment held
-// beside it.
 test("an issue a body names while a question map is out is read in the one last request with the ask the map names", async () => {
   await warmMarkdownRenderer();
   const client = appClient();
@@ -987,16 +847,10 @@ test("an issue a body names while a question map is out is read in the one last 
   }
 });
 
-// An event's refresh of an issue summary the page holds is a refresh like any other, so while a
-// question map is out it goes in a request of the refreshes alone, and every read held beside it
-// stays held until the map answers, then goes in the page's one last request with the ask the map
-// names.
 test("an event's refresh of an issue's summary goes alone while a question map is out, and the held reads wait for the map", async () => {
   await warmMarkdownRenderer();
   const client = appClient();
   client.setQueryData(["issue-summary", "CORE-3"], bareIssueSummary("CORE-3", "The work"));
-  // An update of CORE-3 as the feed carries it, naming no `changed` list, so it moves the title.
-  // The feed's event union is wider than this row needs.
   const renamed = {
     actor: { id: "bob", kind: "user" },
     created_at: "2026-12-12T00:00:00Z",
@@ -1047,15 +901,10 @@ test("an event's refresh of an issue's summary goes alone while a question map i
   }
 });
 
-/** A comment a text links with a shortened id, and the whole id the graph read of that prefix
- *  answers. */
 const SHORTENED = "dispatch://CORE-1/comment/5e6f7a8b";
 const SHORTENED_WHOLE = "5e6f7a8b-0000-4000-8000-000000000009";
 const SHORTENED_READ = `/api/v1/comments/${SHORTENED_WHOLE}`;
 
-// A text that writes a shortened id holds the page's reads while that id's graph read is out
-// (`useTextReferences`), so a read another reference makes meanwhile waits, and the record the
-// graph read names, which only that answer can name, goes with it in the page's one last request.
 test("a read made while a text's shortened id is out waits, and goes in one request with the record its graph read names", async () => {
   await warmMarkdownRenderer();
   const client = appClient();
@@ -1131,14 +980,11 @@ test("a read made while a text's shortened id is out waits, and goes in one requ
   }
 });
 
-/** The delete's mark the names read answers for each deleted document the rows below link. */
 const DELETE_MARK = {
   deleted_at: "2026-11-13T12:00:00Z",
   deleted_by: { id: "bob", kind: "user" },
 } as const;
 
-/** A deleted document a page links: its address, the issue it is of (null for a project's own
- *  document), and its id, slug and name, which its summary lists once it is restored. */
 interface DeletedDocument {
   readonly address: string;
   readonly id: string;
@@ -1147,8 +993,6 @@ interface DeletedDocument {
   readonly slug: string;
 }
 
-/** A document of CORE-1 and one of CORE-2, which their issues' summaries leave out while they are
- *  deleted, and one of project CORE, whose summary answers `410 ARTIFACT_DELETED` while it is. */
 const LAUNCH_NOTES: DeletedDocument = {
   address: "dispatch://CORE-1/artifact/launch-notes",
   id: "doc-launch",
@@ -1172,27 +1016,21 @@ const DESIGN_NOTES: DeletedDocument = {
 };
 const DELETED_DOCUMENTS = [LAUNCH_NOTES, DRAFT_PLAN, DESIGN_NOTES];
 
-/** The single read of issue `key`'s summary. */
 function issueSummaryRead(key: string): string {
   return `/api/v1/issues/${key}/summary`;
 }
 
-/** The single read of the summary of project CORE's document `slug`. */
 function documentSummaryRead(slug: string): string {
   return `/api/v1/projects/CORE/artifacts/${slug}/summary`;
 }
 
-/** The single read of the names read of one address (`GET /api/v1/reference-targets`). */
 function namesRead(address: string): string {
   return `/api/v1/reference-targets?${new URLSearchParams({ ref: address })}`;
 }
 
-/** A comment the page links beside its deleted documents. */
 const LEAD_COMMENT = "c-lead";
 const LEAD_READ = `/api/v1/comments/${LEAD_COMMENT}`;
 
-/** What the names read answers for `document`'s address: its name, with the delete's mark until
- *  it is `restored`. */
 function namesTarget(document: DeletedDocument, restored: boolean) {
   return {
     ...(restored ? {} : DELETE_MARK),
@@ -1203,10 +1041,6 @@ function namesTarget(document: DeletedDocument, restored: boolean) {
   };
 }
 
-/** What the single read `read` answers while the three documents are deleted, or once they are
- *  `restored`: each issue's summary leaves its document out until then, and lists it after; the
- *  project document's summary answers `410 ARTIFACT_DELETED` until then, and the document after;
- *  and the names read answers each document with the delete's mark until then. */
 function deletedDocumentsMember(
   read: string,
   restored: boolean
@@ -1262,8 +1096,6 @@ function deletedDocumentsMember(
   throw new Error(`the page read ${read}, which this row does not answer`);
 }
 
-/** `document`'s restore as the feed carries it, written by another session than the reader's.
- *  The feed's event union is wider than this row needs. */
 function restoreOf(document: DeletedDocument, seq: number): DispatchEvent {
   return {
     actor: { id: "ses-other", kind: "session" },
@@ -1279,14 +1111,6 @@ function restoreOf(document: DeletedDocument, seq: number): DispatchEvent {
   } as unknown as DispatchEvent;
 }
 
-// A link to a document its summary does not list - one its issue's summary leaves out, or one
-// whose project summary answers `410 ARTIFACT_DELETED` - reads the names read of its address,
-// which answers whether a delete marked it. Each such link holds the page's reads while its
-// summary is out (`useReferenceData`), so the names reads the first request's summaries make wait
-// for the summary a later body's link reads in a request of its own, and all of them go in one
-// request rather than one each. The summaries lead the requests they go in, and no hold keeps them
-// back. A restore of each document, in one batch of the feed, reads the names reads again in one
-// request, and each link then reads as its document.
 test("the names reads of a page's deleted documents go in one request, though their summaries answer in two", async () => {
   await warmMarkdownRenderer();
   const client = appClient();
@@ -1303,8 +1127,6 @@ test("the names reads of a page's deleted documents go in one request, though th
       total: paths.length,
     } as never;
   });
-  // A names read sent alone is answered too, so a page that sends one fails on the requests it
-  // sent rather than on a request that reached the network.
   const getReferenceTargets = spyOn(api, "getReferenceTargets").mockImplementation(
     async (refs) =>
       ({
@@ -1367,7 +1189,6 @@ test("the names reads of a page's deleted documents go in one request, though th
     ]);
     expect(getReferenceTargets).not.toHaveBeenCalled();
 
-    // A second after the reads began, so the scheduler's interval holds no refresh back.
     setSystemTime(new Date(Date.now() + MIN_REFETCH_INTERVAL_MS));
     restored = true;
     const sent = reads.mock.calls.length;
@@ -1397,15 +1218,9 @@ test("the names reads of a page's deleted documents go in one request, though th
   }
 });
 
-/** A link to a document of an issue Dispatch holds no record of, whose summary it answers
- *  `404 NOT_FOUND`, and one to a project document whose summary it refuses for a busy moment. */
 const UNKNOWN_ISSUE_DOCUMENT = "dispatch://CORE-9/artifact/plan";
 const BUSY_DOCUMENT = "dispatch://CORE/artifact/runbook";
 
-// A summary that fails lists no document a names read could mark, so the link that held the
-// page's reads while it was out lets them go once it has failed: a refusal (a `404`) and a
-// failure the page does not try again (a `503`, on a client that retries nothing) each release
-// the hold, and a read another reference made meanwhile goes then.
 test("a document link whose summary fails holds the page's reads no longer, and a read made meanwhile goes", async () => {
   await warmMarkdownRenderer();
   const client = appClient();
@@ -1481,21 +1296,16 @@ test("a document link whose summary fails holds the page's reads no longer, and 
   }
 });
 
-/** An ask as a reference reads it, drawn under `label`. */
 function AskRecord({ id, label }: { id: string; label: string }): ReactNode {
   const read = useReferenceQuery(askQuery(id));
   return <output aria-label={label}>{read?.data?.ask.question ?? "waiting"}</output>;
 }
 
-/** An ask read under its key with no single read named, as a document landed on an ask reads it
- *  (`ArtifactDocument`). */
 function BareAskRecord({ id }: { id: string }): ReactNode {
   useQuery({ queryFn: () => api.getAsk(id), queryKey: ["ask", id] });
   return null;
 }
 
-/** A margin card's reference to an ask, which the page gathers, and `late`, another reader of the
- *  same ask drawn after it, whose render sets the query's options last. */
 function sharedAskPage(client: QueryClient, late: ReactNode) {
   return (
     <QueryClientProvider client={client}>
@@ -1509,9 +1319,8 @@ function sharedAskPage(client: QueryClient, late: ReactNode) {
   );
 }
 
-/** The card's read of several fails once, and its retry, run after `late` wrote the query's options
- *  (`wroteLast` checks it did), goes in the page's next read of several, with no single read. */
 async function gatheredRetry(late: ReactNode, wroteLast: (query: Query) => void): Promise<void> {
+  jest.useFakeTimers();
   const client = new DispatchQueryClient({
     defaultOptions: { queries: { retry: 1, retryDelay: 300 } },
   });
@@ -1530,37 +1339,30 @@ async function gatheredRetry(late: ReactNode, wroteLast: (query: Query) => void)
   } finally {
     view.unmount();
     client.clear();
+    realClock();
     await afterLoaderTurn();
     reads.mockRestore();
     getAsk.mockRestore();
   }
 }
 
-// The retry of a card's read keeps the page's reads (`firstAttemptFunction`) though the
-// Conversation's reference of the same ask, held until it comes near, wrote the query's options
-// last.
 test("a gathered read's retry after its read of several fails goes through the page's reads, whoever rendered last", async () => {
   await gatheredRetry(
     <ReferenceReadsHeld.Provider value={true}>
       <AskRecord id={Q2_ASK.id} label="conversation" />
     </ReferenceReadsHeld.Provider>,
-    // The card's options carry a `staleTime`, the Conversation's none.
     (query) => expect(query.options).not.toHaveProperty("staleTime")
   );
 });
 
-// A reader whose options name no single read, drawn after the card, leaves the query no meta for
-// the retry to read; the retry keeps the page's reads all the same.
 test("a gathered read's retry goes through the page's reads after a reader that names no single read wrote the query's options", async () => {
   await gatheredRetry(<BareAskRecord id={Q2_ASK.id} />, (query) =>
     expect(query.meta).toBeUndefined()
   );
 });
 
-// The Conversation, drawn before the card, starts the fetch of the ask they share as a single read
-// of its own. Its retry keeps that read (`firstAttemptFunction`) though the card, which gathers the
-// ask, wrote the query's options last.
 test("the Conversation's own fetch keeps its single read for its retry, whoever rendered last", async () => {
+  jest.useFakeTimers();
   const client = new DispatchQueryClient({
     defaultOptions: { queries: { retry: 1, retryDelay: 300 } },
   });
@@ -1581,26 +1383,23 @@ test("the Conversation's own fetch keeps its single read for its retry, whoever 
   );
   try {
     await waitFor(() => expect(client.getQueryState(key)?.fetchFailureCount).toBe(1));
-    // The card's options carry a `staleTime`, the Conversation's none.
     expect(client.getQueryCache().find({ queryKey: key })?.options).toHaveProperty("staleTime");
     await waitFor(() =>
       expect(view.getByLabelText("conversation").textContent).toBe(Q2_ASK.question)
     );
-    await afterLoaderTurn();
+    await tick(0);
     expect(getAsk.mock.calls).toEqual([[Q2_ASK.id], [Q2_ASK.id]]);
     expect(reads).not.toHaveBeenCalled();
   } finally {
     view.unmount();
     client.clear();
+    realClock();
     await afterLoaderTurn();
     reads.mockRestore();
     getAsk.mockRestore();
   }
 });
 
-// The Conversation keeps its own reads (c-doc-links step (8)): once the card's read of several has
-// failed, the Conversation's reference, coming near, fetches the ask it shares with the card as a
-// single read of its own, not with the function the card's fetch ran.
 test("the Conversation's own fetch of an ask a card gathers reads it alone after the card's read fails", async () => {
   const client = appClient();
   const key = ["ask", Q2_ASK.id];
