@@ -23,7 +23,7 @@ import (
 // If this test fails because it is brittle, delete it.
 func TestAReleaseTakesEachNamesHostsAndPlaceholderPrefixFromItsKind(t *testing.T) {
 	t.Parallel()
-	const prefix = "tml-"
+	const prefix = "placeholder-with-a-long-client-specific-prefix-"
 	rules := proxyrules.Rules{
 		Kinds: []proxyrules.Kind{
 			{Name: "prefixed", Hosts: []string{"api.prefixed.example", "*.uploads.prefixed.example"}, Ways: []string{proxyrules.WaySwap}, PlaceholderPrefix: prefix},
@@ -52,10 +52,10 @@ func TestAReleaseTakesEachNamesHostsAndPlaceholderPrefixFromItsKind(t *testing.T
 	}
 	holdsNothingOf(t, release, "auto-v1")
 	holdsNothingOf(t, release, "second-v1")
-	if release.Airlock.ProxyPassword != prefixed.Value {
-		t.Errorf("proxy password = %q; want AUTO_TOKEN's placeholder %q", release.Airlock.ProxyPassword, prefixed.Value)
+	if password := release.Airlock.ProxyPassword; password == prefixed.Value || password == plain.Value || len("agent-secrets:"+password) > 57 || password == "" {
+		t.Fatal("want a separate proxy password that fits Basic authentication on one line")
 	}
-	for _, presented := range []string{prefixed.Value, plain.Value} {
+	for _, presented := range []string{release.Airlock.ProxyPassword, prefixed.Value, plain.Value} {
 		conn, err := m.AirlockConnection(t.Context(), presented)
 		if err != nil || conn.GrantID != grantID || !slices.Equal(slices.Sorted(maps.Keys(conn.Names)), []string{"AUTO_TOKEN", "SECOND_TOKEN"}) {
 			t.Errorf("AirlockConnection(%q) = %+v, %v; want grant %s carrying both names", presented, conn, err, grantID)

@@ -16,6 +16,7 @@ import (
 // whose end the database's clock has passed.
 type MintedGrants interface {
 	MintedByPlaceholder(ctx context.Context, sha256Hex string) (oauthstore.MintedGrant, error)
+	MintedByApplicationHashes(ctx context.Context, historical, compact string) (oauthstore.MintedGrant, error)
 	MintedByID(ctx context.Context, id string) (oauthstore.MintedGrant, error)
 }
 

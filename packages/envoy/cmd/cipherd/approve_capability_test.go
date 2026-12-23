@@ -120,15 +120,19 @@ func TestTheBootServesTheApproveCapabilityOfItsDPoPBlock(t *testing.T) {
 	name, _ := names["DISPATCH_APPROVE_TOKEN"].(map[string]any)
 	hosts, _ := name["hosts"].([]any)
 	authority, _ := release["ca_certificate"].(string)
-	if release["proxy_url"] != "http://127.0.0.1:13381" || release["proxy_password"] != held || len(hosts) != 1 || hosts[0] != approveHost || authority == "" {
-		t.Fatalf("the proxy release = %v; want BROKER_AIRLOCK_PROXY_URL, the placeholder as the password, the host %s and the authority", release, approveHost)
+	password, _ := release["proxy_password"].(string)
+	if release["proxy_url"] != "http://127.0.0.1:13381" || len(hosts) != 1 || hosts[0] != approveHost || authority == "" {
+		t.Fatalf("want the proxy URL, the host %s and the authority", approveHost)
+	}
+	if password == "" || password == held || len("agent-secrets:"+password) > 57 {
+		t.Fatal("want an approval proxy password distinct from the application placeholder and small enough for one Basic line")
 	}
 
 	roots := x509.NewCertPool()
 	if !roots.AppendCertsFromPEM([]byte(authority)) {
 		t.Fatalf("the release's authority does not parse: %q", authority)
 	}
-	proxyURL, err := url.Parse("http://agent:" + held + "@" + airlockProxyAddr(t, broker))
+	proxyURL, err := url.Parse("http://agent-secrets:" + password + "@" + airlockProxyAddr(t, broker))
 	if err != nil {
 		t.Fatal(err)
 	}

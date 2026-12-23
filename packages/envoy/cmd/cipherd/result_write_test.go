@@ -116,7 +116,7 @@ func (e *resultsEnvironment) start(t *testing.T) *resultsBroker {
 }
 
 type resultGrant struct {
-	placeholder, grantID, caPEM string
+	placeholder, password, grantID, caPEM string
 }
 
 func (e *resultsEnvironment) grant(t *testing.T, b *resultsBroker, run string) resultGrant {
@@ -126,10 +126,14 @@ func (e *resultsEnvironment) grant(t *testing.T, b *resultsBroker, run string) r
 	grantID, _ := body[oauthwire.ExtraGrantID].(string)
 	airlock, _ := body[oauthwire.ExtraProxy].(map[string]any)
 	caPEM, _ := airlock["ca_certificate"].(string)
+	password, _ := airlock["proxy_password"].(string)
 	if status != http.StatusOK || !strings.HasPrefix(held, placeholder.MintedPrefix(oauthwire.AirlockResultsWord)) || grantID == "" || caPEM == "" {
 		t.Fatalf("run %s's placeholder exchange = %d %v, want 200 with a result placeholder, its grant and the airlock's certificate", run, status, body)
 	}
-	return resultGrant{placeholder: held, grantID: grantID, caPEM: caPEM}
+	if password == "" || password == held || len("agent-secrets:"+password) > 57 {
+		t.Fatal("want a result proxy password distinct from the application placeholder and small enough for one Basic line")
+	}
+	return resultGrant{placeholder: held, password: password, grantID: grantID, caPEM: caPEM}
 }
 
 func (g resultGrant) client(t *testing.T, b *resultsBroker) *http.Client {
@@ -138,7 +142,7 @@ func (g resultGrant) client(t *testing.T, b *resultsBroker) *http.Client {
 	if !anchor.AppendCertsFromPEM([]byte(g.caPEM)) {
 		t.Fatal("the airlock authority's certificate did not parse")
 	}
-	proxyURL, err := url.Parse("http://agent:" + g.placeholder + "@" + b.proxyAddr)
+	proxyURL, err := url.Parse("http://agent-secrets:" + g.password + "@" + b.proxyAddr)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -336,7 +340,7 @@ func TestAnExpiredResultGrantEndsTheProxysUse(t *testing.T) {
 	token := e.dispatch.tokens(t)[0]
 	conn := connectToBroker(t, e.databaseURL)
 	ctx := testwait.Context(t)
-	hash := placeholder.Hash(g.placeholder)
+	hash := placeholder.Hash(g.password)
 	var session string
 	var createdAt, expiresAt time.Time
 	if err := conn.QueryRow(ctx, `select session, created_at, expires_at from result_grants
@@ -370,7 +374,7 @@ func TestAnExpiredResultGrantEndsTheProxysUse(t *testing.T) {
 	if rows := endAccessTokens(t, conn, "request #>> '{session,extra,session}' = $1", session, time.Now()); rows < 1 {
 		t.Fatalf("ending the session's access tokens updated %d rows, want at least one", rows)
 	}
-	connect := rawConnect(t, b, g.placeholder)
+	connect := rawConnect(t, b, g.password)
 	if connect.StatusCode != http.StatusProxyAuthRequired || connect.Header.Get("Cipher-Proxy-Forwarded") != "false" || connect.Header.Get("Cipher-Proxy-Code") != "GRANT_NOT_LIVE" {
 		t.Errorf("a CONNECT after the grant ended = %d, Cipher-Proxy-Forwarded %q, Cipher-Proxy-Code %q; want 407, false, GRANT_NOT_LIVE", connect.StatusCode, connect.Header.Get("Cipher-Proxy-Forwarded"), connect.Header.Get("Cipher-Proxy-Code"))
 	}

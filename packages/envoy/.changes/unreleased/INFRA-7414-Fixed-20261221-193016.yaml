@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  Stored-secret, approval and results airlock grants now issue Basic proxy credentials that fit on one Base64 line. The Google Cloud CLI can open Identity-Aware Proxy tunnels through the airlock without changing application placeholders or accepting malformed headers.
+time: 2026-12-21T19:30:16Z
+custom:
+    Issue: INFRA-7414

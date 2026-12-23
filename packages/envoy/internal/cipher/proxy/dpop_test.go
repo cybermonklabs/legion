@@ -619,6 +619,15 @@ func (g memoryMinted) MintedByPlaceholder(_ context.Context, sha256Hex string) (
 	return oauthstore.MintedGrant{}, oauthstore.ErrMintedGrantNotLive
 }
 
+func (g memoryMinted) MintedByApplicationHashes(_ context.Context, historical, compact string) (oauthstore.MintedGrant, error) {
+	for _, hash := range []string{historical, compact} {
+		if grant, ok := g[hash]; ok {
+			return grant, nil
+		}
+	}
+	return oauthstore.MintedGrant{}, oauthstore.ErrMintedGrantNotLive
+}
+
 func (g memoryMinted) MintedByID(_ context.Context, id string) (oauthstore.MintedGrant, error) {
 	for _, grant := range g {
 		if grant.ID == id {

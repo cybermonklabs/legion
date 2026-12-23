@@ -129,9 +129,10 @@ func cmdGitHubSession(args []string, stderr io.Writer, ancestorOwner func(path s
 }
 
 type githubSessionGrant struct {
-	id      string
-	expires *time.Time
-	airlock *AirlockRelease
+	id          string
+	expires     *time.Time
+	airlock     *AirlockRelease
+	placeholder string
 }
 
 func githubSessionRelease(ctx context.Context, c *client, signer Signer, name string, locations []string, replaces string) (githubSessionGrant, error) {
@@ -154,7 +155,9 @@ func githubSessionRelease(ctx context.Context, c *client, signer Signer, name st
 		return grant, errors.New("the pilot requires one Airlock binding and no released credential")
 	}
 	held := values.Airlock.Names[name]
-	if !placeholder.Whole(held.Value, placeholder.Prefix) || held.Value != values.Airlock.ProxyPassword ||
+	password := values.Airlock.ProxyPassword
+	if !placeholder.Whole(held.Value, placeholder.Prefix) ||
+		(password != held.Value && !placeholder.Whole(password, placeholder.ProxyPasswordPrefix)) ||
 		len(held.Slots) != 1 || held.Slots["value"] != held.Value ||
 		!slices.Equal(held.Hosts, []string{githubSessionAPI}) {
 		return grant, errors.New("the Airlock release is not a single token placeholder")
@@ -162,7 +165,7 @@ func githubSessionRelease(ctx context.Context, c *client, signer Signer, name st
 	if values.ExpiresAt != nil && !time.Now().Before(*values.ExpiresAt) {
 		return grant, errors.New("the pilot grant has already expired")
 	}
-	return githubSessionGrant{id: *result.GrantID, expires: values.ExpiresAt, airlock: values.Airlock}, nil
+	return githubSessionGrant{id: *result.GrantID, expires: values.ExpiresAt, airlock: values.Airlock, placeholder: held.Value}, nil
 }
 
 func openGitHubSessionDir(dir string, ancestorOwner func(path string, uid int) int) (*os.Root, error) {
@@ -242,7 +245,7 @@ func (g githubSessionGrant) route(sentinel string, redirects *githubSessionRedir
 	api := githubSessionTransport(proxyURL, roots)
 	download := githubSessionTransport(proxyURL, nil)
 	return &githubSessionRoute{
-		Handler: newGitHubSessionRelay(sentinel, g.airlock.ProxyPassword, api, download, redirects, stderr),
+		Handler: newGitHubSessionRelay(sentinel, g.placeholder, api, download, redirects, stderr),
 		expires: g.expires,
 		close: func() {
 			api.CloseIdleConnections()
