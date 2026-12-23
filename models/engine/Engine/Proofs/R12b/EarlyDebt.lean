@@ -80,9 +80,12 @@ private theorem enqueueStep (merge : OpaqueMerge.State) (faulty : Bool) :
     RuleRunner.Step (rules faulty) (authored merge faulty) .daemon (.fleet queueLabel) (queued merge faulty) := by
   let s := authored merge faulty
   let t := (queued merge faulty).fleet
+  have ready : entry.effect.ready (world s) := readyDebt merge faulty
   have edge : TimedFleet.Step s.fleet .daemon queueLabel t := by
-    cases faulty <;> exact .base _ _ _ _ (.work _ _ _ _ (.enqueue _ 5 entry (readyDebt merge _) rfl rfl
-      (fun _ impossible => by cases impossible)) trivial) trivial trivial
+    cases faulty <;> exact .base s.fleet .daemon (.work (.enqueue 5 entry)) t.fleet
+      (.work (fleet s) .daemon (.enqueue 5 entry) _
+        (.enqueue (fleet s).work 5 entry ready rfl rfl (fun _ impossible => by cases impossible)) trivial)
+      trivial trivial
   have drains : (rules faulty).permitsDrainFleet s queueLabel t := by
     cases faulty <;> refine ⟨fun i row found => ⟨row, found, rfl, rfl⟩, ?_, ?_⟩
     all_goals rintro i ⟨kind, id⟩
@@ -99,9 +102,10 @@ private theorem dispatchStep (merge : OpaqueMerge.State) (faulty : Bool) :
   let s := queued merge faulty
   let t := (wakeDebtDecided merge faulty).fleet
   have edge : TimedFleet.Step s.fleet .dispatch answerLabel t := by
-    cases faulty <;> exact .base _ _ _ _ (.work _ _ _ _ (.execute _ 5 entry (committedWorld s) rfl rfl
-      (.commitWork _ 4 decision owed parent _ rfl rfl rfl rfl
-        ⟨rfl, rfl, rfl, rfl, Or.inl rfl, rfl, rfl, rfl, fun _ _ _ absent => by cases absent⟩ rfl rfl)) trivial)
+    cases faulty <;> exact .base s.fleet .dispatch (.work (.answer 5)) t.fleet
+      (.work (fleet s) .dispatch (.answer 5) _ (.execute (fleet s).work 5 entry (committedWorld s) rfl rfl
+        (.commitWork _ 4 decision owed parent _ rfl rfl rfl rfl
+          ⟨rfl, rfl, rfl, rfl, Or.inl rfl, rfl, rfl, rfl, fun _ _ _ absent => by cases absent⟩ rfl rfl)) trivial)
       trivial trivial
   have drains : (rules faulty).permitsDrainFleet s answerLabel t := by
     cases faulty <;> refine ⟨fun i row found => ⟨row, found, rfl, rfl⟩, ?_, ?_⟩
