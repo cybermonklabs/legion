@@ -11,7 +11,6 @@
     { "$ref": "#/$defs/EngineDeliverySetRequest" },
     { "$ref": "#/$defs/EngineWorkReportRequest" },
     { "$ref": "#/$defs/EngineAcceptanceRequest" },
-    { "$ref": "#/$defs/EngineReviewVerdictRequest" },
     { "$ref": "#/$defs/EngineDefectRequest" },
     { "$ref": "#/$defs/EngineDefectWithdrawRequest" },
     { "$ref": "#/$defs/EngineProtectedBasesRequest" },
@@ -577,6 +576,7 @@
         "session_attempt",
         "outcome",
         "work_round",
+        "round_id",
         "summary",
         "evidence",
         "attests",
@@ -595,6 +595,9 @@
         },
         "outcome": { "enum": ["pass", "fail", "done"] },
         "work_round": { "type": "integer", "minimum": 1 },
+        "round_id": {
+          "anyOf": [{ "$ref": "engine-events.schema.json#/$defs/UUID" }, { "type": "null" }]
+        },
         "summary": { "type": "string" },
         "evidence": { "$ref": "#/$defs/EngineReportEvidence" },
         "attests": {
@@ -654,34 +657,6 @@
           "session_request_id": { "type": "null" },
           "session_attempt": { "type": "null" }
         }
-      }
-    },
-    "EngineReviewVerdictRequest": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": [
-        "request_id",
-        "run_epoch",
-        "mode_epoch",
-        "expected_revision",
-        "authority_epoch",
-        "round_id",
-        "verdict",
-        "reviewed",
-        "session_request_id",
-        "session_attempt"
-      ],
-      "properties": {
-        "request_id": { "$ref": "engine-events.schema.json#/$defs/UUID" },
-        "run_epoch": { "type": "integer", "minimum": 0 },
-        "mode_epoch": { "type": "integer", "minimum": 0 },
-        "expected_revision": { "type": "integer", "minimum": 0 },
-        "authority_epoch": { "type": "null" },
-        "round_id": { "$ref": "engine-events.schema.json#/$defs/UUID" },
-        "verdict": { "enum": ["approve", "changes"] },
-        "reviewed": { "type": "array", "items": { "$ref": "#/$defs/EnginePullRequestHead" } },
-        "session_request_id": { "$ref": "engine-events.schema.json#/$defs/UUID" },
-        "session_attempt": { "$ref": "engine-events.schema.json#/$defs/UUID" }
       }
     },
     "EngineDefectRequest": {

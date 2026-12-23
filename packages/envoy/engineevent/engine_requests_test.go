@@ -75,8 +75,6 @@ func newEngineContractFixture(name string) any {
 		return new(EngineWorkReportRequest)
 	case "EngineAcceptanceRequest":
 		return new(EngineAcceptanceRequest)
-	case "EngineReviewVerdictRequest":
-		return new(EngineReviewVerdictRequest)
 	case "EngineDefectRequest":
 		return new(EngineDefectRequest)
 	case "EngineDefectWithdrawRequest":

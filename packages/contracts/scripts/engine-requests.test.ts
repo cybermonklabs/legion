@@ -166,6 +166,37 @@ test("Dispatch assigns the obligation of a report, not the worker", async () => 
   expect(validate(report), ajv.errorsText(validate.errors)).toBe(true);
 });
 
+test("the reviewer reports outcome, round and reviewed head in one write", async () => {
+  const fixtures = await Bun.file(
+    new URL("../fixtures/engine-requests/requests.json", import.meta.url)
+  ).json();
+  const [report] = fixtures.EngineWorkReportRequest;
+  const validateReport = validator("engine-requests", "EngineWorkReportRequest");
+  const validateRequest = ajv.getSchema("engine-requests.schema.json");
+  if (!validateRequest) throw new Error("missing engine request schema");
+  expect(validateReport({ ...report, round_id: id }), ajv.errorsText(validateReport.errors)).toBe(
+    true
+  );
+  expect(validateReport({ ...report, round_id: null })).toBe(true);
+  expect(validateReport({ ...report, round_id: "not-a-uuid" })).toBe(false);
+  const first = report.evidence.pull_requests[0];
+  expect(first).toBeDefined();
+  expect(
+    validateRequest({
+      request_id: report.request_id,
+      run_epoch: report.run_epoch,
+      mode_epoch: report.mode_epoch,
+      expected_revision: report.expected_revision,
+      authority_epoch: null,
+      round_id: id,
+      verdict: "changes",
+      reviewed: [first],
+      session_request_id: report.session_request_id,
+      session_attempt: report.session_attempt,
+    })
+  ).toBe(false);
+});
+
 test("a stalled attempt is an ended session fact on every wire surface", async () => {
   const fixtures = await Bun.file(
     new URL("../fixtures/engine-requests/requests.json", import.meta.url)
@@ -282,7 +313,7 @@ test("an architect's close refusal lists the unmet conditions", async () => {
   expect(validateArchitect({ ...architect, payload: detailed })).toBe(true);
 });
 
-test("the runtime can select a default model after the session request is recorded", async () => {
+test("the event contract preserves model fallback and retires the separate verdict answer", async () => {
   const requests = await Bun.file(
     new URL("../fixtures/engine-requests/requests.json", import.meta.url)
   ).json();
@@ -309,11 +340,16 @@ test("the runtime can select a default model after the session request is record
   ).toBe(true);
   expect(validateDecision(decision), ajv.errorsText(validateDecision.errors)).toBe(true);
   expect(validateRuntime(runtime), ajv.errorsText(validateRuntime.errors)).toBe(true);
-  expect(
-    validateEvent({ ...session, payload: { ...session.payload, model: null } }),
-    ajv.errorsText(validateEvent.errors)
-  ).toBe(true);
-  expect(validateEvent({ ...session, payload: { ...session.payload, model: 1 } })).toBe(false);
+  const validateAnswer = validator("engine-requests", "EngineHTTPAnswer");
+  expect({
+    nullableModel: validateEvent({ ...session, payload: { ...session.payload, model: null } }),
+    badModel: validateEvent({ ...session, payload: { ...session.payload, model: 1 } }),
+    retiredAnswer: validateAnswer({
+      ...admission,
+      request_kind: "review_verdict",
+      result: { evidence_id: id, round_state: "ready" },
+    }),
+  }).toEqual({ nullableModel: true, badModel: false, retiredAnswer: false });
 });
 
 for (const [file, source] of [

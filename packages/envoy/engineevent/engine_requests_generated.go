@@ -248,6 +248,7 @@ type EngineWorkReportRequest struct {
 	SessionAttempt   *UUID                `json:"session_attempt"`
 	Outcome          string               `json:"outcome"`
 	WorkRound        int64                `json:"work_round"`
+	RoundID          *UUID                `json:"round_id"`
 	Summary          string               `json:"summary"`
 	Evidence         EngineReportEvidence `json:"evidence"`
 	Attests          []TaskKey            `json:"attests"`
@@ -266,19 +267,6 @@ type EngineAcceptanceRequest struct {
 	AcceptedCommit   CommitKey `json:"accepted_commit"`
 	SessionRequestID *UUID     `json:"session_request_id"`
 	SessionAttempt   *UUID     `json:"session_attempt"`
-}
-
-type EngineReviewVerdictRequest struct {
-	RequestID        UUID                    `json:"request_id"`
-	RunEpoch         int64                   `json:"run_epoch"`
-	ModeEpoch        int64                   `json:"mode_epoch"`
-	ExpectedRevision int64                   `json:"expected_revision"`
-	AuthorityEpoch   json.RawMessage         `json:"authority_epoch"`
-	RoundID          UUID                    `json:"round_id"`
-	Verdict          string                  `json:"verdict"`
-	Reviewed         []EnginePullRequestHead `json:"reviewed"`
-	SessionRequestID UUID                    `json:"session_request_id"`
-	SessionAttempt   UUID                    `json:"session_attempt"`
 }
 
 type EngineDefectRequest struct {
