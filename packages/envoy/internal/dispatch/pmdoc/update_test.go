@@ -50,8 +50,6 @@ func TestUpdateFromEmptyEqualsAuthoredByBrowser(t *testing.T) {
 	}
 }
 
-// A write reads every element's attributes into one buffer it shares across the write, so a new
-// block must hold its own attributes alone: none of a block written before it, nor of its parent.
 func TestNewBlocksKeepOnlyTheirOwnAttributes(t *testing.T) {
 	t.Parallel()
 	want := &Node{Type: "doc", Children: []*Node{
@@ -435,13 +433,6 @@ func holdsALink(image *Node) bool {
 	return link || linkTitle
 }
 
-// The browser editor gives an attribute pmdoc gives no written default no default either - a
-// server attribute, and one it may not create yet - so a node it makes holds each such attribute
-// as undefined, which y-prosemirror writes into the live document and Read reads as null: an ask
-// block a browser pastes holds `state` null, although the attribute's default is `open`. Such a
-// null reads as the block not holding the attribute (nullReadsAbsent), so the live tree reads and
-// renders without it. A null of an attribute with a written default, an ask's `multiple`, is no
-// value of it, and the read refuses it.
 func TestALiveNullReadsAbsentWhereTheAttributeHasNoWrittenDefault(t *testing.T) {
 	const markdown = ":::ask{#ask-1 urgency=\"med\" multiple=\"false\"}\nWhich one?\n:::\n"
 	written, err := Parse(markdown)
@@ -496,7 +487,6 @@ func TestALiveNullReadsAbsentWhereTheAttributeHasNoWrittenDefault(t *testing.T) 
 	}
 }
 
-// firstNodeOfType is the first node of type in node's tree, in document order, or nil.
 func firstNodeOfType(node *Node, nodeType string) *Node {
 	if node.Type == nodeType {
 		return node
@@ -580,18 +570,13 @@ func TestUpdatePreservesMarksAcrossAstralEdit(t *testing.T) {
 	}
 }
 
-// Two emoji that share half of their UTF-16 pair are one unit apart to a diff that reads units, and
-// ygo stores a Delete or Insert cut inside a pair as two U+FFFD. Each case writes the old text and
-// then the new one into a ygo document and reads back what it stores, through Read and through a
-// y-prosemirror decode of the whole state, as the document's readers see it.
 func TestUpdateRewritesEmojiThatShareHalfOfAPair(t *testing.T) {
 	t.Parallel()
 	for name, test := range map[string]struct{ was, now string }{
-		"a shared high surrogate": {was: "before \U0001F4CA after", now: "before \U0001F4CB after"},
-		"a shared low surrogate":  {was: "before \U0001F60A after", now: "before \U0001FA0A after"},
-		"a run of them":           {was: "\U0001F4CA\U0001F4CA\U0001F4CA", now: "\U0001F4CA\U0001F4CB\U0001F4CA"},
-		"marked text":             {was: "before **\U0001F4CA** after", now: "before **\U0001F4CB** after"},
-		// The text a split pair left behind: ygo counts each U+FFFD as one unit, as the diff does.
+		"a shared high surrogate":           {was: "before \U0001F4CA after", now: "before \U0001F4CB after"},
+		"a shared low surrogate":            {was: "before \U0001F60A after", now: "before \U0001FA0A after"},
+		"a run of them":                     {was: "\U0001F4CA\U0001F4CA\U0001F4CA", now: "\U0001F4CA\U0001F4CB\U0001F4CA"},
+		"marked text":                       {was: "before **\U0001F4CA** after", now: "before **\U0001F4CB** after"},
 		"text a split pair already damaged": {was: "\uFFFD\uFFFD PIPE", now: "\U0001F4CA PIPE"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -628,9 +613,6 @@ func TestUpdateRewritesEmojiThatShareHalfOfAPair(t *testing.T) {
 	}
 }
 
-// simpleDiff reads the text a ygo document holds as runes and counts them as ygo counts its units
-// (units16). It assumes that text is valid UTF-8, which ygo keeps true at both doors: an insert of
-// invalid UTF-8 panics, and an update carrying it is refused.
 func TestAYgoDocumentNeverHoldsInvalidUTF8Text(t *testing.T) {
 	t.Parallel()
 	writer := crdt.New()
@@ -656,8 +638,6 @@ func TestAYgoDocumentNeverHoldsInvalidUTF8Text(t *testing.T) {
 	}
 }
 
-// A run carrying two comments is written as two Y attribute keys, read back as both, decoded by
-// y-prosemirror as both, and rewritten as nothing.
 func TestUpdateWritesEachOfTwoMarksOfOneTypeOnOneRun(t *testing.T) {
 	t.Parallel()
 	bob := Mark{Type: "proofComment", Attrs: MarkAttrs{Core: RecordMarkAttrs{ID: Some("c1"), By: Some("user:bob")}}}

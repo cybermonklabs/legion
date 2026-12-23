@@ -38,11 +38,6 @@ type operationStamped interface {
 	setOperation(int)
 }
 
-// ErrInvalidOp identifies the malformed user-facing operation field. Err is the refusal Reason
-// reports where another check made it - a block pointer the write may not hold
-// (pmdoc.ErrBlockPointer), the caller's markdown the schema refuses (ErrInvalidMarkdown) - so a
-// caller tells that refusal by its kind, as it does where no operation reports it; it is nil where
-// the reason is the operation's own.
 type ErrInvalidOp struct {
 	opIndex
 	Field  string
@@ -108,11 +103,6 @@ func (e *ErrQuoteNotFound) Error() string {
 
 func (e *ErrQuoteNotFound) Unwrap() error { return pmdoc.ErrTargetNotFound }
 
-// ErrBlockNotFound names a block id an operation wrote that the document does not carry. A block
-// id is read from the document rather than written by the caller, and a later version of the
-// document can hold the same words under another id, so the refusal names the quote form of the
-// field the id was written in, which the document's own words answer, and the id the block whose
-// text the operation quotes carries now.
 type ErrBlockNotFound struct {
 	opIndex
 	Block   string
@@ -179,8 +169,6 @@ func blockHoldingText(tree *batchTree, quote string) (string, bool) {
 	return current, current != ""
 }
 
-// ErrAnchorAmbiguous names a quote or a `heading:` anchor that resolved in several places, with
-// the candidates the API hands back so the caller can pick one.
 type ErrAnchorAmbiguous struct {
 	opIndex
 	Kind       string
@@ -196,8 +184,6 @@ func (e *ErrAnchorAmbiguous) Error() string {
 	return fmt.Sprintf("%s%s %q matches %d places; %s", e.prefix(), e.Kind, e.Target, len(e.Candidates), advice)
 }
 
-// ErrQuoteSpansBlocks names a quote that reached across a block boundary. A quote-anchored edit
-// stays inside one textblock, so the fix is to quote less, or to address the blocks by id.
 type ErrQuoteSpansBlocks struct {
 	opIndex
 	Quote string
@@ -232,60 +218,6 @@ func oneCellAdvice(field string, cells []string) string {
 
 func (e *ErrQuoteSpansBlocks) Unwrap() error { return pmdoc.ErrTargetSpansBlocks }
 
-// ErrFindCrossesSpan names a document edit's find, a replace's or a delete's, that crosses a
-// marked span - bold, italic, strikethrough, a link, code (pmdoc.TextblockAt.CrossedSpan). A link
-// the edit removes whole must be spelled as it is wherever the find spells it, so a find that
-// spells such a link with another URL or title crosses it: the edit would remove a link another
-// writer may have changed since the find was read, its URL and title with it, with no word of the
-// change. That is a find over the link's whole text, and one over part of it whose edit removes
-// the rest too: a delete's whose list marker selected the item holding the link, since that
-// delete removes the whole item (removedText), and a replace's whose with is blocks, whose write
-// drops the whitespace beside the find, where that is all the link holds beyond it
-// (blockReplacementRemoves). An edit that removes only part of a link changes only the text its
-// find names, and the rest of the link keeps the document's URL and title. A replace's find also
-// crosses the edge of every span it covers text inside and text outside of, unless it spells the
-// span's own markup over all of the span's text it covers: its with written over both lands
-// outside the span, so a link it covered would go with its URL, and a span it cut to end on a
-// space would be written with character references. Even then it crosses a bold or italic span's
-// edge where the part of the span it leaves would meet, at a space, written text that does not
-// join the span, which markdown cannot write the span's delimiters beside
-// (pmdoc.LeavesEdgeOnSpace). A replace's find inside a bold or italic span that spells the span's
-// markup over all of the text it covers writes its with outside the span too, splitting it, and is
-// refused where the part of the span before it or after it would meet, at a space, written text
-// that does not join the span (pmdoc.SplitsOnSpace): a with whose text beside that part is written
-// under the span's mark, and under the same marks written outside it as the part, joins it, and the
-// span stays whole; a with of blocks meets no part, and leaves each where the split it makes ends
-// or starts it (pmdoc.TextblockAt.KeptOnSpace). A find, a replace's or a
-// delete's, that removes or writes over part of a link written as its own text - a bare URL, an
-// autolink, a www link or an email address - crosses it whatever it spells
-// (pmdoc.CutsLinkWrittenAsItsText): the rest of the link would keep the address its text no
-// longer shows. An insert's or a move's anchor names a place, not text to change, so it crosses no
-// span (quoteInOneTextblock).
-//
-// The refusal names the find that covers the very text the find named and selects as it does,
-// so the edit removes what the refused one would have, with the occurrence at which it matches
-// that text (findKeepingRange): the text it matched written with each span the document holds
-// over it, a link under its own URL and title, after the list marker that selected the find's
-// item where one did (Own) - but for a bold or italic span that holds all of that text and whose
-// markup the find does not spell over all of its match, which the find named leaves unspelled, so
-// text written over it lands inside that span as it would over the refused find, keeping the span
-// whole (pmdoc.TextblockAt.FindOver). For a find that cuts a link written as its own text, that is
-// the find over the whole of each such link it cuts and the text the find covered beside them,
-// each link written as the text it shows, and the refusal is for those links whichever span the
-// find crosses first (pmdoc.TextblockAt.CutLinksWrittenAsItsText): a find that cuts any of them is
-// refused for it. Where that find, written as the text it covers, would be refused for another
-// span it crosses, such as an italic span over the link or a bold span before it, the find named
-// spells each span's markup instead. Where the find also spells another link with another URL or
-// title, which the edit removes whole, the refusal says that too, and the find named writes that
-// link as it is (Another), never as the text alone, which would remove a link the caller took for
-// another. Where it names none, it gives the advice of the span that stops every such find
-// (Blocked), the span the find crosses or another whose edge the find crosses too: for a struck
-// span, whose markup no find spells, to replace the text inside it and the text outside it in two
-// operations; for a bold or italic span the find cuts so that a part it leaves would meet the
-// written text at a space, to move that space out of the span (Kept); and otherwise that no find
-// written from the document's text covers that text, and to read the document again. A replace's
-// find that spells a span's markup replaces that markup too, so with decides that formatting: a
-// link written as its own text, which a find over all of its text spells, included.
 type ErrFindCrossesSpan struct {
 	opIndex
 	Quote           string
@@ -301,8 +233,6 @@ type ErrFindCrossesSpan struct {
 	Writes          bool
 }
 
-// NamedFind is a find a refusal names in place of the refused one: the quote, and the occurrence
-// to send it with, nil where it is the quote's only match and the refused find named none.
 type NamedFind struct {
 	Quote      string
 	Occurrence *int
@@ -315,8 +245,6 @@ func (n NamedFind) written() string {
 	return fmt.Sprintf(" (%q) with occurrence %d", n.Quote, *n.Occurrence)
 }
 
-// Kind is what the span the find crosses is, as the refusal names it: "link", "bold", "italic",
-// "strikethrough" or "code".
 func (e *ErrFindCrossesSpan) Kind() string {
 	return spanKind(e.Span.Mark.Type)
 }
@@ -441,22 +369,6 @@ func (e *ErrFindCrossesSpan) named(fix, ownWrites string) string {
 	return "no find written from the document's text covers the text find names and is taken there: read the document again and quote what it holds"
 }
 
-// ErrInsertDoesNotFit names an insert whose markdown, or a move whose block, the block it lands in
-// cannot hold where the anchor puts it. An insert or a move anchored on a block lands beside that
-// block, inside its own parent: the innermost typed block, list item or blockquote holding it
-// (pmdoc.ValidDocument.BlockBoundary). That parent's content rule decides what may land there: a
-// requirement holds paragraphs alone, an ask no paragraph after its options, a list item no block
-// before its text, and a decision nothing after the readings it closes with. The fix is to write
-// what the rule holds there, or to anchor the operation where it writes elsewhere: on that parent
-// itself, which lands the markdown or the block outside it; for a reading, on the decision or the
-// ask holding it, since an anchor on a reading lands among the readings that block closes with;
-// and, where it lands after those readings and the rule holds it ahead of them, on the first of
-// them (pmdoc.BreakOf). The refusal names such an anchor only where the identical batch sent with
-// it is taken as content: the batch's own operations and tree checks pass it (tryPlacementRetries),
-// and so do the guard and the store checks of the write it leaves and the writer itself, over a
-// private clone of the live document (qualifyPlacementRetries, which says why the anchor reserves
-// no room). No anchor outside the parent writes markdown holding a reading, which stands only
-// inside a decision or an ask (StandsInside).
 type ErrInsertDoesNotFit struct {
 	opIndex
 	Op, Field, Anchor string
@@ -639,7 +551,6 @@ func isEditRefusal(err error) bool {
 		errors.As(err, &doesNotFit)
 }
 
-// ErrInvalidPrecondition identifies a malformed optimistic-concurrency guard.
 type ErrInvalidPrecondition struct {
 	Reason string
 }
@@ -648,24 +559,10 @@ func (e *ErrInvalidPrecondition) Error() string {
 	return "invalid document edit precondition: " + e.Reason
 }
 
-// ErrPreconditionBusy reports that a room's bounded conditional-edit queue is full.
 var ErrPreconditionBusy = errors.New("document conditional edit queue is full")
 
-// ErrPreconditionUnavailable reports a whole-document upload repairing a document whose live
-// tree is outside the Proof schema and naming a token for the version it replaces. Such a tree
-// renders no markdown and has no token at all, so the caller named a token this document has
-// never had: the upload is refused rather than taken with its guard dropped, which would tell
-// the caller its write was conditional when nothing had checked it. The write read the live tree
-// to decide it and left it untouched. Its caller knows the document by name and words the
-// refusal for its reader (api's upload).
 var ErrPreconditionUnavailable = errors.New("an upload repairing a document outside the Proof schema must name no token, since such a document has none")
 
-// ErrPreconditionFailed reports a stale document or block token, or an edit under a block guard
-// that removes a block the guard does not cover, without changing the live tree. CurrentDocument
-// is the token the live tree carries now, which is what the write read. How far behind the client
-// is, and what it should do next, are the caller's: the write reads no version rows and knows no
-// command its reader runs, so the route that answers the client words both (api's
-// writeUploadDocumentError).
 type ErrPreconditionFailed struct {
 	CurrentDocument string
 	Mismatches      []model.EditPreconditionMismatch
@@ -834,12 +731,6 @@ func validateEditPrecondition(precondition model.EditPrecondition) error {
 	return nil
 }
 
-// ValidateUploadPrecondition holds a whole-document upload's precondition to what an upload can
-// mean. The upload replaces the whole document, so only the document token says which text it
-// believes it is replacing: a blocks precondition guards part of a tree the upload rewrites
-// whole, and a precondition naming nothing guards nothing at all. Each is refused in words
-// true of an upload rather than in the doc-edit rule about selecting document or blocks, which
-// offers a choice an upload does not have.
 func ValidateUploadPrecondition(precondition model.EditPrecondition) error {
 	if len(precondition.Blocks) > 0 {
 		return &ErrInvalidPrecondition{Reason: "an upload's precondition names the document token and nothing else"}
@@ -1556,14 +1447,6 @@ func boundedReadBack(entries []readBackEntry) string {
 	return strings.Join(append(kept, ReadBackCutLine(characters, blocks, lines)), "\n\n")
 }
 
-// ReadBackCutLine closes a read-back that reached editReadBackBound. It names the read-back and
-// never the document: the read-back is only the answer's echo of what the edit wrote, so a line
-// saying the edit cut text reads as text the edit lost. characters and blocks count the markdown
-// the read-back leaves unshown - the rest of the block the bound falls in and every block after
-// it - which the document holds. lines counts the lines naming a block the edit removed, left empty
-// or moved that it leaves unshown, which it names apart: the document holds no removed block, and
-// an agent told it holds every block left unshown would read its delete as not done. It is exported
-// so a caller's test reads the line this package writes rather than a copy of its wording.
 func ReadBackCutLine(characters, blocks, lines int) string {
 	opening := fmt.Sprintf("the read-back shows at most %d characters; ", editReadBackBound)
 	named := fmt.Sprintf("%d %s naming blocks the edit removed, left empty or moved %s not shown", lines, plural(lines, "line"), agree(lines, "is", "are"))

@@ -616,12 +616,6 @@ func TestProjectControllerRefusesUnauthorizedP0(t *testing.T) {
 	})
 }
 
-// TestProjectControllerClearIsTheDaemonsOrAPersons holds a clear of the binding, a null session,
-// to the two callers that have a reason to make one: the project's daemon, which revokes its own
-// publication at a revision, and a person, whose credential holds the person scope. Each other
-// credential that may write the project is refused with the publication's refusal, 403
-// ROLE_HOLDER_FORBIDDEN, and the binding the daemon set keeps its session, write time and
-// revision, with no event appended.
 func TestProjectControllerClearIsTheDaemonsOrAPersons(t *testing.T) {
 	t.Parallel()
 	rig := newControllerAPIRig(t, testServerOptions{})

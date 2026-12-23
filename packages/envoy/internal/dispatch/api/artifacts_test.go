@@ -117,8 +117,6 @@ func TestUploadArtifactRejectsPrimaryFlag(t *testing.T) {
 	assertRejected(t, "multipart", multipartResponse.Code, multipartResponse.Body.String(), "multipart-primary.md")
 }
 
-// A JSON upload ignores a member the route does not declare, as a newer build's client may send
-// one while a release rolls out. `primary` above is still declared, so it is still refused.
 func TestUploadArtifactJSONIgnoresAMemberItDoesNotDeclare(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -179,9 +177,6 @@ func TestUploadArtifactJSONCreatesNextVersion(t *testing.T) {
 	}
 }
 
-// A body whose content is blank makes a new document holding nothing, so under the name of a
-// document that already exists it is refused: it would store a version holding nothing over the
-// text that document has. Blank is blank whatever its spaces.
 func TestUploadArtifactJSONRejectsBlankContent(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -449,11 +444,6 @@ func pngBytes(body string) []byte {
 	return append([]byte("\x89PNG\r\n\x1a\n"), body...)
 }
 
-// An upload's kind is read from its bytes, never from the type its client declares, which any
-// client sets at will. It is an image only when its bytes are one of the pictures a model is
-// shown (PNG, JPEG, GIF, WebP), stored, kept in the file store and served under the type its
-// bytes are; anything else, an SVG for one, is a file under the type its client declared. The
-// rule is the same on an issue and in an agent's conversation.
 func TestAnUploadIsAPictureOnlyWhenItsBytesAreOne(t *testing.T) {
 	t.Parallel()
 	memory := filestest.NewMemory()
@@ -508,9 +498,6 @@ func TestUploadArtifactJSONRejectsOversizedContent(t *testing.T) {
 	}
 }
 
-// A markdown document is bounded at 1 MiB, the bound an issue's spec and every edit already have
-// (maxJSONRequestBytes), and three times the largest document ever stored; a binary artifact keeps
-// 25 MiB (LEGION-465, D6).
 func TestUploadRefusesAMarkdownDocumentOverOneMiB(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -526,9 +513,6 @@ func TestUploadRefusesAMarkdownDocumentOverOneMiB(t *testing.T) {
 	}
 }
 
-// A multipart body the parser cannot read, such as one whose part header holds a control
-// character, is the caller's malformed input: 400 with the parser's reason. Only a body past the
-// upload's size limit is 413.
 func TestUploadRefusesAMalformedMultipartBodyAsBadInput(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -553,9 +537,6 @@ func TestUploadRefusesAMalformedMultipartBodyAsBadInput(t *testing.T) {
 	}
 }
 
-// The parser spools a file part past a megabyte to a temporary file. When the server cannot write
-// that file, the failure is the server's, not the caller's: 500, logged, never a 400 that tells the
-// caller its upload was malformed.
 func TestAnUploadTheServerCannotSpoolIsItsOwnFailure(t *testing.T) {
 	// Not parallel: it sets the environment variable TMPDIR of the whole process (t.Setenv).
 	handler := newTestHandler(t)
@@ -567,11 +548,6 @@ func TestAnUploadTheServerCannotSpoolIsItsOwnFailure(t *testing.T) {
 	}
 }
 
-// The parser spools a file part past a megabyte to a temporary file, which net/http removes only
-// for the request it handed its handler; the upload parses a copy the access log and the
-// transaction tracking made, so through a real server every such upload left its file behind
-// until the pod's ephemeral storage ran out and the kubelet evicted it. The upload removes the
-// files itself, whether it stores the file or refuses the request after parsing it.
 func TestAnUploadLeavesNoSpooledFileBehind(t *testing.T) {
 	// Not parallel: it sets the environment variable TMPDIR of the whole process (t.Setenv).
 	handler := newTestHandler(t)
@@ -758,10 +734,6 @@ func TestMissingIssueDocumentRouteListsItsSlugsAndNames(t *testing.T) {
 	}
 }
 
-// TestMissingDocumentOnABusyOwnerNamesTheClosestAndCountsTheRest holds the hint for an owner with
-// more documents than it lists: the documents whose slug or filename is nearest the missing
-// reference come first, the newest fill the rest, and the hint says how many the owner holds and
-// which route lists them all.
 func TestMissingDocumentOnABusyOwnerNamesTheClosestAndCountsTheRest(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -817,10 +789,6 @@ func TestMissingDocumentOnABusyOwnerNamesTheClosestAndCountsTheRest(t *testing.T
 	}
 }
 
-// TestDocumentsNearestRanksByExactDistanceAndFoldsOnlyASCII holds the ranking envoy-client's
-// documentsNearest repeats (its test of the same cases): a name holding the reference ranks by
-// how much longer it is, so an old short match is not lost behind newer long ones, and only ASCII
-// letters fold, so İ is not i in either ranker.
 func TestDocumentsNearestRanksByExactDistanceAndFoldsOnlyASCII(t *testing.T) {
 	t.Parallel()
 	documents := func(names ...string) []model.Artifact {
@@ -909,11 +877,6 @@ func TestDocumentRoutesRejectAmbiguousFilenameWithSlugChoices(t *testing.T) {
 	}
 }
 
-// An upload whose name is an existing artifact's slug on the same owner is that artifact's next
-// version, for an issue's, a project's and an agent's conversation's uploads alike. Minting a
-// second artifact there (`plan-md-2`, named `plan-md`) would leave `plan-md` naming two documents,
-// one by its slug and one by its name, and a document an upload made holds a version, which no
-// route removes (removeArtifact takes only an untouched document), so the two would stand for good.
 func TestAnUploadNamedAfterAnArtifactsSlugIsItsNextVersion(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{files: filestest.NewMemory()})
@@ -995,9 +958,6 @@ func TestAnUploadNamedAfterAnArtifactsSlugIsItsNextVersion(t *testing.T) {
 	}
 }
 
-// An upload under an artifact's slug whose content is of another kind cannot be that artifact's
-// version, and is refused naming the artifact, rather than stored as a second artifact the slug
-// would also name.
 func TestAnUploadNamedAfterAnArtifactsSlugOfAnotherKindIsRefused(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{files: filestest.NewMemory()})
@@ -1024,9 +984,6 @@ func TestAnUploadNamedAfterAnArtifactsSlugOfAnotherKindIsRefused(t *testing.T) {
 	}
 }
 
-// An upload refused for its name, its kind or its owner writes no object to the file store: the
-// object is written before the upload's transaction opens, and an object no version names is one
-// nothing ever deletes.
 func TestARefusedFileUploadLeavesNoObjectInTheFileStore(t *testing.T) {
 	t.Parallel()
 	issueUploads := func(issue model.Issue) string { return "/api/v1/issues/" + issue.Key + "/artifacts" }
@@ -1100,14 +1057,6 @@ func TestARefusedFileUploadLeavesNoObjectInTheFileStore(t *testing.T) {
 	}
 }
 
-// Uploads at once to one owner that holds no plan yet, some named `plan.md` and the rest `plan-md`,
-// are all stored, and leave no reference, a name or a slug, that names two artifacts. Which name
-// lands first decides whether they make one artifact or two: `plan-md` first holds that name and
-// slug, and `plan.md` then gets `plan-md-2`. Neither upload may look its artifact up while the
-// other is still creating one, which a project's upload, with no row to lock as an issue's has,
-// needs its own lock for. Only the first upload of each name creates: one that reaches an owner
-// already holding the name is a replacement, which names no token here and is taken unchecked
-// (INFRA-4980).
 func TestConcurrentUploadsUnderOneNameAndItsSlugLeaveNoReferenceNamingTwo(t *testing.T) {
 	t.Parallel()
 	for _, owner := range []string{"issue", "project"} {
@@ -1262,13 +1211,6 @@ func issueArtifactCount(t *testing.T, database *store.Store, issueKey string) in
 	return count
 }
 
-// INFRA-258. An upload to a closed issue is refused 409 ISSUE_CLOSED before any of
-// its body is spooled, keyed or not: the keyed layer spools a body whole before its handler runs,
-// and the multipart parser spools one whole before the handler reaches its issue, so a closed
-// issue's 20 MB upload was written out in full only to be refused. The body is read off the
-// connection and discarded before the refusal (drainBeforeAnswer). Nothing is stored and no key is
-// claimed.
-//
 //nolint:paralleltest // it sets the environment variable TMPDIR of the whole process (t.Setenv in unspooled).
 func TestAnUploadToAClosedIssueIsRefusedBeforeItsBodyIsSpooled(t *testing.T) {
 	handler, database, _ := newTestServer(t, testServerOptions{files: filestest.NewMemory()})
@@ -1291,11 +1233,6 @@ func TestAnUploadToAClosedIssueIsRefusedBeforeItsBodyIsSpooled(t *testing.T) {
 	}
 }
 
-// INFRA-258. A repeat of an upload that landed is answered what that upload was,
-// whatever its issue's state now. Its answer was lost - a dropped connection, a reload that resumed
-// the write - and the issue closed before the repeat, as Legion's merge closes one: the upload is
-// stored, so the closed-issue refusal must not answer it. The key holds the answer, and the keyed
-// layer replays it; the file is stored once.
 func TestARepeatOfAnUploadThatLandedReplaysItsAnswerAfterTheIssueCloses(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{files: filestest.NewMemory()})
@@ -1413,12 +1350,6 @@ func (s *heldFileStore) Put(ctx context.Context, sha, mime string, body []byte) 
 	return s.Memory.Put(ctx, sha, mime, body)
 }
 
-// INFRA-258. A repeat of an upload whose first request is still running when its
-// issue closes is told 409 KEY_IN_FLIGHT, unspooled, and not ISSUE_CLOSED: the first request
-// decides, under the issue's lock, whether the upload lands, and once it has answered the repeat is
-// given that answer. Here the first request reaches the issue after the close, so its answer, and
-// the repeat's, is its own 409 ISSUE_CLOSED.
-//
 //nolint:paralleltest // it sets the environment variable TMPDIR of the whole process (t.Setenv in unspooled).
 func TestARepeatOfAnUploadStillRunningWaitsForItsAnswerAfterTheIssueCloses(t *testing.T) {
 	held := &heldFileStore{Memory: filestest.NewMemory(), reached: make(chan struct{})}
@@ -1457,15 +1388,6 @@ func TestARepeatOfAnUploadStillRunningWaitsForItsAnswerAfterTheIssueCloses(t *te
 	}
 }
 
-// INFRA-258. The closed-issue refusal runs before the body is spooled only where
-// the upload's handler would run: a key no row holds
-// (TestAnUploadToAClosedIssueIsRefusedBeforeItsBodyIsSpooled), one past its window, and one whose
-// holder died with nothing committed, which the next attempt takes over. Every key the keyed layer
-// answers itself is answered by it, whatever the issue's state: a first request that committed its
-// upload and is still running is KEY_IN_FLIGHT, unspooled; if it died before its answer was
-// kept, the layer replays the stored version once it has read the repeat's digest. Each case
-// lands an upload, closes the issue, and rewrites the key's row into the state it names.
-//
 //nolint:paralleltest // it sets the environment variable TMPDIR of the whole process (t.Setenv in unspooled).
 func TestAClosedIssueRefusesAnUploadOnlyWhereItsHandlerWouldRun(t *testing.T) {
 	for _, state := range []struct {

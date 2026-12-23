@@ -155,12 +155,6 @@ func presentedAs(presented bool, credential authCredential) authCredential {
 	return credential
 }
 
-// TimeSignIn runs signIn.Login(r) as a span of r's authentication time (authTimeOf), under the
-// browser credential signIn reads (signInCredential), for the mounts beside the route table that
-// resolve a caller (the /auth routes that resolve one, the RUM forward and the GitHub proxy).
-// It does not observe as it returns: the mount's Background.TimeAuth observes once the request
-// finishes, as every row of the route table does. On a request no TimeAuth wrapped, it runs
-// signIn.Login(r) alone.
 func TimeSignIn(signIn identity.Identity, r *http.Request) (string, error) {
 	timed := authTimeOf(r.Context())
 	timed.start()

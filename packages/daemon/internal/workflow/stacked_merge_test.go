@@ -137,12 +137,6 @@ func childInMergingOn(t *testing.T, base string) (*pgxpool.Pool, *Engine) {
 	return pool, engine
 }
 
-// A merge into a base that is not another issue's branch nor a join branch is the issue's merge,
-// whatever that base is: the issue's own base main, a long-lived base of the project, a per-issue
-// base, or a branch of the issue's own, among them a Legion branch of its own key, a task's branch
-// (legion/ACME-1.b), which OtherIssueBase reads as no other issue's (key == pr.Issue). It records
-// the merge as the issue's, moves the issue from merging to verifying, where its close waits for
-// the checks of its goal, and tells nobody pr-merged-into-base.
 func TestAMergeIntoAProjectBaseIsTheIssuesMerge(t *testing.T) {
 	t.Parallel()
 	const root, child, repo = "ACME-0", "ACME-1", "acme/widgets"
@@ -192,22 +186,6 @@ func TestAMergeIntoAProjectBaseIsTheIssuesMerge(t *testing.T) {
 	}
 }
 
-// A merge into a branch whose name is another Legion issue's branch, or into any join branch, is no
-// merge of the issue, though the record holds no pull request on it: the branch of its parent
-// ACME-0, which has opened no pull request yet, of a task of ACME-0, or the join branch Legion makes
-// for ACME-0's task (claim.JoinBranchSuffix), the branch of ACME-9, an issue the record does not
-// hold, and the issue's own join branch and the join branch of a task of its own. A change merged
-// into a join branch is not on the issue's base: nothing Legion records merges a join branch into
-// the branch it was made of again unless that task's join row runs again (daemon's
-// TestAMergeIntoAJoinBranchAfterItsFoldStaysOnTheJoin). It records the merge as one into another
-// issue's branch (record.PullRequest.MergedIntoIssueBase), not as the task's own merge, leaves the
-// issue in merging with no merge snapshot, and tells the architect once in pr-merged-into-base,
-// naming the pull request and the base. The controls are the merges of
-// TestAMergeIntoAProjectBaseIsTheIssuesMerge, main among them.
-//
-// The fault it catches is a judge of another issue's branch that asks whether that issue has a
-// pull request, or that reads a join branch of the issue's own key as the issue's base, under which
-// such a merge moved the issue on as its merge.
 func TestAMergeIntoAnotherIssuesBranchOrAJoinBranchIsNoMergeOfTheIssue(t *testing.T) {
 	t.Parallel()
 	const child, repo = "ACME-1", "acme/widgets"
@@ -249,11 +227,6 @@ func TestAMergeIntoAnotherIssuesBranchOrAJoinBranchIsNoMergeOfTheIssue(t *testin
 	}
 }
 
-// A merge into a stacked base records the merge without moving the child, writing its status or
-// writing its merge snapshot, since it is no merge of the child.
-// A boot or a later move into merging on that recorded merge does not close the child either.
-// The architect is told once how to end the child.
-// The production check reads the later merge that carried the change, never the child's merge.
 func TestAMergeIntoAStackedBaseClosesNothing(t *testing.T) {
 	t.Parallel()
 	const root, child = "ACME-0", "ACME-1"
@@ -488,14 +461,6 @@ func TestAMergeIntoAStackedBaseClosesNothing(t *testing.T) {
 	})
 }
 
-// On the line of the retro beside the merge, a pull request merged into another Legion issue's
-// branch (record.PullRequest.MergedIntoIssueBase) closes nothing at the move into merging, as it
-// closes nothing at the merge itself, whichever move it is (startMove, mergeClosesAtMove): the
-// release of a parent held for its child before its merge and its retro, once the child leaves
-// (StartHeldRetro), and the pass of the last step of a parent with nothing beneath it
-// (transition). The parent stays in merging, not done, and the task of the retro beside the merge
-// that the move gives does not say the issue is closed, and says that only a person writes done on
-// the parent, a root (retroStackedMergeTask).
 func TestAMergeIntoAnotherIssuesBranchClosesNothingAtTheMoveIntoMerging(t *testing.T) {
 	t.Parallel()
 	const key, other = "LEGION-208", "LEGION-300"
@@ -903,17 +868,6 @@ func mergedIntoTheRootsBranch(t *testing.T) (*pgxpool.Pool, func(id string, fact
 	return pool, apply
 }
 
-// A stacked child that its architect ended with done, which a person later sets to todo, is not
-// read as merged in its new run. Its merge into another issue's branch wrote no merge snapshot
-// (merged), and the clear its re-entry makes saved none of that merge (record's clearPullRequests):
-// it kept only the clock. So its merge history shows another row and no merge, and a next change
-// of it, were the request for new work to open one, starts at no branch (nextChangeStartAt) and
-// its branch row starts from no merge (record.IssueBranchOf), never from the other issue's branch.
-//
-// That history is PARTIAL, no positive evidence of a merge, so a todo on the closed child waits for
-// its merge read unless a person confirmed that its work never merged (RouteRequest). The fixture
-// gives that confirmation before the todo (record.Store.ConfirmNeverMerged), as a person's backlog
-// of the closed child does, so this test proves the never-merged rerun path (ReenterChild).
 func TestAStackedChildRunAgainIsNotReadAsMerged(t *testing.T) {
 	t.Parallel()
 	const root, child = "ACME-0", "ACME-1"
@@ -977,10 +931,6 @@ func TestAStackedChildRunAgainIsNotReadAsMerged(t *testing.T) {
 	}
 }
 
-// A root whose pull request merged into another issue's branch has no merge of its own, so
-// close_root reads none (mergedThisGeneration): it never refuses the root CLOSE_AFTER_MERGE, whose
-// words send the root to the checks of a merge it does not have, and refuses it as any root past
-// its first phase.
 func TestCloseRootReadsAStackedMergeAsNoMerge(t *testing.T) {
 	t.Parallel()
 	const root, other, repo = "ACME-3", "ACME-5", "acme/widgets"
@@ -1012,9 +962,6 @@ func TestCloseRootReadsAStackedMergeAsNoMerge(t *testing.T) {
 	}
 }
 
-// A pull request opened from the branch of a child whose last pull request merged into another
-// issue's branch is recorded: that merge is no merge of the child, so the child waits to close on
-// none (pullRequestOpened), and the new pull request's merge is the child's.
 func TestAPullRequestOpenedAfterAStackedMergeIsRecorded(t *testing.T) {
 	t.Parallel()
 	const child = "ACME-1"
@@ -1027,16 +974,6 @@ func TestAPullRequestOpenedAfterAStackedMergeIsRecorded(t *testing.T) {
 }
 
 // If this test fails because it is brittle, delete it.
-// A rerun child whose earlier run merged into main keeps that merge on its row (record.Issue.Merge)
-// and the earlier run's check open on it, and its new run's pull request merges into another
-// issue's branch (record.PullRequest.MergedIntoIssueBase), which writes no snapshot and moves the
-// child nowhere. That pull request is no merge of the child, so the close of the run that left
-// never reads it as the merge snapshot (mergeOf), which names the earlier run's merge and so the
-// earlier check: it reads the stacked merge's own check path (checkPathsAtClose). Where the base
-// has not merged yet, the earlier check closes as not run because the new run's merge opens no
-// check now, and not as a run that left with no merge. Where the base merged into main before the
-// close, the earlier check stays open for the carrier's check to replace, which closes it as not
-// run naming the carrier's merge commit, then opens on the carrier.
 func TestTheCheckOfARunThatLeftIsNotReadAsItsStackedMerge(t *testing.T) {
 	t.Parallel()
 	const root, child, repo, base = "ACME-0", "ACME-1", "acme/widgets", "legion/ACME-0"

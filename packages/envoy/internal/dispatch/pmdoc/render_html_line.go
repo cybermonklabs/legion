@@ -8,11 +8,6 @@ import (
 	"github.com/yuin/goldmark/ast"
 )
 
-// htmlProbeHead opens the list items, quotes and footnote definitions the textblock being written
-// stands in, each with a marker of its kind, and a paragraph in them of a lone `|`, a line no table
-// heads: a line after it, written behind its prefix or lazily, reads as a later line of that
-// paragraph would in the textblock. A typed block adds nothing to its lines' prefix, so the probe
-// opens none, and a line is read there as it would be outside the typed block.
 func (r *renderer) htmlProbeHead() string {
 	var opener strings.Builder
 	previous := ""
@@ -74,9 +69,6 @@ func (r *renderer) writeInlineHTML(value, prefix string, onBreakLine, htmlBlock 
 	kinds := blockKindsIn(head, r.budget)
 	indented := prefix + pastAnyBlock
 	var probe []byte
-	// continues reports whether line, written at form after above, reads as the last line of the
-	// paragraph above it in its containers. goldmark takes the spaces and tabs off the end of a
-	// paragraph's last line, so the line is compared without them.
 	continues := func(above []byte, form, line string) bool {
 		probe = append(append(append(append(append(append(probe[:0], head...), '\n'), above...), '\n'), form...), line...)
 		root, err := blockReader.parse(probe, false, r.budget.reading(readBackBudget()), fromStart)
@@ -138,18 +130,6 @@ func (r *renderer) writeInlineHTML(value, prefix string, onBreakLine, htmlBlock 
 	}
 }
 
-// htmlOnBreakLines is each html node of written, which asWritten wrote from doc, that stands in
-// doc on the line a hard break node opens in a paragraph outside a table cell or in a heading of
-// level 1 or 2: after a hard break that is no soft break, with no other line ending between the
-// two - no soft break, no line feed in text, code included, and no HTML value holding a line feed.
-// It reads doc's own nodes, since asWritten writes a soft break as a space and a line feed in text
-// as a hard break. asWritten keeps doc's blocks, and each textblock's html nodes in their order, so
-// the two trees are walked together. It is nil where no html node stands so. A heading of level 1
-// or 2 that holds a hard break is written setext, its lines as a paragraph's (heading), so its HTML
-// is found as a paragraph's is. A heading of level 3 to 6, written ATX on one line, and a table
-// cell hold none, so no line a hard break opens there is judged, nor any later line of its HTML:
-// the HTML is written as it is. The browser editor's writer reads the same set (htmlOnBreakLines
-// in packages/proof-editor/src/hard-break-before-html.ts).
 func htmlOnBreakLines(doc, written *Node) map[*Node]bool {
 	var found map[*Node]bool
 	var walk func(node, written *Node)
@@ -215,9 +195,6 @@ func writtenLineEnd(node *Node) bool {
 	return false
 }
 
-// pastAnyBlock is four columns of indentation: CommonMark opens no block on a line indented so far
-// past its container's content, and the indented code such a line would be cannot interrupt a
-// paragraph.
 const pastAnyBlock = "    "
 
 // indentHTMLLine ends the line inline HTML opens after a hard break (htmlLineAt), which runs from
@@ -247,7 +224,6 @@ func (r *renderer) indentHTMLLine() {
 	written := r.b.Bytes()
 	copy(written[at+len(pastAnyBlock):], written[at:len(written)-len(pastAnyBlock)])
 	copy(written[at:], pastAnyBlock)
-	// The offsets on the line are the last ones recorded.
 	r.shiftOffsets(at-1, len(pastAnyBlock))
 	r.htmlLine = markdownLineStart(written, at)
 }

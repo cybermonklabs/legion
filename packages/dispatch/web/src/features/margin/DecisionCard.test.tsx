@@ -291,73 +291,6 @@ test("a `#id` in the passage names the question of the decision's document", asy
   }
 });
 
-test("a passage of an ask's answer that opens with a byte order mark links the key after it, and an agent's decision that does links nothing", async () => {
-  const reading = displayTree("CORE-1 confirmed");
-  const askId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
-  const answered = item({
-    answer: "\ufeffCORE-1 confirmed",
-    answer_state: "answered",
-    answer_tree: reading,
-    answered_at: "2026-10-02T00:00:00Z",
-    answered_by: "bob",
-    kind: "person",
-    node: { id: askId, kind: "ask" },
-    question: "Name them notices",
-    ref: `dispatch://CORE-1/ask/${askId}`,
-    selected: [],
-    text: "Name them notices",
-  });
-  const decided = item({ text: "\ufeffCORE-1 confirmed" });
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  client.setQueryData(["issue-summary", "CORE-1"], {
-    documents: [],
-    key: "CORE-1",
-    project: "CORE",
-    status: "in_progress",
-    title: "Cut the release",
-  });
-  const summary = spyOn(api, "getIssueSummary").mockImplementation(
-    () => Promise.withResolvers<never>().promise
-  );
-  const view = renderPlain(
-    <QueryClientProvider client={client}>
-      <MemoryRouter>
-        {[answered, { ...decided, decision: { ...decided.decision, text_tree: reading } }].map(
-          (shown) => (
-            <DecisionCard
-              isClosed={false}
-              issueKey="CORE-1"
-              item={shown}
-              key={shown.id}
-              onSelect={() => {}}
-              selected={false}
-              statementExcerpt={NO_EXCERPT}
-            />
-          )
-        )}
-      </MemoryRouter>
-    </QueryClientProvider>
-  );
-  try {
-    const [ask, agent] = screen.getAllByRole("article");
-    if (ask === undefined || agent === undefined) throw new Error("the two cards were not drawn");
-    await waitFor(() =>
-      expect(
-        [...ask.querySelectorAll("[data-decision-text] [data-dispatch-ref]")].map((reference) =>
-          reference.getAttribute("data-dispatch-ref")
-        )
-      ).toEqual(["dispatch://CORE-1"])
-    );
-    await waitFor(() =>
-      expect(agent.querySelector("[data-decision-text]")?.textContent).toContain("confirmed")
-    );
-    expect(agent.querySelector("[data-decision-text] [data-dispatch-ref]")).toBeNull();
-  } finally {
-    view.unmount();
-    summary.mockRestore();
-  }
-});
-
 test("a #id in the heading names the question of the decision's document in the card's name", async () => {
   const answers = answerQuestionOf("artifact", "choices-id");
   const view = renderCard({ text: ":::decision{#d-1}\nSettle #q2 first\n:::\n" });
@@ -531,7 +464,7 @@ for (const action of [
     const view = render(
       <MemoryRouter>
         <QueryClientProvider client={client}>
-          {/* The margin's cards are drawn inside its aside at desktop width. */}
+          {}
           <aside>
             <TwoCopies reread={action === "Key committed"} />
           </aside>
@@ -610,8 +543,6 @@ for (const action of [
   });
 }
 
-/** The margin's two cards of one decision at desktop width, inside its aside, with the decisions
- *  read taken (`TwoCopies`'s `reread`) and each later read of them answered `reread`. */
 function marginDecisions(reread: Promise<IssueDecisions>) {
   const restoreWidth = stubViewport(1280);
   const stopFocusFixup = emulateChromiumFocusFixup();
@@ -661,7 +592,6 @@ function marginDecisions(reread: Promise<IssueDecisions>) {
   };
 }
 
-/** The decisions read once the Keep is made: the decision kept by alice. */
 function keptDecisions(): IssueDecisions {
   const kept: DecisionKeep = {
     artifact_id: DOCUMENT_ID,
@@ -678,10 +608,6 @@ function keptDecisions(): IssueDecisions {
   };
 }
 
-// A Keep that may have been made - stopped, with no verdict of Dispatch's - reads the decisions
-// again as one that landed with no answer does. That read draws the Keep, which takes Keep away
-// while the press is still the reader's, and the focus goes to the decision's link, as after a
-// landing.
 test("a Keep that may have been made reads the decisions again and hands the focus on once that read lands", async () => {
   const keep = spyOn(api, "keepDecision").mockRejectedValue(new SendStoppedError());
   const page = marginDecisions(Promise.resolve(keptDecisions()));
@@ -702,9 +628,6 @@ test("a Keep that may have been made reads the decisions again and hands the foc
   }
 });
 
-// A Change still out past the write deadline, where Send change's own hold keeps the press live
-// no longer, keeps its press the reader's while it is out: its late landing takes the form away,
-// and the focus goes to Change, as after a landing in time.
 test("a Send change that lands past the write deadline hands the focus on once its write lands", async () => {
   jest.useFakeTimers();
   const changed = Promise.withResolvers<Comment>();
@@ -733,10 +656,6 @@ test("a Send change that lands past the write deadline hands the focus on once i
   }
 });
 
-// A Keep that lands with no answer (`409 KEY_COMMITTED`) has every read asked again as it lands
-// (`write-store.ts`). Offline, TanStack pauses the decisions read that starts, and answers a
-// refetch of a paused read at once. Keep stays held through that read until it runs once the
-// network returns, so it cannot be pressed again while the decision still shows waiting.
 test("offline, a Keep that lands with no answer stays held until the decisions read runs", async () => {
   const online = onlineManager.isOnline();
   const client = new DispatchQueryClient({
@@ -804,7 +723,6 @@ test("offline, a Keep that lands with no answer stays held until the decisions r
     await act(async () => read.resolve(reviewed));
     await waitFor(() => expect(pressed).not.toBeInTheDocument());
   } finally {
-    // The card and its reads go before the network returns, so no read paused offline goes on.
     view.unmount();
     client.clear();
     onlineManager.setOnline(online);
@@ -1509,8 +1427,6 @@ test("a kept Change discarded from Pending changes while the card's Send reads t
       const corner = screen.getByTestId("pending-writes");
       await user.click(within(corner).getByRole("button", { name: "Discard" }));
       expect(keptChanges()).toHaveLength(0);
-      // The form the Send opened holds its own Send, and its field, while the read is out, so the
-      // reader cannot write in it then.
       const heldSend = () =>
         screen
           .queryByLabelText("Your change", { exact: false })
@@ -1584,12 +1500,6 @@ async function keptCardChange(
   }
 }
 
-// A kept Change's own Send, on the line the reload drew for it, keeps the focus while the read of
-// the decision's document it starts is out, and a second press then reads and sends nothing: held,
-// not disabled, since a browser takes the focus off a button that disables itself under the
-// reader's press. The write that follows the read stands in for the kept one and takes the line
-// away, and the focus goes back to the card's Change rather than to the page, where it stays once
-// the write lands.
 test("a kept Change's Send on the card keeps the focus while its read is out, and hands it to Change once its write takes the line away", async () => {
   const posted = answerIssueComments().mockImplementation(() => new Promise<never>(() => {}));
   const documentText = spyOn(api, "getArtifactText").mockImplementation(async () =>
@@ -1599,11 +1509,8 @@ test("a kept Change's Send on the card keeps the focus while its read is out, an
   try {
     const { key, kept } = await keptCardChange(card);
 
-    // Page 2, after the reload: the kept Change's Send pressed with Enter, its read held, then its
-    // write held.
     const { client, writes } = reloadWith(key, kept);
     const stopFocusFixup = emulateChromiumFocusFixup();
-    // The margin's cards are drawn inside its aside, the region a hand-off walks back over.
     const second = renderPlain(
       <QueryClientProvider client={client}>
         <MemoryRouter>

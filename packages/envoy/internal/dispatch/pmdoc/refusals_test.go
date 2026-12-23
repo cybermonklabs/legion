@@ -8,9 +8,6 @@ import (
 	"testing"
 )
 
-// TestParseNamesTheFirstRefusedBlock pins the order refuseBlocks gives refusals: a document holding
-// two refused blocks is refused with the reason of the one written first, whichever kinds they are,
-// since the walk, not conversion, refuses every block.
 func TestParseNamesTheFirstRefusedBlock(t *testing.T) {
 	t.Parallel()
 	blocks := []struct{ name, markdown string }{
@@ -58,10 +55,6 @@ func TestParseNamesTheFirstRefusedBlock(t *testing.T) {
 	}
 }
 
-// A code block's language is refused where an escape or a character reference in it decodes: the
-// browser editor's parser decodes both in the info string's first word, and goldmark keeps them as
-// written. What that parser leaves as written, and the rest of the info string, which both drop,
-// is read as before.
 func TestParseRefusesACodeLanguageTheBrowserDecodes(t *testing.T) {
 	t.Parallel()
 	for _, markdown := range []string{
@@ -175,11 +168,6 @@ func TestParseRefusesALineTheBrowserReadsAsBlockHTML(t *testing.T) {
 	}
 }
 
-// A line both parsers read on the same terms is read, not refused. A lone tag continuing a
-// paragraph opens a block of HTML in neither - CommonMark forbids a block of kind 7 from
-// interrupting a paragraph, and the browser editor's copy of the construct obeys that on a lazy
-// line as on any other (packages/proof-editor/src/html-flow.ts) - so the tab inside such a line
-// is no reason to refuse it either.
 func TestParseReadsALineBothParsersReadAsText(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct{ name, markdown string }{
@@ -379,17 +367,6 @@ func htmlParagraphPath(node *Node, value string) []string {
 	return nil
 }
 
-// The corpus-errors documents, each refused by every reader of caller markdown for the reason
-// named here, so that a reader lifting a refusal for some other reason would still be caught. Two
-// reasons stand behind them. A footnote definition inside a typed block whose delimiter-like line
-// and narrower setext underline the browser editor's parser reads as a table and a heading holds a
-// block other than a paragraph there (typedDefinitionHoldingBlock). A line whose tab or closing
-// tag of a raw text name opens a block of HTML for that parser, where goldmark's own patterns read
-// the text of a paragraph, is refused by name (browserBlockHTML, html_flow.go): the Proof schema
-// holds no block of HTML, and that parser drops the one it reads together with the container
-// around it, so no tree the document could be stored as reads back. A line that opens a block of
-// kind 6, a tag of a block-level name however unfinished, is refused with them, because that tag
-// is one the two parsers read apart.
 func TestCorpusErrorsOfDefinitionsAndBrowserBlockHTMLAreRefused(t *testing.T) {
 	t.Parallel()
 	for name, refusal := range map[string]string{

@@ -62,7 +62,6 @@ func verdictOf(err error) schemaVerdict {
 	return verdictUnknown
 }
 
-// String is the word a commit note's JSON gives the verdict.
 func (v schemaVerdict) String() string {
 	switch v {
 	case verdictInsideSchema:
@@ -187,7 +186,6 @@ const (
 	blockTouchDeleted
 )
 
-// String is the word a commit note's JSON gives the touch.
 func (k blockTouch) String() string {
 	switch k {
 	case blockTouchChanged:
@@ -200,8 +198,6 @@ func (k blockTouch) String() string {
 	return ""
 }
 
-// MarshalJSON writes the note as {"seq", "contentChanged", "asks", "verdict", "touched"}: asks
-// sorted, touched sorted by kind and then id, and each an array even when empty.
 func (n *commitNote) MarshalJSON() ([]byte, error) {
 	type touchedJSON struct {
 		ID   string `json:"id"`

@@ -456,40 +456,6 @@ export function IssueBoard({
     (status: IssueStatus) => !showEdges && (status === "icebox" || status === "done"),
     [showEdges]
   );
-  // One `aria-live` sentence per keyboard move; `moveFocus` is the claim that keeps the focus
-  // with the card a move works on, for as long as that move draws it. A move draws its
-  // card more than once: where it places it, where a refusal puts it back where the page last
-  // read it, where a choice of the rule's question places it again, and where the read that
-  // follows answers. Each of those draws takes the card's node away and makes another (a status
-  // move draws the card under another column; a card moved into a collapsed cell is drawn as no
-  // node at all, and the focus lands on the rail), so one hand-off is not enough: the claim
-  // lives on and each draw hands the focus to where the card stands then.
-  //
-  // A move claims the focus as it places the card (its listener's `placed`), while the focus
-  // then stands in the card the press moved - on the card itself, or on a control inside it,
-  // such as the card's link that a Tab reaches while the move's dry run is out - or where the
-  // rule's question took the focus from that card or from a control inside it
-  // (`questionTookFocusFrom`, given back as the question closes). So a move that ends without
-  // placing its card takes no focus, and nor does one where the reader has moved the focus out
-  // of the card by then: a key to another card, a Tab out of the card, a click, or a click on a
-  // blank spot that leaves the focus on the body.
-  //
-  // `held` is the element the board last gave the focus to for this move: the card, the control
-  // inside it the claim started on, or the rail. The effect runs on the board's draws - a new
-  // `columns` or `boardLanes`, or Icebox and Done turned into rails or columns, which another
-  // tab's toggle does while the focus stays here - and as the reads of the project's issues end,
-  // not on every render: the announcement's own render comes first, before the query observer
-  // has notified, and would focus the doomed node. It moves the focus while it still stands on
-  // `held`, or on the body where `held` went away with the card, and then holds the node it
-  // moved it to. A focus the reader puts anywhere else ends the claim, since neither test holds
-  // again. That focus asks for no scroll (`preventScroll`) where the window, or the card's own
-  // sideways box (`data-layout-scroll="board"`), moved by more than 1 px between the press and
-  // the move's placing of the card - the reader scrolled while the dry run was out - so they
-  // stay where they scrolled; else it scrolls as the browser's own focus does, which brings a
-  // card moved into a column outside the box's view into it, as `h` and `l` do. The focus a
-  // refusal gives back asks for no scroll where the reader scrolled at any time the move was
-  // out: before its placing, or since the board last gave the card the focus, whose own scroll
-  // is not theirs.
   const [announcement, setAnnouncement] = useState("");
   const moveFocus = useRef<{
     key: string;
@@ -500,15 +466,8 @@ export function IssueBoard({
     press: object;
     ended: boolean;
   } | null>(null);
-  /** The card's Priority trigger that took the focus last, with its card's key. A pick from its
-   *  list that moves the card to another lane draws another copy of the trigger there, and the
-   *  reader's pick (`causedByReader`, armed at the pick by `MultiSelect`) hands the focus to that
-   *  copy (`readPriorityLoss`), by the rule the List shares (`usePriorityPick`). */
   const focusedPriority = useRef<{ element: Element; key: string } | null>(null);
   const followsPriorityPick = usePriorityPick();
-  /** The key of the card the latest move's press moved. An earlier move of another card,
-   *  answered after it, takes no focus, since the focus belongs to the card the reader pressed
-   *  last; an earlier move of that same card still does. */
   const lastPressedKey = useRef<string | null>(null);
   const questionTookFocusFrom = useRef<Element | null>(null);
   const boardNode = (selector: string) => boardRef.current?.querySelector<HTMLElement>(selector);
@@ -644,7 +603,6 @@ export function IssueBoard({
       moveFocus.current = { at: where(), ended: false, held, key, press, scrolled, where };
     };
     const placed = () => {
-      // dnd-kit announces a drag itself; a move made from the keys is said here.
       if (madeBy === "keys") {
         const column = (queryClient.getQueryData<IssueSummary[]>(queryKey) ?? []).filter(
           (issue) =>

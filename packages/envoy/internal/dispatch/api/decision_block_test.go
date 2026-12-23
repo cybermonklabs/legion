@@ -245,13 +245,6 @@ func assertDecisionBlockRefused(t *testing.T, request string, response *httptest
 	}
 }
 
-// Every route that stores a comment, a message or a broadcast body refuses an ask block
-// written into it, wherever it stands in that body and whoever writes it: 400
-// DECISION_BLOCK_IN_BODY, worded once by itemblocks.DecisionBlock, the same text on every route
-// (INFRA-1201). Nothing is stored by a refusal: the issue's comments and messages, the spec's
-// comments and its reviews, the session's messages and the broadcasts are counted before and
-// after each row, as a reader reads them and as rows of the store, and the edited comment's
-// body is read back byte for byte.
 func TestDecisionBlockIsRefusedOnEveryWriteRoute(t *testing.T) {
 	t.Parallel()
 	f := newDecisionFixture(t)
@@ -301,10 +294,6 @@ func storeCommentWithADecisionBlock(t *testing.T, database *store.Store, issueKe
 	return id
 }
 
-// The rule refuses an ask block as it is written and changes nothing about one already
-// stored, which is the issue's non-goal: a comment holding an ask block that stands in the
-// database is read back whole and listed with its block indexed under the type `ask`, because
-// the indexer calls neither bound nor the new rule (refs.IndexItem).
 func TestACommentStoredWithADecisionBlockIsStillReadWholeAndIndexedAsAnAsk(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -345,11 +334,6 @@ var decisionRefusedParse = []struct{ name, body string }{
 
 func decisionAtTheTop() string { return decisionRefusal(1, "ask") }
 
-// A body the parser refuses is refused for its ask block too, in the same words and under
-// the same code: every write route answers one such body so, and the comment route answers one of
-// every class of refusal. Before INFRA-1201 each of these was stored while the browser drew its
-// decision card in full, which is the silent failure the rule exists to stop. Nothing is stored by
-// these refusals either.
 func TestADecisionBlockIsRefusedInABodyTheParserRefuses(t *testing.T) {
 	t.Parallel()
 	f := newDecisionFixture(t)
@@ -374,19 +358,6 @@ func TestADecisionBlockIsRefusedInABodyTheParserRefuses(t *testing.T) {
 	}
 }
 
-// Nothing the decision-block reading does changes what a write path stores: the rule reads a body
-// whose line endings the browser reader ends a line at and this parser ends none at over a copy of
-// its own (itemblocks.Check), so a comment of lone carriage returns holding no ask block is
-// stored and read back whole, with no character of it lost and one comment row written.
-//
-// What its line endings are is the comment write's own rule and not this reading's: a body reaches
-// the store the way text written into a document does, with one line ending (pmdoc.LineFeeds,
-// comment_create.go), so the carriage returns read back as line feeds.
-//
-// The row is main's, written in #3509 as TestACommentOfLoneCarriageReturnsIsStoredByteForByte,
-// where it asserted the body byte for byte: that was true until this branch gave the comment
-// write its line-ending rule, and the one assertion this branch changes is that one, to the line
-// feeds pmdoc.LineFeeds stores.
 func TestACommentOfLoneCarriageReturnsIsStoredWithLineFeeds(t *testing.T) {
 	t.Parallel()
 	f := newDecisionFixture(t)
@@ -405,13 +376,6 @@ func TestACommentOfLoneCarriageReturnsIsStoredWithLineFeeds(t *testing.T) {
 	}
 }
 
-// A review's reason is left alone, and this row records it rather than leaving the exemption to
-// a comment. The exemption's reason rests on the open-request branch — while an approval request
-// is open the review answers it, and the decisions document leaves an answer's text alone — so
-// both branches are driven here: a review written with no request open, and one that answers an
-// open request. The same reason reaches artifact_reviews unchecked through the ask answer route
-// besides. So a reason holding an ask block is stored, read back whole, and draws a card on
-// the approval chip that nobody can answer, which this issue does not close (INFRA-1201).
 func TestAReviewReasonHoldingADecisionBlockIsStored(t *testing.T) {
 	t.Parallel()
 	f := newDecisionFixture(t)
@@ -449,11 +413,6 @@ func TestAReviewReasonHoldingADecisionBlockIsStored(t *testing.T) {
 	}
 }
 
-// No document write path changed: the rule holds bodies, which carry no answer, and a document is
-// where an ask block belongs. A document write takes the markdown the body routes refuse - the
-// same bytes, refused as a comment and stored as a document - and a document whose markdown the
-// parser refuses is still refused for that markdown, under its own code, never for the decision
-// block it holds.
 func TestADocumentWriteStillTakesADecisionBlockTheBodyRoutesRefuse(t *testing.T) {
 	t.Parallel()
 	handler, _ := newTestHandlerWithStore(t)

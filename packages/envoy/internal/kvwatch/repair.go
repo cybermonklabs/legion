@@ -47,14 +47,6 @@ func (w *Watcher) armReread(generation uint64, delay time.Duration, cause string
 	w.rereadTimer = w.after(delay, func() { w.reread(generation, cause) })
 }
 
-// BackoffScanIdleTimeout is the scan idle timeout of a watcher with a re-read backoff, which
-// WithRereadBackoff sets: a read whose scan delivers nothing for it ends as timed out, and the
-// watcher retires that read (retire). nats.go checks an ordered consumer's idle heartbeats first 10 s
-// after its create, two 5 s heartbeat intervals (nats.go v1.55.0 js.go, orderedHeartbeatsInterval
-// and hbcThresh), and a check that heard nothing makes the consumer again from the record after the
-// last one delivered: the stream's first sequence for a read that delivered none, a walk of the
-// stream whole that the backoff never holds back. The retire must come before that check; 2 s is
-// the margin.
 const BackoffScanIdleTimeout = 8 * time.Second
 
 func (w *Watcher) retire() {

@@ -36,13 +36,6 @@ var (
 	htmlFlowLinesAttr = []byte("pmdoc-html-flow-lines")
 )
 
-// recordHTMLFlowLine records a paragraph's line, which starts at start in the source and whose
-// kind the browser editor's parser reads it as opening a block of HTML of (htmlFlowKind, 0 for
-// none), under htmlFlowLinesKey. continued is whether the line continues the paragraph rather than
-// opening it: a block of kind 7, one complete tag and nothing else, interrupts a paragraph in
-// neither parser, since the browser editor's copy of the construct drops micromark's exception for
-// a lazy line (packages/proof-editor/src/html-flow.ts), so a continuation line opens one nowhere
-// and is recorded nowhere. Kinds 1 to 6 interrupt a paragraph in both parsers.
 func recordHTMLFlowLine(kind ast.HTMLBlockType, continued bool, start int, pc parser.Context) {
 	if kind == 0 || continued && !interruptsAParagraph(kind) {
 		return
@@ -61,23 +54,10 @@ func htmlFlowLines(node ast.Node) map[int]ast.HTMLBlockType {
 	return lines
 }
 
-// dropHTMLFlowLines takes the lines a parse recorded on root off it (htmlFlowLinesAttr), so that
-// nothing is refused for opening a block of HTML the browser editor's parser reads. The reader of
-// one textblock's inline markdown calls it (readInline): that refusal is about a document's block
-// structure - a line that opens a block of HTML where it lands - and inline markdown lands inside
-// a textblock the document already holds, where a line opens no block at all, since the renderer
-// escapes a marker that would open one there (escape.go, htmlBlockStart). The readers of a
-// document's markdown keep the recording, so a caller who writes such a line as a document's own
-// is refused as before. Goldmark's node only sets attributes, so the lines are set to none rather
-// than removed, which htmlFlowLines reads as a document that holds none.
 func dropHTMLFlowLines(root ast.Node) {
 	root.SetAttribute(htmlFlowLinesAttr, map[int]ast.HTMLBlockType(nil))
 }
 
-// browserBlockHTML is why a line the browser editor's parser alone reads as opening a block of
-// HTML cannot be stored: the part of htmlFlowRefusal's reason that follows the line it names,
-// which differs from document to document. It is a constant so that what the reader says and what
-// a test asserts are one text, as the footnote definition refusals are (typedDefinitionInItem).
 const browserBlockHTML = "opens with HTML the browser editor's parser reads as a block of HTML where goldmark reads the text of a paragraph: that parser takes a tab in the line's indentation, inside the tag or after it as goldmark takes spaces, and reads a closing tag of script, pre or style as a block as well; escape the < to write it as text"
 
 // htmlFlowRefusal is why node, a paragraph, text block or setext heading, cannot be stored when
@@ -136,11 +116,6 @@ func htmlFlowRefusal(node ast.Node, recorded map[int]ast.HTMLBlockType, source [
 	return nil
 }
 
-// readAloneBeforeABlankLine reports whether node is the last block the browser editor's parser's
-// block of HTML could hold: a blank line, or the end of the container around it, stands right
-// after it, so that parser's block ends where goldmark's node does. A setext heading never is:
-// its underline stands on the line after the lines it holds, and that parser takes the underline
-// into the block. A sibling under it with no blank line between is the block's next line too.
 func readAloneBeforeABlankLine(node ast.Node) bool {
 	if _, heading := node.(*ast.Heading); heading {
 		return false
@@ -165,29 +140,6 @@ func browserReadsBlockOfHTML(block *ast.HTMLBlock, source []byte) bool {
 	return htmlFlowKind(source[first.Start:first.Stop], 0) == block.HTMLBlockType
 }
 
-// htmlFlowKind is the kind of block of HTML the browser editor's parser (micromark's html-flow,
-// copied into packages/proof-editor/src/html-flow.ts) opens on line, what is left of a line from
-// column on, where nothing holds it off - ast.HTMLBlockType1 to ast.HTMLBlockType7, as CommonMark
-// numbers the seven kinds - or 0 where it opens none. Four columns of indentation stop it, and
-// then, read from the `<`: a raw text opening
-// (`<script`, `<pre`, `<style`, `<textarea`, the name ended by a space, a tab, `>` or the
-// line's end) is kind 1, `<!--` kind 2, `<?` kind 3, `<!` and a letter of either case kind 4
-// (opensDeclaration), `<![CDATA[` kind 5, an opening or closing tag of a block-level name
-// (htmlBlockNames) ended so, or by `/>`, kind 6, and one complete opening or closing tag of any
-// other name with nothing after it but spaces and tabs kind 7. Whether a kind opens a block while
-// it interrupts a paragraph is the caller's (recordHTMLFlowLine, htmlBlockStart): this answers
-// only what the line holds.
-//
-// It is the package's one reading of that grammar, taken over a string or over the bytes of one as
-// its caller holds the line: the reader asks it of each paragraph line it takes, and the writer
-// asks it of each line it has written a `<` at the start of (htmlBlockStart). A second port of the
-// same grammar is what would let the writer escape a `<` the refusal reads as text, or leave one
-// it refuses unescaped.
-//
-// It is a port of micromark's tokenizer, state for state, not of goldmark's patterns, and the two
-// differ where it matters: micromark reads a tab as the whitespace it allows in the indentation,
-// between a tag's parts and after the tag, takes no space between a closing tag's slash and its
-// name, and lets a declaration open with a letter of either case.
 func htmlFlowKind[T string | []byte](line T, column int) ast.HTMLBlockType {
 	indent, position := 0, 0
 	for ; position < len(line); position++ {
@@ -217,8 +169,6 @@ func htmlFlowKind[T string | []byte](line T, column int) ast.HTMLBlockType {
 	case htmlOpensWith(line, "<![CDATA["):
 		return ast.HTMLBlockType5
 	case line[1] == '!':
-		// A declaration, which micromark and this package's reader open on a letter of either
-		// case where goldmark's own pattern takes an upper-case one alone (opensDeclaration).
 		if opensDeclaration(line) {
 			return ast.HTMLBlockType4
 		}
@@ -278,15 +228,6 @@ func htmlFlowKind[T string | []byte](line T, column int) ast.HTMLBlockType {
 	return ast.HTMLBlockType7
 }
 
-// htmlBlockStart reports whether the browser editor's parser opens a block of HTML at the `<` line
-// begins with, line being the markdown written from that `<` to its line's end or past it, where
-// the `<` is the first character after its line's container prefix. interrupt reports whether the
-// line would go on a paragraph, which only a complete tag (kind 7) cannot interrupt; every other
-// kind opens its block there as well.
-//
-// It is the one grammar (htmlFlowKind) asked the writer's question: the writer escapes a `<` that
-// would open a block of HTML where goldmark reads a paragraph, and the reader refuses a line a
-// caller wrote that way (htmlFlowRefusal), so the two read the same line by the same rule.
 func htmlBlockStart(line string, interrupt bool) bool {
 	kind := htmlFlowKind(line, 0)
 	return kind != 0 && (!interrupt || interruptsAParagraph(kind))
@@ -319,10 +260,6 @@ func htmlFlowEnds(kind ast.HTMLBlockType, line string) bool {
 	return false
 }
 
-// completeAttributes reads a complete opening tag's attributes from line[*at] on, state by state
-// as micromark's html-flow does (completeAttributeNameBefore and the states after it), up to the
-// tag's `>`: it leaves *at there, or at a character that is not `>`, which no complete tag holds,
-// or reports false where an attribute's value cannot stand.
 func completeAttributes[T string | []byte](line T, at *int) bool {
 	char := func() byte {
 		if *at < len(line) {
@@ -393,10 +330,6 @@ func completeAttributes[T string | []byte](line T, at *int) bool {
 	}
 }
 
-// htmlSpace and htmlValueEnd are micromark's markdownSpace and the characters that end an
-// unquoted attribute value, over the bytes of a line that holds no line ending: a tab stands for
-// the columns it spans, which micromark reads as spaces of its own. Its asciiAlpha is this
-// package's isASCIILetter.
 func htmlSpace(char byte) bool { return char == ' ' || char == '\t' }
 
 func htmlValueEnd(char byte) bool {
@@ -407,9 +340,6 @@ func htmlValueEnd(char byte) bool {
 	return false
 }
 
-// htmlLineEnd is where line's first line ending stands, or -1 where it holds none: the reader
-// gives the grammar one line with the ending it was read with, and the writer what it has written
-// from a `<` on, which can run past that line.
 func htmlLineEnd[T string | []byte](line T) int {
 	for index := range len(line) {
 		if line[index] == '\n' || line[index] == '\r' {
@@ -440,16 +370,10 @@ func htmlIndexByte[T string | []byte](line T, char byte) int {
 	return -1
 }
 
-// htmlNamed reports whether name, a tag name read as written, is one micromark opens a block of
-// kind 1 or of kind 6 on: a name of htmlRawNames or of htmlBlockNames, which it matches in any
-// case. Goldmark's list (parser/html_block.go, allowedBlockTags) holds one name more, `meta`,
-// which it opens a block of kind 6 on and refuses there.
 func htmlNamed[T string | []byte](name T) (raw, block bool) {
 	return htmlNameIn(htmlRawNames, name), htmlNameIn(htmlBlockNames, name)
 }
 
-// htmlNameIn reports whether name, read as written, is one of names, which are written in lower
-// case: it folds name's own case as it compares, taking no buffer and no string of its own.
 func htmlNameIn[T string | []byte](names []string, name T) bool {
 	for _, known := range names {
 		if len(known) != len(name) {
@@ -473,9 +397,6 @@ func htmlNameIn[T string | []byte](names []string, name T) bool {
 	return false
 }
 
-// htmlRawNames and htmlBlockNames are the tag names that open a block of HTML of kind 1 and of
-// kind 6 to the browser editor's parser (micromark-util-html-tag-name), which reads them in any
-// case (htmlNameIn).
 var (
 	htmlRawNames   = []string{"pre", "script", "style", "textarea"}
 	htmlBlockNames = []string{

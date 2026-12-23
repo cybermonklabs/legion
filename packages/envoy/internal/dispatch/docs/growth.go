@@ -83,12 +83,10 @@ func weigh(before, after rendering) error {
 
 const maxMarginBytes = pmdoc.MaxDocumentBytes
 
-// MaxMarginSizeText formats the document-wide limit on comment and suggestion text.
 func MaxMarginSizeText() string { return binarySize(maxMarginBytes) }
 
 const maxMarginRecordBytes = 256 << 10
 
-// MaxMarginRecordSizeText formats the text limit for one comment or suggestion record.
 func MaxMarginRecordSizeText() string { return binarySize(maxMarginRecordBytes) }
 
 type marginWatch struct {
@@ -137,7 +135,6 @@ func (w *marginWatch) refusal() error {
 
 const maxAnchorBytes = maxMarginBytes
 
-// MaxAnchorSizeText formats the document-wide limit on anchor mark IDs and authors.
 func MaxAnchorSizeText() string { return binarySize(maxAnchorBytes) }
 
 type anchorWatch struct{ before, after *pmdoc.Node }

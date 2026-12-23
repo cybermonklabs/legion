@@ -16,8 +16,6 @@ import (
 	gmtext "github.com/yuin/goldmark/text"
 )
 
-// The near set shares the corpus fixture's browser oracle, but not its promise that every
-// writer accepts the document. In particular, a block HTML comment is a Go schema refusal.
 func loadTaskFormNear(t *testing.T) []fixture {
 	t.Helper()
 	raw, err := os.ReadFile(filepath.Join("testdata", "task-form-near.json"))
@@ -42,8 +40,6 @@ func taskFormCorpus(t *testing.T) []fixture {
 	return fixtures
 }
 
-// taskFormFixtureLookup loads the corpus once for a parent test and looks up each fixture by
-// name. Like fixtureNamed, the first fixture of a name wins and a missing name fails its row.
 func taskFormFixtureLookup(t *testing.T) func(*testing.T, string) fixture {
 	t.Helper()
 	byName := make(map[string]fixture)
@@ -80,9 +76,6 @@ func expectTaskFormTree(t *testing.T, got, want *Node) {
 	}
 }
 
-// Each row states the form independently of the browser JSON: where the task stands, its
-// state, and every following block's type and words. Whole-tree equality also holds attributes
-// and the surrounding containers to the browser oracle.
 type taskFormWant struct {
 	path       []int
 	checked    bool
@@ -93,8 +86,6 @@ type taskFormWant struct {
 	nested     bool
 }
 
-// taskFormBlocks is each block other than a paragraph that a list item may hold after its first
-// paragraph, as the fixtures write it: the file-name suffix, the node type and its words.
 var taskFormBlocks = []struct{ name, typ, words string }{
 	{"heading", "heading", "Heading CHARLIE"},
 	{"bullet-list", "bullet_list", "nested CHARLIE"},
@@ -162,10 +153,6 @@ func taskFormWants() map[string]taskFormWant {
 	return wants
 }
 
-// taskLiteralWants states, independently of the browser JSON, the reading of a literal box before
-// each block, as Go writes it (`- [x]` then the block) and as the browser writers escape it
-// (`* \[x]`): no task, but a plain item whose paragraph holds the box as text, then the block.
-// Its checked field names the box the text holds.
 func taskLiteralWants() map[string]taskFormWant {
 	wants := map[string]taskFormWant{
 		"task-literal-box-go":      {path: []int{0, 0}, checked: true, blocks: []string{"heading"}, words: []string{"Heading CHARLIE"}},
@@ -174,7 +161,7 @@ func taskLiteralWants() map[string]taskFormWant {
 	for _, state := range []string{"checked", "unchecked"} {
 		for _, block := range taskFormBlocks {
 			if state == "checked" && block.name == "heading" {
-				continue // task-literal-box-go
+				continue
 			}
 			wants["task-literal-box-"+state+"-"+block.name] = taskFormWant{
 				path: []int{0, 0}, checked: state == "checked", blocks: []string{block.typ}, words: []string{block.words},
@@ -265,8 +252,6 @@ func expectFormReading(t *testing.T, doc *Node, want taskFormWant, body bool) {
 	}
 }
 
-// The no-blank controls are not all the comment-only form. In particular an ordered marker
-// joins the first paragraph as literal words, whereas a nested task remains a nested task.
 func expectTaskFormControl(t *testing.T, doc *Node, name string, body bool) {
 	t.Helper()
 	if strings.HasPrefix(name, "task-form-noblank-nested-task-") {
@@ -311,8 +296,6 @@ func expectTaskFormControl(t *testing.T, doc *Node, name string, body bool) {
 	}
 }
 
-// Only comment atoms change in a supported form's body reading. A near miss with a block
-// comment instead loses that whole paragraph, as the measured body reading does.
 func taskFormBodyOracle(doc *Node, blockComments bool) *Node {
 	out := cloneNode(doc)
 	var drop func(*Node)
@@ -328,7 +311,6 @@ func taskFormBodyOracle(doc *Node, blockComments bool) *Node {
 			drop(child)
 			kept = append(kept, child)
 		}
-		// As Go's conversion fills a container (emptyParagraphFirst, parse.go): a list item opening with no paragraph, a document holding nothing.
 		if node.Type == "list_item" && (len(kept) == 0 || kept[0].Type != "paragraph") || node.Type == "doc" && len(kept) == 0 {
 			kept = append([]*Node{{Type: "paragraph"}}, kept...)
 		}
@@ -401,9 +383,6 @@ func TestTaskFormInventory(t *testing.T) {
 	if err := json.Unmarshal(SchemaJSON(), &schema); err != nil {
 		t.Fatal(err)
 	}
-	// A second paragraph is outside the form's post-leading-paragraph block inventory.
-	// Front matter is the root-only Markdown prelude, consumed before the body reader runs;
-	// an indented YAML-looking fence is not a frontmatter block inside a list item.
 	excluded := map[string]string{
 		"paragraph":   "the inventory covers blocks other than a paragraph",
 		"frontmatter": "only the document's opening prelude is read as front matter",
@@ -429,7 +408,6 @@ func TestTaskFormInventory(t *testing.T) {
 		expectTaskFormTree(t, doc, oracle)
 		expectFormReading(t, doc, want, false)
 	}
-	// A literal box before each block reads as a plain item, checked and unchecked.
 	literals := taskLiteralWants()
 	checkLiterals := func(t *testing.T, suffix, typ string) {
 		t.Helper()
@@ -478,9 +456,6 @@ func TestTaskFormInventory(t *testing.T) {
 				return
 			}
 			if typ.Name == "plan_role" {
-				// The one near-set exception is this exact fixture. Both Go and the headless
-				// engine accept it; the live editor cannot create this type, inside or
-				// outside a task. Its outside-task control must retain that same type.
 				near := loadTaskFormNear(t)
 				find := func(name string) fixture {
 					for _, fx := range near {
@@ -540,9 +515,6 @@ func TestTaskFormReadings(t *testing.T) {
 				} {
 					t.Run(spelling.name, func(t *testing.T) {
 						t.Run("Parse", func(t *testing.T) {
-							// Parse reads line feeds alone (LineFeeds): a write converts the
-							// caller's CR LF where it enters, before Parse. Every other row
-							// reads the CRLF spelling as it was sent.
 							doc, err := Parse(LineFeeds(spelling.markdown))
 							if refused {
 								if !errors.Is(err, ErrBlockHTML) {
@@ -612,9 +584,6 @@ func TestTaskFormReadings(t *testing.T) {
 								if err := doc.Validate(); err != nil {
 									t.Fatal(err)
 								}
-								// DisplayLatest and DisplayBody give each server-owned attribute its
-								// default (DisplayMode); the expectation is a copy, and DisplayVersion
-								// keeps the oracle's attributes.
 								expected := oracle
 								switch mode.mode {
 								case DisplayLatest:
@@ -658,8 +627,6 @@ func TestTaskMarkerParserAtEndOfInput(t *testing.T) {
 			}
 			fx.Markdown = string(source)
 			t.Run(fx.Name+"/direct", func(t *testing.T) {
-				// Recover only here, so a panic fails this row without preventing the remaining
-				// direct inputs and real Markdown inputs from reaching the parser.
 				defer func() {
 					if recovered := recover(); recovered != nil {
 						t.Errorf("taskMarkerParser.Parse panicked: %v", recovered)
@@ -767,9 +734,6 @@ func TestTaskHeadingBoxReadsAsText(t *testing.T) {
 	}
 }
 
-// itemSelectedByQuote asks the actual finder for each occurrence, rather than reproducing its
-// matcher. Comparing the returned range with this paragraph distinguishes identical quotes in
-// different items, including a nested task whose words repeat its parent's.
 func itemSelectedByQuote(t *testing.T, finder *QuoteFinder, quote string, paragraph Range) bool {
 	t.Helper()
 	for occurrence := 0; ; occurrence++ {
@@ -786,13 +750,6 @@ func itemSelectedByQuote(t *testing.T, finder *QuoteFinder, quote string, paragr
 	}
 }
 
-// taskBoxQuoteMisses lists the tasks whose first-paragraph text the quote grammar cannot write at
-// the start of the paragraph: text that opens with a tab, a space or a hard break, and the ordered
-// controls whose first paragraph opens with the comment atom ahead of the marker text. Each entry
-// names its fixture as TestTaskBoxQuotesAgree names the row and the item by its path, with every
-// box quote of the item's text, in the item's own state, that does not select that item: the raw
-// text after the box, and the writer's spelling of the paragraph (Render) after the box. Another
-// item may still match such a quote; an entry says only that its own item is not selected.
 var taskBoxQuoteMisses = []struct {
 	fixture string
 	path    []int
@@ -908,8 +865,6 @@ func TestTaskBoxQuotesAgree(t *testing.T) {
 						if got := itemSelectedByQuote(t, finder, quote, paragraph); got != want {
 							t.Errorf("item %v selected by raw quote %q = %t, want %t (task %t, checked %t, text %q)", path, quote, got, want, task, checked, text)
 							if want {
-								// A diagnostic for deciding an unrecorded miss, never a pass:
-								// whether the writer's spelling of the paragraph selects the item.
 								rendered, err := Render(&Node{Type: "doc", Children: []*Node{first}})
 								if err != nil {
 									t.Fatalf("render first paragraph for a quote: %v", err)
@@ -920,10 +875,6 @@ func TestTaskBoxQuotesAgree(t *testing.T) {
 						}
 					}
 					if task && text == "" {
-						// A refused quote names text the tree holds where the task's words would
-						// stand, in the task's own state: its paragraph's source (the empty comment)
-						// and the words of the block after it. Only reading that text as the task's
-						// could select it.
 						box := "[ ]"
 						if checked {
 							box = "[x]"
@@ -945,8 +896,6 @@ func TestTaskBoxQuotesAgree(t *testing.T) {
 						}
 					}
 					if !task && (strings.HasPrefix(text, "[x]") || strings.HasPrefix(text, "[X]") || strings.HasPrefix(text, "[ ]")) {
-						// A bare box with no following whitespace is literal text to the finder,
-						// even when the source escaped it or wrote it as a character reference.
 						quote := prefix + text[:3]
 						if !itemSelectedByQuote(t, finder, quote, paragraph) {
 							t.Errorf("plain item %v holding %q not selected by literal quote %q", path, text, quote)
@@ -957,8 +906,6 @@ func TestTaskBoxQuotesAgree(t *testing.T) {
 						if block.Type != "heading" || !(strings.HasPrefix(heading, "[x]") || strings.HasPrefix(heading, "[X]") || strings.HasPrefix(heading, "[ ]")) {
 							continue
 						}
-						// The finder takes the quote's first box as the task selector and matches the
-						// text after it, so the heading's own text, its box included, follows one.
 						quote := prefix + heading[:3] + " " + heading
 						if itemSelectedByQuote(t, finder, quote, paragraph) {
 							t.Errorf("heading box in item %v selected by task quote %q", path, quote)
@@ -971,7 +918,6 @@ func TestTaskBoxQuotesAgree(t *testing.T) {
 	}
 }
 
-// textAfter is the words of the first textblock at or after position from, in document order.
 func textAfter(doc *Node, from int) string {
 	var words string
 	walk(doc, func(node *Node, _ []int, pos, _ int) bool {

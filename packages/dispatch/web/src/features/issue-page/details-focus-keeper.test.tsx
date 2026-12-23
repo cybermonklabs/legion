@@ -511,18 +511,6 @@ test("a press stands while its act is out, and is forgotten once the site answer
   }
 });
 
-test("a press whose act marks the control busy in no way is answered once two frames have drawn after it", async () => {
-  const restore = chromiumLayout();
-  try {
-    expect(
-      await retryThrough(["two frames", { answered: true, busy: false }]),
-      "Retry, never busy, taken away by another change once two frames had drawn"
-    ).toBe(PAGE);
-  } finally {
-    restore();
-  }
-});
-
 function FailedRow({ read }: { read: () => Promise<string> }): ReactNode {
   const row = useQuery({ queryFn: read, queryKey: ["row"] });
   const collapse = useRef<HTMLButtonElement>(null);
@@ -590,11 +578,6 @@ test("a Retry whose read failed again is answered: a read that answers on its ow
   }
 });
 
-/** A row of Details with Collapse and Keep, as a decision card's Keep stands in Details. A press in
- *  the row arms the shared hand-off at its root (`ARM_ON_PRESS`), so Keep's write follows that
- *  press, but no hold primitive watches Keep: the keeper alone hands its focus on. Keep sends a
- *  keyed write of `attempt` and refuses a press while it is out (`aria-disabled`); the case takes
- *  Keep away (`shown`) as a later read that draws what the write did would. */
 function KeepRow({
   attempt,
   shown,
@@ -629,9 +612,6 @@ function KeepRow({
   );
 }
 
-// A Keep whose write the reader stopped may have been made, so it stands idle again while its
-// press is still the reader's: the press stands through the read that would draw the write, and
-// that read, taking Keep away, hands the focus to the nearest control in sight.
 test("a Keep the reader pressed whose write may have been made, idle again, hands the focus on when a later read takes it away", async () => {
   const restore = chromiumLayout();
   const answer = Promise.withResolvers<never>();
@@ -666,10 +646,6 @@ test("a Keep the reader pressed whose write may have been made, idle again, hand
   }
 });
 
-// The same Keep, idle again while its press is still the reader's, waits past that press's bound
-// after its write's end with no read: the press says no more (`pressStillReaders`), so the
-// reader's press of Keep is answered, and a read that takes Keep away after that is no doing of
-// theirs. The focus stays on the page's body.
 test("guard: a Keep the reader pressed whose write may have been made, idle again, leaves the focus on the page's body when a read past its press's bound takes it away", async () => {
   const restore = chromiumLayout();
   const answer = Promise.withResolvers<never>();

@@ -72,8 +72,6 @@ func TestAPlanRoleChangedFromReviewToTestingReceivesNoReviewedCommit(t *testing.
 	}
 }
 
-// Ownership changes while the role is testing must clear the own-head projection, not another
-// agent's history. Changing back to review must never present the earlier agent's head as its own.
 func TestAPlanRolesAgentChangeWhileTestingCannotInheritReviewHistory(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

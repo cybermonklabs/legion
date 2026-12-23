@@ -13,28 +13,10 @@ import (
 	gmtext "github.com/yuin/goldmark/text"
 )
 
-// maxNesting is how many blocks a markdown document may open inside one another. Quotes, lists,
-// list items, typed blocks, and footnote definitions each count one. The next block is refused
-// before any deep tree is built. It is also the bound past which the browser editor's parser reads
-// a list or a quote opener as the text it is (maxBlockNesting, proof-editor's block-nesting.ts),
-// so a document this refuses is the one the browser draws as text.
 const maxNesting = 100
 
-// maxTypedNesting is how many typed blocks a markdown document may open inside one another, the
-// bound past which the browser editor's parser reads a `:::` opener as the text it is
-// (maxDirectiveNesting, proof-editor's directive-container.ts). Each typed block counts toward
-// maxNesting as well.
 const maxTypedNesting = 32
 
-// nestingGuard is a container's parser refusing the container it would open inside maxNesting
-// blocks. withChild says the parser opens the container with a child inside it on the same line,
-// as a list opens with its first item: the guard then refuses the container whose child would
-// stand past the bound, rather than leave the container without that child, which goldmark's list
-// parser does not expect and panics on at the next line. So a list's guard counts its first item.
-// Goldmark opens a list item only directly inside a list, so every later item of that list stands
-// one level inside it, where the first item did, and list items need no guard of their own. The
-// guard also refuses a typed block it would open inside maxTypedNesting typed blocks, whatever
-// other blocks stand between them.
 type nestingGuard struct {
 	parser.BlockParser
 	withChild bool
@@ -42,11 +24,6 @@ type nestingGuard struct {
 
 var nestingRefusalKey = parser.NewContextKey()
 
-// Open asks the parser first, so only a block it opens is held to the bound: goldmark offers a line
-// to every parser its first character can start - the list parser is offered a paragraph's `-x`,
-// and each item of a list it opened - and most of them decline it. A refused block puts the line
-// back as the parser found it, as a parser that declines leaves it, and goldmark offers the line to
-// the parsers after it.
 func (g nestingGuard) Open(parent ast.Node, reader gmtext.Reader, pc parser.Context) (ast.Node, parser.State) {
 	line, position := reader.Position()
 	node, state := g.BlockParser.Open(parent, reader, pc)
@@ -72,10 +49,6 @@ func (g nestingGuard) Open(parent ast.Node, reader gmtext.Reader, pc parser.Cont
 	return nil, parser.NoChildren
 }
 
-// opensPastBound reports whether opens blocks, opened one inside another under parent, would take
-// the innermost inside maxNesting blocks, counting each container from parent up to the document.
-// The bound keeps the walk to maxNesting, where a parse that let blocks nest without one would
-// walk each one's whole depth.
 func opensPastBound(parent ast.Node, opens int) bool {
 	nesting := opens
 	for node := parent; node.Kind() != ast.KindDocument; node = node.Parent() {
@@ -96,35 +69,8 @@ func typedNesting(parent ast.Node) int {
 	return typed
 }
 
-// maxInlineNesting is how many inline marks a textblock's markdown may open inside one another.
-// Emphasis, strong, strikethrough, links, images and code spans each count one, as goldmark nests
-// them: a run of four `*` either side is two strong marks.
-//
-// The bound also refuses, at write, a body that would hold a reader's browser tab. The browser
-// editor's parse (micromark) resolves what each emphasis or strong pair encloses again each time
-// an enclosing pair closes, so its work on pairs nested one inside another grows with the square
-// of their depth. Two readings, taken on 2026-11-21 in INFRA-3149's pod
-// (cybermonklabs/legion#4445), hold the bound where it stands:
-//
-//   - At the bound, emphasis or strong nested 100 deep costs the browser's engines 422,392
-//     `attention` steps, about 15 ms; 800 deep costs 26,899,192 and 4,000 deep 672,095,992,
-//     about 55 s (cybermonklabs/legion#4437).
-//   - The deepest emphasis or strong nesting of the proof editor's upgrade corpus is 2, and so is
-//     its deepest inline nesting of any kind: 1,532 bodies (every docs/**/*.md,
-//     packages/*/AGENTS.md, AGENTS.md and packages/proof-editor/**/*.md of the repository, and
-//     twelve made-up shapes), which the browser's three engines read in both soft-break modes as
-//     9,192 documents.
 const maxInlineNesting = 100
 
-// inlineNesting is the refusal of the first textblock in root whose inline markdown nests past
-// maxInlineNesting, and true, or false when none does. It measures each run of inline nodes a block
-// holds with markNesting, which walks without recursing, and parseSource runs it before any walk
-// that recurses through inline nodes - the conversion's parseInlineMarks, footnoteLabels,
-// unescapeTablePipes - so each of those meets at most that many. An image imageNesting measured
-// past the bound, its children dropped, counts at that measure. The walk itself, goldmark's
-// ast.Walk, recurses once per level, but it skips the children of every inline node it enters, so
-// it descends only through blocks, and nestingRefusal runs it only on a tree whose blocks
-// nestingGuard held within maxNesting.
 func inlineNesting(root ast.Node, source []byte, measured map[*ast.Image]int) (refusal nestingError, found bool) {
 	_ = ast.Walk(root, func(node ast.Node, entering bool) (ast.WalkStatus, error) {
 		if !entering || node.Type() != ast.TypeInline {
@@ -173,7 +119,6 @@ var sourceEndAttr = []byte("pmdoc-source-end")
 
 func (p imageNesting) Parse(parent ast.Node, block gmtext.Reader, pc parser.Context) ast.Node {
 	if line, _ := block.PeekLine(); line[0] != ']' {
-		// Opening a label pushes no run, so the runs pushed before it are those pushed once it opens.
 		node := p.goldmarkLinkParser.Parse(parent, block, pc)
 		if node != nil {
 			delimiters := delimitersOf(pc)
@@ -218,16 +163,6 @@ func (p imageNesting) Parse(parent ast.Node, block gmtext.Reader, pc parser.Cont
 	return node
 }
 
-// mergeTrailingText joins parent's last two children into one when both are text and the second
-// begins where the first ends, as goldmark joins a text to the one before it. A `]` that closes no
-// link turns its label's opener into a text in place (ast.MergeOrReplaceTextSegment), which joins
-// the text before the opener but not the one after it, so a run of `[` that their closers turn back
-// into text one at a time left a text apiece. Goldmark checks the label of each `]` that could
-// still close a link for a link inside it by walking every node after the label's opener
-// (containsLink, parser/link.go:218-231 at v1.8.6), so each of the last thousand closers walked
-// every opener the closers before it had turned into text: a run of 15,000 `[` and as many `]`
-// cost 14 million node visits, and parsed in 17 to 22 times the time of one an eighth as long.
-// Joined as each turns into text, the label after an opener is one text.
 func mergeTrailingText(parent ast.Node) {
 	last, ok := parent.LastChild().(*ast.Text)
 	if !ok {
@@ -244,12 +179,8 @@ func mergeTrailingText(parent ast.Node) {
 	parent.RemoveChild(parent, last)
 }
 
-// markNesting is how many inline marks root's markdown opens one inside another, root among them,
-// or a count past maxInlineNesting once it passes that. It walks without recursing and takes an
-// image already measured at the nesting measured when it was made, so images nested one inside
-// another have each node walked once.
 func markNesting(root ast.Node, measured map[*ast.Image]int) int {
-	deepest, depth := 0, 0 // depth: how many nodes with children enclose node, root among them
+	deepest, depth := 0, 0
 	for node := root; ; {
 		image, isImage := node.(*ast.Image)
 		if nesting, seen := measured[image]; isImage && seen {
@@ -275,12 +206,6 @@ func markNesting(root ast.Node, measured map[*ast.Image]int) int {
 
 var displayParseKey = parser.NewContextKey()
 
-// nestingRefusal is the refusal of root, parsed from source with pc, for markdown nested past a
-// bound, or nil: the block nestingGuard refused, since goldmark opens every block before it reads
-// any inline markdown, and otherwise the first textblock whose inline marks nest past
-// maxInlineNesting, an image imageNesting measured past it among them. A display parse keeps no
-// refusal of the guard's: the opener it declined is the paragraph text the browser's tokenizer
-// reads it as, which is what a reader is shown (ReadForDisplay).
 func nestingRefusal(root ast.Node, source []byte, pc parser.Context) error {
 	if refused, ok := pc.Get(nestingRefusalKey).(nestingError); ok && pc.Get(displayParseKey) == nil {
 		return refused
@@ -292,8 +217,6 @@ func nestingRefusal(root ast.Node, source []byte, pc parser.Context) error {
 	return nil
 }
 
-// textblockLine is the line, counted from 0 in source, on which the block holding inline node
-// starts.
 func textblockLine(node ast.Node, source []byte) int {
 	for ; node != nil; node = node.Parent() {
 		if node.Type() == ast.TypeBlock && node.Lines().Len() > 0 {
@@ -303,10 +226,6 @@ func textblockLine(node ast.Node, source []byte) int {
 	return 0
 }
 
-// nestingError is markdown nested past a bound: a block nestingGuard refused, opened inside
-// maxNesting blocks or, typed, a typed block opened inside maxTypedNesting typed blocks; or a
-// textblock's inline marks past maxInlineNesting (inlineNesting). line counts from 0 in the source
-// the parser read, and parseMarkdown moves it to count from 0 in what the caller wrote.
 type nestingError struct {
 	line   int
 	inline bool
@@ -329,11 +248,6 @@ var blockBound = fmt.Sprintf("a document nests at most %d blocks (quotes, lists 
 
 var typedBlockBound = fmt.Sprintf("a document nests at most %d typed blocks", maxTypedNesting)
 
-// renderedNesting is err, the parser's refusal of the markdown doc renders to, with a refusal of
-// blocks nested past maxNesting, or of typed blocks nested past maxTypedNesting, told instead by
-// how many such blocks doc nests: the line such a refusal names counts lines of a rendering nobody
-// wrote. A write whose own markdown nests within the bound can land deep enough in a document that
-// the result nests past it.
 func renderedNesting(doc *Node, err error) error {
 	nesting := nestingError{}
 	switch {
@@ -346,11 +260,6 @@ func renderedNesting(doc *Node, err error) error {
 	}
 }
 
-// blockNesting is how many blocks node's markdown nests one inside another to write its deepest
-// block, counted as maxNesting counts them: a quote, a list, a list item, a typed block and a
-// footnote definition each count one; with typedOnly, only typed blocks count, as maxTypedNesting
-// counts them. It recurses once per level of node, as rendering does, and renderedNesting calls it
-// only on a tree that rendered, which Validate holds within MaxTreeDepth.
 func blockNesting(node *Node, typedOnly bool) int {
 	deepest := 0
 	for _, child := range node.Children {
@@ -369,17 +278,6 @@ func blockNesting(node *Node, typedOnly bool) int {
 	return deepest
 }
 
-// MaxTreeDepth is how many levels below the document a node may stand: the document is level 0 and
-// each node one level below its parent. It bounds the recursive walks over browser-authored CRDT
-// trees as well as schema validation and parsing, and it sits where every reader of a valid tree
-// serves it with room to spare. The tightest is the document token (Node.TokenJSON): encoding/json
-// refuses a value nested past 10,000 arrays and objects (from Go 1.27 it will not marshal one, and
-// no version decodes one), and a node at level d is nested 2d+1 deep, an object and a content
-// array per level, its marks and their attributes three deeper, and a mark attribute's value at
-// most maxMarkAttrNesting more: 2,103 at this bound (a node's own attributes stand two levels
-// shallower and their values one deeper). The next is GET /blocks, which hashes each block's
-// subtree apart from the others, so its work grows with the square of the depth. Markdown, at most
-// maxNesting blocks deep, makes trees about a tenth as deep.
 const MaxTreeDepth = 1_000
 
 func treeDepthError(depth int) error {
@@ -389,29 +287,13 @@ func treeDepthError(depth int) error {
 	return fmt.Errorf("%w: a node %d levels deep; a document nests at most %d levels", ErrSchema, depth, MaxTreeDepth)
 }
 
-// ygoValueNesting is how many arrays and objects ygo lets one value it stores nest inside one
-// another. From v1.51.1 its YText.Insert, Format and ApplyDelta panic on a value nested deeper
-// (crdt.maxTextValueDepth), and its decoder refuses one in an update's lib0 values
-// (encoding.maxAnyDepth), as it reads an element's attributes.
 const ygoValueNesting = 100
 
-// maxNodeAttrNesting is how many arrays and objects a node's attribute value may nest inside one
-// another: ygo stores an element attribute's value as it is. The schema's own attributes are
-// scalars or lists of them.
 const maxNodeAttrNesting = ygoValueNesting
 
-// maxMarkAttrNesting is how many arrays and objects a mark's attribute value may nest inside one
-// another: ygo stores a mark as one value, the map of its attributes, so each attribute's value
-// nests one level less than ygo allows that map. ygo decodes a mark a client sends from JSON, as
-// deep as encoding/json reads, so without this bound a mark alone could take the document token
-// past what it encodes, and writing it back through ygo would panic. The editor drops an imported
-// mark past this bound before it reaches Yjs (maxMarkAttrNesting, proof-editor's
-// editor/schema/refused-marks.ts).
 const maxMarkAttrNesting = ygoValueNesting - 1
 
 func attrNestingError(kind, typ string, limit int, block BlockValues, carried carriedAttrs) error {
-	// Core fields cannot exceed either nesting limit. Report the first offending name
-	// in lexical order, without sorting attributes on the successful path.
 	var first string
 	found := false
 	for _, attrs := range [...]map[string]any{block, carried} {

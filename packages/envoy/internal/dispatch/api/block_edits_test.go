@@ -21,8 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The ids GET /blocks lists address delete and move; the edits land through the same
-// error mapping every other operation uses.
 func TestDocumentEditsAddressBlocksByID(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -75,10 +73,6 @@ func TestDocumentEditsAddressBlocksByID(t *testing.T) {
 	}
 }
 
-// A document that already holds a block the parser refuses, as a browser edit can leave one,
-// still takes replaces elsewhere and inside that block. An edit cannot introduce another
-// unreadable block, beside that block or inside a block that holds it
-// (TestDocumentEditsInsideAListHoldingOldBlockHTMLAreJudged).
 func TestDocumentEditsReplaceBesideAnUnreadableBlockIsAccepted(t *testing.T) {
 	t.Parallel()
 	documentService, handler, _ := browserDocumentService(t)
@@ -110,8 +104,6 @@ func TestDocumentEditsReplaceBesideAnUnreadableBlockIsAccepted(t *testing.T) {
 	refusedAsBlockHTML("delete leaving a second unreadable block", edit(map[string]any{"op": "delete", "find": "qux "}))
 }
 
-// A peer can add a block with no id whose rendering is already unreadable or misread.
-// Editing elsewhere before settlement stamps it must compare against the same minted ids.
 func TestDocumentEditsBesideAnUnstampedBrowserBlockAreAccepted(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
@@ -180,7 +172,6 @@ func TestDocumentEditsBesideAnUnstampedBrowserBlockAreAccepted(t *testing.T) {
 	}
 }
 
-// An old block-HTML refusal excuses that block, not a new mismatch in a separate task item.
 func TestDocumentEditsBesideOldBlockHTMLStillRefuseANewMisread(t *testing.T) {
 	t.Parallel()
 	for _, conditional := range []bool{false, true} {
@@ -206,10 +197,6 @@ func TestDocumentEditsBesideOldBlockHTMLStillRefuseANewMisread(t *testing.T) {
 	}
 }
 
-// An old block-HTML refusal inside a list excuses only the textblock the parser refuses alone:
-// every other part of the list is judged, on both edit paths. Emptying a task item of that list is
-// refused as reading back otherwise, deleting the lead of a third item's inline HTML is refused as
-// a new unreadable block, and an edit that leaves the list reading back as written is stored.
 func TestDocumentEditsInsideAListHoldingOldBlockHTMLAreJudged(t *testing.T) {
 	t.Parallel()
 	for _, conditional := range []bool{false, true} {
@@ -324,8 +311,6 @@ func TestDocumentEditsBesideAnEscapedCodeLanguageStillJudgeTheTask(t *testing.T)
 	}
 }
 
-// Cell paragraphs keep their table context while an old block-HTML paragraph in the same list
-// or quote is excused. Inline HTML in either a header or a body cell is a valid edit.
 func TestDocumentEditsKeepTableCellHTMLBesideAnOldRefusedParagraph(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
@@ -387,9 +372,6 @@ func TestDocumentEditsRefuseBlockHTMLWithAdviceToKeepItInsideALine(t *testing.T)
 	}
 }
 
-// Two lists of one kind side by side are written with different markers, so a write that leaves
-// them so - by deleting or emptying what stood between them, inserting a list beside one, or
-// accepting a list beside one - is stored as the two lists it made, not one.
 func TestAdjacentListsAnEditLeavesReadBackAsTwoLists(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -461,10 +443,6 @@ func TestAdjacentListsAnEditLeavesReadBackAsTwoLists(t *testing.T) {
 	}
 }
 
-// An empty with that empties a container's paragraph is taken: a list item, a blockquote or a
-// typed block holding only an empty paragraph reads back holding it, as the browser editor's
-// parser reads it, and so does a list item whose first block is an emptied paragraph. An ask's
-// only option emptied is refused, since an option needs a label.
 func TestDocumentEditsEmptyingAContainersParagraphIsTaken(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -508,15 +486,6 @@ func TestDocumentEditsEmptyingAContainersParagraphIsTaken(t *testing.T) {
 	}
 }
 
-// A list item whose first paragraph is empty is written with its next block on the marker's line,
-// so a rule there is written `***`: `- ---` would be a thematic break at the list's level, and the
-// item and the list around it would be lost, here and in the browser editor. An edit that empties
-// a task item's first paragraph beside another block is taken, checked or not, the item written as
-// the plain item: the same list with the emptied item's box removed. The room's live tree holds
-// that plain item too, so a browser holds the list items the stored text reads back as, and every
-// other item, under the emptied one or beside it, keeps the box it had before the edit. An edit
-// that empties a task item holding no other block is still refused as reading back otherwise, and
-// the document is stored as it was.
 func TestDocumentEditsEmptyingAListItemsFirstParagraphKeepsTheItem(t *testing.T) {
 	t.Parallel()
 	documentService, handler, _ := browserDocumentService(t)
@@ -579,10 +548,6 @@ func TestDocumentEditsEmptyingAListItemsFirstParagraphKeepsTheItem(t *testing.T)
 	}
 }
 
-// A task item a browser emptied above a list of its own keeps the box the browser left on it when
-// an edit changes another item of its list. The edit changes the list's document-level block but
-// not that item, whose plain read-back its stored text already had, so the edit is taken and the
-// room's live tree keeps the item as the browser holds it.
 func TestDocumentEditsOfAnItemBesideAnEmptiedTaskKeepItsBox(t *testing.T) {
 	t.Parallel()
 	documentService, handler, _ := browserDocumentService(t)
@@ -620,10 +585,6 @@ func TestDocumentEditsOfAnItemBesideAnEmptiedTaskKeepItsBox(t *testing.T) {
 	}
 }
 
-// A document whose stored tree already holds a task item emptied above a list of its own, as the
-// test hook writes one with no editor, takes an edit of a paragraph outside that list: the list is
-// stored as it was, the plain item over the task under it, and the room's live tree keeps both
-// items' boxes, the emptied item's included.
 // If this test fails because it is brittle, delete it.
 func TestDocumentEditsBesideAStoredEmptiedTaskAreTaken(t *testing.T) {
 	t.Parallel()
@@ -680,16 +641,6 @@ func listItemBoxes(tree *pmdoc.Node) []string {
 	return items
 }
 
-// The browser editor's parser ends a typed block at a line of at least its fence's colons starting
-// less than four columns past the typed block's own lines, even inside fenced code the typed block
-// holds; list markers add their width to a code line's indentation, a tab advances to the next
-// multiple of four from the column it stands at - two columns in a callout inside a blockquote or
-// a list item - and a line in a blockquote closes nothing. The renderer writes each typed block's fence longer than every
-// such line, so a replace or a suggestion that writes one into code inside a callout is stored with
-// the code as sent (a CR LF written as a line feed), under a longer fence, and the document reads
-// back whole - here, and in the
-// engine (pmdoc.TestTypedFencesReadTheSameInTheEngineAndHere holds the engine's reading of each
-// shape).
 func TestDocumentEditsWriteAColonLineIntoCodeInsideATypedBlock(t *testing.T) {
 	t.Parallel()
 	var documentService *docs.Service
@@ -781,15 +732,6 @@ func TestDocumentEditsWriteAColonLineIntoCodeInsideATypedBlock(t *testing.T) {
 	}
 }
 
-// An accept whose blocks read back as written is stored, including one that writes blocks, such
-// as a rule or a list over a whole paragraph, and a line of dashes is such a rule. Blocks at a
-// list item's start follow its empty first paragraph, and an emptied paragraph is not written
-// where the rest of its block stands without it. Where the text lands at the document's start, a
-// closed front-matter block that opens it is front matter. What the live document holds after a
-// non-empty accept is what its markdown reads back as: the token of a document seeded with the
-// stored markdown, uploaded under the same issue (docs' SeedText seeds an upload as it seeds a
-// spec), is the accepted document's, so two paragraphs in a tight list item leave the item spread,
-// and a block over an item's text leaves no empty paragraph before its nested list.
 func TestAcceptingASuggestionStoresBlocksTheDocumentReadsBack(t *testing.T) {
 	t.Parallel()
 	var documentService *docs.Service
@@ -957,14 +899,6 @@ func checkAccept(t *testing.T, handler http.Handler, documentService *docs.Servi
 	}
 }
 
-// An accept is judged by the whole document it would store. Two lists of one kind side by side
-// are written with different markers, so they read back as two lists wherever an accept leaves
-// them: a list written beside one, text that joins away what stood between two, or blocks an
-// accept writes where a callout it rewrites or consumes stood. A task item emptied of its text
-// reads back as a plain item, so emptying one is refused, naming that and advising rejecting. What
-// the document already reads back otherwise is not the accept's: a task item read back as plain,
-// a paragraph ending in a hard break that reads back with a literal backslash. Text elsewhere, or
-// beside it in the same block, is stored, and a second task item emptied is still refused.
 func TestAcceptingASuggestionIsJudgedByTheDocumentItStores(t *testing.T) {
 	t.Parallel()
 	documentService, handler, _ := browserDocumentService(t)
@@ -1033,14 +967,6 @@ func TestAcceptingASuggestionIsJudgedByTheDocumentItStores(t *testing.T) {
 	}
 }
 
-// A suggestion's replacement is markdown, and blocks in it take the quoted text's place. Over a
-// heading's whole text they stand where the heading stood, in the order written, so a section
-// suggested above another is its heading and paragraph followed by the other's heading, each
-// heading written with its #s. A line the replacement writes without #s is a paragraph: the
-// heading it replaced does not stay a heading. The section's blocks are then emptied where they
-// stood, each by a suggestion of its own text replaced with nothing: the heading stays as its #s
-// alone, and the paragraph stays as an empty paragraph. These are the steps dispatch_suggest's
-// replace_with describes for moving a section.
 func TestASuggestionsBlocksOverAHeadingsTextStandInItsPlace(t *testing.T) {
 	t.Parallel()
 	var documentService *docs.Service
@@ -1070,9 +996,6 @@ func TestASuggestionsBlocksOverAHeadingsTextStandInItsPlace(t *testing.T) {
 	}
 }
 
-// An empty accept inside a typed block stores the block holding the one empty paragraph it reads
-// back holding, in a list item written as its fence pair alone, and is refused for an ask, whose
-// question paragraph+ bullet_list? cannot be empty.
 func TestAcceptingAnEmptySuggestionInATypedBlock(t *testing.T) {
 	t.Parallel()
 	var documentService *docs.Service
@@ -1129,12 +1052,6 @@ func TestAcceptingAnEmptySuggestionInATypedBlock(t *testing.T) {
 	}
 }
 
-// An accept in or around a typed block is judged by what the typed block reads back as: lists of
-// one kind side by side in a callout are written with different markers, as they are in the
-// blockquote a callout rewritten under its own id stands in, and read back as written, with no
-// blank line between them in a quote, where one would spread the first. Blocks a same-id rewrite
-// puts where the typed block stood are stored beside it, an empty callout in a list item as its
-// fence pair alone.
 func TestAcceptingASuggestionAroundATypedBlock(t *testing.T) {
 	t.Parallel()
 	var documentService *docs.Service
@@ -1162,9 +1079,6 @@ func TestAcceptingASuggestionAroundATypedBlock(t *testing.T) {
 	}
 }
 
-// A code block's text is literal, so a replace there writes with exactly as sent - whitespace at
-// its edges, markdown syntax, a reference, a tab - through the edits route and through an
-// accepted suggestion alike.
 func TestDocumentEditsReplaceInACodeBlockWritesWithAsSent(t *testing.T) {
 	t.Parallel()
 	var documentService *docs.Service
@@ -1214,8 +1128,6 @@ func TestDocumentEditsReplaceInACodeBlockWritesWithAsSent(t *testing.T) {
 	}
 }
 
-// A table is one addressable block. Deleting its header promotes the first body
-// row so the table keeps its identity and remains valid Markdown.
 func TestDocumentEditsDeleteTableHeaderRowInPlace(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -1641,11 +1553,6 @@ func TestDocumentEditsRefuseCumulativeTablePadding(t *testing.T) {
 	}
 }
 
-// A batch that deletes a table row under a document precondition runs three times - against the
-// anchors, to verify them, and to apply - so each run reads its markdown once, with a budget of its
-// own: a row deletion beside an insert whose table adds 3,422 cells, under the limit once and past
-// it three times over (10,266), is stored, and the refusal of a larger one names the table the
-// request wrote and the cells it adds.
 func TestDocumentEditsChargeAConditionalBatchItsPaddingOnce(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -1673,11 +1580,6 @@ func TestDocumentEditsChargeAConditionalBatchItsPaddingOnce(t *testing.T) {
 	}
 }
 
-// Goldmark pads every row short of its table's width with the rest of the table, so an insert of a
-// 500-cell header over a 500-column delimiter row and 500 one-cell body rows, 12,000 bytes adding
-// 249,500 cells, is refused before those cells are built, and the document is left as it was. A
-// header narrower than its delimiter row opens no table at all, as the browser editor's parser
-// reads it (pmdoc, findTableRows), so the table that charges the budget is one both parsers read.
 func TestDocumentEditsRefuseAPaddedTableBeforeItsCells(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)

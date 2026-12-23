@@ -146,22 +146,6 @@ func asStored(t *testing.T, actor model.Actor) model.Actor {
 	return stored
 }
 
-// A broker-issued token opens a document socket with no cookie, as the session it names, and the
-// room registers the connection as an API write with the same token records its writer. Three
-// tokens may write a document of project BRK: one an operator's entry scopes to BRK
-// (liveNamedToken), a dev box session's acting as its person (personScopedTokenAnswer), and an
-// account entry's naming its person and no project. Each writes the document first through POST
-// /api/v1/artifacts/{id}/edits on the same server, and the version that write stores names its
-// author: the session, its owner, Proven, and the act naming the session the broker proved. Then
-// the socket opens with the same token and a proof of its own: 101, its token message is answered
-// readonly, since a token's connection writes nothing, and the actor the room registered for the
-// connection (docs.Service.ConnectedActors) is that very author, as a row records it, which
-// graphstore reads as the token's person (ActingCredential).
-//
-// Controls: the mount with no decideBrokerToken layer, the document service asking identity.Login
-// alone, refuses the socket 401 and the row fails at its open; the connection's actor handed as a
-// bare session with no owner, Proven or act fails on the registered actor; authorize admitting
-// every caller writable answers the token read-write and fails on the scope.
 func TestADocumentSocketAdmitsABrokerTokenAsItsSession(t *testing.T) {
 	t.Parallel()
 	rig := newDocumentSocketTokenRig(t, time.Hour, nil, withBrokerTokenServer)
@@ -230,16 +214,6 @@ func TestADocumentSocketAdmitsABrokerTokenAsItsSession(t *testing.T) {
 	}
 }
 
-// A request that presents a broker-issued token is decided by the token, and a cookie beside it is
-// not read, as on the API. A sound token acting as its person, beside the cookie of another person
-// (the rig's alice@d.example, where the token names alice), opens the socket as the token's
-// session: its token message is answered readonly, as every token's is, and the room registers
-// the connection as that session, its owner the token's person, and not as the cookie's person. A
-// token the broker does not hold live, beside a cookie that opens the same room alone
-// (openedDoor), is refused 401 BROKER_TOKEN_NOT_ACTIVE, as JSON, and no socket opens.
-//
-// Control: the cookie read before the presented token opens the first socket as the cookie's
-// person, read-write, and the row fails on the scope and on the registered actor.
 func TestADocumentSocketTakesAPresentedTokenOverACookie(t *testing.T) {
 	t.Parallel()
 	rig := newDocumentSocketTokenRig(t, time.Hour, nil)
@@ -278,18 +252,6 @@ func TestADocumentSocketTakesAPresentedTokenOverACookie(t *testing.T) {
 	})
 }
 
-// A token's socket is named on its access-log line as an API request with the same token is
-// named. A person's token's line names the session it acts as and the token's person beside it:
-// caller_kind=session, caller=<session>, credential=broker-token:<person>, as an API write logs. A
-// service's token and an account entry's token naming no person open a read-only socket, and
-// their line names the service, as an API read with the token logs: caller_kind=broker-token,
-// caller=service:<service>, and no credential field. Each socket opens with the token alone and
-// closes, and its line is the one access-log line its path gains.
-//
-// Controls: the token's caller noted as a person (accesslog.KindUser) fails the first case; the
-// no-person line written as a session's (bearerSessionActor's note left standing) fails the other
-// two.
-//
 //nolint:paralleltest // it swaps the default logger (captureLog, logtest.SetDefault).
 func TestADocumentSocketsAccessLogNamesItsTokenCaller(t *testing.T) {
 	rig := newDocumentSocketTokenRig(t, time.Hour, nil)
@@ -343,17 +305,7 @@ func TestADocumentSocketsAccessLogNamesItsTokenCaller(t *testing.T) {
 	}
 }
 
-// A cookie that resolves opens the document socket as its person, read-write, whatever bearer that
-// is no DPoP presentation rides beside it, and the bearer is never read. Beside the cookie in turn:
-// the shared bearer, a personal token that writes, a read-only personal token, and a service-account
-// token, a JWT on a server that verifies them. Each socket's token message is answered read-write,
-// and its edit is stored and recorded as the cookie's person. Across all four the
-// service-account verifier is asked nothing. The record is this server's own: the API on the
-// same server, sent the service-account token, verifies it, and the record shows it.
-//
-// Control: the mount resolving a non-DPoP bearer, through optionalActor or through
 // refuseLimitedToken mounted on every request as on GET /ws/live, refuses the read-only personal
-// token's socket 403 READ_ONLY_TOKEN.
 func TestADocumentSocketNeverReadsABearerThatIsNotDPoP(t *testing.T) {
 	t.Parallel()
 	rig := newDocumentSocketTokenRig(t, time.Hour, nil, verifyingServiceAccounts, withBrokerTokenServer)
@@ -398,27 +350,6 @@ func TestADocumentSocketNeverReadsABearerThatIsNotDPoP(t *testing.T) {
 	}
 }
 
-// A broker-issued token's document socket takes no edit, though the same token writes the same
-// document through the edits route. The token's credential holds the person scope
-// (personScopedTokenAnswer), so POST /api/v1/artifacts/{id}/edits takes its write, and its socket
-// opens on an open issue's spec in the public project TEST, which no project limit keeps it from.
-// The socket sends its token message, the message that makes a page's socket writable, and the row
-// accepts whatever scope the room answers: the readonly answer is for
-// TestADocumentSocketAdmitsABrokerTokenAsItsSession and the docs package's
-// TestADocumentSocketsReadOnlyMarkOutlivesItsTokenMessage to hold. This row holds two things alone:
-//
-//   - an edit the socket sends after its token message is neither taken by the room nor stored
-//     (requireEditDropped): the room's answer to a request for its document, sent after the edit
-//     on the same connection, does not hold the edit, and nor does the store. The room answers a
-//     connection's frames in order, so a room that takes the edit fails the row as soon as that
-//     answer arrives, not at the test binary's deadline;
-//   - the same token's POST /api/v1/artifacts/{id}/edits is answered 200, and the store then holds
-//     that edit's text: a program writes a document through the one write path that holds every
-//     document rule.
-//
-// Control: authorize admitting every caller writable (no check that the caller is a person, kind
-// "user") answers the token message read-write, which the row accepts, and the room takes the
-// edit the socket sends: the row fails at requireEditDropped's check of the room's answer.
 func TestATokensDocumentSocketTakesNoEdit(t *testing.T) {
 	t.Parallel()
 	rig := newDocumentSocketTokenRig(t, time.Hour, nil)

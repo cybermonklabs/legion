@@ -18,8 +18,6 @@ type mergeBotDayQuery struct {
 	Day  string `query:"day" required:"true"`
 }
 
-// MergeBotRecords combines the read-only dependencies of the four merge-bot reports.
-// Each report helper takes only its own reader.
 type MergeBotRecords interface {
 	mergeBotShadowReads
 	mergeBotStagingReads

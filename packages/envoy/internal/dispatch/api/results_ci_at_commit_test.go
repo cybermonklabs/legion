@@ -1,6 +1,3 @@
-// results_ci_at_commit_test.go holds GET /api/v1/issues/{key}/results?at=<commit> for a check CI
-// proves: its `ci` answers about the commit the reader named and about no other commit. The issue
-// holds two open pull requests whose heads differ, and the run the check names is on one of them.
 package api
 
 import (
@@ -14,12 +11,6 @@ import (
 
 const ciAtCommitNoHead = "d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4"
 
-// TestAReadAtACommitAnswersACheckCIProvesAtThatCommitAlone: H1 heads #70 and carries a run of
-// go-checks that passed, and H2 heads #71, the open pull request of the highest number, and
-// carries none. A read that names no commit, and a read at H2, answer H2's read, as before. A read
-// at H1 answers H1's read, which the derivation made at that head. A read at a commit that heads
-// no pull request holds no result there, names that commit and each head the check is derived
-// at, and asks GitHub nothing about that commit.
 func TestAReadAtACommitAnswersACheckCIProvesAtThatCommitAlone(t *testing.T) {
 	t.Parallel()
 	github := newCIEachHeadGitHub()

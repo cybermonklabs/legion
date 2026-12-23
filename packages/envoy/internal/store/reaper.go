@@ -15,52 +15,15 @@ import (
 )
 
 const (
-	// InterestReapGrace is the grace window the listener passes to StartReaper: a dead
-	// session's interest row stays as it is at least this long, plus InterestRefreshAge, after
-	// the later of the row's last write and the session's last heartbeat, before the reaper
-	// stops or deletes it.
-	InterestReapGrace = 10 * time.Minute
-	// InterestRefreshAge is how young an unchanged interest row must be for a write that merges
-	// into it to leave it alone (interestRow): a full registration rewrites an unchanged row once
-	// it reaches this age. A heartbeat that changes nothing writes no row at all (the listener's
-	// unchanged path), so nothing bounds how far a live row's UpdatedAt lags its session's last
-	// heartbeat while the session changes nothing. Reap therefore counts a row's age from the
-	// later of its UpdatedAt and the session's last heartbeat, which the listener answers from its
-	// session copy, and adds this age to the grace window (InterestReapAllowance). Where the
-	// listener knows no heartbeat of the session, the grace counts from the row's last write
-	// alone, which can be older than that heartbeat by any span, and Reap stops such a row with
-	// subscriptions to keep however old that write is, rather than delete it.
-	InterestRefreshAge = 5 * time.Minute
-	// StoppedInterestRetention is the session's life as Envoy counts it. Reap stops a dead
-	// session's row, keeping its subscriptions, while the later of the row's last write and the
-	// session's last heartbeat is at most this value plus InterestRefreshAge in the past, and the
-	// stop writes that later time as the row's UpdatedAt. Where the listener knows no heartbeat
-	// of the session, Reap stops the row however old its last write is, and the stop writes its
-	// own time. Reap keeps the stopped row until its UpdatedAt is more than this value plus
-	// InterestRefreshAge in the past. Neither a later heartbeat, a later pass nor unsubscribing
-	// from some of its topics moves that time. It is the known-session record's retention too
-	// (session.KnownSessionRetention); both outlast the 72 hours the stream keeps a message. A
-	// Legion pod's idle release, whose backstop wakes it within the hour, is well inside it.
+	InterestReapGrace        = 10 * time.Minute
+	InterestRefreshAge       = 5 * time.Minute
 	StoppedInterestRetention = bus.KnownSessionBucketMaxAge
 )
 
-// InterestReapAllowance is the age past which Reap stops or deletes a dead session's interest
-// row that is not stopped, counted from the later of the row's last write and the session's last
-// heartbeat: grace, the window the session is given after its last heartbeat, plus
-// InterestRefreshAge. The row's last write can lag that heartbeat by any span while the session
-// changes nothing, so the allowance counts from the heartbeat wherever the listener knows it. A
-// row exactly that old is left as it is. The session copy keeps a departed session's last
-// heartbeat for session.LastSeenMemory (2 hours) unless the listener sets another retention
-// (session.WithLastSeenRetention), which outlasts this allowance, so the reaper knows the last
-// heartbeat of a session that left while the listener ran. A listener that started after the
-// session's entry left the session bucket knows none, and Reap then counts from the row's last
-// write alone.
 func InterestReapAllowance(grace time.Duration) time.Duration {
 	return grace + InterestRefreshAge
 }
 
-// InterestSweep is what one pass of Reap did: Reaped, the rows it deleted, and Stopped, the rows
-// it stopped, keeping their sessions' subscriptions (stopInterest).
 type InterestSweep struct {
 	Reaped  int
 	Stopped int
@@ -251,15 +214,6 @@ func (r *Registry) stopInterest(ctx context.Context, sessionID string, judged, s
 	return true, nil
 }
 
-// RoleClaimSweep is what one pass of ReapRoleClaims did: Reaped, the claims it released or
-// deleted, and Skipped, the roles a stored record this build cannot decode, a delete or a release
-// that failed left for the next pass. The counts travel together because neither reads on its
-// own: a pass that reaped one claim is an idle fleet or a bucket refusing most of its calls, and
-// only the pair tells those apart. A claim stored under a key NATS refuses on every call is not
-// counted skipped: no pass will ever read or delete it. Skipped is otherwise the count of what a
-// later pass can still do, short of the stored record this build cannot decode
-// (ErrMalformedRoleClaim), which reads the same every pass and so is counted and logged on each
-// of them for as long as it is stored.
 type RoleClaimSweep struct {
 	Reaped  int
 	Skipped int
@@ -441,22 +395,6 @@ func (r *Registry) ReapRoleClaims(ctx context.Context, isAlive func(string) bool
 	return sweep, nil
 }
 
-// StartReaper runs Reap in a background goroutine at the given interval until ctx ends, and returns
-// a channel closed once it has returned: a pass in flight when ctx ends finishes first. Each pass
-// reaps within ctx, so such a pass sends no stop or delete after ctx ends: the next one ends the
-// pass. A pass lists the bucket through watchers whose consumers nats.go creates and deletes, so
-// the listener's shutdown waits for it before it drains NATS (kvwatch.Watcher.End says what a
-// drain does to such a delete). Each pass then collects the chunks no interest record names
-// (collectInterestChunks), within ctx, whether or not the reap failed, since the collection reads
-// only the cache and the reap's failure says nothing about it. Each pass logs how many interests
-// it reaped, how many it stopped, how many chunks it collected and how long it took (elapsed_ms).
-// Its ticks come on the registry's timer clock (WithTimerClock, everyInterval).
-//
-// A reap or a collection that fails logs at ERROR, except where ctx has ended under the pass: the
-// listener ends ctx to shut down, so that pass is part of an ordered shutdown rather than a failure
-// of the reaper's. It logs at INFO, and a reap it cut short logs as a cycle that ended with its
-// loop. The level reads ctx rather than the error, as StartRoleClaimReaper's does and for its
-// reasons.
 func (r *Registry) StartReaper(ctx context.Context, live func(sessionID string) (bool, error), heartbeat func(string) int64, interval, graceWindow time.Duration) <-chan struct{} {
 	return everyInterval(ctx, r.timerClock(), interval, func() {
 		started := time.Now()
@@ -483,46 +421,6 @@ func (r *Registry) StartReaper(ctx context.Context, live func(sessionID string) 
 	})
 }
 
-// StartRoleClaimReaper expires role holders that stop answering for their claims and fail to
-// re-register after a listener restart. It is independent of interest reaping because a role is
-// a point-to-point route rather than a general subscription. It runs until ctx ends, and the
-// channel it returns is closed once it has returned, as StartReaper's is: a pass in flight when
-// ctx ends finishes first, its scan's Stop included (ReapRoleClaims). Each pass keeps a
-// claim renewed inside liveWindow, a lapsed claim no hand-back marked whose holder session
-// isAlive reports alive, and a restored claim no hand-back marked inside sessionTTL
-// (ReapRoleClaims), and logs what it reaped beside what it skipped, since only a reaper whose
-// failures are visible from its own line can be read as the backstop it is (RoleClaimSweep). Its
-// ticks come on the registry's timer clock (WithTimerClock, everyInterval).
-//
-// isAlive is given the holder session id of every claim whose renewal has lapsed, and it
-// decides each of them but one: a claim its holder handed back (RoleClaim.HandedBack) is freed
-// one live window after its last renewal though that session answers, because the mark is the
-// holder's own word that it gave the role up and no registration renews a marked claim. A
-// holder that is merely out of touch keeps its role, which is what every other reader of a
-// session's state says too.
-//
-// A pass that skipped anything logs that line at WARN, because a pass goes on past the failures
-// that once ended it with an ERROR: a sweep that read nothing it swept - every role failed, the
-// backstop doing nothing at all - is otherwise an INFO line every interval and nothing above it
-// anywhere.
-//
-// The pass is given this loop's own ctx, so a pass still running when the listener ends it stops
-// at its next failed call rather than writing a WARN for every role left (ReapRoleClaims). Its
-// failure line carries reaped and skipped beside the error, because a pass cut short that way
-// has already done work, and a line that named only the error would read as a pass that did
-// nothing.
-//
-// A pass that ends on an error logs at ERROR, except where this loop's own ctx has ended under
-// it: the listener ends that ctx to shut down, and the pass that fails because the listener is
-// stopping is part of an ordered shutdown rather than a failure of the reaper's, so it is logged
-// at INFO with the same reaped and skipped. The level turns on this loop's ctx rather than on
-// the error's identity because neither direction of that identity holds. A scan the shutdown cut
-// short answers the scan's own idle bound when the bucket delivered it nothing
-// (kvwatch.ScanIdleTimeout, roleClaimsUntil), which is no context error; and the per-call deadline
-// inside that scan answers context.DeadlineExceeded against a bus too slow to serve it
-// (bus.KeyValue.ReadStreamState) while this loop runs on, which is the outage an operator must
-// see. What makes a failed pass an ordered shutdown is that this loop's ctx has ended, so that
-// is what the level reads.
 func (r *Registry) StartRoleClaimReaper(ctx context.Context, isAlive func(string) bool, interval, sessionTTL, liveWindow time.Duration) <-chan struct{} {
 	return everyInterval(ctx, r.timerClock(), interval, func() {
 		sweep, err := r.ReapRoleClaims(ctx, isAlive, sessionTTL, liveWindow)

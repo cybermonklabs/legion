@@ -17,7 +17,6 @@ func skillScenariosReadBack(batch editBatch, outcome EditOutcome, written pmdoc.
 	return outcome, nil
 }
 
-// SkillScenariosWritten is the written member the edit route answers.
 func SkillScenariosWritten(outcome EditOutcome) (string, bool) {
 	return outcome.Written, true
 }

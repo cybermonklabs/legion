@@ -100,19 +100,6 @@ func storedClaims(t *testing.T, pool *pgxpool.Pool) []supervise.Claim {
 	return claims
 }
 
-// The first passes after the upgrade send no architect its first task and wake the project's
-// controller for no root. Three roots stand as the release before this one left them — a tree
-// whose work is under way under a phase worker, a root at admitted with no gate rows whose
-// architect is working, and a root at admitted whose architect holds nothing — and the fill
-// settles all three at entry 1 on the row and on the claim, which is a claim owed nothing
-// (workflow.OwedEntry). Without it each of them would be read as owed an entry it was never
-// given, and an architect in the middle of writing its tree's spec would be told to take the tree
-// up again.
-//
-// The passes cover ninety minutes of simulated time, which is the gate arm's own bound
-// (workflow.ArchitectGateWake): the arm reads a root standing at admitted with no design-gate step
-// registered, which is what two of these three roots are, and the mark the fill wrote is what
-// keeps that reading from waking anybody.
 func TestTheArchitectUpgradeSendsNoTaskAndRaisesNoWakeOnTheFirstPasses(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -176,11 +163,6 @@ func TestTheArchitectUpgradeSendsNoTaskAndRaisesNoWakeOnTheFirstPasses(t *testin
 	}
 }
 
-// A claim the fill settled that then fails, and one that is retired, each wake the project's
-// controller once. The fill marks the first and the third arm and leaves the second unmarked,
-// because the second reports a claim that is failed or retired with no start of its run queued to
-// relaunch it: the record states that plainly, no send of the sweep cures it, and the reason the
-// fill stands on does not cover it.
 func TestTheArchitectUpgradeStillWakesForAClaimThatFailsOrIsRetired(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -215,10 +197,6 @@ func TestTheArchitectUpgradeStillWakesForAClaimThatFailsOrIsRetired(t *testing.T
 	}
 }
 
-// The state of a root the fill settled carries its two entries and neither time. That is how a
-// reader tells such a root from one this release served: the fill writes the numbers and no
-// delivery, so the claim holds no task of its entry and the handshake has nothing to show
-// (api.Issue.EntryQueuedAt, EntryConfirmedAt).
 func TestTheArchitectUpgradeLeavesTheStateCarryingTwoEntriesAndNoTimes(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -252,16 +230,6 @@ func TestTheArchitectUpgradeLeavesTheStateCarryingTwoEntriesAndNoTimes(t *testin
 	}
 }
 
-// A root admitted after the upgrade is owed its first task as any root of this release is, and
-// so is a root the older daemon admitted in the window the upgrade leaves: after the migration
-// ran and before this daemon served. The fill settles the roots standing when it runs and
-// nothing else.
-//
-// The root this release admits is handed its entry by the promotion itself. The root of the
-// window holds an architect claim with no phases row, because the older daemon's promotion
-// raised no entry and the fill never saw it: the first pass raises entry 1 with the derivation's
-// own task and sends it (workflow.Engine.StartArchitect), and a second pass raises no
-// second entry and writes no second row. No mark of the fill stands in the way of either root.
 func TestARootAdmittedAfterTheArchitectUpgradeIsOwedItsTask(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -306,11 +274,6 @@ func TestARootAdmittedAfterTheArchitectUpgradeIsOwedItsTask(t *testing.T) {
 	}
 }
 
-// A root the fill settled and a person then hands back is admitted again, and that re-admission
-// raises its architect's entry from the 1 the fill wrote to 2 and carries this run's own work on
-// the start. The run it is admitted at is a run of its own, so its bounds start again: the marks
-// the fill wrote are of the run before it, and the gate arm wakes the controller once the new run
-// has stood its own ninety minutes.
 func TestTheArchitectUpgradeReadmissionRaisesTheEntryAgainAndStartsItsOwnBounds(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -360,19 +323,6 @@ func TestTheArchitectUpgradeReadmissionRaisesTheEntryAgainAndStartsItsOwnBounds(
 	}
 }
 
-// A tree of the release before that a person parked at admitted after its architect had released
-// a child, re-admitted after the upgrade, is a tree whose architect has run. That release's start
-// of an architect carried a task only where a person had decided something, so where nobody had
-// the claim served no run (serving_generation 0), and the fill settles it at given and served
-// entry 1. The re-admission's promotion gives its architect the earlier generation's shape —
-// register the spec again, decompose nothing anew — and not the fresh tree's, which says nothing
-// in the tree runs and asks for every child of a decomposition: the same promotion starts again
-// the child that stood mid-phase (startMidPhaseMembers), so both of those would be false. Two
-// facts tell it, each enough for workflow.ArchitectStartTask's fourth rule: the served entry, since
-// the claim served no run and the root's run never stood in a phase of its own, and the child the
-// promotion starts again (ArchitectStart.MembersRun). So this test passes with either of the two
-// taken away, and TestTheArchitectTaskShapeRule and
-// TestTheArchitectTaskReadsTheRunItsArchitectServedAndNotItsLaunches pin the served entry alone.
 func TestTheArchitectUpgradeReadmissionOfATreeWhoseArchitectServedNoRunIsAnEarlierGenerations(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -480,40 +430,6 @@ func versionsNotIn(a, b []int) []int {
 	return out
 }
 
-// A rollback and the roll-forward after it leave every root architect settled, as the first
-// upgrade did. The ways back run newest first, each as the one transaction its header carries: the
-// key by step's (phaseStepKeyWayBack), which writes the key (issue, role) again that this
-// migration's fill upserts by; contract 146's (headerWayBack), which the header of 20261114061900
-// carries for this migration and for 20261113181500 and 20261114020537, whose headers carry none
-// of their own; and the phase entry's after it. Contract 146's block drops the phases row's mark and
-// deletes 20261114061900's version row, drops the claim's four handshake columns and deletes
-// 20261114020537's version row, deletes this migration's and 20261113181500's, and drops the marks' table
-// and the architect wakes still unsent, so the roll-forward makes the table and the columns again
-// and runs this fill again after the phase entry's, and the key by step after both. Then the first
-// pass prompts no architect and wakes the controller for no arm, each root is marked again at the
-// run it stands at, each architect claim holds no handshake, and each architect row reads as one
-// the derivation wrote.
-//
-// One architect-stalled wake stands unsent before the ways back, as a rollback can find one: the
-// release before this one refuses its kind and would retry it for ever, so the block drops it and
-// none stands after the blocks. The store between the blocks and the roll-forward holds no
-// marks' table, no handshake column and no column of the mark, records every embedded version but
-// the six the blocks delete (leftStanding, against wayBackVersions), and reports the highest of
-// them; a migration above them stays recorded, since Migrate applies each migration the table has
-// not recorded, whatever version stands highest.
-//
-// The record is the one the older release leaves after the rollback, written with that release's
-// own statements: two roots at admitted with no design gate registered, each holding an architect
-// claim and no architect phases row, since that release raised no entry for an architect. One of
-// them the older daemon re-admitted inside the window, so it stands at generation 2, and the
-// marks the first run wrote at generation 1 went with the table. The pass reads the clock past
-// the gate arm's own bound, so a mark missing for either root would wake the controller.
-//
-// The control is the same record with the key by step's way back and the phase entry's run, and
-// not contract 146's. Migrate then runs the phase entry's fill and the key by step again and not
-// this fill, each architect reads entry 0 beside its claim, and the same pass hands every one of
-// them a first task at once, which is the defect contract 146's way back exists to prevent. The
-// unsent wake still stands there, since only contract 146's block drops it.
 func TestTheArchitectUpgradeRunsAgainAfterTheWayBackAndARollForward(t *testing.T) {
 	t.Parallel()
 	const settled, readmitted = "LEGION-850", "LEGION-851"
@@ -683,22 +599,6 @@ func TestTheArchitectUpgradeRunsAgainAfterTheWayBackAndARollForward(t *testing.T
 
 const phaseReviewedHeadVersion = 20261116234034
 
-// The reviewed commit's way back, the one transaction its migration's header carries
-// (headerWayBack), drops phases.reviewed_head and pending_task_deliveries.round_named, deletes the
-// key `roundNamed` from each supervise start row, and deletes the migration's version row, and the
-// roll-forward after it adds the two columns again at their defaults: a reviewer's row that held a
-// commit comes through both with the rest of its record and reads no commit, so the next round of
-// its issue reads the whole change. Without the drops, the roll-forward's adds of columns that stand
-// fail; without the delete of the version row, Migrate finds the version recorded and never adds
-// them again, and every phases read and every claims read, which name the columns, fail; without
-// the key's delete, the earlier release, which decodes an outbox row strictly, retries the row for
-// ever. The rest of the start row is left as it was. The way back takes the daemon's last two
-// sentences off each task this release stored with them - the reviewer's row, the start row and
-// the claim's pending delivery - so each holds the text the earlier release would have written,
-// and the roll-forward appends one pair again, the commit `none` and the row's entry: the task
-// ends with exactly one pair of the daemon's sentences, never two. The test is in this package
-// because headerWayBack, the reader of a header's way back, is a test helper here, which
-// internal/store's own tests cannot import.
 func TestTheReviewedCommitsWayBackDropsItAndTheRollForwardAddsItAgainEmpty(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

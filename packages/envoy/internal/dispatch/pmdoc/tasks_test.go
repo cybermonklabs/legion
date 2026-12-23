@@ -36,8 +36,6 @@ func TestCountTasks(t *testing.T) {
 	}
 }
 
-// A task item emptied of its text, as a browser leaves one it has just added, renders as a plain
-// `- ` (render.go), so the live tree's count agrees with its stored rendering's: zero.
 func TestCountTasksSkipsAnEmptyTaskItem(t *testing.T) {
 	t.Parallel()
 	doc := &Node{Type: "doc", Children: []*Node{{Type: "bullet_list", Attrs: Attrs{Core: BulletListAttrs{Spread: Some(false)}}, Children: []*Node{
@@ -60,9 +58,6 @@ func TestCountTasksSkipsAnEmptyTaskItem(t *testing.T) {
 	}
 }
 
-// A task item emptied of its words that holds a block after it renders as a plain item too
-// (render.go), so the live tree's count skips it as its stored rendering's does, and counts the
-// tasks it holds.
 func TestCountTasksSkipsAnEmptiedTaskHoldingBlocks(t *testing.T) {
 	t.Parallel()
 	doc := &Node{Type: "doc", Children: []*Node{bulletList(false,
@@ -89,11 +84,6 @@ func TestCountTasksSkipsAnEmptiedTaskHoldingBlocks(t *testing.T) {
 	}
 }
 
-// A stored version whose table the Proof schema refuses still has its task items counted. The
-// shape is LEGION-130's stored spec on the first deploy: a code span holding bare pipes in a row
-// of a two-column table, which goldmark reads as six cells, so ParseRendering refuses the whole
-// document (markWideRows) and the reconciliation reported no progress at all for it; LEGION-36
-// and LEGION-179 failed the same way with three and five cells.
 func TestCountTasksMarkdownCountsPastATableTheSchemaRefuses(t *testing.T) {
 	t.Parallel()
 	const markdown = "## Requirements\n\n" +
@@ -120,11 +110,6 @@ func TestCountTasksMarkdownCountsPastATableTheSchemaRefuses(t *testing.T) {
 	}
 }
 
-// On every document both can read, CountTasksMarkdown agrees with CountTasks of the parsed tree:
-// the empty item, closed front matter, and an unclosed `---` opener, which Parse reads as front
-// matter dropping the list under it and which a count reading the markdown alone must drop too
-// (the first version of this counter did not, and creation would have stored 1/2 where the
-// document holds 0/0). Markdown the reader cannot read at all is the error.
 func TestCountTasksMarkdownAgreesWithCountTasks(t *testing.T) {
 	t.Parallel()
 	for _, markdown := range []string{
@@ -180,10 +165,6 @@ func TestCountTasksMarkdownAgreesWithCountTasks(t *testing.T) {
 	}
 }
 
-// A stored version that starts with a byte order mark has its task items counted as Parse counts
-// them, past the mark: `\ufeff- [x] x` holds one task, done, and front matter behind the mark is
-// front matter, so the count is that of the version without the mark. A second mark is the first
-// character of a paragraph, which holds no task, to both reads.
 func TestCountTasksMarkdownDropsOneLeadingByteOrderMark(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {

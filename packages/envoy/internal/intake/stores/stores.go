@@ -1,6 +1,3 @@
-// Package stores checks the receiver's provisioned delivery stream, route durables
-// and body store. Startup reads them without creating or changing topology.
-// Missing stores refuse startup; differing settings are logged at ERROR and counted.
 package stores
 
 import (
@@ -20,8 +17,6 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
-// ErrAbsent is wrapped by Check's refusal for each store or durable the program uses that the
-// account does not hold. A store Check could not read is refused with the read's error instead.
 var ErrAbsent = errors.New("absent")
 
 const (
@@ -30,8 +25,6 @@ const (
 	BodiesBytes     = topology.IntakeBodiesBytes
 )
 
-// Store is one store of the declaration: a stream with its durables, a key-value bucket or an
-// object store, exactly one of the three set.
 type Store struct {
 	Name      string
 	Stream    *nats.StreamConfig
@@ -40,7 +33,6 @@ type Store struct {
 	Object    *nats.ObjectStoreConfig
 }
 
-// Declared adapts the canonical intake rows for receiver startup and test provisioning.
 func Declared(copies int) []Store {
 	rows := topology.Intake(copies)
 	stores := make([]Store, len(rows))
@@ -65,13 +57,10 @@ func Declared(copies int) []Store {
 	return stores
 }
 
-// Program identifies the program whose startup is checked.
 type Program int
 
-// Receiver checks both stores and both provisioned route durables.
 const Receiver Program = 1
 
-// String is the program's name as its refusal and its lines give it.
 func (p Program) String() string {
 	switch p {
 	case Receiver:
@@ -80,14 +69,9 @@ func (p Program) String() string {
 	return "program " + strconv.Itoa(int(p))
 }
 
-// The check's count and line of a setting that differs from the declaration.
 const (
-	// DifferencesMetric counts each setting of a store or a durable that differs from the
-	// declaration at a program's start, by store and setting.
 	DifferencesMetric = "envoy_intake_store_differences_total"
-	// DifferenceLine is written at ERROR for each such setting, with the program, the store, the
-	// setting, its declared value and the value the store holds.
-	DifferenceLine = "intake store setting differs"
+	DifferenceLine    = "intake store setting differs"
 )
 
 const (
@@ -96,15 +80,12 @@ const (
 	maxMsgsExceeded  = "maximum messages exceeded"
 )
 
-// Full reports a stream or object-store refusal caused by its byte or message limit.
 func Full(err error) bool {
 	var refusal *nats.APIError
 	return errors.As(err, &refusal) && refusal.ErrorCode == storeFailed &&
 		(refusal.Description == maxBytesExceeded || refusal.Description == maxMsgsExceeded)
 }
 
-// Check reads every declared stream and durable, creates and changes nothing,
-// refuses absent resources, and logs and counts each differing setting.
 func Check(ctx context.Context, js nats.JetStreamContext, program Program, logger *slog.Logger, differences *metrics.Counter) error {
 	if program != Receiver {
 		return fmt.Errorf("intake stores: no %s to check the stores of", program)

@@ -400,7 +400,6 @@ type openForeignChildrenError struct {
 	children []foreignChildOpen
 }
 
-// Error names each open child that the caller sees, and none where it sees none.
 func (e openForeignChildrenError) Error() string {
 	named := ""
 	if len(e.children) > 0 {

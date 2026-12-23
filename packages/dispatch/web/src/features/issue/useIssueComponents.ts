@@ -17,8 +17,6 @@ export interface IssueComponentsWrite {
   error: string | null;
   pending: boolean;
   stopped: boolean;
-  /** Saves the attachment; resolves once the save and the reads after it have ended, `true` where
-   *  the server accepted it. */
   submit: (input: IssueComponentsInput) => Promise<boolean>;
 }
 
@@ -85,13 +83,9 @@ export function useIssueComponents(
         queryClient.setQueryData<ArchitectureTree>(treeKey, snapshot.tree);
       }
     },
-    // Returned, so the press stays the reader's until both reads have drawn what the save did,
-    // whatever it ended with.
     onSettled: () =>
       Promise.all([
         queryClient.invalidateQueries({ queryKey: treeKey }),
-        // Every open issue, this one included: descendants inherit the change with no event of
-        // their own.
         queryClient.invalidateQueries({ queryKey: ["issue"] }),
       ]),
   });

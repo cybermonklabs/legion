@@ -126,31 +126,6 @@ func withoutReadTime(fact intake.GateRegistered) intake.GateRegistered {
 	return fact
 }
 
-// Each register_gate read and each basis registration asks Dispatch whether an approval stands
-// through one predicate (dispatch.Approval.Stands, R5 of dispatch://INFRA-6065), read from the
-// hash-gate fixtures through dispatch's own client, and the state answers a gated step by the
-// standing the daemon last told (record.ToldStanding):
-//
-//   - register_gate on an approval of version 1 that Dispatch reports standing at its latest
-//     version 2 carries that approval at version 1 and Dispatch's verdict true, marked by the read
-//     (the root's sequence before the read, the read's own time), and the gate opens; with the
-//     digest owed it carries the approval of version 1 with its reviewer, as the gate seed records
-//     it (intake.ReadApproval, R3's "A read"), and no verdict, and the gate stays closed at
-//     version 2; the fill's digest of version 2 that then opens it, before the gate seed runs, is
-//     told as the approval of version 1 that Dispatch reports current for version 2, never as an
-//     approval of version 2; from a Dispatch that sends no digest field the registration keeps
-//     the older approval without opening the step or recording a hash verdict.
-//     The fact's id names what the read found of the digest, so a read whose only change is the
-//     filled digest is a fact of its own, while a version-mode read keeps today's id.
-//   - A standing approval of the root's own document below its latest version opens the step as
-//     today's approval of that version does, so the call registers no basis. A basis names the
-//     ancestor's latest version whose approval Dispatch reports standing, and an older version is
-//     refused with BASIS_VERSION_MISMATCH.
-//   - Each refusal that names an ancestor's approval names the version a person approved and,
-//     where it stands below the latest version, that Dispatch reports it current for that latest
-//     version, never an approval of a latest version no person approved.
-//   - GatedStepViewsOf answers `approved` with approvedVersion below currentVersion, and a step
-//     whose newer version owes its digest keeps the word it was last told.
 func TestHashGateRegistrationsTakeDispatchVerdict(t *testing.T) {
 	t.Parallel()
 	person := dispatch.Actor{Kind: "user", ID: "person"}

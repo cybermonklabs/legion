@@ -54,15 +54,6 @@ func lostRowGen(t *testing.T, c *holdrecord.Client) uint64 {
 	return mismatch.RestoreGen
 }
 
-// strictEndRows are TestTheHoldJournal's rows of the live hold's own released entry from another
-// history put back above its entries (B5's shape: a point-in-time restore taken while the hold was
-// prepared, whose first history released it), in each shape a live hold's journal has: hold set's
-// intent pending with the row held, hold set done and idle, a command done and the next not
-// started, and a command stopped. A verified released entry ends its hold only while the hold's
-// journal shows hold release's or hold abort's intent as that command's latest entry, the end
-// that history admitted, and a journal without a done hold set counts as held while the verified
-// log holds its held entry, so each is refused; and an ended hold's older journal, put back, is
-// refused naming that cause.
 func TestHoldJournalStrictEnd(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -186,12 +177,6 @@ func TestHoldJournalStrictEnd(t *testing.T) {
 	})
 }
 
-// normalEndRows are TestTheHoldJournal's rows of every normal way a hold ends, with no database
-// writer (Claude's round-10 TestReview4679R10NormalEnds): the row lost after it, the released
-// restore on the same replica with no restart; then a second hold run to its end, the row lost
-// again, a restart, and the released restore again. Each stores. Fails with a rule under which no
-// released entry ends a hold and only a done end does (round 9's option B): the endings cut
-// before their done entry are refused.
 func TestHoldJournalInterruptedEnd(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -304,11 +289,6 @@ func TestHoldJournalInterruptedEnd(t *testing.T) {
 	}
 }
 
-// everyEndingRows are TestTheHoldJournal's rows of TN deep's fault matrix (R10-M): every way a
-// hold ends, each followed by a lost row at once, or by hold B run to its end and then a lost row;
-// each lost row tried on the same replica, the second replica and after a restart, with every
-// released and held restore the operator could send. Each leaves a restore that stores, with no
-// hand repair.
 func TestHoldJournalEveryEnding(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

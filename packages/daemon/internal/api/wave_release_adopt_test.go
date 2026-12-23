@@ -214,11 +214,6 @@ func (a *adoptionHarness) assertJoinedAndPlanning(key string, generation uint64)
 	}
 }
 
-// A labelled root that queued in admission and was then made a child of a live tree in Dispatch,
-// whose re-parent event has not reached the daemon, is adopted by one release: Dispatch already
-// shows it todo, so the release writes nothing, and the answer comes once the record runs it in the
-// tree, planning under the open gate. Before, the release counted the record as released whatever
-// its tree, and park_child answered ISSUE_OUTSIDE_TREE (INFRA-214).
 func TestReleaseAdoptsAQueuedRootDispatchShowsTodo(t *testing.T) {
 	t.Parallel()
 	a := newAdoptionHarness(t, 1)
@@ -241,9 +236,6 @@ func TestReleaseAdoptsAQueuedRootDispatchShowsTodo(t *testing.T) {
 	a.assertTheArchitectsBacklogStands(adoptionChild)
 }
 
-// A queued root the release adopts that waits on an unfinished Dispatch issue joins the tree and
-// is held there by its blocker, never started: the release answers it released and held, naming
-// the issue it waits on, and started names it only for a child the adoption actually started.
 func TestReleaseAdoptsAQueuedRootThatWaitsOnAnUnfinishedIssueAndAnswersItHeld(t *testing.T) {
 	t.Parallel()
 	a := newAdoptionHarness(t, 1)
@@ -290,10 +282,6 @@ func TestReleaseAdoptsAQueuedRootThatWaitsOnAnUnfinishedIssueAndAnswersItHeld(t 
 	}
 }
 
-// A queued root that left the line for backlog, lingering as a root of its own, and was then made
-// a child of a live tree is in the tree when its release answers, and runs there from the release's
-// own todo write, which the record takes in the request (recordOwnStatusWrite), as it takes any
-// parked child's todo; that write's event, once delivered, changes nothing.
 func TestReleaseAdoptsAQueuedRootFromBacklog(t *testing.T) {
 	t.Parallel()
 	a := newAdoptionHarness(t, 1)
@@ -321,10 +309,6 @@ func TestReleaseAdoptsAQueuedRootFromBacklog(t *testing.T) {
 	a.assertTheArchitectsBacklogStands(adoptionChild)
 }
 
-// The state INFRA-214 reached: queued with the label, moved to backlog (its own tree lingers), the
-// label taken off, then todo again, which re-admits nothing without the label and leaves the record
-// todo at done, its linger's close and suspend still queued. One release runs it in the live tree,
-// and that old linger's expiry closes nothing of it.
 func TestReleaseAdoptsTheStateInfra214Reached(t *testing.T) {
 	t.Parallel()
 	a := newAdoptionHarness(t, 1)
@@ -367,10 +351,6 @@ func TestReleaseAdoptsTheStateInfra214Reached(t *testing.T) {
 	a.assertTheArchitectsBacklogStands(adoptionChild)
 }
 
-// A labelled todo issue under a backlog child of the live tree, which the tree's architect has not
-// released, is recorded as a root of its own that waits for no slot (its preparation read the tree
-// above its unrecorded parent). One release of it runs it in the tree, planning under the open
-// gate, its parent recorded as the backlog child it sits under.
 func TestReleaseAdoptsAHeldRootUnderAnUnreleasedChild(t *testing.T) {
 	t.Parallel()
 	const parent = "LEGION-169"
@@ -396,13 +376,6 @@ func TestReleaseAdoptsAHeldRootUnderAnUnreleasedChild(t *testing.T) {
 	a.assertTheArchitectsBacklogStands(adoptionChild)
 }
 
-// A child the release cannot adopt is refused with the reason, naming the child, and nothing is
-// written: a root that ran as a tree of its own, one the operator runs a tree under, one carrying
-// a run handed over to it, a child of another live tree, in backlog or past admitted, and a member
-// of a parked tree still in its linger. A child at work in another live tree that Dispatch shows
-// in progress is refused as already released. In a wave, one such child refuses the whole wave:
-// an adoptable child beside it stays queued where it was, takes no slot that stands free, and no
-// Dispatch write is made.
 func TestReleaseRefusesAChildItCannotAdopt(t *testing.T) {
 	t.Parallel()
 	const other, otherChild = "LEGION-300", "LEGION-301"
@@ -561,13 +534,6 @@ func TestReleaseRefusesAChildItCannotAdopt(t *testing.T) {
 	})
 }
 
-// One release_children wave that names a member of a closed tree is accepted whole: the member's
-// record stands in the closed tree when the request starts, so the wave's own read of it after
-// the adoption fact (enterTodoChild) would answer CHILD_IN_OTHER_TREE had the adoption not
-// already moved it. That is what this proves — the adoption's write lands before that read — and
-// with it the rest of C4 of dispatch://INFRA-3107 end to end: the member joins the live tree at
-// the generation it had raised by one, on the repository it was recorded with, a root of none,
-// and the open gate starts it planning at the slot that stands free.
 func TestReleaseOfAClosedTreesMemberIsAcceptedWhole(t *testing.T) {
 	t.Parallel()
 	const closed, member = "LEGION-500", "LEGION-501"
@@ -607,13 +573,6 @@ func TestReleaseOfAClosedTreesMemberIsAcceptedWhole(t *testing.T) {
 	a.assertTheArchitectsBacklogStands(member)
 }
 
-// A closed tree's member whose only blocker is the one the release's own Dispatch read showed —
-// the mirror's row of it names none, because the edit that linked it has not reached the daemon —
-// is held on that blocker once it joins the live tree, as a released root is: the read travels
-// with the adoption (intake.AdoptedChild.BlockedBy), the mirror takes it before the adoption
-// judges the member, and the member waits at admitted out of the line, with no planner started,
-// until the blocker closes. This is where #2539's union of the release's read and the mirror meets
-// C4's adoption of a member (workflow's AdoptMember), so a member no read held would start.
 func TestReleaseHoldsAClosedTreesMemberOnTheBlockersItsOwnReadShowed(t *testing.T) {
 	t.Parallel()
 	const closed, member, blocker = "LEGION-500", "LEGION-501", "LEGION-402"
@@ -672,13 +631,6 @@ func TestReleaseHoldsAClosedTreesMemberOnTheBlockersItsOwnReadShowed(t *testing.
 	}
 }
 
-// The three roots dispatch://INFRA-714 found started with their work blocked: a person re-parented
-// each under a running tree and linked it to an open issue in one edit of Dispatch, and the
-// daemon, judging by its own mirror of those links, which that edit's event had not reached,
-// answered them released and ran them. The release carries the blockers its own Dispatch read
-// showed into the adoption, so the root is held at admitted on them whatever the mirror holds; the
-// read is mirrored in the same request, so the passes that follow hold it too, and its blocker's
-// close starts it (dispatch://INFRA-714/spec R3).
 func TestReleaseHoldsAnAdoptedRootOnTheBlockersItsOwnReadShowed(t *testing.T) {
 	t.Parallel()
 	a := newAdoptionHarness(t, 1)
@@ -748,16 +700,6 @@ func (a *adoptionHarness) mirroredBlockers(key string) []string {
 	return waits
 }
 
-// A member of a parked tree that ran, in progress when a person parked its root and then made a
-// child of a live tree in Dispatch, is taken by one release of that tree's architect: the release
-// reads the record in the parked tree, adopts it with the records of that tree beneath it, and
-// writes it todo, which runs it again in the live tree at its next generation, waiting for a slot
-// of its own. The parked tree keeps the rest of its records. Before the release the architect's
-// register_plan of it is taken at generation 0, where it waits for the first step of the run the
-// release starts in the live tree; after the release, the same plan is taken at that run's
-// generation. The records beneath it that were at work or in retro
-// when the tree was parked stand parked at done in the live tree, still open in Dispatch, and the
-// same architect's release of each runs it again there.
 func TestReleaseAdoptsAParkedTreesMemberWithTheRecordsBeneathIt(t *testing.T) {
 	t.Parallel()
 	const parked, member, beneath, working, accepted, sibling = "LEGION-700", "LEGION-701", "LEGION-702", "LEGION-704", "LEGION-705", "LEGION-703"
@@ -828,27 +770,6 @@ func TestReleaseAdoptsAParkedTreesMemberWithTheRecordsBeneathIt(t *testing.T) {
 	}
 }
 
-// A member of a parked tree whose work merged, standing in verifying when its root was parked,
-// is released into a live tree in one wave with two other members of that parked tree: a sibling
-// that has no pull request of its own (its approved work rode in the merged member's pull
-// request) and a member whose pull request is still open. The adoption parks each at done
-// (workflow's moveIntoTree), and the release's todo is a request for new work on each (D17):
-//
-//   - The adoption deletes the merged pull request's row with the generation it leaves
-//     (moveIntoTree's ClearGeneration, which keeps the merge as the issue's snapshot), so from
-//     then on the record holds no pull request row of the issue: the snapshot is the record of
-//     the merge. The merged member then starts its next change (workflow's RouteRequest reads
-//     that snapshot, then StartRequestedChange), carrying the architect's request, and the change
-//     keeps the merge and follows it (Issue.NextChangeFollows).
-//   - The sibling never merged, so its todo reruns it as today (workflow's ReenterChild): no next
-//     change, no merge and no pull request row, since none was ever its own.
-//   - The open pull request stays, open, across both generations the release gives its issue.
-//
-// The architect then stops the merged member's first task and withdraws the request, which is
-// the change's one reason, since the merged pull request already holds the whole change. At the
-// next read of the checks the change ends with no pull request (workflow's endChange): the member
-// stands in verifying again at the same generation with its merge kept, and nothing queues a new
-// branch or an implementer's start for it.
 func TestReleaseOfAMergedParkedMemberStartsANextChangeThatFollowsItsMerge(t *testing.T) {
 	t.Parallel()
 	const parked, member, sibling, open = "LEGION-700", "LEGION-701", "LEGION-703", "LEGION-704"
@@ -989,20 +910,6 @@ func TestReleaseOfAMergedParkedMemberStartsANextChangeThatFollowsItsMerge(t *tes
 	}
 }
 
-// A member of a parked tree that a person made a child of a live tree in Dispatch takes the plan
-// the live tree's architect gives before it releases the member. register_plan takes that plan at
-// generation 0, where it waits for the member's first step, and the first step the release starts
-// in the live tree runs it. The member's own architect gave an earlier version in the parked tree,
-// which stays an owner's version after the move, as INFRA-8632's and INFRA-8633's did. Before,
-// the live tree's architect was refused ISSUE_OUTSIDE_TREE until the release. That release started
-// the member's first step at once on the member's own last version, so the architect's version
-// could only change the text of the task already running, or was refused for that running task.
-// The controls are four gives the release would not run at a first step of the issue's run: one
-// by an architect of a tree that the member's Dispatch parent chain does not reach, one for a
-// member of a live tree that a person moved under the architect's tree, which no release takes,
-// one for a member of the parked tree whose pull request merged while its set held it in merging,
-// whose release starts a next change, and one for a root handed over as a root of its own, which
-// no release takes back. Each is still refused ISSUE_OUTSIDE_TREE and writes nothing.
 func TestAPlanGivenBeforeAParkedTreesMembersReleaseIsTheOneItsFirstStepRuns(t *testing.T) {
 	t.Parallel()
 	const parked, member, mergedMember, otherTree, liveRoot, liveMember, handedRoot = "LEGION-700", "LEGION-701", "LEGION-702", "LEGION-720", "LEGION-730", "LEGION-731", "LEGION-740"
@@ -1128,21 +1035,6 @@ func TestAPlanGivenBeforeAParkedTreesMembersReleaseIsTheOneItsFirstStepRuns(t *t
 	}
 }
 
-// A plan given before a release waits for it where that release runs the issue at a first step,
-// and register_plan decides that as the release does. Each case runs on a harness of its own:
-//   - A parked tree's member at done whose work never merged, as a person's move to the backlog
-//     leaves one, is run again at a first step by its release, so the plan is taken at generation 0
-//     and that first step runs it.
-//   - A member Dispatch shows done is one no release takes, so the plan is refused
-//     ISSUE_ALREADY_RELEASED and nothing waits.
-//   - A queued root given version 2 and then version 1: the lower version is refused
-//     PLAN_VERSION_OLD, and version 2 still waits. The releasing architect's own version is no
-//     earlier owner's: its givers are judged in the tree the release takes the root into.
-//   - A parked member whose generation 0 holds a version of another document that the parked
-//     tree's architect gave: that architect is an earlier owner in the releasing tree, so the
-//     version is set aside, and the first step runs the releasing architect's plan.
-//   - A parked member in retro holding a live slot binding: a plan waiting at generation 0 changes
-//     no task of the binding's generation, so the binding stands.
 func TestAPlanGivenBeforeAReleaseWaitsWhereTheReleaseRunsAFirstStep(t *testing.T) {
 	t.Parallel()
 	const parked, member = "LEGION-800", "LEGION-801"

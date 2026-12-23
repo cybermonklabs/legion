@@ -1514,7 +1514,6 @@ for (const action of ["Resolve", "Accept", "Reject"] as const) {
     };
     const stub = stubLists({ comments: [root] });
     const reread = Promise.withResolvers<Awaited<ReturnType<typeof api.listCommentThreads>>>();
-    // The Conversation's comments read: the paged route's (`conversationCommentsQuery`).
     const list = api.listCommentThreads as Mock<typeof api.listCommentThreads>;
     const answer = Promise.withResolvers<Comment>();
     const write = spyOn(
@@ -1526,7 +1525,6 @@ for (const action of ["Resolve", "Accept", "Reject"] as const) {
           : "rejectComment"
     ).mockReturnValue(answer.promise);
     const client = newQueryClient();
-    // The shell renders the tab inside main.
     const view = render(<main>{tab({ "CORE-1": issueState() }, true, client)}</main>);
     try {
       await screen.findByText(root.body);
@@ -1566,11 +1564,6 @@ for (const action of ["Resolve", "Accept", "Reject"] as const) {
   });
 }
 
-// Under Open, the reader's own Resolve in the phone thread closes the thread once the server takes
-// it, and the thread view gives the focus back to the card's Expand thread that opened it. The
-// read the landing starts then drops the resolved comment, that Expand thread with it, and the
-// Resolve's press, which the closing view handed to the opener, is still out through that read
-// (`useCommentActionQueue` waits for it), so the focus goes on to the control now at its place.
 test("on a phone under Open, Resolve pressed from the keyboard in the thread hands the focus on when the read after its landing drops the comment", async () => {
   const user = userEvent.setup();
   const restoreViewport = stubViewport(PHONE_WIDTH);
@@ -2073,9 +2066,6 @@ test("a reply the docked composer holds refused is posted as a new comment after
   }
 });
 
-// The docked composer stays when the reader ends its reply: only the reply's line goes, Cancel
-// reply with it. The focus goes to the composer's field, which keeps the draft, and not to the
-// page's body.
 test("the docked composer's Cancel reply pressed from the keyboard hands the focus to its field", async () => {
   const user = userEvent.setup();
   const stopFocusFixup = emulateChromiumFocusFixup();
@@ -2147,8 +2137,6 @@ async function writeInThread(
   return dialog;
 }
 
-/** Presses the thread composer's own close in `dialog` from the keyboard: Escape in its field when
- *  `button` is null, else Enter on the button of that name. Answers the field. */
 async function closeThreadComposer(
   user: UserEvent,
   dialog: HTMLElement,
@@ -2354,10 +2342,6 @@ for (const held of ["typed", "refused", "stopped"] as const) {
   });
 }
 
-// The thread composer's own close - Cancel reply, Escape in its field, or Discard draft over a
-// stopped send - takes it off the thread view, which stays open on the comment: the focus goes to
-// that comment's Reply in the thread view, the control that opened the composer, and not to the
-// page's body.
 test.each(["Cancel reply", "Escape in the field", "Discard draft after a stopped Send"] as const)(
   "on a phone, the thread composer's %s pressed from the keyboard hands the focus to the thread view's Reply",
   async (close) => {
@@ -2400,10 +2384,6 @@ test.each(["Cancel reply", "Escape in the field", "Discard draft after a stopped
   }
 );
 
-// A send of the tab's holds every Reply while it is out, the thread view's too, and leaves Back
-// alone. The thread composer the reader left with Back before the docked composer's Send shows
-// again with its comment's thread, and its own close, Escape in its field, hands the focus to Back,
-// rather than to the page's body.
 test("on a phone, the thread composer's Escape pressed from the keyboard while a send of the tab's holds the thread view's Reply hands the focus to Back", async () => {
   const user = userEvent.setup();
   const docked = Promise.withResolvers<Comment>();
@@ -2449,10 +2429,6 @@ test("on a phone, the thread composer's Escape pressed from the keyboard while a
   }
 });
 
-// The thread composer's Retry goes as its press sends the refused reply again, and the shared
-// hand-off walks the focus back onto Send, held while the reply is out. The reply's landing ends
-// the reply and takes the composer away, Send with it: the press that put the focus on Send
-// follows it there (`focus-place.ts`'s `follow`), so the focus goes on from its place.
 test("on a phone, the thread composer's Retry pressed from the keyboard hands the focus on when the reply's landing takes the composer away", async () => {
   const user = userEvent.setup();
   const landing = Promise.withResolvers<Comment>();
@@ -2485,10 +2461,6 @@ test("on a phone, the thread composer's Retry pressed from the keyboard hands th
   }
 });
 
-// The thread card's own reply holds Back while it is out, and every Reply with it. The thread
-// composer's stopped reply, drawn again as the tab mounts, shows with its comment's thread, and its
-// own close, Escape in its field, hands the focus to the thread's list, rather than to the page's
-// body.
 test("on a phone, the thread composer's Escape pressed from the keyboard while the thread card's own reply holds Reply and Back hands the focus to the thread's list", async () => {
   const user = userEvent.setup();
   const createComment = spyOn(api, "createComment");
@@ -2534,10 +2506,6 @@ test("on a phone, the thread composer's Escape pressed from the keyboard while t
   }
 });
 
-// The docked composer takes no draft over one of its own, so the thread composer's own close over
-// a docked draft puts its reply away: the composer stays in the thread view, hidden, for the
-// comment's Reply to bring back. Hidden with the focus inside it, it has left the reader all the
-// same, so the focus goes to that comment's Reply in the thread view, not to the page's body.
 test.each(["Escape in the field", "Cancel reply"] as const)(
   "on a phone, the thread composer's %s pressed from the keyboard over a docked draft of its own puts the reply away and hands the focus to the thread view's Reply",
   async (close) => {
@@ -3058,7 +3026,6 @@ for (const location of ["root", "reply"] as const) {
       const sent = Promise.withResolvers<MessageDelivery>();
       const retry = spyOn(api, "createMessageDelivery").mockReturnValue(sent.promise);
       const client = newQueryClient();
-      // The shell renders the tab inside main.
       const view = render(<main>{tab({ "CORE-1": issueState() }, true, client)}</main>);
       try {
         const copy = await screen.findByRole("button", {

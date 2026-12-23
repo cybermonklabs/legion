@@ -177,7 +177,8 @@ def ci_run_targets():
     )
 
     # Job test-arm64: go_build_tags.py's cross-platform tag sets, and the vet commands that
-    # //bazel/go:defs.bzl's go_vet_darwin and go_code_rules_vet run for each set.
+    # //bazel/go:defs.bzl's go_vet_darwin and go_code_rules_vet run for each set, and the local
+    # code-rule vet's cache key.
     tool_harness_test(
         name = "go_build_tags_test",
         src = "go-build-tags.test.sh",
@@ -186,8 +187,9 @@ def ci_run_targets():
             "go_build_tags.py",
             "test-lib.sh",
             "//bazel/go:defs.bzl",
+            "//packages/envoy/scripts:code-rules-vet.sh",
         ],
-        tools = ["go_sdk"],
+        tools = ["go_sdk", "jq"],
     )
 
     # Job test-arm64: go_name_lists.py over wrapped Go targets, with a stand-in Bazel that answers

@@ -1,33 +1,11 @@
-/** How the task-comment drawing rows put a fixture into Dispatch, and read back what the server
- *  stored and answers for it.
- *
- *  A document is seeded one of two ways, and the row records which:
- *
- *  - `published`: the real write a person or agent makes, `POST /api/v1/issues` with the file as
- *    its spec. Its tree is the one the server's own parse writes into the document's live tree,
- *    and its version is the one the server writes.
- *  - `hook`: for a shape the published write refuses, or a row that needs the fixture's own block
- *    ids, the published write's answer is recorded first, and then the authenticated
- *    test hook `POST /api/v1/artifacts/{id}/_test/stored-version` (`api/stored_version_hook.go`,
- *    mounted only under `DISPATCH_TEST_HOOKS=1`) stores the file's exact bytes as a version of an
- *    issue created with no spec, with the Yjs update the generator recorded as the document's live
- *    tree. Both the corpus and the near set carry that update. A version the hook stores is
- *    fixture provenance and says nothing of what a writer accepts.
- *
- *  The hook runs on Dispatch A alone: the round-robin proxy sends every `/_test/` request to both
- *  processes (`e2e/round-robin-proxy.ts`), which would store the version twice. So it is called on
- *  A's own port with the dashboard's `Host`, through `processHook` (`e2e/witness/surfaces.ts`). */
-
 import type { DocumentJSON } from "@legion/proof-editor/document-json";
 
 import { createIssue, getArtifactText, getArtifactVersion } from "../api";
 import { processHook } from "../witness/surfaces";
 import type { DrawingFixture } from "./fixtures";
 
-/** The header that asks Dispatch for the display tree of every stored text it answers with. */
 export const WITH_TREES = { "Dispatch-Trees": "1" } as const;
 
-/** What a published write answered: the issue it made, or the refusal it gave. */
 export type PublishedWrite =
   | {
       readonly accepted: true;
@@ -36,15 +14,12 @@ export type PublishedWrite =
     }
   | { readonly accepted: false; readonly refusal: string };
 
-/** The real write of `markdown` as an issue's spec, answered as accepted or refused. */
 export async function publishedWrite(
   project: string,
   title: string,
   markdown: string
 ): Promise<PublishedWrite> {
   try {
-    // Rows write one fixture more than once. Without `force`, a later write's possible-duplicate
-    // refusal would be recorded here as the write refusing the fixture's text.
     const issue = await createIssue({ force: true, project, spec: markdown, title });
     return { accepted: true, artifactId: issue.primary_artifact_id, issueKey: issue.key };
   } catch (error) {
@@ -52,12 +27,10 @@ export async function publishedWrite(
   }
 }
 
-/** A document a row draws, with how it came to hold its fixture. */
 export interface SeededDocument {
   readonly fixture: DrawingFixture;
   readonly issueKey: string;
   readonly artifactId: string;
-  /** The version holding the fixture's bytes. */
   readonly version: number;
   readonly provenance:
     | { readonly via: "published" }
@@ -67,8 +40,6 @@ export interface SeededDocument {
       };
 }
 
-/** Seeds `fixture` as a document of `project`: by its published write where that is accepted and
- *  `via` is `published`, and by the test hook otherwise (the head of this file). */
 export async function seedDocument(
   fixture: DrawingFixture,
   project: string,
@@ -102,7 +73,6 @@ export async function seedDocument(
   };
 }
 
-/** Stores fixture bytes and the generator's whole Yjs state on Dispatch A's own listener. */
 export async function storeVersion(
   artifactId: string,
   markdown: string,
@@ -136,7 +106,6 @@ async function postStoredVersion(
   return stored as { version: { number: number } };
 }
 
-/** The document's live text as the dashboard reads it, with its display tree (`DisplayLatest`). */
 export async function latestText(
   artifactId: string
 ): Promise<{ readonly markdown: string; readonly tree: DocumentJSON }> {
@@ -150,7 +119,6 @@ export async function latestText(
   return { markdown: text.markdown, tree: text.markdown_tree };
 }
 
-/** Version `number` of the document as stored, with its display tree (`DisplayVersion`). */
 export async function storedVersion(
   artifactId: string,
   number: number

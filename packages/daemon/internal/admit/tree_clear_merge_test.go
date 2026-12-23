@@ -25,35 +25,6 @@ const (
 	tcHead    = "head-42"
 )
 
-// Through admission's real re-admission. A member stands at its merge: its merger
-// called handoff_complete at the head of its own pull request #42, as its role does before it merges
-// (prompts/roles/merger.md, step 2), so its merger's row is completed. Then GitHub's close of #42
-// arrives in the run. It is the last open pull request of the member's set, so the daemon reads the
-// member's branches, finds none open, and tells the architect `pr-closed-unmerged` (workflow's
-// lastClosed). The record holds #42 closed.
-//
-//   - Control: the root is not reset. The closed row stands, the architect is told, and the member
-//     stays at its merge.
-//   - The reset: a person moves the root to backlog, so its tree lingers (workflow's beginLinger
-//     queues the suspend of the member's claims, which the outbox runs), and back to todo inside the
-//     linger. Admission re-admits the root (admit's readmit), whose ClearTreeGeneration keeps #42
-//     closed, the own pull request of a member standing at its merge (record's keptAtMerge), and
-//     empties each phases row's completion.
-//
-// After the reset the member must have a next move: a merger start queued, a notice, or the root's
-// mark that its members are still owed their return (record.Issue.MembersOwed). A member standing
-// at its merge with #42 gone and none of them stalls. Where the root waits in the line for a slot
-// another issue took at the park, the mark is the move, and the root's promotion must then start
-// the member's merger.
-//
-// The restart: the outbox runs that merger start (the claim resumes, its task given at the start's
-// entry), and the merger takes its turn. It finds #42 closed and tells the architect, which the
-// daemon does not hear; or it calls handoff_complete at #42's head before a merge GitHub then
-// refuses, since #42 is closed (step 2 of its role); or it reopens #42, calls handoff_complete, and
-// merges it. After that turn the member must not stand at its merge with #42 gone, its merger's row
-// completed, nothing queued and no turn owed (workflow.PhaseWorkerOwedTurn, the store's half of the
-// silence repair). The tree clear emptied the row's completion (record's ClearTreeGeneration), so the
-// restarted merger is owed its turn.
 func TestAMemberAtItsMergeWhoseOwnPullRequestClosedHasANextMoveAfterItsRootsReset(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

@@ -320,7 +320,7 @@ function renderOverServer(server: ProjectServer) {
   queryClient.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
   render(
     <QueryClientProvider client={queryClient}>
-      {/* The shell draws Settings inside main. */}
+      {}
       <main>
         <ProjectsSection />
       </main>

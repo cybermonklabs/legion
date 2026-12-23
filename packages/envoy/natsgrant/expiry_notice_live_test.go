@@ -12,9 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// The listener's user stores an expiry notice the way its walk does (bus.Client.PublishKeptCopyExpiry),
-// under the copy's own message id (bus.KeptExpiryMsgID), and Dispatch's user reads the same notice
-// back with the stored-message read its outbox makes, using the grant rows' broker users.
 func TestAListenersUserStoresAnExpiryNoticeDispatchReadsBack(t *testing.T) {
 	hub := startExpiryGrantHub(t)
 	ctx := testnats.Context(t)

@@ -29,10 +29,6 @@ func insertAfter(t *testing.T, handler http.Handler, artifactID, text, markdown 
 	}})
 }
 
-// An insert anchored on a block inside a typed block lands next to that block, inside the typed
-// block. Each row reads the block back where its anchor put it, and for the requirement and the
-// check the coverage reading still finds the requirement, holding the inserted words and served by
-// its one check.
 func TestAnInsertAnchoredInsideATypedBlockLandsInsideIt(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
@@ -92,12 +88,6 @@ func TestAnInsertAnchoredInsideATypedBlockLandsInsideIt(t *testing.T) {
 	}
 }
 
-// An insert anchored inside a typed block whose content rule cannot hold its markdown there is
-// refused 400 INSERT_DOES_NOT_FIT, naming the block, its rule and what breaks it, and the
-// document keeps its text and its versions: a requirement holds paragraphs alone, and an ask
-// holds no paragraph after its options, which an insert anchored on the options list's own block
-// writes (one anchored on an option's text lands in that option's item, beside its text). Nothing
-// settles the spec while the row runs, so its versions are the ones the row read.
 func TestAnInsertATypedBlockCannotHoldIsRefused(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
@@ -140,9 +130,6 @@ func TestAnInsertATypedBlockCannotHoldIsRefused(t *testing.T) {
 	}
 }
 
-// An insert anchored on a block at the document's own level lands beside it there, as it always
-// has: after a paragraph, and after a typed block named by its own id rather than by a block
-// inside it.
 func TestAnInsertAnchoredOnATopLevelBlockLandsBesideIt(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -183,10 +170,6 @@ func moveBeside(t *testing.T, handler http.Handler, artifactID, moved, field, an
 	}})
 }
 
-// A move anchored on a paragraph inside a typed block lands next to that paragraph, inside the
-// typed block, as an insert anchored there does: before it or after it, by its block: anchor or by
-// a quote of it, in a requirement of the spec and in a plan task of a plan document. For the
-// requirement, the coverage reading finds the moved words in it.
 func TestAMoveAnchoredInsideATypedBlockLandsInsideIt(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
@@ -258,11 +241,6 @@ const (
 	strayAfterTask = lastTaskPlan + "\nThe pin is the checkout's.\n"
 )
 
-// A plan task that is the plan's last block holds what an insert or a move anchored on one of its
-// paragraphs puts beside that paragraph, so none of it lands at the end of the document: an insert
-// after a paragraph's block: anchor, its middle one or its last, writes the paragraph inside the
-// task; and a move of the paragraph that stands after the task, beside a quote of a paragraph
-// inside it, takes the paragraph into the task and writes a version.
 func TestAnEditAnchoredInsideAPlanTaskThatEndsThePlanLandsInsideIt(t *testing.T) {
 	t.Parallel()
 	const pin = "The pin is the checkout's."
@@ -310,11 +288,6 @@ func TestAnEditAnchoredInsideAPlanTaskThatEndsThePlanLandsInsideIt(t *testing.T)
 	}
 }
 
-// A move of a block the content rule of the typed block it lands in cannot hold there is refused
-// 400 INSERT_DOES_NOT_FIT, naming the move, its anchor, the block, its rule and what breaks it,
-// and the anchor on the block itself that lands the moved block beside it; the document keeps its
-// text and its versions. Nothing settles the spec while the row runs, so its versions are the ones
-// the row read.
 func TestAMovedBlockATypedBlockCannotHoldIsRefused(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
@@ -353,9 +326,6 @@ func TestAMovedBlockATypedBlockCannotHoldIsRefused(t *testing.T) {
 	}
 }
 
-// A move of a list item, by the paragraph GET …/blocks lists it as, lands among the items of the
-// innermost list holding its anchor, beside the item the anchor stands in: after a nested item's
-// text, the moved item is the nested list's.
 func TestAMovedListItemJoinsItsAnchorsList(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -368,8 +338,6 @@ func TestAMovedListItemJoinsItsAnchorsList(t *testing.T) {
 	}
 }
 
-// A move anchored on a block at the document's own level lands beside it there: after a paragraph,
-// and after a typed block named by its own id rather than by a block inside it.
 func TestAMoveAnchoredOnATopLevelBlockLandsBesideIt(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)

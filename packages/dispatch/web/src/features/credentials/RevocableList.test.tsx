@@ -232,7 +232,7 @@ for (const section of sections) {
     try {
       render(
         <QueryClientProvider client={queryClient}>
-          {/* The shell draws Settings inside main. */}
+          {}
           <main>
             <button type="button">Settings sections</button>
             {section.section()}

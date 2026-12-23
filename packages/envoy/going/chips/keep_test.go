@@ -37,14 +37,6 @@ var keptItems = held{
 	},
 }
 
-// TestALinksWordsThatSayMoreThanItsChipStandBesideIt: the bar draws the first link to an issue as
-// the issue's chip in place of the link's words. KeepLinkWords writes such words as text, and then
-// the link, in parentheses, with the
-// item's short form as its words and its address and title as written. A link whose words are the
-// item's key, its title, the two together, its reference or a run of the head of its text says
-// nothing the chip hides, and stays as written; so do a time, a web address, a picture, an
-// autolink and a link in code. Each answer also holds a link that says more, so no case passes
-// with no rewrite, and KeepLinkWords of what it wrote is what it wrote.
 func TestALinksWordsThatSayMoreThanItsChipStandBesideIt(t *testing.T) {
 	for _, c := range []struct{ name, answer, want string }{
 		{
@@ -107,10 +99,6 @@ func TestALinksWordsThatSayMoreThanItsChipStandBesideIt(t *testing.T) {
 	}
 }
 
-// TestAPostsTitleLeavesOutTheHTMLCommentItsPageDoesNotDraw: a comment's and a message's body read
-// for display in DisplayBody (texttrees.ModeOfKind), which draws an HTML comment as nothing, so the
-// title the bar gives a link to a short comment that ends in a session's footer is the comment's
-// words alone, as its page shows it, and a link whose words are those words stays as written.
 func TestAPostsTitleLeavesOutTheHTMLCommentItsPageDoesNotDraw(t *testing.T) {
 	const href = "dispatch://OPS-4/comment/3d2b8c1e-7a4f-4e6d-9b05-6c1f2e8a9d47"
 	items := held{texts: map[[3]string]string{

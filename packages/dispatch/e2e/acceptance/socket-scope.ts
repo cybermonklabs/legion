@@ -16,13 +16,11 @@ import { createEncoder, toUint8Array, writeVarString, writeVarUint } from "lib0/
 import type { BlockSchema } from "../../web/src/api/types";
 import { schemaCreatable } from "../../web/src/features/doc/schema-creatable";
 
-// Bun's WebSocket client accepts request headers; the repository's DOM WebSocket type does not.
 const BunWebSocket = WebSocket as unknown as new (
   url: string,
   options: { readonly headers: Record<string, string> }
 ) => WebSocket;
 
-/** Hocuspocus's message type for authentication, and its token and answer subtypes. */
 const authMessage = 2;
 const tokenSubtype = 0;
 const permissionDeniedSubtype = 1;
@@ -58,7 +56,6 @@ writeVarUint(token, authMessage);
 writeVarUint(token, tokenSubtype);
 writeVarString(token, schemaVersion);
 
-// Settles once: with the scope, or with why the socket gave none.
 const answer = Promise.withResolvers<string>();
 const socket = new BunWebSocket(url, { headers: { Cookie: cookie, Origin: origin } });
 socket.binaryType = "arraybuffer";

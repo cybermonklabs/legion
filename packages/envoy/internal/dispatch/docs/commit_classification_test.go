@@ -1989,14 +1989,6 @@ func heldObserverRow(t *testing.T) classifiedRow {
 		}}
 }
 
-// TestEveryCommitIntoALiveRoomIsClassifiedOnce holds the class each commit into a live room gets
-// against an independent replay of the room's own commits, by room instance and commit position,
-// for each path into a live room with its real trigger and origin. Each row checks, in both trees,
-// that every logged commit has exactly one delivery at its position and no delivery has no logged
-// commit, with the replay's markdown change, verdict and ask ids there; and, at the head only, the
-// commit note each commit carries (CommitNotesForTest, afterCommitNote), which the base lacks. A
-// base run fails each row's "head only" subtests, each naming what it did not find, and passes its
-// "both trees" subtest.
 // If this test fails because it is brittle, delete it.
 func TestEveryCommitIntoALiveRoomIsClassifiedOnce(t *testing.T) {
 	t.Parallel()
@@ -2090,16 +2082,6 @@ func checkStoredOnce(t *testing.T, room *classifiedRoom, head int64, from int) [
 	return stored
 }
 
-// TestAReadPointDeliversEveryCommitBeforeIt holds that a read point delivers every commit before it
-// itself, whatever the commits' own observers have done. With every update observer of the
-// room held at beforeObserveUpdate, commits A and B land, and the class recorder holds neither. A
-// version's capture (SnapshotVersion: captureLiveTextAndAuthors, readPoint, flushThrough) then runs, and the
-// recorder holds A and B, once each and as the replay classifies them, while the observers are
-// still held: the read point's own drain delivered them. The version's stored rows hold A and B
-// once each, in commit order, each a content change credited to the one browser connected while
-// it was made and classified, whom the version lists; and the version's head is after both. Once
-// the observers are released the recorder still holds one delivery for each, and the store each
-// once. Both trees.
 func TestAReadPointDeliversEveryCommitBeforeIt(t *testing.T) {
 	t.Parallel()
 	bob := model.Actor{Kind: "user", ID: "bob"}
@@ -2156,13 +2138,6 @@ func TestAReadPointDeliversEveryCommitBeforeIt(t *testing.T) {
 	})
 }
 
-// TestARoomQueryDeliversACommitItsObserverHasNotReached holds that the room query's read of the
-// room's unstored updates delivers what it lists itself: with every update observer of the room
-// held at beforeObserveUpdate, commit A lands, and the class recorder does not hold it; the room
-// query's unstoredSnapshot answers A among the room's unstored updates, and the recorder holds A's
-// delivery, as the replay classifies it, while its observer is still held, so the query's drain
-// (observeRoomDoc) delivered it; and once the observer is released the recorder holds exactly one
-// delivery at A's position. Both trees.
 func TestARoomQueryDeliversACommitItsObserverHasNotReached(t *testing.T) {
 	t.Parallel()
 	room := newClassifiedRoom(t, identifiedFixture(t, classifiedProse))
@@ -2249,15 +2224,6 @@ func awaitParkedInDocumentWrite(t *testing.T, id uint64, done <-chan error) erro
 	return nil
 }
 
-// TestAForkPairsItsStateWithItsCommitPosition holds that a write's fork is the room at the commit
-// position its read answers (forkPoint). A writer that commits to the room from inside the fork's
-// live-document read - started from the head's afterForkPointPosition hook, after the read took
-// the position and before it copies, and parked in the document's write lock before the hook
-// returns - commits after the copy: the fork's state vector and encoded state equal the replay,
-// onto the room's loaded state, of the updates the class recorder delivered through the point
-// forkPoint answered, and the writer's commit lands at the next position. That row needs the hook,
-// so at the base it fails naming OnForkPointPositionForTest. A requested point the room has moved
-// past answers errForkReleased, in both trees.
 // If this test fails because it is brittle, delete it.
 func TestAForkPairsItsStateWithItsCommitPosition(t *testing.T) {
 	t.Parallel()
@@ -2371,17 +2337,6 @@ func roomGenerationOf(state *roomState) uint64 {
 	return state.roomGeneration
 }
 
-// TestATreeReadLeavesTheSettlementOfACommitPastItsPoint holds that a settlement's tree read
-// (readSettlementTree, treePoint) leaves a commit its tree does not hold the settlement that
-// commit's own observer would have armed. With every update observer held at beforeObserveUpdate,
-// commit A lands, and the tree read reads the room at A; inside the head's beforeReadPointDrain
-// hook, after the read and before its drain, a browser's commit B lands, its observer held too.
-// The read point's drain then delivers A and B, as the replay classifies them; the tree holds A
-// and not B; and a settlement is armed for B (scheduleSettle, as B's own observer would have armed
-// it), the settle delay ahead on the service's clock, so B is settled once the test releases its
-// observer and moves the clock past that delay. The tree read arms none for A, whose change its
-// tree holds (followUp false, as a settlement's first read passes). Head only: at the base it fails
-// naming OnReadPointDrainForTest.
 func TestATreeReadLeavesTheSettlementOfACommitPastItsPoint(t *testing.T) {
 	t.Parallel()
 	const settle = time.Hour
@@ -2720,23 +2675,6 @@ func releasedParkRows() []releasedParkRow {
 	}
 }
 
-// TestAPublishThatReleasesAParkedEditIsClassifiedByItsState holds that a published write's commit is
-// classified by the state it left where its apply released a browser's parked edit, and so is the
-// commit that releases it where the room guarded it. In each row a browser's edit is parked in the
-// room before the write reads its fork, waiting on an item only the write's published update carries
-// (parkOnTheWritesItems): a margin write's publish that releases a parked edit of a paragraph; an
-// agent edit's publish that releases a parked edit of an ask block; and a write of two operations
-// whose first publish releases the parked edit of an ask block and whose second publish changes
-// another block, where the second commit's ask ids still hold the released ask. Each row runs twice.
-// Where an apply the page update check does not judge parks the edit, in ygo's ordinary queue, the
-// write's publish releases it in its own commit. Where the browser sends it through its socket, the
-// check guards its structs, and its deletions park in the ordinary queue: the publish's commit
-// integrates the write and those deletions, and ygo's landing of the guarded structs, judged, is the
-// commit after it. Each delivery is compared with the replay at its position, and logged beside it.
-// At the head every row matches the replay. At the base the margin row is expected to report the
-// commit unchanged (changedBy's marginOnly return) and the agent rows the write's own rendering,
-// where the replica still stands at the fork's mark (the park came before the fork read): it fails
-// there, and its log is the base's result, which decides nothing.
 func TestAPublishThatReleasesAParkedEditIsClassifiedByItsState(t *testing.T) {
 	t.Parallel()
 	for _, row := range releasedParkRows() {
@@ -3029,38 +2967,6 @@ func warmWriteRows() []warmWriteRow {
 	}
 }
 
-// TestAWarmWritesPublishTakesItsRenderingOnlyOnItsForksState holds that a warm write's publish
-// takes the write's own rendering exactly where the room's state is the fork's, so the version a
-// warm agent edit makes renders once where its splice declines, and renders from the room's state
-// everywhere else. Each row counts the renders (countRenders) across the write and four resident
-// reads after it (Blocks, TextWithBlocks, TextWithTokenAndBlocks, BlockPath), as
-// TestAResidentRoomRendersOncePerVersion does, holds the two reads that answer markdown as the
-// replay's, and compares each delivered class with the replay at its position (checkDeliveries).
-// The room's appends land before the count starts and again between the write and the reads
-// (classifiedRoom.landAppends), so the shadow's measure of a foreign commit falls inside the count
-// and no read meets an append's cursor window: without that wait the keystroke row rendered 3, 5
-// or 6 times in CI, as the keystroke's append landed after the reads (it read its batch before
-// the publish queued its suppression slot, and lingered), before them, or with a read inside its
-// cursor window.
-// The rows where the publish takes its rendering make at most one render for each operation of the
-// write: an agent edit of a one-paragraph document; one of the 100 KiB prose fixture's footnote
-// definition, which a splice guard declines; a write of two operations; and an agent edit in a room
-// that guarded a peer's update and landed it before the write's fork read, and in one that holds
-// a peer's struct guarded on another client's clock, which the publish leaves guarded, so the two
-// state vectors are equal. A margin write takes no rendering, and the note renders nothing for its
-// publish, so it and the reads render at most once. The rows where the publish does not take its
-// rendering make the note's whole render on top of the write's, and the two renders of the write's
-// shadow that measures the foreign commit (warmWriteRow.renders): a browser keystroke between the
-// write's fork read and its publish, and a write of two operations whose first publish is followed
-// by ygo's format cleanup commit. These pass in both trees. Three rows are head only: a publish that
-// releases a struct an apply the page update check does not judge parked on the write's own item,
-// so the room's state vector is ahead of the fork's, and a room that holds a parked deletion of the
-// write's own items at the fork read (noPendingDeletes), where the base takes the write's rendering;
-// and a publish in a room that guarded a browser's struct on the write's own item, which leaves the
-// room's state the fork's and so takes the write's rendering, after which ygo lands the struct in a
-// commit the note renders (installPageUpdateCheck). Each row's noteReused (NoteReusedForTest)
-// rises by one for each publish that takes a rendering and by none for any other: head only.
-//
 // If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // countRenders records every document render the process makes, in the package variable documentRenders.

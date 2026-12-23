@@ -59,7 +59,6 @@ func RequireStoredWithoutLoneCR(t testing.TB, stored, want string) {
 	}
 }
 
-// withoutBlockIDs takes every block id off node and the nodes under it.
 func withoutBlockIDs(node *pmdoc.Node) {
 	node.Attrs.BlockID = pmdoc.Attr[string]{}
 	for _, child := range node.Children {
