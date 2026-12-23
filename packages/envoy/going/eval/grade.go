@@ -981,8 +981,8 @@ func (r *documentReading) blockSpans(block StoredBlock) ([]textSpan, error) {
 // none where text is not the render of its own parse: the places the index read its blocks'
 // text at are those of the render (refs.IndexBlocks). text is a stored version's, so the version
 // is first admitted by the schema version it declares (pmdoc.AdmitDeclared), as every parse of a
-// stored version is: a version that declares one this build does not read is refused, unparsed,
-// with an error that names it.
+// stored version is: a version that declares one this build does not read is refused, with an
+// error that names the element this build cannot read, where its text holds one, and both versions.
 func blockPlaces(text string, schemaVersion int) ([]pmdoc.BlockOffset, error) {
 	if err := pmdoc.AdmitDeclared(schemaVersion, text); err != nil {
 		return nil, fmt.Errorf("eval: read the blocks of the document's newest version: %w", err)

@@ -315,7 +315,7 @@ func calledFootnotes[K comparable](ctx context.Context, s *server, keys []K, tex
 		// its parse and the parses footnoteParses keeps, as footnoteParseOf refuses a markdown the
 		// parser refuses: logged, and its texts keep the tree of their stored text alone.
 		if err := stored.Admit(); err != nil {
-			slog.Warn("dispatch: parse a document's footnote definitions for its blocks' trees", "artifact", artifactID, "error", err)
+			slog.Warn("dispatch: parse a document's footnote definitions for its blocks' trees", "artifact", artifactID, "error", docs.LoggedError(err))
 			continue
 		}
 		markdown := stored.Text

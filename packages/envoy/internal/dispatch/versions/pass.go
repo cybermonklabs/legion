@@ -330,7 +330,8 @@ type passRow struct {
 // number, form (0 whole, 1 delta, 2 file), delta_base, the byte length of its text, and whether
 // its text equals the text of the version after it. The equality compares the byte lengths first,
 // which read no body, and then the two markdowns where both rows are whole, a whole row's SHA-256
-// with a delta row's text_sha256, or two delta rows' text_sha256.
+// with a delta row's text_sha256, or two delta rows' text_sha256. A file row, whose text_form is
+// null or missing, is no document row, so it equals neither neighbour.
 const planRowsStatement = `
 	select v.id::text, v.number,
 	       case when v.markdown is not null then 0 when f.text_form = 2 then 1 else 2 end,
@@ -338,8 +339,8 @@ const planRowsStatement = `
 	       coalesce(octet_length(v.markdown), f.text_length, 0),
 	       case
 	         when lead(v.number) over w is distinct from v.number + 1 then false
-	         when not (v.markdown is not null or f.text_form = 2) then false
-	         when not lead(v.markdown is not null or f.text_form = 2) over w then false
+	         when not (v.markdown is not null or f.text_form is not distinct from 2) then false
+	         when not lead(v.markdown is not null or f.text_form is not distinct from 2) over w then false
 	         when coalesce(octet_length(v.markdown), f.text_length)
 	                is distinct from lead(coalesce(octet_length(v.markdown), f.text_length)) over w then false
 	         when v.markdown is not null and lead(v.markdown is not null) over w
@@ -375,7 +376,6 @@ func readPlanRows(ctx context.Context, q Querier, artifactID string) ([]passRow,
 	return read, nil
 }
 
-// planRowsOf is the planRows of rows.
 func planRowsOf(rows []passRow) []planRow {
 	out := make([]planRow, len(rows))
 	for i, row := range rows {
@@ -410,11 +410,14 @@ func passDocument(ctx context.Context, db DB, mark ownedMark, budget *passBudget
 	}
 	changes := plan(planRowsOf(rows))
 	if len(changes) == 0 {
-		if _, err := db.Exec(ctx, `delete from artifact_version_pass_owed where artifact_id = $1::uuid and owed_at = $2`,
-			mark.artifactID, mark.owedAt); err != nil {
-			return documentOutcome{}, fmt.Errorf("delete the version pass's mark of document %s: %w", mark.artifactID, err)
+		// Even with nothing to change, the mark ends only under the room lock and while the newest
+		// version is still the one read: a version that a build whose insert stamps no mark writes
+		// under the room can commit after this read.
+		newest := 0
+		if len(rows) > 0 {
+			newest = rows[len(rows)-1].number
 		}
-		return documentOutcome{done: true}, nil
+		return writeDocument(ctx, db, mark, newest, nil, nil, readBack{}, true)
 	}
 	byNumber := make(map[int]passRow, len(rows))
 	for _, row := range rows {
@@ -553,8 +556,9 @@ func readBackAfter(rows []passRow, taken []change) readBack {
 
 // writeDocument writes taken, whose demotions are demotions, to mark's document in one
 // transaction under its room lock, skipping the document where another transaction holds the lock
-// or its newest version is no longer newest. It checks what it wrote (checkDocument), and deletes
-// the mark where done.
+// or its newest version (0 for none) is no longer newest. It checks what it wrote (checkDocument),
+// and deletes the mark where done; taken can be empty, so that a mark with no change also ends
+// under the lock.
 func writeDocument(ctx context.Context, db DB, mark ownedMark, newest int, taken []change, demotions map[int]demotion, check readBack, done bool) (documentOutcome, error) {
 	tx, err := db.Begin(ctx)
 	if err != nil {
@@ -562,17 +566,17 @@ func writeDocument(ctx context.Context, db DB, mark ownedMark, newest int, taken
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	var locked bool
-	var highest *int
+	var highest int
 	if err := tx.QueryRow(ctx, `select pg_try_advisory_xact_lock(hashtext($1))`, mark.artifactID).Scan(&locked); err != nil {
 		return documentOutcome{}, fmt.Errorf("lock the room of document %s: %w", mark.artifactID, err)
 	}
 	if !locked {
 		return documentOutcome{skipped: true}, nil
 	}
-	if err := tx.QueryRow(ctx, `select max(number) from artifact_versions where artifact_id = $1::uuid`, mark.artifactID).Scan(&highest); err != nil {
+	if err := tx.QueryRow(ctx, `select coalesce(max(number), 0) from artifact_versions where artifact_id = $1::uuid`, mark.artifactID).Scan(&highest); err != nil {
 		return documentOutcome{}, fmt.Errorf("read the newest version of document %s: %w", mark.artifactID, err)
 	}
-	if highest == nil || *highest != newest {
+	if highest != newest {
 		return documentOutcome{skipped: true}, nil
 	}
 

@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"slices"
 	"strings"
 	"testing"
@@ -14,10 +15,13 @@ import (
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // A document holding an element this build does not know was written by a newer build while two
@@ -183,11 +187,15 @@ func requireNewerContentWarnings(t *testing.T, logs *logtest.Recorder, least int
 	}
 }
 
-// A stored unknown enum value is quoted to the caller but named by its attribute in logs.
+// A stored unknown enum value is quoted to the caller but named by its attribute in logs. A version
+// that declares a newer schema version and holds such a value is refused by its declaration, and
+// the parse that then names the element quotes the value: a read of that version's footnote
+// definitions for a requirement's tree logs the refusal by its class alone.
 //
 //nolint:paralleltest // it replaces the default logger with logtest.SetDefault.
 func TestAnEnumValueThisBuildDoesNotListIsLoggedByItsAttributeAlone(t *testing.T) {
 	const address = "person-7@example.com"
+	const footnoteWarning = "dispatch: parse a document's footnote definitions for its blocks' trees"
 	logs := &logtest.Recorder{}
 	logtest.SetDefault(t, logs)
 	handler, database, deps := newTestServer(t, testServerOptions{})
@@ -213,7 +221,26 @@ func TestAnEnumValueThisBuildDoesNotListIsLoggedByItsAttributeAlone(t *testing.T
 	if response.Code != http.StatusConflict || answer.Code != "DOC_NEWER_CONTENT" || !strings.Contains(answer.Error, address) {
 		t.Fatalf("/text: status=%d body=%s, want 409 DOC_NEWER_CONTENT quoting the callout's kind", response.Code, response.Body.String())
 	}
-	warned := 0
+
+	footnotes, declaredStore, declaredDeps := newTestServer(t, testServerOptions{settle: time.Hour, browserPeers: true})
+	createReferenceAPIProject(t, footnotes, "ENL")
+	declared := declaredIssue(t, footnotes, "ENL", ":::requirement{#r1}\n"+callsDefinedFootnote+"\n:::\n\n"+footnoteDefinedOutside)
+	requirement := refs.BlockRef("dispatch://"+declared.Key+"/spec", "r1")
+	if proposed := writeStateAs(t, footnotes, declared.Key, requirement, graphstore.StateProposed, "alice"); proposed.Code != http.StatusOK {
+		t.Fatalf("propose %s: status=%d body=%s", requirement, proposed.Code, proposed.Body.String())
+	}
+	peer := connectBrowserPeer(t, declaredDeps.Docs.(*docs.Service), declared.PrimaryArtifactID)
+	testcleanup.Add(t, peer.close)
+	if _, err := declaredStore.Pool.Exec(context.Background(), `
+		update artifact_versions set markdown = markdown || $2 where artifact_id = $1::uuid and number = 1`,
+		declared.PrimaryArtifactID, "\n:::callout{kind=\""+address+"\"}\nRegistered.\n:::\n"); err != nil {
+		t.Fatalf("store the callout in version 1 of %s's spec: %v", declared.Key, err)
+	}
+	storeDeclaredVersion(t, declaredStore, declared.PrimaryArtifactID, 1,
+		declaredVariant{name: "a callout kind declaring a newer schema version", declares: pmdoc.SchemaVersion() + 1, newer: true})
+	treeAt(t, footnotes, "/api/v1/references?"+url.Values{"to": {requirement}}.Encode(), "node.text_tree")
+
+	warned, footnoteRefusals := 0, 0
 	for _, record := range logs.Records() {
 		if strings.Contains(record.Message, address) {
 			t.Errorf("a log message holds the callout's kind: %q", record.Message)
@@ -231,9 +258,15 @@ func TestAnEnumValueThisBuildDoesNotListIsLoggedByItsAttributeAlone(t *testing.T
 			}
 			return true
 		})
+		if record.Message == footnoteWarning {
+			footnoteRefusals++
+		}
 	}
 	if warned == 0 {
 		t.Errorf("the log has no line %q naming the elements", newerContentWarning)
+	}
+	if footnoteRefusals == 0 {
+		t.Errorf("the log has no line %q: the read of the declared version's footnote definitions did not refuse it", footnoteWarning)
 	}
 }
 

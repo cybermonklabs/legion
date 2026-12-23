@@ -27,7 +27,6 @@ type planRow struct {
 	equalsNext bool
 }
 
-// changeKind is what a change writes.
 type changeKind uint8
 
 const (

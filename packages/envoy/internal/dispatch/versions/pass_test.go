@@ -260,7 +260,9 @@ func deref(p *string) string {
 // TestThePassTurnsEachOlderVersionIntoADeltaAndKeepsEveryRead: once the pass has run to its end,
 // every version of each document stores the form the rule gives it, and reads back as before
 // through Text, Texts and TextOf, with the same size, approval hash, search vector, schema
-// version, summary, accepted_from and renamed_by_delete, and no version is deleted.
+// version, summary, accepted_from and renamed_by_delete, and no version is deleted. Left counts
+// what is left before the pass and nothing after it, also with two consecutive file versions in
+// one document, whose rows read no text_form.
 func TestThePassTurnsEachOlderVersionIntoADeltaAndKeepsEveryRead(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -274,6 +276,8 @@ func TestThePassTurnsEachOlderVersionIntoADeltaAndKeepsEveryRead(t *testing.T) {
 	withFile[9] = fileVersion
 	empty := distinctTexts("empty", 6)
 	empty[1], empty[2], empty[4] = "", "", ""
+	twoFiles := distinctTexts("two files", 20)
+	twoFiles[8], twoFiles[9] = fileVersion, fileVersion
 	multibyte := make([]string, 18)
 	for i := range multibyte {
 		multibyte[i] = fmt.Sprintf("日本語のテキスト %d 🚀\nCafé résumé — «%d»\ne\u0301 combining %d\n", i, i*3, i%4)
@@ -289,6 +293,7 @@ func TestThePassTurnsEachOlderVersionIntoADeltaAndKeepsEveryRead(t *testing.T) {
 		{name: "33 distinct versions", slug: "distinct", texts: distinctTexts("distinct", 33), wholes: []int{16, 32, 33}},
 		{name: "33 versions whose 16 to 21 hold one text", slug: "equal-run", texts: equalRun, wholes: []int{15, 33}},
 		{name: "a former file version at 10", slug: "former-file", texts: withFile},
+		{name: "former file versions at 9 and 10", slug: "two-files", texts: twoFiles},
 		{name: "empty texts", slug: "empty", texts: empty},
 		{name: "multibyte texts", slug: "multibyte", texts: multibyte},
 		{name: "renamed and accepted versions", slug: "metadata", texts: distinctTexts("metadata", 20)},
@@ -318,7 +323,13 @@ func TestThePassTurnsEachOlderVersionIntoADeltaAndKeepsEveryRead(t *testing.T) {
 	for _, d := range documents {
 		before[d.id] = readFacts(t, db.Pool, d.id)
 	}
+	if left, err := versions.Left(ctx, db.Pool); err != nil || left == 0 {
+		t.Fatalf("versions.Left before the pass = %d, %v; want rows left", left, err)
+	}
 	passToTheEnd(t, db, versions.DefaultPassLimits)
+	if left, err := versions.Left(ctx, db.Pool); err != nil || left != 0 {
+		t.Fatalf("versions.Left after the pass = %d, %v; want none", left, err)
+	}
 
 	for _, d := range documents {
 		t.Run(d.name, func(t *testing.T) {
@@ -801,7 +812,9 @@ func TestThePassWritesNoDeltaWhileALiveProcessLacksTheVersionForms(t *testing.T)
 
 // TestThePassLeavesADocumentWhoseRoomIsHeld: a document whose room lock another transaction holds
 // keeps its rows and an unclaimed mark, the other document is repacked, and the next call after
-// the lock's release repacks the first.
+// the lock's release repacks the first. A held document the pass has nothing to change in keeps
+// its mark too, since a version written under its room can commit after the pass read its rows,
+// and the call after the release ends that mark.
 func TestThePassLeavesADocumentWhoseRoomIsHeld(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -811,17 +824,21 @@ func TestThePassLeavesADocumentWhoseRoomIsHeld(t *testing.T) {
 	texts := distinctTexts("room", 5)
 	writeVersions(t, db, held, texts)
 	writeVersions(t, db, free, texts)
+	single := seedDocument(t, db, "ROM", "ROM-1", 1, "single")
+	writeVersions(t, db, single, distinctTexts("single", 1))
 	tx, err := db.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin: %v", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	if err := docs.LockDocumentRoom(ctx, tx, held); err != nil {
-		t.Fatalf("hold the room: %v", err)
+	for _, document := range []string{held, single} {
+		if err := docs.LockDocumentRoom(ctx, tx, document); err != nil {
+			t.Fatalf("hold the room: %v", err)
+		}
 	}
 	report := passOnce(t, db, versions.DefaultPassLimits)
-	if report.Skipped != 1 {
-		t.Errorf("the call skipped %d documents, want 1", report.Skipped)
+	if report.Skipped != 2 {
+		t.Errorf("the call skipped %d documents, want 2", report.Skipped)
 	}
 	for number, form := range storedForms(t, db.Pool, held) {
 		if form.form != "whole" {
@@ -831,6 +848,9 @@ func TestThePassLeavesADocumentWhoseRoomIsHeld(t *testing.T) {
 	if owed, claimed := markOf(t, db, held); !owed || claimed {
 		t.Errorf("the held document's mark is owed %t, claimed %t; want owed and unclaimed", owed, claimed)
 	}
+	if owed, claimed := markOf(t, db, single); !owed || claimed {
+		t.Errorf("the held one-version document's mark is owed %t, claimed %t; want owed and unclaimed", owed, claimed)
+	}
 	requireTheRule(t, db.Pool, free, texts)
 	if err := tx.Rollback(ctx); err != nil {
 		t.Fatalf("release the room: %v", err)
@@ -838,6 +858,9 @@ func TestThePassLeavesADocumentWhoseRoomIsHeld(t *testing.T) {
 	passToTheEnd(t, db, versions.DefaultPassLimits)
 	requireTheRule(t, db.Pool, held, texts)
 	requireTexts(t, db.Pool, held, texts)
+	if owed, _ := markOf(t, db, single); owed {
+		t.Errorf("the one-version document is still owed once its room is free")
+	}
 }
 
 // orphanForms counts the form rows whose version row is gone.

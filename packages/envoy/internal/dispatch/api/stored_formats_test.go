@@ -14,6 +14,7 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -258,7 +259,8 @@ func writeStoredFormat(t *testing.T, rows [3]storedFormatRow) *storedFormatDocum
 }
 
 // runVersionPass runs the version pass over d's database to its end through the test hook route
-// (POST /api/v1/artifacts/_test/version-pass), and fails t unless it answers 200. Under
+// (POST /api/v1/artifacts/_test/version-pass), and fails t unless it answers 200 and every version
+// below the newest is then a delta row, so each read after it reads a delta. Under
 // -update-stored-formats it runs nothing: that run records the answers of a base commit, which has
 // neither the pass nor its hook.
 func (d *storedFormatDocument) runVersionPass(t *testing.T) {
@@ -270,9 +272,21 @@ func (d *storedFormatDocument) runVersionPass(t *testing.T) {
 	if response := dispatchRequest(t, d.handler, http.MethodPost, hook, nil, "alice"); response.Code != http.StatusOK {
 		t.Fatalf("POST %s answered %d %s, want 200: the version pass run to its end", hook, response.Code, response.Body.String())
 	}
+	var whole []int
+	if err := d.database.Pool.QueryRow(context.Background(), `
+		select coalesce(array_agg(v.number order by v.number), '{}')
+		  from artifact_versions v
+		  left join public.artifact_version_forms f on f.version_id = v.id
+		 where v.artifact_id = $1::uuid
+		   and v.number < (select max(number) from artifact_versions where artifact_id = $1::uuid)
+		   and not (v.markdown is null and f.text_form is not distinct from 2)`, d.id).Scan(&whole); err != nil {
+		t.Fatalf("read the stored forms once the version pass ran: %v", err)
+	}
+	if len(whole) > 0 {
+		t.Errorf("versions %v are not delta rows once the version pass ran", whole)
+	}
 }
 
-// storedFormatNumber is a nullable integer column as a failure says it: its number, or "null".
 func storedFormatNumber(value *int) string {
 	if value == nil {
 		return "null"

@@ -27,7 +27,6 @@ type Change struct {
 	Number, Base int
 }
 
-// Plan is plan over rows.
 func Plan(rows []PlanRow) []Change {
 	in := make([]planRow, len(rows))
 	for i, row := range rows {

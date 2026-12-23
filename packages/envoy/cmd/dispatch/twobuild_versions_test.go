@@ -1479,7 +1479,6 @@ func versionPassOff() map[string]string {
 	return map[string]string{"DISPATCH_VERSION_PASS": "off"}
 }
 
-// versionPassBound is the longest waitForVersionPass waits.
 const versionPassBound = 120 * time.Second
 
 // waitForVersionPass waits, asking each 200 ms within versionPassBound, until the version pass has
@@ -1547,16 +1546,15 @@ type ruleForm struct {
 	base          int
 }
 
-// ruleFormsOf is the form the storage rule gives each document version of rows, the versions of
-// one document in number order. It is this file's own copy of the rule (the plan's model, and
-// versions' plan), so the file compiles on a tree without it. A run is a longest range of
-// consecutive document versions with equal text: each member, every version of it but its top,
-// the highest, names the top. A top is whole where it is the newest version or the version after
-// it is no document version; otherwise it is a delta on the version after it while a read from
-// its block's first run walks at most 15 steps, a member's step to its top and a top's step to
-// the version after it one step each, where entering the next run costs two once it has members,
-// or while it is the newest version alone, which may yet grow; else it stays whole and starts the
-// next block.
+// ruleFormsOf is the form the storage rule gives each document version of rows, the versions of one
+// document in number order. It is this file's own copy of the rule (versions' plan), so the file
+// compiles on a tree without it. A run is a longest range of consecutive document versions with
+// equal text: each member, every version of it but its top, the highest, names the top. A top is
+// whole where it is the newest version or the version after it is no document version; otherwise it
+// is a delta on the version after it while a read from its block's first run walks at most 15
+// steps, a member's step to its top and a top's step to the version after it one step each, where
+// entering the next run costs two once it has members, or while it is the newest version alone,
+// which may yet grow; else it stays whole and starts the next block.
 func ruleFormsOf(rows []storedVersionForm) map[int]ruleForm {
 	type run struct{ first, top int }
 	var runs []run

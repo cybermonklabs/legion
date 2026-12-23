@@ -170,7 +170,6 @@ func sourceRows[T any](ctx context.Context, source *repackSource, scan pgx.RowTo
 	return out, err
 }
 
-// rowValues is a row as the values it holds, for a COPY into scratch.
 func rowValues(row pgx.CollectableRow) ([]any, error) {
 	return row.Values()
 }
@@ -534,7 +533,6 @@ func manifestTexts(ctx context.Context, q Querier, document string, numbers []in
 	return out, nil
 }
 
-// orNull is what p points to, or "null".
 func orNull[T any](p *T) string {
 	if p == nil {
 		return "null"
@@ -542,7 +540,6 @@ func orNull[T any](p *T) string {
 	return fmt.Sprint(*p)
 }
 
-// sortedKeys is m's keys in artifact and then number order.
 func (m manifest) sortedKeys() []versionKey {
 	keys := make([]versionKey, 0, len(m))
 	for key := range m {
