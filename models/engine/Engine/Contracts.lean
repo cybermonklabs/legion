@@ -1073,8 +1073,10 @@ def WakeAnswerDrainExit {rules : Rules} (r : Runner rules) (k epoch : Nat) (key 
                   res ∈ (fleet (r.state t)).occupied) ∧
                 ((CutoverRunAt (r.state j) key (epoch + 2) res ∧ DutyOpen (r.state j) key (.work owed) ∧
                   ((r.state j).native.drain.ledger (timed (r.state j)) key.issue).epoch = epoch + 2 ∧
-                  (ArchitectOwed (r.state j) key ∨ ∃ attempt,
-                    (world (r.state j)).currentArchitect key attempt ∧ ActiveDeliveryReader (r.state j) key attempt)) ∨
+                  (ArchitectOwed (r.state j) key ∨
+                    (∃ attempt, (world (r.state j)).currentArchitect key attempt ∧ ActiveDeliveryReader (r.state j) key attempt) ∨
+                    ∃ wait, RegisteredWait (r.state j) key wait ∧
+                      (world (r.state j)).dispatch.personAnswers wait = none)) ∨
                   CutoverTerminalExit r j key (epoch + 2) res)))))
 
 /-- Explicit cancellation settles its exact ticket without losing the answer
@@ -1269,47 +1271,6 @@ def ArchitectCutoverExit {rules : Rules} (r : Runner rules) (n fence : Nat) (key
           (((fleet (r.state j)).engine.retries key).getD {}).nextAt =
             (((fleet (r.state n)).engine.retries key).getD {}).nextAt
       else LegacyDeciderOwns r (m + 1) key)
-
-def ExecutableDuty {rules : Rules} (r : Runner rules) (b : Boundary) (n : Nat)
-    (key : EscalationKey) : Prop :=
-  let s := r.state n
-  PendingGrant r n key ∨
-  (ArchitectOwed s key ∧ ∃ m ≥ n, IssueReplaced r m key ∨ LiveRelease r m key ∨
-    (JointLaunchAvailability r b (.architect key) →
-      ∃ id ticket, SubmittedStart r b m id ticket ∧ ticket.key = key) ∨
-    (∃ ask, CurrentWait (r.state m) key ask ∧ (world (r.state m)).dispatch.personAnswers ask = none) ∨
-    ArchitectCutoverExit r n m key) ∨
-  (∃ id ticket, (timed s).starts id = some ticket ∧ ticket.key = key ∧ (timed s).results id = none ∧
-    (world s).daemon.attempts id = some ⟨key, ticket.role, .pending⟩ ∧
-    (SettlementDue r b n id ticket → ∃ m ≥ n, StartSettled r b m id ticket)) ∨
-  (∃ ask, RegisteredWait s key ask ∧ (world s).dispatch.personAnswers ask = some () ∧
-    (WakeResponsibilityEnds r n key ask ∨
-      (JointWakeAvailability r n key ask → ∃ m ≥ n, ExactNativeWake r n m key ask))) ∨
-  (∃ id req, (fleet s).finalRequests id = some req ∧ req.key = key ∧ (fleet s).finalReplies id = none ∧
-    ∃ m ≥ n, Seen r m (.base (.terminal (.answer id))) ∧
-      (fleet (r.state m)).finalRequests id = some req ∧ (fleet (r.state m)).finalReplies id = none ∧
-      (fleet (r.state (m + 1))).finalReplies id ≠ none) ∨
-  (∃ id req, (fleet s).workRequests id = some req ∧ (fleet s).workReplies id = none ∧
-    (match req with
-      | .deliver report => ∃ a, (world s).agents.reports report = some a ∧ a.key = key
-      | .commit _ decision => decision.key = key) ∧
-    ∃ m ≥ n, ∃ reply, Seen r m (.base (.work (.answer id))) ∧
-      (fleet (r.state m)).workRequests id = some req ∧ (fleet (r.state m)).workReplies id = none ∧
-      (fleet (r.state (m + 1))).workReplies id = some reply ∧
-      WorkReplyValid (world (r.state m)) (world (r.state (m + 1))) req reply) ∨
-  (∃ attempt, (world s).currentArchitect key attempt ∧
-    ((∃ id, DutyOpen s key id ∧ (DeliveryOutcome r b n key id ∨ DepartedDuty r b n key id attempt)) ∨
-      (b.awaitingChoice n key ∧
-      ∃ m ≥ n, b.choiceAction m key ∨ IssueReplaced r m key ∨
-        LiveRelease r m key ∨
-        (ArchitectOwed (r.state m) key ∧ (JointLaunchAvailability r b (.architect key) →
-          ∃ k ≥ m, ∃ id ticket, ticket.key = key ∧ id ≠ attempt ∧ SubmittedStart r b k id ticket)))) ∧
-    (timed s).current key) ∨
-  (∃ id, WorkerOwed s key id ∧ ∃ m ≥ n, IssueReplaced r m key ∨
-    (JointLaunchAvailability r b (.worker key id) →
-      ∃ ticket, Seen r m (.worker key id) ∧ SubmittedStart r b m id ticket ∧
-        ticket.key = key ∧ ticket.role = .worker)) ∨
-  PendingChoice r n key
 
 def ParentDue (s : RuleRunner.State) (b : Boundary) (k : ParentDutyKey) : Prop :=
   k.current (world s) ∧ (fleet s).hasAdmittedSlot k.parent ∧
@@ -1620,6 +1581,49 @@ def LiveDelivery {rules : Rules} (r : Runner rules) (b : Boundary) : Prop :=
 def r9A {rules : Rules} (r : Runner rules) (b : Boundary) : Prop :=
   StartProgress r b ∧ ReleaseGap r b ∧ ReadyFrameService r b ∧ WorkSubmission r ∧ OutboxProgress r ∧
   SourceAtomic r b ∧ ReportAtomic r ∧ LiveDelivery r b ∧ FreshDelivery r b
+
+def ExecutableDuty {rules : Rules} (r : Runner rules) (b : Boundary) (n : Nat)
+    (key : EscalationKey) : Prop :=
+  let s := r.state n
+  PendingGrant r n key ∨
+  (ArchitectOwed s key ∧ ∃ m ≥ n, IssueReplaced r m key ∨ LiveRelease r m key ∨
+    (JointLaunchAvailability r b (.architect key) →
+      ∃ id ticket, SubmittedStart r b m id ticket ∧ ticket.key = key) ∨
+    (∃ ask, CurrentWait (r.state m) key ask ∧ (world (r.state m)).dispatch.personAnswers ask = none) ∨
+    ArchitectCutoverExit r n m key) ∨
+  (∃ id ticket, (timed s).starts id = some ticket ∧ ticket.key = key ∧ (timed s).results id = none ∧
+    (world s).daemon.attempts id = some ⟨key, ticket.role, .pending⟩ ∧
+    (SettlementDue r b n id ticket → ∃ m ≥ n, StartSettled r b m id ticket)) ∨
+  (∃ ask, RegisteredWait s key ask ∧ (world s).dispatch.personAnswers ask = some () ∧
+    (WakeResponsibilityEnds r n key ask ∨
+      (JointWakeAvailability r n key ask → ∃ m ≥ n, ExactNativeWake r n m key ask))) ∨
+  (∃ id req, (fleet s).finalRequests id = some req ∧ req.key = key ∧ (fleet s).finalReplies id = none ∧
+    ∃ m ≥ n, Seen r m (.base (.terminal (.answer id))) ∧
+      (fleet (r.state m)).finalRequests id = some req ∧ (fleet (r.state m)).finalReplies id = none ∧
+      (fleet (r.state (m + 1))).finalReplies id ≠ none) ∨
+  (∃ id req, (fleet s).workRequests id = some req ∧ (fleet s).workReplies id = none ∧
+    (match req with
+      | .deliver report => ∃ a, (world s).agents.reports report = some a ∧ a.key = key
+      | .commit _ decision => decision.key = key) ∧
+    ∃ m ≥ n, ∃ reply, Seen r m (.base (.work (.answer id))) ∧
+      (fleet (r.state m)).workRequests id = some req ∧ (fleet (r.state m)).workReplies id = none ∧
+      (fleet (r.state (m + 1))).workReplies id = some reply ∧
+      WorkReplyValid (world (r.state m)) (world (r.state (m + 1))) req reply) ∨
+  (∃ attempt, (world s).currentArchitect key attempt ∧
+    ((∃ id, DutyOpen s key id ∧
+        (DeliveryOutcome r b n key id ∨ DepartedDuty r b n key id attempt ∨
+          DutyModeDisposition r n key id ∨ LateDutyCutover r b n key id ∨ LegacyCarriedDuty r b n key id)) ∨
+      (b.awaitingChoice n key ∧
+      ∃ m ≥ n, b.choiceAction m key ∨ IssueReplaced r m key ∨
+        LiveRelease r m key ∨
+        (ArchitectOwed (r.state m) key ∧ (JointLaunchAvailability r b (.architect key) →
+          ∃ k ≥ m, ∃ id ticket, ticket.key = key ∧ id ≠ attempt ∧ SubmittedStart r b k id ticket)))) ∧
+    (timed s).current key) ∨
+  (∃ id, WorkerOwed s key id ∧ ∃ m ≥ n, IssueReplaced r m key ∨
+    (JointLaunchAvailability r b (.worker key id) →
+      ∃ ticket, Seen r m (.worker key id) ∧ SubmittedStart r b m id ticket ∧
+        ticket.key = key ∧ ticket.role = .worker)) ∨
+  PendingChoice r n key
 
 def r9B {rules : Rules} (r : Runner rules) (b : Boundary) : Prop :=
   (∀ n key x, Working (r.state n) key → (world (r.state n)).dispatch.issues key.issue = some x →
