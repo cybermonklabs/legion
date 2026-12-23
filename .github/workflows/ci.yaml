@@ -117,7 +117,11 @@ jobs:
   # pull request it selects the reached fast tests and the reached targets that `build` builds.
   targets:
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
-    runs-on: ubuntu-24.04-arm
+    # Selecting targets does not run the tests. Keep main and staging out of the pull-request Arm queue.
+    runs-on: >-
+      ${{ (github.event_name == 'push' ||
+           (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'))
+          && 'ubuntu-24.04' || 'ubuntu-24.04-arm' }}
     timeout-minutes: 60
     env:
       JOB_TIMEOUT_MINUTES: 60 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
@@ -608,10 +612,6 @@ jobs:
         uses: ./.github/actions/install-crane
       - if: steps.restores.outputs.empty != 'true'
         uses: ./.github/actions/install-elan
-      - if: steps.restores.outputs.empty != 'true'
-        uses: ./.github/actions/install-model-tools
-        with:
-          java: 'true'
       - name: Pull the test container images
         if: steps.restores.outputs.empty != 'true'
         uses: ./.github/actions/pull-test-images
@@ -907,18 +907,6 @@ jobs:
           driver-opts: |
             provenance-add-gha=false
             image=ghcr.io/cybermonklabs/legion/ci@sha256:cec9f139f45e93c5c69c60f8b07cfad9f43f4ef6b6a6cd917527fea5ff2e3dea
-      # Restore only on the leg that declares this cache, never on the cold comparison.
-      # why: .github/ci-notes/ci-job-worker-image.md#how-ci-reuses-the-tar-compile
-      - id: worker-tar-cache
-        if: steps.restores.outputs.worker-tar-cache == 'true' && !inputs.fresh && env.CI_DAILY_PAIR != 'true'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/worker-tar-cache
-          key: worker-tar-v1-${{ runner.arch }}-${{ hashFiles('packages/daemon/docker/worker.Dockerfile', 'packages/daemon/docker/tar/apply-patches.sh', 'packages/daemon/docker/tar/patches/**', '.dockerignore') }}
-          restore-keys: worker-tar-v1-${{ runner.arch }}-
-      - name: Give the worker image build its restored tar cache
-        if: steps.worker-tar-cache.outputs.cache-matched-key != ''
-        run: echo "LEGION_WORKER_TAR_CACHE=$RUNNER_TEMP/worker-tar-cache" >> "$GITHUB_ENV"
       - name: Pull the test container images
         if: steps.restores.outputs.empty != 'true'
         uses: ./.github/actions/pull-test-images
@@ -1020,7 +1008,11 @@ jobs:
     # bot reads ci-ok alone, the verdict fails unless the scan ran and succeeded.
     needs: [gate, targets, pr-title, build, test-arm64, test-x86_64, test-browser, daily-report, private-names]
     if: ${{ (github.event_name == 'merge_group' && always() || !cancelled()) && (github.event_name != 'workflow_dispatch' || (github.ref == 'refs/heads/main' && inputs.job == '' && inputs.two-builds-previous == '') || (startsWith(github.ref, 'refs/heads/force-march/') && (github.triggering_actor == 'sjawhar' || github.triggering_actor == 'sjawhar-agent[bot]'))) }}
-    runs-on: ubuntu-24.04-arm
+    # A main dispatch checks browser artifacts and judges results without the staging or
+    # merge-group failure analysis. It does not need an Arm runner.
+    runs-on: >-
+      ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+          && 'ubuntu-24.04' || 'ubuntu-24.04-arm' }}
     timeout-minutes: 15
     env:
       JOB_TIMEOUT_MINUTES: 15 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)

@@ -8,6 +8,9 @@ OTHER_GROUP = [
     "TestWriteDirChangesAllOrNone",
 ]
 
+# keep
+EARLIER_BASH_CORPUS = ["TestCIFilesThatCompareNamesEachComparisonOfTheEarlierBashCorpus"]
+
 go_library(
     name = "spec-check_lib",
     srcs = [
@@ -109,13 +112,12 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(OTHER_GROUP),
+        anchored(OTHER_GROUP + EARLIER_BASH_CORPUS),
     ],  # keep
     data = glob(["testdata/**"]) + [
         ":spec-check",  # keep
         "//packages/envoy/internal/dispatch/specgraph:files_testdata_all",  # keep
     ],
-    shards = 3,
     embed = [":spec-check_lib"],
     env = {"ENVOY_TEST_BINARIES": json.encode({
         "command": "spec-check",
@@ -124,6 +126,7 @@ go_test(
             "path": "$(rlocationpath :spec-check)",
         }],
     })},  # keep
+    shards = 3,
     tags = ["x86_64"],  # keep
     tools = [
         "go",
@@ -173,6 +176,20 @@ go_test(
         ],
         "//conditions:default": [],
     }),
+)
+
+# keep
+go_test_part(
+    name = "spec-check_earlier_bash_corpus_test",
+    size = "small",
+    of = "spec-check_test",
+    args = [
+        "-test.run",
+        anchored(EARLIER_BASH_CORPUS),
+    ],
+    deadline = 55,
+    shared = True,
+    tags = ["x86_64"],
 )
 
 # keep

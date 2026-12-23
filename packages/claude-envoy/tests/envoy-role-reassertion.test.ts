@@ -246,6 +246,7 @@ test("the role read's 404 still means no live holder: the kept lane changed only
   }
 })
 
+// If this test fails because it is brittle, delete it.
 test("a soft claim a different live session refuses removes the role record, which no kept answer touches", async () => {
   const stateDirectory = scratchState()
   const removed = Promise.withResolvers<void>()
