@@ -2,16 +2,23 @@ load("//bazel/bun:defs.bzl", "bun_output", "bun_script_test", "bun_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 
 _PACKAGE = glob(
-    ["**"],
-    exclude = [
-        "**/*.test.ts",
-        "dist/**",
-        "tests/**",
-        "legion/**",
+    [
+        ".claude-plugin/**",
+        ".mcp.json",
+        ".omp-plugin/**",
+        "bin/**",
+        "codex/**",
+        "hooks/**",
+        "package.json",
+        "skills/**",
+        "src/**",
+        "tsconfig.json",
     ],
+    exclude = ["**/*.test.ts"],
 )
 
 _BUILD_SOURCES = _PACKAGE + [
+    "scripts/build.ts",
     "//packages/contracts:daemon_api_fixtures",
     "//packages/envoy-client:dispatch_cli",
     "//packages/envoy-client:srcs",
@@ -21,7 +28,10 @@ _BUILD_SOURCES = _PACKAGE + [
     "//skills:tree",
 ]
 
-_BUILD_DATA = _BUILD_SOURCES + ["//.github/scripts:reads_claude_envoy_build"]
+_BUILD_DATA = _BUILD_SOURCES + [
+    "scripts/verify-build.sh",
+    "//.github/scripts:reads_claude_envoy_build",
+]
 
 _RUNTIME = glob(
     [
@@ -41,6 +51,14 @@ _RUNTIME = glob(
 
 _PACKS = ["//:bun_install_inputs"]
 
+_PRELOADS = [
+    "bunfig.toml",
+    "tests/no-outside-services-preload.ts",
+    "tests/no-transpiler-cache-preload.ts",
+    "tests/transpiler-cache.ts",
+    "//packages/contracts:srcs",
+]
+
 _TEST_HELPERS = glob(
     ["tests/**/*.ts"],
     exclude = ["tests/**/*.test.ts"],
@@ -55,7 +73,7 @@ _TEST_DEPS = [
     "//packages/test-fixtures:srcs",
 ]
 
-_TEST_DATA = _RUNTIME + _TEST_HELPERS + _FIXTURES + _TEST_DEPS
+_TEST_DATA = _RUNTIME + _TEST_HELPERS + _FIXTURES + _TEST_DEPS + _PRELOADS
 
 _UNPACK_BUILD = """
 tar -xf "$TEST_SRCDIR/$BUN_RUNNER_RUNFILE_ONLY_CLAUDE_ENVOY_BUILT/claude-envoy-built.tar" -C packages/claude-envoy --no-same-owner
@@ -172,7 +190,7 @@ bun_test(
     name = "bun_test_reply_grant",
     size = "small",
     srcs = _REPLY_GRANT_TESTS,
-    data = _RUNTIME + _TEST_DEPS,
+    data = _RUNTIME + _TEST_DEPS + _PRELOADS,
     env = {"LEGION_E2E": "1"},
     script = "test:main",
     tmpdir_left_empty = True,
@@ -183,9 +201,8 @@ bun_test(
     name = "bun_test_shell",
     size = "small",
     srcs = _SHELL_TESTS,
-    data = [
+    data = _PRELOADS + [
         "src/send-arguments.ts",
-        "//packages/envoy-client:srcs",
         "//packages/test-fixtures:srcs",
     ],
     script = "test:main",
@@ -218,7 +235,7 @@ bun_test(
     size = "small",
     srcs = _TRANSCRIPT_TESTS,
     bun_args = _TRANSCRIPT_TESTS,
-    data = _RUNTIME + [
+    data = _RUNTIME + _PRELOADS + [
         "tests/dispatch-frames.ts",
         "//packages/test-fixtures:srcs",
     ],
@@ -243,7 +260,7 @@ bun_test(
     size = "small",
     srcs = _ARTIFACT_TESTS,
     before = _UNPACK_BUILD,
-    data = _TEST_DATA + _BUILD_SOURCES + [":built"],
+    data = _TEST_DATA + _BUILD_SOURCES + [":built", "scripts/pack-skills.sh"],
     env = _BUILT_ENV,
     script = "test:main",
     tags = ["cpu:4"],
@@ -310,6 +327,11 @@ bun_script_test(
     ],
     data = _BUILD_SOURCES + _PACKS + [
         ":built",
+        "AGENTS.md",
+        "ARCHITECTURE.md",
+        "README.md",
+        "scripts/check-packed-skills.sh",
+        "scripts/pack-skills.sh",
         "tests/pack-check.sh",
         "//.github/actions/private-names-packed-plugin:all_files",
         "//.github/scripts:reads_claude_envoy",
@@ -322,11 +344,10 @@ bun_test(
     name = "bun_test_stall",
     size = "small",
     srcs = _STALL_TESTS,
-    data = _RUNTIME + _TEST_DEPS + [
+    data = _RUNTIME + _TEST_DEPS + _PRELOADS + [
         "tests/fake-mod.ts",
         "tests/mod-socket-scratch.ts",
         "tests/row-deadline.ts",
-        "tests/transpiler-cache.ts",
         "//packages/envoy:envoy_stack_binaries",
     ],
     env = {
