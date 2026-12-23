@@ -144,6 +144,9 @@ export async function bootConsumer(
       readonly sessionFile: string;
       readonly agents: NonNullable<PiApi["agents"]>;
     };
+    readonly registrationReply?: (
+      registration: Registration
+    ) => Response | undefined | Promise<Response | undefined>;
     /** The listener's clock, sent as every reply's `Date`; replies carry none without it. */
     readonly listenerClock?: () => number;
     /**
@@ -207,11 +210,16 @@ export async function bootConsumer(
         readonly topics: readonly string[];
         readonly delivery?: Registration["delivery"];
       };
-      registrations.push({
+      const registration: Registration = {
         topics: body.topics,
         ...(body.delivery === undefined ? {} : { delivery: body.delivery }),
         relaySubscribed: natsState.controls.get(RELAY)?.active() === true,
-      });
+      };
+      registrations.push(registration);
+      if (options.registrationReply !== undefined) {
+        const override = await options.registrationReply(registration);
+        if (override !== undefined) return override;
+      }
       const held = holding;
       if (held !== undefined) await held.promise;
       if (refusing !== undefined) {

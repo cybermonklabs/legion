@@ -120,7 +120,10 @@ test(
         pendingWork: () => ({ turnRunning: true, backgroundJobs: 0, earliestWakeup: null }),
       });
       const inbox = session.relay(9, peer("withdrawn"));
-      await until("the host to queue the card", () => session.cards("peer message withdrawn").length);
+      await until(
+        "the host to queue the card",
+        () => session.cards("peer message withdrawn").length
+      );
       await request(socket, "close");
       await session.interrupt();
       await session.tick();
@@ -213,6 +216,76 @@ test(
       expect(cards).toEqual([message]);
     } finally {
       release.resolve(undefined);
+      restore();
+    }
+  })
+);
+
+test(
+  "mailbox attachment follows the attempt that the listener accepts",
+  inRow(async () => {
+    const restore = captureEnvironment(["AGENT_ADMISSION_SOCKET"]);
+    const socket = join(socketScratch(), "s");
+    process.env.AGENT_ADMISSION_SOCKET = socket;
+    const denied = "notifications.team.admission-denied";
+    const requests: {
+      readonly epoch: string;
+      readonly topics: readonly string[];
+      readonly reply: (response: Response | undefined) => void;
+    }[] = [];
+    let hold = false;
+    try {
+      const session = await bootConsumer("admission-retry-epoch", {
+        pendingWork: () => ({ turnRunning: false, backgroundJobs: 0, earliestWakeup: null }),
+        registrationReply: ({ delivery, topics }) => {
+          if (!hold) return undefined;
+          if (delivery === undefined) throw new Error("registration did not ask for a consumer");
+          const { promise, resolve } = Promise.withResolvers<Response | undefined>();
+          requests.push({ epoch: delivery.epoch, topics, reply: resolve });
+          return promise;
+        },
+      });
+      expect((await request(socket, "status")).mailbox_attached).toBe(true);
+      hold = true;
+      const following = session.follow(denied);
+      if (following === undefined) throw new Error("the host did not register a subscribe tool");
+      const first = await until("the first subscription attempt", () => requests[0]);
+      expect(first.topics).toContain(denied);
+      await session.reconnect();
+      const reconnect = await until("the reconnect's registration", () => requests[1]);
+      expect(reconnect.epoch).not.toBe(first.epoch);
+      expect((await request(socket, "status")).mailbox_attached).toBe(false);
+
+      first.reply(
+        Response.json(
+          { error: "topic not in project", reason: "topic_not_in_project", refused: [denied] },
+          { status: 403 }
+        )
+      );
+      const retry = await until(
+        "the subscription attempt without the refused topic",
+        () => requests[2]
+      );
+      expect(retry.topics).not.toContain(denied);
+      expect(retry.epoch).toBe(reconnect.epoch);
+      retry.reply(undefined);
+      await settled("the subscription tool to take the retry's answer", following);
+      expect((await request(socket, "status")).mailbox_attached).toBe(true);
+
+      await session.reconnect();
+      const newest = await until("the next reconnect's registration", () => requests[3]);
+      expect(newest.epoch).not.toBe(reconnect.epoch);
+      reconnect.reply(undefined);
+      await settle();
+      expect((await request(socket, "status")).mailbox_attached).toBe(false);
+      newest.reply(undefined);
+      await until(
+        "the current registration to attach the mailbox",
+        async () => (await request(socket, "status")).mailbox_attached
+      );
+    } finally {
+      hold = false;
+      for (const { reply } of requests) reply(undefined);
       restore();
     }
   })

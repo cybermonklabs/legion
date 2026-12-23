@@ -6355,7 +6355,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     const registeringFor = sessionID;
     const asking =
       relay?.sessionID === registeringFor && relay.subscription !== undefined ? relay : undefined;
-    const askingEpoch = asking?.delivery.epoch();
+    let sentEpoch: string | undefined;
     const role = registrationState.heldRole();
     return registerWithRelay({
       relay: asking?.delivery,
@@ -6373,8 +6373,9 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       subagentTopics: () => directSubagents.keys(),
       roles: role === undefined ? [] : [role],
       outage: inboundOutage,
-      send: (topics, delivery) =>
-        send({
+      send: (topics, delivery) => {
+        if (admission !== undefined) sentEpoch = delivery.epoch;
+        return send({
           sessionID: registeringFor,
           directory: sessionDirectory,
           topics,
@@ -6393,7 +6394,8 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           plugin: { name: packageName, version: packageVersion },
           delivery,
           ...(place === undefined ? {} : { place }),
-        }),
+        });
+      },
       // A registration the listener refused, for any of the reasons `ErrorWireSchema.reason`
       // lists, leaves the session with no consumer at all: the session is told once, at once, and
       // the heartbeat asks again. A registration the bus-outage 503 answered (`isBusUnanswered`)
@@ -6403,7 +6405,10 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       // the bound ends the hold with nothing said.
       answered: (result) => {
         if (asking === undefined) return;
-        if (asking.delivery.epoch() === askingEpoch) asking.attachedEpoch = askingEpoch;
+        if (sentEpoch !== undefined) {
+          const currentEpoch = asking.delivery.epoch();
+          if (currentEpoch.id === sentEpoch) asking.attachedEpoch = currentEpoch;
+        }
         takeDeliveryAnswer(registeringFor, asking, result);
       },
       // An edge listener refused these topics for the projects of the session's token: they stop
