@@ -13,6 +13,7 @@ import (
 )
 
 func TestOutboxWaitingCountsOnlyARowNoLiveLeaseHolds(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -77,6 +78,7 @@ func TestOutboxWaitingCountsOnlyARowNoLiveLeaseHolds(t *testing.T) {
 }
 
 func TestARowOutboxWaitingAnswersIsClaimedOnlyOnceItsWriterEnds(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -102,6 +104,7 @@ func TestARowOutboxWaitingAnswersIsClaimedOnlyOnceItsWriterEnds(t *testing.T) {
 }
 
 func TestAStackedCarryReadFoundWaitingIsClaimedOnlyOnceItsWriterEnds(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()

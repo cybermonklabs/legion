@@ -34,6 +34,7 @@ export type ReviewRoute =
       readonly path: (seed: ReviewSeed) => string;
       readonly ready: (page: Page) => readonly Locator[];
       readonly layers: readonly ReviewLayer[];
+      readonly phoneCapture?: "scroll";
     }
   | {
       readonly kind: "excluded";
@@ -293,6 +294,7 @@ export const reviewRoutes: readonly ReviewRoute[] = [
     kind: "reviewed",
     layers: [...bothLayers, "shoot-phone"],
     name: "priority",
+    phoneCapture: "scroll",
     path: (seed) => `/priorities/${seed.priority}`,
     pattern: "/priorities/:id",
     ready: (page) => [
