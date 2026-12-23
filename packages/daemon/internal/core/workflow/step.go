@@ -163,8 +163,11 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 		return st.refuseSpent(r, "HANDOFF_HEAD_MERGED_FORWARD", words)
 	}
 	lateReview := current && lateReviewReport(s, t, row, entry, r)
+	// A rejoin can put the task back at this same place. Its preceding run is still
+	// ended, so only a failure attributed to that exact run can use the late path.
+	endedHere := current && !lateReview && entry.Ended
 	var lateFailed []string
-	if !current || lateReview {
+	if !current || lateReview || endedHere {
 		lateFailed = lateFailureOfMain(s, t, row, entry, r)
 	}
 	var kept []Attestation
@@ -213,7 +216,7 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 	} else if current && s.Attests {
 		st.keepAttestations(ti, r, kept)
 	}
-	if !current {
+	if !current || endedHere && len(lateFailed) != 0 {
 		if r.Role == Merger && stands == Verifying && s.MergerOwed {
 			st.s.MergerOwed = false
 			st.mergerCompleted(r, entry)

@@ -261,11 +261,13 @@ func TestALateTesterFailureOfMergedWorkReachesTheEndedStepAndDefect(t *testing.T
 		name       string
 		ended      bool
 		wait       bool
+		samePlace  bool
 		inputMoved bool
 	}{
 		{name: "open_run_refuses_the_old_head", inputMoved: true},
 		{name: "unchanged_join", ended: true},
 		{name: "current_step_waits_for_a_join", ended: true, wait: true},
+		{name: "rejoin_returns_to_the_ended_tests_place", ended: true, wait: true, samePlace: true},
 		{name: "current_input_passed_at_a_new_head", ended: true, inputMoved: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -287,6 +289,15 @@ func TestALateTesterFailureOfMergedWorkReachesTheEndedStepAndDefect(t *testing.T
 			mergeTaskPullRequests(t, h, key, "a")
 			records := record.NewStore()
 			if err := store.Transact(t.Context(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+				if tc.samePlace {
+					id := storedTaskID(t, tx, records, key, 1, "c")
+					if err := records.MoveTask(ctx, tx, id, record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.TaskRunning); err != nil {
+						return err
+					}
+					if err := records.SetPassedHead(ctx, tx, key, 1, "b", comparedHead); err != nil {
+						return err
+					}
+				}
 				if tc.wait {
 					_, err := records.WaitForJoin(ctx, tx, key, 1, "c", time.Now())
 					return err

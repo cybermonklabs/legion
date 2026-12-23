@@ -558,8 +558,9 @@
 //     held (rule 17) until a pull request at the commit it reports moves T on. A failure that names
 //     work already on main is no refusal: it stands (rule 17, "To take a failure of work on main").
 //     A late test or review report that passed the run fences reads the ended step's inputs at
-//     that step's place, on its own run and entry. Where it fails at least one task on main,
-//     rule 17 records its defects without applying current attestation evidence.
+//     that step's place, on its own run and entry, even if a rejoin put T back at that place.
+//     Where it fails at least one task on main, rule 17 records its defects without applying
+//     current attestation evidence.
 //     Otherwise, the inputs r attests are those of T's place where current, Attests and T is at
 //     a step place; where none, r.FailedTasks named refuses 409 FAILED_TASKS_UNEXPECTED. fails
 //     says r fails them: its Verdict is fail, or r.Role is the reviewer and it named failed tasks
