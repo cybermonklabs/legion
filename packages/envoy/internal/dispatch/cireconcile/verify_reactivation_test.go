@@ -32,8 +32,6 @@ func stoppedProofHarness(t *testing.T, ttlOld bool) (*harness, *nats.Subscriptio
 	return h, settlements, writes, request, stopped
 }
 
-// The pass restores the same bytes without a webhook. Its clear changes only the three stop
-// fields, never the snapshot or generation, and does not answer the next episode's request.
 func TestOneTakeUpRestoresTheSameSHAWithoutAWebhookAndPublishesOnlyTheNewEpisode(t *testing.T) {
 	t.Parallel()
 	h, settlements, writes, retired, stopped := stoppedProofHarness(t, false)
@@ -41,7 +39,6 @@ func TestOneTakeUpRestoresTheSameSHAWithoutAWebhookAndPublishesOnlyTheNewEpisode
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Retire another pull at the identical SHA. Its closed row is not candidacy for this take-up.
 	otherSettlements := h.subscribeTo(8)
 	h.seedHead(gitHubRepository, 8, headSHA, "closed", longAgo)
 	h.github.setPull(gitHubRepository, 8, "closed", headSHA)
@@ -56,7 +53,6 @@ func TestOneTakeUpRestoresTheSameSHAWithoutAWebhookAndPublishesOnlyTheNewEpisode
 	h.noSettlementAt(otherSettlements, "after retiring the sibling pull", gitHubOwner, gitHubName, "8")
 
 	h.github.setPull(gitHubRepository, 7, "open", headSHA)
-	// The in-progress suite was never a stored observation. Removing it changes no record byte.
 	h.github.setCheckSuites(gitHubRepository, headSHA)
 	writer := h.interposeProofWriter()
 	clears := 0
@@ -230,9 +226,6 @@ func TestANewerStopWinsOverTheTakeUpsEarlierEvidence(t *testing.T) {
 			h, settlements, writes, oldRequest, earlier := stoppedProofHarness(t, repeats)
 			h.github.setPull(gitHubRepository, 7, "open", headSHA)
 			writer := h.interposeProofWriter()
-			// A process's first pass reads every head's record in its start read (readStart)
-			// before it takes any up. The race below belongs after the take-up's own read, so the
-			// pass runs as a later pass of the process.
 			h.reconciler.startRead = true
 			var newer cistore.State
 			var newerRevision uint64
@@ -387,7 +380,6 @@ func TestAListenersGiveUpStopClearsOnlyAfterWholeAndCurrentReads(t *testing.T) {
 			h.github.answerStatus(checkRunsPath, 0)
 			h.github.setPull(gitHubRepository, 7, "open", headSHA)
 			h.github.setCheckSuites(gitHubRepository, headSHA)
-			// A fresh Dispatch process takes up the still-unread row without the failed pass's wait.
 			replacement := h.replica()
 			replacement.Logger = h.reconciler.Logger
 			h.reconciler = replacement
@@ -421,8 +413,6 @@ func TestAListenersGiveUpStopClearsOnlyAfterWholeAndCurrentReads(t *testing.T) {
 	}
 }
 
-// The whole read may finish just before a budget limit or cancellation. Neither grants a
-// named-pull read or a clear, even though this pass already has the stopped record and token.
 func TestATakeUpLimitedOrCanceledAfterItsWholeReadKeepsTheStop(t *testing.T) {
 	t.Parallel()
 	for _, gate := range []string{"app", "installation", "cancellation"} {
@@ -448,20 +438,12 @@ func TestATakeUpLimitedOrCanceledAfterItsWholeReadKeepsTheStop(t *testing.T) {
 	}
 }
 
-// A clear that another write refuses keeps the stop, and the next scheduled pass reads the head
-// again: it reads fresh evidence and clears the stop, which no write moves since, with no webhook
-// and no snapshot change. The refusal is no unrecorded head, which would wait 10 minutes and then
-// up to 6 hours before the pass read it again.
 func TestARefusedClearIsReadAgainAtTheNextPass(t *testing.T) {
 	t.Parallel()
-	// A TTL-old stop has no backoff: only Dispatch's clear restores the head.
 	h, settlements, writes, retired, stopped := stoppedProofHarness(t, true)
 	h.github.setPull(gitHubRepository, 7, "open", headSHA)
 	h.github.setCheckSuites(gitHubRepository, headSHA)
 	writer := h.interposeProofWriter()
-	// A process's first pass reads every head's record in its start read (readStart) before it
-	// takes any up. The race below belongs after the take-up's own read, so the passes run as
-	// later passes of the process.
 	h.reconciler.startRead = true
 	var raced uint64
 	writer.afterCarriage = func(carriage cistore.Carriage) {
@@ -469,8 +451,6 @@ func TestARefusedClearIsReadAgainAtTheNextPass(t *testing.T) {
 			return
 		}
 		writer.afterCarriage = nil
-		// Another write of the record between the take-up's read and its clear, which changes
-		// none of its fields.
 		state, _, ok := h.record()
 		if !ok {
 			t.Fatal("the stopped record is gone before the race")
@@ -521,17 +501,9 @@ func TestARefusedClearIsReadAgainAtTheNextPass(t *testing.T) {
 	if got := h.verifyRequestWrites(writes); got != 2 {
 		t.Fatalf("request puts = %d, want the retired request and the new episode's request", got)
 	}
-	// The retirement, the refused take-up, the take-up at the next pass and the new episode's
-	// answer each read the whole head once; the first three read the named pull request.
 	h.requireProofReads(4, 3)
 }
 
-// An obsolete head under a TTL-old stop is taken up by the pass on the unrecorded heads' doubling
-// wait, not at every pass: in the hour beside a listener that marks records (MarkWindow), with a
-// pass each Interval and no webhook, the pass reads the closed head's runs and its named pull
-// request at its first take-up and then after each doubling wait, and the head stays stopped and
-// settles nothing. A refused clear, including a stream-changed refusal, leaves the head eligible
-// at the next pass. Any other write error keeps the wait.
 func TestAnObsoleteStoppedHeadKeepsTheUnrecordedWait(t *testing.T) {
 	t.Parallel()
 	h, settlements, _, _, stopped := stoppedProofHarness(t, true)
@@ -564,14 +536,8 @@ func TestAnObsoleteStoppedHeadKeepsTheUnrecordedWait(t *testing.T) {
 	h.noSettlement(settlements, "over the passes over a closed stopped head")
 }
 
-// A clear that the bucket's stream refuses, because the CI bucket was created again between the
-// take-up's read and its clear, keeps the stop, and the next scheduled pass reads the head again
-// in the new stream: it reads fresh evidence and clears the stop the new stream holds, with no
-// webhook and no snapshot change. A changed stream is a refused clear, not a write error, so it
-// does not wait out the unrecorded heads' wait.
 func TestAClearRefusedByAChangedStreamIsReadAgainAtTheNextPass(t *testing.T) {
 	t.Parallel()
-	// A TTL-old stop has no backoff: only Dispatch's clear restores the head.
 	h, settlements, writes, retired, stopped := stoppedProofHarness(t, true)
 	h.github.setPull(gitHubRepository, 7, "open", headSHA)
 	h.github.setCheckSuites(gitHubRepository, headSHA)
@@ -604,10 +570,7 @@ func TestAClearRefusedByAChangedStreamIsReadAgainAtTheNextPass(t *testing.T) {
 	if !reflect.DeepEqual(restored, want) || restored.Hash() != stopped.Hash() {
 		t.Fatalf("the clear at the next pass changed more than the three stop fields:\nwant %+v\n got %+v", want, restored)
 	}
-	// Rebind the verify watch on the recreated stream for the new episode's verify pass, keeping
-	// the reconciler and its waits as both passes left them.
 	h.reconciler.Open = h.openWriter(h.ciClock.Now)
-	// The new stream numbers its revisions again, so the new episode's request is the only one.
 	next := h.proofRequest("7", 0)
 	if next.Stream == oldStream || next.ClaimID == retired.ClaimID || next.Episode != stopped.Generation {
 		t.Fatalf("the clear did not require a new claim and request: retired %+v, next %+v", retired, next)
@@ -625,13 +588,9 @@ func TestAClearRefusedByAChangedStreamIsReadAgainAtTheNextPass(t *testing.T) {
 	if got := h.verifyRequestWrites(writes); got != 2 {
 		t.Fatalf("request puts = %d, want the retired request and the new episode's request", got)
 	}
-	// The retirement, the refused take-up, the take-up at the next pass and the new episode's
-	// answer each read the whole head once; the first three read the named pull request.
 	h.requireProofReads(4, 3)
 }
 
-// clearFailure answers the first fail clears with err, a write error and not a guard refusal, and
-// sends every later clear to the real CI writer.
 type clearFailure struct {
 	Writer
 	err   error
@@ -647,9 +606,6 @@ func (w *clearFailure) ClearVerifyStop(ctx context.Context, head contracts.CIHea
 	return w.Writer.ClearVerifyStop(ctx, head, stop, stream)
 }
 
-// A clear that fails with a write error (here a NATS timeout), not a guard refusal, keeps the stop
-// and the unrecorded heads' wait: the pass each Interval does not read the head again until that
-// wait has run out, and the take-up then clears the stop.
 func TestAClearThatFailsWithAWriteErrorKeepsTheUnrecordedWait(t *testing.T) {
 	t.Parallel()
 	h, settlements, _, _, stopped := stoppedProofHarness(t, true)

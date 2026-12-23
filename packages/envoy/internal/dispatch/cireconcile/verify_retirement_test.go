@@ -46,7 +46,6 @@ func TestRunningSuiteRetirementIsPerPullRequestNotPerSHA(t *testing.T) {
 	h.seedHead(gitHubRepository, 8, headSHA, "open", longAgo)
 	h.github.setPull(gitHubRepository, 7, "closed", headSHA)
 	h.github.setPull(gitHubRepository, 8, "open", headSHA)
-	// A SHA-wide list names only the obsolete pull. It must not decide either pull's fate.
 	h.github.mux.HandleFunc("GET /repos/{owner}/{repo}/commits/{sha}/pulls", func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte(`[{"number":7,"state":"closed","head":{"sha":"` + headSHA + `"}}]`))
 	})
@@ -84,8 +83,6 @@ func TestRunningSuiteRetirementIsPerPullRequestNotPerSHA(t *testing.T) {
 	}
 }
 
-// A failure of currentness evidence never becomes a permanent failure of the whole verify
-// request. Failed attempts share the same per-process thirty-minute bound as usable answers.
 func TestInconclusiveRunningSuiteEvidenceKeepsTheRequestAndBoundsAttempts(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -130,8 +127,6 @@ func TestInconclusiveRunningSuiteEvidenceKeepsTheRequestAndBoundsAttempts(t *tes
 			for minute := 0; minute <= 31; minute++ {
 				h.advanceSummaryTo(started.Add(time.Duration(minute) * time.Minute))
 				h.verifyPass()
-				// A 429's actual budget refusal must not hide an unbounded attempt map.
-				// Pass the recorded limit before the next pass; do not shorten a product wait.
 				if row.status == http.StatusTooManyRequests {
 					if _, err := h.pool.Exec(h.ctx, `update github_rate_limits set until = now() - interval '1 second'`); err != nil {
 						t.Fatalf("pass the answered rate limit: %v", err)
@@ -175,7 +170,6 @@ func TestRunningSuiteCurrentnessSendsNothingUnderALimitOrCancellation(t *testing
 				h, settlements, writes := runningSuiteHarness(t)
 				h.github.setPull(gitHubRepository, 7, "closed", headSHA)
 				request := h.waitForRequest(0)
-				// Mint before the limit, so this tests the installation gate as well as the App's.
 				if _, _, err := h.reconciler.GitHub.RepositoryTokenWithStatuses(h.ctx, gitHubOwner, gitHubName); err != nil {
 					t.Fatalf("prime the real installation client: %v", err)
 				}
@@ -190,8 +184,6 @@ func TestRunningSuiteCurrentnessSendsNothingUnderALimitOrCancellation(t *testing
 				h.reconciler.Verify(ctx)
 				h.requireProofHold(request)
 				until := h.ciClock.Now().Add(13 * time.Minute)
-				// The store can hold Dispatch's mark before the listener's watch delivers it.
-				// Wait for a summary pass on that revision before driving the verify timeouts.
 				h.noSettlement(settlements, "before the first verify timeout")
 				h.advanceSummaryTo(until)
 				h.noSettlement(settlements, "while a limit or cancellation prevents currentness evidence")
@@ -203,10 +195,6 @@ func TestRunningSuiteCurrentnessSendsNothingUnderALimitOrCancellation(t *testing
 				if got := h.verifyRequestWrites(writes); got != 1 {
 					t.Fatalf("request puts = %d, want one held request", got)
 				}
-				// A whole read that ends under a limit has found the suite running and holds the
-				// answer: its hold starts the listener's count again at the look that finds it, so the
-				// ERROR comes ten minutes after that look rather than after the request. A read the
-				// limit stopped first, or a cancelled pass, writes no hold.
 				holds := 0
 				if afterWhole && gate != "cancellation" {
 					holds = 1
@@ -253,8 +241,6 @@ func TestAWholeReadThatChangesTheRecordRetiresOnlyItsOwnSuccessor(t *testing.T) 
 	h.requireProofReads(2, 2)
 }
 
-// The deletion callback drives the listener to its actual timeout before returning. A mutant
-// that deletes before stopping must therefore reach giveUp's ERROR, not merely win a timing race.
 func TestARetirementCommitsBeforeDeletingItsRequest(t *testing.T) {
 	t.Parallel()
 	h, settlements, writes := runningSuiteHarness(t)
@@ -375,8 +361,6 @@ func TestDispatchRestartsAndRetriesBetweenTheStopAndTheDelete(t *testing.T) {
 	}
 	h.verifyPass()
 	h.requireProofReads(1, 1)
-	// A fresh process has no in-memory retirement. It reads once, finds the episode ended,
-	// then retries only its failed delete, without another read or another stop.
 	restarted := h.replica()
 	restarted.Open = h.reconciler.Open
 	restarted.Logger = h.reconciler.Logger
@@ -413,8 +397,6 @@ func TestRunningSuiteRetirementPreservesAMarkedListenerRecord(t *testing.T) {
 	want.Claim = nil
 	want.Generation++
 	want.VerifyStopped, want.VerifyStops, want.VerifyRetryAt = before.Claim.Hash, 1, 0
-	// The whole read held its answer on the running suite before the retirement, and wrote that
-	// hold (cistore.Writer.MarkHeld), which the stop leaves as it is.
 	want.VerifyHeldRev, want.VerifyHeldStream, want.VerifyHeldAt = request.Revision, request.Stream, readAt.UnixMilli()
 	if !reflect.DeepEqual(after, want) {
 		t.Fatalf("retirement changed more than the guarded listener transition:\nwant %+v\n got %+v", want, after)
@@ -620,8 +602,6 @@ func TestACachedRetirementRetryKeepsARecreatedBucketsRequest(t *testing.T) {
 		if err := h.listener.Rewatch(h.ctx, h.bus.Conn); err != nil {
 			t.Fatalf("move the listener to the recreated bucket: %v", err)
 		}
-		// Pad the recreated stream before the record, claim and verify request puts so the
-		// new bucket's live verify request lands at the exact revision the cached retry holds.
 		for seq := uint64(3); seq < old.Revision; seq++ {
 			if _, err := h.ci.Put("pad."+strconv.FormatUint(seq, 10), []byte("{}")); err != nil {
 				t.Fatalf("pad the recreated bucket before revision %d: %v", old.Revision, err)
@@ -698,7 +678,6 @@ func TestACachedRetirementRetryKeepsARecreatedBucketsRequest(t *testing.T) {
 	h.verifyPass()
 	assertNewBucketIntact("after the cached retry pass", 1)
 
-	// A further pass still listing the old stream's request changes nothing.
 	h.verifyPass()
 	assertNewBucketIntact("after a further pass", 2)
 
@@ -711,7 +690,6 @@ func TestACachedRetirementRetryKeepsARecreatedBucketsRequest(t *testing.T) {
 	}
 }
 
-// A TTL-old episode stays stopped, with no successor, past the earlier give-up and ERROR points.
 func TestATTLOldRunningSuiteRetirementStaysStopped(t *testing.T) {
 	t.Parallel()
 	h, settlements, writes := runningSuiteHarness(t)

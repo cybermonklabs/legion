@@ -1,11 +1,3 @@
--- A pull request head version changes even when GitHub gives two commits the
--- same updated_at. An explicit reopen moves opened_at even if the close was
--- missed and the row already says open. Both invalidate the CI read stamp.
---
--- Existing rows keep NULL versions without a table rewrite; fresh inserts have
--- a version. A CI pass can initialize an unchanged legacy row when it stamps
--- its read. An older writer does not publish a corresponding ci_read_version.
--- Both columns and the trigger can stay installed when the binary rolls back.
 alter table pull_request_heads
   add column ci_head_version bigint,
   add column ci_read_version bigint;

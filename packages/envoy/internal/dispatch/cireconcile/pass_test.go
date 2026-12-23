@@ -223,9 +223,7 @@ func TestAPassStampsAHeadItsWebhooksRecordedWithNoGitHubRead(t *testing.T) {
 }
 
 // A head is taken up only once its event is UnreadGrace old, so its own webhooks have reached the
-// listener first: a head whose event is moments old is neither taken up nor stamped. A new head
-// commit of a pull request a pass took up is unread again because its write clears the stamp.
-// A closed and a merged pull request are taken up by no pass.
+// listener first: a head whose event is moments old is neither taken up nor stamped.
 func TestAPassTakesUpAnOpenHeadOnlyOnceItsGraceHasRunOutAndOnlyAtANewCommit(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, verdictAppID)

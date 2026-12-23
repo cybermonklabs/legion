@@ -1,19 +1,3 @@
-// packages/envoy/cmd/cipher/proofsource.go
-//
-// Signer produces the compact JWS this process puts in a broker call's Proof header, and the
-// signed credential-request object POST /v1/requests embeds (the broker puts
-// authorization_details and reason inside
-// that signed object, not plain top-level fields). An agent box or pod has its own key on tmpfs
-// under AGENT_SECRETS_KEY_DIR and signs both directly for its own enrollment id (fileSigner), as
-// do a person's sign-in and a machine's own session; a machine session has no key of its own and
-// asks agent-secrets-helper, over AGENT_SECRETS_HELPER_SOCK, which signs only for processes that
-// descend from a registered session root, or, below omp's service broker, for the registered
-// session the helper names for the caller (helperSigner) — the session's key never leaves the
-// helper process, so building the request object is also the helper's job in that mode.
-// signerChain (chain.go) is the one place that chooses between them, and it builds a helperSigner
-// only after probeHelper said the caller is in a session. The operator's own machine and
-// grant commands sign as this machine's login instead, through the helper's sign-launcher op
-// (launcherSigner, built by machineContext).
 package main
 
 import (
@@ -21,8 +5,12 @@ import (
 	"crypto/ecdsa"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
+	"os"
+	"path/filepath"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/sjawhar/envoy/cipheraddr"
@@ -33,16 +21,10 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 )
 
-// proofSigner signs one broker call and returns the compact JWS for its Proof header: all a call
-// that asks for no secret needs, such as the machine and grant commands' (launcherSigner).
 type proofSigner interface {
 	Sign(method, url string) (string, error)
 }
 
-// Signer is a session's proofSigner, which also builds and signs a credential-request object
-// naming the secrets the session is asking for, the lifetime its grant lasts (lifetimeSeconds, or
-// nil when it lasts until the session ends) and the target that narrows its one secret
-// (locations, record.TargetLocations, nil for none). audience is the broker the object is for.
 type Signer interface {
 	proofSigner
 	SignRequestObject(audience cipheraddr.Address, names []string, reason string, lifetimeSeconds *int, locations []string) (string, error)
@@ -72,9 +54,6 @@ func (f *fileSigner) Sign(method, url string) (string, error) {
 	return proof.Sign(f.key, f.enrollmentID, method, url, time.Now())
 }
 
-// Reenroll registers this session again and signs with the key and enrollment it gets from here
-// on (client.reenroller). A signer with no register answers an error, so the broker's own refusal
-// is what the caller reports.
 func (f *fileSigner) Reenroll(ctx context.Context) error {
 	if f.register == nil {
 		return errors.New("nothing here can register this session again: its enrollment is its launcher's to make")
@@ -88,16 +67,54 @@ func (f *fileSigner) Reenroll(ctx context.Context) error {
 }
 
 func (f *fileSigner) SignRequestObject(audience cipheraddr.Address, names []string, reason string, lifetimeSeconds *int, locations []string) (string, error) {
-	return record.Sign(f.key, audience.Raw(), record.SecretDetails(names, locations), reason, "", lifetimeSeconds, time.Now())
+	return record.SignAgentRequest(f.key, audience.Raw(), names, reason, lifetimeSeconds, locations, time.Now(), requestSessionLabel())
 }
 
-// helperSigner asks agent-secrets-helper, over its unix socket, to sign for this process's
-// registered machine session. The helper resolves the session (and its enrollment id) from the
-// caller's own pid — nothing here names an enrollment id at all. audience is ignored: the
-// helper signs a request object against its own configured broker URL, not a value this
-// (untrusted, merely locally-scoped) peer supplies — the same trust boundary the Sign method
-// already has, where the helper's own descendancy check is the only gate, never the values a
-// peer names in the request itself.
+func requestSessionLabel() *record.SessionLabel {
+	id := requestSessionID()
+	title := os.Getenv("ENVOY_SESSION_TITLE")
+	if title == "" {
+		title = dispatchSessionTitle(id)
+	}
+	label := record.SessionLabel{ID: id, Title: title}
+	label.Title = label.TitleFor(id)
+	if label.Title == "" {
+		return nil
+	}
+	return &label
+}
+
+// Oh My Pi names or renames a session after startup, so its Dispatch plugin writes a live
+// title file. Never use the file of an inherited Dispatch session that is not this requester.
+func dispatchSessionTitle(id string) string {
+	dir := os.Getenv("DISPATCH_STATE_DIR")
+	if dir == "" || id == "" || id != os.Getenv("DISPATCH_SESSION_ID") ||
+		len(id) > 128 || id == "." || id == ".." || strings.IndexFunc(id, func(r rune) bool {
+		return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '.' || r == '_' || r == '-')
+	}) >= 0 {
+		return ""
+	}
+	path := filepath.Join(dir, "sessions", id, "title")
+	info, err := os.Lstat(path)
+	if err != nil || !info.Mode().IsRegular() || info.Size() > record.MaxSessionTitleBytes {
+		return ""
+	}
+	f, regular, _, err := openNoWait(path)
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	opened, err := f.Stat()
+	if err != nil || !regular || !os.SameFile(info, opened) {
+		return ""
+	}
+	data, err := io.ReadAll(io.LimitReader(f, record.MaxSessionTitleBytes+1))
+	if err != nil || len(data) > record.MaxSessionTitleBytes {
+		return ""
+	}
+	return string(data)
+}
+
 type helperSigner struct {
 	sock string
 	ctx  context.Context
@@ -121,9 +138,6 @@ func noCredential(resp helper.Response) *noCredentialError {
 	return &noCredentialError{helper: resp.Error}
 }
 
-// helperAnswer is what the helper said to the identity probe: sock is the socket asked, there
-// whether its file exists, err a socket that is there and did not answer within
-// identityDeadline, and resp the answer otherwise.
 type helperAnswer struct {
 	sock  string
 	there bool
@@ -131,15 +145,8 @@ type helperAnswer struct {
 	err   error
 }
 
-// answered reports whether the helper answered the probe at all, whatever it said.
 func (a helperAnswer) answered() bool { return a.there && a.err == nil }
 
-// probeHelper asks the helper's sign op for a throwaway proof (identityProbeURL), which says
-// whether the caller is inside a session the helper registered and changes nothing: OK
-// (enrolled), NOT_ENROLLED (registered and still enrolling), NOT_A_SESSION, or NO_CREDENTIAL. The
-// socket is AGENT_SECRETS_HELPER_SOCK, else the helper's default, and a socket file that is not
-// there is asked nothing. The dial, the write and the read together get identityDeadline on clk
-// (helper.CallContext), and a helper that has not answered by then fails as "i/o timeout".
 func probeHelper(clk clock.Clock) helperAnswer {
 	sock, _ := helperSocket()
 	if !exists(sock) {
@@ -151,7 +158,6 @@ func probeHelper(clk clock.Clock) helperAnswer {
 	return helperAnswer{sock: sock, there: true, resp: resp, err: err}
 }
 
-// helperRefusal is the error for a helper answer that is not OK.
 func helperRefusal(resp helper.Response) error {
 	if resp.Code == helper.CodeNoCredential {
 		return noCredential(resp)
@@ -159,9 +165,6 @@ func helperRefusal(resp helper.Response) error {
 	return fmt.Errorf("%s: %s", resp.Code, resp.Error)
 }
 
-// helperError is the local helper's own refusal or a socket that did not answer. It names the
-// helper socket because no broker has been asked yet: adding a broker source trailer would report
-// a request path the client did not take.
 type helperError struct {
 	socket  string
 	err     error
@@ -207,14 +210,8 @@ func (h *helperSigner) Sign(method, url string) (string, error) {
 	return resp.Proof, nil
 }
 
-// SignRequestObject asks the helper's sign-request op. A helper from before lifetime_seconds
-// ignores the field and signs no lifetime; the broker's answer then names none, and the caller
-// that asked for one refuses it (grantedLifetime). A helper from before locations ignores them
-// too and signs a request for the whole profile, which nothing the broker answers shows, so the
-// object it signed is read back here, and one that does not carry the target is refused before
-// it is sent.
 func (h *helperSigner) SignRequestObject(audience cipheraddr.Address, names []string, reason string, lifetimeSeconds *int, locations []string) (string, error) {
-	resp, err := h.call(helper.Request{Op: "sign-request", Secrets: names, Reason: reason, LifetimeSeconds: lifetimeSeconds, Locations: locations})
+	resp, err := h.call(helper.Request{Op: "sign-request", Secrets: names, Reason: reason, LifetimeSeconds: lifetimeSeconds, Locations: locations, SessionLabel: requestSessionLabel()})
 	if err != nil {
 		return "", helperFailure(h.sock, err, false)
 	}
@@ -229,20 +226,10 @@ func (h *helperSigner) SignRequestObject(audience cipheraddr.Address, names []st
 	return resp.RequestObject, nil
 }
 
-// launcherRefusal is why the helper gave a machine or grant command no launcher proof, which the
-// command prints as it stands: no machine login to act as (NO_CREDENTIAL), a helper from before
-// sign-launcher (which answers it as an unknown op), or the helper's own code and message, such as
-// IN_SESSION from inside a session.
 type launcherRefusal struct{ message string }
 
 func (e *launcherRefusal) Error() string { return e.message }
 
-// launcherSigner signs broker calls with the machine credential through the helper's
-// sign-launcher op: the key never leaves the helper, which signs only the five operator routes of
-// its own broker, for a process it can show is outside every registered session's process tree.
-// credentialID is the credential the last proof named, as the helper answered it, and failure the
-// class of that helper's mode (helper.Response.NoCredentialFailure), which names what cures the
-// broker refusing the credential.
 type launcherSigner struct {
 	sock         string
 	credentialID string
@@ -266,8 +253,6 @@ func (l *launcherSigner) Sign(method, url string) (string, error) {
 	return "", &launcherRefusal{resp.Code + ": " + resp.Error}
 }
 
-// machineContext answers the broker URL and a launcher signer. Machine and grant commands run
-// where the helper does (the devbox); a machine with no helper has no machine login to act as.
 func machineContext() (base cipheraddr.Address, signer *launcherSigner, err error) {
 	base = brokerBaseURL()
 	if base.Empty() {
