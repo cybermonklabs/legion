@@ -1,3 +1,7 @@
+-- This migration carries no way back: an earlier daemon ignores the added
+-- column, indexes, and table. Keep pending cancellation deadlines and
+-- projected wait events so an upgrade can use them again.
+
 alter table session_attempts add column cancel_due_at timestamptz;
 
 create index session_attempts_keyed on session_attempts (issue_key, agent_key, intent_at, attempt_id)
