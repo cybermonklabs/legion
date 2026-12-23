@@ -20,14 +20,23 @@ private theorem drainKeepsProposals (rules : Rules) (s : RuleRunner.State) (i : 
     (event : NativeDrain.Event) :
     (rules.afterNativeDutyDrain s i f event).proposals = s.native.dutyDrain.proposals := by
   cases event <;> try first | rfl | exact modeActionKeepsProposals _ _ _ _ _ _
-  case transfer => unfold RuleRunner.Rules.afterNativeDutyDrain; split <;> rfl
-  case cancelWorkerReservation =>
-    cases ‹Option Nat›
-    · rfl
-    · unfold RuleRunner.Rules.afterNativeDutyDrain
-      split <;> try rfl
-      unfold NativeDutyDrain.State.seedWorkerNudge
-      split <;> rfl
+  case transfer owner addr obligation =>
+    change (if s.native.limits.isNone || rules.dropsDutyHandover then s.native.dutyDrain else
+      s.native.dutyDrain.inherit f i ((s.native.drain.ledger s.fleet i).epoch - 1) obligation addr).proposals =
+        s.native.dutyDrain.proposals
+    split <;> rfl
+  case cancelWorkerReservation owner attempt source successor =>
+    cases successor with
+    | none => rfl
+    | some id =>
+      let epoch := (s.native.drain.ledger s.fleet i).epoch
+      change (if s.native.limits.isNone || rules.dropsDutyHandover then s.native.dutyDrain else
+        (s.native.dutyDrain.inherit f i (epoch - 1) id (.workDecision, source.obligation)).seedWorkerNudge
+          i attempt id epoch source).proposals = s.native.dutyDrain.proposals
+      split
+      · rfl
+      · unfold NativeDutyDrain.State.seedWorkerNudge
+        split <;> rfl
 
 private theorem capturedFleetKeepsProposals (s : RuleRunner.NativeState) (f g : TimedFleet.State) (e : TimedFleet.Event) :
     (s.captureFleet f e g).dutyDrain.proposals = s.dutyDrain.proposals := by

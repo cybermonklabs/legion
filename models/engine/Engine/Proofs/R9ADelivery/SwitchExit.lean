@@ -45,6 +45,23 @@ theorem carryProposalIsNotInstallation {rules : Rules} {s t : RuleRunner.State} 
 #print axioms directDutySwitchExit
 #print axioms carryProposalIsNotInstallation
 
+/-- The recorded proposal's key, clock and existing nudge come from its
+exact frozen source, not from a later generation of the same duty. -/
+theorem selectedProposalUsesFrozenSource {rules : Rules} {s t : RuleRunner.State} {p issue old duty record}
+    (step : RuleRunner.Step rules s p (.dutyDrain issue old duty record) t)
+    (carry : record.conclusion = .carry)
+    (frozen : s.native.dutyDrain.growingCuts (issue, old) = none) :
+    ∃ debt, s.native.dutyDrain.snapshots (issue, old, duty) = some debt ∧
+      NativeDutyDrain.eligible s.fleet issue duty = some record.debt ∧
+      debt.key = record.debt.key ∧ debt.since = record.debt.since ∧ debt.deadline = record.debt.deadline ∧
+      ∀ stamp, debt.nudged = some stamp → record.debt.nudged = some stamp := by
+  obtain ⟨_, _, _, _, _, _, ⟨_, valid⟩ | ⟨_, _, _, contradicts, _⟩⟩ := (dutyRecordEdge step).1
+  · obtain ⟨debt, snapshot, current, clock⟩ := NativeDutyDrain.State.carriedClock valid carry
+    exact ⟨debt, (NativeDutyDrain.State.frozenCut frozen).symm.trans snapshot, current, clock⟩
+  · exact (contradicts carry).elim
+
+#print axioms selectedProposalUsesFrozenSource
+
 private theorem nativeDrainWritesDutyLedger {rules : Rules} {s t : RuleRunner.State} {p issue event}
     (step : RuleRunner.Step rules s p (.drain event) t) (boundAt : event.cutoverIssue = some issue) :
     t.native.dutyDrain = rules.afterNativeDutyDrain s issue t.fleet event := by
@@ -281,6 +298,33 @@ theorem coveredSnapshotNeedsProposal (r : Runner Original) {m issue old : Nat}
 #print axioms conclusionChecksTypedCoverage
 #print axioms coveredSnapshotNeedsProposal
 
+/-- The installing compare-and-set writes the first final row and, only
+for carry, the actual same-address successor. -/
+theorem checkedResolutionWritesExactRows (r : Runner Original) {m issue old : Nat}
+    {target : OpaqueModeDrain.Mode} {abort : Bool} {limits : NativeTiming.Limits}
+    {duty : NativeDuties.Duty} {record : NativeDutyDrain.Disposition}
+    (configured : (r.state m).native.limits = some limits)
+    (cutover : CutoverConclusion r m issue (old + 1) .a2 target abort)
+    (unwritten : (r.state m).native.dutyDrain.dispositions (issue, old, duty) = none)
+    (uninstalled : (r.state m).native.dutyDrain.successors (issue, old, duty) = none)
+    (resolved : (r.state m).native.dutyDrain.resolve (timed (r.state m)) issue old duty = some record) :
+    DutyFinalAt r m (issue, old, duty) record ∧
+      (r.state (m + 1)).native.dutyDrain.successors (issue, old, duty) =
+        match record.conclusion with
+        | .carry => some ⟨record.debt, if abort then .a2 else target, if abort then old + 2 else old + 1⟩
+        | _ => none := by
+  have written := conclusionWritesExactDuties r configured cutover
+  obtain ⟨final, successor⟩ := NativeDutyDrain.State.concludesTypedDuty
+    (owner := if abort then .a2 else target) (installed := if abort then old + 2 else old + 1)
+    unwritten uninstalled resolved
+  refine ⟨⟨unwritten, ?_⟩, ?_⟩
+  · rw [written]
+    exact final
+  · rw [written]
+    exact successor
+
+#print axioms checkedResolutionWritesExactRows
+
 /-- A carry proposal is credited only when a covered switch from the
 same drain records the final disposition and installs the same debt. -/
 theorem nativeCarrySettlesAtExactConclusion (r : Runner Original) {n fence proposed settled old : Nat}
@@ -311,17 +355,10 @@ theorem nativeCarrySettlesAtExactConclusion (r : Runner Original) {n fence propo
     cases abort
     · exact ⟨⟨stamp, target, phase⟩, Or.inl ⟨rfl, label⟩⟩
     · exact ⟨⟨stamp, target, phase⟩, Or.inr ⟨rfl, rfl, label⟩⟩
-  have actual := conclusionWritesExactDuties r configured cutover
-  obtain ⟨recorded, successor⟩ := NativeDutyDrain.State.concludesTypedDuty
-    (owner := if abort then .a2 else target) (installed := if abort then old + 2 else old + 1)
-    unwritten uninstalled resolution
-  refine ⟨fenced, proposed, later, during, draining, ⟨debt, .carry⟩, selected, same, clock,
-    Or.inr ⟨rfl, fresh, written, settled, concludesLater, ⟨debt, .carry⟩, ⟨unwritten, ?_⟩,
-      same, rfl, rfl, (fun _ h => h), Or.inr ⟨rfl, _, _, installed, ?_, source, installedRow⟩⟩⟩
-  · rw [actual]
-    exact recorded
-  · rw [actual]
-    exact successor
+  obtain ⟨final, successor⟩ := checkedResolutionWritesExactRows r configured cutover unwritten uninstalled resolution
+  exact ⟨fenced, proposed, later, during, draining, ⟨debt, .carry⟩, selected, same, clock,
+    Or.inr ⟨rfl, fresh, written, settled, concludesLater, ⟨debt, .carry⟩, final,
+      same, rfl, rfl, (fun _ h => h), Or.inr ⟨rfl, _, _, installed, successor, source, installedRow⟩⟩⟩
 
 #print axioms nativeCarrySettlesAtExactConclusion
 

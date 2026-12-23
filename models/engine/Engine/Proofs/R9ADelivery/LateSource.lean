@@ -1,0 +1,60 @@
+import Engine.Proofs.R9ADelivery.SourceBirth
+import Engine.Proofs.R9ADelivery.SwitchExit
+
+namespace Engine.V7.Contracts.Proofs.R9ADelivery
+
+open Engine.V6
+
+/-- A source authored after the fence follows the installed decider. Its
+clock comes from the source, not an old typed row or the installing edge. -/
+theorem lateDutyCutoverOfSourceHistory (r : Runner Original) (b : Boundary)
+    {n old fence source settled : Nat} {key : EscalationKey} {duty : DutyId}
+    {res : Admission.Reservation} {debt : NativeDutyDrain.Debt}
+    {owner target : OpaqueModeDrain.Mode} {abort : Bool} {limits : NativeTiming.Limits}
+    (configured : (r.state settled).native.limits = some limits)
+    (afterFence : fence < source) (beforeObservation : source < n) (observationInDrain : n ≤ settled)
+    (fenced : IssueFenceAt r key.issue old fence owner target)
+    (before : CutoverRunAt (r.state fence) key old res)
+    (writer : r.owner source = .dispatch) (notOpen : ¬ DutyOpen (r.state source) key duty)
+    (sameKey : debt.key = key)
+    (notWritten : NativeDutyDrain.source (timed (r.state source)) duty.native = none)
+    (born : NativeDutyDrain.source (timed (r.state (source + 1))) duty.native = some debt)
+    (inside : ∀ k, fence < k → k ≤ settled →
+      CutoverRunAt (r.state k) key (old + 1) res ∧ IssueDrainPhase (r.state k) key.issue owner target ∧
+      ((r.state k).native.drain.ledger (timed (r.state k)) key.issue).epoch = old + 1 ∧
+      (r.state k).native.dutyDrain.snapshots (key.issue, old, duty.native) = none ∧
+      (r.state k).native.dutyDrain.proposals (key.issue, old, duty.native) = none ∧
+      (r.state k).native.dutyDrain.dispositions (key.issue, old, duty.native) = none)
+    (openThrough : ∀ k, source < k → k ≤ settled →
+      DutyOpen (r.state k) key duty ∧ DutyClock (r.state k) duty = some (debt.since, debt.deadline))
+    (exactSource : NativeDutyDrain.source (timed (r.state settled)) duty.native = some debt)
+    (cutover : CutoverConclusion r settled key.issue (old + 1) owner target abort)
+    (newRun : CutoverRunAt (r.state (settled + 1)) key (if abort then old + 2 else old + 1) res)
+    (stillOpen : DutyOpen (r.state (settled + 1)) key duty)
+    (noSuccessor : (r.state settled).native.dutyDrain.successors (key.issue, old, duty.native) = none)
+    (noLegacyCut : (r.state settled).native.dutyDrain.legacyWorkerCuts (key.issue, old, duty.native) = none)
+    (resumes : match if abort then owner else target with
+      | .a2 => InstalledNativeDutySettlement r b (settled + 1) key duty (if abort then old + 2 else old + 1) res debt
+      | .a1 => ∃ row, (world (r.state (settled + 1))).dispatch.issues key.issue = some row ∧
+          row.key key.issue = key ∧ row.modeEpoch = (if abort then old + 2 else old + 1) ∧ row.stepless = false) :
+    LateDutyCutover r b n key duty := by
+  obtain ⟨_, _, _, _, noProposal, noDisposition⟩ := inside settled (by omega) (Nat.le_refl _)
+  obtain ⟨finalMissing, successorMissing⟩ := conclusionLeavesLateDutyUnrecorded r duty.native configured
+    cutover noProposal noDisposition noSuccessor noLegacyCut
+  have sourceAtInstall := (conclusionKeepsDutySource r cutover duty.native).trans exactSource
+  have openAndClock (k : Nat) (afterBirth : source < k) (byInstall : k ≤ settled + 1) :
+      DutyOpen (r.state k) key duty ∧ DutyClock (r.state k) duty = some (debt.since, debt.deadline) := by
+    by_cases beforeInstall : k ≤ settled
+    · exact openThrough k afterBirth beforeInstall
+    · have same : k = settled + 1 := by omega
+      subst k
+      have clock := dutyClockReadsSource (r.state (settled + 1)) duty
+      rw [sourceAtInstall] at clock
+      exact ⟨stillOpen, clock.symm⟩
+  exact ⟨old, fence, source, settled, res, debt, abort, owner, target, afterFence, beforeObservation,
+    observationInDrain, fenced, before, writer, notOpen, sameKey, notWritten, born, inside, openAndClock,
+    cutover, newRun, finalMissing, successorMissing, resumes⟩
+
+#print axioms lateDutyCutoverOfSourceHistory
+
+end Engine.V7.Contracts.Proofs.R9ADelivery

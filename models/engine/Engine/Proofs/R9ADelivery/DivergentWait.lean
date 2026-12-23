@@ -443,9 +443,7 @@ private theorem typedResolves (merge : OpaqueMerge.State) (id : Nat) (which : id
       some ⟨deliveredDebt, .carry⟩ := by
   cases early <;> rcases which with rfl | rfl <;>
     apply NativeDutyDrain.State.resolveCarry rfl rfl (by intro h; exact h rfl) _
-  all_goals
-    try exact NativeDutyDrain.eligibleOfSource rfl rfl
-      ⟨{row with modeEpoch := 1}, rfl, rfl, Or.inl rfl⟩ ⟨_, rfl, rfl, rfl⟩
+  all_goals try (exact NativeDutyDrain.eligibleOfSource rfl rfl ⟨{row with modeEpoch := 1}, rfl, rfl, Or.inl rfl⟩ ⟨_, rfl, rfl, rfl⟩)
   all_goals
     rintro (⟨x, found, bad⟩ | impossible)
     · have known : ({row with modeEpoch := 1} : Issue) = x := Option.some.inj found

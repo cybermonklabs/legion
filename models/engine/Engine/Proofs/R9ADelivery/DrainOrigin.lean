@@ -165,6 +165,13 @@ private theorem nativeKeepsDraining {s t : NativeDrain.State} {f g : TimedFleet.
     (t.ledger g issue).phase = .draining old target ∧
       (t.ledger g issue).epoch = (s.ledger f issue).epoch := by
   cases step <;> try exact sameControlKeepsDraining rfl phase
+  case abortSwitch =>
+    expose_names
+    by_cases same : issue = i
+    · subst issue
+      exact (inactive old_1 (by simp [NativeDrain.State.ledger, NativeDrain.State.setControl, put])).elim
+    · exact sameControlKeepsDraining (by
+        simp [NativeDrain.State.setControl, NativeDrain.State.handoverGrantsKeepsControl, put, same]) phase
   all_goals
     expose_names
     by_cases same : issue = i
@@ -172,7 +179,6 @@ private theorem nativeKeepsDraining {s t : NativeDrain.State} {f g : TimedFleet.
       first
       | (have impossible := phase.symm.trans ‹(s.ledger f i).phase = .active _›; cases impossible)
       | exact (inactive target_1 (by simp [NativeDrain.State.ledger, NativeDrain.State.setControl, put])).elim
-      | exact (inactive old_1 (by simp [NativeDrain.State.ledger, NativeDrain.State.setControl, put])).elim
       | exact ⟨by simpa [NativeDrain.State.ledger, NativeDrain.State.setControl, put] using phase,
           by simp [NativeDrain.State.ledger, NativeDrain.State.setControl, put]⟩
     · exact sameControlKeepsDraining (by
