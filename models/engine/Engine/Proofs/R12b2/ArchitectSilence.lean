@@ -122,7 +122,10 @@ private theorem nudgeStep (merge : OpaqueMerge.State) :
     refine ⟨fun _ x h => ⟨x, h, rfl, rfl⟩, ?_, ?_⟩
     · rintro _ ⟨kind, _⟩ _ impossible; cases kind <;> cases impossible
     · rintro _ ⟨kind, _⟩ impossible; cases kind <;> cases impossible
-  exact .fleet _ (.native actual) (by intro i h; cases h) rfl trivial (Or.inl rfl) ⟨trivial, trivial⟩ drain
+  have native : Original.permitsNativeFleet s nudgeLabel (nudged merge).fleet :=
+    ⟨trivial, ⟨owed, 3, rfl, rfl, ⟨row, rfl, rfl, Or.inl rfl⟩, ⟨rfl, rfl⟩,
+      ⟨⟨row, rfl, rfl, rfl, rfl, rfl⟩, rfl⟩⟩, rfl, (by rintro ⟨_, _, _, missing, _⟩; cases missing), trivial⟩
+  exact .fleet _ (.native actual) (by intro i h; cases h) rfl trivial (Or.inl rfl) native drain
 
 private theorem deliverStep (merge : OpaqueMerge.State) :
     RuleRunner.Step Original (nudged merge) .daemon (.dutyInput (.work 9) 3) (delivered merge) :=

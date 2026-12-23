@@ -594,7 +594,8 @@ private theorem finishNativeAfterDispositions (rules : Rules) {s : RuleRunner.St
     rw [typedEmpty]
     split
     · rfl
-    · exact emptyDutyConclusion _ _ _ _ _
+    · rw [emptyDutyConclusion]
+      exact emptyWorkerNudgeInstall _ _ _ _
   have step := RuleRunner.Step.drain s rfl edge (fun i h => by rw [notAttached] at h; cases h)
     (Or.inr (Or.inr (by rw [notAttached]; intro h; cases h))) duties
   simp only [keepDuties, ite_true] at step
