@@ -31,8 +31,6 @@ func TestALegacyJobsCompleteMarkerDoesNotHideJobsCreatedAfterItsListing(t *testi
 			intake.read(ctx, runKey{repo: "acme/widgets", runID: 995}, Production{})
 			requireStoredJob(t, ctx, pool, 995, "build", DeliveryJobConclusionSuccess, "2024-01-01T02:05:00Z")
 
-			// This is the marker the previous build's JobIntake.read wrote
-			// for that same mid-run listing, because every listed job ended.
 			if _, err := pool.Exec(ctx, `update delivery_runs set jobs_complete = true where repo = 'acme/widgets' and run_id = 995`); err != nil {
 				t.Fatalf("store the previous build's completion marker: %v", err)
 			}

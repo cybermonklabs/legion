@@ -135,7 +135,6 @@ func holdsTransactionID(t *testing.T, pool *store.Pool, pid uint32) bool {
 	return holds
 }
 
-// seededProduction is the production rule seedDeliverySettings writes.
 var seededProduction = Production{JobNames: []string{"widgets-release / widgets-release"}}
 
 func seedDeliverySettings(t *testing.T, ctx context.Context, pool *store.Pool) DeliverySettings {
