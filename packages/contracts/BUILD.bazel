@@ -344,11 +344,15 @@ exports_files(
 )
 
 # The role claim's shared vectors, which src/role-claim.test.ts and listenerwire's
-# TestRoleClaimVectorsDecodeAsInTypeScript both decode.
+# TestRoleClaimVectorsDecodeAsInTypeScript both decode, and which nativeclient's
+# TestTheLibraryCodecsOfAGrantedRoleClaim holds through HoldRole.
 # keep
 exports_files(
     ["fixtures/role-claim.json"],
-    visibility = ["//packages/envoy/listenerwire:__pkg__"],
+    visibility = [
+        "//packages/envoy/listenerwire:__pkg__",
+        "//packages/envoy/nativeclient:__pkg__",
+    ],
 )
 
 # The captured events replayed by the daemon and edge frame reader and compared with real routes.

@@ -117,6 +117,7 @@ go_test(
         "//packages/contracts:fixtures/envoy-native/role-catchup.json",  # keep
         "//packages/contracts:fixtures/envoy-native/role-lease-read.json",  # keep
         "//packages/contracts:fixtures/envoy-native/role-receipt-request.json",  # keep
+        "//packages/contracts:fixtures/role-claim.json",  # keep
         "//packages/envoy/listenerwire:reads_nativeclient",  # keep
         "//packages/envoy/natsdial:test_files",  # keep
         "//packages/envoy/positions:test_files",  # keep

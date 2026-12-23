@@ -1126,3 +1126,106 @@ func TestTheLibraryCodecsOfAPositionItReads(t *testing.T) {
 		}
 	}
 }
+
+// roleClaimVectors is the role claim's shared vector file.
+var roleClaimVectors = filepath.Join("..", "..", "contracts", "fixtures", "role-claim.json")
+
+// grantedClaim is an answer of roleClaimVectors that decodes, a lease grant: its name, its text,
+// and the value the vector says it decodes to.
+type grantedClaim struct {
+	Name    string `json:"name"`
+	JSON    string `json:"json"`
+	Decoded *struct {
+		Holder struct {
+			Session          string `json:"session"`
+			ClientInstanceID string `json:"client_instance_id"`
+		} `json:"holder"`
+		HolderGeneration uint64 `json:"holder_generation"`
+		HolderEpoch      uint64 `json:"holder_epoch"`
+		Projects         map[string]struct {
+			HandledPosition uint64 `json:"handled_position"`
+			ExpiryFloor     uint64 `json:"expiry_floor"`
+		} `json:"projects"`
+	} `json:"decoded"`
+}
+
+// grantedClaims is each answer of roleClaimVectors that decodes, in the file's order.
+func grantedClaims(t *testing.T) []grantedClaim {
+	t.Helper()
+	raw, err := os.ReadFile(roleClaimVectors)
+	if err != nil {
+		t.Fatalf("read the role claim vectors: %v", err)
+	}
+	var file struct {
+		Answers []grantedClaim `json:"answers"`
+	}
+	if err := json.Unmarshal(raw, &file); err != nil {
+		t.Fatalf("%s holds no list of answers: %v", roleClaimVectors, err)
+	}
+	granted := slices.DeleteFunc(file.Answers, func(c grantedClaim) bool { return c.Decoded == nil })
+	if len(granted) == 0 {
+		t.Fatalf("%s holds no answer that decodes", roleClaimVectors)
+	}
+	return granted
+}
+
+// holdClaim has the rig's session hold role triage in its context through HoldRole, with c's text
+// naming the rig's session as its holder in place of the vector's, and fails t unless each mailbox
+// c's projects name is held at c's pair with c's handled position and expiry floor.
+func (r *sessionRig) holdClaim(c grantedClaim) {
+	r.t.Helper()
+	text := strings.ReplaceAll(c.JSON, fmt.Sprintf("%q", c.Decoded.Holder.Session), fmt.Sprintf("%q", session))
+	if err := r.s.HoldRole(testwait.Context(r.t), r.ctx, "triage", []byte(text)); err != nil {
+		r.t.Fatalf("HoldRole of the granted vector %q: %v; want the role it grants held", c.Name, err)
+	}
+	for project, p := range c.Decoded.Projects {
+		v, held, err := nativeclient.SessionRoleView(testwait.Context(r.t), r.s, r.ctx, project, "triage")
+		if err != nil {
+			r.t.Fatalf("the session's view of %s's mailbox: %v", project, err)
+		}
+		if !held || v.HolderGeneration != c.Decoded.HolderGeneration || v.HolderEpoch != c.Decoded.HolderEpoch || v.Committed != p.HandledPosition || v.ExpiryFloor != p.ExpiryFloor {
+			r.t.Fatalf("after HoldRole of the granted vector %q, %s's mailbox is %+v (held %t); want it held at (%d, %d) with handled position %d and expiry floor %d",
+				c.Name, project, v, held, c.Decoded.HolderGeneration, c.Decoded.HolderEpoch, p.HandledPosition, p.ExpiryFloor)
+		}
+	}
+}
+
+// Each granted answer of role-claim.json, given to HoldRole as its text, holds the role it grants:
+// each mailbox its projects name is held at its pair with its handled position and expiry floor,
+// and one that names no project gives up the mailboxes that an answer of the same holder and pair
+// named before it. The session holds the vector's client instance as its presence's, and the text
+// names the rig's session where the vector names its holder's. Catches: a library that reads a
+// claim's answer through a codec of its own, or through no codec, which a swap of one member in
+// listenerwire's role claim codec leaves where the vector is; under such a swap the vector holds no
+// role.
+func TestTheLibraryCodecsOfAGrantedRoleClaim(t *testing.T) {
+	t.Parallel()
+	granted := grantedClaims(t)
+	for _, c := range granted {
+		t.Run(c.Name, func(t *testing.T) {
+			t.Parallel()
+			r := startSessionRig(t, positionAt(contextID(t, "scope-o"), 2, 2), func(cfg *nativeclient.SessionConfig) {
+				cfg.Presence.ClientInstanceID = c.Decoded.Holder.ClientInstanceID
+			})
+			if len(c.Decoded.Projects) > 0 {
+				r.holdClaim(c)
+				return
+			}
+			i := slices.IndexFunc(granted, func(b grantedClaim) bool {
+				return len(b.Decoded.Projects) > 0 && b.Decoded.Holder == c.Decoded.Holder &&
+					b.Decoded.HolderGeneration == c.Decoded.HolderGeneration && b.Decoded.HolderEpoch == c.Decoded.HolderEpoch
+			})
+			if i < 0 {
+				t.Fatalf("role-claim.json holds no granted answer of %q's holder and pair that names a project", c.Name)
+			}
+			before := granted[i]
+			r.holdClaim(before)
+			r.holdClaim(c)
+			for project := range before.Decoded.Projects {
+				if v, held, err := nativeclient.SessionRoleView(testwait.Context(t), r.s, r.ctx, project, "triage"); err != nil || held {
+					t.Fatalf("after HoldRole of the granted vector %q, %s's mailbox is %+v (held %t, %v); want it given up, as the answer names no project", c.Name, project, v, held, err)
+				}
+			}
+		})
+	}
+}
