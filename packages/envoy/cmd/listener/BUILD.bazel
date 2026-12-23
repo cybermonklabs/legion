@@ -1087,6 +1087,7 @@ go_test_part(
         "nats_event_store",
     ],
     size = "medium",
+    timeout = "moderate",
 )
 
 # These guards read the listener's dependency graph with go list -deps, which they run with the

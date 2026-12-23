@@ -938,6 +938,7 @@ go_test_part(
         "postgres",
     ],
     size = "medium",
+    timeout = "moderate",
 )
 
 # The runner resolves the checkout from the declared pin, and refuses missing or copied pins; a

@@ -61,4 +61,5 @@ go_tagged_test(
     },
     size = "medium",
     tag = "clickhouselive",
+    timeout = "moderate",
 )

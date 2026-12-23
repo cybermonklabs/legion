@@ -51,19 +51,21 @@ const (
 
 func TestABackupRestoresIntoANewStoreOfTwoReplicas(t *testing.T) {
 	binary := os.Getenv("EVENTSTORE_CLICKHOUSE")
+	wgetBinary := "wget"
 	if runfile := os.Getenv("EVENTSTORE_CLICKHOUSE_RUNFILE"); runfile != "" {
 		root := cmp.Or(os.Getenv("RUNFILES_DIR"), os.Getenv("TEST_SRCDIR"))
 		require.NotEmpty(t, root, "runfiles root for the declared ClickHouse and GNU wget")
 		binary = filepath.Join(root, filepath.FromSlash(runfile))
 		wget := os.Getenv("EVENTSTORE_WGET_RUNFILE")
 		require.NotEmpty(t, wget, "runfile for the GNU wget the backup script calls")
-		t.Setenv("PATH", filepath.Dir(filepath.Join(root, filepath.FromSlash(wget)))+":"+os.Getenv("PATH"))
+		wgetBinary = filepath.Join(root, filepath.FromSlash(wget))
+		t.Setenv("PATH", filepath.Dir(wgetBinary)+":"+os.Getenv("PATH"))
 	}
 	require.NotEmpty(t, binary, "EVENTSTORE_CLICKHOUSE names the clickhouse %s static binary", clickhouseRelease)
 	version, err := exec.Command(binary, "--version").CombinedOutput()
 	require.NoError(t, err, "%s", version)
 	require.Contains(t, string(version), "version "+clickhouseRelease+" ", "the binary is the release the store runs")
-	wget, err := exec.Command("wget", "--version").CombinedOutput()
+	wget, err := exec.Command(wgetBinary, "--version").CombinedOutput()
 	require.NoError(t, err, "the backup script calls GNU wget, as the server's image ships it")
 	require.Contains(t, string(wget), "GNU Wget")
 

@@ -160,6 +160,8 @@ _PART_BUDGETS = {
     "telemetry_containers_project_deploys_test": ("medium", 120),
     "telemetry_containers_timeline_volume_test": ("large", 840),
 }
+_MEDIUM_BUDGET = ("medium", 300)
+_TIMEOUT_FOR_SIZE = {"small": "short", "medium": "moderate", "large": "long"}
 
 # The tests on a store of two ClickHouse replicas and one Keeper (no_loss_test.go), which
 # packages/envoy/scripts/telemetry-rig.sh --replicas 2 runs, each list a part of its own below.
@@ -280,7 +282,7 @@ filegroup(
 [
     go_test_part(
         name = name,
-        deadline = _PART_BUDGETS.get(name, ("medium", 300))[1],
+        deadline = budget[1],
         of = "telemetry_test",
         args = [
             "-test.run",
@@ -291,12 +293,14 @@ filegroup(
             "clickhouse_volume" if name == "telemetry_containers_timeline_volume_test" else "clickhouse",
             "nats_event_store",
         ],
-        size = _PART_BUDGETS.get(name, ("medium", 300))[0],
+        size = budget[0],
         tags = [
             "resources:memory:1500",
         ],
+        timeout = _TIMEOUT_FOR_SIZE[budget[0]],
     )
     for name, cases in CONTAINER_PARTS.items()
+    for budget in [_PART_BUDGETS.get(name, _MEDIUM_BUDGET)]
 ]
 
 # The parts of the two-replica tests: as the parts above, with two ClickHouse servers capped at
@@ -320,6 +324,7 @@ filegroup(
         tags = [
             "resources:memory:3000",
         ],
+        timeout = "long",
     )
     for name, cases in TWO_REPLICA_PARTS.items()
 ]

@@ -82,6 +82,7 @@ go_test(
         tags = [
             "resources:memory:1500",
         ],
+        timeout = "moderate",
         tools = ["git"],
     )
     for name, cases in CONTAINER_PARTS.items()
