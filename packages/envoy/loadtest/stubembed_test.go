@@ -20,10 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
-// startStubEmbed starts a stub on a loopback port and gives back what an operator has: the https
-// endpoint Dispatch would be pointed at, and a client that trusts the certificate the stub wrote
-// as PEM, which is what SSL_CERT_FILE gives Dispatch. Nothing here trusts the stub any other way:
-// the client's root pool holds the written file and nothing else.
 func startStubEmbed(t *testing.T, key string) (endpoint string, client *http.Client) {
 	t.Helper()
 	certOut := filepath.Join(t.TempDir(), "stub-embed.pem")
@@ -59,8 +55,6 @@ func startStubEmbed(t *testing.T, key string) (endpoint string, client *http.Cli
 	return "https://" + stub.addr(), client
 }
 
-// azureClientFor is Dispatch's own Azure client pointed at the stub, built as cmd/dispatch builds
-// it for the key form of credential (cmd/dispatch/embedder.go:newEmbedder).
 func azureClientFor(t *testing.T, endpoint, key string, client *http.Client) *embed.AzureClient {
 	t.Helper()
 	azure, err := embed.NewAzure(embed.AzureConfig{
@@ -76,8 +70,6 @@ func azureClientFor(t *testing.T, endpoint, key string, client *http.Client) *em
 	return azure
 }
 
-// TestStubEmbedRefusesAWrongAPIKey: the stub checks the api-key header Dispatch sends for the key
-// form of credential (internal/dispatch/embed/azure.go:211), and 401 says nothing about the text.
 func TestStubEmbedRefusesAWrongAPIKey(t *testing.T) {
 	endpoint, client := startStubEmbed(t, "stub-key")
 	azure := azureClientFor(t, endpoint, "another-key", client)
@@ -135,9 +127,6 @@ func TestTheStubEmbedderHoldsEachAnswerItsLatency(t *testing.T) {
 	})
 }
 
-// TestStubEmbedCertificateCoversItsHostsAndIsItsOwnRoot: every -host value becomes a name or an
-// IP on the certificate, and the certificate verifies against itself, which is what makes the
-// written PEM enough for Dispatch's SSL_CERT_FILE.
 func TestStubEmbedCertificateCoversItsHostsAndIsItsOwnRoot(t *testing.T) {
 	hosts := []string{"dispatch-loadtest.internal", "127.0.0.1", "10.4.1.7"}
 	certificate, certPEM, err := stubEmbedCertificate(hosts, time.Now())
@@ -172,8 +161,6 @@ func TestStubEmbedCertificateCoversItsHostsAndIsItsOwnRoot(t *testing.T) {
 	}
 }
 
-// TestRunStubEmbedRefusesWhatItCannotServe: every input is checked before the port is taken, so a
-// run that cannot serve says why rather than listening and refusing every request.
 func TestRunStubEmbedRefusesWhatItCannotServe(t *testing.T) {
 	for _, c := range []struct {
 		args []string
@@ -188,16 +175,8 @@ func TestRunStubEmbedRefusesWhatItCannotServe(t *testing.T) {
 	}
 }
 
-// TestStubEmbedReadsItsKeyFromAFile: the embedder's api-key comes from a file, because a key
-// given as -key would be in this process's argv, and in the argv of the ssh that started it, for
-// the whole life of the deployment (dispatch://INFRA-988). The file's content with its trailing
-// white space trimmed is the key, the refusals of an unusable file are the ones every credential
-// of this package is read with (readCredentials), and -key itself is refused as a removed flag
-// (TestACredentialOnTheCommandLineIsRefused).
 func TestStubEmbedReadsItsKeyFromAFile(t *testing.T) {
 	const key = "stub-embed-api-key"
-	// The file ends in white space, as one written with printf does (vm/vm.sh writes it on the
-	// load machine).
 	path := credentialFileAt(t, "embed-key", key+" \t\n")
 	opts, err := stubEmbedArgs([]string{"-key-file", path})
 	if err != nil {
@@ -207,8 +186,6 @@ func TestStubEmbedReadsItsKeyFromAFile(t *testing.T) {
 		t.Errorf("the key is %q, want the file's content with its trailing white space trimmed", opts.key)
 	}
 
-	// A file that cannot be read, and one that holds no credential: each refused by the flag and
-	// the path, before the port is taken.
 	absent := filepath.Join(t.TempDir(), "absent-key")
 	for _, bad := range []string{absent, credentialFileAt(t, "empty-key", " \n")} {
 		if _, err := stubEmbedArgs([]string{"-key-file", bad}); err == nil ||

@@ -1,14 +1,5 @@
 package main
 
-// Sending a replay plan (loadgen run -source replay): the setup loadgen run takes from the bundle
-// before the step (replaySetup), the step that sends it, id resolution through
-// public.loadtest_replay_ids and the run's own responses, and one connection and one 60 s deadline
-// per action. The plan it sends is pure and lives in replay_plan.go; nothing here changes it apart
-// from readBaseTexts.
-//
-// Nothing here logs a body, title, quote or document text: routes are templates, failures are
-// statuses, counts are counts.
-
 import (
 	"bytes"
 	"context"
@@ -35,32 +26,18 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// --- sending ---------------------------------------------------------------------------------------
-
-// replaySetup is what loadgen run takes from the bundle before the step: the plan, the roster and
-// the inputs record.
 type replaySetup struct {
-	opt    replayOptions
-	plan   *replayPlan
-	inputs replayInputs
-	// bundle is the plan's bundle, kept so the run can replan it against the build's own
-	// document texts (readBaseTexts).
-	bundle *replayBundle
-	// roster is the session ids registered with the listener: the bundle's roster ids the listener
-	// accepts as keys (natsKey), then synthetic ones; rosterSkipped counts the roster ids it would
-	// refuse (an actor id such as legion-daemon:LINUX is no session id); homes maps a roster session
-	// to the kept issue its claim holds at the instant.
+	opt           replayOptions
+	plan          *replayPlan
+	inputs        replayInputs
+	bundle        *replayBundle
 	roster        []string
 	rosterSkipped int
 	homes         map[string]string
 }
 
-// natsKeyAlphabet is the alphabet of a NATS KV key nats.go accepts (its validKeyRe); a key also
-// neither starts nor ends with a dot. The listener keys a session by its id and refuses any other
-// (internal/bus ErrInvalidKey).
 var natsKeyAlphabet = regexp.MustCompile(`^[-/_=.a-zA-Z0-9]+$`)
 
-// natsKey says whether the listener accepts id as a session's key.
 func natsKey(id string) bool {
 	return natsKeyAlphabet.MatchString(id) && !strings.HasPrefix(id, ".") && !strings.HasSuffix(id, ".")
 }
@@ -97,7 +74,6 @@ func newReplaySetup(o replayOptions) (*replaySetup, error) {
 		}
 	}
 	if len(p.IssueKeys) == 0 {
-		// No existing issue kept: the sessions watch the bundle's issues instead.
 		for i := range b.State.Issues {
 			if b.State.Issues[i].Exists {
 				p.IssueKeys = append(p.IssueKeys, b.State.Issues[i].Key)
@@ -107,10 +83,6 @@ func newReplaySetup(o replayOptions) (*replaySetup, error) {
 	return s, nil
 }
 
-// newReplayStep lays out the roster: session i registers and subscribes its home issue (the issue
-// its claim holds, else issue i mod the kept issues) and further issues 37 apart until its
-// registration body reaches about replayRosterEntryBytes. A replay drives the one population,
-// whose writes are the bundle's own and whose event rate is 0.
 func newReplayStep(cfg runConfig, lg *log.Logger, nonce int64) *step {
 	rs := cfg.replay
 	sf := seedFile{Projects: []string{rs.plan.Project}}
@@ -154,21 +126,17 @@ func newReplayStep(cfg runConfig, lg *log.Logger, nonce int64) *step {
 	return st
 }
 
-// replayFuture is a logged object the run creates: done closes once its action has finished.
 type replayFuture struct {
 	done  chan struct{}
 	local string
 	ok    bool
 }
 
-// replayTurn is an action's place in its document's write order: its write waits for prev (the
-// previous planned write on the document; nil for the first), and done closes once it returned.
 type replayTurn struct {
 	prev <-chan struct{}
 	done chan struct{}
 }
 
-// replayTurns chains each document's write actions in plan order.
 func replayTurns(actions []*replayAction) map[*replayAction]*replayTurn {
 	turns := map[*replayAction]*replayTurn{}
 	last := map[string]chan struct{}{}
@@ -183,21 +151,19 @@ func replayTurns(actions []*replayAction) map[*replayAction]*replayTurn {
 	return turns
 }
 
-// replayRun is one run's replay state.
 type replayRun struct {
 	setup      *replaySetup
-	ids        map[[2]string]string // public.loadtest_replay_ids
+	ids        map[[2]string]string
 	futures    map[replayRef]*replayFuture
 	pid        int
 	pprof      string
-	pg         string // the stack's Postgres URL
+	pg         string
 	out        string
 	lg         *log.Logger
 	comparison bool
 
 	burstIssues []windowEndBurstIssue
 
-	// turns orders each document's writes (replayTurns); read-only once the run starts.
 	turns map[*replayAction]*replayTurn
 
 	mu        sync.Mutex
@@ -206,14 +172,10 @@ type replayRun struct {
 	succeeded []replayActionID
 	subs      replaySubstitutes
 	edits     replayEdits
-	// docWaits are the waits (s) of the writes that found the previous write on their document
-	// still running; wrote the logged documents written to; endState what readEndState read.
-	docWaits []float64
-	wrote    map[string]bool
-	endState *replayEndState
-	// baseDocs records how the client's copy of the documents was matched to the build under
-	// test (readBaseTexts); nil when the plan modelled no document.
-	baseDocs *replayBaseDocs
+	docWaits  []float64
+	wrote     map[string]bool
+	endState  *replayEndState
+	baseDocs  *replayBaseDocs
 
 	inflight      atomic.Int64
 	timeouts      atomic.Int64
@@ -223,10 +185,6 @@ type replayRun struct {
 	endRead       chan struct{}
 }
 
-// prepareReplay reads public.loadtest_replay_ids over the stack's Postgres URL, matches the
-// client's copy of each document to the build under test (readBaseTexts) and records the run's
-// inputs: the seed dump, Dispatch's GOMAXPROCS and build. It runs before the window opens, so its
-// reads and any replan cost the measurement nothing.
 func (st *step) prepareReplay(ctx context.Context, a *api) error {
 	rs := st.cfg.replay
 	rr := &replayRun{setup: rs, futures: map[replayRef]*replayFuture{}, pid: st.cfg.ep.pids["dispatch"], pprof: st.cfg.ep.pprof, pg: st.cfg.ep.pg,
@@ -287,14 +245,6 @@ func (st *step) prepareReplay(ctx context.Context, a *api) error {
 	return nil
 }
 
-// readBaseTexts matches the client's copy of each document the plan modelled to the build under
-// test: it reads the document's current markdown (GET /api/v1/artifacts/{id}/text, the agent
-// bearer) and replans against the texts that differ from the bundle's. A build renders a stored
-// document its own way, so the markdown an older build served can hold a construct this one
-// refuses (a table row whose cells past the table's width come from an unescaped pipe, say), and
-// an upload sends the client's whole text; planning against the build's own text keeps the replay
-// measuring the build instead of that difference. Where the build serves the bundle's text, every
-// document included, nothing is replanned and the plan stays byte for byte the bundle's.
 func (rr *replayRun) readBaseTexts(ctx context.Context, a *api) error {
 	rs := rr.setup
 	if len(rs.plan.BaseDocs) == 0 {
@@ -333,8 +283,6 @@ func (rr *replayRun) readBaseTexts(ctx context.Context, a *api) error {
 		if err != nil {
 			return fmt.Errorf("replay: replan against the build's document texts: %w", err)
 		}
-		// The sample of issues does not depend on a document's text, and the roster already
-		// subscribes the setup's keys (newReplaySetup's fallback included), so they are kept.
 		p.IssueKeys = rs.plan.IssueKeys
 		rs.plan, rec.Replanned = p, true
 	}
@@ -344,11 +292,6 @@ func (rr *replayRun) readBaseTexts(ctx context.Context, a *api) error {
 	return nil
 }
 
-// runReplay sends the plan: at the window start one /proc read of Dispatch and heap-start.pprof,
-// then each action at winStart + (offset - from) on its own goroutine, paced as a request
-// (pacer: its offset against when it was sent); at the window end heap-end.pprof and a /proc
-// read, then the drain, then the end state of the documents written. done closes once every
-// action has returned and the drain and the end state are read.
 func (st *step) runReplay(ctx context.Context, a *api) (load *requestLoad, done <-chan struct{}) {
 	rr := st.replay
 	load = &requestLoad{recs: newCollector[reqRec](1 << 16), pace: newPacer(st.start, st.winStart, st.winEnd)}
@@ -415,7 +358,6 @@ func (st *step) runReplay(ctx context.Context, a *api) (load *requestLoad, done 
 	return load, closed
 }
 
-// readCPU is Dispatch's utime+stime now; ok is false without its pid or /proc entry.
 func (rr *replayRun) readCPU() cpuReading {
 	r := cpuReading{at: time.Now()}
 	if rr.pid > 0 {
@@ -426,8 +368,6 @@ func (rr *replayRun) readCPU() cpuReading {
 	return r
 }
 
-// resolve is the local id of a logged object: the response of the run's own action that created
-// it (waited for), else public.loadtest_replay_ids.
 func (rr *replayRun) resolve(ctx context.Context, ref replayRef) (string, bool) {
 	if f, ok := rr.futures[ref]; ok {
 		select {
@@ -441,7 +381,6 @@ func (rr *replayRun) resolve(ctx context.Context, ref replayRef) (string, bool) 
 	return v, ok
 }
 
-// settle publishes what the action created; on failure its objects are missing to dependents.
 func (rr *replayRun) settle(act *replayAction, produced map[replayRef]string) {
 	for _, stg := range act.Stages {
 		for _, r := range stg {
@@ -462,10 +401,6 @@ func (rr *replayRun) settle(act *replayAction, produced map[replayRef]string) {
 	}
 }
 
-// do sends one action, scheduled at at, on its own connection under one deadline over all its
-// requests (at + replayActionDeadline), with no retry; the first failed request ends it. A write
-// on a document first waits, after its reads, for the previous planned write on that document to
-// return; that wait is inside the deadline, and the write's latency counts from at.
 func (rr *replayRun) do(ctx context.Context, base, token string, act *replayAction, at time.Time, recs *collector[reqRec]) {
 	rr.inflight.Add(1)
 	defer rr.inflight.Add(-1)
@@ -499,10 +434,9 @@ func (rr *replayRun) do(ctx context.Context, base, token string, act *replayActi
 	ac := &api{base: base, token: token, client: &http.Client{Transport: tr}}
 	var state replayActionState
 	ok := true
-	// hasTurn says the action is a write on a document, whose turn it takes before it writes.
 	hasTurn := turn != nil
 	for _, stg := range act.Stages {
-		from := int64(0) // when the stage's latency counts from; 0 for each request's arrival
+		from := int64(0)
 		if turn != nil && takesTurn(stg) {
 			waited, alive := rr.awaitTurn(ctx, turn)
 			turn = nil
@@ -569,21 +503,14 @@ func (rr *replayRun) do(ctx context.Context, base, token string, act *replayActi
 	}
 }
 
-// sendsWrite says whether a stage sends a write (any request but a GET).
 func sendsWrite(stg []*replayReq) bool {
 	return slices.ContainsFunc(stg, func(r *replayReq) bool { return r.Method != "GET" })
 }
 
-// takesTurn says whether a stage waits for the previous planned write on the action's document:
-// one that writes, and the read that carries an upload's base (ReadsBase), which must read what
-// that write left for the upload to name it.
 func takesTurn(stg []*replayReq) bool {
 	return sendsWrite(stg) || slices.ContainsFunc(stg, func(r *replayReq) bool { return r.ReadsBase })
 }
 
-// awaitTurn waits until the previous write on the action's document has returned: waited is
-// whether it was still running (the wait is then counted in docWaits), alive false when the
-// action's deadline came first.
 func (rr *replayRun) awaitTurn(ctx context.Context, t *replayTurn) (waited, alive bool) {
 	if t.prev == nil {
 		return false, true
@@ -605,14 +532,11 @@ func (rr *replayRun) awaitTurn(ctx context.Context, t *replayTurn) (waited, aliv
 	return true, alive
 }
 
-// replayActionState is what an action's earlier responses tell its later requests.
 type replayActionState struct {
 	mu       sync.Mutex
 	lastSeq  *int64
 	editedAt json.RawMessage
-	// token is the document token the action's read of a document carried, which its upload
-	// sends as the base it replaces (replayDocToken).
-	token string
+	token    string
 }
 
 func (s *replayActionState) observe(body []byte) {
@@ -642,7 +566,6 @@ func (s *replayActionState) observe(body []byte) {
 	}
 }
 
-// responseField is a created object's id (idOf), key or primary_artifact_id in a response.
 func responseField(body []byte, field string) string {
 	if field == "id" {
 		return idOf(body)
@@ -656,7 +579,6 @@ func responseField(body []byte, field string) string {
 	return s
 }
 
-// send renders one request (path, body, file) with the local ids and sends it.
 func (rr *replayRun) send(ctx context.Context, ac *api, r *replayReq, local map[replayRef]string, state *replayActionState) callResult {
 	path := r.Path
 	for _, name := range slices.Sorted(maps.Keys(r.Params)) {
@@ -695,7 +617,6 @@ func renderArg(a replayArg, local map[replayRef]string, state *replayActionState
 	return a.Lit
 }
 
-// renderBody is the body with each logged reference replaced by its local id.
 func renderBody(v any, local map[replayRef]string, state *replayActionState) any {
 	switch x := v.(type) {
 	case replayRef:
@@ -727,8 +648,6 @@ func renderBody(v any, local map[replayRef]string, state *replayActionState) any
 	return v
 }
 
-// fileBytes are a file's stand-in bytes: size bytes from a PCG keyed by the rng seed and the
-// file's logged id.
 func fileBytes(rngSeed uint64, id string, size int) []byte {
 	h := fnv.New64a()
 	h.Write([]byte(id))
@@ -743,9 +662,6 @@ func fileBytes(rngSeed uint64, id string, size int) []byte {
 	return out
 }
 
-// multipartFile is the multipart body of a file upload: name, actor and the file's bytes, under a
-// boundary drawn from the rng seed and the file's seed (multipart.NewWriter's own is random), so
-// one plan sends one body.
 func multipartFile(rngSeed uint64, f *replayFile) (string, []byte, error) {
 	var buf bytes.Buffer
 	mw := multipart.NewWriter(&buf)

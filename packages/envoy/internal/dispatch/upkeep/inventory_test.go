@@ -659,6 +659,8 @@ DELETE /projects/{key}/spec-sources/{owner}/{repo}
 POST /results/{id}/retract
 POST /search-records/{id}/opened-hits
 PUT /settings/delivery
+PUT /settings/new-issue
+DELETE /settings/new-issue
 POST /signins/{id}/revoke`,
 	2: `POST /agents/{session_id}/interrupts
 POST /agents/{session_id}/messages
@@ -736,5 +738,7 @@ POST /search-records/{id}/opened-hits
 POST /session-groups
 DELETE /session-groups/{id}
 PATCH /session-groups/{id}
-PUT /settings/delivery`,
+PUT /settings/delivery
+PUT /settings/new-issue
+DELETE /settings/new-issue`,
 }

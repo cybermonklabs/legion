@@ -121,7 +121,7 @@ func TestARefusalReplayedAfterAPromptTheOldConnectionStillCarriedCreditsNoNews(t
 	h.advance(testRPC)
 	// Oh My Pi refuses the first prompt; the shim drops its record and keeps the refusal for the
 	// next connection, and its reader still hands it the resend the daemon wrote meanwhile.
-	c.agent(shimwire.Response{ID: "request-1", Command: shimwire.TypePrompt, Success: false, Error: "pre-turn failure"})
+	c.agent(shimwire.Response{ID: c.sendID(1), Command: shimwire.TypePrompt, Success: false, Error: "pre-turn failure"})
 	answer.task, answer.news = tc.movedTask, []byte(tc.movedNews)
 	h.observe(runtime.Alive)
 	if got := h.conn.Prompts(); len(got) != 2 || got[1].Message != tc.movedTask {
@@ -148,17 +148,17 @@ type gatedShimmedConn struct {
 	release chan struct{}
 }
 
-func (c *gatedShimmedConn) Prompt(ctx context.Context, id, text string) (string, error) {
-	request, err := c.shimmedConn.Prompt(ctx, id, text)
+func (c *gatedShimmedConn) Prompt(ctx context.Context, send runtime.Send, text string) error {
+	err := c.shimmedConn.Prompt(ctx, send, text)
 	if c.daemonSends() == 2 {
-		c.entered <- id
+		c.entered <- send.Delivery
 		select {
 		case <-c.release:
 		case <-ctx.Done():
-			return request, ctx.Err()
+			return ctx.Err()
 		}
 	}
-	return request, err
+	return err
 }
 
 // The answer of a prompt whose wait for its turn ran out can be read after the task was sent again.
@@ -237,7 +237,7 @@ func TestReviewARefusalsLaterResultMustNotForgetTheNextPromptsRecord(t *testing.
 			h.must(tc.start)
 			task := h.pending().ID
 			oldResult := func() {
-				c.agent(shimwire.PromptResult{ID: "request-1", AgentInvoked: false, Error: &shimwire.PromptError{Message: "pre-turn failure"}})
+				c.agent(shimwire.PromptResult{ID: c.sendID(1), AgentInvoked: false, Error: &shimwire.PromptError{Message: "pre-turn failure"}})
 				h.must(StreamPromptResult{Claim: testToken, DeliveryID: task, AgentInvoked: false, Error: "pre-turn failure",
 					Outcome: runtime.OutcomeNoTurnRun, Generation: h.generation()})
 			}
