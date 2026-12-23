@@ -419,4 +419,37 @@ theorem configuredReadmissionRejectsLiveOldAttempt (merge : OpaqueMerge.State) :
 
 #print axioms configuredReadmissionRejectsLiveOldAttempt
 
+private def workerAtBudget (merge : OpaqueMerge.State) : State := {
+  merge
+  mode := OpaqueModeDrain.initial .a2
+  native := { limits := some {}, spent := fun _ => 1 }
+  fleet := { fleet := { engine := { world := {
+    dispatch := { issues := put (fun _ => none) 0 (some { row := ⟨.in_progress, true, ⟨0, 0⟩⟩ }) }
+    daemon := { attempts := put (fun _ => none) 7 (some ⟨⟨0, 0⟩, .worker, .running⟩) } } } } } }
+
+/-- The fault deletes exhaustion, not the clock or budget meter. -/
+theorem spentWorkerBudgetExhaustionRemoved (merge : OpaqueMerge.State) :
+    ∃ ended advanced,
+      Step {} (workerAtBudget merge) .daemon (.workerClock (.exhaust 7)) ended ∧
+      (NativeDuties.world ended.fleet).daemon.attempts 7 = some ⟨⟨0, 0⟩, .worker, .ended⟩ ∧
+      (∀ p next, ¬ Step { fleet := .ignoresSpentWorkerBudget } (workerAtBudget merge) p
+        (.workerClock (.exhaust 7)) next) ∧
+      Step { fleet := .ignoresSpentWorkerBudget } (workerAtBudget merge) .daemon (.fleet .tick) advanced ∧
+      advanced.fleet.now = 1 ∧ advanced.native.spent 7 = 2 ∧
+      (NativeDuties.world advanced.fleet).daemon.attempts 7 = some ⟨⟨0, 0⟩, .worker, .running⟩ := by
+  let s := workerAtBudget merge
+  let next := { s.fleet with now := s.fleet.now + 1 }
+  have original : Step {} s .daemon (.workerClock (.exhaust 7)) _ :=
+    .workerClock _ {} rfl (.exhaust _ _ 7 ⟨0, 0⟩ rfl (Nat.le_refl 1)) (by intro issue h; cases h)
+  have clock : Step { fleet := .ignoresSpentWorkerBudget } s .daemon (.fleet .tick)
+      { s with fleet := next, native := s.native.captureFleet s.fleet .tick next } :=
+    .fleet _ (.native (.tick _)) (by intro issue h; cases h) rfl trivial (Or.inl rfl) ⟨trivial, trivial⟩
+      (NativeDrain.permitsBlank .tick (fun _ x found => ⟨x, found, rfl, rfl⟩))
+  refine ⟨_, _, original, rfl, ?_, clock, rfl, rfl, rfl⟩
+  intro p next move
+  cases move
+  exact (by assumption : False)
+
+#print axioms spentWorkerBudgetExhaustionRemoved
+
 end Engine.V7.RuleRunner.TimingControls
