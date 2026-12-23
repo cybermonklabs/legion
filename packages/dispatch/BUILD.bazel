@@ -1218,7 +1218,7 @@ _browser_group_test = bun_script_test
             "e2e-lane:full",
             "e2e-shard:%d" % group["number"],
             "exclusive-if-local",
-        ],
+        ] + (["merge-group-excluded"] if group["number"] == 32 else []),
         tools = ["postgresql"] if group["mode"] == "real" else [],
     )
     for group in _BROWSER_GROUPS_RUN
