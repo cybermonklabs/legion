@@ -2077,6 +2077,43 @@ func TestARerunThatEndsBeforeItsModelCallKeepsNoCalls(t *testing.T) {
 	}
 }
 
+func TestADefineAnswersBeforeItsModelCall(t *testing.T) {
+	t.Parallel()
+	hold, release := heldReply(t)
+	rig := newRewriteRig(t, nil, modeltest.Rule{Contains: defineMarker, Reply: modeltest.Reply{
+		Text: `{"definitions":[{"words":"store","meaning":"The database.","links":[]}]}`,
+		Hold: hold,
+	}})
+	id := rig.ask("The store keeps the deploy record.")
+	response := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		response <- dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/definitions",
+			map[string]any{"ask_id": id, "words": []string{"store"}}, "alice")
+	}()
+	pollUntil(t, 10*time.Second, "the model receives the Define", func() bool {
+		return len(rig.stand.Requests()) == 1
+	})
+	select {
+	case got := <-response:
+		type pendingDefinition struct {
+			ID    string `json:"id"`
+			State string `json:"state"`
+		}
+		pending := decodeBody[pendingDefinition](t, got)
+		if got.Code != http.StatusCreated || pending.ID == "" || pending.State != "defining" {
+			t.Fatalf("Define while the model is held = %d %s, want 201 and a defining row", got.Code, got.Body)
+		}
+		if read := dispatchRequest(t, rig.handler, http.MethodGet, "/api/v1/definitions/"+pending.ID, nil, "alice"); read.Code != http.StatusOK {
+			t.Fatalf("read pending Define: %d %s", read.Code, read.Body)
+		}
+		release()
+	case <-time.After(2 * time.Second):
+		release()
+		<-response
+		t.Fatal("Define POST did not return while the model was held")
+	}
+}
+
 func (rig *rewriteRig) define(login string, body map[string]any) definitionRead {
 	rig.t.Helper()
 	response := dispatchRequest(rig.t, rig.handler, http.MethodPost, "/api/v1/definitions", body, login)
