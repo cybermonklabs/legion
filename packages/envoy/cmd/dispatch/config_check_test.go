@@ -209,6 +209,7 @@ var configCheckCases = map[string]configCheckCase{
 	"DISPATCH_DEV_SIGNIN":                        {"invalid-secret", nil},
 	"DISPATCH_DEV_SIGNIN_SHARED_KEY":             {"invalid-secret", nil},
 	"DISPATCH_DEV_EMBEDDER":                      {"invalid-secret", nil},
+	"DISPATCH_TEST_CUTOVER_HOLD_DIR":             {"invalid-secret", nil},
 	"DISPATCH_TEST_SETTLE_DELAY":                 {"invalid-secret", nil},
 	"DISPATCH_TEST_MARK_WAIT":                    {"invalid-secret", nil},
 	"DISPATCH_TEST_UNRECORDED_MARK_TTL":          {"invalid-secret", nil},
