@@ -64,11 +64,14 @@ const (
 	FieldRaisesFence  = "RaisesFence"
 )
 
+// FieldOAuthAlternative is the field of a declaration the reader reads into ControllerRule.
+const FieldOAuthAlternative = "OAuthAlternative"
+
 // readFields is each field of routeDecl and routeRow the reader reads into a declaration.
 var readFields = map[string][]string{
-	"routeDecl": {FieldMethod, FieldPattern, FieldHandler, FieldOAuthScopes, FieldShape, FieldTestHook, FieldWriteClass},
-	"routeRow": {FieldMethod, FieldPattern, FieldHandler, FieldOAuthScopes, FieldShape, FieldVersions, FieldOfINFRA979, FieldQuery, FieldBody, FieldNoRequestKey,
-		FieldScope, FieldReplay, FieldRaisesFence},
+	"routeDecl": {FieldMethod, FieldPattern, FieldHandler, FieldOAuthScopes, FieldOAuthAlternative, FieldShape, FieldTestHook, FieldWriteClass},
+	"routeRow": {FieldMethod, FieldPattern, FieldHandler, FieldOAuthScopes, FieldOAuthAlternative, FieldShape, FieldVersions, FieldOfINFRA979, FieldQuery, FieldBody,
+		FieldNoRequestKey, FieldScope, FieldReplay, FieldRaisesFence},
 }
 
 // Unmodelled is each field of routeDecl and routeRow the reader leaves unread, by its struct, with
@@ -187,6 +190,10 @@ type Declaration struct {
 	Handler string
 	// Scopes are the OAuthScopes the declaration names, in its order.
 	Scopes []string
+	// ControllerRule is a declaration whose OAuthAlternative is the package's controllerRule: the
+	// scope gate lets a credential that proves its session past the Scopes, and the controller
+	// rule's own gate decides the request further in (api's gateRouteScopes, gateControllerRule).
+	ControllerRule bool
 	// TestHook is a routeDecl that the server mounts only with Deps.TestHooksEnabled.
 	TestHook bool
 	// OfINFRA979 marks a routeRow of the INFRA-979 tree, which neither path decodes.
@@ -692,6 +699,11 @@ func (r *reader) declaration(file string, call *ast.CallExpr, row bool) {
 			unread(FieldOAuthScopes, scopes, "OAuthScopes that are neither a literal of string constants nor a package-level variable holding one")
 		}
 	}
+	if alternative, ok := fields[FieldOAuthAlternative]; ok {
+		if declaration.ControllerRule, ok = r.controllerRule(alternative); !ok {
+			unread(FieldOAuthAlternative, alternative, "an OAuthAlternative that is no constant, or a package api that declares no constant controllerRule to compare it with")
+		}
+	}
 	scopeField := FieldScope
 	if !row {
 		scopeField = FieldWriteClass
@@ -926,6 +938,20 @@ func (r *reader) onlyV2(expression ast.Expr) (bool, bool) {
 		return false, false
 	}
 	return constant.Compare(value, token.EQL, only.Val()), true
+}
+
+// controllerRule is whether a constant OAuthAlternative is the package's controllerRule; false
+// where it is no constant or the package declares no constant controllerRule to compare it with.
+func (r *reader) controllerRule(expression ast.Expr) (bool, bool) {
+	value := r.pass.TypesInfo.Types[expression].Value
+	if value == nil {
+		return false, false
+	}
+	rule, ok := r.pass.Pkg.Scope().Lookup("controllerRule").(*types.Const)
+	if !ok {
+		return false, false
+	}
+	return constant.Compare(value, token.EQL, rule.Val()), true
 }
 
 // typeOf is the type of the value expression holds, nil for the literal nil, and false where its

@@ -55,8 +55,9 @@ func at(file string, line int, function, what string) string {
 }
 
 // From the write routes a Legion daemon's credential reaches the fence's wrapper on (a POST of a
-// route file, one that needs the legion-status scope the daemon holds, and the rows of /api/v1 and
-// /api/v2), each bare write is reported where it is made: in a handler; in the work a handler hands
+// route file, one that needs the legion-status scope the daemon holds, a row of the settings scope
+// that names the controller rule, and the rows of /api/v1 and /api/v2), each bare write is
+// reported where it is made: in a handler; in the work a handler hands
 // the server's background tracker; in the Replay a call in a row's declaration builds; in a layer
 // routeLayers puts inside fenceDaemonWrites, in one whose call's result is only handed to such a
 // layer (reportsContextEnd), and in one handed in turn to that one (routeOwnHandler's
@@ -71,6 +72,7 @@ func TestEachBareWriteADaemonRouteReachesIsReported(t *testing.T) {
 	t.Parallel()
 	got := reported(t, analysistest.TestData(), func(line string) bool { return !census(line) && !client(line) && !contextual(line) })
 	want := []string{
+		at("api/settings.go", 8, "api.server.putDefaultAssignee", "a bare write: update projects set default_assignee = $1"),
 		at("api/handlers.go", 17, "api.server.postComment", "a bare write: insert into comments (id) values ($1)"),
 		at("api/handlers.go", 20, "the function literal at internal/dispatch/api/handlers.go:20 in api.server.postComment", "a bare write: update issues set seen = true"),
 		at("api/handlers.go", 47, "api.server.postStatus", "a bare write: insert into statuses (id) values ($1)"),
@@ -141,16 +143,16 @@ func TestAClientWriteRouteTheWalkDoesNotReachIsReported(t *testing.T) {
 	t.Parallel()
 	got := reported(t, analysistest.TestData(), clientRoute)
 	want := []string{
-		"cmd/tool: internal/dispatch/api/routes_table.go:64: fencewrite: the Legion daemon's client writes through PUT /api/v2/projects/{key}/legion/fence (packages/daemon/internal/dispatch/client.go:31), which the rule does not walk",
-		"cmd/tool: internal/dispatch/api/routes_table.go:64: fencewrite: the Legion daemon's client writes through PUT /api/v2/projects/{key}/legion/fence (packages/daemon/internal/dispatch/client.go:53), which the rule does not walk",
-		"cmd/tool: internal/dispatch/api/routes_table.go:64: fencewrite: the Legion daemon's client writes through PUT /api/v2/projects/{key}/legion/fence (packages/daemon/internal/dispatch/client.go:74), which the rule does not walk",
-		"cmd/tool: internal/dispatch/api/routes_table.go:64: fencewrite: the Legion daemon's client writes through PUT /api/v2/projects/{key}/legion/fence (packages/daemon/internal/dispatch/client.go:85), which the rule does not walk",
-		"cmd/tool: internal/dispatch/api/routes_table.go:64: fencewrite: the Legion daemon's client writes through PUT /api/v2/projects/{key}/legion/fence (packages/daemon/internal/dispatch/replies.go:24), which the rule does not walk",
-		"cmd/tool: internal/dispatch/api/routes_table.go:72: fencewrite: the Legion daemon's client writes through POST /api/v1/tokens (packages/daemon/internal/dispatch/client.go:36), which the rule does not walk",
-		"cmd/tool: internal/dispatch/api/routes_table.go:72: fencewrite: the Legion daemon's client writes through POST /api/v1/tokens (packages/daemon/internal/dispatch/client.go:57), which the rule does not walk",
-		"cmd/tool: internal/dispatch/api/routes_table.go:72: fencewrite: the Legion daemon's client writes through POST /api/v1/tokens (packages/daemon/internal/dispatch/client.go:79), which the rule does not walk",
-		"cmd/tool: internal/dispatch/api/routes_table.go:72: fencewrite: the Legion daemon's client writes through POST /api/v1/tokens (packages/daemon/internal/dispatch/replies.go:10), which the rule does not walk",
-		"cmd/tool: internal/dispatch/api/routes_table.go:72: fencewrite: the Legion daemon's client writes through POST /api/v1/tokens (packages/daemon/internal/dispatch/replies.go:16), which the rule does not walk",
+		"cmd/tool: internal/dispatch/api/routes_table.go:65: fencewrite: the Legion daemon's client writes through PUT /api/v2/projects/{key}/legion/fence (packages/daemon/internal/dispatch/client.go:31), which the rule does not walk",
+		"cmd/tool: internal/dispatch/api/routes_table.go:65: fencewrite: the Legion daemon's client writes through PUT /api/v2/projects/{key}/legion/fence (packages/daemon/internal/dispatch/client.go:53), which the rule does not walk",
+		"cmd/tool: internal/dispatch/api/routes_table.go:65: fencewrite: the Legion daemon's client writes through PUT /api/v2/projects/{key}/legion/fence (packages/daemon/internal/dispatch/client.go:74), which the rule does not walk",
+		"cmd/tool: internal/dispatch/api/routes_table.go:65: fencewrite: the Legion daemon's client writes through PUT /api/v2/projects/{key}/legion/fence (packages/daemon/internal/dispatch/client.go:85), which the rule does not walk",
+		"cmd/tool: internal/dispatch/api/routes_table.go:65: fencewrite: the Legion daemon's client writes through PUT /api/v2/projects/{key}/legion/fence (packages/daemon/internal/dispatch/replies.go:24), which the rule does not walk",
+		"cmd/tool: internal/dispatch/api/routes_table.go:73: fencewrite: the Legion daemon's client writes through POST /api/v1/tokens (packages/daemon/internal/dispatch/client.go:36), which the rule does not walk",
+		"cmd/tool: internal/dispatch/api/routes_table.go:73: fencewrite: the Legion daemon's client writes through POST /api/v1/tokens (packages/daemon/internal/dispatch/client.go:57), which the rule does not walk",
+		"cmd/tool: internal/dispatch/api/routes_table.go:73: fencewrite: the Legion daemon's client writes through POST /api/v1/tokens (packages/daemon/internal/dispatch/client.go:79), which the rule does not walk",
+		"cmd/tool: internal/dispatch/api/routes_table.go:73: fencewrite: the Legion daemon's client writes through POST /api/v1/tokens (packages/daemon/internal/dispatch/replies.go:10), which the rule does not walk",
+		"cmd/tool: internal/dispatch/api/routes_table.go:73: fencewrite: the Legion daemon's client writes through POST /api/v1/tokens (packages/daemon/internal/dispatch/replies.go:16), which the rule does not walk",
 	}
 	linttest.Expect(t, got, want...)
 }

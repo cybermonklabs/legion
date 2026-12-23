@@ -226,7 +226,7 @@ const deploymentScope = "deployment"
 // handler, outer refusal, raise and Replay from.
 var unreadFields = []string{
 	routes.FieldMethod, routes.FieldPattern, routes.FieldHandler, routes.FieldTestHook, routes.FieldVersions, routes.FieldOAuthScopes,
-	routes.FieldWriteClass, routes.FieldScope, routes.FieldRaisesFence, routes.FieldReplay,
+	routes.FieldOAuthAlternative, routes.FieldWriteClass, routes.FieldScope, routes.FieldRaisesFence, routes.FieldReplay,
 }
 
 func run(pass *analysis.Pass) (any, error) {
@@ -285,11 +285,13 @@ func daemonWrite(route routes.Route) bool {
 
 // outerRefusal is whether a layer outside the fence's wrapper refuses a Legion daemon's write to
 // declaration's route, as api's fenceOuterRefusal reads it: the scope gate refuses a route whose
-// OAuth scopes name any scope but legion-status, the one a daemon's token holds, and the project
-// check a write that belongs to the deployment, since a daemon's token names its one project.
+// OAuth scopes name any scope but legion-status, the one a daemon's token holds, but a route that
+// names the controller rule, whose own gate runs inside the wrapper and past which the scope gate
+// lets a credential that proves its session, as a daemon's does; and the project check refuses a
+// write that belongs to the deployment, since a daemon's token names its one project.
 func outerRefusal(declaration *routes.Declaration) bool {
-	return slices.ContainsFunc(declaration.Scopes, func(scope string) bool { return scope != oauthwire.ScopeLegionStatus }) ||
-		declaration.Scope == deploymentScope
+	scoped := slices.ContainsFunc(declaration.Scopes, func(scope string) bool { return scope != oauthwire.ScopeLegionStatus })
+	return (scoped && !declaration.ControllerRule) || declaration.Scope == deploymentScope
 }
 
 // replays is each function the Replay declaration names runs: the method it names, or, for a call

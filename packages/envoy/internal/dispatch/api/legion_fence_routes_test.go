@@ -56,11 +56,15 @@ var fenceRaiseRoutes = []string{
 // write through to the wrapper. The scope gate (gateRouteScopes) runs outside the write block and
 // refuses the first scope the credential lacks, and a daemon's token holds model.ScopeLegionStatus
 // alone: a row whose OAuth scopes name any other scope, person or approve among them, is
-// OAUTH_SCOPE_REQUIRED. Of the rest, a write that belongs to the deployment (scopeDeployment) is
-// the project check's PROJECT_SCOPE_DEPLOYMENT: a daemon's token names its one project.
+// OAUTH_SCOPE_REQUIRED, but a row that names the controller rule (routeRow.OAuthAlternative): the
+// scope gate lets a credential that proves its session past it, as the daemon's does, and the
+// rule's own gate (gateControllerRule) runs inside the wrapper. Of the rest, a write that belongs
+// to the deployment (scopeDeployment) is the project check's PROJECT_SCOPE_DEPLOYMENT: a daemon's
+// token names its one project.
 func fenceOuterRefusal(route apiRoute) string {
 	switch {
-	case slices.ContainsFunc(route.OAuthScopes, func(s string) bool { return s != model.ScopeLegionStatus }):
+	case route.OAuthAlternative != controllerRule &&
+		slices.ContainsFunc(route.OAuthScopes, func(s string) bool { return s != model.ScopeLegionStatus }):
 		return apicode.OAuthScopeRequired.Name()
 	case route.Scope == scopeDeployment:
 		return apicode.ProjectScopeDeployment.Name()
