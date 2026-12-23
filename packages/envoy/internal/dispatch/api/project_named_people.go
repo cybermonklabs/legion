@@ -20,9 +20,8 @@ func restrictedPersonViewer(ctx context.Context) (model.Viewer, bool) {
 	return viewer, carried && !viewer.Open
 }
 
-// The project's access list is not a list of people the caller has seen. Use the actors
-// of project, issue and document events, and the document authors credited on versions:
-// a document event can name a different actor from a version's contributing authors.
+// Use actors of issue and document events and the authors credited on document versions.
+// Project events can include private read markers; an actor there is not necessarily visible.
 const projectNamedPeopleSQL = `
 with project_issues as (
 	select key from public.issues where project_key = $1
@@ -33,8 +32,6 @@ with project_issues as (
 	select id, issue_key, created_by from public.artifacts
 	where project_key = $1 and issue_key is null and session_id is null
 ), actors as (
-	select actor from public.events where project_key = $1
-	union all
 	select e.actor from project_issues i join public.events e on e.issue_key = i.key
 	union all
 	select e.actor from project_documents a join public.events e on e.artifact_id = a.id where a.issue_key is null

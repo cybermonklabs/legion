@@ -35,6 +35,8 @@ func newNamedPersonFixture(t *testing.T) namedPersonFixture {
 			"/api/v2/projects/"+namedPersonProject+"/access/persons/"+login, nil, accessOwner), http.StatusOK)
 	}
 	f.makePrivate(t, namedPersonProject)
+	namedPersonStatus(t, "silent invitee marks the issue read", f.send(t, http.MethodPut,
+		"/api/v1/me/issues/"+f.issue+"/state", map[string]int{"last_read_seq": 1}, namedPersonSilent), http.StatusOK)
 	namedPersonStatus(t, "seed the author's comment", f.send(t, http.MethodPost, "/api/v1/issues/"+f.issue+"/comments",
 		map[string]string{"body": "The notes are ready."}, namedPersonAuthor), http.StatusCreated)
 	return f

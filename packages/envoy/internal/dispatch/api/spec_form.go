@@ -799,9 +799,13 @@ func documentPages(artifact model.Artifact) []string {
 func (j *specFormJudge) baseContext(ctx context.Context, project string) (specform.Context, error) {
 	viewer, restricted := restrictedPersonViewer(ctx)
 	if j.base == nil {
-		projects, err := specFormStrings(ctx, j.q, `select key from projects`)
-		if err != nil {
-			return specform.Context{}, fmt.Errorf("read the project keys: %w", err)
+		projects := viewer.Sees
+		if !restricted {
+			var err error
+			projects, err = specFormStrings(ctx, j.q, `select key from projects`)
+			if err != nil {
+				return specform.Context{}, fmt.Errorf("read the project keys: %w", err)
+			}
 		}
 		j.base = &specform.Context{
 			IsProjectKey: func(key string) bool { return slices.Contains(projects, key) },

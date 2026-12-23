@@ -46,3 +46,38 @@ func TestARestrictedMembersSpecFormNamesNoUninvitedPerson(t *testing.T) {
 	check(accessOwner, []string{"author", "email", "silent", "unlisted"})
 	check(accessRestricted, []string{"author", "email"})
 }
+
+func TestARestrictedMembersSpecFormDoesNotRecognizeHiddenProjectKeys(t *testing.T) {
+	t.Parallel()
+	// This fixture also marks its issue read as the silent invitee, without making them nameable.
+	f := newNamedPersonFixture(t)
+	hidden := f.project(t, "HUSH")
+	f.makePrivate(t, "HUSH")
+	body := "# References\n\n" +
+		formRequirement("visible", "Dispatch reads "+f.issue+".") +
+		formRequirement("hidden", "Dispatch reads "+hidden+".") +
+		formRequirement("unknown", "Dispatch reads NOPROJ-1.")
+	created := f.send(t, http.MethodPost, "/api/v1/issues/"+f.issue+"/artifacts", map[string]string{"name": "references.md", "content": body}, accessRestricted)
+	namedPersonStatus(t, "upload references", created, http.StatusCreated)
+	id := decodeBody[artifactUploadResponse](t, created).Artifact.ID
+	for _, tc := range []struct {
+		login string
+		want  []string
+	}{
+		{accessOwner, []string{"hidden", "visible"}},
+		{accessRestricted, []string{"visible"}},
+	} {
+		read := f.send(t, http.MethodGet, "/api/v1/artifacts/"+id+"/spec-form?version=1", nil, tc.login)
+		namedPersonStatus(t, "read reference findings", read, http.StatusOK)
+		var got []string
+		for _, finding := range decodeBody[specFormRead](t, read).Findings {
+			if finding.Rule == "dispatch-link" {
+				got = append(got, finding.Node)
+			}
+		}
+		slices.Sort(got)
+		if !slices.Equal(got, tc.want) {
+			t.Errorf("issue-key findings as %s: got %v, want %v", tc.login, got, tc.want)
+		}
+	}
+}
