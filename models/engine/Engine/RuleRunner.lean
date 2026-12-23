@@ -1033,6 +1033,18 @@ def Rules.afterWorkerClock (rules : Rules) (next : TimedFleet.State)
     else next
   | _ => next
 
+/-- A dropped child-failure enqueue must satisfy the configured guards on
+the state the normal enqueue would produce, not on the retained prestate. -/
+structure ChildFailureDrop (rules : Rules) (s : State) (key : ParentDutyKey)
+    (label : Event) (next : TimedFleet.State) : Prop where
+  fault : rules.parent = .dropsChildFailureDuty
+  cause : key.cause = .childArchitectFailed
+  configured : s.native.limits.isSome = true
+  keepsMode : s.keepsModeAt label next
+  permits : rules.permitsFleetEvent s (ParentCapacityControls.enqueueEvent key)
+  native : rules.permitsNativeFleet s (ParentCapacityControls.enqueueEvent key) next
+  drain : rules.permitsDrainFleet s (ParentCapacityControls.enqueueEvent key) next
+
 inductive Step (rules : Rules) : State → Part → Event → State → Prop where
   | fleet (s : State) {p e t} (move : Audit.MoveWith rules.fleet s.fleet p e t)
       (keepsMode : s.keepsModeAt (.fleet e) t) (untracked : s.gap = none)
@@ -1080,6 +1092,17 @@ inductive Step (rules : Rules) : State → Part → Event → State → Prop whe
       (native : rules.permitsNativeFleet s e t := by trivial)
       (drain : rules.permitsDrainFleet s e t := by trivial) :
       Step rules s p (.fleet e) { s with fleet := t, native := s.native.captureFleet s.fleet e t }
+  | dropChildFailureDuty (s : State) (key : ParentDutyKey) {next}
+      (untracked : s.gap = none)
+      (actual : TimedFleet.Step s.fleet .daemon (ParentCapacityControls.enqueueEvent key) next)
+      (lawful : ChildFailureDrop rules s key (.fleet (ParentCapacityControls.enqueueEvent key)) next) :
+      Step rules s .daemon (.fleet (ParentCapacityControls.enqueueEvent key)) s
+  | gapDropChildFailureDuty (s : State) (key : ParentDutyKey) {cursor after}
+      (tracked : s.gap = some cursor)
+      (actual : GapControls.Step rules.gap (cursor.withFleet s.fleet) .daemon
+        (.fleet (ParentCapacityControls.enqueueEvent key)) after)
+      (lawful : ChildFailureDrop rules s key (.gap (.fleet (ParentCapacityControls.enqueueEvent key))) after.fleet) :
+      Step rules s .daemon (.gap (.fleet (ParentCapacityControls.enqueueEvent key))) s
   | ingress (s : State) (event : Ingress) (unbuffered : s.native.pendingInput = none := by rfl) :
       Step rules s .daemon (.ingress event) { s with native := s.native.ingest s.fleet.now event }
   | acceptReady (s : State) (id : SessionId) (ticket : StartClock) (next : World)
@@ -1315,6 +1338,49 @@ theorem Step.replacementKeepsNativeOwnership {s t : State} {p id attempt}
 
 #print axioms Step.replacementKeepsNativeOwnership
 
+theorem Step.droppedChildFailureStutters {rules : Rules} {s t : State} {p : Part} {key : ParentDutyKey}
+    (fault : rules.parent = .dropsChildFailureDuty) (cause : key.cause = .childArchitectFailed)
+    (step : Step rules s p (.fleet (ParentCapacityControls.enqueueEvent key)) t) : t = s := by
+  have removed : ¬ rules.parent.keeps (ParentCapacityControls.enqueueEvent key) := by
+    rw [fault, ParentCapacityControls.childFailureKeepsExactlyOtherEvents]
+    exact fun kept => kept cause
+  cases step
+  case fleet => exact (removed (by assumption)).elim
+  case admission => exact (removed (by assumption)).elim
+  case parent =>
+    cases ‹ParentCapacityControls.MoveWith _ _ _ _ _› with
+    | native _ kept => exact (removed kept).elim
+    | observed observation => cases observation
+    | dropsOverdueChildDuty =>
+      have overdue : key.cause = .childOverdue := by assumption
+      cases overdue.symm.trans cause
+  case dropChildFailureDuty => rfl
+
+theorem Step.droppedTrackedChildFailureStutters {rules : Rules} {s t : State} {p : Part} {key : ParentDutyKey}
+    (fault : rules.parent = .dropsChildFailureDuty) (cause : key.cause = .childArchitectFailed)
+    (step : Step rules s p (.gap (.fleet (ParentCapacityControls.enqueueEvent key))) t) : t = s := by
+  have removed : ¬ rules.parent.keeps (ParentCapacityControls.enqueueEvent key) := by
+    rw [fault, ParentCapacityControls.childFailureKeepsExactlyOtherEvents]
+    exact fun kept => kept cause
+  cases step
+  case gap => exact (removed (by assumption)).elim
+  case gapDropChildFailureDuty => rfl
+
+/-- An ordinary daemon enqueue does not publish or acknowledge a snapshot.
+Thus the tracked fault retains the exact cursor the lawful move would. -/
+theorem childFailureEnqueueKeepsCursor {v : GapControls.Variant} {cursor : GapControls.Cursor}
+    {s : TimedFleet.State} {key : ParentDutyKey} {after : GapControls.State}
+    (actual : GapControls.Step v (cursor.withFleet s) .daemon
+      (.fleet (ParentCapacityControls.enqueueEvent key)) after) :
+    after.cursor = cursor := by
+  cases actual
+  cases cursor
+  rfl
+
+#print axioms Step.droppedChildFailureStutters
+#print axioms Step.droppedTrackedChildFailureStutters
+#print axioms childFailureEnqueueKeepsCursor
+
 theorem Step.retireOlderEffect {rules : Rules} {s t : State} {p id}
     (step : Step rules s p (.retireOlder id) t) :
     p = .daemon ∧ ∃ attempt row, s.fleet.fleet.engine.world.daemon.attempts id = some attempt ∧
@@ -1414,6 +1480,35 @@ theorem Step.drainEffect {rules : Rules} {s t : State} {p event}
   cases step
   assumption
 
+private theorem unchangedEnqueueCapture (s : State) (key : ParentDutyKey)
+    (mode : OpaqueModeDrain.Variant) :
+    let e := ParentCapacityControls.enqueueEvent key
+    s.native.drain.permitsFleet s.fleet e s.fleet mode ∧
+      s.native.drain = s.native.drain.afterFleet s.fleet e s.fleet ∧
+      s.native.duties = s.native.duties.captureFleet s.fleet s.fleet e := by
+  let e := ParentCapacityControls.enqueueEvent key
+  have noQueue (i : IssueId) (a : NativeDrain.Addr) :
+      NativeDrain.captureQueue s.native.drain s.fleet s.fleet e i a = none := by
+    obtain ⟨kind, id⟩ := a
+    cases kind <;> rfl
+  have noCommit (i : IssueId) (a : NativeDrain.Addr) :
+      NativeDrain.captureCommit s.fleet s.fleet e i a = false := by
+    obtain ⟨kind, id⟩ := a
+    cases kind <;> rfl
+  refine ⟨⟨fun _ row found => ⟨row, found, rfl, rfl⟩, ?_, ?_⟩, ?_, rfl⟩
+  · intro i a _ written
+    rw [noQueue] at written
+    cases written
+  · intro i a written
+    rw [noCommit] at written
+    cases written
+  · have frame (event : TimedFleet.Event)
+        (q : ∀ i a, NativeDrain.captureQueue s.native.drain s.fleet s.fleet event i a = none)
+        (c : ∀ i a, NativeDrain.captureCommit s.fleet s.fleet event i a = false) :
+        s.native.drain.afterFleet s.fleet event s.fleet = s.native.drain := by
+      simp [NativeDrain.State.afterFleet, q, c]
+    exact (frame e noQueue noCommit).symm
+
 theorem Step.captureEdge {rules : Rules} {s t : State} {p event e}
     (step : Step rules s p event t) (configured : s.native.limits.isSome = true)
     (captured : event.capturedFleet = some e) :
@@ -1431,6 +1526,12 @@ theorem Step.captureEdge {rules : Rules} {s t : State} {p event e}
       exact ⟨by simpa [Rules.permitsDrainGap, Rules.permitsDrainFleet, chosen] using drain,
         by simp [NativeState.captureGap, NativeState.captureFleet, chosen],
         by simp [NativeState.captureGap, NativeState.captureFleet, chosen]⟩
+  case dropChildFailureDuty =>
+    subst e
+    exact unchangedEnqueueCapture _ _ _
+  case gapDropChildFailureDuty =>
+    subst e
+    exact unchangedEnqueueCapture _ _ _
   all_goals
     subst e
     cases chosen : s.native.limits with
@@ -1566,6 +1667,9 @@ theorem daemonFleetDecisionIgnoresGit {s t : State} {e : TimedFleet.Event}
     exact .admission _ move mode gap (originalPermitsFleetEvent (rules := {}) rfl _ _) parent native drain
   | parent move mode gap _ native drain =>
     exact .parent _ move mode gap (originalPermitsFleetEvent (rules := {}) rfl _ _) native drain
+  | dropChildFailureDuty =>
+    have impossible := (‹ChildFailureDrop _ _ _ _ _›).fault
+    cases impossible
 
 theorem Step.preservesModeAttachment {rules : Rules} {s t : State} {p : Part} {event : Event}
     (step : Step rules s p event t) :
@@ -1577,6 +1681,8 @@ theorem Step.preservesModeAttachment {rules : Rules} {s t : State} {p : Part} {e
   case retireReady => exact ⟨rfl, id⟩
   case dutyDrain => exact ⟨rfl, id⟩
   case discardDutyInput => exact ⟨rfl, id⟩
+  case dropChildFailureDuty => exact ⟨rfl, id⟩
+  case gapDropChildFailureDuty => exact ⟨rfl, id⟩
   · expose_names
     exact ⟨rfl, State.keepsModeAtPreserves keepsMode⟩
   · exact ⟨rfl, id⟩
