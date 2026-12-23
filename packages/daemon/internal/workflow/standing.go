@@ -44,8 +44,9 @@ type Standing struct {
 	workingCopy, lines, owners string
 	// offer tells the worker how to prepare the branch and working copy named in workingCopy.
 	offer string
-	// The first step receives these preparations even when it resumes a saved brief.
+	// An implementation start can replace branch instructions in a saved brief.
 	prepareBranch bool
+	legacyJoin    bool
 	branchInputs  string
 	phase         phase.Phase
 	// pull is the line that names the pull requests of the worker's task, its own and, for the task
@@ -699,6 +700,7 @@ type planTold struct {
 	inputs     map[string]string
 	inputRefs  map[string]string
 	implements bool
+	legacyJoin bool
 	join       string
 	conflicts  []joinConflict
 	unmerged   bool
@@ -721,7 +723,7 @@ func planToldOf(issue record.Issue, stored *record.StoredPlan, task string) (pla
 		if len(inputs) == 0 {
 			inputs, _ = stored.JoinInputs(task)
 		}
-		told := planTold{inputs: inputs, implements: true}
+		told := planTold{inputs: inputs, implements: true, legacyJoin: of.JoinAttempt != 0}
 		if len(inputs) == 0 && !stored.TaskAttestations && len(of.Needs) != 0 {
 			told.inputRefs = make(map[string]string, len(of.Needs))
 			for _, id := range of.Needs {
@@ -829,7 +831,9 @@ func standingText(issue record.Issue, dir WorkspaceDir, w Walk, rows []record.Ph
 		branch = claim.IssueBranch(issue.Key)
 	}
 	name, _ := workingCopyName(issue.Key, branch)
-	if name != issue.Key && (!told.implements || place.Kind != record.PlaceStep) {
+	implementation := told.implements && place.Kind == record.PlaceStep && w.Steps[place.Position-1].Type == plan.TypeImplementation
+	planning := place.Kind == record.PlaceStep && w.Steps[place.Position-1].Type == plan.TypePlanning
+	if name != issue.Key && (!told.implements || !implementation && !planning) {
 		at.offer = preparedCopyOffer(branch, name)
 	}
 	lines := taskSentence(w)
@@ -844,18 +848,17 @@ func standingText(issue record.Issue, dir WorkspaceDir, w Walk, rows []record.Ph
 	}
 	lines += fmt.Sprintf(" Step %d of %d: %s.", place.Position, len(w.Steps), words[place.Position-1])
 	lines += stepsLine(words, w.Steps, w.Merges, w.RetroBesideMerge)
-	if told.implements {
+	if implementation {
 		if len(w.Needs) == 0 {
 			at.offer = workingCopyOffer(issue, branch, name, "", "")
 		} else if first := w.Needs[0]; told.inputs[first] != "" || told.inputRefs[first] != "" {
 			at.offer = workingCopyOffer(issue, branch, name, told.inputs[first], told.inputRefs[first])
 		}
-		if place.Position == 1 {
-			at.branchInputs = startsFrom(w.Needs, told.inputs, told.inputRefs)
-			lines += at.branchInputs
-			at.prepareBranch = at.offer != ""
-		}
-	} else {
+		at.branchInputs = startsFrom(w.Needs, told.inputs, told.inputRefs)
+		lines += at.branchInputs
+		at.prepareBranch = at.offer != ""
+		at.legacyJoin = told.legacyJoin
+	} else if !told.implements {
 		if place.Position == 1 {
 			lines += preparedInputs(w.Needs) + joinToRepair(issue.Key, branch, at.where, w.Needs, told)
 		}

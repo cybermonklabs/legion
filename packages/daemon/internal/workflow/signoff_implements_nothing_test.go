@@ -41,15 +41,26 @@ func TestTheOwnersSignOffOfATaskThatImplementsNothingMovesIt(t *testing.T) {
 				planTask{id: "b", steps: tc.steps, agents: tc.agents, needs: []string{"a"}, state: record.TaskWaiting})
 			mustTake(t, "A's implementation", f.complete("a", claim.RoleImplementer, "impl-a", "", "a-report"))
 			joinsEndAll(t, f.pool, f.engine)
-			implemented := ""
+			const implemented = "head-b"
 			if tc.implements {
 				deliverStart(t, f.pool, f.issue.Key, "b", claim.RoleImplementer)
 				done := completedBy(t, f.issue.Key, claim.RoleImplementer, "impl-b", "b", "")
-				// The commit is B's joined head, which the join recorded holding A at head-a: the
-				// implementer's completion must name a head that holds each input it reads.
-				joined := tasksOf(t, f.pool, f.engine, f.issue.Key)["b"].JoinedHead
-				done.Commit, done.HandoffRecord, implemented = joined, "b-impl", joined
+				done.Commit, done.HandoffRecord = implemented, "b-impl"
 				done.Entry = taskRoleRun(t, f.pool, f.engine, f.issue.Key, "b", claim.RoleImplementer).Entry.Entry
+				started := tasksOf(t, f.pool, f.engine, f.issue.Key)["b"]
+				if started.JoinedHead != "" || started.JoinedInputs["a"] != "head-a" {
+					t.Fatalf("B's implementation started with joined head %q and inputs %v; want no joined head and A at head-a",
+						started.JoinedHead, started.JoinedInputs)
+				}
+				// B's worker prepared and pushed head-b. The snapshot alone does not prove ancestry.
+				if result := completeRaw(t, f.pool, f.engine, "b-impl-without-read", done); !result.Unspent || result.Refusal == nil || result.Refusal.Code != "ATTESTATION_OLD_HEAD" {
+					t.Fatalf("B's implementation without an ancestry read = %+v (refusal %+v), want unspent ATTESTATION_OLD_HEAD", result, result.Refusal)
+				}
+				// completeRaw starts after the API's ancestry check, so supply the proof it would send.
+				done.AttestationRead = &intake.AttestationRead{
+					Task: "b", Position: 1, Entry: done.Entry, Attempt: started.JoinAttempt,
+					Head: implemented, Inputs: map[string]string{"a": "head-a"},
+				}
 				mustTake(t, "B's implementation", completeRaw(t, f.pool, f.engine, "b-impl", done))
 				passed := tasksOf(t, f.pool, f.engine, f.issue.Key)["b"]
 				seedRecord(t, f.pool, func(tx pgx.Tx) error {

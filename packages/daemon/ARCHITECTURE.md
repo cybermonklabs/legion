@@ -106,7 +106,7 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
   The engine's attestation and that check judge which step attests by one rule, `plan.StepAttests`.
 
 - The tasks of an issue each keep their own state, and independent tasks run at the same time, each in a working copy of its own; the issue's phase sums up where its tasks stand rather than naming one task its only work.
-  For a task with an implementation step, the daemon records the input revisions and names them in the first step's brief. The agent prepares the branch on origin and joins those revisions in its turn.
+  For a task with implementation, the daemon records the input revisions and names them in the implementation brief. The implementer prepares the branch on origin and merges those revisions.
   For a task with no implementation step, the daemon attempts the join before it starts the first step. That step repairs any conflicts that remain.
   An input's pass of its own last step lets the dependent task start but does not make the input done: in a task with no implementation step, each testing or review step except acceptance records the input commits it read, and a failed attestation sends back only the inputs it names, then joins their corrected work again; in a task with an implementation step, those steps attest only that task's own work.
   The separate `task_attestation_read` outbox row checks which input revisions the head of the task's last pass contains. It makes no GitHub writes.

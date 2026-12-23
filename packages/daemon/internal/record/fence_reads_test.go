@@ -290,7 +290,6 @@ var silentRefusals = []string{
 	"record Postgres.RecordLiveStartFailure",
 	"record Postgres.RecordOwnWriteAsker",
 	"record Postgres.RecordRefusedStart",
-	"record Postgres.ParkLegacyJoin",
 	"record Postgres.ReleaseTask",
 	"record Postgres.ReportJoinedStep",
 	"record Postgres.RetractJoinedReport",

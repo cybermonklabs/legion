@@ -79,6 +79,17 @@ func hasPrefix(t *testing.T, who, task, want string) {
 	}
 }
 
+// taskAfterCopyOffer checks the workspace and command, then returns the task after the offer line.
+func taskAfterCopyOffer(t *testing.T, who, task, workspace, command string) string {
+	t.Helper()
+	hasPrefix(t, who, task, workspace)
+	offer, rest, ok := strings.Cut(task[len(workspace):], "\n")
+	if !ok || !strings.HasPrefix(strings.TrimPrefix(offer, "Run "), command) {
+		t.Fatalf("the %s's working-copy offer = %q, want a line opening with %q", who, offer, command)
+	}
+	return rest
+}
+
 // lacks fails the test if task holds any of words.
 func lacks(t *testing.T, who, task string, words ...string) {
 	t.Helper()
@@ -141,12 +152,13 @@ func TestATaskNamesItsWorkingCopyItsStepAndTheReportsBeforeIt(t *testing.T) {
 
 	move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
 	implementer := daemonsLines(t, "implementer", lastStart(t, pool, root.Key, claim.RoleImplementer), text)
-	hasPrefix(t, "implementer", implementer, copyLine+legion208BranchOffer+continued+"implementing. Task: a. Step 1 of 2: implementer."+steps)
+	implementation := taskAfterCopyOffer(t, "implementer", implementer, copyLine, legion208Prepare)
+	hasPrefix(t, "implementer", implementation, continued+"implementing. Task: a. Step 1 of 2: implementer."+steps)
 	lacks(t, "implementer", implementer, "reported:")
 
 	completes(t, pool, engine, claim.RoleImplementer, "implement", 1)
 	reviewer := daemonsLines(t, "reviewer", withoutRoundsSentences(t, pool, lastStart(t, pool, root.Key, claim.RoleReviewer)), text)
-	hasPrefix(t, "reviewer", reviewer, copyLine+legion208BranchOffer+continued+"reviewing. Task: a. Step 2 of 2: reviewer."+steps+
+	hasPrefix(t, "reviewer", reviewer, copyLine+continued+"reviewing. Task: a. Step 2 of 2: reviewer."+steps+
 		" Step 1 (implementer) reported: implement version 1."+
 		handoffPartOf(t, "LEGION-208", "implement", 1))
 
@@ -162,7 +174,8 @@ func TestATaskNamesItsWorkingCopyItsStepAndTheReportsBeforeIt(t *testing.T) {
 	})
 
 	resumed := daemonsLines(t, "resumed reviewer", withoutRoundsSentences(t, pool, lastStart(t, pool, root.Key, claim.RoleReviewer)), text)
-	if !namesInOrder(resumed, "legion/LEGION-208", "/work/LEGION-208", string(phase.Reviewing),
+	hasPrefix(t, "resumed reviewer", resumed, copyLine+continued+"reviewing.")
+	if !namesInOrder(resumed,
 		" Task: a.", " Step 2 of 2: reviewer.", steps, " Step 1 (implementer) reported: implement version 1.",
 		handoffPartOf(t, "LEGION-208", "implement", 1), " Pull request: sjawhar/legion#42.", " Resume the existing phase work.") ||
 		strings.Count(resumed, " Pull request:") != 1 {
@@ -180,8 +193,8 @@ func TestATaskNamesItsWorkingCopyItsStepAndTheReportsBeforeIt(t *testing.T) {
 	lacks(t, "merger", merger, "reported:", "Task text:", "Step 1 of", "Step 2 of")
 }
 
-const legion208BranchOffer = "Run `legion working-copy --branch legion/LEGION-208 --from <revision>` to create the branch on origin if missing and prepare this working copy. " +
-	"Replace `<revision>` with the commit ID at the tip of the default branch on origin.\n"
+const legion208Prepare = "`legion working-copy --branch legion/LEGION-208 --from <revision>`"
+const legion208Implementing = "Continue root. Issue: LEGION-208. Phase: implementing. Task: a. Step 1 of 2: implementer."
 
 // seedSecondTask writes the rows of key's plan at generation as a plan of two tasks leaves them
 // once its tasks a and then b took their branches at their starts (record.Store.AssignTaskBranch)
@@ -262,7 +275,12 @@ func TestAStepOfASecondTaskNamesItsOwnWorkingCopy(t *testing.T) {
 	seedTaskPRs(t, pool, root.Key, "b")
 	move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
 	move(t, pool, engine, root.Key, TriggerReviewApproved, record.TaskPlace{}, record.PhaseRow{})
-	hasPrefix(t, "retro", lastStart(t, pool, root.Key, claim.RoleImplementer), working+"Continue root. Issue: LEGION-208. Phase: retro. Task: b.")
+	const open = "`legion working-copy --branch legion/LEGION-208.b`"
+	const steps = " Steps: 1 implementer, 2 reviewer then Legion's merge, with Legion's retro beside it."
+	retro := taskAfterCopyOffer(t, "retro", lastStart(t, pool, root.Key, claim.RoleImplementer), working, open)
+	hasPrefix(t, "retro", retro, "Continue root. Issue: LEGION-208. Phase: retro. Task: b."+steps)
+	merger := taskAfterCopyOffer(t, "merger", lastStart(t, pool, root.Key, claim.RoleMerger), working, open)
+	hasPrefix(t, "merger", merger, "Continue root. Issue: LEGION-208. Phase: merging. Task: b."+steps)
 
 	sender := stepEngine(nil)
 	sender.cfg.WorkspaceDir = func(key string, repo ghrepo.Repository) string {
@@ -435,17 +453,15 @@ func TestTheTaskOfTheIssuesBranchIsTodaysLine(t *testing.T) {
 		steps []string
 		// assigned is whether the task's first start gave it its branch (record.Store.AssignTaskBranch).
 		assigned bool
-		// role is the worker the first start starts, and opening its task after the working copy
-		// line: empty where the case reads the working copy line alone, not the words Legion's
-		// default task opens with.
+		// role is the worker that starts, and opening is the beginning of its task after the
+		// working copy and any offer.
 		role    claim.Role
 		opening string
 	}{
-		{"the row holds legion/LEGION-208", "LEGION-208", steps, true, claim.RoleImplementer,
-			legion208BranchOffer + "Continue root. Issue: LEGION-208. Phase: implementing. Task: a. Step 1 of 2: implementer."},
-		{"the row holds none", "LEGION-208", steps, false, claim.RoleImplementer,
-			legion208BranchOffer + "Continue root. Issue: LEGION-208. Phase: implementing. Task: a. Step 1 of 2: implementer."},
-		{"the default task holds legion/LEGION-300", "LEGION-300", nil, false, claim.RolePlanner, ""},
+		{"the row holds legion/LEGION-208", "LEGION-208", steps, true, claim.RoleImplementer, legion208Implementing},
+		{"the row holds none", "LEGION-208", steps, false, claim.RoleImplementer, legion208Implementing},
+		{"the default task holds legion/LEGION-300", "LEGION-300", nil, false, claim.RolePlanner,
+			"Continue root. Issue: LEGION-300. Phase: planning."},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
@@ -475,7 +491,13 @@ func TestTheTaskOfTheIssuesBranchIsTodaysLine(t *testing.T) {
 				}
 			}
 			started := lastStart(t, pool, root.Key, tc.role)
-			hasPrefix(t, string(tc.role), started, "Working copy: branch "+claim.IssueBranch(root.Key)+", directory /work/"+root.Key+".\n"+tc.opening)
+			workspace := "Working copy: branch legion/" + tc.key + ", directory /work/" + tc.key + ".\n"
+			if tc.role == claim.RoleImplementer {
+				body := taskAfterCopyOffer(t, string(tc.role), started, workspace, legion208Prepare)
+				hasPrefix(t, string(tc.role), body, tc.opening)
+			} else {
+				hasPrefix(t, string(tc.role), started, workspace+tc.opening)
+			}
 			if sent := engine.WorkingCopyAtSend(started, root.Key, ghrepo.MustParse(root.Repo)); sent != started {
 				t.Fatalf("the %s's task sent = %q, want it as composed, %q", tc.role, sent, started)
 			}

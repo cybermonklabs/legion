@@ -21,8 +21,8 @@ const testerVerdictLabel = "Tester's verdict"
 const reviewerVerdictLabel = "Reviewer's verdict"
 
 // startTaskOf is what a start of a step (Engine.start) begun tells the worker of issue, s's copy,
-// over its current standing. The saved task supplies the work and report; a first step that now
-// prepares its branch receives the current preparation instructions. Otherwise the standing,
+// over its current standing. A carried join or an old preparation offer can receive the
+// current branch instructions. Other saved work is returned as recorded. The standing,
 // saved report, selection and reason supply the brief. An agent wait keeps all of begun.
 func startTaskOf(begun record.WaitedStart, issue record.Issue, at Standing) string {
 	if begun.StartTask != "" {
@@ -40,7 +40,9 @@ func refreshBranchPreparation(key string, at Standing, saved string) string {
 	if !at.prepareBranch {
 		return saved
 	}
+	original := saved
 	line := at.workingCopy + workingCopyEnd
+	replaced := false
 	name := keptWorkingCopy(saved, key)
 	if start, end, ok := workingCopyLine(saved, name); ok && start == 0 && end < len(saved) {
 		rest := saved[end+len(workingCopyEnd):]
@@ -52,8 +54,12 @@ func refreshBranchPreparation(key string, at Standing, saved string) string {
 		if strings.HasPrefix(saved, command+"`") || strings.HasPrefix(saved, "Run "+command+" --from ") {
 			if _, rest, ok := strings.Cut(saved, workingCopyEnd); ok {
 				saved = rest
+				replaced = true
 			}
 		}
+	}
+	if !at.legacyJoin && !replaced {
+		return original
 	}
 	if at.branchInputs == "" {
 		return line + at.offer + "This start has no input commits to merge. Use the branch instructions above. Keep the rest of the saved brief." + workingCopyEnd + saved

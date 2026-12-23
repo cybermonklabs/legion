@@ -16,22 +16,44 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// A move whose step waits for its task's join is Save's to write, before the join's wait: a task
-// waiting for its needs that the step starts at its next place with its join pending stands running
-// there, waiting for the join, and the join is queued.
+// Save moves a waiting task into its first step before writing the join wait. A testing task
+// with no implementation waits there while its own branch is prepared from its input.
 func TestAMoveIntoAStepThatWaitsForItsJoinIsSavesToWrite(t *testing.T) {
 	t.Parallel()
-	r := newRig(t, phase.Planning, nil)
+	r := newRig(t, phase.Admitted, nil)
 	r.write(func(ctx context.Context, tx pgx.Tx) error {
-		_, err := tx.Exec(ctx, `update plan_tasks set state = 'waiting' where issue = $1`, issueKey)
-		return err
+		if err := putContractPlan(ctx, tx, true,
+			contractTask{id: "a", roles: []string{"implementer"}},
+			contractTask{id: "b", needs: []string{"a"}, roles: []string{"tester"}},
+		); err != nil {
+			return err
+		}
+		if err := standTask(ctx, tx, "a", contractStep(1), record.TaskPassed); err != nil {
+			return err
+		}
+		records := record.NewStore()
+		if err := records.SetPassedHead(ctx, tx, issueKey, 7, "a", "head-a"); err != nil {
+			return err
+		}
+		read := record.ReadAnswered(map[string]string{record.HeadReadKey("a"): "head-a"}, "a", nil)
+		return records.SetJoinedHeads(ctx, tx, issueKey, 7, "a", "head-a", read)
 	})
 	r.carry("join", func(s *workflow.State) {
-		s.Tasks[0].At, s.Tasks[0].State, s.Tasks[0].Wait, s.Tasks[0].JoinAttempt = 2, workflow.TaskRunning, workflow.WaitJoin, s.Tasks[0].JoinAttempt+1
-	}, workflow.Effect{Kind: workflow.EffectJoin, Join: workflow.Join{Task: "default", Attempt: 1, Role: "implementer", Place: 2,
-		Phase: workflow.Implementing, From: workflow.Planning}})
+		if len(s.Tasks) != 2 {
+			t.Fatalf("loaded tasks = %+v, want a and b", loadedTasks(*s))
+		}
+		b := &s.Tasks[1]
+		if b.ID != "b" || b.At != 0 || len(b.Line) == 0 || b.Line[0].Role != workflow.Tester {
+			t.Fatalf("loaded task b = %+v, want it waiting to start at its tester", *b)
+		}
+		b.At, b.State, b.Wait, b.JoinAttempt = 1, workflow.TaskRunning, workflow.WaitJoin, b.JoinAttempt+1
+	}, workflow.Effect{Kind: workflow.EffectJoin, Join: workflow.Join{Task: "b", Attempt: 1, Role: workflow.Tester, Place: 1,
+		Phase: workflow.Testing, From: workflow.Admitted}})
 	if n := r.count(`select count(*) from plan_tasks where issue = $1 and state = 'running' and step_wait = 'join'`, issueKey); n != 1 {
 		t.Fatalf("tasks running and waiting for their join = %d, want 1", n)
+	}
+	if got := payloads[record.TaskBranch](r, record.OutboxKindTaskBranch); len(got) != 1 || got[0].Task != "b" || got[0].Attempt != 1 {
+		t.Errorf("queued task branches = %+v, want b's first join", got)
 	}
 }
 

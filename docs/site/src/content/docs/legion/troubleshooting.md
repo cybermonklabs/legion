@@ -13,8 +13,8 @@ directory; `<KEY>` is an issue key such as `WIDGETS-12`.
 ## A task waits while another task runs
 
 Independent tasks can run at the same time in separate working copies of one issue.
-A task with dependencies waits for their final-step passes. The first worker of an implementing
-task merges the input revisions in its brief. A task with no implementation step also waits
+A task with dependencies waits for their final-step passes. The implementer merges the input
+commits named in the brief. A task with no implementation step also waits
 for the daemon to prepare its branch.
 A task also waits if its logical agent or claim is already working another step.
 `legion state --json` shows each task's position, wait and worker.
@@ -26,9 +26,10 @@ The next run uses the corrected inputs.
 A task is done only on an ancestry read of the head of its last own pass, save the task that merges once its own pull request merged: the merge finishes it.
 If an input is missing in a task with implementation, the task returns to its last implementation step. The brief names the input to merge.
 A task with no implementation step waits for the daemon to join its inputs again.
-Legion reruns work when the recorded pass has no corresponding run in the current generation.
-It returns an implementing task to its last implementation step. Otherwise it prepares the
-inputs again and restarts the step that reads them.
+Legion checks passed tasks and tasks waiting at the merge gate. If a task in either group has no
+run of its current step in this generation, Legion reruns the work. It returns an implementing
+task to its last implementation step. Otherwise it prepares the inputs again and restarts the
+step that reads them.
 A task whose own pull request merged into the issue's base is not sent back for a failure of its own work: it stands as merged and holds no task that needs it.
 A request for changes on a pull request the issue links is of other work: it sends a task that implements back to work that pull request, unless that task's own pull request merged into the issue's base: no step changes such a task except to close it, and the reviewer is told once that the failure is main's. A task with no implementation step fails its inputs, never itself, so where every input it fails is merged, a linked request for changes is the failure of main too.
 The task that merges, merged so, goes on from the merge's gate to its merge, and the issue's checks in verifying find what is missing.

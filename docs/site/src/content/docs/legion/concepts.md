@@ -264,9 +264,9 @@ The shared key records identity, but does not implement arbitrary cross-role ses
 This release refuses every join written with `+`, through the same plan check used by the
 project loader for `default_steps`. The grammar and stored plans retain their join marks.
 A plan can name several tasks and their `needs`. A task starts after its inputs pass their own
-steps. For a task with an implementation step, its brief lists the input commits. The first
-worker merges them into the task's branch and pushes the result. The implementer opens the
-pull request using the repository's default branch unless the task text names another base.
+steps. The implementation brief lists the input commits. The implementer merges them into the
+task's branch, pushes the result, and opens the pull request. Use the repository's default branch
+unless the task text names another base.
 For a task with no implementation step, the daemon still joins the inputs and opens a pull
 request if its branch contains commits the base lacks. The brief lists the recorded inputs
 and tells the first worker which join conflicts, if any, to repair.

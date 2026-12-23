@@ -83,6 +83,8 @@ func ownObjectFaults(s, next State, effects []Effect) []string {
 			}
 		case EffectJoin:
 			task = e.Join.Task
+		case EffectStartCarriedTask:
+			task = e.CarriedTask
 		case EffectOweTask, EffectOweEntry, EffectAwaitAgent, EffectAwaitChildren:
 			task = e.Owe.Task
 		case EffectNotice:
