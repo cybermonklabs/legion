@@ -1,10 +1,3 @@
-// release_broker_test.go drives an operator's release of a claim's names (`legion claims
-// release-names`, supervise.Machine.ReleaseNames) under a daemon whose agent-secrets client reaches
-// the real secrets broker (packages/envoy's ciphertest rig, which holds POST
-// /v1/oauth/exchange/pod-sessions/release) through a proxy, with the daemon's store on the test
-// database and the operator's route wired as the daemon wires it. Each test skips without
-// BROKER_TEST_DATABASE_URL (the rig's own skip), except on GitHub Actions, where the target's own
-// Postgres service sets it and a skip would hide that it stopped (newBrokerRig).
 package daemon
 
 import (
@@ -61,8 +54,8 @@ const (
 
 func newBrokerRig(t *testing.T, options ...ciphertest.Option) *ciphertest.Rig {
 	t.Helper()
-	if os.Getenv("BROKER_TEST_DATABASE_URL") == "" && os.Getenv("GITHUB_ACTIONS") == "true" {
-		t.Fatal("BROKER_TEST_DATABASE_URL is unset on GitHub Actions: the target's postgres service (services = [\"postgres\"] in its BUILD.bazel) sets it")
+	if os.Getenv("BROKER_TEST_DATABASE_URL") == "" && (os.Getenv("TEST_SRCDIR") != "" || os.Getenv("GITHUB_ACTIONS") == "true") {
+		t.Fatal("BROKER_TEST_DATABASE_URL is unset; the target's PostgreSQL service sets it")
 	}
 	return ciphertest.NewRig(t, options...)
 }
@@ -316,16 +309,6 @@ func (r *releaseRig) holds() []supervise.Hold {
 	return holds
 }
 
-// TestAReleaseTellsTheBrokerBeforeItFreesTheNames: a claim's earlier session, which a live
-// registration of the daemon's still holds at the broker, so the pod's trade under it is
-// admitted, is released by the operator. The daemon calls the broker's release route with that
-// session's id, the one name of kind session the release frees, while its store still holds the
-// name, and frees the name once the broker answered 200: the route answers it freed, the store no
-// longer holds it, and the pod's trade under it afterwards is refused invalid_grant, naming it.
-//
-// The control (K7's, the pull request records the run): ReleaseNames without its call to the
-// broker frees the name and the pod's trade under it afterwards is admitted, which fails the test
-// naming the session.
 func TestAReleaseTellsTheBrokerBeforeItFreesTheNames(t *testing.T) {
 	t.Parallel()
 	r := newReleaseRig(t, true)
@@ -352,15 +335,6 @@ func TestAReleaseTellsTheBrokerBeforeItFreesTheNames(t *testing.T) {
 	}
 }
 
-// TestAReleaseTheBrokerDoesNotAnswerKeepsTheNames: the broker does not answer the release call (a
-// proxy in front of it answers 503 to that route alone, as a front door with no broker behind it
-// does). The daemon asks three times, a second and then two apart, logs each failure at Warn naming
-// its reason, and frees nothing: the store holds every name the claim held, and the route answers
-// 503, naming the reason and saying to run it again. Once the broker answers again, the operator's
-// next run frees them.
-//
-// The control (the pull request records the run): ReleaseNames going on to free the names after
-// the broker did not release them frees them while the broker is down, which fails the test.
 func TestAReleaseTheBrokerDoesNotAnswerKeepsTheNames(t *testing.T) {
 	t.Parallel()
 	r := newReleaseRig(t, true)
@@ -411,10 +385,6 @@ func TestAReleaseTheBrokerDoesNotAnswerKeepsTheNames(t *testing.T) {
 	}
 }
 
-// TestAReleaseWithoutTheExchangeAsksNoBroker: a daemon whose agent-secrets block sets no
-// exchange_audience has no registrar (newRegistrar) and registers no pod session, so its release
-// frees the claim's names once the broker's carry check answers, as before the release route, and
-// makes no call to that route.
 func TestAReleaseWithoutTheExchangeAsksNoBroker(t *testing.T) {
 	t.Parallel()
 	r := newReleaseRig(t, false)

@@ -30,20 +30,6 @@ func deliveredTask(t *testing.T, pool *pgxpool.Pool, path string) string {
 }
 
 // If this test fails because it is brittle, delete it.
-// Each task the reviewer is given in reviewing ends with exactly one sentence of the daemon's, its
-// last: the commit its row holds, ` Last reviewed commit: <sha>.`, or ` Last reviewed commit:
-// none.` for a row that holds none. One function gives the reviewer's task that sentence
-// (namingTheReviewRound), and the one place every task for a worker is queued through (queuedRow)
-// calls it, so each way the daemon gives the reviewer a task reaches it, whichever composed the
-// task: the cases here are each way there is today, a wake of each kind among them, each run for a
-// row that holds a commit and for one that holds none wherever production reaches both. A start
-// that raises the entry stores the text it sends on its run (enter), so the run's stored task and
-// the delivered one are one text, and the delivery of an owed entry sends that text again with the
-// sentence once.
-//
-// A task of any other of Legion's roles names no commit
-// (TestEachWakeOfTheReviewerInReviewingEndsNamingItsRowsCommit). A plan-defined review step
-// names its commit alone.
 func TestEachTaskOfTheReviewerInReviewingEndsNamingItsRowsCommit(t *testing.T) {
 	t.Parallel()
 	const withCommit, withNone = "a row with a commit", "a row with none"
@@ -222,13 +208,6 @@ func reviewRoundTwoNaming(t *testing.T, noCommit bool) (*pgxpool.Pool, *Engine, 
 	return pool, engine, apply
 }
 
-// The stored task of an entry (enter) is the text the reviewer was sent, word for word, and the
-// delivery of that entry owed again (SendOwedEntry) sends it as stored, though the reviewer's row
-// holds another commit since: the round's sentence once, naming the commit the task named when it
-// was stored, a commit or `none`. The send says the task is the stored one
-// (record.SuperviseRequest.RoundNamed), and the queue (queuedRow, namingTheReviewRound) adds
-// nothing to it. Each case moves the row's commit by hand, to a commit the stored task does not
-// name.
 func TestAnOwedEntryIsSentAsStoredAfterTheRowsReviewedCommitMoved(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -274,14 +253,6 @@ func TestAnOwedEntryIsSentAsStoredAfterTheRowsReviewedCommitMoved(t *testing.T) 
 	}
 }
 
-// A task whose own text holds the words of the round's sentence is still given the round's sentence
-// by the daemon, after its text, so the daemon's sentence is always the task's last: whether a task
-// already holds it is the fact a start carries (record.SuperviseRequest.RoundNamed), never read
-// from the task's text, and the sentence is written for a row that holds no commit too, naming
-// `none`. The text here is a held reviewing phase's retry whose reason, as an architect writes it,
-// quotes another commit than the row's. Round 2's row holds headOne, the commit round 1's review
-// read; round 1's holds none, so a reason that ends with a commit's sentence there stands just
-// before the daemon's `none`.
 func TestATaskWhoseTextQuotesTheRoundsSentenceIsStillGivenIt(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -330,9 +301,6 @@ func bootResumesTheReviewer(t *testing.T, pool *pgxpool.Pool, engine *Engine) {
 	})
 }
 
-// A reviewer relaunched in the middle of its round is given the boot's resume task, and its review,
-// which the daemon records under the entry the resumed claim serves, the run's, records the head it
-// read. Round 2 here stands at headTwo, and round 1's review read headOne.
 func TestAReviewAfterTheBootsResumeRecordsItsHead(t *testing.T) {
 	t.Parallel()
 	pool, engine, apply := reviewRoundOne(t)

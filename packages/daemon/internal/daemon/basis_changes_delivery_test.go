@@ -23,25 +23,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// A person's changes request on the version of an ancestor's document that a step of a root
-// stands open on is told to the root's architect and, keyed by the ancestor, to the ancestor's
-// architect (workflow's tellBasisChanges, dispatch://INFRA-3320 R3), and the ancestor's copy is
-// told only while it is still the person's word (dispatch://INFRA-3136/spec R2). That copy names
-// the ancestor's own document and carries Dispatch's mark of the review and the document reviewed,
-// so the workflow asks it of the ancestor's gates before it queues it, and the delivery asks again
-// of the gates as they stand when it runs (readNoticeTree's stillOwed). The root's copy names the
-// document of another issue than the root, which no gate of the root holds, so it stands however
-// the person's word on the ancestor's document has moved, and it is told.
-//
-// LEGION-208's spec step stands open on the person's approval of version 3 of LEGION-100's
-// document, which LEGION-100's own spec gate holds, and both trees run. The review, the ancestor's
-// version 4 and the person's approval of it reach the engine as Dispatch's artifact events do, so
-// the rows are the ones the workflow writes. Each row's first attempt finds no session holding its
-// architect's role, and waits. Where the approval lands while the ancestor's copy waits, that copy
-// finishes with nothing published and one line naming the row, the ancestor and both versions.
-// Where the approval reached the daemon before the changes request's event did, the workflow
-// queues no copy on the ancestor, and one line says so. The control is a request no approval
-// followed, which both architects are told.
 func TestTheAncestorsCopyOfABasisChangesRequestIsToldOnlyWhileItStands(t *testing.T) {
 	t.Parallel()
 	asked := basisSeedApprovedAt.Add(time.Hour)

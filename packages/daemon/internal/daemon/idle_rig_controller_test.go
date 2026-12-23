@@ -49,10 +49,6 @@ const idleRigHeld = "held by the controller rig"
 
 const idleRigSender = "idle-rig-sender"
 
-// R2 (a): the controller session registers, claims the role and registers its topics, then stops
-// its heartbeats until its claim is freed; the daemon holds the issue; the session registers again
-// with its agent subject alone, reads its backlog to a message sent after the hold, and then
-// claims the role. It is given "held on <issue>" exactly once.
 func TestIdleRigAControllerAwayUntilItsClaimIsFreedIsGivenTheHoldOnceItClaimsItsRole(t *testing.T) {
 	t.Parallel()
 	rig := newIdleRigControllerRig(t)
@@ -83,9 +79,6 @@ func TestIdleRigAControllerAwayUntilItsClaimIsFreedIsGivenTheHoldOnceItClaimsIts
 	controller.awaitGivenOnce(issue)
 }
 
-// R2 (b): the controller session keeps registering and reads no frame; the hold is published and
-// answered 200; the process ends and its claim is freed; the session comes back under the same
-// id with its agent subject alone, and then claims the role. It is given the notice exactly once.
 func TestIdleRigAControllerThatReadsNoFrameAndEndsIsGivenTheHoldOnceWhenItComesBack(t *testing.T) {
 	t.Parallel()
 	rig := newIdleRigControllerRig(t)
@@ -108,9 +101,6 @@ func TestIdleRigAControllerThatReadsNoFrameAndEndsIsGivenTheHoldOnceWhenItComesB
 	controller.awaitGivenOnce(issue)
 }
 
-// R2 (c): as (a), but the session that claims the role after the old one's claim was freed, with
-// nothing stored for it, is a controller under a new session id. It is given the notice exactly
-// once.
 func TestIdleRigANewControllerSessionIsGivenTheHoldItsPredecessorWasAwayFor(t *testing.T) {
 	t.Parallel()
 	rig := newIdleRigControllerRig(t)

@@ -118,9 +118,6 @@ func (h droppingHandlers) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact
 	return intake.ApplyHandlers(ctx, tx, fact, h.handlers)
 }
 
-// OpenFact and SettleFact are intake.Settler's: they open and settle each settler among handlers, as
-// intake.OpenSettlers does for the handlers ApplyFact is given, so the wrap hides none of them from a
-// fact, dropped or not.
 func (h droppingHandlers) OpenFact(ctx context.Context) context.Context {
 	for _, handler := range h.handlers {
 		if settler, ok := handler.(intake.Settler); ok {

@@ -204,19 +204,6 @@ func queuedLeftPodCheck(t *testing.T, rig *idleRig) (record.OutboxRow, record.Is
 	return row, check
 }
 
-// A child a park took out of the workflow while its tree runs on had its one close at that park:
-// the park deleted its Sandbox, and nothing of its running tree closes
-// it again. A role that runs there after that park runs in a pod built again for it — an
-// operator's task to the claim, an operator's retry and the
-// controller's fresh session each start a claim without reading its issue's standing — and once
-// its turn ends it stands idle. A deployment's parked child stood so: phase done, status backlog,
-// its one claim, the planner, idle, and its pod running, every idle pass holding that pod as
-// tree_not_live, a close's to stop, with no close left to stop it.
-//
-// The test parks a finished child whose planner is idle in its running pod, runs the park's stop,
-// and reads what it did: the Sandbox deleted. The idle passes then run the park's stop again
-// themselves (workflow.LeftPodClose): the Sandbox goes a second time, and no tree_not_live hold is
-// recorded, after that stop or before it.
 func TestAParkedIssuesIdleClaimIsStoppedSoItsPodIsNotHeldTreeNotLive(t *testing.T) {
 	t.Parallel()
 	rig := newLeftPodRig(t, false)
@@ -278,19 +265,6 @@ func TestAParkedIssuesIdleClaimIsStoppedSoItsPodIsNotHeldTreeNotLive(t *testing.
 	}
 }
 
-// A pod can stand after its issue left the workflow with no claim left to stop: the issue's
-// close stopped every claim and its Sandbox suspension never took the pod, or an operator's
-// start built the pod again after that close and the role it started has stopped since, by its
-// own exit or a failure. The release of a pod no claim owns decides only issues still in the
-// workflow (store.UnownedPods), and its rule would hold this one as unowned_tree_not_live. So such
-// a pod stood, with nobody in
-// it, for as long as its issue did.
-//
-// The test stages that pod — a parked child of a running tree, its one claim
-// recording no process, the runtime still holding its Sandbox, quiet for half an hour
-// — and reads that a pass takes it: the passes queue the close's workspace check, which the pod's
-// launcher reads since no role runs there (R6), and whose clean read queues the Sandbox suspension,
-// which deletes the Sandbox, the pod and the disk, and leaves the claim as it was.
 func TestAPodHeldTreeNotLiveIsTakenOnceItsCloseHasNothingLeftToStop(t *testing.T) {
 	t.Parallel()
 	rig := newLeftPodRig(t, true)
@@ -332,17 +306,6 @@ func TestAPodHeldTreeNotLiveIsTakenOnceItsCloseHasNothingLeftToStop(t *testing.T
 	}
 }
 
-// The close pass reads the issue's Sandbox before its transaction (closeLeftPods), and a close of
-// the same pod that was still running on the lane at that read can finish before the transaction
-// reads the view. A close of a pod with no live claim stops no role and changes no claim, and once
-// its Sandbox suspension has run no row of it is left, so nothing in the view says the pod is
-// gone. The pass asks the runtime again under the transaction's lock, before it writes anything,
-// and passes over a pod whose Sandbox is gone, as it passes over one gone at its first read.
-//
-// The test queues the close of TestAPodHeldTreeNotLiveIsTakenOnceItsCloseHasNothingLeftToStop,
-// then runs a second pass whose first read answers present and, before that answer reaches the
-// pass, runs the lane to the end of the close, after which the runtime answers the Sandbox it
-// deleted absent.
 func TestAPodClosedBetweenThePassReadsIsNotClosedAgain(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -372,14 +335,6 @@ func TestAPodClosedBetweenThePassReadsIsNotClosedAgain(t *testing.T) {
 	}
 }
 
-// The close of a left pod with a live role deletes a disk that role worked on, so it reads that
-// disk first (workflow.LeftPodClose). The test stands the parked child
-// whose planner an operator's start brought back, live and idle, in a pod built again, with one
-// commit origin does not hold in its workspace. The passes queue the close's workspace check
-// alone, which reads the workspace through the planner, finds the commit and declines: the
-// planner stays live in its pod, no stop and no Sandbox suspension is queued or run, the pod is
-// held as unpushed_work, and the planner is told once which commit keeps it. The passes after the
-// decline ask nothing more.
 func TestALeftPodWithALiveRoleIsReadBeforeItsClose(t *testing.T) {
 	t.Parallel()
 	rig := newLeftPodRig(t, false)
@@ -451,16 +406,6 @@ func TestALeftPodWithALiveRoleIsReadBeforeItsClose(t *testing.T) {
 	}
 }
 
-// A close's check whose read finds nothing finishes its own row in the transaction that forgets
-// the decline on record and queues the close's stops (store.Store.ReleaseIdleIssueTx), fenced on
-// the lease this run holds (record's FinishLeasedOutbox), as on main; the lane's own finish after
-// the check (outbox.finish) then deletes nothing. The test runs the check directly under such a
-// lease, so no lane's finish runs after it, and only the check's own finish can delete its row:
-// after the check no decline stands, the planner's stop and the Sandbox suspension are queued,
-// and the check's row is gone. The control is the same check whose transaction ends without
-// finishing its row (checkLeftPodWorkspace's last FinishLeasedOutbox replaced by a nil answer),
-// whose row stands after it, so the test fails on that row. The fenced half, a check whose lease
-// another lane holds, is TestALeftPodCloseCheckWhoseLeaseWasLostWritesNothing.
 func TestACleanLeftPodCloseCheckFinishesItsLeasedRowInItsOwnTransaction(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -492,11 +437,6 @@ func TestACleanLeftPodCloseCheckFinishesItsLeasedRowInItsOwnTransaction(t *testi
 	}
 }
 
-// A close's check whose lease another lane holds now (this run's lapsed, and the row was claimed
-// again) writes nothing of what its read found: what the check records commits with the finish of
-// its own row, which fences on the lease (record's FinishLeasedOutbox), so the lane that holds the
-// row now decides the close. A read that finds work records no decline, no hold and no message to
-// the role; a read that finds nothing forgets no decline on record and queues no stop.
 func TestALeftPodCloseCheckWhoseLeaseWasLostWritesNothing(t *testing.T) {
 	t.Parallel()
 	run := func(t *testing.T, rig *idleRig, row record.OutboxRow, check record.IssueWorkspaceCheck) {
@@ -540,14 +480,6 @@ func TestALeftPodCloseCheckWhoseLeaseWasLostWritesNothing(t *testing.T) {
 	})
 }
 
-// Two runs of a close's check overlap after a lease lapsed: this run, whose lease another lane
-// took, reads nothing, while the lane that holds the row now writes the decline row under the
-// lifecycle serializer, as every writer of the issue's lifecycle does (store.DeclineLeftPodClose).
-// The check takes the serializer before it touches a row of the issue: one that deleted the decline
-// row first would hold that row while waiting for the serializer the lane holds, and the lane would
-// wait for that row, a deadlock PostgreSQL ends by failing one of the two (40P01). Here the lane's
-// transaction takes the serializer, the run starts and waits on a lock, and the lane writes the
-// decline row and commits; then the run goes on, finds its lease lost and writes nothing.
 func TestTwoRunsOfALeftPodCloseCheckAfterALostLeaseDoNotDeadlock(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -682,18 +614,6 @@ func leftPodCloseChecked(t *testing.T, reading func(rig *idleRig, readAt time.Ti
 	return rig, turnAt
 }
 
-// A close's check reads the workspace on the lifecycle lane while other lanes run, so a role can be
-// given work after the pass queued the check: a message starts a turn before the read begins, the
-// read snapshots while the turn runs, and the turn commits after that snapshot and ends before the
-// check decides. That turn started before the read, so the read's moment does not show it; the
-// pass's own newest turn start, carried in the check (record.IssueWorkspaceCheck.TurnStart, as
-// issue_releases.turn_start is a release's), does. The close stops no role and suspends no Sandbox
-// after a turn that started since the pass, and the next pass reads the workspace again.
-//
-// The planner's last turn started before the pod went quiet, so the pass's turn start is not zero
-// and the check carries it through its row. The control runs the same check with no turn since
-// the pass, and the close stops the planner: a check that lost the pass's turn start on the way
-// would read the planner's old turn as one since the pass and hold.
 func TestALeftPodCloseHoldsOnATurnThatEndedDuringItsRead(t *testing.T) {
 	t.Parallel()
 	t.Run("a_turn_that_ended_during_the_read", func(t *testing.T) {
@@ -722,12 +642,6 @@ func TestALeftPodCloseHoldsOnATurnThatEndedDuringItsRead(t *testing.T) {
 	})
 }
 
-// The same turn beside a read that found work (the Legion reviewer's point 2 on R6 of
-// #5285): the read can have missed the push that turn made, so the check records no
-// decline from it, which would hold the pod as holding work until another turn, and a pod whose
-// claims then stop holds it for good (pods.IdleDecline.HoldsUnpushedWork). The check finishes
-// without acting and the next pass reads the workspace again. The control is the same read with
-// no turn since the pass, which records the decline.
 func TestALeftPodCloseRecordsNoDeclineFromAReadATurnRanBeside(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -843,13 +757,6 @@ func TestALeftPodCloseStopHoldsOnATurnThatStartedAfterItsCheck(t *testing.T) {
 	})
 }
 
-// A left pod with no live claim runs no role to read its disk through, so the decline on record is
-// the one word the daemon has of that disk. A planner whose relaunches ran out after a check found
-// one commit origin does not hold left that commit on the disk of the pod the check read, and the
-// close would delete it with the pod: the passes hold the pod as unowned_unpushed_work, as the
-// release of a pod no claim owns does (pods.IdleDecline.HoldsUnpushedWork), queue nothing, ask for
-// no teardown and record one streak of that hold. The control stands the same pod with no decline,
-// and the passes close it: the workspace check alone, which the pod's launcher reads (R6).
 func TestALeftPodWithNoLiveClaimKeepsADiskADeclineSaysHoldsWork(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

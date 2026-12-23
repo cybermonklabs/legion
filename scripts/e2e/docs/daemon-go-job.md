@@ -6,24 +6,36 @@ Do not send private bytes to that workflow.
 
 The Job starts PostgreSQL 18 and, unless `--no-nats` is set, a NATS server with JetStream.
 CI's Bazel targets with `services = ["postgres"]`, which hold these packages' tests, run on `//bazel/postgres:server`: `bazel/postgres/pg_server.sh` on the Bazel-pinned PostgreSQL 18.7.
-The Job runs `.github/workflows/ci.yaml`'s Postgres service image beside the tests instead, with that server's settings: the command line that `.github/scripts/postgres-service-settings.sh --command` prints, the `en_US.utf8` locale the image makes its database with, and the password verifier at one SCRAM iteration.
+The Job runs `.github/workflows/ci.yaml`'s Postgres service image beside the tests instead, with that server's settings: the command line that `.github/scripts/postgres-service-settings.sh --command` prints, the `en_US.utf8` locale the image makes its database with, and a one-iteration SCRAM verifier for the default login.
 It also has the service's password and a 1 GiB `/dev/shm`.
-Two differences remain:
+Both servers require password authentication over TCP, including connections from the test container over the pod's shared loopback interface.
+Three differences remain:
 
 - The image is PostgreSQL 18.6, not 18.7.
 
 - The sidecars keep dynamic shared memory in `/dev/shm` (`posix`), where `pg_server.sh` sets `dynamic_shared_memory_type=mmap`.
 
+- Bazel's `postgres_bun` service runs on a separate server. The Job gives those tests a separate 4,096-iteration login on its primary server.
+
 Before the first step, the Job reads each setting back and checks that the role is a superuser.
-A setting with another value stops the Job before any verdict.
+A mismatched setting or a role that is not a superuser stops the Job before it reports a test verdict.
+It stops before any verdict unless each sidecar refuses a wrong password with PostgreSQL error code `28P01`.
 The Job records the settings and the database's locale in `run.json`.
 The Job exports the database URL that `ci.yaml` exports as `LEGION_TEST_PG_DSN`, `DISPATCH_TEST_DATABASE_URL`, `BROKER_TEST_DATABASE_URL`, and `LEGION_E2E_PG_DSN`.
 The Job also runs CI's pg_stat server, `//bazel/postgres:server_pg_stat`: the same settings plus the arguments that target adds in `bazel/postgres/BUILD.bazel`, on port 5433, exported as `DISPATCH_PG_STAT_DATABASE_URL`.
-A step runs on the server that CI runs its tests on.
+The client selects the database or login that each step needs.
 A test runs on the pg_stat server where a `go_test_part` target of its package's `BUILD.bazel` in the tested tree sets `DISPATCH_TEST_DATABASE_URL_FROM` to `DISPATCH_PG_STAT_DATABASE_URL` and names the test in its `-test.run` list, as `api_pg_stat_test` does.
-The client splits a step that names tests of both servers into two steps, the pg_stat tests second, and `config.json` marks the second step with `"database": "pg_stat"`.
+If all packages in a named step declare the same login and pg_stat test names, the client splits a step that needs both servers into two steps.
+`config.json` marks the second step with `"database": "pg_stat"`.
 For a whole-package step, the Job runs the two sets on their respective servers and reports their results under the same step number.
+Both forms read the service declarations from the tested tree, including `--patch`.
 The client refuses a step when such a target names no list it can read.
+If the tested package's Bazel target declares `services = ["postgres_bun"]`, both named and whole-package steps use a separate login for that package's tests on the primary server.
+That login uses 4,096 SCRAM iterations for Bun's SQL client, including Oh My Pi's session store.
+In a named step with several packages, the Job selects the login and server for each package separately.
+Packages without a `postgres_bun` target keep the default login, and each package's `postgres_pg_stat` tests still use port 5433.
+When packages declare different database requirements, `config.json` keeps one step and lists each package's invocations in `runs`.
+The Job combines these invocations under that step number: a test is missing only if no listed package ran it.
 The Job runs the worker image, whose `/var/run/legion/private` is the root-owned, empty mount point an issue pod binds each role's own private directory over.
 The Job mounts an empty directory of its own there, which its user can write, as a pod does: the leak guard of `legion gh`, of the relay and of the push step copies its check into that directory whenever it is there, and refuses where it cannot write it.
 The runner sets `LEGION_PREPUSH_STRACE`, the strace recorder of the leak guard's push tests, to the build that `.github/actions/install-strace/install.sh` makes, as CI does.

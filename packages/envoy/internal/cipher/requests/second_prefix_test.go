@@ -1,7 +1,3 @@
-// second_prefix_test.go holds the one rule of whether a grant's frozen source counts as the source
-// the policy serves its name from (sourceRule), with BROKER_SECRETS_SECOND_PREFIX set and with it
-// empty, on Secret Manager resource names, and the two places a release reaches it: the re-check
-// of a release and a reuse (stillAllowed), and the read itself (readSource).
 package requests
 
 import (

@@ -29,10 +29,6 @@ var firedHook = record.HookPrompt{Hook: "back-to-implementing", Role: claim.Role
 	Counts:      map[string]int{"reviewing-implementing": 3, "testing-implementing": 1},
 	PullRequest: "acme/widgets#86", Prompt: "Read the reviewer's thread before you write anything."}
 
-// A hook prompt is the deployment's own words for the round a move back opened, and the role the
-// hook named is who they were written for: the row publishes its own message — the daemon's facts
-// of the firing and then the hook's words — to that role's Envoy topic, under the row's own key and
-// with keep, so the listener keeps it for a role no live session holds, and the row ends there.
 func TestAHookPromptReachesItsRolesOwnTopicAndEndsTheRow(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -66,12 +62,6 @@ func TestAHookPromptReachesItsRolesOwnTopicAndEndsTheRow(t *testing.T) {
 	}
 }
 
-// A listener that keeps a publish naming no source session for a role no live session holds —
-// every listener release before the one that refuses such a keep — answers the prompt kept,
-// holding it for an hour for the role's next holder, and the row ends with that listener as the
-// prompt's keeper. A listener that keeps nothing for it answers notify.ErrNoHolder, and the row
-// waits for a session to hold the role instead
-// (TestAHookPromptNoSessionHoldsWaitsForTheRoleInsideTheHour).
 func TestAHookPromptAListenerKeepsEndsTheRow(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -94,13 +84,6 @@ func TestAHookPromptAListenerKeepsEndsTheRow(t *testing.T) {
 	}
 }
 
-// The three answers of the confirmed publish route are other failures, and keep the ordinary retry:
-// a holder that did not confirm the prompt in time can take it on the next attempt, a holder that
-// does not advertise the delivery mode can be replaced by another session on the role, and a
-// forward the listener's own NATS grant denies goes through once an operator changes that grant.
-// A role with no live holder is a wait while the hour after the row was made runs. Past that hour
-// the row ends before it publishes, a failure no retry repairs, which finishes the row with a
-// message on the issue (keptRoleMessageEnded, permanentRefusal, finishRefused).
 func TestAHookPromptRetriesEveryFailureAndWaitsOutNoHolder(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -214,11 +197,6 @@ func maybeStoredRow(t *testing.T, wrap func(outboxNotices) outboxNotices) string
 	return ""
 }
 
-// A hook prompt whose first publish the stream stored and the listener answered 503 maybe_stored
-// is retried, as any failure that is not permanent is, and the retry carries the first publish's
-// message id, the row's own key (record.OutboxPublishKey): the stream drops the second copy as a
-// duplicate, so the holder receives the work-back once. The control is a daemon whose retry
-// carries a new id: the stream stores a second copy, and the row fails.
 func TestAHookPromptAnswered503MaybeStoredReachesItsHolderOnce(t *testing.T) {
 	t.Parallel()
 	t.Run("the retry carries the first publish's key", func(t *testing.T) {
@@ -237,15 +215,6 @@ func TestAHookPromptAnswered503MaybeStoredReachesItsHolderOnce(t *testing.T) {
 	})
 }
 
-// A relaunch the wake pacing parks over a process the claim still records holds no row: the
-// machine leaves that claim as it stands, idle on its process (supervise's waitOnMachine), and its
-// live session can take a publish now, so the row's first attempt publishes. The claim is one of
-// the wave TestARelaunchKeepsTheRunningProcessUntilItsTurnAndNoSweepReapsIt reads, a process on an
-// earlier plugin contract whose stale-plugin relaunch waits its turn (parkedOverItsProcess). A row
-// held there would hold every delivery wakeForDelivery wakes for to a live session behind that
-// session's paced refresh. The negative control is
-// wakeForDelivery's park check without its first half, the claim launching with no process: each
-// row then waits for the relaunch (parkedWait) and publishes nothing.
 func TestARelaunchParkedOverALiveProcessHoldsNoRow(t *testing.T) {
 	t.Parallel()
 	t.Run("a hook prompt", func(t *testing.T) {

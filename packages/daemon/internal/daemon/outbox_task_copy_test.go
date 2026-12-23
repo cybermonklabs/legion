@@ -114,15 +114,6 @@ func (rig *copyRig) enqueue(t *testing.T, issue string, payload record.OutboxPay
 	return row
 }
 
-// The removal of a removed task's working copy removes that working copy and no other: of the plan
-// of a, which holds the issue's own branch, and c, on a branch of its own, the row that names
-// the branch of b, a task a later version removed, removes the working copy
-// <state>/workspaces/acme/widgets/legion-208.b, handed the issue's clone, and neither the issue's
-// own working copy nor c's.
-//
-// The fault it catches is the working copy of a removed task left on the host, and a removal that
-// takes another task's, or the issue's own (its control: the removal of the issue's Location in
-// place of the task's, which removes legion-208).
 func TestTheRemovalOfARemovedTasksWorkingCopyRemovesThatCopyAlone(t *testing.T) {
 	t.Parallel()
 	rig := newCopyRig(t, copyIssue, "a", "c")
@@ -138,15 +129,6 @@ func TestTheRemovalOfARemovedTasksWorkingCopyRemovesThatCopyAlone(t *testing.T) 
 	}
 }
 
-// A removal finishes without acting where the branch it names is held by a task of the plan the
-// issue runs now: a later generation gives the names of an earlier one again, so the working copy
-// of b's branch is then a task's of that generation. The issue stands at generation 2,
-// whose plan's task b holds that branch again; the row of generation 1's removal of b removes
-// nothing, and so does one on a runtime that provisions each claim's workspace in its pod, whose
-// disk the daemon does not reach.
-//
-// The fault it catches is a late removal that takes the working copy of a live task (its controls:
-// the executor without the plan's read, and without the pods' fence; each removes legion-208.b).
 func TestTheRemovalOfAWorkingCopyFinishesWithoutActingWhereALiveTaskHoldsItOrAPodHoldsIt(t *testing.T) {
 	t.Parallel()
 	later := copyIssue
@@ -171,15 +153,6 @@ func TestTheRemovalOfAWorkingCopyFinishesWithoutActingWhereALiveTaskHoldsItOrAPo
 	}
 }
 
-// A removal waits while the process that worked in the working copy may still run: while an older
-// step_stop row of the issue, the stop of the removed task's step, is still queued; and while a
-// claim of the issue holds a pending delivery on the branch, whose turn works in that copy and whose
-// send would make it again. A step_stop queued after the removal and one of another issue hold
-// nothing back.
-//
-// The fault it catches is a working copy removed under the agent that works in it (its controls:
-// the executor without the step_stop's read, and without the read of the claims' deliveries; each
-// removes legion-208.b while the test expects a wait).
 func TestTheRemovalOfAWorkingCopyWaitsForTheStopOfItsStepAndForAnyDeliveryOnItsBranch(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -258,16 +231,6 @@ func TestTheRemovalOfAWorkingCopyWaitsForTheStopOfItsStepAndForAnyDeliveryOnItsB
 	}
 }
 
-// A removal reads whole only the claims of its own issue, each told from the claim its machine last
-// published: a launch of another issue's claim that waits in the runtime, as a Sandbox relaunch
-// waits on a busy cluster, holding its machine through that call, holds no removal of the issue's
-// working copies back. The other issue's architect's launch is held in the runtime until the test ends,
-// and the removal of b's working copy finishes while it still waits, removing that copy.
-//
-// The fault it catches is a removal that reads every supervised claim whole (its control: the
-// executor without the read of each machine's published issue before supervise.Machine.Claim,
-// under which the removal waits on the other issue's launch and does not return within
-// startLeftBound).
 func TestTheRemovalOfAWorkingCopyWaitsOnNoDecisionOfAnotherIssuesClaim(t *testing.T) {
 	t.Parallel()
 	rig := newCopyRig(t, copyIssue, "a")
@@ -293,17 +256,6 @@ func TestTheRemovalOfAWorkingCopyWaitsOnNoDecisionOfAnotherIssuesClaim(t *testin
 	}
 }
 
-// The removal of an issue's workspace at its linger's expiry removes each task's working copy
-// beside the issue's own, then the issue's own: legion-208.b, legion-208.c.2, whose aside a removal
-// cut short left beside it, and legion-208.d, of which only that aside is left. It removes nothing
-// of another issue (legion-2080, legion-2080.b), nothing that is no task's working copy
-// (legion-208.join, legion-208.lock), not the aside of the issue's own (legion-208.removing, which
-// the issue's own removal clears), and no file or link that bears a task's name (legion-208.e,
-// legion-208.f). An issue with no working copy of a task removes its own alone.
-//
-// The fault it catches is the working copy of each task of an issue left on the host for ever once
-// the issue's tree closes (its control: removeWorkspace without the task copies, which removes
-// legion-208 alone).
 func TestTheRemovalOfAnIssuesWorkspaceRemovesEachTasksWorkingCopy(t *testing.T) {
 	t.Parallel()
 	until := time.Now().Add(-time.Minute)

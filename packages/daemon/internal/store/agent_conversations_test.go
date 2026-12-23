@@ -20,7 +20,6 @@ func testerConversation(session string, started time.Time) AgentConversation {
 	}
 }
 
-// sameConversation compares two rows field by field, with the times compared as instants.
 func sameConversation(t *testing.T, got, want AgentConversation) {
 	t.Helper()
 	if !got.StartedAt.Equal(want.StartedAt) || !got.RecordedAt.Equal(want.RecordedAt) {
@@ -32,8 +31,6 @@ func sameConversation(t *testing.T, got, want AgentConversation) {
 	}
 }
 
-// A registration records its conversation; the session registering again rewrites where it lives
-// and keeps the first registration's start.
 func TestARegistrationRecordsItsConversationAndNothingAClaimDoesDeletesIt(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -81,9 +78,6 @@ func TestARegistrationRecordsItsConversationAndNothingAClaimDoesDeletesIt(t *tes
 	}
 }
 
-// A scan records a session no row holds and never rewrites one: a registered row stays as the
-// registration wrote it, and a scanned one as the first scan did. A registration of a scanned
-// session makes it a registered one, started at the registration.
 func TestAScanNeverRewritesARowAndARegistrationOutranksAScan(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -130,10 +124,6 @@ func TestAScanNeverRewritesARowAndARegistrationOutranksAScan(t *testing.T) {
 	sameConversation(t, got, resumed)
 }
 
-// A role's conversations read newest first, every registered one before every scanned one, so a
-// conversation found by its title never reads as the role's newest over a registered one; another
-// role's and another project's are not among them, and the project's whole list reads oldest
-// first.
 func TestRoleConversationsAreNewestFirstWithRegisteredBeforeScanned(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

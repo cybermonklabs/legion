@@ -23,21 +23,6 @@ func verifyingRoot() record.Issue {
 		Tree: "LEGION-208", Title: "Workflow", Phase: phase.Verifying, Generation: 1, Status: "testing", DispatchStatus: "testing", Rank: "U"}
 }
 
-// The daemon's boot writes no start for a claim the project release stopped that a queued start
-// already covers (workflow's startReleaseStopped), so the claim's one start may be a start of the
-// issue's generation: the boot's own start of a claim that works no step of the issue
-// (record.ReleaseStoppedStart), or, on an issue in verifying, the start of the open look of its
-// production check. A next change of the issue (workflow.Engine.StartNextChange) can come before
-// that start runs: it raises the issue's generation and closes the check as not run. The outbox's
-// generation fence then ends the boot's start, and its look fence ends the look's start. Either
-// start still starts the claim, resumed by rule and with no task, where the boot would start it:
-// the issue is in the workflow and its tree runs (releaseStoppedInRun). The same start of a claim
-// of a tree that does not run finishes without acting, and
-// the claim stays as it was.
-//
-// The negative control is each fence finishing every start it ends: the claim stays stopped by
-// the project release, and every delivery for it waits for a start that never comes
-// (bootStartComing).
 func TestAStartANextChangeEndsStillStartsTheClaimTheProjectReleaseStopped(t *testing.T) {
 	t.Parallel()
 	for _, fence := range []struct {
@@ -127,13 +112,6 @@ func TestAStartANextChangeEndsStillStartsTheClaimTheProjectReleaseStopped(t *tes
 	}
 }
 
-// The start a fence puts in place of a start of a claim the project release stopped serves the run
-// a start of the claim's role serves when the fence runs (record.Issue.GenerationOf), whatever the
-// generation of the row it replaces: the issue's own generation for a tester after the issue's next
-// change, and the tree's run for a root's architect, which the root's next change leaves.
-//
-// The negative control is that start written at the generation of the row it replaces: the
-// tester's at the generation before the next change, and the architect's at the root's own.
 func TestTheStartPutInPlaceOfAStoppedClaimsStartServesItsRolesRunNow(t *testing.T) {
 	t.Parallel()
 	root := verifyingRoot()

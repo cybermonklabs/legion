@@ -14,10 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// FreshSessionResponse confirms the claim left the session it recorded behind: the daemon
-// started it again here, its start ended or under way, or the phase's restart it queued will,
-// and where none of those ran the sentence in PhaseNotRestarted says so. The controller is told
-// nothing else, since what it does next it reads in the state.
 type FreshSessionResponse struct {
 	PhaseNotRestarted string `json:"phaseNotRestarted,omitempty"`
 }

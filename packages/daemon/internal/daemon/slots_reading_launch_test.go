@@ -1,16 +1,3 @@
-// The booted-daemon proofs that the slots reading reads a holder whose architect's start is on its
-// way as working, dated from the moment its start was queued (the spec:
-// "`working`: a role of the issue is in a turn, or a start or a task of one of its roles is on its
-// way. Its time is the start of the oldest open turn, or the time the start was queued", and
-// "`idle`: each other holder: no turn, nothing on its way and no named wait"). A Sandbox launch
-// waits for its pod for minutes, and a launch the runtime refuses is tried again from the same
-// start row for as long as its backoff runs, so neither may read as working with no time, nor as
-// idle, in `legion state`, in its JSON and in the tick notice.
-//
-// Each boots the whole daemon through this package's whole-daemon harness (startDaemonLogging)
-// over liveProof's Dispatch stand-in, with the fake runtime's Spawn held until the read is made, as
-// outbox_lanes_test.go's gatedSpawn holds a lane on the runtime, or refused on every try. Like
-// p0_start_live_test.go they carry no build tag and run in the ordinary `go test ./internal/daemon/`.
 package daemon
 
 import (
@@ -27,11 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// TestAHolderWhoseLaunchIsInTheRuntimeIsWorkingSinceItsStartWasQueued hands one root to Legion,
-// holds its architect's launch in the runtime, and reads GET /legion/v1/state while the launch
-// waits: the root holds its slot, its slot's state is working, and both the slot's `since` and the
-// reading's oldest working time are known, at or before the moment the launch reached the
-// runtime, and the slots line prints that oldest time.
 func TestAHolderWhoseLaunchIsInTheRuntimeIsWorkingSinceItsStartWasQueued(t *testing.T) {
 	t.Parallel()
 	r := &p0StartLive{liveProof: newLiveProofOn(t, workflowNATS(t)), logs: &syncBuffer{}}
@@ -90,13 +72,6 @@ func TestAHolderWhoseLaunchIsInTheRuntimeIsWorkingSinceItsStartWasQueued(t *test
 	}
 }
 
-// TestAHolderWhoseLaunchTheRuntimeRefusesIsWorkingWhileItsStartWaitsToRetry hands one root to
-// Legion with a runtime that refuses every launch. After the claim's launch budget runs out, the
-// claim stands failed and its start row stays in the outbox, unleased, until its backoff brings it
-// round again: a start of the architect is on its way. The test reads GET /legion/v1/state in that
-// window, read the same before and after the state (the claim failed, the row its last start ran
-// against in the outbox and held by no lane), and holds that the root's slot is working, dated at
-// or before the moment its start row was queued, and that no holder reads idle.
 func TestAHolderWhoseLaunchTheRuntimeRefusesIsWorkingWhileItsStartWaitsToRetry(t *testing.T) {
 	t.Parallel()
 	r := &p0StartLive{liveProof: newLiveProofOn(t, workflowNATS(t)), logs: &syncBuffer{}}

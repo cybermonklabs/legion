@@ -16,17 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The daemon restarts after a child's checks close commits and before Dispatch echoes the
-// daemon's earlier testing write, with the close's done write not made yet. While no daemon runs,
-// that echo reaches the stream, and Dispatch's listing shows the child at testing with its event
-// log, which holds the echo too, run to it. The boot's listing finds the child behind that log, so
-// admission holds its summary back until the Dispatch consumer reaches the stream position the
-// boot measured (admit's Reconcile, applySummary with hold). The consumer then applies the echo,
-// whose actor is the daemon's, and the record keeps the committed done (workflow's
-// echoUnderClose). The parent keeps its phase, phase entry, slot and confirmed task across the
-// restart, the late echo, the done write and the close echo, and a person's reopen after both
-// echoes still holds it.
-//
 //nolint:paralleltest // this proof owns the NATS stream and daemon log supplied by its runner.
 func TestARestartBeforeTheLateTestingEchoKeepsTheParentsTaskLive(t *testing.T) {
 	r, before, mark := closeUnderTestingEcho(t, true)
@@ -64,20 +53,6 @@ func TestARestartBeforeTheLateTestingEchoKeepsTheParentsTaskLive(t *testing.T) {
 	r.heldOn(r.child, "the person's reopen after the restart holds the parent")
 }
 
-// The same restart, but the stream never carries the echo of the daemon's testing write: only
-// Dispatch's event log holds it, as that log holds every event of the issue, and the listing shows
-// the child at testing with its log run to the echo. No envelope reaches the stream while no
-// daemon runs, so the Dispatch consumer stands caught up at the boot (dispatchCaughtUp) and
-// admission applies the boot's listing at once (admit's Reconcile). The listing's preparation
-// reads the child's log over the HTTP route, since its record holds a close committed, and the
-// newest status change at or below the listing's sequence is the daemon's own (listedWrite): the
-// listed testing is the echo it is, and the record keeps the committed done at the listing's
-// sequence. The parent keeps its phase, phase entry, slot, admission place and confirmed task, with
-// no parent effect in the durable outbox history, before the restart and after it. Two further
-// caught-up restarts show a person's title edit and same-status write, without a new status change:
-// neither replaces the done or interrupts the parent. The done write and its echo still preserve
-// the parent's work, and a person's reopen after both echoes still holds it.
-//
 //nolint:paralleltest // this proof owns the NATS stream and daemon log supplied by its runner.
 func TestACaughtUpRestartListingOfTheDaemonsTestingKeepsTheParentsTaskLive(t *testing.T) {
 	r, before, mark := closeUnderTestingEcho(t, true)
@@ -131,15 +106,6 @@ func TestACaughtUpRestartListingOfTheDaemonsTestingKeepsTheParentsTaskLive(t *te
 	r.heldOn(r.child, "the person's reopen after the caught-up restart holds the parent")
 }
 
-// The same caught-up restart, but a person moved the closed child to in_progress after the echo of
-// the daemon's testing write, and the stream carries neither event: Dispatch's event log holds
-// both, and the listing shows in_progress with the log run to the person's move. The listing's
-// preparation reads the log as above, and the newest status change at or below the listing's
-// sequence is the person's, so the listed fact carries no daemon author (listedWrite) though the
-// daemon wrote the status before it, and the listing applies the move as the move's own event
-// would: the record takes in_progress at the listing's sequence, and the open child holds its
-// parent at the next admission pass.
-//
 //nolint:paralleltest // this proof owns the NATS stream and daemon log supplied by its runner.
 func TestACaughtUpRestartListingOfAPersonsMoveHoldsTheParentLive(t *testing.T) {
 	r, before, mark := closeUnderTestingEcho(t, true)
@@ -167,11 +133,6 @@ func TestACaughtUpRestartListingOfAPersonsMoveHoldsTheParentLive(t *testing.T) {
 	r.heldOn(r.child, "the person's in_progress the caught-up listing applied holds the parent")
 }
 
-// A testing echo is first applied through the real consumer, leaving the committed done and the
-// last observed Dispatch status testing. A person then moves away and back while no daemon runs,
-// with both moves retained only in HTTP history. The naturally caught-up listing must apply that
-// person's testing even though its endpoint equals the record's last observed Dispatch status.
-//
 //nolint:paralleltest // this proof owns the NATS stream and daemon log supplied by its runner.
 func TestACaughtUpRestartListingOfAPersonsRoundTripHoldsTheParentLive(t *testing.T) {
 	r, before, mark := closeUnderTestingEcho(t, true)

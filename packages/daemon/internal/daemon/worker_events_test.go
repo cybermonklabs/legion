@@ -104,11 +104,6 @@ func TestWorkerEventQueuesOnTheProjectsOutbox(t *testing.T) {
 	}
 }
 
-// A claim the daemon of LEGION runs of another project's issue (an operator's spawn of OTHER-5)
-// publishes its launch and its prompt under that issue's project, OTHER, and its own issue's
-// events under LEGION: the event store's public view keys on the message's project, so a message
-// named LEGION would show a private project's issue, sessions and prompts to every reader of a
-// public LEGION. Every row stays on LEGION's worker lane, which publishes a project's rows in order.
 func TestAWorkerEventOfAnotherProjectsIssueNamesThatProject(t *testing.T) {
 	t.Parallel()
 	r := newStateRig(t)
@@ -152,9 +147,6 @@ func TestAWorkerEventOfAnotherProjectsIssueNamesThatProject(t *testing.T) {
 	}
 }
 
-// A worker row the listener refuses however often it is sent ends, logged, and the project's next
-// worker row goes out: the lane runs a project's worker rows in their order (record's
-// outboxInOrder), so a refused row left to retry would hold every later event behind it for ever.
 func TestAWorkerEventTheListenerRefusesDoesNotHoldTheLane(t *testing.T) {
 	t.Parallel()
 	r := newStateRig(t)
@@ -195,9 +187,6 @@ func TestAWorkerEventTheListenerRefusesDoesNotHoldTheLane(t *testing.T) {
 	}
 }
 
-// A start a wake queued reaches the claim's machine with the wake's kind and detail as its
-// delivery's reason (wakeReason), which the worker lane's prompt event names. The implementer holds
-// no task, as it holds none while its issue waits on its children.
 func TestAWakesStartReachesTheMachineWithTheWakeAsItsReason(t *testing.T) {
 	t.Parallel()
 	waited := time.Now().UTC().Add(-time.Hour)
@@ -215,12 +204,6 @@ func TestAWakesStartReachesTheMachineWithTheWakeAsItsReason(t *testing.T) {
 	}
 }
 
-// A move back is taken by the prompt of the start it raised, once: the tester's fail kept on the
-// implementer's task and bound to the entry its start raised is the send_back of the first prompt
-// of that entry's delivery, hashed over the prompt's text, and a second send of the delivery
-// records only its prompt. The delivery of a claim's own role names no role
-// (supervise.Delivery.Role), so the prompt's role is the role the move was bound to; a delivery of
-// another entry takes nothing.
 func TestAMoveBackIsTakenOnceByThePromptOfTheStartItRaised(t *testing.T) {
 	t.Parallel()
 	r := newStateRig(t)

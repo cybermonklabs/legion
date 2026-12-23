@@ -73,9 +73,6 @@ func noTaskReasons(t *testing.T, logged *testlog.Buffer) []string {
 	return reasons
 }
 
-// A tester whose claim becomes ready while its issue stands in testing with nothing pending is
-// queued its phase's resume task; one that already holds a task is left alone, since a second task
-// would be a second prompt for work under way.
 func TestAReadyWorkerHoldingItsPhaseWithNothingPendingIsGivenItsPhaseTask(t *testing.T) {
 	t.Parallel()
 	for name, pending := range map[string]string{
@@ -109,11 +106,6 @@ func TestAReadyWorkerHoldingItsPhaseWithNothingPendingIsGivenItsPhaseTask(t *tes
 	}
 }
 
-// A ready of a role is answered from the run of the claim that works the role's step (RoleWorker:
-// the claim of the open run of that step). Here the open run of the tester's step names
-// `…-reviewer`, beside the tester's own claim: the step's worker is given the phase's resume task
-// where it holds nothing, whatever the tester's own claim holds, and nothing where it holds a task,
-// though the tester's own claim holds none.
 func TestAReadyIsAnsweredFromTheRunOfTheClaimThatWorksTheStep(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -148,11 +140,6 @@ func TestAReadyIsAnsweredFromTheRunOfTheClaimThatWorksTheStep(t *testing.T) {
 	}
 }
 
-// The resume task a ready worker level with its row is given (readyWorkerTask's start) names the
-// claim of the ready, the claim that works the role's step, where it is not the role's own token:
-// here `…-reviewer` on the tester's step. A start naming none reads back as the tester's own token
-// (record.SuperviseRequest.ClaimOf), whose claim works no step. The control is the tester's own
-// claim on its step, whose start names no claim.
 func TestAReadyWorkersResumeStartNamesTheClaimThatWorksTheStep(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -191,10 +178,6 @@ func TestAReadyWorkersResumeStartNamesTheClaimThatWorksTheStep(t *testing.T) {
 	}
 }
 
-// A start of the worker's phase already queued for its claim, and not yet run, covers the claim's
-// ready: the outbox will deliver that start's task, so a second ready before it runs queues
-// nothing more (queuedRowCovers). Without it a worker whose process comes up twice before its
-// start runs would be sent its phase's task twice, one prompt more than the work it has.
 func TestAQueuedStartOfThePhaseCoversASecondReadyOfItsWorker(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -219,10 +202,6 @@ func TestAQueuedStartOfThePhaseCoversASecondReadyOfItsWorker(t *testing.T) {
 	}
 }
 
-// A tester whose claim becomes ready holding only the daemon's own delivery of a relaunch's record
-// (supervise.Delivery.Relaunch) holds no task: that delivery carries no run, phase or entry, only
-// the sentence of what the relaunch ended. So it is queued its phase's resume task, as a claim
-// holding nothing is, rather than left with nothing to do once it has read that sentence.
 func TestAReadyWorkerHoldingOnlyARelaunchDeliveryIsGivenItsPhaseTask(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -250,12 +229,6 @@ func TestAReadyWorkerHoldingOnlyARelaunchDeliveryIsGivenItsPhaseTask(t *testing.
 	}
 }
 
-// A start queued for news of the approved design alone (record.SuperviseRequest.News) names the
-// worker's phase, so that it finishes once the issue has left that phase, but it carries no task
-// of the phase: its executor hands the worker only the news, and nothing at all where the record
-// owes it nothing when it runs. So a tester whose claim becomes ready with only such a start
-// queued for it, and nothing pending, is queued its phase's resume task beside that start, as a
-// claim with nothing queued is.
 func TestAReadyWorkerWithOnlyANewsOnlyStartQueuedIsGivenItsPhaseTask(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -280,12 +253,6 @@ func TestAReadyWorkerWithOnlyANewsOnlyStartQueuedIsGivenItsPhaseTask(t *testing.
 	}
 }
 
-// A tester whose claim becomes ready holding only a task of news of the approved design alone —
-// the news-only start's delivery, which the record marks in its own column
-// (pending_task_deliveries.news_only) — holds no work of its phase: the task names the phase and
-// the run so that it is dropped once the issue leaves the phase, and asks the worker only to read
-// what changed. So it is queued its phase's resume task, as a claim holding nothing is, rather than
-// left with the news alone.
 func TestAReadyWorkerHoldingOnlyANewsTaskIsGivenItsPhaseTask(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -311,8 +278,6 @@ func TestAReadyWorkerHoldingOnlyANewsTaskIsGivenItsPhaseTask(t *testing.T) {
 	}
 }
 
-// A role that does not hold the issue's phase is given nothing: its phase is over, and the phase
-// that is running belongs to another claim.
 func TestAReadyWorkerThatDoesNotHoldTheIssuesPhaseIsGivenNothing(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -335,9 +300,6 @@ func TestAReadyWorkerThatDoesNotHoldTheIssuesPhaseIsGivenNothing(t *testing.T) {
 	}
 }
 
-// Each rule that gives a ready phase worker no task logs which it was (ReadyNoTaskLine), so a
-// worker left waiting is read from the log. These are the rules no other test of the ready reaches;
-// the rest are asserted where their cases are.
 func TestAReadyThatGivesAWorkerNoTaskNamesTheRule(t *testing.T) {
 	t.Parallel()
 	tester := record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
@@ -404,10 +366,6 @@ func TestAReadyThatGivesAWorkerNoTaskNamesTheRule(t *testing.T) {
 	}
 }
 
-// R2: a phase worker whose claim becomes ready while its issue stands at admitted is given
-// nothing. Admitted is the architect's own phase (its admission; today's line names no step's role
-// there, record.Issue.RunWorkerAt), and the architect's ready never reaches this path (claimReady sends it
-// the catch-up instead), so a worker's ready there finds a phase no phase worker holds.
 func TestArchitectUnchangedByAReadyWorkerOfAnIssueAtAdmitted(t *testing.T) {
 	t.Parallel()
 	for _, role := range []claim.Role{claim.RolePlanner, claim.RoleImplementer} {
@@ -432,9 +390,6 @@ func TestArchitectUnchangedByAReadyWorkerOfAnIssueAtAdmitted(t *testing.T) {
 	}
 }
 
-// A failed claim's worker-died names both of the causes the claim recorded — why its process last
-// died and why its last start failed — since the architect reading it has no other way to learn
-// either. A phase worker's failure holds nothing (worker_lost), so it writes no held notice.
 func TestAFailedClaimsNoticesNameTheDeathAndTheFailedStart(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -600,29 +555,6 @@ func assertOtherTaskAsItStood(t *testing.T, pool *pgxpool.Pool, agent claim.Agen
 	}
 }
 
-// Each ready of a role is read against the claim of the open run of its own task's step, never
-// against the claim of the role's run of its highest entry (record.RoleEntryRun), and acts on its
-// own task alone. The issue's tasks a and b each run the role's step under an agent of their own,
-// and each task's pull request holds the implementer's ask of the merge forward of its own head
-// (seedReadyAsks). Each ready resumes its own task, asks again or holds on its own task's pull
-// request where its step owes that ask or is held by it, and leaves the other task's agent's claim,
-// runs, pull request and ask as they stood (assertOtherTaskAsItStood):
-//   - the ready of each implementer, at each task's implementer step, where a's implementer stands
-//     on entry 1 and b's implementer-2 raised the role's newest entry: it is asked again, at its
-//     launch, the merge owed to the implementer made in implementing (askAgain), and holds nothing,
-//     since the asked role is never held (record.MergeForwardHolds). A start or stop queued for
-//     b's claim covers none of a's work;
-//   - the ready of each tester, at each task's tester step, where b's test-b stands on entry 1 and
-//     a's test-a on the role's newest, 2, as twoAgentTasks seeds them: it is held for the
-//     implementer's ask made in testing (holdSentWorker), and asked nothing, since that merge is
-//     owed to the implementer, whose step another agent works.
-//
-// The fault it catches is a ready read against the role's newest run (its control: claimReady
-// comparing the ready's claim with the claim of record.RoleEntryRun's run in place of the claim of
-// the run of the ready's own task). The ready of a's implementer and the ready of b's tester, whose
-// tasks' runs do not hold the role's highest entry, are then dropped: that agent is not asked
-// again, not held and not resumed, while the readies of b's implementer and a's tester go on.
-// Each of those observations reports on its own, so the control shows each omission.
 func TestEachTasksAgentsReadyIsReadAgainstItsOwnTasksClaim(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

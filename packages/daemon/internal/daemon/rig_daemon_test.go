@@ -34,23 +34,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
-// TestRigDaemon is the skill-scenario rig's daemon in a check of its own: the label's whole daemon
-// on the rig of an issue that closes when its checks pass (done_by_checks_rig_test.go), with a real
-// PostgreSQL, a real NATS, a Dispatch of its own and a GitHub stand-in of its own, over the fake
-// runtime. Fake claimants work each task step. It reads no request. CI runs it in
-// //packages/daemon/internal/daemon:daemon_test, in a test-x86_64 leg of ci.yaml.
-// `label-texts.sh build` (packages/pi-legion/scripts/skill-scenarios/label-texts.sh) runs no case
-// of it.
-// From packages/daemon it runs alone as
-// `go test ./internal/daemon -run '^TestRigDaemon$'`, and each case alone by its name:
-//
-//	-run '^TestRigDaemon$/^the_route$'
-//	-run '^TestRigDaemon$/^the_transfer$'
-//	-run '^TestRigDaemon$/^the_stacked_merge$'
-//	-run '^TestRigDaemon$/^the_moments$'
-//	-run '^TestRigDaemon$/^the_case_steps$'
-//	-run '^TestRigDaemon$/^the_retro_after_a_close$'
-//	-run '^TestRigDaemon$/^the_stacked_merge_before_merging$'
 func TestRigDaemon(t *testing.T) {
 	t.Parallel()
 	started := time.Now()

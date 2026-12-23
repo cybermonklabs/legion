@@ -87,13 +87,6 @@ func waitForTheRetro(task string) string {
 	return ""
 }
 
-// The owner's sign-off of an issue on the default steps, in a run whose row holds
-// retro_beside_merge true, as a run's start writes it (record.Postgres.MarkRunStarted), is the pass
-// of its task's last step: it moves the issue from accepting to merging in one transition, which
-// queues the merger's start and, beside it, the implementer's start of the retro, a task of no
-// phase naming the run, with the retro's step row started under the implementer's claim and the
-// run's record open with its bound (assertMergerBesideTheRetro). No row of the run's table moves
-// the issue into retro.
 func TestSignOffStartsTheMergerAndTheRetro(t *testing.T) {
 	t.Parallel()
 	r := newRetroRig(t)
@@ -119,9 +112,6 @@ func TestSignOffStartsTheMergerAndTheRetro(t *testing.T) {
 	assertMergerBesideTheRetro(t, r.pool, "LEGION-208", 1, mark)
 }
 
-// A task whose last step is not the owner's acceptance, `implementer tester`, moves from testing
-// to merging at the tester's pass, and that transition starts the merger and the retro beside it
-// as the sign-off of the default steps does.
 func TestTheLastStepWithNoAcceptanceStartsTheMergerAndTheRetro(t *testing.T) {
 	t.Parallel()
 	r := newRetroRig(t)
@@ -137,13 +127,6 @@ func TestTheLastStepWithNoAcceptanceStartsTheMergerAndTheRetro(t *testing.T) {
 	assertMergerBesideTheRetro(t, r.pool, "LEGION-208", 1, mark)
 }
 
-// The retro beside the merge is run by the claim of the worker on the implementer's step
-// (retroAgent, taskLastWorker: the claim of its latest run, over by the sign-off), as the retro
-// after a close is (TestARetroAfterACloseIsRunByTheWorkerOnItsRolesStep), so the run's record names
-// the claim the retro's readers and stopIssueAfterRetro read of that role: here the runs of the
-// implementer's step ran under the planner's claim, an agent that started as the planner, so the
-// sign-off's retro names that claim on its run's record and on its step start. The control is the
-// implementer's own claim on those runs, which runs the retro.
 func TestARetroBesideTheMergeIsRunByTheWorkerOnItsRolesStep(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-208"
@@ -188,8 +171,6 @@ func TestARetroBesideTheMergeIsRunByTheWorkerOnItsRolesStep(t *testing.T) {
 	}
 }
 
-// A retro beside the merge starts the agent of the task's last implementation step on that
-// agent's numbered claim, just as the retro after a close does. Only that claim can complete it.
 func TestTheRetroBesideTheMergeStartsTheLastImplementationAgentOnItsOwnClaim(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-208"
@@ -227,21 +208,6 @@ func TestTheRetroBesideTheMergeStartsTheLastImplementationAgentOnItsOwnClaim(t *
 	issueStandsIn(t, r.pool, key, phase.Merging)
 }
 
-// The retro beside the merge holds neither the merge nor the close. While it is open in merging,
-// the implementer's request_backward_move is refused, since the implementer works no phase there,
-// and changes nothing. The pull request then merges while the retro is open: the child waits in
-// verifying, its status testing, its close waiting for its checks, and the merge stops none of its
-// claims, the retro's agent's among them, queues no IssueSuspend, and leaves the retro and its step
-// row open. From the merge the test drives two ways, each on its own rig. In the first, the
-// retro's report is taken while the child verifies: it ends the run's record passed, ends the
-// retro's step row and rates the plan on its record, and moves nothing: the issue stays in
-// verifying and no status or start is queued. In the second, the terms of the child's close are
-// met while the retro is open (closeOnChecks), and the child closes from verifying to done: the
-// close leaves the run's record open with no end and no outcome, queues no second retro, ends no
-// step row of the retro, stops none of the implementer's claims, queues no IssueSuspend and leaves
-// the root in implementing. The retro's report after the close then ends the record passed, ends
-// its step row and rates the plan, and moves nothing: the issue stays done and no status or start
-// is queued. That end, not the close, writes the one issue_close.
 func TestRetroBesideTheMerge(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -408,11 +374,6 @@ func TestARetroDefectReportRefusesTheWrongAgentAStaleRunAndAClosedIssue(t *testi
 	}
 }
 
-// A run has one retro. The first sign-off opens it beside the merge, and the merger then sends the
-// work back to implementing. The return leaves the retro open with no outcome or step end, and
-// its task start stays queued. The implementer's next task is the implementation step. A retro
-// report after the return rates and ends the retro, and the next sign-off starts only the merger,
-// with no second retro or retro task.
 func TestOneRetroForEachRun(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-208"
@@ -481,10 +442,6 @@ func TestOneRetroForEachRun(t *testing.T) {
 	issueStandsIn(t, r.pool, key, phase.Verifying)
 }
 
-// The fixture holds the issue from merging for a failed merger claim (heldByFailure), but the
-// retro stays open. The task start queued at sign-off remains deliverable (record.RetroTaskHolds).
-// The retro report rates the plan while the issue stays held. The architect's retry restarts
-// the merger but creates no second retro start, step row, or run record.
 func TestARetroBesideTheMergeKeepsItsTaskWhileTheMergerIsHeld(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-208"
@@ -540,13 +497,6 @@ func TestARetroBesideTheMergeKeepsItsTaskWhileTheMergerIsHeld(t *testing.T) {
 	}
 }
 
-// A parent whose task's last step is not the owner's acceptance passes it while a child is in the
-// workflow beneath it: it is held before its merge and its retro, from merging for its children,
-// its task at its merge's place, with no merger and no retro started, and its owner is told once,
-// naming the child. When the child leaves, one transition (StartHeldRetro) moves the parent into
-// merging, starts its merger with the reviewer's handoff and opens the retro beside it. The
-// merger's return leaves that retro open. If the next pass holds the parent for a child, the
-// child's completion starts only the merger, without opening a second retro.
 func TestAHeldParentStartsTheMergerAndTheRetroTogether(t *testing.T) {
 	t.Parallel()
 	t.Run("first pass held for a child starts the merger and the retro together", func(t *testing.T) {
@@ -658,15 +608,6 @@ func TestAHeldParentStartsTheMergerAndTheRetroTogether(t *testing.T) {
 	})
 }
 
-// A pull request GitHub merged while its issue stood in accepting leaves the merger nothing to
-// merge: the owner's sign-off moves the issue into merging, starts no merger (record.MergedInMerging)
-// and takes the merge at once (closeMerged), which stands the issue in verifying for its close, in
-// the same transition that gives the implementer the retro beside the merge. The retro's task
-// (retroMergedTask) says the issue waits in verifying until the terms of its close are met, its
-// checks among them, and must not tell its agent that the merger merges its pull request beside
-// the retro, since no merger runs, nor that the issue is closed, since it is not: its close waits
-// for those terms. Its control: the retro after the close's sentence back in the task of such a
-// retro.
 func TestTheRetroOfAMergeMadeBeforeTheSignOffNamesNoMerger(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-208"
@@ -701,9 +642,6 @@ func TestTheRetroOfAMergeMadeBeforeTheSignOffNamesNoMerger(t *testing.T) {
 	}
 }
 
-// Moving an issue to done after the merger's return preserves the still-open retro and queues
-// no second start. Closing from merging also keeps the open retro, queues no second task, and
-// keeps the sign-off's bound.
 func TestACloseAfterAMergersReturnOwesNoSecondRetroAndACloseFromMergingKeepsItsOpenRetro(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -775,16 +713,6 @@ func TestACloseAfterAMergersReturnOwesNoSecondRetroAndACloseFromMergingKeepsItsO
 	})
 }
 
-// A parent on `implementer reviewer` passes its review while a Dispatch child of it that its
-// architect never released is open, so it is held for its children: nothing beneath it is in the
-// workflow, so the wait of a merged issue's close (openBeneath) holds nothing. Its pull request then
-// merges, and the parent stays held, since a hold for its children awaits no merge (awaitsMerge):
-// held from retro on the line of a run whose row holds retro_beside_merge false, and from merging on
-// the line of the retro beside the merge. Once Dispatch shows the child done, the release of the
-// hold (StartHeldRetro) moves the parent into merging on the merge already made: it starts no
-// merger, gives the implementer the retro beside the merge, whose task says the parent waits in
-// verifying (retroMergedTask), and takes the merge, which stands the parent in verifying until the
-// terms of its close are met.
 func TestTheMergeOfAParentHeldForItsChildrenLeavesItHeld(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-208"
@@ -852,14 +780,6 @@ func TestTheMergeOfAParentHeldForItsChildrenLeavesItHeld(t *testing.T) {
 	})
 }
 
-// After the merger's return a parent on `implementer reviewer` passes its review again while a
-// child is in the workflow beneath it, so it is held from merging for its children. Two reads then
-// confirm a conflict at its head. The hold stands at the parent's retro (record.StandsAt), so the
-// conflict waits for the merging the release of the hold moves the parent into, as it waits
-// through the same hold from retro on a run whose row of run_retros holds retro_beside_merge false
-// (classify.MergeComesNext). No role is asked to merge the base forward, the merger least of all,
-// whose merge would land the parent before its children, and the conflict notice goes to the
-// implementer, as on that run, and no role message to the merger.
 func TestAConflictWhileAParentIsHeldFromMergingForItsChildrenAsksNobody(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-208"
@@ -908,16 +828,6 @@ func TestAConflictWhileAParentIsHeldFromMergingForItsChildrenAsksNobody(t *testi
 	}
 }
 
-// A parent on `implementer reviewer` passes its review with nothing beneath it and moves into
-// merging, where two reads confirm a conflict at its head and its merger is asked to merge the
-// base forward. The merger sends the work back to reviewing, which keeps the ask on the record
-// (only a move into implementing drops it, mergeForwardOnEntry), and the ask's row ends there
-// undelivered. The review passes again at the same head while a child is in the workflow beneath
-// it, so the parent is held from merging for its children with the merger's ask still open on the
-// record. That hold stands at the parent's retro (record.StandsAt), where the merger owes no merge
-// (record.MergeForwardOwedAt): the ready of a new launch of the merger's claim (askAgainAtLaunch)
-// and the end of a row of its ask (MergeForwardAskEnded) queue no row, so no ask reaches the
-// merger while the hold stands, as the fence of each row (leftMergeForwardAt) would end it.
 func TestAMergersAskIsNotAskedAgainWhileItsParentIsHeldForItsChildren(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-208"
@@ -983,15 +893,6 @@ func TestAMergersAskIsNotAskedAgainWhileItsParentIsHeldForItsChildren(t *testing
 	}
 }
 
-// A parent on `implementer reviewer` passes its review while a Dispatch child that its architect
-// never released is open. It is held for its children, and its pull request #42 then merges.
-// Pull request #43 opens from the same branch and is recorded as another pull request of the task.
-// It replaces no row and holds no close (D1, D4), so the merge of #42 stands on both lines.
-// On the old line, the parent is held from retro. On the beside-merge line, it is held from merging.
-// Once Dispatch shows the child done, the release leads the parent into merging, which takes #42
-// with no merger started (closeMerged). The parent stands in verifying for its close.
-// On the beside-merge line, the release itself takes the merge (StartHeldRetro).
-// On the old line, the completion of the retro the release starts takes it.
 func TestAPullRequestOpenedAfterTheMergeOfAParentHeldForItsChildrenKeepsTheMerge(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-208"

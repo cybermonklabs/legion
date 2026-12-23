@@ -24,11 +24,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// An open issue's claims are stopped by nothing but a few exceptions, each with its own test, and
-// an issue whose pod is still working takes none of them. This drives the durable workflow and outbox through phase changes,
-// an awaiting-person hand-back and answer, a child's re-entry and a merged child's next change,
-// boot/tick reconciliation, and a pass of the idle tick: no issue-suspend and no step stop may
-// appear at any layer.
 func TestAnOpenIssueThatIsWorkingHasNoClaimStopped(t *testing.T) {
 	t.Parallel()
 	const (

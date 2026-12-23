@@ -151,10 +151,6 @@ func heldClaim(t *testing.T, issue string, role claim.Role) string {
 	return string(mustClaimToken(t, issue, role))
 }
 
-// The executor reads the issue's set from the claims at run time and sends it whole: a claim
-// counts while it holds its role (supervise.HoldsRole) and records a session. A failed claim
-// leaves the set, and so does a claim with no session yet. The set is read when the row
-// runs, not when it is queued, so a claim that ended between the two is gone.
 func TestTheExecutorPublishesTheHeldSetAtRunTime(t *testing.T) {
 	t.Parallel()
 	const issue = "LEGION-208"
@@ -180,11 +176,6 @@ func TestTheExecutorPublishesTheHeldSetAtRunTime(t *testing.T) {
 	}
 }
 
-// A live claim of a role outside Legion's six is published beside Legion's six: the checker's
-// session is in the set the daemon sends, with the tester's, in the order of the claims' roles.
-// The control is a failed claim of another role outside Legion's six, the linter's, which leaves the
-// set as a failed claim of one of Legion's roles does: the set is the live claims, whatever their
-// role.
 func TestTheExecutorPublishesTheSessionOfARoleOutsideLegionsSix(t *testing.T) {
 	t.Parallel()
 	const issue = "LEGION-208"
@@ -203,17 +194,6 @@ func TestTheExecutorPublishesTheSessionOfARoleOutsideLegionsSix(t *testing.T) {
 	}
 }
 
-// The publication names only a session its claim holds (plan E's t-e-54): a live claim that records
-// a session held for another claim, held for none, or held by no row at all is left out, so
-// Dispatch is never told that
-// its role holds a session that is not its own. So is a claim whose session's text is held for it
-// only as another kind of name, or only in another project: the hold that counts is of the
-// session's id, in the claim's own project. The claim holding its own session is published as
-// before.
-//
-// The controls (the pull request records the runs): RoleHolders without its claim_sessions
-// clause publishes all six sessions; without its `h.kind` predicate it publishes the one held as a
-// file name, and without its `h.project` predicate the one held in another project.
 func TestTheExecutorPublishesNoSessionItsClaimDoesNotHold(t *testing.T) {
 	t.Parallel()
 	const issue = "LEGION-209"
@@ -260,15 +240,6 @@ func TestTheExecutorPublishesNoSessionItsClaimDoesNotHold(t *testing.T) {
 	}
 }
 
-// The publication names a live claim's session only while the claim holds every name its record
-// gives the session (supervise.RecordedHolds), in its own project, and none is a name no hold can
-// cover (review round 14 of #4220): a claim whose session's id is held for it while its file's
-// name, the id its Oh My Pi file name gives, or the Claude Code session its `<uuid>.jsonl` file
-// names is not, is left out, and so is one whose file is not a clean path. The claim holding every
-// name of its session is published as before.
-//
-// The control (the pull request records the run): RoleHolders asking for the session id's
-// hold alone, as round 13 did; every one of the four claims is published beside the architect.
 func TestTheExecutorPublishesASessionOnlyWhileItsClaimHoldsEveryNameOfIt(t *testing.T) {
 	t.Parallel()
 	const issue = "LEGION-210"
@@ -314,11 +285,6 @@ func TestTheExecutorPublishesASessionOnlyWhileItsClaimHoldsEveryNameOfIt(t *test
 	}
 }
 
-// The ready route queues the publication of its claim's issue (roleHoldersChanged) in a
-// transaction of its own, and a second ready of the same issue queues no second row: the one row
-// is made due again. The queue wakes the issue's board lane on commit (enqueueRoleHolders), the one
-// path the engine's entry that moves a step's worker reaches too (Config.PublishRoleHolders); the
-// control, that commit wake dropped, leaves the lane unwoken.
 func TestTheReadysQueueOfTheRolePublicationKeepsOneRowAnIssue(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -338,12 +304,6 @@ func TestTheReadysQueueOfTheRolePublicationKeepsOneRowAnIssue(t *testing.T) {
 	}
 }
 
-// The ready of a claim of another project's issue — the operator's spawn of it, which runs under
-// this daemon's token — queues no publication of that issue's role sessions (claim.KeyOfProject):
-// a row keyed by the issue is run only by the other project's daemon, against that daemon's own
-// claims. So the route leaves the row that daemon holds of the issue as it stands, its lease and
-// its due time unchanged, while the ready of this project's claim beside it queues its own. Every
-// ready of such a spawn takes this path, so it is an ordinary one and logs no warning.
 func TestTheReadyOfAClaimOfAnotherProjectsIssueQueuesNoRolePublication(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -385,8 +345,6 @@ func TestTheReadyOfAClaimOfAnotherProjectsIssueQueuesNoRolePublication(t *testin
 	}
 }
 
-// The boot publishes role-holding live claims and recent over claims whose trees remain shown.
-// A lingering tree remains included.
 func TestBootQueuesEveryRecentIssue(t *testing.T) {
 	t.Parallel()
 	r := newRoleHoldersRig(t)
@@ -490,11 +448,6 @@ func TestASessionEndKeepsItsClaimsRole(t *testing.T) {
 	r.step("the started agent's registration", supervise.StateRegistered, "ses-1", false, "ses-1")
 }
 
-// The boot itself runs the pass: a daemon that starts over a running session queues the
-// publication of its issue in openWorkflow, before the outbox attaches, so the first sweep sends
-// it. The session is seeded with a statement of its own, as a release that published nothing
-// leaves it, so no claim write queued its row. A boot that skips the pass, or a pass that queues
-// nothing, leaves the session unpublished until the next change of a claim on its issue.
 func TestTheWorkflowsBootQueuesTheRolePublicationOfALiveClaim(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -508,9 +461,6 @@ func TestTheWorkflowsBootQueuesTheRolePublicationOfALiveClaim(t *testing.T) {
 	}
 }
 
-// An end whose claim write failed with an error the daemon owes (here a broken connection,
-// fault.ClaimWrite) is not lost: the claim's next decision makes the write. Each end is driven
-// from an idle claim through its machine over the real store.
 func TestARepairedEndIsPublishedWhenItsWriteLands(t *testing.T) {
 	t.Parallel()
 	for _, end := range []struct {
@@ -587,16 +537,6 @@ func TestARepairedEndIsPublishedWhenItsWriteLands(t *testing.T) {
 	}
 }
 
-// What becomes of a row is decided by Dispatch's answer alone. An outage is retried as a failure:
-// a transport failure, a 404 NOT_FOUND "not found" that a handler answers for a row it did not find
-// (Dispatch's writeHandlerError), a 5xx, and a 400 with no code (from whatever stands in front of
-// Dispatch). The 404 that a Dispatch without the route answers under its router's code NOT_FOUND,
-// "no route for …", is a wait, so the daemon and Dispatch deploy in either order with no ERROR
-// line while they do (TestARoleHoldersPublicationWaitsForADispatchThatHasNoRouteForIt). A refusal
-// that no retry changes ends the row: the route's 404 ISSUE_NOT_FOUND, and a 400 with Dispatch's
-// code, which names a set that Dispatch will never take. A 400 ends the row with one ERROR line
-// that names the issue and Dispatch's code, and nothing else: the issue's next ready or end of a
-// claim queues a fresh publication, which reads the live set again.
 func TestRoleHoldersExecutorRetriesARefusal(t *testing.T) {
 	t.Parallel()
 	const issue = "LEGION-208"
@@ -675,14 +615,6 @@ func TestRoleHoldersExecutorRetriesARefusal(t *testing.T) {
 	}
 }
 
-// A Dispatch older than the route answers each publication at the /api/v2 path with its router's
-// 404 NO_ROUTE "no route for …" (routes/router.go, writeNoRoute), and the daemon and Dispatch deploy in either
-// order. So the row waits rather than fails: it logs `outbox row waits` and no ERROR line, at INFO
-// on its first run, DEBUG on the next six, and WARN from its seventh retry, when its backoff has
-// reached its cap of about a minute (waitWarnAttempts); each run leaves the row in the outbox with
-// its next run ahead of it. Once Dispatch serves the route, the next run lands the live set and
-// ends the row. The stand-in answers as the router does, through the daemon's real HTTP client,
-// so the client's reading of that body is what decides.
 func TestARoleHoldersPublicationWaitsForADispatchThatHasNoRouteForIt(t *testing.T) {
 	t.Parallel()
 	const issue = "LEGION-208"
@@ -814,15 +746,6 @@ func (d *heldSendDispatch) PutRoleHolders(ctx context.Context, _ string, holders
 	return nil
 }
 
-// Two changes of one issue's role holders fall inside one send: the architect's registration
-// queues the publication, and while the lane's PUT of that set is in flight the architect's claim
-// retires, which marks the lease of the run that sends it queued again (store.EnqueueRoleHolders).
-// Once that PUT answers, the run's finish frees the row (record's finishLease) and the lane runs it
-// again at once with the newer set: Dispatch is sent the empty set within one second of the first
-// answer. Dispatch takes the role of each check result from the set it holds, so until the newer
-// set lands the ended session still records as the architect. The lanes run as the daemon runs
-// them (outbox.Run), and the store wakes the issue's board lane for each publication its claim
-// writes queue, as the daemon's workflow does (workflowRuntime.wakeRoleHolders).
 func TestARoleChangeDuringASendIsPublishedWhenTheSendEnds(t *testing.T) {
 	t.Parallel()
 	r := newHeldRoleRig(t)

@@ -18,9 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// Stop of a role's current process stops that child through its launcher and nothing else: the
-// issue Sandbox stays Running, so every sibling role in the pod keeps running, and the role's
-// Secret and session stay for a Resume.
 func TestSuspendStopsOnlyTheRecordedRoleProcess(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil)
@@ -57,9 +54,6 @@ func TestSuspendStopsOnlyTheRecordedRoleProcess(t *testing.T) {
 	}
 }
 
-// A locator that is no longer the role's current process is already stopped (decision 3d): a
-// newer generation of the same role in the same pod, a pod the controller replaced, or no pod.
-// Nothing is written and no stop is sent.
 func TestSuspendWithAStaleLocator(t *testing.T) {
 	t.Parallel()
 	name := SandboxName(workerToken)
@@ -126,9 +120,6 @@ func TestSuspendWithAStaleLocator(t *testing.T) {
 	})
 }
 
-// Release is claim-scoped. It stops at most the role process and MUST NOT delete, suspend or
-// otherwise change its issue Sandbox, even when this runtime sees no sibling role: the tree's
-// reserved cleanup (store.CleanupReservedTree, then CleanupTree) alone deletes issue Sandboxes.
 func TestReleaseNeverDeletesTheIssueSandbox(t *testing.T) {
 	t.Parallel()
 	name := SandboxName(workerToken)
@@ -168,8 +159,6 @@ func TestReleaseNeverDeletesTheIssueSandbox(t *testing.T) {
 	}
 }
 
-// Release takes the claim once. A claim paired with another claim's locator is refused before
-// anything is sent or deleted: releasing one claim never ends another's Sandbox or process.
 func TestReleaseRefusesALocatorOfAnotherClaim(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil)
@@ -194,14 +183,10 @@ func TestReleaseRefusesALocatorOfAnotherClaim(t *testing.T) {
 	}
 }
 
-// The daemon reads its claims before it sweeps, and a retry after boot sweeps at a grace of 0
-// while it launches claims, so a claim launched after that read is missing from known. Its tree's
-// lifecycle is open, as its launch's own lifecycle check required: the sweep keeps its Sandbox,
-// whether the launch has finished or is still waiting for its pod.
 func TestTheOrphanSweepKeepsTheSandboxesOfALiveTreeUnknownClaimsLaunched(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil)
-	var known []runtime.Known // read before either launch
+	var known []runtime.Known
 	g.spawn(workerSpec(t))
 	g.setHold(true)
 	g.launcher(childToken)
@@ -229,9 +214,6 @@ func TestTheOrphanSweepKeepsTheSandboxesOfALiveTreeUnknownClaimsLaunched(t *test
 	}
 }
 
-// A launch of a claim that begins while the sweep deletes a leftover Sandbox under the claim's
-// name waits for that delete, then launches into a Sandbox of its own: it never takes up the
-// leftover the delete then takes from under it, which would cost the claim a launch.
 func TestALaunchBegunDuringAnOrphansDeleteWaitsForIt(t *testing.T) {
 	t.Parallel()
 	leftover := SandboxName(workerToken)
@@ -248,8 +230,6 @@ func TestALaunchBegunDuringAnOrphansDeleteWaitsForIt(t *testing.T) {
 				_, err := g.r.Spawn(g.ctx, workerSpec(t))
 				launching <- err
 			}()
-			// The launch reads the claim's Sandbox as soon as nothing holds it back; give it the
-			// chance before this delete goes ahead.
 			select {
 			case <-got:
 			case <-time.After(time.Second):
@@ -268,7 +248,6 @@ func TestALaunchBegunDuringAnOrphansDeleteWaitsForIt(t *testing.T) {
 		sandboxObject(t, leftover, "uid-sandbox-leftover", modeSuspended, claimLabels(claim.RoleTester)),
 	}, withSandboxHooks(hooks))
 	g.launcher(workerToken)
-	// The leftover's tree had its cleanup confirmed; the launch is its re-admission's.
 	g.store.close(testTree)
 	armed.Store(true)
 	if err := g.r.ReconcileOrphans(g.ctx, nil, 0); err != nil {
@@ -285,14 +264,6 @@ func TestALaunchBegunDuringAnOrphansDeleteWaitsForIt(t *testing.T) {
 	}
 }
 
-// The sweep deletes the project's Sandboxes of a tree whose cleanup confirmed (or that has no
-// lifecycle), only past the grace, and in the foreground, as the tree cleanup does
-// (deleteSandbox). A Sandbox of a live tree survives whatever claims are known, with or without a
-// locator: a queued role has no locator while its issue is still in the live tree (N3), and a
-// claim launched after the daemon read its claims is missing from known. The image
-// probe's Sandbox is no claim's and is the probe's own to delete (#1266), and one whose labels name
-// no issue and tree is kept and reported: what cannot be told apart from a live tree's is never
-// deleted.
 func TestTheOrphanSweepDeletesOnlySandboxesOfClosedTreesPastTheGrace(t *testing.T) {
 	t.Parallel()
 	orphan := claim.Token("legion-legion-legion-9-planner")
@@ -340,16 +311,6 @@ func TestTheOrphanSweepDeletesOnlySandboxesOfClosedTreesPastTheGrace(t *testing.
 	}
 }
 
-// The sweep decides on a Sandbox as the informer held it, and takes the pod's launch turn only once
-// its tree looks closed. An issue of that closed tree can be re-admitted in between — a child
-// re-admitted as a root of its own, whose launch keeps the suspended Sandbox, relabelled for the
-// new tree with its UID unchanged (TestAnOrphanRootKeepsTheSandboxItsOldTreeLeft), and runs a pod
-// in it before the sweep's turn comes. The delete is fenced to what the decision read, as the
-// controller branch's is (TestAControllerSandboxWrittenSinceItsDeleteWasDecidedStays): the
-// re-admitted issue keeps its running Sandbox on this sweep and on the next, which reads the
-// Sandbox under its live tree. Its Sandbox owns no volume claim template, the shape this runtime
-// makes for an issue, so the launch relabels it rather than replacing it
-// (TestALaunchReplacesTheIssueSandboxOfTheSupersededDiskShape).
 func TestAnIssueSandboxReadmittedSinceItsDeleteWasDecidedStays(t *testing.T) {
 	t.Parallel()
 	orphan := claim.Token("legion-legion-legion-209-architect")
@@ -392,9 +353,6 @@ func TestAnIssueSandboxReadmittedSinceItsDeleteWasDecidedStays(t *testing.T) {
 	kept("after the next sweep")
 }
 
-// readmittingStore is the runtime's store whose first TreeLive read of tree runs readmit before it
-// answers: a re-admission of one of the tree's issues that lands between the sweep's decision and
-// the pod turn it takes to delete.
 type readmittingStore struct {
 	*fakeStore
 	tree       string

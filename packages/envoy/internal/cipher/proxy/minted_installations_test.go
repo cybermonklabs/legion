@@ -1,9 +1,3 @@
-// packages/envoy/internal/cipher/proxy/minted_installations_test.go
-// The proxy in front of a profile served from a github-installations secret: installation tokens
-// a minter outside the broker minted ahead of any request. The test plays that minter: it mints
-// the tokens at the GitHub stand-in with the App key, as the deployment's minter does at GitHub,
-// and stores them. The broker behind the proxy holds no minter but the github-installations one,
-// so a token it handed over that the stand-in knows is a token it read from the store.
 package proxy
 
 import (

@@ -356,8 +356,6 @@ func (r *claimBuildRig) duration(logged *syncBuffer) {
 	}
 }
 
-// An index built before serving makes the held writer stop the boot; a plain build
-// in a migration also queues the independent insert. Neither can pass the first row.
 func TestTheClaimIndexBuildsWhileTheDaemonServes(t *testing.T) {
 	t.Parallel()
 	r := newClaimBuildRig(t)
@@ -437,8 +435,6 @@ func TestTheClaimIndexBuildsWhileTheDaemonServes(t *testing.T) {
 	}
 }
 
-// A cancelled build leaves an INVALID index, whose name alone must not make a
-// later boot skip it. The long retry pause keeps the first boot from repairing it.
 func TestACancelledClaimIndexBuildIsBuiltAgainAtTheNextBoot(t *testing.T) {
 	t.Parallel()
 	for _, cancelled := range []bool{true, false} {

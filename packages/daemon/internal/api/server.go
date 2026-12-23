@@ -40,7 +40,6 @@ const readHeaderTimeout = 10 * time.Second
 
 const stateReadBound = 60 * time.Second
 
-// Options are what the routes answer from.
 type Options struct {
 	State                   StateSource
 	StateTransactions       store.TxPool
@@ -115,11 +114,6 @@ type Options struct {
 	IssuePods               runtime.IssuePodReader
 }
 
-// TreeLifecycles is the store's durable tree barrier (store.Store) as the operator routes use it:
-// an operator root opens its tree's lifecycle before its claim is stored, and the tree's close
-// reserves the tree's cleanup. The
-// open's created runs in the open's own transaction where it created the tree's row, and is where
-// the tree's experiments are drawn (store.Store.OpenOperatorTreeLifecycle).
 type TreeLifecycles interface {
 	OpenOperatorTreeLifecycle(ctx context.Context, project, tree string,
 		created func(ctx context.Context, tx pgx.Tx) error) (treelifecycle.Lifecycle, error)
@@ -127,21 +121,10 @@ type TreeLifecycles interface {
 	CleanupReservedTree(ctx context.Context, project, tree string, epoch uint64, releaser store.TreeReleaser) error
 }
 
-// ClaimActivityStore is the store's write of a session's activity report (store.Store) as the
-// claim route makes it: the report lives on the claim's row and nowhere in the claim's machine,
-// so the route reaches it here rather than through the daemon's pool. It writes only onto the
-// launch generation names and answers whether the store holds the claim at that launch at all;
-// a report older than the one recorded is dropped and still answers true.
 type ClaimActivityStore interface {
 	PutClaimActivity(ctx context.Context, token claim.Token, generation uint64, activity claim.SessionActivity) (bool, error)
 }
 
-// AcceptanceJudge is the workflow's judgement of the two acts that accept or close an issue
-// (workflow.Engine's SignOffRefusal and CloseRootRefusal), each read in the transaction it is
-// handed and never written: the refusal the act's fact meets as the daemon records the issue now,
-// nil where it is taken, the fences of the architect's request (its claim, generation and run)
-// among it. SignOffRefusal also says whether the sign-off accepts the issue: only such a sign-off
-// writes retro in Dispatch ahead of its fact.
 type AcceptanceJudge interface {
 	SignOffRefusal(ctx context.Context, tx pgx.Tx, fact intake.SignOff) (refusal *intake.Refusal, accepts bool, err error)
 	CloseRootRefusal(ctx context.Context, tx pgx.Tx, fact intake.CloseRoot) (*intake.Refusal, error)
@@ -226,14 +209,6 @@ type server struct {
 	otherViews               otherViewWarnings
 }
 
-// NewServer builds the daemon's HTTP server on bind:port, the configured address: every interface
-// only when bind is 0.0.0.0 or ::, as a daemon that runs as a pod binds. The caller owns its
-// lifecycle (ListenAndServe, Shutdown).
-//
-// Three audiences, three kinds of route: the state, which the operator, a registered session and
-// Dispatch's read-only bearer read (stateReader); the claim lifecycle an agent's plugin drives
-// (register, ready, exit), authenticated by its pane's boot token and then by the secret its
-// registration was issued; and the operator's spawn surface, authenticated by the operator bearer.
 func NewServer(bind string, port int, opts Options) *http.Server {
 	serving := opts.Serving
 	if serving == nil {
@@ -498,21 +473,15 @@ func (s *server) decision(r *http.Request, token claim.Token) (context.Context, 
 	}
 }
 
-// RouteDecisions is the claims whose decisions an API route is running now (server.decision).
-// The daemon's stop keeps the worker stream connections of these claims open through the API's
-// drain and closes every other one: a route's stop sends its process the shutdown
-// frame over that connection.
 type RouteDecisions struct {
 	mu     sync.Mutex
 	claims map[claim.Token]int
 }
 
-// NewRouteDecisions is a set no route has recorded a claim in yet.
 func NewRouteDecisions() *RouteDecisions {
 	return &RouteDecisions{claims: map[claim.Token]int{}}
 }
 
-// Holds is whether a route is running a decision of token's claim now.
 func (d *RouteDecisions) Holds(token claim.Token) bool {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -599,10 +568,6 @@ func (s *server) describeCompletion(ctx context.Context, tx pgx.Tx, issue *Issue
 	return nil
 }
 
-// Health is the body of `GET /healthz`: that the daemon answered, and the project it serves, so
-// a caller that reached a daemon learns which project it reached rather than only that something
-// is listening. The controller's boot check reads the project here, where it read
-// `state.daemon.project` and paid for the whole state to learn one word.
 type Health struct {
 	Status  string `json:"status"`
 	Project string `json:"project"`

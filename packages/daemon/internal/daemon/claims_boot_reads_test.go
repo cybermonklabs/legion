@@ -57,13 +57,6 @@ func countReads(reads []claimsRead, key string) int {
 	return n
 }
 
-// The minute sweep's reconciliation reads the live claims alone (store.LiveClaims) and the
-// supervisor's machines: over a booted daemon whose project's history of 10,000 claims of
-// other issues and trees, poisoned, is written after the boot, the sweep keeps the resources of a
-// queued and a failed claim and drops an over one's, as TestRunKnowsEverySuspendedClaimToTheOrphanSweep
-// holds, so no read of the sweep returned a poisoned row; and a live claim with a recorded locator,
-// written straight to the store with no machine in the supervisor (the window Create leaves
-// between its store write and supervisor.add), reaches ReconcileOrphans with that locator.
 func TestTheOrphanSweepReadsOnlyLiveClaimsAmongTenThousandRetired(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -144,7 +137,6 @@ func TestTheOrphanSweepReadsOnlyLiveClaimsAmongTenThousandRetired(t *testing.T) 
 	})
 }
 
-// A retry after restart loads the claim on demand and resumes its recorded session.
 func TestARetiredClaimIsRetriedAfterARestart(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -205,11 +197,6 @@ func TestARetiredClaimIsRetriedAfterARestart(t *testing.T) {
 	}
 }
 
-// The controller watch reads the daemon's own controller's claim by its token alone
-// (launchedController, store.ReadClaim): over the project's history of 10,000 claims of
-// other issues and trees, poisoned, and the controller's claim stored with no process,
-// it answers that claim with no error, through one claims read sent by store.ReadClaim
-// whose argument is the controller's token.
 func TestTheControllerWatchReadsItsOwnClaimAmongTenThousandRetired(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

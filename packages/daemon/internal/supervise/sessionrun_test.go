@@ -10,13 +10,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-// controllerStart is the task the controller keeper hands every launch of the controller at its
-// ready (internal/daemon's ControllerStartMessage), for the prompts these tests read.
 const controllerStart = "Legion controller start: read your open records and the live state, as step 1 of your role's Workflow says. Then end the turn."
 
-// controllerUp is the project controller's claim brought up on its session and through one
-// finished turn, which makes it a session that has worked (SessionRun.TurnFinished): the shape
-// every replaced session had in the outages of dispatch://INFRA-2045.
 func controllerUp(t *testing.T) *harness {
 	t.Helper()
 	h := newHarnessOf(t, controllerClaim())
@@ -27,20 +22,15 @@ func controllerUp(t *testing.T) *harness {
 	return h
 }
 
-// dies is the runtime reporting the claim's process gone, as it reports a process killed for
-// memory.
 func (h *harness) dies() {
 	h.t.Helper()
 	h.observe(runtime.Gone)
 }
 
-// startsSoFar is how many processes the runtime was asked to resume and to spawn for the claim.
 func (h *harness) startsSoFar() (resumes, spawns int) {
 	return len(h.calls("Resume")), len(h.calls("Spawn"))
 }
 
-// wantResumedSince is the claim's latest launch a resume of session, and the only start since
-// the counts given: no fresh agent was spawned.
 func (h *harness) wantResumedSince(resumes, spawns int, session string) {
 	h.t.Helper()
 	gotResumes, gotSpawns := h.startsSoFar()
@@ -52,9 +42,6 @@ func (h *harness) wantResumedSince(resumes, spawns int, session string) {
 	}
 }
 
-// wantFreshSince is the claim's latest launch a fresh agent in place of old, and the only start
-// since the counts given: a spawn that resumes nothing, with the old session recorded as the one
-// the claim left behind and why.
 func (h *harness) wantFreshSince(resumes, spawns int, old string) {
 	h.t.Helper()
 	gotResumes, gotSpawns := h.startsSoFar()
@@ -75,7 +62,6 @@ func (h *harness) wantFreshSince(resumes, spawns int, old string) {
 	}
 }
 
-// wantEnds is the count of the session's run, in the machine and in the store.
 func (h *harness) wantEnds(want int) {
 	h.t.Helper()
 	for where, got := range map[string]SessionRun{"the machine": h.claim().SessionRun, "the store": h.store.load(h.token).SessionRun} {
@@ -85,13 +71,6 @@ func (h *harness) wantEnds(want int) {
 	}
 }
 
-// After two launches of one controller session in a row end before the session finishes a turn,
-// the next launch starts a fresh session (dispatch://INFRA-2045 R1). An end is a death the
-// machine charges, before or after the controller says ready; a finished turn resets the count,
-// and ready alone does not; an end the machine charges nothing is not counted; the count is the
-// claim's record, so a daemon restart keeps it; and a session that has never finished a turn is
-// not replaced again. The control: on main every row that wants a fresh session fails, because
-// Machine.died resumes the recorded session at every relaunch.
 func TestAControllerSessionIsReplacedAfterTwoLaunchesEndBeforeAFinishedTurn(t *testing.T) {
 	t.Parallel()
 	t.Run("a: a resumed session dies before ready twice", func(t *testing.T) {
@@ -164,8 +143,6 @@ func TestAControllerSessionIsReplacedAfterTwoLaunchesEndBeforeAFinishedTurn(t *t
 		h.dies()
 		h.wantEnds(1)
 
-		// The relaunched process registers on an older plugin, and the machine relaunches it
-		// onto the current one, charging nothing.
 		resumes, spawns := h.startsSoFar()
 		h.connect()
 		if err := h.handle(RequestRegister{Claim: h.token, Generation: h.generation(), Session: session, SessionFile: sessionFile,
@@ -175,7 +152,6 @@ func TestAControllerSessionIsReplacedAfterTwoLaunchesEndBeforeAFinishedTurn(t *t
 		h.wantResumedSince(resumes, spawns, session)
 		h.wantEnds(1)
 
-		// An operator suspends the claim and resumes it.
 		h.relaunched()
 		h.must(RequestEnd{Claim: h.token})
 		h.wantState(StateQueued)
@@ -221,15 +197,10 @@ func TestAControllerSessionIsReplacedAfterTwoLaunchesEndBeforeAFinishedTurn(t *t
 		if got, _ := lines[0].attr("session"); got.String() != replacingSession {
 			t.Errorf("the Error line names session %q, want the fresh one, %q", got, replacingSession)
 		}
-		// The fresh session started in place of the first one, and the line names it.
 		if got, ok := lines[0].attr("oldSession"); !ok || got.String() != session {
 			t.Errorf("the Error line names oldSession %q (present %t), want %q", got, ok, session)
 		}
 
-		// The launch budget runs out, the claim fails, and the keeper's retry (RequestRetry, made
-		// on the keeper's waits) resumes the same fresh session. The keeper's retry leaves the hour
-		// of the controller's failed launches (Claim.LaunchFailureTimes), which the deaths filled,
-		// so it comes after that hour.
 		for h.state() != StateFailed {
 			h.dies()
 		}
@@ -269,8 +240,6 @@ func TestAControllerSessionIsReplacedAfterTwoLaunchesEndBeforeAFinishedTurn(t *t
 			t.Errorf("the Error line names oldSession %q (present %t), want it empty: %q replaced none", got, ok, session)
 		}
 
-		// The launch budget runs out, the claim fails, and the keeper's retry, after the hour of the
-		// failed launches it leaves, resumes the same session.
 		for h.state() != StateFailed {
 			h.dies()
 		}
@@ -284,18 +253,9 @@ func TestAControllerSessionIsReplacedAfterTwoLaunchesEndBeforeAFinishedTurn(t *t
 	})
 }
 
-// A replacement under R1 is logged, and the fresh session is told (dispatch://INFRA-2045 R4): one
-// Warn line names the claim, the old session, the reason and how each of the two launches ended;
-// one line at the fresh session's ready names the old and the new session; and the fresh
-// session's first prompt names the old session and the reason, and says that messages sent to the
-// old session may be lost, before the start message. The replacement under R3 is
-// replaceAgedSession's; agedsession_test.go and internal/daemon's test of the same name read it.
-// The control: on main no replacement of this kind exists, so none of the three is written.
 func TestAControllerSessionReplacementIsLoggedAndTold(t *testing.T) {
 	t.Parallel()
 	h := controllerUp(t)
-	// The first launch dies after the controller said ready, and its relaunch dies before the
-	// relaunched controller says it.
 	h.dies()
 	h.wantState(StateLaunching)
 	h.dies()
@@ -344,8 +304,6 @@ func TestAControllerSessionReplacementIsLoggedAndTold(t *testing.T) {
 		t.Errorf("the fresh session's first prompt is %q, want the replacement told before the start message", first)
 	}
 
-	// The fresh session dies before its first prompt's turn, and comes back: the ready line is
-	// written once for the replacement, not at each ready until the replacement is told.
 	h.dies()
 	h.registerFresh()
 	if ready := h.records.of(freshSessionReadyLine); len(ready) != 1 {
@@ -353,11 +311,6 @@ func TestAControllerSessionReplacementIsLoggedAndTold(t *testing.T) {
 	}
 }
 
-// A controller record an earlier release wrote can hold an abandoned session that was already told
-// (an operator's forget-session, say) and no ReadyNamed mark, which no migration writes. Its next
-// ready is no fresh session's ready, and writes no line that names a replacement
-// (dispatch://INFRA-2045 R4). The control: with the line written for any abandoned session that
-// carries no mark, this record writes it.
 func TestAToldReplacementAnEarlierReleaseRecordedNamesNoFreshSession(t *testing.T) {
 	t.Parallel()
 	c := controllerClaim()

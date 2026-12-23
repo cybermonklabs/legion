@@ -17,9 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// A listener's failed-forward event can reach the exception subscriber before its HTTP success
-// reaches the outbox executor. That success must not turn a queued retry, or a terminal failure,
-// into a delivery in the durable records endpoint.
 func TestAFailedForwardBeforeThePublishAnswerCannotBecomeADelivery(t *testing.T) {
 	t.Parallel()
 	for _, final := range []bool{false, true} {

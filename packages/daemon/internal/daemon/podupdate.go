@@ -477,9 +477,6 @@ const (
 	viaLaunch
 )
 
-// String is the key that the replacement's line carries as true for a replacement by issue or at
-// a launch (roundReplaced): "byIssue" or "atLaunch". It is "" for the sweep's replacement through
-// a process or through a claim whose launch waits on the pod, whose line names no replacer.
 func (r roundReplacer) String() string {
 	switch r {
 	case viaIssue:

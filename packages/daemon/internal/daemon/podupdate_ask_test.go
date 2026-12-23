@@ -46,12 +46,6 @@ func askRow(t *testing.T, runner *outbox, role claim.Role) record.OutboxRow {
 		mustOutboxRow(t, "LEGION-208", record.UpdateAsk{Role: role, Round: askedRound, Pod: askedPod, Text: askedText}, time.Now()))
 }
 
-// The ask reaches the role it names on that role's own topic, a worker and the architect alike,
-// since the architect's process runs in the pod too. The message is the sweep's text unchanged,
-// under this claim's key of the row (record.UpdateAskKey), so a retried row is one delivery and the
-// wait route tells the ask from news for this claim alone (record.IsUpdateAskKey). When the
-// publisher has taken it, the executor writes the one line the production check greps for, with
-// the row, the issue, the round, the pod, the claim, the role and the topic.
 func TestPodUpdateAskReachesEachRoleOnItsOwnTopic(t *testing.T) {
 	t.Parallel()
 	for _, role := range []claim.Role{claim.RoleTester, claim.RoleArchitect} {
@@ -94,10 +88,6 @@ func TestPodUpdateAskReachesEachRoleOnItsOwnTopic(t *testing.T) {
 	}
 }
 
-// A role no live session holds — its pod was released, or its session has not registered — is
-// not woken to be asked: the round ends at its bound whether or not the role answers. The row
-// finishes with one Info line and writes no published line. The claim here records no ask mark,
-// and an undelivered ask writes none; podupdate_undelivered_ask_test.go holds the sweep's ask again.
 func TestPodUpdateAskNobodyHoldsFinishesTheRow(t *testing.T) {
 	t.Parallel()
 	publisher := &outboxPublisher{err: fmt.Errorf("publish to the tester's topic: %w", notify.ErrNoHolder)}
@@ -115,10 +105,6 @@ func TestPodUpdateAskNobodyHoldsFinishesTheRow(t *testing.T) {
 	}
 }
 
-// An outbox row cannot be withdrawn, and the round it names can end while it waits. Where the
-// claim no longer records that round — another round replaced it, the round ended, or this daemon
-// supervises no claim of the role — the row finishes with one Info line and publishes nothing:
-// a role is never asked about a round that is not its own.
 func TestPodUpdateAskForARoundTheClaimLeftPublishesNothing(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -149,13 +135,6 @@ func TestPodUpdateAskForARoundTheClaimLeftPublishesNothing(t *testing.T) {
 	}
 }
 
-// Every publish failure but a role with no holder keeps the row's retry: a holder that did not
-// confirm the ask in time can take it on the next attempt, a holder that does not advertise the
-// delivery mode can be replaced by another session on the role, and a forward the listener's own
-// NATS grant denies goes through once an operator changes that grant. No published line is
-// written for any of them. Each attempt of the row publishes under one key, the attempt that goes
-// through among them, and a second row of the round under a key of its own: the listener takes a
-// key once, so the retried row is one delivery and the second row is not taken for its repeat.
 func TestPodUpdateAskKeepsItsRetryOnEveryOtherFailure(t *testing.T) {
 	t.Parallel()
 	publisher := &outboxPublisher{}

@@ -110,13 +110,6 @@ func TestTwoLaunchesThatDeleteOneKeptVolumeTellTheArchitectOnce(t *testing.T) {
 	}
 }
 
-// The Legion reviewer's Important 1 on #5285 at acda4d1e: a launch whose act deletes the issue's
-// Sandbox and the kept volume it owns (runtime.VolumeAct), over a live pod of that Sandbox, takes
-// the pod with the volume. A replacement by issue has recorded its own act on that pod and waits
-// for the pod's launch turn, which the launch holds; the launch records its act, takes the pod and
-// the Sandbox, and tells the architect. The replacement by issue then finds the pod taken. The
-// architect is told once, by the launch, which says what was taken; the round's record of the pod
-// tells nothing more.
 func TestALaunchsVolumeActOverTheLivePodOfARoundsRecordTellsTheArchitectOnce(t *testing.T) {
 	t.Parallel()
 	rig := podlessBreakingRound(t)
@@ -153,12 +146,6 @@ func TestALaunchsVolumeActOverTheLivePodOfARoundsRecordTellsTheArchitectOnce(t *
 	}
 }
 
-// The Legion reviewer's Important 2 on #5285 at acda4d1e: the replacement through a process has
-// recorded its act over a read that found nothing and waits for the pod's launch turn. The
-// implementer's process has committed in that wait, and a launch of it into the round's pod reads
-// the commit, replaces the pod as the round's own replacement and records its act. The replacement
-// through the process then finds the pod taken and asks no last word. The round ends as the
-// launch's replacement, and the architect is told once of the commit the launch's read found.
 func TestAReplacementThroughAProcessThatALaunchOvertookTellsTheLaunchsRead(t *testing.T) {
 	t.Parallel()
 	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer))
@@ -192,11 +179,6 @@ func TestAReplacementThroughAProcessThatALaunchOvertookTellsTheLaunchsRead(t *te
 	}
 }
 
-// The Legion reviewer's Important 3 on #5285 at acda4d1e: two records of one target stand at one
-// sweep, each written over a read of its own before the act that took the pod. The sweep finishes
-// the target once: the round ends once, on one "the round is over" line, and the architect is told
-// once, from the newer read: both reads found work, and of reads that weigh the same the newest
-// tells (tellingRecord).
 func TestTwoRecordsOfOneTargetAtOneSweepEndTheRoundOnceFromTheNewerRead(t *testing.T) {
 	t.Parallel()
 	rig := podlessBreakingRound(t)

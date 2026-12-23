@@ -18,12 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// R6 of #5285: the daemon asks an issue pod's launcher to read the workspace where
-// no role process runs, and asks only a launcher whose hello said it reads one, since a launcher
-// before it closes its connection on the frame (launchers.podLaunchers). Of a pod's two
-// connected launchers, the one that said nothing is passed over, a launcher of another pod is never
-// asked, and the one that said readsWorkspace is sent the read and its answer comes back to the
-// request (ServeLauncher's workspace-work-result case).
 func TestOnlyALauncherThatSaysItReadsAWorkspaceIsAskedToReadIt(t *testing.T) {
 	t.Parallel()
 	launchers := testLaunchers()
@@ -43,8 +37,6 @@ func TestOnlyALauncherThatSaysItReadsAWorkspaceIsAskedToReadIt(t *testing.T) {
 	serve(claim.Token("legion-legion-legion-208-architect"), shimwire.LauncherHello{PodUID: "pod-b", LauncherID: "other-pod", ReadsWorkspace: true})
 	session, peer := serve(reader, shimwire.LauncherHello{PodUID: "pod-a", LauncherID: "reader", ReadsWorkspace: true})
 
-	// The launchers' state frames are read on ServeLauncher's goroutines; the wait is
-	// testwait.Until's, not a short span of its own the load of the tests beside it could use up.
 	chosen := testwait.Until(t, "a launcher of pod-a that says it reads a workspace", func() (*launcherSession, bool) {
 		s, _ := launchers.podLaunchers(testTree, "pod-a")
 		return s, s != nil
@@ -90,10 +82,6 @@ func TestOnlyALauncherThatSaysItReadsAWorkspaceIsAskedToReadIt(t *testing.T) {
 	}
 }
 
-// readThroughALauncher has the runtime read testTree's workspace through pod-a's one launcher that
-// says it reads a workspace (Runtime.launcherWorkspaceWork), the launcher answering answer under
-// the request's id. It returns the runtime's answer, the budget the request asked the launcher to
-// read within, and the runtime's error.
 func readThroughALauncher(t *testing.T, answer shimwire.WorkspaceWorkResult, budget ...time.Duration) (runtime.WorkspaceWork, time.Duration, error) {
 	t.Helper()
 	launchers := testLaunchers()
@@ -146,22 +134,13 @@ func readThroughALauncher(t *testing.T, answer shimwire.WorkspaceWorkResult, bud
 	return work, time.Duration(<-asked) * time.Millisecond, err
 }
 
-// A launcher that refuses the read is a read that could not be made (the Legion reviewer's point
-// 4 on R6). The daemon keeps the pod for any error of the read, and takes a read with no error as
-// the disk's word, so a refusal answered as an empty read would have the disk deleted. The read
-// through the pod's launcher (Runtime.launcherWorkspaceWork, PodWorkspaceWork's read of the pod it
-// chose) answers the launcher's refusal as an error that says the launcher refused and gives its
-// reason, and names the pod on its empty answer too. An all-head read whose reply affirms only
-// ordinary side-head coverage is an error too. The controls are a launcher that read one commit,
-// for each scope, whose answer is that work in that pod.
 func TestALauncherThatRefusesTheReadIsAReadThatCouldNotBeMade(t *testing.T) {
 	t.Parallel()
 	const commit = "f2f134541b30dfa5160a5d1ce5e17b76c967c661"
 	for _, tc := range []struct {
 		name   string
 		answer shimwire.WorkspaceWorkResult
-		// says is what the runtime's error must say, each part of it; nil for a read with no error.
-		says []string
+		says   []string
 	}{
 		{"a_refusal", shimwire.WorkspaceWorkResult{OK: false, Error: "jj answered: the working copy is stale"}, []string{"the launcher refused", "the working copy is stale"}},
 		{"control:_a_read_that_found_work", shimwire.WorkspaceWorkResult{OK: true, Head: commit, Count: 1, Commits: []string{commit}}, nil},
@@ -189,9 +168,6 @@ func TestALauncherThatRefusesTheReadIsAReadThatCouldNotBeMade(t *testing.T) {
 	}
 }
 
-// The read through a pod's launcher asks the launcher to read within the runtime's
-// slow-command budget (Options.SlowCommandTimeout), the budget of the same read through a role's
-// shim.
 func TestALauncherIsAskedToReadWithinTheSlowCommandBudget(t *testing.T) {
 	t.Parallel()
 	const commit = "f2f134541b30dfa5160a5d1ce5e17b76c967c661"
@@ -200,8 +176,6 @@ func TestALauncherIsAskedToReadWithinTheSlowCommandBudget(t *testing.T) {
 	}
 }
 
-// An old shim or launcher may answer the workspace-work frame without counting side heads. The
-// daemon must not accept its clean answer as proof that deleting the pod preserves its work.
 func TestWorkspaceReadRequiresSideHeadCoverageBeforeACleanAnswer(t *testing.T) {
 	t.Parallel()
 	const head = "f2f134541b30dfa5160a5d1ce5e17b76c967c661"
@@ -241,8 +215,6 @@ func TestWorkspaceReadRequiresSideHeadCoverageBeforeACleanAnswer(t *testing.T) {
 	}
 }
 
-// An old launcher that answered an ordinary read without side-head coverage can still make the
-// all-head read. Its reply must affirm that scope; otherwise the daemon keeps the pod.
 func TestAnOldLauncherFallsBackToTheAllHeadRead(t *testing.T) {
 	t.Parallel()
 	const head = "f2f134541b30dfa5160a5d1ce5e17b76c967c661"
@@ -257,8 +229,6 @@ func TestAnOldLauncherFallsBackToTheAllHeadRead(t *testing.T) {
 		}},
 		{"all-head_scope_not_affirmed", []shimwire.WorkspaceWorkResult{
 			{OK: true, Head: head},
-			// This reply proves ordinary side-head coverage, but not the
-			// all-head scope the fallback asked for.
 			{OK: true, Head: head, SideHeads: true},
 		}},
 	} {
@@ -350,12 +320,6 @@ func TestRoundReadBudgetReachesTheLauncher(t *testing.T) {
 	}
 }
 
-// PodWorkspaceWork's answers before it sends a read (the Legion reviewer's point 13 on R6's
-// review fixes, the half of its point 4 left untested): an issue whose pod the runtime cannot
-// name, here a key that names no Sandbox, and an issue whose Sandbox the runtime does not hold, are
-// each an error that names no pod, never an answer of no work, so the daemon keeps the pod. The
-// control is the pod a launch made, whose launcher is connected and says it reads no workspace:
-// that pod has no reader, an error that is a *runtime.NoWorkspaceReaderError and names that pod.
 func TestAReadOfAPodTheRuntimeCannotNameOrHoldsNoneOfIsAReadThatCouldNotBeMade(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil)
@@ -385,10 +349,6 @@ func TestAReadOfAPodTheRuntimeCannotNameOrHoldsNoneOfIsAReadThatCouldNotBeMade(t
 	})
 }
 
-// readingLauncher connects a launcher of testTree under token beside the rig's own, whose hello
-// says it runs in pod podUID and reads a workspace, and which answers each workspace read with a
-// reading of a change. It returns once the runtime has read the launcher's first state, with the
-// count of the workspace reads it is sent.
 func readingLauncher(t *testing.T, g *rig, token claim.Token, podUID string) *atomic.Int32 {
 	t.Helper()
 	session := g.r.launchers.accept(token, testTree, time.Time{},
@@ -425,12 +385,6 @@ func readingLauncher(t *testing.T, g *rig, token claim.Token, podUID string) *at
 	return reads
 }
 
-// PodWorkspaceWork, which the daemon asks of a pod in which no role process runs, reads through
-// the pod's launchers alone. Where the pod's connected, ready launchers all said nothing of
-// reading a workspace, the pod has no reader: a *runtime.NoWorkspaceReaderError, also through the
-// wrap of a caller, that names the issue, the pod and each launcher and says that no shim was asked
-// (ShimRefused false), for the ordinary read and the read of every head alike. Where no launcher of
-// the pod is connected and ready, the runtime cannot tell yet, and the read is an ordinary error.
 func TestAPodNoRoleRunsInWithNoReadingLauncherIsANoWorkspaceReaderError(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil)
@@ -469,12 +423,6 @@ func TestAPodNoRoleRunsInWithNoReadingLauncherIsANoWorkspaceReaderError(t *testi
 	}
 }
 
-// The read through a pod's launcher sends the merged heads it is given in its frame
-// (shimwire.WorkspaceWork.MergedHeads), in their order and in either scope, the ordinary read and
-// the all-head read of a disk a pause holds, so the launcher leaves each and its ancestors out of
-// the work it counts; its answer names the pod it read. More heads than
-// shimwire.MaxWorkspaceWorkMergedHeads is the read's error, the frame's own refusal, that names the
-// pod and holds no work, and no frame reaches the launcher.
 func TestAReadThroughAPodsLauncherSendsTheMergedHeadsItIsGiven(t *testing.T) {
 	t.Parallel()
 	commit := strings.Repeat("f", 40)
@@ -508,7 +456,6 @@ func headsOverTheBound() []string {
 	return over
 }
 
-// unexpectedFrame is a frame the launcher's side of a test did not expect.
 type unexpectedFrame struct{ frame shimwire.Frame }
 
 func (e *unexpectedFrame) Error() string { return "unexpected " + e.frame.FrameType() + " frame" }

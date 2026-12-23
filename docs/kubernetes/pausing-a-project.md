@@ -93,8 +93,7 @@ The daemon also queues no outbox row keyed by another project's issue, since onl
 **The pods.**
 The pause neither deletes a pod nor saves its workspace.
 A stopped role's pod stays with the work on its disk that its roles did not push.
-The pause keeps none of the project's repository caches, since no role that reads one runs while it stands:
-the orphan sweep makes no cache and deletes each one with its volume, and the first sweep after the resume makes them again ([The repository cache](the-repository-cache.md#the-repository-cache)).
+The [repository cache sweep](the-repository-cache.md#the-repository-cache) stops when it observes the pause, so the resume can reuse the caches.
 While the project is paused, the release of a pod no claim owns and the close of a left pod take no pod (`paused`, [Releasing a pod nothing uses](releasing-a-pod-nothing-uses.md#releasing-a-pod-nothing-uses)), and no update round opens over a pod or replaces one:
 a round already open waits for the resume (`roundClock.held`, [The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod)).
 The controller's `replace_pod` is refused 409 `PROJECT_PAUSED` before the daemon is asked, and 409 `POD_HELD_BY_PAUSE` where the pause began after that check read the project running (`api.PodUpdatePauseHeld`).

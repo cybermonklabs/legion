@@ -314,19 +314,6 @@ func stateIssue() record.Issue {
 		Tree: "LEGION-1", Title: "states", Phase: phase.Admitted, Generation: 1, Status: "in_progress", Rank: "A", HandedOver: true}
 }
 
-// The project's state events are published on its state topic (notify.StateTopic, the project
-// token's legionStateSubject), one message for each committed transaction, in the order of their
-// sequences, which run on from transaction to transaction with no gap, each message under the key
-// of its transaction's first row (record.OutboxPublishKey), so a message sent again is one the stream
-// already holds. The lane runs as the daemon runs it: a write through the workflow's records wakes
-// the project's state lane as the write commits, and a row nothing woke is run by the next sweep.
-// A publish that fails is tried again on the outbox's backoff with the sequence it had, and holds
-// every later state row of the project until it goes. A publish the listener refuses the same way
-// however often it is sent, its own grant denying the subject or the message itself refused,
-// finishes its row with an ERROR line naming the sequence it drops, and the next row goes out one
-// above the gap. The dropped events reach Dispatch at its next whole read of the project. Every
-// message carries the store's one id (record.StatePublication.StateID), the id GET
-// /legion/v1/state serves as `daemon.stateId`.
 func TestStateEventsArePublishedOnTheProjectsStateSubjectInSequence(t *testing.T) {
 	t.Parallel()
 	r := newStateRig(t)
@@ -469,14 +456,6 @@ func TestStateEventsArePublishedOnTheProjectsStateSubjectInSequence(t *testing.T
 	}
 }
 
-// The state events one transaction commits go out as one message, in the order the transaction
-// wrote them and with the one time it committed at: a pass that takes an issue's slot away and
-// grants it another, and moves its phase, in one fact is one message of three events, so Dispatch
-// holds only the slot that committed, and a release of a tree's two slots (the re-admission of its
-// root, record.Store.ReleaseTreeSlots) is one message of two events, in the slots' order. A
-// transaction whose events would pass stateMessageBound as the listener's envelope carries them
-// goes out as consecutive messages, split between its events, each under the bound and with no
-// gap between them.
 func TestTheStateEventsOfOneTransactionArePublishedAsOneMessage(t *testing.T) {
 	t.Parallel()
 	t.Run("a slot released and granted again and a phase moved", func(t *testing.T) {
@@ -775,11 +754,6 @@ func decodedJSON(t *testing.T, raw json.RawMessage) any {
 	return value
 }
 
-// The admission event the state lane publishes carries the block GET /legion/v1/state serves of the
-// same records, field for field, after each change the admission pass's own test makes of it
-// (admit's TestAnAdmissionPassQueuesTheBlockOnlyWhenItChanges), driven here through the daemon's
-// own handlers: a slot a tick grants, a rank a Dispatch event moves and a blocker link a Dispatch
-// event adds. Each change publishes one admission event, whose block is not the one before it.
 func TestTheAdmissionEventCarriesTheBlockTheStateServes(t *testing.T) {
 	t.Parallel()
 	const run, first, second, blocker = "LEGION-100", "LEGION-101", "LEGION-102", "LEGION-199"

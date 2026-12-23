@@ -90,11 +90,6 @@ func TestAnOverClaimsStepAgentMatchesBeforeAndAfterEviction(t *testing.T) {
 
 var errEndTheFact = errors.New("end the fact")
 
-// A step's end is written in the fact's transaction after the read of its agent, so a read of an
-// evicted claim that fails names no agent and leaves that transaction usable: the read runs
-// under a savepoint (storedClaimIn), which a failed read rolls back. The claims table is hidden
-// inside the transaction, so the read fails there; the statement after it must still run. The
-// same read with the table in place names the claim's session and kept model, which is the control.
 func TestAFailedReadOfAnEvictedClaimsStepAgentLeavesTheFactUsable(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

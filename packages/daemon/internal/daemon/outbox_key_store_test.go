@@ -113,14 +113,6 @@ func datedOutboxRow(t *testing.T, issue string, payload record.OutboxPayload, at
 	return row
 }
 
-// A store made afresh behind the same daemon, or cloned from the same template or backup, counts
-// its outbox rows on from the same number, so its first notice to a role has the id the other
-// store's first notice had. The listener forwards and keeps a role message under the message id of
-// its dedupe key, and the stream drops a second message under one message id inside its 72-hour
-// duplicate window, answering it with the first one's copy: a dedupe key that names the row's id
-// alone would lose the second store's notice to the first one's. So each notice goes under its row's
-// id and its created_at, which Postgres stamped (the rows here take the database's now(), since
-// mustOutboxRow gives no created_at), and both are stored.
 func TestANoticeOfAReplacedStoreGoesUnderAKeyTheOldStoresRowNeverHad(t *testing.T) {
 	t.Parallel()
 	stream := &streamStandIn{}
@@ -159,10 +151,6 @@ func TestANoticeOfAReplacedStoreGoesUnderAKeyTheOldStoresRowNeverHad(t *testing.
 	}
 }
 
-// A row the outbox runs again, here after the listener stored its first publish and answered it
-// 503 maybe_stored, goes out under the key its first attempt had, though the runner's clock moved
-// an hour between them: the key is built from the row's stored created_at, never from the clock, so
-// the stream drops the retry as a duplicate and the holder receives the notice once.
 func TestARetriedRowGoesOutUnderItsFirstKeyAndTheStreamDropsTheRetry(t *testing.T) {
 	t.Parallel()
 	stream := &streamStandIn{maybeStored: true}
@@ -195,8 +183,6 @@ func TestARetriedRowGoesOutUnderItsFirstKeyAndTheStreamDropsTheRetry(t *testing.
 	}
 }
 
-// Two rows one transaction writes share its now(), so their created_at is one; their ids still
-// differ, and so do their keys: both notices are stored.
 func TestTwoRowsOfOneTransactionGoOutUnderTwoKeys(t *testing.T) {
 	t.Parallel()
 	stream := &streamStandIn{}
@@ -251,9 +237,6 @@ func TestTwoRowsOfOneTransactionGoOutUnderTwoKeys(t *testing.T) {
 	}
 }
 
-// A store restored from a backup taken after a row was written holds that row again, with its id
-// and its created_at. The old store published it already, so the restored store's publish goes out
-// under the same key, and the stream drops it as the duplicate it is.
 func TestARestoredRowTheOldStorePublishedGoesOutUnderItsKeyAgain(t *testing.T) {
 	t.Parallel()
 	stream := &streamStandIn{}
@@ -294,11 +277,6 @@ func TestARestoredRowTheOldStorePublishedGoesOutUnderItsKeyAgain(t *testing.T) {
 	}
 }
 
-// A listener reports a forward it could not complete under the dedupe key the publish carried. A
-// report of a publish this daemon made before a restart is held again by the runner after it, on
-// the same store: the store keeps the key it published under. A report naming the same row's id
-// with another time is another store's row of that id, and queues nothing. The copy goes out under
-// the key of the row it copies, so a session that did get the forward recognises it.
 func TestAReportOfAPublishMadeBeforeARestartIsHeldAgain(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -351,10 +329,6 @@ func TestAReportOfAPublishMadeBeforeARestartIsHeldAgain(t *testing.T) {
 	}
 }
 
-// The controller reads a notice back by the key its delivery named: its row's id and created_at,
-// or the row's id alone, the key a release before this one published. A key that names the row's
-// id with another time is another store's row of that id, and the daemon published no notice under
-// it (NOTICE_NOT_FOUND).
 func TestTheControllerReadsANoticeBackByItsKeyAndNotByAnotherTimeOfItsRow(t *testing.T) {
 	t.Parallel()
 	clock := time.Now().UTC()
@@ -403,11 +377,6 @@ func TestTheControllerReadsANoticeBackByItsKeyAndNotByAnotherTimeOfItsRow(t *tes
 	}
 }
 
-// A notice row can retry for most of the stream's 72 hours before a publish of it is forwarded, and
-// the listener can report that forward up to 72 hours after it. Each attempt keeps the row's key
-// afresh (store.KeepPublishedNoticeKey), so the report finds it kept: here the retry comes 71 hours
-// after the first attempt and the report two hours after the retry, 73 hours after the first
-// attempt, and the notice is queued again.
 func TestAReportOfARetryIsHeldAgainPastItsFirstAttemptsRetention(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)

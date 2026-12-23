@@ -54,17 +54,6 @@ func pluginTestLocator(token claim.Token) *runtime.Locator {
 	return &runtime.Locator{Runtime: runtime.RuntimeTmux, Claim: token, Incarnation: "4242:1", Tmux: &runtime.TmuxLocator{Window: "@1", Pane: "%1"}}
 }
 
-// A claim re-adopted at boot on another plugin contract than the daemon's own — recorded 0, as
-// every claim is at the first boot on this release, or an earlier daemon's own number — is
-// relaunched at once onto the current plugin, charged nothing, through the boot pass
-// (refreshStalePlugins) supervision.start runs before any unfinished launch. Driven through a real
-// daemon boot over claims seeded in the store first (seedWorkflowTree), since what this pins is what
-// the daemon's own boot does with claims it loaded from the store itself.
-//
-// The fake runtime refuses a Resume over a previous process nothing stopped, as the tmux runtime's
-// Resume does once its stop grace is spent (fake.Runtime.RefuseRunningPrevious): the relaunch
-// replaces a process that still runs, so it stops that process before its start, and its first
-// start comes up, charged no launch failure.
 func TestRunRelaunchesAClaimOnAnotherPluginContractAtBootChargingNothing(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -141,17 +130,6 @@ func TestRunRelaunchesAClaimOnAnotherPluginContractAtBootChargingNothing(t *test
 	}
 }
 
-// A boot relaunch the launch path itself refuses — a tree lifecycle cleanup already reserved, here
-// — leaves the claim exactly as it found it: refreshPlugin's own checkLaunch runs before the Warn,
-// the PluginRelaunchFor mark, and the turn's interruption, so the refused attempt changes nothing,
-// the task waiting for it included, and logs no relaunching line while the refusal lasts. The
-// orphan sweep is the one periodic pass that already reads every claim, so once the refusal
-// clears the claim relaunches at the next sweep without a restart. A current claim seeded beside
-// it is never touched.
-//
-// The stale claim is seeded idle, not working: a claim in a turn is not relaunched at all until
-// that turn ends (supervise's refreshPlugin), so the launch path would never be asked and this
-// test would be waiting on a refusal nothing makes.
 func TestAStalePluginRelaunchTheLaunchPathRefusesIsRetriedAtTheNextSweep(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -238,11 +216,6 @@ func TestAStalePluginRelaunchTheLaunchPathRefusesIsRetriedAtTheNextSweep(t *test
 	}
 }
 
-// A claim re-adopted at boot already on the daemon's own contract is left alone: nothing is
-// relaunched, and no line is logged. Driven through a real daemon boot like the relaunch case above;
-// a second seeded claim still on another contract proves the boot pass ran at all once its own
-// relaunch lands, so the untouched claim's silence is not just a lucky race against a pass that
-// never happened.
 func TestRunLeavesAClaimAtTheDaemonsContractAloneAtBoot(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -301,8 +274,6 @@ func TestRunLeavesAClaimAtTheDaemonsContractAloneAtBoot(t *testing.T) {
 	}
 }
 
-// A claim still launching, its registration not yet arrived, is left to that registration: the
-// boot pass never posts it the stale-plugin event, whatever its recorded contract.
 func TestBootLeavesALaunchingClaimToItsRegistration(t *testing.T) {
 	t.Parallel()
 	sup, rt := newPluginSupervisor(t, 24, true)
@@ -333,33 +304,6 @@ func TestBootLeavesALaunchingClaimToItsRegistration(t *testing.T) {
 	}
 }
 
-// Every claim a previous daemon left in a plugin update round leaves it at this boot, whatever
-// its state, and the live ones are refreshed by the stale-plugin lane in that same pass
-// (dispatch://INFRA-2712 R5, endPluginRounds). Nothing of this release opens a plugin round and
-// nothing of it carries one — the sweep reads pod rounds alone (reconcilePodUpdates) — so a
-// round left standing would hold the claim's next task behind it for as long as the claim
-// lives, and the lane would pass over that claim at every sweep for ever.
-//
-// The two halves are one pass because the order of the posts decides them: the de-round pass
-// runs first, one machine's inbox is FIFO (supervisor.inbox), and the refresh pass's skip is by
-// round kind rather than by "in a round at all" (refreshStalePlugins, InPodRound), so the live
-// claim is posted its StalePlugin behind its own end and relaunched at this boot rather than a
-// sweep later. The de-round pass reads the claims the boot restored, and the refresh pass reads
-// each claim as its machine last published it, which shows the round until that machine has
-// decided the end posted a moment before: both can read the round still standing, which is
-// exactly why the skip has to be by kind. The live claim's feed holds its end until the refresh
-// pass has posted, so this test reads the round standing at both passes every time, the case the
-// skip by kind exists for, whatever the feed's goroutine would otherwise have decided first.
-//
-// The queued claim is driven beside it because the boot posts for every claim in a round,
-// not only the live ones: its round is as durable as a live one's, and nothing but this end
-// would ever take it off. It is left queued, as the lane leaves every claim with no process
-// to replace (supervise's refreshPlugin reads HoldsCapability).
-//
-// The negative controls are one each: the de-round pass dropped from supervision.start, which
-// leaves both rounds standing, and the refresh pass's skip put back to `c.UpdateRound != ""`,
-// which leaves the live claim unrefreshed at this boot. Both are read where this test asks for the
-// round and the resume.
 func TestBootTakesEveryClaimOutOfItsPluginRoundAndRefreshesTheLiveOne(t *testing.T) {
 	t.Parallel()
 	sup, rt := newPluginSupervisor(t, 24, true)
@@ -489,13 +433,6 @@ func TestBootLeavesAStaleClaimInATurnRunningAndTheEndAskedAfterItEndsIt(t *testi
 	}
 }
 
-// A Kubernetes daemon that knows no plugin source to relaunch a stale process onto
-// (PluginRelaunchable false) posts no stale-plugin event at boot — a stale claim is left running,
-// unrelaunched, with one Error line naming the gap — and a stale registration is recorded and
-// accepted rather than refused: the degraded mode that keeps the first boot on a release from
-// burning every live claim's launch budget before an operator can set runtime.kubernetes.plugins.
-// Driven through the supervision option directly (o.pluginRelaunchable): a real Kubernetes runtime
-// needs a cluster this pod has none of.
 func TestAKubernetesDaemonWithNoPluginSourceRelaunchesNothing(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
@@ -545,15 +482,6 @@ func jsonLogger(buf *syncBuffer) *slog.Logger {
 	return slog.New(slog.NewJSONHandler(buf, nil))
 }
 
-// A process that registers with a plugin contract the daemon does not speak is relaunched at once
-// onto the current one — uncharged, the claim's first relaunch for this daemon's contract — and
-// the registration itself is refused naming both contracts and the relaunch under way.
-//
-// The relaunch stops the process that registered before its start, which the fake waits out as
-// the tmux runtime does (fake.Runtime.RefuseRunningPrevious), and the refusal goes out before
-// that stop: the stop is held until the test has read the answer, so a refusal written only once
-// the decision ended would come after it. A daemon that answers only then would hold the stop
-// for ever, so the hold gives up after refusalWait and the test reads the order it saw.
 func TestAStaleRegistrationIsRelaunchedAtOnceChargingNothing(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
@@ -631,7 +559,6 @@ func wantStoppedBeforeResumed(t *testing.T, rt *fake.Runtime, stale runtime.Loca
 	}
 }
 
-// The daemon-launched controller's registration is covered the same way as any other claim's.
 func TestAStaleControllerRegistrationIsRelaunchedAtOnce(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
@@ -664,14 +591,6 @@ func TestAStaleControllerRegistrationIsRelaunchedAtOnce(t *testing.T) {
 	}
 }
 
-// A relaunched process that registers still stale — its last relaunch was already made for this
-// daemon's contract, and it still did not land on it — is charged as any launch failure is, and
-// the claim fails once its launch budget runs out, ending in the worker-died notice the architect
-// hears of any failed claim's death. Driven directly over the supervisor and the workflow's own
-// terminal hook (outbox_test.go's newOutboxSupervisor and
-// TestAFinishedWorkerThatDiesIsRelaunchedAndItsFailureHoldsNothing's own rig), rather than through
-// the HTTP route the other registration tests use: the notice is the workflow's own reaction, which
-// needs its real store and handlers, not the fake-runtime daemon's.
 func TestARelaunchedProcessStillStaleIsChargedUntilWorkerDied(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -767,11 +686,6 @@ func TestARelaunchedProcessStillStaleIsChargedUntilWorkerDied(t *testing.T) {
 	}
 }
 
-// prepare() resolves plan.plugins, plan.pluginsSource and plan.pluginRelaunchable from the
-// configuration alone: the file's runtime.kubernetes.plugins when set ("legion.yaml"), nil and ""
-// when it is not (the daemon knows no pair, and pluginRelaunchable is false under kubernetes);
-// tmux is always relaunchable and resolves no pair at all, since the tmux runtime never installs
-// one.
 func TestPrepareResolvesThePluginPairFromTheConfiguration(t *testing.T) {
 	t.Parallel()
 	t.Run("kubernetes, the file names a pair", func(t *testing.T) {
@@ -810,9 +724,6 @@ func TestPrepareResolvesThePluginPairFromTheConfiguration(t *testing.T) {
 	})
 }
 
-// ResolvedPlugins is nil, "" without the kubernetes block or without a pair, the file's pair with
-// "legion.yaml", and, once main fills Plugins from the binary's linked pair (PluginsFromBinary),
-// the same pair with "binary".
 func TestResolvedPlugins(t *testing.T) {
 	t.Parallel()
 	k9 := &config.PluginsConfig{PiLegion: "9.7.0", PiEnvoy: "9.6.1"}
@@ -837,10 +748,6 @@ func TestResolvedPlugins(t *testing.T) {
 	}
 }
 
-// logPlugins is the boot's one line: Info naming the pair and its source with a pair, Warn naming
-// the gap without one. A source in URL form is logged as the state shows it (api.PluginSourceOf,
-// read from the rule, never written out here): a made-up user name, password and signature in a
-// private tarball URL's userinfo and query are not.
 func TestLogPlugins(t *testing.T) {
 	t.Parallel()
 	var buf syncBuffer

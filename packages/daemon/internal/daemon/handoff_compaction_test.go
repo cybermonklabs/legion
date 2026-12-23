@@ -290,9 +290,6 @@ func (r *handoffRow) wantTheOwedTaskSentOnceAfter() {
 
 const handoffQuiet = time.Second
 
-// Each door shortens the claim's session with a handoff carrying the compaction's instructions
-// and writes no `compact`: the claim keeps its session, the answer says it was shortened, and the
-// task it owes goes to it once, after the handoff (dispatch://INFRA-5798 R1).
 func TestEachDoorShortensAClaimsSessionWithAHandoffAndSendsTheOwedTaskOnce(t *testing.T) {
 	t.Parallel()
 	for _, door := range handoffDoors() {
@@ -314,11 +311,6 @@ func TestEachDoorShortensAClaimsSessionWithAHandoffAndSendsTheOwedTaskOnce(t *te
 	}
 }
 
-// A task whose prompt Oh My Pi has accepted when the handoff is asked for, and whose turn is still
-// to run, is sent once. The handoff aborts no turn: the pinned Oh My Pi refuses a handoff while a
-// turn runs (handoffRefusedInATurn), and the turn that prompt started is the task's, so its start
-// confirms the task and its result settles it. Taken back and sent again, as the daemon did around
-// a `compact`, which aborts the turn, the task would reach the agent twice.
 func TestATaskWhosePromptIsAcceptedWhenTheHandoffIsAskedForIsSentOnce(t *testing.T) {
 	t.Parallel()
 	for _, door := range handoffDoors() {
@@ -357,14 +349,6 @@ func TestATaskWhosePromptIsAcceptedWhenTheHandoffIsAskedForIsSentOnce(t *testing
 	}
 }
 
-// The answer of a compaction says whether the session was shortened and, when it was not, why
-// (dispatch://INFRA-5798 R2): Oh My Pi's own words for a handoff it refused, and the daemon's for
-// a handoff it answered with success and no handoff (`data: null`), which committed nothing. A
-// success that carries the handoff's result object is a session shortened, with a saved path or
-// without one: the pinned Oh My Pi saves the document to a file only for a handoff it starts
-// itself, so a handoff the daemon asks for is answered `data: {}`. A success whose data is no
-// object — a boolean, an array — is an answer the daemon cannot read, so it claims no change of
-// the session. In every row the claim is back and the task it owes goes to it once.
 func TestTheAnswerOfAHandoffSaysWhetherTheSessionWasShortened(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

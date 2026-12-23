@@ -735,10 +735,6 @@ func pwDropsForward(t *testing.T, path pwPath, forward pwForward) {
 }
 
 // If this test fails because it is brittle, delete it.
-// No phase of a parent starts while an open Dispatch child stands under it (dispatch://INFRA-3320
-// R9, R10, R11, and its check dispatch://INFRA-3320/artifact/verification-md#b-k12): every case is
-// one live tree whose root, the parent, holds the slot its phase keeps, run through the workflow
-// engine and the admission pass as the daemon runs them.
 func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 	t.Parallel()
 	for _, move := range pwMoves(t) {

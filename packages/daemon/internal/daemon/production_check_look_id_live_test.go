@@ -1,115 +1,5 @@
 //go:build e2e
 
-// The live proof's driver for dispatch://INFRA-3518: the report of a production check's look gives
-// the look's secret id, which only that look's own task text carries, and the daemon takes the
-// look a report is of from that id, never from the turn the report came in (the turn match,
-// supervise.Claim.ServingCheck). scripts/e2e/production-check-look-id.sh builds this driver with
-// `-tags e2e` and owns the nats-server and the PostgreSQL it runs against; with `--base-commit`
-// it lays this one file over a `git archive` of that commit and runs it there under
-// PRODUCTION_CHECK_LOOK_ID_BASE=1, which is the proof's negative control.
-//
-// Each step is one check of the issue's Verification document, in the document's order, and
-// prints `== <step>`, what it observed and `ok <step>`, or `FAIL <step> at <assertion>`:
-//
-//   - late turn (c-late-turn), four parts, each on a daemon and a check of its own: a look-2 task
-//     whose send runs out of its deadline after the prompt reached the agent, and whose late turn
-//     reports with the look's id (part 1); the same with the daemon restarted between that prompt
-//     and its turn (part 2); an implementer's check, seeded as a check opened before the rule that
-//     the tester checks production (part 3); and, on the wall clock, an acknowledged prompt whose
-//     turn starts only after the daemon's wait for it ran out and its next send is in flight
-//     (part 4).
-//   - testing turn behind the close (c-no-id): a tester's testing turn that starts while the
-//     first look's task is in flight is no report of that look, whatever it names, and the look's
-//     own task reaches the connection after that turn.
-//   - ended look (c-ended-look), two parts on one check: a report of a look whose bound ended it
-//     counts until the next look starts, and a report of a look the next one replaced records
-//     nothing.
-//   - task ends with its look (c-task-ends), each part on a daemon and a check of its own: the
-//     task of a look the turn match fails for ends with its look, however the look ends — a
-//     report of it (part 1), its bound (part 2),
-//     a claim that failed once its prompt failures ran out (part 4), or the next
-//     change a todo on the merged child starts, which closes its check, whose next merge opens a
-//     check of its own (part 5) — and the next look's task takes its place, also behind an
-//     acknowledged prompt of the ended look whose turn starts late (part 6). Parts 7 to
-//     10 set the checked issue, whose work merged, back to todo while the late turn of look 1's
-//     task runs: a root inside its tree's linger (parts 7 and 9, and the second half of part 10)
-//     and a child under its live tree (part 8 and the first half of part 10). That todo is a
-//     request for new work, which starts the issue's next change, and the change closes the open
-//     check not_run and ends look 1's task: D17 of the done-by-checks plan (its
-//     table's column S, "an open earlier check, closed not_run") and D6 ("A next change supersedes
-//     the open check"), which replaced c-task-ends' rule that such a check stays open. So the
-//     report of look 1 from the session whose turn ran its task is refused CHECK_NOT_OPEN and
-//     records nothing (parts 7 and 8, and in part 8 again from the new run's testing turn), the
-//     change's next merge opens a check of its own and leaves the old one as the change closed it
-//     (part 9), and so does a move to backlog (part 10). A last part, which no check numbers,
-//     holds that the ready after a fresh session sends nothing of a look that ended.
-//   - upgrade (c-upgrade), eight of the ten parts the check names, each on a daemon and a check of its own,
-//     part 6 in both of its orders: the store left as a daemon of the release before this change
-//     leaves it after the way back, written with the daemon stopped, and the daemon booted on it.
-//     What the way back does is the guide's section "Rolling back the release whose look report
-//     gives its look id" (docs/rollbacks/20261127171352_production_check_look_id.md), and which open looks the boot gives a new look id
-//     and a new task is workflow.Engine.RepairOpenChecks's, with its lookTaskRepairReason. Each
-//     part seeds one look: an open look with no look id (part 1), the last look (part 2), a look
-//     whose check holds the id made for the
-//     previous look (part 4), a look beside a
-//     start row of it that release queued (part 6), a look whose check holds the id made for the
-//     check a later merge replaced (part 7), a look whose task gives no check_opened_at (part 8),
-//     a look of a root out of the workflow whose tester holds a task that gives the look's kept
-//     id in a delivery that holds none (part 9), and a look of a root that still runs again when
-//     the way back runs, whose tester holds the look's id (part 10): the state 8a83649a leaves
-//     once a person's todo re-admits the root under it, which the part writes before the way
-//     back. Parts 1 to 9 hold that no text that release left reaches a connection; parts 1 to 4
-//     and 6 to 9, that the look gets a new id and its new task reaches the tester once it
-//     registers on this change's contract; part 10, that
-//     no task of a look reaches the tester and the look keeps its id; and each, that a report with
-//     the look id the look's task gave the tester is taken.
-//   - id hidden (c-id-hidden): the last step. It searches every look id the run saw in the routes
-//     a role reads and in the daemon's whole log. Every step feeds it: each prompt a role's agent
-//     reads goes through lookIDAgent, which records the look id of each task it reads
-//     (lookIDSeen.task), and a step reads the routes a role reads at each moment its check names
-//     through lookIDFixture.surfaces.
-//
-// Each step, and each part of `late turn`, `task ends with its look` and `upgrade`, runs as a
-// subtest of its own on a daemon of its own, booted as this package's other whole-daemon proofs
-// boot it (startDaemonLogging over the fake runtime, liveIssueProof of live_issue_proof_test.go),
-// so one that fails ends there and the next still runs: the negative control's one run shows every
-// step's own failure, each at the assertion the step names (lookIDLive.fails), as
-// busy_relaunch_live_test.go's steps do. Each fixture is a tree of the run's own project: a root
-// in accepting and its child, the issue whose production check a part drives, as
-// api/handoff_check_route_test.go's fixture holds them, or, for a part whose checked issue is a
-// root, that root alone (rootFixture). The checked issue reaches testing as production's does —
-// its implementer, a launch the previous daemon never recorded that the boot relaunches, takes
-// the implementing task the daemon sends it and completes over HTTP in that task's turn, and its
-// tester takes the testing task over the worker stream — and closes merged as that fixture closes
-// it, since a merge during testing closes nothing: GitHub's merge of its pull request arrives
-// while it is in testing, and a person then moves it to done on Dispatch, which opens the check
-// and starts its first look on the tester's claim, which a child's close spares.
-//
-// The checking role's agent is a raw shim (lookIDAgent over liveClaimant): it reads every frame
-// the daemon sends on a goroutine of its own, answers the protocol negotiation and the state probe
-// (get_state) as the real shim and Oh My Pi do, answers busy (the pinned Oh My Pi's session_busy)
-// each prompt that arrives in a turn, and hands every other prompt to the step, which answers it,
-// late, busy or not at all. The implementer that walks the child to testing is liveClaimant,
-// which takes the implementing task the daemon sends it at its ready (takeTask), and the step
-// records that task too (lookIDSeen.task); the implementer of a run after a re-entry is a
-// lookIDAgent, so every task that reaches a connection is recorded. The daemon's own send
-// deadline is the configuration's (Config.WorkerRPCTimeout), and its wait for a turn is the
-// machines' clock: still (fakeRuntime's stillClock) everywhere but part 4 of `late turn`, which
-// boots on the wall clock (overrides.clock nil). The runtime's sweep of the claims' processes,
-// which sends again a task that waits after a failed send or a turn that never came, is the
-// driver's (lookIDFixture.sweep), since the fake runtime makes none. A look's bound and a look's
-// wake are brought forward by SQL on outbox.next_at, and every seed a part writes with the
-// daemon stopped (lookIDFixture.restartWith) is written so. Each report is the raw JSON body the
-// plugin's `handoff_complete` sends (checkOpenedAt, lookId, verdict, summary, wakeAt). An issue
-// that runs again gets its branch from GitHub's stand-in (liveGitHub) and its next pull request
-// from GitHub's events; the rows a person's move queues are read from the database's own record
-// of every outbox write (recordOutboxWrites), since the outbox deletes a row once it has run.
-//
-// The driver names no Go symbol the base commit lacks, so it builds over it: it reads the routes
-// as raw JSON, takes the look id from the task's text, and reads and writes each column the change
-// adds by SQL alone. Under PRODUCTION_CHECK_LOOK_ID_BASE=1 it sends no lookId, reads no look id,
-// reads and writes no column the change adds, and runs only the parts each check's negative control
-// names (lookIDLive.base).
 package daemon
 
 import (
@@ -182,10 +72,6 @@ type lookIDLive struct {
 	daemonLog string
 }
 
-// TestProductionCheckLookIDLive drives the proof's steps, each on a daemon of its own, in the
-// order of the Verification document. `id hidden` stays last, since it searches every look id the
-// steps before it saw.
-//
 //nolint:paralleltest // a live proof on the one NATS server LEGION_E2E_NATS_URL names, which writes the file LEGION_E2E_DAEMON_LOG names, and whose steps watch spans for what must not happen.
 func TestProductionCheckLookIDLive(t *testing.T) {
 	if os.Getenv(liveNATSURLEnv) == "" {

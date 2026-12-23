@@ -51,16 +51,6 @@ func roleMessages(publisher *outboxPublisher, token string) []string {
 	return messages
 }
 
-// A pod whose release the check declined for unpushed work can lose every live claim after that
-// decline: the role's relaunches run out, or the daemon stops it. The pod then runs no role to read
-// its disk through, and the release of a pod no claim owns reads the decline instead
-// (pods.IdleDecline.HoldsUnpushedWork): the disk holds the work the check found, so the pass holds
-// the pod as unowned_unpushed_work, records that hold, marks no release and asks for no teardown.
-// A role started again in that same pod and stopped since can have pushed the work, so the
-// release reads the disk again through the pod's launcher first (the Legion reviewer's point 2 on
-// R6), and a read that finds the same work keeps the pod as before. Only a pod made again — the
-// runtime answering another pod for the issue than the one the check read — takes the disk the
-// decline spoke of, and the pass releases it.
 func TestAnUnownedPodWhoseDeclineNamesUnpushedWorkIsKept(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -116,10 +106,6 @@ func TestAnUnownedPodWhoseDeclineNamesUnpushedWorkIsKept(t *testing.T) {
 	}
 }
 
-// A clean read is the daemon's newest word of the workspace, and the work a decline on record
-// named is gone from it: the check deletes that decline before it goes on (store.ForgetIdleDecline).
-// Kept, the decline would hold the pod for work that is no longer there, through the release of a
-// pod no claim owns or a later close, once its roles have stopped.
 func TestACleanReadForgetsTheDecline(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -161,11 +147,6 @@ func (r *readClockRuntime) WorkspaceWork(ctx context.Context, issue string, toke
 	return r.releaseRuntime.WorkspaceWork(ctx, issue, token, mergedHeads)
 }
 
-// A decline is stamped with the moment its read began, not the moment the read answered: a turn
-// that started while the read ran may have pushed the work the read found, and it is a turn after
-// the decline, which ends it, only where the decline's moment is the read's start
-// (pods.IdleDecline.Stands). The runner's clock reads t1 until the read begins and t2, ten
-// seconds later, from then on; the decline reads t1.
 func TestADeclineIsStampedWithTheMomentItsReadBegan(t *testing.T) {
 	t.Parallel()
 	rig := newIdleRig(t)
@@ -205,12 +186,6 @@ func TestADeclineIsStampedWithTheMomentItsReadBegan(t *testing.T) {
 	}
 }
 
-// A decline holds the pod its check read, and that pod's disk is where the work it found lives. A
-// relaunch that builds the issue's pod again takes that disk, and the work with it, with no turn
-// and no start row a pass could read: the runtime answers another pod for the issue
-// (runtime.IssuePodReader), and the decline ends there (pods.IdleDecline.Stands). The next pass
-// marks the release again and its check reads the new pod once; that read finds nothing, and the
-// release takes the pod.
 func TestADeclineInAReplacedPodEndsWithThePod(t *testing.T) {
 	t.Parallel()
 	rig := newIdleRig(t)

@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// wantRefusedRow asserts err is a refusal the store made itself before sending a statement.
 func wantRefusedRow(t *testing.T, err error, rule string) {
 	t.Helper()
 	if err == nil {
@@ -37,15 +36,6 @@ func wantRefusedRow(t *testing.T, err error, rule string) {
 	}
 }
 
-// A refusal the store makes in Go, before any statement — a value that fits no bigint column, a
-// value whose JSON does not encode, an integer past its integer column, and a pause's stop it does
-// not take — carries the refusal type supervise's rule reads, so a claim write refused that way is
-// refused for good rather than owed and repaired at every decision of the claim.
-//
-// JSON: no field of a locator can fail to encode (runtime.Locator holds strings and numbers), so
-// the claim's row is the abandoned session's record whose time no RFC 3339 year holds, which
-// encoding/json refuses (time.Time.MarshalJSON), and the delivery's row is a resume mark that is
-// no JSON at all (storedResume's json.RawMessage).
 func TestTheStoresOwnRefusalsCarryTheRefusalType(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -159,9 +149,6 @@ func onlyClaimOf(t *testing.T, st *Store, token claim.Token) supervise.Claim {
 	return c
 }
 
-// readOnlyStore is a store on st's database through a pool whose every transaction is read-only
-// (default_transaction_read_only, sent at each connection's startup): the server a failover left
-// read-only, which refuses every write with 25006.
 func readOnlyStore(t *testing.T, st *Store) *Store {
 	t.Helper()
 	base, err := url.Parse(testDSN(t))
@@ -169,8 +156,6 @@ func readOnlyStore(t *testing.T, st *Store) *Store {
 		t.Fatal(err)
 	}
 	base.Path = "/" + st.Pool().Config().ConnConfig.Database
-	// The option is written out percent-encoded whole: pgx reads a + in the query as itself rather
-	// than a space, and refuses a second = in a value.
 	if base.RawQuery != "" {
 		base.RawQuery += "&"
 	}
@@ -183,10 +168,6 @@ func readOnlyStore(t *testing.T, st *Store) *Store {
 	return readOnly
 }
 
-// The real store's failed writes preserve the server's SQLSTATE and constraint.
-// The claim-write policy treats constraints as permanent and read-only or stale schema errors as transient.
-//
-// The rows run in order on one database: the last two take the column and then the table away.
 func TestTheStorePreservesTheServersRefusalOfAClaimWrite(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -272,13 +253,8 @@ func TestTheStorePreservesTheServersRefusalOfAClaimWrite(t *testing.T) {
 	}
 }
 
-// intColumnWrite is one integer column of claims or pending_task_deliveries as a claim write sends
-// it: the field that column is written from, and the write of a value of it.
 type intColumnWrite func(st *Store, value int) error
 
-// The integer columns a claim write sends, each with the write that sends it: every integer and
-// smallint column of claims and pending_task_deliveries but step_args_bytes, which PutClaimStep
-// writes alone (no claim write sends it, and the step is no part of a machine's claim).
 func intColumnWrites(ctx context.Context, token claim.Token) map[string]intColumnWrite {
 	claimWrite := func(set func(*supervise.Claim, int)) intColumnWrite {
 		return func(st *Store, value int) error {
@@ -312,13 +288,6 @@ func intColumnWrites(ctx context.Context, token claim.Token) map[string]intColum
 	}
 }
 
-// Every integer column of claims and pending_task_deliveries a claim write sends is checked by the
-// store before the statement: a value past the column's range is the store's own refusal, which
-// names the column and carries the refusal type supervise's rule reads as refused, and never pgx's
-// refusal of the value, which carries no SQLSTATE and the rule would owe and repair at every
-// decision of the claim. The columns are read from the migrated schema, so a column a later
-// migration adds fails this test until it has a write here and a range check in the store.
-// step_args_bytes is out of scope: PutClaimStep writes it alone.
 func TestEveryIntegerColumnOfAClaimWriteIsCheckedBeforeTheStatement(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

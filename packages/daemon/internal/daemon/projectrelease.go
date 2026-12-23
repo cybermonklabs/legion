@@ -296,28 +296,10 @@ func (r *projectReleaser) current() *releaseRun {
 	return r.run
 }
 
-// AskRound is api.ProjectRelease's round of the running release's asks: the mark's
-// (projectRelease.askRound), so the route hands an answer to the release exactly while the outbox
-// publishes the asks of that round without the claim-round read, and neither once it finished.
 func (r *projectReleaser) AskRound() string {
 	return r.mark.askRound()
 }
 
-// Answer is api.ProjectRelease's record of an asked role's answer. The claim is read from its
-// machine's published view, which waits on no decision in flight, and held to the session and the
-// generation the answer names, as the machine holds every agent request (fenceRequest). The answer
-// is recorded on the release, never on the claim's round, and wakes its pod's wait at once. An
-// answer that comes once its pod's bound has passed is accepted and not recorded: the line keeps
-// the bound, which is what decided the pod. A role the bound took off its pod's line, since the
-// ask reached no session of it by then and it had not answered (passBound), is one the release did
-// not ask, and its answer is refused as any such claim's is.
-//
-// Every answer the release takes, a late one included, first invalidates on the claim the phase
-// assignment its turn could hold (supervise.Machine.ReleaseAnswered), as an update round's answer
-// does: the ask told the role to end its turn and start no new work, so that turn's result
-// certifies no completion, and the boot's level resume gives the role its phase's task again. A
-// claim write that fails is the answer's error, and nothing is recorded on the release, so the
-// role answers again.
 func (r *projectReleaser) Answer(ctx context.Context, token claim.Token, session string, generation uint64, head string) error {
 	run := r.current()
 	if run == nil {

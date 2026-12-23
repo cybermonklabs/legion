@@ -119,12 +119,6 @@ func TestADeclaredWaitOfALiveClaimSendsItsTimeTaskToTheRunningSession(t *testing
 	}
 }
 
-// A merger in merging that waits on a hold it cannot move declares its wait through the daemon's
-// own route, with the secret its registration issued, and the wait is recorded on the merge run
-// it works. read_record (GET /legion/v1/issues/{key}/record, built from the state's own
-// projection) and the owed answer name that run as the declaration's answer and the stored run
-// do: the same task, the merge kind, its position and attempt, the merger's claim and the
-// declaration's id. Before the declaration the record names no wait.
 func TestReadRecordShowsAMergersDeclaredWaitOnItsMergeRun(t *testing.T) {
 	t.Parallel()
 	const session = "ses-merger-window"
@@ -191,12 +185,6 @@ func TestReadRecordShowsAMergersDeclaredWaitOnItsMergeRun(t *testing.T) {
 	requireWaitOnMergeRun(t, "the owed answer", told.Wait, id, run)
 }
 
-// A merger in merging whose wait stands on the merge run it works is quiet past
-// worker_silence_minutes, and the silence sweep writes it no start row and its architect no
-// worker-silent notice, and leaves the wait standing. The sweep's fact is left unspent, so once
-// the merger's session hears news that ends the wait, the next sweep applies the same fact and
-// repairs the merger as it repairs any silent phase worker: one start row with its phase's resume
-// task and one worker-silent notice. Each sweep's rows are read before anything runs them.
 func TestAMergersDeclaredWaitKeepsTheSilenceSweepQuietUntilItEnds(t *testing.T) {
 	t.Parallel()
 	worker := claim.RoleMerger

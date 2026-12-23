@@ -151,11 +151,6 @@ func (rig *assignedReviewerRig) prepares() []preparedReview {
 	return slices.Clone(rig.prepared)
 }
 
-// A reviewer whose issue records no pull request of its own is refused at each launch until its
-// claim fails, as a reviewer an architect asked for a side review was. Once its tree's architect
-// records the assignment, the claim's retry launches it exactly once, at the assigned head over the
-// base GitHub answers for that pull request, and its round is sent to that process. A new
-// assignment replaces the old: the next round waits for a process started again at the new head.
 func TestAnAssignedReviewerLaunchesOnceAtTheAssignedHead(t *testing.T) {
 	t.Parallel()
 	rig := newAssignedReviewerRig(t, assignedPullsGitHub(t, assignedHead))
@@ -202,10 +197,6 @@ func TestAnAssignedReviewerLaunchesOnceAtTheAssignedHead(t *testing.T) {
 	}
 }
 
-// A pull request an architect assigned that GitHub answers at another head waits for the
-// architect's new assignment, charging nothing: nothing updates an assignment, but the architect
-// assigns the head GitHub answers (assign_review), and the wait's next try reads that assignment
-// and launches the reviewer once, at that head, over the base GitHub answers for it.
 func TestAnAssignedReviewerWhosePullRequestMovedWaitsForANewAssignment(t *testing.T) {
 	t.Parallel()
 	rig := newAssignedReviewerRig(t, assignedPullsGitHub(t, assignedMovedHead))
@@ -234,16 +225,6 @@ func TestAnAssignedReviewerWhosePullRequestMovedWaitsForANewAssignment(t *testin
 	}
 }
 
-// The wait for a new assignment has the bound of a first message's keep (firstMessageKeepBound),
-// measured from when the launch was raised (supervise.Claim.OwedStartSince): a try a minute inside
-// it still waits, charging nothing, and the first try past it is refused and charged, so the claim
-// fails once its launch budget runs out, under the moved head's own cause
-// (supervise.CauseAssignedHeadMoved), the one failure the assignment route retries. Its failure,
-// which the architect's notice of it carries, names the head GitHub answers, the head assigned and
-// the whole fix: assign that head again (assign_review), which retries the reviewer's claim (api's
-// reviewAssign). Nothing is launched at either head until the fix is made, and then the retry the
-// assignment route makes (the launch window forgotten, then the workflow's retry) launches once at
-// the new head.
 func TestAnAssignedReviewerWhosePullRequestMovedFailsAtTheKeepsBound(t *testing.T) {
 	t.Parallel()
 	rig := newAssignedReviewerRig(t, assignedPullsGitHub(t, assignedMovedHead))

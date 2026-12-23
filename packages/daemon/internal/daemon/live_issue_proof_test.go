@@ -1,20 +1,5 @@
 //go:build e2e
 
-// The harness of this package's live proofs of one issue on an open pull request, whose roles the
-// fake runtime launches and the driver plays over the daemon's worker stream and HTTP routes:
-// behind_entry_fence_live_test.go, conflict_no_takeover_live_test.go,
-// conflict_merger_live_test.go, phase_entry_converge_live_test.go, parent_waits_live_test.go and
-// held_merge_close_live_test.go,
-// each built with `-tags e2e` by the script under scripts/e2e/ that bears its name. Each driver
-// embeds liveIssueProof, liveProof (live_proof_test.go) grown for that one issue: the issue's seed,
-// alone (seedImplementing) or as a root whose children run (seedGatedRoot), and the daemon's boot
-// over the fake runtime; the reads of a claim's token, its launch and the issue's state; each
-// role's agent, as the registered session it is over HTTP (liveSession) and as the turns a step
-// plays on the shim (liveClaimant); GitHub's REST API for the pull request at the head the driver
-// last pushed, and the create of a branch (liveGitHub); and a push to the issue's branch with
-// GitHub's synchronize, and a push onto the base. firstLine, the cut of a prompt a note prints, is
-// here too, for these drivers and the other e2e ones. What one proof alone drives stays in its
-// driver.
 package daemon
 
 import (

@@ -84,14 +84,6 @@ func deploymentRolesDropped() string {
 	return ""
 }
 
-// A caller older than deploymentRolesContract's entry sees an issue at step as at work: for a
-// caller at each contract the daemon serves below it, LEGION-240, at step, is in `issues` with the
-// phase implementing and in `admission.active`; LEGION-241, held from step, is held from
-// implementing for a caller at recordFieldsContract or above and names no heldFrom below it, where
-// withoutRecordFields already clears it, and is served no worker of its checker; neither names a
-// stepRole; no stranded claim names the checker; and one line names the row. At the contract,
-// LEGION-240 is at step, both name the checker, LEGION-241's checker is served as its worker, and
-// the checker's stranded claim, which the populated state's report names, is served.
 func TestAnOlderCallerSeesAStepIssueAsAtWork(t *testing.T) {
 	t.Parallel()
 	var contracts []int
@@ -148,11 +140,6 @@ func TestAnOlderCallerSeesAStepIssueAsAtWork(t *testing.T) {
 	}
 }
 
-// A caller older than deploymentRolesContract's entry reads a pending task's phase as a strict list
-// without step, so the architect's task, queued while LEGION-240 stands at step, is served queued
-// for implementing below the contract and for step at it. The task is the architect's because no
-// worker of a role of the issue's plan, whose task a step queues, reaches such a caller at all
-// (TestAnOlderCallerIsServedNoWorkerOfARoleOfTheDeployment).
 func TestAnOlderCallerSeesATaskPendingAtStepAsAtImplementing(t *testing.T) {
 	t.Parallel()
 	state := populatedState(t)
@@ -174,13 +161,6 @@ func TestAnOlderCallerSeesATaskPendingAtStepAsAtImplementing(t *testing.T) {
 	}
 }
 
-// A caller older than deploymentRolesContract's entry is served no worker of a role of the
-// deployment: a plugin below memoryContract reads `workers` with a key enumeration of Legion's six
-// and refuses the whole state for any other key. So LEGION-241's checker is served as its worker
-// to no caller below the entry, neither in the state, where the daemon logs the worker it left out,
-// nor in the issue's record, which the same band shapes; LEGION-208's implementer, a role of the
-// six, is served, so the band takes the role of the issue's plan alone. At the entry the checker is
-// served in both, and no line names it.
 func TestAnOlderCallerIsServedNoWorkerOfARoleOfTheDeployment(t *testing.T) {
 	t.Parallel()
 	state := populatedState(t)
@@ -299,11 +279,6 @@ func checkerRegistered(t *testing.T, h *harness, contract int) (claim.Token, *ht
 	}, nil)
 }
 
-// A claim of a role of the issue's plan registering from a plugin below deploymentRolesContract's
-// entry, on a daemon that can relaunch it onto the current plugin, is left to its machine: the
-// refusal of a role outside Legion's six does not answer it. The machine records the registration,
-// relaunches the process onto the current plugin, which reads the role, and refuses it with the
-// stale-plugin sentence (supervise's staleRegistration).
 func TestARelaunchableCheckerOnAnOlderPluginIsAnsweredByItsMachine(t *testing.T) {
 	t.Parallel()
 	contract := entryNumber(deploymentRolesContract) - 1

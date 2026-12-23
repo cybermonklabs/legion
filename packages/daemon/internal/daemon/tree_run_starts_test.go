@@ -52,11 +52,6 @@ func startsAt(starts []entryStartRow) []string {
 	return named
 }
 
-// The reconcile of a tree's news tells the root's architect its summary by a news-only start
-// (the outbox's settleNews). After the root's next change that start serves the tree's run, which
-// the architect runs on, so the fence lets it through and it gives the architect its summary. A
-// start of the root's own generation is finished without acting, and the summary stays owed while
-// a later reconcile queues the same start again.
 func TestARootArchitectsNewsOnlyStartReachesItOnTheTreesRunAfterItsRootsNextChange(t *testing.T) {
 	t.Parallel()
 	r := newNewsReconcileRig(t)
@@ -87,11 +82,6 @@ func TestARootArchitectsNewsOnlyStartReachesItOnTheTreesRunAfterItsRootsNextChan
 	}
 }
 
-// The reconcile queues a claim's news-only start only where none is queued for it already
-// (newsStartQueued), and it reads that from the claim's run (readOwedHolders, record.Store.RoleRuns).
-// The run of a root's architect is the tree's run, which the root's next change leaves. So a
-// news-only start the architect was queued on that run, still waiting, is the architect's one start
-// after the change, and the reconcile queues no second one beside it.
 func TestAQueuedNewsOnlyStartOfTheTreesRunIsTheRootArchitectsOnlyOneAfterItsRootsNextChange(t *testing.T) {
 	t.Parallel()
 	r := newNewsReconcileRig(t)

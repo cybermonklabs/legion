@@ -27,14 +27,6 @@ func (r *idleWakeRig) priorityChange(issue idleRigIssue, seq, level int) {
 	r.publishDispatch("notifications.dispatch.issue."+issue.key+".issue.updated", issueUpdatedEvent(r.cfg.Project, issue.key, seq, payload, at))
 }
 
-// The idle rig (newIdleWakeRigWith) boots the whole daemon under `runtime: kubernetes` with the real
-// Sandbox runtime over the package's Kubernetes stand-in, and runs a role process in the issue's
-// pod, whose task opens a turn the test holds (idleRigPlan.HoldsTurn). While the turn is open a
-// promotion of the issue to P0 and its demotion each reach the Sandbox's pod template, and after
-// each the claim is in that same turn: the turn start the supervisor recorded is unchanged, no
-// turn's end has reached it, no task, suspension, release or replacement went to the claim or the
-// pod, and the pod's uid is unchanged. Only then is the turn let go, and the claim records that
-// turn's end once.
 func TestAMarkWrittenMidTurnEndsNoTurn(t *testing.T) {
 	t.Parallel()
 	rig := newIdleWakeRig(t, map[string]idleRigPlan{idleRigMidTurn: {HoldsTurn: true}}, idleRigMidTurn)

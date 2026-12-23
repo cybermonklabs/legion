@@ -37,15 +37,6 @@ func retriedTeardownRecorded(t *testing.T, rig *idleRig, want int) {
 	}
 }
 
-// A retried teardown of the release of a pod no claim owns records what the release did, as
-// store.ReleaseTeardown's rule has it, whatever the retry itself finds: an attempt that took the
-// pod and failed before its record, counted or with its daemon dead in it, leaves the retry no
-// Sandbox to take, and the release is recorded once; an attempt that found no Sandbox and failed
-// after the runtime's answer leaves nothing noted, and its retry records none. The first fails in
-// the runtime, after the runtime's first write (releaseRuntime.failsAfterAuthorize), so the mark
-// says `reached` and no record names it. Its retry asks the runtime again, finds the Sandbox gone,
-// and records the release because the mark's note says so (#5372's path). The second fails at the
-// end of the pod's hold (podEndFaults), the first step of a teardown that records nothing.
 func TestARetriedTeardownOfAPodNoClaimOwnsRecordsWhatTheReleaseDid(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -150,19 +141,6 @@ func (s *clearFaults) ClearIssueRelease(ctx context.Context, project, issue stri
 	return s.outboxTrees.ClearIssueRelease(ctx, project, issue)
 }
 
-// A teardown that recorded its release and then failed to clear the mark — a refused write, or a
-// daemon that died between the two, which leaves the store as the refusal does — runs again over
-// the standing mark, and the release is still recorded once: the record names the mark, and the
-// second write takes the first one's (store.RecordPodRelease). Both release rules record their
-// release this way: the retry reads the mark as a release that took its pod, because a record
-// names the mark (store.ReleaseDecision.PodTaken), so it asks the runtime nothing, and its record
-// takes the first one's. The release line follows the record, so the retry logs it no second
-// time. A record whose write fails before workflow.WakeHeldForRelease after the mark is the
-// teardown's error (outbox.recordPodRelease, outbox.recordGivenUp): that attempt stops before its
-// later steps, so it records nothing, logs no release line and no warning of its own, never
-// reaches the clear and leaves the mark, and the row's failure line names the record's error once.
-// The next attempt records the release and logs the release line, and its clear fails, so the
-// attempt after it takes that record and logs the line no second time.
 func TestATeardownRetriedAfterItsRecordRecordsTheReleaseOnce(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

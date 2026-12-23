@@ -14,23 +14,15 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
-// PauseStopEnd is how a pause's stop of one role ended (project_pause_stops.ended_as).
 type PauseStopEnd string
 
 const (
-	// PauseStopStopped: the role stopped, or stood queued with nothing to stop (EndPauseStop).
-	PauseStopStopped PauseStopEnd = "stopped"
-	// PauseStopTakenOver: something else stopped the role first: a park, a close, a linger, an
-	// operator or an earlier pause's late stop (EndPauseStop).
+	PauseStopStopped   PauseStopEnd = "stopped"
 	PauseStopTakenOver PauseStopEnd = "taken_over"
-	// PauseStopFailed: the claim failed.
-	PauseStopFailed PauseStopEnd = "failed"
-	// PauseStopCancelled: the resume ended the pause while the stop was still open.
+	PauseStopFailed    PauseStopEnd = "failed"
 	PauseStopCancelled PauseStopEnd = "cancelled"
 )
 
-// PauseStop is one stop a pause asked of one role. EndedAt is zero and End empty while it is
-// open; LaunchOwed is whether the role was owed a launch when it stopped.
 type PauseStop struct {
 	ID         int64
 	Pause      int64
@@ -61,14 +53,6 @@ func scanPauseStops(rows pgx.Rows) ([]PauseStop, error) {
 	return stops, rows.Err()
 }
 
-// OpenPauseStopTx opens held's stop of one claim at at, unless that pause already has an open
-// stop of the claim (project_pause_stops_one_open), and answers whether it opened one. The pause's
-// own transaction opens one per live claim; the boot and the catch-up after a pause open one for
-// a claim the pause meets later, in the transaction that queues its `pause_stop` row. The stop
-// names the pause's project, whatever the issue's key names: a claim of another project's issue,
-// which the operator's spawn makes under this project's token, is stopped by this project's
-// pause. The table holds the stop to its pause (its foreign key on (pause_id, project)) and its
-// claim to that project's token (project_pause_stops_claim_of_project).
 func OpenPauseStopTx(ctx context.Context, tx pgx.Tx, held Pause, stop PauseStopClaim, at time.Time) (bool, error) {
 	if err := validPauseStopClaim(stop); err != nil {
 		return false, err
@@ -86,9 +70,6 @@ func OpenPauseStopTx(ctx context.Context, tx pgx.Tx, held Pause, stop PauseStopC
 	return true, nil
 }
 
-// validPauseStopClaim refuses a stop that does not name its claim, a claim's issue and a role. It
-// is the store's own refusal of a pause stop's records (supervise.RulePauseStop), which the claim
-// write a pause's stop makes reads as refused (supervise.Deps.PauseStopped).
 func validPauseStopClaim(stop PauseStopClaim) error {
 	controller := stop.Issue == "" && stop.Role == claim.RoleController
 	if stop.Claim == "" || !(controller || (claim.IsIssueKey(stop.Issue) && claim.IsRole(stop.Role))) {
@@ -98,10 +79,6 @@ func validPauseStopClaim(stop PauseStopClaim) error {
 	return nil
 }
 
-// EndPauseStop ends pause's open stop of token at at as end and answers whether one was open.
-// The `pause_stop` executor ends a stop this way: `taken_over` where a park, a close, the operator
-// or an earlier pause's late stop stopped it first, `failed` where it failed, `stopped` where it is
-// queued with nothing to stop; the resume ends them `cancelled`. A stop ended here owes no launch.
 func (s *Store) EndPauseStop(ctx context.Context, pause int64, token claim.Token, end PauseStopEnd, at time.Time) (bool, error) {
 	switch end {
 	case PauseStopStopped, PauseStopTakenOver, PauseStopFailed, PauseStopCancelled:
@@ -131,8 +108,6 @@ func LockIssueForPause(ctx context.Context, tx pgx.Tx, issue string) error {
 	return nil
 }
 
-// OpenPauseStopsTx are pause's open stops through tx's snapshot, oldest first: the claims whose
-// stop the pause still waits on, which the state names (decision 25).
 func OpenPauseStopsTx(ctx context.Context, tx pgx.Tx, pause int64) ([]PauseStop, error) {
 	if err := treelock.ProjectRead(ctx); err != nil {
 		return nil, err
@@ -149,15 +124,6 @@ func OpenPauseStopsTx(ctx context.Context, tx pgx.Tx, pause int64) ([]PauseStop,
 	return stops, nil
 }
 
-// StoppedByAPause is the id of the pause whose stop of claim token is the claim's newest stop that
-// ended `stopped`, whichever pause made it, and 0 otherwise. It is the stop heldMessageOwed reads
-// (internal/daemon's outbox.heldMessageOwed, the one statement of the held role message's debt, R4
-// of dispatch://INFRA-3759): a role message a pause held is owed to a role a pause stopped until
-// the role's session holds its topic.
-// A later stop of the claim that is still open, or that ended any other way, is passed over: a
-// cancelled stop stopped nothing, and what a taken-over or failed one signals, the claim's state
-// already says. It reads no ready: a woken agent says it is ready (supervise.SaidReady) before its
-// plugin claims the role's Envoy topic, and the message is still owed in that gap.
 func (s *Store) StoppedByAPause(ctx context.Context, token claim.Token) (int64, error) {
 	var pause int64
 	err := TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
@@ -171,21 +137,11 @@ func (s *Store) StoppedByAPause(ctx context.Context, token claim.Token) (int64, 
 	return pause, nil
 }
 
-// pauseStopRows is the predicate of the outbox's `pause_stop` rows (a `supervise` row whose op is
-// `pause_stop`, record.SuperviseRequest), written once for every statement that reads or writes
-// them; pauseStopRowsOfPause narrows it to the rows of the pause its statement binds as $1.
 const (
 	pauseStopRows        = `kind = 'supervise' and payload->>'op' = 'pause_stop'`
 	pauseStopRowsOfPause = pauseStopRows + ` and payload->>'pause' = $1::bigint::text`
 )
 
-// ExpeditePauseStops makes due at at every `pause_stop` row of pause that waits for a later
-// moment, whatever its key (pause.StopKey in internal/pause), and answers how many it moved. A
-// stop its claim held for a turn or a launch waits on the row's bounded retry (the outbox's
-// pauseStop) while the hold itself lives in the machine's memory, which a restart loses: the boot
-// of a paused project makes each of those rows due, so its stop is asked again as soon as the
-// outbox runs and the restarted machine holds it again (decision 4 of dispatch://INFRA-3759: a
-// restart holds the stop again).
 func (s *Store) ExpeditePauseStops(ctx context.Context, pause int64, at time.Time) (int64, error) {
 	var moved int64
 	err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {

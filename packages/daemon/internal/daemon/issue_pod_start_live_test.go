@@ -31,20 +31,6 @@ const issuePodStartLiveBound = 3*issuePodStartLiveWait + issuePodStartLiveTipWai
 
 const issuePodStartLiveInit = "workspace-init"
 
-// TestTwoIssuePodsStartLive writes the proof's legion.yaml and launches two issues' roots on the
-// repository LEGION_E2E_REPOSITORY names, whose default branch is LEGION_E2E_DEFAULT_BRANCH: the
-// first, whose launch makes the repository cache, then, once that cache is Ready, it reads the
-// volume the first pod's claim is bound to, ends the first pod through the runtime
-// (ReleaseIssue), writes that pod's name to LEGION_E2E_FIRST_ENDED, waits for the script to write
-// GitHub's tip of the default branch to LEGION_E2E_TIP_BEFORE, and launches the second. A container
-// that the kernel killed for memory (OOMKilled) fails the proof, naming it. It writes, one
-// `<key> <value>` line each, to LEGION_E2E_RESULT: both pods (`<namespace>/<pod>`), their claims and
-// the volumes those are bound to, the cache's Sandbox, the second pod's issue, whose bookmark its
-// clone holds, and, read from the second pod as the API server holds it, the run of its
-// workspace-init (`run`, its finishedAt less its startedAt) and the time from its creation to its
-// roles container's start (`create-to-roles`), in whole seconds, the precision of a container's
-// state.
-//
 //nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 func TestTwoIssuePodsStartLive(t *testing.T) {
 	fixtureenv.Live(t)

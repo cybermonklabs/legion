@@ -29,12 +29,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// A person's spec decision that nobody inside its tree will hear goes to the controller: one
-// parked-decision notice however often the undelivered row runs (its finish not committing),
-// nothing to the architect, and the decision kept for the root's next admission. The three cases
-// reach both undelivered branches: a stopped tree's architect (the first), and a role
-// publish refused for an architect nobody will hold (the second, a lingering tree; the third, a
-// failed claim on a running tree).
 func TestASpecDecisionNobodyInItsTreeHearsGoesToTheController(t *testing.T) {
 	t.Parallel()
 	carried := "a human approved LEGION-9's spec document at version 3, which opens the gate LEGION-1 carried; any READY it refused is released and any child waiting on it starts"
@@ -97,9 +91,6 @@ func TestASpecDecisionNobodyInItsTreeHearsGoesToTheController(t *testing.T) {
 	}
 }
 
-// A notice of the machinery to an architect that stopped with its finished tree (a child's status,
-// here) stays dropped with its one line: no person decided anything, so the controller is told
-// nothing and nothing is kept for the root.
 func TestTheMachinerysNoticeToAStoppedTreeWritesNoParkedDecision(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -128,9 +119,6 @@ func TestTheMachinerysNoticeToAStoppedTreeWritesNoParkedDecision(t *testing.T) {
 	}
 }
 
-// A spec decision that names no person relays nothing: gates.design off opened the gate, or the
-// release before this one queued the notice, which then carries no ref either. The log line names
-// the notice's ref, empty for the old release's notice, which is how A5 tells the two apart.
 func TestASpecDecisionThatNamesNoPersonIsNotRelayed(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -174,13 +162,6 @@ func TestASpecDecisionThatNamesNoPersonIsNotRelayed(t *testing.T) {
 	}
 }
 
-// A changes request that the person's approval of the same version followed is not relayed,
-// though the approval's mark carries a time and no sequence, as an approval read from Dispatch
-// without one does: the review is asked at its own mark, which the notice carries
-// (record.Notice.Review), and the two are ordered by Dispatch's times (record.EventMark.After). A
-// review asked at no mark would come after any approval with no sequence and be relayed as the
-// person's word. The control is a changes request Dispatch recorded after that approval, which is
-// the person's word and is relayed.
 func TestAChangesRequestAnApprovalWithNoSequenceFollowedIsNotRelayed(t *testing.T) {
 	t.Parallel()
 	approvedAt := time.Date(2026, 11, 13, 9, 5, 0, 0, time.UTC)
@@ -222,11 +203,6 @@ func TestAChangesRequestAnApprovalWithNoSequenceFollowedIsNotRelayed(t *testing.
 	}
 }
 
-// Under a deployment that gates more than one step, a parked root keeps a decision for each
-// document a person reviewed: the Verification document and the spec are two references, so the
-// newest-per-reference rule the keep follows (record.Store.AddParkedDecision) keeps both rather
-// than letting the second replace the first. The spec step's reference is the one every release
-// before the step list wrote, so a one-step deployment keeps exactly what it kept before.
 func TestGatedStepsKeepADecisionForEachDocumentAPersonReviewed(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -261,15 +237,6 @@ func TestGatedStepsKeepADecisionForEachDocumentAPersonReviewed(t *testing.T) {
 	}
 }
 
-// A person's changes request that a newer one of the same document replaced is still the person's
-// words, and the workflow tells it when no approval followed it — a late one, or one replayed from
-// a message the intake gave up on, however late — but on a stopped tree it relays nothing: the gate
-// of the document records the newer request as the one told (record.DesignGate.ToldChangesVersion
-// and ToldChangesReason), so the older notice reaching the controller would replace the newer
-// decision kept under the document's ref, and the claim a start holds on it. Here alice asked for
-// changes at version 3 ("cut the migration"), that request was relayed and kept, and a start
-// claimed it; her earlier request at version 2 then reaches the stopped tree. The newer decision
-// stays kept, at its own time, and claimed, and the controller has the one notice.
 func TestALateChangesRequestLeavesTheNewerParkedDecision(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -314,9 +281,6 @@ func TestALateChangesRequestLeavesTheNewerParkedDecision(t *testing.T) {
 	}
 }
 
-// The parked-decision notice goes where every controller notice goes: the outbox's next run
-// publishes it on the controller's role topic, once the registered controller session holds the
-// role live, as "parked-decision on <issue>".
 func TestAParkedDecisionIsPublishedOnTheControllersRoleTopic(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -344,11 +308,6 @@ func TestAParkedDecisionIsPublishedOnTheControllersRoleTopic(t *testing.T) {
 	}
 }
 
-// A decision kept for a root is held by the delivery the claim queued the start's task as, and
-// only then: a start that finishes without acting (here one of an earlier generation) leaves it
-// KEPT for the next start to name, and a decision kept on a named reference since the naming is
-// left behind by the hold, which names the row the start read, not the reference. The hold is the
-// claim store's own write, so this runs through the daemon's own claim store.
 func TestOnlyADeliveredStartHoldsTheDecisionsItNamed(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -417,11 +376,6 @@ func TestOnlyADeliveredStartHoldsTheDecisionsItNamed(t *testing.T) {
 	}
 }
 
-// A start row still queued keeps the decisions it claimed: a ready of the root's architect before
-// that start is delivered (the start refused while another task is pending, a ready between its
-// delivery and the claim's write, a crash in that gap) writes a catch-up that names none of them,
-// and the start's delivery then holds them, so each is told once, at that delivery's confirmation,
-// and no catch-up names them meanwhile.
 func TestACatchUpLeavesOutWhatAQueuedStartClaims(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -478,13 +432,6 @@ func TestACatchUpLeavesOutWhatAQueuedStartClaims(t *testing.T) {
 	}
 }
 
-// A start that claimed a kept decision and then serves an earlier generation (its resume kept
-// failing while the tree was parked and re-admitted again) finishes without acting, and its
-// finish releases the claim. The new generation's start named nothing the old start claimed, and
-// its architect's ready wrote a catch-up that left the claimed decision out too, so once the claim
-// is released the decision must be handed to that running architect: some start or catch-up of
-// the root names it. Otherwise it waits, kept and unclaimed, for the architect's next relaunch or
-// the tree's next re-admission, while the architect works the tree without the person's decision.
 func TestADecisionAStaleStartReleasesReachesTheRunningArchitect(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -544,12 +491,6 @@ func TestADecisionAStaleStartReleasesReachesTheRunningArchitect(t *testing.T) {
 	}
 }
 
-// A start row whose task named kept decisions is delivered, and the row runs again: its finish was
-// lost (a crash, or a settlement that did not commit). If the architect's turn on that task ends
-// and the delivery is retired before the retry, the retry must not deliver the task again: the
-// architect was told each decision once already, and the confirmation of that turn told it.
-// (Before decisions were held by the delivery, the injected failure was the start's own forget;
-// a delivered start now forgets nothing, so the row's lost finish is the failure that remains.)
 func TestAStartWhoseForgetFailedIsNotDeliveredAgainAfterItsTurn(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -628,8 +569,6 @@ func TestAStartWhoseForgetFailedIsNotDeliveredAgainAfterItsTurn(t *testing.T) {
 	}
 }
 
-// A catch-up forgets the decisions it named when it is published to its architect, and leaves them
-// when it finishes undelivered, so the next catch-up names them again.
 func TestOnlyADeliveredCatchUpForgetsTheDecisionsItNamed(t *testing.T) {
 	t.Parallel()
 	spec, at := "dispatch://LEGION-1/spec", time.Date(2026, 10, 24, 9, 0, 0, 0, time.UTC)
@@ -674,12 +613,6 @@ func TestOnlyADeliveredCatchUpForgetsTheDecisionsItNamed(t *testing.T) {
 	}
 }
 
-// A re-admission's start that finds the root's architect still running (its claim was mid-launch
-// when the linger's stop ran) both delivers its task, which names the decisions kept for the
-// root, and tells the running architect its tree as a ready would (the start-running catch-up).
-// The architect is told each kept decision once: the catch-up does not name again what the task it
-// rides beside already names, or the architect reads one person's decision as two and may act on
-// it twice.
 func TestAStartThatFindsTheRootArchitectRunningNamesEachKeptDecisionOnce(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -805,16 +738,6 @@ func keptDecisions(t *testing.T, pool *store.Pool, records record.Store, root st
 	return kept
 }
 
-// A tree closes for good when its linger expires, and a person's decision kept while nobody in it
-// could hear it can still be standing then: kept for the root and unclaimed, kept and claimed by a
-// start or catch-up row that will never reach an architect, or held by the unconfirmed task of the
-// root architect's claim, which the claim's queueing of that task left as the only record of it.
-// Nothing of a closed tree names any of them to an architect again, so the close says each one:
-// one Warn line, with the decision's reference, its root and the issue a person decided on. The
-// controller has each as a parked-decision notice, written when the decision was kept
-// (record.RelayParkedDecision), which is where a person's decision on a tree nobody in it hears
-// goes. The lines are written once the close has committed, so the linger row run again — a lost
-// finish, a daemon that died before it — writes none of them twice.
 func TestAClosingTreeNamesEveryDecisionStillOwedToItsArchitect(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -884,13 +807,6 @@ func TestAClosingTreeNamesEveryDecisionStillOwedToItsArchitect(t *testing.T) {
 	}
 }
 
-// A tree whose linger expires hands each member it leaves in the workflow to Legion, and that
-// member takes what a person decided on it into the tree of its own with nothing to move: the row
-// stands under its own issue, and a claim or a hold of the tree it left counts for nothing there.
-// Such a decision is not one the close leaves behind, so the close must not warn that it still
-// owes it: the member's own architect is told it at its start. The close says so in one Info line
-// each, and its Warn lines name only what really stands where it is — what was decided on the
-// root itself, and on a member the close hands to nobody, below a handed child or not.
 func TestAClosingTreeDoesNotWarnAboutTheDecisionsItHandsToAChild(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

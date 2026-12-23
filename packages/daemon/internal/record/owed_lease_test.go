@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/lockwaittest"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -15,15 +16,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// owedStartRow is a worker start that waits for its issue's admission slot, as a transition
-// writes one (workflow.StartOrOwe): the row the waiting line orders on and the repair finishes.
 func owedStartRow(t *testing.T, issue string, task string) OutboxRow {
 	t.Helper()
 	return owedStartRowAt(t, issue, task, 1, nil)
 }
 
-// owedStartRowAt is owedStartRow at generation, naming where its working copy starts
-// (SuperviseRequest.StartAt), nil for nowhere.
 func owedStartRowAt(t *testing.T, issue string, task string, generation uint64, at *StartAt) OutboxRow {
 	t.Helper()
 	row, err := NewOutboxRow(issue, SuperviseRequest{Op: "start", Tree: issue, Role: claim.RoleImplementer,
@@ -45,6 +42,7 @@ func owedStartRowAt(t *testing.T, issue string, task string, generation uint64, 
 // stands in no part of the line, and admission's repair (finishFencedStarts) walks the same
 // read.
 func TestALapsedLeaseLeavesTheStartOwedAndItsRowTakenOutByTheNextStart(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -85,6 +83,7 @@ func TestALapsedLeaseLeavesTheStartOwedAndItsRowTakenOutByTheNextStart(t *testin
 // would deliver the earlier task while the phases row already names the later entry, and the
 // worker's completion of it would be refused.
 func TestEnqueueStartLeavesARowALaneTakesWhileItRuns(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -94,7 +93,6 @@ func TestEnqueueStartLeavesARowALaneTakesWhileItRuns(t *testing.T) {
 		must(t, records.Enqueue(ctx, tx, owedStartRow(t, issue, "Implement the change.")))
 	})
 
-	// The lane's claim, in a transaction of its own that has not committed yet.
 	lane, err := st.Pool().BeginTx(ctx, pgx.TxOptions{})
 	if err != nil {
 		t.Fatalf("begin the lane's transaction: %v", err)
@@ -104,7 +102,6 @@ func TestEnqueueStartLeavesARowALaneTakesWhileItRuns(t *testing.T) {
 		t.Fatalf("take the lease: %v", err)
 	}
 
-	// The transition's start, which reads the row before that claim and writes after it.
 	done := make(chan error, 1)
 	go func() {
 		tx, err := st.Pool().BeginTx(ctx, pgx.TxOptions{})
@@ -119,8 +116,12 @@ func TestEnqueueStartLeavesARowALaneTakesWhileItRuns(t *testing.T) {
 		}
 		done <- tx.Commit(ctx)
 	}()
-	// The start reaches the lane's row lock and waits there; the lane then commits.
-	time.Sleep(500 * time.Millisecond)
+	testwait.Eventually(t, "the start to wait on the lane's row lock", func() bool {
+		var waiting int
+		err := st.Pool().QueryRow(ctx, `select count(*) from pg_stat_activity
+			where datname = current_database() and `+lockwaittest.Waiting).Scan(&waiting)
+		return err == nil && waiting > 0
+	})
 	if err := lane.Commit(ctx); err != nil {
 		t.Fatalf("commit the lane's claim: %v", err)
 	}
@@ -156,6 +157,7 @@ func TestEnqueueStartLeavesARowALaneTakesWhileItRuns(t *testing.T) {
 // again, which is the row the waiting line puts the issue in the line by (Waiting, OwedStarts)
 // and the row admission's repair reads first.
 func TestEnqueueStartTakesTheOlderOfTwoOwedRows(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -169,11 +171,8 @@ func TestEnqueueStartTakesTheOlderOfTwoOwedRows(t *testing.T) {
 		must(t, records.Enqueue(ctx, tx, older))
 		must(t, records.Enqueue(ctx, tx, younger))
 
-		// The first start takes the older row and leaves an id above the younger's.
 		must(t, records.EnqueueStart(ctx, tx, owedStartRow(t, issue, "Implement it again.")))
 
-		// The second must take that row, the oldest row the issue owes, and not the younger one
-		// standing below it in id.
 		must(t, records.EnqueueStart(ctx, tx, owedStartRow(t, issue, "Implement it once more.")))
 
 		owed, err := records.OwedStarts(ctx, tx, "LEGION")
@@ -204,6 +203,7 @@ func TestEnqueueStartTakesTheOlderOfTwoOwedRows(t *testing.T) {
 // that names its own place keeps it, an owed row of another generation gives nothing, and an
 // owed row that names no place gives none; each case leaves the issue one start.
 func TestAStartThatReplacesAnOwedStartKeepsItsStartAtTheBranch(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -261,9 +261,6 @@ func TestAStartThatReplacesAnOwedStartKeepsItsStartAtTheBranch(t *testing.T) {
 	}
 }
 
-// owedEffectStartRow is an owed worker start of issue's implementer at generation 4 handing the
-// work of entry, which carries the workflow core's owed effect (SuperviseRequest.OwedEffect, with
-// its obligation) where effect is above 0.
 func owedEffectStartRow(t *testing.T, issue, task string, entry, effect int64) OutboxRow {
 	t.Helper()
 	start := SuperviseRequest{Op: "start", Tree: issue, Role: claim.RoleImplementer, Phase: phase.Implementing, Generation: 4, Task: task,
@@ -290,6 +287,7 @@ func owedEffectStartRow(t *testing.T, issue, task string, entry, effect int64) O
 // The controls: a start of another entry keeps no effect of the replaced one, and a start that
 // carries an effect of its own keeps its own.
 func TestAStartThatReplacesAnOwedStartOfTheSameEntryKeepsItsOwedEffect(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -340,6 +338,7 @@ func TestAStartThatReplacesAnOwedStartOfTheSameEntryKeepsItsOwedEffect(t *testin
 // which no reader decides on (pods.StartWaitsForPodSQL). The control is EnqueueStart copying the
 // column.
 func TestEnqueueStartCopiesNoWaitForThePodToTheRowItWrites(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	at := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
 	for _, tc := range []struct {
@@ -440,6 +439,7 @@ func TestOwedStartsProjectsItsRunFenceWithoutLosingStaleRowsOrQueueMetadata(t *t
 // place, that lane could renew, deliver the earlier task it had already read, and then finish
 // the row now carrying the later one — deleting the later task with nothing to re-place it.
 func TestAStartOverALapsedOwedRowTakesItFromItsLane(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()

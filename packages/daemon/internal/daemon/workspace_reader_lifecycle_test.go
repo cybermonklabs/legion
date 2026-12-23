@@ -201,19 +201,6 @@ func wantNoReaderKept(t *testing.T, out readerOutcome, pod string, act store.Pod
 	}
 }
 
-// The inventory of every path that reads an issue pod's workspace before it deletes or replaces
-// the pod's disk, each row a path and each case one read of it:
-//
-//   - clean: the read, through the role's shim or the reader the runtime fell back to, names the
-//     pod and finds nothing origin lacks: the act deletes or replaces the pod, and nothing is
-//     declined or recorded;
-//   - unpushed_work: the read finds a commit origin lacks: the act keeps the pod with the decline
-//     unpushed_work, and no record of a pod no path can read;
-//   - no_reader: no reader of the pod can read it: the act keeps the pod with the decline
-//     workspace_no_reader of that pod and one record of the read with its two notices.
-//
-// The round over a drift that breaks the pod is the control: it replaces the pod in every case,
-// and records no pod no path can read.
 func TestWorkspaceReaderLifecycleInventory(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -282,8 +269,6 @@ func TestWorkspaceReaderLifecycleInventory(t *testing.T) {
 	}
 }
 
-// The close of a left pod through its live planner, over the same clean fallback read, queues its
-// stop and its suspension and the suspension takes the pod.
 func TestLeftPodCloseDeletesAfterCompatibleFallback(t *testing.T) {
 	t.Parallel()
 	rig, out := leftPodCloseOverRead(t, readsClean)
@@ -295,8 +280,6 @@ func TestLeftPodCloseDeletesAfterCompatibleFallback(t *testing.T) {
 	}
 }
 
-// The controller's round over a drift that does not break the pod, over the same clean fallback
-// read, replaces the pod.
 func TestNonbreakingRoundDeletesAfterCompatibleFallback(t *testing.T) {
 	t.Parallel()
 	rig, out := controllersRoundOverRead(t, readsClean)
@@ -308,8 +291,6 @@ func TestNonbreakingRoundDeletesAfterCompatibleFallback(t *testing.T) {
 	}
 }
 
-// The controller's round over a drift that does not break the pod keeps the pod over the same
-// fallback read that finds work.
 func TestNonbreakingRoundKeepsFallbackUnpushedWork(t *testing.T) {
 	t.Parallel()
 	_, out := controllersRoundOverRead(t, readsUnpushed)

@@ -293,10 +293,6 @@ func (r *builderRig) heldTask(issue string, role claim.Role) supervise.Delivery 
 	return *held
 }
 
-// TestEachBuildersTaskReachesItsOwnRoleOnce pins five builders where each writes its row (see the
-// file's comment): a look and the root architect's start reach their role naming no phase, the
-// three phase tasks reach the phase owner alone, once each, and a phase task goes at once while
-// another role of the issue is in a turn.
 func TestEachBuildersTaskReachesItsOwnRoleOnce(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

@@ -73,14 +73,10 @@ func (d *claimReleaseDispatch) ReleaseClaim(_ context.Context, key string) error
 	return d.answer(len(d.released) - 1)
 }
 
-// SetStatusAtKeyed is this stand-in's own SetStatusAt too, for the same reason SetStatusAt is.
 func (d *claimReleaseDispatch) SetStatusAtKeyed(ctx context.Context, issue dispatch.Issue, status, _ string) (dispatch.Issue, error) {
 	return d.SetStatusAt(ctx, issue, status)
 }
 
-// SetStatusAt is the write the outbox's status row makes in this release (record.StatusWrite's
-// fence). Without it the embedded stand-in's own SetStatusAt would take the write, and this
-// stand-in's statusWrites would show none.
 func (d *claimReleaseDispatch) SetStatusAt(_ context.Context, _ dispatch.Issue, status string) (dispatch.Issue, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -88,12 +84,10 @@ func (d *claimReleaseDispatch) SetStatusAt(_ context.Context, _ dispatch.Issue, 
 	return dispatch.Issue{}, nil
 }
 
-// SetAcceptanceStatus is this stand-in's own SetStatusAt too, for the same reason SetStatusAt is.
 func (d *claimReleaseDispatch) SetAcceptanceStatus(ctx context.Context, write dispatch.AcceptanceWrite) (dispatch.Issue, error) {
 	return d.SetStatusAt(ctx, dispatch.Issue{Key: write.Issue, LastSeq: write.Sequence}, write.Status)
 }
 
-// SetStatusMarked is this stand-in's own SetStatusAt too, for the same reason SetStatusAt is.
 func (d *claimReleaseDispatch) SetStatusMarked(ctx context.Context, issue dispatch.Issue, status, _ string, _ int) (dispatch.Issue, error) {
 	return d.SetStatusAt(ctx, issue, status)
 }
@@ -301,10 +295,6 @@ func holdSessionName(t *testing.T, pool *store.Pool, project, session, token str
 	}
 }
 
-// TestReleaseClaimRow is the claim release executor (outbox.releaseClaim) over the real store:
-// which holders the daemon takes a claim from, which of its own records let it, what it makes of
-// Dispatch's answers, and that an issue's release row waiting on its holder holds nothing else of
-// that issue back.
 func TestReleaseClaimRow(t *testing.T) {
 	t.Parallel()
 	t.Run("holders", testReleaseClaimHolders)

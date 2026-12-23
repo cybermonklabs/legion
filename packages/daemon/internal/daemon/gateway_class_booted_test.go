@@ -251,14 +251,6 @@ func (r *markBoot) requireResolved(key, own, resolved string) {
 	})
 }
 
-// With the roots' catch-up held at the boot (overrides.holdCatchUp), the gateway-class lane runs:
-// the boot's listing commits a demotion of an issue whose Sandbox carries the mark and a promotion
-// of another, and the fake runtime is asked each write within 30 seconds (markBound) of the commit
-// that queued its row while the catch-up is still held; the rows of the boot's own step of the mark
-// (queueGatewayClassBoot) run in that hold too; and no row of another kind runs before attach,
-// which the hold keeps off: the boot's state event stays queued, nothing is launched and the
-// listener is told nothing. Once the hold lets the catch-up go, the boot ends as every boot does
-// and the state event goes out.
 func TestTheGatewayClassLaneRunsBeforeTheCatchUpEnds(t *testing.T) {
 	t.Parallel()
 	r := newMarkBoot(t)
@@ -362,12 +354,6 @@ func TestTheGatewayClassLaneRunsBeforeTheCatchUpEnds(t *testing.T) {
 	})
 }
 
-// The gateway-class lane runs before the boot's listing: the runtime is told the boot's id first
-// (SetGatewayClassBoot), and a gateway_class row an earlier boot left queued is written while the
-// boot's listing is held, so a change the listing commits, an event its catch-up of an own write
-// applies among them, reaches its pod within 30 seconds of its commit however long the rest of the
-// listing takes. The boot's scan of the marks (GatewayClassDifferences) waits for the listing, so
-// it reads the records the listing left, and runs once the listing goes on.
 func TestTheGatewayClassLaneRunsWhileTheBootsListingIsHeld(t *testing.T) {
 	t.Parallel()
 	r := newMarkBoot(t)
@@ -414,26 +400,6 @@ func TestTheGatewayClassLaneRunsWhileTheBootsListingIsHeld(t *testing.T) {
 	}
 }
 
-// The gateway-class mark follows each change of an issue's record within 30 seconds (markBound),
-// on the whole daemon, with only the commit's wake to run a row (the sweep at an hour):
-//
-//   - the boot writes the controller's mark at its boot's id (queueGatewayClassBoot, the fake's
-//     differences);
-//   - an own P1 to P0 event writes the mark, and the event back to P1 writes it again;
-//   - the two events of internal/intake/testdata/dispatch-resolved/resolved-only.json, with their
-//     keys changed to a child of a root of the project, set an inherited P0 and take it away, each
-//     writing the mark;
-//   - an event whose `changed` names `priority_from` alone, under a P0 parent, moves no class and
-//     asks no write;
-//   - an event with no `resolved_priority`, as an older Dispatch sends it, is decided by its own
-//     priority, and writes the mark;
-//   - a restart over the same store after a listing changed a priority while the daemon was
-//     stopped: the issue's write comes by two minutes after the restart's first /readyz 200,
-//     whether it ran before that 200, as the early lane allows, or after it, and the controller's
-//     mark is written at the new, larger boot id by the same bound.
-//
-// Each change's row names no uid: its write is the fake's unpinned answer, and the row it pins is
-// the write that lands (fake.UnscriptedSandboxUID).
 func TestTheGatewayClassFollowsEachPriorityChangeBooted(t *testing.T) {
 	t.Parallel()
 	r := newMarkBoot(t)

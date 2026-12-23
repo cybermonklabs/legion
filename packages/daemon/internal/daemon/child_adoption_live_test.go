@@ -1,54 +1,5 @@
 //go:build e2e
 
-// The live proof's driver for INFRA-252: a labelled root still queued in admission, which a person
-// then makes a child of a live tree, joins that tree and runs there, rather than running as a tree
-// of its own. Its first phase waits for a slot of its own, as every issue the daemon starts does
-// (INFRA-980), and its own architect starts with that phase, as every child's does (INFRA-3915).
-// The live tree's root holds no slot while a Dispatch child of it is open and takes one again once
-// none is (dispatch://INFRA-3320 R9, R11, R12), so the child admission's sweep adopts runs on the
-// slot its joining frees, and each child a release adopts waits in the line for a slot of its own.
-// Admission's sweep adopts it once its recorded parent is in the live tree
-// (admit's adoptQueuedRoots); an architect's release_children adopts it from the Dispatch chain it
-// reads, from todo, from backlog, and from the state INFRA-214 reached, before it answers
-// (api's adoptReleasedChildren); a todo root under an unreleased child of a live tree waits in no
-// line (record.Waiting reads its Ancestry, the Dispatch chain above it), past a root of its own
-// parked on that chain too, a todo child of that root waits with it, is refused by name when
-// released alone, and moves with it into the tree its release adopts it into, and the root queues
-// as its own again once a person moves an ancestor out of the tree, recorded or not (such an event
-// reads again the chain of every held root it is on); a root that ran as a tree of its own is
-// never held, and keeps queueing as its own; and a child recorded in another tree is refused by
-// name.
-// scripts/e2e/child-adoption.sh builds this driver with `-tags e2e` and owns the nats-server and
-// the PostgreSQL it runs against, through the run lib/live-daemon-proof.sh makes around every
-// whole-daemon live proof.
-//
-// The daemon is the whole daemon: run, the function `legion start` calls, through this package's
-// whole-daemon harness (startDaemonLogging), so the proof exercises the real configuration load,
-// the real store and its migrations, the real HTTP API, the real claim supervision, the real
-// openWorkflow, the real JetStream consumers and the real outbox lanes. Facts enter only by the
-// transports production has: the Dispatch envelopes of the ENVOY_NOTIFICATIONS stream and the
-// daemon's own HTTP routes. A step reads GET /legion/v1/state for the admission line and each
-// issue's phase, generation, slot, architect and planner; POST /legion/v1/children/rerun answering
-// 409 CHILD_RUNNING, not 403 ISSUE_OUTSIDE_TREE, as the route-visible proof that a running issue is
-// the architect's tree's; what the daemon wrote to the Dispatch stand-in; and, for tree membership,
-// which no route shows, the daemon's own record of the issue in its PostgreSQL (record.Store), as
-// the daemon's own tests read and write it. Step 4 reads the outbox table for the rows
-// the old linger queued, which no route shows either.
-//
-// What the proof stands in for lies outside the change. The broker is a native nats-server the
-// script starts and names in LEGION_E2E_NATS_URL. Dispatch is liveDispatch, the board the
-// package's whole-daemon live proofs share (live_proof_test.go): it holds each issue's status,
-// parent and labels as Dispatch's board does, answers the issue reads the release (its walk up the
-// parent chain) and the event preparation (its walk up the Dispatch chain to the top) make, 404s
-// an issue it does not hold, and records every status and message the daemon writes. Envoy's
-// listener is the package's noticeListener. GitHub is childAdoptionGitHub, which knows each
-// repository's default branch and takes each issue branch the workflow creates. No agent runs:
-// every claim is launched by the package's fake runtime, which provisions each claim's workspace in
-// its own pod (fake.Runtime.InPod), so no host clone is made; the tree's architect is brought to
-// ready over the daemon's own worker stream and HTTP routes. The live tree, the slots a second and
-// a third tree hold, step 7's parked root, step 9's run of a root of its own, step 10's parked
-// member and step 11's other tree are seeded through the store, as every daemon test seeds its
-// fixture; every issue the change acts on is recorded by the daemon from its own envelopes.
 package daemon
 
 import (
@@ -95,9 +46,6 @@ type childAdoptionLive struct {
 	seq                 int64
 }
 
-// TestAQueuedRootUnderALiveTreeJoinsItLive drives the eleven steps of the proof against one booted
-// daemon.
-//
 //nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 func TestAQueuedRootUnderALiveTreeJoinsItLive(t *testing.T) {
 	fixtureenv.Live(t)

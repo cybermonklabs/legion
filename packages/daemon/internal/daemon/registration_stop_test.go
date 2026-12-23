@@ -126,22 +126,6 @@ func (r renewingRegistrar) ReleasePodSessions(ctx context.Context, names []strin
 	return brokerRegistrar{client: r.client}.ReleasePodSessions(ctx, names)
 }
 
-// TestAStopDoesNotWaitOutTheRPCTimeoutWhileTheShimIsAskedForItsToken drives the stop of a
-// registration (stopRegistration, from the decision that lets the process go) while the
-// registration's renewal is reading the pod's token over the real worker stream (stream.Conn's
-// AgentSecretsToken), with the stream's events handed to the machine by a pump that calls Handle
-// itself, so it waits on the lock the stopping decision holds. The shim sends a tool step, waits
-// until the pump has taken it and called Handle — parked on that lock — then sends a second step
-// behind it, and only then the token's answer.
-//
-// The stop waits for the write in flight, by design (TestANewIncarnationsFirstWriteFollowsThe
-// OldOnesLastWrite). What it must not do is wait out the RPC timeout because the answer it waits
-// for is stuck behind the lock it holds. It cannot: a connection's reader hands its events to an
-// unbounded queue (stream.eventQueue) and never waits on whoever consumes them, so it reads past
-// the step the parked pump has not taken and hands the token's answer to the write; the write is
-// sent, and the stop returns once the broker answers, a small fraction of the RPC timeout. A
-// reader that waited on its consumer would hold the answer until the write's own deadline, the
-// RPC timeout, ended the write unsent.
 func TestAStopDoesNotWaitOutTheRPCTimeoutWhileTheShimIsAskedForItsToken(t *testing.T) {
 	t.Parallel()
 	const (

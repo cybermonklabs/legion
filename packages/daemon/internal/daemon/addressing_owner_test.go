@@ -96,15 +96,6 @@ func aboveAddressing(t *testing.T, issue string) string {
 	return "; the architect above you is `" + architectTopic(t, issue) + "`; "
 }
 
-// The addressing each launch is told names the architect that owns the claim, as the store records
-// the architect claims of its tree at that launch (specs.ownerOf over the workflow's
-// owningArchitect). A child's planner launched while the child's own architect holds its role is
-// told that architect, and so is a worker on an issue under the child that has no architect of its
-// own; launched again once the child's architect has failed, the planner is told the architect
-// above it, the root's. An architect on a child owns that child itself, so it is told the architect
-// above it, in those words, by the same walk from its parent. Every claim on the tree's root, its
-// architect's own included, is told the root's architect, as before. Every other part of the
-// sentence is the one a claim was always told.
 func TestTheAddressingNamesTheIssuesOwnArchitect(t *testing.T) {
 	t.Parallel()
 	r := newAddressingRig(t)

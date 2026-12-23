@@ -82,8 +82,6 @@ func TestNoReaderConfirmationAllowsTheUnownedRelease(t *testing.T) {
 	wantUsed(t, rig.st, rig.issue.Key, confirmed.ID, store.PodReleaseIdleRelease)
 }
 
-// The close of a left pod no path can read keeps the pod until a person confirms; the next passes
-// stop its planner and suspend its Sandbox, and the confirmation reads used by the close.
 func TestNoReaderConfirmationAllowsLeftPodClose(t *testing.T) {
 	t.Parallel()
 	rig, out := leftPodCloseOverRead(t, readsNoReader)
@@ -102,10 +100,6 @@ func TestNoReaderConfirmationAllowsLeftPodClose(t *testing.T) {
 	wantUsed(t, rig.st, rig.issue.Key, confirmed.ID, store.PodReleaseLeftPodClose)
 }
 
-// The controller's round over a drift that does not break the pod keeps a pod no path can read
-// until a person confirms; the next round the controller asks for replaces it, the confirmation
-// reads used by the update round, and the architect's workspace-taken notice says the replacement
-// went on by that person's confirmation, naming the person and the reference, not a clean read.
 func TestNoReaderConfirmationAllowsNonbreakingReplacement(t *testing.T) {
 	t.Parallel()
 	rig, out := controllersRoundOverRead(t, readsNoReader)
@@ -129,10 +123,6 @@ func TestNoReaderConfirmationAllowsNonbreakingReplacement(t *testing.T) {
 	}
 }
 
-// A confirmation is consent to the pod as the person saw it, so what comes after it ends its
-// authority, and the next pass keeps the pod: a turn of a role of the issue, a start of a role's
-// process, another pod in the old pod's place, and a later read that finds work. In each the
-// confirmation stays on record unused.
 func TestPodReleaseConfirmationCannotAuthorizeLaterWorkOrAnotherPod(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -234,18 +224,6 @@ func wantPodSwapSpared(t *testing.T, rig *idleRig, baseline int) {
 	}
 }
 
-// Whatever let an act through — a clean read, made through the fallback reader of the pod and
-// naming it, or a person's confirmation over a read that found no reader — the act takes the pod
-// it read or nothing. Each row replaces the pod after the check and before the act's last word:
-//
-//   - the idle release, whose teardown is bound to the pod the release was marked over
-//     (record.IssueRelease.PodUID), cancels and takes nothing;
-//   - the close of a left pod, whose suspension is bound to the pod the check read
-//     (record.IssueSuspend.PodUID), takes nothing;
-//   - the round over a drift that does not break the pod: a replacement by issue asks the runtime
-//     for the round's pod alone (runtime.IssuePodReplacer), and a replacement through a process
-//     the process's own pod, so the runtime replaces nothing of the pod in its place, and the last
-//     word that would use the confirmation is never asked.
 func TestAWorkspaceReleaseProofCannotDeleteAPodThatArrivedAfterTheCheck(t *testing.T) {
 	t.Parallel()
 	t.Run("unowned_release_after_a_clean_fallback_read", func(t *testing.T) {

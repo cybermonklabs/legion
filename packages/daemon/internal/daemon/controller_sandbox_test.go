@@ -141,27 +141,6 @@ var (
 	}}
 )
 
-// A change of runtime.kubernetes.sandbox.type reaches the project controller's pod (`controller:
-// daemon`) at the controller's next launch, never at a boot, in both directions. The daemon boots
-// on the first setting, through its own boot (run) with the real Sandbox runtime over the
-// package's fake Kubernetes API (issueSandboxAPI) and a real single-role `legion launcher` in this
-// process for every pod that API reports Ready, its --microvm read from that pod's own container
-// command; its controller's pod comes up and its claim reaches idle. The daemon stops and boots
-// again on the second setting over the same database, worker stream and API address, and
-// re-adopts that pod: the same uid, built as before, its process still the one generation. Then
-// the controller's generation ends while its pod is live — its process dies — and the launch that
-// follows replaces the pod with one of the
-// second setting: a new uid, and its RuntimeClass, selector, tolerations, label, launcher flag and
-// recorded shape all that setting's.
-//
-// The microvm block is in both settings, so the move changes `type` alone, and every address a
-// pod is handed is the same across the boot (sandbox's handedAddresses): what the relaunch
-// replaces the pod for is the shape its template recorded (relaunch, shapeDrift) and nothing a
-// moved address would also explain.
-//
-// Each step logs the controller's pod as one `sandbox-pod` line, in the form of
-// TestTheControllerPodRunsInTheProjectsSandbox's with its uid and the sandbox its shape records,
-// and `at=` naming the step: first-boot, second-boot, relaunch.
 func TestTheDaemonsControllerMovesIntoTheProjectsSandboxAtItsNextLaunch(t *testing.T) {
 	t.Parallel()
 	gvisor := controllerSandboxSetting{name: "gvisor", sandbox: config.SandboxConfig{Type: config.SandboxGVisor, MicroVM: controllerSandboxBlock()}}

@@ -1,16 +1,3 @@
-// The whole daemon writes the record of each step of an issue onto the real Dispatch of this
-// package's tests (startScratchDispatchOn), and a reader reads the records of the issue back with
-// GET /api/v1/issues/{key}/steps, the read `dispatch steps` and the tab Steps make.
-//
-// Each test boots the whole daemon (startDaemonLogging) over the package's broker, the real store,
-// the real outbox and the real Dispatch client, and walks an issue, from planning to done or
-// through the part of the walk the records it reads need (planning alone, or a child of the walk's
-// issue from its review to its retro), through the transports production has: each role's agent
-// over the worker stream and the daemon's HTTP routes, its handoff record written to Dispatch under
-// its own session, a person's review and the merge as GitHub's envelopes on the stream, and the
-// architect's sign-off through its own route.
-// What is stood in for is outside the records: GitHub's REST API (stepRecordsGitHub), and the
-// panes, which the fake runtime launches and the test plays.
 package daemon
 
 import (
@@ -65,15 +52,6 @@ var stepRecordsTen = []stepWant{
 	{kind: "retro", step: 0, attempt: 1, role: "implementer", result: "passed"},
 }
 
-// The read of an issue's steps: one issue walks to done with one failed review, and the read of the
-// issue lists its ten steps, each with its role, type, agent, attempt, start, end and result, and
-// each record of kind step with the model that answered it. The run started after the retro beside
-// the merge, so the read lists the merge and the retro as the owner's sign-off starts them, in its
-// one transition (besideTheMerge), and the retro's record names its rating of the plan. The walk
-// reads no line past the sign-off: the implementer does its retro wherever the sign-off moved the
-// issue, so the read alone says how the two ran. The control deletes the failed review's record
-// from Dispatch's store, its node and its tuples, and the same assertion must then name the
-// missing record.
 func TestTheReadOfAnIssueListsEachStepThatRan(t *testing.T) {
 	t.Parallel()
 	r := newStepRecordsRig(t, 1)
@@ -133,22 +111,6 @@ func besideTheMerge(read stepRecordsRead, rating record.PlanRating) error {
 	return nil
 }
 
-// Dispatch does not answer while step records are due, and nothing of the walk waits for it but the
-// architect's sign-off and the merge's records. The handoff records of planning, implementing and
-// testing are Dispatch's own, which the daemon reads at each of those completions, so Dispatch
-// stops once the issue is in reviewing, with the record of every step from there on still to be
-// written; the review walks the issue to accepting. The architect's sign-off is the one act of the
-// walk that writes Dispatch before it records (the acceptance, which every other project's daemon
-// reads there), so while Dispatch is stopped it is refused with a coded 502 and records nothing,
-// and it is taken once Dispatch is back: it moves the issue to merging and starts the merger and
-// the retro beside it while Dispatch answers. Dispatch then stops again, and the retro completes.
-// During that second outage the retro's record and the merge's records wait in the outbox, and
-// once Dispatch is back on the same database the merge walks the issue to done and its seven
-// records reach it, each ended. The merger's start reads Dispatch's approval of the tree's spec
-// before it acts (the outbox's designGateStandsInDispatch), so where the outbox runs it during the
-// second outage it waits too; the walk does not hold that it does, since the sign-off queues it
-// before the outage. The control holds the second outage real: while Dispatch is stopped, the
-// outbox holds the issue's step records unfinished and the read finds no server.
 func TestOnlyTheSignOffAndTheMergeWaitForDispatch(t *testing.T) {
 	t.Parallel()
 	r := newStepRecordsRig(t, 1)
@@ -192,11 +154,6 @@ func TestOnlyTheSignOffAndTheMergeWaitForDispatch(t *testing.T) {
 	t.Logf("the seven records reached Dispatch %s after its start", time.Since(started).Round(time.Second))
 }
 
-// The daemon restarts in the middle of a step. It stops while the issue is in
-// testing, with the tester at work, and boots again on the same store and the same Dispatch; each
-// pane outlives the daemon, as a tmux pane does, and its shim connects to the new daemon with the
-// boot token it holds. The tester answers again and completes, the walk ends at done, and the read
-// holds exactly one record of testing for that run, ended, under the id its start wrote.
 func TestTheDaemonRestartsInTheMiddleOfAStep(t *testing.T) {
 	t.Parallel()
 	r := newStepRecordsRig(t, 1)
@@ -236,20 +193,6 @@ var stepRecordsSeven = []stepWant{
 	{kind: "retro", step: 0, attempt: 1, role: "implementer", result: "passed"},
 }
 
-// A rollback of this release and its roll forward, through the whole daemon and the store it
-// left. The walk stops with Dispatch down and the review sent back, so the implementer's second
-// run is open and the outbox holds the issue's step records and its other writes unsent, beside a
-// count of starts of each step that ran. With the daemon stopped, the operator's ways back run,
-// in reverse version order for this fresh, version-ordered fixture (rollBackAboveTheStepKey).
-// Each block is held to the complete run rows it receives. The step-commit block removes only
-// its four documented commit fields; the stored-run block folds the rows to the latest run of
-// each place. Their exact before/after assertions run at those blocks. The phase-key and
-// step-record rollbacks then keep every queued row and folded start. Plan roles' rollback waits
-// until the current-record reads finish, because they still need phases.reviewed_heads.
-// It runs before the owner-plan rollback, whose issue_plans table plan_roles references.
-// The older daemon's shape is then rebooted and the newer image re-applies the removed migrations.
-// The interrupted implementer keeps its original record and stopped moment, and each tester run
-// its own record.
 func TestARollbackAndItsRollForwardKeepEveryRecordOfTheWalk(t *testing.T) {
 	t.Parallel()
 	r := newStepRecordsRig(t, 1)
@@ -541,19 +484,6 @@ func (r *stepRecordsRig) migrationEnding(suffix string) migrations.Migration {
 
 const phaseStepKeyMigration = "_phase_step_key.up.sql"
 
-// The record of a member of a tree: a child's acceptance is the work of the child's own architect,
-// the owner of its acceptance (record.OwnerClaim), never of an architect above it, so the record of
-// its step 5 names that architect, with the session its claim holds and the model that answered it
-// last. The child stands in reviewing under the walk's root, on a pull request of its own; a
-// person's approval moves it to accepting. It walks the default steps the seed of its record wrote
-// (seedIssueAt), today's line, and its sign-off moves it into its retro.
-//   - The child's own architect holds its role: a launch an earlier daemon began, which the boot
-//     relaunches. It signs the child off through its own route while its last answer waits on its
-//     claim's feed (heldRequest), so the record's model is the one its stream read ahead of the
-//     request: the request waited for the child architect's stream, which the record names.
-//   - The child's own architect was never started, so it holds no role. The record still names it,
-//     with no session and no model, since it has no claim to read them from, and the tree's
-//     architect, which keeps its sign_off, signs the child off.
 func TestAChildsAcceptanceRecordNamesItsOwnArchitect(t *testing.T) {
 	t.Parallel()
 	acceptance := func(r *stepRecordsRig, child string, agent claim.Token, session, model string) {
@@ -616,11 +546,6 @@ func (r *stepRecordsRig) childInAccepting() string {
 	return child
 }
 
-// A step's record, by the daemon's own wiring: the planner's completion reaches the daemon on its
-// HTTP request while the answer its model gave last has been read by the stream and not yet
-// decided by the claim's machine (heldRequest). The completion route waits for that machine
-// (api.Options.AwaitStream, which serve gives the daemon's awaitStream), so the record of planning
-// ends naming the planner's session and that answer's model, not the model of the answer before.
 func TestACompletionNamesTheModelItsStreamReadAheadOfIt(t *testing.T) {
 	t.Parallel()
 	r := newStepRecordsRig(t, 1)
@@ -647,13 +572,6 @@ func TestACompletionNamesTheModelItsStreamReadAheadOfIt(t *testing.T) {
 	})
 }
 
-// The record of the architect's own step: a move back out of accepting ends the acceptance, the
-// step of the child's own architect, the owner of its acceptance (record.OwnerClaim), as its
-// sign-off does, so its record names the model whose answer the owner's stream read ahead of the
-// request, though the claim's machine has not decided that answer yet when the request arrives
-// (heldRequest). The child's own architect holds its role: a launch an earlier daemon began, which
-// the boot relaunches. It answers with one model and then with another, and the child's
-// acceptance ends failed, back at implementing, with its session and the second model.
 func TestAnArchitectsMoveBackOutOfAcceptingNamesTheModelThatAnsweredLast(t *testing.T) {
 	t.Parallel()
 	r := newStepRecordsRig(t, 1)
@@ -793,12 +711,6 @@ func (r *stepRecordsRig) seedChildOn(number int, title string) string {
 	return created.Key
 }
 
-// A model whose name holds U+0000 is a name no store can hold: PostgreSQL's text and jsonb, the
-// daemon's outbox payload and Dispatch's record among them, refuse that character. The planner's
-// model answers with a storable name and then with one holding U+0000, and the planner completes:
-// the completion moves the issue on, and the record of planning reaches Dispatch ended, with the
-// planner's session and no model, as for an agent that named none. The model that answered first
-// did not answer last, so the record does not name it.
 func TestAModelHoldingANulIsNotKept(t *testing.T) {
 	t.Parallel()
 	r := newStepRecordsRig(t, 1)
@@ -818,13 +730,6 @@ func TestAModelHoldingANulIsNotKept(t *testing.T) {
 	})
 }
 
-// Whose record is whose: each role's agent answers with a model of its own, and the
-// implementer, the tester and the reviewer with another on each later attempt, so a record that
-// took another claim's session or model, or an earlier attempt's model, names the wrong one. The
-// read names, for each of the walk's ten records, the claim token of its agent, that claim's
-// session and the model that answered it last; the merger the merge launches never registers, so
-// the merge names its token and no session and no model. A step that runs names no session yet:
-// its end names the session and the model together.
 func TestEachRecordNamesItsOwnAgentsSessionAndModel(t *testing.T) {
 	t.Parallel()
 	r := newStepRecordsRig(t, 1)

@@ -15,14 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// A prompt's recorded news is computed from the text it sends, by the function that renders it
-// (renderNews), whichever builder writes the task: a phase entry's start, a start queued for news
-// alone, the root architect's entry start, the send of a held task again, and the narrowing of a
-// root architect's held task whose decision left the tree. For each, the news the task carries is
-// exactly the news its text names: every item it carries is told in the text by its pair, an
-// opening it carries says the gate opened, and nothing else is told. The fixed point says the same
-// thing whole: rendering the news a builder recorded, as a send would, gives back that very text
-// and that very news, so no builder kept a news field beside a text it did not render with it.
 func TestEveryBuilderRecordsExactlyTheNewsItsTextNames(t *testing.T) {
 	t.Parallel()
 	r := newNewsReconcileRig(t)

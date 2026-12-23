@@ -27,46 +27,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// TestEveryWalkOfAnIssuesClaimsReachesASecondClaimOfARole checks that a walk over an issue's claims
-// reaches a second claim of one role, not the role's own token alone: two claims of one issue can
-// hold one role (each the claim of the runs it works, record.Run.Claim), a numbered agent
-// `…-<role>-2` of it beside the role's own claim. Each row seeds two claims of a role — its own
-// token and a numbered agent's — drives the walk, and asserts the walk acts on the second claim: it
-// stops it, names it in the row it builds, or, for the workspace removal and the other guards of
-// what a removal deletes, waits while it may still run.
-//
-// The walks are split by the package that owns each, and each package's walks are the rows of a
-// table of this name in that package's every_claim_walk_test.go:
-//
-//   - this package (daemon): stopElsewhere, removeWorkspace's guard, the left pod close's stops
-//     (leftPodStopRows, daemon/idle.go), the pause's stop (pause.StopRow), the production check's
-//     look retirement (retireLook, driven through the exported RetireOpenLook), the wait of the
-//     removal of a removed task's working copy for each claim of the issue that holds a delivery on
-//     the task's branch (removeTaskCopy, daemon/outbox_task_copy_remove.go), and a pause's catch-up
-//     of each live claim its transaction did not name (projectPause.Paused, daemon/pause.go).
-//   - internal/workflow: Engine.suspend, the admission pass's retire_task and the re-admission its
-//     hold keeps (StopForChildren, queuedReadmission), step_stop (stopTask), the production check's
-//     look start, look retirement and close (lookStart, retireLook, closeCheck), the retro's end
-//     after the issue's close (stopIssueAfterRetro), the old tree's suspend of a left issue
-//     (StopLeftTree), a leaving issue's close (leave), a lingering tree's member suspend
-//     (beginLinger) and the tree's close at its linger's expiry (closeTreeRows), the boot's resume
-//     by rule, the review cap's prompts (capAgents), and the target of a role's step worker that no
-//     stored claim is yet (claimTargets' second loop, through Engine.suspend).
-//   - internal/store: the slot holders' read (HolderClaims), a project pause's stops (Pause,
-//     AskPauseStops and AskLivePauseStops, over liveClaimsOf and askPauseStopsTx), a close's wait for
-//     each stored claim of its issue that may still run (IssueSuspension, over issueStopFences), and
-//     the reserved cleanup's wait for each claim of the tree (CleanupReservedTree, over
-//     pendingTreeClaims).
-//   - internal/admit: admission's promotion of a re-admitted tree's mid-phase member
-//     (startMidPhaseMembers, over workflow.OpenStepWorkers and record.Store.IssueClaims), and the
-//     entry repair's send of an entry's work to each open step's worker behind it
-//     (resumeSlottedWorkers, over phaseWorkersOf, readSlotHolders and owedOf).
-//
-// Each row's control narrows that walk's read of the claim to the role's own token (claim.NewToken
-// of the role, in place of the row's ClaimOf). A walk whose read resolves no role to a
-// claim — an SQL read or a guard over every claim of an issue or a tree (issueStopFences,
-// pendingTreeClaims, removeTaskCopy) or a set keyed by token (projectPause.Paused)
-// — is narrowed by reading only the role's own token there. Each control fails its own row alone.
 func TestEveryWalkOfAnIssuesClaimsReachesASecondClaimOfARole(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

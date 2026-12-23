@@ -155,8 +155,6 @@ func TestRegistrationBeforeHelloStillQueuesItsLaunch(t *testing.T) {
 	}
 }
 
-// The daemon keys every worker row by its own project and runs a claim of another project's issue
-// that the operator spawned, so that claim's launch and end are queued as its own issue's are.
 func TestAClaimOfAnotherProjectsIssueQueuesItsLaunchAndEnd(t *testing.T) {
 	t.Parallel()
 	for _, issue := range []string{"LEGION-901", "INFRA-901"} {
@@ -190,8 +188,6 @@ func TestAClaimOfAnotherProjectsIssueQueuesItsLaunchAndEnd(t *testing.T) {
 	}
 }
 
-// A resumed process that dies before it registers ran no session the lane saw it launch, so the
-// lane carries one end for the process that registered and then the launch of the resume that did.
 func TestAResumeThatDiesBeforeItRegistersQueuesNoSecondEnd(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

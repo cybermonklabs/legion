@@ -308,7 +308,6 @@ func TestAnUnmarkedNonbindingWriteStoppedBeforePersistenceFallsBackSafelyOnResta
 	c.PodSessionRegistered = ""
 	r.restore(c)
 
-	// Prevent the async Taken event from persisting before restart, modelling a stop before save.
 	r.h.store.fail("PutClaim", errors.New("store closed before event persistence"))
 	if err := r.hello(key); err != nil {
 		t.Fatalf("hello with empty queue: %v", err)
@@ -387,7 +386,6 @@ func TestATakenEventOfAnOlderIncarnationRecordsNothing(t *testing.T) {
 	}
 	testwait.Returns(t, "the machine's decisions in flight to end", r.h.m.Wait)
 
-	// A stale Taken event arriving once the claim already holds the new incarnation is also ignored.
 	r.h.must(PodSessionTaken{Claim: r.h.token, Incarnation: runtime.SandboxIncarnation(pod, 1)})
 	if got := r.h.claim().PodSessionRegistered; got != "" {
 		t.Fatalf("in-memory PodSessionRegistered after stale Taken = %q, want empty", got)
@@ -554,12 +552,9 @@ func TestARoleStoppedWhileItsWriteIsInFlightIsCountedCancelled(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newSeamRig(t, "pod-uid-stop-inflight-"+strings.ReplaceAll(tc.name, " ", "-"))
-			// The rig cleanup reads this context outside the bubble.
 			_ = r.h.ctx.Done()
 			synctest.Test(t, func(t *testing.T) {
 				defer r.h.shutdown()
-				// A direct transport keeps the real client and broker handler while allowing
-				// synctest to see the stop wait without a socket or a wall-clock delay.
 				r.client.HTTP = &http.Client{Transport: seamTransport(func(req *http.Request) (*http.Response, error) {
 					rec := httptest.NewRecorder()
 					r.broker.ServeHTTP(rec, req)
@@ -595,8 +590,6 @@ func TestARoleStoppedWhileItsWriteIsInFlightIsCountedCancelled(t *testing.T) {
 					stopped <- r.h.handle(RequestEnd{Claim: r.h.token})
 				}()
 				<-entered
-				// For the in-flight cases, the idle bubble proves the keeper has recorded
-				// the stop and is waiting for the write. The other case holds stop outside it.
 				synctest.Wait()
 				select {
 				case err := <-stopped:

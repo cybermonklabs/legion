@@ -274,10 +274,6 @@ func overNumberedConflictRole(t *testing.T, keep bool) string {
 	return role
 }
 
-// A conflict notice's recipient is judged by its claim's role (recipientRole), whether the daemon
-// holds the claim's machine or evicted it and reads the stored claim. A numbered agent's slot
-// (reviewer-2) names no role, so a reader that fell back to the slot's name once the machine left
-// memory would name the role reviewer-2.
 func TestANumberedAgentsConflictNoticeNamesItsRoleHeldOrEvicted(t *testing.T) {
 	t.Parallel()
 	held := overNumberedConflictRole(t, true)

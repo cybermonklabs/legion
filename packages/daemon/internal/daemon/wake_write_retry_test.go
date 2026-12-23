@@ -15,17 +15,6 @@ import (
 
 const testWriteRetry = 20 * time.Millisecond
 
-// A held catch-up's place is let out by the pacer, and the write that makes its row due at the
-// let-out (catchUpPacing.release) is refused by the database. The place is spent, and nothing else
-// gives the row a due moment before the next boot, so the let-out is made again until it lands
-// (catchUpPacing.again). While the database refuses it the row stays held and its place is kept;
-// once the database takes it, the row is due at the let-out's own moment with the turns its place
-// waited recorded for its wake's line (record.ReleaseHeldCatchUp), its lane is woken once, and
-// its place is forgotten.
-//
-// The negative control is the let-out with no retry (letOut's again replaced by its one try, whose
-// failure is logged and nothing more): the row stays held at record.CatchUpHeldAt with its place
-// kept, and the test fails waiting for the row to come due.
 func TestARefusedLetOutOfAHeldCatchUpIsRetriedUntilTheRowIsDue(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

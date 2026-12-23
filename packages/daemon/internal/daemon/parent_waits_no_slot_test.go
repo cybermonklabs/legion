@@ -14,10 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// The daemon's side of a parent waiting on its open Dispatch children (dispatch://INFRA-3320 R11,
-// R12, R13, and its check dispatch://INFRA-3320/artifact/verification-md#b-k13): the controller
-// tick's re-read, which is the only read that reaches a child filed and not released, the restart
-// between the move and the return, and the release of the waiting parent's pod.
 func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 	t.Parallel()
 	parent := startedParent

@@ -53,10 +53,6 @@ func ownerFamilies() []ownerFamily {
 	}
 }
 
-// An owner whose commit's reply is lost keeps its success work: the store says the transaction
-// committed, so the work runs once, and a retry that finds the change made runs it no second
-// time. A commit that never landed runs none of it, and the retry that makes the change runs it
-// once.
 func TestAnOwnerWhoseCommitReplyIsLostKeepsItsSuccessWork(t *testing.T) {
 	t.Parallel()
 	for _, family := range ownerFamilies() {
@@ -467,8 +463,6 @@ type podHoldRow struct {
 	at      time.Time
 }
 
-// A cancel's hook that runs late, after a newer pass recorded a hold of another reason, leaves
-// that newer streak as it is: the cancel's hold committed with the cancel, and the hook only logs.
 func TestALateCancelHookLeavesANewerHoldStreak(t *testing.T) {
 	t.Parallel()
 	rig := newCancelRig(t)
@@ -540,9 +534,6 @@ func seedStoppedIssue(t *testing.T, rig *idleRig, key string) {
 	}
 }
 
-// An unowned pass counts only the releases its own transactions answered: a release whose
-// outcome was unknown is not counted, even when the watcher runs its hook while the pass is still
-// running. The pass is held open before its second issue while the store answers the first.
 func TestAnUnownedPassCountsOnlyTheReleasesItsTransactionsAnswered(t *testing.T) {
 	t.Parallel()
 	rig := newIdleRig(t)

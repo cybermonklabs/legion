@@ -133,10 +133,6 @@ func (r *podUpdateRig) turn(role claim.Role, during func()) {
 	r.handle(role, supervise.StreamTurnEnd{Claim: r.tokens[role]})
 }
 
-// An update round over a pod whose workspace holds one commit that origin does not hold, in a
-// round that does not break the pod (the controller's), replaces nothing. Each case is one of the
-// round's replacements, and each control is the same round over a workspace that holds nothing
-// origin lacks, which replaces the pod at its sweep.
 func TestAnUpdateRoundKeepsAPodWhoseDiskHoldsUnpushedWork(t *testing.T) {
 	t.Parallel()
 
@@ -385,11 +381,6 @@ func TestAnUpdateRoundKeepsAPodWhoseDiskHoldsUnpushedWork(t *testing.T) {
 	})
 }
 
-// A round over a drift that breaks the pod keeps roundKeeps's rule: a read that finds no path of
-// the pod that can read it is replaced over as any read that could not be made is, with no person's
-// confirmation, and the architect is told what the replacement took. No decline is recorded, no
-// record of a pod no path can read is written and no notice of one is queued: no role could keep
-// working in that pod.
 func TestBreakingDriftStillReplacesAnOrdinaryNoReaderPod(t *testing.T) {
 	t.Parallel()
 	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), readyWorker(claim.RoleTester))

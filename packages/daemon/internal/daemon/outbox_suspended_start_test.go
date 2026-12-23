@@ -13,14 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// The one row a start is written as (workflow.StartOrOwe), run with the cap full on a claim that
-// is neither running nor failed and still holds its phase's task: nothing happens until the
-// issue's slot comes, and then that row does the whole start.
-//
-// A member's start is delivered while its Sandbox launches, and the task is still unconfirmed
-// when the tree stops: a person parks it, or the linger closes the tree. The person reopens the
-// root — inside the linger, or after the close — and re-admission starts the member again (admit's
-// startMidPhaseMembers).
 func TestTheStartRowBringsBackAClaimThatHoldsItsTaskWhenTheSlotComes(t *testing.T) {
 	t.Parallel()
 	const kept, owedTask = "Continue. Reason: the start the stop interrupted.", "Continue. Reason: the tree came back."

@@ -85,21 +85,6 @@ func queuedLinkReads(t *testing.T, pool *store.Pool) []int {
 	return numbers
 }
 
-// A review kept for one of the pull requests the boot reads must not hold the boot back. CAPTURE-1
-// links #86, its own pull request, with a person's review kept for it, and #87, on a branch of no
-// task. The boot reads both. In the run kept-every-attempt a new review of #86 is kept after each
-// of the boot's reads of its kept reviews (a hold with no read error); in the run every-read-held
-// the reads of #86's review and of a review kept for #87 fail, so every one of the boot's reads is
-// left out and the boot applies with none. Each time, the boot fact commits
-// (workflowRuntime.applyBoot) with its reads without the ones held back and its issues' links as it
-// read them; the pull requests held back have no row, their reviews stay kept, and their link reads
-// are queued. Each read, once its review can be read, records its pull request and applies its
-// reviews. The run read-fails of the startDaemon test TestABootLeavesOutAPullRequestWhoseKeptReviewCannotBeRead
-// covers one read held back.
-//
-// Controls: leave a read out only for a hold whose read failed (held.readFailed in applyBoot), and
-// kept-every-attempt fails; do not apply a boot left with no reads, and every-read-held fails.
-//
 //nolint:paralleltest // hooks of #86 would reach every other test's #86.
 func TestRuntimeABootLeavesOutAPullRequestAKeptReviewHoldsBack(t *testing.T) {
 	for _, tc := range []struct {
@@ -268,14 +253,6 @@ func (b *boundRig) deletedLine() string {
 	return line
 }
 
-// A review whose author's permission read fails at every recording holds #86's recording back
-// until the kept facts' bound deletes it (spec v21 R6: "If the failure lasts until the kept facts'
-// bound, the bound deletes the review"), on a stream whose MaxAge is 72 hours: the link read that
-// would record #86 commits nothing at 1, 24 and 71 hours and the review stays kept; the pass at the
-// bound deletes it and counts it; the read that then records #86 applies no review.
-//
-// Control: let the deletion pass keep reviews (record.DeleteExpiredKeptFacts with kind <> 'review'),
-// and the pass at the bound deletes nothing.
 func TestRuntimeAKeptReviewWhoseReadFailsUntilTheBoundIsDeletedAndCounted(t *testing.T) {
 	t.Parallel()
 	var fails atomic.Bool
@@ -316,16 +293,6 @@ func TestRuntimeAKeptReviewWhoseReadFailsUntilTheBoundIsDeletedAndCounted(t *tes
 	}
 }
 
-// A person's review of #86 is kept, and the link read that records #86 is held right after it took
-// #86's identity key; the daemon's own read then follows a newer head (followHead) and applies its
-// synchronize, which has no stream position and so is neither kept nor judged older. It still
-// waits on #86's identity behind the recorder, which applies the kept review first, so the review
-// is not overtaken. The project barrier and the pool's fact gate are taken away
-// (testpg.TransactUnserialized), so only the identity key can put the two in series.
-//
-// Control: let a fact with no stream position take no pull-request key (applyFactAttempt), and the
-// synchronize applies before the recording: ["synchronize to 3a7c1e5" "link read" "review"].
-//
 //nolint:paralleltest // intake.UseTestHooks sets the process's hooks.
 func TestRuntimeAFollowHeadSynchronizeWaitsBehindAKeptReview(t *testing.T) {
 	var lockTrace replayIdentityTrace

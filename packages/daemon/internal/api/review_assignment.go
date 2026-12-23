@@ -21,9 +21,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// ReviewAssignRequest is an architect's assignment of a pull request to the reviewer of an issue
-// of its tree (assign_review): the reviewer of Issue reviews pull request PullRequest of Repo, the
-// issue's own repository, at Head, the full commit ID.
 type ReviewAssignRequest struct {
 	GrantID     string `json:"grantId"`
 	Issue       string `json:"issue"`
@@ -32,8 +29,6 @@ type ReviewAssignRequest struct {
 	Head        string `json:"head"`
 }
 
-// ReviewAssignCaller is the caller kind of reviewAssign's GitHub calls, which the daemon's rate
-// reading and its github_rate messages count its calls on each installation by.
 const ReviewAssignCaller = "review_assign"
 
 func (s *server) reviewAssign(w http.ResponseWriter, r *http.Request) {

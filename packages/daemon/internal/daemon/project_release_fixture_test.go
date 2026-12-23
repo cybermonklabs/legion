@@ -47,9 +47,6 @@ type releaseRecord struct {
 	forgot       []string
 }
 
-// PauseRefusesProjectRelease answers that no pause holds the project: the release's refusal is
-// the store's own, which TestAProjectReleaseIsRefusedWhileAPauseHoldsTheProject runs over a real
-// one.
 func (*releaseRecord) PauseRefusesProjectRelease(context.Context, string) error { return nil }
 
 func (s *releaseRecord) StartProjectRelease(_ context.Context, dispatchProject string, now func() time.Time, bound time.Duration) (store.ProjectRelease, []store.TakenOverIdleRelease, []store.ProjectReleaseClaim, error) {
@@ -143,9 +140,6 @@ func (s *releaseRecord) IssueClaims(_ context.Context, project, issue string) ([
 	return claims, nil
 }
 
-// ClaimActivity is the activity report the machines store for token's claim at launch generation,
-// as the store reads it (store.Store.ClaimActivity): none for another launch, nor for a launch
-// that has reported nothing. Once it read the claim, it calls activityRead where that is set.
 func (s *releaseRecord) ClaimActivity(ctx context.Context, token claim.Token, generation uint64) (supervise.ActivityReport, bool, error) {
 	c, ok, _ := s.ReadClaim(ctx, token)
 	if s.activityRead != nil {
@@ -171,15 +165,10 @@ func (s *releaseRecord) PullRequestMerged(context.Context, string) (bool, error)
 	return s.merged, s.mergedErr
 }
 
-// MergedHeads names the heads of the issues' merged pull requests that a test set (mergedHeads),
-// none by default, or the error a test set for the read (mergedHeadsErr).
 func (s *releaseRecord) MergedHeads(context.Context, string, string) ([]string, error) {
 	return s.mergedHeads, s.mergedHeadsErr
 }
 
-// EndPodHoldStreaks ends nothing: no hold of this store's pods stands. The end of a deleted pod's
-// streaks is the store's own, which TestAProjectReleaseEndsTheHoldOfThePodItDeletes runs over a
-// real one.
 func (*releaseRecord) EndPodHoldStreaks(context.Context, string, string) error { return nil }
 
 func (s *releaseRecord) PodReplacements(context.Context, string) ([]store.PodReplacement, error) {

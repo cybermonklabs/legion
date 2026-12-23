@@ -98,14 +98,6 @@ func (s *countedSandboxReads) IssueSandbox(issue string) (string, bool) {
 	return s.issuePods.IssueSandbox(issue)
 }
 
-// An issue whose every claim is failed or queued holds a Kubernetes pod no role can
-// take a turn in, and the pod's reservation with it (2 CPU and 8 GiB at the defaults), and the
-// second release rule takes it (workflow.UnownedPodRelease). That release is one act and one row,
-// the teardown: it suspends no role, checks no workspace and changes no claim, because there is no
-// live claim to stop, no shim left to read the workspace through and no role coming back to it.
-//
-// The three pods below are the three answers the rule gives a pod with no live claim in it: the one
-// it takes, the one that is already gone, and the one a process still runs in.
 func TestAnIssueWithNoLiveClaimHasItsSandboxReleased(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -203,13 +195,6 @@ func TestAnIssueWithNoLiveClaimHasItsSandboxReleased(t *testing.T) {
 	})
 }
 
-// The quiet period is the last conjunct of the rule, and it reads the newest write of any claim
-// of the pod (pods.IdleView.QuietSince): a pod that recorded something inside the period is one
-// this rule is not yet entitled to, and the pass neither releases it nor records a hold of it,
-// since nothing was kept — it is simply not this rule's pod yet.
-//
-// The rows run on one rig, and in this order because the last writes the release's mark: a mark
-// standing is a state no later row could read around.
 func TestTheQuietPeriodBeforeAnIssueWithNoLiveClaimIsReleased(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -251,18 +236,6 @@ func TestTheQuietPeriodBeforeAnIssueWithNoLiveClaimIsReleased(t *testing.T) {
 	})
 }
 
-// The candidate answer is what bounds the work of the pass: it opens one store.ReleaseIdleIssue
-// transaction for each issue it names, and that transaction begins by taking the daemon's global
-// fact serializer — the lock the intake takes for every fact — so a tick of candidates is a tick
-// of facts not applied. The claim states alone would name every issue of the deployment whose
-// roles ever stopped, which is nearly every issue it has ever closed; the answer names only an
-// issue whose own row and whose tree root's row both still stand in the workflow.
-//
-// The pass's own economy rests on the same reading twice over. It asks the runtime for the
-// issue's Sandbox before the transaction, exactly as the idle pass reads the pod's image before
-// its own, and a Sandbox the runtime no longer holds ends the pass there: this rule changes no
-// claim, so an issue it has decided stands in the answer for ever, and deciding a gone pod inside
-// a transaction would cost one of them a minute for ever.
 func TestThePassDecidesOnlyTheIssuesTheRuleCouldRelease(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -317,16 +290,6 @@ func (s *releasedBetweenReads) IssueSandbox(issue string) (string, bool) {
 	return name, present
 }
 
-// A pass reads the issue's Sandbox before its transaction, and a release of the same pod that was
-// still running on the lane at that read can finish before the transaction reads the view. Its
-// teardown deletes the Sandbox and clears the release's mark, so the view no longer reads the pod
-// as releasing (pods.IdleView.Releasing), and this release changes no claim, so nothing else in
-// the view says the pod is gone. The pass asks the runtime again under the transaction's lock,
-// before it marks anything, and holds the pod as unowned_sandbox_gone.
-//
-// The test marks the release, then runs a second pass whose first read answers present and,
-// before that answer reaches the pass, runs the lane to the end of the release, after which the
-// runtime answers the Sandbox it deleted absent.
 func TestAPodReleasedBetweenThePassReadsIsNotReleasedAgain(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -363,22 +326,6 @@ func TestAPodReleasedBetweenThePassReadsIsNotReleasedAgain(t *testing.T) {
 	}
 }
 
-// The release of a pod no claim owns keeps the Sandbox of a kept volume, Suspended, for the issue's
-// next pod (sandbox.Runtime.ReleaseIssue), and it changes no claim, so the issue stands in the
-// candidate answer of every later pass. Once that release has deleted the Sandbox's Secrets, it
-// records the delete on the Sandbox (legion.dev/secrets-released). Such a Sandbox runs no pod and
-// owns no Secret, so there is nothing of it to release: the runtime answers it absent
-// (sandbox.Runtime.IssueSandbox), and the pass holds the issue as unowned_sandbox_gone and writes
-// no release row for it, where a release row a minute would suspend a Sandbox already Suspended
-// for ever. The answer is the real runtime's, read over the test's API. A kept volume's Sandbox
-// that is Running, and a Suspended Sandbox with an ephemeral volume, are each answered present and
-// released, as every Sandbox was before.
-//
-// A kept volume's Sandbox that is Suspended and carries no such record is released once: a launch
-// that failed after it wrote the Secrets leaves it so, still owning them (suspendFailedLaunch),
-// and so does a release that stopped after its deletes and before its record. That release
-// deletes the Secrets, each one already gone counted as deleted, keeps the Sandbox with its uid,
-// and records the delete, and the next pass holds the issue and writes no row.
 func TestAnUnownedReleaseLeavesAKeptSuspendedSandboxAlone(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -499,15 +446,6 @@ func ownedSecret(name, sandbox, uid string) map[string]any {
 
 const secretsReleased = "legion.dev/secrets-released"
 
-// A Sandbox that a release kept carries the release's record that its Secrets are deleted, so the
-// release of a pod no claim owns leaves it alone. A launch into it removes the record before it
-// writes the first Secret. A launch that then fails after it wrote its Secrets
-// (suspendFailedLaunch) leaves the Sandbox Suspended, owning them, with no record. The next pass
-// releases it once: one release row, whose teardown deletes the Secrets and only then writes the
-// record, and the pass after it writes no row. A release whose record patch is refused after its
-// deletes stops there, and its row's next attempt releases the Sandbox again: it finds no Secret
-// left, counts each delete as done, writes the record and keeps the uid. Both cases run the real
-// Sandbox runtime over the test's API.
 func TestAReleasedKeptSandboxWhoseLaunchFailedIsReleasedOnce(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

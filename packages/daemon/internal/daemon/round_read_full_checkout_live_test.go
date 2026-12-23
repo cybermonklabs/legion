@@ -1,53 +1,5 @@
 //go:build e2e
 
-// The full-checkout round-read live proof, run by scripts/e2e/round-read-full-checkout-kind.sh on a
-// throwaway kind cluster: the whole daemon with its listener, NATS, PostgreSQL and a scratch
-// Dispatch (startFirstMessageRig), on its Agent Sandbox runtime, with one issue in a pod under
-// gVisor on the worker image of the checkout's own commit. The issue's repository is the run's own
-// https git origin (upgradeOrigin), whose default branch holds one commit of 451,940 files in 1,393
-// folders, 578,480,128 bytes, so the issue's workspace is a checkout of that size.
-//
-// What it holds: a pod update round's read of the workspace (the daemon's readPodWorkspace, made
-// through the implementer's shim) has a budget of its own, the greater of 30 minutes and
-// slow_command_timeout_seconds, not that setting alone. The run sets the setting below what this
-// checkout's snapshot takes (the probe), so where the round's read has the setting alone, the read
-// times out in its snapshot, the round keeps the pod, and the run fails at its last step; where it
-// has the budget of its own, the read finds no work and the round replaces the pod.
-//
-// Where a commit's task send adopts the working copy before the implementer's phase task, the
-// setting also bounds that adoption, which snapshots the same checkout, and a failed adoption is
-// charged to the claim. So the daemon first boots with the setting at an hour
-// (fullCheckoutLargeBudget), any adoption passes, and the run's model stand-in holds the
-// implementer's first turn open from its start to the end of the
-// run (fullCheckoutModel). The run then measures the snapshot as the shim runs it, stops the daemon
-// and boots it again with the small setting on the same held API and worker-stream sockets, so the
-// pod and the turn stay. The held turn keeps the pod busy, so no second task is sent and no idle
-// release could read the pod; the release is switched off as well (idle_minutes: 0), since its
-// read keeps the setting at every commit and a failed one holds the round back an hour.
-//
-// The plan the issue holds from the seed on names Legion's own roles alone; version 2, given once
-// the small setting is in force, names implementer-2, a slot the pod was built without, as the
-// automatic-upgrade proof's part 2 does (automatic_upgrade_live_test.go). That drift is of a kind a
-// start waits on, so the daemon opens the round over the pod by itself, and at the round's bound
-// reads the workspace through the implementer's shim while the held turn runs. Task a carries a
-// tester step after its implementer, and b's implementer-2 a reviewer after it, because a release
-// that holds every implementation task to a step that attests its work refuses a version with none;
-// the tester and the reviewer are slots the pod was built with, so implementer-2 is still the one
-// slot the round opens over.
-//
-// The pod's watchman cannot serve: the pod block mounts a read-only empty directory over the
-// image's /var/run/legion/watchman, so the launcher's watchman cannot make its listener there, every
-// role is told a socket that nothing serves, and jj walks the tree at each snapshot, as an issue pod
-// did before the launcher ran a watchman. A watchman that serves answers a snapshot of this tree in
-// about a tenth of a second, which the probe's void rules catch.
-//
-// Every step prints `== <name>`, what it read, and `ok <name>` or `FAIL <name>: <why>`; the first
-// failure ends the run. A probe whose snapshot is under 3 s, or, after the restart, under twice the
-// small setting, ends the run VOID, and so does a replacement whose line comes within the small
-// setting of the round's bound: it prints `VOID <step>: <why>` and writes the reason to `void` in
-// the evidence, which the script turns into its exit 2. The probes wait for the implementer's
-// CodeGraph warm-up to end first, so they and the round's read run on an equally quiet pod.
-// report.json in the evidence holds every value the run measured.
 package daemon
 
 import (
@@ -145,9 +97,7 @@ const fullCheckoutProbe = `start=$(date +%s%N) && out=$(jj log -R "$PWD" -r @ --
 
 const fullCheckoutSnapshotTemplate = `commit_id ++ " " ++ empty`
 
-// TestThePodUpdateRoundReadsAFullCheckoutLive is the proof (the file's header).
 func TestThePodUpdateRoundReadsAFullCheckoutLive(t *testing.T) {
-	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does
 	f := newFullCheckoutRun(t)
 	defer f.writeReport()
 	f.step("origin", f.serveOrigin)

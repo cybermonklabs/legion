@@ -2289,21 +2289,6 @@ func (w *workflowRuntime) prepareRead(ctx context.Context, issue intake.Dispatch
 	return issue, nil
 }
 
-// ResolveRepository answers the workflow (workflow.Repositories) from memory: the repository
-// resolved names as GitHub names it, at the default branch its entry holds, or why Legion does
-// not record an issue on it. It answers from the entries alone (lookup), with the read kept for
-// the repository, which is the one GitHub answer made for it however many issues name it and
-// which the preparation of the issue's event made, or read again once it was older than its TTL,
-// just before the apply (prepareUnrecorded), so a branch renamed on GitHub is taken. A repository
-// no entry records issues on is one GitHub has not answered for: the issue is left as unread
-// (workflow.Resolution.Unread), and recovered once a read answers (recoverRepositories); a
-// refusal GitHub answered is carried on the event itself (intake.DispatchIssue.RepositoryRefusal).
-//
-// A repository GitHub renamed, which the issue resolves to under the name GitHub renamed it away
-// from, is answered here under that old name: the entries hold the read under it as well as under
-// GitHub's own name (repositories.recordRepository), and the answer carries GitHub's name and
-// default branch, which is what the record keeps. So is a configured pair's `from` whose `to`
-// both role Apps answered installed on (prepareRead).
 func (w *workflowRuntime) ResolveRepository(resolved string) (workflow.Resolution, error) {
 	read, recorded := w.repositories.lookup(resolved)
 	if !recorded {

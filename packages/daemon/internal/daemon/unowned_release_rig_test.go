@@ -27,24 +27,6 @@ const (
 	idleRigFreshSessionLeft = "supervise: a fresh session of the agent: its session is left behind and a new agent launched"
 )
 
-// A start made after the release of a pod no claim owns makes that pod again, with everything
-// the release took: the Sandbox, the pod and its disk. This is INFRA-1341's second release rule
-// over the whole daemon — the Sandbox runtime on a fake
-// Kubernetes API that starts a real `legion launcher` per pod, scripted role processes and a
-// real Envoy listener (idle_rig_test.go says where each part comes from).
-//
-// Each subtest takes one issue of the rig and runs the same three acts on it: an operator stops
-// its one role, which leaves a pod and its reservation (2 CPU and 8 GiB at
-// the defaults) with nobody in it; the daemon's own pass releases that pod, changing no claim; and
-// one of the starts that build such a pod again is made. The three subtests are the three of them
-// the daemon has: the operator's retry, which resumes the claim's recorded session; the same retry
-// with `--fresh-session`, which leaves that session behind; and the start the daemon queues for a
-// phase worker itself.
-//
-// Each pass
-// asserted on is read twice over: the unowned pod goes, and the rig's other pods — made quiet,
-// each holding a live claim ready or idle — stand
-// with their claims untouched.
 func TestAStartAfterTheReleaseOfAnIssueWithNoLiveClaimMakesThePodAgain(t *testing.T) {
 	t.Parallel()
 	rig := newIdleWakeRig(t, nil, idleRigOperatorRetry, idleRigFreshSession, idleRigQueuedStart)

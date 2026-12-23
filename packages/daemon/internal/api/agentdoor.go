@@ -12,7 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// ClaimRequest names an agent by issue and role, optionally selecting its claim or plan task.
 type ClaimRequest struct {
 	GrantID  string `json:"grantId"`
 	Issue    string `json:"issue"`

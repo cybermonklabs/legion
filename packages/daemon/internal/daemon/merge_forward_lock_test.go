@@ -128,13 +128,6 @@ func createDuringEnd(t *testing.T, runner *outbox, pool *store.Pool, row int64, 
 	}
 }
 
-// The implementer's woken launch has registered its session, and the ask's row reaches it. While
-// the row's end holds the fact lock, the workflow's start of the tester comes: supervisor.Create
-// takes the supervisor's lock and waits in Store.AdmitClaim for the fact lock. The end reads the
-// implementer's claim under the fact lock without the supervisor's lock, so it commits within
-// rowEndBound with no SQLSTATE 25P03, the Create then admits the tester's claim, and the
-// implementer is told the ask once (createDuringEnd). An end that read the claim through the
-// supervisor's lock would leave the row queued to tell the implementer the ask a second time.
 func TestAnAsksEndDoesNotWaitOnACreateWaitingForItsFactLock(t *testing.T) {
 	t.Parallel()
 	runner, pool, publisher, machine := resumedWithTheAsk(t)

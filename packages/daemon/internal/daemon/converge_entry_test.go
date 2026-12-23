@@ -53,20 +53,6 @@ func sweptStarts(t *testing.T, pool *store.Pool, issue string) []sweptStart {
 	return starts
 }
 
-// The runtime's entry sweep is what converges a role behind its entry when nothing else does: on
-// its own period it applies an intake.EntrySweep, and admission sends the role the work the entry
-// its run names stands for. Nothing else happens here — no Dispatch event, no completion, no boot
-// — which is the whole point: an admission pass runs on the facts the pass rule names (admit's
-// Admission.Apply), and this project raises none.
-//
-// The fixture is the difference the sweep exists to close: a tree whose member stands mid-phase
-// holding one of the cap's slots, its tester's run at the entry a transition raised with the work
-// of it (record.RunEntry), and no claim of that tester at all — a role given nothing, so it is
-// behind that entry.
-//
-// The sweep then runs again, and the row it wrote the first time is the row the issue still
-// holds: the start carries that entry, so the role is owed nothing (workflow.OwedEntry), the
-// gate reads that and the later sweeps write no row and apply no fact of their own.
 func TestTheEntrySweepTickConvergesARoleBehindItsEntry(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -153,12 +139,6 @@ func TestTheEntrySweepTickConvergesARoleBehindItsEntry(t *testing.T) {
 	}
 }
 
-// The sweep is what sends a role the work its entry names when no fact of the project arrives,
-// so its period is the longest such a role waits, and a daemon with no override must sweep at
-// least once a minute. Every other test of the sweep shortens the period, so this one reads the
-// choice tickEntrySweep makes (entrySweepPeriod) with no override, as the shipped binary runs
-// it, rather than the constant behind it; and with an override, which is how every other test
-// and the live proof reach the sweep at all.
 func TestTheEntrySweepConvergesAtLeastEveryMinuteWithNoOverride(t *testing.T) {
 	t.Parallel()
 	if got := entrySweepPeriod(0); got <= 0 || got > time.Minute {
@@ -171,15 +151,6 @@ func TestTheEntrySweepConvergesAtLeastEveryMinuteWithNoOverride(t *testing.T) {
 	}
 }
 
-// The sweep asks one read-only question before it applies anything, and it is the pass's own
-// selection: which roles of this project are owed the work of the entry their runs name
-// (admit's OwesEntryWork). A project with nothing owed takes neither the fact's lock nor a row
-// of processed_events, which nothing prunes — one row a minute per project, for the life of a
-// daemon, where no role is waiting for work. The same sweep applies its fact as soon as a role
-// is owed that work.
-//
-// What is driven is the one call each tick of tickEntrySweep makes (applyEntrySweep), so the
-// count below is of sweeps, not of elapsed periods.
 func TestTheEntrySweepAppliesNoFactWhileNoRoleIsBehindItsEntry(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -270,18 +241,6 @@ func TestTheEntrySweepAppliesNoFactWhileNoRoleIsBehindItsEntry(t *testing.T) {
 	}
 }
 
-// A role whose phase its issue has left is no part of the sweep's gate, because it is no part of
-// the pass the sweep's fact makes: that pass reads the role of each slotted issue's current
-// phase and nothing else (record.Issue.RunWorkerAt, admit's owedEntryRoles), so it would never send such
-// a role anything. The past role's run stands at the entry the last transition that handed it
-// work raised, above the entry its claim was given — here a claim with its delivery
-// unconfirmed — and a gate reading the entries of the issue's runs rather than asking the pass
-// would read true for the life of the slot: a fact and a row of processed_events a minute over
-// a project where no role waits for work.
-//
-// The role of the issue's own phase is level while that is so, and the sweep applies nothing,
-// pass after pass. The moment that role goes behind, the same sweep applies its fact and sends
-// its work.
 func TestTheEntrySweepAppliesNoFactForARolePastThePhaseItsIssueStandsIn(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

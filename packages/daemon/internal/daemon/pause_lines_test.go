@@ -86,10 +86,6 @@ func pauseLines() []pauseLine {
 	}
 }
 
-// Each owner of the daemon's half of a pause whose line says what its transaction wrote writes the
-// line as the hook of that commit. The owner runs once on a store whose COMMIT is cut before it
-// reaches PostgreSQL: the transaction rolls back, its write is not there, and no line is. The
-// owner runs again on the direct store and commits: the write is there, and the line once.
 func TestAPauseLineOfACommittedWriteIsWrittenOnlyOnceItsTransactionCommits(t *testing.T) {
 	t.Parallel()
 	for _, tc := range pauseLines() {

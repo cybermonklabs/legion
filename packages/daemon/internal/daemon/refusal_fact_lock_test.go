@@ -21,13 +21,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// A refused hand-over's finish takes the lock every fact applies under (the project barrier)
-// because it drops a hand-over's fence, an input of the end of a merge's run that its transaction
-// settles as a fact's does (settling). An ordinary refused status row writes nothing a fact reads,
-// so it finishes while a fact holds the lock: here it finishes within seconds, its notice queued
-// and its row gone. The control is the hand-over's refusal, on the same pool and under the same
-// held lock: it waits on the lock, has not finished while the lock is held, and finishes and drops
-// its fence once the lock is free.
 func TestARefusedHandOverWaitsOnTheFactLockAndAnOrdinaryStatusRowDoesNot(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -86,13 +79,6 @@ func TestARefusedHandOverWaitsOnTheFactLockAndAnOrdinaryStatusRowDoesNot(t *test
 	}
 }
 
-// The check of a hand-over (handOverHolds) reads the member, its fence and its root, and a read
-// writes nothing a fact reads, so it takes no fact lock: while a fact holds the lock, the check of
-// a fence that holds answers within seconds, and answers that it holds. The control is the check
-// of a fence a re-admission cancelled, on the same pool and under the same held lock: it drops the
-// fence, an input of the end of a merge's run, in a transaction that settles as a fact's does
-// (settling), so it waits on the lock, has not answered while the lock is held, and answers that
-// the hand-over no longer holds, its fence dropped, once the lock is free.
 func TestTheCheckOfAHandOverWaitsOnTheFactLockOnlyToDropACancelledFence(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

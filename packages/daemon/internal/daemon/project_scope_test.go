@@ -31,12 +31,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// Daemons of several projects share one database, and admission is each project's own. Another
-// project's slots count against none of this daemon's cap, its waiting root is not this daemon's
-// to promote, its stale slot is not this daemon's to release, and its outbox row, due before any of
-// this daemon's, is not this daemon's to run: none of its issues is this daemon's to touch in
-// Dispatch, and none of them ever gets a branch created on GitHub (refs/heads/legion/<key>) by this
-// daemon.
 func TestAnotherProjectsIssuesAreNotThisDaemonsToAdmit(t *testing.T) {
 	t.Parallel()
 	cfg := workflowConfig(t, workflowNATS(t))
@@ -192,13 +186,6 @@ func TestAnotherProjectsIssuesAreNotThisDaemonsToAdmit(t *testing.T) {
 	}
 }
 
-// The project's records (projectRecords) answer no record of another project's issue, whatever
-// key or tree a read names: the issues table holds every project's records, each under its
-// project, and a record of another project is no record of this daemon's. A read by key answers
-// none for another project's issue, a read by tree answers no member of another project's tree,
-// and the two lists answer this project's records alone; each answers this project's own records
-// as the store holds them. The raw store beside it reads every project's, so each case shows the
-// other project's record is there to be read.
 func TestTheProjectsRecordsReadNoRecordOfAnotherProjectsIssue(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -309,19 +296,6 @@ func TestTheProjectsRecordsReadNoRecordOfAnotherProjectsIssue(t *testing.T) {
 	})
 }
 
-// The project's records (projectRecords) write no outbox row keyed by another project's issue,
-// whichever of their writes of a row by key it is (claim.KeyOfProject): such a row is run only by
-// the daemon whose project its key names, against that daemon's own claims, so writing it is
-// writing into that daemon's work. Each write — an insert, a start that takes out the start an
-// issue owes, an expedite, an upsert that replaces a pending payload and its lease, and a drop —
-// leaves the rows of the other project's key as they stand: it writes none, deletes none and
-// changes none. So does the clear of a generation, which writes no row itself, its caller
-// publishing the gates it empties, and which deletes no fact of the other project's issue. Each
-// returns no error, since a row the daemon would never run must not fail the caller's own work,
-// but for EnqueueID: every caller of that one names the row by the id it answers, and an id of no
-// row names nothing, so it refuses with claim.ErrKeyOfAnotherProject and the caller's transaction
-// rolls back. Each refusal is logged at Warn with the row's kind, its key and the project, so
-// nothing is dropped in silence. The same write of a row of this project's own key goes through.
 func TestTheProjectsRecordsWriteNoOutboxRowOfAnotherProjectsIssue(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -594,12 +568,6 @@ func TestTheProjectsRecordsWriteNoOutboxRowOfAnotherProjectsIssue(t *testing.T) 
 	}
 }
 
-// The boot's sweep moves every issue of the project that awaits a merge GitHub already reported
-// into verifying (workflow's sweepMerged), and it reads the issues through the project's records,
-// which hold no record of another project's (projectRecords): on a shared database another
-// project's daemon records its own issue awaiting a merge that GitHub reported, and this daemon's
-// boot leaves it where that daemon stands it — still merging, lingering nowhere, with no production
-// check opened and no row queued keyed by it — while it moves its own.
 func TestTheBootSweepLeavesAMergedIssueOfAnotherProjectWhereItStands(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -674,13 +642,6 @@ func acrossProjectsBasis() record.GateBasis {
 		RegisteredAt: time.Date(2026, 11, 20, 11, 0, 0, 0, time.UTC)}
 }
 
-// On the database every project's daemon shares, a root of another project that rests on an
-// issue's approval holds that issue's sign-off and close while it is in the workflow, as a root of
-// the issue's own project does (SIGNOFF_RESTING_ROOT_IN_WORKFLOW), whether or not it is a
-// Dispatch child of the issue: Dispatch's own refusal of an acceptance over an open child sees
-// only the issue's direct children, and OTHR-2 stands under OTHR-1, which is done. LEGION's daemon
-// reads OTHR-2's record whatever project it is in (workflow's RestingRoots), so the sign-off of
-// LEGION-1 is refused naming it, and taken once OTHR-2 is done.
 func TestARestingRootOfAnotherProjectHoldsTheSignOff(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -731,13 +692,6 @@ func TestARestingRootOfAnotherProjectHoldsTheSignOff(t *testing.T) {
 	}
 }
 
-// The other order under the one lock every fact of the shared database takes
-// (the project barrier): LEGION's daemon has recorded LEGION-1's acceptance, in retro, before
-// Dispatch's event of it reaches any mirror, and a registration of OTHR-2 on LEGION-1's approval
-// that read Dispatch before the acceptance's write applies after it. OTHR's daemon reads
-// LEGION-1's record whatever project it is in (record.BasisAcceptance), so the registration is
-// refused BASIS_ACCEPTED and records nothing, as a registration on an ancestor of its own project
-// accepted since its read is (workflow's acceptedBasis).
 func TestARegistrationOnAnAncestorAnotherProjectsDaemonRecordsAcceptedIsRefused(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

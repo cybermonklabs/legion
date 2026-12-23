@@ -108,10 +108,6 @@ func (r *startMergedRig) told() [][2]string {
 	return notices
 }
 
-// Rule 1: the start takes the merged head the record's StartAt carries, the head the writer wrote
-// from the issue's merge where the start was written (workflow's nextChangeStartAt), and reads
-// GitHub for nothing. The record's head differs from the snapshot's and from GitHub's, so the
-// test can tell it is the record's that was taken.
 func TestANextChangeStartTakesTheMergedHeadFromItsRecord(t *testing.T) {
 	t.Parallel()
 	r := newStartMergedRig(t, record.Merge{Number: 12, Head: startMergedSnapshotHead})
@@ -126,10 +122,6 @@ func TestANextChangeStartTakesTheMergedHeadFromItsRecord(t *testing.T) {
 	}
 }
 
-// Rule 2: where the start's record carries no merged head, the start takes the head of the merge
-// its branch starts from as the issue names it at this attempt (record.Issue.NextChangeStart.Head),
-// and reads GitHub for nothing. GitHub answers a head of its own for the pull request, so the test
-// can tell it is the record's that was taken.
 func TestANextChangeStartWithNoHeadOnItsRowTakesTheStartMergesHead(t *testing.T) {
 	t.Parallel()
 	r := newStartMergedRig(t, record.Merge{Number: 12, Head: startMergedSnapshotHead})
@@ -144,14 +136,6 @@ func TestANextChangeStartWithNoHeadOnItsRowTakesTheStartMergesHead(t *testing.T)
 	}
 }
 
-// Rule 3: where neither the start's record nor the merge snapshot carries a merged head, the start
-// reads the head GitHub answers for the merged pull request the snapshot names
-// (issue.NextChangeStart.Number) and writes it onto that start merge
-// (record.Store.FillNextChangeStartHead), so the record names that head from then on and a later
-// start of the same change reads GitHub no more. It reads that pull request in the issue's own
-// repository, where the branch stands, whatever repository the merge snapshot names: with the
-// snapshot a linked merge of acme/deploy#7 and the start merge the issue's own #7, it reads
-// acme/widgets's #7, and not acme/deploy's, another repository's pull request.
 func TestANextChangeStartWithNoRecordedHeadReadsItFromGitHub(t *testing.T) {
 	t.Parallel()
 	r := newStartMergedRig(t, record.Merge{Number: 12})
@@ -192,10 +176,6 @@ func TestANextChangeStartWithNoRecordedHeadReadsItFromGitHub(t *testing.T) {
 	})
 }
 
-// Where no place gives a merged head, the start reads none, so its caller's start waits: the owning
-// architect is told once per issue generation which head is missing, naming the branch and the
-// issue and saying that the start waits, and the wait is a routine one (mergedHeadWait) that names
-// the branch and what it waits for.
 func TestANextChangeStartWithNoHeadAnywhereWaitsAndTellsTheArchitectOnce(t *testing.T) {
 	t.Parallel()
 	r := newStartMergedRig(t, record.Merge{})
@@ -264,19 +244,6 @@ func callerAttempt(t *testing.T, r *builderRig, issue string) (record.OutboxRow,
 	return row, err
 }
 
-// The caller holds a next change's start where it knows no merged head: the outbox's supervise
-// runs the implementer's start row carrying a StartAt with no merged head, for an issue whose
-// record names no merge its branch starts from, so neither the record nor GitHub gives one. Such a
-// row is one an earlier release queued: this release writes no StartAt for a change whose run
-// merged nothing in the issue's own repository (workflow's nextChangeStartAt). The start waits: its
-// run answers a routine wait that names what it waits for, the fake runtime is asked for no
-// resume and no spawn, the claim stays holding no task and its agent
-// is sent nothing, the row stays in the outbox one attempt on with the wait as its last error,
-// and the owning architect is told in one next-change-workspace notice, which a second attempt
-// does not repeat. Then the merge the change starts from is recorded on the issue with its final
-// head (issues.next_change_start_number and _head, as record.Store.FillNextChangeStartHead writes
-// a head), and the next attempt of the same row starts the role: its run finishes the row, the
-// claim is resumed, and the task its agent is sent once ready names that head (sentTask).
 func TestTheStartCallerWithNoMergedHeadHoldsTheStartUntilTheRecordNamesOne(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-2611"
@@ -346,8 +313,6 @@ func TestTheStartCallerWithNoMergedHeadHoldsTheStartUntilTheRecordNamesOne(t *te
 	}
 }
 
-// Rule 1, through the caller: the outbox's supervise runs a next change's start row whose record
-// carries a merged head, and the task its agent is sent names that head.
 func TestTheStartCallerHandsTheMergedHeadToTheTask(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-2610"

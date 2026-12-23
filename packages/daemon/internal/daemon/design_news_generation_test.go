@@ -73,15 +73,6 @@ func (r *newsPathRig) wantUntold(when, issue string) {
 	}
 }
 
-// A credit confirmed before a child's re-entry is of the run the re-entry ends. The reviewer's
-// turn started on the news of version 5, so its delivery holds that news as its credit, and its
-// result has not come when a person sets the child back to todo. Version 6 was saved meanwhile, so
-// the gate is closed and the child's next run waits for it at admitted. The turn's result then
-// comes: the write that records it folds nothing into the next run's row, which does not exist
-// yet. A person approves version 6, the gate opens, and the child's first phase takes version 6 as
-// its baseline: its work starts from that version. Folded by issue and step alone, the old credit
-// would have written the child's row first, and the baseline, which leaves a row already there as
-// it stands, would have written nothing.
 func TestACreditConfirmedBeforeAChildsReentryNeitherCountsNorFoldsAfterIt(t *testing.T) {
 	t.Parallel()
 	r, reviewer, _, token := generationRig(t)
@@ -108,12 +99,6 @@ func TestACreditConfirmedBeforeAChildsReentryNeitherCountsNorFoldsAfterIt(t *tes
 	r.wantTold("after the next run's first phase started", pathChild, record.AudienceHolder, 6, false)
 }
 
-// A prompt sent before a child's re-entry tells the run the re-entry ends, whenever its turn
-// starts. The reviewer was sent the news of version 5 and Oh My Pi acknowledged it; its turn has
-// not started when a person sets the child back to todo, under a gate a saved version 6 closed.
-// The claim is kept, so the turn then starts and the machine confirms the task, and the turn's
-// result says it ran. Neither write gives the child's next run anything: its first phase, started
-// once version 6 is approved, takes version 6 as its baseline.
 func TestAPromptSentBeforeAChildsReentryConfirmsNothingForItsNextRun(t *testing.T) {
 	t.Parallel()
 	r, reviewer, _, token := generationRig(t)
@@ -151,15 +136,6 @@ func (r *newsPathRig) storedOpening(issue string) (bool, int) {
 	return owed, number
 }
 
-// An opening is named by the number its told row held for it, and a clear writes the next run's
-// row from number 0 again. The reviewer's turn started on a task that carried the opening the
-// child's row owed, and its result has not come when a person sets the child back to todo. The
-// gate stands open, so the child's first phase starts at once and takes its baseline. A writer
-// then saves version 5 and a person approves it: the gate closes and opens while the child's next
-// holder is owed news, so its row owes the opening, and under the very number the old task
-// carried. That opening stays owed while the old credit stands, and after the old turn's result:
-// the next run's own task tells it. Matched by its number alone, the old copy would have told an
-// opening nobody of the next run was told.
 func TestAnOpeningTheLastRunCarriedClearsNoOpeningOfTheNextRunUnderTheSameNumber(t *testing.T) {
 	t.Parallel()
 	r := newNewsPathRig(t, 4, pathMember{key: pathRoot, at: phase.Implementing},
@@ -196,16 +172,6 @@ func TestAnOpeningTheLastRunCarriedClearsNoOpeningOfTheNextRunUnderTheSameNumber
 	r.wantTold("after the old run's turn ended", pathChild, record.AudienceHolder, 4, true)
 }
 
-// A root set back to todo starts a new generation of its whole tree: the clear empties what the
-// holders of every issue of it took, and raises the root's generation alone. The reviewer of a
-// child is in the turn that confirmed the news of version 5 when a person closes the root and
-// sets it back to todo inside the linger. The child keeps its own generation, so its tree root's is
-// what says the credit is of
-// the run that ended: the child's holder reads as having taken nothing. The tree's next run then
-// learns from the review history that its holder stood on version 4 (record.Store.FillTold, the
-// reconcile's write), and that is what it took: version 5 is owed to it, while the old credit
-// stands and after the old turn's result. Counted by the child's own generation alone, the old
-// credit would have reached from version 4 and told that run version 5.
 func TestAMembersCreditCountsNothingOnceItsTreesRootIsSetBackToTodo(t *testing.T) {
 	t.Parallel()
 	r, reviewer, _, token := generationRig(t)
@@ -237,22 +203,6 @@ func TestAMembersCreditCountsNothingOnceItsTreesRootIsSetBackToTodo(t *testing.T
 	r.wantTold("after the old run's turn ended", pathChild, record.AudienceHolder, 4, false)
 }
 
-// An issue moved into another tree takes that tree's documents, and its next generation. Here a
-// delivery of the tree it left still holds, confirmed and its turn's result not come, a copy that
-// told the issue's holder version 7 of that tree's spec with no earlier version. The tree that
-// takes the issue stands approved at version 4 of a spec of its own. After the adoption the issue's
-// holder has taken nothing of it, while that credit stands and after its turn's result: the issue's
-// first phase in its new tree takes that tree's baseline, and every version approved after it is
-// news to it. Counted by the step and the version numbers alone, the copy would have said the
-// holder took version 7 of a document the new tree has approved only to version 4, and the news of
-// versions 5, 6 and 7 of it would never be owed.
-//
-// No flow of this daemon leaves such a copy standing where an adoption can take the issue: the two
-// routes take a member that never started a phase, or the tree of a root that never ran (workflow's
-// AdoptionRefusal). So the copy is written through the claim store, as a confirmed prompt's is, and
-// the adoption is the real one, an architect's release applied through admission. The rule is held
-// at the read all the same, since nothing else stands between a copy and the row of an issue
-// another tree took.
 func TestACreditOfTheTreeAnIssueLeftCountsNothingInTheTreeThatTakesIt(t *testing.T) {
 	t.Parallel()
 	const closedRoot, member = "LEGION-900", "LEGION-901"

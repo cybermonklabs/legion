@@ -27,35 +27,6 @@ const storedTextFile = "The plan, typed in an editor and saved as plan.txt.\n"
 
 const convertedPlanMarkdown = "# Plan\n\n:::plan_task{#t1 steps=\"implementer reviewer\"}\nRead each version by what it stores.\n:::\n"
 
-// The daemon's two readers of a document version, DocumentVersion and PlanDocument, read no version
-// that stores no Markdown as an empty document or an empty plan. They run against a real Dispatch
-// built from this tree, with no file store, serving a database of the test's own. A document keeps
-// the versions of the file it was before a Markdown upload under its role's name made it the
-// issue's plan (storeArtifact), and Dispatch serves each such version as the file's bytes. The
-// upload route refuses a file under a role's name, so SQL seeds plan.md on an issue as a file with
-// no role, as envoy's apitest.SeedRoleDocumentAsFile does; every other version is written through
-// Dispatch's own uploads:
-//
-//   - a file saved as JSON (storedJSONFile), which reads as a document version's JSON holding "":
-//     each reader answers dispatch.ErrStoredFile, never "" and never a plan with no blocks;
-//   - a file saved as text, stored in its row with no hash, which the schema allows:
-//     dispatch.ErrStoredFile;
-//   - a version whose row records no Markdown, no bytes and no hash: Dispatch's own 503
-//     FILE_STORE_UNAVAILABLE, the answer it gives such a row with no file store;
-//   - a version the plan lacks: Dispatch's 404 (Missing);
-//   - the Markdown version 2: its text, and its plan task with the task's steps and its body;
-//   - a version recorded as "", which an upload of an empty Markdown file writes: "" and a plan
-//     with no blocks, since "" is a document's text.
-//
-// The change sets of the same pairs are Dispatch's own refusals, never ErrDocumentNotFound, which
-// the daemon reads as a deleted document: 400 NOT_DOCUMENT from the JSON file to its Markdown, 404
-// NOT_FOUND to a version the plan lacks, and 503 from the row that stores nothing to "", never an
-// unchanged change set.
-//
-// The fault is a reader that decodes every successful answer as JSON: the JSON file then reads as
-// an empty document and as a plan with no blocks. The test logs what Dispatch serves for that
-// version first, its status, type, disposition and bytes, so a failure shows the answer the
-// readers were given.
 func TestTheDaemonReadsNoVersionThatStoresNoMarkdownAsEmptyAgainstScratchDispatch(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

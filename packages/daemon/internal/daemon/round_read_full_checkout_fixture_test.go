@@ -1,8 +1,5 @@
 //go:build e2e
 
-// The fixture of the full-checkout round-read live proof (round_read_full_checkout_live_test.go
-// holds the proof): the run's git origin and the checkout it serves, the daemon's configuration,
-// the issue's seed and the daemon's boot, and the model stand-in that holds the implementer's turn.
 package daemon
 
 import (

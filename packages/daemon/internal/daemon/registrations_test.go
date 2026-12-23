@@ -93,14 +93,6 @@ func (enrollsEveryPod) Carried(context.Context, []string) ([]supervise.CarriedEn
 	return []supervise.CarriedEnrollment{}, nil
 }
 
-// TestRegistrationsAreRenewedBeforeTheyLapse runs a role of an issue pod under the daemon's own
-// registrar (newRegistrar, with exchange_audience set) for 25 hours on the test's clock, against a
-// broker that holds each registration to the day past its last write. The daemon writes the
-// registration when the agent registers and again every cipher.RegistrationRenewal, each
-// time under its own ServiceAccount token, bound to the thumbprint the role's hello named and
-// presenting the token the pod's shim reads then, so at 25 hours — past the first write's day —
-// the broker still admits the pod's exchange under its session. Once the claim ends, nothing more
-// is written.
 func TestRegistrationsAreRenewedBeforeTheyLapse(t *testing.T) {
 	t.Parallel()
 	const (

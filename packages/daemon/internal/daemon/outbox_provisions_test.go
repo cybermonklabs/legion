@@ -42,9 +42,6 @@ func storeStep(t *testing.T, request workspace.Request, inStore, worst *atomic.I
 	time.Sleep(10 * time.Millisecond)
 }
 
-// Two issues of one repository provision at the same time: the second starts while the first is
-// still provisioning (each checkout waits for the other's to begin), and their store steps never
-// overlap, since both are handed the repository's one lock.
 func TestProvisionsOfTwoIssuesOverlapAndTheirStoreStepsDoNot(t *testing.T) {
 	t.Parallel()
 	var inStore, worst atomic.Int32
@@ -106,8 +103,6 @@ func TestProvisionsOfTwoIssuesOverlapAndTheirStoreStepsDoNot(t *testing.T) {
 	}
 }
 
-// At most provisionConcurrency checkouts run at once: one more waits for a running one to end. Each
-// provision is handed the wait for a place, which it takes around its checkout.
 func TestCheckoutsAreBoundedByTheirConcurrency(t *testing.T) {
 	t.Parallel()
 	var running, most atomic.Int32
@@ -159,9 +154,6 @@ func TestCheckoutsAreBoundedByTheirConcurrency(t *testing.T) {
 	}
 }
 
-// A provision waiting on its repository's store lock holds no checkout place: with one provision
-// of a repository holding its store lock and provisionConcurrency more waiting on it, a provision of
-// another repository still takes a place, checks out and finishes.
 func TestAProvisionOfAnotherRepositoryIsNotBlockedByProvisionsWaitingOnOneStoreLock(t *testing.T) {
 	t.Parallel()
 	widgets, gadgets := ghrepo.MustParse("acme/widgets"), ghrepo.MustParse("acme/gadgets")
@@ -219,8 +211,6 @@ func TestAProvisionOfAnotherRepositoryIsNotBlockedByProvisionsWaitingOnOneStoreL
 	testwait.Returns(t, "the provisions of acme/widgets", wg.Wait)
 }
 
-// Two launches of one issue that both found its workspace missing (ensureWorkspace) provision it
-// once: provisions of one issue take turns, and the second finds the first's workspace there.
 func TestTwoLaunchesThatFindOneWorkspaceMissingProvisionItOnce(t *testing.T) {
 	t.Parallel()
 	var provisions atomic.Int32
@@ -266,12 +256,6 @@ func TestTwoLaunchesThatFindOneWorkspaceMissingProvisionItOnce(t *testing.T) {
 	}
 }
 
-// A provision whose checkout failed leaves the issue's workspace directory registered with no files
-// (workspace.Provision registers it, then checks it out). The next launch of a claim of the issue —
-// the machine's relaunch after the charged failure, a resume, a retry — reads, under the issue's
-// turn, that the checkout never finished and provisions again, which finishes it, rather than
-// start the pane in an empty working copy. A launch that then finds the workspace whole provisions
-// nothing.
 func TestALaunchProvisionsAWorkspaceWhoseCheckoutFailed(t *testing.T) {
 	t.Parallel()
 	composer, err := prompts.New(t.TempDir())
@@ -353,16 +337,6 @@ func TestALaunchProvisionsAWorkspaceWhoseCheckoutFailed(t *testing.T) {
 	}
 }
 
-// A provision stopped after its checkout ended and before it removed the workspace's checkout
-// marker — a daemon killed there — leaves .jj/legion-checkout on a whole workspace. The next launch
-// sends that workspace through workspace.Provision rather than start its pane beside the marker
-// (unprovisioned), and the provision removes the marker and nothing else: the workspace keeps its
-// creation record and a file a role wrote, and nothing resets it. So when an agent later clears the
-// workspace's sparse patterns and leaves a file the tree does not hold, the launch after that finds
-// a workspace that is not checked out and carries no marker, and its provision checks the tree out
-// where the workspace stands, keeping the agent's file, rather than reset the workspace as one whose
-// checkout never finished. Every provision is the real one, against a local bare remote standing in
-// for GitHub (localGitHubRunner).
 func TestALaunchSendsAWholeWorkspaceWithALeftoverCheckoutMarkerThroughProvision(t *testing.T) {
 	t.Parallel()
 	home, stateDir := t.TempDir(), t.TempDir()
@@ -528,13 +502,6 @@ func hostWorkspace(t *testing.T, stateDir, repo, issue string) {
 	jj("workspace", "add", "--name", filepath.Base(located.Dir), located.Dir, "-R", located.Clone)
 }
 
-// With no pane user the store lock of a repository's shared clone is also the clone's lock across
-// processes (workspace.CloneLock, ownActs.CloneLockAcross), which a pane's shim holds while it adds
-// a task's working copy to the clone: the daemon's provisions and removals of the repository wait
-// for it. The holder here is a CloneLock of this process, which a flock excludes as another
-// process's would; the store lock is seen waiting on it in the kernel's own list of locks, and is
-// taken once it lets go. A kernel with no such list (gVisor's) cannot run the row: it skips there
-// outside CI and fails under CI, before it takes any lock (testkernel.RequireFlockList).
 func TestTheStoreLockOfACloneWaitsForTheClonesLockAcrossProcesses(t *testing.T) {
 	t.Parallel()
 	testkernel.RequireFlockList(t)

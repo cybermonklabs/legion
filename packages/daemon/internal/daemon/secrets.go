@@ -25,8 +25,6 @@ type pruningStore struct {
 	log *slog.Logger
 }
 
-// Every method that writes a claim is wrapped, so a claim written without a locator loses its
-// files whichever write carried it.
 func (s pruningStore) PutClaim(ctx context.Context, c supervise.Claim) (bool, error) {
 	over, err := s.Store.PutClaim(ctx, c)
 	if err != nil {

@@ -265,13 +265,6 @@ func TestABootFailsAClaimRecordingANameNoRowCanHold(t *testing.T) {
 	}
 }
 
-// A stop that fails at boot for a reason no state explains — here a stop the runtime refuses
-// for every claim — is logged at Error naming the claim, and the boot goes on: the daemon serves,
-// so the operator's steps,
-// which need a serving daemon, can run (review round 11 of #4220). Nothing is launched for it.
-//
-// The control (the pull request records the run): the boot failing on that error, as before; the
-// daemon never answers, and the test fails at its start.
 func TestABootThatCannotStopAClaimStillServes(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
@@ -313,24 +306,6 @@ func TestABootThatCannotStopAClaimStillServes(t *testing.T) {
 	}
 }
 
-// A restored machine arms its timers as restore builds it, and a timer decides on its own
-// goroutine the moment it fires, so the boot holds every recorded name no row holds before
-// restore builds the first machine (start, review round 9 of #4220). Two claims record one session
-// no row holds, as a daemon rolled back to a release before the hold leaves them: one registered,
-// whose restored registration deadline relaunches it, and one idle. A transaction of the test holds
-// an uncommitted row of a third claim's name, the first the boot's backfill inserts (a file-id,
-// the kind it takes first, store.HoldRecordedSessions), so the backfill waits before it has
-// inserted any name of the other two. Once PostgreSQL shows a statement of the boot waiting on
-// that row (pg_blocking_pids), the registered claim's deadline is fired if one is armed, its
-// relaunch given time to reach the runtime, and then the row is let go. No machine exists to fire,
-// the backfill holds the session for no claim, and nothing resumes the session. A boot that never
-// waits on the row fails the test,
-// since then it could not see the order it checks.
-//
-// The control: today's order, the hold after restore (start calling holdRecordedSessions after
-// restore). The deadline fires while the backfill waits, the relaunch holds the session for the
-// registered claim and resumes it, the backfill keeps that claim's row, and the test fails naming
-// the resume and the holder (the pull request records the run).
 func TestARestoredClaimTakesNoSessionBeforeTheBootHoldsIt(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
@@ -438,21 +413,6 @@ func failedForItsName(c api.OperatorClaim) bool {
 		c.Failure.Cause == supervise.CauseLaunchRefused && strings.HasPrefix(c.Failure.Detail, "session name not its own: ")
 }
 
-// A daemon rolled back to a release before the hold runs on the claim_sessions table without
-// writing it, and the migration's backfill does not run again on the roll forward: so the boot
-// holds every name a claim records that no row holds (store.HoldRecordedSessions), for the one claim
-// recording it, and fails a claim whose current session records a name another claim holds,
-// which the rolled-back daemon let it register (store.SessionConflicts). The claim it took the name
-// from, and a claim whose name was merely left unheld, are left as they were. So is a claim that
-// lost a conflict and was given a new session: the lost name is in its abandoned session now, which
-// nothing resumes or enrolls, so the boot logs it at Warn (review R2-2). The
-// line for a name held for another claim gives no settle statement, since that name stays its
-// holder's (review N6).
-//
-// The controls (the pull request records each run): the boot without HoldRecordedSessions leaves
-// the window's name unheld, so the next claim to register it takes it; the boot without the
-// conflict read leaves the taker idle on the other claim's session; counting the abandoned
-// session's names as the current session's fails the claim that lost the conflict again.
 func TestABootHoldsWhatARolledBackDaemonRecorded(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)

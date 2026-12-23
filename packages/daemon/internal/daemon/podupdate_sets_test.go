@@ -23,23 +23,6 @@ type roundShape struct {
 	want  roundMembership
 }
 
-// One predicate gives the claims a pod update round asks and the claims it waits for
-// (waitingClaims), so a claim is in both sets or in neither (dispatch://INFRA-4109 R2). A claim
-// in the wait set and not in the ask set holds the pod until the round's bound for an answer
-// nobody asked for: that is how a claim the daemon suspended held BET-1182's, OSSV-300's and
-// OSSV-313's pods to their bounds.
-//
-// Each row is one shape of claim, with the membership the rule gives it, read at the round's
-// clock. The ask side is roundAsks: a claim the round asks,
-// or asks once its agent is ready (askRound reads it through unaskedClaims and SaidReady). The
-// wait side is the readings that hold the replacement for a claim before the bound:
-// waitingClaims and readRoundEnd's holding. Each reading is taken
-// over the claim alone, and again beside a worker that answered and records a process in the
-// round's pod, so the two group shapes must agree. For a claim that answered, the wait side is
-// read once more with the answer cleared, so both sides of that row are compared.
-//
-// The last check walks supervise.States(). A state
-// added to supervise without a row here fails it.
 func TestEveryClaimShapeIsInBothRoundSetsOrNeither(t *testing.T) {
 	t.Parallel()
 	const round = podUpdateRound

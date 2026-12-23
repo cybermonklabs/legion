@@ -87,14 +87,6 @@ func (r *creditRig) owed() []record.NewsItem {
 	return items
 }
 
-// Trace (a), a stale From. Task D1 told the implementer version 4 of the spec since version 3, its
-// turn confirmed it, and the turn's result has not come. The gate stands approved at version 5, so
-// a start for the same claim computes its news from the row D1's credit raised: version 5 since
-// version 4. A newer task then takes D1's place, which gives D1's credit back. The start's task is
-// sent after that, and its send renders it again from the record: it tells version 5 since version
-// 3, the version the holder took now, and the news it carries names that pair, so its credit
-// reaches the row as it stands. Carried as the start computed it, the task would tell the change
-// list of 4 to 5 alone, and nobody would be told what changed from 3 to 4.
 func TestAStartComputedFromAnUnfinalCreditTellsThePairBeforeItOnceThatCreditIsGivenBack(t *testing.T) {
 	t.Parallel()
 	r := newCreditRig(t)
@@ -146,12 +138,6 @@ func TestAStartComputedFromAnUnfinalCreditTellsThePairBeforeItOnceThatCreditIsGi
 	}
 }
 
-// Trace (b), a raise past an unfinal credit. Task D1's confirmation credited version 4 of the spec
-// since version 3, and its turn's result has not come. Version 5 changed ask blocks alone
-// since version 4, so the reconcile raises the holder's row past that pair and sends nothing. D1 is
-// then retired before its result: its credit goes, and the raise, counted from the version D1 gave
-// the row, reaches nothing. The holder reads as having taken version 3 again, and is owed version 5
-// since version 3, whose change list says what changed from 3 to 4.
 func TestARaisePastAnUnfinalCreditGoesWithThatCredit(t *testing.T) {
 	t.Parallel()
 	r := newCreditRig(t)
@@ -181,17 +167,6 @@ func TestARaisePastAnUnfinalCreditGoesWithThatCredit(t *testing.T) {
 	}
 }
 
-// A tester's credit made final. The implementer's completion moves the issue into testing while its
-// holder's row stands at version 4 of the spec and the gate at 5. The reconcile the move queued
-// records what changed, and the tester's phase start carries version 5 since version 4. The
-// tester's turn confirms the task, a credit that stands; the turn's result says the turn ran, and
-// the write that records it folds the credit into the told row (supervise's promptResulted, the
-// claim store's settleDesignNews) before the task is retired. So the retirement ends no credit: the
-// row still says version 5, the record owes the issue nothing, and the sweep queues no reconcile
-// that would tell the tester that news again. A result that never made the credit final would leave
-// the retirement to end it, and version 5 would be news again. The model test cannot pin this
-// (TestTheNewsRecordHoldsToWhatTheHolderWasReallyTold): no tester's turn there ends with its result
-// while its run stands.
 func TestATestersTurnThatRanMakesItsCreditFinalAndItIsNotToldAgain(t *testing.T) {
 	t.Parallel()
 	r := newNewsPathRig(t, 5, pathMember{key: pathRoot, at: phase.Implementing})

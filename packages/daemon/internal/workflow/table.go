@@ -7,7 +7,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// TriggerKind names the observation that can advance a workflow phase.
 type TriggerKind string
 
 const (
@@ -18,42 +17,21 @@ const (
 	TriggerTesterFailed        TriggerKind = "tester_failed"
 	TriggerReviewApproved      TriggerKind = "review_approved"
 	TriggerReviewRejected      TriggerKind = "review_rejected"
-	// TriggerStepPassed and TriggerStepFailed are the report of a step that runs as step, a role
-	// the issue's plan defines: its verdict pass moves the task on, and fail
-	// sends the work back.
-	TriggerStepPassed        TriggerKind = "step_passed"
-	TriggerStepFailed        TriggerKind = "step_failed"
-	TriggerRetroCompleted    TriggerKind = "retro_completed"
-	TriggerPullRequestMerged TriggerKind = "pull_request_merged"
-	// TriggerChecksPassed is the judge's answer that a merged issue's close waits for nothing
-	// (record.CloseWait.Done, judgeClose): the one trigger out of verifying.
-	TriggerChecksPassed TriggerKind = "checks_passed"
-	TriggerSignOff      TriggerKind = "sign_off"
-	TriggerBackward     TriggerKind = "backward"
+	TriggerStepPassed          TriggerKind = "step_passed"
+	TriggerStepFailed          TriggerKind = "step_failed"
+	TriggerRetroCompleted      TriggerKind = "retro_completed"
+	TriggerPullRequestMerged   TriggerKind = "pull_request_merged"
+	TriggerChecksPassed        TriggerKind = "checks_passed"
+	TriggerSignOff             TriggerKind = "sign_off"
+	TriggerBackward            TriggerKind = "backward"
 )
 
-// Snapshot is the record state a row guard reads. Guards are pure and contain no side effects.
-// HasOpenOrMergedPR is whether the issue's pull request record is open or merged. A merged record
-// counts: the work landed, the merge told the architect (pr-merged), and the workflow runs on. The
-// implementer's completion never moves an issue on a pull request closed without merging, nor with
-// none recorded (hasOpenOrMergedPR). No other step's completion reads it.
 type Snapshot struct {
 	Phase             phase.Phase
 	HasOpenOrMergedPR bool
 	GateOpen          bool
 }
 
-// Row is one declarative workflow transition. The engine interprets its effects transactionally.
-// FromPlace and ToPlace are where the task stands before and after the move, by the positions of
-// the line the row was built from (TableOf): a step at its place from 1, the retro and the merge at
-// place 0, admitted at no place, and done where the task stays: at the merge, or at the last step
-// of a line with no merge. Verifying, which the merge enters where the close waits, is keyed at
-// the merge too, while the task in verifying stays where it stands, done: at its merge after a
-// merge, or where the end of a next change with no pull request left it (endChange), and Walk.row
-// reads verifying's row at the merge whatever place the task stays at. A walk takes the row whose
-// FromPlace is where its task stands, and a walk with plan rows moves its task to the row's
-// ToPlace, so two steps that run as one phase are two rows; verifying's close moves a task that is
-// done already, which stays where it stands (closeOnChecks).
 type Row struct {
 	From      phase.Phase
 	Trigger   TriggerKind
@@ -67,9 +45,6 @@ func allow(Snapshot) bool { return true }
 
 func hasOpenOrMergedPR(s Snapshot) bool { return s.HasOpenOrMergedPR }
 
-// Table is the table of today's line, phase.Order: every row an issue with no plan rows walks
-// (Walk), built once. TableOf(phase.Order) is the table the workflow had before a plan picked an
-// issue's line, row for row (TestAWalkWithNoPlanRowsMovesByTodaysTable).
 var Table = TableOf(phase.Order)
 
 var stepRows = []struct {
@@ -90,28 +65,6 @@ var stepRows = []struct {
 	{phase.Retro, TriggerRetroCompleted, allow, ""},
 }
 
-// TableOf is the complete transition table of an issue whose task walks line: the phases of its
-// steps in the task's order, which holds implementing, then retro and merging where the task
-// merges (plan.Line of a plan plan.Validate took). Rows, not switch-case scheduling, define every
-// phase change. Its rows, in this order: the gate's opening, out of admitted into the first phase
-// of the line; each phase's rows on its role's trigger (stepRows), at each position of the line
-// that phase stands at, the last step of a line with no retro moving to done, since its task is
-// done there; where the line holds the merge, the merge's row out of merging into verifying, and
-// the close out of verifying into done once the checks of the goal pass; and a backward row from
-// each position of the line to each position before it (backwardRows). A head that conflicts with
-// its base moves no phase (merge_forward.go). A failed step's return is one of those rows: to the
-// first step of the type implementation before it (Walk.returnTarget), or to the earlier step its
-// completion names (StoredTableOf), and a failed step with neither stops its task. Each row carries
-// the places of its two positions (placeAt), so a line that holds a phase at two places, two steps
-// of roles the issue's plan defines, has a row for each; the merge's row and verifying's close are
-// each at the merge, where the merge leaves the task done. In verifying the task stays where it
-// stands, done: at its merge after a merge, or where the end of a next change with no pull request
-// left it (endChange); Walk.row reads verifying's close at the merge whatever place the task stays
-// at.
-// A row into accepting starts nobody, because accepting's role is the tree's architect; every
-// other row into a phase of the line starts its role, and a row into done starts nobody. A row
-// into verifying starts nobody either: no role works the wait. No row carries a status of its
-// own: every status a row writes is its target phase's, which PhaseStatus holds.
 func TableOf(line []phase.Phase) []Row {
 	rows := []Row{{From: phase.Admitted, Trigger: TriggerGateOpened, Guard: allow, To: line[0], ToPlace: placeAt(line, 0)}}
 	for _, step := range stepRows {
@@ -147,12 +100,6 @@ func TableOf(line []phase.Phase) []Row {
 	return append(rows, backwardRows(line)...)
 }
 
-// StoredTableOf is the table of a stored walk's line (Walk.table): TableOf(line), every row with
-// its places, then, for each step of the line whose phase has a return (stepRows: the tester's
-// fail, a review's request for changes, the fail of a step that runs as step), one row of that
-// return to each step before it that TableOf's return to implementing does not reach, in the
-// order of the line. So the work of a failed step goes back to whichever earlier step its report
-// or its plan names (returnTarget, returnStep), the step before an implementer included.
 func StoredTableOf(line []phase.Phase) []Row {
 	table := TableOf(line)
 	type move struct {
@@ -207,15 +154,6 @@ func backwardRows(line []phase.Phase) []Row {
 	return rows
 }
 
-// PhaseStatus is the Dispatch status an issue standing in to shows: what a row that moves an issue
-// into to writes, and what the status repair writes for an issue whose status is not its phase's.
-// An issue in planning, implementing or step is in_progress, which is where a child first shows
-// that Legion works it, and merging keeps the retro that the phase before it wrote. The phases
-// where an issue waits rather than works have no status of their own: the issue keeps the one it
-// already shows, which is what the empty status does, since no write is enqueued for one
-// (Engine.status). Two waits have a status of their own: verifying shows testing, since what it
-// waits for is the checks of the merged work, and awaiting_children shows in_progress, since the
-// parent's work is under way (dispatch://INFRA-3320 R11).
 func PhaseStatus(to phase.Phase) string {
 	return phaseStatus[to]
 }

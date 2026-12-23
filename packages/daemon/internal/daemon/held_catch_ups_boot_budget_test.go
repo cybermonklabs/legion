@@ -47,21 +47,6 @@ func (r *bootSweepToItsBudget) ReconcileOrphans(ctx context.Context, known []run
 	return nil
 }
 
-// A boot whose orphan reconciliation spends the whole of its own bound (bootOrphanReconcileBound)
-// still restores the catch-ups the previous daemon left held, and serves: the reconciliation ends
-// without failing the boot, and the restore runs on a bound of its own (plan.heldCatchUpsRestore).
-// Here one held catch-up waits in the outbox, the pacing is off, so the restore makes the row due
-// at once (catchUpPacing.join), and the outbox holds every notice row, so the row is not delivered
-// and stays to be read.
-//
-// The reconciliation waits out its real bound, bootTimeout, as
-// TestALiveTerminalFactQueuedPastTheBootBudgetDoesNotStopTheWorkflow waits out the replay's, so
-// the test takes a little longer than that. The test reads the deadline the call was given against
-// the moment it began, and that the call returned no earlier than that deadline: starting, the
-// context supervision's start runs on, has no deadline, so the call's is its own bound. It never
-// reads how long the call took, so the seconds a loaded machine spends on the boot's steps before
-// the call move nothing it reads.
-//
 //nolint:paralleltest // it holds the reconciliation to be given its whole bound less at most 3 s, the real time its boot spends on the steps before the call, which the load of the package's parallel tests could stretch.
 func TestABootWhoseOrphanSweepSpendsItsBudgetStillRestoresItsHeldCatchUps(t *testing.T) {
 	cfg := workflowConfig(t, workflowNATS(t))

@@ -76,13 +76,6 @@ func retroCompletes(t *testing.T, pool *store.Pool, engine *workflow.Engine) {
 	}
 }
 
-// The merger's ask of the head is owed again at the move into merging by retro's completion, and
-// the record names no launch it was told at. The merger that has been ready at its launch since
-// before the move, whose ready came in retro and sent nothing, is told the ask once at the move,
-// by a row the executor delivers to that launch's session, and the workflow logs the send with
-// that launch. A released merger is woken by the move's row, and its woken launch, which comes
-// ready while that row is still queued, is told the ask once by that row: the ready sends no
-// second one.
 func TestTheMoveIntoMergingTellsTheMergersLaunchTheAskItOwes(t *testing.T) {
 	t.Parallel()
 	token := mustClaimToken(t, "LEGION-208", claim.RoleMerger)

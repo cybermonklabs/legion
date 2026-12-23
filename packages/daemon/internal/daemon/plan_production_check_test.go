@@ -1,8 +1,3 @@
-// The production check a merge opens follows the plan the issue ran: the role the project checks
-// production with takes the check's look in the session that worked the task where the plan ran
-// that role, and in a fresh session where it did not. Each test boots the whole daemon over the
-// real Dispatch of this package's tests and walks each issue from its owner's plan to its merge
-// (ownerStepsRig, owner_steps_rig_test.go).
 package daemon
 
 import (
@@ -40,14 +35,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// A production check after one merge: under `production_check: tester`, an issue whose plan is
-// `implementer tester` waits in verifying at its merge, and the check of its merge gives its first
-// look to the tester's own session, the one that tested the task: the claim takes it where its pane
-// still runs. An issue whose
-// plan is `implementer reviewer` runs no tester, and the check's first look opens on a fresh tester
-// session, a spawn that resumes none. Each issue waits in verifying while its check is open, and
-// each check ends with the tester's report. The control is `production_check: off`, under which the
-// same walk opens no check.
 func TestAProductionCheckFollowsAPlan(t *testing.T) {
 	t.Parallel()
 	t.Run("a plan with a tester and a plan with none", func(t *testing.T) {
@@ -180,8 +167,6 @@ func (r *ownerStepsRig) reportLook(c *stepClaimant, opened time.Time, lookID str
 	})
 }
 
-// A production failure has its own evidence. Results and phase work cannot stand in for a
-// delivered reassessment, including while the next change waits for a child's unfinished work.
 func TestAProductionReasonRequiresAFreshAssessment(t *testing.T) {
 	t.Parallel()
 	for _, children := range []bool{false, true} {
@@ -686,10 +671,6 @@ func productionRecoveryRig(t *testing.T, configure ...func(*ownerStepsRig)) (*ow
 	return r, checks, tester, opened, id
 }
 
-// A look and a testing step can use the same tester claim, but only one task owns its failure.
-// After a delivered assessment pends, a later testing claim failure neither holds the testing
-// work nor charges the retired assessment. With launch_failure_limit set to 1, the first loss
-// stops automatic restarts of that entry. A due assessment wake must not retry the claim either.
 func TestAReassessmentDoesNotOwnItsTestersLaterPhaseFailure(t *testing.T) {
 	t.Parallel()
 	r, checks, tester, opening, id := productionRecoveryRig(t)
@@ -758,10 +739,6 @@ func TestAReassessmentDoesNotOwnItsTestersLaterPhaseFailure(t *testing.T) {
 	}
 }
 
-// A writer can commit between the report's Dispatch snapshot and its local close. That cursor is
-// a causal prefix, not an atomic close: delivery after close requests one look, while delivery
-// before close is spent without another look. Both use the same actual result and its canonical
-// replay envelope, with first delivery deferred before application only in the after-close case.
 func TestAProductionReportPrefixKeepsConcurrentResults(t *testing.T) {
 	t.Parallel()
 	for _, whileOpen := range []bool{false, true} {
@@ -1173,9 +1150,6 @@ func replayProductionEvent(t *testing.T, checks *doneByChecksRig, event doneByCh
 	return at
 }
 
-// Zero on an older check is unknown, not evidence that its result was recorded later. Preserve
-// an older release's unfenced trigger once, then prove that the next real closing report
-// supplies a floor that suppresses both the older result and its own delayed failure.
 func TestALegacyProductionReportGainsAFenceAtItsNextReport(t *testing.T) {
 	t.Parallel()
 	hold, deferred, watched := &outboxHold{}, &productionEventGate{}, &watchedKey{}

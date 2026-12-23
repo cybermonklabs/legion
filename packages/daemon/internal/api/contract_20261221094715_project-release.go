@@ -89,11 +89,6 @@ func init() {
 			{contract: projectReleaseContract, state: withoutProjectRelease, dropped: "projectRelease"},
 		},
 		enumeratedFields: []EnumeratedField{
-			// The project's newest project release (api.ProjectReleaseResponse): who ended it, on
-			// each line of its result a Sandbox's `kind` and `outcome`, and a stopped claim's
-			// `ended`. All four arrived with `projectRelease`, which is served below this entry's
-			// number without that entire object (withoutProjectRelease), so no such body carries
-			// any of those values.
 			{Answer: AnswerState, KeyPath: "projectRelease.endedBy", Values: releaseEnders},
 			{Answer: AnswerState, KeyPath: "projectRelease.result.sandboxes.*.kind", Values: releasedSandboxKinds},
 			{Answer: AnswerState, KeyPath: "projectRelease.result.sandboxes.*.outcome", Values: releaseOutcomes},
@@ -106,17 +101,6 @@ func init() {
 	})
 }
 
-// releaseEnders is every word of `projectRelease.endedBy` (store.ProjectReleaseEnder): the
-// daemon's next boot, and nothing else. releaseOutcomes is every outcome of a Sandbox's line
-// (api.ReleaseOutcome), and releasedSandboxKinds every kind of Sandbox a line names
-// (runtime.ProjectSandboxKind). releaseClaimEnds is every word for how a claim of the stop set
-// ended (api.ReleasedClaimEnd): each claim state but `suspended`, each suspension source, the
-// controller's own (`controller`) among them, and `unrecorded`. All four record the entry
-// id, which the registry resolves to the contract `projectRelease` arrived at. Each names its
-// constants rather than reading api.ReleaseOutcomes or api.ReleasedClaimEnds, as failureCauses
-// names its causes, because a word added to one of those later arrives at its own contract and
-// not at this one; TestProjectReleaseWordsGolden holds the rosters themselves to the plugin's
-// enums.
 var (
 	projectReleaseSuspender = valuesFrom(projectReleaseContract, "project_release")
 

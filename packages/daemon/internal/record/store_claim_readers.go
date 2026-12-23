@@ -14,9 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
-// SessionClaimsTree reads the claims that record session, through claims_session (the digest
-// md5(session) is its key, and a session that is not empty its predicate), and asks whether one
-// stands in tree; `session = $2` keeps the answer exact where two sessions shared a digest.
 func (s *Postgres) SessionClaimsTree(ctx context.Context, tx pgx.Tx, tree, session string) (bool, error) {
 	var claims bool
 	if err := tx.QueryRow(ctx, "select exists (select 1 from claims where md5(session) = md5($2) and session = $2 and session <> '' and tree = $1)",
@@ -26,9 +23,6 @@ func (s *Postgres) SessionClaimsTree(ctx context.Context, tx pgx.Tx, tree, sessi
 	return claims, nil
 }
 
-// ArchitectIssueOfSession reads the architect claim of tree that records session, through
-// claims_session as SessionClaimsTree does. Where two architect claims of the tree record the
-// session, the root's architect answers, then the lowest token in byte order.
 func (s *Postgres) ArchitectIssueOfSession(ctx context.Context, tx pgx.Tx, tree, session string) (string, bool, error) {
 	var issue string
 	err := tx.QueryRow(ctx, `select issue from claims where md5(session) = md5($2) and session = $2 and session <> ''
@@ -43,14 +37,6 @@ func (s *Postgres) ArchitectIssueOfSession(ctx context.Context, tx pgx.Tx, tree,
 	return issue, true, nil
 }
 
-// SessionOfTree reads both halves in one statement, a case that asks the current half first and
-// the left half only where the current one finds no claim: PostgreSQL evaluates a case's branches
-// in order, where a select list of two exists would compute both. The current half is
-// SessionClaimsTree's read, the claims of the session by claims_session. The left half joins the tree's claims
-// to their holds of the name, each under the claim's own project, so it needs no project argument.
-// Neither half may scan a table whole: claim_sessions holds every name each claim of every project
-// sharing the database recorded, so the statement reads by claims_session, claims_tree,
-// claim_sessions' primary key and claims' own.
 func (s *Postgres) SessionOfTree(ctx context.Context, tx pgx.Tx, tree, session string) (bool, error) {
 	if session == "" {
 		return false, nil
@@ -68,10 +54,6 @@ func (s *Postgres) SessionOfTree(ctx context.Context, tx pgx.Tx, tree, session s
 	return ofTree, nil
 }
 
-// SessionClaim reads the hold by claim_sessions' primary key and its claim by claims' own, in one
-// statement. A hold of no claim (an empty claim, a name two claims recorded) joins no row, and
-// neither does a hold whose claim's row is gone: a hold outlives its claim's row, with no foreign
-// key between them.
 func (s *Postgres) SessionClaim(ctx context.Context, tx pgx.Tx, project, session string) (SessionClaim, bool, error) {
 	if err := treelock.ProjectRead(ctx); err != nil {
 		return SessionClaim{}, false, err
@@ -95,14 +77,6 @@ func (s *Postgres) SessionClaim(ctx context.Context, tx pgx.Tx, project, session
 	return found, true, nil
 }
 
-// ProjectClaims reads the claims of the named issues of one project as the quiet measure reads
-// them, in one statement through claims_issue and no order: the five columns TreeClaim holds. The
-// two step columns are nullable — a claim whose agent has made no call has no step_at, one whose
-// agent has begun no turn has no turn_started_at — and each reads back as the zero time, which
-// moves no tree (QuietTrees). No issue named reads nothing and sends no statement.
-//
-// project is the claim project token, the spelling `claims.project` holds, which the caller
-// converts to (the interface's own doc).
 func (s *Postgres) ProjectClaims(ctx context.Context, tx pgx.Tx, project string, issues []string) ([]TreeClaim, error) {
 	if len(issues) == 0 {
 		return nil, nil
@@ -164,49 +138,6 @@ func (s *Postgres) ProjectReleasedClaims(ctx context.Context, tx pgx.Tx, project
 	return claims, nil
 }
 
-// HolderClaims reads the roles of one project's slot holders as a slot holder's state reads them
-// (HolderClaim), in one statement and no order. For every claim of the project that stands on an
-// issue holding a slot, it reads the claim's identity, its state, its two
-// turn times, the queued time of the task it holds that no turn has confirmed (the pending task's
-// own, never its handshake's, which outlasts its task: supervise.Claim.Handshake), when its start
-// under way began (starting_since, which the claim store writes on the move into a state of a
-// start that has not reached its agent's ready, supervise.UnreadyStates, and clears on any other
-// state), whether it holds a task no turn has confirmed, when a report first found gone the process
-// it records (process_ended_at, read only while the claim records a locator at the generation the
-// end is of: HolderClaim.ProcessEndedAt) and when the launch it is owed was raised
-// (start_owed_since, HolderClaim.StartOwedSince), and what of its claim is on its way: the oldest
-// start that names the claim the outbox holds, keyed by the claim so a second
-// claim of a role reads its own. For every claim a start names that the project holds no claims
-// row of, it reads the issue, the role and the oldest of those starts.
-//
-// A task is read, its queued time and that the claim holds it, only from a pending_task_deliveries
-// row no turn has confirmed (confirmed_at null). A confirmed row stays until its turn ends, and an
-// idle claim holds one while that turn's result is still to come: a task a turn already took. A
-// death's take-back clears the confirmation (supervise's takeBackInterrupted), so a task whose
-// turn died is read again (HolderClaim.QueuedAt).
-//
-// A start is a supervise row of op `start` keyed by the issue, read for the claim it stands for:
-// the claim the row names (payload->>'claim'), which a writer names wherever it is not the role's
-// own, else its role's own claim, whose token names the role's own agent (SuperviseRequest.ClaimOf,
-// claim.NewToken), whatever role that claim is on now. So a start of another agent's claim of a
-// role is on the way of that claim alone, and never of the role's own claim beside it; the starts
-// of one claim are read as one, the oldest, whatever role each names, so no claim is read twice. A
-// start is read whatever its lease, its due time or the pause that holds it, since each is on its
-// way (HolderClaim.StartQueuedAt). A row belongs to the project when its generated project key
-// matches the Dispatch key exactly.
-//
-// Every time column is nullable and reads back as the zero time, a time the record does not
-// hold. The slots are read in the statement itself, so they are the ones the caller's transaction
-// holds: both callers read their slots in that same transaction, with no write of a slot between
-// (admit's tickRead, and the state route's read-only repeatable-read snapshot). The answer is
-// never nil, a project no slot holder of which has a claim or a start included.
-//
-// projectToken is the claim project token, and projectKey is the Dispatch project key stored on
-// the outbox's generated project column.
-//
-// The statement reads the slot holders' claims once, through claims_issue, in a materialized
-// common table both arms read: the claims arm joins it, and the starts arm tests it, so a start
-// that names a claim with no row probes no claim a second time.
 func (s *Postgres) HolderClaims(ctx context.Context, tx pgx.Tx, projectToken, projectKey string) ([]HolderClaim, error) {
 	if err := treelock.ProjectRead(ctx); err != nil {
 		return nil, err
@@ -215,22 +146,12 @@ func (s *Postgres) HolderClaims(ctx context.Context, tx pgx.Tx, projectToken, pr
 		projectToken, string(OutboxKindSupervise), supervise.GoneStates(), projectKey)
 }
 
-// HolderClaimsOfIssue is HolderClaims' statement for the one issue: its claims, through
-// claims_issue, and its start-only claims, where it holds a slot, and nothing where it holds none.
 func (s *Postgres) HolderClaimsOfIssue(ctx context.Context, tx pgx.Tx, projectToken, projectKey, issue string) ([]HolderClaim, error) {
 	return holderClaims(ctx, tx, holderClaimsStatement("o.issue = $4 and exists (select 1 from slots where issue = $4)",
 		"c.issue = $4 and exists (select 1 from slots where issue = $4)", "$5"),
 		projectToken, string(OutboxKindSupervise), supervise.GoneStates(), issue, projectKey)
 }
 
-// holderClaimsStatement is HolderClaims' statement, with startsOf the issues whose outbox starts it
-// reads (over outbox o) and heldOf the issues whose claims it reads (over claims c). A start is
-// matched to the claim it names by token, and a start-only row is a start whose token no claim
-// the statement read holds: a claim token names its issue, so the claim a start of one of startsOf
-// names stands on that issue, which heldOf reads.
-//
-// The own-token expression below (coalesce over the start's claim) has the same value as store's
-// startOwnTokenSQL: outbox.project is generated from the issue's project key.
 func holderClaimsStatement(startsOf, heldOf, projectArg string) string {
 	return `with starts as (
 			select o.issue,
@@ -262,8 +183,6 @@ func holderClaimsStatement(startsOf, heldOf, projectArg string) string {
 		where not exists (select 1 from held h where h.token = s.token)`
 }
 
-// holderClaims runs a holderClaimsStatement with the claim project token, supervise kind and gone
-// states, followed by the issue for the scoped form and the Dispatch project key.
 func holderClaims(ctx context.Context, tx pgx.Tx, statement string, args ...any) ([]HolderClaim, error) {
 	project := args[0]
 	rows, err := tx.Query(ctx, statement, args...)
@@ -297,10 +216,6 @@ func holderClaims(ctx context.Context, tx pgx.Tx, statement string, args ...any)
 	return claims, nil
 }
 
-// ArchitectLaunches reads the root architect claims of the named roots through claims_issue, so it
-// reads no claim of those roots' children. Where two claim projects hold a root architect claim
-// of one root, as an operator's spawn can make, the claim of project, the reading daemon's own
-// claim project, answers, then the lowest token in byte order.
 func (s *Postgres) ArchitectLaunches(ctx context.Context, tx pgx.Tx, project string, trees []string) (map[string]uint64, error) {
 	if len(trees) == 0 {
 		return nil, nil
@@ -327,9 +242,6 @@ func (s *Postgres) ArchitectLaunches(ctx context.Context, tx pgx.Tx, project str
 	return launches, nil
 }
 
-// ArchitectServed reads the root architect claim of tree through claims_issue. Where two claim
-// projects hold one, the claim of project, the reading daemon's own claim project, answers, then
-// the lowest token in byte order.
 func (s *Postgres) ArchitectServed(ctx context.Context, tx pgx.Tx, project, tree string) (uint64, int64, error) {
 	var served, entry int64
 	err := tx.QueryRow(ctx, `select serving_generation, served_entry from claims
@@ -355,12 +267,6 @@ func (s *Postgres) ClaimSession(ctx context.Context, tx pgx.Tx, token claim.Toke
 	return session, plan.AgentID(agent), nil
 }
 
-// IssueClaim is one stored claim of an issue: its token, which names its agent, its stored role,
-// the role of the step its agent runs or ran last, and whether its agent began a turn (Turned): the
-// supervisor stamps each turn's start on the claim, in claims.turn_started_at, which only
-// Store.PutClaimStep writes and never clears, and in claims.last_turn_start, which each write of
-// the claim carries as its machine holds it. So a claim with neither ran no turn since store
-// migration 20261107052815_claim_step_record added turn_started_at.
 type IssueClaim struct {
 	Token        claim.Token
 	Role         claim.Role
@@ -369,10 +275,6 @@ type IssueClaim struct {
 	Turned       bool
 }
 
-// IssueClaims is every stored claim of issue in project, the claims' project token as
-// claims.project holds it, in any state, with its stored role, session agent and whether it ever
-// began a turn, ordered by token. Several claims may work steps of the same role. Each is
-// identified by its stored run's claim.
 func (s *Postgres) IssueClaims(ctx context.Context, tx pgx.Tx, project, issue string) ([]IssueClaim, error) {
 	rows, err := tx.Query(ctx, `select token, role, session_agent, over, (last_turn_start is not null or turn_started_at is not null)
 		from claims where project = $1 and issue = $2 order by token`, project, issue)
@@ -411,32 +313,13 @@ func (s *Postgres) ControllerSession(ctx context.Context, tx pgx.Tx, project str
 	return session, nil
 }
 
-// RoleHolder is one role of an issue and the session that holds it.
 type RoleHolder struct {
-	Role    claim.Role
-	Session string
-	// WorksStep comes from the open run that names this claim.
+	Role      claim.Role
+	Session   string
 	Claim     claim.Token
 	WorksStep bool
 }
 
-// RoleHolders is the session of each claim of issue that holds its role, one for each claim: a claim whose
-// state holds it (supervise.HoldsRole, roleHoldingStates) and that records a
-// session it holds. It is what a role-holder publication sends. A claim the project release
-// stopped is in it, through that release and the start the
-// daemon's next boot gives it on the same session.
-//
-// A claim holds its session when claim_sessions holds every name its record gives the session
-// (supervise.RecordedHolds: the id, the file's name, the id an Oh My Pi file name gives, and the
-// Claude Code session a `<uuid>.jsonl` file names) for it, in its own project (internal/store's
-// HoldSessions, plan E's t-e-54), and none of those names is one no hold can cover
-// (supervise.UnholdableNames). Every session a registration records is held first, and the boot
-// holds every recorded name no row held before any machine exists. So a claim that holds its role
-// is left out only where it records a session it does not hold: a
-// name two claims recorded under a daemon from before the hold, or one past the bound.
-// Published, such a session would name the claim's role as the holder of another claim's session,
-// or of one no claim holds. The names are the supervise package's one rule, read here rather than
-// spelled again in SQL, and the holds of an issue's few claims are read in one statement.
 func (s *Postgres) RoleHolders(ctx context.Context, tx pgx.Tx, issue string) ([]RoleHolder, error) {
 	type candidate struct {
 		token, project, file string
@@ -511,11 +394,6 @@ func (s *Postgres) RoleHolders(ctx context.Context, tx pgx.Tx, issue string) ([]
 	return holders, nil
 }
 
-// worksStep is whether token, a claim of role on issue in project, works role's step as runs, the
-// issue's open runs, give it: the claim of an open run the role works (Run.Role) that names a claim
-// of project (Run.ClaimOf), and, where no such run is open, the role's own claim (claim.NewToken),
-// the claim a start of the role runs under. So a second agent of the role works the step its own
-// open run is of, and the role's own claim works none while only that agent's run is open.
 func worksStep(runs []Run, issue, project string, role claim.Role, token claim.Token) bool {
 	ran := false
 	for _, run := range runs {
@@ -536,13 +414,6 @@ func worksStep(runs []Run, issue, project string, role claim.Role, token claim.T
 	return err == nil && own == token
 }
 
-// SessionHeld reports whether claim_sessions holds, for token in project, every name its record
-// gives session and sessionFile, by RoleHolders' rule: every name supervise.RecordedHolds
-// gives, none of them one supervise.UnholdableNames refuses. It only reads, in tx, which may be a
-// fact's transaction holding the fact lock (the daemon's step record): a savepoint, one select and
-// the savepoint's release, all on that transaction's own connection, so it waits on no other
-// connection and writes nothing. The savepoint is what makes a failure of the read leave tx usable;
-// such a read answers false with the error.
 func SessionHeld(ctx context.Context, tx pgx.Tx, project string, token claim.Token, session, sessionFile string) (bool, error) {
 	names := supervise.RecordedHolds(session, sessionFile)
 	if len(names) == 0 || len(supervise.UnholdableNames(session, sessionFile)) > 0 {
@@ -573,8 +444,6 @@ func SessionHeld(ctx context.Context, tx pgx.Tx, project string, token claim.Tok
 	return held == len(distinct), nil
 }
 
-// RecentClaimIssues finds the shown claims' issues whose role is held or changed recently.
-// The issue-prefix range also includes claims held under another project token.
 func (s *Postgres) RecentClaimIssues(ctx context.Context, tx pgx.Tx, dispatchProject string, since, now time.Time) ([]string, error) {
 	if err := treelock.ProjectRead(ctx); err != nil {
 		return nil, err

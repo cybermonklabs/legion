@@ -36,11 +36,6 @@ func (s fixedClaimStore) ClaimByBootTokenHash(context.Context, []byte) (supervis
 	return s.claim, s.found, nil
 }
 
-// An unknown boot token — no claim this daemon's store holds minted it — is rejected at once,
-// bounded by its own resolve timeout, never held waiting for restoration: the worker-stream port
-// is plaintext and reachable from any pod, so holding an unresolved connection with no deadline
-// would let a garbage token pin a goroutine and a file descriptor for the whole boot wait, with no
-// cap on how many a client could open.
 func TestHelloResolverRejectsAnUnknownTokenAtOnceDuringTheBootWait(t *testing.T) {
 	t.Parallel()
 	sup := newSupervisor(context.Background(), nil, "PROJECT", "PROJECT", "", quietLogger())
@@ -60,12 +55,6 @@ func TestHelloResolverRejectsAnUnknownTokenAtOnceDuringTheBootWait(t *testing.T)
 	}
 }
 
-// A boot token a real claim minted — ClaimByBootTokenHash finds it — is held until restoration,
-// not rejected: a live pane reconnecting while the boot's readiness gate still waits out an
-// unreachable NATS or Dispatch (daemon.go's run, LEGION-580) waits on s.restored alone, with no
-// deadline of its own, and is judged only once restoration closes it (supervision.start, once every
-// stored claim has its machine, the boot orphan reconciliation has run and the terminal replay has
-// applied what no daemon applied).
 func TestHelloResolverHoldsAKnownTokenUntilRestoredRatherThanRejectingItAfterTheTimeout(t *testing.T) {
 	t.Parallel()
 	sup := newSupervisor(context.Background(), nil, "PROJECT", "PROJECT", "", quietLogger())
@@ -93,10 +82,6 @@ func TestHelloResolverHoldsAKnownTokenUntilRestoredRatherThanRejectingItAfterThe
 	}
 }
 
-// A hold on a known token is released, not left dangling, when the boot gives up rather than
-// becoming ready: supervision.stop cancels s.ctx before the worker stream closes
-// (daemon.go's run), so every held hello returns rather than leaking the goroutine and the
-// connection it would otherwise pin forever.
 func TestHelloResolverReleasesAKnownTokenWhenTheBootGivesUpRatherThanBecomingReady(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -141,10 +126,6 @@ func (s *flakyClaimStore) ClaimByBootTokenHash(context.Context, []byte) (supervi
 	return s.claim, true, nil
 }
 
-// A store that fails to read a hello's claim says nothing about the boot token, so the hello is not
-// refused as an unknown one: the daemon closes the connection unacked and logs the failed read,
-// and the shim's redial, which follows any hello it gets no ack for, is accepted once the store
-// answers. The listener and the resolver are the daemon's own; the two dials are the shim's.
 func TestAHelloWhoseClaimReadFailsOnceIsAcceptedOnTheRedialWithNoRefusal(t *testing.T) {
 	t.Parallel()
 	const token = claim.Token("legion-test-legion-1-implementer")
@@ -267,11 +248,8 @@ func (s *relaunchingStore) RetireDelivery(ctx context.Context, c supervise.Claim
 	return s.PutClaim(ctx, c)
 }
 
-// MarkDeliveryRan marks nothing: this fake keeps no delivery.
 func (s *relaunchingStore) MarkDeliveryRan(context.Context, claim.Token, string) error { return nil }
 
-// PutClaimStep records the step columns on the current row, as the store's own narrow write
-// does; this fake's tests read none of them.
 func (s *relaunchingStore) PutClaimStep(_ context.Context, token claim.Token, step supervise.StepRecord) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -282,7 +260,6 @@ func (s *relaunchingStore) PutClaimStep(_ context.Context, token claim.Token, st
 	return true, nil
 }
 
-// ReadClaim is the current row, as the store's own read answers it; this fake keeps no delivery.
 func (s *relaunchingStore) ReadClaim(_ context.Context, token claim.Token) (supervise.Claim, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -292,18 +269,6 @@ func (s *relaunchingStore) ReadClaim(_ context.Context, token claim.Token) (supe
 	return s.current, true, nil
 }
 
-// A claim stored mid-launch across a restart (generation 1, no locator) is written at generation 2
-// while a shim's hello for generation 1's own token is already held in helloResolver, resolved once
-// before the hold started. Judging that hold by the first resolve alone would accept the old
-// generation after its claim has already moved on, taking the stream slot the real generation-2
-// shim's own hello then finds "already bound to a live stream". The fix resolves the token again
-// once restoration ends and judges generation 1's hello by that second resolve. This process
-// writes generation 1's claim before generation 2's however the claim reaches the restart:
-// supervisor.restore rewrites one stored launching, or queued after a release, to
-// StateLaunching, before the launch writes generation 2. Every write goes
-// through the Recording-wrapped store, which records generation 1's hash in this process's own
-// BootTokens though it never minted it, so the second resolve comes back Stale, refused as "stale
-// worker generation", and generation 2's own, freshly minted hello is accepted.
 func TestHelloResolverResolvesAgainAfterRestorationSoARelaunchDuringTheHoldIsNotMissed(t *testing.T) {
 	t.Parallel()
 	type result struct {
@@ -414,12 +379,6 @@ func (h *paneUserHellos) confirm(token claim.Token) {
 	delete(h.held, token)
 }
 
-// Under a pane user, the hello of a shim whose pane the runtime has not confirmed runs as that
-// user — a pane an earlier daemon left, read to run as the daemon's own user and waiting for its
-// replacement, or one a failed reconciliation never read — is answered with the runtime's reason,
-// which the worker stream answers by closing the connection unacked, so the shim redials and no
-// such agent is accepted once restoration releases the held hellos. The same token's hello is
-// accepted once the runtime confirms the claim's process.
 func TestHelloResolverHoldsAShimThePaneUserRuntimeHasNotConfirmed(t *testing.T) {
 	t.Parallel()
 	store := fixedClaimStore{found: true, claim: supervise.Claim{Token: claim.Token("a-claim"), Generation: 1}}
@@ -439,13 +398,6 @@ func TestHelloResolverHoldsAShimThePaneUserRuntimeHasNotConfirmed(t *testing.T) 
 	}
 }
 
-// A registration in flight when the daemon's stop cuts its launch short — the process the launch
-// started registered while the launch still waited on the runtime — is refused, and the claim is
-// stored as the launch left it: launching at that generation with no process, no session and no
-// capability. The next boot's restore finds it an unfinished launch
-// and relaunches it once its orphan reconciliation has run. A registration recorded
-// instead would store the claim registered with no process, which restore keeps as it is, arming
-// a registration deadline that has no process to probe or retire.
 func TestARegistrationInFlightWhenTheStopCutsItsLaunchShortIsRestoredAsAnUnfinishedLaunch(t *testing.T) {
 	t.Parallel()
 	project, _ := claim.ProjectToken("legion")
@@ -519,12 +471,6 @@ func TestARegistrationInFlightWhenTheStopCutsItsLaunchShortIsRestoredAsAnUnfinis
 	}
 }
 
-// A claim a daemon stored live past launching with no process recorded — registered, say, by a
-// daemon whose fence let a registration through at a launch that recorded none — is an unfinished
-// launch too: no process is known for it, so nothing could probe, retire or relaunch it. The boot's
-// restore puts it back to launching, in the store and in the claims the boot's later passes
-// read, logs it with the state it was stored in, and the boot relaunches its session once its
-// orphan reconciliation has run.
 func TestALiveClaimStoredWithNoProcessIsRestoredAsAnUnfinishedLaunchAndRelaunched(t *testing.T) {
 	t.Parallel()
 	project, _ := claim.ProjectToken("legion")
@@ -725,11 +671,6 @@ var copiesOfIssue209 = []struct {
 	{name: "another task's copy", branch: "legion/LEGION-209.b"},
 }
 
-// A phase task goes to its role at once, and once, while another claim of its issue is in a turn,
-// and its send asks the runtime for nothing. The send changes no working copy, so another claim's
-// turn in the same branch, or in another task's branch beside it, holds nothing: the role works in
-// its copy in its own turn, and makes that copy itself where it has none (`legion working-copy`).
-// The end of the implementer's turn sends the tester nothing more.
 func TestAPhaseTaskGoesAtOnceWhileAnotherClaimOfItsIssueIsInATurn(t *testing.T) {
 	t.Parallel()
 	for _, tc := range copiesOfIssue209 {
@@ -777,10 +718,6 @@ func TestAPhaseTaskGoesAtOnceWhileAnotherClaimOfItsIssueIsInATurn(t *testing.T) 
 	}
 }
 
-// A phase task goes to its role at once while another claim of its issue has its own task's prompt
-// on the way, and its send asks the runtime for nothing. That other send changes no working copy
-// either, so it holds nothing, in the copy it is of or beside it: each role works in its copy in its
-// own turn.
 func TestAPhaseTaskGoesAtOnceWhileAnotherClaimOfItsIssueSends(t *testing.T) {
 	t.Parallel()
 	for _, tc := range copiesOfIssue209 {
@@ -820,9 +757,6 @@ func TestAPhaseTaskGoesAtOnceWhileAnotherClaimOfItsIssueSends(t *testing.T) {
 	}
 }
 
-// A planner's phase task goes at once while the issue's architect has a task's prompt on the way,
-// and its send asks the runtime for nothing: the architect's send changes no working copy, so it
-// holds nothing, and the planner works in its copy in its own turn.
 func TestAPlannerPhaseTaskGoesAtOnceWhileTheArchitectSends(t *testing.T) {
 	t.Parallel()
 	rig := newIssueRig(t)
@@ -856,9 +790,6 @@ func TestAPlannerPhaseTaskGoesAtOnceWhileTheArchitectSends(t *testing.T) {
 	}
 }
 
-// A planner's phase task goes at once while the issue's architect is in a turn, and its send asks
-// the runtime for nothing: the architect's turn holds nothing, and the planner works in its copy in
-// its own turn. The architect's turn stays open.
 func TestAPlannerPhaseTaskGoesAtOnceWhileTheArchitectIsInATurn(t *testing.T) {
 	t.Parallel()
 	rig := newIssueRig(t)
@@ -895,11 +826,6 @@ func TestAPlannerPhaseTaskGoesAtOnceWhileTheArchitectIsInATurn(t *testing.T) {
 	}
 }
 
-// supervisedMachine finds a claim's machine by its token without the supervisor's lock, from the
-// map add stores each new machine in. After each Create, every claim created so far, the ones
-// before it and the one it added, is found as the machine its Create returned, and a claim the
-// daemon does not supervise is found nowhere. An add that lost an earlier machine, or did not
-// store the new one, fails here.
 func TestSupervisedMachineFindsEachClaimAddedBeforeOrAfterAnother(t *testing.T) {
 	t.Parallel()
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
@@ -929,14 +855,6 @@ func TestSupervisedMachineFindsEachClaimAddedBeforeOrAfterAnother(t *testing.T) 
 	}
 }
 
-// Readers of supervised range over the machines and append to what they got while Creates add
-// machines: add appends to the list's spare capacity under mu, and supervised hands each reader
-// its list clipped to its length, so neither a read nor a reader's append touches the slot add
-// writes. Each reader sees every machine of its list set; the race detector, which the daemon's
-// race legs run this package under, holds that the readers race with no add. The last step holds
-// the clip on every run, with no timing: once add's next append fits in the list's spare capacity,
-// a reader takes its list, the next Create adds a machine into that capacity, and the reader
-// appends to its list. The machine stays at its place, since the reader's append went to a copy.
 func TestSupervisedReadersRaceWithNoAdd(t *testing.T) {
 	t.Parallel()
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())

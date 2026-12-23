@@ -17,38 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// A phase entered again, whose start is written over a start row the claim has already taken a
-// task from, still reaches that worker.
-//
-// Two rules met and the task fell between them. The start of a phase entered again stands in
-// the place of the start an issue already owes, so that the issue keeps its place in the
-// waiting line, while supervise.Machine.queue gives a claim nothing from a row it has already
-// queued a task from (supervise.Claim.DeliveredRows), so that a retry of a row never prompts
-// the same work twice. Keyed on the row alone, that second rule cannot tell a retry of the row
-// from the row rewritten with another phase entry's task: the start ran, the claim recognised
-// the row, and the new task was dropped with the row finishing clean.
-//
-// What that costs is a phase with no task and no sign of one. Nothing errored and no row was
-// left behind, so the state showed a working tree with a quiet worker; the claim was never given
-// the phase's new entry, so every completion its worker reported was refused
-// HANDOFF_STALE_ENTRY, as a completion of an entry behind the one the phase is on
-// (intake.StaleEntry); and no restart cured it, because the record a restart rebuilds
-// the claim from carries that same row. Only a start under a row of its own did — an operator's
-// retry of the phase's worker.
-//
-// The state seeded here is the one the window leaves: a start row whose task reached the claim
-// and which is back in the outbox unleased, which is what RetryOutbox leaves behind for any
-// failure that follows the delivery, and a worker that is not taking the task now — its shim is
-// not connected here, as a worker is handed nothing while the wake pacing holds back the relaunch
-// that replaces its process, until the pacing lets that launch run (supervise's sendPending,
-// launchWaits). The phase is then entered again, as a tester's fail or a worker's backward move
-// enters one, and the transition writes its start through workflow.StartOrOwe
-// exactly as the engine does.
-//
-// The negative control is the fix reverted — the later task written over the owed row in
-// place, under its own id, as the daemon wrote it before a start became a row of its own
-// (record.Store.EnqueueStart): the start then finishes without giving the worker anything,
-// which this test reads at the claim's pending task.
 func TestAStartWrittenOverAnOwedRowStillReachesTheWorker(t *testing.T) {
 	t.Parallel()
 	const firstTask, nextTask = "Implement the plan.", "Implement it again. Reason: the checks went red."

@@ -12,28 +12,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 )
 
-// The read of a claim's process answers what the runtime says of it, and records that answer as
-// the sweep's own report of the same process is recorded (ReadProcess, reportedProcess). The
-// claim read here is the one the recovery meets: stored working over the process a death found
-// gone, whose relaunch the lifecycle recheck refused, so what the daemon last heard of that
-// process is all that tells it from a claim in a turn (Claim.ProcessGone).
-//
-// Every verdict is scripted, the uninteresting one included: the fake answers Alive when nothing
-// is queued (runtime/fake's ScriptProbe), so a row that queued none would pass whichever way the
-// read went. The two verdicts that find the process running clear what was charged for its death
-// and write that clear once, in the write the sweep's report of a running process makes
-// (Claim.DeathCharged, judge). The two that find it gone leave both
-// records standing, and the two that are no answer at all — a verdict of Uncertain and a runtime
-// that could not be asked — leave the claim exactly as it stood; none of those four writes the
-// claim.
 func TestReadProcessAnswersEachVerdictAndRecordsProcessGone(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name  string
-		probe fake.ProbeResult
-		want  ProcessRead
-		// gone is what the claim reports of its process after the read, and charged what it
-		// reports in memory of the death already charged for it.
+		name    string
+		probe   fake.ProbeResult
+		want    ProcessRead
 		gone    bool
 		charged bool
 	}{
@@ -44,8 +28,6 @@ func TestReadProcessAnswersEachVerdictAndRecordsProcessGone(t *testing.T) {
 		{"the runtime cannot say what became of it", fake.ProbeResult{Kind: runtime.Uncertain}, ProcessUnanswered, true, true},
 		{"the runtime itself could not be asked", fake.ProbeResult{Err: errBoom}, ProcessUnanswered, true, true},
 	} {
-		// A row whose read clears the charge writes that clear once, and the stored claim is the
-		// one before the read with the charge cleared; every other row writes nothing.
 		wantWrites := 0
 		if !row.charged {
 			wantWrites = 1
@@ -75,14 +57,8 @@ func TestReadProcessAnswersEachVerdictAndRecordsProcessGone(t *testing.T) {
 			if got := len(h.store.history()) - writes; got != wantWrites {
 				t.Errorf("the read wrote the claim %d times, want %d", got, wantWrites)
 			}
-			// A clearing row's write carries the claim as the machine holds it, as judge's write of
-			// the same clear does — here the launch failure and pending cause the refused relaunch
-			// set in memory as well as the clear — so its stored claim is the machine's; every
-			// other row leaves the stored claim exactly as it was.
 			want := before
 			if wantWrites == 1 {
-				// The step record is the store's own row, written by the step it records and not
-				// by a claim write (putStep), so it is the one the read leaves as it was.
 				want = StoredClaim(h.claim())
 				want.Step = before.Step
 			}
@@ -93,7 +69,6 @@ func TestReadProcessAnswersEachVerdictAndRecordsProcessGone(t *testing.T) {
 			if !reflect.DeepEqual(StoredClaim(stored), StoredClaim(want)) {
 				t.Errorf("the stored claim is %+v after the read, want %+v", stored, want)
 			}
-			// The read reports and judges nothing else: no death, no relaunch, no stop.
 			h.wantState(StateWorking)
 			if c := h.claim(); c.Locator == nil || *c.Locator != dead {
 				t.Errorf("the claim records %+v after the read, want the process it recorded, %+v", c.Locator, dead)
@@ -105,15 +80,6 @@ func TestReadProcessAnswersEachVerdictAndRecordsProcessGone(t *testing.T) {
 	}
 }
 
-// A read that finds the process running writes the death charge it clears, so a daemon restart
-// right after it restores a claim with nothing charged and the process's next real death is
-// counted toward the deaths limit (Claim.DeathCharged, chargeDeath). Held in memory alone, the
-// clear would be lost at the restart and the sweep's next report of the live process would find
-// nothing to clear; the restored claim would read that later death as one already charged, and
-// it would go uncounted.
-//
-// The negative control is the read's write taken out (ReadProcess's persist): the restored claim
-// is charged again, and the death after the restart leaves the count where it stood.
 func TestAReadThatFindsTheProcessRunningWritesTheClearSoTheNextDeathAfterARestartIsCounted(t *testing.T) {
 	t.Parallel()
 	h, _ := workingOverTheProcessItsRefusedRelaunchKept(t)
@@ -140,10 +106,6 @@ func TestAReadThatFindsTheProcessRunningWritesTheClearSoTheNextDeathAfterARestar
 	}
 }
 
-// A read that finds the process running whose write of what it cleared did not land leaves that
-// write owed where the store broke the connection, and where the daemon's own stop cut it short:
-// each is a failure the rule owes (claimWriteFailed). Its line names the store's failure at Error,
-// or the stop's cut at Info (clearUnwritten, storeFailureLine); the stop comes while the write runs.
 func TestAReadsClearThatWasNotWrittenSaysWhy(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
@@ -171,16 +133,6 @@ func TestAReadsClearThatWasNotWrittenSaysWhy(t *testing.T) {
 	}
 }
 
-// Two claims are asked nothing and answer why no read was made, each with its own answer
-// (ReadProcess): one that records no process, which has none to read (ProcessNotRecorded), and
-// one whose paced launch waits over the process it records, whose fate that launch's turn
-// already decides (ProcessReplacedByLaunch, launchWaits, wakeNow). probe leaves both alone for the
-// same reasons.
-//
-// The scripted verdict is the one that would show a read had been made: a gone verdict over the
-// claim that records nothing would set the record, and the alive verdict over the parked claim
-// would clear the record its death left and the charge with it. Neither moves, and the runtime
-// is asked nothing at all.
 func TestReadProcessAsksNothingOfAClaimWithNoProcessOrADeadProcessAParkedLaunchReplaces(t *testing.T) {
 	t.Parallel()
 	t.Run("a claim that records no process", func(t *testing.T) {
@@ -205,8 +157,6 @@ func TestReadProcessAsksNothingOfAClaimWithNoProcessOrADeadProcessAParkedLaunchR
 		h := pacedHarness(t, wakeRate)
 		h.reach(StateWorking)
 		dead := h.locator()
-		// A claim of the wave takes the turn the limiter had saved, so the relaunch this death
-		// raises waits for the next one rather than running where it is raised.
 		queueAhead(h, 1)
 		h.observe(runtime.Gone)
 		waiting := h.wantWaitingWake(WakeLaunch)
@@ -227,12 +177,6 @@ func TestReadProcessAsksNothingOfAClaimWithNoProcessOrADeadProcessAParkedLaunchR
 	})
 }
 
-// workingOverADeadProcessTheTakeBackMissed is the claim a take-back the store would not write
-// leaves: the sweep found the process gone and the task of the turn it was running could not be
-// handed back, so the death's own decision never ran and nothing of the claim was written but the
-// gone verdict (died, interrupted, Claim.ProcessGone's first window). The claim stands stored
-// working over a dead process, holding the task its dead turn held, confirmed, with nothing
-// charged and no launch coming for it.
 func workingOverADeadProcessTheTakeBackMissed(t *testing.T) (*harness, runtime.Locator) {
 	t.Helper()
 	h := newHarness(t)
@@ -470,10 +414,6 @@ func TestAnEndOverADeadProcessWhoseTakeBackTheStoreRefusesSendsNoStop(t *testing
 
 			h.store.fail("PutDelivery", nil)
 			if !tc.owed {
-				// The refusal built the machine again over its row, as a daemon start builds it, so
-				// what the read found of the process is gone with the rest of memory: the process
-				// is read again, as after a restart, a probe interval on, past the window in which
-				// no claim write of the refused claim reaches the store.
 				h.advance(testProbe)
 				h.rt.ScriptProbe(fake.ProbeResult{Kind: runtime.Gone})
 				if got := h.m.ReadProcess(h.ctx); got != ProcessGone {

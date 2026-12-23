@@ -33,8 +33,6 @@ func spawnBody() SpawnRequest {
 	return SpawnRequest{Tree: "LEGION-208", Issue: "LEGION-208", Role: claim.RoleArchitect, Prompt: "Reply ready and wait."}
 }
 
-// Every operator route compares the bearer in constant time and answers 403 to anything else —
-// no bearer, another scheme, the wrong token — before it reads a body or touches a claim.
 func TestOperatorRoutesRefuseAnythingButTheOperatorBearer(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -70,8 +68,6 @@ func TestOperatorRoutesRefuseAnythingButTheOperatorBearer(t *testing.T) {
 	}
 }
 
-// A daemon that holds no operator token refuses every operator request, the empty bearer
-// included: nothing compares equal to a token that is not there.
 func TestOperatorRoutesAreClosedWithoutAnOperatorToken(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -83,8 +79,6 @@ func TestOperatorRoutesAreClosedWithoutAnOperatorToken(t *testing.T) {
 	}
 }
 
-// The spawn surface: a claim named by its issue and role, its role prompt kept by the daemon, its
-// first task queued before the agent is ready, and its first launch made before the answer.
 func TestSpawnCreatesTheClaimQueuesItsTaskAndLaunchesIt(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -120,10 +114,6 @@ func TestSpawnCreatesTheClaimQueuesItsTaskAndLaunchesIt(t *testing.T) {
 	}
 }
 
-// The operator's spawn never waits for the wake pacing, whatever the daemon's wake queue holds: a
-// person is waiting on this answer, and the route answers with the claim launched rather than
-// with one parked launching for a turn minutes out (supervise's reserveWake, RequestSpawn.Exempt).
-// One person's spawn is not the wave the pacing exists for.
 func TestTheOperatorsSpawnLaunchesWhileTheWakeQueueIsSpent(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -176,10 +166,6 @@ func TestSpawnRefusesARequestItCannotName(t *testing.T) {
 	}
 }
 
-// The route spawns Legion's six roles alone, and a launch of any other name of the role grammar
-// fails at each attempt after its claim row is written, so such a name is a 400 that names the six,
-// and writes no claim and launches nothing. "acceptance" is a role of a step in the deployment's
-// table (plan.BuiltinRoles) and no claim's. The control is one of Legion's six, which launches.
 func TestSpawnRefusesARoleThatIsNoneOfLegionsSix(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
@@ -222,8 +208,6 @@ func TestSpawnRefusesARoleThatIsNoneOfLegionsSix(t *testing.T) {
 	}
 }
 
-// A spawn of a claim that exists is the machine's to judge: one already launched refuses, and
-// the refusal launches nothing.
 func TestSpawnOfALaunchedClaimIsRefused(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -313,10 +297,6 @@ func TestStopDrivesTheClaimsMachine(t *testing.T) {
 	}
 }
 
-// A claim whose process is found gone while the runtime refuses every relaunch spends its launch
-// budget and fails, and nothing of the workflow brings back a root architect that failed mid-tree.
-// The operator's retry relaunches it on the session it kept, with fresh budgets, and it comes up
-// as that session again (LEGION-725).
 func TestTheOperatorsRetryRelaunchesAFailedClaimOnItsKeptSessionWithFreshBudgets(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -389,7 +369,6 @@ func TestTheOperatorsFreshSessionRetryOfAFailedArchitectSpawnsAFreshSession(t *t
 	}
 }
 
-// The operator's retry is for a claim that runs nothing.
 func TestTheOperatorsRetryOfAClaimThatHasNotFailedIsRefused(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -428,9 +407,6 @@ func TestTheOperatorsRetryOfAClaimThatHasNotFailedIsRefused(t *testing.T) {
 	}
 }
 
-// A daemon that holds no workflow records — no pool, no record store, no role-for — cannot start
-// a phase, so the operator's retry of a failed phase worker is the machine's alone: it relaunches
-// the claim on its recorded session with fresh budgets, applying no fact and reading no issue.
 func TestTheOperatorsRetryOfAFailedPhaseWorkerWithNoRecordsRelaunchesIt(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -517,12 +493,6 @@ func failedPhaseWorker(t *testing.T, handler intake.Handler, role claim.Role) (*
 	return h, token
 }
 
-// A failed phase worker whose issue the workflow holds for its own role — its working role failed —
-// is retried by the operator as its architect's retry_or_escalate retries it: the route applies the
-// held phase's retry (intake.RetryOrEscalate, decision retry), whose start relaunches the role, and
-// answers 202 with the claim as it is until that start runs, asking the runtime nothing itself. A
-// refusal of the fact is the route's answer. `legion claims retry --failed` relies on this to
-// relaunch every claim a runtime failed to launch once the cause is gone.
 func TestTheOperatorsRetryOfAFailedPhaseWorkerOnAHeldIssueRetriesThePhase(t *testing.T) {
 	t.Parallel()
 	facts := &heldRetrier{}
@@ -556,9 +526,6 @@ func TestTheOperatorsRetryOfAFailedPhaseWorkerOnAHeldIssueRetriesThePhase(t *tes
 	wantRefusal(t, h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(workerToken)+"/retry", nil), http.StatusConflict, "LEGION-209 is not held")
 }
 
-// A retry the workflow applies but that leaves the issue held relaunched nothing — a lingering
-// tree's members stay where they stood — so the operator is answered 409 naming the issue, the
-// phase and the claim, never 202.
 func TestTheOperatorsRetryOfAHeldPhaseThatStaysHeldIsRefused(t *testing.T) {
 	t.Parallel()
 	facts := &heldRetrier{lingers: true}
@@ -595,13 +562,6 @@ func (r *childrenWaiter) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact)
 	return result, err
 }
 
-// A retry the workflow applies that moves the issue to awaiting_children started no phase: a
-// Dispatch child of the issue is open, so the workflow holds the start instead. The operator is
-// answered 409 that the issue waits on its open children, naming them and the start it holds,
-// rather than told that a retry restarted a phase, and where the return takes it: a held
-// implementing back to that start, and a held testing or reviewing
-// (record.ReturnsPastImplementing) to the first step of its walk after implementing that stands at
-// or before that start, or to that start.
 func TestTheOperatorsRetryThatMovesTheIssueToAwaitingChildrenSaysItWaits(t *testing.T) {
 	t.Parallel()
 	const pastImplementing = "the daemon takes it back by itself to the first step of its walk after implementing, where that step stands at or before that start (testing on today's line)," +
@@ -632,9 +592,6 @@ func TestTheOperatorsRetryThatMovesTheIssueToAwaitingChildrenSaysItWaits(t *test
 	}
 }
 
-// A failed phase worker whose issue is held for another role's phase is not the held phase's
-// worker: starting that phase would relaunch the other role under this claim's name. The route
-// applies nothing, and the claim is relaunched on its own, with whatever task it still holds.
 func TestTheOperatorsRetryOfAFailedPhaseWorkerHeldForAnotherRoleStartsNoPhase(t *testing.T) {
 	t.Parallel()
 	facts := &heldRetrier{}
@@ -686,10 +643,6 @@ func stoppedImplementer(t *testing.T, handler intake.Handler) (*harness, claim.T
 	return h, token
 }
 
-// A phase worker an operator stopped is queued, and until dispatch://INFRA-956 R3 the operator's
-// retry refused it, so starting it again took an edit of the claims store. The retry now starts
-// the phase the worker works (intake.RestartPhase), which is what hands the relaunched role that
-// phase's task, and answers 202 with the claim as it is until that start runs.
 func TestTheOperatorsRetryOfAStoppedPhaseWorkerRestartsItsPhase(t *testing.T) {
 	t.Parallel()
 	facts := &phaseRestarter{}
@@ -721,9 +674,6 @@ func TestTheOperatorsRetryOfAStoppedPhaseWorkerRestartsItsPhase(t *testing.T) {
 	}
 }
 
-// --fresh-session has the claim leave its recorded session behind, so the start the phase's
-// restart queues spawns a new agent and gives it the phase's task: what a session the provider
-// refuses needs, since resuming it would be refused again.
 func TestTheOperatorsFreshSessionRetryForgetsTheSession(t *testing.T) {
 	t.Parallel()
 	facts := &phaseRestarter{}
@@ -755,10 +705,6 @@ func (r *sessionAtApply) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact)
 	return r.phaseRestarter.Apply(ctx, tx, fact)
 }
 
-// The forget goes before the fact. The start the fact queues is an outbox row a lane runs as soon
-// as the fact commits, so a forget behind the fact races that lane, and a lane that reaches the
-// machine first relaunches the claim on the very session the operator asked to drop — where the
-// forget is ignored, the operator reads a refusal, and the phase runs on in the refused session.
 func TestTheOperatorsFreshSessionRetryForgetsTheSessionBeforeTheRestartIsApplied(t *testing.T) {
 	t.Parallel()
 	facts := &sessionAtApply{}
@@ -782,11 +728,6 @@ func TestTheOperatorsFreshSessionRetryForgetsTheSessionBeforeTheRestartIsApplied
 	}
 }
 
-// R2: an operator's retry of an architect builds no phase restart and relaunches the claim
-// through its machine, on the session it recorded. restartWorkedPhase answers a role that is no
-// phase worker before it reads the issue (isPhaseWorker), so the architect never reaches the read
-// of the steps its role works (worksPhase), whatever phase its issue stands in — admitted here,
-// the phase the architect works before any step runs.
 func TestAnOperatorRetryOfAStoppedArchitectRelaunchesItThroughItsMachine(t *testing.T) {
 	t.Parallel()
 	facts := &phaseRestarter{}
@@ -826,10 +767,6 @@ func TestAnOperatorRetryOfAStoppedArchitectRelaunchesItThroughItsMachine(t *test
 	}
 }
 
-// A tree no workflow issue backs — one the operator spawned — has no linger to close it, so the
-// operator closes it: close ends the tree's root claim, here its only claim, whatever its state, as
-// the workflow's tree_close does. Its Sandbox and tree volume would otherwise outlive every use
-// under a sandbox.
 func TestTheOperatorClosesATreeNoWorkflowIssueBacks(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -880,9 +817,6 @@ func TestTheOperatorClosesATreeNoWorkflowIssueBacks(t *testing.T) {
 	}
 }
 
-// A tree without a workflow issue has no outbox row. Once every claim stopped, the operator route
-// reserves the tree's cleanup, has the runtime release the tree and confirms the reservation; it
-// never invents a workflow record merely to get cleanup.
 func TestOperatorCloseReleasesTheTreeAndConfirmsItsCleanupWithoutAWorkflowRecord(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -899,8 +833,6 @@ func TestOperatorCloseReleasesTheTreeAndConfirmsItsCleanupWithoutAWorkflowRecord
 	}
 }
 
-// A failed release is not a successful close: the route tells the operator its durable cleanup is
-// pending, the reservation stays unconfirmed, and the same close asked again resumes it.
 func TestOperatorCloseSurfacesAFailedReleaseAndItsRetryResumesIt(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -931,11 +863,6 @@ func (*cleanupWaiter) Apply(context.Context, pgx.Tx, intake.Fact) (intake.Result
 
 func (w *cleanupWaiter) TreeCleanupConfirmed() { w.told++ }
 
-// The operator's close confirms its tree's cleanup outside any fact, so no fact's pass rule owes
-// the admission pass that admits a workflow root passed over for that cleanup
-// (record.PassedTreeCleanup). The close tells the handlers instead (intake.TellCleanupConfirmed),
-// once for the close that confirms and never for one that does not: not for a release that
-// failed, and not for a close asked again after the cleanup confirmed.
 func TestTheOperatorsCloseTellsTheHandlersWhenItConfirmsTheTreesCleanup(t *testing.T) {
 	t.Parallel()
 	waiter := &cleanupWaiter{}
@@ -977,8 +904,6 @@ func TestTheOperatorsCloseTellsTheHandlersWhenItConfirmsTheTreesCleanup(t *testi
 	}
 }
 
-// While the tree's cleanup is reserved, nothing of the tree is admitted or launched: a new operator
-// root is refused naming the cleanup, and a worker of the tree is never stored.
 func TestOperatorSpawnsWaitForTheirTreesReservedCleanup(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -1003,9 +928,6 @@ func TestOperatorSpawnsWaitForTheirTreesReservedCleanup(t *testing.T) {
 	}
 }
 
-// Only a reserved cleanup is the wait a 409 names. A root the operator cannot open for another
-// reason, here a tree whose lifecycle the workflow holds, is that failure, not "waiting for durable
-// cleanup": nothing the operator waits on would ever let it through.
 func TestOperatorSpawnOfATreeTheWorkflowHoldsIsNotAWaitForCleanup(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -1022,8 +944,6 @@ func TestOperatorSpawnOfATreeTheWorkflowHoldsIsNotAWaitForCleanup(t *testing.T) 
 	}
 }
 
-// A close asked again after its tree's cleanup confirmed reserves nothing and releases nothing: it
-// answers as the finished close it is.
 func TestOperatorCloseAfterConfirmedCleanupAnswersWithoutCleaning(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -1038,10 +958,6 @@ func TestOperatorCloseAfterConfirmedCleanupAnswersWithoutCleaning(t *testing.T) 
 	}
 }
 
-// The operator's close is the whole tree's, as the workflow's tree_close is: the root claim first,
-// whose close asks whether the tree may be closed, then every other claim of the tree, whatever its
-// state. A worker left running would stay on a tree volume that is being deleted. Another tree's
-// claims are left alone.
 func TestTheOperatorsCloseStopsEveryClaimOfTheTree(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -1082,9 +998,6 @@ func TestTheOperatorsCloseStopsEveryClaimOfTheTree(t *testing.T) {
 	}
 }
 
-// A worker whose stop fails is named with its reason, the root stays closed, and the other workers
-// are still stopped: the close does not end at the first failure. Asking again once the fault clears
-// is the recovery.
 func TestTheOperatorsCloseNamesTheWorkersItCouldNotStop(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -1132,13 +1045,6 @@ func TestTheOperatorsCloseNamesTheWorkersItCouldNotStop(t *testing.T) {
 	}
 }
 
-// A worker whose stop's write the store refused, judging the statement, during the operator's
-// close leaves its row launching, and the tree's cleanup waits on every claim of the tree that
-// still runs or comes up (pendingTreeClaims). The close asked again stops the tree's other
-// claims again, and those stops are the operator's request (RequestStop.Asked, set by
-// closeTree): the window after the refusal, which paces the daemon's own writes for a probe
-// interval, does not hold them back, so the second close answers 200 rather than telling the
-// operator to wait out an interval this harness's clock never passes.
 func TestTheOperatorsCloseAskedAgainWritesAWorkerStopTheStoreRefused(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -1176,10 +1082,6 @@ func TestTheOperatorsCloseAskedAgainWritesAWorkerStopTheStoreRefused(t *testing.
 	}
 }
 
-// A claim of the tree that the supervisor's MachineOf cannot find, live or stored, cannot be
-// stopped, so the close does not answer 200 over it: it is named with that reason beside the
-// closed root. The supervisor rebuilds the machine of any claim the store still holds, so the claim
-// this finds no machine for is one the store no longer holds.
 func TestTheOperatorsCloseNamesAClaimItCannotFindToStop(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -1206,9 +1108,6 @@ func TestTheOperatorsCloseNamesAClaimItCannotFindToStop(t *testing.T) {
 	}
 }
 
-// The operator closes only a tree no workflow issue backs, and only through its root claim: a
-// workflow issue's tree closes when its linger expires, and a worker's claim is stopped. Each
-// refusal changes nothing.
 func TestTheOperatorsCloseRefusesAWorkflowTreeAndAWorker(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -1234,7 +1133,6 @@ func TestTheOperatorsCloseRefusesAWorkflowTreeAndAWorker(t *testing.T) {
 	}
 }
 
-// A close names a claim, and only a tree's root claim closes its tree.
 func TestAClosedWorkersRetiredClaimStillRefusesAndStopsNothing(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -1264,7 +1162,6 @@ func TestAClosedWorkersRetiredClaimStillRefusesAndStopsNothing(t *testing.T) {
 	}
 }
 
-// A workflow issue's tree closes when its linger expires, whatever state its root claim is in.
 func TestACloseOfARetiredRootStillAsksWhetherAWorkflowIssueBacksTheTree(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -1299,9 +1196,6 @@ func TestListAnswersEveryClaim(t *testing.T) {
 	}
 }
 
-// The list shows what supervision has counted against a claim and how its task will be sent: the
-// deaths its agent has had with work outstanding, and that a death interrupted its task, which is
-// sent behind the sentence saying so.
 func TestListShowsAClaimsDeathsAndItsInterruptedTask(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -1324,11 +1218,6 @@ func TestListShowsAClaimsDeathsAndItsInterruptedTask(t *testing.T) {
 	}
 }
 
-// The step record the listing shows is the store's, for a claim a machine supervises as much as
-// for one it does not. A machine's own copy of that record is the one it was built with: the
-// daemon writes every step through a narrow call of its own and never reads one back into the
-// machine's claim (supervise's putStep), so a listing served from the published view alone
-// would show an operator the call a claim was in when this daemon booted, or none at all.
 func TestListShowsTheStoredStepOfASupervisedClaim(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -1357,20 +1246,6 @@ func TestListShowsTheStoredStepOfASupervisedClaim(t *testing.T) {
 	}
 }
 
-// Every operator answer about one claim carries the record the store holds, as the listing
-// does: the routes an operator runs on a worker that has stopped moving are these, and an
-// answer built from the machine's own copy would print `-`, or a call hours old, on the very
-// commands that ask what the worker is doing (operatorAnswer, cmd/legion's printClaim). The
-// agent steps here through its machine, as the worker stream reports it, so the record is
-// written exactly as production writes it and the machine keeps none of it (supervise's
-// putStep).
-//
-// Every route that answers through operatorAnswer is walked but one, the held-phase retry's 202
-// answer (retryClaim), which this test's retry does not reach; and each is walked over a claim
-// that takes it: the root's own stop is refused, since a tree root ends at its tree's close, so
-// stop is read over a worker of that tree, whose record is put where the stream's own call
-// would have left it. The order is the one the states allow — the claim is spawned, given a
-// task, failed, retried, and its tree closed last.
 func TestEveryOperatorAnswerAboutOneClaimCarriesItsStoredStep(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -1481,14 +1356,6 @@ func TestEveryOperatorAnswerAboutOneClaimCarriesItsStoredStep(t *testing.T) {
 	}
 }
 
-// A step read the store refuses leaves the answer without the record, and never falls back on
-// the machine's own copy of it. That copy is the record as the machine was built with it — at
-// this daemon's boot, for every claim it re-adopted — so serving it here would print the call a
-// worker was in hours ago as the call it is in now, on the very command an operator runs to ask
-// whether that worker is still moving. No record is what the listing already shows for a claim
-// in no open call, and what `legion claims` prints as `-`.
-//
-// The request itself still succeeds. The failed read is a Warn naming the claim and the error.
 func TestAnOperatorAnswerWhoseStepReadFailsCarriesNoRecordRatherThanTheMachinesCopy(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -1534,12 +1401,6 @@ func TestAnOperatorAnswerWhoseStepReadFailsCarriesNoRecordRatherThanTheMachinesC
 	}
 }
 
-// A claim's view carries the record of the sends of its task that never reached a turn — how
-// many failed, when the last of them failed and the error it failed with — beside the queued,
-// delivered and confirmed times. Without it, a claim that has waited days on a send which never
-// lands says so only in a log line inside its own pod (INFRA-1480). The three are omitempty, and
-// the send that reaches a turn clears them, so a task no send has failed for carries none of
-// them on the wire.
 func TestClaimViewCarriesTheSendFailures(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -1595,19 +1456,6 @@ func TestClaimViewCarriesTheSendFailures(t *testing.T) {
 	}
 }
 
-// The claim listing carries what the daemon's last pod-update sweep decided beside the claims
-// (Options.PodUpdateRounds): the project's two limits on how fast a pod template change reaches
-// the fleet, the issues holding a round under them, and the issues each limit held back. No claim
-// row carries it — an issue a limit held back is posted nothing at all — so the route is where an
-// operator's `legion claims list` reads it.
-//
-// Each limit is a pointer, so a key legion.yaml does not set is `null` rather than 0, which would
-// read as a project that opens no round at all; and each list is an array, empty rather than
-// `null`, because the readers on the other side of this wire require each list as an array
-// (packages/contracts's LegionOperatorClaimsResponse). A daemon whose first sweep has not run
-// answers the zero record, whose `swept` says so. The route fills the field on every answer it
-// writes (list), so a body that carries no `pod_update_rounds` at all is a daemon of an older
-// release, which the operator's own command tells apart (cmd/legion's podUpdateRoundsLine).
 func TestClaimsListPodUpdateLine(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)

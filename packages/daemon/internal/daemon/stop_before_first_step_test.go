@@ -25,16 +25,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// A stop before a re-admitted issue's first step judges the task against the plan that step would
-// take. A next change takes only its own plan or the default steps, never the plan of the run that
-// merged; it opens through the close judge's transition or through a person's todo on the merged
-// work. A person's todo on work they confirmed never merged is an ordinary re-admission, which takes
-// its owner's last plan from its start. An obsolete task is refused without settling anything. A
-// valid task stops at no act, held from admitted, and no worker starts even once an admission slot
-// frees under an open gate. Earlier runs reach verifying through their merges, or stand at their
-// merge where none came. Generation 3 also keeps an earlier implementer's ready claim and session.
-// The booted daemon's own apply callback exposes the underlying error that api.factTaken logs but
-// keeps out of its answer.
 func TestAStopBeforeAReadmittedIssuesFirstStepSettlesItsPlan(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

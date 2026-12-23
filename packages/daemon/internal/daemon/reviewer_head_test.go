@@ -46,9 +46,6 @@ func (p *pullRequestHead) read(context.Context, string, claim.Role, claim.Token)
 	return p.head, nil
 }
 
-// A reviewer process can outlive its round. If the pull request head moves,
-// the supervisor starts a process at the new head before it sends the next
-// round. The first process never receives that round.
 func TestAReviewersNextRoundWaitsForAProcessAtTheNewHead(t *testing.T) {
 	t.Parallel()
 	composer, err := prompts.New(t.TempDir())
@@ -159,8 +156,6 @@ func TestAReviewersNextRoundWaitsForAProcessAtTheNewHead(t *testing.T) {
 	}
 }
 
-// A reviewer's claim outlives its step. In merging, a merge-forward request starts a turn at
-// the old launch head; its end must relaunch the same session with the issue's new head and base.
 func TestAReviewersTurnInMergingRelaunchesAtTheIssuesNewHead(t *testing.T) {
 	t.Parallel()
 	const first = "1111111111111111111111111111111111111111"
@@ -261,15 +256,6 @@ func (s headSpecs) SpawnSpec(ctx context.Context, c supervise.Claim) (runtime.Sp
 	return spec, err
 }
 
-// A message the daemon holds for a reviewer — a merge forward's hold or landed message — reaches
-// the reviewer's session through Envoy, not through a send of the reviewer's machine, so it is held
-// to the same rule as a task: while the process the reviewer runs was launched at another head than
-// the one its record holds, the row publishes nothing and waits, the reviewer is started again at
-// the record's head, and the row publishes once that process is ready. The reviewer here is
-// re-adopted from a row that records no launch head, as an earlier release's launch leaves it
-// (supervise.Claim.ReviewLaunchHead), so it is started again too. A review role the issue's plan
-// defines is held to the same rule: its process stands at the old head, and it is started again at
-// the record's head before the row publishes.
 func TestAMessageHeldForAReviewerWaitsForAProcessAtTheRecordedHead(t *testing.T) {
 	t.Parallel()
 	testHeldReviewMessageAtHead(t, claim.RoleReviewer, nil)
@@ -316,11 +302,6 @@ func reviewsOf(t *testing.T, sup *supervisor, issue string, role claim.Role) boo
 	return reviews
 }
 
-// A message the daemon holds for a role the issue's plan defines is fenced by the plan's type,
-// which the caller reads for the message's issue through the daemon's reader
-// (supervise.Deps.RoleCommits, heldMessage.reviews): the plan's critic of type review is held as a
-// review role is, its process at the old head started again at the record's head before the row
-// publishes, and the plan's critic of type testing is told at once, its process left as it is.
 func TestAMessageHeldForAPlanReviewRoleWaitsForAProcessAtTheRecordedHead(t *testing.T) {
 	t.Parallel()
 	t.Run("the plan's review role", func(t *testing.T) {

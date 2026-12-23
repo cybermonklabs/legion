@@ -1,23 +1,5 @@
 //go:build e2e
 
-// The live proof of a reviewer's first message waiting for its recorded pull request (the
-// Verification check c-reviewer-waits), run by scripts/e2e/first-message-reviewer-wait.sh. The rig is
-// first_message_live_test.go's: real daemon, this checkout's listener, scratch Dispatch and Oh My
-// Pi panes. The reviewer's issue has no recorded pull request when the message is sent: the daemon
-// creates the claim at once, names the wait on it and starts no process.
-//
-//   - event: the launch is retried at a bounded interval, each retry logged, and the test reads
-//     those lines (condition 3: the start runs on a bounded retry, not on the pull request's fact).
-//   - in-keep: the pull request is recorded within the message's keep; the reviewer starts, and
-//     its first input is the message, which it receives once.
-//   - leaves-workflow: a second issue leaves the workflow before a pull request is recorded; its
-//     reviewer's claim leaves launching and no process starts.
-//
-// The keep ending, plain or stale, before the pull request is recorded is the listener's to
-// answer with a dead letter. This rig cannot set the listener's clock or shorten a session copy's
-// one-hour keep, so the stand-in is the listener suite, which runs the real kept-copy code with a
-// controlled clock: TestAKeptRoleCopyIsForwardedOrReturned in packages/envoy/cmd/listener, its
-// subtests on a copy past its hour with no holder and on a stale copy no walk claimed.
 package daemon
 
 import (

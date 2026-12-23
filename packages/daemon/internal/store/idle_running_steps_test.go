@@ -24,19 +24,6 @@ func storedTaskID(t *testing.T, tx pgx.Tx, records record.Store, issue string, g
 	return id
 }
 
-// The idle view reads the running steps of the issue as the issue's own record reads them
-// (record.Issue.Running): store and record import neither each other, so both read the one SQL of
-// the running steps (pods.RunningColumn) and record.RunningOf reads the view's rows, and this holds
-// the two to one answer. An issue whose two tasks stand at step 1 and at step 2 of `implementer
-// checker` reads both steps in both; one whose task stands at step 2 reads the checker's in both,
-// one at step 1 the implementer's, though it is a child of the issue at the checker's step, whose
-// steps a read over its tree root would answer; one held from step 2, its task held there for the
-// escalation, reads the checker's held in both; and an issue on the default plan of today's steps
-// reads the one step of its phase in both. Each issue is seeded over its plan's rows
-// (recordtest.SeedAt).
-//
-// The fault it catches is an idle view that reads one running step of several (its control: the
-// view's read of the single row of one step, which fails on the issue of two tasks).
 func TestTheIdleViewReadsEachRunningStep(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)
@@ -48,8 +35,6 @@ func TestTheIdleViewReadsEachRunningStep(t *testing.T) {
 			Status: "in_progress", Rank: "A", LastDispatchSeq: 1,
 			Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"}
 	}
-	// planAt writes key's plan of one task for each of positions, a, b and on, each with the steps
-	// `implementer checker` of agents of its own and running at its position.
 	planAt := func(tx pgx.Tx, key string, positions ...int) error {
 		project, err := claim.ProjectToken("LEGION")
 		if err != nil {
@@ -186,8 +171,6 @@ func TestOpenRunsKeepEachClaimsOwnRole(t *testing.T) {
 		if _, err = start(tx, b.ID, 1, other); err != nil {
 			return err
 		}
-		// The issue is seeded over its plan of two tasks and their runs, which the seed leaves as
-		// the test wrote them (recordtest.SeedAt).
 		_, err = recordtest.SeedAt(ctx, tx, records, root, phase.Testing)
 		return err
 	}); err != nil {
@@ -264,7 +247,6 @@ func TestOpenRunKeepsItsClaimBesideANewerSibling(t *testing.T) {
 						return err
 					}
 				}
-				// The issue is recorded first: a phases row is of a recorded issue (phases_issue_fkey).
 				if _, err := recordtest.SeedAt(ctx, tx, records, record.Issue{Key: key, Tree: key, Project: "LEGION", Title: "root",
 					Generation: 1, Status: "in_progress", Rank: "A", LastDispatchSeq: 1,
 					Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"}, phase.Implementing); err != nil {

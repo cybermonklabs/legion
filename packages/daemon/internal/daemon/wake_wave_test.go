@@ -57,8 +57,6 @@ func (c *waveClock) Now() time.Time {
 	return c.now
 }
 
-// Sleep returns at once, as the daemon tests' clocks do: a launch backoff is not what these tests
-// measure, and a sleep on a clock a test drives would never return.
 func (c *waveClock) Sleep(ctx context.Context, _ time.Duration) error { return ctx.Err() }
 
 func (c *waveClock) AfterFunc(d time.Duration, f func()) supervise.Cancel {
@@ -171,11 +169,6 @@ func newWaveRuntime(clock *waveClock) *waveRuntime {
 
 func (r *waveRuntime) fake() *fake.Runtime { return r.Runtime.(*fake.Runtime) }
 
-// Spawn and Resume record the launch before they await the hold (record, then await), so a held
-// launch is counted the moment the runtime is asked for it, while the hold still waits. The check
-// that no claim in a turn was relaunched (TestAStaleClaimInATurnIs…'s launchesOf loop) reads
-// after release(), and with the reverse order (await, then record) the record would race that
-// check after release().
 func (r *waveRuntime) Spawn(ctx context.Context, spec runtime.SpawnSpec) (runtime.Locator, error) {
 	r.record(spec.Claim, false)
 	r.await(ctx)
@@ -188,12 +181,6 @@ func (r *waveRuntime) Resume(ctx context.Context, prev *runtime.Locator, spec ru
 	return r.Runtime.Resume(ctx, prev, spec)
 }
 
-// ReconcileOrphans holds the sweep's reconciliation on the same hold as launches when grace is
-// above zero: reconcileOrphans passes orphanGrace, and reconcileBootOrphans passes 0. The sweep
-// goes from ReconcileOrphans to refreshStalePlugins, which calls the same refreshGate.Correct
-// and Admit as the boot pass. Without this hold, a sweep that runs while launches are held
-// changes the shared gate, and the boot pass's count is wrong. The sweep's reconciliation waits at
-// the sweep gate too while a test has one set (gateSweeps).
 func (r *waveRuntime) ReconcileOrphans(ctx context.Context, known []runtime.Known, grace time.Duration) error {
 	if grace > 0 {
 		r.await(ctx)
@@ -671,18 +658,6 @@ func launchMoments(launches []waveLaunch) []time.Time {
 	return moments
 }
 
-// Forty launches a restart raises in one instant — every claim of the roll, launching with no
-// process recorded, relaunched by boot (launchUnfinished) — go out at the operator's pace: the
-// burst lets the first out at once, the state names every other with the moment the pacer
-// estimates for its place, no minute of the test clock holds more than the rate plus the burst,
-// the gaps differ because each release waits a random part of an interval after its turn, and
-// each claim's process starts at its own turn and not before. Each wake writes the one line an
-// operator counts a minute's wakes from. The spread is read off the launches as they ran, since
-// the state's estimates draw no jitter for the places behind the head.
-//
-// The negative control is the pacing reverted for this case, the rate set to 0
-// (TestWithNoPacingTheBootWaveGoesOutInOneTick): all forty launches then go out inside one tick of
-// the test clock, which is the restart of 2026-11-04.
 func TestABootWaveOfLaunchesGoesOutAtTheOperatorsPace(t *testing.T) {
 	t.Parallel()
 	cfg := waveConfig(t)
@@ -732,18 +707,6 @@ func waveIssue(cfg config.Config, i int) string {
 	return fmt.Sprintf("%s-%d", cfg.Project, i)
 }
 
-// Forty re-admissions whose architects are all still running write forty catch-ups in place of
-// forty launches, entered one at a time as the outbox runs one start row after another, and the
-// rows they write hold the whole wave's schedule: the first is due at once, the gaps are at
-// least one interval and less than two and they differ, no minute of the test clock holds more
-// than the rate plus the burst, and the wakes come in the order they became ready — row by row,
-// since this lane enters them one at a time and the row ids are that entry order. The workflow
-// wake of a single issue written in the middle of the wave takes no token at all: it is due at
-// once, unpaced, and the wave behind it keeps its own unbroken spacing.
-//
-// The negative control is the pacing reverted for this lane, the engine given no Reserve at all
-// (TestWithNoPacingTheCatchUpWaveIsWrittenDueAtOnce): all forty rows are then due in the same
-// instant, which is forty architects reading their whole context in one minute.
 func TestAWaveOfCatchUpsIsWrittenOnTheLimitersScheduleInTheOrderItBecameReady(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -799,9 +762,6 @@ func TestAWaveOfCatchUpsIsWrittenOnTheLimitersScheduleInTheOrderItBecameReady(t 
 	assertSpread(t, "the catch-up wave's rows", moments, wakeOrigin)
 }
 
-// The negative control of the catch-up case: the engine with no hold hook, which is the daemon's
-// wiring when the rate is 0 (openWorkflow). Every catch-up of the wave is then written due at
-// once, and the architects it wakes all read their context in the same minute.
 func TestWithNoPacingTheCatchUpWaveIsWrittenDueAtOnce(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -833,11 +793,6 @@ func TestWithNoPacingTheCatchUpWaveIsWrittenDueAtOnce(t *testing.T) {
 	}
 }
 
-// The negative control of every c-spread launch case: the pacing reverted, the rate set to 0, so
-// the limiter releases every wake at its own now. The whole wave then launches inside one tick of
-// the test clock — the restart of 2026-11-04 — which is what the paced cases must not do, and
-// this test holds the daemon to it so that a pacing silently turned off is not read as a pacing
-// that works.
 func TestWithNoPacingTheBootWaveGoesOutInOneTick(t *testing.T) {
 	t.Parallel()
 	cfg := waveConfig(t)
@@ -866,15 +821,6 @@ func TestWithNoPacingTheBootWaveGoesOutInOneTick(t *testing.T) {
 	}
 }
 
-// A pod roll displaces forty processes at once — the Sandbox runtime replacing the pods their
-// panes ran in, which reaches the launch through displaced and replaceProcess rather than through
-// any request — and that wave is paced like the restart's: the first relaunch goes at once, the
-// rest wait their turns, no minute holds more than the rate plus the burst, and each claim's
-// recorded session is resumed at its own turn. A displacement is not a death, so none of these
-// claims is charged, and the wave is raised with no operator asking for anything.
-//
-// The negative control is this same wave with the rate at 0
-// (TestWithNoPacingTheDisplacedWaveGoesOutInOneTick): all forty resume inside one tick.
 func TestADisplacedWaveOfLaunchesGoesOutAtTheOperatorsPace(t *testing.T) {
 	t.Parallel()
 	cfg := waveConfig(t)
@@ -916,8 +862,6 @@ func TestADisplacedWaveOfLaunchesGoesOutAtTheOperatorsPace(t *testing.T) {
 	assertWakeLines(t, logged, "launch", moments)
 }
 
-// The negative control of the displaced case: the pacing reverted, the rate at 0, and the whole
-// roll's forty relaunches go out inside one tick of the test clock.
 func TestWithNoPacingTheDisplacedWaveGoesOutInOneTick(t *testing.T) {
 	t.Parallel()
 	cfg := waveConfig(t)
@@ -1021,16 +965,6 @@ func TestTheControllersOwnWakeNeverWaits(t *testing.T) {
 	}
 }
 
-// Every event that reaches a claim the pacing holds is decided while the wave still waits, with
-// the clock where the wave left it: a stop and a
-// tree close end theirs, each of the two taking that claim's wake with it, and a task
-// delivered to a claim whose turn has not come is queued as it is for any launch in flight. None
-// of them waits for a turn, and none of them moves anyone else's: every wake still waiting is due
-// at the moment it already held. Then the turns come: the two claims whose wakes went launch
-// nothing at theirs, and the drops cost the queue nothing — every wake behind them runs at the
-// turn it already had. The close reaches a root whose tree holds nothing else, and
-// the stop a claim that is no tree's root, so each of the two takes one wake and no more; the
-// selection below says why.
 func TestEveryEventOnAWaitingClaimIsDecidedWhileTheWakesStillWait(t *testing.T) {
 	t.Parallel()
 	cfg := waveConfig(t)
@@ -1123,18 +1057,6 @@ func TestEveryEventOnAWaitingClaimIsDecidedWhileTheWakesStillWait(t *testing.T) 
 	}
 }
 
-// An operator's close of a tree that holds a waiting worker ends both claims of that tree and
-// takes both of their waiting wakes, and moves no other wake: the route closes the root and then
-// stops every other claim of the tree (api's closeTree, over what
-// treeOthers names), and each stop drops the wake the pacing held for that claim
-// (supervise's letGo). Both go while the rest of the wave still waits, and every wake left in the
-// queue is due at the moment it already held.
-//
-// This is the daemon behaviour an operator meets through a tree close, and it is what the row
-// above rests on: TestEveryEventOnAWaitingClaimIsDecidedWhileTheWakesStillWait closes only a
-// root whose tree the daemon lists nothing else under, because a close anywhere else would take
-// a second claim's wake with the root's, and nothing else in the suite asserts that a closed
-// tree's other claims lose their paced wakes.
 func TestAnOperatorsCloseOfATreeTakesTheWakesOfItsRootAndItsWorker(t *testing.T) {
 	t.Parallel()
 	cfg := waveConfig(t)
@@ -1191,24 +1113,6 @@ func TestAnOperatorsCloseOfATreeTakesTheWakesOfItsRootAndItsWorker(t *testing.T)
 	}
 }
 
-// A relaunch of a claim whose process still runs lets that process go no earlier than it does
-// today: the gate leaves such a claim exactly as it stands — idle, with its process recorded — so
-// the process runs until the wake's turn, when the relaunch stops it and starts the next one. No
-// sweep takes it for an orphan meanwhile: the claim still records it, so every reconciliation the
-// sweep runs knows it. The wave here is the stale-plugin lane's own: one relaunch for each stale
-// claim, raised by no request at all, and each of them waits under the kind that lane alone
-// parks (supervise.WakePluginRefresh), which is how a reader of the state body tells a fleet's
-// refresh from the launches that start a tree's work.
-//
-// The wave is one gate's worth of claims rather than the file's forty, because the lane may hold
-// no more than that in the pacing at once (supervise.RefreshGate): what this test reads end to
-// end is one admitted wave, and the gate's own bound over a fleet larger than it — the rate
-// admitted at this sweep and the next rate's worth at the one after — is the test below
-// (TestTheRefreshGateAdmitsTheRateAtEachSweepAndPostsTheControllerWhateverItHolds).
-//
-// The negative control is the pacing reverted, the rate at 0: every one of the processes is
-// then stopped and replaced inside one tick of the test clock
-// (TestWithNoPacingTheStaleRelaunchWaveReplacesEveryProcessInOneTick).
 func TestARelaunchKeepsTheRunningProcessUntilItsTurnAndNoSweepReapsIt(t *testing.T) {
 	t.Parallel()
 	cfg := waveConfig(t)
@@ -1297,9 +1201,6 @@ func resumedPrevious(t *testing.T, rt *waveRuntime, token claim.Token) runtime.L
 	return runtime.Locator{}
 }
 
-// The negative control of the stale-plugin relaunch case: the pacing reverted, the rate at 0, and
-// every one of the forty running processes is stopped and replaced inside one tick of the test
-// clock.
 func TestWithNoPacingTheStaleRelaunchWaveReplacesEveryProcessInOneTick(t *testing.T) {
 	t.Parallel()
 	cfg := waveConfig(t)
@@ -1393,27 +1294,6 @@ func claimsOfWakes(waiting []api.WakeWaiting) map[claim.Token]bool {
 	return claims
 }
 
-// A boot over more stale claims than the rate refreshes the rate and no more: the gate grants one
-// minute of the pacing and the pass posts nothing for the rest, so the wakes that start a newly
-// admitted tree's work queue behind one minute of refreshes rather than behind the fleet
-// (supervise.RefreshGate, dispatch://INFRA-2712 R1). What the refused claims cost is one line of
-// the pass, naming how many were left, and nothing else: the lane re-reads every stale claim at
-// every sweep, so nothing of them is remembered or lost.
-//
-// Then the admitted refreshes run their turns, which gives their credits back, and the sweep that
-// follows posts the next rate's worth — claims the boot pass refused, none of them one the first
-// round already refreshed. That is the drain the whole change is for: the fleet divided by the
-// rate, rather than two wakes and a model turn for each session.
-//
-// The project controller's claim is posted whatever the gate holds, and it takes no credit: its
-// relaunch is exempt from the pacing (supervise's reserveWake, claim.IsController). Its
-// plugin-refresh wake runs without advancing the pacing clock and reports that it was unpaced.
-// Without that the one session an operator reads a running wave through would queue behind the
-// wave it is reading.
-//
-// The negative control is the gate's own ask removed from the pass (every claim posted
-// admitted): the whole fleet is then in the pacing at once, and the boot-line wait times out,
-// since the gate never refuses any claim and writes no "gate is full" line.
 func TestTheRefreshGateAdmitsTheRateAtEachSweepAndPostsTheControllerWhateverItHolds(t *testing.T) {
 	t.Parallel()
 	cfg := waveConfig(t)
@@ -1487,30 +1367,6 @@ func TestTheRefreshGateAdmitsTheRateAtEachSweepAndPostsTheControllerWhateverItHo
 
 const staleRelaunchHeldLine = "supervise: the process speaks another plugin contract; its relaunch waits for the agent's turn to end"
 
-// A stale claim the boot's snapshot shows in a turn is posted and takes no credit, and the
-// credits of that pass go to the claims the lane can relaunch now: "A claim in a turn takes no
-// admission; its turn's end asks the gate, so it is relaunched then if a credit is free and at
-// the next sweep otherwise" (requirement R2 of dispatch://INFRA-2712, afterTurn,
-// holdStaleRelaunch).
-//
-// What an admission for such a claim would cost is the whole of the gate's point. The machine
-// raises no relaunch for it, so the credit buys no wake, and it is held until the machine's own
-// release lands — which is after this pass has walked every claim, since the pass posts to each
-// claim's inbox and the decisions follow. A turn is minutes while the sweep is one, so the
-// same claim takes another credit at every tick of its turn; and the stale set grows richer in
-// claims in a turn as the wave drains, because a refreshed idle claim leaves the set and a
-// working one stays, so the last idle stragglers would wait sweeps behind credits that raised
-// nothing.
-//
-// The claims in a turn are still the lane's work, and both halves of that are read here: the
-// pass posts each of them, which is the line the machine writes as it holds the relaunch
-// (staleRelaunchHeldLine), and the count the state serves names them, because the lane has
-// them left to refresh (claimsToRefresh).
-//
-// The negative control is the skip reverted (the StateWorking branch of refreshStalePlugins
-// removed): the claims in a turn then take the credits of the boot pass, which this test reads
-// at the claims that pass says it left to a later sweep — the idle ones it should have
-// admitted among them.
 func TestAStaleClaimInATurnIsPostedWithNoCreditWhileTheIdleClaimsTakeTheRate(t *testing.T) {
 	t.Parallel()
 	cfg := waveConfig(t)
@@ -1575,14 +1431,6 @@ func claimsOfTokens(tokens []claim.Token) map[claim.Token]bool {
 	return set
 }
 
-// A restart while the pacing still holds a wave loses no wake and runs none twice: the claims the
-// first daemon launched are re-adopted, the claims whose turn had not come are still launching
-// with no process recorded, and the second daemon raises them again as its own wave, at its own
-// pace. Counted over both daemons, every claim of the wave is launched exactly once.
-//
-// The negative control is the pacing reverted, the rate at 0: the first daemon then launches the
-// whole wave before the restart (TestWithNoPacingTheBootWaveGoesOutInOneTick), and there is no
-// wave left for a restart to lose.
 func TestARestartRaisesTheWakesStillWaitingAndEachHappensOnce(t *testing.T) {
 	t.Parallel()
 	cfg := waveConfig(t)
@@ -1632,20 +1480,6 @@ func TestARestartRaisesTheWakesStillWaitingAndEachHappensOnce(t *testing.T) {
 	}
 }
 
-// dispatch://INFRA-5472: a restart while the pacing holds the relaunch of a process the daemon
-// found dead raises that relaunch again in the restart's own wave, beside the unfinished launches,
-// and does not wait for the runtime to report the death a second time. Such a claim records the
-// dead process (the park writes nothing of it), so boot restores it as live rather than as an
-// unfinished launch, and before this the only path that raised its relaunch again was the
-// sweep's next report of the death. In an issue pod whose roles container restarted, that report
-// waits for the pod's launcher to reconnect and say it runs no child, which is a probe interval
-// after boot: by then the boot wave holds the pacing, and the relaunch went in behind all of it
-// (in the outage this was filed from, a pod's five roles whose turns were due 53 minutes after a
-// restart ran 67 minutes after it, behind the 248 unfinished launches that restart raised first).
-//
-// What the stored claim says is what the boot reads: the death was charged (DeathCharged), so
-// no new report is needed to know the process is gone. That relaunch is the one the death
-// raised, so the report that does come later decides nothing, and no death is charged twice.
 func TestARestartRaisesTheRelaunchOfARecordedDeathInItsOwnWave(t *testing.T) {
 	t.Parallel()
 	cfg := waveConfig(t)
@@ -1750,17 +1584,6 @@ func waitingWakeOf(t *testing.T, tree *laneTree, role claim.Role) (*supervise.Ma
 	return machine, *wake
 }
 
-// The issue's lane runs on while the wake its start raised still waits: the start row finishes
-// rather than holding the lane until the claim's turn, the end that follows it runs on the
-// same lane and is decided there and then, and no row of the issue is ever held long enough to
-// raise the daemon's held-row warning — two minutes of lease ticks pass with the wake still
-// waiting and nothing is logged. The end of that claim is decided where it lands, since the
-// claim records no process while its wake waits, and the wake goes with it.
-//
-// The negative control is this same wait held inside the machine's decision, where the gated
-// runtime holds the architect's start: the end is then not decided until that start returns,
-// and the issue's lane logs the row held behind it
-// (TestARunningLifecycleRowLogsEachRowHeldBehindItOnceItHasWaitedLong pins that shape).
 func TestALaneRunsOnWhileTheClaimsWakeWaits(t *testing.T) {
 	t.Parallel()
 	var logged syncBuffer
@@ -1823,16 +1646,6 @@ func TestALaneRunsOnWhileTheClaimsWakeWaits(t *testing.T) {
 	}
 }
 
-// A second start of a claim whose wake the pacing already holds takes no second place and starts
-// no second launch: the wake keeps the place it had, a place joined after it is let out one turn
-// after that place rather than two, and the runtime is asked for nothing. The sweep of a wave
-// re-posts such a start every tick, so a second place each time would push the whole queue behind
-// it a turn further out. A waiting place draws no token, so where this test once read the
-// limiter's next reservation it reads the estimate of a probe place joined behind the wake.
-//
-// The negative control is the same wave with the pacing off (the rate at 0): the first start then
-// launches at once, there is no wake for a second start to meet, and
-// TestWithNoPacingTheBootWaveGoesOutInOneTick holds that shape for the launches themselves.
 func TestASecondStartOfAWaitingClaimTakesNoTokenAndStartsNoSecondLaunch(t *testing.T) {
 	t.Parallel()
 	tree := pacedLaneTree(t, nil)
@@ -1880,16 +1693,6 @@ func noticeRowOf(t *testing.T, pool *store.Pool, issue string) (noticeRow, bool)
 	return row, true
 }
 
-// A ready of an architect whose own catch-up waits in a queue of forty leaves that catch-up
-// exactly where the queue holds it — the ready releases the notices that waited for the architect
-// to come back, and this wake is waiting for a turn instead — and the minute that turn falls in
-// still holds no more than the rate plus the burst. A later notice of the same tree, written while
-// the catch-up waits, is published after it and never before it, so the architect is woken once
-// and reads the later notice in the turn that wake starts.
-//
-// The negative control is the pacing reverted for this lane, the engine given no hold hook
-// (TestWithNoPacingTheCatchUpWaveIsWrittenDueAtOnce): the catch-up is due at once, the ready
-// has nothing to leave where it was, and the architect's minute holds the whole wave.
 func TestAReadyAndALaterNoticeLeaveThePacedCatchUpWhereTheQueueHoldsIt(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

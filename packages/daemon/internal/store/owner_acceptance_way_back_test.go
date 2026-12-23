@@ -16,17 +16,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// ownerToldVersion is 20261128211638_step_owner_told, whose header carries the way back of the
-// release whose owner does a step, and ownerToldRelease names that release in a failure.
 const (
 	ownerToldVersion = 20261128211638
 	ownerToldRelease = "the release whose owner does a step"
 )
 
-// ownerDoesAStepWayBack is block A of the way back the header of ownerToldVersion carries, with
-// <PROJECT> for the project that rolls back: the statement that runs once for each project that
-// rolls back, before block B. A way back of another shape stops the test by name, since a block
-// this cannot read is a block the test would pass while running nothing.
 func ownerDoesAStepWayBack(t *testing.T) string {
 	t.Helper()
 	block := wayBackOf(t, ownerToldVersion, ownerToldRelease)
@@ -37,11 +31,6 @@ func ownerDoesAStepWayBack(t *testing.T) string {
 	return blockA
 }
 
-// refusedBeforeOwnerDoesAStep is why the release before the one whose owner does a step refuses
-// row, "" where it takes it. That release decodes every payload this release decodes, strictly,
-// but for the notice kind owner-step this release adds, and it fails such a row at every attempt.
-// This is a hand-written stand-in for that release's decode, since its code is not in the tree:
-// it reads each row with this release's decoder and names what that release lacks.
 func refusedBeforeOwnerDoesAStep(t *testing.T, row record.OutboxRow) string {
 	t.Helper()
 	if notice, ok := decodedRow(t, row).(record.Notice); ok && notice.Kind == record.OwnerStepNotice {
@@ -50,7 +39,6 @@ func refusedBeforeOwnerDoesAStep(t *testing.T, row record.OutboxRow) string {
 	return ""
 }
 
-// decodedRow is this release's decode of row, which fails the test where it refuses the row.
 func decodedRow(t *testing.T, row record.OutboxRow) record.OutboxPayload {
 	t.Helper()
 	value, err := record.DecodeOutboxPayload(row)
@@ -60,23 +48,6 @@ func decodedRow(t *testing.T, row record.OutboxRow) record.OutboxPayload {
 	return value
 }
 
-// The operator's statement of the release whose owner does a step (ownerDoesAStepWayBack) leaves
-// the project whose daemon rolls back only queued rows the release before reads: it deletes its
-// owner-step notices. Another project's owner-step rows stand as they are, and so does every row
-// the release before reads, of either project: a phase-finished notice and a task-stopped notice.
-// The rows are queued for LEGION, which rolls back, and OTHER, which does not, and the
-// block runs as the migration's header gives it (block A of its way back), as one exec, with <PROJECT> LEGION.
-// Then each row of LEGION left takes the release before's decode, and each row left, of either
-// project, takes this release's decode with the payload it was queued with. The test queues outbox
-// rows alone, for each project: an owner-step notice beside a task-stopped notice and a
-// phase-finished notice.
-//
-// Two controls. Before the block, the release before's decode refuses each owner-step row and
-// takes each other row, so the test sees the rows the statement exists for. And the same block
-// with its project predicate taken off deletes OTHER's owner-step rows too.
-//
-// What this cannot show is the earlier daemon running: its binary is not here, so its decode is
-// the hand-written stand-in above (refusedBeforeOwnerDoesAStep).
 func TestTheOwnersAcceptanceWayBackLeavesTheReleaseBeforeRowsItReads(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -105,9 +76,8 @@ func TestTheOwnersAcceptanceWayBackLeavesTheReleaseBeforeRowsItReads(t *testing.
 	scoped := ownerDoesAStepWayBack(t)
 	unscoped := strings.ReplaceAll(scoped, ownerStepsProjectPredicate, "")
 	for _, tc := range []struct {
-		name  string
-		block string
-		// otherKept says whether OTHER's rows stand as they were queued after the block.
+		name      string
+		block     string
 		otherKept bool
 	}{
 		{name: "control: the block without its project predicate deletes the other project's rows too", block: unscoped},

@@ -33,15 +33,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// A workflow close that reserved its tree's cleanup keeps driving it through the outbox after a
-// re-admission ends the linger it closed. The reservation is taken, then its cleanup waits for a
-// claim still running (or a delete fails transiently, the fake runtime's FailCleanupTree), then
-// the root goes back to todo: the re-admission bumps the root's generation, clears its linger,
-// and cannot open the tree's next epoch until the cleanup confirms. Every remaining or retried
-// close row of the tree must still end its claim and drive the cleanup to confirmation before
-// the stale-close fences (the row's generation, the ended linger) apply; finished without acting,
-// they would leave the claims running, the reservation unconfirmed, and the tree waiting for
-// admission forever.
 func TestAReservedTreeCloseFinishesItsCleanupAfterReadmission(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -164,14 +155,6 @@ func TestAReservedTreeCloseFinishesItsCleanupAfterReadmission(t *testing.T) {
 	}
 }
 
-// A child of a lingering tree set back to todo is re-admitted as a root of its own (an orphan),
-// while its roles' claims still name the old tree. The old
-// tree's cleanup does not wait on those claims, which run nothing and are no longer its, and the
-// orphan's start re-points its claim to the orphan's own tree before it starts it, so the claim
-// binds the new tree's lifecycle rather than the old tree's confirmed one. The claim keeps its
-// session and resumes it under every runtime: under tmux it is on the host; under the Sandbox
-// runtime, which provisions each issue's workspace in a pod, it is in the session database the
-// deployment's session_store names, which every tree's pods read.
 func TestAnOrphansClaimsLeaveTheirOldTreeAndStartInTheirOwn(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -250,12 +233,6 @@ func TestAnOrphansClaimsLeaveTheirOldTreeAndStartInTheirOwn(t *testing.T) {
 	}
 }
 
-// A root that leaves admission's waiting line before a slot opens its tree (labelled and todo, then
-// set to backlog) lingers like any root, and its linger's expiry queues a close row per role. Its
-// tree never had a lifecycle, so it holds nothing a cleanup releases: each close reserves nothing
-// and finishes at the ordinary fences, with no claim to close. Before, the reservation refused the
-// absent lifecycle, and every close row retried on its backoff forever, logged as a failure each
-// time.
 func TestANeverOpenedTreesLingerClosesFinishWithoutRetrying(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -365,18 +342,6 @@ func (f *carryFixture) run(t *testing.T, what string, attempts int) {
 	}
 }
 
-// A done root's linger stops every claim of its tree, and the hand-over at the linger's expiry
-// carries an unfinished child into a tree of its own at its next generation, which every row of
-// the old tree then serves an earlier one of. The child's own stop can run only after the
-// hand-over has moved it, and a child its new tree holds (on a blocker, behind the admission cap)
-// is not started there, so nothing re-points its role, which still runs in the old tree. The old
-// tree's cleanup waits on every claim still running in its tree, and the old root's next run waits
-// on that cleanup. So the old tree's stop rows still stop the role while it stands in the old
-// tree, keeping its session, as the new tree's start does. Neither the child's
-// row nor its new tree's start releases anything of the old tree on the child's lane: each makes
-// the old tree's waiting close due at once, and that close confirms the cleanup on its own issue's
-// lane at the same moment, not at its backoff's retry. A role the new tree has re-pointed and
-// started is that tree's, and the old tree's rows leave it running.
 func TestTheOldTreesStopsReachACarriedRoleItsLingerSuspendMissed(t *testing.T) {
 	t.Parallel()
 	const rootKey, childKey = "LEGION-207", "LEGION-208"
@@ -531,10 +496,6 @@ func TestAStartThatFindsAnAlreadySuspendedCarriedClaimDoesNotWakeAnOldTreeClose(
 	}
 }
 
-// A left-tree stop waits only when its claim still may run in that tree. A stored claim with no
-// machine here can be one a stopped daemon, or a daemon of an earlier release during an upgrade,
-// left in the store, a machine can already stand in a third tree, and an old close with no claim
-// has nothing to stop.
 func TestALeftTreeStopWaitsForTheMachineOfAStoredClaimInItsTree(t *testing.T) {
 	t.Parallel()
 	const rootKey, childKey, thirdTree = "LEGION-207", "LEGION-208", "LEGION-999"
@@ -629,17 +590,6 @@ func TestALeftTreeStopWaitsForTheMachineOfAStoredClaimInItsTree(t *testing.T) {
 	}
 }
 
-// A role of a lingering tree's member can still run in that tree with no stop row of the tree left
-// to reach it. The linger's stop of it can be superseded by a newer start, as a production
-// check's look start is, the one start a lingering tree runs, and finish without acting; or that
-// look's start, already past its fences when the move commits, can bring the claim up only after
-// the move has read the claims. A person, who confirmed that the closed child's work never merged
-// (D17), sets it back to todo while its look runs, and admission carries it into a tree of its own
-// (an orphan), held there on an unfinished blocker, so its new tree starts nothing that would stop
-// the role. When the old root's linger expires, the old tree's cleanup waits on the role still
-// running in it. The move itself queues the old tree's stop of every role of the issue, so the role
-// is stopped, its session kept, and the old tree's cleanup confirms while the child still waits on
-// its blocker.
 func TestAMoveStopsTheCarriedRoleNoStopRowOfItsOldTreeStillReaches(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -746,12 +696,6 @@ func movedCarriedRole(t *testing.T, afterMove bool) {
 	}
 }
 
-// A tree_close that names a second agent `…-implementer-2` closes that agent's claim, by
-// record.SuperviseRequest.ClaimOf and not the role's own token (claim.NewToken). It is the tree's
-// only claim, so the cleanup, which waits on every claim of the tree, confirms and the tree opens
-// its next epoch. The control: reservedTreeClose takes claim.NewToken(r.project, row.Issue,
-// payload.Role), which closes `…-implementer`, finds no machine, and leaves the cleanup waiting on
-// `…-implementer-2` forever (CleanupReservedTree).
 func TestATreeCloseNamingAnAgentClosesThatClaimAndCleansUp(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -786,12 +730,6 @@ func TestATreeCloseNamingAnAgentClosesThatClaimAndCleansUp(t *testing.T) {
 	}
 }
 
-// The close rows of a tree whose linger ended come due together, one for each claim of the tree,
-// and each drives the tree's one cleanup reservation. One of them releases the tree and confirms
-// the cleanup; each other ends without a second release and without a failure. One that reaches
-// the cleanup while the first is releasing waits for it, and runs again to find the cleanup
-// confirmed; one whose reservation the first confirmed between its reservation and its cleanup is
-// decided by the ordinary fences then and there.
 func TestTheCloseRowsOfOneTreeReleaseItOnce(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -886,9 +824,6 @@ func (s *reserveThen) ReserveWorkflowTreeCleanup(ctx context.Context, project, t
 	return lifecycle, reserved, err
 }
 
-// A left-tree suspend that names a second agent `…-implementer-2` stops that agent's claim where
-// it still stands in the tree the issue has left (stopInLeftTree over ClaimOf, stopCarried), not
-// the role's own `…-implementer`. The control is stopInLeftTree taking claim.NewToken(payload.Role).
 func TestALeftTreeSuspendNamingAnAgentSuspendsIt(t *testing.T) {
 	t.Parallel()
 	const rootKey, childKey = "LEGION-207", "LEGION-208"
@@ -915,13 +850,6 @@ func TestALeftTreeSuspendNamingAnAgentSuspendsIt(t *testing.T) {
 	}
 }
 
-// A root re-admitted while its tree's cleanup is reserved waits in the line for that cleanup: the
-// re-admission's pass finds the reservation (treelifecycle.ErrCleanupReserved) and passes the root
-// over (record.PassedTreeCleanup). The tree close that confirms the cleanup runs outside any fact,
-// so no fact's pass rule owes the pass that admits the root: the close tells the handlers it
-// applies facts with (intake.TellCleanupConfirmed), and admission owes that pass, which
-// opens the tree's next epoch. Without the owe the root waited for the next pass anything else
-// ran: the controller's first tick or the entry sweep, a minute after the daemon's boot.
 func TestAConfirmedTreeCleanupOwesThePassThatAdmitsItsReadmittedRoot(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

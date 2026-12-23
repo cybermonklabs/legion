@@ -181,11 +181,6 @@ func (rig *checkWakeRig) check(t *testing.T) record.ProductionCheck {
 	return readProductionCheck(t, rig.pool, rig.records, rig.root)
 }
 
-// A daemon that boots on a build containing an open check's merge commit starts no look: no boot
-// reads production any more. GitHub would answer `ahead` for this build, and the check is the one
-// a compare would have woken — open, its first look ended — so a boot that still compared would
-// start look 2 here. Nothing is compared, the
-// check stays as it was and the implementer is never resumed.
 func TestABootOnABuildCarryingTheMergeStartsNoLook(t *testing.T) {
 	t.Parallel()
 	rig := newCheckWakeRig(t)

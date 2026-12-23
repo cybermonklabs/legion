@@ -278,9 +278,6 @@ func neverStarted(t *testing.T, stopLog string) {
 	}
 }
 
-// A daemon supervising many claims, told to stop while relaunches wait on the cluster, says it is
-// stopping and which claims are deciding, ends those relaunches with the stop instead of waiting
-// them out, and stamps its boot, well inside a pod's termination grace (LEGION-650).
 func TestRunStopsInsideAPodGraceWhileRelaunchesWaitOnTheCluster(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
@@ -301,9 +298,6 @@ func TestRunStopsInsideAPodGraceWhileRelaunchesWaitOnTheCluster(t *testing.T) {
 	}
 }
 
-// A launch that does not answer to its context — a call into a process that will not end — is not
-// waited on past the stop's budget: the daemon names the claims it left deciding, stamps its boot
-// and returns, and the next boot's re-adoption and orphan sweep take those claims up.
 func TestRunStampsItsBootWithoutWaitingOutALaunchThatIgnoresTheStop(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
@@ -323,10 +317,6 @@ func TestRunStampsItsBootWithoutWaitingOutALaunchThatIgnoresTheStop(t *testing.T
 	}
 }
 
-// The operator's claim listing answers while relaunches wait on the cluster, and shows each such
-// claim as its decision last recorded it: launching, at its next generation, with no process yet.
-// A machine holds its lock through the runtime call its decision makes, and the listing reads every
-// machine, so a daemon with a relaunch always in flight never answered it (LEGION-650).
 func TestTheOperatorListingAnswersWhileRelaunchesWaitOnTheCluster(t *testing.T) {
 	t.Parallel()
 	const listingBound = 5 * time.Second
@@ -361,10 +351,6 @@ func TestTheOperatorListingAnswersWhileRelaunchesWaitOnTheCluster(t *testing.T) 
 	}
 }
 
-// A daemon told to stop while it relaunches a launch the previous daemon left unrecorded stops
-// inside the same bound: the relaunch runs once the boot has started the daemon, waiting in the
-// runtime. One that answers to its context ends with the stop; one that answers to none is not
-// waited on past the stop's budget, and the stop names it (LEGION-650, LEGION-653).
 func TestRunStopsInsideAPodGraceWhileItRelaunchesAnUnfinishedLaunch(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -419,10 +405,6 @@ func TestRunStopsInsideAPodGraceWhileItRelaunchesAnUnfinishedLaunch(t *testing.T
 	}
 }
 
-// A daemon told to stop while its boot reconciles orphans ends that reconciliation with the stop:
-// the boot's own steps (restoring the claims, stopping a launched controller, the orphan sweep that
-// must succeed before an unfinished launch is relaunched) wait on the cluster or the tmux server,
-// and the stop's budget bounds a boot as it bounds a daemon that serves (LEGION-650).
 func TestRunStopsInsideAPodGraceWhileItsBootReconcilesOrphans(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
@@ -545,11 +527,6 @@ func operatorRequest(d *daemon, method, path string, body []byte) <-chan int {
 	return answered
 }
 
-// An operator's spawn waiting in the runtime when the daemon is told to stop runs until the API's
-// drain ends, then ends with it inside the stop's budget, and the stop names it among the decisions
-// in flight: the operator, claims and controller routes run their decisions past a client that
-// hangs up, never past the drain. The failure the cut leaves is the stop's, logged at Info
-// (LEGION-650).
 func TestRunEndsAnOperatorSpawnInFlightWithTheDrainAndNamesIt(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
@@ -648,12 +625,6 @@ func TestRunRecordsAnOperatorStopWhoseProcessExitsWithinTheDrain(t *testing.T) {
 	stoppedSessionOf(t, envoy, token, stopLog)
 }
 
-// A stop that returned before the daemon was told to stop, its clean stop still waiting on
-// the listener's registry read when the halt ends the machines' context, still has that stop
-// land: the read is answered after the halt, the delete reaches the listener naming the stopped
-// process's client instance and the moment its stop returned, and run returns only after it. Cut
-// short at the halt, the stop would leave the registration standing and a message to the
-// role stored with no wake raised (sessionStop.send).
 func TestRunWaitsForTheCleanStopOfASuspensionDecidedBeforeTheHalt(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
@@ -769,13 +740,6 @@ func awaitLog(t *testing.T, log *syncBuffer, want string, bound time.Duration, w
 	}
 }
 
-// A shim whose claim no API route is deciding loses its connection the moment the daemon's stop
-// begins, and no hello of its is answered
-// until the daemon has gone. What its agent says meanwhile waits in the shim's backlog and is the
-// first thing the next daemon reads: a connection held open through the drain would hand it to a
-// daemon that no longer acts on it, and a late refusal lost that way leaves a task retired unread.
-// The claim the route is deciding keeps its connection, which carries its process's shutdown frame
-// (LEGION-650).
 func TestAFrameAShimWritesDuringTheDrainWaitsInItsBacklogForTheNextDaemon(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
@@ -909,10 +873,6 @@ func (r *closingRelease) Release(ctx context.Context, k runtime.Known) error {
 	return r.Runtime.Release(ctx, k)
 }
 
-// An operator's close of a tree, in flight when the daemon is told to stop while the root's
-// process exits, stops the tree's other claims over their own worker stream connections: the close
-// holds them from before the root's close, so the stop keeps their connections, and each one's stop
-// sends its shutdown frame rather than ending its agent unannounced (LEGION-650).
 func TestAnOperatorsTreeCloseInFlightAtTheStopStopsTheTreesClaimsOverTheirConnections(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
@@ -975,10 +935,6 @@ func TestAnOperatorsTreeCloseInFlightAtTheStopStopsTheTreesClaimsOverTheirConnec
 	quietStop(t, stopLog)
 }
 
-// A shim's hello the boot is holding, its claim real and restoration not yet over, when the daemon
-// is told to stop is closed unrefused and logged as the stop's: the stop released the hold, and a
-// stopping daemon does not report a shim reconnecting across a restart as a credential problem
-// (LEGION-650).
 func TestAHelloTheBootHoldsWhenTheStopComesClosesUnrefused(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)

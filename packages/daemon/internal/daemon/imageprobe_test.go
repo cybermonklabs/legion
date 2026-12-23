@@ -222,10 +222,6 @@ func hangsUnderFacts(t *testing.T, gate *pluginGate, plan []string, attempts int
 	})
 }
 
-// A pod loads the Envoy and Legion plugins as its two explicit extension roots, in that order,
-// with discovery on, so the probe that certifies the image loads them the same way: a packaging
-// or pin change that broke only that lane would otherwise pass the probe whose job is to refuse
-// such an image, and every pod would start without the Legion tool.
 func TestProbeImageLoadsThePluginTheWayAPodDoes(t *testing.T) {
 	t.Parallel()
 	f := newImageOmp(t, []string{"available"}, []string{"yes"}, []string{"refuses"})
@@ -271,8 +267,6 @@ func TestProbeImageLoadsThePluginTheWayAPodDoes(t *testing.T) {
 	}
 }
 
-// Without the references of the role prompts a pod is handed, the image probe would resolve the
-// plugin's names alone, so it is refused before any probe runs.
 func TestTheImageProbeRequiresTheRolePromptsReferences(t *testing.T) {
 	t.Parallel()
 	f := newImageOmp(t, []string{"available"}, []string{"yes"}, []string{"refuses"})
@@ -291,10 +285,7 @@ func TestTheImageProbeRequiresTheRolePromptsReferences(t *testing.T) {
 	}
 }
 
-// A relative plugin root is the one the caller's working directory names: the probe hands Oh My Pi
-// each directory, absolute, and holds what it loaded to those directories' manifests.
 func TestTheImageProbeResolvesARelativePluginRoot(t *testing.T) {
-	// Not parallel: it changes the whole process's working directory.
 	f := newImageOmp(t, []string{"available"}, []string{"yes"}, []string{"refuses"})
 	home := imageHome(t, contractCurrent)
 	t.Chdir(home)
@@ -318,11 +309,6 @@ func TestTheImageProbeResolvesARelativePluginRoot(t *testing.T) {
 	}
 }
 
-// In a pod's lane the plugins come from the image's plugin roots, which its profile must not also
-// link, so no refusal there sends the operator to the profile's plugin install: each names the
-// roots a pod loads, and sends the operator to rebuild the worker image. An Envoy plugin that
-// published twice — the profile linking it beside the explicit root, which a pod with discovery on
-// loads once by each path — is refused naming every copy and the root.
 func TestTheImageProbesRefusalsNameThePluginRootAPodLoads(t *testing.T) {
 	t.Parallel()
 	for _, testCase := range []struct {
@@ -375,9 +361,6 @@ func TestTheImageProbesRefusalsNameThePluginRootAPodLoads(t *testing.T) {
 	}
 }
 
-// `legion probe-image` runs the image's three launch probes — pi.agents, the plugin load held to
-// the contract, the session-storage setting — each as a pod runs Oh My Pi, under the image's own
-// environment, and leaves no probe file behind.
 func TestProbeImageRunsTheThreeProbesUnderTheImagesEnvironment(t *testing.T) {
 	t.Parallel()
 	f := newImageOmp(t, []string{"available"}, []string{"yes"}, []string{"refuses"})
@@ -418,8 +401,6 @@ func TestProbeImageRunsTheThreeProbesUnderTheImagesEnvironment(t *testing.T) {
 	}
 }
 
-// The image's plugin is held to the contract the caller names — the daemon's, passed to the probe
-// Sandbox's pod — and refused naming both numbers before the plugin load is probed.
 func TestTheImageProbeHoldsThePluginToTheContractItIsGiven(t *testing.T) {
 	t.Parallel()
 	f := newImageOmp(t, []string{"available"}, []string{"yes"}, []string{"refuses"})
@@ -441,14 +422,6 @@ func TestTheImageProbeHoldsThePluginToTheContractItIsGiven(t *testing.T) {
 	}
 }
 
-// The pi.agents probe: a pass needs the capability marker and a clean exit; an answer — the
-// `missing` marker, a clean exit without a marker, a launch that fails before Oh My Pi — is
-// refused at once; Oh My Pi dying after it answered is waited out, as is a probe the budget cut
-// off before it answered (TestTheImageProbeGivesUpAfterItsAttempts). A pass slower than a second
-// or two passes on the first attempt that answers, as it does on a loaded machine.
-// missing-then-hang answers and then hangs, and only the gate's budget ends it. Each row runs
-// under testwait.Context, so a budget that never fires fails the row by name at the end of
-// testwait's span.
 func TestTheAgentsProbeClassifiesWhatOhMyPiSaid(t *testing.T) {
 	t.Parallel()
 	for _, testCase := range []struct {
@@ -490,15 +463,6 @@ func TestTheAgentsProbeClassifiesWhatOhMyPiSaid(t *testing.T) {
 	}
 }
 
-// The session-storage probe, run on its own (verifySessionStorage), so no other probe's attempt
-// runs under a case's budget: a build that carries the setting refuses the probe's nonsense value,
-// naming the variable; a clean start is a build that predates the setting, refused; any other
-// failure is the launch dying before the setting's resolver ran, waited out. The case whose
-// stand-in hangs runs twice: with each attempt cut once its stand-in hangs (hangsUnderFacts), and
-// on the gate's own clock, hangBudget (hangsUnder), as main's form ran it, its attempts counted
-// from the gate, since an attempt cut off before the fake wrote its count leaves none. The stand-in
-// hangs until a signal ends it (held), so the clock's run is under testwait.Context, and a gate
-// whose clock never fires fails it by name.
 func TestTheSessionStorageProbeClassifiesWhatOhMyPiSaid(t *testing.T) {
 	t.Parallel()
 	for _, testCase := range []struct {
@@ -556,13 +520,6 @@ func TestTheSessionStorageProbeClassifiesWhatOhMyPiSaid(t *testing.T) {
 	})
 }
 
-// The image probe's retry is bounded: an image build has no supervisor, so a probe that never
-// answers ends the build naming the budget and what the last attempt said. A probe cut off every
-// time has each attempt cut once its stand-in hangs (hangsUnderFacts), so the fake ran each
-// attempt; beside it, the same case runs on the gate's own clock, hangBudget (hangsUnder), as main's
-// form ran it, its attempts counted from the gate, since an attempt cut off before the fake wrote
-// its count leaves none. The stand-in hangs until a signal ends it (held), so the clock's run is
-// under testwait.Context, and a gate whose clock never fires fails it by name.
 func TestTheImageProbeGivesUpAfterItsAttempts(t *testing.T) {
 	t.Parallel()
 	for _, testCase := range []struct {
@@ -619,12 +576,6 @@ func TestTheImageProbeGivesUpAfterItsAttempts(t *testing.T) {
 	})
 }
 
-// The daemon's boot run (ImageProbe.BootRun) makes the contract probe and the plugin load probe
-// alone: it passes an image that would fail the pi.agents probe, the session-storage probe or the
-// Claude lane, and still refuses a plugin of another contract, a plugin Oh My Pi did not load, and
-// a load probe that gave no answer on the task agents the role prompts name or on their models.
-// The image build's run still makes pi.agents, the session-storage probe and the Claude lane, and
-// still fails an image that fails one of them.
 func TestTheImageProbesBootRunMakesOnlyThePluginLoadProbe(t *testing.T) {
 	t.Parallel()
 	const claudeLine = "the claude-envoy root speaks this daemon's contract"

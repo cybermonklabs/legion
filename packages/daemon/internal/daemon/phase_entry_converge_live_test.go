@@ -1,71 +1,5 @@
 //go:build e2e
 
-// The live proof that the work of a phase entry reaches the worker that entry names, on a running
-// daemon (dispatch://INFRA-2800's R3, R4, R5, R6 and R9). scripts/e2e/phase-entry-converge.sh
-// builds this driver with `-tags e2e` and owns the nats-server and the PostgreSQL it runs against.
-//
-// The daemon is the whole daemon: run, the function `legion start` calls, through this package's
-// own whole-daemon harness (startDaemonLogging), so the proof exercises the real configuration, the
-// real store and its migrations, the real HTTP API, the real claim supervision and its worker
-// stream, the real openWorkflow, the real JetStream consumers, the real outbox lanes and the real
-// entry sweep. Facts enter only as production's do: GitHub envelopes on the ENVOY_NOTIFICATIONS
-// stream for the implementer's push and its synchronize; the daemon's own HTTP routes for each
-// role's registration, readiness, grants, completions and backward moves; and the daemon's worker
-// stream for each role's turns, which this driver speaks as `legion worker-shim` does (shimwire
-// frames). Each check prints `== <name>`, what it observed and `ok <name>`; the first that fails
-// ends the run non-zero, naming it.
-//
-// Run one has three checks. The configuration permits six wakes a minute in bursts of one
-// (convergeWakeRate, convergeWakeBurst). The boot's implementer relaunch spends the burst, so the
-// tester's start waits for its paced launch with entry 1's task queued. Before completing, the
-// implementer takes and confirms the initial implementing task the ready repair sends through
-// the worker stream. It keeps that task's turn open. The tester's agent is in a turn of its own
-// when its claim comes ready, so it answers the send of its task busy, and the task stays unsent.
-//
-// The tester moves the issue back to implementing from that turn. The driver requires
-// that implementing entry's pending task and waits for its start row to be consumed. It then
-// holds the issue-lane advisory transaction lock while the implementer pushes a second head and
-// completes, creating testing entry 2. The lock prevents that entry's start from replacing the
-// tester's unconfirmed task of entry 1 (supervise's queue). With phaseEntry=2, givenEntry=1 and
-// ServingGeneration=0, the tester's completion at the old head is attributed to its held task
-// (supervise.Claim.ServingAt). It is refused 409 HANDOFF_STALE_ENTRY, names both entries and
-// records no verdict or handoff. The issue remains in testing on entry 2.
-//
-// Both turns end while the lock remains held. The obsolete tester task and the implementer's
-// task of the phase the issue left must retire unsent. Only then does the driver release the
-// lock. Entry 2's task reaches the same tester connection, never with the obsolete delivery ID,
-// and its completion moves the issue to reviewing. This checks held-task completion attribution
-// and obsolete-task dropping, not a late completion from an already-served task. The latter is
-// covered separately by behind_entry_fence_live_test.go.
-//
-// Run two. The same rig deletes a start row from the outbox before any lane runs it: the driver
-// holds the advisory lock a lane takes before it claims a lifecycle row of the issue
-// (record.Postgres.ClaimRow's `legion.outbox.lifecycle:<issue>`), drives the reviewer's own
-// backward move that raises the implementer's entry and writes that entry's start row, deletes that
-// row, and lets the lock go, so the row's work exists only in the record. With no fact of the
-// project arriving after it, the daemon's own entry sweep (intake.EntrySweep,
-// workflowRuntime.tickEntrySweep) sends the entry's own task to the implementer's live connection.
-// The sweep's period is a Go constant with a test override (the overrides' entrySweep,
-// convergeEntrySweep here); the shipped binary keeps entrySweepInterval's minute, which is why the
-// driver sets the override rather than waiting one.
-//
-// One more read. The driver reads GET /legion/v1/state once and holds that the issue carries both
-// numbers on the wire, which is R6 on a booted daemon.
-//
-// What stands in lies outside the rule. The broker is a native nats-server the script starts and
-// names in LEGION_E2E_NATS_URL. GitHub is the harness's REST stand-in for the one pull request the
-// proof drives (liveGitHub, in live_issue_proof_test.go), which serves that pull request's state,
-// head, base and mergeable, the last of them mergeable throughout, and no branch rule of any kind:
-// what it does not serve it answers 404, which the daemon's own reads take as GitHub being
-// unreadable — the implementer's completion is applied unread on that answer (api/handoff.go's
-// implementationPullRequest) — so no read of this proof reaches github.com. Dispatch is the board
-// the package's whole-daemon live proofs share (liveDispatch, in live_proof_test.go), which holds
-// the handoff record each completion names and takes the reason each backward move posts. The two
-// Apps' tokens are workflowTokenRecorder's placeholders. No agent runs: every claim is launched by
-// the package's fake runtime, which says it provisions each workspace in the claim's own pod, as
-// the Agent Sandbox runtime does, so the daemon clones nothing from GitHub. The issue, its pull
-// request, its slot and the implementer's claim are seeded through the store, as every daemon test
-// seeds its fixture; what is driven is the change.
 package daemon
 
 import (
@@ -117,11 +51,6 @@ type phaseEntryConvergeLive struct {
 	queued         string
 }
 
-// TestAPhaseEntryConvergesOnARunningDaemonLive drives five checks against one booted daemon:
-// a start waiting for its paced launch, a backward move queuing the implementing entry, a
-// held-task completion refused before obsolete work retires unsent and entry 2 is worked,
-// recovery after a lost start row, and the state's two entry numbers.
-//
 //nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 func TestAPhaseEntryConvergesOnARunningDaemonLive(t *testing.T) {
 	fixtureenv.Live(t)

@@ -39,21 +39,6 @@ func grantedAfter(gate *supervise.RefreshGate, limit int) int {
 	return granted
 }
 
-// A refresh pass the daemon's stop halts gives back every credit it admitted and could not post.
-// The supervisor never removes a machine (supervisor.add is the one writer of its machines), so
-// the one way a post the pass makes is not delivered is a stop that halts the supervisor while
-// the pass runs (supervisor.post, supervisor.halt). The pass's own release of a dropped post's
-// credit (refreshStalePlugins) is what gives that credit back: no machine ever takes it, so the
-// gate's correction has no machine to ask about it (supervise.RefreshGate.Correct), and without
-// that release the gate holds it for the life of the daemon.
-//
-// The stop lands where it can in production, between an admission and its post, through the
-// pass's test seam (afterRefreshAdmit), which halts the supervisor at the pass's first admission.
-// Every post of the pass then goes nowhere, and the gate must be whole again afterwards: rate
-// fresh admissions granted and the next refused.
-//
-// The negative control is the pass's release of a dropped post's credit removed: the gate then
-// holds the rate's worth of credits nothing will ever give back, and grants none.
 func TestARefreshPassTheStopHaltsGivesBackEveryCreditItCouldNotPost(t *testing.T) {
 	t.Parallel()
 	const rate = 8
@@ -85,17 +70,6 @@ func TestARefreshPassTheStopHaltsGivesBackEveryCreditItCouldNotPost(t *testing.T
 	}
 }
 
-// A stop that halts supervision after the refresh pass delivered its posts, and before any
-// machine decided them, gives back every credit those posts carry. The halt closes every inbox and
-// drops what it still holds (supervisor.halt, inbox.close), so a credited post waiting there
-// reaches no machine, and the post is that credit's one holder until a machine decides it.
-//
-// Each machine's feed is held inside a first event that carries no fact (a prompt retry's timer
-// that no task armed, which the machine's fence drops) until the halt has closed its inbox, so
-// every post the pass makes after it waits in that inbox.
-//
-// The negative control is the release of a dropped post's credit removed from inbox.close: the
-// gate then holds the rate's worth of credits nothing will ever give back, and grants none.
 func TestAStopAfterTheRefreshPassDeliveredItsPostsGivesBackEveryCreditTheyCarry(t *testing.T) {
 	t.Parallel()
 	const rate = 8
@@ -142,23 +116,6 @@ func TestAStopAfterTheRefreshPassDeliveredItsPostsGivesBackEveryCreditTheyCarry(
 	}
 }
 
-// A refresh pass reads each claim it would post as the claim's machine holds it now, not as the
-// sweep's snapshot read it, so it spends no credit on a claim that has left the lane since. The
-// sweep reads its snapshot before its orphan reconciliation, which under Kubernetes lists every
-// Sandbox, and a claim can start a turn in between. A credit posted to such a
-// claim comes back only as its machine decides the post, and until then the gate counts it out,
-// so the pass refuses every claim after it and the lane admits nothing on that credit until a
-// later sweep. A machine that is busy with another decision holds the post, and the credit, for
-// as long as that decision runs: under Kubernetes a relaunch waits minutes for its pod.
-//
-// Each case restores two stale claims, the first as its machine holds it now and the second idle,
-// and hands the pass a snapshot that reads both idle. The first claim's feed holds each refresh
-// post it takes until the pass has returned, as a machine busy with another decision does. The
-// gate grants one credit, which must go to the second claim; the claim in a turn is posted with
-// no credit, as every claim in a turn is (refreshStalePlugins, holdStaleRelaunch).
-//
-// The negative control is the pass reading the snapshot's claim for the lane's terms, as main
-// did before this change: it posts the first claim the credit and refuses the second.
 func TestARefreshPassSpendsNoCreditOnAClaimThatLeftTheLaneSinceItsSnapshot(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

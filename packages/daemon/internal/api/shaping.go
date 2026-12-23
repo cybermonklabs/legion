@@ -1329,12 +1329,6 @@ func stripTurnRecord(view ClaimView) ClaimView {
 
 const answerUnparsed AnswerID = "unparsed"
 
-// AnswerObservedState names the observed view of the state route, the body of
-// `GET /legion/v1/state?view=observed` (ObservedState), which Dispatch reads. It is no row of
-// Answers, which is the plugin's table alone: no plugin parses the view, and pi-shared's census of
-// that table holds every row to a parse site of the plugin's client. It is shaped all the same,
-// unlike answerUnparsed (observedFor). The route writes it the State that the observed read
-// answers (StateSource.ObservedState), and observedFor shapes that State to the view.
 const AnswerObservedState AnswerID = "observed-state"
 
 var answerWritten func(pattern string, id AnswerID)

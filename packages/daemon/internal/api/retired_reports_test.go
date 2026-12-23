@@ -290,9 +290,6 @@ func retiredClaimOwesNothingToItsSession(t *testing.T) {
 	wantRefusal(t, h.request(http.MethodPost, "/legion/v1/claims/owed", otherProject, nil), claim.InvalidSecret.Status, claim.InvalidSecret.Message)
 }
 
-// The boot-token outcome of a retired claim the daemon still holds is
-// TestBootOutcomeOfAnInMemoryRetiredClaimNamesTheRetirement; this is the claim after its machine
-// has left memory.
 func TestRetiredBootOutcomeNamesRetirementAfterItsMachineLeavesMemory(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -330,9 +327,6 @@ func TestRetiredBootOutcomeNamesRetirementAfterItsMachineLeavesMemory(t *testing
 	}
 }
 
-// The store branches of the owed read and of the boot-token outcome answer a retired claim alone. A
-// live claim whose machine the daemon no longer holds keeps its refusals: the owed read from its
-// recorded session with a wrong secret, and its current boot token for its own generation.
 func TestALiveClaimWithNoMachineKeepsItsRefusals(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -350,7 +344,6 @@ func TestALiveClaimWithNoMachineKeepsItsRefusals(t *testing.T) {
 	wantRefusal(t, recorder, claim.InvalidBootToken.Status, claim.InvalidBootToken.Message)
 }
 
-// A boot token can be replaced after it resolves but before the retired row is read.
 func TestRetiredBootOutcomeDoesNotAcceptAReplacedLaunch(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -370,8 +363,6 @@ func TestRetiredBootOutcomeDoesNotAcceptAReplacedLaunch(t *testing.T) {
 	wantRefusal(t, recorder, claim.InvalidBootToken.Status, claim.InvalidBootToken.Message)
 }
 
-// A failed claim the daemon no longer holds is not answered from the store: the failed-claim
-// answer stays a claim in memory's, as the owed route's doc says.
 func TestAFailedClaimWithNoMachineIsRefusedItsOwedRead(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -410,10 +401,6 @@ func failedClaimOwesNothingToItsSession(t *testing.T) {
 	wantRefusal(t, askOwed(h, OwedRequest{ClaimToken: token, SessionID: "ses_implementer", Secret: registered.Secret}), claim.InvalidSecret.Status, claim.InvalidSecret.Message)
 }
 
-// A store read that fails stops each route that reads a claim without its secret at one 500 with
-// that route's words, and writes nothing after it. The request's context ends at the first machine
-// lookup, after the boot token resolved, so the store read of claimWithoutSecret is the read that
-// fails.
 func TestAFailedStoreReadAnswersEachSecretlessRoute500Once(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

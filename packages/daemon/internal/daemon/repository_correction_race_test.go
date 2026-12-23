@@ -65,20 +65,6 @@ func seedHandOverRace(t *testing.T, w *workflowRuntime) {
 	}
 }
 
-// The outbox reads a child it hands to Legion from Dispatch, which resolves it to strangerRepo,
-// and prepares the hand-over against the record on acme/widgets (prepareHandover), carrying
-// GitHub's read of strangerRepo. Before the hand-over applies, the project's default repository
-// moves, which Dispatch sends no event of the child for, and a follow reads the child at the
-// outbox read's own sequence resolved to answeredRepo and moves the record onto it: no sequence
-// orders the two reads. The hand-over then applies through admission (admit's consumeHandover) and
-// writes no correction, the record having moved since its preparation, and the issue is owed a
-// follow at its commit, which reads Dispatch and GitHub fresh: the record ends on what Dispatch
-// resolves then, answeredRepo where it still does and the newer zeta/tools where the default moved
-// again, never on the hand-over's older strangerRepo. A process that stops between the
-// hand-over's commit and its ask loses only the ask: the next boot's listing finds the record on
-// another repository than Dispatch resolves and follows it (requestFollow). Control: with the
-// correction written whatever the record held at the preparation, the hand-over moves the record
-// onto strangerRepo and nothing reads the issue again.
 func TestAHandOverPreparedBeforeAFollowMovedTheRecordWritesNothingAndIsFollowed(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -154,19 +140,6 @@ func TestAHandOverPreparedBeforeAFollowMovedTheRecordWritesNothingAndIsFollowed(
 	}
 }
 
-// The issue is recorded on acme/widgets at Dispatch sequence 1. Its event at sequence 2 resolves it
-// to strangerRepo, the project's default then, and is prepared while the record is on acme/widgets,
-// carrying GitHub's read of strangerRepo; it is late, and applies only after the default moves to
-// answeredRepo, which Dispatch sends no event of the issue for, and a follow reads the issue at
-// sequence 2 resolved there and moves the record onto it. The follow moves no sequence, so the
-// event is still above the record's (record.Issue.Outdates lets it through), but the record has
-// moved since its preparation: it writes no correction, it is applied all the same (the record
-// takes its sequence), and the issue is owed a follow at its commit, whose fresh read finds
-// Dispatch resolving answeredRepo and leaves the record there. An event no preparation stamped
-// with its record's repository (intake.DispatchIssue.PreparedAgainst empty) is applied whatever
-// repository the record holds: its correction is written from its read, and nothing is followed.
-// Control: with the correction written whatever the record held at the preparation, the stamped
-// event moves the record back onto strangerRepo, the older resolution.
 func TestALateEventPreparedBeforeAFollowMovedTheRecordWritesNothingAndIsFollowed(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-1161"

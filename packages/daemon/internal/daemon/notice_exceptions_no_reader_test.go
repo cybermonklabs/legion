@@ -115,33 +115,6 @@ func (rig *noReaderReholdRig) stopArchitect(t *testing.T) {
 	rig.runner.supervisor = stopped
 }
 
-// The architect's notice of a pod no path can read keeps the store's record of that read true
-// through every re-hold (reholdNotice), since the outbox deletes the rows and the record is the
-// one word of how the notice ended that stays:
-//
-//   - a_failed_forward_report_after_the_delivery_queues_a_copy: the publish was answered and wrote
-//     delivered, then an earlier listener reports that the forward failed. The copy it queues waits,
-//     and the record says no delivery while it waits; the copy publishes and writes delivered at
-//     its own moment. A second report of the same publish queues nothing and leaves that delivery;
-//   - a_failed_forward_report_to_an_architect_stopped_with_its_finished_tree: the publish wrote
-//     delivered. No copy is queued,
-//     and the report writes over the delivery that the notice ended undelivered;
-//   - a_late_report_of_a_publish_whose_copy_was_delivered: a report queued a copy and the copy
-//     wrote delivered. A second report of the first publish
-//     arrives late: it is the same publish, so it writes nothing over the copy's delivery;
-//   - a_failed_forward_report_of_the_last_copy: the last copy the schedule allows published and
-//     wrote delivered, and the report of its failed forward writes over it that the notice ended
-//     undelivered, with no copy;
-//   - a_receipt_timeout_of_each_copy: each publish is answered 504 receipt_timeout. Each copy it
-//     queues leaves the record with no outcome while it waits, and the answer to the last copy,
-//     which queues none, writes that the notice ended undelivered, so the record does not stay with
-//     no outcome once the last row is gone;
-//   - a_receipt_timeout_to_an_architect_stopped_with_its_finished_tree: the answer of the publish
-//     comes once the close has stopped the architect. No copy is queued, and the answer writes
-//     that the notice ended undelivered.
-//
-// An exit that queues no copy and writes no outcome, a delivery that stays on the record while a
-// copy waits, or a second report that clears a copy's delivery fails its case.
 func TestAReholdOfANoticeOfAPodNoPathCanReadRecordsHowItEnded(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

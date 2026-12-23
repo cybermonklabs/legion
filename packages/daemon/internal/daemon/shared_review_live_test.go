@@ -1,12 +1,5 @@
 //go:build e2e
 
-// The shared-review pod driver owns the worker stream until the script's final done handshake.
-// The script runs the shared writable fixture as the actual reviewer in the issue pod. Agent
-// Sandbox, gVisor, role-init, the image's tools, and Spawn/Resume are real. Only the model agent,
-// store's initial-launch answers and credentials are stand-ins; no external write is made. The
-// resume-directory stages run the image's own Oh My Pi as the reviewer instead of the stand-in,
-// through the script's wrapper (scripts/e2e/testdata/shared-review/real-omp.sh), under a
-// file-storage home of its own and never the session database.
 package daemon
 
 import (
@@ -77,14 +70,6 @@ func sharedReviewAgent(opts *sandbox.Options) {
 	opts.Agent = []string{"/bin/sh", "-c", sharedReviewLiveAgent, "shared-review-agent"}
 }
 
-// TestSharedReviewerInKindLive hands the script the actual pod and fresh/relaunched launch
-// records. The script commits A normally, observes the reviewer, then commits B normally so the
-// checkout really moves. The second launch is Resume on the recorded stand-in session, generation
-// 2 in the same issue pod. Then the resume-directory stage resumes the image's Oh My Pi in that
-// pod from sessions recorded elsewhere (resumeDirectoryInPod), and the unsupported route runs once
-// in a second issue pod (unsupportedResumeDirectory). The driver's final wait is essential: a
-// shim cannot start its agent without the still-live worker stream acknowledging its hello.
-//
 //nolint:paralleltest // fixtureenv.Live restores the operator's explicit live-proof inputs.
 func TestSharedReviewerInKindLive(t *testing.T) {
 	fixtureenv.Live(t)

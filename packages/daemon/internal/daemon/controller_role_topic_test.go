@@ -27,17 +27,6 @@ const (
 	controllerRoleTopic = "notifications.role." + legionController
 )
 
-// R2 (d) of dispatch://INFRA-1585: a controller notice row waits while no session holds the
-// controller role, and while the registered controller session holds it but the listener reads it
-// unresponsive, and logs each attempt as a wait, never as a failed row; once the registered
-// session is the role's live holder, the row is published once, on the controller's role topic,
-// without keep, under the row's own key, and finishes.
-//
-// The control is the code before this change (the pull request records the run): there the first
-// attempt publishes the notice to the controller topic (notifications.legion.legion.controller)
-// while no session holds the role, which finishes the row, so the test stops at its first
-// assertion. What that code does with an unresponsive holder's answer is the control of
-// TestAControllerNoticeWhoseHolderLapsesBeforeThePublishWaits.
 func TestAControllerNoticeWaitsForALiveHolderOfTheControllerRoleThenGoesToItsRoleTopicOnce(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -114,17 +103,6 @@ func TestAControllerNoticeWaitsForALiveHolderOfTheControllerRoleThenGoesToItsRol
 	}
 }
 
-// The publish-time half of R2 (d): the listener names the registered controller session the
-// role's live holder when the outbox reads the role, and the holder's live window ends before the
-// publish, so the publish is answered as the listener answers a lapsed holder it reads
-// unresponsive (a 404 naming holder_state unresponsive, which stores nothing). The row waits,
-// the attempt is logged as a wait naming the unresponsive holder, and nothing fails.
-//
-// The control is the code before this change (the pull request records the run): there
-// controllerNotice waits on notify.ErrNoHolder alone, so the same answer to its publish fails the
-// attempt as an error, and settle logs "outbox row failed" at ERROR. The real listener gives that
-// answer on a role topic only; this fake gives it to every publish, that code's publish to the
-// controller topic among them, so that a run of that code reads its own handling of the answer.
 func TestAControllerNoticeWhoseHolderLapsesBeforeThePublishWaits(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -161,11 +139,6 @@ func TestAControllerNoticeWhoseHolderLapsesBeforeThePublishWaits(t *testing.T) {
 	}
 }
 
-// R2 (e): every kind of controller notice goes to the controller's role topic, a project's tick
-// (keyed by the Dispatch project alone) and a stopped tree's notice among them, each under its
-// own row's key.
-//
-// The control is the code before this change: there both go to the controller topic.
 func TestATickAndATreeStalledNoticeGoToTheControllersRoleTopic(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -215,14 +188,6 @@ func TestATickAndATreeStalledNoticeGoToTheControllersRoleTopic(t *testing.T) {
 	}
 }
 
-// The registered-session half of controllerHolds: a controller notice waits while the live holder
-// of the controller role is a session other than the one the daemon records as its registered
-// controller, logs the wait naming both sessions, and publishes nothing. A session that holds the
-// role but is not the registered controller (one an older `legion controller start` left, or one
-// the operator started beside it) is not the controller the notice is for.
-//
-// The control (the pull request records the run): controllerHolds reading the state alone, `if
-// state != notify.StateLive`, publishes the notice to the other session.
 func TestAControllerNoticeWaitsWhileTheRolesLiveHolderIsNotTheRegisteredSession(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -253,14 +218,6 @@ func TestAControllerNoticeWaitsWhileTheRolesLiveHolderIsNotTheRegisteredSession(
 	}
 }
 
-// The no-registration half of controllerHolds: with no controller registered, a controller notice
-// waits, and its wait stays at DEBUG past waitWarnAttempts, where a wait on a registered
-// controller turns into a warning: the liveness sweep already says no controller is registered
-// (controllerNotRegistered), and each waiting row would otherwise repeat it every minute. The
-// listener names a live holder, so a wait the registration did not decide would publish.
-//
-// The control (the pull request records the run): the wait on no registration made a plain wait
-// rather than a routine one (wait.Routine) logs the row's eighth attempt at WARN.
 func TestAControllerNoticeWithNoControllerRegisteredWaitsAtDebug(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)

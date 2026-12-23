@@ -52,12 +52,6 @@ func (w *idleRigCheckWatch) IssueKeepsVolume(issue string, since time.Time) bool
 	return w.pods.IssueKeepsVolume(issue, since)
 }
 
-// A release reads the workspace for work origin does not hold while the role whose shim reads it
-// is still running, and only then stops it. The check is a row of its own
-// (record.IssueWorkspaceCheck) ahead of the release's `release` rows, because the runtime asks the
-// role's shim and refuses a claim with no process — "holds no role process to read it"
-// (sandbox.Runtime.WorkspaceWork). With the check behind those stops, every check would fail, every
-// release would be declined workspace_unread, and no pod would ever be released.
 func TestTheReleaseChecksTheWorkspaceWhileTheRolesProcessIsStillRunning(t *testing.T) {
 	t.Parallel()
 	rig := newLeftPodRig(t, false)

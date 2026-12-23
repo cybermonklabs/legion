@@ -143,15 +143,6 @@ func TestAFactOfTheSpawnOfAnotherProjectsIssueTouchesNoRowOfThatProject(t *testi
 	}
 }
 
-// A role-holder change of an operator's spawn of another project's issue — its agent's ready — and
-// the pause's stop of it touch no role_holders_publish row of that issue. That row is keyed by the
-// issue, which the other project's daemon records, so only that daemon's outbox runs it and this
-// daemon's never does (record's DueRows reads the rows of its own project's keys): a row this
-// daemon writes there is a row of another project's issue, and a write that meets that daemon's
-// own row while that daemon runs it changes the lease that daemon holds. The pause's stop
-// leaves the spawn queued, which keeps its session and its role (supervise.HoldsRole), so
-// its claim write changes no holder and queues no publication of any issue; the test holds that
-// the stop leaves that daemon's row and its lease as they stood.
 func TestThePausesStopOfASpawnOfAnotherProjectsIssueTouchesNoRoleHoldersRowOfThatProject(t *testing.T) {
 	t.Parallel()
 	r := newPauseDaemonRig(t, nil)

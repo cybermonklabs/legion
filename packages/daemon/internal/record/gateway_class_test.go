@@ -15,16 +15,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// Every write of an issue through PutStanding that moves the issue's gateway class (Issue.StartsNow)
-// raises its fencing counter gateway_class_seq by one in the same upsert and queues one
-// gateway_class outbox row targeting the issue with no Sandbox uid, keyed by the issue. A first
-// write of a P0 record queues one row and leaves the counter at the column default 1; a first
-// write of a P1 record queues none and leaves it at 1; a write that leaves the class unchanged
-// (a title change, a P0 set under a P0 ancestor, resolved unknown P0 to resolved known P0) raises
-// nothing and queues none; and a rolled-back transaction leaves neither row nor raised counter.
-// Both paths of PutStanding — state events off and state events on (PublishState) — keep the same
-// rule.
 func TestAWriteThatMovesAnIssueToOrFromP0QueuesItsGatewayClassRow(t *testing.T) {
+	t.Parallel()
 	const testStateRun = "5e0c8a7d-2b4f-4d61-9c3e-8f1a6b2d7e94"
 	withPriority := func(base Issue, own Priority, resolved Resolved) Issue {
 		base.Priority = own
@@ -186,8 +178,6 @@ func TestAWriteThatMovesAnIssueToOrFromP0QueuesItsGatewayClassRow(t *testing.T) 
 						inTx(t, st, func(tx pgx.Tx) {
 							must(t, writeIssue(ctx, tx, records, *tc.before))
 						})
-						// Clear any rows queued by seeding the starting record so only the write
-						// under test is measured below.
 						if _, err := st.Pool().Exec(ctx, `delete from outbox`); err != nil {
 							t.Fatalf("clear seeded outbox rows: %v", err)
 						}
@@ -328,8 +318,6 @@ func TestAStandingWriteSaysWhetherItMovedItsClaimsOverMark(t *testing.T) {
 	}
 }
 
-// Repeated triggers of one payload keep one row, at the earliest time any trigger requested.
-// Both enqueue entry points keep the same rule, including an explicitly supplied creation time.
 func TestGatewayClassEnqueuesKeepOnePayloadAtTheEarlierTime(t *testing.T) {
 	t.Parallel()
 	for _, mode := range []string{"enqueue", "enqueue with created_at", "enqueue id"} {
@@ -370,8 +358,6 @@ func TestGatewayClassEnqueuesKeepOnePayloadAtTheEarlierTime(t *testing.T) {
 	}
 }
 
-// A trigger during a leased run marks that same row queued again without releasing its lease.
-// Finishing that run frees the row due at once instead of deleting the later trigger.
 func TestGatewayClassEnqueuedDuringItsRunIsFreedByItsFinish(t *testing.T) {
 	t.Parallel()
 	for _, withID := range []bool{false, true} {
@@ -441,7 +427,6 @@ func TestGatewayClassEnqueuedDuringItsRunIsFreedByItsFinish(t *testing.T) {
 	}
 }
 
-// A replacement Sandbox has its own payload even when its target is unchanged.
 func TestGatewayClassEnqueuesKeepDifferentSandboxUIDsApart(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -460,12 +445,8 @@ func TestGatewayClassEnqueuesKeepDifferentSandboxUIDsApart(t *testing.T) {
 	}
 }
 
-// RaiseGatewayClass raises an issue record's fencing counter past a template's counter only when
-// the stored counter is below the template's, or equal to it while the template's label disagrees
-// with the stored class. Each raise keeps the record's class unchanged, answers the stored class,
-// its cause and the counter after the call, writes nothing for a missing or another project's
-// record, and holds the row's lock against a concurrent PutStanding.
 func TestRaiseGatewayClassPassesTheTemplatesCounter(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -615,7 +596,6 @@ func TestRaiseGatewayClassPassesTheTemplatesCounter(t *testing.T) {
 		must(t, testwait.Receive(t, "tx1 commit", tx1Done))
 		must(t, testwait.Receive(t, "tx2 PutStanding after tx1 committed", tx2Done))
 
-		// PutStanding ran after tx1 committed counter 8, so its P1->P0 write raised it to 9.
 		if got := readSeq(t, "LEGION-20"); got != 9 {
 			t.Fatalf("gateway_class_seq after RaiseGatewayClass (3->8) then PutStanding (P1->P0) = %d, want 9", got)
 		}
@@ -647,8 +627,6 @@ func TestRaiseGatewayClassPassesTheTemplatesCounter(t *testing.T) {
 		}
 		tx2Done := make(chan raiseResult, 1)
 		go func() {
-			// Template at 4 with label absent disagrees with the committed P0 at 4, so once
-			// PutStanding commits, RaiseGatewayClass must see High=true at 4 and raise to 5.
 			got, err := st.RaiseGatewayClass(ctx, "legion", "LEGION-21", 4, false)
 			tx2Done <- raiseResult{got: got, err: err}
 		}()

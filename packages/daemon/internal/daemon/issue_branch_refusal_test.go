@@ -146,14 +146,6 @@ func (r *nextBranchRig) wantRefusedOnce(id int64, write record.BranchWrite, kind
 	}
 }
 
-// A branch row GitHub refuses in a way a retry meets again ends at its first attempt: it is
-// finished, not retried, the owning architect is told once with a branch-refused notice, and the
-// state names the row, what it wrote, the refusal's kind and GitHub's answer. The cases are the
-// refusals the create and the move meet that a retry meets again: an App the GraphQL endpoint
-// forbids, a GitHub with no GraphQL endpoint, a repository read that names no node id, updateRefs
-// refused as forbidden or as not found, a create GitHub forbids or cannot process, a repository
-// with no commit, a base GitHub does not have, a base ref that names no commit, and a move with
-// neither its base nor the default branch on GitHub.
 func TestABranchRowGitHubRefusesForGoodEndsAndTellsItsArchitect(t *testing.T) {
 	t.Parallel()
 	atMerge := func() map[string]string { return map[string]string{"main": nextBaseHead, nextBranch: nextMergedHead} }
@@ -205,12 +197,6 @@ func TestABranchRowGitHubRefusesForGoodEndsAndTellsItsArchitect(t *testing.T) {
 	}
 }
 
-// A branch row whose failure a retry may pass keeps retrying on its backoff and tells nobody: the
-// row stays queued with the failure as its last error, no notice is queued, and the state names
-// no refusal. The cases are GitHub's trouble (a 502 of the GraphQL endpoint, the secondary limit's
-// 403, a 429), a token GitHub did not take (401), an updateRefs error of no type while the branch
-// still stands at the merged head, a token the daemon could not mint, and a GitHub that answered
-// nothing at all.
 func TestABranchRowARetryMayPassRetriesAndTellsNobody(t *testing.T) {
 	t.Parallel()
 	atMerge := func() map[string]string { return map[string]string{"main": nextBaseHead, nextBranch: nextMergedHead} }
@@ -262,11 +248,6 @@ func TestABranchRowARetryMayPassRetriesAndTellsNobody(t *testing.T) {
 	}
 }
 
-// A branch refused for good is told to the issue's architect once for its generation, however
-// many rows of that generation meet the refusal and whichever daemon runs them: a second row is
-// finished refused and tells nobody, and so does a third, run by an outbox built afresh over the
-// same database, as a restarted daemon's is. The state keeps naming the first row. A later row
-// whose write GitHub takes clears the refusal from the state.
 func TestARefusedBranchIsToldOnceAcrossRowsAndRestarts(t *testing.T) {
 	t.Parallel()
 	r := newNextBranchRig(t, map[string]string{"main": nextBaseHead, nextBranch: nextMergedHead}, nil)

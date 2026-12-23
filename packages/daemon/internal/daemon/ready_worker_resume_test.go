@@ -245,8 +245,6 @@ var comeBacks = map[string]func(*readyWorkerRig){
 	},
 }
 
-// A worker that completed its task keeps working on the same session after a come-back without
-// receiving the already completed phase task again.
 func TestACompletedPhaseTaskIsNotRepeatedOnTheSameSession(t *testing.T) {
 	t.Parallel()
 	for name, comeBack := range comeBacks {
@@ -275,7 +273,6 @@ func TestACompletedPhaseTaskIsNotRepeatedOnTheSameSession(t *testing.T) {
 	}
 }
 
-// A result that proves no successful settlement leaves the phase task owed on every return path.
 func TestEveryComeBackDeliversOwedWorkWithinTwoMinutes(t *testing.T) {
 	t.Parallel()
 	for name, comeBack := range comeBacks {
@@ -295,10 +292,6 @@ func TestEveryComeBackDeliversOwedWorkWithinTwoMinutes(t *testing.T) {
 	}
 }
 
-// A phase holder that comes back still holding its task is given no second copy: the task it holds
-// is the work under way, and a second prompt for it would be a second turn of the same work. The
-// one it holds is sent again on the same delivery, which is the relaunch's own resend, not a task
-// of its own.
 func TestAComeBackWithATaskStillPendingGivesNoSecondCopy(t *testing.T) {
 	t.Parallel()
 	for name, comeBack := range comeBacks {
@@ -516,8 +509,6 @@ func TestDaemonBootDeliversWorkWhenTheSavedSessionIsMissing(t *testing.T) {
 	}
 }
 
-// A completion from a release that recorded no work revision is not evidence that the current
-// assignment survived later invalidation. Boot restores the same session and gives it the task.
 func TestDaemonBootRecoversACompletionWithNoWorkRevision(t *testing.T) {
 	t.Parallel()
 	rig, before := bootAfterCompletedTask(t, false, true)

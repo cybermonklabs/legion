@@ -296,17 +296,6 @@ func (r *observedRig) readOnly(t *testing.T, read func(ctx context.Context, tx p
 	read(ctx, tx)
 }
 
-// Every read of all issues the state route makes in place of a read for each issue answers each
-// issue what that issue's own read answers it, on a store holding an issue in every phase, an
-// issue for every word of admission.held, and phases rows of several roles: AllPhases beside
-// Phases, row for row, in order and in each column AllPhases reads (listedPhases), and Gates beside
-// GatesOf. Beside them PullRequestsOf, the read of the merge of several issues in one query (admit's
-// tellStalledTrees among its readers), answers what MergePullRequest answers but for what each pull
-// request remembers of its settled heads, which PullRequestsOf loads none of and the state shows
-// none of (listedPullRequest). The state route reads the pull requests through
-// ProjectionPullRequests (projection.Project), over the same query, which this test does not read.
-// An issue with no row is absent from the bulk answer, which reads as the empty answer its own read
-// gives. The seed is held to its own claim first, so the comparison runs over what it says.
 func TestTheBulkReadsAnswerEachIssueWhatItsOwnReadAnswers(t *testing.T) {
 	t.Parallel()
 	r := newObservedRig(t)
@@ -425,17 +414,6 @@ func listedPhases(rows []record.PhaseRow) []record.PhaseRow {
 	return listed
 }
 
-// The observed view (`?view=observed`, source.ObservedState) is the part of the full state
-// (source.State) Dispatch observes, read in one snapshot over the seeded store: both list the same
-// issues; each issue's key, phase, tree, slot index, wait, architect's claim state and each worker
-// role's claim state are the full view's; and the daemon block, the settings and the admission
-// block are the full state's own, the admission block byte for byte but for one key, since a
-// reader takes an issue's place in the line from its index in `admission.waiting`. The one key is
-// `admission.slots`, the slots reading, which only the full state serves: it is for `legion state`
-// alone, and reading it costs the holders' claims and the stranded judgement, which the observed
-// read leaves out on purpose since Dispatch reads the view often. So the full block is compared
-// with its `slots` taken off. Both reads answer the same claims beside their view, which the route
-// places its caller by.
 func TestTheObservedViewIsTheFullStatesObservedPart(t *testing.T) {
 	t.Parallel()
 	r := newObservedRig(t)
@@ -522,12 +500,6 @@ func TestTheObservedViewIsTheFullStatesObservedPart(t *testing.T) {
 	}
 }
 
-// The observed view is one snapshot, as the full state is: its daemon block's stateSeq, stateId and
-// stateRun are read in the transaction its issues and its admission block are read in. A write that
-// commits after the snapshot was taken — an issue's phase moved through the record store, which
-// queues its state row, so state_publication.last_seq moves at its commit — is in neither the
-// issue's phase nor stateSeq of a view built on that snapshot, and in both of a view built on a
-// snapshot taken after it.
 func TestTheObservedViewIsOneSnapshot(t *testing.T) {
 	t.Parallel()
 	r := newObservedRig(t)

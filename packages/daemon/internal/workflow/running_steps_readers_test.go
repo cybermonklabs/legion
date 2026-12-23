@@ -56,29 +56,6 @@ func twoRunningTasks(t *testing.T, pool *pgxpool.Pool, key string, generation ui
 	return *read
 }
 
-// Each path that gives a claim work reaches each running step of an issue:
-// with task a at the implementer's step 1, task b at the reviewer's step 2 and task c stopped at the
-// tester's step 3, while the issue stands in implementing, each path reaches the claim of the
-// implementer's step and of the reviewer's, each once, and not the tester's, whose task runs no
-// step. The paths are the readers of the worker of an issue's open step:
-//   - the boot's resume by rule names each step's claim as an owner, at the phase its step
-//     runs as (queuedPhaseOwners);
-//   - the catch-up gives the ready claim of each step its step's task (readyStep, which
-//     readyWorkerTask reads), at the phase its step runs as (record.RunningStep.Phase);
-//   - the silence repair names each step's worker its unprompted worker (unpromptedPhaseWorker,
-//     which phaseWorkerRecord's guard shares);
-//   - a promotion selects each step's worker and task scope (OpenStepWorkers).
-//
-// An issue of one task reaches its one role on each path, since the steps of an issue of one
-// task that take work name the role of the phase it stands in, and at step the role of its step
-// (TestTheStepsOfAnIssueOfOneTaskThatTakeWorkNameThePhasesRoleAndAtStepTheStepsRole). Each path
-// that composes a step's start (the boot's start, the ready's start, the silence repair's prompt)
-// is held at its selection here: that start reads the walk of the issue's run, which reads the one
-// task of a plan.
-//
-// The fault it catches is a running step that no resume path reaches (its control: one path read
-// through the role of the issue's phase alone, recordtest.LineRole, which gives the reviewer
-// nothing on that path).
 func TestEachResumePathReachesEachRunningStep(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-209"
@@ -228,16 +205,6 @@ func TestEachResumePathReachesEachRunningStep(t *testing.T) {
 	})
 }
 
-// The steps of an issue of one task that take work (OpenStepsOf), in every phase of phase.All and
-// in each hold the issue can take, name the role of the phase it stands in (recordtest.LineRole) and, at
-// step, the role of the step the plan names. They name none at the architect's admitted and
-// accepting, none while the issue is held and none where no role works. Each row reads its running
-// steps from the rows the read of its plan rows gives (pods.RunningColumn: one row for its task
-// while that task runs, none for a task waiting, stopped or done), as the issue's own record reads
-// them (record.IssueStanding).
-//
-// The fault it catches is a change to OpenStepsOf itself: one that reads a held issue's steps as
-// taking work fails the rows of the holds, and one that takes the architect's step fails accepting.
 func TestTheStepsOfAnIssueOfOneTaskThatTakeWorkNameThePhasesRoleAndAtStepTheStepsRole(t *testing.T) {
 	t.Parallel()
 	row := func(kind string, position int, role string, at int) []pods.RunningRow {

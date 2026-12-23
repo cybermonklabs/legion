@@ -11,20 +11,6 @@ import (
 
 const stepCommitsTested = "0123456789abcdef0123456789abcdef01234567"
 
-// The whole daemon, booted on a store of its own over the real Dispatch of this checkout
-// (newStepRecordsRig), writes the commits each run of a step started and ended at, and a reader
-// reads them back on each record through the issue's steps read, GET /api/v1/issues/{key}/steps.
-// The issue's pull request stands open at stepRecordsHead throughout. The walk runs the tester's
-// step twice: its first run starts at that head and its completion reports stepCommitsTested (ahead
-// of stepRecordsHead in newStepRecordsGitHub), a person's request for changes sends the work back,
-// and its second run starts at that head again and its completion explicitly reports that head
-// (r.test -> testCompletion(stepRecordsHead)). So the first record starts at stepRecordsHead and
-// ends at stepCommitsTested, and the second starts and ends at stepRecordsHead.
-//
-// Catches: the end of a run that writes no end commit (workflow's endRun), where the first
-// record's end names none, and the outbox's step record arm that sends no commits to Dispatch's
-// commit-set route (outbox.run, publishStepCommits), where Dispatch holds neither commit of either
-// run.
 func TestAStepRunsCommitsReachDispatchThroughTheStepsRead(t *testing.T) {
 	t.Parallel()
 	named := func(value *string) string {

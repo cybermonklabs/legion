@@ -12,7 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// stopsAsked is the claims of stops, in order.
 func stopsAsked(stops []PauseStopClaim) []claim.Token {
 	tokens := make([]claim.Token, len(stops))
 	for i, stop := range stops {
@@ -21,11 +20,6 @@ func stopsAsked(stops []PauseStopClaim) []claim.Token {
 	return tokens
 }
 
-// The daemon's catch-up after a pause and its boot's pass while paused ask, through the pause's own
-// row builder, the stop of each claim the pause has asked none of: a claim with an open stop has
-// its row queued already, and one whose stop has ended was stopped for this pause, so neither is
-// asked again. The boot's pass reads the live claims the store holds itself. A pause that has
-// ended asks nothing.
 func TestThePausesCatchUpAsksOnlyTheStopsItHasNotAsked(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -46,8 +40,6 @@ func TestThePausesCatchUpAsksOnlyTheStopsItHasNotAsked(t *testing.T) {
 		t.Fatalf("pause_stop rows of LEGION-211 = %d, want the one the catch-up queued", got)
 	}
 
-	// The implementer stops; a role the boot finds live — its claim written live since the pause
-	// read the claims — has never been asked.
 	if ended, err := st.EndPauseStop(ctx, pause.ID, implementer.Claim, PauseStopStopped, pausedAt.Add(time.Minute)); err != nil || !ended {
 		t.Fatalf("end the implementer's stop stopped = %t, %v", ended, err)
 	}
@@ -72,14 +64,6 @@ func TestThePausesCatchUpAsksOnlyTheStopsItHasNotAsked(t *testing.T) {
 	}
 }
 
-// A live claim of another project's issue, which the operator's spawn makes under this project's
-// token, is a session this daemon runs, so the pause's transaction asks its stop as it asks every
-// other live role's: one stop row under the pause's own project, and one `pause_stop` row keyed by
-// the project, since the outbox runs only the rows of its own project's keys, that names the
-// claim's issue in its payload. The stop transaction's expedite finds that row by the claim's
-// issue and answers its key, whose lane the daemon wakes; the boot's pass asks nothing more of a
-// claim already asked; and the resume deletes the row while it has not run. A stop row its builder
-// keys by neither the claim's issue nor the project is refused, and the pause with it.
 func TestAPauseAsksTheStopOfALiveClaimOfAnotherProjectsIssueUnderItsProjectsKey(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

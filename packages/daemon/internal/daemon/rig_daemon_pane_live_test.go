@@ -460,8 +460,6 @@ func (r *rigRuntime) Probe(ctx context.Context, loc runtime.Locator) (runtime.Ob
 	return r.holder(loc.Claim).Probe(ctx, loc)
 }
 
-// Observe is both runtimes' sweeps as one, each passing on only what it says of a claim it holds:
-// a claim the daemon launched again on the other runtime is that runtime's to report.
 func (r *rigRuntime) Observe(ctx context.Context) (<-chan runtime.Observation, error) {
 	out := make(chan runtime.Observation)
 	var sweeps sync.WaitGroup
@@ -498,13 +496,10 @@ func (r *rigRuntime) Observe(ctx context.Context) (<-chan runtime.Observation, e
 	return out, nil
 }
 
-// ReconcileOrphans asks both runtimes, each of which ends only what it started itself.
 func (r *rigRuntime) ReconcileOrphans(ctx context.Context, known []runtime.Known, grace time.Duration) error {
 	return errors.Join(r.first.ReconcileOrphans(ctx, known, grace), r.second.ReconcileOrphans(ctx, known, grace))
 }
 
-// ProvisionsWorkspaces is whether both runtimes make each claim's working directory themselves,
-// which the fake of the rig and the local runtime both do: the daemon then clones nothing.
 func (r *rigRuntime) ProvisionsWorkspaces() bool {
 	return r.first.ProvisionsWorkspaces() && r.second.ProvisionsWorkspaces()
 }
@@ -521,10 +516,6 @@ func (r *rigRuntime) PodDrift(ctx context.Context, k runtime.Known) (runtime.Dri
 	return r.holder(k.Claim).PodDrift(ctx, k)
 }
 
-// PodRepository is the repository the place a claim's process runs in was built from, which each
-// of the two runtimes answers for its own claims. Neither has a pod: the fake runtime holds a
-// process of its own and the pane runtime a tmux pane, and each answers "", so the daemon reads
-// the repository of the spec a launch named and replaces nothing for drift.
 func (r *rigRuntime) PodRepository(ctx context.Context, k runtime.Known) (string, error) {
 	return r.holder(k.Claim).PodRepository(ctx, k)
 }

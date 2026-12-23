@@ -1,9 +1,5 @@
 package supervise
 
-// The tree's root claim — the architect of the issue its tree is named for — ends only when its
-// tree closes: its exit and its registration deadline suspend it, and only the tree's close
-// releases it.
-
 import (
 	"errors"
 	"testing"
@@ -14,9 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The registration deadline relaunches the claim, so it suspends the unregistered process and never
-// releases it: under a sandbox a release deletes the claim's objects, and the root issue's volume
-// with them.
 func TestTheRegistrationDeadlineRetiresARootThroughSuspendNeverRelease(t *testing.T) {
 	t.Parallel()
 	h := newHarnessOf(t, rootClaim())
@@ -106,9 +99,6 @@ func TestARootExitWhoseReleaseFailsStillEndsIt(t *testing.T) {
 	}
 }
 
-// A root's exit ends its phase, so a task still pending unconfirmed — sent and
-// acknowledged, no turn started — is retired with it: the next resume starts with its new phase's
-// task, never the finished one's.
 func TestARootsExitRetiresItsPhasesUnconfirmedTask(t *testing.T) {
 	t.Parallel()
 	for _, failRelease := range []bool{false, true} {
@@ -119,8 +109,6 @@ func TestARootsExitRetiresItsPhasesUnconfirmedTask(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			h := newHarnessOf(t, rootClaim())
 			h.reach(StateReady)
-			// A phase's task, which is what the exit retires: a task of no phase is nobody's to
-			// end here (TestAnOperatorsTaskSurvivesASuspensionAndGoesOnResume).
 			h.must(RequestDeliver{Claim: rootToken, Task: "the task", Phase: phase.Implementing})
 			h.wantPrompts(1)
 			if stored, ok := h.store.delivery(rootToken); !ok || stored.DeliveredAt.IsZero() || !stored.ConfirmedAt.IsZero() {
@@ -143,12 +131,6 @@ func TestARootsExitRetiresItsPhasesUnconfirmedTask(t *testing.T) {
 	}
 }
 
-// The compound failure: a root's exit whose Release fails leaves a process that may still run, the
-// resumes that follow are refused while it does, and the claim fails. The retry the workflow sends
-// next resumes the same session after that exited process — never with nothing to wait out, which
-// on tmux would start a second agent on the session beside the first. The workflow's retry leaves
-// the hour of the claim's failed launches (Claim.LaunchFailureTimes), which the refused resumes
-// filled, so it comes after that hour.
 func TestARetryAfterAFailedRootExitAndRefusedResumesWaitsOutTheExitedProcess(t *testing.T) {
 	t.Parallel()
 	h := newHarnessOf(t, rootClaim())
@@ -193,7 +175,6 @@ func TestTreeCloseReleasesAnExitedRootWithNoLocator(t *testing.T) {
 	h.wantState(StateQueued)
 }
 
-// Its close releases the root from any state: whatever runs is stopped.
 func TestTreeCloseReleasesALiveRoot(t *testing.T) {
 	t.Parallel()
 	for _, state := range liveStates {

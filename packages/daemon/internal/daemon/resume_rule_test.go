@@ -108,10 +108,6 @@ func resumeTaskOf(t testing.TB, pool *store.Pool, engine *workflow.Engine, key s
 	return task
 }
 
-// The boot's start of a queued phase owner resumes it by rule. If that owner can never
-// launch, the resume spends its launch budget and the claim fails; the start row then finishes
-// rather than retrying the failed claim with fresh budgets (RequestRetry), so the owner is launched
-// exactly the budget's times however many ticks follow, and stays failed for the boot report.
 func TestABootRuleResumeThatSpendsTheLaunchBudgetFinishes(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -311,9 +307,6 @@ func readmissionRig(t *testing.T, suspend func(*supervisor, claim.Token)) (rt *f
 	return rt, sup, architect, implementer, readmit, tick
 }
 
-// Re-admitting a tree whose claims the daemon ended when the tree closed resumes them: the
-// root's architect, and the worker of the child's own phase, each relaunch their sessions, rather
-// than the tree inheriting claims that never run again.
 func TestReadmissionResumesTheClaimsTheTreesCloseSuspended(t *testing.T) {
 	t.Parallel()
 	rt, sup, architect, implementer, readmit, _ := readmissionRig(t, func(sup *supervisor, token claim.Token) {
@@ -381,9 +374,6 @@ func seedWorkflowTreeIn(t *testing.T, st *store.Store, project string, root reco
 	}
 }
 
-// A daemon that boots with a queued claim owning its issue's current phase resumes it: nothing
-// else will, since the phase's start already ran before the restart. The resumed worker relaunches
-// its own session and is told to carry its phase on.
 func TestABootResumesASuspendedClaimThatOwnsItsIssuesPhase(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)

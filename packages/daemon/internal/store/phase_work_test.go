@@ -11,7 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// The claim reader keeps the completion fence and process-lifetime fields from the same row.
 func TestAClaimReadsCompletionAndProcessLifetimeTogether(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -59,8 +58,6 @@ func TestAClaimReadsCompletionAndProcessLifetimeTogether(t *testing.T) {
 	}
 }
 
-// A stale delivery cannot install a certificate at either its old revision or the new one.
-// Its retirement leaves the claim available without a completion certificate.
 func TestAStaleDeliveryCannotCertifyANewerWorkRevision(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -76,7 +73,6 @@ func TestAStaleDeliveryCannotCertifyANewerWorkRevision(t *testing.T) {
 	if _, err := st.PutClaimAndDelivery(ctx, c, d); err != nil {
 		t.Fatal(err)
 	}
-	// Repeating the same transaction must not advance its revision a second time.
 	if _, err := st.PutClaimAndDelivery(ctx, c, d); err != nil {
 		t.Fatalf("repeat the assignment: %v", err)
 	}
@@ -168,7 +164,6 @@ func TestAStaleCompletionDoesNotRefuseRetirement(t *testing.T) {
 	}
 }
 
-// A claim write unrelated to work does not erase the certificate installed by retirement.
 func TestAnOrdinaryClaimWriteCannotEraseAPhaseCompletion(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -207,8 +202,6 @@ func TestAnOrdinaryClaimWriteCannotEraseAPhaseCompletion(t *testing.T) {
 	}
 }
 
-// A release that writes a new delivery without the added columns leaves the old id behind.
-// That leftover cannot mark the new delivery as a phase assignment or give it the old revision.
 func TestALegacyDeliveryReplacementDoesNotInheritAWorkRevision(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -236,8 +229,6 @@ func TestALegacyDeliveryReplacementDoesNotInheritAWorkRevision(t *testing.T) {
 	}
 }
 
-// A retry may carry one already committed operation and one later invalidation. It applies only
-// the suffix, and a late retry of the earlier operation cannot move the revision back.
 func TestAWorkRevisionRetryAppliesOnlyItsUncommittedSuffix(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -258,7 +249,6 @@ func TestAWorkRevisionRetryAppliesOnlyItsUncommittedSuffix(t *testing.T) {
 	if _, err := st.PutClaim(ctx, both); err != nil {
 		t.Fatalf("commit the unrecorded suffix: %v", err)
 	}
-	// A completion written after the batch must survive a retry of that same batch.
 	want := supervise.PhaseCompletion{Session: c.Session, Generation: 1, Phase: phase.Testing, Entry: 4, Revision: 2}
 	tag, err := st.Pool().Exec(ctx, `update claims set completed_phase_session=$2, completed_phase_generation=1,
 		completed_phase_name='testing', completed_phase_entry=4, completed_phase_revision=2 where token=$1`,

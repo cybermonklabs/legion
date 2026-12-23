@@ -17,11 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The state route answers over real HTTP while the daemon's pool holds one connection. The route
-// reads its whole state in one repeatable-read transaction, the released-claim rule's wakes among
-// them, so a read of those wakes that went to the pool would wait on the connection the route's
-// own transaction holds and the request would never be answered. The deadline on the request is
-// what makes that a failure here rather than a hung package.
 func TestTheStateRouteAnswersWhenThePoolHasOneConnection(t *testing.T) {
 	t.Parallel()
 	cfg := oneConnectionDaemonOfASuspendedWorker(t)

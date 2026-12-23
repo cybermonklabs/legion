@@ -20,13 +20,6 @@ var sliceRoundTripVersions = []int{
 	claimsReleaseStoppedVersion,
 }
 
-// The way back of this release's migration is held to going up, back and up again with nothing
-// lost. A migration's test is its own file, as every migration_<version>_test.go here is, so a
-// migration that adds a way back adds a test of its own that calls roundTrip; no list of
-// migrations is kept here for one to edit (docs/rollbacks/README.md).
-// deliveryShimRecordVersion is 20261215202014_delivery_shim_record.up.sql, which tests outside its
-// own file name: a test that stops at an earlier version and then reads or writes a claim through
-// this release's code applies it first, since that code names pending_task_deliveries.shim_record.
 const deliveryShimRecordVersion = 20261215202014
 
 const (
@@ -35,10 +28,6 @@ const (
 	stopRuleMarksRemovedVersion = 20261223203746
 )
 
-// databaseState is what a round trip of a migration must give back: the schema as schemaShape
-// reads it, the versions recorded among it, each trigger, and each row of each table but
-// schema_version, whose applied time a second application writes again (its versions are in the
-// shape).
 func databaseState(t *testing.T, store *Store) []string {
 	t.Helper()
 	state := schemaShape(t, store)
@@ -58,10 +47,6 @@ func databaseState(t *testing.T, store *Store) []string {
 	return state
 }
 
-// roundTrip runs the migration version up on store, which stands just below it, then block, its
-// way back, then the migration up again, and answers what the database holds that it should not,
-// and lacks that it should, after the way back and after the second application. The way back runs
-// as an operator runs it for the project LEGION, as testrollback runs a block that names a project.
 func roundTrip(t *testing.T, store *Store, version int, block string) (backExtra, backMissing, againExtra, againMissing []string) {
 	t.Helper()
 	before := databaseState(t, store)
@@ -70,8 +55,6 @@ func roundTrip(t *testing.T, store *Store, version int, block string) (backExtra
 	}
 	after := databaseState(t, store)
 	if extra, missing := shapeDiff(after, before); len(missing) == 0 && slices.Equal(extra, []string{"version " + strconv.Itoa(version)}) {
-		// A migration that converts rows alone changes nothing an empty database holds; its own
-		// test seeds the rows it converts.
 		t.Logf("migration %d changed nothing an empty database holds but its version row: the round trip compares that row alone", version)
 	}
 	if err := runWayBack(t, store, strings.ReplaceAll(block, "<PROJECT>", "LEGION")); err != nil {
@@ -85,12 +68,6 @@ func roundTrip(t *testing.T, store *Store, version int, block string) (backExtra
 	return backExtra, backMissing, againExtra, againMissing
 }
 
-// The way back of 20261215202014_delivery_shim_record (migrations.WayBack) goes up, back and up
-// again: on a database migrated to just below it, the migration, its way back and the migration
-// again leave the schema, the versions recorded, the triggers and every row as they stood before
-// the first application and after it. The control is a way back with one statement cut out, which
-// the comparison must report: the same way back without its drop of shim_record leaves the column
-// standing.
 func TestEachWayBackRestoresTheDatabaseBeforeItsMigration(t *testing.T) {
 	t.Parallel()
 	for _, version := range sliceRoundTripVersions {
@@ -153,9 +130,6 @@ func TestEachWayBackRestoresTheDatabaseBeforeItsMigration(t *testing.T) {
 	})
 }
 
-// brokenWayBack runs, on a database migrated to just below version, the migration and then its way
-// back, named by what, with the statement take cut out, and answers what the database then holds
-// that it did not before the migration, and what it lacks.
 func brokenWayBack(t *testing.T, version int, what, take string) (extra, missing []string) {
 	t.Helper()
 	block := wayBackOf(t, version, what)

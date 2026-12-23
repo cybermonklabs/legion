@@ -26,15 +26,6 @@ func waitingParentRunner(t *testing.T, publisher outboxNotices) (*outbox, *super
 	return runner, sup, pool, logs
 }
 
-// The daemon's side of a parent's move into awaiting_children that drops a merge forward before
-// it landed (dispatch://INFRA-3320 R10, and its check
-// dispatch://INFRA-3320/artifact/verification-md#b-k12, whose command runs this test beside
-// internal/admit's of the same name): the outbox executor delivers the rows that move writes.
-// The phase-ended message to a released tester takes its delivery wake as the plain one does
-// (TestAPhaseEndedMessageForAReleasedPodIsKeptForItsWokenSession). The ask an older daemon queued
-// for the implementer when it confirmed a conflict in testing, which the pass's move left in the
-// outbox, finishes undelivered at its attempt, since the record holds no merge forward any more
-// (workflow.MergeForwardAt), with no publish and no wake of the released implementer.
 func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 	t.Parallel()
 	t.Run("the implementer's merge-forward ask still queued once the pass dropped the merge forward finishes undelivered, starting no role", func(t *testing.T) {

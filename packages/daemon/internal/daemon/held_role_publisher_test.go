@@ -19,15 +19,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
-// A claim the boot could not stop keeps its process, and that process keeps the Envoy role its
-// session claimed, so the outbox publishes nothing to the role of a claim that records a session
-// it does not hold (outbox.publish, reviews rounds 13 to 15 of #4220), whatever the claim's state:
-// a role message to a ready claim finishes undelivered with the publisher
-// never called. A message to a claim holding its own session, and to a topic of no claim this
-// daemon supervises, is published as before (R9).
-//
-// The controls (the pull request records the runs): publish handing every topic to the publisher
-// as it came publishes to both claims that do not hold their sessions.
 func TestTheOutboxPublishesNothingToTheRoleOfAClaimThatDoesNotHoldItsSession(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -51,19 +42,6 @@ func TestTheOutboxPublishesNothingToTheRoleOfAClaimThatDoesNotHoldItsSession(t *
 	}
 }
 
-// A hook's prompt publishes with keep (publishKeptToRole), and a kept copy waits on the role's kept
-// lane for the role's next live holder, which is the unheld session's process while it lives. So
-// the gate holds a kept publish as it holds every other (outbox.publishKept, the merge of
-// cybermonklabs/legion#4088 into #4220): to a claim that records a session it does not hold, a hook
-// prompt publishes nothing, kept or not, and its row waits for a session to hold the role as it
-// waits on the listener's own no-holder answer (publishKeptToRole). To a claim holding its own
-// session, it is published with keep as before (R9). One hook prompt to each claim stands in for
-// every kept row, since every kind reaches the gate (publishKept) the same way, through
-// publishKeptToRole.
-//
-// The control (the pull request records the run): publishKeptToRole calling the publisher's
-// PublishKept directly, as #4088 wrote it, publishes the row to the claim whose session another
-// claim holds as well.
 func TestTheOutboxKeepsNothingForTheRoleOfAClaimThatDoesNotHoldItsSession(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -161,20 +139,6 @@ func TestAFreshSessionWaitsUntilTheListenerNoLongerNamesTheSharedSession(t *test
 	}
 }
 
-// R2 (f) of dispatch://INFRA-1585: the controller's role topic follows the deployment's controller
-// mode (heldTopic, review round 15 of #4220). Under `controller: operator` the role is the
-// operator's own controller's, so a launched controller claim an earlier boot stopped
-// (stopLaunchedController), whose session another claim holds, holds no controller notice back:
-// it is published once the operator's registered session holds the role live. Under `controller:
-// daemon` the launched claim is the project's controller, so a notice waits while that claim
-// records a session it does not hold, logged as a wait rather than as a failure, and is published
-// while it holds its own.
-//
-// The controls (the pull request records the runs): the code before this change, which publishes
-// every one of them to the controller topic, notifications.legion.legion.controller; heldTopic
-// holding the controller's role topic under either mode, which holds the notice under `controller:
-// operator` too; and controllerNotice answering the gate's refusal as a plain failure, which fails
-// the wait assertion.
 func TestTheControllerRoleTopicIsHeldOnlyToTheDaemonsOwnController(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -227,7 +191,6 @@ type fakeRoleListener struct {
 	holders map[string]string
 }
 
-// RoleHolder is the listener's answer for role, as a forget and the outbox's publisher ask it.
 func (l *fakeRoleListener) RoleHolder(_ context.Context, role string) (string, string, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()

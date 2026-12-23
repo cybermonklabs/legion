@@ -482,15 +482,6 @@ func pnAsksTheBaseMergeRun(t *testing.T, path pnTestingPath, kind pnParentKind) 
 	pnBaseMergeTimes(t, "the tester's task after "+path.name, work, want)
 }
 
-// A parent waiting on its open Dispatch children holds no admission slot and wakes no worker, keeps
-// its issue's run, and comes back with nobody acting where R12 takes it: a held planning or
-// implementing to that start, a held testing, reviewing or accepting to testing, every held start
-// to itself where its pull request merged during the wait, with no forward merge asked and the
-// children that merged named (dispatch://INFRA-3320 R11, R12, R13, and its check
-// dispatch://INFRA-3320/artifact/verification-md#b-k13, of which this package proves the wait, the
-// returns, the tester's rule for every round of a parent, the blocked_by order, the grandparent,
-// the hand-over, the held list and the stalled measure). Every case runs through the workflow
-// engine and the admission pass as the daemon runs them.
 func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 	t.Parallel()
 	t.Run("the wait holds no slot and wakes no worker, keeps the run through a restart, and ends with nobody acting", func(t *testing.T) {
@@ -720,13 +711,6 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 		}
 	})
 
-	// The children the return names: a parent waits on three children, and a fourth is filed and
-	// released under it during the wait, which the next pass adds to the wait's children. The first
-	// reaches done with its pull request merged, the second moves to icebox, the third moves to the
-	// backlog by its owning architect's status write (its record leaving the workflow), and the
-	// fourth reaches done with its pull request merged. The testing task the return starts names the
-	// first and the fourth, each with its pull request, and neither of the others, and it carries the
-	// Handoff line of the implementer's last handoff, which roles/tester.md tells the tester to read.
 	t.Run("the return names the children that merged during the wait and no other", func(t *testing.T) {
 		t.Parallel()
 		const (

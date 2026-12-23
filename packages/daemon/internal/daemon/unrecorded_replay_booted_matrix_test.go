@@ -222,23 +222,6 @@ func replayRecordsEqual(t *testing.T, got, want replayRecord) {
 	}
 }
 
-// c-unrecorded-replay's stream-order test, through startDaemon. One daemon boots for each path
-// that records a pull request: the opened from the stream, the handoff route's read (an
-// implementer's completion through the API), the read of a task's branches and the read of a
-// linked pull request, both through the live outbox. In each, a synchronize, a close, a merge, a
-// dequeue, a review and a check settlement of a pull request the daemon does not record each run
-// in both delivery orders and both commit orders (recordAgainst), one apply sequence at a time,
-// each row on a pull request, an issue and a repository of its own. Each run's final record is held to R6
-// (replayCheckRule), and the run whose fact commits first must end in the record of the run whose
-// recorder commits first, the facts and the recording applied one at a time in stream order.
-//
-// GitHub's stand-in answers a read recorder's read with the pull request as the messages stored
-// before its point describe it, and every later read with the pull request as the facts applied
-// before it describe it (replayGitHub), so no read restores a fact the daemon dropped.
-//
-// The boots share nothing: each has its own database, NATS server, board and GitHub stand-in,
-// and no two rows of the process share a pull request number, which keys their hooks
-// (replayNumbers).
 func TestAnUnrecordedPullRequestsFactsApplyInStreamOrder(t *testing.T) {
 	t.Parallel()
 	run, wait := subtestsAtOnce(t)

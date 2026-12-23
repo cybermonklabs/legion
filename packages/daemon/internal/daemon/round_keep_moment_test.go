@@ -12,11 +12,6 @@ import (
 
 var keptRoles = []claim.Role{claim.RoleImplementer, claim.RoleTester}
 
-// The implementer's turn starts while the round's own read runs, at the moment the read was taken.
-// The round, the one the project's controller asked for, keeps the pod over the commit it found,
-// and the keep's moment falls before that turn's start.
-// Without the move (keptMoment) the moment is the read's own, the turn's start,
-// and the turn would owe no read.
 func TestAKeptPodsMomentFallsBeforeATurnThatStartedAsItsRoundRead(t *testing.T) {
 	t.Parallel()
 	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), readyWorker(claim.RoleTester))
@@ -50,10 +45,6 @@ func TestAKeptPodsMomentFallsBeforeATurnThatStartedAsItsRoundRead(t *testing.T) 
 	}
 }
 
-// The Legion reviewer's point 12: the holder the boot binds (plan.launchRounds, daemon.run) and
-// prepareSandbox hands the Sandbox runtime as its RoundPodEnds, LaunchTakes and LaunchTook
-// forwards each call to what it was bound to, and before it is
-// bound keeps every pod, records nothing, refuses nothing and tells nobody.
 func TestTheLaunchHolderForwardsEachHookItIsBoundTo(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

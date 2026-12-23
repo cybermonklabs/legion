@@ -1,75 +1,5 @@
 //go:build e2e
 
-// The driver of part one of dispatch://INFRA-175's c-live: one approval request covers a root's
-// spec and its Verification document, and an approved new version of either reaches the worker
-// holding each affected issue's phase, naming what changed, without the daemon moving an issue or
-// stopping a turn. scripts/e2e/approved-version-news.sh builds this driver with `-tags e2e` and
-// owns the nats-server and the PostgreSQL it runs against.
-//
-// Nothing of the approval path is stood in for. Dispatch is the real server built from the
-// checkout the script names (testbuild.RootEnv), started by the package's own scratch helper with
-// its events on the script's broker, as startScratchDispatchWithNATS starts it, on a database of
-// its own on LEGION_TEST_PG_DSN's server, with header identity: the person `smoke` approves every
-// version through POST /api/v1/artifacts/{id}/reviews, and each tree's architect writes every new
-// version through Dispatch's own edit route and opens its approval request through
-// POST /api/v1/artifacts/{id}/approval-requests, the route `dispatch request-approval` calls. The
-// daemon is the whole daemon (run, the function `legion start` calls, through startDaemonLogging),
-// booted with dispatch_url at that server, on a database of its own on the same PostgreSQL, and it
-// hears every document event Dispatch publishes over JetStream, as it does in production. Each
-// role the proof acts as speaks the daemon's worker stream as `legion worker-shim` speaks it
-// (shimwire frames) and calls the daemon's HTTP routes as the plugin does: registration,
-// readiness, turn-end activity (`POST /legion/v1/claims/activity`), grants, register_gate,
-// handoff_complete and request_backward_move.
-//
-// What is stood in for lies outside the approval path. The broker is a native nats-server the
-// script starts and names in LEGION_E2E_NATS_URL. GitHub is versionNewsGitHub, which the daemon
-// is booted with: each repository with default branch main, as the package's repositoriesGitHub
-// answers it, the ref of main, which each launch of a role reads before its repository role
-// file, the pull request of each member seeded in testing or reviewing at its head on a base tip
-// of its own, which a reviewer's launch reads, and every other request answered 404.
-// Envoy's listener is the package's noticeListener, the two
-// Apps' tokens are workflowTokenRecorder's placeholders, and no agent runs: each claim is launched
-// by the package's fake runtime, which provisions each workspace in its own pod. A merged pull
-// request is GitHub's own fact, an envelope on the ENVOY_NOTIFICATIONS stream as Envoy relays a
-// webhook.
-//
-// The issues, their pull requests and their trees' slots and lifecycles are seeded through the
-// store, as every daemon test seeds its fixture, beside the Dispatch issues the steps write to.
-// They are what the daemon's start path reads, and it writes none of them. The claims, their
-// phases rows and their entries are the start path's own, so every holder a step tells stands
-// where production's holders stand (seed). Each root is recorded at admitted and its architect is
-// started as admission's promotion starts it (workflow's Engine.StartArchitect, which raises the
-// architect's entry and queues its start). The root is then moved to the phase its step needs, and
-// each member's phase worker is started as the promotion of a mid-phase member starts it
-// (Engine.StartPromotedWorker, which raises that role's entry). No claim is written by hand: the
-// booted daemon's outbox runs each start, creates the claim and queues its task at the entry the
-// start carries. The boot checks the result in SETUP (standAtTheirEntries): a claim that does not
-// stand at an entry of 1 or more of its role (claimEntries: a phase worker's run's, the
-// architect's row's), given that entry, fails the run, and the FAIL line names the claim and both
-// numbers.
-//
-// One state the start path cannot reach here is the holder row of the told record (the
-// design_news_told table), where the schema holds it. The start's raise writes that row from its
-// tree's gate as the gate stands then (Engine.enter), and no gate row exists when the starts are
-// seeded: each gate is registered and opened in its own step (openTree), after the boot. So the
-// driver writes each such row by hand, at version 1 of each document its tree registers, and
-// checks it in SETUP against the row the start path writes for the same holder while its tree's
-// gate stands approved at version 1 (seedHolderRow). A difference fails the run, and the FAIL line
-// names the issue, the field and both values. A schema without the table, which is a release from
-// before that record, is seeded and checked nothing there. The driver uses no Go symbol the change
-// adds: the start path's functions are main's own, and it reads and writes the told record in SQL
-// alone, so the script can build it against a base commit's daemon, which is the run's negative
-// control.
-//
-// No session of part one runs the legion plugin or writes a transcript, so part one has no
-// contract refusal of the plugin to read, which part two fails a run on (sessionsContractRefusal).
-//
-// Every check prints `   assert <step>: <what held>` once it holds, which the script counts, and
-// a check that does not hold prints `FAIL <step>: <what did not hold>` and ends the run. A failure
-// outside the checks, such as the harness's read of a daemon that died, prints the step's FAIL
-// line in words of no check (run). Every wait is bounded, and its failure names what it waited
-// for and what it last saw. Every check that nothing arrives watches a window in which a delivery
-// the same run makes does arrive.
 package daemon
 
 import (
@@ -177,11 +107,6 @@ func (tree *versionNewsTree) steps() []record.DesignStep {
 	return []record.DesignStep{record.DesignStepSpec, record.DesignStepCriteria}
 }
 
-// TestAnApprovedVersionReachesItsHolderLive drives part one's steps, in the order the constants
-// above give and say why, against one Dispatch: the first seven against a daemon gating
-// `root-issues`, and the last against a second daemon, on a configuration and a database of its
-// own, gating nothing.
-//
 //nolint:paralleltest // a live proof on the one NATS server LEGION_E2E_NATS_URL names: it creates the stream ENVOY_NOTIFICATIONS there and writes the file LEGION_E2E_DAEMON_LOG names, which a proof beside it would share, and its steps watch liveSettle's 3 s for what must not happen.
 func TestAnApprovedVersionReachesItsHolderLive(t *testing.T) {
 	r := newVersionNewsLive(t)

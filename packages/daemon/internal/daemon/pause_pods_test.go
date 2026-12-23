@@ -21,11 +21,6 @@ func (c *factCollector) Apply(_ context.Context, _ pgx.Tx, fact intake.Fact) (in
 	return intake.Result{}, nil
 }
 
-// Decision 22 of dispatch://INFRA-3759: the resume's one admission pass is a fact of its own,
-// intake.ProjectResumed, applied through the workflow's handlers and keyed on the ended pause, so
-// a resume applies it once and the resume of another pause applies its own. It is no controller
-// tick, which would queue a tick notice (internal/admit's
-// TestTheResumesPassPromotesAndQueuesNoTickNotice holds what admission does with it).
 func TestTheResumesPassIsAFactOfItsOwnAppliedOnce(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)

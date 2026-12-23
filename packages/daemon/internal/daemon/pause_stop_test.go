@@ -192,12 +192,6 @@ func (r *pauseRig) lines(msg string) []map[string]any {
 	return lines
 }
 
-// The boot of a paused project asks again, at once, the stops the pause still waits on
-// (projectPause.askBootStops): a stop its claim held for a turn waits on its row's bounded retry,
-// and the hold itself was in the stopped daemon's memory, so the row is made due and its stop is
-// asked of the restarted machine as soon as the outbox runs. Left waiting, a turn that ended
-// inside the wait would leave the role idle and unstopped. A stop already asked is asked of no
-// second row.
 func TestTheBootOfAPausedProjectAsksItsWaitingStopsAgainAtOnce(t *testing.T) {
 	t.Parallel()
 	r := newPauseRig(t, claim.RoleImplementer)
@@ -223,14 +217,6 @@ func TestTheBootOfAPausedProjectAsksItsWaitingStopsAgainAtOnce(t *testing.T) {
 	}
 }
 
-// A live claim of another project's issue that the pause has not stopped — one an earlier daemon
-// launched before the pause reached it, which the operator's spawn made under this project's
-// token — is a session this daemon runs, so the boot of a paused project asks its stop as it asks
-// every other live role's (askBootStops), and the catch-up after a pause would too (pausable): a
-// stop row under the pause's project, and a `pause_stop` row keyed by the project, which this
-// daemon's outbox runs, naming the claim's issue. The executor reads the claim from that issue and
-// stops it, and the stop transaction records the stop under the pause's project and holds the
-// claim's pod there.
 func TestTheBootOfAPausedProjectStopsALiveClaimOfAnotherProjectsIssue(t *testing.T) {
 	t.Parallel()
 	r := newPauseRig(t)
@@ -363,10 +349,6 @@ func waitingOnARowLock(t *testing.T, pool *store.Pool) bool {
 	return waiting
 }
 
-// The `pause_stop` executor ends the pause's stop row by what the claim answers: a row whose
-// pause has ended finishes and asks nothing; a role with no machine ends `failed`; a queued claim,
-// which runs nothing and launches nothing while the pause holds its start, ends `stopped` with no
-// launch owed.
 func TestAPauseStopEndsItsStopRowByWhatTheClaimAnswers(t *testing.T) {
 	t.Parallel()
 	roles := []claim.Role{claim.RoleImplementer, claim.RoleTester, claim.RoleMerger}
@@ -500,13 +482,6 @@ func TestPauseStopMatchesBeforeAndAfterEviction(t *testing.T) {
 	}
 }
 
-// A pause's stop of a claim whose token is not its role's own — here `…-checker` on the tester's
-// step, beside the tester's own `…-tester` — runs through pauseStop on the row pause.StopRow wrote
-// naming that claim (ClaimOf). Both claims are queued, so pauseStop ends each stop row through the
-// queued refusal with no process to stop (pause.go:733-735): the stop of the claim the row names
-// (`…-checker`) ends stopped in project_pause_stops, and the role's own (`…-tester`) stays open. The
-// control is pauseStop taking claim.NewToken of the role in place of ClaimOf, which ends the
-// tester's own stop and leaves the checker's.
 func TestAPauseStopEndsTheStopOfTheClaimItsRowNames(t *testing.T) {
 	t.Parallel()
 	r := newPauseRig(t, claim.RoleTester)
@@ -554,14 +529,6 @@ func (s pauseReadThenResumed) PauseByID(ctx context.Context, id int64) (store.Pa
 	return held, err
 }
 
-// The resume can commit between the `pause_stop` executor's read of its pause, which finds it
-// open, and the machine's decision of the stop: a row under a live lease outlives the resume's
-// delete, the flag is cleared, and the resume's event reaches the machine first. The stop is then
-// decided for a pause that has ended and stops nothing (supervise.ErrPauseEnded). A ready
-// architect, which holds nothing a wake would bring back, is the sharpest case: stopped there, it
-// would stay stopped after the resume until its next wake. No process is stopped, no stop
-// transaction records it stopped, its stop row stays the one the resume cancelled, and the row
-// finishes without acting, saying so as a row that reads its pause ended does.
 func TestAPauseStopTheResumeOvertakesStopsNothing(t *testing.T) {
 	t.Parallel()
 	r := newPauseRig(t, claim.RoleArchitect)
@@ -598,13 +565,6 @@ func TestAPauseStopTheResumeOvertakesStopsNothing(t *testing.T) {
 	}
 }
 
-// The holder prepareSandbox hands the Sandbox runtime as its pause flag (plan.pauseFlag,
-// sandbox.Options.Paused), which the runtime's repository cache sweep reads, reads the store's
-// pause once the boot has built the daemon's pause with it (newProjectPause, daemon.run) and
-// loaded the pause's flag (supervision.start): the project running while the store holds no pause,
-// and paused, with the pause's id, once it holds one. A holder the build left unbound reads the
-// project running whatever the store holds, so the sweep would keep every cache of a paused
-// project.
 func TestTheRuntimesPauseFlagReadsTheStoresPauseOnceTheBootBuildsThePause(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -614,10 +574,10 @@ func TestTheRuntimesPauseFlagReadsTheStoresPauseOnceTheBootBuildsThePause(t *tes
 	if err != nil {
 		t.Fatalf("build the project's pause: %v", err)
 	}
-	if id, paused := flag.paused(); paused {
-		t.Fatalf("the runtime's pause flag reads pause %d while the store holds none, want the project running", id)
+	if flag.paused() {
+		t.Fatal("the runtime reads the project as paused while the store holds no pause")
 	}
-	held, _, err := st.Pause(ctx, store.PauseRequest{Project: "LEGION", By: pauseOperator, Reason: "the model provider is down",
+	_, _, err = st.Pause(ctx, store.PauseRequest{Project: "LEGION", By: pauseOperator, Reason: "the model provider is down",
 		At: time.Now(), StopRow: pause.StopRow})
 	if err != nil {
 		t.Fatalf("pause LEGION: %v", err)
@@ -625,7 +585,7 @@ func TestTheRuntimesPauseFlagReadsTheStoresPauseOnceTheBootBuildsThePause(t *tes
 	if _, _, err := pauses.service.Load(ctx); err != nil {
 		t.Fatalf("load the pause's flag as the boot does: %v", err)
 	}
-	if id, paused := flag.paused(); !paused || id != held.ID {
-		t.Fatalf("the runtime's pause flag reads (%d, %t) once the store holds pause %d and the boot loaded it, want (%d, true)", id, paused, held.ID, held.ID)
+	if !flag.paused() {
+		t.Fatal("the runtime reads the project as running after the boot loaded the store's pause")
 	}
 }

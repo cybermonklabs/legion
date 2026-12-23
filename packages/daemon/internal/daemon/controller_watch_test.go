@@ -67,10 +67,6 @@ func envoyRoleRegistry(t *testing.T, session string, alive bool) (*httptest.Serv
 	return envoy, &lookups
 }
 
-// Under `controller: operator` the daemon launches no controller, under either runtime, so it says
-// when none is registered, or when the Envoy role registry says the registered one is gone, and how
-// to start one — once per worker boot timeout, and never about a controller the registry holds
-// alive. The line names the mode.
 func TestTheDaemonSaysWhenNoControllerIsRegistered(t *testing.T) {
 	t.Parallel()
 	const session = "ses_controller"
@@ -134,14 +130,6 @@ func checkDaemonModeLine(t *testing.T, line map[string]any) {
 	}
 }
 
-// Under `controller: daemon` the daemon launches the controller itself, and the same sweep watches
-// it on the same cadence: while its launch has not registered, or the Envoy role registry says the
-// session it registered is gone (a launch that died, its claim relaunching or waiting out the
-// keeper's backoff), the daemon logs the operator's line with the remedy this mode has, and the
-// Prober its no-holder line on every sweep, so a log query on either line counts both modes. The
-// lines name the mode, and the not-registered line the state of the controller's claim, so a
-// reader tells a launch in flight or a backoff from a death. A controller that holds the role is
-// not reported, neither the session recorded before its launch registers nor the launch once it has.
 func TestTheDaemonSaysWhenItsOwnControllerIsNotRegistered(t *testing.T) {
 	t.Parallel()
 	const session = "ses_controller"
@@ -234,10 +222,6 @@ func (r stalledLaunches) Spawn(ctx context.Context, spec runtime.SpawnSpec) (run
 	return r.Runtime.Spawn(ctx, spec)
 }
 
-// The sweep never waits on the controller's launch: while a launch of the daemon's own controller
-// hangs, holding its machine, the daemon still says on its cadence that no controller is registered.
-// The machines' timers never fire here (stillClock), so a short worker boot timeout spaces the line
-// a few sweeps apart and nothing else; one line after the launch began shows the sweep did not wait.
 func TestTheDaemonSaysItsControllerIsNotRegisteredWhileItsLaunchHangs(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)

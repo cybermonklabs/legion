@@ -311,36 +311,6 @@ func keepNullPriorities(t *testing.T, path string, written []byte, state State) 
 	}
 }
 
-// The state route's body for a caller whose plugin is at the contract before
-// repositoriesLiveContract, asking from a pod whose claims record it and stating it in
-// `Legion-Plugin-Contract`, as every plugin from shapedAnswersContract on does: the state golden's
-// own state, asked through the route itself. The caller is served at the recorded contract at or
-// below the one it states (recordedContractAtOrBelow), which the mark's `caller` names: its
-// `repositories` block in the shape contract 152 gave it, written from the same entries
-// (withoutRepositoriesLive), each assignment without its `plan` (withoutAssignmentPlans,
-// assignmentPlanContract's row), no `intakeGiveUps` (withoutIntakeGiveUps,
-// intakeGiveUpsContract's row), no issue's `podHold` (withoutPodHold, podHoldContract's row), no
-// root's `treeRuns` and no gated steps of a root a step of which stands on an ancestor's basis
-// (withoutGateBasis, gateBasisContract's row), no issue's `repoBefore`, `repoCorrectedAt`,
-// `repoChangePending` or `repoChangeReason` (withoutRepositoryCorrection,
-// repositoryCorrectionContract's row), the three other rows of stateNarrowings above the contract
-// it is served at, no issue's `priority` (withoutPriority, priorityContract's row), no claim
-// view's `lastDeathAt` or `lastStartFailureAt` (withoutCauseTimes, causeTimesContract's row) and
-// no `dispatchCredential` (withoutDispatchCredential, dispatchCredentialContract's row), and every
-// other key as a caller at shapedAnswersContract is served it, since no other row of
-// stateNarrowings stands between shapedAnswersContract and repositoriesLiveContract; the rows of
-// deploymentRolesContract and claimLeftContract, entries above them all, hold back only the roles
-// of the deployment and the issues' claimLeft, which this caller is served without too.
-// shapedAnswersContract's row stands at or below the contract it is served at, which is why the
-// golden carries `lowestPluginContract` and each claim view's `updateState`; the populated state
-// holds no pause, so it carries no `paused`. The mark's `daemon` names this daemon's own contract,
-// which an entry moves, so it is taken out before the golden is compared or written
-// (apifixture.WithoutContractMarks) and held to that number here, as internal/daemon's
-// TestTheStateFixturesAreTheDaemonsCompositionOfTheirSeeds takes out state.json's marks with the
-// same strip; the `caller` is 199, which no entry moves, and stays.
-// `packages/contracts/src/legion-api.test.ts` parses it with a copy of contract 152's schema of
-// the block, so the narrowing is held to the reader it is written for, and its drift gate holds
-// every key of the file to that copy.
 func TestStateNarrowedRepositoriesGolden(t *testing.T) {
 	t.Parallel()
 	server := stateServer(t, populatedState(t), podClaims(repositoriesLiveContract-1))
@@ -351,25 +321,16 @@ func TestStateNarrowedRepositoriesGolden(t *testing.T) {
 	stateGolden(t, "state-narrowed-repositories.json", body)
 }
 
-// One issue's record, what `GET /legion/v1/issues/{key}/record` answers: the very `api.Issue`
-// the whole-project body holds under `issues.LEGION-208`, which a test of the route holds the
-// two to, field for field.
 func TestIssueRecordGolden(t *testing.T) {
 	t.Parallel()
 	stateGolden(t, "issue-record.json", populatedState(t).Issues[recordGoldenIssue])
 }
 
-// The observed view's golden (observed-state.json): what `GET /legion/v1/state?view=observed`
-// answers over the state state.json holds (observedOf), the same daemon block, settings and
-// admission block but for the admission's `slots`, which only the full state serves, and each
-// issue with the members Dispatch observes (ObservedIssue), so `legion-api.test.ts` holds the
-// observed schema to the body a deployment with this state serves.
 func TestObservedStateGolden(t *testing.T) {
 	t.Parallel()
 	stateGolden(t, "observed-state.json", observedOf(populatedState(t)))
 }
 
-// What `GET /healthz` answers: that the daemon is serving, and the project it serves.
 func TestHealthGolden(t *testing.T) {
 	t.Parallel()
 	golden(t, "health.json", Health{Status: "ok", Project: "legion"})
@@ -427,16 +388,6 @@ func operatorRouteAnswer(t *testing.T, opts Options, target string, body any, wa
 	decodeInto(t, recorder, into)
 }
 
-// Every answer and refusal of the pause routes has a fixture (dispatch://INFRA-3759), written
-// from what the route itself writes: the pause it began; the pause a resume ended, with how many
-// held rows it let out; a blank reason; a daemon whose configuration cannot hold a pause, naming
-// the setting; a daemon with no workflow, which names no setting; a second pause, naming the pause
-// that stands; a resume of a running project, naming the last pause; and a turn refused while the
-// project is paused (PROJECT_PAUSED, here the operator's spawn), naming the pause that stands.
-// The spawn's case reads the claim record and takes its own database. The two refusals between
-// the pause and the project release have one fixture each: a pause while a release runs
-// (PROJECT_RELEASING), and a release while a pause holds the project (PROJECT_PAUSED), naming
-// the pause that stands and each pod it holds.
 func TestPauseRouteGoldens(t *testing.T) {
 	t.Parallel()
 	const pauseRoute, resumeRoute = "/legion/v1/operator/project/pause", "/legion/v1/operator/project/resume"
@@ -492,8 +443,6 @@ func stateGolden(t *testing.T, name string, value any) {
 	testgolden.Check(t, apifixture.Path(name), value, *updateGolden, apifixture.StateFixturesRewrite)
 }
 
-// The register response is what the plugin reads its claim, its secret and the task agents its
-// role's prompts dispatch from.
 func TestRegisterResponseGolden(t *testing.T) {
 	t.Parallel()
 	golden(t, "register.json", claim.RegisterResponse{
@@ -507,10 +456,6 @@ func TestRegisterResponseGolden(t *testing.T) {
 	})
 }
 
-// The ready request is what the plugin posts once its session can be prompted, and again carrying
-// the capability report the session measured at an idle tick of its 5 s capability interval
-// (LEGION-663, INFRA-927): the one request body of the claim routes the contract pins, since the
-// report is the one with a shape of its own.
 func TestReadyRequestGolden(t *testing.T) {
 	t.Parallel()
 	golden(t, "ready.json", claim.ReadyRequest{
@@ -530,10 +475,6 @@ func TestReadyRequestGolden(t *testing.T) {
 	})
 }
 
-// The ready-for-update request is the worker's answer to its update round's ask: the claim it
-// holds, the generation it answers for, the round the ask it read named — the one round the
-// answer counts for — and the head of `legion/<issue>@origin` it reports, which the daemon
-// records and verifies nothing of.
 func TestReadyForUpdateRequestGolden(t *testing.T) {
 	t.Parallel()
 	golden(t, "ready-for-update.json", claim.ReadyForUpdateRequest{
@@ -546,9 +487,6 @@ func TestReadyForUpdateRequestGolden(t *testing.T) {
 	})
 }
 
-// A session's report shows on its claim as the names it proved and the gaps it did not, each side
-// in the report's order, and both sides are arrays on the wire even when empty: a session that
-// proved every row has `"open": []`, not `null`, under the plugin's reader.
 func TestCapabilityReportViewPartitionsTheRowsAndNeverMarshalsNull(t *testing.T) {
 	t.Parallel()
 	measured := time.Date(2026, 10, 10, 2, 18, 59, 0, time.UTC)
@@ -592,9 +530,6 @@ func TestCapabilityReportViewPartitionsTheRowsAndNeverMarshalsNull(t *testing.T)
 	}
 }
 
-// A session that registered with the controller capability learns the project's controller token
-// and role, the capability's generation and its registration's secret — no tree, no issue and no
-// watched workflows.
 func TestControllerRegisterResponseGolden(t *testing.T) {
 	t.Parallel()
 	golden(t, "register-controller.json", ControllerRegisterResponse{
@@ -605,9 +540,6 @@ func TestControllerRegisterResponseGolden(t *testing.T) {
 	})
 }
 
-// What `legion controller start` fetches with the operator's bearer: the capability, the
-// design-gate steps the deployment gates, an empty watched-workflow list, and the controller's
-// repository role file and skills where its default repository holds them.
 func TestControllerSecretResponseGolden(t *testing.T) {
 	t.Parallel()
 	golden(t, "controller-secret.json", ControllerSecretResponse{
@@ -625,8 +557,6 @@ var goldenRepositorySkills = []RepositorySkillFile{
 	{Path: ".omp/skills/filing/scripts/file.sh", Content: []byte("#!/bin/sh\n"), Executable: true},
 }
 
-// What `legion controller start` fetches for the review App's read-only tokens, one per owner,
-// each rendered as the two files `gh` reads, with the owner accounts that App is installed on.
 func TestControllerCredentialResponseGolden(t *testing.T) {
 	t.Parallel()
 	expiresAt := time.Date(2026, 9, 22, 10, 15, 2, 0, time.UTC)
@@ -644,7 +574,6 @@ func TestControllerCredentialResponseGolden(t *testing.T) {
 	})
 }
 
-// Every refusal a route answers is one sentence under `error`.
 func TestErrorResponseGolden(t *testing.T) {
 	t.Parallel()
 	golden(t, "error.json", claim.SameAgentRefusal)
@@ -697,7 +626,6 @@ func operatorClaim() OperatorClaim {
 	}
 }
 
-// What the spawn, deliver, and stop routes answer.
 func TestOperatorClaimGolden(t *testing.T) {
 	t.Parallel()
 	golden(t, "operator-claim.json", operatorClaim())
@@ -727,12 +655,6 @@ func TestFailedOperatorClaimGolden(t *testing.T) {
 	})
 }
 
-// What the list route answers: a queued claim carries no locator and no delivery yet. The
-// pod-update record is left out of the value this marshals, so the fixture is also the proof
-// that OperatorClaims.MarshalJSON writes the zero record for a nil field and the wire carries
-// the object either way. The third claim is between two launch tries the runtime refused
-// because the shared public leak check could not be installed in its pod: it is launching with
-// no process, its two refused tries charged, and the sentence of the latest beside them.
 func TestOperatorClaimsGolden(t *testing.T) {
 	t.Parallel()
 	golden(t, "operator-claims.json", OperatorClaims{Claims: []OperatorClaim{
@@ -758,10 +680,6 @@ func TestOperatorClaimsGolden(t *testing.T) {
 	}})
 }
 
-// One page of the operator's list (contract entry 20261205113131 operator-claims-page): the
-// claims of the page in token order, the sweep's record, and `next`, the token of the page's last
-// claim, after which more claims follow. packages/contracts/src/legion-api.test.ts parses it and
-// holds its reader to `next`.
 func TestOperatorClaimsPageGolden(t *testing.T) {
 	t.Parallel()
 	golden(t, "operator-claims-page.json", OperatorClaims{Claims: []OperatorClaim{
@@ -777,8 +695,6 @@ func TestOperatorClaimsPageGolden(t *testing.T) {
 	}, Next: string(operatorClaim().Token)})
 }
 
-// An issue the daemon has admitted but not yet given a worker still has to answer the plugin's
-// reader: `workers` is an object, never `null`.
 func TestIssueWithoutWorkersMarshalsAnEmptyObject(t *testing.T) {
 	t.Parallel()
 	encoded, err := json.Marshal(Issue{Key: "LEGION-209", Phase: phase.Held})
@@ -790,8 +706,6 @@ func TestIssueWithoutWorkersMarshalsAnEmptyObject(t *testing.T) {
 	}
 }
 
-// Every Task 3.10 route has a fixture. The TypeScript Go-daemon client parses these exact
-// responses, so adding a route cannot quietly leave its wire shape undocumented.
 func TestTask310RouteGoldens(t *testing.T) {
 	t.Parallel()
 	golden(t, "grant.json", GrantResponse{
@@ -821,12 +735,6 @@ func TestTask310RouteGoldens(t *testing.T) {
 	golden(t, "review-assign.json", EmptyResponse{})
 }
 
-// The two routes of the owner's plan (contract 219) each have a fixture, named for its route as
-// the routes above are. register_plan answers the plan it took, the tasks its version added and
-// each task with the steps its block names as the plan writes them and the tasks it needs
-// (registeredPlan), and stop_task answers the empty object of a
-// fact route. `@legion/contracts` parses both, so a field the daemon adds to either is caught
-// there.
 func TestOwnerPlanRouteGoldens(t *testing.T) {
 	t.Parallel()
 	golden(t, "plan-register.json", PlanRegisterResponse{Plan: registeredPlan(plan.Plan{
@@ -840,35 +748,16 @@ func TestOwnerPlanRouteGoldens(t *testing.T) {
 	golden(t, "task-stop.json", EmptyResponse{})
 }
 
-// The table of answers a plugin parses (answers.go): one row per response schema, the routes
-// that answer it, and the contract that answer arrived at. No route answers this fixture. It is
-// written out so that the plugin's own side reads the same rows the daemon shapes by. It holds the
-// numbered entries' rows alone (frozenAnswers): the rows an entry adds are in that entry's fixture
-// (entryFixture's answerRows), so two entries edit no line of it, and TestEntryFixtures holds
-// this file and those rows to the build's Answers().
 func TestAnswersGolden(t *testing.T) {
 	t.Parallel()
 	golden(t, "answers.json", frozenAnswers)
 }
 
-// The table of enumerated fields a plugin parses strictly (answers.go): one row per field, with
-// each value and the contract it arrived at. No route answers this fixture either. It is
-// written out beside answers.json so that the plugin's own side holds its enumerations to the
-// daemon's: `packages/contracts/src/legion-api.test.ts` reads this file with the rows of the entry
-// fixtures added (`daemon-api-records.ts`), holds each row's values equal to the members of the
-// `z.enum` it reads at that row's key path, and fails a `z.enum` it reads at a path no row
-// declares. A value added on one side and not the other is red rather than silent. It holds the
-// numbered entries' rows alone (enumeratedFields()), as answers.json does, and TestEntryFixtures
-// holds it and the entries' rows to the build's EnumeratedFields().
 func TestEnumeratedFieldsGolden(t *testing.T) {
 	t.Parallel()
 	golden(t, "enumerated-fields.json", enumeratedFields())
 }
 
-// The turn outcome's answer is what a producer's report of one turn comes back as: the run of
-// refused turns the claim's reports now end with, and `failed` (claim.TurnOutcomeResponse says
-// what it holds). It is a golden because `@legion/contracts` reads it (LegionTurnOutcomeResponse),
-// and every answer schema that module exports is held to one.
 func TestTurnOutcomeResponseGolden(t *testing.T) {
 	t.Parallel()
 	golden(t, "turn-outcome.json", claim.TurnOutcomeResponse{RefusedRun: 3})

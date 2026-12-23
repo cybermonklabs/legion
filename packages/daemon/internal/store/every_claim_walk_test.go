@@ -17,23 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
-// TestEveryWalkOfAnIssuesClaimsReachesASecondClaimOfARole checks that a walk this package owns over
-// an issue's claims reaches a second claim of one role, not the role's own token alone: two claims
-// of one issue can hold one role, a numbered agent `…-implementer-2` beside the
-// role's own claim. Each row stores an issue's role's own claim and a second agent's and asserts the
-// walk acts on the second claim.
-//
-// This package's rows are the slot holders' read (HolderClaims keys a start by claim) and a
-// project's pause's stops of its live claims (the pause's transaction and the boot's pass read
-// them, liveClaimsOf; the daemon's catch-up and the boot's pass ask each stop the pause has not
-// asked, askPauseStopsTx). They are also two guards that wait for every claim before the issue's
-// disk or the tree goes: a close's wait for each stored claim of its issue that may still run
-// (IssueSuspension, through issueStopFences) and the reserved cleanup's wait for each claim of the
-// tree that may still run (CleanupReservedTree, through pendingTreeClaims). A row's control reads
-// the claim by role — the role's own token alone where the walk must reach a second claim — under
-// which the walk acts on the wrong set of claims. The two guards' reads are SQL over the claims
-// and resolve no role to a claim, so their control keeps only the role's own token at that read
-// (ownTokenSQL), under which the read sees no second claim.
 func TestEveryWalkOfAnIssuesClaimsReachesASecondClaimOfARole(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -49,9 +32,6 @@ func TestEveryWalkOfAnIssuesClaimsReachesASecondClaimOfARole(t *testing.T) {
 	}
 }
 
-// secondAgentClaimToken is the token of a numbered agent of role on the root issue, the role's
-// numbered name `<role>-<n>` (claim.NumberedAgentName): a second claim of the role beside its own
-// token.
 func secondAgentClaimToken(t *testing.T, role claim.Role) claim.Token {
 	t.Helper()
 	token, err := claim.AgentToken("legion", rootIssue, claim.NumberedAgentName(role, claim.FirstAgentNumber))
@@ -104,11 +84,6 @@ func holderClaimsReadEachClaimsOwnStart(t *testing.T) {
 	}
 }
 
-// claimNamingPauseStopRow is the `pause_stop` row of one claim as the daemon's own builder writes
-// it (pause.StopRow, which this package's tests cannot import): pauseStopRow's row, naming the
-// claim it stops where that claim is not its role's own token (record.SuperviseClaimNamed), which
-// the executor reads back (record.SuperviseRequest.ClaimOf). The claims it is handed are of the
-// pause's project's issues, so each row is keyed by its claim's issue.
 func claimNamingPauseStopRow(pause Pause, stop PauseStopClaim) (PauseRow, error) {
 	project, err := claim.ProjectToken(pause.Project)
 	if err != nil {
@@ -126,8 +101,6 @@ func claimNamingPauseStopRow(pause Pause, stop PauseStopClaim) (PauseRow, error)
 	return PauseRow{Issue: row.Issue, Kind: string(row.Kind), Payload: row.Payload}, nil
 }
 
-// pauseStopNamesClaim is whether a `pause_stop` row of pause the outbox holds names want, the
-// claim it stops, as the executor reads it (record.SuperviseRequest.ClaimOf over its ClaimIssue).
 func pauseStopNamesClaim(t *testing.T, st *Store, pause int64, want claim.Token) bool {
 	t.Helper()
 	rows, err := st.Pool().Query(context.Background(), `select issue, payload from outbox
@@ -157,19 +130,6 @@ func pauseStopNamesClaim(t *testing.T, st *Store, pause int64, want claim.Token)
 	return found
 }
 
-// pauseStopsReachSecondClaim seeds the implementer role's own claim of the root issue, live, and a
-// numbered agent's, and checks that each stop a project's pause asks reaches the second claim: the
-// pause's own transaction, which asks the stop of every live claim it reads (Pause over
-// liveClaimsOf); the daemon's catch-up once the pause committed, which asks the stop of each claim
-// its machines hold live that the pause asked none of (AskPauseStops, through askPauseStopsTx); and
-// the boot's pass while the project is paused, which reads the live claims itself
-// (AskLivePauseStops: liveClaimsOf, then askPauseStopsTx). For the catch-up and the boot's pass the
-// second claim stands suspended when the pause reads the claims and launching after it, as a
-// launch that passed the gate before the pause's flag was set does. Each asks the second claim's
-// stop, a stop row and a `pause_stop` row that names the claim, and the role's own claim's once,
-// in the pause's transaction. A read of the claim by role — the live claims read as the role's own
-// token alone, or the stop already asked read by the role's own token — asks no stop of the
-// second claim, which runs on through the pause.
 func pauseStopsReachSecondClaim(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -237,13 +197,6 @@ func pauseStopsReachSecondClaim(t *testing.T) {
 	}
 }
 
-// issueStopFencesWaitsForSecondClaim seeds the lingering root's two claims of the implementer: the
-// role's own, suspended with no process recorded, and a numbered agent's, still working. A close's
-// authorizer (IssueSuspension) waits, before the issue's Sandbox and its disk are deleted, for each
-// stored claim of the issue that may still hold a process (issueStopFences, claimMayRun), so it
-// waits on the second claim and authorizes nothing. A read of the issue's claims narrowed to the
-// role's own token finds no claim that may run, and the close deletes the disk under the second
-// claim's turn.
 func issueStopFencesWaitsForSecondClaim(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)
@@ -267,12 +220,6 @@ func issueStopFencesWaitsForSecondClaim(t *testing.T) {
 	}
 }
 
-// pendingTreeClaimsWaitsForSecondClaim admits two claims of the implementer of the lingering tree,
-// the role's own and a numbered agent's, retires the own claim, and reserves the tree's cleanup. The
-// cleanup (CleanupReservedTree) waits, releasing nothing, for each claim of the tree that has not
-// retired (pendingTreeClaims), so it waits on the second claim, still queued. A census narrowed to
-// the role's own token sees only the retired own claim, and the release deletes the tree's
-// resources under the second claim.
 func pendingTreeClaimsWaitsForSecondClaim(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)

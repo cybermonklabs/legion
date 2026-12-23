@@ -11,14 +11,7 @@ func (h *harness) podRoleReleaseStopped(role claim.Role) *podRole {
 	return h.podRoleOf(h.ctx, role, StateQueued, true, true)
 }
 
-// The boot's starts of the claims a project release stopped go as the starts no request raised do
-// in TestThePodsStartsGoInTheDesignsOrder (podstart_test.go): of the starts that wait behind the
-// pod's holder, the role working the issue's phase goes first, then the others in the order of
-// claim.Roles.
 func TestTheBootsStartsOfTheClaimsAProjectReleaseStoppedGoAsNoRequestRaisedThem(t *testing.T) {
-	// The implementer works the phase. The daemon's next boot resumes by rule each claim the
-	// project release stopped (workflow's startReleaseStopped), here in an order that puts the
-	// phase worker last, while an operator's resume of the planner holds the pod.
 	h := podHarness(t, claim.RoleImplementer)
 	holder := h.endedPodRole(claim.RolePlanner)
 	reviewer := h.podRoleReleaseStopped(claim.RoleReviewer)

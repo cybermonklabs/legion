@@ -26,9 +26,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// A daemon whose runtime runs no pod — the tmux runtime, whose runtime implements none of
-// runtime.ProjectPods — refuses the release, a dry run included, before anything of it acts: the
-// mark is not set, so the daemon goes on starting what it starts.
 func TestProjectReleaseRefusesARuntimeThatRunsNoPod(t *testing.T) {
 	t.Parallel()
 	mark := &projectRelease{}
@@ -52,12 +49,6 @@ func (pausePreCheckSkipped) PauseRefusesProjectRelease(context.Context, string) 
 	return nil
 }
 
-// Over the real store: the release, a dry run included, answers a
-// *store.ProjectPausedError while the project is paused.
-// Each refusal comes before anything of the release acts:
-// the mark is not set, no Sandbox is listed, read, stopped or deleted, no release is recorded, and
-// the stopped claim stays as the pause left it. A pause that commits between the release's first
-// read and its transaction is refused there, and the mark the release set is cleared again.
 func TestAProjectReleaseIsRefusedWhileAPauseHoldsTheProject(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -134,15 +125,6 @@ func TestAProjectReleaseIsRefusedWhileAPauseHoldsTheProject(t *testing.T) {
 	}
 }
 
-// The term "Unpushed work": the release's read of an issue pod's
-// workspace carries what the shim tells the issue's own commits by. It names the issue, whether
-// the record holds its pull request merged, and each name of kind `session` or `file-id` that a
-// claim of the issue holds, of every role and whether or not its claim runs, sorted and each once.
-// A `file-name`, a name no trailer carries (claim.SessionIDRule) and a name of another issue's
-// claim are left out. Claims that hold more names than the frame carries are read through no
-// shim: the pod's read is a refusal that names both numbers, which asks the pod's roles, as a read
-// of the claims, of the names or of the record that failed is, with its error; names up to the
-// bound are read.
 func TestProjectReleaseReadCarriesTheIssuesSessionNamesAndWhetherItsPullRequestMerged(t *testing.T) {
 	t.Parallel()
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
@@ -242,16 +224,6 @@ func TestProjectReleaseReadCarriesTheIssuesSessionNamesAndWhetherItsPullRequestM
 	})
 }
 
-// The release reads no workspace through a reviewer's shim (sandbox.Runtime.ReadUnpushed says
-// why), so it reads no pod through it. LEGION-208's pod, where the tester runs beside the reviewer, whose token
-// sorts first, is read through the tester's shim alone; its shim refuses, so both its roles are
-// asked. LEGION-209's pod, where only the reviewer runs, is read through no shim: the release
-// reads it as a pod where no role process runs, through its launcher once, before its delete, and
-// the dry run once, and its line takes that read and its reason, a commit the launcher counted or
-// its refusal. Its reviewer is asked only while it is in a turn, in the dry run as in the release,
-// since no read found work or a refusal there. Each ask is answered at once, and each role's
-// activity report names nothing running, so only a turn holds a pod, until the bound; the stop set
-// holds no claim, so the release deletes each pod after its last read.
 func TestProjectReleaseReadsNoPodThroughTheReviewersShim(t *testing.T) {
 	t.Parallel()
 	refused := errors.New("read LEGION-209's workspace: no launcher of pod uid-209 that reads a workspace is connected")
@@ -347,12 +319,6 @@ func TestProjectReleaseReadsNoPodThroughTheReviewersShim(t *testing.T) {
 	}
 }
 
-// A pod where only the reviewer runs is read through no shim, so the release reads it through its
-// launcher once, before its delete, as a pod where no role process runs. The launcher answers its
-// first read with a commit and
-// every later one with a refusal, so only the one read before the delete counts the commit: the
-// idle reviewer is asked nothing, the launcher is read once, and the line is deleted_lost with
-// that commit and the launcher's read as its reason.
 func TestProjectReleaseReadsAPodWhereOnlyTheReviewerRunsThroughItsLauncherOnce(t *testing.T) {
 	t.Parallel()
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
@@ -381,15 +347,6 @@ func TestProjectReleaseReadsAPodWhereOnlyTheReviewerRunsThroughItsLauncherOnce(t
 	}
 }
 
-// A pod whose first read, through its implementer's shim, counts no commit while none of its roles
-// is in a turn is asked nothing then. Its implementer's process then ends and its reviewer starts a
-// turn, so its last read finds only the reviewer running and is made through no shim, and the
-// reviewer, in its turn, is asked. The line keeps the first read's count, as with an idle reviewer:
-// the launcher is never read, and the pod ends deleted_read_refused with releaseNoRoleAtLastRead as
-// its reason. Both changes come at the release's read of the reviewer's activity report (activityRead): it
-// is the one call the release makes between its first read's decision and its last read. The dry
-// run reads the pod once, before both, and gives deleted_clean with the shim's count and nobody
-// asked.
 func TestProjectReleaseKeepsTheCountOfAPodWhereOnlyTheReviewerRunsAtItsLastRead(t *testing.T) {
 	t.Parallel()
 	for _, dryRun := range []bool{false, true} {
@@ -463,10 +420,6 @@ func TestProjectReleaseKeepsTheCountOfAPodWhereOnlyTheReviewerRunsAtItsLastRead(
 	}
 }
 
-// A claim of the stop set that failed before the release came to its pod holds no
-// process, so the release does not wait for it: the pod is deleted rather
-// than left once the wait for its stop runs out, and the claim's line says how it ended, which no
-// boot starts.
 func TestProjectReleaseDeletesThePodOfAStoppedClaimThatFailedOrRetired(t *testing.T) {
 	t.Parallel()
 	for _, ended := range []supervise.ClaimState{supervise.StateFailed} {
@@ -499,11 +452,6 @@ func TestProjectReleaseDeletesThePodOfAStoppedClaimThatFailedOrRetired(t *testin
 	}
 }
 
-// The release's asks end with it: once the release finished, an ask of its round that the outbox
-// runs meets the claim-round read as any other update ask does, and since no claim records that
-// round it finishes without a publish, while the mark still holds every start until the process
-// ends. The route that takes an answer reads the same round as the outbox (AskRound), and neither
-// reads the release's round once it finished.
 func TestProjectReleaseAsksNothingOnceItFinished(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -581,10 +529,6 @@ func releaseTheController(t *testing.T, records *releaseRecord, pods *releasePod
 	return api.ProjectReleaseResponse{Result: runRelease(t, records, sup, pods, configure...)}
 }
 
-// The release lists the project again from the API server once every
-// issue pod is gone, and one timeout or 5xx of the API server there does not stop it short, which
-// would leave the controller's claim and pod and the repository caches standing. The list is
-// tried again, and the release goes on to delete the cache and the controller's pod.
 func TestProjectReleaseListsTheProjectAgainAfterAListThatFailed(t *testing.T) {
 	t.Parallel()
 	pods := controllerPods()
@@ -607,11 +551,6 @@ func TestProjectReleaseListsTheProjectAgainAfterAListThatFailed(t *testing.T) {
 	}
 }
 
-// The release's first list of the project's Sandboxes is tried again
-// after a list that failed, as the list once every issue pod is gone is. A release that stopped
-// short there would take no pod of the project while its mark holds every start of the project
-// until the next boot, so one stale read of the runtime's store does not stop it: the release goes
-// on to delete the cache and the controller's pod.
 func TestProjectReleaseListsTheProjectAgainAfterAFirstListThatFailed(t *testing.T) {
 	t.Parallel()
 	pods := controllerPods()
@@ -634,9 +573,6 @@ func TestProjectReleaseListsTheProjectAgainAfterAFirstListThatFailed(t *testing.
 	}
 }
 
-// Each claim's line ends as the store holds the claim at the release's
-// end, and one read of the claims that failed does not leave every line's end unwritten: the read
-// is made again, and the controller's line ends project_release, which the next boot starts.
 func TestProjectReleaseReadsTheClaimsAgainAfterAReadThatFailed(t *testing.T) {
 	t.Parallel()
 	records := &releaseRecord{claimsFails: 1}
@@ -650,9 +586,6 @@ func TestProjectReleaseReadsTheClaimsAgainAfterAReadThatFailed(t *testing.T) {
 	}
 }
 
-// A controller's pod the release leaves — here because the runtime's
-// release of the controller's claim failed — has the controller's claim queued with no release mark, as
-// a left issue pod's claims are, so no boot starts the controller while its pod stands.
 func TestProjectReleaseHoldsTheClaimOfAControllerWhosePodItLeaves(t *testing.T) {
 	t.Parallel()
 	pods := controllerPods()
@@ -673,11 +606,6 @@ func TestProjectReleaseHoldsTheClaimOfAControllerWhosePodItLeaves(t *testing.T) 
 	}
 }
 
-// The release's finish is the one write of its record once its mark is
-// finished, and a record left unfinished reads as a release that goes on until the next boot,
-// which then says a boot ended it before it finished. A finish whose write failed is written
-// again, and the record is finished with each claim's line whole. A write that landed with its
-// answer lost is not written again once the store refuses the next try as finished.
 func TestProjectReleaseWritesItsFinishAgainAfterAWriteThatFailed(t *testing.T) {
 	t.Parallel()
 	t.Run("a write the store refused", func(t *testing.T) {
@@ -718,20 +646,6 @@ var releaseFarSideLong = releaseFarSideError + "\n" +
 	strings.Repeat("the relayed command's stderr goes on, line after line.\n", 2*storetext.FarSideErrorRunes) +
 	`the last request went to "https://user:secret@api.example/apis?token=y" and these are the last words`
 
-// Every far side's error text the daemon stores or serves is kept as
-// storetext.FarSideError keeps it, valid text with no URL userinfo or query, cut to its start
-// where it is longer than storetext.FarSideErrorRunes, and the log gets the whole text through
-// storetext.LogWhole. The release's result is stored (project_releases.result) and served (its
-// GET, the state's projectRelease). So each path by which an error's text enters the result keeps
-// it that way: the reason of an issue pod the release left because the runtime refused its delete
-// (leave), the reason of a repository cache whose delete the runtime refused (takeOthers), the
-// refusal on an issue pod's line when its role's shim refused the read of its workspace (read),
-// the detail of a claim's line when the claims could not be read at the end (writeClaims), and the
-// release's failure when the project's Sandboxes could not be listed (fail). A text longer than
-// the store keeps leaves only its start in the result, and leave, takeOthers, read and fail log
-// the whole of it, in parts under projectReleaseErrorInFull, which join to the text whose start
-// the result keeps (keepWhole): leave, takeOthers and fail before their own line, and read at each
-// read the shim refused; writeClaims logs the failed read's error on its own line.
 func TestProjectReleaseKeepsAFarSidesErrorTextAsTheStoreKeepsIt(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

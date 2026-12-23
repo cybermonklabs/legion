@@ -41,6 +41,11 @@ run() {
     printf '%s: exit %d, want %d\n%s\n' "$case_name" "$got" "$want" "$out" >&2
     return 1
   fi
+  if [ "$case_name" = good ] && [ "$want" -eq 0 ]; then
+    diff -u <(printf 'shard-partition-check: deal %s\n' \
+      '1 TestA' '1 TestD' '1 TestG' '2 TestB' '2 TestE' '3 TestC' '3 TestF') \
+      <(grep '^shard-partition-check: deal ' <<< "$out" | LC_ALL=C sort)
+  fi
 }
 
 run good 0

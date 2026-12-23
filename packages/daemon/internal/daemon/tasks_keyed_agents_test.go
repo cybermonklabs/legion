@@ -1,6 +1,3 @@
-// The whole-daemon test of keyed agents that work across the tasks of one plan (check
-// p9-agents-tasks, v-agents-tasks; plan row 5 of part P9), on the tasks rig (tasksRig,
-// tasks_rig_test.go).
 package daemon
 
 import (
@@ -28,30 +25,6 @@ var keyedAgentsPlan = tasksPlan{order: []string{"c", "d", "a", "x", "y", "e"},
 	steps: map[string]string{"c": "implementer:cd reviewer:r", "d": "implementer:cd reviewer:r", "a": "implementer reviewer",
 		"x": "implementer:k", "y": "implementer:k", "e": "reviewer"}}
 
-// Check p9-agents-tasks (v-agents-tasks). The plan runs, the first review of a requesting changes,
-// until every step of c, d, a, x and y has run. The implementer of d runs in the session that
-// implemented c, and the reviewer of d in the session that reviewed c, each on the claim that did
-// c's; those are two sessions. The task of each step names the working copy of its own task: its
-// task's branch, as the store holds it, in the directory of that branch, the same for every role
-// (copyFor). Each step of a runs in a session of its own, which no step of another task or of
-// a's other role runs in. After the failed review of a, its implementer's step runs again in the
-// same session. The step of y starts only after the step of x ended, in the same session: while
-// x's step runs, y's waits for its agent, and when y's starts x has passed its own steps.
-//
-// Then the same plan runs again, on an issue of its own, and the session file of cd is deleted
-// before d starts: once c's implementer ended its step, its file leaves the pod's disk and its
-// pane ends (loseSession). A fresh agent does the first step of d: the claim of cd, in a session
-// that is not the lost one, after the pod refused the resume of the lost session's file. The
-// owner gets one notice of the kind session-lost, which names the lost session. The task of that
-// step says that the earlier session is gone (the abandoned session's sentence, which names it).
-//
-// Each walk is a subtest with a rig of its own, the second started once the first ended: a rig
-// takes a NATS server of the package (workflowNATS), which testnats hands one test once, so the
-// first walk's server is free when the second's rig takes one.
-//
-// Its control (the check's own): the same test with the key taken off the implementer of d, d's
-// steps "implementer reviewer:r" in keyedAgentsPlan. The test then fails because that step gets a
-// session of its own, not the session that implemented c.
 func TestKeyedAgentsWorkAcrossTheTasksOfOnePlan(t *testing.T) {
 	t.Parallel()
 	t.Run("the plan runs with its keyed agents", func(t *testing.T) {

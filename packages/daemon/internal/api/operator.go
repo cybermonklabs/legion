@@ -30,13 +30,6 @@ import (
 
 const invalidOperatorToken = "Invalid operator token"
 
-// SpawnRequest is the operator's spawn: the claim on Role of Issue, in the tree Tree roots.
-// Prompt is an optional test override; without it the daemon composes the role prompt itself.
-// Task, when set, is its first delivery, queued before the agent is ready and sent once it is.
-// PlanTask, when set, names the task of the issue's plan whose step of Role the claim works, which
-// a request needs where two or more open runs are Role's (workerToken). One on an issue with no
-// registered plan, one that is no task of the plan, and one whose task has no step of Role are
-// refused 409, whatever the plan's count of tasks (planTaskOfRole).
 type SpawnRequest struct {
 	Tree     string     `json:"tree"`
 	Issue    string     `json:"issue"`
@@ -46,17 +39,10 @@ type SpawnRequest struct {
 	PlanTask string     `json:"planTask,omitempty"`
 }
 
-// DeliverRequest gives a claim a task.
 type DeliverRequest struct {
 	Task string `json:"task"`
 }
 
-// RetryRequest is the operator's retry, whose body is optional: a retry that sends none, as every
-// caller before this contract did, resumes the claim's recorded session, or a new one once
-// supervise's Machine.forgetSession has dropped it. FreshSession is `legion claims retry
-// --fresh-session`, which starts the agent in a new session instead. It is the one effect the
-// controller's fresh_session runs as well (freshSession), and it reaches every agent of the
-// project that is not in a turn and whose launch is not in flight.
 type RetryRequest struct {
 	FreshSession bool `json:"freshSession,omitempty"`
 }

@@ -51,12 +51,6 @@ func terminalClaims(t *testing.T, project string, n int) []supervise.Claim {
 	return claims
 }
 
-// A boot replays the ready or failure fact of every stored claim in either state, and nearly all
-// were applied when they happened. Those duplicates must not queue on the fact lock behind a live
-// fact: a boot over hundreds of them, each waiting there in turn on its budget, ran out of it and
-// exited with `serialize fact supervise/…: context deadline exceeded`. Here a live fact holds
-// the lock for the whole replay; the replay of facts already applied finishes anyway and applies
-// nothing again, and a claim's fact no daemon applied is still applied, once the lock is free.
 func TestTheBootsReplayOfAppliedTerminalFactsWaitsBehindNoLiveFact(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -114,14 +108,6 @@ func TestTheBootsReplayOfAppliedTerminalFactsWaitsBehindNoLiveFact(t *testing.T)
 	}
 }
 
-// The boot's replay counts each budget from the moment its transaction holds a connection: a
-// replay that waits in the pool's queue behind other work is not cut for the wait. Here the pool
-// has one connection, which another transaction holds for 1.5 s, three times the replay's 500 ms
-// budget, as the restored claims' live failures held a loaded boot's pool. Before, the budget
-// counted the wait too, and the replay's first read failed with "read which supervise facts are
-// applied: context deadline exceeded" (internal/daemon's
-// TestAReplayOfHundredsOfUnappliedFactsBesideLiveFailuresOutlastsItsBudget on main's CI, job
-// 137780475678).
 func TestTheBootsReplayWaitingInThePoolsQueueIsNotCutForTheWait(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -188,19 +174,6 @@ func (h *slowFactHandler) applied(fact intake.Fact) int {
 	return h.seen[fact]
 }
 
-// A boot must not die on the number of terminal facts no daemon applied. Those it replays one at a
-// time, each taking the fact lock, and each may wait there behind live facts: here 100 restored
-// claims fail while the replay runs, and their failures (terminal) apply beside it. The 800
-// replayed facts and the 100 live ones take more than the replay's budget between them (900 ×
-// 20 ms at the least); the replay still finishes, since the budget is each fact's own, and every
-// fact, replayed or live, is applied exactly once.
-//
-// One budget has to cover the longest single wait, which is the live burst: the 100 live facts
-// start first, and the first replayed fact takes its pool's turn behind all of them
-// (store.Pool.FactGate), so its budget covers the whole burst, 100 facts one after another. The
-// read of which facts are applied waits for none of them: they wait for the turn outside the pool,
-// and the read takes a free connection. At 15 s a fact of the burst may cost 150 ms, more than
-// seven times its 20 ms, and the 900 facts still outlast the budget.
 func TestAReplayOfHundredsOfUnappliedFactsBesideLiveFailuresOutlastsItsBudget(t *testing.T) {
 	t.Parallel()
 	const budget = 15 * time.Second
@@ -275,13 +248,6 @@ func (r *bootReconcileHeld) ReconcileOrphans(ctx context.Context, known []runtim
 	return r.Runtime.ReconcileOrphans(ctx, known, grace)
 }
 
-// A restart brings every live shim back at once. Each admitted hello costs the database a second
-// resolve of its boot token and its machine a claim write, and each machine that then fails applies
-// a fact under the fact lock, so a boot whose terminal replay ran after hellos were admitted
-// replayed behind all of that, on its 30 s budget, and exited when the budget ran out. The boot
-// settles first: no hello is acknowledged until the replay has applied every stored claim's ready
-// fact. Here every one of 200 ready claims' shims has sent its hello before the boot's orphan
-// reconciliation returns, and each, as its hello_ack arrives, finds all 200 facts applied.
 func TestABootReplaysEveryTerminalFactBeforeItAdmitsAnyHello(t *testing.T) {
 	t.Parallel()
 	const n = 200

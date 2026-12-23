@@ -1,6 +1,3 @@
-// A later version of an owner's plan that changes only the text of a running task reaches the retro
-// beside the merge, a task of no phase, at its send, through the whole daemon over the real
-// Dispatch of this package's tests (ownerStepsRig, owner_steps_rig_test.go).
 package daemon
 
 import (
@@ -70,19 +67,6 @@ func (r *ownerStepsRig) heldRetroTask(c *stepClaimant) api.DeliveryView {
 	return held
 }
 
-// Check s1-text. Issue A runs its owner's task a, `implementer tester acceptance:owner`, with the
-// text "Text one". The implementer completes and ends its turn, the tester passes the work, and the
-// implementer's session ends. The owner's sign-off then moves A into merging,
-// which starts the merger and gives the implementer the retro beside the merge, a task of no
-// phase: its start resumes the claim, and the task, composed with "Text one", waits for
-// the ready of the process that resume launched. While it waits, the owner gives version 2, whose
-// one change is the text "Text two": register_plan answers 200 and names the merge running, and no
-// step row starts or ends and task a stays as it stood. The record still holds the task as its
-// start composed it. The retro's task the implementer is sent
-// holds "Text two" and not "Text one", and the record holds the task that send carried. That is
-// root R16 for the retro: every held task carries the plan's text at its send (supervise's
-// currentTaskText, the daemon's taskText). The control answers every held delivery of no phase as
-// it was composed: the retro's task is then sent with "Text one".
 func TestALaterTextReachesTheRetroBesideTheMergeAtItsSend(t *testing.T) {
 	t.Parallel()
 	r := newOwnerStepsRig(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), 1, config.Project{})

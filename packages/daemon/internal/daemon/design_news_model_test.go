@@ -29,103 +29,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// The news record against a plain model of what each holder was really told. One tree, its root in
-// implementing and a child in reviewing whose reviewer holds the phase, runs through the daemon's
-// own parts (the newsPathRig: the engine, admission, the outbox, the supervisor's machine over the
-// claim store, the one render), and a seed's random sequence of steps drives it: a person approves a
-// new version that changes the work or only its ask blocks, a person requests changes and
-// approves again (the gate closes and opens), the reconcile runs (and raises past a pair that
-// changed nothing of the work), the sweep queues it, the reviewer's starts run (a send, and its
-// acknowledgement), the agent starts the turn of the prompt it holds (a confirmation), the turn's
-// result comes (the credit made final) or ends in a provider error (a give-back), the provider
-// error's ladder sends the task again, a newer task takes the place of the task whose turn runs (a
-// supersede, a give-back of what the agent read), the daemon restarts, the claim store fails a
-// write and its repair, and a generation is cleared under the reviewer's claim, which is kept with
-// whatever it holds: a person sets the child back to todo (a re-entry, its next run brought back to
-// its reviewer's step), or closes the root and sets it back to todo inside the linger (a re-admission
-// of the tree, whose architect registers its approved spec again).
-//
-// Two steps reach what one claim alone cannot. In a hand-over, the child's next run after a re-entry
-// stops at its tester's step while a person approves a version that changes the work, and its
-// tester takes the phase task that tells it and completes in that turn. The reviewer, a fresh agent
-// of the run, then starts from the tester's record as every reader reads it, the tester's credit,
-// not final while the tester's turn runs, copied onto the reviewer's record and bound to the
-// tester's confirmation (record.Store.BaselineAgentTold). A person then approves another
-// version, and the reviewer's phase start tells that one from there. A seed makes two: the first
-// tester's turn ends in a provider error once the reviewer has taken that news to its result, which
-// gives the tester's credit back on the tester's record and on any copy of it the reviewer's holds,
-// so a reviewer that took the tester's credit is owed the tester's version again; the second
-// tester's turn runs on to the end of the drive, under whatever clear comes, so a credit of a run
-// that ended stands in the next. And the tree root's architect is handed the task of a new
-// entry that names two decisions a person made while nobody could hear them and carries the
-// architect's news, and a newer decision replaces one of the two before the task is sent, so its
-// send narrows it to the decision that stays (supervise's currentRootTask, the daemon's rootTask)
-// and renders its news again under the narrowed text; the architect takes that task to its result.
-//
-// The test injects every failure itself, so the model knows what each step did. Each agent owns its
-// own record of what it took (record.DesignTold.Agent), so the model follows each record of two
-// told rows: of the child's holder row the reviewer's record, the tester's, and the issue's own,
-// which an agent whose entry wrote it no record of its own in the run reads and credits
-// (record.ToldRow); and the root's architect row, credited by the root's architect. For each claim
-// it follows what its agent was given, read from each prompt's own text,
-// which record each prompt told, and which of those prompts it read; and what the claim store
-// credits each record with, read from the writes the store let through (newsModelStore): a confirmed
-// copy whose turn's result landed is final, the copy a confirmed delivery holds stands until then,
-// and the reconcile raises past a pair that changed nothing of the work exactly where the record says
-// it does (newsModel.settled). After every step each record is held to it:
-//
-//   - exactly: the version a record says its agent took is the one its start in the run, the raises
-//     and the credits the claim store holds on it reach (the SQL function design_news_known),
-//     counting only news rendered for the run the issue stands in (design_news_current), and the
-//     record owes the opening that stands exactly when no role message told it, no final credit
-//     settled it and no standing credit carried it (design_news_opening_told, design_news_told_in);
-//   - never ahead of what its agent was told: the record never says it took a version past its start
-//     that no prompt told it and its agent read, beyond versions that changed only ask blocks,
-//     and never says an opening told that no message and no prompt it read told (told twice, never
-//     lost);
-//   - level with what its agent read: everything it read is credited, but a prompt a newer task took
-//     the place of in its turn (a supersede) and one whose final credit an owed write lost, and the
-//     record owes an opening exactly when no message and no prompt whose credit stands told it;
-//   - the news a delivery records is the news its prompt carried (invariant 1): the news the delivery
-//     holds when its prompt goes, and the copy its acknowledgement writes, which its confirmation
-//     credits, name the start's own text the prompt carries, exactly the version pairs the prompt's
-//     text names, and the opening it says opened, each on the record its agent reads, rendered for
-//     the run the prompt was sent in;
-//   - a clear empties what the issue's agents took: the next run's records start from their entries
-//     — the first at the version approved when it started, each after it from the record of the
-//     agent before it, or, after a re-admission of the tree, the reviewer's own record its
-//     promotion's entry wrote knowing no version, at the version the review history names once the
-//     reconcile has read it — and count only what a prompt sent in that run told;
-//   - and, once the run quiesces, the reviewer has taken the approved version and owes no opening.
-//
-// The model's claim store fails a write with a plain error (errModelWrite), which supervise's rule
-// owes under fault.ClaimWrite: the machine keeps its memory and owes the write (claimWriteFailed),
-// and the failed write leaves the claim store behind the machine until the machine's next write of
-// the same delivery, the repair at the head of its next decision (repair) or a later one, finishes
-// it or undoes it (lagging). The store fails only the reviewer's writes, so a store behind any other
-// claim's machine lost a write it answered as made, and that fails the run, as does a store that
-// falls behind the reviewer's with no write of it failed since the last check. The model reads the
-// credit the store holds, so the exact rule and the never-ahead rule hold through an owed write;
-// but whether the agents' own view is level with the record has two answers until the store has
-// caught up, so each step after which a claim's store lags is counted as ambiguous, with how many
-// steps each such stretch lasts until the step that settles it (newsModelAmbiguity), and the level
-// rule is held again from that step on. Each seed logs its counts, and the run logs their totals.
-//
-// One credit the drive never makes final is a tester's: the first hand-over's tester turn ends in a
-// provider error, and the second's runs until a clear has ended its run, so no tester's turn ends
-// with its result while its run stands, and a tester's credit that the result never made final is
-// one the model cannot see. TestATestersTurnThatRanMakesItsCreditFinalAndItIsNotToldAgain
-// (design_news_credit_test.go) pins it.
-//
-// With no variable set it runs newsModelCISeed and newsModelReplacementSeed for 40 steps each, a few
-// seconds: a seed whose run reaches eighteen of the twenty kinds of step and that each of the
-// record's rules, put back wrong one at a time, fails (newsModelCISeed says how that was read), and
-// a seed that fails where a running turn's task is replaced by a step that cannot replace it
-// (newsModelReplacementSeed). LEGION_NEWS_MODEL_SEED runs one seed, LEGION_NEWS_MODEL_RUNS runs
-// seeds 1 to that many (1 runs seed 1 alone), LEGION_NEWS_MODEL_STEPS sets the steps each drives,
-// and LEGION_NEWS_MODEL_TRACE prints each seed's steps and the state each left. A seed's steps are
-// its own: every step waits for the machines before the next (wait), and the machines' timers fire
-// only when a step, or the run's end (quiesce), fires them.
 func TestTheNewsRecordHoldsToWhatTheHolderWasReallyTold(t *testing.T) {
 	t.Parallel()
 	steps := keptPropertyEnv(t, "LEGION_NEWS_MODEL_STEPS", 40)
@@ -162,14 +65,6 @@ func TestTheNewsRecordHoldsToWhatTheHolderWasReallyTold(t *testing.T) {
 	t.Logf("%d runs of %d steps; steps run: %v; %s", len(seeds), steps, counts, ambiguous)
 }
 
-// A reviewer's turn of its confirmed task ends in a provider error whose give-back the claim store
-// refuses, and the daemon restarts before the ladder sends the task again: the booted machine reads
-// the task the store still holds, confirmed with no result of its prompt, so its confirmation is in
-// doubt, and the agent holds no prompt. Only the bound of that doubt sends the task again
-// (supervise's TimerRestoredResult, armed at the hello a Timeouts.RPC ahead), which a running
-// daemon's clock fires by itself, so quiesce fires it too. The default seeds' 40 steps make no
-// restart, so the test makes this state of these steps, each one the model enables where it comes
-// (direct).
 func TestTheBoundOfAConfirmationARestartLeftInDoubtSendsTheReviewerItsTaskAgain(t *testing.T) {
 	t.Parallel()
 	m := newNewsModel(t, 0)
@@ -291,10 +186,6 @@ func (s *newsModelStore) RetireDelivery(ctx context.Context, c supervise.Claim, 
 	return over, nil
 }
 
-// MarkDeliveryRan logs the delivery the mark left on the row, read back from the claim store: the
-// mark writes one column of the row, and the model reads each write as the whole delivery it
-// leaves. A mark the store refused (supervise.ErrNoSuchDelivery, supervise.ErrOtherDelivery) wrote
-// nothing, and logs nothing.
 func (s *newsModelStore) MarkDeliveryRan(ctx context.Context, token claim.Token, id string) error {
 	if err := s.take(token); err != nil {
 		return err

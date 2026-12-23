@@ -21,8 +21,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// A stopped task's replacement can reach the same phase and run before the outbox stops its old
-// worker. That worker must drop its old entry at ready, before either queued row can retire it.
 func TestAStoppedTasksOldEntryIsNotDeliveredAfterAReplacementPlan(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

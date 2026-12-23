@@ -40,7 +40,6 @@ func (r *refusedLaunches) Resume(ctx context.Context, _ *runtime.Locator, spec r
 	return runtime.Locator{}, r.refuse(ctx, spec)
 }
 
-// WriteGatewayClass holds the first run under its lease until every launch trigger is queued.
 func (r *refusedLaunches) WriteGatewayClass(ctx context.Context, target runtime.GatewayClassTarget) (runtime.GatewayClassWrite, error) {
 	r.startWrite.Do(func() { close(r.writeStarted) })
 	select {
@@ -240,16 +239,6 @@ func (r *launchMarkRig) awaitSettled(target runtime.GatewayClassTarget) int {
 	return asked
 }
 
-// For an issue's launch and for the controller's launch alike, the runtime's word of a mark the
-// launch could not write queues a gateway_class row for the launch's target, keyed by the issue for
-// an issue of the project and by the bare project key for the controller, naming the uid the launch
-// gave: the claim's launches fail until its launch budget is spent and the claim fails, and the row
-// and its follow-ups go on at their own pace while the runtime refuses, and write the mark once it
-// accepts, with no event of a priority to move them. A Sandbox gone while the refusals go on ends
-// the row with no follow-up. A create refused on the try's last attempt names no uid, and its row
-// finds no Sandbox by the name and ends. A create whose answer was lost names no uid either, and
-// its row pins the Sandbox it reads at its run and writes that one, the Sandbox made again under
-// the name included, finding the mark it needs already there or writing it.
 func TestAMarkTheLaunchCouldNotWriteStaysDue(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

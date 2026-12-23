@@ -113,13 +113,6 @@ func (r *clusterRoutedRuntime) Spawn(ctx context.Context, spec runtime.SpawnSpec
 	return loc, err
 }
 
-// A daemon restarted while a launch was in flight answers /healthz before it relaunches that
-// launch, and the relaunch registers. A relaunched Sandbox worker reaches the daemon only once it
-// answers /healthz (its launcher dials the daemon's Service), and its shim's hello only once
-// restoration has closed. Relaunched inside the boot, each attempt waited for a daemon that answers
-// only once the boot ends: the boot spent launch_failure_limit × worker_boot_timeout_seconds per
-// unfinished launch with its API unanswered, past a Deployment's progress deadline, and the claim
-// failed (LEGION-653).
 func TestABootAnswersHealthzBeforeItRelaunchesAnUnfinishedLaunchAndTheRelaunchRegisters(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
@@ -171,12 +164,6 @@ func (r *coldStartRuntime) Spawn(ctx context.Context, spec runtime.SpawnSpec) (r
 	return r.Runtime.Spawn(ctx, spec)
 }
 
-// A daemon restarted with several launches in flight waits for none of them: it answers /healthz
-// while every relaunch still waits on its cold start, the relaunches wait side by side rather than
-// one after another, and a relaunched worker's shim is admitted while the others still wait. Each
-// then registers. Relaunched one after another inside the boot, every unfinished launch added its
-// whole cold start, or its whole launch budget, to the time before the API answered, so two could
-// outlast a Deployment's progress deadline whatever worker_boot_timeout_seconds is (LEGION-653).
 func TestABootWaitsForNoneOfItsUnfinishedLaunches(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
@@ -294,16 +281,6 @@ func ackedHello(t *testing.T, address string, hello shimwire.Hello2) (*shim, err
 	return acked, nil
 }
 
-// What restoration's gate keeps from a hello, the boot still keeps. A hello still waits until every
-// stored claim has its machine (TestHelloResolverHoldsAKnownTokenUntilRestoredRatherThanRejectingItAfterTheTimeout),
-// but no longer until the boot's relaunches have written their next generation, so the pre-restart
-// process of an unfinished launch, still running, can be admitted before its claim relaunches.
-// Admitted, it moves nothing: its claim ignores its hello and
-// refuses its registration. Its connection holds the claim's stream slot only while its process
-// lives, and the relaunch ends that process before it starts the next generation, so the next
-// generation's hello is admitted and registers, and the old process's token is refused as stale.
-// The store refuses the release at first, which holds the window open: a successful boot
-// reconciliation, restoration closed, the release retried at each orphan sweep.
 func TestAPreRestartProcessAdmittedBeforeItsRelaunchNeitherMovesItsClaimNorLocksOutTheNext(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)

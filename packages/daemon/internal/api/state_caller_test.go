@@ -606,29 +606,6 @@ func servedAt(t *testing.T, body []byte, contract int) []byte {
 }
 
 // If this test fails because it is brittle, delete it.
-// A plugin below supervise.PodUpdateContract reads the state with a schema that knows no
-// `updateRound` or `updateHead` and refuses the whole body for either, which is every legion
-// tool call of a worker the update round is still serving (read_record, handoff_complete). A
-// credential shapes no answer, so it knows that plugin by the pod the request came from: a pod
-// whose claims record a contract below supervise.PodUpdateContract is served claim views with
-// only the keys contract 45 knows, and the rest of the body as it is — the trees, the wakes the
-// pacing holds, the count of claims the refresh lane has left, the gated steps, the claim
-// views' step record, the places in the admission line, the workers' counts of the moves back,
-// each issue's two entry numbers and its `phaseEntryRole`, the issues the record holds in the
-// workflow, each issue's tree quiet time, what each reviewing issue's round waits on from GitHub,
-// each issue's experiment assignments, the two times of each issue's entry task, each
-// repository's `apps`, the project's pause, each root's `treeRuns`, the gated steps of a root on an
-// ancestor's basis, the four keys of a correction of an issue's repository, the daemon block's
-// `stateSeq`, the repository caches' word for the source of their capability row and the intake's
-// give-ups among the keys it is served without, its repositories block in the shape contract 152
-// gave it, and each issue at step served as implementing with no claim of a role of the
-// deployment, since such a pod is below every row of stateNarrowings and of valueStrips. The
-// measure of a tree that has stopped is read in finer grain by quiet_time_test.go, the two times
-// by architect_handshake_test.go and the sequence by state_seq_test.go. A pod at this contract, and a
-// caller in no pod — the operator's `legion state`, whose open-rounds line reads both fields,
-// whose queue line reads those wakes and whose tool-call line reads the step records — are served
-// everything. The claims are the state snapshot's own, so there is no readable state whose
-// caller's contract is unknown: a snapshot without them is no state, and the route refuses it.
 func TestTheStateRouteServesAPodItsPluginContractsClaimViews(t *testing.T) {
 	t.Parallel()
 	full := stateFrom(t, withGoldenProjectRelease(populatedState(t)), "192.0.2.1:41000", podClaims(supervise.PodUpdateContract-1))
@@ -1070,8 +1047,6 @@ func decodedClaimViews(issue map[string]any) []map[string]any {
 }
 
 // If this test fails because it is brittle, delete it.
-// The body a pod a contract behind is served is a copy: the next caller of the same daemon, at
-// this contract, is served the state as the source answered it, update rounds and all.
 func TestTheStateServedToAPodAContractBehindLeavesTheNextCallersStateWhole(t *testing.T) {
 	t.Parallel()
 	handler := stateServer(t, populatedState(t), podClaims(supervise.PodUpdateContract-1))
@@ -1138,25 +1113,6 @@ func populatedRepositoriesAt152(t *testing.T) repositoriesAt152 {
 	}
 }
 
-// A caller whose plugin is below repositoriesLiveContract is served the repositories block in the
-// shape contract 152 gave it, since that plugin reads the block with a schema that requires
-// `owners`, `mapped`, `refused` and `withoutWebhookApp` and knows no `live`, and would refuse the
-// whole state for the block this contract writes. The daemon places the caller as it places every
-// caller of the state (contractsFor): by the contract its `Legion-Plugin-Contract` header states,
-// which every plugin from shapedAnswersContract on sends, else by the claims of its pod, which
-// place a plugin below shapedAnswersContract. That block is written from the same entries
-// (populatedRepositoriesAt152 says where each goes), with no `apps` on any entry for a caller below
-// repositoryAppsContract, as that contract's band has it. A pod at this contract, a pod whose
-// claims record no contract at all, and a caller that states nothing from no pod — the operator's
-// `legion state` and `legion controller start` — are served `live`, `caches` and
-// `withoutWebhookApp`, the entries as the source answered them, the last in contract 152's shape
-// and the same list a caller below the contract is served, since a `legion state` of 152 reads its
-// webhook App lines from it and states no contract the daemon could narrow the body by.
-//
-// The control is the property put back: with repositoriesLiveContract's row taken out of
-// stateNarrowings, each row of a caller below the contract fails here, served `live` and none of
-// `owners`, `mapped` and `refused`, which its reader requires; and with `withoutWebhookApp` not
-// written on this contract's block, each row of a caller served it fails here.
 func TestTheRepositoriesBlockIsNarrowedBelowItsContract(t *testing.T) {
 	t.Parallel()
 	full := populatedState(t).Repositories
@@ -1246,12 +1202,6 @@ func TestTheRepositoriesBlockIsNarrowedBelowItsContract(t *testing.T) {
 }
 
 // If this test fails because it is brittle, delete it.
-// The body a caller before the contract is served is a copy: the next caller of the same daemon,
-// at this contract, is served the repositories block as the source answered it, `live` and all.
-//
-// The control is a narrowing that marks the source's own block rather than the copy it serves (the
-// block held by pointer, say): the operator after the caller is then served contract 152's shape,
-// and this fails.
 func TestTheStateServedToAPodBeforeTheRepositoriesContractLeavesTheNextCallersStateWhole(t *testing.T) {
 	t.Parallel()
 	handler := stateServer(t, populatedState(t), podClaims(repositoriesLiveContract-1))

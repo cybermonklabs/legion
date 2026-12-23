@@ -306,7 +306,6 @@ func (r *newsPathRig) taskQueuedBehind(turn workerTurn) supervise.Claim {
 	return held
 }
 
-// The numbered cases hold the close-notice contract without calling the notice implementation.
 func TestACloseTellsTheTurnsOfPhaseWorkItKeepsThatTheWorkStops(t *testing.T) {
 	t.Parallel()
 

@@ -83,14 +83,6 @@ func operatorSQL(t *testing.T, dsn, statement, conforming string) int64 {
 	return tag.RowsAffected()
 }
 
-// The settle statement the boot prints for a name held for no claim moves that name alone,
-// whatever standard_conforming_strings the operator's session sets (supervise.SQLLiteral, review
-// of round 11 of #4220, F1). A name is an agent's own text, and this one, `\'` before its quote,
-// ends a plain literal with the setting off and comments the statement's guard out after it.
-//
-// The control (the pull request records the run): SQLLiteral writing a plain '…' literal with only
-// its quotes doubled, as before; with the setting off the statement moves every row of the
-// table, the session another claim holds included.
 func TestTheSettleStatementMovesOnlyItsNameUnderEitherStringSetting(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)

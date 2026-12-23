@@ -81,11 +81,6 @@ func recordFirstHarness(t *testing.T, c Claim) *recordFirst {
 	return r
 }
 
-// reachEnrolled walks the claim to state, its process in the issue pod, its agent's capability
-// enrolled at the broker and its session registered for the pod: launched, the shim's hello with
-// the pod's identity, registered, ready, and through a task for working and idle, as reach walks
-// it. A claim that records a session is enrolled and registered at its hello, so it can stop
-// short of a registration (StateShimConnected).
 func (r *recordFirst) reachEnrolled(state ClaimState) {
 	h := r.harness
 	h.t.Helper()
@@ -121,8 +116,6 @@ func (r *recordFirst) reachEnrolled(state ClaimState) {
 
 type acted struct{ suspends, releases, revocations, registrationStops, cleanStops int }
 
-// wantMemoryIsTheRow is the harness's for a process in an issue pod: the pods an agent registered
-// in are memory's alone, which the rebuild keeps, so they are left out of the claims compared.
 func (r *recordFirst) wantMemoryIsTheRow() {
 	r.t.Helper()
 	fresh, quiet := r.rowMachine()
@@ -149,8 +142,6 @@ func (a acted) since(before acted) acted {
 		a.cleanStops - before.cleanStops}
 }
 
-// staleTimer is an event every state decides by its fence, after the head of the decision has
-// made the write the machine owes (repair): a timer no arming of this machine made.
 func (h *harness) staleTimer() error {
 	return h.handle(Timer{Claim: h.token, Kind: TimerProbe, Generation: h.generation(), Seq: 1 << 40})
 }
@@ -190,8 +181,6 @@ func daemonDecisions() []daemonDecision {
 	stoppedAndToldAfter := acted{suspends: 1, revocations: 1, registrationStops: 1, cleanStops: 1}
 	releasedAndToldAfter := acted{releases: 1, revocations: 1, registrationStops: 1, cleanStops: 1}
 	suspendedFirst, releasedFirst := acted{suspends: 1}, acted{releases: 1}
-	// A relaunch whose launching write fails owed stops the process it let go once more, since no
-	// start is coming to wait it out (writeTry).
 	relaunchOwed := acted{suspends: 2, revocations: 1, registrationStops: 1}
 	refuseSuspend := func(h *harness, err error) { h.rt.FailStop(err) }
 	refuseRelease := func(h *harness, err error) { h.rt.FailRelease(err) }
@@ -245,12 +234,6 @@ func daemonDecisions() []daemonDecision {
 			to: StateQueued, acts: releasedAndToldAfter,
 		},
 		{
-			// The read of the process is the first report of its death, so no death was judged
-			// and the suspension sends the dead session's clean stop itself, once its record is
-			// written: before the runtime's stop of the dead process, whatever that stop answers
-			// (suspendOverADeadProcess). The take-back of the dead turn's task is written before
-			// the record, and lands. The control: the clean stop sent once the take-back has
-			// landed, before the suspension's record, records that stop in the refused row.
 			name: "the suspension over a process found gone: a suspension over a process the read found gone", claim: queuedClaim,
 			before: func(r *recordFirst) {
 				r.reachEnrolled(StateWorking)
@@ -328,9 +311,7 @@ func daemonDecisions() []daemonDecision {
 			record: writesState(StateLaunching),
 			decide: func(r *recordFirst) error { return r.fireNow(TimerTurn) },
 			to:     StateLaunching, first: suspendedFirst, acts: relaunchOwed, landed: stoppedAfter,
-			refuse: refuseSuspend,
-			// The take-back of the prompt's task is written all the same, and the claim stays ready
-			// over its process.
+			refuse:         refuseSuspend,
 			runtimeRefused: StateReady,
 		},
 		{
@@ -344,9 +325,6 @@ func daemonDecisions() []daemonDecision {
 	}
 }
 
-// fireNow decides the timer of kind the machine holds armed, as its firing would, and answers the
-// decision's error, which a firing logs rather than returns (fire). The timer's own firing later
-// is fenced out: the decision took it off the machine.
 func (h *harness) fireNow(kind TimerKind) error {
 	h.t.Helper()
 	h.m.mu.Lock()
@@ -365,7 +343,6 @@ func TestADaemonDecisionWhoseRecordIsRefusedActsOnNothing(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			r := recordFirstHarness(t, tc.claim())
 			tc.before(r)
-			// This case checks the refused record and its actions, with no background loss.
 			if r.claim().Locator != nil {
 				r.reportActivity()
 			}
@@ -648,11 +625,9 @@ func TestADecisionInTheWindowAfterARefusalActsOnlyOnceItsRecordIsWritten(t *test
 		return r
 	}
 	for _, tc := range []struct {
-		name   string
-		decide func(r *recordFirst) error
-		to     ClaimState
-		// first is what the decision asks of the world before its record, and acts is all it asks
-		// once its record is written, first included; reports is the durable reports it makes then.
+		name        string
+		decide      func(r *recordFirst) error
+		to          ClaimState
 		first, acts acted
 		reports     []ClaimState
 	}{
@@ -748,11 +723,6 @@ func TestADecisionInTheWindowAfterARefusalActsOnlyOnceItsRecordIsWritten(t *test
 	})
 }
 
-// A write the window after a refused claim write holds back owes nothing where its decision leaves
-// nothing to do outside the machine: a queue of a task of the outbox's changes memory only once the
-// store takes its write, so the window leaves no owed mark, and the first decision after the window
-// makes no claim write for it and logs no write made good, whose line an operator reads only as the
-// close of a write that did not take.
 func TestAWriteTheWindowHeldWithNothingToActOnOwesNothing(t *testing.T) {
 	t.Parallel()
 	h, s := refusingHarness(t, queuedClaim())

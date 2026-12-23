@@ -48,16 +48,6 @@ func newDefaultBranches(tokens appauth.Tokens, repos *repositories, githubAPI st
 	}
 }
 
-// Named is repo as GitHub names it, with its default branch: the read made within ttl, or GitHub's
-// answer now (fetch, which reads the repository GitHub holds repo under). The answer is kept, and
-// asked for, under repo itself, whatever name the read was addressed at.
-//
-// A read GitHub refuses for its rate limit (defaultBranchLimit) is answered from the last read of
-// repo, however old, when there is one: that answer then stands until the limit ends, so nothing
-// reads repo inside it, and onHold is told. The limit says nothing about the repository, so every
-// caller — an admission's preparation, a launch's, the refresher's — is served on the branch the
-// daemon last read or held rather than failed by it. With no read of repo held, the refusal is
-// returned.
 func (d *defaultBranches) Named(ctx context.Context, repo ghrepo.Repository) (ghbranch.Repository, error) {
 	key := strings.ToLower(repo.String())
 	d.mu.Lock()
@@ -102,9 +92,6 @@ func (d *defaultBranches) Named(ctx context.Context, repo ghrepo.Repository) (gh
 	return repository, err
 }
 
-// Kept is the last read of repo, in any spelling, however old, and asks GitHub nothing: what the
-// workflow records an issue's repository and default branch from inside its transaction, which
-// performs no I/O, once the read was made before it.
 func (d *defaultBranches) Kept(repo string) (ghbranch.Repository, bool) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -112,14 +99,6 @@ func (d *defaultBranches) Kept(repo string) (ghbranch.Repository, bool) {
 	return kept.repository, ok
 }
 
-// Fresh is repo as GitHub names it at this call, with its default branch: GitHub's own answer
-// (fetch), never a read kept within ttl, one held through GitHub's rate limit, or one another
-// caller has in flight, each of which Named may answer from. It is the read a recorded issue's
-// correction makes at its preparation (correctionReads, through prepareName), once per
-// repository in a follow pass (readCorrection), which writes the record from what GitHub answers
-// then and from nothing the daemon kept. A read GitHub refuses, its rate limit included,
-// is returned and keeps nothing; one it answers replaces what is kept under repo, so the reads
-// after it start from it.
 func (d *defaultBranches) Fresh(ctx context.Context, repo ghrepo.Repository) (ghbranch.Repository, error) {
 	repository, err := d.fetch(ctx, repo)
 	if err != nil {

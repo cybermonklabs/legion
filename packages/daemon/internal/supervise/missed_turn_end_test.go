@@ -19,8 +19,6 @@ func TestAMissedEndAfterAnOwnStartRetriesThePhaseTaskWhenTheAgentIsIdle(t *testi
 		h := newHarness(t)
 		h.reach(StateReady)
 
-		// A phase task for entry 2 of a worker that served entry 1. The agent is in a turn of
-		// its own and answers busy.
 		h.conn.SetStreaming(true)
 		h.conn.FailPrompt(busyRefusal())
 		h.must(RequestDeliver{Claim: testToken, Task: "the phase task", Phase: phase.Implementing, Generation: 7, Entry: 2})
@@ -28,26 +26,22 @@ func TestAMissedEndAfterAnOwnStartRetriesThePhaseTaskWhenTheAgentIsIdle(t *testi
 		h.wantState(StateWorking)
 		task := h.pending().ID
 
-		// The agent's own start arrives — no delivery id — and clears busyTurn.
 		h.advance(time.Minute)
 		h.must(StreamTurnStart{Claim: testToken})
 		if busy, _ := h.marks(); busy {
 			t.Fatal("busyTurn should be cleared after the own start")
 		}
 
-		// The agent_end is never read. The sweep asks and finds the agent idle.
 		h.conn.SetStreaming(false)
 		h.conn.FailPrompt(nil)
 		h.observe(runtime.Alive)
 
-		// A second send under the same delivery id, and the claim is idle.
 		sent := h.wantPrompts(2)
 		if sent[1].DeliveryID != task {
 			t.Fatalf("the second send's delivery id = %s, want the same %s", sent[1].DeliveryID, task)
 		}
 		h.wantState(StateIdle)
 
-		// No confirmation until the task's own start.
 		if p := h.pending(); !p.ConfirmedAt.IsZero() {
 			t.Fatal("the task should not be confirmed until its own start")
 		}
@@ -139,7 +133,6 @@ func TestAMissedEndAfterAnOwnStartRetriesThePhaseTaskWhenTheAgentIsIdle(t *testi
 		task := h.pending().ID
 		h.must(StreamTurnStart{Claim: testToken})
 
-		// The turn's own end IS delivered — the existing path.
 		h.conn.FailPrompt(nil)
 		h.conn.SetStreaming(false)
 		h.mustQuiet(StreamTurnEnd{Claim: testToken})
@@ -161,7 +154,6 @@ func TestAMissedEndAfterAnOwnStartRetriesThePhaseTaskWhenTheAgentIsIdle(t *testi
 		h.wantState(StateWorking)
 		task := h.pending().ID
 
-		// No own start arrives. The sweep asks and finds the agent idle.
 		h.conn.SetStreaming(false)
 		h.conn.FailPrompt(nil)
 		h.observe(runtime.Alive)
@@ -177,7 +169,6 @@ func TestAMissedEndAfterAnOwnStartRetriesThePhaseTaskWhenTheAgentIsIdle(t *testi
 		h := newHarness(t)
 		h.reach(StateReady)
 
-		// Phase task refused busy.
 		h.conn.SetStreaming(true)
 		h.conn.FailPrompt(busyRefusal())
 		h.must(RequestDeliver{Claim: testToken, Task: "the phase task", Phase: phase.Implementing, Generation: 7, Entry: 2})
@@ -185,10 +176,8 @@ func TestAMissedEndAfterAnOwnStartRetriesThePhaseTaskWhenTheAgentIsIdle(t *testi
 		h.wantState(StateWorking)
 		task := h.pending().ID
 
-		// The agent's own start clears busyTurn.
 		h.must(StreamTurnStart{Claim: testToken})
 
-		// The turn ends — the held suspension takes effect.
 		h.conn.SetStreaming(false)
 		h.must(RequestStop{Claim: testToken, By: AskedByOperator})
 		h.wantState(StateQueued)
@@ -205,25 +194,21 @@ func TestAMissedEndAfterAnOwnStartRetriesThePhaseTaskWhenTheAgentIsIdle(t *testi
 		h.must(StreamHello{Claim: testToken, Generation: h.generation()})
 		h.register()
 		h.ready()
-		// The task is sent on the new connection and refused busy.
 		h.wantState(StateWorking)
 		sent := conn2.Prompts()
 		if len(sent) != 1 || sent[0].DeliveryID != task {
 			t.Fatalf("sends after ready = %d (%+v), want one with the task %s", len(sent), sent, task)
 		}
 
-		// The agent's own start clears busyTurn on the new connection.
 		h.must(StreamTurnStart{Claim: testToken})
 		if busy, _ := h.marks(); busy {
 			t.Fatal("busyTurn should be cleared after the own start on the new connection")
 		}
 
-		// Miss the end. Find the agent idle.
 		conn2.SetStreaming(false)
 		conn2.FailPrompt(nil)
 		h.observe(runtime.Alive)
 
-		// The same delivery id is retried.
 		sent = conn2.Prompts()
 		if len(sent) != 2 || sent[1].DeliveryID != task {
 			t.Fatalf("sends after the idle sweep = %d (%+v), want two, the second with the task %s", len(sent), sent, task)
@@ -236,7 +221,6 @@ func TestAMissedEndAfterAnOwnStartRetriesThePhaseTaskWhenTheAgentIsIdle(t *testi
 		h := newHarness(t)
 		h.reach(StateReady)
 
-		// The send is gated; the agent's own start arrives while the send is in flight.
 		gated := newGatedConn()
 		gated.SetStreaming(true)
 		gated.FailPrompt(busyRefusal())
@@ -261,7 +245,6 @@ func TestAMissedEndAfterAnOwnStartRetriesThePhaseTaskWhenTheAgentIsIdle(t *testi
 			t.Fatalf("sends = %d, want one (the busy-refused send)", len(sent))
 		}
 
-		// Miss the end. Find the agent idle.
 		gated.SetStreaming(false)
 		gated.FailPrompt(nil)
 		for range 4 {
@@ -283,7 +266,6 @@ func TestAMissedEndAfterAnOwnStartRetriesThePhaseTaskWhenTheAgentIsIdle(t *testi
 		h.must(StreamTurnStart{Claim: testToken})
 		h.wantState(StateWorking)
 
-		// A phase task is queued while the agent is in its own turn.
 		h.must(RequestDeliver{Claim: testToken, Task: "the phase task", Phase: phase.Implementing, Generation: 7, Entry: 2})
 		h.wantPrompts(0)
 		task := h.pending().ID
@@ -300,7 +282,6 @@ func TestAMissedEndAfterAnOwnStartRetriesThePhaseTaskWhenTheAgentIsIdle(t *testi
 			return
 		}
 
-		// The end is missed. Find the agent idle.
 		h.conn.SetStreaming(false)
 		h.conn.FailPrompt(nil)
 		h.observe(runtime.Alive)

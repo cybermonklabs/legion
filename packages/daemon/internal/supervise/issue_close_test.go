@@ -1,21 +1,5 @@
 package supervise
 
-// A child issue closed as done releases its volume at once (workflow's leave), so its claims are
-// closed rather than suspended: each ends as a tree close ends it. The session each recorded is
-// kept whole — the id and the resume path both — because a done issue is reopened, a person moving
-// it back or a production check failing, and its roles are then started again on the same issue; a
-// session dropped here would start each as a fresh agent that has read none of the work it is
-// continuing (dispatch://INFRA-714 R8, A10). The id is what the Sandbox-volume reap guard reads as
-// its evidence, and the path is the only handle either runtime resumes by, so dropping the path
-// would drop the resume whatever the id said.
-//
-// A store that has since lost the session is not the close's to guess at: a kept path costs one
-// resume, which the runtime answers runtime.ErrSessionFileMissing, and the same try then forgets
-// the session, spawns a fresh agent charged nothing, and reports the loss to the issue, its
-// architect and the controller (Machine.startFresh). Clearing the path at the close would reach
-// that same fresh agent silently, which is what R8 forbids. The workspace is not recovered either
-// way: the issue's next run provisions a disk of its own and resumes the agent's session on it.
-
 import (
 	"fmt"
 	"reflect"
@@ -26,8 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 )
 
-// closingHarness is a harness over the queued claim, which is where every case here starts: the
-// claim has a session recorded and no process yet.
 func closingHarness(t *testing.T) *harness {
 	t.Helper()
 	h := newBareHarness(t)
@@ -39,8 +21,6 @@ func closingHarness(t *testing.T) *harness {
 	return h
 }
 
-// The claim is released as a tree close releases it — with its process where one runs, with no
-// locator where none does — and retires with the session it recorded, in memory and in the store.
 func TestAnIssueCloseRetiresTheClaimAndKeepsItsSessionForAReopen(t *testing.T) {
 	t.Parallel()
 	for _, state := range []ClaimState{StateRegistered, StateReady, StateWorking, StateIdle, StateQueued} {
@@ -78,8 +58,6 @@ func TestAnIssueCloseRetiresTheClaimAndKeepsItsSessionForAReopen(t *testing.T) {
 	}
 }
 
-// A release the runtime refuses changes nothing — the claim keeps its state and its session — so
-// the close can be asked again, as a tree close can.
 func TestAnIssueCloseWhoseReleaseFailsKeepsTheClaimForTheRetry(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -126,11 +104,6 @@ func TestASecondCloseOfAnEndedClaimChangesNothingAnyoneSees(t *testing.T) {
 	}
 }
 
-// A closed claim the workflow starts again — the child set back to todo, a production check
-// reopening it — comes back as the worker that did the work, not as a fresh agent that has read
-// none of it (dispatch://INFRA-714 A10). The resume path the close kept is what decides it: the
-// session id reaches no runtime as a resume handle, so a close that cleared the path would spawn
-// however carefully the id was kept.
 func TestAReopenedClaimResumesTheSessionItKept(t *testing.T) {
 	t.Parallel()
 	h := closingHarness(t)
@@ -150,18 +123,10 @@ func TestAReopenedClaimResumesTheSessionItKept(t *testing.T) {
 	}
 }
 
-// The other half of keeping the path: where the store really has lost the session — a deployment
-// that wrote it to the issue pod's own disk, which the close deletes with the pod — the reopen
-// still asks for the resume, and the answer is what reports the loss. The claim starts a fresh
-// agent in the same try, charged nothing, with the issue, its architect and the controller told
-// and the agent itself told in its own prompt (dispatch://INFRA-714 R8). That is the whole reason
-// the close keeps a path it cannot be sure of: clearing it would reach this same fresh agent in
-// silence, and nothing would ever say that work had been left behind.
 func TestAReopenedClaimWhoseSessionTheStoreLostStartsFreshAndReportsIt(t *testing.T) {
 	t.Parallel()
 	var reported []string
 	h := newBareHarness(t)
-	// The hook is set before the machine is built, since the machine takes the deps it is given.
 	h.deps.SessionLost = func(_ Claim, _ SessionLoss, detail string) { reported = append(reported, detail) }
 	if _, err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
 		t.Fatal(err)
@@ -191,12 +156,6 @@ func TestAReopenedClaimWhoseSessionTheStoreLostStartsFreshAndReportsIt(t *testin
 	h.wantBudgets(Budgets{})
 }
 
-// A tree close held to a claim no start has run against (RequestTreeClose.IfUnstarted) retires it
-// only while it is still unstarted, judged under the machine's lock. The outbox's start uses it to
-// retire a claim stored after its issue left the workflow, so a claim an operator's spawn launched
-// between the lock-free read of the claims and this decision is left alone. The fault, the control:
-// without the guard the close retires the claim a start has run against, ending a running process no
-// stop asked to end.
 func TestAnUnstartedTreeCloseLeavesAClaimAStartHasRunAgainst(t *testing.T) {
 	t.Parallel()
 	t.Run("unstarted: retired", func(t *testing.T) {

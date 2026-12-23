@@ -22,10 +22,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The release's workspace read gathers session names from every stored claim of the issue, not
-// only Legion's six built-in roles: a plan-defined role's claim (checker) and two keyed
-// agents of one role (implementer-1, implementer-2) each have their sessions carried in
-// UnpushedRead.Sessions, while another issue's claim is left out.
 func TestTheReleaseReadCountsTheSessionsOfEveryClaimOfTheIssue(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -87,20 +83,6 @@ func TestTheReleaseReadCountsTheSessionsOfEveryClaimOfTheIssue(t *testing.T) {
 	}
 }
 
-// The release's read of an issue's workspace carries whether the issue's merge merged
-// (runtime.UnpushedRead.Merged), which decides the trailer term the shim counts the issue's commits
-// by, and the issue's merge is the pull request of the task that merges, the one task of its plan
-// that no task needs (releasingStore.PullRequestMerged, record.Store.MergePullRequestRow).
-// LEGION-208's plan holds task a, done at its one step, and task b, which needs a and so merges,
-// at its merge. b took legion/LEGION-208.b at its start and a, which started after it in this
-// record, the issue's own branch legion/LEGION-208 (record.Store.AssignTaskBranch); a's pull
-// request is #43 and b's #45. With a's #43 merged and b's #45 open the read carries not merged;
-// once b's #45 merged too it carries merged. The cases run in that order because a write that does
-// not say merged, onto a row that merged, writes nothing (record.Store.PutPullRequest): GitHub
-// merges a pull request once.
-//
-// The fault it catches is another task's pull request read as the issue's merge (its control: the
-// read of the issue's own pull request, the row of its branch, which is a's #43).
 func TestTheReleaseReadsAnIssuesMergeFromTheTaskThatMerges(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -402,9 +384,6 @@ func TestTheReleaseAsksAndWaitsForEachAgentOfOneRole(t *testing.T) {
 	})
 }
 
-// The update_ask executor publishes a running project release's ask to the Envoy topic of the
-// claim named on the row (payload.ClaimOf) and reports that same token to the release's reached
-// hook; an ask without Claim still goes to the role's own token.
 func TestUpdateAskPublishesToAndReachesTheNamedKeyedClaim(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -453,8 +432,6 @@ func TestUpdateAskPublishesToAndReachesTheNamedKeyedClaim(t *testing.T) {
 	}
 }
 
-// A dry run lists every running keyed agent of a pod it would ask with each entry's own claim
-// token, and reads the pod through the picked keyed claim.
 func TestProjectReleaseDryRunNamesEachKeyedAgentAsked(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())

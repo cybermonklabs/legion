@@ -14,53 +14,16 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// The daemon stand-in: INFRA's Legion daemon as the server's Legion state intake reads it whole,
-// GET /legion/v1/state (legion.StatePath), answering a state that puts DefaultCards of the loaded
-// INFRA issues on the Legion board. The answer is legion.State encoded as JSON, the members of the
-// daemon's own document the whole read decodes (legion/state.go): each issue's key, phase, tree,
-// slot and claims, the admission block, the settings and the daemon block. The read decodes the
-// document loosely and asks for the route's observed view (`?view=observed`), which carries only
-// those members, so the stand-in answers the same document whatever the query says, and a
-// document of these members alone is read as the daemon's is.
-//
-// The intake judges a whole read good only where the state is the setting's project's and could
-// be a starting point for state events (legion's fetchWhole): the daemon block names the project,
-// a daemon.stateSeq above 0 and a daemon.stateId, and the settings carry a dispatch_url. A read
-// that misses one is a failed read: the board's header names the failure, and the drive's
-// catch-up, which waits for a good read (cmd/wait.go), fails at its bound. The stand-in publishes
-// no state event, so the good read the intake makes as it starts is the one read of the stand-in
-// a server makes, and its observations stand for the whole drive.
-//
-// The cards are the open issues the loaded observations hold a working phase for, newest first,
-// each answered with the phase, the slot and the claims those observations hold, so the server's
-// first read of the stand-in moves none of them. That read writes `null` for every observed issue
-// the state does not carry (legion.State.Observations), and from then on legion_current holds the
-// cards' issues alone. Every admitted issue without a slot stands in the admission block's waiting
-// line, so the board puts it on a card of the Queue column rather than counting it on its root's;
-// every issue with a slot is active, and every card's root is a live tree.
-
-// DefaultCards is how many cards the stand-in puts on the board: R8's 1,000.
 const DefaultCards = 1000
 
-// standInSlots is the admission cap the stand-in reports: the slot indexes the loaded
-// observations give (copyObservations' number mod standInSlots).
 const standInSlots = 8
 
-// The stand-in's daemon block and settings: what makes a whole read of it a good one (the comment
-// above). standInStateSeq is 1, the boot event a daemon that runs a workflow commits first, and
-// standInStateID one fixed store, so every arm's server takes the same starting point.
-// standInDispatchURL is the Dispatch the daemon would publish its state events to: a name under
-// .invalid (RFC 2606), since the stand-in publishes none and the read only checks one is named.
 const (
 	standInStateSeq    = 1
 	standInStateID     = "5577b3c1-7e2a-4d0f-9b6e-1c8a2f4d5577"
 	standInDispatchURL = "http://dispatch.invalid"
 )
 
-// StandInState is the state the stand-in answers for project: up to cards open issues whose newest
-// observed phase is a working one, newest first, each with the slot and the claims its newest
-// observations hold, the admission block over them, and the daemon block and settings of a daemon
-// of project that runs a workflow (the comments above say what each holds).
 func StandInState(ctx context.Context, pool *store.Pool, project string, cards int) (legion.State, error) {
 	current, err := legion.ReadCurrent(ctx, pool, project)
 	if err != nil {
@@ -115,8 +78,6 @@ func StandInState(ctx context.Context, pool *store.Pool, project string, cards i
 			break
 		}
 		observed := fields[one.key]
-		// A card carries a phase the loaded observations write as a role's stretch begins
-		// (rolePhases), each of which the board puts on a column.
 		phase := legion.JSONString(observed[legion.FieldPhase])
 		if !slices.Contains(rolePhases, phase) {
 			continue
@@ -153,7 +114,6 @@ func StandInState(ctx context.Context, pool *store.Pool, project string, cards i
 			state.Admission.Trees = append(state.Admission.Trees, root)
 		}
 	}
-	// The waiting line in Dispatch's rank order, which the loaded issues' ranks follow by number.
 	slices.SortFunc(waiting, func(a, b candidate) int { return a.number - b.number })
 	for _, one := range waiting {
 		state.Admission.Waiting = append(state.Admission.Waiting, one.key)
@@ -163,9 +123,6 @@ func StandInState(ctx context.Context, pool *store.Pool, project string, cards i
 	return state, nil
 }
 
-// StandIn is the stand-in's handler: GET /legion/v1/state, whatever its query, answers state's
-// JSON, as the daemon's route does, but asks no credential, where the daemon's route admits only a
-// credential of that daemon; every other request is 404.
 func StandIn(state legion.State) (http.Handler, error) {
 	body, err := json.Marshal(state)
 	if err != nil {

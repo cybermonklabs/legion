@@ -44,12 +44,6 @@ func endedLines(logs *syncBuffer) []string {
 	return ended
 }
 
-// A phase-ended message the listener refuses because no live session holds its role (a listener
-// that keeps nothing for a publish naming no source session, as the daemon's phase-ended messages
-// name none) waits for a session to hold the role, retried on the row's backoff, and reaches that
-// session once it holds the role inside the hour. The row is the message's keeper. At the head
-// before this wait the row ends at the first refusal with its log line, and the session that holds
-// the role a minute later gets nothing.
 func TestAPhaseEndedMessageToAnUnheldRoleWaitsAndReachesItsSessionInsideTheHour(t *testing.T) {
 	t.Parallel()
 	runner, _, pool, publisher, topic, logs := unheldTesterRunner(t)
@@ -80,10 +74,6 @@ func TestAPhaseEndedMessageToAnUnheldRoleWaitsAndReachesItsSessionInsideTheHour(
 	}
 }
 
-// Once the hour after its row was made has passed with no session of the role handed the message,
-// the row ends before anything publishes it, with phaseEndedUndeliveredLine and the reason, and
-// no message on the issue: the role's next task from the daemon names its phase anyway. At the
-// head before this end the row publishes once more past its hour.
 func TestAPhaseEndedMessagePastItsHourEndsWithItsLogLine(t *testing.T) {
 	t.Parallel()
 	runner, _, pool, publisher, _, logs := unheldTesterRunner(t)
@@ -105,9 +95,6 @@ func TestAPhaseEndedMessagePastItsHourEndsWithItsLogLine(t *testing.T) {
 	}
 }
 
-// A role whose claim failed has no session coming back for it, so its phase-ended
-// row ends at once, inside the hour, before anything publishes, with its log line naming that end.
-// At the head before this end the row publishes to the role once first.
 func TestAPhaseEndedMessageToARoleThatIsNotComingEndsAtOnce(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

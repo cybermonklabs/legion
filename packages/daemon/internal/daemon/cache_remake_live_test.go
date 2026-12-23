@@ -46,9 +46,6 @@ type cacheRemakeLive struct {
 	base      bool
 }
 
-// TestAnIssuePodStartsAfterItsCacheIsMadeAgainLive launches two issues with the same cache token.
-// After it remakes the cache, only Kubernetes and the restarted runtime can bring their pods up.
-//
 //nolint:paralleltest // fixtureenv.Live restores environment variables to the process.
 func TestAnIssuePodStartsAfterItsCacheIsMadeAgainLive(t *testing.T) {
 	fixtureenv.Live(t)

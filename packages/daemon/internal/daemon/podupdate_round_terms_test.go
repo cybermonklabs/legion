@@ -29,7 +29,6 @@ func (r *podUpdateRig) restated() {
 	r.s.podUpdateRestated = map[string]string{podUpdateRound: termsRestated}
 }
 
-// The round's ask states the terms the round is decided by.
 func TestARoundsAskStatesTheRestatedTerms(t *testing.T) {
 	t.Parallel()
 	unasked := func(role claim.Role) podUpdateRole {
@@ -53,8 +52,6 @@ func TestARoundsAskStatesTheRestatedTerms(t *testing.T) {
 	}
 }
 
-// The notice of a round past its bound over a pod the sweep cannot read, by claim, states the terms
-// the round is decided by.
 func TestTheUnreadPodNoticeStatesTheRestatedTerms(t *testing.T) {
 	t.Parallel()
 	rig := newPodUpdateRig(t, onRecord(readyWorker(claim.RoleImplementer)), onRecord(readyWorker(claim.RoleTester)))
@@ -71,8 +68,6 @@ func TestTheUnreadPodNoticeStatesTheRestatedTerms(t *testing.T) {
 	}
 }
 
-// The message on the issue when its pod went before its round was over states the terms the round
-// is decided by.
 func TestThePodWentMessageStatesTheRestatedTerms(t *testing.T) {
 	t.Parallel()
 	rig := newPodUpdateRig(t, onRecord(readyWorker(claim.RoleImplementer)), onRecord(readyWorker(claim.RoleTester)))
@@ -88,8 +83,6 @@ func TestThePodWentMessageStatesTheRestatedTerms(t *testing.T) {
 	}
 }
 
-// The notice of what a launch's own replacement of the round's pod took, written when the sweep
-// ends the round as that replacement, states the terms the round is decided by.
 func TestTheNoticeOfALaunchsReplacementStatesTheRestatedTerms(t *testing.T) {
 	t.Parallel()
 	const launching = claim.RoleTester
@@ -113,7 +106,6 @@ func TestTheNoticeOfALaunchsReplacementStatesTheRestatedTerms(t *testing.T) {
 	}
 }
 
-// The controller's request over a round already open answers the terms the round is decided by.
 func TestTheReplacePodAnswerOverAnOpenRoundStatesTheRestatedTerms(t *testing.T) {
 	t.Parallel()
 	rig := newPodUpdateRig(t, onRecord(readyWorker(claim.RoleImplementer)), onRecord(readyWorker(claim.RoleTester)))

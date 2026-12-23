@@ -35,12 +35,6 @@ func applyCorrection(t *testing.T, w *workflowRuntime, fact intake.DispatchIssue
 	}
 }
 
-// Every pass over a recorded issue's resolution leaves a record with no repository as it is:
-// it reads GitHub for none of it, writes no repository, no repository it left and no change
-// waiting, says nothing on the issue, and the boot's listing asks for no follow of it. The
-// backfill then fills the record from Dispatch's resolution, at GitHub's spelling and default
-// branch. Control: with the passes correcting such a record, each pass's preparation reads
-// GitHub for stranger/tools, and the correction fills the record onto Stranger/Tools.
 func TestNoPassCorrectsARecordWithNoRepositoryAndTheBackfillFillsIt(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -135,21 +129,6 @@ func (d *hookedListing) ListIssues(ctx context.Context, project string, statuses
 	return listed, err
 }
 
-// The refresher's backfill (backfillLater) runs while intake is live, and it lists Dispatch and
-// reads GitHub before it writes. Here the listing resolves the issue to strangerRepo, and before
-// the fill writes, a person moves the issue onto answeredRepo: the event is prepared against a
-// record that holds no repository, so its preparation reads nothing, stamps no repository and
-// owes no follow (correctionMoves). The fill then writes strangerRepo, and the event applies after
-// it with no read of GitHub, so its correction writes nothing
-// (workflow.Engine.ApplyRepositoryChange). That apply asks for one follow of the issue at its
-// commit, as every apply of a fact no preparation stamped against a record's repository does, and
-// with no further event and no boot the follow reads Dispatch again and corrects the record onto
-// answeredRepo, off the strangerRepo the fill wrote. The follows are counted across the apply
-// alone, so no follow asked anywhere else stands in for the one the apply owes. Control: with no
-// follow asked at the commit of an apply of a fact no preparation stamped
-// (workflow.Engine.followOnCommit taken out of the unread branch), the apply asks for none and the
-// record stays on strangerRepo while Dispatch resolves answeredRepo, and the issue's next pod is
-// built there until its next event or the next boot.
 func TestAMoveDuringTheRefreshersBackfillIsFollowedWhereItApplies(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-1122"

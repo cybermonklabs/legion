@@ -15,14 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// The minute sweep's list (sweepClaims) holds, beside the project's live claims, an entry for each
-// machine the supervisor holds whose claim the live read does not, so a claim
-// retried while the sweep's reconciliation runs is refreshed by that same sweep, as main's
-// read of every claim made it: the claim's entry is in the list, and the plugin refresh
-// judges the token by its machine as it stands when it runs (refreshStalePlugins), now registered
-// on a stale contract, and posts its StalePlugin. A refresh handed the live claims alone posts
-// nothing for it. The list's read is one read of the project's live claims, which returns no row
-// of the fixture's history, poisoned.
 func TestAClaimRetriedDuringTheSweepIsRefreshedInThatSweep(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -89,7 +81,6 @@ func TestAClaimRetriedDuringTheSweepIsRefreshedInThatSweep(t *testing.T) {
 	}
 }
 
-// A start after restart loads the role on demand and resumes its recorded session.
 func TestAStartOfARetiredRoleAfterARestartRetriesItsClaim(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

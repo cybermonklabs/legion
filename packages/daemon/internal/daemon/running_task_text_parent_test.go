@@ -20,16 +20,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// TestALaterVersionChangesTheTextOfAHeldParentTestingTask runs check c-text-parent through the whole
-// daemon. The implementer of a parent with a done child completes but keeps its turn open. The
-// tester's start is queued with "Text one", and the daemon holds it until the tester's agent comes
-// up: a task waits for its claim's agent to say it is ready. The owner changes only the text to "Text
-// two" while it waits. The tester's agent then comes up with the implementer's turn still open, and
-// its ready sends the task at once, with "Text two": no claim's turn holds another claim's task,
-// since a send changes no working copy, and the task's text is read again at its send
-// (supervise.Deps.TaskText). The stored task's line after the closing fence is the daemon's
-// base-merge sentence, which workflow's TestAHeldStartTakesTheNewTaskTextAndKeepsTheDaemonsLastLine
-// checks word for word; the sent task keeps that line unchanged.
 func TestALaterVersionChangesTheTextOfAHeldParentTestingTask(t *testing.T) {
 	t.Parallel()
 	natsURL := testnats.URL(t)

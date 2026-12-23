@@ -1,34 +1,5 @@
 //go:build e2e
 
-// The live proof's driver for the commit a later review round is told: the task the daemon prompts
-// the reviewer with in its second review round holds ` Last reviewed commit: <sha>.`, the head the
-// reviewer's own deciding review of the first round read (record.PhaseRow.ReviewedHead, which
-// workflow's review writes and workflow's namingTheReviewRound names), and the task of the first
-// round names `none` in that sentence. scripts/e2e/review-range.sh builds this driver with `-tags
-// e2e` and owns the nats-server and the PostgreSQL it runs against.
-//
-// The rig is the handoff records proof's (startOnDispatch, in handoff_records_live_test.go): the
-// real Dispatch server of the checkout on a database of its own, the whole daemon booted with
-// dispatch_url at it, each role's completion carrying its report, which the daemon writes as the
-// handoff under the session its claim registered, and each claim driven over the daemon's worker
-// stream as its pane's shim drives it (handoffClaimant), the task it is prompted with read as the
-// shim reads it. The reviewer submits its review through the daemon's review submission route with
-// a grant of its claim, as its submit_review does (daemon.submitReview), before it completes: the
-// daemon posts it as the review App to GitHub's stand-in at the head the record holds and records
-// it under the reviewer's claim, the claim's session, that head and the entry the claim served,
-// which is what makes it the reviewer's own review (workflow's byReviewer). A review the review App
-// posted that the daemon holds no record of, as another Legion role posting under the same login
-// would, is set aside and records none (publishReviewAs). The implementer's push and GitHub's
-// synchronize move that head before the second round (publishPushOf, publishSynchronizeOf), so the
-// commit the second round is told is not the head it reviews, and the daemon starts the reviewer
-// again at that head before its round-2 task (roundTwo, relaunchClaimant). GitHub's REST API is
-// reviewRangeGitHub; no agent runs. The
-// three issues and their pull requests are seeded in testing through the store (seedIssues), each
-// with its tester's launch for the boot to relaunch.
-//
-// Each check reads the reviewer's task of its round, and first holds that it is that task: it says
-// `Phase: reviewing.` and names the tester's handoff of that round by its version. Without that, a
-// check of a task naming no commit would pass on a task of another round.
 package daemon
 
 import (
@@ -66,8 +37,6 @@ type reviewRangeIssue struct {
 	task             string
 }
 
-// TestReviewRangeLive drives the proof's four checks against one booted daemon and one Dispatch.
-//
 //nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 func TestReviewRangeLive(t *testing.T) {
 	fixtureenv.Live(t)

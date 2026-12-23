@@ -1,17 +1,5 @@
 //go:build e2e
 
-// The controller orphan sweep's live proof's driver (scripts/e2e/controller-sweep-kind.sh, which
-// builds it with `-tags e2e` and owns the throwaway kind cluster and the Postgres it runs against).
-// The daemon's loader reads a `controller: daemon` legion.yaml, boot's own factory builds the
-// Sandbox runtime it configures over the daemon's Postgres store (controller_sweep_kind_test.go),
-// and the runtime launches the project controller through Agent Sandbox's controller under gVisor.
-// The claims the orphan sweep is told of are read from the store before that launch, as a boot
-// reconciliation retried while the keeper launches the controller reads them, and the store holds
-// the controller's claim launching, as the supervisor stores it before the launch begins. What the
-// proof stands in for lies outside the sweep: the agent is a sleep stub (no model, Dispatch or
-// NATS), the App tokens are placeholders, the project's providers Secret holds placeholders
-// (putLiveProvidersSecret), the shared public leak check is read from a stand-in GitHub in this
-// process (serveLiveLeakCheck), and no record names a repository.
 package daemon
 
 import (
@@ -67,12 +55,6 @@ type controllerSweepLive struct {
 	pods      typedcorev1.PodInterface
 }
 
-// TestTheControllerOrphanSweepLive launches the project controller and sweeps at grace 0 with the
-// known set read before the launch. LEGION_E2E_EXPECT says which sweep the binary was built with:
-// `kept` for this checkout's, which must keep the launched controller's Sandbox, and `deleted` for
-// a sweep built without the fix (the
-// script's negative control), which must delete it.
-//
 //nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 func TestTheControllerOrphanSweepLive(t *testing.T) {
 	fixtureenv.Live(t)

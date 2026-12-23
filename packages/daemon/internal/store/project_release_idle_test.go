@@ -62,8 +62,6 @@ func TestAPodReleaseIsRefusedWhileAProjectReleaseNoBootEndedRuns(t *testing.T) {
 			if !errors.Is(err, errProjectReleaseRunning) || marked {
 				t.Fatalf("ReleaseIdleIssue under a running project release = %t, %v; want it refused with errProjectReleaseRunning", marked, err)
 			}
-			// The rule decides once on the read-only snapshot; the write transaction refuses before
-			// it would ask the rule a second time.
 			if asks != 1 {
 				t.Fatalf("the refused release asked its rule %d times, want once, on the snapshot alone", asks)
 			}
@@ -77,7 +75,6 @@ func TestAPodReleaseIsRefusedWhileAProjectReleaseNoBootEndedRuns(t *testing.T) {
 		if _, err := st.EndProjectReleasesAtBoot(ctx, "legion", releaseBound.Add(time.Hour)); err != nil {
 			t.Fatalf("end the project release at the boot: %v", err)
 		}
-		// The other project's release still runs, and holds none of this project's pods.
 		marked, err := st.ReleaseIdleIssue(ctx, "legion", rootIssue, func(view pods.IdleView) (IdleReleaseMark, error) {
 			return unownedRows(view), nil
 		}, nil)

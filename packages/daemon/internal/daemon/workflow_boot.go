@@ -262,9 +262,6 @@ func (w *workflowRuntime) workflowCore(_ record.Store, engine *workflow.Engine) 
 	return workflowcore.NewEvents(w.runner, adapter)
 }
 
-// CensusCore is the workflow core of a census's engine (CensusRead.Engine, workflow.CoreDoor): the
-// adapter over the engine's store and writes, and the core's runner over pool on the engine's
-// clock, as workflowCore builds the daemon's.
 func CensusCore(pool *store.Pool) workflow.CoreDoor {
 	return func(records record.Store, engine *workflow.Engine) workflow.CoreEvents {
 		adapter := workflowcore.New(records, engine)

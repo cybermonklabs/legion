@@ -24,18 +24,6 @@ import (
 
 const movedIssue = "LEGION-208"
 
-// The record keeps when the daemon last saw an issue move (record.Issue.MovedAt), which is what a
-// measure of a tree that has stopped is read from: each of the facts that means the issue's own
-// record changed leaves the mark at that fact's own moment, and the daemon's own bookkeeping
-// leaves it where it stands.
-//
-// This test is in internal/admit because it is the one package that can show every half. Nine
-// of the eleven write sites are in internal/workflow — the resume of an answered root among
-// them (workflow's ResumeAwaitedRoot), which only an admission pass reaches — and two are
-// admission's own, the re-admission and the promotion of a root the line was holding; the
-// boot's read of the Dispatch listing, which marks nothing of its own, is
-// Admission.Reconcile's; admit imports workflow, so an Engine and an Admission stand side by
-// side here exactly as the daemon runs them.
 func TestTheRecordKeepsWhenAnIssueLastMoved(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

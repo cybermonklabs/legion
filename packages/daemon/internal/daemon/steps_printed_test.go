@@ -1,7 +1,5 @@
 //go:build e2e
 
-// The reads the live proofs make of what `dispatch steps --issue <KEY>` prints (step-records.sh,
-// owner-steps.sh and experiment.sh run their drivers, built with -tags e2e).
 package daemon
 
 import (

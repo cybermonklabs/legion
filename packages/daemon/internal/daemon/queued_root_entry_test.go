@@ -109,22 +109,6 @@ func seedLeftAlone(t *testing.T, r *mainPathRig, index int, row leftAloneClaim) 
 	return token
 }
 
-// A root whose architect's claim was queued no entry is sent the work of the entry its phases row
-// names, and that task reaches the claim. The root here is the one the measured defect leaves: it
-// was admitted, its architect's entry was raised with that entry's work written on the row, and
-// the start row that would have carried it to the claim was lost before any lane ran it
-// (dispatch://INFRA-2614). Its architect is up and holds nothing.
-//
-// The whole path main runs is held here: the admission pass reads the claim's given entry below
-// the entry its row names and writes the start (admit's owedEntryRoles and resumeSlottedWorkers),
-// the outbox runner runs that row, and the agent is prompted that task. One entry reaches the
-// claim once: four more passes write no second row, because a task the claim has not confirmed is
-// a start already on its way (workflow.ArchitectStartPending).
-//
-// Two claims stand beside it, each holding a slot and each one the rule must leave alone: a
-// child's own sub-architect, which is no tree root; and
-// a phase worker of the root's own tree. None of them is sent anything,
-// and each is read from the same pass that served the root.
 func TestAQueuedRootWhoseArchitectWasQueuedNoEntryIsSentThatEntrysTask(t *testing.T) {
 	t.Parallel()
 	r := newMainPathRig(t, true)

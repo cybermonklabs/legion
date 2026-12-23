@@ -123,8 +123,6 @@ func TestStartProjectReleaseTakesOverThePodReleasesAndAnswersItsStopSet(t *testi
 		{"LEGION-210", claim.RolePlanner, supervise.StateRegistered},
 		{"LEGION-211", claim.RoleImplementer, supervise.StateReady},
 		{"", claim.RoleController, supervise.StateReady},
-		// The operator's spawn of another project's issue, made under this project's token: a claim
-		// of the project, so the release stops it, whatever issue it names.
 		{"OTHER-1", claim.RoleTester, supervise.StateWorking},
 	}
 	want := map[claim.Token]ProjectReleaseClaim{}
@@ -142,29 +140,18 @@ func TestStartProjectReleaseTakesOverThePodReleasesAndAnswersItsStopSet(t *testi
 	seedProjectClaim(t, st, "legion", "LEGION-211", claim.RoleReviewer, supervise.StateQueued)
 	seedProjectClaim(t, st, "other", "OTHER-1", claim.RoleImplementer, supervise.StateWorking)
 
-	// An idle release of LEGION-209 whose stop of the reviewer has run: its workspace check, the
-	// reviewer's stop, a notice another transaction numbered inside its range, the tester's stop
-	// and the teardown. A start of LEGION-209 queued after it is none of its rows.
 	check := queueReleaseRow(t, st, "LEGION-209", "issue_bundle", `{"tree":"LEGION-208","generation":3,"treeGeneration":1,"role":"tester"}`)
 	notice := queueReleaseRow(t, st, "LEGION-209", "notice", `{}`)
 	teardown := queueReleaseRow(t, st, "LEGION-209", "issue_release", `{"tree":"LEGION-208","generation":3,"treeGeneration":1}`)
 	markPodRelease(t, st, "legion", "LEGION-209", check, teardown)
 	start := queueReleaseRow(t, st, "LEGION-209", "supervise", `{"op":"start","tree":"LEGION-208","role":"tester","generation":3}`)
-	// The release of LEGION-210's pod, which no role can use: its teardown alone.
 	unowned := queueReleaseRow(t, st, "LEGION-210", "issue_release", `{"tree":"LEGION-208","generation":3,"treeGeneration":1}`)
 	markPodRelease(t, st, "legion", "LEGION-210", unowned, unowned)
-	// An idle release of OTHER-2 under this project's token (the operator's spawn of another
-	// project's issue), written before insertOutboxRow refused a row keyed by another project's
-	// issue: its workspace check and its teardown. The check's key is not the project's, so only
-	// the delete of the mark's own rows finishes it.
 	otherCheck := queueReleaseRow(t, st, "OTHER-2", "issue_bundle", `{"tree":"OTHER-2","generation":3,"treeGeneration":1,"role":"architect"}`)
 	otherTeardown := queueReleaseRow(t, st, "OTHER-2", "issue_release", `{"tree":"OTHER-2","generation":3,"treeGeneration":1}`)
 	markPodRelease(t, st, "legion", "OTHER-2", otherCheck, otherTeardown)
-	// Another project's idle release.
 	otherRow := queueReleaseRow(t, st, "OTHER-1", "issue_release", `{"tree":"OTHER-1","generation":1,"treeGeneration":1}`)
 	markPodRelease(t, st, "other", "OTHER-1", otherRow, otherRow)
-	// The workspace check of the close of LEGION-211's pod, whose issue left the workflow, and one
-	// of another project's: a close writes no mark (the daemon's leftPodCloseRows).
 	closeCheck := queueReleaseRow(t, st, "LEGION-211", "issue_bundle",
 		`{"tree":"LEGION-208","generation":2,"treeGeneration":1,"role":"implementer","closeRoles":["implementer"]}`)
 	otherClose := queueReleaseRow(t, st, "OTHER-1", "issue_bundle",
@@ -229,9 +216,6 @@ func TestStartProjectReleaseTakesOverThePodReleasesAndAnswersItsStopSet(t *testi
 	})
 }
 
-// A release's start refuses a release with no Dispatch key, which spells no claim token
-// (claim.ProjectToken), one with no clock to read its start from and one bound before it starts,
-// and writes nothing for any of them; the pause's read refuses a release with no Dispatch key too.
 func TestStartProjectReleaseRefusesAReleaseItCouldNotCarryOut(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -253,11 +237,6 @@ func TestStartProjectReleaseRefusesAReleaseItCouldNotCarryOut(t *testing.T) {
 	}
 }
 
-// A release's start runs until one run commits (pg.UntilCommitted). A run whose commit landed
-// while its reply was lost, and whose outcome the store could not say until it answered again,
-// answers nil once the store says it committed, with that run's record, take-over and stop set,
-// and its record is the project's one. The negative control is plain Transact: the start answers
-// pg.ErrCommitOutcomeUnknown.
 func TestAProjectReleaseStartWhoseCommitReplyIsLostAnswersTheRunThatCommitted(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)
@@ -266,8 +245,6 @@ func TestAProjectReleaseStartWhoseCommitReplyIsLostAnswersTheRunThatCommitted(t 
 	markPodRelease(t, st, "legion", "LEGION-210", teardown, teardown)
 	faulted, fault := faultedStore(t, st)
 
-	// The proxy refuses every connection once the reply is lost, so the commit's own read of the
-	// outcome fails, and passes them again two seconds later, while the start still waits.
 	fired := fault.Cut("insert into project_releases", testdb.CutAfterCommitRefusing)
 	fault.PassAgainAfter(fired)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -295,19 +272,11 @@ func TestAProjectReleaseStartWhoseCommitReplyIsLostAnswersTheRunThatCommitted(t 
 	}
 }
 
-// A release's start whose first run did not commit runs again (pg.UntilCommitted), and each
-// run reads its start from the clock again: the record holds the start the run that committed
-// read, and the whole bound counted from it, so a run that did not commit takes nothing of the time
-// the asked roles have to push their work. Here the first run's commit never reaches the server,
-// which rolls it back, and the clock has moved on a minute when the second run reads it. The
-// negative control is a start read once before the first run: the record then holds the first
-// run's start, a minute before the run that committed.
 func TestAProjectReleaseStartRunAgainCountsItsBoundFromTheRunThatCommitted(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)
 	faulted, fault := faultedStore(t, st)
 
-	// The clock moves on a minute at each read, so the start a run reads tells which run it was.
 	var reads []time.Time
 	clock := func() time.Time {
 		at := releaseStart.Add(time.Duration(len(reads)) * time.Minute)
@@ -345,10 +314,6 @@ func TestAProjectReleaseStartRunAgainCountsItsBoundFromTheRunThatCommitted(t *te
 	}
 }
 
-// A release's record grows as it acts, finishes once with its last result, and is ended by the
-// next boot of its project's daemon and by nothing else: the newest release of the project is
-// what a read answers, a write after the finish is refused, and a boot ends every release of its
-// project that no boot ended and none of another project's.
 func TestAProjectReleasesRecordGrowsFinishesAndEndsAtTheBoot(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -455,10 +420,6 @@ func TestAProjectReleaseIsRefusedWhileItsProjectIsPaused(t *testing.T) {
 	}
 }
 
-// releaseRefusedBy is the refusal of a project release of dispatchProject, the project's Dispatch
-// key, by the name of each read that answers it: the read on the pool, which the release asks
-// before it sets its mark, and the release's own transaction. A read that answers anything but a
-// *ProjectPausedError fails the test.
 func releaseRefusedBy(t *testing.T, st *Store, dispatchProject string) map[string]*ProjectPausedError {
 	t.Helper()
 	ctx := context.Background()
@@ -479,10 +440,6 @@ func releaseRefusedBy(t *testing.T, st *Store, dispatchProject string) map[strin
 	return refusals
 }
 
-// While a project release runs — recorded, not finished and not ended
-// by a boot — a pause is refused with a *ProjectReleasingError naming the release, and writes
-// nothing: no pause, no stop and no `pause_stop` row of the live roles. A pause is taken once the
-// release has finished, and once a boot ended a release that had not.
 func TestAPauseIsRefusedWhileAProjectReleaseRuns(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

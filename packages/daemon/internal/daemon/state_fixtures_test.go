@@ -95,26 +95,6 @@ func stringConstant(path, name string) (string, error) {
 	return "", fmt.Errorf("%s declares no constant %s: the settings fixture moved, and this read must follow it", path, name)
 }
 
-// The state fixtures are the daemon's own answer over a seeded record. Each case seeds a cloned
-// database through the stores' own writers, builds this daemon's state source over it as serve
-// builds it (stateSource), over a supervision of the stored claims and capability reports as
-// openSupervision builds one (newSupervision) and the workflow's own admission (workflowAdmission),
-// and asks GET /legion/v1/state of the API server over that source as `legion state` asks it
-// (served). So each fixture is what (*source).State, the deployment as
-// supervision.deploymentWith states it and the state route's own reads beside its source answer
-// over the seed: a value no writer accepts fails the seed, a field the source adds, drops or
-// moves moves the fixture, and a value no rule of the daemon serves over the seed cannot reach one.
-//
-// Each fixture is the body as the route serves it to a caller at this daemon's own contract (what
-// served answers), with 0 in place of `daemon.schemaVersion` (withNoSchemaVersion) and less the
-// route's `contract` mark (api's stateFor; apifixture.WithoutContractMarks), both taken off here,
-// in the test, before the fixture is compared or written. Both numbers of the mark name this
-// daemon's own contract, which is LastNumberedContract plus the build's count of entries, so a
-// fixture that held it would be an edit of every contract change. The marks taken off are held to
-// that number instead, and the plugin's schema reads the mark as optional. The served schema
-// version is held to the newest migration the store embeds, for the same reason at every
-// migration. internal/api's populatedState reads state.json back for that package's goldens, and
-// every route that package serves the state through writes the mark again.
 func TestTheStateFixturesAreTheDaemonsCompositionOfTheirSeeds(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

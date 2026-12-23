@@ -15,19 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
-// A notice for an architect whose launch the wake pacing parks waits for that launch on the
-// launch's routine wait (parkedWait), held for its architect (errNoticeWaits), and settle logs its
-// attempt at waitWarnAttempts at Debug, as it logs every attempt of a routine wait after the first:
-// the notice's wait is routine exactly when its delivery wake's is (wakeForDelivery,
-// wait.OnlyRoutine). Over a wave the park can hold the launch for an hour and more, the row tried
-// again at most parkedWakeBound apart all that time, and nobody has to act on it: the launch's
-// turn ends it. The row is due at that bound, the moment the wait names (wait.UntilAt). The
-// control is a notice whose wait is not routine, the wait for a released pod the row's own wake
-// brings back (releasedPodWait), which is still logged at Warn at that attempt: a pod that has not
-// come back by then is for an operator to look at.
-//
-// The negative control is the notice's wait as the plain wrap of errNoticeWaits and the wake's
-// wait, with no mark of its own: the parked launch's attempt is then logged at Warn.
 func TestANoticeForAnArchitectWhoseLaunchIsParkedWaitsAtDebug(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

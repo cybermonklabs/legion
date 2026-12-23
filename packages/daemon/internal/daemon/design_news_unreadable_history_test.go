@@ -12,19 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// A review history Dispatch could not read is a failure of the read, never a finding about the
-// document (dispatch://INFRA-175, the INFRA-138 architect's decision on implement handoff v1's
-// second open question). So the reconcile that gives up on it after its bounded attempts tells the
-// holder that the history could not be read, with the reason, and never that the version is a first
-// approval; and it leaves nothing that a later build reads as "no earlier approval". Once Dispatch
-// answers again, the next build of the issue's news reads the history again and carries what it
-// says: the true earlier version, or, for a document with no earlier approval, the first approval,
-// from version 0, in those words.
-//
-// The first build is the reviewer's phase start after the bounded attempts; the reviewer never
-// takes that task, so the issue's told row never rises, and the issue moves on to merging. The
-// second build is the merger's phase start once Dispatch answers again, after the reconcile of the
-// tree's news has run once more.
 func TestAnUnreadableReviewHistoryIsReadAgainOnceDispatchAnswers(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

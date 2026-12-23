@@ -10,9 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// A request made on a reading of the record is judged under the machine's lock at its first act,
-// and is the record's from then on (Standing). A request whose reading fails is that failure, and
-// changes nothing.
 func TestARequestsStandingIsJudgedUnderTheLockAtItsFirstAct(t *testing.T) {
 	t.Parallel()
 	t.Run("a standing that no longer holds", func(t *testing.T) {
@@ -56,11 +53,6 @@ func TestARequestsStandingIsJudgedUnderTheLockAtItsFirstAct(t *testing.T) {
 	})
 }
 
-// startInTheRuntime kills the idle claim's process, so its relaunch is a start in flight that
-// holds the machine's lock inside the runtime's Resume until its context ends, which a
-// suspension's cancel does (stopStart), or until finish lets the start run to its end.
-// cut receives the context's error when the start was cut short, and dying what the
-// relaunch's decision answered.
 func startInTheRuntime(t *testing.T, h *harness) (finish func(), cut, dying chan error) {
 	t.Helper()
 	started := make(chan struct{})

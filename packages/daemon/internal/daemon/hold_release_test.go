@@ -64,13 +64,6 @@ func (s *shelvedEvents) readOr(ctx context.Context, key string, id int64, unshel
 	return unshelved(ctx, key, id)
 }
 
-// pollHoldRelease is a boot-owned ticker, not a per-delivery hook, precisely because a
-// per-delivery hook depends on a message arriving to trigger its own re-check — and Ack() does not
-// wait for the server, so a check taken immediately after a delivery's own ack can still see the
-// previous position. This seeds a root behind a real, empty JetStream stream (nothing is ever
-// published, so the Dispatch consumer is idle from its very first read) and proves the ticker
-// alone, on its own schedule, releases and admits it within a bound — never waiting for a message
-// that will never come.
 func TestPollHoldReleaseClosesAHeldRootOnAQuietStreamWithinABound(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -123,13 +116,6 @@ func TestPollHoldReleaseClosesAHeldRootOnAQuietStreamWithinABound(t *testing.T) 
 	testwait.Receive(t, "the hold-release poll to return after its cancel", done)
 }
 
-// A Dispatch event whose handling fails every time pins the Dispatch consumer's ack floor below
-// the boot's target, and the hold on the listing behind it with it, until the intake gives the
-// event up at its bound and terminates it once the give-up commits: the floor's move past it is
-// what releases the hold, and pollHoldRelease reads only that position. The consumers here give a
-// message up after 3 deliveries and 300 ms, so the release comes within a second; every look at a
-// released hold finds the give-up committed, since the floor moves only once the message is
-// terminated after that commit.
 func TestPollHoldReleaseReleasesOnceTheEventThatPinnedTheFloorIsGivenUp(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -219,10 +205,6 @@ func TestPollHoldReleaseReleasesOnceTheEventThatPinnedTheFloorIsGivenUp(t *testi
 	}
 }
 
-// A failed DispatchPosition read must be retried by the poll on its own schedule, logged, never
-// silently ending the hold: a reader that fails a fixed number of times before succeeding proves
-// the poll neither gives up nor drops the hold on an error, and that it actually calls the reader
-// more times than the injected failure count once it does release.
 func TestPollHoldReleaseRetriesAFailedPositionRead(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -267,12 +249,6 @@ func TestPollHoldReleaseRetriesAFailedPositionRead(t *testing.T) {
 	}
 }
 
-// pollHoldReleaseWith adopted a position as last before ApplyFact ran on
-// it, so a failed apply of an unchanged reading was never retried — the next tick saw the same
-// position and skipped it, and a quiet stream's position never changes again to unstick it. A
-// handler that fails the position fact once, then succeeds, proves the poll retries the same
-// reading rather than adopting it as last before the transaction that carries it has actually
-// committed.
 func TestPollHoldReleaseRetriesAFailedApplyOfAnUnchangedPosition(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -311,11 +287,6 @@ func TestPollHoldReleaseRetriesAFailedApplyOfAnUnchangedPosition(t *testing.T) {
 	testwait.Receive(t, "the hold-release poll to return after its cancel", done)
 }
 
-// A hold's poll applies no position short of the hold's target, however often the consumer's ack
-// floor moves: admission's release would run a whole pass on each such reading and release
-// nothing, and while a backlog drains the floor moves at almost every tick. The reader below moves
-// the floor on every read, from 1 up to one short of the target, then reaches it: no position fact
-// may apply until the floor reaches the target, and the reached one releases the hold.
 func TestPollHoldReleaseAppliesNoPositionShortOfTheTarget(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -640,13 +611,6 @@ func (d *filteringDispatch) PutDesignGates(context.Context, string, []dispatch.D
 	return nil
 }
 
-// reconcile's boot listing read only todo through retro, so a root moved to
-// backlog while the daemon was down fell out of the window entirely — nothing held its key. The
-// replayed labeled issue.created that follows then takes Apply's unrecorded, unheld branch and is
-// promoted, and the backlog event that actually explains its current state only stops it
-// afterward: one architect start already queued. reconcile now reads every status, so a key
-// Dispatch shows out of the workflow's own window is held on its own listing summary exactly like
-// one still inside it.
 func TestReconcileHoldsAKeyTheBootListingShowsOutOfTheWorkflowStatusWindow(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -700,10 +664,6 @@ func TestReconcileHoldsAKeyTheBootListingShowsOutOfTheWorkflowStatusWindow(t *te
 	}
 }
 
-// The pilot's actual shape: a fresh database, a newly opened consumer, other projects' events
-// already sitting on the shared notification stream, one labeled todo root and a labeled root in
-// backlog. Exactly the labeled todo root is admitted, and quickly — this regression row is one
-// worth keeping.
 func TestReconcileOnThePilotsShapeAdmitsOnlyTheLabeledTodoRootQuickly(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -792,11 +752,6 @@ func (f *failingPositionReader) DispatchPosition(ctx context.Context) (intake.Di
 	return f.position, nil
 }
 
-// Non-blocking: a Dispatch event whose transaction always fails holds the ack floor below it until
-// the intake gives it up, no sooner than an hour after its first failure, so the hold does not
-// release before then, and this warning is the line that says why. Once a hold has persisted past
-// a bound, the poll warns on its own schedule — never releasing on the strength of the timer,
-// only naming what it is still waiting for: the target and the current ack floor.
 func TestPollHoldReleaseWarnsWhenAHoldPersistsPastItsBound(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -843,17 +798,6 @@ func TestPollHoldReleaseWarnsWhenAHoldPersistsPastItsBound(t *testing.T) {
 	}
 }
 
-// A collapsed held-key rule an earlier round shipped returned for every
-// event on a held unrecorded key, a newer labeled todo included — but ApplyFact's advisory lock is
-// transaction-scoped and frees at commit, before its commit hook runs (which clears pending), so an
-// event applying in that exact window still saw the key held and, under the collapsed rule,
-// dropped it: refreshed a summary about to be deleted and was acknowledged without recording
-// anything, unrecorded until its next event. admit.go's stale-only check now instead lets a
-// genuinely newer event still record in that window regardless of the doomed pending entry. Even
-// so, that record is skipped by the same transaction's own promote, which still sees the key held
-// (pending has not cleared yet); nothing else promotes it once the hook finally does clear it.
-// pollHoldReleaseWith's one more pass, once Held() turns false, closes that gap — no database
-// table of held keys, no later event of any kind needed.
 func TestANewerLabeledEventInTheWindowBetweenReleasesCommitAndItsCommitHookIsRecordedThenPromoted(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -924,11 +868,6 @@ func TestANewerLabeledEventInTheWindowBetweenReleasesCommitAndItsCommitHookIsRec
 	}
 }
 
-// promoteAfterHoldClears only logged a failed ApplyFact and wasHeld reset unconditionally, so a
-// transient failure (a lock contention, a connection hiccup) permanently lost the one promote it
-// exists to guarantee — the poll never tried again. promoteAfterHoldClears now returns its error,
-// and wasHeld only clears once the closing pass actually succeeds, so the poll retries it on its
-// own schedule exactly as a failed position apply already does.
 func TestPollHoldReleaseRetriesAFailedClosingPass(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -1021,15 +960,6 @@ const (
 	slotTakenMessage = "admission: slot taken"
 )
 
-// A root held for the Dispatch consumer was once skipped rather than allowed to stop admission's
-// pass, so the lower-ranked root behind it in the waiting line took the one free slot while the
-// held root's own record still missed whatever Dispatch had recorded while the daemon was down.
-// The rule is locked in admission's own unit test; this proves it on the daemon's runtime, where a
-// real Postgres, a real JetStream consumer and the boot-owned pollHoldRelease ticker decide the
-// order, and it reads the proof from the operator-visible log lines rather than from admission's
-// internals. The boot pass holds LEGION-HELD and takes no slot for anything at all, and only the
-// release that follows the quiet consumer's catch-up admits it, with the lower-ranked LEGION-NEXT
-// still waiting behind it.
 func TestAHeldRootKeepsItsPlaceOnTheRuntimeUntilItsOwnReleaseAdmitsIt(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)

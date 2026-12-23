@@ -12,13 +12,10 @@ import (
 
 const podToken = claim.Token("legion-legion-legion-208-implementer")
 
-// rootToken is the claim token the released pod's role holds, for the store tests whose pod is
-// rootIssue's: `legion-<project>-<issue, lowercased>-<role>`, as claim.NewToken builds it.
 func rootToken(role claim.Role) claim.Token {
 	return claim.Token("legion-legion-legion-208-" + string(role))
 }
 
-// inTx runs read in a transaction of the store's pool, as a fact's handler does.
 func inTx(t *testing.T, store *Store, read func(pgx.Tx) error) {
 	t.Helper()
 	if err := Transact(context.Background(), store.pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -28,7 +25,6 @@ func inTx(t *testing.T, store *Store, read func(pgx.Tx) error) {
 	}
 }
 
-// podRecords is project legion's pod tables as a caller outside the store reads and writes them.
 func podRecords(t *testing.T, store *Store) *PodRecords {
 	t.Helper()
 	records, err := store.PodRecordsOf("legion")
@@ -38,8 +34,6 @@ func podRecords(t *testing.T, store *Store) *PodRecords {
 	return records
 }
 
-// reopenStore is a daemon restart: a fresh pool and a fresh store over the same database, with
-// nothing of the first one carried in memory. Only what was written survives it.
 func reopenStore(t *testing.T, store *Store) *Store {
 	t.Helper()
 	reopened, err := Open(context.Background(), store.Pool().Config().ConnString())
@@ -50,8 +44,6 @@ func reopenStore(t *testing.T, store *Store) *Store {
 	return reopened
 }
 
-// A listener's report reads the claim it names by its role token and by the session it kept,
-// whatever the claim's state, since the report marks it in any of them.
 func TestAListenersReportReadsItsClaimByTokenAndBySessionInAnyState(t *testing.T) {
 	t.Parallel()
 	store := migratedStore(t)

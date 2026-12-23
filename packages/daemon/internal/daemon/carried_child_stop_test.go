@@ -226,11 +226,6 @@ func carriedChildStops(t *testing.T, rootKey, childKey string, handOver bool, ca
 	}
 }
 
-// A start whose issue's claims all name its own tree waits on none of them: the outbox runs one row
-// at a time, and a machine holds its lock through the runtime call its decision makes, so reading a
-// sibling claim that way would hold every row behind it for as long as a Sandbox relaunch waits on
-// the cluster. The check before a start reads each claim's view, which only Retree changes, and
-// goes on while the issue's architect launches.
 func TestAStartOfAnIssueInItsOwnTreeWaitsOnNoSiblingsLaunch(t *testing.T) {
 	t.Parallel()
 	sup, fakeRuntime := newOutboxSupervisor(t, "legion", t.TempDir())

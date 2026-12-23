@@ -17,12 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// A new version of an approved spec closes the tree's design gate, and what may merge is what the
-// person's review of that version decides: the merger's start waits while the gate is closed and
-// runs when it opens again (dispatch://INFRA-714/spec R5). The start is held, not dropped: the row
-// stays on its backoff with nobody spawned, and the same row starts the merger once the approval
-// lands. The merger took version 3 and what changed up to version 4 is recorded, so the news it is
-// owed holds nothing back once the gate opens (mergerWaitsForTheDesignGate).
 func TestTheMergersStartWaitsWhileItsTreesDesignGateIsClosed(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -66,14 +60,6 @@ func TestTheMergersStartWaitsWhileItsTreesDesignGateIsClosed(t *testing.T) {
 	}
 }
 
-// A step an ancestor's approval opened (dispatch://INFRA-3320, R1 and R2) releases the merger's
-// start as a person's approval of the root's own version does: the gate holds the start while the
-// step stands closed at the root's new version, and the same row starts the merger once the step
-// opens on the basis, which records the root's version registered as the step's approved version
-// and keeps the person's approval of the older version apart (record.OpenOnBasis). No person
-// approved version 4 of the root's document here. The merger took version 3 and what changed up to
-// version 4 is recorded, so the news it is owed holds nothing back once the step opens
-// (mergerWaitsForTheDesignGate).
 func TestTheMergersStartRunsOnceItsStepOpensOnABasis(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -124,11 +110,6 @@ func TestTheMergersStartRunsOnceItsStepOpensOnABasis(t *testing.T) {
 	}
 }
 
-// Under `root-issues` a root that registered its Verification document as criteria holds its
-// tree on that document too (record.TreeSteps), so a new version of it holds the merger's start
-// as a new spec version does, with the spec itself approved, and the approval of that version
-// runs the same row. The merger took the spec at 4 and the checks at 1, and what changed in the
-// checks from 1 to 2 is recorded.
 func TestTheMergersStartWaitsWhileItsTreesRegisteredVerificationDocumentIsClosed(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)

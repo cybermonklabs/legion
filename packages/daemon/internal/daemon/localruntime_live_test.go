@@ -1,54 +1,5 @@
 //go:build e2e
 
-// The runtime a live proof uses when it needs a real Oh My Pi pane and the host has no tmux. A
-// Legion pod on a worker image from before dispatch://INFRA-3257 carries no tmux and may not have
-// one added for a test (a tool the worker image lacks is an image change), and LINUX's worker-lean
-// image, which copies the worker image's /usr/local/bin and not its /usr/bin, carries none either.
-// So provider_error_retry_live_test.go — the one proof that must watch a real agent's turns fail —
-// starts each worker as a child process group of the test process instead of as a pane on the
-// daemon's private tmux server, wherever it runs.
-//
-// Everything below the pane is the real thing. An Oh My Pi worker runs the command a pane runs:
-// `legion worker-shim --connect unix://<the daemon's stream socket> --boot-token-file <file> --
-// <omp argv>`. It is built from this checkout's `legion` and the Oh My Pi the proof names. A
-// Claude Code worker runs the same shim prefix around the inner command of
-// `internal/runtime/tmux`'s own Claude Code launcher, under `sh -c` (agentCommand). A claim the
-// proof stands in for runs a placeholder process instead, and the proof plays its agent
-// (standsIn). The environment is `internal/runtime/tmux`'s own (tmux.PaneVariables over
-// tmux.PaneInputs). That package exports the function for exactly this: a process it does not
-// start that must be told what a pane is told. So the agent registers over the daemon's own HTTP
-// routes, and speaks the daemon's own worker stream through the real shim. It loads this
-// branch's plugins, as a pane does.
-//
-// What differs from `internal/runtime/tmux`, and why:
-//
-//   - There is no tmux, so there is no window, no pane id and no server-wide environment table.
-//     The locator still says `tmux`, because `runtime.Locator.Validate` admits two runtime words,
-//     and a local process is neither a pod nor nothing. Its window is the claim's issue, or
-//     `controller` for the daemon's own controller, which works on no issue (launch), and its pane
-//     `%<pid>`, so `Locator.Label` still reads as a place. The incarnation is
-//     the tmux runtime's own `<pid>:<start ticks>`, read from /proc, so a reissued pid is told from
-//     the process the locator recorded exactly as it is there.
-//   - The inner Oh My Pi command is an argv rather than a shell fragment. It names the claim's
-//     prompt file as a pane's does: the prompt composed (runtime.ComposePrompt) and written to
-//     runtime.WriteSystemPrompt under the claim's name, and that path as the one `--append-system-prompt` value.
-//   - No GitHub credential is minted and no `gh` bundle is written: the pane of this proof pushes
-//     nothing, so its spec carries no repository and PaneInputs names no owners directory, which
-//     is the same pane a runtime with no GitHubBundles source opens.
-//   - ProvisionsWorkspaces answers true, as the Sandbox runtime does, so the daemon clones no
-//     repository on its host; this runtime makes the claim's working directory itself.
-//   - PodDrift, ReplacePod and CleanupTree hold nothing per place or per tree, so each answers
-//     as a process-only runtime answers: no drift, nothing to replace, nothing to delete.
-//
-// Every child is started in a process group of its own (Setpgid), and every stop signals that
-// group. So the agent and the shim go together. A failed or finished run leaves no child behind:
-// the test's cleanup kills every group the runtime ever started, whatever the proof did.
-//
-// Two things here are a step's rather than a runtime's, and both are of that process group: a
-// step kills one out from under the daemon (killProcessGroup), and a step holds the runtime's
-// own reports of one claim back while it does (hold), so the death reaches the daemon through
-// nothing but the read it makes at the request. claim_compaction_live_test.go's step 8 is what
-// they are for.
 package daemon
 
 import (
@@ -240,8 +191,6 @@ func (r *localRuntime) startedPanes() []*localPane {
 	return slices.Clone(r.started)
 }
 
-// Launches is every spec this runtime was asked to start, in order, so a step can read which
-// session a relaunch opened and what it was started from.
 func (r *localRuntime) Launches() []runtime.SpawnSpec {
 	panes := r.startedPanes()
 	specs := make([]runtime.SpawnSpec, 0, len(panes))
@@ -251,7 +200,6 @@ func (r *localRuntime) Launches() []runtime.SpawnSpec {
 	return specs
 }
 
-// LaunchesOf is Launches narrowed to one claim.
 func (r *localRuntime) LaunchesOf(token claim.Token) []runtime.SpawnSpec {
 	var specs []runtime.SpawnSpec
 	for _, spec := range r.Launches() {
@@ -611,12 +559,6 @@ func (r *localRuntime) observation(loc runtime.Locator) runtime.Observation {
 	}
 }
 
-// Observe is the periodic sweep: every tracked process reported every interval, plus the Gone each
-// Wait goroutine reports the moment its child ends. The channel it returns closes when ctx ends,
-// as runtime.Runtime's Observe says: the daemon's stop waits for the goroutine that reads it
-// (supervision.stop), and a channel that never closed would run every stop out to its whole budget
-// (stopBudget). Reports go to the runtime's own buffer (obs), which outlives each call, so a daemon
-// the rig restarts reads what the stopped one left unread.
 func (r *localRuntime) Observe(ctx context.Context) (<-chan runtime.Observation, error) {
 	go func() {
 		ticker := time.NewTicker(localObserveInterval)
@@ -673,8 +615,6 @@ func (r *localRuntime) report(o runtime.Observation) {
 	}
 }
 
-// ReconcileOrphans ends every process this runtime started that no known claim names. Nothing it
-// did not start is its own, so nothing else is ever killed here.
 func (r *localRuntime) ReconcileOrphans(ctx context.Context, known []runtime.Known, _ time.Duration) error {
 	for _, k := range known {
 		if err := k.Validate(); err != nil {
@@ -698,34 +638,24 @@ func (r *localRuntime) ReconcileOrphans(ctx context.Context, known []runtime.Kno
 	return nil
 }
 
-// ProvisionsWorkspaces answers true, as the Sandbox runtime does, so the daemon clones no
-// repository on its host; launch makes each claim's working directory.
 func (r *localRuntime) ProvisionsWorkspaces() bool { return true }
 
-// ProvisionBound is zero: the child starts the agent at once, as a tmux pane does.
 func (r *localRuntime) ProvisionBound() time.Duration { return 0 }
 
-// LaunchBound is zero: a launch is a local fork and exec that states no bound of its own, as a
-// tmux pane start does.
 func (r *localRuntime) LaunchBound() time.Duration { return 0 }
 
-// PodDrift answers nothing: a child process group shares no place fixed at its creation.
 func (r *localRuntime) PodDrift(context.Context, runtime.Known) (runtime.DriftReasons, error) {
 	return nil, nil
 }
 
-// PodRepository answers "": a child process group was built from no repository, and the
-// workspace it works is the daemon's own host directory.
 func (r *localRuntime) PodRepository(context.Context, runtime.Known) (string, error) {
 	return "", nil
 }
 
-// ReplacePod has no place to replace.
 func (r *localRuntime) ReplacePod(context.Context, runtime.Known, func(context.Context) error) error {
 	return nil
 }
 
-// CleanupTree holds nothing per tree.
 func (r *localRuntime) CleanupTree(context.Context, string) error { return nil }
 
 func parseLocalIncarnation(s string) (pid int, ticks uint64, err error) {

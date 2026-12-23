@@ -96,9 +96,6 @@ func TestAWaitingCheckerUnownedReleaseKeepsUnpushedWork(t *testing.T) {
 	}
 }
 
-// TestAWaitingCheckerKeepsUnpushedWorkAndAnotherActiveRolesPod keeps a waiting checker's pod for
-// another role's turn and for unpushed work, in a done issue and a lingering tree. A verifying
-// issue keeps its pod whatever its roles do (the verifying hold).
 func TestAWaitingCheckerKeepsUnpushedWorkAndAnotherActiveRolesPod(t *testing.T) {
 	t.Parallel()
 	run, wait := subtestsAtOnce(t)

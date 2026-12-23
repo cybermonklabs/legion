@@ -94,12 +94,6 @@ func capabilityState(t *testing.T, d capabilities.Deployment, name capabilities.
 	return capabilities.State{}
 }
 
-// A session is live in the deployment when its claim is ready, working or idle with a process and
-// its report is that process's: the report fills Sessions, in claim token order, and the rows it
-// proved read present. A report from another incarnation — the claim relaunched since, and the new
-// process not yet reported — and a claim with no process contribute
-// nothing: the row stays unchecked, as a session that no longer runs proves nothing of the one that
-// does.
 func TestDeploymentRendersTheReportsOfLiveSessionsAlone(t *testing.T) {
 	t.Parallel()
 	ready := reportingClaim("legion-LEGION-209-implementer", claim.RoleImplementer, supervise.StateReady)
@@ -181,8 +175,6 @@ func TestDeploymentRendersTheReportsOfLiveSessionsAlone(t *testing.T) {
 	}
 }
 
-// A supervision with no supervisor yet — `legion config check`'s, and a bare test's —
-// reports the deployment from what it has.
 func TestDeploymentWithoutASupervisorRendersNoSession(t *testing.T) {
 	t.Parallel()
 	s := &supervision{cfg: config.Config{Runtime: config.Runtime{Name: "tmux"}}, log: quietLogger(), refreshGate: supervise.NewRefreshGate(0)}
@@ -201,11 +193,6 @@ func (s *fakeReportStore) PutCapabilityReport(_ context.Context, report capabili
 	return s.err
 }
 
-// A session's report is kept as its claim's latest, persisted, and logged at the ready: one line
-// naming the session, its process, how long the measuring took and every row as JSON, then one
-// warning per failing row naming the capability — so the log says what this session lacks before
-// the tick's report does. A store that refuses the write is logged at error and the report kept all
-// the same: the daemon runs the session and reports what it lacks.
 func TestCapabilityReportedKeepsPersistsAndLogsTheReport(t *testing.T) {
 	t.Parallel()
 	c := reportingClaim("legion-LEGION-209-implementer", claim.RoleImplementer, supervise.StateReady)
@@ -290,7 +277,6 @@ func TestCapabilityReportedKeepsPersistsAndLogsTheReport(t *testing.T) {
 	}
 }
 
-// The store is shared across projects: boot keeps the reports of this project's claims alone.
 func TestReportsOfClaimsKeepsThisProjectsAlone(t *testing.T) {
 	t.Parallel()
 	own := reportingClaim("legion-LEGION-209-implementer", claim.RoleImplementer, supervise.StateReady)
@@ -357,10 +343,6 @@ func wantStateRedacted(t *testing.T, d *daemon, issue string, branches []redacti
 	}
 }
 
-// GET /legion/v1/state answers every registered role of the project with its own secret, a worker
-// pod included, so a session's report reaches it redacted whatever the session sent: here a ready
-// carries each upstream text a check quotes as it came, credential and all, as a plugin from
-// before its own redaction, or a pod the daemon cannot trust, would send it.
 func TestStateShowsWhatASessionReportedRedacted(t *testing.T) {
 	t.Parallel()
 	branches := redactionBranches(t)
@@ -382,9 +364,6 @@ func TestStateShowsWhatASessionReportedRedacted(t *testing.T) {
 	wantStateRedacted(t, d, spawn.Issue, branches)
 }
 
-// A daemon cleans the reports it boots on as it cleans a ready's, so a report the store kept raw —
-// by a daemon from before redaction (legion-v11.5.0 and v11.5.1), or before a shape it now redacts
-// — is shown redacted once a daemon re-adopts the session that reported it.
 func TestStateShowsAStoredReportRedactedAfterARestart(t *testing.T) {
 	t.Parallel()
 	branches := redactionBranches(t)
@@ -424,8 +403,6 @@ func TestStateShowsAStoredReportRedactedAfterARestart(t *testing.T) {
 	wantStateRedacted(t, restarted, spawn.Issue, branches)
 }
 
-// The task agents the registration answers are sorted, and none when the prompts dispatch none
-// (the API's register writes an empty list for a nil slice).
 func TestPromptAgentsAreSorted(t *testing.T) {
 	t.Parallel()
 	names := promptrefs.New()

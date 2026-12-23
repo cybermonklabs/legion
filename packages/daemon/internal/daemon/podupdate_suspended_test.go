@@ -132,15 +132,6 @@ func replacedOverPassedOverClaims(t *testing.T, drift string, script func(*podUp
 	return rig, line
 }
 
-// R3's first round: two queued claims,
-// beside two ready workers, over a workspace whose read finds no work. The pod is
-// replaced once both workers answered and no turn ran, long before the bound, and neither
-// queued claim is asked, woken or resumed (replacedOverPassedOverClaims). The replacement's
-// line names both queued roles as the claims it did not wait for, and a read that found no
-// work. Nobody is told: nothing the read found went with the pod.
-//
-// The negative control is main at fd1f52f1, BET-1182's pod on 2026-11-16: the round waited for
-// every claim with a session, asked only a ready one, and held the pod to its bound.
 func TestAnUpdateRoundDoesNotWaitForAClaimTheDaemonSuspended(t *testing.T) {
 	t.Parallel()
 	rig, line := replacedOverPassedOverClaims(t, podUpdateDrift, func(rig *podUpdateRig) {
@@ -155,21 +146,6 @@ func TestAnUpdateRoundDoesNotWaitForAClaimTheDaemonSuspended(t *testing.T) {
 	}
 }
 
-// R3's second and third rounds, over a drift that breaks the pod (roundBreakingDrift, R7 of
-// #5285): the same claims over a read that finds an unpushed commit, and over a
-// read that fails. Such a round replaces its pod whatever the read found, at the same point as
-// over a read that finds no work (replacedOverPassedOverClaims). Its line names both queued
-// roles and the commit or the error, and one workspace-taken notice to the issue's architect names
-// both roles, each with its state, and the commit or the error. The sweeps after the round's end
-// tell nobody again.
-//
-// Where the work is, as the line and the notice say it, is roundKeptVolume's answer (#4550). On
-// a kept volume made before the round opened, which the issue's next pod mounts, the notice says
-// the work is still on that volume rather than lost, and the line says the volume is kept: nothing
-// went with the pod. Over any other disk — an ephemeral one, or a kept volume made after the round
-// opened — the line names no kept volume, and the notice says the pod and its disk are gone and
-// the work is lost, whatever the read found. A notice that calls lost work safe tells a role not
-// to do that work again.
 func TestAnUpdateRoundNamesTheWorkItsSuspendedClaimsLeft(t *testing.T) {
 	t.Parallel()
 	commitRead := func(rig *podUpdateRig) {
@@ -260,22 +236,6 @@ func TestAnUpdateRoundNamesTheWorkItsSuspendedClaimsLeft(t *testing.T) {
 	}
 }
 
-// The round passed over the implementer, and the implementer answers
-// the round while the sweep decides the replacement: its machine decides the answer and waits on
-// the store's write of it, which the test holds with a lock on the claim's row. A machine
-// publishes a decision's claim only once that decision's write has answered (supervise's
-// publishAnswered), so the view the sweep reads holds no answer yet, and the claim reads as one the
-// round passed over that had not answered. The round waits for no answer of a claim it passed over,
-// but before the round's bound the replacement names no claim whose machine is deciding something,
-// since that decision may be its answer (replaceForRound): that sweep replaces nothing and reads
-// nothing, as a masked claim costs a sweep (masked). Once the write lands, the next sweep makes the
-// replacement. The read of the workspace is made before every replacement (readPodWorkspace, R7 of
-// #5285), through the tester, and it finds work; the round is over a drift that breaks the pod, so
-// the replacement takes the pod all the same. The keep, the line and the architect's notice read
-// the claim as it holds its answer (noticeGroup): the implementer answered the round, so it pushed
-// its work, and no claim is left that the round did not wait for and that had not answered. So the
-// line names no claim under notWaitedFor, the architect's workspace-taken notice names no role, and
-// the issue is written nothing.
 func TestPodUpdateNamesNoPassedOverClaimThatAnsweredWhileItsMachineDecides(t *testing.T) {
 	t.Parallel()
 	rig := newPodUpdateRig(t, queuedRole(claim.RoleImplementer), readyWorker(claim.RoleTester))
@@ -336,9 +296,6 @@ func TestPodUpdateNamesNoPassedOverClaimThatAnsweredWhileItsMachineDecides(t *te
 	wantToldTaken(t, rig)
 }
 
-// The read of the workspace is made before every replacement the round asks for (R7 of
-// #5285), afresh each time, through the role whose process the pod is replaced
-// through: a turn after a read voids it, so no read is kept for a later sweep.
 func TestAnUpdateRoundReadsTheWorkspaceBeforeEachReplacement(t *testing.T) {
 	t.Parallel()
 	t.Run("no claim passed over", func(t *testing.T) {

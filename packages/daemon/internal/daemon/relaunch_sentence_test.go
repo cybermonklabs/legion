@@ -162,11 +162,6 @@ func wantCatchUpOpensWith(t *testing.T, pool *store.Pool, sentence string) {
 	}
 }
 
-// A root architect relaunched holding a task is sent that task behind the sentence of what the
-// relaunch ended — the turn of the task interrupted, the death in the runtime's own words, the
-// goal-red-team subagent its report named — and no delivery of the daemon's own. The catch-up its
-// ready queued opens with the same record's sentence. The turn that takes the task tells the
-// record; the catch-up's copy tells nothing.
 func TestARelaunchSentenceReachesARootArchitectRelaunchedHoldingATask(t *testing.T) {
 	t.Parallel()
 	rig := newRootArchitectRig(t)
@@ -214,9 +209,6 @@ func TestARelaunchSentenceReachesARootArchitectRelaunchedHoldingATask(t *testing
 	}
 }
 
-// A root architect relaunched holding nothing — its goal-red-team subagent reported running, its
-// process gone — is given a delivery of the daemon's own that carries the sentence alone, with no
-// phase, no run and no entry, and is sent it at once. Its catch-up opens with the same sentence.
 func TestARelaunchSentenceReachesARootArchitectRelaunchedHoldingNothing(t *testing.T) {
 	t.Parallel()
 	rig := newRootArchitectRig(t)
@@ -246,13 +238,6 @@ func TestARelaunchSentenceReachesARootArchitectRelaunchedHoldingNothing(t *testi
 	wantCatchUpOpensWith(t, rig.pool, sentence)
 }
 
-// A root architect whose relaunch also lost its session — the resume found the session in no
-// store, so a fresh agent runs in its place (supervise's startFresh) — is not told the old
-// session's record of what the relaunch ended: the forget of that session ends the record, told by
-// no delivery (supervise's forgetStored), since the abandoned session's sentence says that
-// everything of the old session is gone and the fresh session has no transcript of the work the
-// record describes. So the catch-up its ready queues states the tree with no relaunch sentence in
-// front of it, and the claim is given no delivery of the daemon's own.
 func TestARelaunchSentenceGivesWayToTheAbandonedSessionInTheCatchUp(t *testing.T) {
 	t.Parallel()
 	rig := newRootArchitectRig(t)
@@ -311,10 +296,6 @@ func workTurn(sh *shim, prompt shimwire.Prompt) {
 	sh.send(shimwire.PromptResult{ID: prompt.ID, AgentInvoked: true})
 }
 
-// The daemon-launched controller is given no delivery of the daemon's own at a relaunch: its
-// keeper sends the start message at every ready and only logs a refusal of it, so a delivery
-// queued first would make the start procedure wait behind a sentence. The start message is the
-// delivery that carries the sentence, in front of it, and the turn that takes it tells the record.
 func TestARelaunchSentenceGoesInFrontOfTheDaemonLaunchedControllersStartMessage(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
@@ -370,11 +351,6 @@ func TestARelaunchSentenceGoesInFrontOfTheDaemonLaunchedControllersStartMessage(
 	}
 }
 
-// A phase worker relaunched holding nothing is sent the daemon's own delivery of the sentence, and
-// still gets its phase's resume task: the ready read the claim holding nothing before that
-// delivery was queued (finishReady), so the workflow queued the task's row, which waits while the
-// delivery's acknowledged prompt is the session's next and goes once its turn is over. That turn
-// tells the record, so the resume task goes as it was queued.
 func TestARelaunchSentenceDeliveryLeavesAPhaseWorkerItsResumeTask(t *testing.T) {
 	t.Parallel()
 	rig := newReadyWorkerRig(t)
@@ -421,10 +397,6 @@ func TestARelaunchSentenceDeliveryLeavesAPhaseWorkerItsResumeTask(t *testing.T) 
 	}
 }
 
-// A newer task takes the place of the daemon's own delivery of the sentence when no prompt of it
-// waits on a result — here its send was answered busy, the relaunched agent in a turn of its own —
-// and carries the sentence in front of itself: the phase worker's resume task is not held behind
-// a sentence nobody is reading.
 func TestARelaunchSentenceDeliveryGivesWayToAPhaseWorkersResumeTask(t *testing.T) {
 	t.Parallel()
 	rig := newReadyWorkerRig(t)
@@ -473,16 +445,6 @@ func (r *readyWorkerRig) dueNow() {
 	}
 }
 
-// The operator's stop of a phase worker in the turn of its phase's task, its session reporting a
-// subagent, and the operator's plain retry after it (dispatch://INFRA-3276 R3, an operator's
-// retry), each through the operator's own routes, as `legion claims stop` and `legion claims
-// retry` send them. The stop records on the claim's row what it ended, under its own cause: the
-// turn, that turn's task, and the subagent. The retry starts the worker's phase again (api's
-// retryStart), whose rows relaunch the stopped claim on the session it recorded and hand it the
-// phase's task, and the resumed process's first prompt is that task behind the sentence naming
-// the stop and the subagent. The stop retired the task its turn confirmed, so the phase's task
-// was in no turn of the stopped process, and the sentence says that the turn the agent was in
-// was interrupted, never its previous turn on this task (supervise's EndedWork.inFrontOf).
 func TestARelaunchSentenceTellsTheOperatorsRetryOfAStoppedWorkerWhatTheStopEnded(t *testing.T) {
 	t.Parallel()
 	rig := newReadyWorkerRig(t)

@@ -71,16 +71,6 @@ func workingImplementer(t *testing.T, h *harness) claim.Token {
 	return token
 }
 
-// Each of the four goes through the door fresh_session and compact share: a grant that is not
-// the controller's is refused, the role `controller` names no claim, and a claim the daemon does
-// not supervise is answered 404 (a role of an issue's plan with no supervised claim, `checker`,
-// among them).
-//
-// The 404 is also the whole of the refusal of another project's claim. The door builds the token
-// from the daemon's own project (claim.NewToken(s.project, …)), so a request can name an issue
-// and a role and never a project: another project's claim reaches this daemon only as an issue it
-// supervises no claim for, which is what LEGION-777's tester is here. That is the only form such
-// a claim can take, so NO_CLAIM is the only answer it can get.
 func TestTheControllersAgentActionsNeedAControllerGrantAClaimRoleAndAClaimOfItsProject(t *testing.T) {
 	t.Parallel()
 	for _, op := range agentActionRoutes {
@@ -120,9 +110,6 @@ func TestTheControllersAgentActionsNeedAControllerGrantAClaimRoleAndAClaimOfItsP
 	}
 }
 
-// The controller's stop runs the operator's: the agent is stopped, and its claim released. The
-// controller's plain retry then starts a stopped phase worker through its issue's
-// phase, as the operator's retry does, and asks for no fresh session.
 func TestTheControllerStopsAnAgentAndRetriesIt(t *testing.T) {
 	t.Parallel()
 	facts := &phaseRestarter{}
@@ -229,16 +216,6 @@ func askAsArchitect(t *testing.T, h *harness, architect liveClaim, route, issue 
 	return h.request(http.MethodPost, route, ClaimRequest{GrantID: architect.grant(t), Issue: issue, Role: string(role)}, nil)
 }
 
-// An architect's grant opens none of the four agent actions — stop, retry, compact and
-// fresh_session — not even on an agent of an issue it owns: each refuses it 403
-// CONTROLLER_REQUIRED, in the words its door gives every grant that is not the controller's,
-// before the claim is looked up, and nothing of the claim changes and nothing reaches the
-// runtime. Each row starts from an agent its action would change if the architect were served:
-// the stop, the compaction and the fresh session from a ready worker, and the retry from one the
-// operator stopped.
-//
-// The negative control is agentDoor taking an architect's grant for an agent of an issue it owns,
-// as it did at 5205ab53: each row is then served, and the claim changes.
 func TestAnArchitectsGrantIsRefusedAtEveryAgentDoor(t *testing.T) {
 	t.Parallel()
 	stopped := func(t *testing.T, h *harness) claim.Token {

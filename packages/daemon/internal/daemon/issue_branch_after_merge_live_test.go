@@ -1,34 +1,5 @@
 //go:build e2e
 
-// The live proof of an issue's branch row once the issue's pull request has merged. A run that is
-// no next change makes no branch where the record holds the issue's own merge, so the implementer's
-// completion at the merged head, which the plugin builds while the branch is on origin at no
-// commit, is taken. A pull request merged into another issue's branch is no merge of the issue: its
-// branch stays, and the completion the plugin builds there is refused. A next change's branch row
-// makes the missing branch at the head of the base its merge went into.
-// scripts/e2e/issue-branch-after-merge.sh builds this driver with `-tags e2e` and owns the
-// nats-server and the PostgreSQL it runs against.
-//
-// Nothing of the branch's path or of the completion's is stood in for. Dispatch is the real server
-// this checkout builds (startHandoffDispatch), on a database of its own on LEGION_TEST_PG_DSN's
-// server. The daemon is the whole daemon (run, through startDaemonLogging) with dispatch_url at that
-// server, booted on the owner's rig (seededOwnerStepsRig) over four issues of one project. GitHub's
-// acme/widgets is a real bare git repository (githubtest.GitRepo): the daemon's branch rows read and
-// write its refs through GitHub's REST routes, which the GitHub stand-in answers through that
-// repository's own Handler (stepRecordsGitHub.serveRepository). Each implementer's workspace is a
-// colocated clone of that repository, made with the real jj and git. Each completion is one run of
-// scripts/e2e/issue-branch-after-merge.ts under bun as the implementer's session: the plugin's own
-// daemon client and phase op (executePhaseOp), with the implementer's report, whose completion is
-// the real paneHandoffReport and findHandoffReport over that workspace, as
-// packages/pi-legion/extensions/legion.ts composes them.
-//
-// What is stood in for lies outside that path: the rest of GitHub's REST API (stepRecordsGitHub,
-// which serves each pull request merged at its real head and merge commit), the Apps' tokens,
-// Envoy's listener, and the panes, which the package's fake runtime launches and the driver plays
-// (stepClaimant). The history before the run is built before the daemon boots: each merge, the
-// deletion of a merged branch and GitHub's refs/pull/<n>/head with git in the bare repository, as
-// GitHub's squash and merge commit leave them, and the record the daemon keeps of each merge, and
-// of a next change's start, through the store, as every daemon test seeds its fixture.
 package daemon
 
 import (
@@ -81,14 +52,6 @@ type afterMergeOutcome struct {
 	ReportError string                `json:"reportError"`
 }
 
-// TestIssueBranchAfterMergeLive drives the proof's three arms against one booted daemon and one
-// Dispatch, over four issues of one project: the first's pull request merged into main and its
-// branch was deleted; the second's merged into the fourth's branch and its own branch stays; the
-// third stands at the start of a next change after its pull request merged into main and its
-// branch was deleted. Each arm gives its issue a plan and opens its gate, which starts the issue's
-// task again: the first step's start queues the issue's branch row, and the implementer's start
-// waits for it.
-//
 //nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, in newIssueBranchAfterMergeLive).
 func TestIssueBranchAfterMergeLive(t *testing.T) {
 	l := newIssueBranchAfterMergeLive(t)

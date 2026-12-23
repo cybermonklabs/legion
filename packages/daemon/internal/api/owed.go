@@ -14,29 +14,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// OwedRequest is the body of POST /legion/v1/claims/owed: the claim the asking session holds,
-// that session, and the secret the claim's registration issued it — the three fields
-// claims/activity carries, and no generation, since the question changes nothing.
 type OwedRequest struct {
 	ClaimToken claim.Token `json:"claimToken"`
 	SessionID  string      `json:"sessionId"`
 	Secret     string      `json:"secret"`
 }
 
-// OwedResponse is the body POST /legion/v1/claims/owed answers: whether the claim owes work now,
-// and what that work is called, as a person reads it in a reminder — "the testing phase of
-// LEGION-208", "the production check of LEGION-208", "the retro beside the merge of LEGION-208",
-// "the retro after the close of LEGION-208". Work is empty exactly when Owes is false, so a
-// reminder renders the phrase it is given and never one of its own.
-//
-// Architect is the architect claim that owns the claim now (owningArchitect): the issue's own
-// architect while its claim holds its role, else the nearest one above it whose claim does, else
-// the tree root's. It is named for a phase worker whose issue the workflow records, whether or not
-// the claim owes, and left out for an architect, the controller, a failed claim
-// and an issue the workflow does not record. The reminder's architect notice goes to it
-// (`tellArchitect` in packages/pi-shared/src/phase-reminder.ts), and so does the stall watch's
-// notice of a stuck call (packages/pi-legion/src/stall-evidence.ts), so both reach the architect
-// the daemon's own notices of the issue reach, without a read of the daemon's whole state.
 type OwedResponse struct {
 	Owes      bool        `json:"owes"`
 	Work      string      `json:"work"`

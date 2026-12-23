@@ -127,11 +127,6 @@ func requireSays(t *testing.T, body string, words ...string) {
 	}
 }
 
-// A hook prompt the listener refuses because no live session holds its role (a listener that keeps
-// nothing for a publish naming no source session, as the daemon's prompts name none) waits for a
-// session to hold the role while the hour after its row was made runs: retried on the row's
-// backoff, nothing posted on the issue. The listener keeps nothing for such a publish, so the row
-// is the prompt's keeper.
 func TestAHookPromptNoSessionHoldsWaitsForTheRoleInsideTheHour(t *testing.T) {
 	t.Parallel()
 	runner, _, pool, publisher, _ := unheldHookRunner(t)
@@ -159,12 +154,6 @@ func TestAHookPromptNoSessionHoldsWaitsForTheRoleInsideTheHour(t *testing.T) {
 	}
 }
 
-// Once the hour after its row was made has passed, the prompt's row finishes before anything
-// publishes it, and a Dispatch message on the issue names it, in the form of the hook's own firing
-// message: the hook, the role and the issue, why the prompt ended, the move back it was written
-// for and its words, and that no session got them and nothing sends them again. The message is
-// held for an hour from the prompt's end, so later prompts of the role join it. The control is the
-// same row at the base, which finishes at its first refusal with no message.
 func TestAHookPromptNoSessionHeldForAnHourEndsWithAMessageOnTheIssue(t *testing.T) {
 	t.Parallel()
 	runner, _, pool, publisher, _ := unheldHookRunner(t)
@@ -190,9 +179,6 @@ func TestAHookPromptNoSessionHeldForAnHourEndsWithAMessageOnTheIssue(t *testing.
 	requireDueAt(t, held[0], ended.Add(time.Hour), "the message")
 }
 
-// A role whose claim failed has no session coming back for it, so its prompt ends
-// at its first refusal, inside the hour, with the message on the issue naming that end. The control
-// is the base, which finishes the row with no message.
 func TestAHookPromptToARoleThatIsNotComingEndsAtOnceWithAMessageOnTheIssue(t *testing.T) {
 	t.Parallel()
 	token := mustClaimToken(t, "LEGION-208", claim.RoleImplementer)
@@ -249,13 +235,6 @@ func TestAHookPromptToARoleThatIsNotComingEndsAtOnceWithAMessageOnTheIssue(t *te
 	}
 }
 
-// One message on an issue names every prompt to one role that ends undelivered in the hour from
-// the first of them to end, however far apart they end and across a restart of the daemon: the
-// first end writes the message, held for that hour, and each later end adds to it. A prompt to
-// another role gets a message of its own, and a prompt to the same role that ends after the hour
-// opens a new one. The control is the base, which finishes the first row at its refusal and posts
-// nothing; and the head before the window, which posts a message for each end at once, so two
-// prompts ending 20 minutes apart post two.
 func TestTheHookPromptsOfOneRoleThatEndWithinAnHourShareOneMessage(t *testing.T) {
 	t.Parallel()
 	publisher := &holderPublisher{}
@@ -338,14 +317,6 @@ func undeliveredNotices(t *testing.T, pool *store.Pool, publisher *holderPublish
 	return reasons
 }
 
-// A hook prompt that ends undelivered tells the issue's architect, once for each message on the
-// issue that names such prompts: the prompt that opens a role's message writes the notice in the
-// same transaction. A second prompt of that role that ends inside the message's hour joins the
-// message and writes no notice, a prompt to another role opens a message and a notice of its own,
-// and a prompt of the first role that ends after the hour opens a new message and a new notice. So
-// a role that is not coming makes one notice an hour, as it makes one message. The control is the
-// head before the notice, which wrote none: the first check fails there with two notices wanted
-// and none found.
 func TestAnUndeliveredHookPromptTellsTheIssuesArchitectOnceForEachMessage(t *testing.T) {
 	t.Parallel()
 	publisher := &holderPublisher{}
@@ -450,15 +421,6 @@ func endedWithTheMessage(t *testing.T, pool *store.Pool, publisher *holderPublis
 	return ""
 }
 
-// A daemon that restarts while a refused work-back waits inside its hour keeps it: the row is the
-// work-back's keeper, in the daemon's own database, so the restarted daemon, with a new outbox and
-// a new supervisor and only the database carried over, delivers it once to a session that holds
-// the role after the restart, ends it at the hour with the message on the issue when none does,
-// and ends it at its first attempt when it stays down past the hour. The control runs each row
-// again with the restarted daemon given a new database that holds the issue's record and no
-// outbox row, which is what a daemon that kept the wait in its process memory alone would leave
-// after the restart, and each must fail. At the base the row ends at the first refusal with a log
-// line and no message, so each row fails there as well.
 func TestARestartedDaemonKeepsARefusedWorkBackInsideItsHour(t *testing.T) {
 	t.Parallel()
 	for _, row := range restartRows {

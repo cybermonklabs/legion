@@ -13,35 +13,21 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// A phase worker's start that another role's start takes out (Store.EnqueueStart) may be the one
-// start of a claim the project release stopped: the daemon's boot writes none for a claim a queued
-// start already covers (workflow's startReleaseStopped), and the outbox's phase fence would start
-// that claim with no task rather than finish the row (the daemon's releaseStoppedStart). So the
-// statement that takes the row out leaves that role the start the fence makes, due at once, at
-// the generation a start of the role serves now. A row of an earlier generation is such a start
-// too: a next change raises the issue's generation and deletes no queued row, and the outbox's
-// generation fence starts that claim (the daemon's releaseStoppedInRun). The statement leaves none
-// where no such start is owed: for a row of the caller's own role, whose later start starts the
-// claim itself, and for a row whose role's claim the daemon ended, which the phase fence
-// finishes.
 func TestEnqueueStartLeavesTheReleaseStoppedRoleOfTheRowItTakesOutAStart(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
 	at := time.Now().UTC().Truncate(time.Microsecond)
 	for _, tc := range []struct {
-		name string
-		key  string
-		// role, stands and generation are the role, phase and generation of the start the issue
-		// owes before the call, a start the release held, and by is who suspended that role's
-		// claim.
+		name       string
+		key        string
 		role       claim.Role
 		stands     phase.Phase
 		generation uint64
 		released   bool
-		// started is whether the call leaves that role a start of its own.
-		started bool
-		why     string
+		started    bool
+		why        string
 	}{
 		{name: "a tester's start an implementer's takes out", key: "LEGION-301", role: claim.RoleTester, stands: phase.Testing,
 			generation: 3, released: true, started: true,
@@ -57,8 +43,6 @@ func TestEnqueueStartLeavesTheReleaseStoppedRoleOfTheRowItTakesOutAStart(t *test
 			why: "a next change left the tester's start of generation 2 its claim's one start, which the outbox's generation fence would have run as a start with no task at generation 3"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			// The issue stands in implementing at generation 3 (issueFixture), where a head that
-			// started conflicting moved it, and this is the implementer's start of that move.
 			later := SuperviseRequest{Op: "start", Tree: tc.key, Role: claim.RoleImplementer, Generation: 3, Phase: phase.Implementing,
 				Task: "Merge main into the branch and resolve the conflict.", Entry: 2, NeedsSlot: true}
 			inTx(t, st, func(tx pgx.Tx) {
@@ -105,8 +89,6 @@ type startRow struct {
 	request SuperviseRequest
 }
 
-// startRows is every supervise row of issue, oldest first by id, each payload decoded as the
-// outbox decodes it (DecodeOutboxPayload), so a row this reads is one a lane can run.
 func startRows(t *testing.T, tx pgx.Tx, issue string) []startRow {
 	t.Helper()
 	rows, err := tx.Query(context.Background(), "select "+outboxColumns+" from outbox where issue = $1 and kind = $2 order by id",
@@ -158,11 +140,8 @@ func putEndedClaimToken(t *testing.T, tx pgx.Tx, key string, token claim.Token, 
 	}
 }
 
-// EnqueueStart's release-stopped replacement compares both role and named claim, checks the stored
-// token the replaced row stands for — its named claim when set, else its role's own token, so a
-// keyed claim stopped on that role is not a row naming no claim's — and preserves `claim` only when
-// the replaced row named one.
 func TestEnqueueStartLeavesTheReleaseStoppedKeyedClaimOfTheRowItTakesOutAStart(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -289,35 +268,21 @@ func TestEnqueueStartLeavesTheReleaseStoppedKeyedClaimOfTheRowItTakesOutAStart(t
 	}
 }
 
-// On a tree root after its next change a start of the root's architect serves the tree's run and
-// every other start of the root serves the root's own generation (Issue.GenerationOf). So the
-// start EnqueueStart leaves a stopped claim in place of the row it takes out serves the generation
-// a start of that claim's own role serves now, not the caller's and not the taken row's. The root
-// here stands at generation 3 on its tree's run 2. The architect's start at the run and a
-// tester's start at the root's own generation are each one a lane would run. The architect's start
-// at an earlier run, and the tester's start at the run, behind the root's own generation, are
-// starts a next change left behind, which the outbox's generation fence starts their claims in
-// place of (the daemon's releaseStoppedInRun). Each, taken out by a start of the other role,
-// leaves its stopped claim a start: the architect's at the tree's run 2, and the tester's at the
-// root's generation 3.
 func TestEnqueueStartLeavesTheStoppedClaimAStartAtItsRolesGenerationNowOnATreeRoot(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
 	at := time.Now().UTC().Truncate(time.Microsecond)
 	for _, tc := range []struct {
-		name string
-		key  string
-		// owed, stands and generation are the role, phase and generation of the start the root
-		// owes before the call, whose role's claim the project release stopped; later and laterAt
-		// are the role and generation of the caller's start.
+		name       string
+		key        string
 		owed       claim.Role
 		stands     phase.Phase
 		generation uint64
 		later      claim.Role
 		laterAt    uint64
-		// want is the generation of the start the call leaves the owed role.
-		want uint64
+		want       uint64
 	}{
 		{name: "the architect's start at the tree's run that an implementer's takes out", key: "LEGION-341",
 			owed: claim.RoleArchitect, stands: phase.Accepting, generation: 2, later: claim.RoleImplementer, laterAt: 3, want: 2},

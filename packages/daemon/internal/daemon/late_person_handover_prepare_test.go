@@ -19,15 +19,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// A person parks an unrecorded labelled root at 5, approves its spec at 9, moves it to todo at 10
-// and parks it again at 11. The approval's preparation and the todo's both read Dispatch, so a
-// failed read sends each back for a later delivery, or gives each up, while the park at 11, which
-// reads nothing, applies first. Each event here goes through the daemon's own preparation
-// (prepareRepository, prepareArtifact), with Dispatch showing the root as the person left it, in
-// icebox at sequence 11, and is then applied through the copy of Dispatch's issues, the workflow
-// and admission, as the intake applies it. Whether the late todo applies before the approval or
-// after it, as the operator's replay of both in stream order does, the approval must queue no
-// handover: the person parked the root after approving it.
 func TestAnApprovalAppliedAfterThePersonParkedTheRootAgainQueuesNoHandover(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-755"

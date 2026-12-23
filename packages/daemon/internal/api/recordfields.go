@@ -1,31 +1,15 @@
 package api
 
-// RecordColumn is one of the three places a field of a durable record stands in.
 type RecordColumn string
 
 const (
-	// ColumnAgents is served to the agent surfaces, and its keys are those surfaces' own. The
-	// operator route carries most of these fields as well, under the same key or under one of
-	// its own, and carries none of `servingGeneration`, `pendingCause`, `providerErrorRun` and
-	// `updateReasons` (api.OperatorClaim, which internal/api's own half of
-	// TestEveryRecordFieldIsServedOrExcluded holds to this column).
-	ColumnAgents RecordColumn = "agents"
-	// ColumnOperator is the operator route's alone. Two reasons put a field here and no third
-	// has yet: a session-facing schema must not name it, or the store never writes it, so the
-	// state route — which reads its claims from the store — would serve a constant while the
-	// operator route reads the live machine (supervise.Machine.Claim).
+	ColumnAgents   RecordColumn = "agents"
 	ColumnOperator RecordColumn = "operator"
-	// ColumnWithheld reaches no surface: a secret, another system's record, or bookkeeping.
 	ColumnWithheld RecordColumn = "withheld"
 )
 
-// BookkeepingReason is the one phrase every field withheld as bookkeeping carries, so a field
-// withheld for a reason of its own is told from the default at a glance.
 const BookkeepingReason = "bookkeeping a reader decides nothing on"
 
-// RecordFieldDecision is one field of a durable record, the column it stands in, the wire paths
-// it is served under and why it stands there. Keys are dotted where the field is served inside
-// another key (`failure.cause`), and empty for a field no surface carries.
 type RecordFieldDecision struct {
 	Field  string
 	Column RecordColumn
@@ -33,7 +17,6 @@ type RecordFieldDecision struct {
 	Reason string
 }
 
-// ClaimRecordFields is every field of `supervise.Claim`, in the order the record declares them.
 var ClaimRecordFields = []RecordFieldDecision{
 	{Field: "Token", Column: ColumnOperator, Keys: []string{"token"},
 		Reason: "the operator's routes address a claim by it; both agent surfaces carry a claim under the issue and the role that hold it"},
@@ -207,9 +190,6 @@ var ClaimRecordFields = []RecordFieldDecision{
 		Reason: "an argument of one spec build, set on the copy handed the builder and never on the claim, so no surface could carry it"},
 }
 
-// IssueRecordFields is every field of `record.Issue`, in the order the record declares them. No
-// field of it is a secret and none is the operator route's alone, so every entry is served to
-// the agent surfaces or withheld, as bookkeeping or for the reason its own entry gives.
 var IssueRecordFields = []RecordFieldDecision{
 	{Field: "Key", Column: ColumnAgents, Keys: []string{"key"}, Reason: "the issue the whole view is about"},
 	{Field: "Tree", Column: ColumnAgents, Keys: []string{"tree"},
@@ -314,14 +294,6 @@ var IssueRecordFields = []RecordFieldDecision{
 		Reason: "read beside the record from the issue's standing merge_read row, it keeps a closed root out of the waiting line while its request for new work waits for its merge read: a reader sees that request as the issue at done with the status todo, and the controller is told merge-unread where the read finds nothing"},
 }
 
-// AssignmentRecordFields is every field of `record.Assignment`, in the order the record declares
-// them. The keys are `api.AssignmentView`'s, one of which rides each issue's `assignments` for
-// every experiment answer that applies to it; the issue's `memoryGroup`, `memoryDrawMode` and
-// `memoryDrawnAt` are the `memory` row's own arm, mode and instant spelled out for the readers
-// that knew them before any experiment was declared (internal/projection's memoryOf), so they
-// are those three fields read a second way rather than a second decision. No field of it is a
-// secret and none is the operator route's alone, so every entry is served to the agent surfaces
-// or withheld.
 var AssignmentRecordFields = []RecordFieldDecision{
 	{Field: "Experiment", Column: ColumnAgents, Keys: []string{"experiment"},
 		Reason: "the name the project declares the experiment under, which is what names the answer and what a reader of one experiment finds its row by"},

@@ -122,29 +122,6 @@ type whoSite struct {
 	version int
 }
 
-// Each site that reads who approved takes only a person's approval or Dispatch's carry of one,
-// whoever else made it: a session, an App, `system`, the empty kind of
-// a shared token, an approval naming nobody, a `user` with an empty id, a `plan_review`, or a carry
-// of a `plan_review`. Each row drives its site through its entry point, one cell for each maker,
-// and each cell asserts the site's outcome and the rule's line (intake.NotAPersonsApprovalLine):
-// one naming the review for a maker that is no person, none for a person's approval or its carry.
-// The rows: the live artifact.approved of a gated root's spec, applied by the workflow
-// (dispatchArtifact); the gate seed's read of the document's approval (intake.ReadApproval); a
-// person's handover of a parked labelled root, prepared (prepareArtifact, which reads the parked
-// listing for a person's own approval alone) and applied (personHandover), whose one line is the
-// live fact's; the pending-basis seed's read of the ancestor's approval of the basis version
-// (judgeBasisRead), the ancestor at work; the re-parent seed's read of the new parent's approval of
-// its latest version, which names R1's path only for a person's; the pending-basis seed's reviews
-// read of a person's carry, where the maker's approval of the basis version is a review the scan
-// passes over, by another person for the person's columns; the same seed's check that the reviews'
-// newest is the approval read's carry, where that newest review agrees with the carry in
-// everything but its maker and kind, so it is the carry for a person's columns alone and the seed
-// reads again for every other; the design news's baseline (ApprovedVersionBefore through
-// resolveBaselines, over the real client), whose history holds the maker's approval of 4 above a
-// person's approval of 3; and register_gate's reads, through the daemon's own API as the root's
-// architect calls it (registerGateRows): its read of the root's document (documentOfIssue) and
-// registrationBasis's four reads, each with the refusal or the basis its cell names, and the rows
-// of a review two reads show, which each of them logs.
 func TestEachReaderOfWhoApprovedTakesOnlyAPersonsApprovalOrItsCarry(t *testing.T) {
 	t.Parallel()
 	opensFor := func(open, closed string) func(whoMaker) string {

@@ -11,33 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// CompactResponse is what became of the compaction, and it is the same answer through both
-// doors. Compacted is whether Oh My Pi's handoff shortened the session (stream's Conn.Compact);
-// Reason is why it did not, which is Oh My Pi's own words for a handoff it refused ("Cannot hand
-// off while a response is in progress", "Nothing to hand off (already compacted)"), the daemon's
-// for a handoff Oh My Pi answered with no document, and the daemon's for a wait that ran out or a
-// transport that failed, cut to reasonBound.
-//
-// A compaction that did not run is this answer and not a failure status, because the operation
-// still did the whole of what it promises: it asked Oh My Pi, and it gave the claim back and
-// sent it the task it owes again, or nothing when it owes none (supervise's compactEnded). So
-// this answer always carries the claim back, whatever it says of the compaction, and the CLI
-// prints both halves of it in one line (cmd/legion's printCompaction). What it promises of the
-// owed task is that nothing of the daemon's is left holding it: either the send ran, or the
-// claim came back into something whose own end sends it, and none of those ends leaves the
-// worker stopped. There are two shapes of that. A turn Oh My Pi started under the compaction
-// leaves the claim working for it and the end sends nothing at all: that turn's end gives the
-// claim back and sends the task (supervise's compactEnded, turnEnded). Where the end does
-// reach the send, the send itself can hold the task back — the paced turn of a launch parked
-// over the process, an open update round the worker has answered — and each of those ends of
-// the daemon's own accord with the task sent (supervise's sendPending).
-//
-// Every other outcome is a failure status and gives the claim back nothing here: a refusal made
-// before anything was asked — a claim in no state to be compacted, a Claude Code claim, a role
-// the request may not name — a take that did not happen at all
-// (supervise.ErrCompactNotTaken), an end the store would not write
-// (supervise.ErrCompactNotEnded), a claim that lost its process under the compaction, which
-// was given back nothing and sent nothing (supervise.ErrCompactProcessGone).
 type CompactResponse struct {
 	Compacted bool   `json:"compacted"`
 	Reason    string `json:"reason,omitempty"`

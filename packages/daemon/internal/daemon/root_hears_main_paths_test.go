@@ -422,19 +422,6 @@ func toldInPlacePath(r *mainPathRig) string {
 	return fmt.Sprintf("A person answered or replied in the thread of ask %s on %s", "ask-a", r.key)
 }
 
-// A task main's own code gives a tree-root architect — admission's fresh start for a root that
-// waited for its slot, the start of its re-admission, and the resume of a root a person answered —
-// names no phase and belongs to a run, so it is the one delivery supervise puts to Deps.RootHears
-// (the daemon's rootHears, over workflow.ArchitectHears). Every one of those tasks is given to a
-// root that has an architect to hear it, so wiring that answer must change none of them: each
-// reaches its architect exactly once, the answer was asked for it and said yes, and the prompt
-// count is the same as main's own, which sends everything (Deps.RootHears nil).
-//
-// The negative control is the same root parked again while its start task waits on a ready claim:
-// there the answer says no, and the task is held rather than prompted to an architect no run of
-// the root owns. The start of the root's next run carries a task of a newer entry, which takes the
-// held task's place: the held task is retired unsent, and the decision it named is told by the
-// catch-up that start writes.
 func TestARootThatMainsCodeResumesGetsItsTaskWithRootHearsWired(t *testing.T) {
 	t.Parallel()
 	for _, path := range mainPaths {

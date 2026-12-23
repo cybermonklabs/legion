@@ -15,12 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// An operator's stop that lands in the backoff between two tries of a launch an outbox start row
-// runs holds as one that lands in a try's start does. The backoff runs on the start's context, so
-// the stop cuts it; the launch's error carries the stop's cause wherever the cut lands
-// (supervise.ErrStartStopped), so the row finishes rather than being retried. A cause carried only
-// from a try's start would leave this cut a plain context
-// error, and the row's retry would launch the claim again with fresh budgets.
 func TestAnOperatorsStopInTheBackoffBetweenTriesHoldsWhenTheOutboxRunsAgain(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)

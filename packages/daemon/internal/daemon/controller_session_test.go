@@ -137,12 +137,6 @@ func linesOf(t *testing.T, logs *syncBuffer, msg string) []map[string]any {
 	return lines
 }
 
-// The keeper's half of dispatch://INFRA-2045 R2: a controller turn open longer than
-// controller_turn_bound_minutes is ended, whether or not steps still arrive in it, and the end
-// counts under R1; the next launch resumes the same session unless that end was the session's
-// second in a row. internal/supervise's test of the same name holds the machine's side, and
-// internal/config's the default of 90. The control: on main the keeper does nothing for a working
-// claim, so row (a) fails.
 func TestAControllerTurnOpenPastItsBoundIsEnded(t *testing.T) {
 	t.Parallel()
 	now := time.Now()
@@ -213,13 +207,6 @@ func TestAControllerTurnOpenPastItsBoundIsEnded(t *testing.T) {
 	})
 }
 
-// dispatch://INFRA-2045 R3: a relaunch the daemon makes of a controller whose session id (a UUIDv7)
-// is older than controller_session_max_age_hours forgets the old session inside that relaunch and
-// starts a fresh one, with R4's Warn line; the keeper stops no live controller for its age; an
-// operator's own resume keeps the session; a session younger than the age, a rule set to 0, and an
-// id that is no UUIDv7 keep theirs. internal/config's test of the same name holds the default of
-// 72. The control: on main no code reads the age of the controller's session, so every relaunch
-// resumes the old session and the (a) rows fail.
 func TestAnOldControllerSessionIsReplacedAtADaemonDrivenRelaunch(t *testing.T) {
 	t.Parallel()
 	now := time.Now()
@@ -294,12 +281,6 @@ func TestAnOldControllerSessionIsReplacedAtADaemonDrivenRelaunch(t *testing.T) {
 	})
 }
 
-// dispatch://INFRA-2045 R4 for a replacement under R3: one Warn line names the claim, the old
-// session and the reason; one line at the fresh session's ready names the old and the new session;
-// and the fresh session's first prompt, the keeper's start message, names the old session and the
-// reason and says that messages sent to the old session may be lost, before the start message.
-// internal/supervise's test of the same name holds the replacement under R1. The control: on main
-// no relaunch replaces a session for its age, so none of the three is written.
 func TestAControllerSessionReplacementIsLoggedAndTold(t *testing.T) {
 	t.Parallel()
 	now := time.Now()
@@ -354,13 +335,6 @@ func TestAControllerSessionReplacementIsLoggedAndTold(t *testing.T) {
 	}
 }
 
-// Row (f) of dispatch://INFRA-2045's c-fresh-after-two-ends, through the keeper: a fresh
-// controller session that has never finished a turn ends two launches in a row, is not replaced
-// again, and one Error line says so and names the session it replaced; the claim fails at its
-// launch budget (two in this supervisor), and the keeper retries it only after its first wait, on
-// the same session. internal/supervise's test of the same name holds rows (a) to (g) on the
-// machine, and its turn-bound test the same line for the controller's first session. The
-// control: on main no Error line is written.
 func TestAControllerSessionIsReplacedAfterTwoLaunchesEndBeforeAFinishedTurn(t *testing.T) {
 	t.Parallel()
 	t.Run("f: a fresh session that never finished a turn is retried with the keeper's waits, not replaced", func(t *testing.T) {

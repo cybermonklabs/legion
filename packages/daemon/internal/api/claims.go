@@ -26,9 +26,6 @@ import (
 
 const maxRequestBytes = 1 << 20
 
-// Supervisor is the claims the daemon supervises, as the routes reach them. Every change to a
-// claim is a request posted to its machine, which decides it; the routes decide nothing about a
-// claim themselves.
 type Supervisor interface {
 	Machine(token claim.Token) (*supervise.Machine, bool)
 	MachineOf(ctx context.Context, token claim.Token) (*supervise.Machine, func(), bool, error)

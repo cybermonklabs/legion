@@ -11,10 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// After the resume, a hold that a claim recording the pod still needs refuses a controller's round:
-// here both claims of the held pod are live, so each records the pod and may run, and the request
-// is refused POD_HELD_BY_PAUSE and posts and charges nothing. TestTheControllerOpensARoundOverAnUnusedPostPausePod
-// makes the same request over a held pod that nothing needs any more.
 func TestPodUpdateTheControllerAsksForOverAPodAPauseHoldsIsRefusedAndPostsNothing(t *testing.T) {
 	t.Parallel()
 	var paused atomic.Bool

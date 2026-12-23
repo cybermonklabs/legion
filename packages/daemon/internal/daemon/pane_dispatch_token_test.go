@@ -15,15 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testnkeys"
 )
 
-// A tmux daemon on dispatch_token_broker trades its own machine identity for a token of its own
-// session, and no pane gets that token: a pane has no identity to trade, so its Dispatch bearer is
-// the one dispatch_token_file holds. Boot writes the panes' token file from dispatch_token_file
-// and plans no bearer for the daemon's own calls (plan.dispatchToken); every request the daemon's
-// own client sends Dispatch, the boot's whoami and a read, carries the traded token under DPoP and
-// never the panes' bearer; the panes' file never holds the traded token; and the environment every
-// pane inherits (tmux.PaneEnvironment of the daemon's own) holds none of the machine identity the
-// daemon trades: its kind, audience and account names, and its token file. AGENT_SECRETS_URL names
-// the broker and no identity, and a pane keeps it, as it keeps it from an operator's shell.
 func TestATmuxPanesDispatchBearerIsNeverTheDaemonsTradedToken(t *testing.T) {
 	t.Parallel()
 	const paneToken = "pane-dispatch-bearer-6d0e"
@@ -63,8 +54,8 @@ func TestATmuxPanesDispatchBearerIsNeverTheDaemonsTradedToken(t *testing.T) {
 		t.Fatalf("list the project's issues: %v", err)
 	}
 	requests := dispatchServer.received()
-	if len(requests) != 2 {
-		t.Errorf("Dispatch received %d requests, want the boot's whoami and the read", len(requests))
+	if len(requests) != 3 {
+		t.Errorf("Dispatch received %d requests, want the boot's whoami and project read, and the list", len(requests))
 	}
 	for _, request := range requests {
 		if request.header.Get("Authorization") != "DPoP "+daemonBrokerToken || request.header.Get("DPoP") == "" {
@@ -87,12 +78,6 @@ func TestATmuxPanesDispatchBearerIsNeverTheDaemonsTradedToken(t *testing.T) {
 	}
 }
 
-// A daemon that configures dispatch_url on the shared dispatch_token_file bearer is refused at boot,
-// where a loaded configuration and a test's struct both meet it (readBoot): Dispatch takes a step's
-// handoff record only from the issue project's proven daemon, so such a daemon could finish no
-// step. The refusal names the setting that fixes it, under tmux and under kubernetes alike, and
-// boot reads nothing past it: no panes' token file is written. The control is the same tmux
-// daemon with dispatch_token_broker beside the file, which boots.
 func TestABootRefusesADaemonOnTheSharedBearer(t *testing.T) {
 	t.Parallel()
 	tmuxDaemon := func(t *testing.T) config.Config {

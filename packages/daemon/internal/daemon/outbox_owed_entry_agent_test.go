@@ -23,16 +23,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// An owed-entry start carries its step's agent through SendOwedEntry and the outbox to the supervisor.
-// The implementer case runs alone.
-// Each joined case resumes the later step of tester+reviewer or reviewer+tester.
-// The plan-critic case resumes the step after the join of a role of type review the issue's plan
-// defines and the deployment does not, whose start carries its step's agent as every role's does.
-// The request keeps the join's leading phase, which the outbox's phase fence checks.
-// After execution, a claim that holds the intended agent must retain SessionAgent and ses-held.
-// That case adds one Resume call and no Spawn call.
-// A claim that holds another agent must add one Spawn call, with no Resume call or reuse of ses-held.
-// The fault: the owed-entry start named no agent, so the claim took whatever session it held.
 func TestAnOwedEntryStartCarriesItsStepsAgentToTheClaim(t *testing.T) {
 	t.Parallel()
 	otherAgent := stepplan.Agent{Task: "p", Place: 2}.ID()

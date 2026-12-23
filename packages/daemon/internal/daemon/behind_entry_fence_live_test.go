@@ -1,73 +1,5 @@
 //go:build e2e
 
-// The live proof's driver for the completion route's entry fence on a completion behind its phase
-// entry: a completion of an entry the issue has moved past is taken when the commit it names is the
-// head the daemon's record holds, because a verdict is a fact about a head and the phase was
-// entered again at that same head (intake.BehindEntryClause), and is refused when it
-// names any other commit or none, or when the move that entered the phase again moved the issue
-// back. Such a move sends the work back at the head that is already there, so the two heads read
-// alike and the heads alone would take a verdict over an entry that exists to have the work done
-// again. The record says which move it was (record.RunEntry.MovedBack, written on the run the
-// transition that raises the entry starts), and the fence reads it. A behind completion sent
-// again from a role whose completion at that key was taken is neither taken nor refused that way:
-// it is answered as a retry of the completion taken (HANDOFF_ALREADY_RECORDED, or
-// HANDOFF_RETRY_CHANGED with another report), rather than tell the worker a task is owed to it
-// that the daemon drops unsent, since the issue has left the phase that task was queued for.
-//
-// So every completion the proof drives is of the tester's first entry, reported from a turn that
-// began before any later entry's task reached the tester, and each reading has its control beside
-// it. Steps 3, 4 and 5 are the same behind completion behind the same forward entry, naming the
-// head the tester tested, which the record has left, then no commit at all, then the head the
-// record holds: only the commit differs, and only the last is taken. Steps 5 and 8 are the same
-// completion at the same head, which never moves between them: only what raised the entry
-// differs, a forward move for step 5 and the registered reviewer's real move back for step 8, and
-// only step 5 is taken. Step 6 is what follows a taken one: step 5's completion moved the issue to
-// reviewing and left the tester's claim serving the entry it was behind on, so the same completion
-// sent again, and one with a corrected report, each meet the fence in a phase the tester no
-// longer works. scripts/e2e/behind-entry-fence.sh builds this driver with `-tags e2e`
-// and owns the nats-server and the PostgreSQL it runs against.
-//
-// The forward entry of step 2 is raised on the path the daemon has for it: the tester asks for the
-// work back with its own backward move to implementing and ends its turn, and the implementer
-// pushes a head of its own and completes, which hands testing out again. The tester's
-// completions come from a turn of its own, begun while the implementer works and so before the
-// new entry's task could reach it. Neither a CI red nor a conflict with the base serves here,
-// since neither moves an
-// issue: the daemon judges no check, so the proof publishes no settlement, and for a head that
-// conflicts with its base the daemon makes no move at all: the issue keeps its phase, and no merge
-// forward is asked during the tester's or the reviewer's round. The move back into testing is the
-// reviewer's own request over POST /legion/v1/phase/backward, from reviewing, under a grant its
-// registered session minted, because the engine takes a backward move from no role but the one
-// running the issue's phase (workflow's Engine.backward, BACKWARD_REFUSED).
-//
-// The daemon is the whole daemon: run, the function `legion start` calls, through this package's
-// own whole-daemon harness (startDaemonLogging), so the proof exercises the real configuration, the
-// real store and its migrations, the real HTTP API, the real claim supervision and its worker
-// stream, the real openWorkflow, the real JetStream consumers and the real outbox lanes. Facts
-// enter only as production's do: GitHub envelopes on the ENVOY_NOTIFICATIONS stream for the
-// implementer's push and its synchronize; the daemon's own HTTP routes for each role's
-// registration, readiness, grants, completions and backward moves; and the daemon's worker stream
-// for each role's turns, which this driver speaks as `legion worker-shim` does (shimwire frames).
-// Almost every assertion is a read of GET /legion/v1/state or of the operator's claim listing.
-// What neither shows is what the proof reads from the daemon's own store: the tester's phases row,
-// for the fence's own input, whether the entry the row stands on was raised by a move back, and
-// for what a refusal must leave unwritten there, the verdict and the handoff commit of the
-// completion it refused, or, once step 5's completion stands on that row, that completion
-// unchanged; and in step 6 the tester's completions the daemon recorded as processed
-// (processed_events), which a refusal before the fact adds none to.
-//
-// What the proof stands in for lies outside the rule. The broker is a native nats-server the
-// script starts and names in LEGION_E2E_NATS_URL. GitHub is the harness's REST stand-in for the
-// one pull request the proof drives (liveGitHub, in live_issue_proof_test.go), at the head the
-// implementer last pushed. Dispatch is the board the package's whole-daemon live proofs share
-// (liveDispatch, in live_proof_test.go), which takes the handoff record the daemon writes from
-// each completion's report, and Envoy's listener is that harness's noticeListener. The two Apps'
-// tokens are workflowTokenRecorder's placeholders. No agent runs: every claim is launched by the
-// package's fake runtime, which says it provisions each workspace in the claim's own pod, as the
-// Agent Sandbox runtime does, so the daemon clones nothing from GitHub, and each role the proof
-// acts as is driven over the daemon's own worker stream and HTTP routes. The issue, its pull
-// request, its slot and the implementer's claim are seeded through the store, as every daemon test
-// seeds its fixture; what is driven is the change.
 package daemon
 
 import (
@@ -102,15 +34,6 @@ type behindEntryFenceLive struct {
 	taken             string
 }
 
-// TestABehindCompletionIsDecidedByItsHeadAndTheMoveThatRaisedTheEntryLive drives the eight steps
-// of the proof against one booted daemon, in the order each step's state follows from the last: the
-// tester working its first entry, the tester's own move back and the implementer's push and
-// completion that hand testing out again by a forward move, the behind completion refused at the
-// head the record has left, refused naming no commit, and taken at the head the record holds, that
-// completion sent again and one with a corrected report, each answered as of a phase the tester no
-// longer works, the registered reviewer's own move back into testing, and the same completion at
-// the same head refused because a move back raised the entry the phase now stands on.
-//
 //nolint:paralleltest // a live proof on the one NATS server LEGION_E2E_NATS_URL names: it creates the stream ENVOY_NOTIFICATIONS there and writes the file LEGION_E2E_DAEMON_LOG names, which a proof beside it would share.
 func TestABehindCompletionIsDecidedByItsHeadAndTheMoveThatRaisedTheEntryLive(t *testing.T) {
 	r := newBehindEntryFenceLive(t)
