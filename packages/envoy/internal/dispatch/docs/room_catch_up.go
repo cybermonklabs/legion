@@ -127,9 +127,9 @@ type storedRow struct {
 // is the package's, by document id. An entry decides only which statement reads:
 // guardedCatchUpStatement reads the bounds and rows catchUpStatement reads, with the markers, so an
 // entry whose room no longer holds a range costs that room's catch-up the guarded statement's
-// extra reads and never a different result, and the read that finds no range removes it. Nothing
-// else removes one: the entry of a document deleted, or of a room closed, while it held a range
-// stays as long as the process does, one per such document.
+// extra reads and never a different result, and the read that finds no range removes it. The
+// collection of the room's document removes it too (keepInstance), so the entry of a document
+// deleted, or of a room evicted, while it held a range goes with the room.
 var guardedRooms sync.Map
 
 // readCatchUp reads room's stored history past through, through q: the lowest stored version and

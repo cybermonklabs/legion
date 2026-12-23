@@ -119,7 +119,7 @@ func blockIndexAt(t *testing.T, database *store.Store, artifactID string) *int {
 // from cursor over the owed documents and from the start for every other of the tick's reads.
 func reconcileBlockIndex(t *testing.T, service *Service, cursor string) BlockIndexTick {
 	t.Helper()
-	tick, err := service.ReconcileBlockIndex(context.Background(), BlockIndexCursors{Documents: cursor}, liveAheadDocuments{})
+	tick, err := service.ReconcileBlockIndex(context.Background(), BlockIndexCursors{Documents: cursor}, nil)
 	if err != nil {
 		t.Fatalf("block index tick: %v", err)
 	}
@@ -594,10 +594,10 @@ func TestBlockIndexDoesNotRereadALiveAheadDocumentUntilItMoves(t *testing.T) {
 	for _, id := range documents {
 		closeDocumentRoom(t, service, id)
 	}
-	liveAhead := liveAheadDocuments{}
+	memo := newBlockIndexMemo()
 	tick := func() BlockIndexTick {
 		t.Helper()
-		tick, err := service.ReconcileBlockIndex(ctx, BlockIndexCursors{}, liveAhead)
+		tick, err := service.ReconcileBlockIndex(ctx, BlockIndexCursors{}, memo)
 		if err != nil {
 			t.Fatalf("block index tick: %v", err)
 		}
@@ -671,8 +671,8 @@ func TestBlockIndexDoesNotRereadALiveAheadDocumentUntilItMoves(t *testing.T) {
 	if third := tick(); third.Documents != 3 || third.LiveAhead != 0 || third.OwedDocuments != 0 {
 		t.Fatalf("third tick = %#v, want the three documents read again and indexed", third)
 	}
-	if len(liveAhead) != 0 {
-		t.Fatalf("the loop still remembers %v, want nothing", liveAhead)
+	if len(memo.liveAhead) != 0 {
+		t.Fatalf("the loop still remembers %v, want nothing", memo.liveAhead)
 	}
 }
 
@@ -908,7 +908,7 @@ func TestADrainedItemKeepsAConcurrentEdit(t *testing.T) {
 	var tick BlockIndexTick
 	go func() {
 		var err error
-		tick, err = service.ReconcileBlockIndex(ctx, BlockIndexCursors{}, liveAheadDocuments{})
+		tick, err = service.ReconcileBlockIndex(ctx, BlockIndexCursors{}, nil)
 		ticked <- err
 	}()
 	waitForLockWait(t, ctx, database, "%owner_lock%", ticked)
@@ -926,7 +926,7 @@ func TestADrainedItemKeepsAConcurrentEdit(t *testing.T) {
 	if tick.Items != 0 || tick.OwedItems != 1 {
 		t.Fatalf("tick beside the edit = %#v, want nothing written and the comment still owed", tick)
 	}
-	next, err := service.ReconcileBlockIndex(ctx, BlockIndexCursors{}, liveAheadDocuments{})
+	next, err := service.ReconcileBlockIndex(ctx, BlockIndexCursors{}, nil)
 	if err != nil {
 		t.Fatalf("second tick: %v", err)
 	}
@@ -1505,7 +1505,7 @@ func TestTheBlockIndexArmsWaitForTheDocumentsOwnerLockHoldingNoTransactionID(t *
 			}
 			ticked := make(chan answer, 1)
 			go func() {
-				tick, err := service.ReconcileBlockIndex(ctx, BlockIndexCursors{}, liveAheadDocuments{})
+				tick, err := service.ReconcileBlockIndex(ctx, BlockIndexCursors{}, nil)
 				ticked <- answer{tick: tick, err: err}
 			}()
 			if early, answered, holdingXid := storetest.AwaitOwnerLockWaiter(t, database, "the block-index tick", ticked); answered {

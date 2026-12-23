@@ -432,21 +432,52 @@ var markingStatementDigests = map[int]string{
 	1: "e6c98b3a78d4ae0ab70c6e7c3862a6fd09c30b2fa71a758df6312a00ef19236c",
 }
 
+// rederiveStatementsDigest is the digest of the roll-forward step's statements
+// (rederiveStatements), the one set of statements that marks documents owed a block index and
+// stays out of markingStatements: the step reads no event, cursor or horizon, it builds its set
+// again from the rows on every wrap, and a mark it sets that a build of rule 1 clears before this
+// build's arm drains it is found again on the next wrap (rederive). A change of those statements
+// changes what no other build reads as its own, so it keeps refs.BlockIndexMarkingRule, whose
+// raise would move the event cursor and the backfill horizon onto a new rule for no gain; it
+// records its digest here, so the change is still seen and no statement of the rule is loosened.
+const rederiveStatementsDigest = "9ec37764042f032cce5591db6fdb2593e1c4799181fb56e0e64ed56897b3cf33"
+
 // The marking rule is held to the statements whose results decide which documents a build marks
 // owed a block index and which comments its tick writes, so a change to one of them that keeps
 // refs.BlockIndexMarkingRule fails here before it merges (R13): a build of the changed statements
 // beside a build of the old ones, during a roll or after a rollback, would otherwise read each
-// other's cursors, horizons and marks as their own.
+// other's cursors, horizons and marks as their own. The roll-forward step's statements are held to
+// a digest of their own (rederiveStatementsDigest), the rule's one named exception.
 func TestTheMarkingRuleNamesTheStatementsItMarksWith(t *testing.T) {
 	t.Parallel()
-	digest := sha256.New()
-	for _, statement := range markingStatements(t) {
-		fmt.Fprintf(digest, "%s\x00%s\x00", statement.name, strings.Join(strings.Fields(statement.sql), " "))
-	}
-	got := hex.EncodeToString(digest.Sum(nil))
-	if want := markingStatementDigests[refs.BlockIndexMarkingRule]; got != want {
+	if got, want := statementsDigest(markingStatements(t)), markingStatementDigests[refs.BlockIndexMarkingRule]; got != want {
 		t.Fatalf("the marking statements' digest is %s at BlockIndexMarkingRule %d, which records %s: a change to what a pass owes raises the rule",
 			got, refs.BlockIndexMarkingRule, want)
+	}
+	if got := statementsDigest(rederiveStatements()); got != rederiveStatementsDigest {
+		t.Fatalf("the roll-forward step's statements' digest is %s, and rederiveStatementsDigest records %s: a change to them records its digest there",
+			got, rederiveStatementsDigest)
+	}
+}
+
+// statementsDigest is the digest of statements, each named and with its words joined by single
+// spaces (markingStatementDigests).
+func statementsDigest(statements []namedStatement) string {
+	digest := sha256.New()
+	for _, statement := range statements {
+		fmt.Fprintf(digest, "%s\x00%s\x00", statement.name, strings.Join(strings.Fields(statement.sql), " "))
+	}
+	return hex.EncodeToString(digest.Sum(nil))
+}
+
+// rederiveStatements is every statement of the roll-forward step's own (rederive): its walk, its
+// read of a document again under the owner's lock and its mark of a document's windows. Its mark
+// of a block index is oweDocumentIndexStatement, which markingStatements holds.
+func rederiveStatements() []namedStatement {
+	return []namedStatement{
+		{"docs.rederiveScanStatement", rederiveScanStatement},
+		{"docs.rederiveReadStatement", rederiveReadStatement},
+		{"docs.oweWindowsAgainStatement", oweWindowsAgainStatement},
 	}
 }
 
@@ -465,7 +496,8 @@ type namedStatement struct{ name, sql string }
 // the owner's lock and the backlog all read, and the revision fence that decides whether a pass
 // wins and clears a mark (refs.RevisionFenceStatement). The two refs functions that send
 // statements are run against a stand-in that records what they send and answers nothing, so no
-// copy of their text is read.
+// copy of their text is read. The roll-forward step's own statements are not among them
+// (rederiveStatements, rederiveStatementsDigest).
 func markingStatements(t *testing.T) []namedStatement {
 	t.Helper()
 	ctx := context.Background()
