@@ -20,12 +20,10 @@ import (
 var nativeTestBodies = map[string]int{"github": 3000, "team": 2000, "agent": 1000, "dispatch": 1500, "envoy_kept": 800}
 
 // nativeTestEffective is the run the driver applies from the render of the committed run file name
-// over the synthetic profiles file, with replacements, old and new strings in turn, made in it.
-func nativeTestEffective(t *testing.T, name string, replacements ...string) *EffectiveRun {
+// over the synthetic profiles file.
+func nativeTestEffective(t *testing.T, name string) *EffectiveRun {
 	t.Helper()
-	opts := nativeTestOptions(t, name)
-	opts.Profiles = []byte(strings.NewReplacer(replacements...).Replace(string(opts.Profiles)))
-	jobs := renderJobsForTest(t, opts)
+	jobs := renderJobsForTest(t, nativeTestOptions(t, name))
 	staged, err := base64.StdEncoding.DecodeString(driverEnv(t, jobs[0])["RUN_FILE_B64"].(string))
 	if err != nil {
 		t.Fatal(err)
@@ -45,22 +43,15 @@ func nativeTestEffective(t *testing.T, name string, replacements ...string) *Eff
 // Each native source of a family stores the family's body, its data bytes β_f / κ_f of the
 // version's own one-times values: a step's sources, the full-store burst's on the plan's routed
 // subjects and the margin ladder's on its raised subjects alike, at one-times, ten-times and the
-// fanout stress, which doubles each message's recipients and keeps each body's size. A family with
-// no copies stores its source as it is, and a padded GitHub source still names its repository.
-// The fanout stress draws direct mail to 2 sessions, which no direct subject names, so of that run
-// only the bodies are checked.
+// fanout stress, which doubles each topic and GitHub message's recipients and keeps each body's
+// size. A family with no copies stores its source as it is, and a padded GitHub source still names
+// its repository.
 func TestEachNativeSourceOfAFamilyStoresItsFamilysBody(t *testing.T) {
 	t.Parallel()
-	for _, c := range []struct {
-		name         string
-		replacements []string
-	}{
-		{nativeTestRunFiles[0], nil},
-		{"runs/native/router/broad-follow-p4-s20903.yaml", nil},
-	} {
-		t.Run(c.name, func(t *testing.T) {
+	for _, name := range []string{nativeTestRunFiles[0], "runs/native/router/broad-follow-p4-s20903.yaml"} {
+		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			eff := nativeTestEffective(t, c.name, c.replacements...)
+			eff := nativeTestEffective(t, name)
 			if !reflect.DeepEqual(eff.Native.BodyBytes, nativeTestBodies) {
 				t.Fatalf("the run's bodies are %v, want %v", eff.Native.BodyBytes, nativeTestBodies)
 			}
@@ -88,9 +79,6 @@ func TestEachNativeSourceOfAFamilyStoresItsFamilysBody(t *testing.T) {
 			}
 			for _, phase := range eff.Phases {
 				profile := phase.Profiles[0]
-				if profile.Scale == "fanout" {
-					continue
-				}
 				t.Run(phase.Name+"/"+profile.Scale, func(t *testing.T) {
 					schedule, err := BuildSchedule(profile, eff.Run.Seed, 3*time.Minute)
 					if err != nil {

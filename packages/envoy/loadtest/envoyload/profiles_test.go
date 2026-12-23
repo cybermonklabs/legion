@@ -696,3 +696,26 @@ func main() {
 		t.Fatal("the coupled-axes control was not detected by the compiled schedule")
 	}
 }
+
+// The fanout stress doubles the draws of each family whose subject reaches several sessions, the
+// topic families and GitHub, and leaves each session family's as it is, since a direct subject names
+// one session: on the synthetic version, whose ten-times rule keeps the family histograms and whose
+// fanout stress multiplies them by 2, github's 1 and 4 become 2 and 8, team's 2 and 10 become 4 and
+// 20, dispatch's 0 and 3 become 0 and 6, and agent's 0 and 1 and envoy_kept's 1 stay.
+func TestTheFanoutStressDoublesOnlyTheFamiliesThatReachSeveralSessions(t *testing.T) {
+	t.Parallel()
+	resolved, err := ResolveProfile(nativeTestProfiles(t), nativeTestVersion, "fanout", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string][]float64{"github": {2, 8}, "team": {4, 20}, "dispatch": {0, 6}, "agent": {0, 1}, "envoy_kept": {1}, "other": {0}}
+	for family, counts := range want {
+		var got []float64
+		for _, bucket := range resolved.Axes.RecipientsPerMessageByFamily.Value[family] {
+			got = append(got, bucket.Recipients)
+		}
+		if !slices.Equal(got, counts) {
+			t.Errorf("the fanout stress draws %s to %v recipient sessions, want %v", family, got, counts)
+		}
+	}
+}

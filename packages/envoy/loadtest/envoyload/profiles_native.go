@@ -25,22 +25,6 @@ var nativeNotOffered = map[string]string{
 	"question_map_per_s":             "a native run starts no Dispatch",
 }
 
-// The families of bus.SubjectFamily by the class fan-out routes them as (internal/fanout/protocol's
-// Classify): a topic family reaches the contexts that follow its subject; direct mail and a sender
-// notice reach the addressed session's contexts; GitHub reaches the followers its repository's
-// authority permits; every other family is copied nowhere, so a native run offers it at its stored
-// rate with no recipients.
-var (
-	nativeTopicFamilies   = []string{"dispatch", "slack", "legion", "ghostwispr", "whatsapp", "team"}
-	nativeSessionFamilies = []string{"agent", "envoy_kept"}
-	nativeGitHubFamily    = "github"
-)
-
-// nativeRoutedFamily reports whether fan-out copies a message of family to any context.
-func nativeRoutedFamily(family string) bool {
-	return slices.Contains(nativeTopicFamilies, family) || slices.Contains(nativeSessionFamilies, family) || family == nativeGitHubFamily
-}
-
 // NativeSettings are a version's native inputs as the run applies them: fan-out's context cap and
 // replica count, and the byte limit of each stream fan-out writes, which the run's hub sets:
 // ENVOY_MAILBOXES, ENVOY_NOTIFICATIONS and ENVOY_CONTROL.
@@ -97,6 +81,12 @@ func RequireMeasuredNative(version ProfileVersion) (NativeSettings, error) {
 				refuse("%s names family %q, which bus.SubjectFamily does not give", axisRecipientsByFamily, family)
 			case !nativeRoutedFamily(family) && slices.ContainsFunc(f.Value[family], func(b RecipientBucket) bool { return b.Recipients > 0 }):
 				refuse("%s[%s] names recipients, and fan-out copies that family to no context", axisRecipientsByFamily, family)
+			case slices.Contains(nativeSessionFamilies, family):
+				for _, bucket := range f.Value[family] {
+					if bucket.Recipients > 1 {
+						refuse("%s[%s] has a bucket of %g recipient sessions, and a subject of %s names one session", axisRecipientsByFamily, family, bucket.Recipients, family)
+					}
+				}
 			}
 		}
 		for _, family := range slices.Sorted(maps.Keys(a.StoredPerSByFamily.Value)) {

@@ -31,6 +31,23 @@ var committedProfilesYAML []byte
 // builds it alone, the h-v-profiles control's copy.
 var profileRecipientKinds = [...]string{"session", "role", "service_durable"}
 
+// The families of bus.SubjectFamily by the class fan-out routes them as (internal/fanout/protocol's
+// Classify): a topic family reaches the contexts that follow its subject; direct mail and a sender
+// notice reach the addressed session's contexts, so a message of a session family reaches one
+// session; GitHub reaches the followers its repository's authority permits; every other family is
+// copied nowhere, so a native run offers it at its stored rate with no recipients. The native plan
+// routes by these classes, and the fanout stress doubles no session family's draws.
+var (
+	nativeTopicFamilies   = []string{"dispatch", "slack", "legion", "ghostwispr", "whatsapp", "team"}
+	nativeSessionFamilies = []string{"agent", "envoy_kept"}
+	nativeGitHubFamily    = "github"
+)
+
+// nativeRoutedFamily reports whether fan-out copies a message of family to any context.
+func nativeRoutedFamily(family string) bool {
+	return slices.Contains(nativeTopicFamilies, family) || slices.Contains(nativeSessionFamilies, family) || family == nativeGitHubFamily
+}
+
 // ProfilesFile holds the shared scaling rules and every measured profile version.
 type ProfilesFile struct {
 	Schema   int              `yaml:"schema" json:"schema"`
@@ -624,11 +641,12 @@ func ResolveProfile(pf *ProfilesFile, versionName, scale string, axisMultipliers
 		if slices.Contains(pf.Rules.TenTimes.Keep, field.name) {
 			factor = 1
 		}
-		if isStress && stress.Axis == field.name {
-			factor *= stress.Multiplier
-		}
 		if extra, ok := axisMultipliers[field.name]; ok {
 			factor *= extra
+		}
+		unstressed := factor
+		if isStress && stress.Axis == field.name {
+			factor *= stress.Multiplier
 		}
 		switch value := field.value.(type) {
 		case *float64:
@@ -644,9 +662,13 @@ func ResolveProfile(pf *ProfilesFile, versionName, scale string, axisMultipliers
 				}
 			}
 		case familyRecipients:
-			for _, buckets := range value {
+			for family, buckets := range value {
+				f := factor
+				if slices.Contains(nativeSessionFamilies, family) {
+					f = unstressed
+				}
 				for i := range buckets {
-					buckets[i].Recipients *= factor
+					buckets[i].Recipients *= f
 				}
 			}
 		case []TopicBucket:

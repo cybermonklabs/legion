@@ -361,6 +361,13 @@ func runFromQueries(args []string, output io.Writer) error {
 		} else if histogramMessages[family] > want {
 			problems = append(problems, fmt.Errorf("family %q: %s (its histogram part) counts %d messages, more than the %d %s counts stored", family, recipients.path, histogramMessages[family], want, stored.path))
 		}
+		if slices.Contains(nativeSessionFamilies, family) {
+			for _, count := range slices.Sorted(maps.Keys(histograms[family])) {
+				if count > 1 {
+					problems = append(problems, fmt.Errorf("%s (its histogram part): family %q has a bucket of %d recipient sessions, and a subject of %s names one session", recipients.path, family, count, family))
+				}
+			}
+		}
 	}
 	if err := errors.Join(problems...); err != nil {
 		return err

@@ -347,6 +347,8 @@ func TestFromQueriesRefusesEachAnswerItCannotRead(t *testing.T) {
 			"flags", []string{"2026-12-22", "native"}},
 		{"a day the day flags name no row of", []edit{{"flags", `{"day":"2026-12-22","native":false}` + "\n", ""}},
 			"flags", []string{"2026-12-22", "names no row"}},
+		{"a direct family's histogram bucket above one session", []edit{{"recipients", `"family":"agent","recipient_kind":null,"messages":43200,"recipients":1,`, `"family":"agent","recipient_kind":null,"messages":43200,"recipients":2,`}},
+			"recipients", []string{`"agent"`, "2 recipient sessions"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()

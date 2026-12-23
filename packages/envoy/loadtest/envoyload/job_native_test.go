@@ -183,6 +183,8 @@ func TestANativeRenderNamesEachMeasuredInputItsProfilesLack(t *testing.T) {
 			"copied_body_bytes_per_s_by_family names no capture"},
 		{"a family's copies with no copied bytes", []edit{{"team: 8320, ", ""}}, "copied_body_bytes_per_s_by_family[team] is missing"},
 		{"copied bytes of a family with no copies", []edit{{"other: 0}", "other: 5}"}}, "copied_body_bytes_per_s_by_family[other] is 5 bytes a second"},
+		{"a direct family's bucket above one session", []edit{{"agent: [{recipients: 0, share: 0.3}, {recipients: 1, share: 0.7}]", "agent: [{recipients: 0, share: 0.3}, {recipients: 2, share: 0.7}]"}},
+			"recipients_per_message_by_family[agent] has a bucket of 2 recipient sessions"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()

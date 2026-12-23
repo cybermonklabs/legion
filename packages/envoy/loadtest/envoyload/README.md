@@ -1235,7 +1235,7 @@ No value stands in for a missing one.
 
 `copied_body_bytes_per_s_by_family`, β_f, is each family's data bytes a second copied to session recipients: the sum over the family's stored messages of each one's data bytes times its session recipients, over the window's seconds.
 It sizes each native source's body: a source of family f carries β_f ÷ κ_f data bytes, the bytes of one session copy, where κ_f, the family's session copies a second, is its `stored_per_s_by_family` times the mean of its `recipients_per_message_by_family`, in the sessions the plan draws (`nativeBodyBytes`).
-The render works each body out once, from the version's own one-times values, never from a scaled profile: a scale changes the rate of sources and copies, never the size of a body, so under the fanout stress each message's recipients double and each body keeps its size.
+The render works each body out once, from the version's own one-times values, never from a scaled profile: a scale changes the rate of sources and copies, never the size of a body, so under the fanout stress each topic and GitHub message's recipients double and each body keeps its size.
 It refuses, naming each, a family whose copies the axis names no bytes of, a family it names bytes of with no copies, and a family whose body is below its smallest source, the envelope of the step's first source on the family's shortest subject, which no padding shrinks (`nativeSmallestSource`), naming its body and that size.
 The resolver's own schedule carries the resolved profile's β_f ÷ κ_f, so that the axis scales alone ("The axes and their measures").
 
@@ -1252,6 +1252,7 @@ The run gives fan-out no soft limit, no reserve, no reading age and no sender ra
 `testdata/profiles-native-synthetic.yaml` holds synthetic values for tests alone; no run file reads it.
 
 `rules` holds for every version: `ten_times` multiplies each axis by `multiplier` but the axes in `keep`, so the recipient and topic distributions stay; each stress profile is the ten-times profile with its one `axis` multiplied again by its `multiplier`.
+Where the fanout stress's axis is `recipients_per_message_by_family`, it multiplies the topic and GitHub families' histograms and leaves each session family's draws as they are, since a direct subject names one session; a version whose session family's histogram has a bucket above one session is refused at the render, and `from-queries` refuses such a histogram.
 `envoy-profiles show -scale` names them `10`, `fanout` and `topics`, beside `1`.
 
 ### The axes and their measures
