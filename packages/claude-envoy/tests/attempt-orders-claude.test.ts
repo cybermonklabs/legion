@@ -469,6 +469,41 @@ test("beside the mod, a write request that is not sent clears the Send's handoff
   expect(driver.dispatch.handoffs).toEqual(["record 1", "clear 1", "record 1"])
 })
 
+// Beside the mod, a Send handed over before a restart within its bound, which the mod never
+// answered, is handed over again by the broker's redelivery of that frame, and the mod, unbound
+// after the plugin's restart, never gets that second write request. That says only that the second
+// offer wrote nothing; the first may have, so the record stays handed with its write unknown, no
+// refusal reply posts, its handoff record is not cleared, nothing writes the Send again, and the
+// cannot-tell reply posts once the bound has passed. With a Stop that covers the second offer
+// before that refusal, the Stop names nothing and the same holds. Control: a refusal read by what
+// its own answer says alone, which takes the hand-over back and clears the record.
+for (const [name, labels] of [
+  ["", ["request-not-sent@1.1"]],
+  [" under a Stop's cover", ["stop@1.1", "request-not-sent@1.1", "stop-answer@1.1"]],
+] as const) {
+  test(`beside the mod, a second offer the mod never got after a restart${name} keeps the Send handed with its write unknown, and it gets the cannot-tell reply at its bound`, async () => {
+    const variant = { kind: "plain", mode: "mod-prompt" } as const
+    const order = labelledOrder({ host: "claude", ...variant }, [
+      "frame@0.1",
+      "accept(0/accept/1)",
+      "answer(0/accept/1)",
+      "restart-within-bound@0.1",
+      "broker-redeliver@1.1",
+      "recover(1/recover/1)",
+      ...labels,
+      "clock@1.1",
+    ])
+    const driver = await ClaudeOrderDriver.start(variant, directory)
+    const result = await runOrder(order, driver)
+    expect(result.observed).toMatchObject({
+      written: 0,
+      replyPosts: 1,
+      dispatch: { writeReceipt: "none" },
+    })
+    expect(driver.dispatch.handoffs).toEqual(["record 1", "record 1"])
+  })
+}
+
 // In a pane, a write that ended unanswered leaves the record handed with its write unknown, and a
 // restart keeps it so: a Stop after the restart withdraws nothing and leaves the Send unknown, and
 // the cannot-tell reply posts once the bound has passed. Control: a restart that reads such a
