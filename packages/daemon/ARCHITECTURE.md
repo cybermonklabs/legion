@@ -203,6 +203,7 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
   Each replacement of an issue's pod, and each finish of the records of replacements a call or a daemon left standing, runs on a goroutine of its own, registered for its issue under the walk's turn.
   While one runs for an issue, no walk decides the issue and no controller request opens a round over its pod.
   A restart forgets that registration: the first walk after it reads the standing records from the store and registers their finish again, and until that walk a controller request is not held.
+  A project release holds the scheduler apart from the sweep, so that no sweep step holds a round: each pass reads the release's mark under the walk's turn and does nothing while it holds, and a release that has set its mark takes that turn and waits for each registered operation to end before it records, reads or deletes anything, so no replacement record is written over a pod the release deleted.
 
 - `git_base_url` is a deployment's defence, not a boundary: a role can rewrite its clone's remotes.
   A `git_ca_file` bundle is trusted only for that base's scheme, host, port and path prefix.

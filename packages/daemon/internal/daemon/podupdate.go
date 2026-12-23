@@ -155,6 +155,13 @@ const callerPodUpdate = "pod_update"
 // The walk reads the claims from memory and decides each issue under the walk's turn.
 // It registers each replacement or standing-record finish before yielding that turn;
 // the scheduler runs both outside it, so a blocked pod cannot delay another issue's walk.
+//
+// While the project release holds the project (projectRelease), the walk does nothing once it has
+// the turn: it reads no hold or record, opens no round, finishes no record and decides no
+// replacement, since the release asks and deletes the project's pods itself. It reads the mark
+// holding the turn, and the release takes that turn once it has set the mark
+// (supervision.awaitPodUpdates), so a walk that read the mark clear ends, and registers every
+// operation it leaves, before the release waits for those operations and records anything.
 func (s *supervision) walkPodUpdates(ctx context.Context, claims []supervise.Claim) []podOperation {
 	issues, byIssue := s.supervisor.podUpdateGroups(claims)
 	turn := s.podUpdateWalkTurn()
@@ -164,6 +171,9 @@ func (s *supervision) walkPodUpdates(ctx context.Context, claims []supervise.Cla
 	case turn <- struct{}{}:
 	}
 	defer func() { <-turn }()
+	if s.plan.release.held() {
+		return nil
+	}
 	now := s.plan.clock.Now()
 	standing, err := s.standingReplacements(ctx, claims)
 	if err != nil {
@@ -1464,9 +1474,9 @@ type roundCall struct {
 // is forgotten, one line is logged, no late round is told, and the round stays open. A call that
 // fails otherwise is logged and its record left for the next sweep (finishStanding), and past
 // the bound it holds the round, so it is told to the controller once (tellLateRound,
-// failedReplacementReason). While the project release holds the project no sweep reads that
-// record, and the release settles it under the pod's launch turn before it deletes the pod
-// (projectReleaser.settleReplacements).
+// failedReplacementReason). While the project release holds the project no walk reads that record
+// (walkPodUpdates), and the release settles it under the pod's launch turn before it deletes the
+// pod (projectReleaser.settleReplacements).
 //
 // A call that answers nil made the replacement, or found the round's pod already taken and asked
 // no last word. Such a call took nothing, and the round ends as the act that did take the pod: as
