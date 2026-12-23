@@ -221,6 +221,9 @@ func (s *server) feedEvents(ctx context.Context, stream liveStreamer, sub string
 				if event.Event.ID <= after {
 					continue
 				}
+				if after == replay.after {
+					_, _ = s.readEventsAfterID(delivery.ctx, model.Actor{}, after, event.Event.ID, maxEventReplay)
+				}
 				if !delivery.send(ctx, event) {
 					return
 				}
