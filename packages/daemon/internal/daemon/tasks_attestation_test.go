@@ -102,10 +102,6 @@ func TestTheTesterReturnsOnlyFailedInputsAndReattestsTheJoinedHead(t *testing.T)
 	if control == "failed-input-swapped" {
 		failed.FailedTasks = []string{"b"}
 	}
-	// Let the returned implementation take its card after the restart.
-	// This test replays C's report before A begins repairing the input.
-	returned := starts["a"].agent
-	returned.turnsAtArrival.Store(false)
 	if status, body := r.complete(tester, failed); status != http.StatusOK {
 		t.Fatalf("C's failed report = %d %s", status, body)
 	}
@@ -124,7 +120,6 @@ func TestTheTesterReturnsOnlyFailedInputsAndReattestsTheJoinedHead(t *testing.T)
 	}
 	r.assertAttestationReturn()
 	fixer, fix := r.nextStep("A's returned implementation")
-	returned.turnsAtArrival.Store(true)
 	if fix.task != "a" || fix.phase != string(phase.Implementing) || fixer.token != starts["a"].agent.token || fixer.session != starts["a"].agent.session {
 		t.Fatalf("A did not return on its implementation claim/session: %+v by %s in %s", fix, fixer.token, fixer.session)
 	}

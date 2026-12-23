@@ -300,6 +300,9 @@ func cardTaken(m *Machine, ctx context.Context, ev Event) error {
 // run's start is a run of it (turnStartedWhileBusy). A take matched once the turn that read it
 // has ended is settled by the result recorded at that end (cardsEnded).
 func (m *Machine) takeTask(ctx context.Context, card seenCard) error {
+	// The shim does not replay a card it already forwarded. Finish the matched
+	// take during shutdown, with each store write still bounded.
+	ctx = context.WithoutCancel(ctx)
 	p := m.claim.Pending
 	m.recordTaskTaken(ctx, p, card.eventID)
 	m.disarm(TimerTurn)
@@ -335,7 +338,9 @@ func (m *Machine) takeTask(ctx context.Context, card seenCard) error {
 	if err := m.durableWrite(ctx, StateWorking, confirm); err != nil {
 		return err
 	}
-	return m.putStep(ctx, StepRecord{TurnStartedAt: m.deps.Clock.Now()})
+	stepCtx, cancel := m.bounded(ctx)
+	defer cancel()
+	return m.putStep(stepCtx, StepRecord{TurnStartedAt: m.deps.Clock.Now()})
 }
 
 // endTaskTurn settles the confirmed task. An unworked task is kept and sent again after the

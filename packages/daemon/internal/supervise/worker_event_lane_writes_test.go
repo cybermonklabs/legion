@@ -18,9 +18,8 @@ import (
 // A worker event whose write the daemon's own stop cut short (cutByStop) is logged at Info: the
 // stop cancelled the machine's context, and the database refused nothing. A write that ran out its
 // bound while the daemon stops waited on the database, and a cancellation the stop did not make is
-// no stop's, so both stay at Error, as every other failed write does (writeWorkerEvent). The write
-// here is the confirmation the take of the task's card records; the stop, where there is one,
-// comes while the write runs.
+// no stop's, so both stay at Error, as every other failed write does (writeWorkerEvent).
+// The stop comes while the lane records the task's send intent, before publication.
 func TestALaneWriteTheDaemonsStopCutShortIsLoggedAtInfo(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
@@ -34,27 +33,28 @@ func TestALaneWriteTheDaemonsStopCutShortIsLoggedAtInfo(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := readyHarness(t)
-			card := publishedTask(h, "row-1")
-			h.must(StreamTurnStart{Claim: h.token})
 			h.settle(h.m)
-			h.m.deps.WorkerEvent = func(_ context.Context, event workerevent.Event) error {
-				if event.Kind != workerevent.PromptConfirmed {
+			h.m.deps.WorkerEvent = func(ctx context.Context, event workerevent.Event) error {
+				if event.Kind != workerevent.Prompt {
 					return nil
 				}
 				if tc.stopping {
 					h.shutdown()
+					if tc.err == context.Canceled {
+						return fmt.Errorf("queue the worker event: %w", ctx.Err())
+					}
 				}
 				return fmt.Errorf("queue the worker event: %w", tc.err)
 			}
 
-			_ = h.handle(StreamCardTaken{Claim: h.token, EventID: card})
+			h.must(RequestDeliver{Claim: h.token, Task: "the task", ID: "row-1", Generation: 7, Reason: "operator task"})
 
 			lines := h.records.of(workerEventWriteLine)
 			if len(lines) != 1 {
 				t.Fatalf("the failed lane write is logged %d times, want once", len(lines))
 			}
-			if kind, _ := lines[0].attr("kind"); kind.String() != string(workerevent.PromptConfirmed) {
-				t.Fatalf("the failed lane write is of kind %s, want %s", kind, workerevent.PromptConfirmed)
+			if kind, _ := lines[0].attr("kind"); kind.String() != string(workerevent.Prompt) {
+				t.Fatalf("the failed lane write is of kind %s, want %s", kind, workerevent.Prompt)
 			}
 			if lines[0].level != tc.want {
 				t.Fatalf("the failed lane write is logged at %s, want %s", lines[0].level, tc.want)

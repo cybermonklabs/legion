@@ -251,6 +251,63 @@ func TestAConfirmationAfterARestartNamesTheEarlierDaemonsSend(t *testing.T) {
 	}
 }
 
+func TestATaskCardReadAtShutdownStillSettlesAfterRestart(t *testing.T) {
+	t.Parallel()
+	for _, working := range []bool{false, true} {
+		name := "the card opens the turn"
+		if working {
+			name = "a turn is already open"
+		}
+		t.Run(name, func(t *testing.T) {
+			h := readyHarness(t)
+			events := workerFacts(h)
+			appendFact := h.deps.WorkerEvent
+			h.m.deps.WorkerEvent = func(ctx context.Context, event workerevent.Event) error {
+				if err := ctx.Err(); err != nil {
+					return err
+				}
+				return appendFact(ctx, event)
+			}
+			card := publishedTask(h, "row-1")
+			intents := laneEvents(events(), workerevent.Prompt, "row-1")
+			if len(intents) != 1 {
+				t.Fatalf("published task intents = %+v, want one", intents)
+			}
+			if working {
+				h.must(StreamTurnStart{Claim: h.token})
+			}
+			// PostgreSQL rejects a call on a canceled context. The fixture's
+			// stop hook makes the combined claim and delivery write do that too.
+			h.stopIn("PutClaim")
+			h.shutdown()
+			if err := h.m.Handle(h.ctx, StreamCardTaken{Claim: h.token, EventID: card}); err != nil {
+				t.Fatalf("the card read before shutdown did not persist its take: %v", err)
+			}
+			saved := h.store.load(h.token)
+			if saved.State != StateWorking || saved.Pending == nil || saved.Pending.EventID != card || saved.Pending.ConfirmedAt.IsZero() {
+				t.Fatalf("stored claim after the take = %s, delivery %+v; want the working claim and its confirmed card %q", saved.State, saved.Pending, card)
+			}
+			wantConfirmedOnce(t, events(), intents[0], "the card read before shutdown")
+
+			h.ctx, h.cancel = context.WithCancel(t.Context())
+			t.Cleanup(h.cancel)
+			h.restart()
+			// The old turn is still running when its worker reconnects.
+			h.conn.SetStreaming(true)
+			h.connect()
+			h.observe(runtime.Alive)
+			wantTaskUnsettled(h, "row-1", true, "the restarted claim, with no card replay")
+			h.must(StreamAnswered{Claim: h.token, StopReason: "stop", Generation: h.generation()})
+			h.conn.SetStreaming(false)
+			h.must(StreamTurnEnd{Claim: h.token})
+			wantTaskSettled(h, "row-1", "the original turn's terminal end after restart")
+			h.wantBudgets(Budgets{})
+			h.wantPrompts(1)
+			wantConfirmedOnce(t, events(), intents[0], "the settled turn after restart")
+		})
+	}
+}
+
 // Every task names why the daemon sends it: the cause its delivery holds, in this order, the
 // role's start where it holds none, and the retry it is of before it.
 func TestPromptReasonNamesWhyEachTaskIsSent(t *testing.T) {
