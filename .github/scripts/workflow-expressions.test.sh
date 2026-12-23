@@ -538,15 +538,16 @@ class RealCiWorkflowBehaviors(unittest.TestCase):
 
 
 class StagingVerdictNames(unittest.TestCase):
-    """The merge bot, the staging checker, and the runtime fixture read the native ci-ok name.
-    The staging push has no pull request, so it cannot produce a pr-title result."""
+    """The attempt-1 jobs named by both CI layouts match the merge bot's exact verdict names and
+    the split runtime stand-in. The Go staging tests exercise selection: ci-ok takes precedence,
+    and ci is a verdict only when it is the sole job."""
 
-    BOT = REPO / "packages/envoy/internal/dispatch/mergebot/ready.go"
-    CHECKER = REPO / "packages/envoy/cmd/merge-bot-check/staging.go"
+    MERGEBOT = REPO / "packages/envoy/internal/dispatch/mergebot"
+    ONE_JOB_CI = MERGEBOT / "runner/testdata/native/50944622511/ci.yaml"
     STAND_IN = REPO / "packages/envoy/cmd/dispatch/testdata/merge-bot-runtime/jobs.json"
     # The bot pushes each staging to its own branch.
     REF = "refs/heads/automation/merge-bot/019b0234-1234-7000-8000-000000000001/1"
-    VERDICTS = ("ci-ok", "pr-title")
+    VERDICTS = ("ci-ok", "ci", "pr-title")
 
     @classmethod
     def named(cls, document):
@@ -560,29 +561,41 @@ class StagingVerdictNames(unittest.TestCase):
         return {job: interpolate(document["jobs"][job].get("name", job), evaluator)
                 for job in cls.VERDICTS if job in document["jobs"] and runs(document["jobs"][job], evaluator, job)}
 
-    def bot(self):
-        found = re.search(r'^const CIOKCheck\s*=\s*"([^"]+)"', self.BOT.read_text(), re.M)
-        return found.group(1) if found else None
+    def bot_names(self):
+        ready = (self.MERGEBOT / "ready.go").read_text()
+        contracts = (REPO / "packages/envoy/internal/contracts/ci_ok.go").read_text()
 
-    def checker(self):
-        found = re.search(r'^\s*stagingVerdict\s*=\s*"([^"]+)"', self.CHECKER.read_text(), re.M)
-        return found.group(1) if found else None
+        def value(source, name):
+            found = re.search(rf'^(?:const |[ \t]+){name}[ \t]*=[ \t]*(?:"([^"]+)"|contracts\.(\w+))$',
+                              source, re.M)
+            self.assertIsNotNone(found, f"missing literal or contract alias for {name}")
+            return found[1] if found[1] is not None else value(contracts, found[2])
+
+        return {job: value(ready, name) for job, name in (("ci-ok", "CIOKCheck"), ("ci", "CICheck"))}
 
     def stand_in(self):
         return set(json.loads(self.STAND_IN.read_text()))
 
-    def test_the_bot_reads_ci_yamls_verdict_jobs_by_their_names_on_its_push(self):
-        named = self.named(CI_DOC)
-        self.assertEqual(named, {"ci-ok": "ci-ok"})
-        self.assertEqual(self.bot(), named["ci-ok"], "the bot's judge")
-        self.assertEqual(self.checker(), named["ci-ok"], "merge-bot-check's staging verdict")
-        self.assertLessEqual(set(named.values()), self.stand_in(), "the runtime stand-in's jobs")
-        self.assertNotIn("pr-title", self.stand_in(), "the runtime stand-in lists a job ci.yaml skips on the push")
+    def test_the_bot_reads_both_workflows_verdict_jobs_by_their_names_on_its_push(self):
+        split = self.named(CI_DOC)
+        one_job_doc = yaml.safe_load(self.ONE_JOB_CI.read_text())
+        one_job = self.named(one_job_doc)
+        self.assertEqual(split, {"ci-ok": "ci-ok"})
+        self.assertEqual(set(one_job_doc["jobs"]), {"ci"})
+        self.assertEqual(one_job, {"ci": "ci"})
+        self.assertEqual(self.bot_names(), split | one_job)
+        stand_in = self.stand_in()
+        self.assertLessEqual(set(split.values()), stand_in, "the runtime stand-in's jobs")
+        self.assertNotIn("pr-title", stand_in, "the runtime stand-in lists a job ci.yaml skips on the push")
 
-    def test_a_verdict_job_ci_yaml_changes_is_caught(self):
-        renamed = copy.deepcopy(CI_DOC)
-        renamed["jobs"]["ci-ok"]["name"] = "ci-ok (staging push)"
-        self.assertNotEqual(self.bot(), self.named(renamed)["ci-ok"])
+    def test_renamed_or_unexpected_verdict_jobs_are_detected(self):
+        # Renaming either verdict breaks the name match.
+        bot = self.bot_names()
+        for document, job in ((CI_DOC, "ci-ok"), (yaml.safe_load(self.ONE_JOB_CI.read_text()), "ci")):
+            renamed = copy.deepcopy(document)
+            renamed["jobs"][job]["name"] = f"{job} (dispatch)"
+            self.assertEqual(self.named(renamed)[job], f"{job} (dispatch)")
+            self.assertNotEqual(bot[job], self.named(renamed)[job])
         # pr-title run on the push: the bot would then read a pull request's title check on no pull request.
         on_push = mutate_ci(("    if: github.event_name != 'workflow_dispatch' && github.event_name != 'push'\n", ""))
         self.assertIn("pr-title", self.named(on_push))

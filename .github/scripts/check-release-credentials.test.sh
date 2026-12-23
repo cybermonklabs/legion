@@ -309,6 +309,7 @@ jobs:
       attestations: write
       contents: write
       id-token: write
+      packages: write
     with:
       release_sha: ${{ needs.tree_tested.outputs.release_sha }}
     secrets:

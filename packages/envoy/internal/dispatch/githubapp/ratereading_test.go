@@ -40,6 +40,7 @@ type rateGitHub struct {
 	// answers none (answerPermissions).
 	permissions string
 	granted     string
+	mintStatus  int
 }
 
 func (g *rateGitHub) serve(w http.ResponseWriter, r *http.Request) {
@@ -63,6 +64,9 @@ func (g *rateGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		_, _ = fmt.Fprint(w, "["+strings.Join(listed, ",")+"]")
 		return
+	case r.Method == http.MethodGet && r.URL.Path == "/repos/acme/web/installation":
+		_, _ = fmt.Fprint(w, `{"id":7,"permissions":{"contents":"read","metadata":"read"}}`)
+		return
 	case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/app/installations/"):
 		grant := g.granted
 		if grant == "" {
@@ -72,6 +76,10 @@ func (g *rateGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	case strings.HasPrefix(r.URL.Path, "/app/installations/") && strings.HasSuffix(r.URL.Path, "/access_tokens"):
 		g.minted++
+		if g.mintStatus != 0 {
+			w.WriteHeader(g.mintStatus)
+			return
+		}
 		id := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/app/installations/"), "/access_tokens")
 		w.WriteHeader(http.StatusCreated)
 		permissions := ""
@@ -179,6 +187,110 @@ func TestARateCounterCountsAMintedTokensCallsUnderItsInstallationAndKind(t *test
 	}
 	if core, graphql := counter.Own("7"); fmt.Sprint(core) != "map[api:2]" || fmt.Sprint(graphql) != "map[other:1]" {
 		t.Errorf("the Counter holds core %v and GraphQL %v for installation 7, want what OwnCalls answers", core, graphql)
+	}
+}
+
+func TestLocalMintRefusalKeepsTheRepositoryInstallation(t *testing.T) {
+	t.Parallel()
+	const lookup, mint = "GET /repos/acme/web/installation", "POST /app/installations/7/access_tokens"
+	ctx := t.Context()
+	fake, client := startRateGitHub(t)
+	if _, err := client.RepositoryToken(ctx, "acme", "web"); err != nil {
+		t.Fatal(err)
+	}
+	expire := func() {
+		client.mu.Lock()
+		aged := client.tokens[7]
+		aged.expires = client.now()
+		client.tokens[7] = aged
+		client.mu.Unlock()
+	}
+	expire()
+	sent := len(fake.sent())
+	spent := errors.New("local catch-up allowance spent")
+	denied := WithRESTRequestPermit(ctx, func(context.Context) error { return spent })
+	if _, err := client.RepositoryToken(denied, "acme", "web"); !errors.Is(err, spent) {
+		t.Fatalf("local refusal: got %v, want %v", err, spent)
+	}
+	if got := fake.sent()[sent:]; len(got) != 0 {
+		t.Fatalf("the local refusal sent %q, want nothing", got)
+	}
+	if _, err := client.RepositoryToken(ctx, "acme", "web"); err != nil {
+		t.Fatal(err)
+	}
+	if got := fake.sent()[sent:]; len(got) != 1 || got[0] != mint {
+		t.Fatalf("after a local refusal GitHub got %q, want just the mint", got)
+	}
+
+	expire()
+	fake.mu.Lock()
+	fake.mintStatus = http.StatusNotFound
+	fake.mu.Unlock()
+	if _, err := client.RepositoryToken(ctx, "acme", "web"); err == nil {
+		t.Fatal("GitHub's mint refusal was hidden")
+	}
+	fake.mu.Lock()
+	fake.mintStatus = 0
+	fake.mu.Unlock()
+	sent = len(fake.sent())
+	if _, err := client.RepositoryToken(ctx, "acme", "web"); err != nil {
+		t.Fatal(err)
+	}
+	if got := fake.sent()[sent:]; len(got) != 2 || got[0] != lookup || got[1] != mint {
+		t.Fatalf("after GitHub refused the mint it got %q, want the lookup and mint", got)
+	}
+}
+
+func TestRefusedRESTPermitRecordsNoGitHubRequest(t *testing.T) {
+	t.Parallel()
+	counter := githubrate.NewCounter()
+	fake, client := startRateGitHub(t, WithRateCounter(counter))
+	token, err := client.Token(t.Context(), 7)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range []struct {
+		resource string
+		read     func(context.Context) (int, error)
+	}{
+		{githubrate.Core, func(ctx context.Context) (int, error) {
+			_, status, _, err := client.Read(ctx, token, "/repos/acme/web/pulls/1")
+			return status, err
+		}},
+		{githubrate.GraphQL, func(ctx context.Context) (int, error) {
+			_, status, _, err := client.GraphQL(ctx, token, "query { viewer { login } }", nil)
+			return status, err
+		}},
+	} {
+		t.Run(row.resource, func(t *testing.T) {
+			var calls []githubrate.Call
+			counter.SetRecorder(func(call githubrate.Call) { calls = append(calls, call) })
+			sentBefore := len(fake.sent())
+			ctx, attempt := githubreads.Begin(t.Context(), githubreads.CIReconcile)
+			spent := errors.New("the local allowance is spent")
+			denied := WithRESTRequestPermit(ctx, func(context.Context) error { return spent })
+			if _, err := row.read(denied); !errors.Is(err, spent) {
+				t.Fatalf("the refused read returned %v, want the permit refusal", err)
+			}
+			if got := len(fake.sent()); got != sentBefore {
+				t.Fatalf("the refused read sent %d requests, want none", got-sentBefore)
+			}
+			if len(calls) != 0 {
+				t.Fatalf("the refused read recorded %d GitHub request metric events, want none", len(calls))
+			}
+			if row.resource == githubrate.Core {
+				if sent, failed, _ := attempt.Outcome(); sent || failed {
+					t.Fatalf("the refused read marked a GitHub attempt: sent=%v failed=%v", sent, failed)
+				}
+			}
+			allowed := WithRESTRequestPermit(t.Context(), func(context.Context) error { return nil })
+			if status, err := row.read(allowed); err != nil || status != http.StatusOK {
+				t.Fatalf("the allowed read returned status %d, %v", status, err)
+			}
+			if len(calls) != 1 || calls[0].Installation != "7" || calls[0].Resource != row.resource || calls[0].Duration <= 0 {
+				t.Fatalf("the allowed read's recorder events were %v; want one timed %s request", calls, row.resource)
+			}
+		})
 	}
 }
 
@@ -415,13 +527,16 @@ func TestAppIdentityIsTheIDAndSlugGitHubAnswers(t *testing.T) {
 	}
 }
 
-// ReadPastHold is sent while the shared ledger holds the token's installation, where Read is not
-// sent at all, and it answers GitHub's refusal at the limit as an answer, with the headers that name
-// the counter. The limit it met is noted on the attempt its context carries and recorded under the
-// installation's scope, as Read's would be, so every other read of the installation holds. An
-// answer under the limit is the answer GitHub gave.
+// ReadPastHold is sent while the shared ledger holds the token's installation for a REST call's
+// primary limit, where Read is not sent at all, and it answers GitHub's refusal at the limit as an
+// answer, with the headers that name the counter. The limit it met is noted on the attempt its
+// context carries and recorded under the installation's scope, as Read's would be, so every other
+// REST read of the installation holds. An answer under the limit is the answer GitHub gave. A
+// hold of every transport, a secondary limit or one whose kind no reader can tell, holds
+// ReadPastHold as it holds Read: GitHub asks a client to send nothing while a secondary limit
+// holds.
 func TestReadPastHoldIsSentWhileTheSharedLimitHoldsAndRecordsTheLimitItMeets(t *testing.T) {
-	limits := &holdingLimits{held: InstallationScope(7)}
+	limits := &holdingLimits{held: InstallationScope(7), restOnly: true}
 	fake, client := startRateGitHub(t, WithLimits(limits))
 	fake.limitedPath = "/repos/acme/web/actions/workflows"
 	ctx := context.Background()
@@ -454,6 +569,15 @@ func TestReadPastHoldIsSentWhileTheSharedLimitHoldsAndRecordsTheLimitItMeets(t *
 	body, status, _, err = client.ReadPastHold(ctx, token, "/rate_limit")
 	if err != nil || status != http.StatusOK || string(body) != `{"state":"open"}` {
 		t.Errorf("ReadPastHold of an answer under the limit = %d %q %v, want GitHub's 200 answer", status, body, err)
+	}
+	limits.restOnly = false
+	sent := len(fake.sent())
+	_, _, _, err = client.ReadPastHold(ctx, token, "/rate_limit")
+	if limited, ok := AsRateLimit(err); !ok || !limited.Held || limited.Scope != InstallationScope(7) {
+		t.Errorf("ReadPastHold while the ledger holds every transport of installation 7: %v, want that hold", err)
+	}
+	if after := fake.sent(); len(after) != sent {
+		t.Errorf("ReadPastHold was sent while the ledger held every transport of installation 7: %v", after[sent:])
 	}
 	if _, _, _, err := (*Client)(nil).ReadPastHold(ctx, token, "/rate_limit"); !errors.Is(err, ErrNoAppKey) {
 		t.Errorf("a nil client's ReadPastHold: %v, want ErrNoAppKey", err)
@@ -529,11 +653,13 @@ func TestReadPastHoldRecordsALimitAfterTheTokensScopeIsPruned(t *testing.T) {
 }
 
 // holdingLimits is the shared ledger (Limits) with a limit in force on held for the next half hour
-// and on no other scope, none when held is empty. It keeps the scope of each limit it is asked to
-// record, in order, and by scope the last wait a limit was recorded with; a strike answers the
-// wait it was recorded with.
+// and on no other scope, none when held is empty; that limit holds every transport, or REST calls
+// alone where restOnly is set, as a REST call's primary limit does. It keeps the scope of each
+// limit it is asked to record, in order, and by scope the last wait a limit was recorded with; a
+// strike answers the wait it was recorded with.
 type holdingLimits struct {
 	held     string
+	restOnly bool
 	mu       sync.Mutex
 	recorded []string
 	waits    map[string]time.Duration
@@ -546,6 +672,13 @@ func (l *holdingLimits) Wait(_ context.Context, scope string) (time.Duration, ti
 	return 0, time.Time{}, nil
 }
 
+func (l *holdingLimits) SharedWait(ctx context.Context, scope string) (time.Duration, time.Time, error) {
+	if l.restOnly {
+		return 0, time.Time{}, nil
+	}
+	return l.Wait(ctx, scope)
+}
+
 func (l *holdingLimits) Record(_ context.Context, scope string, wait time.Duration) error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -555,6 +688,10 @@ func (l *holdingLimits) Record(_ context.Context, scope string, wait time.Durati
 	}
 	l.waits[scope] = wait
 	return nil
+}
+
+func (l *holdingLimits) RecordRESTPrimary(ctx context.Context, scope string, wait time.Duration) error {
+	return l.Record(ctx, scope, wait)
 }
 
 func (l *holdingLimits) Strike(ctx context.Context, scope string, wait time.Duration) (ratelimit.Limit, error) {

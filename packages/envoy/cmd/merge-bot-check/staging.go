@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot/runner"
 )
 
 var stagingRef = regexp.MustCompile(`^automation/merge-bot/[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}/[1-9][0-9]*$`)
@@ -16,18 +18,11 @@ var stagingRef = regexp.MustCompile(`^automation/merge-bot/[0-9a-f]{8}-[0-9a-f]{
 const (
 	stagingWorkflow = ".github/workflows/ci.yaml"
 	stagingEvent    = "push"
-	stagingVerdict  = "ci-ok"
 )
 
-// stagingBot is App 5341240's bot user, whose push of a staging ref starts the staging run.
-// GitHub's /users/legion-implementer%5Bbot%5D answers id 343353655, and main's commits by the bot
-// carry 343353655+legion-implementer[bot]@users.noreply.github.com. The check matches the id as
-// well as the login: an older App's bot user, id 271566630, held this login before its rename to
-// trajectory-s-legion-implementer[bot].
+// The login can be reassigned, so check the bot's ID as well.
 var stagingBot = runActor{Login: "legion-implementer[bot]", ID: 343353655}
 
-// checkBotActor holds actor, which subject names, to App 5341240's bot user, and reports whether
-// it is that user.
 func checkBotActor(out *result, subject string, actor *runActor) bool {
 	switch {
 	case actor == nil || actor.Login == "" || actor.ID <= 0:
@@ -42,17 +37,28 @@ func checkBotActor(out *result, subject string, actor *runActor) bool {
 
 const cacheArtifact = "bazel-bep-"
 
+func runVerdictJob(jobs []job) string {
+	for _, j := range jobs {
+		if j.Name == mergebot.CIOKCheck {
+			return mergebot.VerdictJobName(true, false)
+		}
+	}
+	return mergebot.VerdictJobName(false, len(jobs) == 1 && jobs[0].Name == mergebot.CICheck)
+}
+
+func stagingCacheMatches(name string, singleJob bool) bool {
+	if singleJob {
+		return name == runner.BazelBEPArtifact
+	}
+	return strings.HasPrefix(name, cacheArtifact)
+}
+
 func collectStaging(ctx context.Context, c *apiClient, o options, r *stagingRecord) error {
 	r.Repo = o.repo
 	r.ExpectedSHA = o.sha
 	if err := c.get(ctx, fmt.Sprintf("/repos/%s/actions/runs/%d/attempts/1", o.repo, o.run), &r.Run); err != nil {
 		return err
 	}
-	var latest workflowRun
-	if err := c.get(ctx, fmt.Sprintf("/repos/%s/actions/runs/%d", o.repo, o.run), &latest); err != nil {
-		return err
-	}
-	r.LatestAttempt = latest.Attempt
 	if r.ExpectedSHA == "" {
 		if r.Run.CreatedAt.IsZero() {
 			return fmt.Errorf("run %d has no created_at for the staging lookup", o.run)
@@ -91,8 +97,9 @@ func collectStaging(ctx context.Context, c *apiClient, o options, r *stagingReco
 		return err
 	}
 	r.Caches = map[string]stagingCache{}
+	singleJob := runVerdictJob(r.Jobs) == mergebot.CICheck
 	for _, a := range artifacts {
-		if !strings.HasPrefix(a.Name, cacheArtifact) {
+		if !stagingCacheMatches(a.Name, singleJob) {
 			continue
 		}
 		if _, duplicate := r.Caches[a.Name]; duplicate {
@@ -104,6 +111,11 @@ func collectStaging(ctx context.Context, c *apiClient, o options, r *stagingReco
 		}
 		r.Caches[a.Name] = evidence
 	}
+	var latest workflowRun
+	if err := c.get(ctx, fmt.Sprintf("/repos/%s/actions/runs/%d", o.repo, o.run), &latest); err != nil {
+		return err
+	}
+	r.LatestAttempt = latest.Attempt
 	return nil
 }
 
@@ -155,25 +167,37 @@ func checkStaging(r *stagingRecord, o options) result {
 			out.fail("job %s is not a job of the merge bot's push run", j.Name)
 		}
 	}
-	j, ok := present[stagingVerdict]
+	verdict := runVerdictJob(r.Jobs)
+	if verdict == "" {
+		verdict = mergebot.CIOKCheck
+	}
+	j, ok := present[verdict]
 	if !ok {
-		out.fail("missing job %s", stagingVerdict)
+		out.fail("missing job %s", verdict)
 	} else if j.Status != "completed" || j.Conclusion == "" {
 		out.unread("required job %s (%d) is not completed with a conclusion", j.Name, j.ID)
 	} else if cievidence.Conclusion(j.Conclusion).Class() != cievidence.ClassPass {
 		out.fail("required job %s (%d) completed with %s, not success", j.Name, j.ID, j.Conclusion)
 	}
-	if len(r.Caches) == 0 {
-		out.unread("run %d uploaded no %s<job>-<leg> artifact, so its native cache use is unread", r.Run.ID, cacheArtifact)
-	}
-	// A re-run overwrites a leg's artifact, so the artifacts are attempt 1's only while no later
-	// attempt exists.
-	if r.LatestAttempt != 1 {
-		out.unread("run %d's latest attempt is %d, so its %s artifacts may be a later attempt's", r.Run.ID, r.LatestAttempt, cacheArtifact)
+	singleJob := verdict == mergebot.CICheck
+	artifactKind := cacheArtifact
+	if singleJob {
+		artifactKind = runner.BazelBEPArtifact
 	}
 	names := make([]string, 0, len(r.Caches))
 	for name := range r.Caches {
-		names = append(names, name)
+		if stagingCacheMatches(name, singleJob) {
+			names = append(names, name)
+		}
+	}
+	if singleJob && len(names) == 0 {
+		out.unread("run %d uploaded no %s artifact, so its native cache use is unread", r.Run.ID, artifactKind)
+	} else if len(names) == 0 {
+		out.unread("run %d uploaded no %s<job>-<leg> artifact, so its native cache use is unread", r.Run.ID, cacheArtifact)
+	}
+	// GitHub can replace attempt 1's artifacts when a job runs again.
+	if r.LatestAttempt != 1 {
+		out.unread("run %d's latest attempt is %d, so its %s artifacts may be a later attempt's", r.Run.ID, r.LatestAttempt, artifactKind)
 	}
 	sort.Strings(names)
 	tested := 0
@@ -183,13 +207,16 @@ func checkStaging(r *stagingRecord, o options) result {
 		if identity.RunID != r.Run.ID || r.Run.HeadSHA == "" || identity.HeadSHA != r.Run.HeadSHA {
 			out.unread("artifact %s is not this run's: run %d head %q", name, identity.RunID, identity.HeadSHA)
 		}
+		if singleJob && (evidence.EmptyPart || len(evidence.Invocations) != 1 || !evidence.Invocations[0].BEPComplete) {
+			out.unread("artifact %s has incomplete Bazel invocation evidence", name)
+		}
 		if evidence.EmptyPart && len(evidence.Invocations) == 0 {
 			continue
 		}
 		tested++
 		checkNativeCache(name, evidence.Invocations, &out)
 	}
-	if len(r.Caches) > 0 && tested == 0 {
+	if !singleJob && len(names) > 0 && tested == 0 {
 		out.unread("run %d's %s artifacts are all empty legs, so its native cache use is unread", r.Run.ID, cacheArtifact)
 	}
 	return out

@@ -920,7 +920,8 @@ def check_production() -> None:
         for name, file, cap, keys in (
             ("listener", LISTENER, {"actions", "attestations", "contents", "id-token", "packages"},
              ("DEPLOY_KEY",)),
-            ("infra", INFRA, {"attestations", "contents", "id-token"}, ("DEPLOY_KEY",)),
+            # packages: release-envoy-infra.yaml's nats_hub_publish pushes the nats-hub image.
+            ("infra", INFRA, {"attestations", "contents", "id-token", "packages"}, ("DEPLOY_KEY",)),
         ):
             if not (found := required_job(RELEASE, name, "must publish inside release-production")):
                 continue

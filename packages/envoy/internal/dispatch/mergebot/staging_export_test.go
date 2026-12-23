@@ -10,7 +10,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
@@ -75,21 +74,6 @@ func TestMergeBotStagingTokenRefusalLogsOncePerRepositoryPerHour(t *testing.T) {
 	}
 	if got := strings.Count(logs.String(), "Actions: write"); got != 1 {
 		t.Fatalf("actions permission logs = %d: %s", got, logs.String())
-	}
-}
-
-func TestMergeBotStagingRetryRecordErrorsLogOncePerStaging(t *testing.T) {
-	t.Parallel()
-	var logs bytes.Buffer
-	b := Bot{Log: slog.New(slog.NewTextHandler(&logs, nil))}
-	s := Staging{Repo: "acme/widgets", ID: uuid.Must(uuid.NewV7())}
-	for range 3 {
-		b.logRetryError(s, errors.New("unreadable"))
-	}
-	s.ID = uuid.Must(uuid.NewV7())
-	b.logRetryError(s, errors.New("unreadable"))
-	if got := strings.Count(logs.String(), "retry record"); got != 2 {
-		t.Fatalf("retry error logs = %d: %s", got, logs.String())
 	}
 }
 
@@ -165,6 +149,12 @@ func TestJudgeRunReadsTheStagingGates(t *testing.T) {
 		{"failed job beside ci-ok", []RunJob{job(CIOKCheck, "success"), job("test-arm64 (1)", "failure")}, RunRed},
 		{"unfinished job beside ci-ok", []RunJob{job(CIOKCheck, "success"), {Name: "test-arm64 (1)", Status: "in_progress"}}, RunIncomplete},
 		{"failed ci-ok", []RunJob{job(CIOKCheck, "failure")}, RunRed},
+		{"one-job workflow passes", []RunJob{job("ci", "success")}, RunGreen},
+		{"one-job workflow fails", []RunJob{job("ci", "failure")}, RunRed},
+		{"one-job workflow skipped", []RunJob{job("ci", "skipped")}, RunIncomplete},
+		{"ci from another workflow layout", []RunJob{job("ci", "success"), job("lint", "success")}, RunIncomplete},
+		{"legacy verdict cannot be replaced by ci", []RunJob{job(CIOKCheck, "skipped"), job("ci", "success")}, RunIncomplete},
+		{"wrong sole job cannot pass", []RunJob{job("ci (dispatch)", "success")}, RunIncomplete},
 		{"dispatch verdict", []RunJob{job("ci-ok (dispatch)", "success")}, RunIncomplete},
 		{"push-mode verdict", []RunJob{job("ci-ok (staging)", "success")}, RunIncomplete},
 		{"ci-ok at another head", []RunJob{at("other")}, RunIncomplete},
