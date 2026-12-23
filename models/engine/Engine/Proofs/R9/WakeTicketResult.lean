@@ -26,7 +26,7 @@ private theorem sentFailureRoutes {e : RuleRunner.Event} {event id result} (labe
   case duties e =>
     cases e with
     | delivery duty reader => cases duty <;> cases label <;> cases seen
-    | _ => cases seen
+    | _ => cases label <;> cases seen
   case eligibility =>
     cases label <;> simp [timedEvent, RuleRunner.Event.capturedFleet, RuleRunner.EligibilityVerdict.event] at seen
 

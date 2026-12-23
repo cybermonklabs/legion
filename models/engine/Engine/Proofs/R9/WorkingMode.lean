@@ -70,4 +70,30 @@ theorem firstOwnedModeExit (r : Runner Original) {limits : Limits} (configured :
 
 #print axioms firstOwnedModeExit
 
+/-- All cuts of the same current run retain the reservation admitted at
+the initial cut. Each cut uses its own actual mode generation. -/
+theorem sameCurrentKeepsCutoverReservation (r : Runner Original) (boot : Boots r) (n m : Nat)
+    (key : EscalationKey) (admitted : (fleet (r.state n)).hasAdmittedSlot key)
+    (first : (timed (r.state n)).current key) (last : (timed (r.state m)).current key) :
+    ∃ res, (res.route = .alreadyWorking ∨ ∃ reply, (fleet (r.state n)).grantReplies res.id = some (.committed reply)) ∧
+      ∀ j, n ≤ j → j ≤ m → ∃ epoch, CutoverRunAt (r.state j) key epoch res := by
+  obtain ⟨res, held, belongs, paid⟩ := admitted
+  have current := sameCurrentAcross r n m key first last
+  have stays (d : Nat) : n + d ≤ m → res ∈ (fleet (r.state (n + d))).occupied ∧
+      (res.route = .alreadyWorking ∨ ∃ reply, (fleet (r.state (n + d))).grantReplies res.id = some (.committed reply)) := by
+    induction d with
+    | zero => intro _; exact ⟨held, paid⟩
+    | succ d prior =>
+      intro upper
+      have before : n + d ≤ m := by omega
+      have previous := prior before
+      exact currentAdmittedReservationStays r boot (n + d) key res
+        (current _ (by omega) before) belongs previous.1 previous.2
+  refine ⟨res, paid, fun j lower upper => ?_⟩
+  obtain ⟨d, rfl⟩ := Nat.exists_eq_add_of_le lower
+  obtain ⟨row, known, same, _⟩ := current _ lower upper
+  exact ⟨row.modeEpoch, ⟨row, known, same.symm, rfl⟩, (stays d upper).1, belongs⟩
+
+#print axioms sameCurrentKeepsCutoverReservation
+
 end Engine.V7.Contracts.Proofs.R9

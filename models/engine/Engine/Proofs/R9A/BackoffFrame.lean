@@ -97,7 +97,7 @@ private theorem nativeRetry {s t : RuleRunner.State} {p e key} (step : RuleRunne
     · rfl
   case creditWrongDelivery => simp [RuleRunner.Rules.creditsWrongDelivery] at *
 
-private theorem retryFrameAt (r : Runner Original) (n : Nat) (key : EscalationKey)
+theorem retryFrameAt (r : Runner Original) (n : Nat) (key : EscalationKey)
     (idle : ¬ LiveOrReplacing (world (r.state n)) key) :
     (fleet (r.state (n + 1))).engine.retries key = (fleet (r.state n)).engine.retries key := by
   cases tag : r.senderEvent n with
@@ -106,6 +106,8 @@ private theorem retryFrameAt (r : Runner Original) (n : Nat) (key : EscalationKe
     have valid := r.valid n
     rw [tag] at valid
     exact nativeRetry (by simpa only [Runner.policy, ite_self] using valid.1) idle
+
+#print axioms retryFrameAt
 
 /-- There can be no new retry delay while the issue has neither a live nor
 pending architect. Time continues monotonically during the same interval. -/
