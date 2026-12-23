@@ -50,7 +50,7 @@ private theorem liveChoice (merge : OpaqueMerge.State) : NativeChoice.ready (Cas
     cases duty with
     | work id => obtain ⟨d, found, _⟩ := openDuty; cases found
     | refusal id => obtain ⟨d, found, _⟩ := openDuty; cases found
-    | parent id => obtain ⟨_, _, d, found, _⟩ := openDuty; cases found
+    | parent id => obtain ⟨_, _, ⟨d, found⟩, _, _⟩ := openDuty; cases found
 
 private def opened (merge : OpaqueMerge.State) : RuleRunner.State :=
   let s := Cascade.architectReadyState merge
@@ -65,6 +65,14 @@ private theorem openStep (merge : OpaqueMerge.State) :
     Or.inr ⟨liveChoice merge, noChoiceWithoutAuthority (f := (grantLaunchState merge 6).fleet) rfl,
       noChoiceBeforeReady merge, rfl⟩
   exact .openChoice _ key 9 0 {} rfl candidate (liveChoice merge) ⟨rfl, rfl⟩ rfl
+
+def architectChoiceState (merge : OpaqueMerge.State) : RuleRunner.State := opened merge
+
+theorem architectChoiceFromBoot (merge : OpaqueMerge.State) :
+    RuleRunner.Path Original (grantLaunchState merge 0) (architectChoiceState merge) :=
+  .next (Cascade.architectReadyFromBoot merge) (openStep merge)
+
+#print axioms architectChoiceFromBoot
 
 private def captured (s : RuleRunner.State) (e : TimedFleet.Event) (f : TimedFleet.State) : RuleRunner.State :=
   { s with fleet := f, native := s.native.captureFleet s.fleet e f }

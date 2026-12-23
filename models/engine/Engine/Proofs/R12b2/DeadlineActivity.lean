@@ -13,6 +13,8 @@ private def revised : Issue := { row with closeBasis := basis }
 private def check : CheckSubject := ⟨4, 2⟩
 private def owed : OwedRecord := ⟨key, 0, 1⟩
 private def extended : OwedRecord := { owed with deadline := 2 }
+private def checked : Issue := { revised with closeBasis := {
+  basis with results := put basis.results check (some .holds) } }
 private def verdict : RuleRunner.EligibilityVerdict :=
   { issue := 0, eligibility := ⟨⟨2, 0⟩, true⟩, source := .other, ordinal := 2 }
 private def activityFault : Rules := { fleet := .restartsDeadlineOnActivity }
@@ -116,7 +118,9 @@ private theorem fork (merge : OpaqueMerge.State) :
     RuleRunner.Step activityFault (cut merge) .dispatch (.eligibility verdict) (observed (cut merge) (reset (cut merge))) := by
   let s := cut merge
   have publish : TimedFleet.Step s.fleet .dispatch verdict.event (published s) :=
-    .base _ _ _ _ (.admission _ _ _ _ (.eligibility _ 0 _ true rfl) trivial trivial) trivial trivial
+    .base s.fleet .dispatch (.admission (.eligibility 0)) _
+      (.admission s.fleet.fleet .dispatch (.eligibility 0) _
+        (.eligibility s.fleet.fleet.admission 0 checked true rfl) trivial trivial) trivial trivial
   have approved : verdict.authorized s := by
     refine ⟨rfl, ?_, _, rfl, rfl, trivial⟩
     change true = true ↔ ∀ blocker ∈ ([] : List IssueId), _

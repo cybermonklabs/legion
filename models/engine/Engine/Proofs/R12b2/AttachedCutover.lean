@@ -94,12 +94,26 @@ private theorem covered {s : OpaqueModeDrain.State} (effects : s.effects = put (
   · subst id; exact ⟨.cancelled, done⟩
   · simp [effects, put, same] at found
 
+private theorem emptyNativeSwitch (s : RuleRunner.State)
+    (noRows : ∀ a, (s.native.drain.rows 0).effects a = none)
+    (noOccupied : s.fleet.fleet.occupied = []) :
+    s.native.drain.coveredAtSwitch s.fleet 0 1 := by
+  apply NativeDrain.State.coveredAtSwitchOfNoneHeld
+  · intro a e saved
+    change (s.native.drain.rows 0).effects a = some e at saved
+    rw [noRows] at saved
+    cases saved
+  · intro id held
+    obtain ⟨res, present, _⟩ := held
+    rw [noOccupied] at present
+    cases present
+
 private theorem finishStep (v : Variant) (merge : OpaqueMerge.State) :
     RuleRunner.Step { mode := v } (cancel (fenced merge)) .dispatch (.mode (.finishSwitch 1 .a1))
       (finish (cancel (fenced merge))) := by
   exact .mode _ (.finishSwitch _ .a2 .a1 1 (available (by decide : Process.running ≠ .crashed)) rfl rfl
     (Or.inl (covered rfl rfl))) rfl ⟨_, rfl, rfl, rfl⟩
-    ⟨Or.inl (by intro a e impossible; cases impossible), fun _ => ⟨rfl, rfl, rfl⟩⟩
+    ⟨Or.inl (emptyNativeSwitch _ (fun _ => rfl) rfl), fun _ => ⟨rfl, rfl, rfl⟩⟩
 
 private theorem crashStep (v : Variant) (merge : OpaqueMerge.State) :
     RuleRunner.Step { mode := v } (fenced merge) .dispatch (.mode .crash) (crash (fenced merge)) :=
@@ -121,7 +135,7 @@ private theorem recoveredFinish (merge : OpaqueMerge.State) :
       (finish (cancel (reboot (crash (fenced merge))))) :=
   .mode _ (.finishSwitch _ .a2 .a1 1 (available (by decide : Process.recovered ≠ .crashed)) rfl rfl
       (Or.inl (covered rfl rfl))) rfl ⟨_, rfl, rfl, rfl⟩
-    ⟨Or.inl (by intro a e impossible; cases impossible), fun _ => ⟨rfl, rfl, rfl⟩⟩
+    ⟨Or.inl (emptyNativeSwitch _ (fun _ => rfl) rfl), fun _ => ⟨rfl, rfl, rfl⟩⟩
 
 private theorem skippedFinish (merge : OpaqueMerge.State) :
     RuleRunner.Step { mode := .uncheckedRecoveryDrain } (reboot (crash (fenced merge))) .dispatch
