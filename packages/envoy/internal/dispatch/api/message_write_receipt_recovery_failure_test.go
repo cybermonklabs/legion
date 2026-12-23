@@ -78,14 +78,16 @@ func TestWriteReceiptListenerFailureDoesNotBecomeAHostRefusal(t *testing.T) {
 		notify.Do(func() { received <- frame.Event.Payload.ID })
 		select {
 		case <-release:
-			WriteJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "listener temporarily unavailable"})
+			// The listener's own 500, which the relay settles at once; an outage status such as a
+			// 503 it tries again (retryableDeliveryFailure).
+			WriteJSON(w, http.StatusInternalServerError, map[string]string{"error": "listener could not take the Send"})
 		case <-r.Context().Done():
 		}
 	}))
 	testcleanup.Add(t, listener.Close)
 	testcleanup.Add(t, releaseSend)
 	world := &writeReceiptWorld{}
-	world.handler, world.database, _, world.server = newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL})
+	world.handler, world.database, _, world.server = newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL, relay: true})
 	finished := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
 		finished <- postAgentMessage(t, world.handler, "s1", map[string]any{"body": "Recover after a failed listener answer.", "delivery": "steer"}, "alice")
@@ -98,6 +100,7 @@ func TestWriteReceiptListenerFailureDoesNotBecomeAHostRefusal(t *testing.T) {
 	if response.Code != http.StatusCreated {
 		t.Fatalf("create Send: %d %s", response.Code, response.Body.String())
 	}
+	settledMessageDelivery(t, world.database, id, 1)
 	if recovered := world.accept(t, "recover"); recovered.Answered {
 		t.Fatalf("a listener failure became a host refusal and suppressed the unwritten Send: %+v", recovered)
 	}
