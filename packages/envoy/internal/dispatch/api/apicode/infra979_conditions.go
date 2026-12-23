@@ -1,7 +1,5 @@
 package apicode
 
-// The conditions of the delivery and Legion routes of the rows OfINFRA979 marks, whose
-// handlers read their own query and body, so each row declares what its handler refuses.
 var (
 	// DeliveryWindowInvalid is a delivery read's from or to that is no RFC3339 time, a window whose
 	// from is not before its to, or one that spans more than 84 days: GET /api/v2/delivery/timeline

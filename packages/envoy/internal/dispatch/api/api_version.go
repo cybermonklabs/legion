@@ -31,8 +31,6 @@ func withAPIVersion(version apiVersion, handler http.HandlerFunc) http.HandlerFu
 	return withMount(&mount{version: version}, nil, handler)
 }
 
-// withMount serves handler with served on the request's context, and policy on it where there is
-// one (apirefusal.WithRoutePolicy).
 func withMount(served *mount, policy *apirefusal.RoutePolicy, handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		ctx := context.WithValue(r.Context(), mountKey{}, served)

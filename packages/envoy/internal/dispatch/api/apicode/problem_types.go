@@ -13,9 +13,6 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire"
 )
 
-// declarationFiles are the files that declare codes, which ProblemTypes reads each code's doc
-// comment from: the binary carries them, so it reads no checkout.
-//
 //go:embed codes.go *_code.go
 var declarationFiles embed.FS
 
@@ -87,8 +84,6 @@ func ProblemTypes(refusals []Refusal) ([]ProblemType, error) {
 	return items, nil
 }
 
-// codeMeanings is the meaning the doc comment of each declared code gives it (docMeaning), read
-// at the declaration declare recorded.
 func codeMeanings() (map[Code]string, error) {
 	fset := token.NewFileSet()
 	files := map[string]*ast.File{}
@@ -115,9 +110,6 @@ func codeMeanings() (map[Code]string, error) {
 	return meanings, nil
 }
 
-// declarationAt is the name and the doc comment of the package-level var of one name that spans
-// line of file: the spec's own comment in a var group, and the declaration's for a var declared
-// alone, since a group's comment is the whole group's.
 func declarationAt(fset *token.FileSet, file *ast.File, line int) (ident string, doc *ast.CommentGroup, found bool) {
 	for _, decl := range file.Decls {
 		gen, ok := decl.(*ast.GenDecl)
@@ -142,11 +134,6 @@ func declarationAt(fset *token.FileSet, file *ast.File, line int) (ident string,
 	return "", nil, false
 }
 
-// docMeaning is the meaning doc gives the code declared as ident: from the first sentence that
-// begins with ident to the end of its paragraph, its lines joined, or "" where no sentence begins
-// with it. What comes before that sentence describes a run of codes, not this one, as a comment
-// above the first code of a run does, and a later paragraph holds what a reader of the source
-// needs and a client does not, such as why InternalError is not named Internal.
 func docMeaning(doc *ast.CommentGroup, ident string) string {
 	for paragraph := range strings.SplitSeq(doc.Text(), "\n\n") {
 		text := strings.Join(strings.Fields(paragraph), " ")
@@ -160,8 +147,6 @@ func docMeaning(doc *ast.CommentGroup, ident string) string {
 	return ""
 }
 
-// sentenceStarts is the index of each sentence of text, whose words are each one space apart: a
-// sentence ends at a full stop, a question mark or an exclamation mark before a space.
 func sentenceStarts(text string) []int {
 	if text == "" {
 		return nil
@@ -175,7 +160,6 @@ func sentenceStarts(text string) []int {
 	return starts
 }
 
-// sentences is each sentence of text (sentenceStarts).
 func sentences(text string) []string {
 	text = strings.Join(strings.Fields(text), " ")
 	starts := sentenceStarts(text)
@@ -190,7 +174,6 @@ func sentences(text string) []string {
 	return found
 }
 
-// joinSentences is the sentences of meanings in turn, each once.
 func joinSentences(meanings []string) string {
 	var joined []string
 	for _, meaning := range meanings {

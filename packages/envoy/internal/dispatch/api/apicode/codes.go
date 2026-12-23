@@ -500,6 +500,8 @@ var (
 	// MessageTargetChanged refuses a message's create or Retry whose target changed while its
 	// delivery was being recorded. No route answers it: no request sends its delivery, which the
 	// relay sends after the request has answered.
+	//
+	// It stays declared because /api/v1's record of its codes (testdata/v1-codes.txt) holds it.
 	MessageTargetChanged = both("MESSAGE_TARGET_CHANGED", http.StatusConflict)
 	// NearCopyCheckIDInput refuses a near-copy check's {id} in a path that is no whole uuid.
 	NearCopyCheckIDInput  = both("NEAR_COPY_CHECK_ID_INPUT", http.StatusBadRequest)

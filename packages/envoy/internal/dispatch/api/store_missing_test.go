@@ -22,7 +22,6 @@ func TestAStoreLessServerAnswersDatabaseUnavailable(t *testing.T) {
 	served := register(mux, t.Context(), Deps{AgentTokens: sharedAgentTokens(t, "agent-token")})
 	testcleanup.Add(t, func() { waitBackgroundOf(t, served) })
 
-	// The /api/v2 rows are bound by the rules of /api/v2, so they answer it as a problem.
 	const unavailable = `{"code":"DATABASE_UNAVAILABLE","error":"database unavailable"}` + "\n"
 	const unavailableProblem = `{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#database_unavailable",` +
 		`"title":"Service Unavailable","status":503,"detail":"database unavailable",` +
@@ -41,8 +40,6 @@ func TestAStoreLessServerAnswersDatabaseUnavailable(t *testing.T) {
 		}
 	})
 
-	// Each row names the helper its route reaches first, which returns errDatabaseUnavailable on a
-	// server with no store.
 	for _, row := range []struct {
 		name, helper, method, target string
 		body                         any
@@ -78,8 +75,6 @@ func TestAStoreLessServerAnswersDatabaseUnavailable(t *testing.T) {
 				t.Errorf("%s %s on a server with no store answered %d %s, want 503 %s",
 					row.method, row.target, response.Code, response.Body.String(), want)
 			}
-			// Only a /api/v2 row has a route policy to record a violation (refusalPolicy is nil
-			// for a /api/v1 mount), so the check holds for those rows alone.
 			if !strings.HasPrefix(row.target, "/api/v2/") {
 				return
 			}
@@ -91,8 +86,6 @@ func TestAStoreLessServerAnswersDatabaseUnavailable(t *testing.T) {
 
 	t.Run("a status change answers it with what it changed", func(t *testing.T) {
 		t.Parallel()
-		// The handler meets the helper (readyPool) as it plans the change, before any step ran, and
-		// answers it as it answers each of its refusals, with changed beside it.
 		response := tokenRequest(t, mux, http.MethodPost, "/api/v1/issues/ACME-1/status-change",
 			map[string]any{"status": "in_progress", "actor": map[string]any{"kind": "session", "id": "session-a"}}, "agent-token", "")
 		const want = `{"code":"DATABASE_UNAVAILABLE","error":"database unavailable","changed":[]}` + "\n"
@@ -104,8 +97,6 @@ func TestAStoreLessServerAnswersDatabaseUnavailable(t *testing.T) {
 
 	t.Run("readCommentRoutes returns the helper's error", func(t *testing.T) {
 		t.Parallel()
-		// A comment create reaches readCommentRoutes only after refuseOwnerBeforeResolving has
-		// passed, and a server with no store never passes it, so the helper is held by a call.
 		_, _, err := directServer(Deps{}).readCommentRoutes(t.Context(), issueOwner("ACME-1"), nil)
 		if !errors.Is(err, errDatabaseUnavailable) {
 			t.Errorf("readCommentRoutes on a server with no store returned %v, want errDatabaseUnavailable", err)
@@ -114,8 +105,6 @@ func TestAStoreLessServerAnswersDatabaseUnavailable(t *testing.T) {
 
 	t.Run("an issue upload is refused by the upload gate before the handler", func(t *testing.T) {
 		t.Parallel()
-		// The one row that refuses an upload to a closed issue (RefusesClosedOwner) meets the helper
-		// in the gate, which wraps the keyed layer and the handler, and answers it as a layer.
 		const route = "POST /api/v2/issues/{key}/artifacts"
 		response := tokenRequest(t, mux, http.MethodPost, "/api/v2/issues/ACME-1/artifacts", map[string]any{"name": "notes.md"},
 			"agent-token", "upload-to-a-store-less-server")

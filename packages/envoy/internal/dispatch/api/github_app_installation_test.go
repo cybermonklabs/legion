@@ -87,8 +87,6 @@ func TestAppInstallationWithoutAnAppKeyAnswers503(t *testing.T) {
 	}
 }
 
-// installationUnreadable is the message of the 502 GITHUB_UNREADABLE the installation read answers
-// for a repository: Dispatch's own words and the repository, whatever GitHub said.
 const installationUnreadable = "GitHub could not be read for the GitHub App installation on acme/widgets"
 
 // A lookup GitHub fails is no answer either: 502 naming the repository and none of GitHub's words.

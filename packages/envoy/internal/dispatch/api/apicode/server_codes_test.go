@@ -7,15 +7,11 @@ import (
 	"testing"
 )
 
-// sharedServerNames are the names two server codes carry on purpose, each with why.
 var sharedServerNames = map[string]string{
 	"GITHUB_LINK_FAILED": "one name the GitHub link answered at two statuses, 500 for a link it could not record and " +
 		"502 for a GitHub that did not answer, and a refusal off the API keeps its bytes",
 }
 
-// serverNameClashes names each server or frame code of codes whose name an API code answers under
-// either version, or another server or frame code carries but for sharedServerNames, and each name
-// sharedServerNames admits that fewer than two codes carry.
 func serverNameClashes(codes []Code) []string {
 	owners := make(map[string]Code)
 	for _, code := range codes {
@@ -100,7 +96,6 @@ func TestIsValidCodeShape(t *testing.T) {
 		{"ABÇ", false},
 		// KELVIN SIGN folds to a k, but is no upper-case ASCII letter.
 		{"\u212a", false},
-		// 64 bytes of two-byte runes, and 62 letters before one.
 		{strings.Repeat("É", 32), false},
 		{strings.Repeat("A", 62) + "É", false},
 	} {

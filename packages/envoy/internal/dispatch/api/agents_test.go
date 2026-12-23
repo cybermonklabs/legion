@@ -183,8 +183,6 @@ func TestAgentsListsCapabilitiesForBearerCallers(t *testing.T) {
 	}
 }
 
-// envoyUnavailableAnswer is the body of the 503 that Dispatch answers for a listener that did not
-// answer: its code and its own words, which name nothing of the failure.
 const envoyUnavailableAnswer = `{"code":"ENVOY_UNAVAILABLE","error":"the Envoy listener did not answer"}`
 
 func TestAgentsReportsListenerUnavailable(t *testing.T) {

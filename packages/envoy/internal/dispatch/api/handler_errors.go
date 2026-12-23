@@ -73,8 +73,6 @@ func preconditionBody(currentDocument string, mismatches []model.EditPreconditio
 	}
 }
 
-// writeEditPrecondition answers r with the 409 PRECONDITION_FAILED body, named and given its
-// status as r's version answers PRECONDITION_FAILED.
 func writeEditPrecondition(w http.ResponseWriter, r *http.Request, body editPreconditionError) {
 	writeBody(w, r, apicode.PreconditionFailed, 0, func(name string) any {
 		body.Code = name
@@ -94,7 +92,6 @@ func deletedPostError(kind refs.ItemKind) *apiError {
 	return errorf(apicode.PostDeleted, "this %s is deleted", kind)
 }
 
-// writeHandlerError answers err for r, as one function every route's error goes through.
 func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err error) {
 	if errors.Is(err, errDatabaseUnavailable) {
 		writeError(w, r, apicode.DatabaseUnavailable, "database unavailable")
@@ -368,9 +365,6 @@ func (s *server) logHandlerError(r *http.Request, level slog.Level, message stri
 }
 
 func init() {
-	// The functions that answer a refusal or a handler's error, or log one, for their caller, so
-	// the site each log line names is that caller: a refusal's (apirefusal.CallerSite) and a
-	// handler error's (handlerSite).
 	apirefusal.Forwards(
 		(*server).writeHandlerError,
 		(*server).logHandlerError,
@@ -411,12 +405,10 @@ func refusalWords[T error](err, sentinel error) (string, bool) {
 }
 
 type errorAnswer struct {
-	outer  http.ResponseWriter
-	header http.Header
-	status int
-	body   bytes.Buffer
-	// code and callStatus are the refusal the writer rendered into this answer
-	// (RecordRefusalCode), which a caller that answers it again writes as it was.
+	outer      http.ResponseWriter
+	header     http.Header
+	status     int
+	body       bytes.Buffer
 	code       apicode.Code
 	callStatus int
 }

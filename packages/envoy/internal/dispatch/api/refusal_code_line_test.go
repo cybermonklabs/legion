@@ -20,7 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// lineCode is the one code field of an access-log line, and whether the line holds one.
 var lineCode = regexp.MustCompile(` code=(\S+)(?: |$)`)
 
 // A refusal's access-log line names the wire name its body carries, after the four timings: the
@@ -43,7 +42,6 @@ func TestAnAPIRefusalsLineNamesTheWireCode(t *testing.T) {
 	keyedHandler := accesslog.Handler("/api/v1/refusal/{thing}/writes", keyed.handler)
 	logged := captureLog(t)
 
-	// answered serves one request and returns its response with the one access-log line it wrote.
 	answered := func(t *testing.T, serve func() *httptest.ResponseRecorder) (*httptest.ResponseRecorder, string) {
 		t.Helper()
 		before := len(accessLines(t, logged))
@@ -54,8 +52,6 @@ func TestAnAPIRefusalsLineNamesTheWireCode(t *testing.T) {
 		}
 		return response, lines[0]
 	}
-	// namesCode requires the answer to be status, its body to carry code, and its line to name
-	// that code once, after the four timings.
 	namesCode := func(t *testing.T, response *httptest.ResponseRecorder, line string, status int, code string) {
 		t.Helper()
 		if response.Code != status {
@@ -70,8 +66,6 @@ func TestAnAPIRefusalsLineNamesTheWireCode(t *testing.T) {
 		if found := lineCode.FindAllStringSubmatch(line, -1); len(found) != 1 || found[0][1] != code {
 			t.Errorf("access-log line %q does not name code %q once", line, code)
 		}
-		// Timings fails the test where the line does not carry its four timings in one run, so
-		// the field it ends on, roster_wait_ms, is there for the order check.
 		accesslogtest.Timings(t, line)
 		if strings.Index(line, " code=") < strings.Index(line, " roster_wait_ms=") {
 			t.Errorf("access-log line %q does not hold its code after the timings", line)
@@ -198,7 +192,6 @@ func TestAnAPIRefusalsLineNamesTheWireCode(t *testing.T) {
 		cut := asof.CutAt(time.Date(2026, 11, 10, 0, 0, 0, 0, time.UTC))
 		refused := accesslog.HandlerFunc("/api/v1/issues/{key}", func(w http.ResponseWriter, r *http.Request) {
 			accesslog.NoteCut(r.Context(), accesslog.CutFromAsOf)
-			// The misnamed member is the refusal's cause, which a server logs and a test panics on.
 			answer := &pastAnswer{ResponseWriter: w, route: route, cut: cut, misnamed: func(string, error) {}}
 			answer.serve(r, func(w http.ResponseWriter, r *http.Request) {
 				leaveOut(r.Context(), "/route_status", "/title")
@@ -224,7 +217,6 @@ func TestAnAPIRefusalsLineNamesTheWireCode(t *testing.T) {
 		deps.Clock = clocktest.New(refusalFixtureTime)
 		fanout := &server{deps: deps}
 		served.testHooks = &testHookFanout{server: fanout, waiting: make(map[string]*testHookWait)}
-		// A fan-out whose pool is closed cannot reach its peers: it answers 503 for them.
 		closed := storetest.SecondProcess(t, database)
 		closed.Pool.Close()
 		fanout.deps.Store = closed

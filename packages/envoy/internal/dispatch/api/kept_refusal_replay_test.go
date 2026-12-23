@@ -1,16 +1,5 @@
 package api
 
-// kept_refusal_replay_test.go drives the replay of a refusal kept under an idempotency key
-// (replayStoredAnswer). A non-2xx answer this build kept, whatever wrote it, is kept with the mark
-// that this build kept it and replayed byte for byte. A row with no mark was kept by an earlier
-// build: a kept 2xx is replayed byte for byte, a kept refusal the secrets broker wrote on a route
-// that relays it under relayBrokerResponse's rule on /api/v1 and /api/v2's fixed broker messages
-// on /api/v2, a kept refusal of any other route, or one the broker route wrote itself, with the
-// fixed message of its code where the code is one whose live message named what a system Dispatch
-// calls answered and the message is not one that build wrote itself, and every other refusal byte
-// for byte. A key lives a day, so a body an earlier build stored with GitHub's, the listener's or
-// the broker's words in it is replayed by this build, and is held as a live answer is.
-
 import (
 	"context"
 	"encoding/json"
@@ -29,11 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// keptReplayRig is one route behind the keyed layer, mounted under the version a replay reads
-// (withMount) with the route the server's table mounts at that method and pattern, whose form its
-// refusals take (apiRoute.refusalForm), and the BrokerRelay the route table derives for it,
-// with a database a kept answer is seeded in. answers is the handler's answer of the request sent
-// under each key (answerTwice); a request under any other key must be answered by its key.
 type keptReplayRig struct {
 	handler  http.Handler
 	database *store.Store
@@ -43,9 +27,6 @@ type keptReplayRig struct {
 	answers  map[string]http.HandlerFunc
 }
 
-// newKeptReplayRig mounts method and pattern at version under the keyed layer, as register mounts
-// a keyed route, with a handler that answers the request of a key answerTwice names and fails the
-// test for any other: a row keep seeds is answered by its key, and runs no handler.
 func newKeptReplayRig(t *testing.T, version apiVersion, method, pattern, target string) *keptReplayRig {
 	t.Helper()
 	_, database, _, served := newRegisteredTestServer(t, testServerOptions{})
@@ -72,8 +53,6 @@ func newKeptReplayRig(t *testing.T, version apiVersion, method, pattern, target 
 	return rig
 }
 
-// answerTwice sends the request under key twice: answer answers the first, as this build's
-// handler, and the key the second.
 func (rig *keptReplayRig) answerTwice(t *testing.T, key string, answer http.HandlerFunc) (first, repeat *httptest.ResponseRecorder) {
 	t.Helper()
 	rig.answers[key] = answer
@@ -81,7 +60,6 @@ func (rig *keptReplayRig) answerTwice(t *testing.T, key string, answer http.Hand
 	return first, keyedRequest(t, rig.handler, rig.method, rig.target, keptReplayBody, "alice", key)
 }
 
-// servedRouteOf is the route the route table of served mounts at method and pattern.
 func servedRouteOf(served *server, method, pattern string) (apiRoute, bool) {
 	for _, route := range served.routes() {
 		if route.Method == method && route.Pattern == pattern {
@@ -91,14 +69,11 @@ func servedRouteOf(served *server, method, pattern string) (apiRoute, bool) {
 	return apiRoute{}, false
 }
 
-// keep writes the row of a key whose first request answered status with body, as an earlier build
-// of Dispatch left it under application/json, and answers the repeat of that key.
 func (rig *keptReplayRig) keep(t *testing.T, key string, status int, body string) *httptest.ResponseRecorder {
 	t.Helper()
 	return rig.keepAs(t, key, status, body, "application/json")
 }
 
-// keepAs is keep for a first answer served as contentType.
 func (rig *keptReplayRig) keepAs(t *testing.T, key string, status int, body, contentType string) *httptest.ResponseRecorder {
 	t.Helper()
 	request := jsonRequest(t, rig.method, rig.target, keptReplayBody, keptReplayPathValues(rig.pattern, rig.target))
@@ -116,12 +91,8 @@ func (rig *keptReplayRig) keepAs(t *testing.T, key string, status int, body, con
 	return keyedRequest(t, rig.handler, rig.method, rig.target, keptReplayBody, "alice", key)
 }
 
-// keptReplayBody is the body of every request of this test: the digest of the first request and of
-// its repeat must match, and what is in it does not matter, since no handler runs.
 var keptReplayBody = map[string]any{"state": "approved"}
 
-// keptReplayPathValues is the path values the mux sets for target under pattern, which the
-// request's digest holds (writeRequestFields).
 func keptReplayPathValues(pattern, target string) map[string]string {
 	wildcards := strings.Split(strings.Trim(pattern, "/"), "/")
 	segments := strings.Split(strings.Trim(target, "/"), "/")
@@ -135,8 +106,6 @@ func keptReplayPathValues(pattern, target string) map[string]string {
 	return values
 }
 
-// replayedRefusal is the code and the message a replayed refusal carries, and the members its body
-// holds beside them, of a replay served as contentType.
 func replayedRefusal(t *testing.T, response *httptest.ResponseRecorder, contentType string) (code, message string, members []string) {
 	t.Helper()
 	var body map[string]any
@@ -393,8 +362,6 @@ func TestAKeptV2RefusalOfAnEarlierBuildIsReplayedAsAProblem(t *testing.T) {
 	}
 }
 
-// keptRefusalRoute is a route a kept refusal is replayed on: its version, its method, pattern and
-// target, the form its refusals take, and whether it relays the secrets broker.
 type keptRefusalRoute struct {
 	version                 apiVersion
 	method, pattern, target string
@@ -402,8 +369,6 @@ type keptRefusalRoute struct {
 	broker                  bool
 }
 
-// keptRefusalRoutes are a route of each version that relays the secrets broker and one of each
-// that does not.
 var keptRefusalRoutes = map[string]keptRefusalRoute{
 	"v1":        {apiV1, http.MethodPost, "/api/v1/projects/{key}/results", "/api/v1/projects/CORE/results", apirefusal.V1, false},
 	"v2":        {apiV2, http.MethodPatch, "/api/v2/issues/{key}", "/api/v2/issues/CORE-1", apirefusal.V2Problem, false},
@@ -411,18 +376,12 @@ var keptRefusalRoutes = map[string]keptRefusalRoute{
 	"v2-broker": {apiV2, http.MethodPut, "/api/v2/credential-requests/{id}/state", "/api/v2/credential-requests/rec1/state", apirefusal.V2Problem, true},
 }
 
-// keptUpstreamCode is a code a refusal is written under: the code, and the name and status it
-// answers with.
 type keptUpstreamCode struct {
 	code   apicode.Code
 	name   string
 	status int
 }
 
-// upstreamTextCodes are the codes whose kept refusal can carry upstream text on route, as its
-// writer answers each: the codes of upstreamRefusalMessages its version answers on any route, and
-// on a route that relays the broker each code the broker answers, which /api/v1 relays under the
-// broker's name and status (apicode.Relayed) and /api/v2 answers under the code a call declares.
 func upstreamTextCodes(route keptRefusalRoute) []keptUpstreamCode {
 	var codes []keptUpstreamCode
 	for code := range upstreamRefusalMessages {
@@ -468,9 +427,6 @@ func TestAKeptRefusalThisBuildWroteReplaysAsAnswered(t *testing.T) {
 	t.Parallel()
 	everywhere := []string{"v1", "v2", "v1-broker", "v2-broker"}
 	brokers := []string{"v1-broker", "v2-broker"}
-	// Each message the build before the mark wrote itself under a code whose kept refusal can
-	// carry upstream text, a value in place of each verb, and the routes the code carries such
-	// text on.
 	ownWords := []struct {
 		code    apicode.Code
 		message string
@@ -498,8 +454,6 @@ func TestAKeptRefusalThisBuildWroteReplaysAsAnswered(t *testing.T) {
 			t.Parallel()
 			rig := newKeptReplayRig(t, route.version, route.method, route.pattern, route.target)
 			for _, written := range upstreamTextCodes(route) {
-				// A 401, a 408 and a 429 are never a key's answer; a 5xx is where the run kept its
-				// failure, as each handler below does.
 				if !storedStatus(written.status, true) {
 					continue
 				}
@@ -583,8 +537,6 @@ func TestAKeptRefusalThisBuildWroteReplaysAsAnswered(t *testing.T) {
 	}
 }
 
-// keptRefusalBody is a refusal named name with message as a build kept it: {code, error} and the
-// newline its writer ends a body with.
 func keptRefusalBody(t *testing.T, name, message string) string {
 	t.Helper()
 	body, err := json.Marshal(apirefusal.ErrorBody{Code: name, Error: message})
@@ -622,8 +574,6 @@ func TestAnOwnWordsEntryWithAnotherVerbIsRefused(t *testing.T) {
 	}
 }
 
-// ownWordsPatternOf is the pattern ownWordsPatterns makes of an entry of code holding format
-// alone, or what it panicked with where it refused the entry.
 func ownWordsPatternOf(code apicode.Code, format string) (pattern *regexp.Regexp, refusal any) {
 	defer func() { refusal = recover() }()
 	return ownWordsPatterns(map[apicode.Code][]string{code: {format}})[code], nil

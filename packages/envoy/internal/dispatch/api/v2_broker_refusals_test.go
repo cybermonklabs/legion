@@ -278,21 +278,18 @@ func TestTheBrokersRefusalIsTypedOnV2AndRelayedUnderItsOwnCodeOnV1(t *testing.T)
 	handler := newCredentialTestHandler(t, broker.server.URL)
 	code := "ABCD-1234"
 	for _, test := range []struct {
-		name           string
-		v2Route        string
-		v2Path, v1Path string
-		v2Body, v1Body any
-		v1Method       string
-		call           brokerCall
-		status         int
-		body           string
-		retryAfter     string
-		want           apicode.Code
-		message        string
-		members        map[string]any
-		// v1Code and v1Message are the code and the message of the /api/v1 answer where they are
-		// not want's name and message: /api/v1 names no object for the broker's 404 NOT_FOUND, and
-		// answers a code or a status no call declares under the code the broker named.
+		name              string
+		v2Route           string
+		v2Path, v1Path    string
+		v2Body, v1Body    any
+		v1Method          string
+		call              brokerCall
+		status            int
+		body              string
+		retryAfter        string
+		want              apicode.Code
+		message           string
+		members           map[string]any
 		v1Code, v1Message string
 	}{
 		{
@@ -545,8 +542,6 @@ func bodyOrEmpty(body any) any {
 	return body
 }
 
-// problemHeader is the members a /api/v2 problem of code with message holds beside its body's own,
-// as a JSON object decodes into a map: type, title, status and detail.
 func problemHeader(code apicode.Code, message string) map[string]any {
 	return map[string]any{
 		"type": dispatchwire.ProblemType(code.Name()), "title": code.Title(), "status": float64(code.Status()), "detail": message,

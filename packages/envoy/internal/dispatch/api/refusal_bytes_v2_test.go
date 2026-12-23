@@ -21,10 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// v2RichRows is the body each /api/v2 row of TestEachAPIRefusalKeepsItsBytes writes beside the
-// problem's header where it is richer than a plain refusal, by row: each is read strictly into it
-// (requireStrictProblem), and each rich body a route the rules of /api/v2 bind declares has a row
-// here (TestEachAPIRefusalKeepsItsBytes's inventory).
 var v2RichRows = map[string]any{
 	"v2/query-key-unknown":      queryKeyUnknownBody{},
 	"v2/mark-stale":             markStaleV2{},
@@ -46,24 +42,16 @@ var v2RichRows = map[string]any{
 	"v2/id-prefix-candidates":   idPrefixCandidatesBody{},
 }
 
-// idPrefixCandidatesBody is the members writeAmbiguousID's map holds, in the order its encoder
-// sorts them; each candidate is read as its bytes.
 type idPrefixCandidatesBody struct {
 	Candidates []json.RawMessage `json:"candidates"`
 	Code       string            `json:"code"`
 	Error      string            `json:"error"`
 }
 
-// v2KeepsErrorBody reports whether the /api/v2 row name is a refusal of a layer that keeps
-// ErrorBody: a row OfINFRA979 marks or a test hook.
 func v2KeepsErrorBody(name string) bool {
 	return strings.HasPrefix(name, "v2/infra979/") || strings.HasPrefix(name, "v2/test-hook-")
 }
 
-// requireV2Rows holds each /api/v2 row to its form: a row OfINFRA979 marks and a test hook
-// keep application/json, and every other row is a problem read strictly (requireStrictProblem).
-// Each rich body a route the rules of /api/v2 bind declares (apiRoute.shape's Refusals, and the
-// decoder's queryKeyUnknownBody) has a row of v2RichRows that the test wrote.
 func requireV2Rows(t *testing.T, rows apiRefusalRows, served *server) {
 	t.Helper()
 	for _, name := range slices.Sorted(maps.Keys(rows)) {
@@ -102,11 +90,6 @@ func requireV2Rows(t *testing.T, rows apiRefusalRows, served *server) {
 	}
 }
 
-// requireStrictProblem fails t unless row is an RFC 9457 problem whose members are read strictly:
-// a plain refusal into dispatchwire.Problem, the decoder's refusal of an undeclared key into
-// dispatchwire.QueryKeyUnknown, and a richer body as the four members of the header and then the
-// members of its row's body (v2RichRows), with no member left over, each encoded back to the row's
-// bytes.
 func requireStrictProblem(t *testing.T, name string, row apiRefusalBytes) {
 	t.Helper()
 	if row.ContentType != apirefusal.ProblemContentType {
@@ -181,9 +164,6 @@ func requireStrictProblem(t *testing.T, name string, row apiRefusalBytes) {
 	}
 }
 
-// apiV2ProblemRefusalRows are the /api/v2 rows of the refusals a route the rules of /api/v2 bind
-// writes, each a problem: the keyed layer's, the drain's, the scope gate's, and each rich body such
-// a route writes.
 func apiV2ProblemRefusalRows(t *testing.T, rows apiRefusalRows, handler http.Handler, database *store.Store, served *server) {
 	t.Helper()
 	const create = "/api/v2/issues"
@@ -193,8 +173,6 @@ func apiV2ProblemRefusalRows(t *testing.T, rows apiRefusalRows, handler http.Han
 	requireRefusalSetup(t, refusedKey(map[string]any{"project": "GOLD"}), http.StatusBadRequest)
 	rows.record(t, "v2/key-reused", contracts.IdempotencyKeyReused, http.StatusUnprocessableEntity, refusedKey(map[string]any{"project": "GOLD", "title": "Another"}), nil)
 
-	// A mismatched login answers before the handler reads the body, and the drain replaces that
-	// answer for a body past the route's own bound.
 	createRoute, found := servedRouteOf(served, http.MethodPost, create)
 	if !found {
 		t.Fatalf("the route table mounts no POST %s", create)
@@ -209,12 +187,9 @@ func apiV2ProblemRefusalRows(t *testing.T, rows apiRefusalRows, handler http.Han
 	requireRefusalSetup(t, drain(512), http.StatusConflict)
 	rows.record(t, "v2/drain-too-large", "REQUEST_TOO_LARGE", http.StatusRequestEntityTooLarge, drain(createRoute.BodyLimit.Bytes+1), nil)
 
-	// The scope gate, a layer in front of the handler, answers a problem on such a route too: a
-	// read-only token holds no person scope, which GET /api/v2/nodes requires.
 	reader := mintPersonalToken(t, handler, "alice", "scope-missing", []string{model.ScopeRead})
 	rows.record(t, "v2/scope-missing", "OAUTH_SCOPE_REQUIRED", http.StatusForbidden, agentRequest(t, handler, http.MethodGet, "/api/v2/nodes", nil, reader.Token), nil)
 
-	// The keyed layer answers a repeat whose first answer it did not keep at that answer's status.
 	large := http.NewServeMux()
 	large.HandleFunc(http.MethodPost+" "+create, routeContext(withMount(&mount{version: apiV2, route: &createRoute, name: http.MethodPost + " " + create}, nil,
 		served.keyedWrites(v1Route(served, routeDecl{Method: http.MethodPost, Pattern: create}, nil), func(w http.ResponseWriter, _ *http.Request) {
@@ -260,8 +235,6 @@ func apiV2ProblemRefusalRows(t *testing.T, rows apiRefusalRows, handler http.Han
 	apiV2OwnServerRefusalRows(t, rows)
 }
 
-// apiV2DocumentRefusalRows are the /api/v2 refusals of a document: an edit's, the spec form's and
-// a deleted document's.
 func apiV2DocumentRefusalRows(t *testing.T, rows apiRefusalRows, handler http.Handler, served *server) {
 	t.Helper()
 	issue := createInteractionIssue(t, handler, "PROB", "Problems on document edits", "Body.\n\nShared line.\n\nShared line.\n")
@@ -315,8 +288,6 @@ func apiV2DocumentRefusalRows(t *testing.T, rows apiRefusalRows, handler http.Ha
 	rows.record(t, "v2/spec-form", "SPEC_FORM", http.StatusConflict, dispatchRequest(t, form.handler, http.MethodPost, "/api/v2/artifacts/"+id+"/approval-requests", map[string]any{}, "alice"), nil)
 }
 
-// apiV2OwnServerRefusalRows are the /api/v2 refusals a server of their own answers: an issue map
-// past its walk bound, and a stop no session answers.
 func apiV2OwnServerRefusalRows(t *testing.T, rows apiRefusalRows) {
 	t.Helper()
 	issueMaps := newIssueMapFixtureWithOptions(t, testServerOptions{issueMapWalkLimit: 3, clock: clocktest.New(refusalFixtureTime)})

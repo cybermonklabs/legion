@@ -25,7 +25,6 @@ func TestEveryV2BoundRefusalIsAProblemInTheDocument(t *testing.T) {
 	tree, _ := readOpenAPITreeOf(t, apiV2)
 	document, _ := tree.(map[string]any)
 	schemas := openAPIAt(document, "components", "schemas")
-	// components is each component schema a response's schema names, through anyOf and oneOf.
 	var components func(schema any) []map[string]any
 	components = func(schema any) []map[string]any {
 		node, _ := schema.(map[string]any)

@@ -705,8 +705,6 @@ func (s *server) writeStatusChangeRefusal(w http.ResponseWriter, r *http.Request
 		return
 	}
 	maps.Copy(w.Header(), refused.header)
-	// The refusal's code and call status are the ones the writer rendered into refused, not read
-	// back from its body, so ANSWER_NOT_KEPT keeps the status of the answer it could not keep.
 	writeBody(w, r, refused.code, refused.callStatus, func(name string) any {
 		return statusChangeRefusal{Code: name, Error: body.Error, Changed: changed}
 	})

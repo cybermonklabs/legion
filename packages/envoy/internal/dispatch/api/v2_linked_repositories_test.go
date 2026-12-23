@@ -103,8 +103,7 @@ func TestV2RefusesAResultWhoseLinkedReadDidNotAnswer(t *testing.T) {
 		status        int
 		dryRetryAfter string
 		heldLimit     bool
-		// lacks is the words of GitHub's answer that no refusal may carry.
-		lacks []string
+		lacks         []string
 	}{
 		{"a linked read GitHub answered 500", func(linked *linkedGitHub) { linked.erroring = []string{"acme/tools"} },
 			http.StatusBadGateway, "", false, []string{"status 500", "Server Error"}},

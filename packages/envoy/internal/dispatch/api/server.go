@@ -1589,8 +1589,6 @@ func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
 	if route.decoded() {
 		decoder = mustV2Decoder(route)
 	}
-	// The route's own handler is the innermost layer: it runs in its handler scope, which holds its
-	// refusals to the codes its row declares (apiRoute.refusalPolicy).
 	handler := s.withinSeenDocument(route, withinHandlerScope(s.routeOwnHandler(route)))
 	if route.VariesOnAsks {
 		handler = varyOnAsks(handler)
@@ -3520,9 +3518,6 @@ func createdOrOK(created bool) int {
 	return http.StatusOK
 }
 
-// errorBody is the body of every refusal writeError answers, on every route. It is
-// apirefusal's ErrorBody under its own name here, so the OpenAPI documents' schema keeps the name
-// ErrorBody (openAPISchemaName).
 type errorBody = apirefusal.ErrorBody
 
 // writeError is the error writer of both API versions: it answers code as the version the
@@ -3546,10 +3541,6 @@ func writeErrorAt(w http.ResponseWriter, r *http.Request, code apicode.Code, sta
 	apirefusal.WriteAt(w, r, requestRefusalForm(r), code, status, message)
 }
 
-// writeBody is writeError for a refusal whose body has more than an errorBody's two members: build
-// makes the body from the code's name, as apirefusal.WriteBody calls it, in the form the mount
-// decides. callStatus is the status of a code that takes its status from the call, and 0 for any
-// other.
 func writeBody(w http.ResponseWriter, r *http.Request, code apicode.Code, callStatus int, build func(name string) any) {
 	apirefusal.WriteBody(w, r, requestRefusalForm(r), code, callStatus, build)
 }
@@ -3613,11 +3604,6 @@ func (s *server) clock() clock.Clock {
 	return clock.Real()
 }
 
-// errDatabaseUnavailable is the error every store helper returns for a server built with no
-// store (begin, readyPool, refuseOwnerBeforeResolving, readCommentRoutes, requireIssueExists,
-// recordDeploy, currentDeploysIn). A handler or a layer returns it as it returns any other error,
-// and writeHandlerError answers it 503 DATABASE_UNAVAILABLE. No deployment builds a server without
-// a store.
 var errDatabaseUnavailable = errors.New("database unavailable")
 
 // log is the logger a line of the server is written to (Deps.Logger names which): Deps.Logger, or

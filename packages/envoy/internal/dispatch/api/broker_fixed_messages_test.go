@@ -1,8 +1,5 @@
 package api
 
-// broker_fixed_messages_test.go holds the messages /api/v1 and /api/v2 answer a refusal of the
-// secrets broker with (brokerFixedMessages) to the codes the broker's calls declare.
-
 import (
 	"encoding/json"
 	"net/http"
@@ -25,8 +22,6 @@ func TestEveryDeclaredBrokerCodeHasAFixedMessage(t *testing.T) {
 	t.Parallel()
 	declared := make(map[apicode.Code]bool)
 	for _, call := range brokerCalls {
-		// answered is each refusal the broker answers this call with: its status, its code and the
-		// code /api/v2 answers it under.
 		type answered struct {
 			status int
 			name   string
@@ -67,10 +62,6 @@ func TestEveryDeclaredBrokerCodeHasAFixedMessage(t *testing.T) {
 	})
 }
 
-// relayedBrokerMessage is the message version answers a refusal of call with that the broker
-// answered at brokerStatus under brokerName, which it holds to status and name, to one nonempty
-// message whether the broker's words held planted text or other words, and to none of those
-// words.
 func relayedBrokerMessage(t *testing.T, call brokerCall, version apiVersion, brokerStatus int, brokerName string, status int, name string) string {
 	t.Helper()
 	var messages []string

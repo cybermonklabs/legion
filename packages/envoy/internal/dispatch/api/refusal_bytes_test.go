@@ -44,23 +44,14 @@ type apiRefusalBytes struct {
 	MessageChange messageChange `json:"message_change,omitzero"`
 }
 
-// messageChange is the change that made a refusal, which keeps its code and status, answer
-// another message than it did before: the kind of change, and the pull request that made it.
 type messageChange struct {
 	Kind        string `json:"kind"`
 	PullRequest int    `json:"pull_request"`
 }
 
-// The changes a refusal that otherwise keeps its bytes may make to its message.
 var (
-	// upstreamTextReplaced is a fixed message for the code in place of the text of an upstream
-	// error, which can carry a credential.
-	upstreamTextReplaced = messageChange{Kind: "fixed message in place of upstream error text", PullRequest: 11667}
-	// limitedTokenRoutesNamed is a limited token's refusal naming the caller-introspection routes
-	// among the routes the token may call.
-	limitedTokenRoutesNamed = messageChange{Kind: "limited-token message", PullRequest: 6997}
-	// parentStatusRuleRestated is the parent-status rule's refusal stating the rule as it reads in
-	// the projects it holds in: a closed issue has no open issue below it.
+	upstreamTextReplaced     = messageChange{Kind: "fixed message in place of upstream error text", PullRequest: 11667}
+	limitedTokenRoutesNamed  = messageChange{Kind: "limited-token message", PullRequest: 6997}
 	parentStatusRuleRestated = messageChange{Kind: "parent-status rule's message", PullRequest: 9762}
 )
 
@@ -170,8 +161,6 @@ func codeRenderingsFile(code apicode.Code) string {
 	return strings.NewReplacer(", ", ".", " ", "-", "*", "call").Replace(code.String()) + ".txt"
 }
 
-// codeRenderingsBytes is a file of testdata/code-renderings/: rows, each by its name, one a line
-// in the order of their names.
 func codeRenderingsBytes(rows map[string]string) []byte {
 	var data strings.Builder
 	for _, name := range slices.Sorted(maps.Keys(rows)) {
@@ -180,8 +169,6 @@ func codeRenderingsBytes(rows map[string]string) []byte {
 	return []byte(data.String())
 }
 
-// writeCodeRenderings writes rendered, each file's rows by name, into dir, and removes each file
-// of dir that rendered does not hold.
 func writeCodeRenderings(t *testing.T, dir string, rendered map[string]map[string]string) {
 	t.Helper()
 	if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -205,9 +192,6 @@ func writeCodeRenderings(t *testing.T, dir string, rendered map[string]map[strin
 	}
 }
 
-// codeRenderingMismatches names each file rendered holds that dir lacks, each file of dir that
-// rendered does not hold, and each row of a file that dir holds otherwise than rendered: a row
-// missing, an extra row, or a row whose bytes changed. A dir that does not exist holds no file.
 func codeRenderingMismatches(t *testing.T, dir string, rendered map[string]map[string]string) []string {
 	t.Helper()
 	entries, err := os.ReadDir(dir)
@@ -359,8 +343,6 @@ func apiBasicRefusalRows(t *testing.T, rows apiRefusalRows, handler http.Handler
 	decoded.Header.Set("Content-Type", "application/json")
 	rows.record(t, "v2/decode", "INVALID_JSON", 400, serveRefusalRequest(handler, decoded), nil)
 
-	// A mismatched login answers before the handler reads the request body. The drain
-	// keeps the inner 409 for a small body but replaces it for an over-limit body.
 	drain := func(size int64) *httptest.ResponseRecorder {
 		request := httptest.NewRequest(http.MethodPost, "/api/v1/issues/NOPE-1/messages", endlessBody(size))
 		request.Header.Set("X-Dispatch-User", "alice")
@@ -405,8 +387,6 @@ func apiKeyReplayRefusalRows(t *testing.T, rows apiRefusalRows, handler http.Han
 	}
 	rows.record(t, "v1/kept-refusal-replayed", "INVALID_ISSUE", 400, again, nil)
 
-	// Seed a status-only refusal after a step committed. A stored 2xx with
-	// recovery would replay as a successful status change instead.
 	const statusPattern = "/api/v1/issues/{key}/status-change"
 	const target = "/api/v1/issues/GOLD-1/status-change"
 	const key = "fixed-status-only"
@@ -416,7 +396,6 @@ func apiKeyReplayRefusalRows(t *testing.T, rows apiRefusalRows, handler http.Han
 		login: "alice", key: key, status: new(http.StatusConflict), recovery: point, pattern: statusPattern,
 		request: jsonRequest(t, http.MethodPost, target, body, map[string]string{"key": "GOLD-1"}),
 	})
-	// holdRequestKey distinguishes a kept empty body from an answer not kept.
 	seedExec(t, database, "a status-change answer whose body was not kept",
 		`update request_keys set response = null, committed_at = $1 where login = 'alice' and idempotency_key = $2`,
 		refusalFixtureTime, key)
@@ -426,10 +405,6 @@ func apiKeyReplayRefusalRows(t *testing.T, rows apiRefusalRows, handler http.Han
 		t.Fatalf("status-only keyed answer omitted its recovery entry: %s", response.Body.String())
 	}
 
-	// A kept refusal whose message an earlier build wrote from another system's words is answered
-	// again with its code's fixed message, and on a route that relays the secrets broker under the
-	// broker's rule, each member it keeps where the broker wrote it. One in words that build wrote
-	// itself is answered as it was kept.
 	keptRefusal := func(pattern, target string, pathValues map[string]string, key string, status int, stored string) *httptest.ResponseRecorder {
 		body := map[string]any{"state": "approved"}
 		holdRequestKey(t, database, heldKey{
@@ -498,9 +473,6 @@ func apiIssueRefusalRows(t *testing.T, rows apiRefusalRows, handler http.Handler
 	}), nil)
 }
 
-// lostRefusalEdit supplies the result of a concurrent edit at the document-service
-// boundary. The mounted HTTP edit route still authenticates, loads the document,
-// runs its write transaction and calls the response writer itself.
 type lostRefusalEdit struct{ docs.API }
 
 func (lostRefusalEdit) ApplyOps(_ context.Context, _ string, _ []model.EditOp, _ model.Actor, _ *model.EditPrecondition) (docs.EditOutcome, error) {
@@ -510,8 +482,6 @@ func (lostRefusalEdit) ApplyOps(_ context.Context, _ string, _ []model.EditOp, _
 func apiDocumentRefusalRows(t *testing.T, rows apiRefusalRows, handler http.Handler, served *server) {
 	t.Helper()
 	issue := createInteractionIssue(t, handler, "DOCS", "Refusals on document edits", "Body.\n\nShared line.\n\nShared line.\n")
-	// Edits advertise their successor with the document ID in Link. Copy the
-	// seeded text to a document whose ID is chosen by the test.
 	editID := chosenID("f0000100", 3)
 	seedExec(t, served.deps.Store, "an edit document with a fixed id",
 		`insert into artifacts (id, issue_key, project_key, slug, name, kind, created_by)
@@ -536,8 +506,6 @@ func apiDocumentRefusalRows(t *testing.T, rows apiRefusalRows, handler http.Hand
 	rows.record(t, "v1/edit-lost", "EDIT_LOST_TO_CONCURRENT_CHANGE", 409, response, nil)
 
 	form := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1", clock: clocktest.New(refusalFixtureTime)})
-	// The refusal exposes the artifact ID. Seed the named version under a fixed
-	// UUID instead of recording a UUID chosen by an issue's create route.
 	seedExec(t, form.database, "an issue under the spec root",
 		`insert into issues (key, project_key, number, title, parent_key, created_by, rank)
 		 values ('ACME-3', 'ACME', 3, 'A document that breaks the form', $1, $2, 'Z')`,
@@ -587,9 +555,6 @@ func apiBrokerRefusalRows(t *testing.T, rows apiRefusalRows) {
 		rows.record(t, row.name, row.code, row.result, response, &upstreamTextReplaced)
 	}
 
-	// Dispatch's own refusals of a route that relays the broker, each sent twice under one key:
-	// the key keeps the first and answers the repeat with its bytes, and a body past the limit is
-	// refused before the key is claimed, so its repeat is refused the same again.
 	own := func(name, key, code string, status int, body any) {
 		t.Helper()
 		const approve = "/api/v1/credential-requests/rec1/approve"
@@ -609,9 +574,6 @@ func apiBrokerRefusalRows(t *testing.T, rows apiRefusalRows) {
 	}
 }
 
-// apiBoxSignInRefusalRows are the refusal of a confirmed box sign-in's token on a route that relays
-// the broker and decides a credential, sent twice under one key: the gate answers it before the
-// keyed layer, so the repeat is refused the same again.
 func apiBoxSignInRefusalRows(t *testing.T, rows apiRefusalRows) {
 	t.Helper()
 	_, rig := newCredentialRelayRig(t)
@@ -631,11 +593,6 @@ func apiBoxSignInRefusalRows(t *testing.T, rows apiRefusalRows) {
 	rows.record(t, "v1/broker-route-browser-sign-in-repeat", "BROWSER_SIGN_IN_REQUIRED", http.StatusForbidden, again, nil)
 }
 
-// apiGitHubRefusalRows are the /api/v1 refusals of a read of GitHub that failed, each under the
-// fixed message that stands in place of the GitHub client's error text: the App's installation, a
-// linked repository's read for a recorded result, an architecture source's save and its sync, the
-// delivery settings' deploy repository, and a results token's check run that GitHub refuses and
-// that GitHub does not answer.
 func apiGitHubRefusalRows(t *testing.T, rows apiRefusalRows) {
 	t.Helper()
 	installation := appInstallationServer(t, func(w http.ResponseWriter, _ *http.Request) {
@@ -681,8 +638,6 @@ func apiGitHubRefusalRows(t *testing.T, rows apiRefusalRows) {
 	sources.repos["legion/arch"].branchMissing = true
 	rows.record(t, "v1/architecture-source-sync-access", "SOURCE_ACCESS", http.StatusConflict,
 		dispatchRequest(t, architecture, http.MethodPost, sourcePath("CORE", "legion/arch")+"/sync", nil, "alice"), &upstreamTextReplaced)
-	// The same sync under a key: the key keeps this build's refusal in its own words, and its
-	// repeat is answered with the bytes it was kept with.
 	syncKept := func() *httptest.ResponseRecorder {
 		return keyedRequest(t, architecture, http.MethodPost, sourcePath("CORE", "legion/arch")+"/sync", nil, "alice", "fixed-kept-source-sync")
 	}
@@ -711,17 +666,12 @@ func apiGitHubRefusalRows(t *testing.T, rows apiRefusalRows) {
 	}
 }
 
-// refusalListenerOutage answers a call of the Envoy listener 503, as a listener that cannot serve
-// the call answers it.
 func refusalListenerOutage(w http.ResponseWriter) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusServiceUnavailable)
 	_, _ = io.WriteString(w, `{"error":"the listener is draining"}`)
 }
 
-// withLinkID is response with id, an id the server chose for the request's path, written as {id}
-// in its Link header: the row holds every other byte of the answer, the rest of its Link included,
-// and an id that differs from run to run does not fail it.
 func withLinkID(response *httptest.ResponseRecorder, id string) *httptest.ResponseRecorder {
 	held := httptest.NewRecorder()
 	for name, values := range response.Result().Header {
@@ -737,11 +687,6 @@ func withLinkID(response *httptest.ResponseRecorder, id string) *httptest.Respon
 	return held
 }
 
-// apiListenerRefusalRows are the /api/v1 refusals of a call of the Envoy listener that failed, each
-// under the fixed message that stands in place of the listener client's error text: a broadcast's
-// recipient lookup, an unsubscribe, the agents list, a claim's read of its holder, and a reply's
-// read of who may answer what was kept for a role, of a role's holder and of a session's
-// successors.
 func apiListenerRefusalRows(t *testing.T, rows apiRefusalRows) {
 	t.Helper()
 	recipients, _ := newBroadcastListener(t, broadcastSessions, func(w http.ResponseWriter, r *http.Request) bool {
@@ -789,8 +734,6 @@ func apiListenerRefusalRows(t *testing.T, rows apiRefusalRows) {
 	rows.record(t, "v1/claim-envoy-unavailable", "ENVOY_UNAVAILABLE", http.StatusServiceUnavailable,
 		bearerRequest(t, claims, http.MethodPost, claim, map[string]any{"actor": claimActorBody("tester", "tester")}), &upstreamTextReplaced)
 
-	// The reply's first read of the role, the role-holder rule's, names no holder; its second, of
-	// who may answer what was kept for the role, is the one that fails.
 	var keptRoleUnread atomic.Bool
 	var roleReads atomic.Int32
 	stopped := newStoppedAgentListener(t)
@@ -872,24 +815,13 @@ func apiINFRA979RefusalRows(t *testing.T, rows apiRefusalRows, handler http.Hand
 	} {
 		rows.record(t, "v2/infra979/"+row.name, row.code, row.status, dispatchRequest(t, handler, row.method, "/api/v2"+row.path, row.body, "alice"), nil)
 	}
-	// A missing setting is a successful null on this route. Its own refusal is
-	// the read error, so leave the table unreadable in this test's database only.
 	seedExec(t, database, "unreadable delivery settings", `alter table delivery_settings rename to refusal_unreadable_settings`)
 	rows.record(t, "v2/infra979/delivery-settings-get", "INTERNAL", 500, dispatchRequest(t, handler, http.MethodGet, "/api/v2/settings/delivery", nil, "alice"), nil)
 }
 
-// apiINFRA979LayerRefusalRows are the refusals the layers of the /api/v2 rows OfINFRA979 marks
-// answer before a row's handler decides anything, each layer's once, on a row it runs in front of:
-// the caller's resolution, the parameter check, the as_of gate, the limited-token gate, the
-// settings scope's gate, the checks of a write and the drain, and the JSON body's decode, which
-// each row's handler runs first. A write's SIGN_IN_REQUIRED and PROJECT_SCOPE_DEPLOYMENT have no
-// row: every write OfINFRA979 marks needs the settings scope, and the broker-issued tokens that
-// those checks refuse never hold it, so the scope's gate refuses them first.
 func apiINFRA979LayerRefusalRows(t *testing.T, rows apiRefusalRows, handler http.Handler) {
 	t.Helper()
 	const measures, settings = "/api/v2/delivery/measures", "/api/v2/settings/delivery"
-	// send serves method on target from alice with body under application/json, and then each
-	// header of headers, a name followed by its value.
 	send := func(method, target string, body io.Reader, headers ...string) *httptest.ResponseRecorder {
 		request := httptest.NewRequest(method, target, body)
 		request.Header.Set("X-Dispatch-User", "alice")
@@ -922,8 +854,6 @@ func apiINFRA979LayerRefusalRows(t *testing.T, rows apiRefusalRows, handler http
 	rows.record(t, "v2/infra979/settings-scope-required", "OAUTH_SCOPE_REQUIRED", 403, rig.send(t, machine, http.MethodPut, settings, map[string]any{}), nil)
 }
 
-// hookRefusalDocs injects a fixed document read error at the test hook's service
-// boundary, rather than depending on a database error's environment-specific text.
 type hookRefusalDocs struct{ *docs.Service }
 
 func (hookRefusalDocs) AskBlockAttributes(context.Context, string) (map[string]map[string]any, error) {
@@ -948,9 +878,6 @@ func apiTestHookRefusalRows(t *testing.T, rows apiRefusalRows) {
 	rows.record(t, "v1/test-hook-stream-unavailable", "STREAM_UNAVAILABLE", 503, dispatchRequest(t, handler, http.MethodPost, v1Stream, frame, "alice"), nil)
 	rows.record(t, "v2/test-hook-stream-unavailable", "STREAM_UNAVAILABLE", 503, dispatchRequest(t, handler, http.MethodPost, v2Stream, frame, "alice"), nil)
 
-	// No listener ever connects for this fan-out, keeping the lock key (which
-	// normally comes from a PostgreSQL backend PID) at zero. The fake clock
-	// expires the request without any wall-clock wait.
 	originalFanout := served.testHooks
 	defer func() { served.testHooks = originalFanout }()
 	clock := clocktest.New(refusalFixtureTime)
@@ -966,8 +893,6 @@ func apiTestHookRefusalRows(t *testing.T, rows apiRefusalRows) {
 	clock.Set(end)
 	rows.record(t, "v2/test-hook-timeout", "TEST_HOOK_TIMEOUT", 504, awaitResponse(t, answered), nil)
 
-	// Close a second pool for the fan-out alone; the request's own auth and
-	// routing still run on the original PostgreSQL server.
 	closed := storetest.SecondProcess(t, database)
 	closed.Pool.Close()
 	fanoutServer.deps.Store = closed

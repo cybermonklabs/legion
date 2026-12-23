@@ -15,9 +15,6 @@ func (s *server) getLimits(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, dispatchLimits())
 }
 
-// getLimitSet answers what getLimits answers, and the file cap of an upload with the words this
-// server refuses a larger file with (uploadTooLarge, the one writer of them), so a client refuses
-// such a file before it sends it and prints the deployment's place for larger files.
 func (s *server) getLimitSet(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -29,8 +26,6 @@ func (s *server) getLimitSet(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// dispatchLimits is the bounds this server holds a write to, each read from the constant that
-// enforces it.
 func dispatchLimits() model.DispatchLimits {
 	return model.DispatchLimits{
 		BlockUnits:           contracts.DispatchBlockUnits,

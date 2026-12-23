@@ -17,31 +17,23 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// routePolicyViolations are the refusals this test binary's requests wrote that their route's
-// policy does not allow, in the order they were written; TestMain fails the binary when any is left.
 var routePolicyViolations struct {
 	mu       sync.Mutex
 	recorded []apirefusal.Violation
 }
 
-// recordRoutePolicyViolation is the Report of every policy in this test binary, which TestMain
-// sets as routePolicyReport.
 func recordRoutePolicyViolation(violation apirefusal.Violation) {
 	routePolicyViolations.mu.Lock()
 	defer routePolicyViolations.mu.Unlock()
 	routePolicyViolations.recorded = append(routePolicyViolations.recorded, violation)
 }
 
-// routePolicyViolationsOf is the violations recorded for route so far, left recorded.
 func routePolicyViolationsOf(route string) []apirefusal.Violation {
 	routePolicyViolations.mu.Lock()
 	defer routePolicyViolations.mu.Unlock()
 	return slices.DeleteFunc(slices.Clone(routePolicyViolations.recorded), func(v apirefusal.Violation) bool { return v.Route != route })
 }
 
-// takeRoutePolicyViolations removes the violations recorded for route and answers them. A test
-// whose route is made up to be refused takes what it expects, so the binary, which TestMain fails
-// on any violation left, does not fail on it; a test names a route no other test mounts.
 func takeRoutePolicyViolations(route string) []apirefusal.Violation {
 	routePolicyViolations.mu.Lock()
 	defer routePolicyViolations.mu.Unlock()
@@ -50,16 +42,12 @@ func takeRoutePolicyViolations(route string) []apirefusal.Violation {
 	return taken
 }
 
-// leftRoutePolicyViolations is every violation still recorded: what TestMain fails the binary on.
 func leftRoutePolicyViolations() []apirefusal.Violation {
 	routePolicyViolations.mu.Lock()
 	defer routePolicyViolations.mu.Unlock()
 	return slices.Clone(routePolicyViolations.recorded)
 }
 
-// formatRoutePolicyViolations is the text TestMain prints for the violations it fails the binary
-// on: one line for each, naming the route, the scope the write was made in, the code and why, then
-// the way to fix it.
 func formatRoutePolicyViolations(violations []apirefusal.Violation) string {
 	var out strings.Builder
 	fmt.Fprintf(&out, "api: %d refusal(s) written with a code their route does not declare:\n", len(violations))
@@ -97,8 +85,6 @@ func TestEveryV2RowsHandlerIsHeldToItsRefusals(t *testing.T) {
 		}
 		return route
 	}
-	// refuse sends a request drawn to be refused with want: one answered another way reaches no
-	// path that writes want, and holds that path to nothing.
 	refuse := func(t *testing.T, route apiRoute, request tourRequest, want apicode.Code) {
 		t.Helper()
 		response := sendHeld(t, tour, route, request)
@@ -115,15 +101,12 @@ func TestEveryV2RowsHandlerIsHeldToItsRefusals(t *testing.T) {
 		}
 		t.Run(step.name(), func(t *testing.T) {
 			route := rowOf(t, step)
-			// A refusal below changes nothing it names, so each sends what one setup made.
 			setup := step.Setup(t, tour)
 			t.Run("its own request", func(t *testing.T) {
 				if response := sendHeld(t, tour, route, setup); response.Code != step.Status {
 					t.Errorf("answered %d %s, want %d", response.Code, response.Body.String(), step.Status)
 				}
 			})
-			// A row OfINFRA979 marks reads its own query, and ignores a key it does not
-			// declare.
 			if route.v2Bound() {
 				t.Run("an undeclared query key", func(t *testing.T) {
 					request := setup
@@ -162,7 +145,6 @@ func TestEveryV2RowsHandlerIsHeldToItsRefusals(t *testing.T) {
 		}
 	}
 
-	// The tour's own refusals each send a setup of their own, as the tour sends them.
 	for _, name := range slices.Sorted(maps.Keys(tourRefusals)) {
 		step, stepped := first[name]
 		if !stepped {
@@ -189,13 +171,8 @@ func TestEveryV2RowsHandlerIsHeldToItsRefusals(t *testing.T) {
 	}
 }
 
-// sendHeld sends request to route through the tour's server with a receiver of the violations its
-// writes make (apirefusal.WithViolationReport), and fails t for each, naming the route, the scope
-// the write was made in and the code. The receiver hears this request alone, where the route's
-// Report, which TestMain fails the binary on, hears every test's requests of the route.
 func sendHeld(t *testing.T, tour *routeTour, route apiRoute, request tourRequest) *httptest.ResponseRecorder {
 	t.Helper()
-	// A write made on a goroutine the handler started can come while the violations are read.
 	var heard struct {
 		sync.Mutex
 		violations []apirefusal.Violation
@@ -215,13 +192,8 @@ func sendHeld(t *testing.T, tour *routeTour, route apiRoute, request tourRequest
 	return response
 }
 
-// tourLegionDaemon is the Legion daemon infra979Steps name for a project: no daemon answers it, so
-// the project's board shows empty columns and the read's failure.
 const tourLegionDaemon = "https://legion-tour.internal"
 
-// infra979Steps are this test's steps of the rows OfINFRA979 marks, which the route tour does
-// not walk: each a request its row answers as the step names, as alice signed in at a browser.
-// heldRefusals holds each refusal their handlers write.
 func infra979Steps() []tourStep {
 	alice := tourPerson("alice")
 	configured := func(t *testing.T, tour *routeTour) tourRequest {
@@ -254,7 +226,6 @@ func infra979Steps() []tourStep {
 		},
 		{Method: http.MethodGet, Pattern: "/settings/delivery", Status: http.StatusOK, Setup: configured},
 		{
-			// A repository the tour's GitHub shows the App, which the write proves it reads.
 			Method: http.MethodPut, Pattern: "/settings/delivery", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *routeTour) tourRequest {
 				return tourRequest{Body: map[string]any{
@@ -267,11 +238,6 @@ func infra979Steps() []tourStep {
 	}
 }
 
-// heldRefusals are refusals of a handler the route tour draws none of, by the route their step
-// calls, "<method> /api/v2<pattern>", each the request of the route's first step changed as a
-// tourRefusal changes it: a person's read of an exclusion roster, which only the project's
-// read-only service reads, and each refusal the handlers of the rows OfINFRA979 marks write
-// (infra979Steps).
 var heldRefusals = map[string][]tourRefusal{
 	"GET /api/v2/projects/{key}/exclusion-roster": {
 		{Name: "a person's read", Change: refusalAsBob, Code: apicode.ServiceCallerRequired},
@@ -298,8 +264,6 @@ var heldRefusals = map[string][]tourRefusal{
 		tourRefusal{Name: "a repository the App cannot read", Change: refusalBody("deploy_repo", "tour/unreadable"), Code: apicode.DeliverySettingsAccess}),
 }
 
-// deliveryReadRefusals are the refusals of a delivery read whose time key timeKey names no time,
-// and of one made with no delivery settings.
 func deliveryReadRefusals(timeKey string) []tourRefusal {
 	return []tourRefusal{
 		{Name: "a " + timeKey + " that is no time", Change: refusalQuery(timeKey, "not-a-time"), Code: apicode.InvalidQuery},
@@ -307,7 +271,6 @@ func deliveryReadRefusals(timeKey string) []tourRefusal {
 	}
 }
 
-// legionProjectRefusals are the refusals of the {key} of a Legion route (legionProject).
 func legionProjectRefusals() []tourRefusal {
 	return []tourRefusal{
 		{Name: "a key that is no project key", Change: refusalPath("key", "lower"), Code: apicode.InvalidProject},
@@ -315,9 +278,6 @@ func legionProjectRefusals() []tourRefusal {
 	}
 }
 
-// jsonBodyRefusals are the refusals of a handler that reads its own JSON body (decodeJSON), drawn
-// by its step's body sent as a multipart upload, and by member set to a number, to a string past
-// the body's bound and to a string holding U+0000.
 func jsonBodyRefusals(member string) []tourRefusal {
 	return []tourRefusal{
 		{Name: "a body that is no JSON", Change: refusalAsUpload, Code: apicode.JSONContentType},
@@ -329,31 +289,21 @@ func jsonBodyRefusals(member string) []tourRefusal {
 	}
 }
 
-// refusalBareProject is a tourRefusal's change that names in its step's path a project of its own,
-// which names no Legion daemon.
 func refusalBareProject(t *testing.T, tour *routeTour, request tourRequest) tourRequest {
 	request.Path = map[string]string{"key": tour.project(t)}
 	return request
 }
 
-// refusalAsSettingsToken is a tourRefusal's change that sends its step's request, with the body
-// it has, on a personal token of alice's holding the settings scope alone: a bearer that the
-// settings scope's gate admits and that proves no session.
 func refusalAsSettingsToken(t *testing.T, tour *routeTour, request tourRequest) tourRequest {
 	request.As = tourBearer(personalTokenOwnedBy(t, tour.database, "alice", model.ScopeSettings))
 	return request
 }
 
-// refusalAsUpload is a tourRefusal's change that sends its step's body as a multipart upload of
-// one JSON file, which is no JSON body.
 func refusalAsUpload(_ *testing.T, _ *routeTour, request tourRequest) tourRequest {
 	request.Body = tourUpload{Filename: "body.json", ContentType: "application/json", Content: []byte("{}")}
 	return request
 }
 
-// probeRoute mounts row under a /api/v2 pattern no other test uses, at /api/v2 alone, behind the
-// chain every row runs (routeHandler) on a server with no store and one shared token, with handler
-// as its own, and answers the route's name and the mux that serves it.
 func probeRoute(t *testing.T, row routeRow, name string, handler http.HandlerFunc) (string, http.Handler) {
 	t.Helper()
 	mux := http.NewServeMux()
@@ -368,7 +318,6 @@ func probeRoute(t *testing.T, row routeRow, name string, handler http.HandlerFun
 	return routes[0].Method + " " + routes[0].Pattern, mux
 }
 
-// writesCode is a handler that writes code through the error writer, as a handler does.
 func writesCode(code apicode.Code) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) { writeError(w, r, code, "the probe's refusal") }
 }
@@ -440,9 +389,6 @@ func TestAV2HandlerWritingAnUndeclaredCodeFails(t *testing.T) {
 
 	t.Run("a handler's store helper error", func(t *testing.T) {
 		t.Parallel()
-		// The handler returns what a store helper returns and leaves it to writeHandlerError, which
-		// answers 503 DATABASE_UNAVAILABLE, a code no row declares and the policy holds every handler
-		// to, so it is no violation. Called directly, with no handler scope, it answers the same.
 		route, mux := probeRoute(t, declaring(), "a-missing-store", func(w http.ResponseWriter, r *http.Request) {
 			(&server{}).writeHandlerError(w, r, fmt.Errorf("read: %w", errDatabaseUnavailable))
 		})
@@ -462,8 +408,6 @@ func TestAV2HandlerWritingAnUndeclaredCodeFails(t *testing.T) {
 
 	t.Run("a layer's write", func(t *testing.T) {
 		t.Parallel()
-		// The layer's write is made by code outside the handler's call, which carries no handler
-		// mark: the row's mount serves a bare writer, as the gates, the decoder and the drain do.
 		for _, layer := range []struct {
 			name    string
 			row     routeRow
@@ -501,8 +445,6 @@ func TestAV2HandlerWritingAnUndeclaredCodeFails(t *testing.T) {
 
 	t.Run("a row's other mounts", func(t *testing.T) {
 		t.Parallel()
-		// The row's /api/v1 mount keeps the answers it has, and a test hook has no row: neither
-		// carries a policy, so the write of any code is no violation.
 		row := declaring()
 		row.Pattern = "/probe-another-mount"
 		for _, route := range mountRow(row) {
@@ -518,8 +460,6 @@ func TestAV2HandlerWritingAnUndeclaredCodeFails(t *testing.T) {
 
 	t.Run("each violation is listed with what finds its write", func(t *testing.T) {
 		t.Parallel()
-		// TestMain prints the listing when it fails the binary: each violation on one line of its
-		// own, which names its route, the scope of the write, its code and why.
 		violations := []apirefusal.Violation{
 			{Route: "GET /api/v2/widgets", Scope: apirefusal.ScopeHandler, Code: apicode.NotFound, Detail: "the first reason"},
 			{Route: "PUT /api/v2/widgets/{id}", Scope: apirefusal.ScopeLayer, Code: apicode.FileStoreUnavailable, Detail: "the second reason"},

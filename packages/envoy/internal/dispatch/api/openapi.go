@@ -757,13 +757,9 @@ func openAPIOperationCodes(route apiRoute) map[string]any {
 	return named
 }
 
-// operationCodes are the codes openAPIOperationCodes names, as the codes themselves: the row's
-// handler's (handlerRefusalCodes) and each code a layer the mount runs the route behind can write.
 func (route apiRoute) operationCodes() []apicode.Code {
 	codes := slices.Concat(route.handlerRefusalCodes(),
 		[]apicode.Code{apicode.QueryKeyUnknown, apicode.InvalidQuery, apicode.NULCharacter, apicode.InvalidUTF8})
-	// A public route resolves no caller, but the service-token gate in front of every route
-	// (decideServiceToken) answers a service-account token that no list admits there.
 	if route.Auth == authPublic {
 		codes = append(codes, apicode.Unauthorized)
 	}

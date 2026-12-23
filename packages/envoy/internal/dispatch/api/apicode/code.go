@@ -13,22 +13,17 @@ import (
 // Code is one refusal code. Its zero value is no code at all: the API's writers answer it 500
 // INTERNAL and log where it was written.
 type Code struct {
-	name     string
-	status   int
-	v1Name   string
-	v1Status int
-	fromCall bool
-	title    string
-	// kind is what a code no API version answers is (serverKind, frameKind, relayedKind), and
-	// apiKind, the zero kind, for every other code, the zero Code among them. Such a code names
-	// itself in otherName and otherStatus (0 for a frame), and its name, status, v1Name and
-	// v1Status are empty, so InV1 and InV2 are false for it.
+	name        string
+	status      int
+	v1Name      string
+	v1Status    int
+	fromCall    bool
+	title       string
 	kind        codeKind
 	otherName   string
 	otherStatus int
 }
 
-// codeKind is the kind of a Code.
 type codeKind uint8
 
 const (
@@ -38,7 +33,6 @@ const (
 	relayedKind
 )
 
-// maxCodeBytes is the longest wire name IsValidCodeShape accepts.
 const maxCodeBytes = 64
 
 // Name is the code /api/v2 answers, and "" for a code /api/v2 never answers.
@@ -186,15 +180,11 @@ var (
 	sites []site
 )
 
-// site is the declaration of a code: the base name of its file and its line, where ProblemTypes
-// reads the code's doc comment.
 type site struct {
 	file string
 	line int
 }
 
-// sortedCodes is all sorted by String. It sorts on the first read, after every file's
-// declarations ran.
 var sortedCodes = sync.OnceValue(func() []Code {
 	return slices.SortedFunc(slices.Values(all), func(a, b Code) int { return strings.Compare(a.String(), b.String()) })
 })
@@ -202,8 +192,6 @@ var sortedCodes = sync.OnceValue(func() []Code {
 // All is the codes the API can answer, sorted by String.
 func All() []Code { return slices.Clone(sortedCodes()) }
 
-// declare adds c to all and its declaration to sites. skip is the number of frames between
-// declare and the declaration: a constructor passes 1.
 func declare(skip int, c Code) Code {
 	_, file, line, ok := runtime.Caller(1 + skip)
 	if !ok {

@@ -125,8 +125,6 @@ func TestCallerIntrospectionAdmissionAndInventory(t *testing.T) {
 					t.Errorf("%s lists %s, which the route does not answer", name, code)
 				}
 			}
-			// A public route resolves no caller; the service-token gate in front of every route
-			// answers UNAUTHORIZED there too (decideServiceToken).
 			for _, callerCode := range callerCodes {
 				want := !public || callerCode == apicode.Unauthorized
 				if _, exists := codes[callerCode.Name()]; exists != want {

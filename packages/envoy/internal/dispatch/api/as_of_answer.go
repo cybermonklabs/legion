@@ -77,9 +77,6 @@ func misnamedAbsent(route string, err error) {
 	logMisnamedAbsent(route, err)
 }
 
-// logMisnamedAbsent is the ERROR line of a past-time answer that is refused for a member it may not
-// leave out: the route and the class of err (apirefusal.LogFields), and no word of err, whose text
-// can name a member of the answer.
 func logMisnamedAbsent(route string, err error) {
 	slog.Error("dispatch: a past-time answer names what it may not leave out; it is refused 500 with none of its body",
 		append([]any{"route", route}, apirefusal.LogFields(err)...)...)

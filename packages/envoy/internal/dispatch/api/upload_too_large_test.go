@@ -74,8 +74,6 @@ func TestUploadTooLargeSaysWhatToDo(t *testing.T) {
 			if stored.Code != http.StatusCreated {
 				t.Fatalf("a file of exactly 25 MiB: status=%d body=%.300s, want 201", stored.Code, stored.Body.String())
 			}
-			// The limit set names the cap and this server's own words for a file past it, so a client
-			// refuses such a file before it sends it; /api/v1/limits names neither.
 			limitSet := getAs(t, handler, "/api/v2/limit-set")
 			set := decodeBody[struct {
 				FileBytes    *int64  `json:"file_bytes"`
@@ -111,7 +109,6 @@ func oversizeUpload(t *testing.T, handler http.Handler, target string, size int,
 	return response
 }
 
-// getAs is a GET of target as alice.
 func getAs(t *testing.T, handler http.Handler, target string) *httptest.ResponseRecorder {
 	t.Helper()
 	request := httptest.NewRequest(http.MethodGet, target, nil)

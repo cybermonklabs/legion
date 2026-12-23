@@ -37,8 +37,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testport"
 )
 
-// The credentials a test plants in an upstream's answer, which no refusal body and no log line
-// may carry.
 const plantedCredential = "ghs_PLANTED00canary0123456789abcdef"
 const plantedToken = "dsp_PLANTED00canary0123456789abcdef"
 const plantedUpstreamText = "upstream-only diagnostic: " + plantedCredential
@@ -50,9 +48,6 @@ func captureDefaultLog(t *testing.T) *logtest.Buffer {
 	return logged
 }
 
-// refusalWithoutPlantedText holds response to a refusal at status under code whose message names
-// each of says, and response and logged, the log written while it was answered, to no planted
-// text. It answers the message.
 func refusalWithoutPlantedText(t *testing.T, response *httptest.ResponseRecorder, logged *logtest.Buffer, status int, code string, says ...string) string {
 	t.Helper()
 	if logs := logged.String(); strings.Contains(logs, plantedCredential) || strings.Contains(logs, plantedToken) || strings.Contains(logs, "upstream-only diagnostic") {
@@ -208,8 +203,6 @@ func TestAGitHubFailureAnswersAFixedMessage(t *testing.T) {
 	t.Run("merge bot shadow report", plantedMergeBotShadow)
 }
 
-// plantedMergeBotShadow is the shadow report of a past day whose listing of the CI workflow's
-// merge-group runs GitHub refuses with the canary in its message.
 func plantedMergeBotShadow(t *testing.T) {
 	var asked atomic.Bool
 	mux := http.NewServeMux()
@@ -295,9 +288,6 @@ func plantedCheckRunRead(t *testing.T, mint bool, upstreamStatus, status int, co
 	checkRunAnswered(t, mint, refused, status, code)
 }
 
-// checkRunAnswered is a result written under a token for check run 61 whose read of the run, or
-// whose token mint where mint is set, GitHub answers with refused: the refusal is status and code,
-// names the check run and repeats none of GitHub's words, which neither does any log line.
 func checkRunAnswered(t *testing.T, mint bool, refused capturedAnswer, status int, code string, words ...string) {
 	t.Helper()
 	var asked atomic.Bool
@@ -347,10 +337,6 @@ func plantedSourceAccess(t *testing.T) {
 	bootstrap, database, deps := newTestServer(t, testServerOptions{})
 	createTestProject(t, bootstrap, project)
 
-	// GitHub's client already discards the body's message when it constructs these sentinels.
-	// Inject the wrapped error at the transport so the API receives both the sentinel and the text.
-	// The fake serves under a path of its own (githubtest.Serve), which every request's path
-	// starts with.
 	base, err := url.Parse(options.githubAPIBase)
 	if err != nil {
 		t.Fatal(err)
@@ -383,7 +369,6 @@ func plantedSourceAccess(t *testing.T) {
 
 	t.Run("put", func(t *testing.T) {
 		logged := captureDefaultLog(t)
-		// Alter enabled so a re-PUT cannot take the unchanged-source fast path.
 		response := dispatchRequest(t, handler, http.MethodPut, sourcePath(project, repo), map[string]any{"branch": branch, "enabled": false}, "alice")
 		refusalWithoutPlantedText(t, response, logged, http.StatusConflict, "SOURCE_ACCESS", githubapp.ErrNoBranch.Error(), repo, branch)
 	})
@@ -452,8 +437,6 @@ func TestAListenerFailureAnswersAFixedMessage(t *testing.T) {
 		logged := captureDefaultLog(t)
 		response := dispatchRequest(t, handler, http.MethodDelete, "/api/v1/issues/"+key+"/subscribers/planner", nil, "alice")
 		message := refusalWithoutPlantedText(t, response, logged, http.StatusBadGateway, "ENVOY_UNSUBSCRIBE_FAILED")
-		// The listener client discards non-200 unsubscribe bodies. Its own diagnostic is not
-		// the API's message either.
 		if strings.Contains(message, "POST /v1/interests/unsubscribe returned") {
 			t.Errorf("unsubscribe repeated the listener client's error: %q", message)
 		}
@@ -507,10 +490,6 @@ func TestAListenerFailureAnswersAFixedMessage(t *testing.T) {
 	t.Run("reply to a mention kept for a role", plantedKeptRoleReply)
 }
 
-// plantedKeptRoleReply is a session's reply to a mention the listener kept for a role, while the
-// listener answers the reply's second lookup of the role, the one that says who may answer what
-// was kept for it (keptRoleHolder), with the canary; the first, the role-holder rule's
-// (lookUpRoleHolderReply), names no holder.
 func plantedKeptRoleReply(t *testing.T) {
 	var failing, asked atomic.Bool
 	var lookups atomic.Int32
@@ -707,11 +686,8 @@ func TestABrokerFailureAnswersAFixedMessage(t *testing.T) {
 	})
 }
 
-// failingHookDocument is the document whose stored history failingHookLoad does not load.
 const failingHookDocument = "failing-hook-document"
 
-// failingHookLoad is a document store whose load of failingHookDocument fails with a database
-// error whose message is the text failure holds.
 type failingHookLoad struct {
 	docs.VersionedStore
 	failure atomic.Pointer[string]
@@ -756,8 +732,6 @@ func TestAnExternalLinkTakenNamesNoDatabaseText(t *testing.T) {
 	handler, database, _ := newTestServer(t, testServerOptions{})
 	key := createTestIssue(t, handler, "TEST", "Add a link")
 	const requested = "https://github.com/acme/widgets/pull/9"
-	// The pre-write read finds no holder. Simulate the insert-time unique violation, but
-	// with a Detail that names the canary rather than a URL from the request.
 	_, err := database.Pool.Exec(t.Context(), fmt.Sprintf(`
 		create function planted_external_link_taken() returns trigger language plpgsql as $$
 		begin
@@ -854,8 +828,6 @@ func TestAnInternalAnswerLogsNoCredential(t *testing.T) {
 	})
 }
 
-// requireInternalRefusal holds response to the fixed 500 INTERNAL /api/v1 answers, and its log line
-// as requireInternalLog does.
 func requireInternalRefusal(t *testing.T, response *httptest.ResponseRecorder, logged *logtest.Buffer, site string, fields ...string) {
 	t.Helper()
 	refusalWithoutPlantedText(t, response, logged, http.StatusInternalServerError, "INTERNAL")
@@ -865,9 +837,6 @@ func requireInternalRefusal(t *testing.T, response *httptest.ResponseRecorder, l
 	requireInternalLog(t, logged, site, fields...)
 }
 
-// requireInternalLog holds the handler-failed log line to the error's Go types, the function that
-// handed the error to the writers as its site (handlerSite), and each of fields, the fault's
-// classes that docs.LoggedFault names.
 func requireInternalLog(t *testing.T, logged *logtest.Buffer, site string, fields ...string) {
 	t.Helper()
 	line := logged.Lines("dispatch: API handler failed")
