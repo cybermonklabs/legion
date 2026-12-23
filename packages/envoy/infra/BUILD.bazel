@@ -18,9 +18,10 @@ exports_files(
 )
 
 # keep
-exports_files(
-    ["frontdoor-tailscale/frontdoor-tailscale.Dockerfile"],
-    visibility = ["//.github/scripts:__pkg__"],
+filegroup(
+    name = "frontdoor_tailscale_image_inputs",
+    srcs = glob(["frontdoor-tailscale/**"]),
+    visibility = ["//:__pkg__"],
 )
 
 # keep
@@ -53,7 +54,7 @@ _STAMPED_URL = "https://example.invalid/envoy-infra/stamped-plugin"
 sh_binary(
     name = "plugin_schema_command",
     srcs = ["check-plugin-schema.sh"],
-    data = ["//.github/scripts:repo-paths.sh"],
+    data = ["//:.github/scripts/repo-paths.sh"],
 )
 
 # keep

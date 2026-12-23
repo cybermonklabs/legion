@@ -10,9 +10,9 @@ go test -timeout 20m ./internal/dispatch/api
 
 A Legion issue pod does not run that whole package: the shared issue prompt (`packages/daemon/internal/prompts/roles/pod.md`) says what the pod runs and where the rest goes.
 
-CI runs that package under `-race` as one race binary in eight shards in the `test-arm64` legs, `api_test` and `api_test_shard_2` to `api_test_shard_8`, each with a hard deadline of 900 seconds (`deadline = 900` in `packages/envoy/internal/dispatch/api/BUILD.bazel`);
-its source-guard tests run by name as targets of their own in the same legs.
-`docs` runs under `-race` in the same legs as `docs_test` and its numbered shards, each with the deadline set in `packages/envoy/internal/dispatch/docs/BUILD.bazel`.
+Bazel runs the package under `-race` as one race binary in eight shards, `api_test` and `api_test_shard_2` to `api_test_shard_8`, each with a hard deadline of 900 seconds (`packages/envoy/internal/dispatch/api/BUILD.bazel`).
+Its source-guard tests run by name as separate targets.
+`docs` runs under `-race` as `docs_test` and its numbered shards, each with the deadline set in `packages/envoy/internal/dispatch/docs/BUILD.bazel`.
 A command that runs one of its tests by name (`-run`) needs no deadline of its own.
 Run it alone rather than beside the module's other Postgres-backed packages:
 together they share one database service and the machine's CPU, and on a small machine `api` and `docs` then each overran the default (`docs/solutions/testing/the-dispatch-servers-go-suites-in-an-issue-pod-run-api-and-docs-alone-with-a-timeout-and-read-the-c-collation-docker-and-bun-failures-as-the-environment-LEGION-752.md`).
@@ -87,13 +87,11 @@ A Legion issue pod does not run that whole package either: the shared issue prom
 
 When you add, remove, rename or move a package of `packages/daemon` or `packages/envoy`, run `bazel run //:gazelle` in the same change to update its `BUILD.bazel`.
 
-Daemon packages run in CI as the `go_test` targets Gazelle writes.
-The `targets` job of `.github/workflows/ci.yaml` selects them from the graph, each in the test job of its class, so a new, renamed or moved daemon package needs no CI edit beyond its `BUILD.bazel`.
-
-Envoy's Go tests run the same way: each package's tests are the targets of its `BUILD.bazel`, which the `targets` job selects from the graph, so a new, renamed or moved Envoy package needs no CI edit beyond its `BUILD.bazel` either.
+Daemon and Envoy packages run in CI as the `go_test` targets Gazelle writes.
+Bazel-diff selects affected targets for pull requests; train runs use the full target pattern.
+A new, renamed or moved package needs no CI edit beyond its `BUILD.bazel`.
 The `go_test` targets of `internal/dispatch/delivery` and `internal/dispatch/store` set `race = "on"`; a part such as `delivery_alone_test` runs the rows the race build cannot judge in a plain build.
-`bazel/test-inventory.sh`, which the graph checks run (`.github/scripts/graph-checks.sh`), checks that every test file is in a test target.
-`.github/ci-notes/ci-job-targets.md#the-job-layout` describes the test jobs and their legs.
+`bazel/test-inventory.sh` checks that every test file is in a test target.
 
 To check the whole store package as CI does, run all six store race targets with the remote runner.
 `store_test` runs shard 1; `store_test_shard_2` through `store_test_shard_6` each run one of the other shards.
@@ -117,16 +115,15 @@ Set `owner` to the Theorem login or team responsible for the run.
 ```
 
 `packages/daemon/internal/daemon` is the daemon's slow, Postgres-backed package.
-CI runs its tests under the race detector, apart from the plugin-pack and step-models parts.
+Bazel runs its tests under the race detector, apart from the plugin-pack and step-models parts.
 `//packages/daemon:go_vet_e2e` still compiles it without the detector.
 Each `daemon_group<N>_test` selects a named group from `packages/daemon/internal/daemon/test_groups.bzl`.
 `daemon_test` and its numbered shards skip the same named groups.
 Go assigns each remaining test to one shard of the shared race binary.
 A new test goes into one shard without an edit to `test_groups.bzl`.
-A test you rename or delete that a group names needs the same edit in `test_groups.bzl`:
-rule 1 of `.github/scripts/go_name_lists.py`, which `.github/scripts/graph-checks.sh` runs in leg 1 of `test-arm64` (or in `targets` on the routes with no arm64 leg), fails on a name the package does not declare.
-A test you move to another group leaves the one it was in: rule 5 fails a name two groups list, or one a group runs that the shards' skip does not take.
-To run the remainder as CI does, test `daemon_test` and `daemon_test_shard_2` through `daemon_test_shard_28`.
+If you rename or delete a test that a group names, update `test_groups.bzl` in the same change.
+If you move a test to another group, remove it from its old group.
+To run the remainder, test `daemon_test` and `daemon_test_shard_2` through `daemon_test_shard_28`.
 Each shard has its own PostgreSQL and NATS servers.
 `daemon_project_move_test` runs the serial cross-cluster move on its own with that same binary.
 On a busy machine it takes longer still (908 s under `-race` on a shared devbox), so a command that runs the whole package, alone or in a pattern that includes it, passes `-timeout 30m`.

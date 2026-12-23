@@ -19,7 +19,6 @@ The live proof that a deployment's plan guidance (`plan_guidance` in `legion.yam
 It needs `go`, native `git`, `gh`, `tmux` and `jj` 0.38 or later, `awk` and `python3`, and a loopback `LEGION_TEST_PG_DSN` whose role may create and drop Dispatch's database, on a server that offers `pgvector`.
 It needs no `bun`.
 `LEGION_OMP_PATH` must name the real Oh My Pi build `.omp-pin` pins, not a launcher script or mise shim.
-The hosted registry row sets `omp: true`, so `.github/actions/install-omp` installs the pinned, digest-checked build as `LEGION_TEST_OMP`, and `.github/workflows/e2e.yaml` passes that path as `LEGION_OMP_PATH`.
 The script uses [`lib/process-tree.sh`](./lib/process-tree.md#libprocess-treesh)'s `native_program` for that path and `first_native` for `git`, `jj`, `gh` and `tmux`, exporting the native tools as `LEGION_<TOOL>_PATH`.
 `LEGION_E2E_NATS_BIN` may name a `nats-server`; otherwise the shared driver builds its pinned version.
 It makes [`lib/live-daemon-proof.sh`](./lib/live-daemon-proof.md#liblive-daemon-proofsh)'s run twice, each with its own broker:

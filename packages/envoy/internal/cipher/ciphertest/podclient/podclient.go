@@ -4,7 +4,7 @@
 //
 // It stays separate from internal/cipher/ciphertest so command consumers need not link the
 // broker's test rigs. Keep this command-support boundary lightweight: ci.yaml's test-arm64 job
-// refuses commands that link testcontainers (//.github/scripts:testcontainers_links).
+// refuses commands that link testcontainers (the Testcontainers linkage check).
 package podclient
 
 import (

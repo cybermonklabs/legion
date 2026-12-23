@@ -6,7 +6,7 @@
 //
 // containerhelper says how a start, a stop and the end of the process's input remove what each
 // start ran. Neither package imports testcontainers, so a test binary that calls the command
-// links none (.github/scripts/testcontainers_links.py); the command gives Run the Starter that
+// links none; the command gives Run the Starter that
 // runs containers through the Testcontainers NATS module.
 package helper
 

@@ -30,8 +30,7 @@ require() {
 
 # Every run of this repository that builds or tests uses the cache, with one credential: the one R2
 # key reads and writes the R2 bucket, so no list of refs is kept here. A fork's run gets no secret,
-# and runs uncached. The cache needs all four R2 settings, and no other bucket stands in for R2:
-# R2 bills nothing for the bytes a runner downloads (.github/ci-notes/ci-caches.md#the-remote-cache).
+# and runs uncached. The cache needs all four R2 settings.
 decide() {
   require GITHUB_OUTPUT REPOSITORY
   case "${BUILDS:-}" in
@@ -183,15 +182,8 @@ start() {
   # - A lookup that misses or fails runs the action here (RemoteSpawnCache.lookup). So does a
   #   lookup when the cache's capabilities could not be read, with --remote_local_fallback and
   #   --incompatible_remote_local_fallback_for_remote_cache; without both, that fails the action.
-  # - A hit downloads only what Bazel's default --remote_download_outputs=toplevel and the regex
-  #   below ask for: top-level outputs, since steps run binaries a `bazel build` made, and each
-  #   test's testlogs, which the job's steps read from the runner.
-  #   Every other output stays in the cache until an action that runs here needs it as an input.
-  #   If that download fails, AbstractActionInputPrefetcher reports the input lost, and
-  #   .bazelrc's build:ci --rewind_lost_inputs runs the actions that make it again inside the same
-  #   command; a test leg's ordinary run turns off Bazel's restart of the whole command
-  #   (--experimental_remote_cache_eviction_retries=0), which would truncate its BEP file
-  #   (.github/scripts/ci-leg.sh ordinary). A loss rewinding cannot recover still fails the job.
+  # - With minimal downloads, cached outputs stay remote until a local action needs them.
+  #   Bazel rewinds actions whose inputs disappeared and retries a cache-evicted build.
   # Each remote call has --remote_timeout as its deadline, and the read of one blob is one call
   # (GrpcCacheClient.bsAsyncStub): the largest test link input is about 643 MiB
   # (//packages/envoy/infra/host:host_test's GoLink), which a runner reads in about 15 s at the
@@ -205,17 +197,12 @@ start() {
   # 8.9.0's default so that an upgrade that changes the default does not move the bound). Bazel's
   # default of 100 connections lets a command hold 10,000, and its input prefetcher
   # (AbstractActionInputPrefetcher.prefetchFiles) asks for every input a local action lacks at once.
-  # bazel-remote keeps buffers for each blob read in flight (server.(*grpcServer).Read: a read buffer
-  # of up to 2 MiB, gRPC's send buffer and a zstd decoder), which held most of its heap in the profiles
-  # of the arm64 probe runs; a local load of 2,000 reads in flight of 1.5 MB blobs took it to about
-  # 8 GiB, and 100 reads to 1.1 to 1.2 GiB. On 2026-12-17 it peaked at 7.1 to 10.0 GiB on five arm64
-  # legs that swapped and lost their runner (.github/ci-notes/ci-job-test-arm64.md#memory-what-bazel-reserves-for-the-largest-actions).
+  # bazel-remote holds a read buffer, a gRPC send buffer and a zstd decoder per blob read in flight.
   # A call's --remote_timeout starts once it holds a slot (GrpcCacheClient makes its stubs inside
   # withChannelFuture), so a call that waits for a slot does not time out on the wait.
   {
     echo "common --remote_cache=grpc://$grpc"
     echo "common --remote_upload_local_results=true"
-    echo "common --remote_download_regex=.*testlogs/.*"
     echo "common --remote_local_fallback"
     echo "common --incompatible_remote_local_fallback_for_remote_cache"
     echo "common --remote_timeout=120s"

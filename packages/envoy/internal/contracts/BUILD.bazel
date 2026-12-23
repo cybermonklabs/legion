@@ -92,12 +92,6 @@ exports_files(
 )
 
 # keep
-exports_files(
-    ["ci_ok.go"],
-    visibility = ["//.github/scripts:__pkg__"],
-)
-
-# keep
 filegroup(
     name = "reads_contracts",
     srcs = [

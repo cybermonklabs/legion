@@ -31,32 +31,9 @@ exports_files(
 
 # keep
 exports_files(
-    [
-        ".golangci-boundaries.yml",
-        ".golangci-test-sleep.yml",
-    ],
-    visibility = [
-        "//.github/scripts:__pkg__",
-    ],
-)
-
-# keep
-exports_files(
-    [
-        "docker/Dockerfile",
-        "docker/merge-window.Dockerfile",
-    ],
-    visibility = [
-        "//.github/scripts:__pkg__",
-    ],
-)
-
-# keep
-exports_files(
     ["go.mod"],
     visibility = [
         "//:__pkg__",
-        "//.github/scripts:__pkg__",
         "//packages/envoy:__subpackages__",
         "//tools/models/internal/manifest:__pkg__",
     ],
@@ -113,13 +90,14 @@ step_test(
     deps = [":merge_window_image_build"],
 )
 
+# Build the receiver image and check that its inventory excludes the listener.
 # keep
 step_test(
     name = "intake_receiver_image_arm64",
     timeout = "long",
     command = [
         "bash",
-        ".github/scripts/test-intake-receiver-image.sh",
+        "packages/envoy/scripts/test-intake-receiver-image.sh",
         "--file",
         "packages/envoy/docker/intake-receiver.Dockerfile",
         ".",
@@ -147,7 +125,7 @@ step_test(
     timeout = "long",
     command = [
         "bash",
-        ".github/scripts/test-intake-receiver-image.sh",
+        "packages/envoy/scripts/test-intake-receiver-image.sh",
         "--file",
         "packages/envoy/docker/intake-receiver.Dockerfile",
         ".",
@@ -174,8 +152,8 @@ step_test(
 sh_library(
     name = "intake_receiver_image_check",
     srcs = [
-        "//.github/scripts:check-intake-receiver-image.sh",
-        "//.github/scripts:test-intake-receiver-image.sh",
+        "//:.github/scripts/check-intake-receiver-image.sh",
+        "//packages/envoy/scripts:test-intake-receiver-image.sh",
     ],
     data = ["//packages/envoy/cmd/listener"],
 )
@@ -208,20 +186,7 @@ step_test(
         "packages/envoy/docker/Dockerfile",
         ".",
     ],
-    data = [
-        "docker/Dockerfile",
-        "docker/Dockerfile.dockerignore",
-        ":context_tree",
-        "//:bun_install_inputs",
-        "//packages/contracts:all_files",
-        "//packages/design:src/theme.css",
-        "//packages/dispatch:all_files",
-        "//packages/proof-editor:tree",
-        "//scripts:assemble-third-party-notices.sh",
-        "//scripts:go-third-party-notices.sh",
-        "//scripts:third-party-notices.ts",
-        "//tools:pinned_go_licenses",
-    ],
+    data = [":release_envoy_image_inputs"],
     deadline = 1200,
     env = {"BUILDX_METADATA_PROVENANCE": "disabled"},
     env_inherit = ["ENVOY_SMOKE_IMAGE"],
@@ -237,6 +202,27 @@ step_test(
     ],
 )
 
+# keep
+filegroup(
+    name = "release_envoy_image_inputs",
+    srcs = [
+        "docker/Dockerfile",
+        "docker/Dockerfile.dockerignore",
+        ":context_tree",
+        "//:bun_install_inputs",
+        "//packages/contracts:all_files",
+        "//packages/design:src/theme.css",
+        "//packages/dispatch:all_files",
+        "//packages/proof-editor:tree",
+        "//scripts:assemble-third-party-notices.sh",
+        "//scripts:go-third-party-notices.sh",
+        "//scripts:third-party-notices.ts",
+        "//tools:pinned_go_licenses",
+    ],
+    visibility = ["//:__pkg__"],
+)
+
+# Check the listener image's third-party notices without rebuilding the image.
 # keep
 step_test(
     name = "smoke_image_notices",
@@ -324,6 +310,7 @@ test_suite(
     tests = [":envoy_gofmt_subtree"],
 )
 
+# Check the release listener archives against the release target manifest.
 # keep
 step_test(
     name = "pack_envoy_binaries",
@@ -388,6 +375,7 @@ tree_files(
     ],
 )
 
+# Lint migrations added since LEGION_BASE_SHA with the pinned Squawk image.
 # keep
 step_test(
     name = "squawk_migrations",
@@ -397,11 +385,10 @@ step_test(
         "$${LEGION_BASE_SHA}",
     ],
     data = [
-        "//:.github/ci-images.yaml",
         "//:.squawk.toml",
-        "//.github/scripts:squawk-migrations.sh",
         "//packages/envoy/internal/cipher/store:files_migrations_any",
         "//packages/envoy/internal/dispatch/store:files_migrations_any",
+        "//packages/envoy/scripts:squawk-migrations.sh",
         "//packages/envoy/scripts:squawk-migrations-check.sh",
     ],
     deadline = 180,
@@ -515,7 +502,7 @@ filegroup(
         [".changes/unreleased/**"],
         allow_empty = True,
     ),
-    visibility = ["//.github/scripts:__pkg__"],
+    visibility = ["//visibility:private"],
 )
 
 # keep

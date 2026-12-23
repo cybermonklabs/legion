@@ -2,11 +2,8 @@
  *  each row of their selection exactly once, read from the two lists each leg writes into its
  *  report's `rows/` directory (`<leg>.selection.jsonl` and `<leg>.ran.jsonl`, e2e/shard-reporter.ts).
  *
- * Who runs it: .github/scripts/dispatch-browser-reading-rows.sh, in the merge job's step "Reading
- * one, the rows" of .github/workflows/dispatch-browser.yaml, with that job's selected rows
- * directory and every group the run's shard legs owed (`full-shard-11` and on, read from each leg's manifest). The
- * check itself is `legRowFaults` (e2e/leg-rows.ts), which says why the merge job's row count
- * cannot see a row no leg ran.
+ * Supply every group that the run was expected to execute. A count of reported rows alone cannot
+ * detect a selected row that never ran.
  *
  * It prints one `::error::` line per fault, each naming the rows and the legs, and exits 1; a leg
  * named here whose two lists are not both in the directory is a fault too, since a leg that wrote

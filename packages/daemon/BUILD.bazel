@@ -12,9 +12,8 @@ load(":rig_binaries.bzl", "rig_binaries")
 # This package's all_files, context_files and go_files, and its aggregates (bazel/go/defs.bzl).
 all_files()
 
-# The current checkout's three label executables; historical labels compile their own trees. The
-# executables are inputs of the skill-scenario rig, not tests to run: CI's selection leaves out
-# every test a rig_binaries collector holds (.github/scripts/ci-targets/targets.py).
+# The current checkout's executables are inputs of the skill-scenario rig, not tests to run.
+# Historical labels build the corresponding historical trees.
 rig_binaries(
     name = "rig_test_binaries",
     testonly = True,
@@ -26,40 +25,11 @@ rig_binaries(
     visibility = ["//packages/pi-legion:__pkg__"],
 )
 
-# Job test-x86_64: the worker image's image target. It runs the build that the step "Build and
-# push" of .github/workflows/worker-image.yaml publishes, a workflow release.yaml calls and that
-# runs no Bazel: that step stays the image's published build, whose provenance, metadata and cache
-# settings guard what a release pins. This target runs the same build (the context, the Dockerfile,
-# the platform, the four build arguments) with no output, so it proves the build. Its data are the
-# Dockerfile, the .dockerignore that shapes the context (the root's), and every source a COPY, ADD
-# or RUN bind mount of the Dockerfile reads, a directory by its tree, so a change to any of them
-# reaches this target; .github/scripts/check-image-trigger-paths.sh holds the list to the
-# Dockerfile. A directory whose Go test files or testdata the .dockerignore drops is held by its
-# context_tree (bazel/go/defs.bzl, context_files), so a change to those alone reaches no image
-# target, as it reaches no build's context. It inherits HOME, where Docker keeps its client
-# configuration and builders. The Dockerfile refuses to build without two of the build arguments.
-# The target's wrapper, worker-image.sh, sets both, as that step's job computes them, and fails
-# naming the one it cannot set: LEGION_REVISION, the checkout's HEAD, and LEGION_CONTRACT_ORDER,
-# the contract entries' merge order, which scripts/daemon-contract-order.sh reads from git history
-# (an input no file holds). In a CI leg, the step "Fetch HEAD's and main's history, without their
-# files" fetches HEAD's whole history and .github/scripts/ci-leg.sh points origin/main at the change
-# base, before any test runs. The wrapper also sets the two plugin
-# versions, PI_LEGION_VERSION and PI_ENVOY_VERSION, each to the value the target inherits from the
-# run, which a person sets only to reproduce a release's build, else to the empty string, as
-# worker-image.yaml's build gets them outside a release, so the build keeps each plugin manifest's
-# own version. The wrapper and the order script are in its deps (worker_image_build), not its data:
-# they run the build and are not files the build reads, and check-image-trigger-paths.sh lets the
-# data hold only files the build reads.
-# resources:memory: omp's 588 MB and the image build's buildkitd's 485 MB, 1,073 MB at once, while
-# the progress line named this test (run 50601219288's test-x86_64 (11), its leg's
-# `ci-leg: machine` line at 08:33:39Z), with a tenth more (INFRA-6469).
-# It stays external (no-sandbox, requires-network), for two reasons. Its result is not a function
-# of its data: the build installs the current packages of Debian's and apt.postgresql.org's live
-# archives, which the Dockerfile pins by no version (its paragraph on apt packages), and fetches
-# from the registries and release hosts its RUN steps name, so a cached pass could stand for a
-# build those archives no longer allow. And a cached result would save few runs: its data hold the
-# daemon's, Envoy's and the plugins' sources, which most changes to main touch, so the build would
-# run for most of them whatever its tag.
+# Build and probe the linux/amd64 worker image without publishing it.
+# The publishing build runs in .github/workflows/worker-image.yaml with the same Dockerfile.
+# release_worker_image_inputs declares the files the Dockerfile reads.
+# worker-image.sh supplies the checkout revision and the contract entries' merge order.
+# The build needs Docker configuration and network access to package archives and registries.
 # keep
 step_test(
     name = "worker_image",
@@ -85,7 +55,27 @@ step_test(
         "PI_ENVOY_VERSION",
         ".",
     ],
-    data = [
+    data = [":release_worker_image_inputs"],
+    deadline = 3600,
+    env_inherit = [
+        "HOME",
+        "LEGION_WORKER_TAR_CACHE",
+        "PI_ENVOY_VERSION",
+        "PI_LEGION_VERSION",
+    ],
+    tags = [
+        "no-sandbox",
+        "requires-network",
+        "resources:memory:1200",
+        "x86_64",
+    ],
+    deps = [":worker_image_build"],
+)
+
+# keep
+filegroup(
+    name = "release_worker_image_inputs",
+    srcs = [
         "docker/worker.Dockerfile",
         # packages/daemon, its docker/ directory among it.
         ":context_tree",
@@ -130,20 +120,7 @@ step_test(
         "//tools/moves/internal/tsbridge:context_files",
         "//tools/moves/internal/vcs:context_files",
     ],
-    deadline = 3600,
-    env_inherit = [
-        "HOME",
-        "LEGION_WORKER_TAR_CACHE",
-        "PI_ENVOY_VERSION",
-        "PI_LEGION_VERSION",
-    ],
-    tags = [
-        "no-sandbox",
-        "requires-network",
-        "resources:memory:1200",
-        "x86_64",
-    ],
-    deps = [":worker_image_build"],
+    visibility = ["//:__pkg__"],
 )
 
 # The wrapper of //packages/daemon:worker_image, which sets the Dockerfile's four build arguments
@@ -262,7 +239,7 @@ exports_files(
         "docker/azure-cli/requirements.in",
         "docker/azure-cli/requirements.txt",
     ],
-    visibility = ["//.github/scripts:__pkg__"],
+    visibility = ["//visibility:private"],
 )
 
 # Files the tests of other packages read, each named in the data of that test.
@@ -277,16 +254,13 @@ exports_files(
     ],
 )
 
-# Files the tests of other packages read, each named in the data of that test, and a file of CI's
-# reach that .github/scripts/check-ci-images.sh reads image references out of, for that check's
-# package mode and its tests (//.github/scripts, families/images.bzl).
+# Files the tests of other packages read, each named in the data of that test.
 # keep
 exports_files(
     [
         "docker/worker.Dockerfile",
     ],
     visibility = [
-        "//.github/scripts:__pkg__",
         "//bazel/go:__pkg__",
         "//packages/daemon/internal/ghroute:__pkg__",
         "//packages/daemon/internal/launcher:__pkg__",
@@ -384,7 +358,6 @@ exports_files(
     ["go.mod"],
     visibility = [
         "//:__pkg__",
-        "//.github/scripts:__pkg__",
         "//scripts:__pkg__",
     ],
 )
@@ -398,23 +371,7 @@ exports_files(
     ],
 )
 
-# The daemon's legion as source (bazel/go:srcs.bzl), for the targets that build it with a go
-# command rather than run a binary Bazel built, so their runs compile none of it as Bazel actions:
-# the legion release path check (//.github/scripts:check_legion_release_paths), which lists
-# legion's packages for every release target, so these sources must be all of what legion builds
-# from; and textcheck's go list test, which type-checks its packages. `visibility` names their
-# packages.
-# keep
-go_srcs(
-    name = "legion_go_srcs",
-    visibility = [
-        "//.github/scripts:__pkg__",
-    ],
-    deps = ["//packages/daemon/cmd/legion"],
-)
-
-# The module's changelog configuration and the fragments it has not released, for the check that
-# renders each fragment (//.github/scripts:release_push_fold_check).
+# Unreleased changelog fragments and their configuration.
 # keep
 filegroup(
     name = "changelog",
@@ -422,7 +379,7 @@ filegroup(
         [".changes/unreleased/**"],
         allow_empty = True,
     ),
-    visibility = ["//.github/scripts:__pkg__"],
+    visibility = ["//visibility:private"],
 )
 
 # The daemon packages packages/pi-legion/scripts/skill-scenarios/daemon-pane.go imports, which

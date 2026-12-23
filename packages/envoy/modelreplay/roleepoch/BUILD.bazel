@@ -1,5 +1,5 @@
 load("//bazel/go:defs.bzl", "go_test")
-load("//bazel/sh:defs.bzl", "step_test")  # keep
+load("//bazel/tools:defs.bzl", "tool_step_test")  # keep
 
 go_test(
     name = "roleepoch_test",
@@ -30,7 +30,7 @@ go_test(
 )
 
 # keep
-step_test(
+tool_step_test(
     name = "formal_model_role-epoch",
     command = [
         "bash",
@@ -41,9 +41,9 @@ step_test(
     ],
     data = [
         ":roleepoch_test",
-        "//.github/actions/install-model-tools:all_files",
-        "//.github/scripts:ci-tools.sh",
+        "//:.github/scripts/ci-tools.sh",
         "//:go_work",
+        "//:model_installer_inputs",
         "//packages/envoy/internal/store:all_files",
         "//tests/models:matrix-leg.sh",
         "//tests/models:model_tools_rows",
@@ -57,4 +57,5 @@ step_test(
         "no-sandbox",
         "requires-network",
     ],
+    tools = ["pyyaml"],
 )

@@ -1,17 +1,12 @@
 #!/usr/bin/env bash
-# The settings every CI Postgres service starts with, and their read-back from the running server.
-# This file is the source every service's `command:` line is held to.
+# PostgreSQL settings for container-backed tests, with a command to check a running server.
 #
 #   .github/scripts/postgres-service-settings.sh --command
 #   [WORKFLOW_REPOSITORY=<workflow repository> WORKFLOW_SHA=<workflow sha>] \
 #     .github/scripts/postgres-service-settings.sh <container id> <service id>
 #
-# --command prints the server's command line, the value each Postgres service's `command:` in
-# .github/workflows must carry. .github/scripts/check-workflow-files.sh (rule 7) runs this form and
-# refuses a Postgres service whose `command:` is any other line; it refuses the lines that differ
-# and writes none of them, so a change to a setting edits this file and each Postgres service's
-# `command:` with it (the check names each one it refuses). The second form reads each setting
-# back from the server in the container and fails unless each is what the command line asks for:
+# --command prints the server's command line. The second form reads the settings back
+# from the server in the container and fails unless they match:
 # the line of the workflow revision that defined the service when the step names that revision
 # (WORKFLOW_REPOSITORY and WORKFLOW_SHA, which the step sets in its own `env:`), else this copy's.
 # Every job with a Postgres service runs it in its step "Read the service's settings back", and
@@ -72,14 +67,9 @@
 #     the copy and another at the drop, and with fsync on each checkpoint waits for the disk.
 #     daemon-go-race's command at 2b43effb in one 4-CPU pod with this image beside it
 #     (dispatch://INFRA-1075): internal/daemon 586.6 s with them on, 261.7 s and 281.3 s off.
-#   max_connections = 1255, a ceiling with room above what the Dispatch lanes need:
-#     testlimits.FullSizeServerConnections plus the superuser reserve of 3, which
-#     .github/scripts/pg-connection-ceiling.sh checks against the server in each such job and which
-#     names both numbers once the need crosses the ceiling. The room lets a change that adds a pool
-#     leave this number and each copy of it alone: the need moved from 1000 to 1055 in eight edits
-#     between 2026-11-26 and 2026-12-18, each of which edited every copy. That need bounds what
-#     eight Dispatch processes may open; they open far fewer: cmd/dispatch with
-#     eight at once peaked at 182 and 184 client backends in one pod (and 109 and 133 with four).
+#   max_connections = 1255, above testlimits.FullSizeServerConnections plus the
+#     superuser reserve of 3. Eight Dispatch processes peaked at 182 and 184 client
+#     backends in one pod (and 109 and 133 with four).
 #     The rest is room for a job whose `go test -p` runs several package binaries against one
 #     service at once, each with pools of its own; the largest peaks the samplers read in the merge
 #     groups of 2026-11-25 were 121 client backends (envoy-go-race-api) and 111 (daemon-go-race).
@@ -89,7 +79,7 @@
 #     TestAnObservationFindsAnEventWriterThatPreparesDuringItsRead prepares a transaction, and it
 #     skips on a server that allows none, which is Postgres's default. One test prepares one
 #     transaction at a time, so 10 is room enough.
-#   pg_textsearch.compress_segments = off, as production's Cloud SQL database flag sets it.
+#   pg_textsearch.compress_segments = off for the test service; production sets no such flag.
 #     pg_textsearch 1.5.1's compressed posting reader reads a fixed 898 bytes from where a posting
 #     block starts, past the segment's end for a block near it, and an index holding such a block
 #     refuses every read and vacuum of it with XX000 "Invalid logical page" until REINDEX
@@ -137,19 +127,15 @@
 #
 # Run from anywhere: the checkout is the git repository this file is in, found from the file's own
 # path. With no revision (neither variable set) it reads only that checkout's commit, to name it,
-# and outside a git checkout it names this copy of the script instead. With one it reads the
-# checkout's commit, and it reads the revision's own copy of this file from the checkout wherever
-# the checkout holds that commit, as it does in a job that ran .github/scripts/fetch-main-history.sh
-# after its checkout. A job whose checkout stays one commit deep, as actions/checkout leaves it
-# (a job that reads no history runs no history step), holds its own commit alone: the script then
-# fetches that one commit by its sha from
+# and outside a git checkout it names this copy of the script instead. With a revision it reads
+# that revision's copy of this file from the local git object database when present, or fetches
+# the named commit from
 # ${GITHUB_SERVER_URL:-https://github.com}/<repository>, without its files, into a scratch
 # repository of its own that it deletes after the read, and reads the file from there. It fetches
 # into no checkout and no clone: a fetch with a depth would make a developer's whole clone shallow,
 # and one without a depth would pull a whole history into a job that reads one file. The
 # checkout's HEAD, refs and files are left as they were, and this repository is public, so the
-# job's checkout needs no credential for the fetch. Its test is
-# .github/scripts/postgres-service-settings.test.sh, which a test leg of ci.yaml runs.
+# job's checkout needs no credential for the fetch.
 set -euo pipefail
 shopt -s inherit_errexit
 

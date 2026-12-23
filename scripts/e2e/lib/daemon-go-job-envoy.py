@@ -9,7 +9,7 @@ import tempfile
 from pathlib import Path
 
 TOOLS = Path(__file__).resolve().parents[3]
-sys.path.insert(0, str(TOOLS / ".github/scripts"))
+sys.path[:0] = [str(TOOLS / "bazel/go"), str(TOOLS / "bazel")]
 import go_name_lists
 from bazel_patterns import QueryFailed, RuleGraph, flag_value
 

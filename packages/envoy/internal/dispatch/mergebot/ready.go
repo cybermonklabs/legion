@@ -8,8 +8,10 @@ import (
 )
 
 const (
+	// CIOKCheck is the aggregate verdict of a split GitHub Actions workflow.
 	CIOKCheck = contracts.CIOKJob
-	CICheck   = contracts.CIJob
+	// CICheck is the job of a single-job GitHub Actions workflow.
+	CICheck = contracts.CIJob
 )
 
 // VerdictJobName chooses between the split and one-job workflow layouts.

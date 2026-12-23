@@ -1,9 +1,0 @@
-on: pull_request
-jobs:
-  e2e:
-    runs-on: ubuntu-24.04
-    steps:
-      - working-directory: packages/web
-        run: |
-          ../../.github/scripts/lane.sh pull-request real
-          ../../.github/scripts/lane.sh full real

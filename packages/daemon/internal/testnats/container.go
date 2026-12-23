@@ -3,8 +3,7 @@
 // containers run through the Testcontainers NATS module in a helper process, Envoy's
 // internal/testnats/cmd/natsimage, which owns their start, its wait, their published ports, their
 // logs and their removal. The daemon's test binaries start themselves again (internal/daemon's
-// idle rig), so they link no testcontainers-go, whose package init each start would pay
-// (.github/scripts/testcontainers_links.py): a test binary starts the helper at most once, on its
+// idle rig), so they leave Testcontainers to a helper. Each test binary starts that helper at most once, on its
 // first container, calls it through Go's net/rpc (net/rpc/jsonrpc) over its standard input and
 // output, and closes its input at the end of Main. The helper removes every container it started
 // when its input ends, also when this process is killed first, since its input then closes with
@@ -45,9 +44,8 @@ import (
 // runs on it.
 const Release = "2.15.4"
 
-// imageHelperEnv names the image helper: its path in the test's runfiles, under RUNFILES_DIR, else
-// TEST_SRCDIR, as Bazel sets them, or an absolute path, as the build Job of
-// scripts/e2e/daemon-go-job.sh gives it.
+// imageHelperEnv names the image helper by an absolute path or by a path relative to
+// RUNFILES_DIR, then TEST_SRCDIR. Both Bazel and the daemon Go build Job set a runfiles root.
 const imageHelperEnv = "LEGION_TEST_NATS_IMAGE_HELPER"
 
 // endTimeout bounds the wait for the image helper to remove its containers and exit once its input

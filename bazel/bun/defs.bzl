@@ -63,10 +63,10 @@ _PINS = [
     "//:bazel_pins",
 ]
 
-_INSTALL = [
-    "@bun_deps//:workspaces.txt",
-    "//:bun_install_key",
-]
+# The key reaches the lockfile and manifests even when their edits do not change the install.
+_INSTALL_KEY = "//:bun_install_key"
+_INSTALL_MANIFEST = "@bun_deps//:workspaces.txt"
+_INSTALL_ARCHIVE = "@bun_checkout//:install"
 
 _MANIFESTS = {
     ".": "//:package.json",
@@ -158,7 +158,7 @@ _RUNNER = "//bazel/bun:runner.sh"
 _WITH_TOOLS = "//bazel/tools:with-tools.sh"
 _DEADLINE = "//bazel/sh:deadline.sh"
 
-def _runner_test(name, command, data, install, directory, junit, before, tmpdir_left_empty, env, tags, checkout = False, git_index = None, store_in_copy = False, output_files = [], deadline = None, check = None, services = [], tools = [], images = [], overlay = None, **kwargs):
+def _runner_test(name, command, data, install, directory, junit, before, tmpdir_left_empty, env, tags, checkout = False, git_index = None, store_in_copy = False, output_files = [], deadline = None, check = None, services = [], tools = [], images = [], overlay = None, archive_install = False, **kwargs):
     options = []
     if junit:
         options.append("--junit")
@@ -188,10 +188,15 @@ def _runner_test(name, command, data, install, directory, junit, before, tmpdir_
         options += ["--output-file", shell.quote(path.replace("$", "$$"))]
     env = dict(env or {})
 
-    # A copy that leaves a path out (a runfile-only file, the git index, an overlay) is tar's, not
-    # cp's (runner.sh): the target holds the declared tar, so the runner runs a tar its key holds.
-    if not checkout and "tar" not in tools and (overlay or git_index or [key for key in env if key.startswith(_RUNFILE_ONLY)]):
+    # The archive and the restricted checkout copy both run the declared tar.
+    if not checkout and "tar" not in tools and (archive_install or overlay or git_index or [key for key in env if key.startswith(_RUNFILE_ONLY)]):
         tools = tools + ["tar"]
+    if archive_install:
+        if not install:
+            fail("%s: archive_install requires install = True" % name)
+        data = data + [_INSTALL_ARCHIVE]
+        env["BUN_RUNNER_INSTALL_ARCHIVE"] = "$(rlocationpath %s)" % _INSTALL_ARCHIVE
+        before = 'LC_ALL=C TAR_OPTIONS= tar -xpf "$TEST_SRCDIR/$BUN_RUNNER_INSTALL_ARCHIVE"\n' + (before or "")
     if before:
         env["BUN_RUNNER_BEFORE"] = before if services else before.replace("$", "$$")
     tags = test_tags(list(tags or []))
@@ -201,9 +206,10 @@ def _runner_test(name, command, data, install, directory, junit, before, tmpdir_
         tags.append("bun-no-install")
     run_directory = (directory if directory != None else native.package_name()) or "."
     manifest = [_MANIFESTS[run_directory]] if install and run_directory in _MANIFESTS else []
+    install_data = [_INSTALL_KEY] + ([] if archive_install else [_INSTALL_MANIFEST]) + manifest if install else []
 
     named = {}
-    for label in data + _PINS + (_INSTALL + manifest if install else []) + ([check] if check else []) + ([overlay] if overlay else []):
+    for label in data + _PINS + install_data + ([check] if check else []) + ([overlay] if overlay else []):
         named.setdefault(_canonical(label), label)
     data = list(named.values())
     for service in services:
@@ -252,7 +258,8 @@ def _runner_test(name, command, data, install, directory, junit, before, tmpdir_
         env[_RUNFILE_ONLY + "RUNFILE_KINDS"] = "$(rlocationpath :%s)" % kinds
     args = [
         "$(rlocationpath @bun//:bun)",
-        "$(rlocationpath @bun_deps//:workspaces.txt)" if install else "-",
+        "$(rlocationpath %s)" % _INSTALL_MANIFEST if install and not archive_install else "-",
+        # The root is `.`: Bazel's tokenizing of args drops an empty word.
         (directory if directory != None else native.package_name()) or ".",
     ] + options + ["--"] + command
     if services:
@@ -385,6 +392,8 @@ def bun_script_test(
         overlay = None,
         tools = [],
         images = [],
+        git_index = None,
+        archive_install = False,
         **kwargs):
     """One step of a package that is no test run: `bun run <script>`, or command.
 
@@ -407,15 +416,18 @@ def bun_script_test(
         browser spec group's inputs, packages/dispatch/e2e/import-closure.bzl), copied onto the
         copy's root in place of the directory itself; it joins data.
       tools: names of bazel/tools/defs.bzl's TOOLS the step runs, as bun_test's.
-      images: the oci_load targets (bazel/images) of the containers the step starts, with the tag
-        requires-docker, as bun_test's.
+      images: the registered Docker image loaders of the containers the step starts, with the
+        tag requires-docker, as in bun_test.
+      git_index: index the declared source files in the copy for a script that runs git ls-files.
+      archive_install: extract the declared install archive into the copy, without reading
+        node_modules beside the external repository's workspace manifest.
       **kwargs: passed to sh_test.
     """
     if command == None:
         command = ["bun", "run", script or name] + bun_args
     elif script or bun_args:
         fail("bun_script_test %s: command replaces script and bun_args" % name)
-    _runner_test(name, command, data, install, directory, False, before, False, env, tags, deadline = deadline, overlay = overlay, tools = tools, images = images, store_in_copy = store_in_copy, **kwargs)
+    _runner_test(name, command, data, install, directory, False, before, False, env, tags, deadline = deadline, overlay = overlay, tools = tools, images = images, store_in_copy = store_in_copy, git_index = git_index, archive_install = archive_install, **kwargs)
 
 def _bun_build_memory_2300(_os, _inputs_size):
     return {"cpu": 1, "memory": 2300}

@@ -42,7 +42,7 @@ const DaemonAPIFirstFloor = 293
 // entries LastNumberedContract plus their rank in the order main's first-parent history merged
 // them, which the release and worker-image builds stamp into the binary (contracts.go), so no
 // committed file holds a new entry's number. `legion version --contracts` prints each entry's
-// number in a build. `.github/scripts/check-daemon-api-contract.sh` refuses six changes: a
+// number in a build. `scripts/check-daemon-api-contract.sh` refuses six changes: a
 // numbered entry added to this file or renumbered in it; an entry's file or fixture deleted or
 // renamed; an entry with no fixture, or a fixture with no entry; `legion.daemonApiVersion` in a
 // manifest, a `version.json`, or a `daemon` mark in a state golden; a changelog fragment that

@@ -1,2 +1,0 @@
-exit 0
-FAIL	ci.yaml:test-arm64/first leg	(fromJSON(needs.targets.outputs.legs) == 1)	matrix.leg of a computed matrix: reads needs other than a job's result

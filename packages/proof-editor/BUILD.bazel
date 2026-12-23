@@ -1,5 +1,6 @@
 load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
+load("//bazel/tools:defs.bzl", "with_tools_test")
 
 # Job test-arm64: the package's test script (`bun run test`: src/tests and tests).
 # tests/entries.test.ts draws the dashboard's display-tree fixture.
@@ -198,19 +199,27 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
-# The editor's TypeScript, every scroll site of which the reader's-place check's harness holds to
-# its module in its last case (//.github/scripts:check_readers_place_test). The check reads .tsx
-# too, and the editor has none yet: the glob may match none, so a .tsx added later is in it.
-filegroup(
-    name = "reads_github_scripts",
-    srcs = glob(
-        [
-            "src/**/*.ts",
-            "src/**/*.tsx",
-        ],
-        allow_empty = True,
-    ),
-    visibility = ["//.github/scripts:__pkg__"],
+# The frozen install must keep working when the upstream proof SDK is unavailable.
+with_tools_test(
+    name = "proof_sdk_offline",
+    size = "small",
+    args = [
+        "bazel/bun/proof-sdk-offline.sh",
+        "check",
+        "$(rlocationpath @proof_sdk_offline_fetch//:fetch)",
+    ],
+    data = [
+        "//:bazel_pins",
+        "//:bun_install_inputs",
+        "//bazel/bun:ci-fault-proxy.py",
+        "//bazel/bun:proof-sdk-offline.sh",
+        "@proof_sdk_offline_fetch//:fetch",
+    ],
+    test = "//bazel/sh:harness.sh",
+    tools = [
+        "bun",
+        "tar",
+    ],
 )
 
 # The helpers of tests/ that pmdoc's fixture generator runs (gen/gen.ts and gen/capture-main-live.ts

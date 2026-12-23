@@ -404,8 +404,8 @@ func (b *Bot) tryStagingTransition(ctx context.Context, s Staging, dbNow time.Ti
 		}
 		return stagingCAS(b.Stagings.MarkPushSent(ctx, s.Repo, s.ID, push.N))
 	}
-	// The push started the staging's CI: ci.yaml runs on a push of the bot's branches. The run is
-	// the lowest push run at the staged commit on the push's own branch.
+	// This route looks for a GitHub Actions push run at the staged commit on the push's own
+	// branch. A pull-request check or a commit status is not such a run.
 	runs, completionErr := b.StagingGitHub.EventRuns(ctx, s.Repo, s.SHA, StagingRunEvent)
 	var pushRun StagingRun
 	if completionErr == nil {

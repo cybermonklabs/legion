@@ -5,8 +5,6 @@ build --nosandbox_default_allow_network
 
 build --@rules_itest//:allow_configuring_tmpdir
 
-common --deleted_packages=tools/bazelci/testdata/capture-ext,tools/bazelci/testdata/capture-ws
-
 test --test_env=PATH
 test:ci --test_env=PATH=/__legion_ci__:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 build:ci --incompatible_strict_action_env
@@ -20,7 +18,8 @@ build:ci --verbose_failures
 build:ci --lockfile_mode=error
 build:ci --rewind_lost_inputs
 build:ci --keep_going
-build:ci --local_resources=memory=9600
+build:ci --jobs=HOST_CPUS
+build:ci --local_resources=memory=HOST_RAM*0.5
 test:ci --experimental_ui_max_stdouterr_bytes=-1
 test:ci --test_env=GO_TEST_WRAP_TESTV=1
 test:ci --test_timeout=60,300,900,4200
@@ -38,7 +37,11 @@ test:ci --test_env=LEGION_BASE_REQUIRED=1
 
 build:remote --keep_going
 build:remote --noremote_local_fallback
-build:remote --remote_download_regex=.*testlogs/.*
+build:remote --spawn_strategy=remote,worker,linux-sandbox,local
+build:remote --noremote_upload_local_results
+build:remote --remote_max_connections=4
+build:remote --remote_max_concurrency_per_connection=64
+build:remote --remote_download_regex=.*testlogs/.*/test[.](log|xml)$
 build:remote --experimental_remote_merkle_tree_cache
 build:remote --remote_timeout=120s
 build:remote --remote_retries=3

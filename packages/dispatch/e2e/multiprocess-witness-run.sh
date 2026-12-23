@@ -4,11 +4,8 @@
 # app. e2e/playwright.config.ts runs that file only in a run that names it
 # (DISPATCH_E2E_TWO_PROCESS_WITNESS=1) or in witness mode.
 #
-# Each record names the commit it ran from (e2e/witness/run.ts): DISPATCH_E2E_WITNESS_SOURCE_COMMIT
-# where the caller names one (--test_env), else GITHUB_SHA, the commit of the run that executes it,
-# which .github/scripts/dispatch-browser-run-identity.sh exports from the job's identity file outside
-# the test's key. The copy of the declared files the target runs in holds no git history, so a run
-# with neither records the missing commit as an error.
+# Bazel records the invocation's source in its Build Event Protocol, outside this test.
+# A standalone run can name a source commit with DISPATCH_E2E_WITNESS_SOURCE_COMMIT.
 #
 # The stack's Postgres starts from the PostgreSQL 18 tree the target declares: its tool sets PGBIN
 # (bazel/tools/defs.bzl, postgresql_server), which this script hands the harness as
@@ -22,13 +19,12 @@
 # navigator.onLine as true.
 #
 # Run from packages/dispatch, as the target runs it (bazel/bun/runner.sh, directory
-# packages/dispatch), after .github/scripts/dispatch-browser-built-inputs.sh has exported the built
+# packages/dispatch), after packages/dispatch/e2e/tools/dispatch-browser-built-inputs.sh has exported the built
 # programs.
 set -euo pipefail
 
 : "${PGBIN:?e2e/multiprocess-witness-run.sh starts the stack from the PostgreSQL tree PGBIN names, which the postgresql_server tool sets}"
 export DISPATCH_E2E_PG_BIN=$PGBIN
-export DISPATCH_E2E_WITNESS_SOURCE_COMMIT=${DISPATCH_E2E_WITNESS_SOURCE_COMMIT:-${GITHUB_SHA:-}}
 output=${TEST_UNDECLARED_OUTPUTS_DIR:+$TEST_UNDECLARED_OUTPUTS_DIR/test-results}
 output=${output:-e2e/test-results/e2e_multiprocess_witness}
 

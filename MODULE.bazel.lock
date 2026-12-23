@@ -190,7 +190,7 @@
   "moduleExtensions": {
     "//bazel/postgres:extensions.bzl%postgres": {
       "general": {
-        "bzlTransitiveDigest": "rf3VpWPsfi9rLaewiVI8/y63b1i2LQTH/0KUhPgRKAY=",
+        "bzlTransitiveDigest": "pmiu40LyKG7c0ZVBMV9fhPKJOic+BICvWC3GPRZZ7rc=",
         "usagesDigest": "CpoC6sjywUv+9/Fjtw7uCmu39tDaiAk48ngcz/XJD9g=",
         "recordedInputs": [],
         "generatedRepoSpecs": {
