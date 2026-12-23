@@ -4721,6 +4721,10 @@ func (m *Machine) Wait() {
 func (m *Machine) fence(ctx context.Context, ev Event) (bool, error) {
 	pending := m.claim.Pending
 	switch ev := ev.(type) {
+	case RequestIssueClose:
+		if ev.Generation != 0 && (ev.Generation != m.claim.Generation || ev.Session != "" && ev.Session != m.claim.Session) {
+			return false, nil
+		}
 	case RuntimeObservation:
 		held := ""
 		if m.claim.Locator != nil {

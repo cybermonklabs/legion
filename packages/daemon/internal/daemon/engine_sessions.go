@@ -117,8 +117,18 @@ func (w *workflowRuntime) recordEngineReceipt(ctx context.Context, c supervise.C
 		var found bool
 		var err error
 		attempt, found, err = record.LiveSessionAttemptForClaim(ctx, tx, string(c.Token))
-		if err != nil || !found || attempt.State != record.SessionStarting {
+		if err != nil {
 			return err
+		}
+		if !found || attempt.State != record.SessionStarting {
+			ended, err := record.EngineLaunchWasRetired(ctx, tx, string(c.Token), c.Session, c.Generation)
+			if err != nil {
+				return err
+			}
+			if ended {
+				return claim.SameAgentRefusal
+			}
+			return nil
 		}
 		if attempt.SessionID != c.Session || attempt.LaunchGeneration != c.Generation {
 			return claim.SameAgentRefusal
@@ -142,7 +152,10 @@ func (w *workflowRuntime) recordEngineReceipt(ctx context.Context, c supervise.C
 		return err
 	}
 	if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
-		_, _, err := record.RunSessionAttempt(ctx, tx, attempt.ID, c.Generation, c.Session, w.clockNow())
+		_, ran, err := record.RunSessionAttempt(ctx, tx, attempt.ID, c.Generation, c.Session, w.clockNow())
+		if err == nil && !ran {
+			return claim.SameAgentRefusal
+		}
 		return err
 	}); err != nil {
 		return err

@@ -1586,6 +1586,12 @@ func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
 		return r.message(ctx, row, value)
 	case record.EngineRequestPost:
 		return r.engineRequest(ctx, row, value)
+	case record.EngineRunStop:
+		machine, ok := r.supervisor.supervisedMachine(value.Claim)
+		if !ok {
+			return nil
+		}
+		return machine.Handle(ctx, supervise.RequestIssueClose{Claim: value.Claim, Generation: value.Generation, Session: value.Session})
 	case record.ClaimRelease:
 		return r.releaseClaim(ctx, row, value)
 	case record.Notice:

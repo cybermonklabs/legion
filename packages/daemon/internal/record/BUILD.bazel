@@ -30,6 +30,7 @@ go_library(
         "design_news.go",
         "design_news_store.go",
         "dispatch_issues.go",
+        "engine_epoch.go",
         "engine_issues.go",
         "engine_requests.go",
         "engine_snapshot.go",

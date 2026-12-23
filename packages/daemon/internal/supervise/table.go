@@ -856,7 +856,13 @@ type RequestSpawnRetire struct{ Claim claim.Token }
 // agent leaves behind (revive). That start asks for no new session itself. Like the tree's close
 // it is the workflow's own decision and is not put to
 // TreeClosable.
-type RequestIssueClose struct{ Claim claim.Token }
+type RequestIssueClose struct {
+	Claim claim.Token
+	// Generation and Session bind an engine stop to the process of the retired attempt.
+	// Generation zero is the legacy issue close, which ends the issue's current process.
+	Generation uint64
+	Session    string
+}
 
 // RequestOperatorClose is the operator closing a tree through the API, through its root claim; the
 // tree's other claims are stopped, not closed (api.closeTree). It is put to TreeClosable: an

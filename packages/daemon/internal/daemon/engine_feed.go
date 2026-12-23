@@ -91,7 +91,10 @@ func (w *workflowRuntime) loadEngineSnapshot(ctx context.Context, minimum int64)
 		return 0, fmt.Errorf("Dispatch snapshot watermark %d does not cover sequence %d", snapshot.Watermark, minimum)
 	}
 	if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), w.pool, func(ctx context.Context, tx pgx.Tx) error {
-		return record.ReplaceEngineSnapshot(ctx, tx, snapshot)
+		if err := record.ReplaceEngineSnapshot(ctx, tx, snapshot); err != nil {
+			return err
+		}
+		return record.RetireEngineRuns(ctx, tx, w.records, w.dispatchProject, "", w.clockNow())
 	}); err != nil {
 		return 0, err
 	}
@@ -150,6 +153,12 @@ func (w *workflowRuntime) consumeEngineDelivery(ctx context.Context, watermark *
 				return err
 			}
 		}
+		switch event.Value.(type) {
+		case *engineevent.IssueStatusChangedEngine, *engineevent.IssueLabelsChangedEngine:
+			if err := record.RetireEngineRuns(ctx, tx, w.records, w.dispatchProject, event.IssueKey, w.clockNow()); err != nil {
+				return err
+			}
+		}
 		_, err := record.AdvanceEngineWatermark(ctx, tx, w.dispatchProject, event.EventSeq)
 		return err
 	})
@@ -157,6 +166,12 @@ func (w *workflowRuntime) consumeEngineDelivery(ctx context.Context, watermark *
 		return err
 	}
 	*watermark = event.EventSeq
+	if w.outbox != nil {
+		switch event.Value.(type) {
+		case *engineevent.IssueStatusChangedEngine, *engineevent.IssueLabelsChangedEngine:
+			w.outbox.wake(event.IssueKey, record.OutboxKindEngineRunStop)
+		}
+	}
 	if event.Type == engineevent.EngineEventWorkObligationOpened {
 		w.signalEngineWait()
 	}
