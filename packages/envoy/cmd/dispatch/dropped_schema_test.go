@@ -119,7 +119,7 @@ func TestTheStampedHeadAnnouncesItReadsNoMessageTable(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	_, nats := multiprocessNATS(t)
-	binary := cmdtest.BuildStamped(t, "envoy-dispatch-c1", droppedSchemaStamp)
+	binary := cmdtest.BuildStamped(t, "envoy-dispatch-c1", droppedSchemaStamp, serverTag)
 	process := startDispatchProcessWith(t, databaseURLOf(t, database), dispatchOptions{
 		NATSURL: nats, SkipProvision: true, SigningKey: multiprocessSigningKey, Binary: binary,
 	})
@@ -291,6 +291,22 @@ func droppedSchemaLogLines(t *testing.T, path string) []string {
 	return lines
 }
 
+// droppedSchemaTextsTicks is how many block index ticks p logged, and each of those lines whose
+// texts arm recorded the texts of a queued revision (block_texts other than 0). A tick whose arm
+// recorded any logs its line (docs' blockIndexTick).
+func droppedSchemaTextsTicks(p *dispatchProcess) (ticks int, filled []string) {
+	for line := range strings.Lines(p.Output.String()) {
+		if !strings.Contains(line, `msg="dispatch: block index"`) {
+			continue
+		}
+		ticks++
+		if !strings.Contains(line, " block_texts=0 ") {
+			filled = append(filled, strings.TrimSpace(line))
+		}
+	}
+	return ticks, filled
+}
+
 // TestTheHeadServesOnTheDroppedSchema: two databases at this tree's schema hold one post of each
 // message shape, which the mirror carried, and the vector copy done; on one of them the dropped
 // schema's script runs, and comment_block_texts_owed is dropped too, before any read. The stamped
@@ -302,9 +318,11 @@ func droppedSchemaLogLines(t *testing.T, path string) []string {
 // comment_block_texts_owed to the test server's Postgres log.
 func TestTheHeadServesOnTheDroppedSchema(t *testing.T) {
 	t.Parallel()
+	// The two sides' heads serve at once while the row sends its requests.
+	dispatchSlots.reserve(t, 2)
 	full := &droppedSchemaSide{name: "the full schema", database: storetest.Open(t)}
 	dropped := &droppedSchemaSide{name: "the dropped schema", database: storetest.Open(t)}
-	binary := cmdtest.BuildStamped(t, "envoy-dispatch-c1", droppedSchemaStamp)
+	binary := cmdtest.BuildStamped(t, "envoy-dispatch-c1", droppedSchemaStamp, serverTag)
 	logPath, logFrom := droppedSchemaPostgresLog(t, dropped.database)
 	sides := []*droppedSchemaSide{full, dropped}
 	listener := startReleaseOneListener(t, nil, "full", "dropped")
@@ -316,7 +334,6 @@ func TestTheHeadServesOnTheDroppedSchema(t *testing.T) {
 	}
 	applyDroppedSchema(t, dropped.database)
 	releaseOneExecDropped(t, dropped.database, "drop the texts queue", `drop table comment_block_texts_owed`)
-	textsBefore := releaseOneCountDropped(t, dropped.database, `select count(*) from comment_block_texts`)
 
 	answers := map[string][]httpAnswer{}
 	for _, side := range sides {
@@ -359,8 +376,14 @@ func TestTheHeadServesOnTheDroppedSchema(t *testing.T) {
 	if lines := releaseOneErrorLines(dropped.process); len(lines) > 0 {
 		t.Errorf("the head on the dropped schema logged errors:\n%s", strings.Join(lines, "\n"))
 	}
-	if after := releaseOneCountDropped(t, dropped.database, `select count(*) from comment_block_texts`); after != textsBefore {
-		t.Errorf("the texts arm filled %d rows with its queue dropped, want none", after-textsBefore)
+	// The comment's own index writes comment_block_texts too, for the moved posts it indexes and the
+	// posts the requests write, so only the tick's count of the arm's revisions tells what it filled.
+	ticks, filled := droppedSchemaTextsTicks(dropped.process)
+	if ticks == 0 {
+		t.Error("the head on the dropped schema logged no block index tick, so nothing shows what its texts arm filled")
+	}
+	if len(filled) > 0 {
+		t.Errorf("the head's texts arm recorded texts with its queue dropped:\n%s", strings.Join(filled, "\n"))
 	}
 	lines := droppedSchemaLogLines(t, logPath)
 	if logFrom > len(lines) {

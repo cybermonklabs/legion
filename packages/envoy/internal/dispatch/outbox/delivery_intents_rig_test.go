@@ -272,6 +272,22 @@ func dispatchAs(t *testing.T, handler http.Handler, method, path string, body an
 	return response
 }
 
+// takeAs is session's take of attempt of post as its turn, under the shared agent token, as a
+// session's plugin sends it (PUT /api/v2/comments/{id}/deliveries/{attempt}/state).
+func takeAs(t *testing.T, handler http.Handler, post string, attempt int, session string) *httptest.ResponseRecorder {
+	t.Helper()
+	encoded, err := json.Marshal(map[string]any{"state": "accepted", "actor": map[string]any{"kind": "session", "id": session}})
+	if err != nil {
+		t.Fatalf("encode %s's take of %s: %v", session, post, err)
+	}
+	request := httptest.NewRequest(http.MethodPut, fmt.Sprintf("/api/v2/comments/%s/deliveries/%d/state", post, attempt), bytes.NewReader(encoded))
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("Authorization", "Bearer agent-token")
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	return response
+}
+
 // createdID is the id of what a 201 answer created, which fails t for any other answer.
 func createdID(t *testing.T, what string, response *httptest.ResponseRecorder) string {
 	t.Helper()

@@ -20,11 +20,12 @@ var testAllowed = []string{
 // question and of a going request's posts); a read split between two constants and one outside
 // any function; and a string whose whole value is a message table's name, which a builder takes as
 // its table (the base's pending attempts, its relay claim, its past-time search builders, the item
-// kinds' storage, a constant and the seed's report list). Each allowed form is not: a route row's
-// Resource and path, a counted noun, an operand of ==, a struct tag, a JSON key of an event or a
-// recovery point, a comment table, the comment column of a shared table, another table, a file of
-// the module, words of a sentence, a column chosen at run time (the base's history step), an entry
-// of Allowed, an exemption, a test file, a helper package of tests and the migrations.
+// kinds' storage, a constant, the seed's report list, and a log attribute's value beside a
+// builder's argument). Each allowed form is not: a route row's Resource and path, a counted noun,
+// an operand of ==, a struct tag, a key of a log attribute, a JSON key of an event or a recovery
+// point, a comment table, the comment column of a shared table, another table, a file of the
+// module, words of a sentence, a column chosen at run time (the base's history step), an entry of
+// Allowed, an exemption, a test file, a helper package of tests and the migrations.
 func TestTheRuleRefusesEachFormThatNamesAMessageTable(t *testing.T) {
 	t.Parallel()
 	analysistest.Run(t, analysistest.TestData(), newAnalyzer(testAllowed),

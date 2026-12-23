@@ -382,6 +382,17 @@ test("the read mark watches the newest conversation alone, and only while the ta
   }
 });
 
+/** A comment's card draws its whole body, its links and embeds among it, only once its thread is
+ *  expanded: collapsed, it draws a two-line preview. */
+async function expandTurn(container: HTMLElement, id: string): Promise<void> {
+  const turn = await waitFor(() => {
+    const found = container.querySelector<HTMLElement>(`[data-turn="comment:${id}"]`);
+    if (found === null) throw new Error(`the card of ${id} is not drawn`);
+    return found;
+  });
+  await userEvent.setup().click(within(turn).getByRole("button", { name: "Expand thread" }));
+}
+
 test.each([
   ["keeps focus on a plain link", true],
   ["keeps 14 selected characters on a plain link", false],
@@ -404,6 +415,7 @@ test.each([
     });
     const view = render(tab({ "CORE-1": issueState() }, true, newQueryClient()));
     try {
+      await expandTurn(view.container, "held-link");
       const link = await screen.findByRole("link", { name: "External link text" });
       const card = viewport.observed().find((element) => element.contains(link));
       const pre = card?.querySelector("pre");
@@ -412,7 +424,8 @@ test.each([
       if (!card || !pre || !text || !selection)
         throw new Error("missing held content or selection");
       if (focus) {
-        link.focus();
+        // The expanded card's reply box holds the focus, and its blur is a React update.
+        act(() => link.focus());
         expect(link).toHaveFocus();
       }
       selection.setBaseAndExtent(text, 0, text, 14);
@@ -460,6 +473,8 @@ test("a held Conversation card waits until near to read its GitHub snippet and p
   });
   const view = render(tab({ "CORE-1": issueState() }, true, newQueryClient()));
   try {
+    await expandTurn(view.container, "snippet");
+    await expandTurn(view.container, "pull");
     const [snippet, pullCard] = await waitFor(() => {
       const snippet = view.container.querySelector('[data-turn="comment:snippet"]');
       const pullCard = view.container.querySelector('[data-turn="comment:pull"]');

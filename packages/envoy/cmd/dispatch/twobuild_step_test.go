@@ -35,7 +35,7 @@ const rollbackFloorRelease = "91be99d7ce574e3befc05583bf6e5f4df7208314"
 
 func openRollbackFloorBuild(t *testing.T) previousBuild {
 	t.Helper()
-	return openPinnedBuild(t, rollbackFloorBuildVariable, rollbackFloorRelease, "rollback floor", "rollbackFloorRelease")
+	return openPinnedBuild(t, rollbackFloorBuildVariable, rollbackFloorRelease, dispatchBuild, "rollback floor", "rollbackFloorRelease")
 }
 
 // forEachEarlierBuild runs check beside the previous release and beside the rollback floor, a build
@@ -268,12 +268,4 @@ func candidateWithLaneMigration(t *testing.T, name, sql string) twoBuildExecutab
 	}
 	candidate.path = cmdtest.BuildCommand(t, cmdtest.Command{Name: "envoy-dispatch", Flags: []string{"-tags", serverTag, "-overlay", overlay}})
 	return candidate
-}
-
-// migrateLane runs binary's migrate step over the pair's database with a lane page and requires it
-// to exit 0 and publish that page.
-func (b *twoBuilds) migrateLane(t *testing.T, binary twoBuildExecutable) {
-	t.Helper()
-	page := lanePage(t)
-	requireLaneMigrate(t, b.database, page, startLaneMigrate(t, binary, b.databaseURL(t), page))
 }

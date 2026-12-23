@@ -52,7 +52,7 @@ const killCopyGuard = 3 * time.Minute
 // delivery intent is inserted and before the write commits leaves no intent and no attempt, and
 // a relay run afterwards sends nothing (dispatch://INFRA-7343, R1, "a kill of the process before
 // the commit leaves no intent"; plan v9, W1). The test starts a copy of its own binary
-// (docs/testing.md, "A Go test that starts a copy of its own test binary": -test.run names this
+// (docs/testing/a-go-test-that-starts-a-copy-of-its-own-test-binary.md: -test.run names this
 // test alone, which reads its marker), which writes a comment mentioning a session on this test's
 // database, through this test's listener stand-in. The copy's beforeDeliveryCommit reads the
 // write's intents through the write's own transaction, writes their ids on its standard output and

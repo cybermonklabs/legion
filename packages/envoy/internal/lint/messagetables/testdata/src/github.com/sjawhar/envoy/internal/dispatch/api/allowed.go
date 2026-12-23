@@ -1,6 +1,10 @@
 package api
 
-import "fmt"
+import (
+	"context"
+	"fmt"
+	"log/slog"
+)
 
 // routeRow is a route row of /api/v2, whose Resource names the resource of its path, not a table.
 type routeRow struct {
@@ -33,6 +37,18 @@ func isItemSegment(parts []string) bool {
 type wireMessage struct {
 	MessageID string   `json:"message_id"` // allowed: a struct tag
 	Messages  []string `json:"messages"`   // allowed: a struct tag
+}
+
+// logBatch is a log of a batch of NATS messages, whose attribute key "messages" names no table.
+func logBatch(ctx context.Context, log *slog.Logger, pending []string) {
+	log.Warn("buffered messages were not delivered", "messages", len(pending), "leaving", 1) // allowed: a key of a Logger's method
+	log.ErrorContext(ctx, "fetch failed", "durable", "ci", "messages", len(pending))         // allowed: a key after another pair
+	log.Info("fetched", slog.Int("count", 1), "messages", len(pending))                      // allowed: a key after an Attr
+	log.With("messages", len(pending)).Info("fetched")                                       // allowed: a key of With
+	slog.Info("fetched", "messages", len(pending))                                           // allowed: a key of slog's function
+	log.LogAttrs(ctx, slog.LevelInfo, "fetched", slog.Int("messages", len(pending)))         // allowed: an Attr's key
+	log.Info("fetched", slog.Group("messages", "count", len(pending)))                       // allowed: a group's key
+	log.Info("fetched", slog.Attr{Key: "messages", Value: slog.IntValue(len(pending))})      // allowed: an Attr's Key
 }
 
 // reads holds what names no message table: a route's path, a JSON key of a stored event or a

@@ -214,7 +214,14 @@ func miscTourSteps() []tourStep {
 		},
 		{
 			Method: http.MethodPost, Pattern: "/going-runs", Status: http.StatusCreated,
-			Setup: func(_ *testing.T, tour *routeTour) tourRequest {
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				// The authentication of a request that names a personal token writes the token's last
+				// use, at most once a minute (agentTokenUse), before any route runs. This step's
+				// token can be a minute past its last use, and unknown-keys would read that write as
+				// the refused request's, so a read with the token comes first.
+				if read := tour.send(t, tour.requireMounted(t, http.MethodGet, "/me"), tourRequest{As: tourBearer(tour.personToken)}, ""); read.Code != http.StatusOK {
+					t.Fatalf("read /me with the person's token: %d %s", read.Code, read.Body.String())
+				}
 				return tourRequest{Body: map[string]string{"words": "Which way does the tour go?"}, As: tourBearer(tour.personToken)}
 			},
 		},

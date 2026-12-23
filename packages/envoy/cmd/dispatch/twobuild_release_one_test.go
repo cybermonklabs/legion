@@ -282,6 +282,7 @@ func TestTheBaseFailsAndDoublesNoReleaseOnePost(t *testing.T) {
 	if lines := releaseOneErrorLines(rolledBack, append(slices.Clone(posts), crowded...)...); len(lines) > 0 {
 		t.Errorf("after the rollback the base logged errors over release 1's posts:\n%s", strings.Join(lines, "\n"))
 	}
+	requireNoOwnerlessCommentNamesAnOwnedItem(t, roll.database)
 }
 
 // ───── (2) a base write after the migration shows at once on release 1 ─────
@@ -401,6 +402,7 @@ func TestABaseWriteAfterTheMigrationShowsAtOnceOnReleaseOne(t *testing.T) {
 	for _, post := range []string{sent, withdrawn} {
 		requireReleaseOneKeysOnce(t, roll, post, "a base write after the migrations")
 	}
+	requireNoOwnerlessCommentNamesAnOwnedItem(t, roll.database)
 }
 
 // ───── (2c) a base delivery is not held behind a release-1 intent in back-off ─
@@ -439,6 +441,7 @@ func TestABaseDeliveryIsNotHeldBehindAReleaseOneIntentInBackOff(t *testing.T) {
 		t.Errorf("the base sent release 1's post: %+v", sends)
 	}
 	requireReleaseOneNoFailedAttempt(t, roll.database, "with the base holding the publisher", post)
+	requireNoOwnerlessCommentNamesAnOwnedItem(t, roll.database)
 }
 
 // ───── (2b) the base relays a release-1 reply in a moved issue thread once ──
@@ -468,6 +471,7 @@ func TestTheBaseRelaysAReleaseOneReplyInAMovedIssueThreadOnce(t *testing.T) {
 	requireReleaseOneDeliveredOnce(t, roll, later, claimant, releaseOneOnTime, "the later base event")
 	releaseOneAwaitPasses(t, roll.database, releaseOneMaintenanceLease, 3, "the sweeps after the moved thread's sends")
 	requireReleaseOneKeysOnce(t, roll, reply, "release 1's reply in the moved thread")
+	requireNoOwnerlessCommentNamesAnOwnedItem(t, roll.database)
 }
 
 // ───── (3) a carried pending attempt is sent once under its message key ─────
@@ -580,6 +584,7 @@ func TestACarriedPendingAttemptIsSentOnceUnderItsMessageKey(t *testing.T) {
 					}
 				}
 			}
+			requireNoOwnerlessCommentNamesAnOwnedItem(t, roll.database)
 		})
 	}
 }
@@ -608,6 +613,7 @@ func TestReleaseOneHoldsABaseMessageUntilTheBaseEnds(t *testing.T) {
 	releaseOneAwaitPasses(t, roll.database, releaseOneMaintenanceLease, 3, "the sweeps after the base ended")
 	requireReleaseOneKeysOnce(t, roll, message, "the base's direct message")
 	requireReleaseOneKeysOnce(t, roll, carried.pending, "the carried attempt")
+	requireNoOwnerlessCommentNamesAnOwnedItem(t, roll.database)
 }
 
 // ───── (18) a killed head's sends are finished once after a rollback ────────
@@ -661,6 +667,7 @@ func TestAKilledHeadsSendsAreFinishedOnceAfterARollback(t *testing.T) {
 	for _, of := range []string{post, retried, carried.pending} {
 		requireReleaseOneKeysOnce(t, roll, of, "a killed head's send finished after the rollback")
 	}
+	requireNoOwnerlessCommentNamesAnOwnedItem(t, roll.database)
 }
 
 // ───── (20) a base message Retry of a moved post is published once ──────────
@@ -744,6 +751,7 @@ func TestABaseMessageRetryOfAMovedPostIsPublishedOnceUnderOneKey(t *testing.T) {
 		map[string]any{"delivery": "steer"}, asReleaseOnePerson()), http.StatusCreated)
 	hold.Release()
 	requireReleaseOneRetryOnce(t, roll, resumed, count, "", resumed+":steer", "the base's Retry of release 1's pending attempt")
+	requireNoOwnerlessCommentNamesAnOwnedItem(t, roll.database)
 }
 
 // ───── (25) release 1 relays a base message intent at 48 hours ──────────────
@@ -770,6 +778,7 @@ func TestReleaseOneRelaysABaseMessageIntentAt48HoursWhileTheBaseServes(t *testin
 	}
 	releaseOneAwaitPasses(t, roll.database, releaseOneMaintenanceLease, 3, "the sweeps after the 48-hour relay")
 	requireReleaseOneKeysOnce(t, roll, message, "the base message intent at 48 hours")
+	requireNoOwnerlessCommentNamesAnOwnedItem(t, roll.database)
 }
 
 // ───── (26) an intent past its bound is failed and never sent ───────────────
@@ -830,6 +839,7 @@ func TestAnIntentPastItsBoundIsFailedAndNeverSent(t *testing.T) {
 	if sends := roll.listener.sendsOf(post, ""); len(sends) > 0 {
 		t.Errorf("release 1 sent its intent past the bound: %+v", sends)
 	}
+	requireNoOwnerlessCommentNamesAnOwnedItem(t, roll.database)
 }
 
 // ───── reads under the session rule ─────────────────────────────────────────
@@ -993,6 +1003,7 @@ func TestAnAnswerThatMeetsABaseProcessReachesReleaseOne(t *testing.T) {
 		`select count(*) from comments where reply_to = $1::uuid and author->>'id' = $2`, post, s); replies != 1 {
 		t.Errorf("release 1 stored %d answers of S to %s, want one", replies, post)
 	}
+	requireNoOwnerlessCommentNamesAnOwnedItem(t, roll.database)
 }
 
 // ───── (10) a base plugin's answer to a direct post is refused on the base ──
@@ -1053,6 +1064,7 @@ func TestABasePluginsAnswerToADirectPostIsRefusedOnTheBase(t *testing.T) {
 	if attempts := releaseOneAttempts(t, roll.database, post); len(attempts) == 0 || attempts[0].Reply == nil {
 		t.Errorf("release 1 did not store the base plugin's answer as the attempt's reply: %+v", attempts)
 	}
+	requireNoOwnerlessCommentNamesAnOwnedItem(t, roll.database)
 }
 
 // ───── (12) the base answers no route at each new path ──────────────────────
@@ -1493,6 +1505,7 @@ func TestABaseRepeatOfAReleaseOneKeyedMessageWriteIsRetryable(t *testing.T) {
 			t.Errorf("the base answered the repeat of a broadcast that excluded every session %s, where release 1 answered %s", repeat, first)
 		}
 	})
+	requireNoOwnerlessCommentNamesAnOwnedItem(t, roll.database)
 }
 
 // releaseOneAnsweredID is the id an answer names: the post's, or a broadcast's.
@@ -1710,6 +1723,7 @@ func TestAHeadAnswerToACarriedAttemptShowsOnTheBase(t *testing.T) {
 		`select count(*) from comments where reply_to = $1::uuid and author->>'id' = $2`, message, s); replies != 1 {
 		t.Errorf("the thread holds %d answers of S, want one", replies)
 	}
+	requireNoOwnerlessCommentNamesAnOwnedItem(t, roll.database)
 }
 
 // ───── (24) the base takes the role holder's answer to a moved reply ────────
@@ -1748,6 +1762,7 @@ func TestABaseTakesTheRoleHoldersAnswerToAMovedReplyAfterARollback(t *testing.T)
 		`select count(*) from comments where reply_to = $1::uuid and author->>'id' = $2`, reply, holder); replies != 1 {
 		t.Errorf("the thread holds %d answers of H, want one", replies)
 	}
+	requireNoOwnerlessCommentNamesAnOwnedItem(t, roll.database)
 }
 
 // ───── (27) a base plugin holder's answer to an ownerless role post is stored ─
@@ -1784,6 +1799,7 @@ func TestABasePluginHoldersAnswerToAnOwnerlessRolePostIsStored(t *testing.T) {
 	if attempts := releaseOneAttempts(t, roll.database, post); len(attempts) == 0 || attempts[0].Reply == nil {
 		t.Errorf("the holder's answer is not the attempt's reply: %+v", attempts)
 	}
+	requireNoOwnerlessCommentNamesAnOwnedItem(t, roll.database)
 }
 
 // ───── (13) a base-written role message takes its owner on reach ────────────
@@ -1910,6 +1926,7 @@ func TestABaseWrittenRoleMessageTakesItsOwnerOnReach(t *testing.T) {
 				t.Errorf("H's answer is not the attempt's reply: %+v", attempts)
 			}
 			requireReleaseOneReads(t, head, issue, post, releaseOneSessionReader(holder), true, "after H's answer")
+			requireNoOwnerlessCommentNamesAnOwnedItem(t, roll.database)
 		})
 	}
 	t.Run("the owner check", func(t *testing.T) {
@@ -1920,6 +1937,7 @@ func TestABaseWrittenRoleMessageTakesItsOwnerOnReach(t *testing.T) {
 		if err == nil {
 			t.Errorf("an unmarked comment with no owner was stored: the owner check took it")
 		}
+		requireNoOwnerlessCommentNamesAnOwnedItem(t, roll.database)
 	})
 }
 
@@ -1956,6 +1974,7 @@ func TestABaseReplyInAMovedThreadAfterARollbackIsSentOnce(t *testing.T) {
 			t.Errorf("a base message sender sent the reply's message side under %s", send.key)
 		}
 	}
+	requireNoOwnerlessCommentNamesAnOwnedItem(t, roll.database)
 }
 
 // ───── (19) base writes between the triggers and the copy are equal after it ─
@@ -1996,6 +2015,7 @@ func TestBaseWritesBetweenTheTriggersAndTheCopyAreEqualAfterIt(t *testing.T) {
 	for _, diff := range releaseOneMovedDiffs(t, roll.database) {
 		t.Error(diff)
 	}
+	requireNoOwnerlessCommentNamesAnOwnedItem(t, roll.database)
 }
 
 // ───── (22) a base-noded direct post resolves on release 1 ──────────────────
@@ -2042,6 +2062,7 @@ func TestABaseNodedDirectPostResolvesOnTheHeadBeforeAndAfterTheCensus(t *testing
 			t.Errorf("after release 1's census tick the node of %s is %s by %q, want live by %s", id, state, author, dispatchTestLogin)
 		}
 	}
+	requireNoOwnerlessCommentNamesAnOwnedItem(t, roll.database)
 }
 
 // ───── searches ─────────────────────────────────────────────────────────────
@@ -2173,6 +2194,7 @@ func TestTheBaseSearchAndReadsGiveNoTextOfADirectPost(t *testing.T) {
 			t.Errorf("the base's event log gives %d units of the long direct post's body, want at most 32,000", len(utf16.Encode([]rune(event.Payload.Body))))
 		}
 	}
+	requireNoOwnerlessCommentNamesAnOwnedItem(t, roll.database)
 }
 
 // ───── (7) the carried history reads on release 1 alone ─────────────────────
@@ -2393,6 +2415,7 @@ func TestTheKeywordFillPausesAtADirectPostOnTheBase(t *testing.T) {
 		`select count(*) from search_text_versions where id = $1`, post); rows != 0 {
 		t.Errorf("the direct post has %d keyword versions, want none", rows)
 	}
+	requireNoOwnerlessCommentNamesAnOwnedItem(t, roll.database)
 }
 
 // ───── (28) the vector pass holds each owner key until it commits ───────────
@@ -2502,6 +2525,7 @@ func TestTheVectorPassHoldsEachOwnerKeyUntilItCommits(t *testing.T) {
 	}
 	releaseIndex()
 	awaitReleaseOneCopyDone(t, roll.database)
+	requireNoOwnerlessCommentNamesAnOwnedItem(t, roll.database)
 }
 
 // ───── (29) the vector pass keeps the windows release 1 wrote ───────────────
@@ -2550,6 +2574,7 @@ func TestTheVectorPassKeepsTheWindowsTheHeadWrote(t *testing.T) {
 			t.Errorf("%s's search finds X by W1's text", name)
 		}
 	}
+	requireNoOwnerlessCommentNamesAnOwnedItem(t, roll.database)
 }
 
 // ───── (30) the migration carries the index debt of each moved post ─────────
@@ -2693,6 +2718,7 @@ func TestTheMigrationCarriesTheIndexDebtOfEachMovedPost(t *testing.T) {
 	if strings.Contains(string(blocks.body), "kilorelease") {
 		t.Errorf("a read of the deleted X gives its text: %s", blocks)
 	}
+	requireNoOwnerlessCommentNamesAnOwnedItem(t, roll.database)
 }
 
 // ───── (31) each window of a moved post is embedded once ────────────────────
@@ -2784,6 +2810,7 @@ func TestEachWindowOfAMovedPostIsEmbeddedOnce(t *testing.T) {
 	if calls := parkedCalls(); calls != 0 {
 		t.Errorf("C's carried pending window was embedded %d times; it stays parked", calls)
 	}
+	requireNoOwnerlessCommentNamesAnOwnedItem(t, roll.database)
 }
 
 // ───── (32) a base settle settles the comment ───────────────────────────────
@@ -2832,6 +2859,7 @@ func TestABaseSettleSettlesTheComment(t *testing.T) {
 	if calls := len(roll.fake.callsOf("release-one-" + releaseOneHeadSender)); calls != headCalls {
 		t.Errorf("release 1 made %d embed calls once it took the leases, want none for A and B", calls-headCalls)
 	}
+	requireNoOwnerlessCommentNamesAnOwnedItem(t, roll.database)
 }
 
 // ───── (33) the base alone embeds a parked window through its twin ──────────
@@ -2875,6 +2903,7 @@ func TestTheBaseAloneEmbedsAParkedWindowThroughItsTwin(t *testing.T) {
 			t.Errorf("%d message-side windows of %s differ from their twins in vector or embedded hash", differ, post)
 		}
 	}
+	requireNoOwnerlessCommentNamesAnOwnedItem(t, roll.database)
 }
 
 // ───── (34) a direct post drained by both builds keeps its references ───────
@@ -2955,4 +2984,5 @@ func TestADirectPostDrainedByBothBuildsKeepsItsReferences(t *testing.T) {
 			stop(t, head)
 		}
 	}
+	requireNoOwnerlessCommentNamesAnOwnedItem(t, roll.database)
 }

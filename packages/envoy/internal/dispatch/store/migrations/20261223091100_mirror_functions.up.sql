@@ -94,9 +94,8 @@
 -- These functions, and every other function this release's migrations create or replace, name
 -- each table, function and type of schema public with its schema, and each catalog function with
 -- pg_catalog: a trigger runs under its writer's search_path, which a data-only restore sets empty
--- (pg_dump's set_config), and resolves no other name there. A dynamic statement's table takes
--- public before its %I. coalesce, nullif, greatest, substring(… from …) and position(… in …) are
--- SQL forms, not functions, and take no schema.
+-- (pg_dump's set_config), and resolves no other name there. coalesce, nullif, greatest,
+-- substring(… from …) and position(… in …) are SQL forms, not functions, and take no schema.
 --
 -- `create table comment_block_texts_owed`, whose foreign key names comments, takes SHARE ROW
 -- EXCLUSIVE on comments for the moment of the catalog write; `create table mirror_carry_armed` and
@@ -551,6 +550,9 @@ begin
             d.created_at, d.claimed_at, d.duplicate, d.requested_by, d.accepted_at, d.accepted_as, d.urgency,
             d.connected_only, d.withdrawn_at, d.command_outcome, d.command_outcome_at, true)
     on conflict (comment_id, target, attempt) do nothing;
+  end if;
+  if d.accepted_at is not null then
+    insert into public.comment_acceptances (comment_id) values (p_message) on conflict (comment_id) do nothing;
   end if;
   perform public.mirror_message_mention(p_message);
   if m.issue_key is null and m.target like 'role:%' and d.session_id <> '' then
@@ -1252,6 +1254,9 @@ begin
 end;
 $$;
 
+-- Each queue has statements of its own rather than one statement whose table a value names: the
+-- migrations' event-id guard (TestNoMigrationDrawsAnEventIDOutsideTheInsertDefault) refuses SQL it
+-- cannot read.
 create function mirror_owed(p_queue text, p_kind text, p_id uuid) returns void language plpgsql as $$
 declare
   v_twin text := case p_kind when 'message' then 'comment' else 'message' end;
@@ -1268,18 +1273,72 @@ begin
     end if;
     perform public.mirror_carry_comment(p_id);
   end if;
-  execute pg_catalog.format('select enqueued_at from public.%I where kind = $1 and id = $2', p_queue) into v_enqueued using p_kind, p_id;
-  if v_enqueued is null then
-    execute pg_catalog.format('delete from public.%I where kind = $1 and id = $2', p_queue) using v_twin, p_id;
-    return;
+  if p_queue = 'block_grammar_owed' then
+    select enqueued_at into v_enqueued from public.block_grammar_owed where kind = p_kind and id = p_id;
+    if v_enqueued is null then
+      delete from public.block_grammar_owed where kind = v_twin and id = p_id;
+    elsif p_kind = 'message' or exists (select from public.messages where id = p_id) then
+      insert into public.block_grammar_owed as o (kind, id, enqueued_at) values (v_twin, p_id, v_enqueued)
+      on conflict (kind, id) do update set enqueued_at = excluded.enqueued_at
+      where o.enqueued_at is distinct from excluded.enqueued_at;
+    end if;
+  elsif p_queue = 'refs_decisions_forms_owed' then
+    select enqueued_at into v_enqueued from public.refs_decisions_forms_owed where kind = p_kind and id = p_id;
+    if v_enqueued is null then
+      delete from public.refs_decisions_forms_owed where kind = v_twin and id = p_id;
+    elsif p_kind = 'message' or exists (select from public.messages where id = p_id) then
+      insert into public.refs_decisions_forms_owed as o (kind, id, enqueued_at) values (v_twin, p_id, v_enqueued)
+      on conflict (kind, id) do update set enqueued_at = excluded.enqueued_at
+      where o.enqueued_at is distinct from excluded.enqueued_at;
+    end if;
+  elsif p_queue = 'refs_decisions_forms_seed_owed' then
+    select enqueued_at into v_enqueued from public.refs_decisions_forms_seed_owed where kind = p_kind and id = p_id;
+    if v_enqueued is null then
+      delete from public.refs_decisions_forms_seed_owed where kind = v_twin and id = p_id;
+    elsif p_kind = 'message' or exists (select from public.messages where id = p_id) then
+      insert into public.refs_decisions_forms_seed_owed as o (kind, id, enqueued_at) values (v_twin, p_id, v_enqueued)
+      on conflict (kind, id) do update set enqueued_at = excluded.enqueued_at
+      where o.enqueued_at is distinct from excluded.enqueued_at;
+    end if;
+  elsif p_queue = 'refs_forms_owed' then
+    select enqueued_at into v_enqueued from public.refs_forms_owed where kind = p_kind and id = p_id;
+    if v_enqueued is null then
+      delete from public.refs_forms_owed where kind = v_twin and id = p_id;
+    elsif p_kind = 'message' or exists (select from public.messages where id = p_id) then
+      insert into public.refs_forms_owed as o (kind, id, enqueued_at) values (v_twin, p_id, v_enqueued)
+      on conflict (kind, id) do update set enqueued_at = excluded.enqueued_at
+      where o.enqueued_at is distinct from excluded.enqueued_at;
+    end if;
+  elsif p_queue = 'refs_grammar_owed' then
+    select enqueued_at into v_enqueued from public.refs_grammar_owed where kind = p_kind and id = p_id;
+    if v_enqueued is null then
+      delete from public.refs_grammar_owed where kind = v_twin and id = p_id;
+    elsif p_kind = 'message' or exists (select from public.messages where id = p_id) then
+      insert into public.refs_grammar_owed as o (kind, id, enqueued_at) values (v_twin, p_id, v_enqueued)
+      on conflict (kind, id) do update set enqueued_at = excluded.enqueued_at
+      where o.enqueued_at is distinct from excluded.enqueued_at;
+    end if;
+  elsif p_queue = 'refs_result_forms_owed' then
+    select enqueued_at into v_enqueued from public.refs_result_forms_owed where kind = p_kind and id = p_id;
+    if v_enqueued is null then
+      delete from public.refs_result_forms_owed where kind = v_twin and id = p_id;
+    elsif p_kind = 'message' or exists (select from public.messages where id = p_id) then
+      insert into public.refs_result_forms_owed as o (kind, id, enqueued_at) values (v_twin, p_id, v_enqueued)
+      on conflict (kind, id) do update set enqueued_at = excluded.enqueued_at
+      where o.enqueued_at is distinct from excluded.enqueued_at;
+    end if;
+  elsif p_queue = 'refs_store_forms_owed' then
+    select enqueued_at into v_enqueued from public.refs_store_forms_owed where kind = p_kind and id = p_id;
+    if v_enqueued is null then
+      delete from public.refs_store_forms_owed where kind = v_twin and id = p_id;
+    elsif p_kind = 'message' or exists (select from public.messages where id = p_id) then
+      insert into public.refs_store_forms_owed as o (kind, id, enqueued_at) values (v_twin, p_id, v_enqueued)
+      on conflict (kind, id) do update set enqueued_at = excluded.enqueued_at
+      where o.enqueued_at is distinct from excluded.enqueued_at;
+    end if;
+  else
+    raise exception 'mirror_owed: % is no owed-record queue of a pair', p_queue;
   end if;
-  if p_kind = 'comment' and not exists (select from public.messages where id = p_id) then
-    return;
-  end if;
-  execute pg_catalog.format('insert into public.%1$I (kind, id, enqueued_at) values ($1, $2, $3)
-                  on conflict (kind, id) do update set enqueued_at = excluded.enqueued_at
-                  where %1$I.enqueued_at is distinct from excluded.enqueued_at', p_queue)
-  using v_twin, p_id, v_enqueued;
 end;
 $$;
 

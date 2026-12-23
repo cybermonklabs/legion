@@ -1,5 +1,7 @@
 package api
 
+import "log/slog"
+
 type tx struct{}
 
 func (tx) Exec(sql string, args ...any) {}
@@ -104,3 +106,10 @@ type itemKind string
 
 // messagesTable is a table's name held as a constant, judged where it is written.
 const messagesTable = "messages" // want `refused\.go: messagesTable names the message table "messages" as a string`
+
+// claimAttempts hands a message table's name to a builder of SQL beside a log that names it as an
+// attribute's value: only a log attribute's key names no table.
+func claimAttempts(log *slog.Logger) string {
+	log.Info("claiming attempts", "table", "messages") // want `claimAttempts names the message table "messages" as a string`
+	return intentClaimMirrorSQL("messages", "m")       // want `claimAttempts names the message table "messages" as a string`
+}

@@ -11,3 +11,5 @@ func TestTheSeedsDocumentWriteTakesTheStoreLockOrder(t *testing.T) { // allowed:
 func TestTheSeedsCommentWriteTakesTheStoreLockOrder(t *testing.T) {} // allowed: a driver the package's test file declares
 
 func TestTheSeedsFollowerWriteTakesTheStoreLockOrder(t *testing.T) {} // allowed: a driver the package's test file declares
+
+func TestInboxReaderSeedsAHeavyReadersInbox(t *testing.T) {} // allowed: a driver the package's test file declares

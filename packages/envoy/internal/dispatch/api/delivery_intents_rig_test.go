@@ -103,7 +103,7 @@ func newListenerLog(t *testing.T, upstream string) *listenerLog {
 	}
 	forward := httputil.NewSingleHostReverseProxy(target)
 	// A transport of its own, so no other test server's Close reaches the connections it holds
-	// (docs/testing.md, "A request on http.DefaultTransport beside other tests' servers").
+	// (docs/testing/a-request-on-httpdefaulttransport-beside-other-tests-servers.md).
 	forward.Transport = &http.Transport{}
 	l := &listenerLog{}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

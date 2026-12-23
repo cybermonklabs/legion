@@ -140,11 +140,13 @@ var RuntimeTableSites = []RuntimeTableSite{
 // column of it a tuple projects, by the file each is in and the function that issues the
 // statement: the comment create's row, which the comment route and the comment an issue write
 // leaves both queue (queueCommentRow), the comment reply, which a session's reply from a delivery
-// callback at a message route writes too, the seed's batches of comments, each beside the nodes
-// the batch's rows project, and the comment write of the backfill and of the block-index tick.
+// callback at a message route writes too, the seed's batches of comments and the inbox reader's
+// direct posts, each beside the nodes its rows project, and the comment write of the backfill and
+// of the block-index tick.
 var CommentsRowWriters = []Function{
 	{"internal/dispatch/api/comment_create.go", "api.queueCommentRow"},
 	{"internal/dispatch/api/comment_delivery.go", "api.*server.answerCommentDelivery"},
+	{"cmd/dispatch-seed/inbox_reader.go", "main.*seedRun.writeReaderConversations"},
 	{"cmd/dispatch-seed/write_items.go", "main.*seedRun.writeComments"},
 	{"cmd/dispatch-seed/write_items.go", "main.*seedRun.writeMessages"},
 	{"going/eval/write.go", "eval.*seedWriter.writeComment"},

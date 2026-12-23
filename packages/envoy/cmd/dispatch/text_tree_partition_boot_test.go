@@ -126,7 +126,7 @@ func TestDispatchServesWhileCoveringIndexesWaitForAnOldSnapshot(t *testing.T) {
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
-	testwait.Until(t, "all six deferred indexes built and recorded", func() (int, bool) {
+	testwait.Until(t, "all ten deferred indexes built and recorded", func() (int, bool) {
 		var built int
 		if err := database.Pool.QueryRow(ctx, `select count(*)
 			from (values (20261221100612, 'user_threads_unread_covering'),
@@ -134,13 +134,17 @@ func TestDispatchServesWhileCoveringIndexesWaitForAnOldSnapshot(t *testing.T) {
 			             (20261221211037, 'legion_current_tree_above'),
 			             (20261222175303, 'server_build_announcements_unpublished'),
 			             (20261222175305, 'issue_task_progress_rules_rule'),
-			             (20261222175310, 'server_processes_heartbeat_at')) as wanted(version, name)
+			             (20261222175310, 'server_processes_heartbeat_at'),
+			             (20261223091006, 'comments_direct_session_created'),
+			             (20261223091007, 'comments_broadcast_position'),
+			             (20261223091300, 'comments_naming_no_node'),
+			             (20261223091452, 'comments_direct_roots')) as wanted(version, name)
 			join schema_migrations using (version)
 			join pg_index i on i.indexrelid = to_regclass(wanted.name)
 			where i.indisvalid and i.indisready and i.indislive`).Scan(&built); err != nil {
 			t.Fatal(err)
 		}
-		return built, built == 6
+		return built, built == 10
 	})
 }
 

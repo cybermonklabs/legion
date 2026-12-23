@@ -147,6 +147,19 @@ func (s *server) readReferences(
 		target, _ := refs.TargetOf(ref)
 		query.Kind, query.ID = target.Kind, target.ID
 	}
+	if query.Kind == graphstore.KindComment || query.Kind == graphstore.KindMessage {
+		// Only the listener knows a direct conversation's confirmed successor, and a transaction
+		// takes no call of it: it is asked here, before the read's statements, and refs' party
+		// rule reads its answer from the context.
+		owner, err := s.confirmedSuccessorOwner(r, who, query.ID)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return graphReferencesRead{}, false
+		}
+		if owner != "" {
+			r = r.WithContext(refs.WithConfirmedSuccessorOf(r.Context(), owner))
+		}
+	}
 	var node model.GraphNode
 	// A finding of a lens is a block of no document and of no item: no version or revision of one
 	// is on record and no reference pins one (text.ParseRef reads none), so it is read at its

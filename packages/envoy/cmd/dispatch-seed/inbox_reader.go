@@ -7,6 +7,9 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 const (
@@ -225,38 +228,81 @@ func (r *seedRun) writeReaderThreads(ctx context.Context, tx pgx.Tx) error {
 }
 
 func (r *seedRun) writeReaderConversations(ctx context.Context, tx pgx.Tx) error {
-	reader := r.plan.reader
-	author, err := json.Marshal(map[string]string{"kind": "user", "id": reader.login})
+	reader := model.Actor{Kind: "user", ID: r.plan.reader.login}
+	author, err := json.Marshal(reader)
 	if err != nil {
 		return err
 	}
+	nodes, tuples := readerConversationNodes(reader)
+	if err := graphstore.Write(ctx, tx, nodes, tuples); err != nil {
+		return fmt.Errorf("the reader's direct posts' nodes: %w", err)
+	}
 	var newest time.Time
 	for k := range inboxReaderConversations {
-		session := inboxReaderReadSession
-		if k < inboxReaderUnreadConversations {
-			session = inboxReaderUnreadSession
-		}
-		at := timeAt(k, inboxReaderConversations)
-		root, reply := uuidFor("inbox-reader-message", 2*k), uuidFor("inbox-reader-message", 2*k+1)
-		replyAuthor, err := json.Marshal(map[string]string{"kind": "session", "id": session})
+		session, at, root, reply := readerConversation(k)
+		replyAuthor, err := json.Marshal(model.Actor{Kind: "session", ID: session})
 		if err != nil {
 			return err
 		}
 		if _, err := tx.Exec(ctx, `
-			insert into comments (id, direct_session_id, author, body, created_at, reply_to)
-			values ($1, $5, $2::jsonb, $3, $4, null),
-			       ($6, $5, $7::jsonb, $8, $9, $1::uuid)
+			insert into comments (id, direct_session_id, author, body, created_at, reply_to, node_kind, node_address)
+			values ($1, $5, $2::jsonb, $3, $4, null, $10, $11),
+			       ($6, $5, $7::jsonb, $8, $9, $1::uuid, $10, $12)
 		`, root, string(author), r.plan.vocabulary.phrase(r.random, 8)+".", at, session,
-			reply, string(replyAuthor), r.plan.vocabulary.phrase(r.random, 8)+".", at.Add(time.Minute)); err != nil {
+			reply, string(replyAuthor), r.plan.vocabulary.phrase(r.random, 8)+".", at.Add(time.Minute),
+			graphstore.KindComment, root, reply); err != nil {
 			return fmt.Errorf("the reader's direct post %s and its reply: %w", root, err)
 		}
 		newest = at.Add(time.Minute)
 	}
 	if _, err := tx.Exec(ctx, `insert into user_agent_read (login, session_id, read_through) values ($1, $2, $3)`,
-		reader.login, inboxReaderReadSession, newest.Add(time.Minute)); err != nil {
+		r.plan.reader.login, inboxReaderReadSession, newest.Add(time.Minute)); err != nil {
 		return fmt.Errorf("the reader's read mark: %w", err)
 	}
 	return nil
+}
+
+// readerConversation is the reader's k-th direct conversation: its session, when the reader posted
+// its root, and the ids of the root and of the session's reply a minute later.
+func readerConversation(k int) (session string, at time.Time, root, reply string) {
+	session = inboxReaderReadSession
+	if k < inboxReaderUnreadConversations {
+		session = inboxReaderUnreadSession
+	}
+	return session, timeAt(k, inboxReaderConversations), uuidFor("inbox-reader-message", 2*k), uuidFor("inbox-reader-message", 2*k+1)
+}
+
+// readerConversationNodes is what the store holds of the reader's direct posts, as the server's
+// direct post states it (queueDirectPost): each post's node between the reader, who wrote the
+// conversation's root, and its session (graphstore.CommentScope), its authored_by tuple, and each
+// author's node once, restating what the store may already hold of it.
+func readerConversationNodes(reader model.Actor) ([]graphstore.Node, []graphstore.Tuple) {
+	nodes := make([]graphstore.Node, 0, inboxReaderDirectPosts+3)
+	tuples := make([]graphstore.Tuple, 0, inboxReaderDirectPosts)
+	authors := map[string]bool{}
+	for k := range inboxReaderConversations {
+		session, at, root, reply := readerConversation(k)
+		_, parties := graphstore.CommentScope("", "", session, "", reader)
+		for _, post := range []struct {
+			id     string
+			author model.Actor
+			at     time.Time
+		}{{root, reader, at}, {reply, model.Actor{Kind: "session", ID: session}, at.Add(time.Minute)}} {
+			var node graphstore.Node
+			node, tuples = graphstore.CommentFacts(tuples, post.id, post.author, post.at, graphstore.NoEvent, "", "", "", parties)
+			nodes = append(nodes, node)
+			made, facts, _ := graphstore.AuthorFacts(graphstore.KindComment, post.id, post.author, post.at, graphstore.NoEvent)
+			tuples = append(tuples, facts...)
+			for _, author := range made {
+				if address := author.Kind + "/" + author.ID; !authors[address] {
+					authors[address] = true
+					author.Restates = true
+					nodes = append(nodes, author)
+				}
+			}
+		}
+	}
+	return nodes, tuples
 }
 
 func (r *seedRun) reportInboxReader(ctx context.Context) error {

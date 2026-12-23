@@ -4,9 +4,10 @@
 -- pair: each attempt of a message reaches the comment's attempt to the message's target with the
 -- same number (mirror_message_delivery_to_comment, 20261223091100), every column copied as it is,
 -- claimed_at among them, so both builds read one claim series, and an empty session_id as no
--- session. The attempt's reply is carried first where the copy has not reached it. The first
--- attempt gives the comment the mention of the target with its mode; an attempt of a role post with
--- no issue that names a session moves the thread's owner to the first session an attempt reached,
+-- session. The attempt's reply is carried first where the copy has not reached it. An accepted
+-- attempt gives the comment its row of comment_acceptances (20261223091009). The first attempt
+-- gives the comment the mention of the target with its mode; an attempt of a role post with no
+-- issue that names a session moves the thread's owner to the first session an attempt reached,
 -- once, recording each move in comment_owner_moves for the graph census.
 --
 -- `create function` takes no lock on any table, and `create trigger` takes SHARE ROW EXCLUSIVE on

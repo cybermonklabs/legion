@@ -69,6 +69,7 @@ func migrateRelease(ctx context.Context, boot bootConfig, serverURL string, stdo
 	if err := database.Migrate(ctx); err != nil {
 		return fmt.Errorf("migrate database: %w", explainMigrateError(err))
 	}
+	ensureMovedCommentVectorPartitions(ctx, database)
 	// A text_trees a rollback left plain under recorded partitioning migrations fails the step, so
 	// the rollout stops before any pod of this build starts; the error names the recovery.
 	if err := store.CheckTextTreesPartitioned(ctx, database.Pool, buildCommit); err != nil {

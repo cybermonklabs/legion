@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // TestASessionsIntentsRelaySideBySideAndReachItInOrder: the intents bound for one session relay
@@ -198,6 +199,117 @@ func TestASendThatWillBeRetriedStopsTheSendsBehindIt(t *testing.T) {
 				return true
 			})
 			rig.requireSentInOrder(t, session, intents)
+		})
+	}
+}
+
+// TestATakeThatLandsWhileARelayWaitsForItsTurnOutlivesTheStop: a session's take of a post as its
+// turn names it on the post's attempt and leaves the attempt pending (takeCommentDeliveryOf), so it
+// can land while the post's relay has named that same session on the attempt (its prepare) and
+// waits for its turn behind a send the relay will try again. The turn then stops that relay, whose
+// undo puts back what its prepare wrote (undoStoppedMentionResolution); the attempt still names the
+// session that took it and is still taken. Two posts to s-take, whose sends the stand-in answers 503
+// (a transport failure the relay retries), are written before the outbox runs, which rests on a
+// timer clock nothing moves but the test: two moved messages, written as the base writes one and
+// relayed by release 1 since no base process is live, or two direct posts written at release 1's
+// route. The stand-in holds the first post's send. Once the second post's relay has named s-take on
+// its attempt, s-take takes the second post, inside the listener's call window
+// (dispatchenvoy.CallWindow), past which the first send would end by itself: right after the take
+// the first intent has no try counted, so its send is still held and no stop came before the take.
+// Released, the first send is answered 503 and its intent backed off, and the second post's relay
+// is stopped by its turn, its intent pending with no try counted and no send under its key. A row
+// whose reads before the attempt's last read do not hold has not reached the race, and fails so.
+func TestATakeThatLandsWhileARelayWaitsForItsTurnOutlivesTheStop(t *testing.T) {
+	t.Parallel()
+	const session = "s-take"
+	const target = "session:" + session
+	for _, row := range []struct {
+		name string
+		// post writes the number'th post to s-take and answers its id.
+		post func(t *testing.T, rig *relayRig, number int) string
+	}{
+		{
+			name: "moved messages",
+			post: func(t *testing.T, rig *relayRig, number int) string {
+				return rig.baseDirectMessage(t, session, fmt.Sprintf("s-take, moved message %d.", number))
+			},
+		},
+		{
+			name: "direct posts",
+			post: func(t *testing.T, rig *relayRig, number int) string {
+				return rig.directPost(t, session, fmt.Sprintf("s-take, direct post %d.", number))
+			},
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			listener := newStandInListener(t, map[string]string{session: answersOutage}, nil)
+			rig := newRelayRig(t, listener)
+			first := requireCommittedIntents(t, rig.database, row.post(t, rig, 1), 1)[0]
+			second := requireCommittedIntents(t, rig.database, row.post(t, rig, 2), 1)[0]
+			if pinned := commentAttempt(t, rig.database, second.PostID, target, second.Attempt).sessionID; pinned != nil {
+				t.Fatalf("the second post's attempt names %s before any relay runs, want no session: "+
+					"the row waits for its relay's prepare to name one", *pinned)
+			}
+			deps := rig.releaseOneDeps(t)
+			relay := deps.Intents
+			secondReturned := make(chan error, 1)
+			deps.Intents = func(ctx context.Context, intent model.DeliveryIntent, turn *model.SendTurn, fence model.Fence) (model.IntentOutcome, error) {
+				outcome, err := relay(ctx, intent, turn, fence)
+				if intent.ID == second.ID {
+					select {
+					case secondReturned <- err:
+					default:
+					}
+				}
+				return outcome, err
+			}
+			release := listener.hold(t, first.DedupeID)
+			_, atRest := rig.runRelayOn(t, deps, clocktest.New(time.Time{}))
+
+			waitFor(t, "the first post's send held at the listener", func() bool {
+				sends := listener.sendsUnder(first.DedupeID)
+				return len(sends) == 1 && sends[0].answered == sendHeld
+			})
+			waitFor(t, "the second post's attempt named "+session+" by its relay's prepare while the first send is held", func() bool {
+				pinned := commentAttempt(t, rig.database, second.PostID, target, second.Attempt).sessionID
+				return pinned != nil && *pinned == session
+			})
+			if taken := takeAs(t, rig.handler, second.PostID, second.Attempt, session); taken.Code != http.StatusOK {
+				t.Fatalf("%s's take of the second post: status=%d body=%s, want 200", session, taken.Code, taken.Body.String())
+			}
+			if held := intentByID(t, rig.database, first.ID); held.AttemptCount != 0 {
+				t.Fatalf("the first post's intent reads %+v right after the take, want no try counted: its send was held past "+
+					"the listener's call window (%s), so the take did not land while the second relay waited for its turn",
+					held, dispatchenvoy.CallWindow)
+			}
+
+			release()
+			awaitFailedTry(t, rig.database, first.ID, 1)
+			if err := testwait.Receive(t, "the second post's relay to return", secondReturned); !errors.Is(err, model.ErrSendTurnStopped) {
+				t.Fatalf("the second post's relay answered %v, want %v: it did not wait for its turn behind the first send",
+					err, model.ErrSendTurnStopped)
+			}
+			atRest("the holder resting with the first post backed off")
+			if held := intentByID(t, rig.database, second.ID); held.State != model.IntentPending || held.AttemptCount != 0 {
+				t.Fatalf("the second post's intent reads %+v once its turn stopped it, want it pending with no try counted", held)
+			}
+			if sends := listener.sendsUnder(second.DedupeID); len(sends) > 0 {
+				t.Fatalf("the listener took %v under the second post's key, want none: its turn stopped its relay", sends)
+			}
+
+			var pinned, acceptedAs string
+			var accepted bool
+			if err := rig.database.Pool.QueryRow(t.Context(), `
+				select coalesce(session_id, ''), accepted_at is not null, coalesce(accepted_as, '') from comment_deliveries
+				where comment_id = $1 and target = $2 and attempt = $3
+			`, second.PostID, target, second.Attempt).Scan(&pinned, &accepted, &acceptedAs); err != nil {
+				t.Fatalf("read the second post's attempt: %v", err)
+			}
+			if pinned != session || !accepted || acceptedAs != "user_turn" {
+				t.Fatalf("the second post's attempt names session %q, accepted %t as %q, once its stopped relay's undo ran; "+
+					"want %s, accepted as user_turn: the undo took back the session the take named", pinned, accepted, acceptedAs, session)
+			}
 		})
 	}
 }

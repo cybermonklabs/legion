@@ -923,51 +923,9 @@ const (
 	// sceneWritesAtOnce is how many comments writeAll keeps waiting on an answer at once, so both
 	// processes commit events of one issue at the same moment.
 	sceneWritesAtOnce = 8
-
-	// outboxLogPrefix starts every message the outbox logs; the messages below follow it, each line
-	// carrying the process's instance.
-	outboxLogPrefix = "dispatch outbox: "
-	tookHold        = "took the publisher hold"
-	releasedHold    = "released the publisher hold"
-	lostHold        = "lost the publisher hold"
-	sentBatch       = "sent batch"
+	// sentBatch is the outbox's line for a batch it sent, after outboxLogPrefix.
+	sentBatch = "sent batch"
 )
-
-// healthReport is what a process's /healthz says of NATS, stream presence and the outbox.
-// OutboxPublisher is nil when the body has no such field.
-type healthReport struct {
-	NATS            *bool     `json:"nats"`
-	MissingStreams  *[]string `json:"missing_streams"`
-	OutboxPublisher *bool     `json:"outbox_publisher"`
-}
-
-// publishing reports whether the report says the process publishes the outbox.
-func (r healthReport) publishing() bool { return r.OutboxPublisher != nil && *r.OutboxPublisher }
-
-func (r healthReport) String() string {
-	if r.OutboxPublisher == nil {
-		return "no outbox_publisher field"
-	}
-	return fmt.Sprintf("outbox_publisher %v", *r.OutboxPublisher)
-}
-
-// healthClient is the client /healthz is read with: a process that does not answer within its
-// timeout is a failed read, not a stuck row.
-var healthClient = &http.Client{Timeout: 2 * time.Second}
-
-// readHealthReport reads the process's /healthz, whose body a 503 carries too.
-func (p *dispatchProcess) readHealthReport() (healthReport, error) {
-	response, err := healthClient.Get(p.url("/healthz"))
-	if err != nil {
-		return healthReport{}, err
-	}
-	defer response.Body.Close()
-	var report healthReport
-	if err := json.NewDecoder(response.Body).Decode(&report); err != nil {
-		return healthReport{}, fmt.Errorf("decode /healthz (status %d): %w", response.StatusCode, err)
-	}
-	return report, nil
-}
 
 // waitForPublisher waits up to within for exactly one process of the pair to report
 // outbox_publisher true, and answers which, and when the read that saw it was issued.
@@ -1060,88 +1018,6 @@ func (p *dispatchProcess) signal(t *testing.T, sig syscall.Signal) time.Time {
 	return at
 }
 
-// outboxLine is one line a process's outbox logged about its publisher hold or a batch: when, its
-// message after outboxLogPrefix, its instance, a release's reason, and the three moments the
-// hold's own lines carry - started, which is a batch's first send on a sent batch line and the
-// moment the process began publishing on a took line, and stopped and stoppedBy, the two bounds
-// on the moment it stopped publishing, on the line that ends a turn as holder. stopped is at or
-// before that moment and stoppedBy at or after it, and on every path that ends at the hold's
-// deadline the two are the same value and the stop is named exactly.
-type outboxLine struct {
-	at        time.Time
-	message   string
-	instance  string
-	reason    string
-	started   time.Time
-	stopped   time.Time
-	stoppedBy time.Time
-	text      string
-}
-
-// outboxLines is every line the process's outbox has logged, in order.
-func (p *dispatchProcess) outboxLines(t *testing.T) []outboxLine {
-	t.Helper()
-	var lines []outboxLine
-	// The processes are still running while this reads their output, so its last line can have
-	// been written only in part. strings.Lines yields that part as a line of its own, and it is
-	// the one line it yields without a trailing newline, so whole and partial are told apart
-	// where the output is already split: a whole line is followed by its newline, while the
-	// partial one is followed by whatever the process writes next. One read of the output
-	// answers both questions, which is what this does rather than search a second copy for each
-	// matched line: waitForOutboxLine calls this every 50 ms while it waits, on the kind of
-	// runner whose stalls this row is about.
-	//
-	// Leaving a partial line out rather than parsing it is what this row wants: a took, released
-	// or lost line caught halfway carries no started, stopped or stopped_by yet, and the three
-	// requirements below would fail the row on a line the binary wrote correctly. Nothing is
-	// lost by it, since any later read of the output sees the line whole, and startOutboxPair
-	// prints both processes' whole output when the row fails.
-	for raw := range strings.Lines(p.Output.String()) {
-		text, whole := strings.CutSuffix(raw, "\n")
-		if !whole || !strings.Contains(text, `msg="`+outboxLogPrefix) {
-			continue
-		}
-		attributes := logAttributes(text)
-		at, err := time.Parse(time.RFC3339Nano, attributes["time"])
-		if err != nil {
-			t.Fatalf("read the time of the line %q: %v", text, err)
-		}
-		line := outboxLine{
-			at: at, message: strings.TrimPrefix(attributes["msg"], outboxLogPrefix),
-			instance: attributes["instance"], reason: attributes["reason"], text: text,
-		}
-		// moment reads one of the RFC3339Nano moments the hold's own lines carry, and fails the
-		// row when a line that must carry it does not.
-		moment := func(key string, required bool) time.Time {
-			value, ok := attributes[key]
-			if !ok {
-				if required {
-					t.Fatalf("the line %q carries no %s, so the publishing period it bounds cannot be read", text, key)
-				}
-				return time.Time{}
-			}
-			at, err := time.Parse(time.RFC3339Nano, value)
-			if err != nil {
-				t.Fatalf("read the %s of the line %q: %v", key, text, err)
-			}
-			return at
-		}
-		ends := line.message == releasedHold || line.message == lostHold
-		// A took line must date the start of the period and a released or lost line must bracket
-		// its end from both sides, because publishingAt reads those three and nothing else to
-		// decide a /healthz sample against the log - its doc comment says in full why the lines'
-		// own times will not do, the stop having been seen 1.09 s before the line that reports it
-		// (dispatch://INFRA-1568, job 42346322118). A binary that stops writing one of them is a
-		// regression, and it is caught here rather than left to turn into a /healthz
-		// disagreement whose reader has to work out where it came from.
-		line.started = moment("started", line.message == tookHold)
-		line.stopped = moment("stopped", ends)
-		line.stoppedBy = moment("stopped_by", ends)
-		lines = append(lines, line)
-	}
-	return lines
-}
-
 // waitForOutboxLine waits up to within for the process to log message at or after since, and
 // returns the first such line. A line's time is in milliseconds, so since is too.
 func (p *dispatchProcess) waitForOutboxLine(t *testing.T, message string, since time.Time, within time.Duration) outboxLine {
@@ -1159,46 +1035,6 @@ func (p *dispatchProcess) waitForOutboxLine(t *testing.T, message string, since 
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
-}
-
-// publishingPeriod is one span over which a process held the publisher hold: from its took line to
-// the released or lost line after it, or still open.
-//
-// It carries two starts and three ends, because the two questions asked of it are different.
-// `from` is when the took line was written and `to` when the line that ended the period was, and
-// those are the ends every assertion about batches and overlaps uses: a batch in flight when the
-// loss deadline passes is fenced at its record, after the sends that succeeded are counted, so
-// its sent batch line is written after the process stopped publishing and before the line that
-// says so. `started` is the moment the process began publishing and `stopped` and `stoppedBy`
-// bracket the moment it stopped, at or before and at or after it, which those two lines carry;
-// only the agreement of /healthz with the log reads the three, and it needs both ends of the
-// bracket for the same reason it needs both ends of the start: a read that falls inside one of
-// them is a read the process could honestly have answered either way (publishingAt).
-type publishingPeriod struct {
-	instance                    string
-	from, to                    time.Time
-	started, stopped, stoppedBy time.Time
-	open                        bool
-}
-
-// publishingPeriods is every period the lines, one process's, show it holding the publisher hold.
-// All three moments it reads are required of the lines by outboxLines, so none is defaulted here.
-func publishingPeriods(lines []outboxLine) []publishingPeriod {
-	var periods []publishingPeriod
-	for _, line := range lines {
-		switch line.message {
-		case tookHold:
-			periods = append(periods, publishingPeriod{
-				instance: line.instance, from: line.at, started: line.started, open: true,
-			})
-		case releasedHold, lostHold:
-			if last := len(periods) - 1; last >= 0 && periods[last].open {
-				periods[last].to, periods[last].open = line.at, false
-				periods[last].stopped, periods[last].stoppedBy = line.stopped, line.stoppedBy
-			}
-		}
-	}
-	return periods
 }
 
 // end is when the period ended, or now while it is open.

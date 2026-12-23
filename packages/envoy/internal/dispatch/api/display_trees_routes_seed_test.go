@@ -70,11 +70,11 @@ func (w *driveWorld) cut(t *testing.T) string {
 // declined with a note, an ask resolved with a reason, the reason an issue's components give for
 // touching none, a priority description edited once to cite a lens, a handoff body holding
 // strings and a proof list, a check result with an observed text, the replies that answer a
-// block, the mentions the reference reads answer, the spec's requirement at proposed, which the
-// proposed read answers, the two questions the related reads find, the publication that carries
-// a person's answer to a session, a person's Rewrite of four asks, whose original wording every
-// ask read answers, and a review of the spec, whose reason the issue, Inbox and replies reads
-// answer in its approval gate.
+// block, a comment on an ask's question that mentions the session, the mentions the reference
+// reads answer, the spec's requirement at proposed, which the proposed read answers, the two
+// questions the related reads find, the publication that carries a person's answer to a session,
+// a person's Rewrite of four asks, whose original wording every ask read answers, and a review of
+// the spec, whose reason the issue, Inbox and replies reads answer in its approval gate.
 // Each write names its answer, so a seed that no longer writes what it wrote fails here rather
 // than leaving a path with no text.
 func (w *driveWorld) seedStoredTexts(t *testing.T) {
@@ -274,6 +274,16 @@ func (w *driveWorld) seedStoredTexts(t *testing.T) {
 	write("a reply answering that comment's block", http.MethodPost, "/api/v1/issues/"+issue+"/comments", map[string]any{
 		"body": "Answering it.", "reply_to": inThread.ID, "reply_to_block": "b1",
 	}, http.StatusCreated)
+
+	// A comment in the anchored ask's thread that answers the ask's question, its part b1, and
+	// mentions the session. A session's conversation lists read every comment that reaches it and
+	// replies to no comment as a conversation's root (agentCommentRootsCTE), an ask's own thread
+	// comments among them, so this root answers the text of the block it names.
+	write("a comment on the anchored ask's question, mentioning the session", http.MethodPost,
+		"/api/v1/issues/"+issue+"/comments", map[string]any{
+			"body": "On the ask's **question** itself.", "ask_id": ask, "reply_to_block": "b1",
+			"mentions": []map[string]any{{"target": "session:" + driveSession}},
+		}, http.StatusCreated)
 
 	// The open ask reworded over its described options, so the content that edit replaced holds a
 	// question and options with their descriptions, which every read of that ask's history shows.

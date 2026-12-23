@@ -417,13 +417,16 @@ func (s *Store) MigrateDeferredIndexes(ctx context.Context) error {
 // read needs to answer, so a step-off boot serves before it (MigrateForServing) and builds it in
 // the background (MigrateDeferredIndexes), where a build at boot would hold startup behind every
 // older snapshot. Besides the thread and tree-walk indexes, they are the build announcer's indexes
-// of unpublished announcements (20261222175303) and of heartbeats (20261222175310) and the task
-// progress loop's index of stamps by rule (20261222175305), whose reads answer the same without
-// them.
+// of unpublished announcements (20261222175303) and of heartbeats (20261222175310), the task
+// progress loop's index of stamps by rule (20261222175305), the direct posts' indexes by session
+// (20261223091006), by broadcast (20261223091007) and by root (20261223091452), and the graph
+// census's index of the comments naming no node (20261223091300), whose reads answer the same
+// without them.
 func deferredIndexVersion(version int) bool {
 	switch version {
 	case 20261221100612, 20261221120305, 20261221211037,
-		20261222175303, 20261222175305, 20261222175310:
+		20261222175303, 20261222175305, 20261222175310,
+		20261223091006, 20261223091007, 20261223091300, 20261223091452:
 		return true
 	}
 	return false

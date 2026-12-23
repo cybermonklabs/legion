@@ -21,7 +21,7 @@
 --                              it did for every message; any other mention of an issue's or a
 --                              document's comment keeps its failure and its unpinned session.
 --
--- The one acceptance per comment is 20261223091009's unique index, built concurrently.
+-- The one acceptance per comment is held by the primary key of comment_acceptances (20261223091009).
 --
 -- Every column but the flag is nullable with no default and every check is added `not valid`, so
 -- no statement reads or rewrites a stored row: every stored row holds null in each new column,

@@ -45,25 +45,25 @@ func openReleaseOneBaseBuild(t *testing.T) previousBuild {
 
 // releaseOneLane is the database a roll runs on: a clone of a template made once per key in the
 // test binary, which the base build migrated from empty and seeded through its own API
-// (seedThroughTheEarlierBuild, and seedReleaseOnePosts, which leaves deliveries owed), and which
-// this tree's unstamped migration-order build then migrated forward, as a rollout does. Where
-// migrated is false the template stops before this tree's boot: the database is the base's
-// alone, for a row that writes through the base before release 1's migrations run.
-func releaseOneLane(t *testing.T, build previousBuild, migrated bool) *store.Store {
+// (seedThroughTheEarlierBuild, and seedReleaseOnePosts, which leaves deliveries owed), and over
+// which current, this tree's server, then ran its migrate step, as a rollout does (runLaneSteps).
+// The key names current: the step records current's release build, which a step-on process of
+// current needs before it is ready (readiness.Check). Where migrated is false the template stops
+// before that step: the database is the base's alone, for a row that writes through the base
+// before release 1's migrations run.
+func releaseOneLane(t *testing.T, build previousBuild, current twoBuildExecutable, migrated bool) *store.Store {
 	t.Helper()
-	key := "release one beside " + build.dir
-	if !migrated {
-		key = "release one's base alone, " + build.dir
+	key := "release one's base alone, " + build.dir
+	steps := []laneStep{{build.executable(), "boot"}}
+	if migrated {
+		key = "release one beside " + build.dir + ", migrated by " + current.path
+		steps = append(steps, laneStep{current, "migrate"})
 	}
 	return storetest.OpenFrom(t, key, func(url string) error {
-		boot := laneBoots(t, url)
-		process := boot(build.executable())
-		seedThroughTheEarlierBuild(t, process, url)
-		seedReleaseOnePosts(t, process)
-		stop(t, process)
-		if migrated {
-			stop(t, boot(unstampedTwoBuildExecutable(t, "migration-order")))
-		}
+		runLaneSteps(t, url, func(t *testing.T, base *dispatchProcess, url string) {
+			seedThroughTheEarlierBuild(t, base, url)
+			seedReleaseOnePosts(t, base)
+		}, steps)
 		ctx := context.Background()
 		config, err := store.ConnConfig(url)
 		if err != nil {
@@ -81,8 +81,8 @@ func releaseOneLane(t *testing.T, build previousBuild, migrated bool) *store.Sto
 
 // releaseOneRoll is one row's roll: the base build beside this tree on one database and one NATS
 // server, the listener stand-in with a front for each build, the stream its sends are published
-// to, the stand-in model Rewrite and Define call, and the project and issue the row writes on,
-// made through the base.
+// to, the stand-in model Rewrite and Define call, the project and issue the row writes on, made
+// through the base, and whether this tree's migrate step has run on the database.
 type releaseOneRoll struct {
 	*twoBuilds
 	listener *releaseOneListener
@@ -90,17 +90,23 @@ type releaseOneRoll struct {
 	model    map[string]string
 	project  string
 	issue    string
+	migrated bool
 }
 
 // newReleaseOneRoll opens the base build and the row's database (releaseOneLane: migrated past
 // release 1's migrations, or the base's alone), and starts nothing. It fails the test unless the
-// base booted first on that database.
+// base booted first on that database: alone, or before this tree's migrate step.
 func newReleaseOneRoll(t *testing.T, migrated bool) *releaseOneRoll {
 	t.Helper()
 	build := openReleaseOneBaseBuild(t)
-	database := releaseOneLane(t, build, migrated)
-	builds := &twoBuilds{dispatchPair: newPairOn(t, database), build: build, executable: currentTwoBuildExecutable(t)}
-	requireEarlierBuildFirst(t, builds)
+	current := currentTwoBuildExecutable(t)
+	database := releaseOneLane(t, build, current, migrated)
+	if migrated {
+		requireEarlierBuildFirst(t, database, build.commit)
+	} else {
+		requireEarlierBuildAlone(t, database, build.commit)
+	}
+	builds := &twoBuilds{dispatchPair: newPairOn(t, database), build: build, executable: current}
 	js, err := testnats.Connect(t, builds.nats).JetStream()
 	if err != nil {
 		t.Fatalf("open JetStream on the roll's NATS: %v", err)
@@ -110,6 +116,7 @@ func newReleaseOneRoll(t *testing.T, migrated bool) *releaseOneRoll {
 		listener:  startReleaseOneListener(t, js, releaseOneBaseSender, releaseOneHeadSender),
 		js:        js,
 		model:     releaseOneModelEnv(t),
+		migrated:  migrated,
 	}
 }
 
@@ -123,14 +130,22 @@ func (r *releaseOneRoll) headEnv(more ...map[string]string) map[string]string {
 	return releaseOneEnv(r.listener.env(releaseOneHeadSender), append([]map[string]string{r.model}, more...)...)
 }
 
-// startBase and startHead start a process of each build and return once it serves.
+// startBase starts a process of the base and returns once it serves.
 func (r *releaseOneRoll) startBase(t *testing.T, more ...map[string]string) *dispatchProcess {
 	t.Helper()
 	return r.startPrevious(t, r.baseEnv(more...))
 }
 
+// startHead starts a process of this tree and returns once it is ready. On the base's database
+// alone, the first start runs this tree's migrate step before it, beside any base process that
+// serves, as a rollout runs the step before the new build's first process: a process of this tree
+// is never ready on a database its migrate step has not prepared.
 func (r *releaseOneRoll) startHead(t *testing.T, more ...map[string]string) *dispatchProcess {
 	t.Helper()
+	if !r.migrated {
+		r.migrateLane(t, r.executable)
+		r.migrated = true
+	}
 	return r.startCurrent(t, r.headEnv(more...))
 }
 

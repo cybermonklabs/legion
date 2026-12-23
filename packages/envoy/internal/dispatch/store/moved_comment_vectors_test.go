@@ -85,6 +85,9 @@ func (p *mirrorPosts) expectCopy(what, id string, want bool) {
 //     before the copy, the base writes by SQL a message, a comment_block window of the comment the
 //     mirror inserted, as its tick writes one, and then a vector on it, as its embed scan commits
 //     one.
+//   - Right after the migrations, the partition step envoy-dispatch migrate and a step-off boot
+//     run, which moves the copies of the migration window into MIRROR's own partition, and the
+//     repair of the posts it queues.
 //   - After the copy: the vector copy's twin of a window embedded before the migrations; the park
 //     twin of a window pending at them, and its vector; a moved post of a project made later, whose
 //     copy is in the default partition; the attach of that project's partition, held after it has
@@ -137,7 +140,23 @@ func TestTheMovedCopiesFollowTheirWindows(t *testing.T) {
 		p.expectCopies(at("the base's vector on that window"))
 	})
 	p.migrateOneAtATime(migrationsIn(migrations, movedCommentsCopyMigration, math.MaxInt), nil)
-	p.expectCopies("after the copy")
+	// Right after the migrations, envoy-dispatch migrate or a step-off boot gives each project its
+	// partition (cmd/dispatch's ensureMovedCommentVectorPartitions): the copies the base wrote in the
+	// migration window move out of the default, and the attach queues their posts for repair.
+	if err := p.database.EnsureMovedCommentVectorPartitions(p.ctx); err != nil {
+		t.Fatalf("give each project its partition after the migrations: %v", err)
+	}
+	if partition := p.value(t, `select coalesce(to_regclass(moved_comment_vectors_partition_name('MIRROR'))::text, '<none>')`); partition != "moved_comment_vectors_p_mirror" {
+		t.Fatalf("after the partition step MIRROR's partition is %s, want moved_comment_vectors_p_mirror", partition)
+	}
+	queued := p.value(t, `select count(distinct comment_id)::text from moved_comment_vector_repairs`)
+	if queued == "0" {
+		t.Fatal("the partition step queued no post: the base wrote no copy in the migration window for it to move")
+	}
+	if repaired, err := store.RepairMovedCommentVectors(p.ctx, p.database.Pool, store.MovedCommentVectorRepairBatch); err != nil || fmt.Sprint(repaired) != queued {
+		t.Fatalf("the repair of the posts the partition step moved repaired %d posts (%v), want %s", repaired, err, queued)
+	}
+	p.expectCopies("after the copy and the partition step")
 
 	p.copyMovedVectors()
 	p.expectCopy("the vector copy's twin of the embedded window", windowOf("comment", embedded, "b1"), true)

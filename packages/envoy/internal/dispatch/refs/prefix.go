@@ -273,7 +273,8 @@ func pickPrefixCandidate(kind, prefix string, found []Candidate) (Candidate, boo
 // A comment of no issue and no document is read as a direct conversation is, by no project
 // (ownerlessCommentOr): a carried post to a role that no session owns is a candidate for a person
 // alone, and a direct post's first line is left out for a session outside its conversation (it
-// neither owns the post nor wrote in it), whose route then refuses it by the session rule.
+// neither owns the post, nor wrote in it, nor is a confirmed successor ctx carries of its owner,
+// directPostParty), whose route then refuses it by the session rule.
 func itemPrefixCandidates(ctx context.Context, q store.Queryer, who *model.Actor, kind string, scope Scope, prefix string, viewer Viewer) ([]Candidate, error) {
 	reads, origins := viewer.Projects, viewer.Origins
 	lower, upper, ok := uuidRange(prefix)
@@ -304,7 +305,7 @@ func itemPrefixCandidates(ctx context.Context, q store.Queryer, who *model.Actor
 	if kind == "comment" && !viewer.Human {
 		visible += ` and (item.issue_key is not null or item.artifact_id is not null or item.direct_session_id is not null)`
 		hidden = `(item.issue_key is null and item.artifact_id is null and not ` +
-			directPostParty("item", "false", args.param(viewer.Session)) + `)`
+			directPostParty("item", "false", args.param(viewer.Session), args.param(confirmedSuccessorsOf(ctx))) + `)`
 	}
 	rows, err := q.Query(ctx, `select item.id::text, item.issue_key, coalesce(issue.project_key, doc.project_key, ''), coalesce(doc.slug, ''), item.`+column+`,
 		       `+ItemKind(kind).postMarkColumns("item")+`, `+hidden+`

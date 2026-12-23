@@ -208,7 +208,7 @@ var mirrorSortedTriggers = map[string]mirrorSortedTrigger{
 // of storetest.MovedPairs, the owed-record tables among them, and the tables the mirror writes
 // beside its pairs.
 func mirrorWrittenTables() []string {
-	tables := map[string]bool{"comment_block_texts": true, "comment_block_texts_owed": true, "comment_owner_moves": true}
+	tables := map[string]bool{"comment_acceptances": true, "comment_block_texts": true, "comment_block_texts_owed": true, "comment_owner_moves": true}
 	for _, pair := range storetest.MovedPairs {
 		tables[pair.MessageTable], tables[pair.CommentTable] = true, true
 	}
@@ -446,6 +446,7 @@ var mirrorOwedExclusions = map[string]string{
 	"document_block_versions":  "a document version's window debt (20261108070000): a document is no post",
 	"pull_request_reads_owed":  "a pull request's read debt (20261130131123): it names a pull request, never a post",
 	"comment_block_texts_owed": "the block texts a carried index owes a comment, which only the comment side records",
+	"task_progress_owed":       "an issue's task count debt (20261222175304): it names an issue, never a post",
 }
 
 // TestEveryOwedRecordTableIsAPair finds every debt table, a table with an owed_at or an

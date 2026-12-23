@@ -15,8 +15,9 @@
 //   - a bare message_id or question_message in a statement whose table after into, update, from
 //     or join is one of ColumnTables;
 //   - a string literal whose whole value is a message table's name, which a builder of SQL takes
-//     as a table's name, but in the three shapes that name no table: the Resource of a route row,
-//     the plural after its singular in a call that counts a noun, and an operand of == or !=.
+//     as a table's name, but in the four shapes that name no table: the Resource of a route row,
+//     the plural after its singular in a call that counts a noun, an operand of == or !=, and the
+//     key of a log attribute that package log/slog takes.
 //
 // A route's path segment (/messages/{id}), a struct tag and a JSON key of a stored event or a
 // recovery point ('message_id') name no table, and the rule matches none of them. NamesMessage is
@@ -29,6 +30,7 @@ import (
 	"fmt"
 	"go/ast"
 	"go/token"
+	"go/types"
 	"path"
 	"regexp"
 	"slices"
@@ -183,7 +185,7 @@ func run(pass *analysis.Pass, allowed []string) error {
 			}
 			report.Reportf(pass, pos, "%s %s. %s", where, fmt.Sprintf(format, args...), readComments)
 		}
-		named := namesNoTable(file.Syntax)
+		named := namesNoTable(pass.TypesInfo, file.Syntax)
 		for _, statement := range file.Statements() {
 			if declares(pass, statement.Expr) {
 				continue
@@ -247,8 +249,9 @@ func declares(pass *analysis.Pass, expression ast.Expr) bool {
 // namesNoTable is each string literal of file whose whole value would name a message table and
 // that names none: a struct tag, an import path, the Resource of a route row, the plural after its
 // singular in a call that counts a noun (a count that is no string, then the singular, then the
-// plural, as quantity(n, "message", "messages")), and an operand of == or !=.
-func namesNoTable(file *ast.File) map[*ast.BasicLit]bool {
+// plural, as quantity(n, "message", "messages")), an operand of == or !=, and the key of a log
+// attribute (logKeys, and the Key of a slog.Attr literal).
+func namesNoTable(info *types.Info, file *ast.File) map[*ast.BasicLit]bool {
 	named := map[*ast.BasicLit]bool{}
 	literal := func(expression ast.Expr) (*ast.BasicLit, string) {
 		basic, ok := expression.(*ast.BasicLit)
@@ -275,7 +278,24 @@ func namesNoTable(file *ast.File) map[*ast.BasicLit]bool {
 					named[basic] = true
 				}
 			}
+		case *ast.CompositeLit:
+			if isSlogAttr(info.TypeOf(node)) {
+				for _, element := range node.Elts {
+					if pair, ok := element.(*ast.KeyValueExpr); ok {
+						if key, ok := pair.Key.(*ast.Ident); ok && key.Name == "Key" {
+							if basic, _ := literal(pair.Value); basic != nil {
+								named[basic] = true
+							}
+						}
+					}
+				}
+			}
 		case *ast.CallExpr:
+			for _, key := range logKeys(info, node) {
+				if basic, _ := literal(key); basic != nil {
+					named[basic] = true
+				}
+			}
 			for index := 2; index < len(node.Args); index++ {
 				count, _ := literal(node.Args[index-2])
 				_, singular := literal(node.Args[index-1])
@@ -296,6 +316,53 @@ func namesNoTable(file *ast.File) map[*ast.BasicLit]bool {
 		return true
 	})
 	return named
+}
+
+// logKeys is each argument of call that a function or method of package log/slog takes as the key
+// of a log attribute: the first argument of a constructor of an attribute (a first parameter named
+// key, as slog.Int(key, value) and slog.Group(key, args...)), and each string of the key-value
+// pairs of a variadic ...any, read as slog reads them, where a string is a key and the argument
+// after it its value, and an Attr stands alone.
+func logKeys(info *types.Info, call *ast.CallExpr) []ast.Expr {
+	var name *ast.Ident
+	switch fun := ast.Unparen(call.Fun).(type) {
+	case *ast.Ident:
+		name = fun
+	case *ast.SelectorExpr:
+		name = fun.Sel
+	default:
+		return nil
+	}
+	function, ok := info.Uses[name].(*types.Func)
+	if !ok || function.Pkg() == nil || function.Pkg().Path() != "log/slog" {
+		return nil
+	}
+	signature := function.Signature()
+	parameters := signature.Params()
+	var keys []ast.Expr
+	if parameters.Len() > 0 && parameters.At(0).Name() == "key" && len(call.Args) > 0 {
+		keys = append(keys, call.Args[0])
+	}
+	if !signature.Variadic() || call.Ellipsis.IsValid() {
+		return keys
+	}
+	pairs := parameters.Len() - 1
+	if element, ok := parameters.At(pairs).Type().(*types.Slice).Elem().Underlying().(*types.Interface); !ok || !element.Empty() {
+		return keys
+	}
+	for index := pairs; index+1 < len(call.Args); index++ {
+		if types.Identical(types.Default(info.TypeOf(call.Args[index])), types.Typ[types.String]) {
+			keys = append(keys, call.Args[index])
+			index++
+		}
+	}
+	return keys
+}
+
+// isSlogAttr is whether t is log/slog's Attr.
+func isSlogAttr(t types.Type) bool {
+	named, ok := types.Unalias(t).(*types.Named)
+	return ok && named.Obj().Pkg() != nil && named.Obj().Pkg().Path() == "log/slog" && named.Obj().Name() == "Attr"
 }
 
 // holderOf is the function or package-level value of file that holds pos, as package sqltext

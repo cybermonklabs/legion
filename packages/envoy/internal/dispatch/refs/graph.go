@@ -1696,7 +1696,8 @@ func loadAskNodes(ctx context.Context, q store.Queryer, who model.Actor, _ strin
 //
 // A comment of no issue and no document, a post of a direct conversation or a carried post to a
 // role, is kept by its owner row's party rule (directPostParty), not by the parties its node
-// stores, which a base process writes with none.
+// stores, which a base process writes with none; the confirmed successors ctx carries
+// (WithConfirmedSuccessorOf) are that rule's.
 func loadCommentNodes(ctx context.Context, q store.Queryer, who model.Actor, _ string, _ bool, ids []string, nodes map[[2]string]resolvedNode) error {
 	person, session := directPostReader(who)
 	storedJoin, storedColumns := storedNode("comment", "c.id::text")
@@ -1713,8 +1714,8 @@ func loadCommentNodes(ctx context.Context, q store.Queryer, who model.Actor, _ s
 			from artifacts doc where doc.id = coalesce((c.anchor->>'artifact_id')::uuid, c.artifact_id) limit 1
 		) doc on true
 		`+storedJoin+`
-		where c.id::text = any($1) and `+VisibleKind("comment", "c.id::text", "$2")+` and `+directPostParty("c", "$3", "$4"),
-		ids, VisibilityArg(who), person, session)
+		where c.id::text = any($1) and `+VisibleKind("comment", "c.id::text", "$2")+` and `+directPostParty("c", "$3", "$4", "$5"),
+		ids, VisibilityArg(who), person, session, confirmedSuccessorsOf(ctx))
 	if err != nil {
 		return fmt.Errorf("load comment nodes: %w", err)
 	}

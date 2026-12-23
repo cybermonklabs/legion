@@ -8,9 +8,13 @@ body: |-
   answer. Each comment read and event carries `direct_session_id` and `broadcast_id`. A comment
   route that takes a post's id reads it under the session rule and refuses an edit, a delete, a
   state or a follow with 409 `NOT_AN_ISSUE_MESSAGE`. The reference reads resolve such a post for
-  its conversation alone and none of its blocks. A direct post's events take the session's lane,
-  and its `comment.created` and `comment.answered` and every `comment.withdrawn` are quiet. Each
-  build's fleet announcement records that it reads no message table.
+  the person scope and the sessions of its conversation, a successor the listener confirms among
+  them, and none of its blocks. A direct post's events take the session's lane, and its
+  `comment.created` and `comment.answered` and every `comment.withdrawn` are quiet. Each build's
+  fleet announcement records that it reads no message table. A step-off server builds the direct
+  posts' indexes by session, by broadcast and by root, and the graph census's index of the
+  comments naming no node, after it starts serving; `backfill-graph-store` builds them before it
+  runs.
 time: 2026-12-21T10:00:00Z
 custom:
   Issue: INFRA-9373

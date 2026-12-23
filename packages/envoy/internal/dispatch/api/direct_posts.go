@@ -353,6 +353,28 @@ func (s *server) inDirectConversation(r *http.Request, owner *string, head, sess
 	return allowed, allowed, nil
 }
 
+// confirmedSuccessorOwner is the session of the direct conversation that holds the comment id
+// where the listener confirms caller's proven session as that session's successor
+// (inDirectConversation), which a reference read carries into refs' party rule
+// (refs.WithConfirmedSuccessorOf); "" where caller proves no session, where id names no post of a
+// direct conversation, and where caller owns the post or wrote in its conversation, which that rule
+// admits by the post's rows alone. The listener is asked only for that last caller, and with no
+// transaction open: the reads here are statements of their own on the pool.
+func (s *server) confirmedSuccessorOwner(r *http.Request, caller model.Actor, id string) (string, error) {
+	if caller.Kind != "session" || !caller.Proven {
+		return "", nil
+	}
+	direct, owner, head, found, err := s.directPostOwner(r.Context(), id)
+	if err != nil || !found || !direct {
+		return "", err
+	}
+	_, successor, err := s.inDirectConversation(r, owner, head, caller.ID)
+	if err != nil || !successor {
+		return "", err
+	}
+	return *owner, nil
+}
+
 // refusedDirectPostWrite answers a write of a post of a direct conversation through a comment
 // route other than its own acts - an edit, a delete, a state, a follow - 409
 // NOT_AN_ISSUE_MESSAGE with no text of the post, as a direct message's edit and delete are

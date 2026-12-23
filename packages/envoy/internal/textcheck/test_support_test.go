@@ -71,6 +71,11 @@ var envoySupportList = []supportListEntry{
 	},
 	{
 		kind:   entryTestSupport,
+		entry:  "internal/dispatch/releaseonepin",
+		reason: "The release-1 base pin and the frozen copies of the base's frame readers that release 1's tests read.",
+	},
+	{
+		kind:   entryTestSupport,
 		entry:  "internal/dispatch/testlimits",
 		reason: "The connection budget of Dispatch's test suites, read by CI through store/cmd/connections.",
 	},

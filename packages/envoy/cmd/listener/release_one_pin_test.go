@@ -9,6 +9,8 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/testexec"
 )
 
 // releaseOneListenerBuildVariable names the directory of the edge listener built at
@@ -103,7 +105,7 @@ func TestTheReleaseOneListenerBuildMustBeAtItsPin(t *testing.T) {
 	const other = "2222222222222222222222222222222222222222"
 	write := func(path, text string, mode os.FileMode) {
 		t.Helper()
-		if err := os.WriteFile(path, []byte(text), mode); err != nil {
+		if err := testexec.WriteFile(path, []byte(text), mode); err != nil {
 			t.Fatal(err)
 		}
 	}

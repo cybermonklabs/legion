@@ -300,7 +300,8 @@ func (c *commentRelay) prepare(ctx context.Context, claim attemptClaim) (resolve
 	}
 	// A marked attempt is pinned to the session its session:<id> target names even where the
 	// listener holds no record of it, as every message's attempt was before its send, and keeps
-	// that pin when the send fails, so that session answers it; a stopped turn's undo clears it.
+	// that pin when the send fails, so that session answers it; a stopped turn's undo clears it,
+	// unless that session has taken the attempt as its turn.
 	// Where no listener is configured, the resolution names no session and nothing is pinned.
 	if c.queuesUnknownSession && target.SessionID == nil && target.attemptSessionID != "" &&
 		strings.HasPrefix(target.Target, "session:") {
@@ -672,13 +673,16 @@ func lockCommentAttemptTx(ctx context.Context, tx pgx.Tx, commentID, target stri
 // that try, not the holder this one found. The claim and the intent's first-try stamp stay: the
 // relay held the attempt, and the listener take-over window counts from that first try.
 //
-// It writes only while the attempt is pending, still holds what the record wrote and carries the
-// intent's own claim - the one the record left, or the outbox's renewal of it while the relay
-// waited for its turn (intentClaimHeldHere) - read under the row's lock (lockCommentAttemptTx);
-// an attempt another sender took or settled meanwhile is left as it is. A record that wrote back
-// what the claim read - a resumed attempt's, resolved from what its row holds - leaves nothing to
-// put back, and the undo writes nothing. A failure is logged and returned as the relay's error, the
-// turn having stopped the intents behind it already.
+// It writes only while the attempt is pending, still holds what the record wrote, is not taken
+// and carries the intent's own claim - the one the record left, or the outbox's renewal of it while
+// the relay waited for its turn (intentClaimHeldHere) - read under the row's lock
+// (lockCommentAttemptTx); an attempt another sender took or settled meanwhile is left as it is. A
+// session's take of the attempt as its turn (takeCommentDeliveryOf) leaves it pending and names the
+// session the record named, so only accepted_at tells it from what the record wrote: a taken
+// attempt keeps the session that took it. A record that wrote back what the claim read - a resumed
+// attempt's, resolved from what its row holds - leaves nothing to put back, and the undo writes
+// nothing. A failure is logged and returned as the relay's error, the turn having stopped the
+// intents behind it already.
 func (s *server) undoStoppedMentionResolution(
 	ctx context.Context, intent model.DeliveryIntent, read, recorded model.CommentDelivery,
 ) error {
@@ -698,7 +702,7 @@ func (s *server) undoStoppedMentionResolution(
 		if _, err := tx.Exec(ctx, `
 			update comment_deliveries
 			set delivery = $4, session_id = $5, resolve_error = $6
-			where comment_id = $1 and target = $2 and attempt = $3 and state = 'pending'
+			where comment_id = $1 and target = $2 and attempt = $3 and state = 'pending' and accepted_at is null
 			  and delivery = $7 and session_id is not distinct from $8 and resolve_error is not distinct from $9
 			  and `+intentClaimHeldHere("$10"),
 			intent.PostID, intent.Target, intent.Attempt, read.Delivery, read.SessionID, read.ResolveError,

@@ -934,11 +934,15 @@ func (contract *tourContract) schemaAt(t *testing.T, path ...string) *jsonschema
 // write of the step between two fingerprints. The tour's listener delivers every send, so each
 // intent settles; an event the outbox backed off past now, or one still pending its write, is no
 // event it can publish now. Where no relay runs beside the server, the wait starts one
-// (relayBesideOnce).
+// (relayBesideOnce), and asks again on every poll. Each write step stops the outbox it started,
+// and that outbox can leave its publisher hold live behind it - a take that landed after the stop
+// gave up on it, or a release that timed out - until the hold's TTL runs out. relayBesideOnce
+// reads a live hold as an outbox that runs and starts none, so a wait that asked once would wait
+// for an outbox that never comes.
 func awaitRelayAndOutboxIdle(t *testing.T, database *store.Store) {
 	t.Helper()
-	relayBesideOnce(t, database)
 	testwait.Until(t, "every delivery intent of the tour settled and every event the outbox can publish now published (the pending intents, the unpublished events)", func() (string, bool) {
+		relayBesideOnce(t, database)
 		var intents, events int
 		if err := database.Pool.QueryRow(context.Background(), `
 			select (select count(*) from delivery_intents where state = 'pending'),

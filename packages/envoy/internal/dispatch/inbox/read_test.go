@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -463,6 +464,9 @@ func TestReadCounts(t *testing.T) {
 
 // TestCountReadJoinsNoEntryColumns: the counts alone are plain counts: neither half's statement
 // plans an entry, a table only an entry draws, or the thread and agent rows the entries rest on.
+// comment_deliveries is read only under the alias delivered of inboxsql.MyAgentRootFilter, since
+// an Agent count, as an Agent row, leaves out a command the session took as a turn; an entry reads
+// its delivery attempts unaliased (inboxsql.CommentSideTables).
 func TestCountReadJoinsNoEntryColumns(t *testing.T) {
 	t.Parallel()
 	s := seedInbox(t)
@@ -488,14 +492,24 @@ func TestCountReadJoinsNoEntryColumns(t *testing.T) {
 		if err := rows.Err(); err != nil {
 			t.Fatal(err)
 		}
-		for _, read := range []string{"text_trees", "priority_members", "artifact_reviews", "ask_followers", "comment_deliveries",
+		for _, read := range []string{"text_trees", "priority_members", "artifact_reviews", "ask_followers",
 			"ask_blocks", "CTE entries", "CTE thread_rows", "CTE agent_rows", "CTE paged"} {
 			if strings.Contains(plan.String(), read) {
 				t.Fatalf("the count statement of the half with threads %t reads %s, which only an entry draws:\n%s", threads, read, plan.String())
 			}
 		}
+		for _, scan := range deliveriesScan.FindAllStringSubmatch(plan.String(), -1) {
+			if scan[1] != "delivered" {
+				t.Fatalf("the count statement of the half with threads %t reads comment_deliveries as %q, where only the Agent root test's delivered may read it:\n%s",
+					threads, scan[1], plan.String())
+			}
+		}
 	}
 }
+
+// deliveriesScan finds each mention of the relation comment_deliveries in a plan and the alias the
+// plan gives it, if any; an index's name, which starts with the table's, is no match.
+var deliveriesScan = regexp.MustCompile(`\bcomment_deliveries\b(?: (\w+))?`)
 
 // TestReadClosedIssueAsk: an open ask on a closed issue is no ask row and in no ask count, and
 // its thread is a thread row for the reader, who wrote in it.

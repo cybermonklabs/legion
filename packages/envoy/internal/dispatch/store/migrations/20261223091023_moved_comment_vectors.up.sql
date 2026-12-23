@@ -12,21 +12,23 @@
 --   model, embedded_at, embedded_hash, content_hash, embedding   the window's own.
 --
 -- The table is partitioned by project, as meaning_vectors is, so a search of one project reads its
--- partition alone. This migration makes the partition of each project that exists now, named
--- moved_comment_vectors_p_<project> by moved_comment_vectors_partition_name as
--- meaning_vectors_partition_name names meaning_vectors' own, and a default partition, all empty; a
--- background pass makes the partitions of the projects made later. The copies are written by the
--- triggers of 20261223091024, made in the next migration and in place before any mirror migration
--- can write a comment window from a message.
+-- partition alone, named moved_comment_vectors_p_<project> by moved_comment_vectors_partition_name
+-- as meaning_vectors_partition_name names meaning_vectors' own. This migration makes the default
+-- partition alone, as meaning_vectors' does: no static statement can name a project's partition,
+-- and the migrations' event-id guard refuses a dynamic one. Right after the migrations, before a
+-- process of this release serves, envoy-dispatch migrate or a step-off boot gives each project
+-- its own (Store.EnsureMovedCommentVectorPartitions) while the table is still all but empty, and
+-- the index pass gives one to each project made later. The copies are written by the triggers of
+-- 20261223091024, made in the next migration and in place before any mirror migration can write a
+-- comment window from a message.
 --
 -- There is no foreign key to comments, as meaning_vectors, search_items and search_text_versions
 -- have none: one would take SHARE ROW EXCLUSIVE on comments here and at each attach of a
 -- partition, and a row lock on each comment a copy names.
 --
--- So this migration takes only the new table's locks: creating a table, its partitions and a
--- function locks no relation another transaction can see, and the read of projects takes ACCESS
--- SHARE, which no write waits on. The release before this one neither reads nor writes the table.
--- Rolling back past it is an image rollback alone.
+-- So this migration takes only the new table's locks: creating a table, its default partition and
+-- a function locks no relation another transaction can see. The release before this one neither
+-- reads nor writes the table. Rolling back past it is an image rollback alone.
 set local lock_timeout = '500ms';
 
 create table moved_comment_vectors (
@@ -46,15 +48,5 @@ create function moved_comment_vectors_partition_name(p_key text) returns text
 language sql immutable strict parallel safe as $$
   select 'moved_comment_vectors_p_' || pg_catalog.lower(p_key)
 $$;
-
-do $$
-declare
-  v_key text;
-begin
-  for v_key in select key from projects order by key loop
-    execute format('create table %I partition of moved_comment_vectors for values in (%L)',
-      moved_comment_vectors_partition_name(v_key), v_key);
-  end loop;
-end $$;
 
 create table moved_comment_vectors_default partition of moved_comment_vectors default;

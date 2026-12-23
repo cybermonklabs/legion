@@ -396,6 +396,44 @@ func TestMigrateAttachesThisBuildsTextTreePartition(t *testing.T) {
 	}
 }
 
+// The step gives each project with none its partition of moved_comment_vectors, whose migration
+// makes only the default one, so the vector copy of this build's pods writes each project's
+// copies into its own partition and no attach moves them out of the default. Where a transaction
+// holds the default partition past the attach's lock timeout, the step logs the timeout and exits
+// 0, and the project waits for the index pass.
+func TestMigrateGivesEachProjectItsMovedCommentVectorPartition(t *testing.T) {
+	t.Parallel()
+	const attached = `select exists (select from pg_inherits
+		where inhparent = 'public.moved_comment_vectors'::regclass
+		  and inhrelid = to_regclass(public.moved_comment_vectors_partition_name('REL')))`
+	for _, held := range []bool{false, true} {
+		t.Run(fmt.Sprintf("default partition held=%t", held), func(t *testing.T) {
+			t.Parallel()
+			db := storetest.Open(t)
+			migrateSQL(t, db, migrateProject)
+			if migrateRead[bool](t, db, attached) {
+				t.Fatal("control: project REL holds its partition of moved_comment_vectors before migrate")
+			}
+			want := ""
+			if held {
+				holder, err := db.Pool.Begin(testwait.Context(t))
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer func() { _ = holder.Rollback(testwait.Context(t)) }()
+				if _, err := holder.Exec(testwait.Context(t), `lock table public.moved_comment_vectors_default in access share mode`); err != nil {
+					t.Fatal(err)
+				}
+				want = "dispatch: moved comment vector partition attach timed out"
+			}
+			releaseResult(t, migrateEnv(t, db.Pool.Config().ConnString()), 0, want, "migrate")
+			if got := migrateRead[bool](t, db, attached); got == held {
+				t.Errorf("project REL holds its partition of moved_comment_vectors after migrate: %t, want %t", got, !held)
+			}
+		})
+	}
+}
+
 func startReleaseCommand(t *testing.T, env map[string]string, args ...string) *cmdtest.Process {
 	t.Helper()
 	return cmdtest.Start(t, strings.Join(args, " "), releaseCommand(t, env, args...))

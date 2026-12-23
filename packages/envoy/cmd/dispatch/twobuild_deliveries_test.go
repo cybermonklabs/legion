@@ -58,6 +58,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/listenertest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -688,8 +689,8 @@ func TestThePreviousPublisherSendsANewAttemptAfterItsClaimLapses(t *testing.T) {
 	listener := startStoredTwoBuildListener(t, js, builds)
 	previous := builds.startPrevious(t, listener.quickSweepEnv())
 	testwait.Until(t, "the previous server to take the publisher hold before the current server starts", func() (string, bool) {
-		publishing, err := storedTwoBuildPublishing(previous)
-		return fmt.Sprintf("publishing=%v error=%v", publishing, err), err == nil && publishing
+		report, err := previous.readHealthReport()
+		return fmt.Sprintf("%v error=%v", report, err), err == nil && report.publishing()
 	})
 	current := builds.startCurrent(t, listener.env())
 	defer func() {
@@ -699,15 +700,15 @@ func TestThePreviousPublisherSendsANewAttemptAfterItsClaimLapses(t *testing.T) {
 		}
 	}()
 	testwait.Until(t, "the previous publisher to hold the outbox while the current one stands by", func() (string, bool) {
-		oldPublishing, oldErr := storedTwoBuildPublishing(previous)
-		newPublishing, newErr := storedTwoBuildPublishing(current)
-		return fmt.Sprintf("previous=%v (%v), current=%v (%v)", oldPublishing, oldErr, newPublishing, newErr),
-			oldErr == nil && newErr == nil && oldPublishing && !newPublishing
+		oldReport, oldErr := previous.readHealthReport()
+		newReport, newErr := current.readHealthReport()
+		return fmt.Sprintf("previous=%v (%v), current=%v (%v)", oldReport, oldErr, newReport, newErr),
+			oldErr == nil && newErr == nil && oldReport.publishing() && !newReport.publishing()
 	})
 	// The health read can beat the took log by a moment. Wait for the log before capturing the
 	// period; after SIGKILL the complete output proves no release or retake split this period.
-	startPeriods := testwait.Until(t, "the previous publisher's hold log", func() ([]storedTwoBuildHold, bool) {
-		periods := storedTwoBuildHoldPeriods(t, previous)
+	startPeriods := testwait.Until(t, "the previous publisher's hold log", func() ([]publishingPeriod, bool) {
+		periods := publishingPeriods(previous.outboxLines(t))
 		return periods, len(periods) > 0 && periods[len(periods)-1].open
 	})
 	startPeriod := startPeriods[len(startPeriods)-1]
@@ -764,7 +765,7 @@ func TestThePreviousPublisherSendsANewAttemptAfterItsClaimLapses(t *testing.T) {
 	}
 	previous.WaitExit(t, "SIGKILL after the old sweep's send")
 	requireSendCallersGone(t, heldSend{key: first.key, gone: first.callerGone})
-	periods := storedTwoBuildHoldPeriods(t, previous)
+	periods := publishingPeriods(previous.outboxLines(t))
 	if len(periods) != len(startPeriods) || !periods[len(periods)-1].open ||
 		periods[len(periods)-1].instance != startPeriod.instance ||
 		first.at.Sub(startPeriod.from) <= model.DeliveryClaimLapse {
@@ -780,8 +781,8 @@ func TestThePreviousPublisherSendsANewAttemptAfterItsClaimLapses(t *testing.T) {
 	controlStoredTwoBuildCopies(t, js, first.sequence, session, oldKey)
 
 	testwait.Until(t, "the current server to take the publisher hold", func() (string, bool) {
-		publishing, err := storedTwoBuildPublishing(current)
-		return fmt.Sprintf("publishing=%v error=%v", publishing, err), err == nil && publishing
+		report, err := current.readHealthReport()
+		return fmt.Sprintf("%v error=%v", report, err), err == nil && report.publishing()
 	})
 	second := listener.nextSend(t, "the current relay to send after the old sweep's claim lapses")
 	if second.err != nil || second.key != oldKey || second.recipient != session || !second.duplicate ||
@@ -824,9 +825,9 @@ type storedTwoBuildSend struct {
 	err            error
 }
 
-// storedTwoBuildListener implements only the listener's HTTP boundary. It uses the production
-// envelope builder and a real JetStream publish with the listener's keyed-send message ID. Its
-// first send is stored but unanswered; the old process's death cancels that request.
+// storedTwoBuildListener implements only the listener's HTTP boundary. It stores each send on the
+// real stream as the listener's keyed send does (listenertest.StoreSend). Its first send is stored
+// but unanswered; the old process's death cancels that request.
 type storedTwoBuildListener struct {
 	url      string
 	registry *intentListener
@@ -870,17 +871,12 @@ func (l *storedTwoBuildListener) serve(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	item := contracts.AgentSendEnvelope(send.TargetSession, send.IdempotencyKey, contracts.Message{
-		Source: send.Source, SourceSession: send.SourceSession, Text: send.Message, Payload: send.Payload,
-	})
-	data, err := json.Marshal(item)
 	result := storedTwoBuildSend{key: send.IdempotencyKey, recipient: send.TargetSession, callerGone: r.Context().Done()}
-	if err == nil {
-		err = l.builds.database.Pool.QueryRow(r.Context(), `select clock_timestamp()`).Scan(&result.databaseAt)
-	}
+	err := l.builds.database.Pool.QueryRow(r.Context(), `select clock_timestamp()`).Scan(&result.databaseAt)
+	var item contracts.Envelope
 	if err == nil {
 		var ack *natsgo.PubAck
-		ack, err = l.js.Publish(item.Topic, data, natsgo.MsgId(bus.ForwardMsgID(item.DedupeKey, item.Topic)), natsgo.Context(r.Context()))
+		item, ack, err = listenertest.StoreSend(r.Context(), l.js, send)
 		if err == nil {
 			result.sequence, result.duplicate = ack.Sequence, ack.Duplicate
 		}
@@ -942,65 +938,6 @@ func storedTwoBuildOneCopy(count uint64, stored *natsgo.RawStreamMsg, subject, s
 		return fmt.Errorf("stored envelope has source=%q dedupe key=%q", item.Source, item.DedupeKey)
 	}
 	return nil
-}
-
-// storedTwoBuildPublishing reads the process's own health response, including on a 503.
-func storedTwoBuildPublishing(process *dispatchProcess) (bool, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, process.url("/healthz"), nil)
-	if err != nil {
-		return false, err
-	}
-	response, err := dispatchTestClient.Do(request)
-	if err != nil {
-		return false, err
-	}
-	defer response.Body.Close()
-	var health struct {
-		Publisher *bool `json:"outbox_publisher"`
-	}
-	if err := json.NewDecoder(response.Body).Decode(&health); err != nil {
-		return false, err
-	}
-	if health.Publisher == nil {
-		return false, fmt.Errorf("healthz has no outbox_publisher")
-	}
-	return *health.Publisher, nil
-}
-
-type storedTwoBuildHold struct {
-	instance string
-	from     time.Time
-	open     bool
-}
-
-// storedTwoBuildHoldPeriods reads the previous process's actual take, release and loss log lines.
-// A partial last line is ignored until a later read, as the process may still be writing it.
-func storedTwoBuildHoldPeriods(t *testing.T, process *dispatchProcess) []storedTwoBuildHold {
-	t.Helper()
-	var periods []storedTwoBuildHold
-	for raw := range strings.Lines(process.Output.String()) {
-		line, whole := strings.CutSuffix(raw, "\n")
-		if !whole || !strings.Contains(line, `msg="dispatch outbox: `) {
-			continue
-		}
-		fields := logAttributes(line)
-		switch fields["msg"] {
-		case "dispatch outbox: took the publisher hold":
-			at, err := time.Parse(time.RFC3339Nano, fields["time"])
-			if err != nil || fields["instance"] == "" {
-				t.Fatalf("read the previous publisher's hold log %q: %v", line, err)
-			}
-			periods = append(periods, storedTwoBuildHold{instance: fields["instance"], from: at, open: true})
-		case "dispatch outbox: released the publisher hold", "dispatch outbox: lost the publisher hold":
-			if len(periods) == 0 || !periods[len(periods)-1].open {
-				t.Fatalf("the previous publisher logged an end with no open hold: %s", line)
-			}
-			periods[len(periods)-1].open = false
-		}
-	}
-	return periods
 }
 
 // controlStoredTwoBuildCopies puts the actual old send's envelope on a separate subject, then

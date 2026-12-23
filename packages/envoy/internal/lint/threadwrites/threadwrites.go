@@ -63,7 +63,7 @@ var Sites = []string{
 	"api/reviews.go#openApprovalAsk insert asks",
 	"api/reviews.go#recordReview closeAskTx",
 	"asks/settle.go#Queue set asks.answer",
-	"cmd/dispatch-seed/inbox_reader.go#writeReaderConversations insert messages",
+	"cmd/dispatch-seed/inbox_reader.go#writeReaderConversations insert comments",
 	"cmd/dispatch-seed/write_deliveries.go#transitionAsk asks.Answered",
 	"cmd/dispatch-seed/write_deliveries.go#transitionAsk asks.Resolved",
 	"cmd/dispatch-seed/write_items.go#askStoreWrite asks.AnswerFacts",

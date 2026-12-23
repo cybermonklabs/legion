@@ -71,7 +71,7 @@ func TestSessionAnswersKeepPrivateProjectRowsFromNonmembers(t *testing.T) {
 							t.Errorf("comment lost its text: %+v", item)
 						}
 					case message:
-						f.issuePlace(t, item, "message")
+						f.issuePlace(t, item, "comment")
 						if item.Text != "The private queue needs a vacuum." {
 							t.Errorf("message lost its text: %+v", item)
 						}

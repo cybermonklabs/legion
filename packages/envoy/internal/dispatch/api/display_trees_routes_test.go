@@ -1014,8 +1014,6 @@ var noTextAtPath = map[string]map[string]string{
 		"changed.[].selected":     noAfterInTheWalk,
 		"changed.[].text":         noAfterInTheWalk,
 	},
-	"GET /api/v1/agents/{session_id}/messages": {"[].message.reply_block.text": noBlockAboveARoot},
-	"GET /api/v2/agents/{session_id}/messages": {"items.[].reply_block.text": noBlockAboveARoot},
 	"GET /api/v1/issues/{key}/messages": {
 		"[].message.reply_block.text":         noBlockAboveARoot,
 		"threads.[].message.reply_block.text": noBlockAboveARoot,
@@ -1338,14 +1336,16 @@ func expectedEventTrees(t *testing.T, event map[string]any) map[string]json.RawM
 	case "message.answered", "message.created", "message.delivery", "message.edited":
 		add(payload, "payload", "body", pmdoc.DisplayBody)
 	case "architecture.synced", "artifact.approved", "artifact.changes_requested",
-		"artifact.created", "artifact.version", "handoff.recorded", "issue.closed",
+		"artifact.created", "artifact.version", "comment.delivery", "handoff.recorded", "issue.closed",
 		"issue.created", "issue.pull_request_attribution_changed", "issue.role_holders_changed",
 		"issue.updated", "plan.recorded", "priority.updated", "project.created", "project.updated",
 		"result.recorded", "settings.architecture_source.updated", "settings.project_default_assignee.updated",
 		"settings.spec_source.updated", "step.recorded", "user_agent_state.updated", "user_state.updated":
 		// These seeded event types carry no stored text in their payload. A run's records
 		// (plan.recorded, step.recorded) carry the plan and the step record as the plans and steps
-		// reads answer them, which answer no tree of any of their fields.
+		// reads answer them, which answer no tree of any of their fields. A delivery receipt
+		// (comment.delivery, model.CommentDeliveryEventPayload) names its comment by id and carries
+		// none of its text.
 	default:
 		t.Errorf("the seed's event type %q has no independent tree expectation; add its text fields", kind)
 	}

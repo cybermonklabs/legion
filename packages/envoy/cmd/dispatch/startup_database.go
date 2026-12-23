@@ -91,6 +91,8 @@ func (startup *startupState) openDatabase() {
 			slog.Error("dispatch: migrate database", "error", explainMigrateError(err))
 			os.Exit(1)
 		}
+		// Boot pass.
+		ensureMovedCommentVectorPartitions(ctx, database)
 	}
 	// A rollback of the text_trees partitioning leaves text_trees a plain table with its partitioning
 	// migrations still recorded, so this build's migrations run nothing and no partition could be
@@ -297,6 +299,20 @@ func ensureTextTreePartitionAtBoot(ctx context.Context, pool *store.Pool, versio
 			return err
 		case <-pause.C:
 		}
+	}
+}
+
+// ensureMovedCommentVectorPartitions gives each project with no partition of moved_comment_vectors
+// its own (store.EnsureMovedCommentVectorPartitions) right after this build's migrations, before
+// any of its processes serves: envoy-dispatch migrate runs it, and a step-off boot after its own
+// migrations. The migration that makes the table (20261223091023) makes only its default partition,
+// and a project given its partition before the vector copy writes has no copy for an attach to move
+// out of the default and queue for repair. A failure is logged and the caller goes on: the ensure
+// logs each attach that fails, and the index pass (api.RunMeaningVectorIndexBuild) gives a project
+// still without a partition its own.
+func ensureMovedCommentVectorPartitions(ctx context.Context, database *store.Store) {
+	if err := database.EnsureMovedCommentVectorPartitions(ctx); err != nil {
+		slog.Error("dispatch: give each project its partition of moved_comment_vectors; the index pass makes the ones left", "error", err)
 	}
 }
 

@@ -95,7 +95,8 @@ EVENT_STORE = [
 # its environment ask cmdtest for (cmdtest.BuildStamped): by each go_binary's name, the command name
 # the tests ask with and the commit they stamp, natsDownCommit (nats_unreachable_test.go,
 # native_receipts_test.go), groupCancelCommit (merge_group_cancel_harness_test.go), fleetBuildC1
-# and fleetBuildC2 (multiprocess_test.go), factsReleaseC1 and factsReleaseC2
+# and fleetBuildC2 (multiprocess_test.go), the same commit as fleetBuildC1 droppedSchemaStamp
+# (dropped_schema_test.go), factsReleaseC1 and factsReleaseC2
 # (legion_facts_build_multiprocess_test.go), and the non-commit stamp decisions-build-b
 # (step_boot_test.go).
 # keep

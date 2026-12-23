@@ -490,11 +490,13 @@ func askBackfillDrives(t *testing.T) []StoreDrive {
 	}}
 }
 
-// The seed's three sites, each a drive of its own over one run of the seed.
+// The seed's sites, each a drive of its own: three over one run of the seed, and the inbox
+// reader's over another.
 const (
-	seedDocumentsDrive = "cmd/dispatch-seed/write_docs.go#writeDocument"
-	seedFollowersDrive = "cmd/dispatch-seed/write_items.go#writeFollowerNodes"
-	seedCommentsDrive  = "cmd/dispatch-seed/write_items.go#writeComments"
+	seedDocumentsDrive   = "cmd/dispatch-seed/write_docs.go#writeDocument"
+	seedFollowersDrive   = "cmd/dispatch-seed/write_items.go#writeFollowerNodes"
+	seedCommentsDrive    = "cmd/dispatch-seed/write_items.go#writeComments"
+	seedInboxReaderDrive = "cmd/dispatch-seed/inbox_reader.go#writeReaderConversations"
 )
 
 // seedScale is the scale the seed runs at, the one these drives were measured on: it writes four
@@ -507,24 +509,25 @@ const seedScale = "0.0002"
 // seedStatementSpace is a run of whitespace in a statement, which the seed's waits fold.
 var seedStatementSpace = regexp.MustCompile(`\s+`)
 
-// seedRunDrives are the seed's three sites, each a drive of its own over one run of the seed on
-// an empty database of its own. The seed is package main, which no package can import, so the
-// test builds its binary (cmdtest.BuildCommand) and runs it as `go run ./cmd/dispatch-seed` would,
-// at seedScale with --no-migrate, storetest's database being migrated already.
+// seedRunDrives are the seed's sites, each a drive of its own: three over one run of the seed on
+// an empty database of its own, and the inbox reader's over a run of its own (inboxReaderDrive).
+// The seed is package main, which no package can import, so the test builds its binary
+// (cmdtest.BuildCommand) and runs it as `go run ./cmd/dispatch-seed` would, at seedScale with
+// --no-migrate, storetest's database being migrated already.
 //
 // One run writes all three, in this order and each in transactions of its own: its documents
 // (writeDocument), then its asks, with what each states and the session nodes of their followers
 // (writeAsks, writeFollowerNodes), then its comments (writeComments). Before the run starts the
-// test holds the asks and the comments tables in share mode, which no read and no row lock
-// conflicts with and every insert does, so the seed writes its documents and queues at its first
-// insert into asks: what it appended by then is writeDocument's. Let go, it writes its asks and
-// their followers' nodes and queues at its first insert into comments, whose batch's store write
-// comes before that insert and has not committed: what it appended by then is writeAsks' and
-// writeFollowerNodes'. Let go of that hold, it writes its comments, its messages and the rest of
-// its data set, whose deliveries answer and decline asks through asks.Settle, and exits: what it
-// appended since is writeComments', writeMessages' and Settle's. A scale too small to reach one of
-// the three would leave that drive appending none of what its Counts say it does, and the test
-// fails on it.
+// test holds the asks and the comments tables in share mode (holdSeedTable), which no read and no
+// row lock conflicts with and every insert does, so the seed writes its documents and queues at
+// its first insert into asks: what it appended by then is writeDocument's. Let go, it writes its
+// asks and their followers' nodes and queues at its first insert into comments, whose batch's
+// store write comes before that insert and has not committed: what it appended by then is
+// writeAsks' and writeFollowerNodes'. Let go of that hold, it writes its comments, its messages
+// and the rest of its data set, whose deliveries answer and decline asks through asks.Settle, and
+// exits: what it appended since is writeComments', writeMessages' and Settle's. A scale too small
+// to reach one of the three would leave that drive appending none of what its Counts say it does,
+// and the test fails on it.
 func seedRunDrives(t *testing.T) []StoreDrive {
 	t.Helper()
 	database := storetest.Open(t)
@@ -532,46 +535,6 @@ func seedRunDrives(t *testing.T) []StoreDrive {
 	var process *cmdtest.Process
 	var binary string
 	var asks, comments pgx.Tx
-	hold := func(t *testing.T, table string) pgx.Tx {
-		t.Helper()
-		tx, err := database.Pool.Begin(ctx)
-		if err != nil {
-			t.Fatalf("begin the hold on %s: %v", table, err)
-		}
-		t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
-		if _, err := tx.Exec(ctx, `lock table `+pgx.Identifier{table}.Sanitize()+` in share mode`); err != nil {
-			t.Fatalf("hold %s in share mode: %v", table, err)
-		}
-		return tx
-	}
-	// queuedAt waits for the seed to queue behind holder, and fails if it exits first or waits at
-	// any statement but one that starts as statement does.
-	queuedAt := func(t *testing.T, holder pgx.Tx, table, statement string) {
-		t.Helper()
-		testwait.Until(t, "the seed to queue behind the hold on "+table, func() (seedQueue, bool) {
-			select {
-			case <-process.Exited:
-				t.Fatalf("the seed exited before it queued behind the hold on %s; it wrote:\n%s", table, process.Output.String())
-			default:
-			}
-			waiters, err := storetest.LockWaiters(ctx, holder)
-			if err != nil {
-				t.Fatalf("count the backends queued behind the hold on %s: %v", table, err)
-			}
-			queue := seedQueue{waiters: waiters, output: process.Output}
-			return queue, queue.waiters >= 1
-		})
-		var waited string
-		if err := database.Pool.QueryRow(ctx, `
-			select query from pg_stat_activity where datname = current_database() and `+lockwaittest.Waiting+`
-		`).Scan(&waited); err != nil {
-			t.Fatalf("read the statement the seed waits at behind the hold on %s: %v", table, err)
-		}
-		if folded := strings.TrimSpace(seedStatementSpace.ReplaceAllString(strings.ToLower(waited), " ")); !strings.HasPrefix(folded, statement) {
-			t.Fatalf("the seed waits behind the hold on %s at %q, not at its first %s: what it appended so far is not the sites before it alone",
-				table, folded, statement)
-		}
-	}
 	return []StoreDrive{{
 		Name: seedDocumentsDrive, Database: database,
 		Sites: []string{"cmd/dispatch-seed/write_docs.go#writeDocument", "cmd/dispatch-seed/write_core.go#writeIssues",
@@ -579,13 +542,13 @@ func seedRunDrives(t *testing.T) []StoreDrive {
 		Ready: func(t *testing.T) {
 			t.Helper()
 			binary = cmdtest.BuildCommand(t, cmdtest.Command{Name: "dispatch-seed", Dir: "../../../cmd/dispatch-seed"})
-			asks, comments = hold(t, "asks"), hold(t, "comments")
+			asks, comments = holdSeedTable(t, database, "asks"), holdSeedTable(t, database, "comments")
 		},
 		Drive: func(t *testing.T) {
 			t.Helper()
 			process = cmdtest.Start(t, "dispatch-seed", exec.Command(binary,
 				"--database-url", database.Pool.Config().ConnString(), "--scale", seedScale, "--no-migrate"))
-			queuedAt(t, asks, "asks", "insert into asks")
+			seedQueuedAt(t, database, process, asks, "asks", "insert into asks")
 		},
 		// The issues' nodes, which the seed writes before their documents, each document's node,
 		// and each document's latest version, indexed as its first: the blocks it states afresh and
@@ -613,7 +576,7 @@ func seedRunDrives(t *testing.T) []StoreDrive {
 			if err := asks.Rollback(ctx); err != nil {
 				t.Fatalf("let go of the hold on asks: %v", err)
 			}
-			queuedAt(t, comments, "comments", "insert into comments")
+			seedQueuedAt(t, database, process, comments, "comments", "insert into comments")
 		},
 		// The asks' nodes, which their batch writes before its rows, with what the server's create
 		// states of each - the documents it is anchored to, owned by and part of, and who asked it -
@@ -676,12 +639,120 @@ func seedRunDrives(t *testing.T) []StoreDrive {
 			{graphstore.KindAsk, graphstore.TupleDecidedBy}:          {"answer"},
 			{graphstore.KindAsk, graphstore.TupleResolution}:         {"ask_resolved"},
 		},
-	}}
+	}, inboxReaderDrive(t)}
 }
 
-// seedQueue is one read of the wait for the seed to queue behind a hold (seedRunDrives' queuedAt):
-// how many backends wait behind the hold, and the seed's output, the buffer itself, which only the
-// wait's give-up copies.
+// inboxReaderLogin is the reader whose heavy Inbox inboxReaderDrive's run of the seed writes.
+const inboxReaderLogin = "inbox-reader@example.com"
+
+// inboxReaderDrive is the seed's inbox reader (writeReaderConversations), over a run of the seed of
+// its own on an empty database of its own: --inbox-reader takes the expert-press profile, whose
+// data set is another than the one seedRunDrives' run was measured on. Ready holds the comments
+// table, as that run's holds do, and runs the seed until it queues at its first insert into
+// comments; the drive lets it go and waits for the seed to exit. So it appends what that run's
+// comments drive appends - its comments, the posts of its issue threads, and the deliveries'
+// answers of asks, none of which this data set declines - and then the reader's direct posts: each
+// post's node between the reader and its conversation's session, its parties, and the nodes of
+// the reader and of the two sessions, who wrote them.
+func inboxReaderDrive(t *testing.T) StoreDrive {
+	t.Helper()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	var process *cmdtest.Process
+	var comments pgx.Tx
+	return StoreDrive{
+		Name: seedInboxReaderDrive, Database: database,
+		Sites: []string{seedInboxReaderDrive, "cmd/dispatch-seed/write_items.go#writeComments",
+			"cmd/dispatch-seed/write_items.go#writeMessages", "asks/settle.go#Queue", "graphstore/write.go#Write"},
+		Ready: func(t *testing.T) {
+			t.Helper()
+			binary := cmdtest.BuildCommand(t, cmdtest.Command{Name: "dispatch-seed", Dir: "../../../cmd/dispatch-seed"})
+			comments = holdSeedTable(t, database, "comments")
+			process = cmdtest.Start(t, "dispatch-seed", exec.Command(binary, "--database-url", database.Pool.Config().ConnString(),
+				"--profile", "expert-press", "--scale", seedScale, "--no-migrate", "--inbox-reader", inboxReaderLogin))
+			seedQueuedAt(t, database, process, comments, "comments", "insert into comments")
+		},
+		Drive: func(t *testing.T) {
+			t.Helper()
+			if err := comments.Rollback(ctx); err != nil {
+				t.Fatalf("let go of the hold on comments: %v", err)
+			}
+			process.WaitExit(t, "the hold on comments was let go")
+			if code := process.Cmd.ProcessState.ExitCode(); code != 0 {
+				t.Fatalf("the seed exited %d; it wrote:\n%s", code, process.Output.String())
+			}
+		},
+		Counts: map[StoredKind][]string{
+			{graphstore.KindComment, graphstore.AttributeVisibility}: {"comment"},
+			{graphstore.KindComment, graphstore.AttributeState}:      {"comment"},
+			{graphstore.KindComment, graphstore.AttributeProject}:    {"comment"},
+			{graphstore.KindComment, graphstore.AttributeParties}:    {"comment"},
+			{graphstore.KindComment, graphstore.TupleAuthoredBy}:     {graphstore.TupleAuthoredBy},
+			{graphstore.KindComment, graphstore.TupleAnchoredTo}:     {graphstore.TupleAnchoredTo},
+			{graphstore.KindComment, graphstore.TupleOwnedBy}:        {graphstore.TupleOwnedBy},
+			{graphstore.KindAsk, graphstore.TupleAnswerState}:        {"answer"},
+			{graphstore.KindAsk, graphstore.TupleAnswer}:             {"answer"},
+			{graphstore.KindAsk, graphstore.TupleSelected}:           {"answer"},
+			{graphstore.KindAsk, graphstore.TupleAnsweredAt}:         {"answer"},
+			{graphstore.KindAsk, graphstore.TupleAnsweredBy}:         {"answer"},
+			{graphstore.KindAsk, graphstore.TupleDecidedBy}:          {"answer"},
+			{graphstore.KindPerson, graphstore.AttributeVisibility}:  {graphstore.KindPerson},
+			{graphstore.KindPerson, graphstore.AttributeState}:       {graphstore.KindPerson},
+			{graphstore.KindSession, graphstore.AttributeVisibility}: {graphstore.KindSession},
+			{graphstore.KindSession, graphstore.AttributeState}:      {graphstore.KindSession},
+		},
+	}
+}
+
+// holdSeedTable holds table of database in share mode until the test lets it go or ends: no read
+// and no row lock conflicts with that mode, and every insert does.
+func holdSeedTable(t *testing.T, database *store.Store, table string) pgx.Tx {
+	t.Helper()
+	ctx := context.Background()
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the hold on %s: %v", table, err)
+	}
+	t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
+	if _, err := tx.Exec(ctx, `lock table `+pgx.Identifier{table}.Sanitize()+` in share mode`); err != nil {
+		t.Fatalf("hold %s in share mode: %v", table, err)
+	}
+	return tx
+}
+
+// seedQueuedAt waits for the seed's process to queue behind holder, and fails if it exits first
+// or waits at any statement but one that starts as statement does.
+func seedQueuedAt(t *testing.T, database *store.Store, process *cmdtest.Process, holder pgx.Tx, table, statement string) {
+	t.Helper()
+	ctx := context.Background()
+	testwait.Until(t, "the seed to queue behind the hold on "+table, func() (seedQueue, bool) {
+		select {
+		case <-process.Exited:
+			t.Fatalf("the seed exited before it queued behind the hold on %s; it wrote:\n%s", table, process.Output.String())
+		default:
+		}
+		waiters, err := storetest.LockWaiters(ctx, holder)
+		if err != nil {
+			t.Fatalf("count the backends queued behind the hold on %s: %v", table, err)
+		}
+		queue := seedQueue{waiters: waiters, output: process.Output}
+		return queue, queue.waiters >= 1
+	})
+	var waited string
+	if err := database.Pool.QueryRow(ctx, `
+		select query from pg_stat_activity where datname = current_database() and `+lockwaittest.Waiting+`
+	`).Scan(&waited); err != nil {
+		t.Fatalf("read the statement the seed waits at behind the hold on %s: %v", table, err)
+	}
+	if folded := strings.TrimSpace(seedStatementSpace.ReplaceAllString(strings.ToLower(waited), " ")); !strings.HasPrefix(folded, statement) {
+		t.Fatalf("the seed waits behind the hold on %s at %q, not at its first %s: what it appended so far is not the sites before it alone",
+			table, folded, statement)
+	}
+}
+
+// seedQueue is one read of the wait for the seed to queue behind a hold (seedQueuedAt): how many
+// backends wait behind the hold, and the seed's output, the buffer itself, which only the wait's
+// give-up copies.
 type seedQueue struct {
 	waiters int
 	output  *cmdtest.LockedBuffer

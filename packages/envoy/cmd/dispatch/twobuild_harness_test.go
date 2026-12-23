@@ -69,6 +69,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -359,7 +360,7 @@ type laneStep struct { //nolint:unused,nolintlint // used by the twobuild and ta
 // is migrateLaneDatabase's, which carries the earlier build's seeded rows.
 func migrateInOrder(t *testing.T, dsn string, steps ...laneStep) { //nolint:unused,nolintlint // used by the twobuild rows
 	t.Helper()
-	runLaneSteps(t, dsn, false, steps)
+	runLaneSteps(t, dsn, nil, steps)
 }
 
 // migrateLaneDatabase is migrateInOrder of earlier's boot and then later's migrate step,
@@ -368,13 +369,13 @@ func migrateInOrder(t *testing.T, dsn string, steps ...laneStep) { //nolint:unus
 // rollout's run over what production holds.
 func migrateLaneDatabase(t *testing.T, dsn string, earlier, later twoBuildExecutable) { //nolint:unused,nolintlint // used by the twobuild and taskprogressroll rows
 	t.Helper()
-	runLaneSteps(t, dsn, true, []laneStep{{earlier, "boot"}, {later, "migrate"}})
+	runLaneSteps(t, dsn, seedThroughTheEarlierBuild, []laneStep{{earlier, "boot"}, {later, "migrate"}})
 }
 
 // runLaneSteps runs steps in order on the database dsn names and records each one it completes
-// (migrateInOrder). With seed, the first step's boot writes rows through its own API before it
-// stops (seedThroughTheEarlierBuild).
-func runLaneSteps(t *testing.T, dsn string, seed bool, steps []laneStep) { //nolint:unused,nolintlint // used by the twobuild and taskprogressroll rows
+// (migrateInOrder). A non-nil seed runs on the first step's boot before it stops, so the build that
+// boots first writes rows through its own API (seedThroughTheEarlierBuild).
+func runLaneSteps(t *testing.T, dsn string, seed func(t *testing.T, p *dispatchProcess, dsn string), steps []laneStep) { //nolint:unused,nolintlint // used by the twobuild, taskprogressroll and twobuild_release_one rows
 	t.Helper()
 	db, err := store.Open(testwait.Context(t), dsn)
 	if err != nil {
@@ -415,8 +416,8 @@ func runLaneSteps(t *testing.T, dsn string, seed bool, steps []laneStep) { //nol
 			var health struct{ Commit string }
 			getJSON(t, p, "/healthz", &health)
 			commit = health.Commit
-			if seed && i == 0 {
-				seedThroughTheEarlierBuild(t, p, dsn)
+			if seed != nil && i == 0 {
+				seed(t, p, dsn)
 			}
 			stop(t, p)
 			releaseProcessExit(t, p.Process, 0)
@@ -549,6 +550,21 @@ func requireEarlierBuildFirst(t *testing.T, db *store.Store, earlierCommit strin
 	}
 }
 
+// requireEarlierBuildAlone fails the test unless the lane recorded the earlier build's boot as its
+// first step, and nothing else, on db (previousOnlyDatabase, soloDatabase): this tree's migrations
+// have not run there yet.
+func requireEarlierBuildAlone(t *testing.T, db *store.Store, earlierCommit string) { //nolint:unused,nolintlint // used by the twobuild and twobuild_release_one rows
+	t.Helper()
+	var steps []string
+	if err := db.Pool.QueryRow(testwait.Context(t), `select coalesce(array_agg(seq || ' ' || build_commit || ' ' || step order by seq), '{}')
+		from twobuild_harness.lane_steps`).Scan(&steps); err != nil {
+		t.Fatalf("read the two-build order witness: %v", err)
+	}
+	if want := []string{"1 " + earlierCommit + " boot"}; !slices.Equal(steps, want) {
+		t.Fatalf("two-build order witness = %q; want %q alone, the earlier build's first boot", steps, want)
+	}
+}
+
 func earlierBuildFirst(ctx context.Context, db *store.Store, earlierCommit string) error { //nolint:unused,nolintlint // used by the twobuild and taskprogressroll rows
 	type record struct {
 		Seq         int
@@ -605,6 +621,14 @@ func (b *twoBuilds) launchCurrent(t *testing.T, dsn string, env map[string]strin
 	options := b.options(values)
 	options.WebDist = lanePage(t)
 	return b.executable.start(t, dsn, options)
+}
+
+// migrateLane runs binary's migrate step over the pair's database with a lane page and requires it
+// to exit 0 and publish that page.
+func (b *twoBuilds) migrateLane(t *testing.T, binary twoBuildExecutable) { //nolint:unused,nolintlint // used by the twobuild and twobuild_release_one rows
+	t.Helper()
+	page := lanePage(t)
+	requireLaneMigrate(t, b.database, page, startLaneMigrate(t, binary, b.databaseURL(t), page))
 }
 
 // waitTwoBuildReady waits for a step-on process's readiness (waitReadyz) and then records the

@@ -203,6 +203,18 @@ func (s *server) takeCommentDeliveryOf(w http.ResponseWriter, r *http.Request, i
 		writeError(w, r, apicode.AcceptStale, fmt.Sprintf("attempt %d was requested more than a minute ago", number))
 		return
 	}
+	// The release before takes a moved post on its message, under the message's lock and not this
+	// comment's, and the mirror carries that take here, so it can commit after the check above read
+	// the attempts: the key of comment_acceptances refuses this take then.
+	acceptance, err := tx.Exec(ctx, `insert into comment_acceptances (comment_id) values ($1) on conflict (comment_id) do nothing`, comment.ID)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if acceptance.RowsAffected() == 0 {
+		writeError(w, r, apicode.AcceptAlreadyAccepted, "this post was already accepted")
+		return
+	}
 	accepted, err := scanCommentDelivery(tx.QueryRow(ctx, `
 		update comment_deliveries set accepted_at = now(), accepted_as = $4, session_id = $5
 		where comment_id = $1 and target = $2 and attempt = $3

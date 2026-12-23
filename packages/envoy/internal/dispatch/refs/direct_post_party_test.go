@@ -2,6 +2,7 @@ package refs
 
 import (
 	"context"
+	"slices"
 	"testing"
 
 	"github.com/google/uuid"
@@ -13,11 +14,14 @@ import (
 // TestTheReferenceReadsApplyThePartyRuleToADirectPost: the reference reads resolve a comment of no
 // issue and no document by its owner row, not by the parties its node stores, which a base
 // process writes with none: the person scope reads it; a session reads it only where it owns the
-// post or wrote in its conversation; and a carried post to a role that no session owns is read by
-// the person scope alone, so an open viewer and a session are refused it. The rule holds for the
-// route's own node (Node) and for each listed reference's far end (resolveNodes), and an issue's
-// comment beside them stays open to every reader. A loader that kept such a node by its stored
-// visibility alone answers it to T and to the open viewer.
+// post, wrote in its conversation, or is the owner's successor the listener confirmed, which the
+// read's context carries (WithConfirmedSuccessorOf); and a carried post to a role that no session
+// owns is read by the person scope alone, so an open viewer and a session are refused it. The rule
+// holds for the route's own node (Node) and for each listed reference's far end (resolveNodes), and
+// an issue's comment beside them stays open to every reader. A loader that kept such a node by its
+// stored visibility alone answers it to T and to the open viewer; one that read no confirmed
+// successor refuses the successor, and one that took any confirmation answers the successor of
+// another session.
 func TestTheReferenceReadsApplyThePartyRuleToADirectPost(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -49,36 +53,45 @@ func TestTheReferenceReadsApplyThePartyRuleToADirectPost(t *testing.T) {
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit the comments' rows: %v", err)
 	}
-	readers := map[string]model.Actor{
-		"a person":                           {Kind: "user", ID: "alice"},
-		"the owning session":                 {Kind: "session", ID: "s-owner", Proven: true},
-		"a session that replied":             {Kind: "session", ID: "s-replier", Proven: true},
-		"a session outside the conversation": {Kind: "session", ID: "s-outside", Proven: true},
-		"an open viewer":                     {},
+	readers := map[string]struct {
+		who model.Actor
+		ctx context.Context
+	}{
+		"a person":                           {model.Actor{Kind: "user", ID: "alice"}, ctx},
+		"the owning session":                 {model.Actor{Kind: "session", ID: "s-owner", Proven: true}, ctx},
+		"a session that replied":             {model.Actor{Kind: "session", ID: "s-replier", Proven: true}, ctx},
+		"a session outside the conversation": {model.Actor{Kind: "session", ID: "s-outside", Proven: true}, ctx},
+		"the owning session's confirmed successor": {
+			model.Actor{Kind: "session", ID: "s-successor", Proven: true}, WithConfirmedSuccessorOf(ctx, "s-owner"),
+		},
+		"another session's confirmed successor": {
+			model.Actor{Kind: "session", ID: "s-elsewhere", Proven: true}, WithConfirmedSuccessorOf(ctx, "s-other"),
+		},
+		"an open viewer": {model.Actor{}, ctx},
 	}
+	everyReader := []string{"a person", "the owning session", "a session that replied", "a session outside the conversation",
+		"the owning session's confirmed successor", "another session's confirmed successor", "an open viewer"}
+	conversation := []string{"a person", "the owning session", "a session that replied", "the owning session's confirmed successor"}
 	for _, row := range []struct {
 		what   string
 		id     string
 		admits []string
 	}{
-		{"the direct post", post, []string{"a person", "the owning session", "a session that replied"}},
-		{"the session's reply in it", reply, []string{"a person", "the owning session", "a session that replied"}},
+		{"the direct post", post, conversation},
+		{"the session's reply in it", reply, conversation},
 		{"the carried role post no session owns", ownerless, []string{"a person"}},
-		{"the issue's comment", issueComment, []string{"a person", "the owning session", "a session that replied", "a session outside the conversation", "an open viewer"}},
+		{"the issue's comment", issueComment, everyReader},
 	} {
-		for name, who := range readers {
-			admitted := false
-			for _, reader := range row.admits {
-				admitted = admitted || reader == name
-			}
-			_, found, err := Node(ctx, database.Pool, who, "comment", row.id, false)
+		for name, reader := range readers {
+			admitted := slices.Contains(row.admits, name)
+			_, found, err := Node(reader.ctx, database.Pool, reader.who, "comment", row.id, false)
 			if err != nil {
 				t.Fatalf("read the node of %s as %s: %v", row.what, name, err)
 			}
 			if found != admitted {
 				t.Errorf("the route's own node: %s resolves for %s: %t, want %t", row.what, name, found, admitted)
 			}
-			ends, err := resolveNodes(ctx, database.Pool, who, false, []edgeRow{{kind: "mentions", otherKind: "comment", otherID: row.id}})
+			ends, err := resolveNodes(reader.ctx, database.Pool, reader.who, false, []edgeRow{{kind: "mentions", otherKind: "comment", otherID: row.id}})
 			if err != nil {
 				t.Fatalf("resolve %s as a far end for %s: %v", row.what, name, err)
 			}

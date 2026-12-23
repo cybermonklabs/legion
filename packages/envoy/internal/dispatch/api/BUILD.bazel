@@ -183,6 +183,7 @@ RELEASE_ONE = [
     "TestADirectPostCreateNeedsThePersonScope",
     "TestADirectPostDeliversOnlyToItsSession",
     "TestADirectPostFrameCarriesOnlyItsKeys",
+    "TestADirectPostNamesNoOwnedItem",
     "TestADirectPostToAnUnknownSessionIsQueuedAndReachesItOnRegister",
     "TestADirectPostsEventsCarryNoProject",
     "TestADirectThreadTakesNoFollowAndItsReplyReachesOnlyItsSession",
@@ -198,6 +199,7 @@ RELEASE_ONE = [
     "TestAQueuedIssueMessageReachesItsSessionWhenItRegisters",
     "TestARelatedCheckFindsAMovedPostByMeaning",
     "TestARetryInAnotherModeOpensANewAttemptAndADelivery",
+    "TestASecondTakeTheTakesCheckMissesMeetsTheAcceptancesKey",
     "TestASessionReplyFromACallbackIsACommentReply",
     "TestASessionsOwnAnswerReachesNoSession",
     "TestAStopWithdrawsTheLatestDirectPostAttempt",
@@ -205,6 +207,7 @@ RELEASE_ONE = [
     "TestAnOlderPluginsMessageReplyToADirectPostIsStored",
     "TestAnUnknownSessionIsQueuedForAMessageRoutePostAndNotForAnIssueComment",
     "TestAnUnmentionedCommentReachesTheClaimantOnceAndRecordsNoAttempt",
+    "TestCommentAcceptancesHoldExactlyTheCommentsWithAnAcceptedAttempt",
     "TestEachAnswerRouteOfADirectPostChecksTheSessionRule",
     "TestEachMessageRouteAnswersInItsShapeFromComments",
     "TestEveryCommentArmFeedsOneMeaningList",
@@ -233,6 +236,7 @@ RELEASE_ONE = [
     "TestTheMovedPostsArmReadsEachProjectApart",
     "TestTheMovedPostsArmWaitsForItsIndex",
     "TestTheReferenceReadsTreatADirectPostAsADirectMessage",
+    "TestTheSessionRuleReadsADirectPostPastTheSightGate",
     "TestTheTakeOfADirectPostRefusesEachCaseATakeOfAMessageRefuses",
 ]
 

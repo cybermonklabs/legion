@@ -85,5 +85,6 @@ go -C tools run ./models/cmd/models run post-mirror --depth sim --seed 0x51a7 --
 - The other six owed-record queues, which share `mirror_owed_queue` with `refs_grammar_owed`.
 - A window's text: each post has one window whose text never changes, so the model's embeds and copies move vectors and parking alone.
 - The owner a role post takes from its first attempt, and its `comment_owner_moves` row.
+- The row of `comment_acceptances` that an accepted attempt gives its comment.
 - A lock cycle between two writers, which Postgres ends by aborting one; the model gives a post to one open transaction at a time.
 - The runner's retry of a copy migration after a lock timeout, and a crash between a write and its commit.

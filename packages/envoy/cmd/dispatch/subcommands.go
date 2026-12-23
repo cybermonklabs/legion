@@ -471,12 +471,20 @@ func backfillBlockIDs(ctx context.Context, databaseURL, specRoots string, origin
 // one, and `census --store` reads a difference on every backfilled block until that
 // reconciliation has drained the mark, since the reconciliation is the one writer of
 // document_blocks.parent_block_id.
+//
+// It builds the optional indexes too (store.MigrateDeferredIndexes), which openMigrated leaves to
+// a serving process: one of them is an index the backfill's walks read through
+// (graphcensus.BackfillIndexes), which the backfill refuses to run without.
 func backfillGraphStore(ctx context.Context, databaseURL string, out io.Writer) int {
 	database, ok := openMigrated(ctx, "backfill-graph-store", databaseURL, out)
 	if !ok {
 		return 1
 	}
 	defer database.Pool.Close()
+	if err := database.MigrateDeferredIndexes(ctx); err != nil {
+		fmt.Fprintf(out, "backfill-graph-store: build the optional indexes: %v\n", err)
+		return 1
+	}
 	// Each batch is one of the pool's transactions, marked for its nested-acquire guard as the
 	// decisions step marks the same batches under its boot and its tick.
 	report, err := graphcensus.Backfill(poolguard.WithTransactionTracking(ctx), database, out)

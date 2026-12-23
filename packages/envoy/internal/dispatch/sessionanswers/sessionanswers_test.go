@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -213,6 +215,115 @@ func TestTheListMarksEveryMessageTheSessionsOwnDeliveryReached(t *testing.T) {
 				t.Errorf("the list marks %v targeted, want %v", got, read.want)
 			}
 		})
+	}
+}
+
+// A post with no issue and no document reaches a session only through an attempt to it, as a
+// direct message did, and no project owns it. So the answers view lists it to every viewer, as main
+// lists a direct message, though the deployment holds a private project and the viewer reads no
+// project. Each post is a person's, and the session's own attempt of it is sent or queued: the
+// direct post and the broadcast copy that release 1 writes, and a post the base wrote to a role,
+// which the mirror carried and whose attempt release 1's relay sent to the session. A second post
+// to the role, whose attempt the relay sent to another holder, is in that holder's list alone. A
+// person's comment on the private project's issue reached the session too, and only the project's
+// member is shown it. Each list marks the posts targeted, at the present and at a cut.
+func TestTheAnswersViewListsADirectPostAsADirectMessage(t *testing.T) {
+	t.Parallel()
+	f := newCommandAnswersFixture(t)
+	at := f.now.Add(-time.Hour)
+	const holder, role = "session-holder", "role:reviewer"
+	f.exec(`insert into projects (key, name, default_assignee, visibility) values ('AN', 'Answers', 'alice', 'private')`)
+	f.issue("AN-1", 1, "The private plan", nil, nil)
+	f.event(issueOwner("AN-1"), "issue.created", alice, map[string]any{"title": "The private plan", "status": "backlog"}, at.Add(-time.Second))
+	private := f.comment(fixtureComment{issue: "AN-1", author: alice, body: "The plan is ready.", at: at})
+	f.commentCreated(private, agentTopic(answersReader))
+	// The receipt of a post with no owner is an event of no owner, and a read at a cut takes the
+	// attempt's session and state from it.
+	receipt := func(id, target, session, state string, at time.Time) {
+		f.event(eventOwner{}, "comment.delivery", alice, model.CommentDeliveryEventPayload{
+			CommentID: id, Target: target, Attempt: 1, Delivery: "btw", SessionID: &session, State: state,
+			DirectSessionID: &session,
+		}, at)
+	}
+	direct := func(body string, broadcast *string, state string, at time.Time) string {
+		post := model.Comment{
+			ID: uuid.NewString(), DirectSessionID: new(answersReader), BroadcastID: broadcast, Author: alice, Body: body,
+			CreatedAt: at, Mentions: []model.Mention{}, Deliveries: []model.CommentDelivery{},
+		}
+		var position *int
+		if broadcast != nil {
+			position = new(0)
+		}
+		f.exec(`insert into comments (id, direct_session_id, broadcast_id, broadcast_position, author, body, created_at)
+			values ($1, $2, $3, $4, $5, $6, $7)`, post.ID, answersReader, broadcast, position, f.encode(alice), body, at)
+		f.event(eventOwner{}, "comment.created", alice, model.CommentEventPayload{Comment: post}, at)
+		target := "session:" + answersReader
+		f.exec(`insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state, created_at)
+			values ($1, $2, 1, 'btw', $3, $4, $5)`, post.ID, target, answersReader, state, at)
+		receipt(post.ID, target, answersReader, state, at)
+		return post.ID
+	}
+	// The base writes a post to a role with its first attempt naming no session, and the mirror
+	// carries both to the comment side. Release 1's relay then sends that attempt, and the session it
+	// reached becomes the post's owner, as api's moveCarriedOwner makes it.
+	carried := func(body, session string, at time.Time) string {
+		m := f.message(fixtureMessage{author: alice, body: body, target: new(role), at: at})
+		f.messageCreated(m)
+		f.exec(`insert into message_deliveries (message_id, attempt, delivery, session_id, state, created_at)
+			values ($1, 1, 'btw', '', 'pending', $2)`, m.ID, at)
+		f.exec(`update comment_deliveries set session_id = $3, state = 'sent'
+			where comment_id = $1 and target = $2 and attempt = 1`, m.ID, role, session)
+		f.exec(`select mirror_move_owner($1::uuid, $2)`, m.ID, session)
+		receipt(m.ID, role, session, "sent", at.Add(time.Second))
+		return m.ID
+	}
+	toReader := direct("Are you free?", nil, "sent", at)
+	broadcast := uuid.NewString()
+	f.exec(`insert into broadcasts (id, author, body, delivery, created_at) values ($1, $2, 'Stand down.', 'btw', $3)`,
+		broadcast, f.encode(alice), at.Add(time.Second))
+	readerCopy := direct("Stand down.", &broadcast, "queued", at.Add(time.Second))
+	toRole := carried("Review the queue.", answersReader, at.Add(2*time.Second))
+	toHolder := carried("Review the pool.", holder, at.Add(3*time.Second))
+	f.send()
+
+	noProject := model.Viewer{Person: "bob", Open: true, AnyPrivate: true}
+	member := model.Viewer{Person: "alice", Open: true, AnyPrivate: true, Sees: []string{"AN"}}
+	cut := asof.CutAt(at.Add(10 * time.Second))
+	for _, when := range []struct {
+		name  string
+		ctx   context.Context
+		since time.Time
+	}{
+		{"at the present", t.Context(), f.now.Add(-72 * time.Hour)},
+		{"at a cut", asof.WithCut(t.Context(), cut), cut.Time().Add(-72 * time.Hour)},
+	} {
+		for _, read := range []struct {
+			name    string
+			viewer  model.Viewer
+			session string
+			want    map[string]bool
+		}{
+			{"the reader's list to a viewer that reads no project", noProject, answersReader,
+				map[string]bool{toReader: true, readerCopy: true, toRole: true}},
+			{"the reader's list to the private project's member", member, answersReader,
+				map[string]bool{toReader: true, readerCopy: true, toRole: true, private.ID: false}},
+			{"the other holder's list to a viewer that reads no project", noProject, holder,
+				map[string]bool{toHolder: true}},
+		} {
+			t.Run(read.name+" "+when.name, func(t *testing.T) {
+				items, err := List(when.ctx, f.database.Pool, read.viewer, read.session, when.since, false)
+				if err != nil {
+					t.Fatal(err)
+				}
+				got := make(map[string]bool, len(items))
+				for _, item := range items {
+					got[item.ID] = item.Targeted
+				}
+				if !maps.Equal(got, read.want) {
+					t.Errorf("the list marks %v targeted, want %v", got, read.want)
+				}
+			})
+		}
 	}
 }
 

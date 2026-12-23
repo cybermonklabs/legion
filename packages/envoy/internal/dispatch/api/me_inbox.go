@@ -511,10 +511,10 @@ func decodeAskThreadParts(row inbox.AskRow) (askThreadParts, error) {
 
 // commentSideKindColumn and commentSideFields are where a record of inboxsql.CommentSideTables
 // holds its kind, the column named mention, and how many fields it holds: its columns
-// (inboxsql.CommentDeliveryColumns, twelve) and the kind after them.
+// (inboxsql.CommentDeliveryColumns, nineteen) and the kind after them.
 const (
-	commentSideKindColumn = 12
-	commentSideFields     = 13
+	commentSideKindColumn = 19
+	commentSideFields     = 20
 )
 
 // decodeInboxThreads decodes each thread row's records as readMyReplies reads them, the answer of

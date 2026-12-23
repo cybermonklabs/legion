@@ -7,15 +7,17 @@
 -- attempt the mirror carries is (20261223091008), since Dispatch queued every message for a session
 -- the listener held no record of. An attempt of a comment to the message's target that the message
 -- no longer holds is deleted; an attempt to another target, as one to a second mention of a
--- comment, is no row of the pair and stays.
+-- comment, is no row of the pair and stays. Each accepted attempt it carries gives its comment the
+-- row of comment_acceptances (20261223091009), which the mirror can have written already.
 --
 -- It runs under the mirroring guard, reads its source rows `for share`, and writes an attempt that
 -- stands only where it differs, as the copy of messages does (20261223091200, whose header says
--- why). The statements take ROW EXCLUSIVE on comment_deliveries and each source row lock on
--- message_deliveries. Half a second, shorter than deadlock_timeout, makes a lock cycle with a base
--- transaction end as a lock timeout (55P03), which the runner retries within its budget
--- (internal/pgmigrate/doc.go). The release before this one reads no attempt of a comment with no
--- issue and no document, and sends no attempt of a moved post's comment it reads as no mention.
+-- why). The statements take ROW EXCLUSIVE on comment_deliveries and comment_acceptances and each
+-- source row lock on message_deliveries. Half a second, shorter than deadlock_timeout, makes a lock
+-- cycle with a base transaction end as a lock timeout (55P03), which the runner retries within its
+-- budget (internal/pgmigrate/doc.go). The release before this one reads no attempt of a comment
+-- with no issue and no document, and sends no attempt of a moved post's comment it reads as no
+-- mention.
 set local lock_timeout = '500ms';
 select set_config('dispatch.mirroring', 'on', true);
 
@@ -45,6 +47,13 @@ where (c.delivery, c.session_id, c.envelope_id, c.state, c.error, c.reply_id, c.
        excluded.created_at, excluded.claimed_at, excluded.duplicate, excluded.requested_by, excluded.accepted_at,
        excluded.accepted_as, excluded.urgency, excluded.connected_only, excluded.withdrawn_at, excluded.command_outcome,
        excluded.command_outcome_at, excluded.queues_unknown_session);
+
+insert into comment_acceptances (comment_id)
+select d.message_id
+from message_deliveries d
+join messages m on m.id = d.message_id
+where m.target is not null and d.accepted_at is not null
+on conflict (comment_id) do nothing;
 
 delete from comment_deliveries c
 using messages m
