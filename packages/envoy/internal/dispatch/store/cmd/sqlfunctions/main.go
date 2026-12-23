@@ -24,8 +24,8 @@ func main() {
 		log.Fatal(err)
 	}
 	for path, content := range map[string][]byte{
-		"sqlfunctions_generated.go":                            source,
-		"../../lint/keyedwrite/writing_functions_generated.go": analyzerSource,
+		"sqlfunctions_generated.go": source,
+		functionlist.AnalyzerFile:   analyzerSource,
 	} {
 		if err := os.WriteFile(path, content, 0644); err != nil {
 			log.Fatal(err)

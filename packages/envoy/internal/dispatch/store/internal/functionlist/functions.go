@@ -87,6 +87,10 @@ func Source(classes map[string]sqlclass.Class) ([]byte, error) {
 	return format.Source([]byte(out.String()))
 }
 
+// AnalyzerFile is the path of the file AnalyzerSource renders, relative to the store's directory:
+// go generate runs the generator there, and go test runs the store's tests there.
+const AnalyzerFile = "../../lint/keyedwrite/writing_functions_generated.go"
+
 // AnalyzerSource writes the keyed-write rule's list of writing SQL functions
 // (internal/lint/keyedwrite): the names Source puts in writingSQLFunctions, sorted.
 func AnalyzerSource(classes map[string]sqlclass.Class) ([]byte, error) {

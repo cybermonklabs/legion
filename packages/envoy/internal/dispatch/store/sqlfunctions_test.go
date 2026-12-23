@@ -34,20 +34,19 @@ func TestTheMigrationsFunctionListIsTheMigrations(t *testing.T) {
 	if !bytes.Equal(got, want) {
 		t.Error("sqlfunctions_generated.go does not match the shipped migrations; run go generate ./internal/dispatch/store from packages/envoy")
 	}
-	const analyzerFile = "../../lint/keyedwrite/writing_functions_generated.go"
 	wantAnalyzer, err := functionlist.AnalyzerSource(classes)
 	if err != nil {
 		t.Fatal(err)
 	}
-	gotAnalyzer, err := os.ReadFile(analyzerFile)
+	gotAnalyzer, err := os.ReadFile(functionlist.AnalyzerFile)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !bytes.Equal(gotAnalyzer, wantAnalyzer) {
 		wantNames := stringLiterals(t, "AnalyzerSource", wantAnalyzer)
-		gotNames := stringLiterals(t, analyzerFile, gotAnalyzer)
+		gotNames := stringLiterals(t, functionlist.AnalyzerFile, gotAnalyzer)
 		t.Errorf("%s does not match the shipped migrations: it lacks %v and has %v extra; run go generate ./internal/dispatch/store from packages/envoy",
-			analyzerFile, namesNotIn(wantNames, gotNames), namesNotIn(gotNames, wantNames))
+			functionlist.AnalyzerFile, namesNotIn(wantNames, gotNames), namesNotIn(gotNames, wantNames))
 	}
 }
 
