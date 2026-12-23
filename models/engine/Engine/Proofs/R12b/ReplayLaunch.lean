@@ -27,7 +27,7 @@ private theorem trackedNative {s : RuleRunner.State} {t : TimedFleet.State} {e :
     simp only [RuleRunner.Rules.permitsNativeFleet, track, configured] at native ⊢
     refine ⟨native.1, ?_⟩
     cases e <;> try exact native.2
-    case start key id => exact ⟨native.2.1, gapEpoch native.2.2.1 v, native.2.2.2⟩
+    case start key id => exact ⟨native.2.1, gapEpoch native.2.2.1 v, native.2.2.2.1, native.2.2.2.2⟩
     case worker key id => exact ⟨native.2.1, gapEpoch native.2.2.1 v, native.2.2.2⟩
     case base action =>
       cases action <;> try exact native.2
