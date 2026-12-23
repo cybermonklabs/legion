@@ -101,7 +101,6 @@ var identifierRefusalBuildKinds = map[string][]string{
 	"PUT /api/v1/me/asks/{id}/snooze":                                {"user_state.updated"},                        // api/ask_snooze.go:261
 	"PUT /api/v1/me/issues/{key}/state":                              {"user_state.updated"},                        // internal/dispatch/api/state.go:261
 	"PUT /api/v1/projects/{key}/architecture-sources/{owner}/{repo}": {"settings.architecture_source.updated"},      // api/architecture_source.go:199
-	"PUT /api/v1/projects/{key}/controller":                          {"project.controller_changed"},                // api/project_controller.go:295
 	"PUT /api/v1/projects/{key}/default-assignee":                    {"settings.project_default_assignee.updated"}, // api/project_default_assignee.go:175
 	"PUT /api/v1/projects/{key}/default-repository":                  {"project.updated"},                           // api/project_default_repository.go:125
 	"PUT /api/v1/projects/{key}/gated-steps":                         {"project.updated"},                           // api/project_gated_steps.go:207
@@ -118,7 +117,6 @@ var identifierRefusalBuildKinds = map[string][]string{
 	"PUT /api/v2/issues/{key}/steps/{id}/rating":                     {"step.recorded"},                             // api/steps.go:437, :453
 	"PUT /api/v2/messages/{id}/deliveries/{attempt}/state":           {"message.accepted"},                          // api/message_delivery.go:238
 	"PUT /api/v2/projects/{key}/architecture-sources/{owner}/{repo}": {"settings.architecture_source.updated"},      // api/architecture_source.go:199
-	"PUT /api/v2/projects/{key}/controller":                          {"project.controller_changed"},                // api/project_controller.go:295
 	"PUT /api/v2/results/{id}/state":                                 {"result.retracted"},                          // api/results_retract.go:173
 }
 
@@ -219,6 +217,12 @@ var identifierRefusalBuildChosen = map[string]identifierRefusalBuildChoice{
 		}
 		return kinds, nil
 	}},
+	// A controller write appends project.controller_changed only where it changes the stored session
+	// (api/project_controller.go:259,284-286 at ccd91893), and a refusal-build case's project is its
+	// own (fieldRowIsolatedProject), which holds no controller: a body whose session is null, as a
+	// status_session case sends it, appends nothing.
+	"PUT /api/v1/projects/{key}/controller": {Kinds: []string{"project.controller_changed"}, Choose: identifierControllerChosen},
+	"PUT /api/v2/projects/{key}/controller": {Kinds: []string{"project.controller_changed"}, Choose: identifierControllerChosen},
 	// The delete sets proven_sessions false, which a refusal-build case's own project already holds
 	// (as for PATCH /api/v2/projects/{key} above), so it appends nothing.
 	"DELETE /api/v1/projects/{key}/proven-sessions": {Choose: identifierNoEventChosen},
@@ -261,6 +265,15 @@ var identifierRefusalBuildChosen = map[string]identifierRefusalBuildChoice{
 // identifierNoEventChosen is the choice of a route whose request, as refusal-build builds it,
 // appends no event, for the reason its entry cites.
 func identifierNoEventChosen(map[string]string, map[string]any) ([]string, error) { return nil, nil }
+
+// identifierControllerChosen is what a controller write of body appends in a project that holds no
+// controller: project.controller_changed where its session is not null, nothing where it is.
+func identifierControllerChosen(_ map[string]string, body map[string]any) ([]string, error) {
+	if body["session"] == nil {
+		return nil, nil
+	}
+	return []string{"project.controller_changed"}, nil
+}
 
 // identifierMarkEventKinds is every kind a mark write appends as refusal-build sends it (identifierMarkKinds).
 var identifierMarkEventKinds = []string{"user_state.updated", "user_agent_state.updated"}
@@ -718,6 +731,8 @@ func TestIdentifierRefusalBuildChosenClassesReadTheRequest(t *testing.T) {
 		{"a-default-assignee", http.MethodPatch, "/api/v2/projects/{key}", "/api/v2/projects/P", `{"default_assignee":"ada@example.test"}`, []string{"settings.project_default_assignee.updated"}, true},
 		{"proven-sessions-off", http.MethodPatch, "/api/v2/projects/{key}", "/api/v2/projects/P", `{"proven_sessions":false}`, nil, true},
 		{"proven-sessions-on-and-gated-steps", http.MethodPatch, "/api/v2/projects/{key}", "/api/v2/projects/P", `{"proven_sessions":true,"gated_steps":["spec"]}`, []string{"project.updated", "project.updated"}, true},
+		{"a-controller-session", http.MethodPut, "/api/v1/projects/{key}/controller", "/api/v1/projects/P/controller", `{"session":"s","revision":1}`, []string{"project.controller_changed"}, true},
+		{"a-controller-status-session-alone", http.MethodPut, "/api/v2/projects/{key}/controller", "/api/v2/projects/P/controller", `{"session":null,"status_session":"s","revision":1}`, nil, true},
 		{"an-accepted-suggestion", http.MethodPut, "/api/v2/comments/{id}/state", "/api/v2/comments/c/state", `{"state":"accepted"}`, []string{"artifact.version", "suggestion.accepted"}, true},
 		{"a-state-no-comment-has", http.MethodPut, "/api/v2/comments/{id}/state", "/api/v2/comments/c/state", `{"state":"gone"}`, nil, false},
 		{"a-body-that-is-no-object", http.MethodPut, "/api/v2/comments/{id}/state", "/api/v2/comments/c/state", `[1]`, nil, false},
