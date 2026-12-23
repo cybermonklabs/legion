@@ -306,8 +306,15 @@ theorem grantLaunchStep (merge : OpaqueMerge.State) (n : Nat) (within : n < 6) :
       (by intro _ impossible; cases impossible) announceAllowed
   have p3 := liftCapture (s := eligible) reserve rfl rfl trivial ⟨trivial, trivial⟩ reserveCapture
   have p4 := liftCapture (s := reserved) grant rfl rfl trivial ⟨trivial, trivial⟩ replyCapture
-  have p5 := liftCapture (s := granted) sameIdStart rfl rfl trivial ⟨trivial, trivial⟩ intentCapture
-  have p6 := liftCapture (s := pending) sameIdSend rfl rfl (Or.inl rfl) ⟨trivial, trivial⟩ sendCapture
+  have p5 := liftCapture (s := granted) sameIdStart rfl rfl trivial
+    ⟨trivial, trivial, Rules.permitsEpochZero {} _ _ rfl⟩ intentCapture
+  have sending : Rules.permitsNativeFleet {} pending (.send 3) grantSent := by
+    refine ⟨trivial, trivial, ?_⟩
+    intro a known
+    have exactAttempt : grantAttempt = a := Option.some.inj known
+    subst a
+    exact ⟨Or.inl ⟨grantIssue, rfl, rfl, Or.inl rfl⟩, Rules.permitsEpochZero {} _ _ rfl⟩
+  have p6 := liftCapture (s := pending) sameIdSend rfl rfl (Or.inl rfl) sending sendCapture
   rcases n with _ | _ | _ | _ | _ | _ | n
   · exact p1
   · exact p2
@@ -349,7 +356,13 @@ theorem sameNumericGrantAndAttempt (merge : OpaqueMerge.State) :
   have allowed : Rules.permitsDrainFleet {} before (.send 3) grantSent := by
     simpa [Rules.permitsDrainFleet, config, fleet, drain] using sendCapture
   have sample : Rules.permitsNativeFleet {} before (.send 3) grantSent := by
-    simp [Rules.permitsNativeFleet, config, Rules.allowsNormal, buffered]
+    simp only [Rules.permitsNativeFleet, config, Rules.allowsNormal, buffered]
+    refine ⟨trivial, trivial, ?_⟩
+    intro a known
+    rw [fleet] at known
+    have exactAttempt : grantAttempt = a := Option.some.inj known
+    subst a
+    exact ⟨Or.inl ⟨grantIssue, by rw [fleet]; rfl, rfl, Or.inl rfl⟩, Rules.permitsEpochZero {} _ _ rfl⟩
   have send := liftCapture attempt free unattached (.inl rfl) sample allowed
   refine ⟨before, _, earlier, by rw [config] <;> rfl, by rw [fleet] <;> rfl,
     by rw [drain] <;> rfl, ?_, by rw [fleet] <;> rfl, send, rfl, ?_, ?_⟩
