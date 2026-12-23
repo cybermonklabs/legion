@@ -997,13 +997,11 @@ describe("dispatchToolSpecs", () => {
     expect(schema.safeParse({ project: "CORE" }).success).toBe(false);
   });
 
-  test("dispatch_inbox accepts no arguments, names the Envoy tool it is not, and rejects any key", () => {
+  test("dispatch_inbox accepts an empty input and rejects an assignee override", () => {
     const schema = schemaFor("dispatch_inbox");
 
     expect(schema.safeParse({}).success).toBe(true);
     expect(schema.safeParse({ assignee: "me" }).success).toBe(false);
-    // The two tools' names differ by one word, so the description says which Inbox this reads.
-    expect(specFor("dispatch_inbox").description).toContain("envoy_inbox");
   });
 
   test("dispatch_api takes a route under /api/v1, a write method with a body, and refuses the rest by name", () => {

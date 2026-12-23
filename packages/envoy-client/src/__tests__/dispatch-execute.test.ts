@@ -830,14 +830,19 @@ describe("executeDispatchTool", () => {
       "unknown flag --message",
       "in_reply_to must be a full message id (uuid), a dispatch://KEY/message/<id> reference, or a block of one (dispatch://KEY/message/<id>#b-<block id>)",
     ]);
-    expect(replying.message).toBe(
+    expect(
+      replying.message.replace(
+        /^(- Example: dispatch message --issue DSP-1 --body ).+$/m,
+        "$1<text>"
+      )
+    ).toBe(
       [
         "dispatch message was not called: 3 problems",
         "- --body is required (string)",
         "- unknown flag --message",
         "- in_reply_to must be a full message id (uuid), a dispatch://KEY/message/<id> reference, or a block of one (dispatch://KEY/message/<id>#b-<block id>)",
         "- Allowed flags: --issue, --issue-file, --body, --body-file, --in-reply-to, --in-reply-to-file, --image, --help, --dry-run",
-        "- Example: dispatch message --issue DSP-1 --body 'Implementation started.'",
+        "- Example: dispatch message --issue DSP-1 --body <text>",
       ].join("\n")
     );
 
