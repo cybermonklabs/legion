@@ -29,8 +29,6 @@ const originTipsTimeout = time.Minute
 
 var originTransport = http.DefaultTransport.(*http.Transport).Clone()
 
-// NewOriginTips verifies branch and tag tips and notes history at the configured origin.
-// It retains verified ref tips when fetching notes history fails.
 func NewOriginTips(start procgroup.Starter, origin GitOrigin, ca []byte, token func(ctx context.Context, repository ghrepo.Repository) (string, error)) (OriginTips, error) {
 	transport := originTransport.Clone()
 	if len(ca) > 0 {
@@ -62,8 +60,6 @@ func NewOriginTips(start procgroup.Starter, origin GitOrigin, ca []byte, token f
 	}, nil
 }
 
-// readOriginNotes adds the commits reached by origin's notes refs to held. The scratch repository
-// contains no pod data. Fetch only notes, not tags or branch history, and request no trees.
 func readOriginNotes(ctx context.Context, start procgroup.Starter, url, token string, ca []byte, held map[string]bool) error {
 	dir, err := os.MkdirTemp("", "legion-origin-notes-")
 	if err != nil {
@@ -113,7 +109,6 @@ type originRefs struct {
 	hasNotes bool
 }
 
-// lsRefsRequest asks for branch, tag and notes refs, peeling annotated tags to their commits.
 var lsRefsRequest = pktLine("command=ls-refs\n") + "0001" + pktLine("peel\n") +
 	pktLine("ref-prefix refs/heads/\n") + pktLine("ref-prefix refs/tags/\n") +
 	pktLine("ref-prefix refs/notes/\n") + "0000"
