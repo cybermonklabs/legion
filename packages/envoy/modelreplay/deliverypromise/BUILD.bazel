@@ -2,10 +2,6 @@ load("//bazel/go:defs.bzl", "go_test")
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 load("//bazel/tools:defs.bzl", "with_tools_test")  # keep
 
-# The replay runs the declared Quint (bazel/tools/defs.bzl's quint tool): with-tools.sh puts the
-# Quint the .github/ci-tools.yaml row pins first on PATH and sets QUINT_HOME to the directory
-# holding its pinned evaluator, both runfiles, so their bytes key the result. block-network: Quint
-# fetches an evaluator it cannot find, and that read must fail here rather than pass.
 go_test(
     name = "deliverypromise_test",
     srcs = ["trace_test.go"],
@@ -29,13 +25,11 @@ filegroup(
 
 # keep
 go_srcs(
-    name = "deep_go_srcs",
+    name = "model_go_srcs",
     testonly = True,
-    visibility = ["//tests/models:__pkg__"],
     deps = [":deliverypromise_test"],
 )
 
-# Only the first scenario compiles and runs the Go trace replay.
 # keep
 [
     with_tools_test(
@@ -52,7 +46,7 @@ go_srcs(
         data = [
             "//tests/models:delivery_promise_model_reads",
             "//tools/models/cmd/models",
-        ] + ([":deep_go_srcs"] if model == "delivery-promise" else []),
+        ] + ([":model_go_srcs"] if model == "delivery-promise" else []),
         deadline = 300,
         env = {
             "GIT_CONFIG_GLOBAL": "/dev/null",
