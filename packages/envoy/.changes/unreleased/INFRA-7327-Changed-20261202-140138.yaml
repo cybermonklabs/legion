@@ -24,16 +24,19 @@ body: |-
   (`defaultStreamHeartbeat`). A broker-issued token, on either socket, is checked through
   `ciphertoken.Verifier.LiveKeptUntil` without spending the source address's rate bucket, and no
   frame is written after the cancel. A broker token's check waits for the broker at most one
-  check past the verifier's kept answer, or one check from its own start where that answer had
-  ended before it: a not-live answer closes `/ws/live` `1008` and `/ws/doc/{room}` with no close
-  frame, and no answer by then closes them `4001` and `4412`, on which the client reopens them.
-  Such a socket's next check comes at once when the kept answer its upgrade's verification used,
-  or the one a check left, has ended. A check with no answer within 3 s, whatever it waits on,
-  closes its socket for a reopen the same way, and a document socket's read of its project, once
-  each 15 s, runs beside the checks under the same bound, so neither waits for the other. A live
-  socket's first check starts only once its upgrade has resolved its caller, so no check cuts a
-  slow read of that caller; the upgrade's own read can still refuse it (a second read answered as
-  late as the first, or a read past its 10 s bound).
+  check past the end of the verifier's kept answer, however late the check starts: a not-live
+  answer closes `/ws/live` `1008` and `/ws/doc/{room}` with no close frame, and no answer by then
+  closes them `4001` and `4412`, on which the client reopens them. Such a socket's next check comes
+  at once when the kept answer a check left has ended. An upgrade on a broker token whose kept
+  answer has ended by the time it has resolved its caller (as where its proof's spend outlasted
+  it) is opened only once the broker answers afresh, within one check and before any `101` or
+  frame: a not-live answer refuses it as a request is refused (`401 BROKER_TOKEN_NOT_ACTIVE` and
+  the like), and no answer by then with `500 INTERNAL`. A check with no answer within 3 s,
+  whatever it waits on, closes its socket for a reopen the same way, and a document socket's read
+  of its project, once each 15 s, runs beside the checks under the same bound, so neither waits
+  for the other. A live socket's first check starts only once its upgrade has resolved its caller,
+  so no check cuts a slow read of that caller; the upgrade's own read can still refuse it (a second
+  read answered as late as the first, or a read past its 10 s bound).
   The checks run beside the viewer gate's read, so a check that refuses while that read waits
   refuses the upgrade with the refusal a request gets (`401 NO_IDENTITY`, `TOKEN_REVOKED`,
   `BROKER_TOKEN_NOT_ACTIVE` and the like), and one with no answer in time (within 3 s, or by a

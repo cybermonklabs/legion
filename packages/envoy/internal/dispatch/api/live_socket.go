@@ -43,9 +43,9 @@ import (
 //     connections indefinitely: the page reopens at once and resumes every subscription. It closes
 //     with 4001 too once the credential its upgrade carried expires, an Identity-Aware Proxy
 //     assertion (whileCallerResolves, errCredentialExpired), once a broker-issued token's check
-//     has no answer from the broker one check past the verifier's kept answer, or past the
-//     check's own start where that answer had ended before it (callerStillResolves), once a
-//     check of any credential has no answer within socketCheckBound (errCheckPastBound), and
+//     has no answer from the broker one check past the end of the verifier's kept answer,
+//     however late the check started (callerStillResolves), once a check of any credential has
+//     no answer within socketCheckBound (errCheckPastBound), and
 //     once a check's identity reads answered too late to hand on (identity.ErrStaleAnswer); the
 //     reopened socket's fresh credential is judged again;
 //   - 4002 (build retired, contracts.LiveSocketBuildRetiredClose) as it opens, when the page's build

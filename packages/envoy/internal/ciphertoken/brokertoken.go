@@ -369,9 +369,9 @@ func (v *Verifier) Verify(ctx context.Context, r *http.Request) (Caller, error) 
 // read ends: AffirmativeCacheTTL from that answer's introspection, or the token's own 'exp' where
 // that comes first, or the zero time where the verifier kept nothing (a full cache). The end may
 // have passed by the time it returns, as where the proof's spend outlasted it, and it answers that
-// end all the same: Dispatch's sockets check at once once it has passed
-// (api.brokerTokenActor, whileCallerResolves). It reaches the broker and spends the source
-// address's bucket only where Verify does.
+// end all the same: a Dispatch socket whose upgrade finds it passed asks the broker afresh before
+// it opens (api.brokerTokenActor, brokerTokenLiveAtUpgrade). It reaches the broker and spends the
+// source address's bucket only where Verify does.
 func (v *Verifier) VerifyKeptUntil(ctx context.Context, r *http.Request) (Caller, time.Time, error) {
 	token, entry, caller, err := v.live(ctx, r, true)
 	if err != nil {
