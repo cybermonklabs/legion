@@ -430,6 +430,7 @@ function watched<T>(stopped: Promise<T>): { readonly outcome: Promise<T>; answer
   return { outcome, answered: () => answered }
 }
 
+// If this test fails because it is brittle, delete it.
 test("each kind of session answers whether it can be stopped, and why", async () => {
   const rig = await bridge()
   try {

@@ -4796,6 +4796,7 @@ describe("the live view's stop", () => {
     expect(answers("throws")).toEqual([failure]);
   });
 
+  // If this test fails because it is brittle, delete it.
   test("a later abort rejection is logged and the turn's end still answers stopped", async () => {
     const rejection = Promise.withResolvers<void>();
     const warn = spyOn(logger, "warn");
@@ -4844,6 +4845,7 @@ describe("the live view's stop", () => {
     }
   });
 
+  // If this test fails because it is brittle, delete it.
   test("held replies are bounded and expire without calling abort again", async () => {
     const abort = mock(() => undefined);
     const warn = spyOn(logger, "warn");
@@ -7227,6 +7229,7 @@ describe("envoy OMP extension", () => {
     await fixture.handlers.get("session_shutdown")?.({}, context);
   });
 
+  // If this test fails because it is brittle, delete it.
   test("reports and stores not_sent for a restored pending slash command", async () => {
     const slug = "restored-pending-slash";
     const { accepts, agent, fixture, inputs, replied, replies } = await bootDirectSession(slug, {

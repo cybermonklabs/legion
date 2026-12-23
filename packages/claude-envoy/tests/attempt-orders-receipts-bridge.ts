@@ -18,6 +18,9 @@ export interface BridgeLine {
   readonly message?: string
   readonly content?: string
   readonly of?: string
+  /** The client recorded Claude Code's own row of the line while no take of it reached the client;
+   *  the bridge never hands such a line to Claude Code. */
+  readonly row_seen?: boolean
 }
 
 /** A person's line the bridge holds, the connection it came on, and whether it is out of a Stop's
@@ -29,6 +32,9 @@ export interface HeldLine {
   unreached: boolean
 }
 
+/** The line's attempt, as the bridge's journal keys it: its id and uuid. */
+const lineKey = (line: BridgeLine): string => `${line.id}\n${line.uuid}`
+
 export class ReceiptsBridge {
   readonly held: HeldLine[] = []
   readonly #server: Server
@@ -38,6 +44,8 @@ export class ReceiptsBridge {
   readonly #coming = new Set<string>()
   /** The receipts lines no acknowledgement has reached yet. */
   readonly #owed: Record<string, unknown>[] = []
+  /** The lines Claude Code took (`take`), by `lineKey`. */
+  readonly #taken = new Set<string>()
   #receipts: Socket | undefined
 
   private constructor(server: Server, person: (content: string) => void) {
@@ -94,6 +102,10 @@ export class ReceiptsBridge {
       return
     }
     if (line.kind !== undefined) return
+    if (line.row_seen === true) {
+      this.#answerSeen(socket, line)
+      return
+    }
     if (line.message === undefined) {
       socket.write(`${JSON.stringify({ id: line.id, ok: true })}\n`)
       return
@@ -111,11 +123,21 @@ export class ReceiptsBridge {
     if (socket !== undefined && !socket.destroyed) socket.write(`${JSON.stringify(owed)}\n`)
   }
 
+  /** As the bridge's `answerSeen` (../../daemon/internal/claudebridge/receipts.go) for a line whose
+   *  take it holds: answered taken. Its other cases, an owed mark or a refusal, no order reaches. */
+  #answerSeen(socket: Socket, line: BridgeLine): void {
+    if (!this.#taken.has(lineKey(line))) {
+      throw new Error(`the bridge took no line ${line.id} that its client marked row_seen`)
+    }
+    socket.write(`${JSON.stringify({ id: line.id, ok: true })}\n`)
+  }
+
   /** Claude Code took the line, and a sync covered its row: the line's taken answer, where its
    *  connection still stands, and the `settled` receipt, each naming the row `row` where Claude
    *  Code wrote the line under a row id of its own. */
   take(held: HeldLine, row?: string): void {
     held.answered = true
+    this.#taken.add(lineKey(held.line))
     const named = row === undefined ? {} : { row_uuid: row }
     if (!held.socket.destroyed) {
       held.socket.write(`${JSON.stringify({ id: held.line.id, ok: true, ...named })}\n`)

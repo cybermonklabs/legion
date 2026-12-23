@@ -298,16 +298,6 @@ function attemptVariantKey(
 ): AttemptVariantKey {
   return `${host}/${kind}/${mode}` as AttemptVariantKey;
 }
-/**
- * A test that exercises a cell: its file, relative to the repository's root, and its title exactly
- * as that file writes it. A template keeps each `${…}` as written and a `test.each` title its
- * `%s`; a test a `for…of` declares is titled by the string the loop's literal list hands it. A Go
- * witness is its `Test…` function.
- */
-export interface AttemptWitness {
-  readonly file: string;
-  readonly title: string;
-}
 export interface AttemptCell {
   readonly key: string;
   readonly state: AttemptState;
@@ -315,9 +305,6 @@ export interface AttemptCell {
   readonly hosts: readonly AttemptHost[];
   readonly outcome: string;
   readonly codePaths: readonly string[];
-  /** A source or recovery cell's witnesses. An `/order` cell names none: its witness is a
-   *  cell-cover order of each host it lists. */
-  readonly tests: readonly AttemptWitness[];
 }
 type SourceRow = readonly [
   AttemptState,
@@ -325,33 +312,13 @@ type SourceRow = readonly [
   readonly AttemptHost[],
   string,
   readonly string[],
-  readonly AttemptWitness[],
 ];
 const all = ATTEMPT_HOSTS;
 const claude = ["claude"] as const;
 const codex = ["codex"] as const;
 const pi = ["pi"] as const;
 
-// The test files the witnesses below are in.
-const acceptTests = "packages/pi-shared/src/accept-user-turn.test.ts";
-const orderTests = "packages/pi-shared/test/attempt-orders.test.ts";
-const claudeRouterTests = "packages/claude-envoy/tests/user-turn-router.test.ts";
-const claudeStateTests = "packages/claude-envoy/tests/user-turn-state.test.ts";
-const claudeStopTests = "packages/claude-envoy/tests/claude-stop.test.ts";
-const claudeOrderTests = "packages/claude-envoy/tests/attempt-orders-claude.test.ts";
-const claudeRestoreTests = "packages/claude-envoy/tests/restored-native-writes.test.ts";
-const claudeAttemptRowTests = "packages/claude-envoy/tests/restored-attempt-rows.test.ts";
-const claudeInboxTests = "packages/claude-envoy/tests/legion-inbox.test.ts";
-const channelTests = "packages/claude-envoy/tests/envoy-channel-server.test.ts";
-const codexTests = "packages/claude-envoy/tests/codex-session.test.ts";
-const codexOrderTests = "packages/claude-envoy/tests/attempt-orders-codex.test.ts";
-const piTests = "packages/pi-envoy/extensions/envoy.test.ts";
-const piOrderTests = "packages/pi-envoy/extensions/attempt-orders-pi.test.ts";
-const piReceiptTests = "packages/pi-envoy/src/native-write-receipts.test.ts";
-const acceptGoTests = "packages/envoy/internal/dispatch/api/message_accept_test.go";
-const stopOrderGoTests = "packages/envoy/internal/dispatch/api/message_reply_stop_order_test.go";
-
-// One tuple per source row: its state, event, hosts, outcome, code paths and witnesses.
+// One tuple per source row: its state, event, hosts, outcome and code paths.
 const sourceRows = [
   [
     "accept-open",
@@ -359,13 +326,6 @@ const sourceRows = [
     all,
     "accepted; the turn is handed to the host",
     ["acceptUserTurn (`frameAccept`)"],
-    [
-      {
-        file: claudeRouterTests,
-        title:
-          "a recovery pass while a Send's accept is in flight keeps its reservation and confirms its write",
-      },
-    ],
   ],
   [
     "accept-open",
@@ -373,12 +333,6 @@ const sourceRows = [
     all,
     "refused; the frame is the card",
     ["acceptUserTurn (`frameAccept`)", 'isFinalUserTurnRefusal(…, "accept")'],
-    [
-      {
-        file: acceptTests,
-        title: "a final accept refusal drops only its reservation and a forged repeat stays a card",
-      },
-    ],
   ],
   [
     "accept-open",
@@ -386,21 +340,6 @@ const sourceRows = [
     all,
     "reserved; the frame waits for redelivery, no card",
     ["acceptUserTurn (`frameAccept`)", "UserTurnAcceptanceUnresolvedError"],
-    [
-      {
-        file: acceptTests,
-        title: "keeps the record and rejects the handoff when acceptance fails unresolved",
-      },
-      {
-        file: acceptTests,
-        title: "an accept that landed with no answer defers the frame under its own reason",
-      },
-      {
-        file: acceptTests,
-        title:
-          "only a definite initial token refusal keeps a card, never uncertain writes or failed recovery",
-      },
-    ],
   ],
   [
     "frame-accept-open",
@@ -408,27 +347,6 @@ const sourceRows = [
     all,
     "the pass's step queues behind the accept, then leaves the attempt to the frame; the frame settles it once (Codex: one refusal reply)",
     ["recoverReservations → recoverOnAttempt", "recoveryStep (`frameHandoffs`)"],
-    [
-      {
-        file: codexTests,
-        title:
-          "a Codex / Send a recovery pass recovers while its frame's accept is open is refused once",
-      },
-      {
-        file: acceptTests,
-        title: `a recovery pass while a frame's accept is open waits for it and leaves the accepted attempt to that frame (/recover would answer \${recovered})`,
-      },
-      {
-        file: claudeRouterTests,
-        title:
-          "a recovery pass while a Claude Send's accept is open posts nothing and writes nothing, and the frame writes the Send once",
-      },
-      {
-        file: piReceiptTests,
-        title:
-          "a recovery pass while a frame's accept of its attempt is open posts nothing and writes nothing, and the frame settles the attempt once",
-      },
-    ],
   ],
   [
     "accept-open",
@@ -436,17 +354,6 @@ const sourceRows = [
     all,
     "the step queues behind the accept and makes no accept of its own",
     ["recoveryStep"],
-    [
-      {
-        file: acceptTests,
-        title: `a recovery pass while a frame's accept is open waits for it and leaves the accepted attempt to that frame (/recover would answer \${recovered})`,
-      },
-      {
-        file: claudeRouterTests,
-        title:
-          "a recovery pass while a Send's accept is in flight keeps its reservation and confirms its write",
-      },
-    ],
   ],
   [
     "accept-open-then-lost",
@@ -454,21 +361,6 @@ const sourceRows = [
     all,
     "the step runs after the accept ends, and recovers the attempt only through `/recover`",
     ["recoveryStep"],
-    [
-      {
-        file: acceptTests,
-        title:
-          "an ambiguous accept 404 stays recoverable until the recovery route proves the message missing",
-      },
-      {
-        file: claudeRouterTests,
-        title: "only Dispatch's own refusal discards a Claude native receipt after failed recovery",
-      },
-      {
-        file: codexTests,
-        title: "only Dispatch's own final refusal ends a Codex receipt recovery",
-      },
-    ],
   ],
   [
     "accept-open",
@@ -476,13 +368,6 @@ const sourceRows = [
     all,
     "the second frame waits for the first accept, then leaves the attempt to the first frame (unresolved, no card, no warning)",
     ["acceptUserTurn → actOnAttempt", "frameHandoffs"],
-    [
-      {
-        file: acceptTests,
-        title:
-          "a frame of an attempt whose accept is open in this process waits for that accept and leaves the accepted attempt to its frame",
-      },
-    ],
   ],
   [
     "accept-open",
@@ -494,17 +379,6 @@ const sourceRows = [
       "Pi withdrawHeldSends",
       "NativeWriteReceipts.withdraw",
     ],
-    [
-      {
-        file: claudeRouterTests,
-        title: `a Stop while a Send's accept is open records its withdrawal at once, and the Send is never written once the accept answers \${answer}, nor after a restart`,
-      },
-      {
-        file: piTests,
-        title:
-          "a Stop while a Send's accept is held withdraws it at once, and it never reaches the session once the accept answers %s",
-      },
-    ],
   ],
   [
     "stop-answer",
@@ -515,18 +389,6 @@ const sourceRows = [
       "claude-stop.ts StopQueueMark.finish resolves to the recorded ids",
       "Pi NativeWriteReceipts.withdraw",
     ],
-    [
-      {
-        file: claudeStopTests,
-        title:
-          "a Stop's answer waits until its withdrawal is on disk, however slow the record's write",
-      },
-      {
-        file: piReceiptTests,
-        title:
-          "a withdrawal is on disk before it counts, and one whose record cannot be written withdraws nothing",
-      },
-    ],
   ],
   [
     "stop-withdrawals",
@@ -534,27 +396,6 @@ const sourceRows = [
     claude,
     "one save for the Stop's withdrawals, covers and marks; a save that fails keeps each in memory and goes again until one lands; the Stop's answer names each only then, with no error reply, and where they land only past the Stop's switch point no answer goes out and each withdrawn Send gets the Stop's error reply",
     ["user-turn-state.ts stopRecordsSave", "envoy-channel-server.ts finish"],
-    [
-      {
-        file: claudeStateTests,
-        title:
-          "the withdrawals made before a save share it, and a save that fails keeps each of them and goes again until one lands",
-      },
-      {
-        file: claudeStopTests,
-        title:
-          "a Stop whose save of its withdrawal of a waiting Send fails names the Send once a later save lands, with no error reply",
-      },
-      {
-        file: claudeStopTests,
-        title: `a Stop whose save of its cover fails answers once a later save lands, and the covered Send is handed over no more after a session restart, its cannot-tell reply at its bound (\${receiptBridge ? "beside a bridge that takes receipts" : "where records are kept"})`,
-      },
-      {
-        file: claudeStopTests,
-        title:
-          "a Stop whose records are on disk only past its switch point sends no answer, and each Send it withdrew gets the Stop's error reply once, the covered Send none",
-      },
-    ],
   ],
   [
     "pi-withdrawn-recorded",
@@ -562,13 +403,6 @@ const sourceRows = [
     pi,
     "each recorded Send gets an error reply on its attempt",
     ["Pi extensions/envoy.ts (the Stop's withdrawn deliveries)"],
-    [
-      {
-        file: piTests,
-        title:
-          "a Send a Stop withdrew that no stopped answer names is answered with an error reply when %s",
-      },
-    ],
   ],
   [
     "pi-handed-accepted",
@@ -576,13 +410,6 @@ const sourceRows = [
     pi,
     "not withdrawn: the live host already holds this Send; restored recoverable Sends with no saved outcome, command receipt or live host hold remain withdrawable until a new handoff",
     ["Pi acceptForHandoff (`canWithdrawSend`, `openUserTurnAccepts`)"],
-    [
-      {
-        file: piTests,
-        title:
-          "a Stop while a second frame recovers a Send Oh My Pi already has leaves it alone, and its write receipt posts",
-      },
-    ],
   ],
   [
     "frame-handoff-queued-or-writing",
@@ -590,16 +417,6 @@ const sourceRows = [
     ["claude", "codex"],
     "the step leaves the attempt to the frame; nothing is recovered or posted",
     ["recoveryStep (`frameHandoffs`)"],
-    [
-      {
-        file: claudeRouterTests,
-        title: `a recovery pass while a frame owns its Send's handoff, \${held}, asks Dispatch nothing and leaves the Send to that frame`,
-      },
-      {
-        file: codexTests,
-        title: `\${second} while a Codex frame's queue call is in flight asks Dispatch nothing meanwhile and queues nothing`,
-      },
-    ],
   ],
   [
     "frame-handoff",
@@ -607,17 +424,6 @@ const sourceRows = [
     ["claude", "codex"],
     "unresolved, no card; the first frame hands the Send over once",
     ["acceptUserTurn (`frameHandoffs`)"],
-    [
-      {
-        file: claudeRouterTests,
-        title:
-          "a frame of a Send that comes back while its first frame owns the handoff asks Dispatch nothing and leaves the Send to that frame",
-      },
-      {
-        file: codexTests,
-        title: `\${second} while a Codex frame's queue call is in flight asks Dispatch nothing meanwhile and queues nothing`,
-      },
-    ],
   ],
   [
     "frame-handoff",
@@ -625,12 +431,6 @@ const sourceRows = [
     claude,
     "withdrawn: the record is on disk before the Stop settles the frame, and the handoff writes nothing",
     ["finish", "inject reads the withdrawal under the owner"],
-    [
-      {
-        file: claudeRouterTests,
-        title: `a Send a Stop withdrew \${held} is recorded before its frame settles and is not written by a frame redelivered after a restart`,
-      },
-    ],
   ],
   [
     "pass-refusal-in-flight",
@@ -638,55 +438,15 @@ const sourceRows = [
     codex,
     "one refusal post",
     ["Codex refuse under the owner (`receiptConfirmed`)"],
-    [
-      {
-        file: codexTests,
-        title:
-          "a resumed Codex Send its recovery pass refuses while its redelivered frame arrives is refused once",
-      },
-    ],
   ],
-  [
-    "frame-refusal-in-flight",
-    "recovery-pass",
-    codex,
-    "one refusal post",
-    ["the same"],
-    [
-      {
-        file: codexTests,
-        title:
-          "a resumed Codex Send its redelivered frame refuses while a recovery pass comes is refused once",
-      },
-    ],
-  ],
-  [
-    "frame-refusal-in-flight",
-    "second-frame-refusal",
-    codex,
-    "one refusal post",
-    ["the same"],
-    [
-      {
-        file: codexTests,
-        title:
-          "a Codex Send whose second frame comes while the first frame's refusal is on its way is refused once",
-      },
-    ],
-  ],
+  ["frame-refusal-in-flight", "recovery-pass", codex, "one refusal post", ["the same"]],
+  ["frame-refusal-in-flight", "second-frame-refusal", codex, "one refusal post", ["the same"]],
   [
     "recovery-holds-owner",
     "frame-arrives",
     all,
     "the frame waits for the step, then recovers the attempt from the state the step left",
     ["acceptUserTurn → actOnAttempt"],
-    [
-      {
-        file: acceptTests,
-        title:
-          "a frame that arrives while a recovery pass's step holds its attempt waits for the step, then recovers the attempt",
-      },
-    ],
   ],
   [
     "recovery-holds-owner",
@@ -698,13 +458,6 @@ const sourceRows = [
       "Claude and Codex `recover` (`recovering`)",
       "Pi NativeWriteReceipts.flush (`sending`)",
     ],
-    [
-      {
-        file: acceptTests,
-        title:
-          "a recovery pass that overlaps another queues on the attempt and reads the state the earlier step left",
-      },
-    ],
   ],
   [
     "reply-in-flight",
@@ -712,13 +465,6 @@ const sourceRows = [
     all,
     "the second waits, then posts as a follow-up",
     ["user-turn-router.ts post under the owner"],
-    [
-      {
-        file: claudeRouterTests,
-        title:
-          "an answer ready while an earlier answer to its attempt is on its way waits for it and asks for a follow-up",
-      },
-    ],
   ],
   [
     "withdrawn-reservation-held",
@@ -726,13 +472,6 @@ const sourceRows = [
     claude,
     "the record stays, also after a restart",
     ["user-turn-state.ts (withdrawals bounded by held reservations)"],
-    [
-      {
-        file: claudeStateTests,
-        title:
-          "a withdrawal whose reservation is still held outlives a thousand later withdrawals, also after a restart",
-      },
-    ],
   ],
   [
     "pi-queued",
@@ -740,13 +479,6 @@ const sourceRows = [
     pi,
     "withdrawn from Oh My Pi's queue by the Stop alone, named once in the Stop's answer",
     ["Pi extensions/envoy.ts (`withdrawForStop`)"],
-    [
-      {
-        file: piTests,
-        title:
-          "a Stop while a second frame recovers a Send in Oh My Pi's queue withdraws it from that queue alone",
-      },
-    ],
   ],
   [
     "accept-open-and-another-queued",
@@ -754,13 +486,6 @@ const sourceRows = [
     pi,
     "both withdrawn, both named in one answer; when the abort fails, the held Send stays withdrawn with its error reply and the queued input is released",
     ["Pi interruptAgentStreamTurn (`withdrawHeldSends`, then `withdrawForStop`)"],
-    [
-      {
-        file: piTests,
-        title:
-          "one Stop withdraws a queued input and a Send whose accept is open when the abort %s",
-      },
-    ],
   ],
   [
     "withdrawn-during-accept",
@@ -771,13 +496,6 @@ const sourceRows = [
       "Pi withdrawHeldSends writes envoy-stop-withdrawn",
       "session-answers-context.ts (`withdrawnMessages`)",
     ],
-    [
-      {
-        file: piTests,
-        title:
-          "a later request's automatic reference list leaves out a Send a Stop withdrew while its accept was held",
-      },
-    ],
   ],
   [
     "accept-open",
@@ -785,13 +503,6 @@ const sourceRows = [
     all,
     "reserved, in the next process",
     ["the records are module state; handle wrote the reservation first"],
-    [
-      {
-        file: claudeRouterTests,
-        title:
-          "a Send whose accept never reached Dispatch before the process died still reaches the resumed session",
-      },
-    ],
   ],
   [
     "reserved",
@@ -799,23 +510,6 @@ const sourceRows = [
     all,
     "one ordinary accept: 200 → accepted (Codex queues the turn; native-only hosts wait for the frame); final refusal → refused; unknown → reserved",
     ["recoverAttempt"],
-    [
-      {
-        file: acceptTests,
-        title:
-          "with no accept of its attempt open, a pass makes one ordinary accept and settles its 200 as a recovery's",
-      },
-      {
-        file: acceptTests,
-        title:
-          "a final refusal of that accept retires the reservation for good; any other failure leaves it to the next pass's recovery",
-      },
-      {
-        file: codexTests,
-        title:
-          "a Codex reservation whose accept never reached Dispatch is accepted and queued once, by recovery alone",
-      },
-    ],
   ],
   [
     "reserved",
@@ -823,28 +517,6 @@ const sourceRows = [
     all,
     "one ordinary accept: 200 → the turn; final refusal → the card; 401 or unknown → unresolved",
     ["acceptUserTurn (`frameAccept`)"],
-    [
-      {
-        file: acceptTests,
-        title:
-          "a frame recovering an attempt Dispatch holds no acceptance of, with none open here, makes one ordinary accept",
-      },
-      {
-        file: claudeRouterTests,
-        title:
-          "a Send whose accept never reached Dispatch before the process died still reaches the resumed session",
-      },
-      {
-        file: codexTests,
-        title:
-          "a Codex frame whose accept after no acceptance Dispatch refuses for good is the card",
-      },
-      {
-        file: piTests,
-        title:
-          "is the user's turn once, through one accept, when a reservation from before its accept finds no acceptance after a restart",
-      },
-    ],
   ],
   [
     "reserved",
@@ -852,18 +524,6 @@ const sourceRows = [
     all,
     "accepted; frame path injects the turn, Codex queues it",
     ["recoverReservations → acceptedDelivery", "frame acceptUserTurn (`frameAccept`)"],
-    [
-      {
-        file: acceptTests,
-        title:
-          "a handled reservation recovers only an existing accept and checks native rows separately",
-      },
-      {
-        file: piTests,
-        title:
-          "recovers an acceptance committed with its answer lost after restart without delivering it twice",
-      },
-    ],
   ],
   [
     "reserved",
@@ -871,16 +531,6 @@ const sourceRows = [
     all,
     "written or answered",
     ["recoverReservations → confirmReceipt"],
-    [
-      {
-        file: acceptTests,
-        title: "a positive server receipt or stored reply prevents another native handoff",
-      },
-      {
-        file: acceptTests,
-        title: "settled server outcomes outrank receipt evidence even for legacy accepts",
-      },
-    ],
   ],
   [
     "reserved",
@@ -888,85 +538,15 @@ const sourceRows = [
     all,
     "refused; no accept; the frame is the card",
     ["isFinalUserTurnRefusal (both operations)"],
-    [
-      {
-        file: acceptTests,
-        title:
-          "Dispatch's word that another attempt of the message was accepted retires a reservation in both entry points, with no accept",
-      },
-      {
-        file: claudeRouterTests,
-        title:
-          "Dispatch's word that another attempt was accepted retires a died process's reservation, and its frame stays a card",
-      },
-    ],
   ],
-  [
-    "reserved",
-    "recover-final-refusal",
-    all,
-    "refused",
-    ['isFinalUserTurnRefusal(…, "recover")'],
-    [
-      {
-        file: acceptTests,
-        title:
-          "an ambiguous accept 404 stays recoverable until the recovery route proves the message missing",
-      },
-      {
-        file: acceptTests,
-        title:
-          "a confirmation refusal preserves its native reservation while a final recovery refusal retires only its own",
-      },
-    ],
-  ],
-  [
-    "reserved",
-    "recover-transient",
-    all,
-    "reserved",
-    ["recoverReservations warns and keeps"],
-    [
-      {
-        file: acceptTests,
-        title:
-          "an ambiguous accept 404 stays recoverable until the recovery route proves the message missing",
-      },
-      {
-        file: acceptTests,
-        title:
-          "configuration, persistence and handoff failures cannot masquerade as final recovery refusals",
-      },
-      {
-        file: piTests,
-        title:
-          "direct message acceptance and repeated recovery defer without a card, let a later Send arrive and recover once",
-      },
-    ],
-  ],
+  ["reserved", "recover-final-refusal", all, "refused", ['isFinalUserTurnRefusal(…, "recover")']],
+  ["reserved", "recover-transient", all, "reserved", ["recoverReservations warns and keeps"]],
   [
     "reserved",
     "process-death",
     all,
     "reserved, in the next process",
     ["persisted state; empty records at start"],
-    [
-      {
-        file: claudeRouterTests,
-        title:
-          "a Send whose accept never reached Dispatch before the process died still reaches the resumed session",
-      },
-      {
-        file: codexTests,
-        title:
-          "a Codex reservation whose accept never reached Dispatch is accepted and queued once, by recovery alone",
-      },
-      {
-        file: piTests,
-        title:
-          "is the user's turn once, through one accept, when a reservation from before its accept finds no acceptance after a restart",
-      },
-    ],
   ],
   [
     "reserved",
@@ -974,13 +554,6 @@ const sourceRows = [
     all,
     "at most one `/recover` before the unaccepted path settles, none after",
     ["recoverReservations", "unacceptedPathsTaken"],
-    [
-      {
-        file: acceptTests,
-        title:
-          "once its unaccepted path is settled, neither heartbeat passes nor a frame ask Dispatch to recover the attempt again",
-      },
-    ],
   ],
   [
     "accepted",
@@ -988,13 +561,6 @@ const sourceRows = [
     all,
     "`/recover` 200 → native evidence settles, else handoff (Codex) or nothing (native-only)",
     ["recoverReservations"],
-    [
-      {
-        file: acceptTests,
-        title:
-          "native-only recovery checks server outcomes but never hands an unwritten turn to the host",
-      },
-    ],
   ],
   [
     "accepted",
@@ -1002,13 +568,6 @@ const sourceRows = [
     all,
     "no `/recover`; native evidence → `/written` directly, retried on failure",
     ["recoverReservations (`unacceptedPathsTaken`)"],
-    [
-      {
-        file: acceptTests,
-        title:
-          "a settled unaccepted path still confirms its native write, retrying a failed confirmation with no recovery read",
-      },
-    ],
   ],
   [
     "accepted",
@@ -1016,46 +575,14 @@ const sourceRows = [
     all,
     "ordinary accept 200 (idempotent) → the turn; Codex does not queue it again",
     ["acceptUserTurn (`frameAccept`)"],
-    [
-      {
-        file: acceptTests,
-        title:
-          "once its unaccepted path is settled, neither heartbeat passes nor a frame ask Dispatch to recover the attempt again",
-      },
-      {
-        file: codexTests,
-        title:
-          "a Codex reservation whose accept never reached Dispatch is accepted and queued once, by recovery alone",
-      },
-    ],
   ],
-  [
-    "accepted",
-    "process-death",
-    all,
-    "reserved state on disk; next process `/recover` 200",
-    ["—"],
-    [
-      {
-        file: piTests,
-        title:
-          "recovers an acceptance committed with its answer lost after restart without delivering it twice",
-      },
-    ],
-  ],
+  ["accepted", "process-death", all, "reserved state on disk; next process `/recover` 200", ["—"]],
   [
     "written",
     "heartbeat",
     all,
     "confirmed reservations are not listed, so nothing",
     ["receiptAttempts"],
-    [
-      {
-        file: acceptTests,
-        title:
-          "a reservation is not a native write and only the host's positive receipt confirms it",
-      },
-    ],
   ],
   [
     "written",
@@ -1063,64 +590,16 @@ const sourceRows = [
     all,
     "written stays unconfirmed; next pass posts again",
     ["settleNativeWrite"],
-    [
-      {
-        file: acceptTests,
-        title:
-          "a confirmation refusal preserves its native reservation while a final recovery refusal retires only its own",
-      },
-      {
-        file: acceptTests,
-        title:
-          "a settled unaccepted path still confirms its native write, retrying a failed confirmation with no recovery read",
-      },
-    ],
   ],
-  [
-    "answered",
-    "redelivered-frame",
-    all,
-    "handoff only, no turn",
-    ["host prepare (`settled`)"],
-    [
-      {
-        file: acceptTests,
-        title: "a positive server receipt or stored reply prevents another native handoff",
-      },
-    ],
-  ],
+  ["answered", "redelivered-frame", all, "handoff only, no turn", ["host prepare (`settled`)"]],
   [
     "refused",
     "redelivered-frame",
     all,
     "the card (`handled`)",
     ["acceptUserTurn (`handled` refusal)"],
-    [
-      {
-        file: acceptTests,
-        title: "a final accept refusal drops only its reservation and a forged repeat stays a card",
-      },
-      {
-        file: claudeRouterTests,
-        title:
-          "Dispatch's word that another attempt was accepted retires a died process's reservation, and its frame stays a card",
-      },
-    ],
   ],
-  [
-    "refused",
-    "heartbeat",
-    all,
-    "nothing: the reservation is retired",
-    ["receiptAttempts"],
-    [
-      {
-        file: acceptTests,
-        title:
-          "a final refusal of that accept retires the reservation for good; any other failure leaves it to the next pass's recovery",
-      },
-    ],
-  ],
+  ["refused", "heartbeat", all, "nothing: the reservation is retired", ["receiptAttempts"]],
   [
     "accepted-queued-or-writing",
     "stop-withdraws",
@@ -1130,16 +609,6 @@ const sourceRows = [
       "packages/claude-envoy/src/envoy-channel-server.ts finish (`recordWithdrawal`)",
       "the bridge's withdrawal in prepare's plain handoff",
     ],
-    [
-      {
-        file: claudeRouterTests,
-        title: `a Send a Stop withdrew \${held} is recorded before its frame settles and is not written by a frame redelivered after a restart`,
-      },
-      {
-        file: claudeRouterTests,
-        title: `a Send a Stop withdrew is never written again by a recovery pass or a redelivered frame, before or after a restart, while Dispatch holds \${dispatchHolds}`,
-      },
-    ],
   ],
   [
     "claude-withdrawn-before-taken",
@@ -1147,12 +616,6 @@ const sourceRows = [
     claude,
     "nothing written: Dispatch's withdrawal or the withdrawal's refusal settles the reservation (`settled`); before Dispatch holds either, the native-only pass hands nothing over",
     ["recoverReservations", "settleReservation"],
-    [
-      {
-        file: claudeRouterTests,
-        title: `a Send a Stop withdrew is never written again by a recovery pass or a redelivered frame, before or after a restart, while Dispatch holds \${dispatchHolds}`,
-      },
-    ],
   ],
   [
     "withdrawn",
@@ -1162,16 +625,6 @@ const sourceRows = [
     [
       "packages/claude-envoy/src/user-turn-router.ts prepare (`state.withdrawal`, persisted in the turn file)",
     ],
-    [
-      {
-        file: claudeRouterTests,
-        title: `a Send a Stop withdrew is never written again by a recovery pass or a redelivered frame, before or after a restart, while Dispatch holds \${dispatchHolds}`,
-      },
-      {
-        file: claudeRouterTests,
-        title: `a Send a Stop withdrew \${held} is recorded before its frame settles and is not written by a frame redelivered after a restart`,
-      },
-    ],
   ],
   [
     "pi-queued",
@@ -1179,13 +632,6 @@ const sourceRows = [
     pi,
     "nothing handed: the Stop records the withdrawal (`withdrawHanded`), and the handoff reads it under the owner",
     ["Pi finishStopWithdrawal", "handDelivery"],
-    [
-      {
-        file: piTests,
-        title:
-          "a recovery answer Dispatch computed before a Stop withdrew the Send from Oh My Pi's queue hands Oh My Pi nothing again",
-      },
-    ],
   ],
   [
     "pi-queued",
@@ -1193,13 +639,6 @@ const sourceRows = [
     pi,
     "nothing handed again while Oh My Pi holds the first frame's turn",
     ["Pi handDelivery (`UnwrittenFrames.holdsTurn`)"],
-    [
-      {
-        file: piTests,
-        title:
-          "a second frame of a Send waiting in Oh My Pi's queue, with no Stop, hands Oh My Pi nothing again when its recovery answers the Send unwritten",
-      },
-    ],
   ],
   [
     "withdrawn-stop-answer-lost",
@@ -1209,16 +648,6 @@ const sourceRows = [
     [
       "finishWithdrawal (Claude Code keeps the saved Stop-answer window; Oh My Pi owes the error at restore)",
     ],
-    [
-      {
-        file: claudeRouterTests,
-        title: `a Send a Stop withdrew whose answer \${stopAnswer} gets \${dispatchHolds ? "no reply" : "the Stop's error reply once"} from \${after} after a restart, and is never written`,
-      },
-      {
-        file: piTests,
-        title: `a Send a Stop withdrew whose stopped answer \${stopAnswer} gets \${dispatchHolds ? "no reply" : "the Stop's error reply once"} from a frame and a heartbeat after a restart, and never reaches Oh My Pi`,
-      },
-    ],
   ],
   [
     "withdrawn-stop-answer-lost",
@@ -1226,16 +655,6 @@ const sourceRows = [
     ["claude", "pi"],
     "the Stop's error reply once",
     ["recoveryStep → finishWithdrawal"],
-    [
-      {
-        file: claudeRouterTests,
-        title: `a Send a Stop withdrew whose answer \${stopAnswer} gets \${dispatchHolds ? "no reply" : "the Stop's error reply once"} from \${after} after a restart, and is never written`,
-      },
-      {
-        file: piTests,
-        title: `a Send a Stop withdrew whose stopped answer \${stopAnswer} gets \${dispatchHolds ? "no reply" : "the Stop's error reply once"} from a frame and a heartbeat after a restart, and never reaches Oh My Pi`,
-      },
-    ],
   ],
   [
     "withdrawn-stop-answer-lost-live",
@@ -1243,18 +662,6 @@ const sourceRows = [
     ["claude", "pi"],
     "nothing before the window; the Stop's error reply once after it",
     ["stopAnswerOwed (`STOP_ANSWER_WINDOW_MS`)"],
-    [
-      {
-        file: claudeRouterTests,
-        title:
-          "a Send a Stop withdrew whose answer never reached Dispatch gets the Stop's error reply once from a recovery pass of the live process after the Stop's answer window, and none before it",
-      },
-      {
-        file: piTests,
-        title:
-          "a Send a Stop withdrew whose stopped answer never reached Dispatch gets the Stop's error reply once from a heartbeat of the live process after the Stop's answer window, and none before it",
-      },
-    ],
   ],
   [
     "withdrawn-stop-answer-recorded",
@@ -1262,16 +669,6 @@ const sourceRows = [
     ["claude", "pi"],
     "no reply, nothing written: the frame or pass, or Oh My Pi's startup recovery, asks /recover, whose answer shows the recorded withdrawal; the row keeps Not run",
     ["finishWithdrawal (Dispatch's answer settled or withdrawn)"],
-    [
-      {
-        file: claudeRouterTests,
-        title: `a Send a Stop withdrew whose answer \${stopAnswer} gets \${dispatchHolds ? "no reply" : "the Stop's error reply once"} from \${after} after a restart, and is never written`,
-      },
-      {
-        file: piTests,
-        title: `a Send a Stop withdrew whose stopped answer \${stopAnswer} gets \${dispatchHolds ? "no reply" : "the Stop's error reply once"} from a frame and a heartbeat after a restart, and never reaches Oh My Pi`,
-      },
-    ],
   ],
   [
     "withdrawn-before-accept",
@@ -1279,13 +676,6 @@ const sourceRows = [
     claude,
     "withdrawn: no accept, no card, no write",
     ["withdrawalCandidate", "frameAccept"],
-    [
-      {
-        file: claudeRouterTests,
-        title:
-          "a Send a Stop withdrew while its prepare waited behind an earlier Send's open accept settles as withdrawn after a restart, with no accept, no write and no card",
-      },
-    ],
   ],
   [
     "withdrawn-command",
@@ -1293,18 +683,6 @@ const sourceRows = [
     claude,
     "no `MOVED_COMMAND_REFUSAL`; the Stop's error reply once when the answer was lost, nothing when it was recorded",
     ["settleCommand", "finishWithdrawal"],
-    [
-      {
-        file: claudeRouterTests,
-        title:
-          "after a restart the recovery of command replies posts nothing for a command a Stop withdrew",
-      },
-      {
-        file: claudeRouterTests,
-        title:
-          "after a restart a command a Stop withdrew whose answer never reached Dispatch gets the Stop's error reply once and no command reply",
-      },
-    ],
   ],
   [
     "command-reply-in-flight",
@@ -1312,12 +690,6 @@ const sourceRows = [
     claude,
     "one reply",
     ["recoverCommandReplies", "settleReturnedCommand, each on the owner"],
-    [
-      {
-        file: claudeRouterTests,
-        title: `after a restart, a command is answered once where \${held}`,
-      },
-    ],
   ],
   [
     "frame-refusal-failed-command-started",
@@ -1325,12 +697,6 @@ const sourceRows = [
     codex,
     "the refusal once; no `/recover` for the attempt after it",
     ["Codex recovery handoff (`queueCommand` unless `answered`)"],
-    [
-      {
-        file: codexTests,
-        title: `a Codex / Send whose frame's refusal failed with \${failure} is refused once by the next recovery pass, and no later pass recovers it`,
-      },
-    ],
   ],
   [
     "pi-queued",
@@ -1338,13 +704,6 @@ const sourceRows = [
     pi,
     "the Send is left out of the Stop's answer and gets the Stop's error reply once; no frame hands it again, and the next flush writes the record",
     ["Pi finishStopWithdrawal (`withdrawHanded` → `HandedWithdrawal`, `answerWithdrawnSend`)"],
-    [
-      {
-        file: piTests,
-        title:
-          "a Stop that cannot record its withdrawal of a Send from Oh My Pi's queue leaves the Send out of its answer and answers it with its error reply once, and a recovery answer Dispatch computed before it hands Oh My Pi nothing again",
-      },
-    ],
   ],
   [
     "withdrawn-unaccepted-path-stop-answer-lost",
@@ -1352,13 +711,6 @@ const sourceRows = [
     pi,
     "that path's accept again, then the Stop's error reply once",
     ["recoveryStep (the unaccepted path, `stopAnswerOwed`)"],
-    [
-      {
-        file: piReceiptTests,
-        title:
-          "a flush answers once the owed withdrawal of an attempt whose unaccepted path this process took",
-      },
-    ],
   ],
   [
     "withdrawn-answer-finished",
@@ -1366,12 +718,6 @@ const sourceRows = [
     pi,
     "no `/recover` of the attempt",
     ["Pi NativeWriteReceipts.restore (`answered`)"],
-    [
-      {
-        file: piReceiptTests,
-        title: "a withdrawal a restart finished is asked of Dispatch by no later restart",
-      },
-    ],
   ],
   [
     "pi-written-saved",
@@ -1379,12 +725,6 @@ const sourceRows = [
     pi,
     "no second handoff, whether the write receipt is posting or confirmed",
     ["handDelivery → savedSendOutcome under the attempt owner"],
-    [
-      {
-        file: piTests,
-        title: `a second frame of a Send Oh My Pi wrote while the frame's recovery was open, with no Stop, hands Oh My Pi nothing again when its recovery answers the Send unwritten and the write receipt after recovery is \${receipt === "confirmed" ? "confirmed" : "still on its way"}`,
-      },
-    ],
   ],
   [
     "claude-prompt-written",
@@ -1392,12 +732,6 @@ const sourceRows = [
     claude,
     "no second mod delivery",
     ["inject.begin → savedSendOutcome"],
-    [
-      {
-        file: claudeRouterTests,
-        title: `a second frame of a Send the mod took as a prompt hands the mod nothing again when its recovery answers the Send unwritten \${writtenFirst ? "after Claude Code wrote the prompt" : "while Claude Code has not yet written the prompt"}`,
-      },
-    ],
   ],
   [
     "claude-prompt-unwritten",
@@ -1405,12 +739,6 @@ const sourceRows = [
     claude,
     "the awaited prompt remains the only handoff",
     ["inject.begin", "exact-attempt AwaitedRow.key"],
-    [
-      {
-        file: claudeRouterTests,
-        title: `a second frame of a Send the mod took as a prompt hands the mod nothing again when its recovery answers the Send unwritten \${writtenFirst ? "after Claude Code wrote the prompt" : "while Claude Code has not yet written the prompt"}`,
-      },
-    ],
   ],
   [
     "codex-admission-wait",
@@ -1418,13 +746,6 @@ const sourceRows = [
     codex,
     "no second queue and no refusal of the written Send",
     ["Codex handoff", "saved-outcome read after unavailable"],
-    [
-      {
-        file: codexTests,
-        title:
-          "a redelivered Codex frame whose handoff waits for the admission check while the Send's native write is recorded and confirmed queues nothing again",
-      },
-    ],
   ],
   [
     "reserved-withdrawn-stop-answer-lost",
@@ -1432,16 +753,6 @@ const sourceRows = [
     ["claude", "pi"],
     "session-idempotent accept, one Stop error reply, no native turn or card. The later old accept leaves the reply final.",
     ["recoverAttempt → finishWithdrawal"],
-    [
-      {
-        file: claudeRouterTests,
-        title: `a Send a Stop withdrew while its accept was open, whose answer never reached Dispatch, gets \${dispatchWill === "accepts" ? "the Stop's error reply once" : "no reply"} from \${after} after a restart when Dispatch finds no acceptance of it and \${dispatchWill === "accepts" ? "the dead process's accept commits after the recovery" : "refuses it for good"}`,
-      },
-      {
-        file: piTests,
-        title: `a Send a Stop withdrew whose stopped answer never reached Dispatch gets \${dispatchWill === "accepts" ? "the Stop's error reply once" : "no reply"} from \${after} after a restart when Dispatch finds no acceptance of it and \${dispatchWill === "accepts" ? "the dead process's accept commits after the recovery" : "refuses it for good"}, and never reaches Oh My Pi`,
-      },
-    ],
   ],
   [
     "reserved-withdrawn-stop-answer-lost",
@@ -1449,16 +760,6 @@ const sourceRows = [
     ["claude", "pi"],
     "no reply, native turn or card",
     ["recoverAttempt", "final refusal"],
-    [
-      {
-        file: claudeRouterTests,
-        title: `a Send a Stop withdrew while its accept was open, whose answer never reached Dispatch, gets \${dispatchWill === "accepts" ? "the Stop's error reply once" : "no reply"} from \${after} after a restart when Dispatch finds no acceptance of it and \${dispatchWill === "accepts" ? "the dead process's accept commits after the recovery" : "refuses it for good"}`,
-      },
-      {
-        file: piTests,
-        title: `a Send a Stop withdrew whose stopped answer never reached Dispatch gets \${dispatchWill === "accepts" ? "the Stop's error reply once" : "no reply"} from \${after} after a restart when Dispatch finds no acceptance of it and \${dispatchWill === "accepts" ? "the dead process's accept commits after the recovery" : "refuses it for good"}, and never reaches Oh My Pi`,
-      },
-    ],
   ],
   [
     "pi-withdrawn-record-and-error-failed",
@@ -1466,13 +767,6 @@ const sourceRows = [
     pi,
     "persist the withdrawal and store one Stop error reply, with no later duplicate",
     ["withdrawHanded", "StopAnswerDue", "recoverWithdrawal"],
-    [
-      {
-        file: piTests,
-        title:
-          "a Stop whose record of its withdrawal of a Send from Oh My Pi's queue and whose error reply both fail posts that error reply once from a later heartbeat of the live process while the disk %s",
-      },
-    ],
   ],
   [
     "restored-withdrawal-due",
@@ -1480,13 +774,6 @@ const sourceRows = [
     claude,
     "in a session that keeps records, keep the withdrawal as it was, its reason and its due state, while its save goes again until it lands",
     ["Claude recordTurnState withdraw, stopRecordsSave"],
-    [
-      {
-        file: claudeStateTests,
-        title:
-          "a withdrawal read back from the file and made again with a save that fails is still owed its answer at once, also once the save lands",
-      },
-    ],
   ],
   [
     "startup-not-restored",
@@ -1494,13 +781,6 @@ const sourceRows = [
     ["claude", "codex"],
     "restore the router first, so a Send cannot enter the card path without acceptance",
     ["runEnvoyChannelServer: restoreTurns before restoreDelivery"],
-    [
-      {
-        file: codexTests,
-        title:
-          "the Codex server's lost-accept deferral keeps native identity and recovers without a second Send",
-      },
-    ],
   ],
   [
     "pi-written-pictures",
@@ -1508,12 +788,6 @@ const sourceRows = [
     pi,
     "settle before the picture load, so no picture is read again",
     ["handDelivery: owner read of savedSendOutcome before withDeliveredPictures"],
-    [
-      {
-        file: piTests,
-        title: `a second frame of a Send Oh My Pi wrote while the frame's recovery was open, with no Stop, hands Oh My Pi nothing again when its recovery answers the Send unwritten and the write receipt after recovery is \${receipt === "confirmed" ? "confirmed" : "still on its way"}`,
-      },
-    ],
   ],
   [
     "bridge-inbox-rejected",
@@ -1524,17 +798,6 @@ const sourceRows = [
       "inject inbox branch: forgetRow on rejection",
       "inject inbox branch: InboxLegacyConflictError → UserTurnState.legacyConflict",
     ],
-    [
-      {
-        file: claudeRouterTests,
-        title:
-          "in a Legion pane a Send the inbox rejected is handed to the inbox again by a redelivered frame of its attempt",
-      },
-      {
-        file: claudeInboxTests,
-        title: `a guarded bridge's \${code} answer rejects with its code, apart from a refusal`,
-      },
-    ],
   ],
   [
     "pi-withdrawn-record-failed-error-posted",
@@ -1542,13 +805,6 @@ const sourceRows = [
     pi,
     "record the withdrawal answered, with no `/recover` call",
     ["answerWithdrawnSend → withdrawalAnswered"],
-    [
-      {
-        file: piTests,
-        title:
-          "a Stop whose record of its withdrawal of a Send from Oh My Pi's queue fails but whose error reply posts asks Dispatch nothing more of the attempt once the disk takes the record again",
-      },
-    ],
   ],
   [
     "pi-withdrawn-record-and-error-write-failed",
@@ -1556,13 +812,6 @@ const sourceRows = [
     pi,
     "recover the owed withdrawal and store one Stop error reply, with no later duplicate",
     ["NativeWriteReceipts.send → recoverWithdrawal, despite a warned persist failure"],
-    [
-      {
-        file: piTests,
-        title:
-          "a Stop whose record of its withdrawal of a Send from Oh My Pi's queue and whose error reply both fail posts that error reply once from a later heartbeat of the live process while the disk %s",
-      },
-    ],
   ],
   [
     "claude-held-or-confirmed",
@@ -1570,12 +819,6 @@ const sourceRows = [
     claude,
     "settle before the picture read, with no second native handoff",
     ["inject: early owner read → settleSaved"],
-    [
-      {
-        file: claudeRouterTests,
-        title: `a second frame whose stale answer meets a Send the session \${saved === "held" ? "holds unwritten" : "wrote and Dispatch confirmed"} settles with no picture read`,
-      },
-    ],
   ],
   [
     "accept-waiting-message-lock",
@@ -1583,12 +826,6 @@ const sourceRows = [
     all,
     "409 `ACCEPT_STALE`, no stored acceptance and no accepted event",
     ["acceptFresh uses the post-lock statement's timestamp"],
-    [
-      {
-        file: acceptGoTests,
-        title: "TestAcceptThatWaitedForTheMessageLockPastTheMinuteIsRefusedAsStale",
-      },
-    ],
   ],
   [
     "pi-command-reply-pending-known",
@@ -1596,12 +833,6 @@ const sourceRows = [
     pi,
     "posts that body and outcome once, without rerunning the input",
     ["savedCommandOutcome", "recoverInterruptedCommands", "answerCommand"],
-    [
-      {
-        file: piTests,
-        title: `recovers the actual slash \${name} and its outcome after its reply post fails without rerunning the input`,
-      },
-    ],
   ],
   [
     "pi-command-reply-pending-unknown",
@@ -1609,12 +840,6 @@ const sourceRows = [
     pi,
     "posts the body without inventing an outcome",
     ["the same paths and optional receipt field"],
-    [
-      {
-        file: piTests,
-        title: "recovers the body of an earlier build's failed slash reply, with no outcome",
-      },
-    ],
   ],
   [
     "codex-frame-refusal-not-posted",
@@ -1622,12 +847,6 @@ const sourceRows = [
     codex,
     "posts `refused` with the accepting session, once",
     ["recover", "options.reply", "postDispatchReply"],
-    [
-      {
-        file: codexTests,
-        title: `a Codex / Send whose frame's refusal failed with \${failure} is refused once by the next recovery pass, and no later pass recovers it`,
-      },
-    ],
   ],
   [
     "codex-command-queued-at-death",
@@ -1635,16 +854,6 @@ const sourceRows = [
     codex,
     "posts the fixed refusal with `command_outcome: refused` and never executes the command",
     ["recoverCommandReplies", "commandRecoveryAnswer"],
-    [
-      {
-        file: codexTests,
-        title: `a Codex / Send whose command was \${status} when its process died is refused once after the restart, as every Codex refusal is`,
-      },
-      {
-        file: channelTests,
-        title: `a \${host} restart settles a \${savedStatus} slash command without running or showing it`,
-      },
-    ],
   ],
   [
     "codex-command-started-at-death",
@@ -1652,19 +861,13 @@ const sourceRows = [
     codex,
     "posts the fixed refusal with `command_outcome: refused` and never executes the command again",
     ["the same paths"],
-    [
-      {
-        file: codexTests,
-        title: `a Codex / Send whose command was \${status} when its process died is refused once after the restart, as every Codex refusal is`,
-      },
-    ],
   ],
 ] as const satisfies readonly SourceRow[];
 
 const occurrences = new Map<string, number>();
 /** The eighty source rows, with suffixes only for repeated state/event pairs. */
 export const SOURCE_ATTEMPT_CELLS: readonly AttemptCell[] = sourceRows.map(
-  ([state, event, hosts, outcome, codePaths, tests]) => {
+  ([state, event, hosts, outcome, codePaths]) => {
     const pair = `${state}/${event}`;
     const occurrence = (occurrences.get(pair) ?? 0) + 1;
     occurrences.set(pair, occurrence);
@@ -1675,7 +878,6 @@ export const SOURCE_ATTEMPT_CELLS: readonly AttemptCell[] = sourceRows.map(
       hosts,
       outcome,
       codePaths,
-      tests,
     };
   }
 );
@@ -4225,7 +3427,6 @@ export const ORDER_ATTEMPT_CELLS: readonly AttemptCell[] = Object.entries(modelS
         hosts: orderCellHosts[cell] ?? (stopOrCommand ? (["claude", "pi"] as const) : all),
         outcome: orderCellOutcomes[cell] ?? effects[event],
         codePaths: [],
-        tests: [],
       };
     })
 );
@@ -4243,21 +3444,6 @@ export const RECOVERY_ATTEMPT_CELLS = [
     outcome:
       "A recovered Codex slash Send is refused with command_outcome: refused, whether a frame or a recovery pass refuses it.",
     codePaths: ["recoverCommandReplies", "commandRecoveryAnswer"],
-    tests: [
-      {
-        file: codexTests,
-        title:
-          "a Codex / Send a recovery pass recovers while its frame's accept is open is refused once",
-      },
-      {
-        file: codexTests,
-        title: `a Codex / Send whose frame's refusal failed with \${failure} is refused once by the next recovery pass, and no later pass recovers it`,
-      },
-      {
-        file: codexTests,
-        title: `a Codex / Send whose command was \${status} when its process died is refused once after the restart, as every Codex refusal is`,
-      },
-    ],
   },
   {
     key: "withdrawn-command/recovery/pi",
@@ -4267,17 +3453,6 @@ export const RECOVERY_ATTEMPT_CELLS = [
     outcome:
       "Command recovery respects a saved withdrawal: no command reply or execution; keep the recorded Stop answer or post its error if lost.",
     codePaths: ["recoverInterruptedCommands", "recoverWithdrawal"],
-    tests: [
-      {
-        file: piTests,
-        title: `a restored withdrawn command leaves its Stop answer to withdrawal recovery through \${route}`,
-      },
-      {
-        file: piTests,
-        title:
-          "a slash input a Stop withdrew while the host prepared it gets no recovered command reply",
-      },
-    ],
   },
   {
     key: "restored-unwritten-no-live-hold/stop",
@@ -4287,39 +3462,6 @@ export const RECOVERY_ATTEMPT_CELLS = [
     outcome:
       "A Stop withdraws a restored Send with no saved write, durable command start or result, or live host hold; its answer names the Send and Dispatch records Not run.",
     codePaths: [],
-    tests: [
-      {
-        file: claudeOrderTests,
-        title: `a Stop before any restarted frame withdraws the restored Send (\${variant.kind}/\${variant.mode})`,
-      },
-      {
-        file: piOrderTests,
-        title: `\${kind}: a Stop before any restarted frame withdraws the restored reservation`,
-      },
-      {
-        file: piOrderTests,
-        title: "a Stop before any restarted frame withdraws an accepted plain Send",
-      },
-      {
-        file: piTests,
-        title: "a restored unwritten Send is withdrawn while its recovery answer is held",
-      },
-      {
-        file: piReceiptTests,
-        title:
-          "a restored Send never written stays a Stop candidate, and the scan reads no row older than its first handled record",
-      },
-      {
-        file: claudeAttemptRowTests,
-        title:
-          "two histories that leave one turn file are told apart by the row the bridge wrote: Z/1's own Send row counts Z/1 written, and the retry card's row does not, so a Stop withdraws Z/1",
-      },
-      {
-        file: orderTests,
-        title:
-          "Stop before a host effect stays schedulable, including before the restored process's first pass",
-      },
-    ],
   },
   {
     key: "restored-written-unsaved/stop",
@@ -4339,62 +3481,6 @@ export const RECOVERY_ATTEMPT_CELLS = [
       "NativeWriteReceipts.restore",
       "writtenUserTurnAttempts",
     ],
-    tests: [
-      {
-        file: orderTests,
-        title:
-          "a write whose save the process's death interrupts counts as written after the restart: the Stop names it not, and recovery confirms it",
-      },
-      {
-        file: claudeOrderTests,
-        title:
-          "a bridge write whose save death interrupts is restored before a Stop and confirmed by recovery",
-      },
-      {
-        file: claudeRestoreTests,
-        title: `restore reads native rows before routing and fails closed only for candidates (\${mode})`,
-      },
-      {
-        file: claudeRestoreTests,
-        title:
-          "a restored Send of a file with no records whose own row the bridge writes after the restore's cannot-tell reply gets one written receipt and one take, and nothing is handed over again",
-      },
-      {
-        file: claudeStateTests,
-        title:
-          "a live user row under a restored reservation's own row id counts it written at once, and leaves a withdrawal alone",
-      },
-      {
-        file: claudeAttemptRowTests,
-        title:
-          "two histories that leave one turn file are told apart by the row the bridge wrote: Z/1's own Send row counts Z/1 written, and the retry card's row does not, so a Stop withdraws Z/1",
-      },
-      {
-        file: claudeAttemptRowTests,
-        title:
-          "a redelivered frame of the refused Send is handed to the bridge under its own attempt's id, which the retry card's row does not answer as taken",
-      },
-      {
-        file: claudeInboxTests,
-        title:
-          "on a guarded bridge a native Send and a card of its own attempt carry one UUID despite different envelope ids and text, another attempt's card carries its own, and each names its message's tag",
-      },
-      {
-        file: claudeInboxTests,
-        title:
-          "a guarded line's row id is its message's tag with the low 31 bits XORed with the attempt, for attempts 1 to 2,147,483,647, and no other attempt is written",
-      },
-      {
-        file: piOrderTests,
-        title:
-          "a tagged write whose save death interrupts is restored before a Stop and confirmed at startup",
-      },
-      {
-        file: piReceiptTests,
-        title:
-          "a restored Send whose tagged row stands before a compaction is no Stop candidate and is confirmed only through recovery",
-      },
-    ],
   },
   {
     key: "claude-write-unknown/stop",
@@ -4412,37 +3498,6 @@ export const RECOVERY_ATTEMPT_CELLS = [
       "inject inbox branch: InboxLegacyConflictError → UserTurnState.legacyConflict",
       "createInboxNotifier (`InboxRows`)",
     ],
-    tests: [
-      {
-        file: claudeAttemptRowTests,
-        title:
-          "on a guarded bridge a Send behind an earlier release's queued line of its message is held back unwritten: it counts no write even where the thread holds that one attempt, no Stop withdraws it, recovery answers it with an error, and the message is written once",
-      },
-      {
-        file: claudeAttemptRowTests,
-        title:
-          "a superseded answer to a Send's line holds the Send unknown on a bridge without the guard too: no write, no second handoff, and recovery's error reply",
-      },
-      {
-        file: claudeStateTests,
-        title:
-          "a row under a message's tag alone counts no restored attempt written and leaves each unknown until Dispatch's thread or its own row settles it",
-      },
-      {
-        file: claudeStateTests,
-        title:
-          "a guarded bridge's hold leaves an attempt unknown that no thread settles until a row of its message's tag appears, and a taken answer under the tag is message-scoped evidence",
-      },
-      {
-        file: claudeInboxTests,
-        title:
-          "a line carries its attempt's own row id beside its message's tag only where the guard variable names this inbox, and the message's tag alone otherwise",
-      },
-      {
-        file: claudeInboxTests,
-        title: `a guarded bridge's \${code} answer rejects with its code, apart from a refusal`,
-      },
-    ],
   },
   {
     key: "claude-write-unknown/recovery",
@@ -4455,18 +3510,6 @@ export const RECOVERY_ATTEMPT_CELLS = [
       "recover → recoverUnknownWrites → recoverReservations (`writeUnknown` attempts only)",
       "answerUnknownWrite → postHeld (`NATIVE_WRITE_UNKNOWN_REPLY`)",
       "message_delivery.go answerMessageDelivery (a later body reply clears the error and reads sent)",
-    ],
-    tests: [
-      {
-        file: claudeAttemptRowTests,
-        title:
-          "on a guarded bridge a Send behind an earlier release's queued line of its message is held back unwritten: it counts no write even where the thread holds that one attempt, no Stop withdraws it, recovery answers it with an error, and the message is written once",
-      },
-      {
-        file: claudeAttemptRowTests,
-        title:
-          "a superseded answer to a Send's line holds the Send unknown on a bridge without the guard too: no write, no second handoff, and recovery's error reply",
-      },
     ],
   },
   {
@@ -4481,23 +3524,6 @@ export const RECOVERY_ATTEMPT_CELLS = [
       "inject → messageTagWrite (a bridge that takes receipts and names lines by the message's tag: `ReceiptTurnState.legacyAnswer`) → threadProves → acceptThreadProof → write",
       "UserTurnState.legacyConflict (no write proof)",
     ],
-    tests: [
-      {
-        file: claudeAttemptRowTests,
-        title:
-          "on a guarded bridge a Send behind an earlier release's queued line of its message is held back unwritten: it counts no write even where the thread holds that one attempt, no Stop withdraws it, recovery answers it with an error, and the message is written once",
-      },
-      {
-        file: claudeStateTests,
-        title:
-          "a row under a message's tag alone counts no restored attempt written and leaves each unknown until Dispatch's thread or its own row settles it",
-      },
-      {
-        file: claudeStateTests,
-        title:
-          "a guarded bridge's hold leaves an attempt unknown that no thread settles until a row of its message's tag appears, and a taken answer under the tag is message-scoped evidence",
-      },
-    ],
   },
   {
     key: "accepted-queued-or-writing/write/claude-pane-row",
@@ -4511,18 +3537,6 @@ export const RECOVERY_ATTEMPT_CELLS = [
       "inject → expectRow (`inboxLineRows`)",
       "UserTurnState.messageOf",
     ],
-    tests: [
-      {
-        file: claudeAttemptRowTests,
-        title:
-          "a pending guarded Send ignores another attempt's same-text native row until its own row arrives",
-      },
-      {
-        file: claudeAttemptRowTests,
-        title:
-          "a pending guarded Send ignores another message's same-text row, which the live view shows as that message's, until its own row arrives",
-      },
-    ],
   },
   {
     key: "codex-held-unwritten/admission-unavailable-recovery",
@@ -4532,12 +3546,6 @@ export const RECOVERY_ATTEMPT_CELLS = [
     outcome:
       "The saved Codex host hold wins over later admission unavailability: no refusal or second queue, and the eventual native write is confirmed.",
     codePaths: ["codex-user-turns.ts handoff"],
-    tests: [
-      {
-        file: codexTests,
-        title: `\${path} neither refuses nor queues again a Send Codex holds while its hook is unavailable, and its write receipt is posted once`,
-      },
-    ],
   },
   {
     key: "codex-held-unwritten/admission-unavailable-frame",
@@ -4547,12 +3555,6 @@ export const RECOVERY_ATTEMPT_CELLS = [
     outcome:
       "The second frame preserves Codex's saved unwritten hold despite unavailable admission: no refusal or second queue, and the native write is eventually confirmed.",
     codePaths: ["codex-user-turns.ts prepare"],
-    tests: [
-      {
-        file: codexTests,
-        title: `\${path} neither refuses nor queues again a Send Codex holds while its hook is unavailable, and its write receipt is posted once`,
-      },
-    ],
   },
   {
     key: "codex-held-unwritten/heartbeat",
@@ -4566,27 +3568,6 @@ export const RECOVERY_ATTEMPT_CELLS = [
       "codex-user-turns.ts recover",
       "codex-user-turns.ts handoff (`confirmWrite`)",
     ],
-    tests: [
-      {
-        file: codexOrderTests,
-        title:
-          "a heartbeat after a restarted process's pass queued the Send and its redelivered frame recovered it asks Dispatch nothing before the native row, which posts the one write receipt",
-      },
-      {
-        file: codexTests,
-        title:
-          "a heartbeat asks Dispatch nothing of a Send this Codex server queued until Codex writes it, and recovers it once when the write's receipt fails",
-      },
-      {
-        file: codexTests,
-        title:
-          "a heartbeat while a Codex Send's native row is being saved waits behind its write receipt and asks Dispatch nothing",
-      },
-      {
-        file: codexTests,
-        title: `\${path} neither refuses nor queues again a Send Codex holds while its hook is unavailable, and its write receipt is posted once`,
-      },
-    ],
   },
   {
     key: "handled-live-written-or-withdrawn/malformed-frame",
@@ -4596,16 +3577,6 @@ export const RECOVERY_ATTEMPT_CELLS = [
     outcome:
       "A malformed frame naming an already-handled attempt does not replace its saved hold, native write or withdrawal with a malformed-input failure.",
     codePaths: ["envoy-channel-server.ts rejectedDelivery", "extensions/envoy.ts rejectedDelivery"],
-    tests: [
-      {
-        file: claudeRouterTests,
-        title: `a malformed frame reads \${evidence} evidence under the attempt owner before refusing`,
-      },
-      {
-        file: piTests,
-        title: `a malformed Pi frame reads \${evidence} evidence under the attempt owner before refusing`,
-      },
-    ],
   },
   {
     key: "reserved-marker-pruned/queue-bound",
@@ -4615,12 +3586,6 @@ export const RECOVERY_ATTEMPT_CELLS = [
     outcome:
       "The queue bound preserves the reservation's saved native, confirmed or held outcome even when its bounded handled marker was pruned.",
     codePaths: ["envoy-channel-server.ts refuseFull"],
-    tests: [
-      {
-        file: claudeRouterTests,
-        title: "queue-full admission recovers a saved write whose handled marker was pruned",
-      },
-    ],
   },
   {
     key: "accept-open/queue-bound",
@@ -4630,13 +3595,6 @@ export const RECOVERY_ATTEMPT_CELLS = [
     outcome:
       "A queue-bound refusal takes the attempt owner and re-reads saved outcomes; it cannot race the first accept outside that owner.",
     codePaths: ["envoy-channel-server.ts refuseFull"],
-    tests: [
-      {
-        file: claudeRouterTests,
-        title:
-          "queue-full admission waits for the owner and reads the reservation an earlier action leaves",
-      },
-    ],
   },
   {
     key: "pi-restored-withdrawal-pending-command/recovery",
@@ -4646,17 +3604,6 @@ export const RECOVERY_ATTEMPT_CELLS = [
     outcome:
       "The restored native withdrawal wins over the unfinished pending command: withdrawal recovery posts the Stop error when owed, never a moved-command reply or execution.",
     codePaths: ["recoverInterruptedCommands", "handDelivery", "recoverWithdrawal"],
-    tests: [
-      {
-        file: piTests,
-        title: `a restored withdrawn command leaves its Stop answer to withdrawal recovery through \${route}`,
-      },
-      {
-        file: piTests,
-        title:
-          "a restored pending shell command whose Send a saved Stop withdrawal names runs nothing when its launch waits behind that withdrawal's recovery",
-      },
-    ],
   },
   {
     key: "pi-restored-withdrawal-spent-command/recovery",
@@ -4666,12 +3613,6 @@ export const RECOVERY_ATTEMPT_CELLS = [
     outcome:
       "The restored native withdrawal wins over the unfinished spent command: withdrawal recovery posts the Stop error when owed, never an unknown-result command reply or execution.",
     codePaths: ["recoverInterruptedCommands", "handDelivery", "recoverWithdrawal"],
-    tests: [
-      {
-        file: piTests,
-        title: `a restored withdrawn command leaves its Stop answer to withdrawal recovery through \${route}`,
-      },
-    ],
   },
   {
     key: "command-result-stored/stop-answer",
@@ -4681,21 +3622,6 @@ export const RECOVERY_ATTEMPT_CELLS = [
     outcome:
       "A started or result-bearing command is not an unstarted Send: the host omits it from withdrawn Send IDs, and Dispatch skips an attempt with a stored reply or command_outcome, preserving its reply and ran outcome.",
     codePaths: ["recordWithdrawals"],
-    tests: [
-      {
-        file: stopOrderGoTests,
-        title: "TestAStopAfterTheSessionsReplyLeavesTheReplyAndWithdrawsNothing",
-      },
-      {
-        file: piTests,
-        title: `Stop interrupts a command's queued prompt without withdrawing its \${posting} result`,
-      },
-      {
-        file: orderTests,
-        title:
-          "queued, started and completed commands recover differently, and a started command is not an unstarted Stop candidate",
-      },
-    ],
   },
   {
     key: "withdrawn-command-result-pending/reply",
@@ -4705,9 +3631,6 @@ export const RECOVERY_ATTEMPT_CELLS = [
     outcome:
       "A recorded withdrawal is first: a later body reply or command_outcome stores nothing, so the withdrawal remains Not run with no later reply or outcome.",
     codePaths: ["answerMessageDelivery"],
-    tests: [
-      { file: stopOrderGoTests, title: "TestAReplyAfterAStopWithdrewTheAttemptStoresNothing" },
-    ],
   },
 ] as const satisfies readonly AttemptCell[];
 export const ATTEMPT_CELLS: readonly AttemptCell[] = [
