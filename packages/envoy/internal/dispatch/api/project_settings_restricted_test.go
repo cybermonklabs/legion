@@ -154,6 +154,18 @@ func TestARestrictedMemberChangesNoProjectSetting(t *testing.T) {
 			}
 		})
 	}
+	t.Run("settings refusal precedes the history query", func(t *testing.T) {
+		path := "/api/v1/projects/" + scopeProject + "/gated-steps?as_of=2026-01-01T00:00:00Z"
+		body := map[string]any{"steps": []string{"criteria"}}
+		token := mint(t, accessRestricted, scopeProject, model.ScopePerson)
+		before := projectSettingsSnapshot(t, f, scopeProject)
+		wantAccess(t, "owner control", f.send(t, put, path, body, accessOwner), http.StatusBadRequest, apicode.AsOfNotServed)
+		wantAccess(t, "limited sign-in", f.send(t, put, path, body, accessRestricted), http.StatusForbidden, apicode.RestrictedMember)
+		wantAccess(t, "limited token", agentRequest(t, f.handler, put, path, body, token), http.StatusForbidden, apicode.RestrictedMember)
+		if after := projectSettingsSnapshot(t, f, scopeProject); after != before {
+			t.Error("a request with as_of changed the project")
+		}
+	})
 }
 
 func projectSettingsSnapshot(t *testing.T, f accessFixture, project string) string {

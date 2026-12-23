@@ -255,8 +255,9 @@ An ask waits on its explicitly named recipient, if it has one. Otherwise it wait
 assignee, or on the project's default assignee while nobody holds the issue. Every project names a
 default, so every ask reaches somebody.
 Change the issue's assignee from its header. A full member can pick **Unassigned** or someone
-who has signed in. A limited member can assign themselves, the project owner, or someone who
-has written or acted in that project. An invitation alone does not make someone assignable.
+who has signed in. For a limited member, the API accepts themselves, the project owner, or
+someone who has written or acted in that project. The web picker does not list people for
+limited members. An invitation alone does not make someone assignable.
 An issue created without an assignee takes the person its token acts for, else its
 parent's assignee in the same project, else its project's default. An API create with
 `unassigned: true` leaves the issue unassigned. A person moves a project's default in

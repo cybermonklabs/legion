@@ -1652,9 +1652,6 @@ func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
 		// told to continue is handled as it is for every other early answer.
 		handler = s.gateRouteScopes(route.OAuthScopes, handler)
 	}
-	if route.Sight == sightProjectSettings {
-		handler = s.holdOpenViewer("limited members cannot change project settings", handler)
-	}
 	// Outside the scope gate and every layer inside it, so a request that sends as_of to a row
 	// that holds no history, or an as_of the row cannot read, is refused before anything the row
 	// does: before the row's own scopes, an id prefix's lookup, the stored-text check, the
@@ -1662,6 +1659,10 @@ func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
 	// no key. It is inside the limited-token gate, which resolves the caller first, so the cut a
 	// read-only token carries is known before as_of is read (asOfGate).
 	handler = s.asOfGate(route, handler)
+	// A limited member cannot use any query, scope or target check of a settings write.
+	if route.Sight == sightProjectSettings {
+		handler = s.holdOpenViewer("limited members cannot change project settings", handler)
+	}
 	// Outside the scope gate and every layer inside it, so that, on routes without
 	// CallerIntrospection, a read-only token on a row outside the read class, or one that carries
 	// a cut on a read of kind asOfNoHistory, a results token on a row the results list does not
