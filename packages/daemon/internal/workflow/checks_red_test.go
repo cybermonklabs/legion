@@ -39,8 +39,7 @@ func TestASettlementMovesNothingAndTellsTheThreeRoles(t *testing.T) {
 	for _, tc := range []struct {
 		from   phase.Phase
 		status string
-		// roles are the roles told, in the order tellChecks addresses them.
-		roles []claim.Role
+		roles  []claim.Role
 	}{
 		{phase.Admitted, "in_progress", []claim.Role{claim.RoleArchitect, claim.RoleImplementer}},
 		{phase.Implementing, "in_progress", []claim.Role{claim.RoleArchitect, claim.RoleImplementer}},
@@ -113,7 +112,6 @@ func TestTheCIMessageListsEachChecksAppAndFailedRun(t *testing.T) {
 			t.Fatalf("the message to %s lists %+v, %d left out; want %+v", message.Role, checks, left, want)
 		}
 	}
-	// The same runs settled again, an App aside, change no word: nobody is told again.
 	runs[2].AppID = 15368
 	applyRefusingNothing(t, pool, engine, settledRunsAt("head", 2, runs, "unit"))
 	if again := roleMessagesOf(t, pool, "LEGION-208"); len(again) != len(messages) {
@@ -224,8 +222,7 @@ func TestASettlementThatSaysNothingNewTellsNobodyAgain(t *testing.T) {
 	engine := mergingEngine()
 	messages := []record.RoleMessage{}
 	for i, step := range []struct {
-		fact intake.Fact
-		// settled is the line the roles are told, "" when the settlement says nothing new.
+		fact    intake.Fact
 		settled string
 	}{
 		{settledAt("head", 1, "unit"), "CI settled at head: \"build\" succeeded, \"unit\" failed"},
@@ -278,8 +275,6 @@ func TestARedeliveredSettlementWhoseCheckNameHoldsNULAddsNoStepToTheHeadRun(t *t
 		return pr.Run.Steps
 	}
 
-	// The head arrives before the push that moved it, which opens a head run the settlement is a
-	// step of.
 	for i, fact := range []intake.Fact{namedSync("head-c", "head-d", dev, lateApplied.Add(time.Minute)), settlement} {
 		if result, err := intake.ApplyFact(context.Background(), testpg.ForProject(facts), "github", "delivery-"+strconv.Itoa(i), fact, engine, admissionStub{}); err != nil || result.Refusal != nil {
 			t.Fatalf("apply %T = %+v, %v; want it applied", fact, result.Refusal, err)
@@ -380,8 +375,6 @@ func TestAPushThatCompletesItsMoveMovesNothingAndTellsNobody(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name string
-		// head is the pull request's recorded head before the fact, and fact the one that
-		// completes the move.
 		head string
 		fact intake.Fact
 	}{
@@ -524,8 +517,6 @@ func TestNoMergeabilityReadMovesTheIssue(t *testing.T) {
 			read := conflictingRead(&record.BaseRules{Required: []string{"ci"}})
 			read.Mergeable, read.MergeState = tc.mergeable, tc.mergeState
 			if tc.mergeable != record.MergeabilityConflicting {
-				// A read carries the base's rules only when it finds the head conflicting
-				// (intake.PullRequestMergeability.Rules).
 				read.Rules = nil
 			}
 			applyRefusingNothing(t, pool, readsAfter(0), read)
@@ -562,53 +553,30 @@ func TestEveryConflictingReadDecidesAndTheAskItselfStopsTheRepeat(t *testing.T) 
 	askedOnce(t, pool, phase.Merging, "retro", record.ConflictMergeNext, "")
 }
 
-// settledAt is a CI settlement of head reporting the two check runs build and unit, generation
-// numbering it and its fence, with the checks named failing.
 func settledAt(head string, generation int64, failing ...string) intake.Fact {
 	return settledRunsAt(head, generation, []record.AttemptRun{{Name: "build", ID: generation}, {Name: "unit", ID: generation}}, failing...)
 }
 
-// settledRunsAt is a CI settlement of head reporting runs, generation numbering it among that
-// head's own settlements, with the checks named failing. A check the settlement does not report
-// at all is one it says nothing about: still running, or never seen there.
 func settledRunsAt(head string, generation int64, runs []record.AttemptRun, failing ...string) intake.Fact {
 	return intake.PullRequestChecks{Repo: "sjawhar/legion", Number: 42, HeadSHA: head, CheckRuns: runs,
 		Generation: generation, Snapshot: head + "-" + strconv.FormatInt(generation, 10),
 		Failing: append([]string{}, failing...)}
 }
 
-// codeHeadRuns is the runs of a code head's own CI at attempt: the two checks of a push, and
-// pr-title, which GitHub runs for the pull request rather than for the code.
-func codeHeadRuns(attempt int64) []record.AttemptRun {
-	return []record.AttemptRun{{Name: "build", ID: attempt}, {Name: "pr-title", ID: attempt}, {Name: "unit", ID: attempt}}
-}
-
-// syncedTo is GitHub's synchronize of the pull request to head.
 func syncedTo(head string) intake.Fact {
 	return intake.PullRequestSynchronized{Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208", HeadSHA: head}
 }
 
-// pushedFromTo is the branch push that replaced from with to, by pusher.
 func pushedFromTo(from, to, pusher string) intake.Fact {
 	return intake.Push{Repo: "sjawhar/legion", Branch: "legion/LEGION-208", Before: from, After: to, Pusher: pusher}
 }
 
-// toldBody stands for the whole message a role is sent for one settlement of pull request 42
-// (workflow's tellChecks), by settled, the line of that settlement (settledChecks). It is no text
-// of the message: assertRoleMessages holds a message to it by the data the message carries
-// (saysTheSettlement), so a test of who is told reads none of the message's words.
 func toldBody(settled string) string {
 	return toldMarker + settled
 }
 
-// toldMarker begins what toldBody gives, which no message of the daemon begins with.
 const toldMarker = "\x00the CI message of: "
 
-// saysTheSettlement is why body, a CI message of pull request 42, does not carry what settled, a
-// settlement's line, says, and "" where it does: the head; each check with the word the line names
-// it by, and none left out; each commit status with its state, in order; the sentence that a
-// skipped check ran nothing where the line says it; and the message's last sentence. The line is
-// read as settledChecks writes it, and the message through its list's form (readListed).
 func saysTheSettlement(t *testing.T, body, settled string) string {
 	t.Helper()
 	pairs := func(list string) (names, words []string, after string) {
@@ -669,7 +637,6 @@ func saysTheSettlement(t *testing.T, body, settled string) string {
 	return ""
 }
 
-// roleToken is the Envoy role token of LEGION-208's role, the address a role message carries.
 func roleToken(t *testing.T, role claim.Role) string {
 	t.Helper()
 	token, err := claim.NewToken("legion", "LEGION-208", role)
@@ -679,7 +646,6 @@ func roleToken(t *testing.T, role claim.Role) string {
 	return string(token)
 }
 
-// roleMessagesOf is every role message the outbox has queued for issue, in order.
 func roleMessagesOf(t *testing.T, pool *pgxpool.Pool, issue string) []record.RoleMessage {
 	t.Helper()
 	rows, err := pool.Query(t.Context(), "select payload->>'role', payload->>'body' from outbox where kind = 'role_message' and issue = $1 order by id", issue)
@@ -701,7 +667,6 @@ func roleMessagesOf(t *testing.T, pool *pgxpool.Pool, issue string) []record.Rol
 	return got
 }
 
-// assertRoleMessages holds the role messages the outbox has queued for issue, in order, to want.
 func assertRoleMessages(t *testing.T, pool *pgxpool.Pool, issue string, want []record.RoleMessage) {
 	t.Helper()
 	got := roleMessagesOf(t, pool, issue)
@@ -724,8 +689,6 @@ func assertRoleMessages(t *testing.T, pool *pgxpool.Pool, issue string, want []r
 	}
 }
 
-// checksRedNotice is the architect's checks-red notice the outbox holds: its reason, and the phase
-// it names, the phase the issue stays in while its head is merged forward (mergeForward).
 func checksRedNotice(t *testing.T, pool *pgxpool.Pool) (reason string, stays phase.Phase) {
 	t.Helper()
 	var named string
@@ -735,33 +698,6 @@ func checksRedNotice(t *testing.T, pool *pgxpool.Pool) (reason string, stays pha
 	return reason, phase.Phase(named)
 }
 
-// phaseStartKeys is every key a phase worker's start payload carries
-// (record.SuperviseRequest): the operation, the issue's tree, the role, its task, the issue
-// generation, the phase the start serves and the phase entry that task is of. The list is
-// asserted whole rather than key by key, so a start that grows a field nobody meant it to carry —
-// a role to wait for before it acts, say — fails here.
-const phaseStartKeys = "entry,generation,needsSlot,op,phase,role,task,tree"
-
-// implementerStart is the task of the implementer's start the outbox holds, the one row a phase
-// worker's start is (workflow.StartOrOwe); the task tells it from a start admission writes for a
-// role it brings back beside a worker, which carries none. That row carries phaseStartKeys and
-// nothing else; needsSlot is among them, because the delivery of a worker's task is the one part
-// of a transition that waits, for the issue's admission slot.
-func implementerStart(t *testing.T, pool *pgxpool.Pool) string {
-	t.Helper()
-	var task, keys string
-	if err := pool.QueryRow(context.Background(), `select payload->>'task',
-		(select string_agg(key, ',' order by key) from jsonb_object_keys(payload) as key)
-		from outbox where kind = 'supervise' and payload->>'op' = 'start' and coalesce(payload->>'task', '') <> '' and payload->>'role' = 'implementer'`).Scan(&task, &keys); err != nil {
-		t.Fatalf("read the implementer's start: %v", err)
-	}
-	if keys != phaseStartKeys {
-		t.Fatalf("the implementer's start carries %s, want %s", keys, phaseStartKeys)
-	}
-	return task
-}
-
-// applyRefusingNothing applies each fact as its own event, and fails the test on a refusal.
 func applyRefusingNothing(t *testing.T, pool *pgxpool.Pool, engine *Engine, facts ...intake.Fact) {
 	t.Helper()
 	apply := applyFacts(t, pool, engine)
@@ -772,7 +708,6 @@ func applyRefusingNothing(t *testing.T, pool *pgxpool.Pool, engine *Engine, fact
 	}
 }
 
-// startTask is the task role was last started with, "" when it was not started.
 func startTask(t *testing.T, pool *pgxpool.Pool, role claim.Role) string {
 	t.Helper()
 	var task string
@@ -783,15 +718,11 @@ func startTask(t *testing.T, pool *pgxpool.Pool, role claim.Role) string {
 	return task
 }
 
-// implementerPass is the implementer's count of the issue's moves back into an earlier phase.
 func implementerPass(t *testing.T, pool *pgxpool.Pool) int {
 	t.Helper()
 	return returnCountsOf(t, pool, "LEGION-208").Pass
 }
 
-// returnCountsOf is the counts of returns of key's one task at its generation, where the workflow
-// keeps them (record.Store.ReturnCounts): on the task of its plan of one task, or on its
-// implementer's phases row where its generation has no plan rows.
 func returnCountsOf(t *testing.T, pool *pgxpool.Pool, key string) record.ReturnCounts {
 	t.Helper()
 	var counts record.ReturnCounts
@@ -806,10 +737,6 @@ func returnCountsOf(t *testing.T, pool *pgxpool.Pool, key string) record.ReturnC
 	return counts
 }
 
-// seedReturnCounts writes counts as the counts of returns of key's one task at its generation,
-// where returnCountsOf reads them and the workflow counts on from them
-// (record.Store.PutReturnCounts): the counts of the moves back behind the issue before the test's
-// own moves.
 func seedReturnCounts(t *testing.T, pool *pgxpool.Pool, key string, counts record.ReturnCounts) {
 	t.Helper()
 	seedRecord(t, pool, func(tx pgx.Tx) error {
@@ -821,8 +748,6 @@ func seedReturnCounts(t *testing.T, pool *pgxpool.Pool, key string, counts recor
 	})
 }
 
-// countedTask is key's generation and the task whose counts of returns it keeps there: the one
-// task of its plan, or defaultTask where its generation has no plan rows.
 func countedTask(ctx context.Context, tx pgx.Tx, key string) (uint64, string, error) {
 	records := record.NewStore()
 	issue, err := records.Issue(ctx, tx, key)
@@ -839,7 +764,6 @@ func countedTask(ctx context.Context, tx pgx.Tx, key string) (uint64, string, er
 	return issue.Generation, stored.Tasks[0].Task, nil
 }
 
-// recordedPR is issue's pull request as the store reads it back.
 func recordedPR(t *testing.T, pool *pgxpool.Pool, issue string) record.PullRequest {
 	t.Helper()
 	var pr *record.PullRequest

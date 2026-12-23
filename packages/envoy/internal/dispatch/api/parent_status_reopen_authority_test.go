@@ -127,10 +127,8 @@ func TestAnAgentsReopenOfAClosedChildIsRefused(t *testing.T) {
 		}
 	}
 	writers := []struct {
-		name string
-		// person is a writer the rule takes as the person: its reopen is taken in every tree.
-		person bool
-		// plainPatchOnly writes through the two plain PATCH doors alone.
+		name           string
+		person         bool
 		plainPatchOnly bool
 		serve          func(t *testing.T, method, path, project string, body map[string]any) *httptest.ResponseRecorder
 	}{
@@ -155,8 +153,7 @@ func TestAnAgentsReopenOfAClosedChildIsRefused(t *testing.T) {
 		t.Run(tree.name, func(t *testing.T) {
 			for _, door := range []struct {
 				name, method, version, suffix string
-				// includeChildren asks the v2 PATCH to cascade the status to the children.
-				includeChildren bool
+				includeChildren               bool
 			}{
 				{name: "v1 patch", method: http.MethodPatch, version: "v1"},
 				{name: "v2 patch", method: http.MethodPatch, version: "v2"},
@@ -322,11 +319,6 @@ func TestADaemonCanOnlyUndoItsOwnFencedAcceptanceClose(t *testing.T) {
 		setIssueStatus(t, rig.handler, key, "done")
 		refuse(t, key, ownDaemon, fenced(t, key, "in_progress"), "STATUS_WRITE_NOT_PERMITTED")
 	})
-	// A person's pod's token holds the person scope, but its agent acts for its person and is not
-	// that person (model.Credential.PersonPod): its close of an ancestor after the acceptance close
-	// is no person's close, so the daemon's undo is taken, and its reopen repairs the ancestor. The
-	// person-scoped broker token and the personal token below, which are the person's own, keep
-	// the undo as it stands.
 	t.Run("an-ancestor-closed-by-a-persons-pod", func(t *testing.T) {
 		ancestor := issues.fileIn(t, brokerTestProject, "Ancestor a person's pod closes", "in_progress", "")
 		key := issues.fileIn(t, brokerTestProject, "Acceptance below the pod's close", "in_progress", ancestor)
@@ -337,12 +329,6 @@ func TestADaemonCanOnlyUndoItsOwnFencedAcceptanceClose(t *testing.T) {
 		issues.requireIssue(t, key, "in_progress", ancestor)
 		issues.requireIssue(t, ancestor, "in_progress", "")
 	})
-	// A person's close of an ancestor after the acceptance close supersedes the daemon's undo,
-	// whatever credential the person writes with: a cookie records a user actor, and both bearers
-	// record a session actor that closed_by_person marks. The undo, through either PATCH version,
-	// is an accepted no-change: 200 with the child as it stands, done, and no event on the child or
-	// the ancestor, so nothing that reads them starts work again. A person's reopen of the child
-	// afterwards is a fresh reopen, which repairs the closed ancestor to in_progress.
 	t.Run("superseded-by-a-persons-later-close", func(t *testing.T) {
 		personal := personalTokenHolding(t, rig.database, model.ScopePerson)
 		closers := []struct {

@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 
@@ -23,20 +22,16 @@ const (
 	CIFilter             = topology.CIEventsSubjects
 )
 
-// pendingLanes are lanes the event store reads that this build's bus does not declare: the build
-// that declares one makes the notification stream carry it and ClickHouse's durable filter it.
-// ProvisionNotifications adds each lane the bus lacks to the test's stream and durable, as that
-// build holds them; a lane the bus declares is taken from the bus and added nowhere.
 var pendingLanes = []string{bus.NotificationTopicPrefix + "envoy.github_rate.>"}
 
 // NotificationsFilters are the subjects NotificationsDurable is declared with, which the event
 // store's reader reads through it: the listener's declaration (bus.ClickHouseFilters), which the
 // listener's start makes the durable from (bus.EnsureClickHouseDurable), and each pending lane it
 // lacks (pendingLanes).
-var NotificationsFilters = withPendingLanes(bus.ClickHouseFilters())
+var NotificationsFilters = withLanes(bus.ClickHouseFilters(), pendingLanes)
 
-func withPendingLanes(subjects []string) []string {
-	for _, lane := range pendingLanes {
+func withLanes(subjects, lanes []string) []string {
+	for _, lane := range lanes {
 		if !slices.ContainsFunc(subjects, func(subject string) bool { return bus.SubjectContains(subject, lane) }) {
 			subjects = append(subjects, lane)
 		}
@@ -78,12 +73,17 @@ func DurableOf(carried []string, subject string) (stream, durable string, ok boo
 
 // ProvisionNotifications removes both streams the event store reads, so a test that runs on
 // servers an earlier test used starts from no message and with no CI stream, then makes the
-// notification stream as the listener makes it (Provision, with s), with each pending lane it
-// lacks added (pendingLanes), and NotificationsDurable on it (NotificationsDurableConfig). The
+// notification stream as the listener makes it (Provision, with s), adds any missing
+// pending and test lanes, and makes the ClickHouse durable on it (NotificationsDurableConfig). The
 // webhook listener with ENVOY_CI_LANE on makes the CI stream where the hub lacks it, at the row's
 // three copies, which a test's single server refuses, so a test makes it with ProvisionCI first
 // and the listener uses it as it is.
-func ProvisionNotifications(urls []string, s Settings) (EventStore, error) {
+func ProvisionNotifications(urls []string, s Settings, testLanes ...string) (EventStore, error) {
+	for _, lane := range testLanes {
+		if !slices.Contains(NotificationsFilters, lane) {
+			return EventStore{}, fmt.Errorf("no event-store consumer filter matches test lane %s", lane)
+		}
+	}
 	js, done, err := jetStream(urls, "testnatsstream event store")
 	if err != nil {
 		return EventStore{}, err
@@ -98,11 +98,13 @@ func ProvisionNotifications(urls []string, s Settings) (EventStore, error) {
 	if err != nil {
 		return EventStore{}, err
 	}
-	if subjects := withPendingLanes(slices.Clone(notifications.Subjects)); len(subjects) > len(notifications.Subjects) {
+	subjects := withLanes(slices.Clone(notifications.Subjects), pendingLanes)
+	subjects = withLanes(subjects, testLanes)
+	if len(subjects) > len(notifications.Subjects) {
 		notifications.Subjects = subjects
 		updated, err := js.UpdateStream(&notifications)
 		if err != nil {
-			return EventStore{}, fmt.Errorf("add the pending lanes %v to %s: %w", pendingLanes, NotificationsStream, err)
+			return EventStore{}, fmt.Errorf("extend the notification stream's test lanes: %w", err)
 		}
 		notifications = updated.Config
 	}
@@ -151,7 +153,6 @@ func ProvisionCI(urls []string, s Settings) error {
 	return nil
 }
 
-// ciRow is the topology table's row of the CI stream, with its declared consumers.
 func ciRow() (topology.Store, error) {
 	for _, store := range topology.Declared() {
 		if store.Name() == topology.CIEventsStream {
@@ -161,8 +162,6 @@ func ciRow() (topology.Store, error) {
 	return topology.Store{}, fmt.Errorf("the topology table declares no %s", topology.CIEventsStream)
 }
 
-// jetStream connects to the first server of urls as name, and answers its JetStream context and
-// the close of the connection.
 func jetStream(urls []string, name string) (natsgo.JetStreamContext, func(), error) {
 	conn, err := natsgo.Connect(urls[0], natsgo.Name(name))
 	if err != nil {
@@ -174,25 +173,4 @@ func jetStream(urls []string, name string) (natsgo.JetStreamContext, func(), err
 		return nil, nil, err
 	}
 	return js, conn.Close, nil
-}
-
-// SetAckWait changes how long the durable name of stream waits for each acknowledgement before it
-// delivers the message again, so a test can have a message delivered again that its reader holds
-// unacknowledged for less than the durable's 60 s.
-func SetAckWait(urls []string, stream, name string, wait time.Duration) error {
-	js, done, err := jetStream(urls, "testnatsstream ack wait")
-	if err != nil {
-		return err
-	}
-	defer done()
-	info, err := js.ConsumerInfo(stream, name)
-	if err != nil {
-		return fmt.Errorf("read %s on %s: %w", name, stream, err)
-	}
-	config := info.Config
-	config.AckWait = wait
-	if _, err := js.UpdateConsumer(stream, &config); err != nil {
-		return fmt.Errorf("change %s's ack wait to %s: %w", name, wait, err)
-	}
-	return nil
 }

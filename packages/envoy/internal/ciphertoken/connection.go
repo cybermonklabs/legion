@@ -79,14 +79,8 @@ func VerifyConnectionProof(proof, token, nonce, boundThumbprint string, now time
 	return nil
 }
 
-// quotedClaim is the claim a library refusal's hint names in quotes ("The DPoP proof is missing
-// the required 'jti' claim.").
 var quotedClaim = regexp.MustCompile(`'([a-z]+)'`)
 
-// parseRefusalClaim names what rfc9449.ParseProof refused proof for. The header's algorithm and
-// type are read here first, unverified, because the library reports an algorithm outside the
-// allowed set as a parse failure that names no claim; every other refusal names its claim in the
-// hint, quoted, and a bad signature or a proof that is no JWS at all names none.
 func parseRefusalClaim(proof string, err error) string {
 	if header, _, found := strings.Cut(proof, "."); found {
 		var fields struct {

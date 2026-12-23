@@ -11,8 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// recordChildUnderLiveTree owns the otherwise unrecorded-child edge from decision 13. Admission
-// records only roots and orphans because this runs first in intake.ApplyFact.
 func (e *Engine) recordChildUnderLiveTree(ctx context.Context, tx pgx.Tx, fact intake.DispatchIssue) (intake.Result, error) {
 	if fact.Status != "todo" || fact.Parent == "" {
 		return intake.Result{}, nil
@@ -32,13 +30,6 @@ func (e *Engine) recordChildUnderLiveTree(ctx context.Context, tx pgx.Tx, fact i
 	return intake.Result{}, e.recordChild(ctx, tx, *root, fact)
 }
 
-// recordChild records an unrecorded todo child under root's live tree on the repository its event
-// resolves to, or, when that is none or one GitHub does not answer for as a repository a role App
-// reaches, records nothing and says why on the child and to the architect that owns its parent
-// (refuseChild). A child recorded on a repository nothing named before has that repository heard
-// and cached from here (Config.HearRepository).
-//
-// The first record and its issue-unit experiment assignments share a transaction.
 func (e *Engine) recordChild(ctx context.Context, tx pgx.Tx, root record.Issue, fact intake.DispatchIssue) error {
 	resolution, err := e.ResolveIssueRepository(fact)
 	if err != nil {
@@ -75,8 +66,6 @@ func RecordedFact(issue record.Issue) intake.DispatchIssue {
 	return fact
 }
 
-// recordedResolution is the repository an issue was first recorded on, which a re-entered or
-// adopted record keeps.
 func recordedResolution(issue record.Issue) Resolution {
 	return Resolution{Repo: issue.Repo, DefaultBranch: issue.DefaultBranch, GitHubRepo: issue.GitHubRepo}
 }
@@ -127,14 +116,6 @@ func (e *Engine) ReenterChild(ctx context.Context, tx pgx.Tx, child record.Issue
 		return e.keepNextChange(ctx, tx, child, fact)
 	}
 	next := child.Generation + 1
-	// The worker of the phase the child was taken out of may still finish its old turn, but its
-	// completion serves the generation it took and the API refuses it once this generation begins.
-	// Roles that finished earlier phases of the run stay in whatever state they stood in: this
-	// re-entry starts and stops none of them, so for a child that had left the workflow each is as
-	// workflow's leave and what came after it left it. The new run's starts hand each its task;
-	// whether a start brings a stopped claim back is supervise's table to decide, and a start
-	// resumes the recorded session, or a new one once supervise's Machine.forgetSession has dropped
-	// it. These starts ask for no new session themselves, and decide nothing.
 	if err := e.RetireOpenLook(ctx, tx, child.Key); err != nil {
 		return err
 	}
@@ -144,12 +125,6 @@ func (e *Engine) ReenterChild(ctx context.Context, tx pgx.Tx, child record.Issue
 	if err := e.ClearGeneration(ctx, tx, child, e.now()); err != nil {
 		return err
 	}
-	// The new run is the child's re-admission where a person or the controller moved it back to
-	// todo, or admission promotes a child such a move stranded: its first phase's starts name it, so
-	// each claim of the child starts the hour of its failed launches over once
-	// (record.Issue.Readmitted). An architect's rerun_child is no such
-	// move (intake.DispatchIssue.Requester): the count resets for a retry by a person or the
-	// controller alone, as the architect's retry of a held phase resets nothing.
 	readmitted := fact.Requester != claim.RoleArchitect
 	if err := e.enterChild(ctx, tx, *root, fact, next, readmitted, recordedResolution(child)); err != nil {
 		return err
@@ -160,26 +135,6 @@ func (e *Engine) ReenterChild(ctx context.Context, tx pgx.Tx, child record.Issue
 	return e.notice(ctx, tx, child.Key, ChildReenteredNotice(child.Key, root.Key))
 }
 
-// enterChild records a todo child under root's live tree, admitted at generation on the
-// repository at names, at its default branch and with GitHub's spelling of it. A re-entered child
-// keeps the repository it was first recorded with, but not the mark of a run it had before
-// (record.Issue.TakenBack): the run this opens is a new one, which has stood in no phase yet, and
-// a blocker it now waits on holds it like any other child's. readmitted says the run is a person's
-// re-admission of the child (ReenterChild), which the record keeps as the generation it opened and
-// the sequence of fact, the move (record.Issue.ReadmittedGeneration, ReadmittedSeq); a child
-// entered for the first time or adopted is none.
-//
-// It is the one door every child enters its tree through — the architect's release_children, a
-// person's move of a child to todo, and a rerun or reopen through ReenterChild — and it starts
-// nothing. A child is an issue the admission cap counts now, so what starts its first phase is
-// its slot: it waits at phase.Admitted in the waiting line (record.Waiting), behind its tree's
-// design gate and behind whatever unfinished Dispatch issue it names, and admission's promotion
-// starts it (gateOpened) when the line reaches it. The gate and the blockers are therefore read
-// where the line is read, once for the whole project, rather than here once per child.
-//
-// It draws nothing: the one entry the daemon holds no record of the child before is
-// recordChild's, which draws that child's issue-unit experiments in this same transaction once
-// this has recorded it.
 func (e *Engine) enterChild(ctx context.Context, tx pgx.Tx, root record.Issue, fact intake.DispatchIssue, generation uint64,
 	readmitted bool, at Resolution) error {
 	parentKey := fact.Parent
@@ -192,8 +147,6 @@ func (e *Engine) enterChild(ctx context.Context, tx pgx.Tx, root record.Issue, f
 	return e.WriteIssue(ctx, tx, child)
 }
 
-// treeMembers is every issue of root's tree, the root included, read by tree (record.Store.TreeIssues),
-// never from the project's whole record.
 func (e *Engine) treeMembers(ctx context.Context, tx pgx.Tx, root record.Issue) ([]record.Issue, error) {
 	return e.store.TreeIssues(ctx, tx, root.Tree)
 }

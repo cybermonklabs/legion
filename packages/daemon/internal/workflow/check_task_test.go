@@ -13,13 +13,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// checkTaskLookID is the look id the tests give checkTask: 26 base32 characters, the form
-// crypto/rand's Text makes in startLook.
 const checkTaskLookID = "Q3VZ7KXNM2HD5WRTB4PLJ6CYAF"
 
-// checkTaskNamesNoCheck is the line a look's task gives over a decoded read of its checks that
-// names no check a look runs. It is written out here rather than taken from checkTask, so a change
-// of its words fails a test.
 const checkTaskNamesNoCheck = "\nThe newest read of the Verification document names no check for this look to run."
 
 // The task gives the check's identity and the look's id in the form the report sends each back:
@@ -88,12 +83,6 @@ func TestBoundTextSaysTheBoundAsASentenceDoes(t *testing.T) {
 	}
 }
 
-// checkTaskWakes are the four wakes a look can have, each written as its own caller writes it:
-// the merge that opened the check (openCheck, the merge commit as the detail), the wake the
-// checking agent named on a pending report (checkReported, the report's summary), the retry of a
-// look nobody reported (endLook, its sentence and the cause it was given), and the check's bound
-// (checkBound). The last three are the ones a reader of the task must tell apart, so each case
-// names the words the task has to carry.
 var checkTaskWakes = []struct {
 	name   string
 	cause  string
@@ -109,8 +98,6 @@ var checkTaskWakes = []struct {
 		"woken by the bound: 14 days since the check opened."},
 }
 
-// checkTaskFor is the task of a look woken by cause with detail, last marking the bound's look.
-// One issue and one check for every case, so two tasks differ only in their wake.
 func checkTaskFor(cause, detail string, last bool) string {
 	issue := record.Issue{Key: "LEGION-208", Title: "A production check"}
 	check := record.ProductionCheck{Issue: issue.Key, Repo: "sjawhar/legion", Number: 43, MergeSHA: "merge-43",
@@ -130,8 +117,6 @@ func TestTheCheckTaskNamesWhatWokeItsOwnLook(t *testing.T) {
 			if !strings.Contains(task, tc.woke) {
 				t.Errorf("the task of a look woken by %s = %q, want it to say %q", tc.name, task, tc.woke)
 			}
-			// The first line is the one a resumed session tells the check from its last phase task
-			// by, and the skills and the legion tool's description quote it.
 			if want := "Production check of LEGION-208: A production check.\n"; !strings.HasPrefix(task, want) {
 				t.Errorf("the task of a look woken by %s opens %q, want it to open %q", tc.name, task, want)
 			}

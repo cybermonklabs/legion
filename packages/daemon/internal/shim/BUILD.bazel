@@ -1,5 +1,4 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
-load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 
 go_library(
     name = "shim",
@@ -18,6 +17,7 @@ go_library(
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "//packages/daemon/internal/claim",
+        "//packages/daemon/internal/claudelaunch",
         "//packages/daemon/internal/leakguard",
         "//packages/daemon/internal/ompsessions",
         "//packages/daemon/internal/procgroup",
@@ -37,7 +37,6 @@ go_test(
     srcs = [
         "agentpreload_test.go",
         "agentsecrets_test.go",
-        "childstarts_test.go",
         "config_test.go",
         "drain_test.go",
         "older_daemon_frame_test.go",
@@ -45,8 +44,8 @@ go_test(
         "reap_linux_test.go",
         "redial_test.go",
         "session_evidence_test.go",
+        "session_id_test.go",
         "shim_test.go",
-        "socketpath_test.go",
         "stop_test.go",
         "totals_test.go",
         "unpushed_read_test.go",
@@ -54,17 +53,12 @@ go_test(
         "workspace_work_test.go",
     ],
     data = [
-        ":walked_go_srcs",  # keep
         "//packages/daemon/internal/workspace:all_files",  # keep
     ],
     deadline = 900,  # keep
     embed = [":shim"],
     services = ["postgres"],  # keep
-    # Its child-start walk loads the shim and every package it imports from source with the declared
-    # go and module proxy (go/packages, startwalk.Walk) in the tree of the files declared here
-    # (source_tree, testcheckout): the sources of this package and of every package of this
-    # repository it imports (walked_go_srcs), and the workspace and module files (the go tool's
-    # //:go_work). Its repository fixtures use the declared Git and Jujutsu binaries.
+    # Its repository fixtures use the declared Git and Jujutsu binaries.
     # resources:memory: its processes held 2,929 MB at once (run 50601219288's test-x86_64 (3), its
     # leg's `ci-leg: machine` line at 08:35:28Z), with a tenth more (INFRA-6469).
     tags = [
@@ -73,9 +67,7 @@ go_test(
     ],  # keep
     tools = [
         "git",
-        "go",
         "jj",
-        "source_tree",
     ],  # keep
     deps = [
         "//packages/daemon/internal/clock/clocktest",
@@ -88,7 +80,6 @@ go_test(
         "//packages/daemon/internal/procgroup",
         "//packages/daemon/internal/redact",
         "//packages/daemon/internal/shimwire",
-        "//packages/daemon/internal/startwalk",
         "//packages/daemon/internal/testlog",
         "//packages/daemon/internal/testpg/testdb",
         "//packages/daemon/internal/testtmp",
@@ -97,12 +88,4 @@ go_test(
         "//packages/envoy/testexec",
         "@com_github_jackc_pgx_v5//:pgx",
     ],
-)
-
-# The sources of this package and of every package of this repository it imports, the workspace's
-# among them, which shim_test's walk loads (bazel/go:srcs.bzl). It compiles nothing.
-# keep
-go_srcs(
-    name = "walked_go_srcs",
-    deps = [":shim"],
 )

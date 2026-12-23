@@ -213,7 +213,7 @@ jobs:
           bazel test --config=ci --test_env=GITHUB_WORKSPACE
           --test_env=RUNNER_TEMP --test_env=PLAYWRIGHT_BROWSERS_PATH --test_env=LC_ALL --test_env=LANG
           //packages/dispatch:e2e_layout
-      - name: Collect both layout shards' test outputs
+      - name: Collect the layout shards' test outputs
         id: outputs
         if: always()
         shell: bash
@@ -223,7 +223,16 @@ jobs:
           out=$(mktemp -d "$RUNNER_TEMP/layout-outputs.XXXXXXXX")
           echo "dir=$out" >> "$GITHUB_OUTPUT"
           mkdir -p "$out/"{shard-blobs,blob-report,rows,dispatch-e2e-record,test-results}
-          shards=(1 2)
+          # Read the suite, not the output directory: missing shards still owe a report.
+          labels=$(bazel query 'tests(//packages/dispatch:e2e_layout)' --output=label | LC_ALL=C sort -V)
+          shards=()
+          while IFS= read -r label; do
+            if [[ ! $label =~ ^//packages/dispatch:e2e_layout_shard_([1-9][0-9]*)$ ]]; then
+              echo "::error::Expected a layout shard in the Bazel suite, got '$label'"
+              exit 1
+            fi
+            shards+=("${BASH_REMATCH[1]}")
+          done <<< "$labels"
           for shard in "${shards[@]}"; do
             src="$logs/e2e_layout_shard_$shard/test.outputs"
             # Keep the shared destinations writable when Bazel's output directories are read-only.
@@ -241,17 +250,25 @@ jobs:
           done
           # The merge job expects one blob and one count for the layout leg, not one per shard.
           # A failed shard can leave a blob but no count. Merge before checking the counts.
+          # Bazel runs each shard under a different test root. Playwright resolves testDir
+          # from the config file, so a config outside the checkout needs the absolute path.
+          merge_config="$out/playwright.config.mjs"
+          test_dir=$(jq -cn --arg path "$PWD/e2e" '$path')
+          printf 'export default { testDir: %s };\n' "$test_dir" > "$merge_config"
           status=0
           PLAYWRIGHT_BLOB_OUTPUT_DIR="$out/blob-report" \
             PLAYWRIGHT_BLOB_OUTPUT_NAME=report-alone-chromium-layout.zip \
-            bunx playwright merge-reports --reporter=blob "$out/shard-blobs" || status=$?
+            bunx playwright merge-reports -c "$merge_config" --reporter=blob "$out/shard-blobs" || status=$?
           if [[ ! -s "$out/blob-report/report-alone-chromium-layout.zip" ]]; then
             echo "::error::The layout shard reports did not merge into a blob (exit $status)"
             exit 1
           fi
           total=0
           for shard in "${shards[@]}"; do
-            test -s "$out/shard-blobs/report-layout-shard-$shard.zip"
+            if [[ ! -s "$out/shard-blobs/report-layout-shard-$shard.zip" ]]; then
+              echo "::error::Missing layout shard $shard blob report"
+              exit 1
+            fi
             count=$(cat "$out/rows/layout-shard-$shard.txt")
             [[ $count =~ ^[0-9]+$ ]]
             total=$((total + 10#$count))

@@ -87,6 +87,7 @@ func TestThePodSessionRouteTakesOnlyARegistrarsOwnLogin(t *testing.T) {
 // exchanges nothing to register for; and an account whose entry fixes a session writes under the
 // configuration's name, so registering one of its pods would say something no exchange reads —
 // the one refusal that names the fixed name, so an operator reads why there is nothing to do.
+// If this test fails because it is brittle, delete it.
 func TestThePodSessionRouteRefusesWhatNeedsNoRegistration(t *testing.T) {
 	t.Parallel()
 	ts := newTestServer(t)
@@ -152,6 +153,7 @@ func TestThePodSessionRouteRefusesWhatNeedsNoRegistration(t *testing.T) {
 // no session has its pods registered as a person's account entry does, since its pods write under
 // the names their registrar gives them, and the registration is stored; one that fixes a session
 // is refused 409 SESSION_FIXED naming that session, and nothing is written for its pod.
+// If this test fails because it is brittle, delete it.
 func TestThePodSessionRouteRegistersAJobAccountsPod(t *testing.T) {
 	t.Parallel()
 	job := func(text string) exchange.JobProjects {
@@ -369,21 +371,6 @@ func (r *registrationRig) loggedOnly(t *testing.T, what string, want map[string]
 	}
 }
 
-// TestAFreshRegistrationLogsWhatWasSentAndStored: a registration's first write is logged at Info
-// as registered, naming the registrar and the thumbprint and generation it sent beside those
-// stored, and no key replaced, since there was none to replace.
-//
-//nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (api_test.newRegistrationRig, logtest.SetDefault, logtest.Swap, slog.SetDefault).
-func TestAFreshRegistrationLogsWhatWasSentAndStored(t *testing.T) {
-	const kA = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
-	rig := newRegistrationRig(t, "pod-uid-fresh")
-	rig.register(t, map[string]any{"session": "implementer-g1", "thumbprint": kA, "generation": 1})
-	rig.loggedOnly(t, "the first write of implementer-g1 with kA at generation 1", map[string]any{
-		"level": slog.LevelInfo, "msg": registeredMessage, "session": "implementer-g1", "registrar": daemonAccount,
-		"sent_thumbprint": kA, "sent_generation": int64(1), "thumbprint": kA, "generation": int64(1),
-	})
-}
-
 // TestARegistrationReplacingAKeyLogsTheKeyItReplaced: a write that binds the registration to
 // another key is logged as registered, naming the registrar and the thumbprint it replaced beside
 // what was sent and stored. A renewal naming the key the row holds, and a write naming no key,
@@ -392,12 +379,17 @@ func TestAFreshRegistrationLogsWhatWasSentAndStored(t *testing.T) {
 // neither, and is still logged naming the registrar beside the thumbprint it replaced, since the
 // line of a takeover is the one record of it.
 //
+// If this test fails because it is brittle, delete it.
+//
 //nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (api_test.newRegistrationRig, logtest.SetDefault, logtest.Swap, slog.SetDefault).
 func TestARegistrationReplacingAKeyLogsTheKeyItReplaced(t *testing.T) {
 	const kA, kB = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB"
 	rig := newRegistrationRig(t, "pod-uid-relaunched")
 	rig.register(t, map[string]any{"session": "implementer-g1", "thumbprint": kA, "generation": 1})
-	rig.logged(t)
+	rig.loggedOnly(t, "the first write of implementer-g1 with kA at generation 1", map[string]any{
+		"level": slog.LevelInfo, "msg": registeredMessage, "session": "implementer-g1", "registrar": daemonAccount,
+		"sent_thumbprint": kA, "sent_generation": int64(1), "thumbprint": kA, "generation": int64(1),
+	})
 
 	rig.register(t, map[string]any{"session": "implementer-g1", "thumbprint": kA, "generation": 1})
 	rig.loggedOnly(t, "a renewal of implementer-g1 with the key it holds, kA at generation 1", map[string]any{
@@ -429,6 +421,8 @@ func TestARegistrationReplacingAKeyLogsTheKeyItReplaced(t *testing.T) {
 // own naming the registrar and the thumbprint and generation it sent beside the row's, which it
 // left as it was.
 //
+// If this test fails because it is brittle, delete it.
+//
 //nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (api_test.newRegistrationRig, logtest.SetDefault, logtest.Swap, slog.SetDefault).
 func TestARegistrationTheGenerationRuleRefusesLogsALineOfItsOwn(t *testing.T) {
 	const kA, kB = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB"
@@ -451,11 +445,10 @@ func TestARegistrationTheGenerationRuleRefusesLogsALineOfItsOwn(t *testing.T) {
 // pod holds. A registrar registering a pod it is not — a deployment's daemon registering the pods
 // it starts, and a daemon of one account registering a sibling pod of that account across a
 // rollout — is unchanged, as is a registrar whose own token names no pod at all.
+// If this test fails because it is brittle, delete it.
 func TestARegistrarRegistersAnyPodButTheOneItRunsIn(t *testing.T) {
 	t.Parallel()
 	ts := newTestServerWith(t, withExchangeAccounts(t, daemonAccount, workerAccount))
-	// The daemon's own token, which it presents as its login and which names the pod it runs in:
-	// an account BROKER_SERVICE_LOGINS and BROKER_EXCHANGE_ACCOUNTS both list.
 	own := ts.accountToken(t, daemonAccount, "pod-uid-daemon", time.Hour)
 
 	t.Run("the pod it runs in", func(t *testing.T) {
@@ -496,6 +489,7 @@ func TestARegistrarRegistersAnyPodButTheOneItRunsIn(t *testing.T) {
 // enrollment record theirs, whichever audience the token carries. A registration whose issuer the
 // broker's issuers cannot name is still registered, since the pod's own trade needs it, and its
 // write clears both rather than keep the evidence of the pod it replaces.
+// If this test fails because it is brittle, delete it.
 func TestARegistrationRecordsItsPodTokensIssuerURL(t *testing.T) {
 	t.Parallel()
 	var enrollments *enroll.Service

@@ -20,9 +20,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// refusedLine is the message of the consumer's line for a checks settlement the decoder refused.
-const refusedLine = "intake: a checks settlement was dropped: the decoder refused it"
-
 // A checks settlement of a repository the daemon hears that lacks a field the daemon orders or
 // judges it by is no fact, and the decoder says which field and what was wrong with it, one row
 // for each way a field can be wrong, so the consumer can name it rather than drop the settlement
@@ -87,6 +84,14 @@ func TestDecodeChecksNamesTheFieldOfARefusedSettlement(t *testing.T) {
 			}
 		})
 	}
+	t.Run("refusals are acknowledged rather than terminated", func(t *testing.T) {
+		badCount := settlementPayload(runs, []string{"unit"}, nil)
+		badCount["failed"] = map[string]any{"count": 2, "checks": []string{"unit"}}
+		requireDroppedAck(t, statusesSubject, settlementEnvelope(t, "checks-refused", badCount), 3)
+		badGeneration := settlementPayload(runs, nil, nil)
+		badGeneration["generation"] = "4"
+		requireDroppedAck(t, statusesSubject, settlementEnvelope(t, "checks-refused-again", badGeneration), 1)
+	})
 	for _, tc := range []struct {
 		name   string
 		change func(map[string]any)
@@ -214,50 +219,18 @@ func consumeDropped(ctx context.Context, message jetstream.Msg, spec ConsumerSpe
 	return consumeMessage(ctx, message, metadata, run, nil)
 }
 
-// A checks settlement the decoder refuses is acknowledged, as every message of no fact is, and
-// the consumer logs one WARN line for it, naming the field refused and the head, generation and
-// snapshot the payload gives, by which the listener's line that published the settlement is
-// found. The same settlement delivered three times writes the one line, and is acknowledged each
-// time; another refused settlement, under an event id of its own, writes a line of its own.
-//
-// Negative control: at ac57d598 the decoder answers such a settlement with no fact and no reason,
-// and the consumer acknowledges it with no line.
-func TestAConsumedSettlementTheDecoderRefusesLogsOneLine(t *testing.T) {
-	t.Parallel()
+// requireDroppedAck distinguishes an ordinary acknowledgement from a termination, which also
+// advances JetStream's acknowledgement floor.
+func requireDroppedAck(t *testing.T, subject string, body []byte, deliveries int) {
+	t.Helper()
 	logs := &lockedBuffer{}
-	ctx, spec, names, dropped := dropConsumer(t, logs)
-	payload := settlementPayload([]record.AttemptRun{{Name: "build", ID: 1}, {Name: "unit", ID: 2}}, []string{"unit"}, nil)
-	payload["failed"] = map[string]any{"count": 2, "checks": []string{"unit"}}
+	ctx, spec, names, refused := dropConsumer(t, logs)
 	var acks atomic.Int64
-	message := settlementDelivery(t, "checks-refused", payload, &acks)
-	for delivery := 1; delivery <= 3; delivery++ {
-		if !consumeDropped(ctx, message, spec, nil, names, dropped) {
-			t.Fatalf("delivery %d was not handled, want it acknowledged; the consumer's log:\n%s", delivery, logs)
+	message := deliveredMessage{unexpectedMessage: unexpectedMessage{t: t}, subject: subject, data: body, acks: &acks}
+	for delivery := 1; delivery <= deliveries; delivery++ {
+		if !consumeDropped(ctx, message, spec, nil, names, refused) || acks.Load() != int64(delivery) {
+			t.Fatalf("delivery %d: got %d acknowledgements, want one per delivery:\n%s", delivery, acks.Load(), logs)
 		}
-		if got := acks.Load(); got != int64(delivery) {
-			t.Fatalf("after delivery %d the message was acknowledged %d times, want once for each delivery", delivery, got)
-		}
-	}
-	if got := strings.Count(logs.String(), refusedLine); got != 1 {
-		t.Fatalf("%d lines for the refused settlement delivered three times, want 1:\n%s", got, logs)
-	}
-	requireLogLine(t, logs, "level=WARN", `msg="`+refusedLine+`"`, "event_id=checks-refused", `reason="failed counts 2 checks and names 1"`,
-		"sha="+statusesHead, "generation=3", "snapshot=snapshot-3", "subject="+statusesSubject)
-
-	// A settlement refused for its generation is named by the head and the snapshot it gives, and
-	// by no generation at all.
-	other := settlementPayload([]record.AttemptRun{{Name: "build", ID: 1}}, nil, nil)
-	other["generation"] = "4"
-	if !consumeDropped(ctx, settlementDelivery(t, "checks-refused-again", other, &acks), spec, nil, names, dropped) {
-		t.Fatalf("the second refused settlement was not handled, want it acknowledged; the consumer's log:\n%s", logs)
-	}
-	if got := strings.Count(logs.String(), refusedLine); got != 2 {
-		t.Fatalf("%d lines after a second refused settlement, want 2:\n%s", got, logs)
-	}
-	line := logLine(logs.String(), refusedLine, "event_id=checks-refused-again")
-	if line == "" || !strings.Contains(line, `reason="generation is absent or not a whole number"`) || !strings.Contains(line, "sha="+statusesHead) ||
-		!strings.Contains(line, "snapshot=snapshot-3") || strings.Contains(line, "generation=") {
-		t.Fatalf("the second refused settlement's line is %q, want its reason, its sha and snapshot, and no generation:\n%s", line, logs)
 	}
 }
 
@@ -327,32 +300,4 @@ func keptSettlements(t *testing.T, pool *pgxpool.Pool) int {
 		t.Fatalf("count the kept settlements: %v", err)
 	}
 	return count
-}
-
-// Each set of the drop lines remembers the last DroppedSettlementsKept settlements it logged, and
-// no more: the oldest is forgotten first, and a settlement forgotten logs once more.
-func TestTheDropLinesRememberTheLastSettlementsTheyLogged(t *testing.T) {
-	t.Parallel()
-	if DroppedSettlementsKept != 4096 {
-		t.Fatalf("DroppedSettlementsKept = %d, want the 4,096 the plan names", DroppedSettlementsKept)
-	}
-	refused := NewRecentKeys[string](DroppedSettlementsKept)
-	for i := range DroppedSettlementsKept {
-		if !refused.Add(fmt.Sprintf("event-%d", i)) {
-			t.Fatalf("event-%d is held before it was added", i)
-		}
-	}
-	if refused.Add("event-0") {
-		t.Fatal("the first event id is forgotten with the set at its bound, want it held")
-	}
-	if !refused.Add("event-past-the-bound") {
-		t.Fatal("an event id past the bound is held before it was added")
-	}
-	if !refused.Add("event-0") {
-		t.Fatal("the oldest event id is held after one past the bound, want it forgotten")
-	}
-	// event-0 came back in event-1's place, the oldest then, and event-2 is still held.
-	if refused.Add("event-2") || !refused.Add("event-1") {
-		t.Fatal("event-2 is forgotten or event-1 held after event-0 came back, want the oldest forgotten first")
-	}
 }

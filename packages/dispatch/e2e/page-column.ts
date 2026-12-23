@@ -139,7 +139,7 @@ function readColumn(ask: ColumnAsk): ColumnReading {
 
 /** A name of `needs` (`columnProblems`): the column's own vertical scroll bar, which a browser
  *  launched without `--hide-scrollbars` draws. */
-export const SCROLL_BAR = "scroll bar of the column's own";
+const SCROLL_BAR = "scroll bar of the column's own";
 
 /**
  * The problems of `ask` read on `page`, each prefixed with `cell`: no float or no column drawn, a

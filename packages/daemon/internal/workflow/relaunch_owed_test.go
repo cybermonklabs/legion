@@ -52,7 +52,6 @@ func TestARelaunchOnAnotherProfileKeepsTheOwedStartOfTheRunItStartsAgain(t *test
 	if owed == 0 {
 		t.Fatalf("no implementer start of %s carries the core's owed effect: the hand-off was not owed at once", root.Key)
 	}
-	// The control: before the split, the core owes the start (its step obligation is open).
 	if kinds := obligationsOf(t, pool, root.Key, "default"); !slices.Equal(kinds, []string{"step"}) {
 		t.Fatalf("the open obligations of %s's task before the split = %v, want the owed start's step obligation", root.Key, kinds)
 	}

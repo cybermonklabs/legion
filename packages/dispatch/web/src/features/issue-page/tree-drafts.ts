@@ -48,118 +48,47 @@ import {
 import { blockNodeId, checkStanding, coverageStatements } from "./statement-rules";
 import { ACTOR, documentReading, type TreeContext } from "./target-naming";
 
-/**
- * One draft node per read of the issue page, for `buildIssueTree` to place.
- *
- * Every function here is pure and takes the reads as its input. A builder may enrich a draft an
- * earlier one made - the decisions read names a `decision` block of the spec the document's own
- * blocks already drew, the coverage read names a block of the spec - so the order they run in is
- * the order `treeDrafts` calls them in, and each says what it adds.
- *
- * A node's own words come from the read that carries them: the coverage read for a requirement,
- * the results read for a check and its results, the decisions read for a decision, the
- * conversation for an ask, a comment and a message, and the one batched reference read for every
- * other block, whose `name` for a block is that block's stored excerpt. No document's text is
- * read, and no request is made per node. Where the read sends the server's reading of those
- * words beside them - every one of these reads does, a result's (`observed_tree`) included,
- * though a server of the build before sends none for a result - the draft keeps it with the
- * record the words are, which is what the row draws (`TreeNode.tree`).
- *
- * The tree is the issue's conversation and what it revealed: a document, an artifact and a
- * handoff are nodes of the issue and not of its conversation, so no builder here drafts one. A
- * document's typed blocks are drafted without it, under the issue unless the model gives a block
- * a parent of its own (R4). The issue's children are rows of the tree, one group of them where
- * the model places them, which today is under the issue: the page draws no section of them above
- * the outline.
- */
-
-/** One node as it is being built: a `TreeNode`'s own fields, plus where the model placed it. */
 export interface Draft {
-  /** When it was made, where its read records one (`TreeNode.at`). */
   at?: string;
   author?: Actor;
-  /** A person's answer to this ask, which the ask's own row and body draw (`TreeNode.answer`). */
   answer?: NodeAnswer;
   chips: NodeChip[];
-  /** What the coverage read counts for a requirement it holds (`addRequirements`); absent on
-   *  every other draft, a statement of the spec drawn before that read answers among them. */
   counts?: NodeCounts;
-  /** Whether this decision is a `decision` block whose row holds it whole
-   *  (`TreeNode.decisionBlock`): set by `addDecisions` where the decisions read sent the reading
-   *  as that one block, and by `addDocumentBlocks` on every `decision` block of a document. */
   decisionBlock?: true;
-  /** When its author deleted this comment or message (`TreeNode.deletedAt`). */
   deletedAt?: string;
-  /** Who deleted it, where the read names them (`TreeNode.deletedBy`). */
   deletedBy?: Actor;
-  /** When its author last replaced this comment's or message's body (`TreeNode.editedAt`). */
   editedAt?: string;
-  /** What the node's body draws under its text (`check-node-facts.ts`). */
   facts: NodeFact[];
   gaps: GapKind[];
   readonly id: string;
-  /** The child issue this node is, as the issue read carries it (`TreeNode.child`). */
   child?: IssueChild;
-  /** The person who kept this decision as it reads now (`TreeNode.keptBy`). */
   keptBy?: Actor;
-  /** Whether this ask takes more than one of its options (`TreeNode.multiple`). */
   multiple?: true;
-  /** The choices an ask offers (`TreeNode.options`). */
   options?: NodeOption[];
   order: number;
-  /** The nodes this one sits under, in the order the model placed them: the first is where it is
-   *  edited, every other a transclusion. `[]` is "under the issue". */
   parents: string[];
-  /** What each `block[]` attribute of the block this node is points at, by the attribute's own
-   *  name; empty for a node that is no block. */
   pointers: Readonly<Record<string, readonly string[]>>;
   question: boolean;
   reference?: string;
   replaced: boolean;
-  /** The record `text` is, where the draft's read names one (`TreeNode.source`). */
   source?: TextSource;
-  /** How it stands, for a type the model gives a state (`TreeNode.state`); absent on a check
-   *  block of any document but the issue's Verification document (`addDocumentBlocks`). */
   state?: NodeState;
-  /** Whether this requirement is a statement (`TreeNode.statement`): a `requirement` block of the
-   *  issue's spec (`addDocumentBlocks`) or a requirement the coverage read holds
-   *  (`addRequirements`). Absent on every other draft. */
   statement?: true;
   text: string;
-  /** The server's reading of `text`, where the draft's read sends one (`TreeNode.tree`). */
   tree?: DisplayTree;
   type: NodeType;
-  /** Whether the model marks this decision unsure: its `uncertainty` is `high`. */
   unsure?: true;
-  /** Whether this node waits on the reader: a decision in their review list (`inReviewList`),
-   *  or an open question whose turn is the reader's own (`waiting_on_person`). */
   waiting: boolean;
 }
 
-/**
- * Where a child of the issue sits among the issue's own children: the typed blocks of its
- * documents first, the spec's before the rest, each in its own document's order, so the
- * questions inside the spec open at the top of the tree; then the decisions no question holds,
- * then the requirements, then the group of its child issues, and the conversation last: the
- * questions asked of the issue itself and the turns, together, in the order they were made
- * (`orderConversation`), so a question and a comment the reader writes from the line at the
- * foot both land at the outline's end, where the reader is taken once it is sent. A node's order
- * under any other parent is its own place in what it came from.
- */
 export const ROOT_ORDER = {
-  /** The first block of the issue's spec; every other document's blocks follow, one whole
-   *  number per document (`documentRanks`), which keeps them under the decisions' `1000`. */
   block: 0,
-  /** The group of child issues, each a fraction of one past it in the issue read's order, so
-   *  however many children an issue has none reaches the conversation's orders. */
   child: 3000,
-  /** A question of the issue's own and a turn: `orderConversation` counts up from here. */
   conversation: 4000,
   decision: 1000,
   requirement: 2000,
 } as const;
 
-/** Every draft the reads hold, by its node id. */
 export function treeDrafts(reads: IssueTreeReads, context: TreeContext): Map<string, Draft> {
   const drafts = new Map<string, Draft>();
   addDocumentBlocks(drafts, reads, context);
@@ -189,14 +118,6 @@ export function treeDrafts(reads: IssueTreeReads, context: TreeContext): Map<str
   return drafts;
 }
 
-/**
- * The conversation's own nodes under the issue - a question asked of the issue itself and each
- * turn - in the one order they were made, a question among the comments it was asked between
- * (`ROOT_ORDER.conversation`): the questions and the reader's threads are the Contents list's
- * entries in that order, as the approved pictures draw them, and a write from the line at the
- * foot is the newest, so it lands at the end, where the page takes the reader once it is sent.
- * Two made in the same instant are drawn by id, so the same reads always draw the same tree.
- */
 function orderConversation(drafts: Map<string, Draft>): void {
   const conversation = [...drafts.values()].filter(
     (draft) => draft.order >= ROOT_ORDER.conversation
@@ -210,18 +131,6 @@ function orderConversation(drafts: Map<string, Draft>): void {
   });
 }
 
-/**
- * A chip that opens each document of the issue a node's own words cite (R3): a document is no
- * node of the outline, so a block that names one carries a chip of its own for it, which opens
- * the document at its own address in place of the outline (`NodeRow.tsx`'s `NodeReference`). The
- * chip draws the page's word for the document, as every chip naming a whole document does
- * (`documentReading`): the filter's name for the spec and for the plan and Verification
- * documents, and "document" for any other, never its file name (decision 39). It
- * addresses the document as `artifact/<slug>` - the spec too, whose `spec` reference is the Spec
- * filter's address - and carries the name a link to that address reads, the document's file
- * name. A citation of one block of a document names that block, which the text's own link opens,
- * and no chip.
- */
 function addDocumentChips(
   drafts: Map<string, Draft>,
   reads: IssueTreeReads,
@@ -230,10 +139,6 @@ function addDocumentChips(
   const bySlug = artifactsBySlug(reads.issue);
   if (bySlug.size === 0) return;
   for (const draft of drafts.values()) {
-    // The words a node is drawn by can leave a citation out - the coverage read drops every
-    // link's target of a requirement, a `dispatch://` reference written as one among them
-    // (`api/results.go`'s `blockWords`) - so the node's own source, the excerpt the reference
-    // read names it by, is read as well.
     const source = draft.reference === undefined ? "" : context.excerptOf(draft.reference);
     for (const span of [
       ...referenceSpans(draft.text, "dispatch://"),
@@ -266,9 +171,6 @@ function addDocumentChips(
   }
 }
 
-/** Where each document of the issue stands among its own, by its artifact id: the spec
- *  (`primarySpec`) first and the rest in the order the issue carries them, which is the order
- *  their blocks are drawn in under the issue (`ROOT_ORDER.block`). */
 function documentRanks(reads: IssueTreeReads): ReadonlyMap<string, number> {
   const specId = primarySpec(reads.issue)?.id;
   const ranks = new Map<string, number>();
@@ -278,13 +180,11 @@ function documentRanks(reads: IssueTreeReads): ReadonlyMap<string, number> {
   return ranks;
 }
 
-/** Puts `draft` in, over whatever draft held its id. */
 function add(drafts: Map<string, Draft>, draft: Draft): Draft {
   drafts.set(draft.id, draft);
   return draft;
 }
 
-/** A draft with nothing on it but its id and its type, for a builder to fill in. */
 function blank(id: string, type: NodeType, order: number): Draft {
   return {
     chips: [],
@@ -302,33 +202,6 @@ function blank(id: string, type: NodeType, order: number): Draft {
   };
 }
 
-/**
- * Each document's typed blocks, in document order. A block of no declared node type - a
- * paragraph, a heading, a table - is the document's own text and no node of the tree. A block's
- * `block[]` attributes are kept as its pointers, which is where `serves` and `needs` are read
- * from; its words come from the batched reference read, since nothing reads the document's text.
- *
- * Every block sits under the issue, and never under its document, which is no node of the tree
- * (R3, R4): a builder after this one places a block the model gives a parent of its own - a
- * requirement by its `from`, a check and a plan task by their `serves`. Among the issue's own
- * children a document's blocks keep the order they have in it, one document after another.
- *
- * A `reading` is the one block placed here: it is an agent's reading of the ask or the decision
- * it reads, never of the issue, and its block stands inside that ask's or decision's block, which
- * the block index records as its parent and the store as its `part_of`. So it sits under the
- * ask or decision block that holds it (`holderOf`), and under the issue only where no such block
- * holds it. Where the decisions read names the node its `part_of` reaches, that read places it
- * instead (`addReadingParents`).
- *
- * A block plays the part its type names only in the document that plays that part, which the
- * issue read names by its id (`primarySpec`, `roleDocument`): a `requirement` block of the spec
- * is a statement (`Draft.statement`) before the
- * coverage read answers as after, and a `check` block of the Verification document is a check,
- * which draws a state. The same block of any other document - a `requirement` in the plan, a
- * `check` in the spec - keeps its type and is a block and nothing more: no
- * filter draws or counts it as its kind, nothing is placed under it, and a check of it draws no
- * state word, since the results read never answers for it.
- */
 function addDocumentBlocks(
   drafts: Map<string, Draft>,
   reads: IssueTreeReads,
@@ -352,34 +225,22 @@ function addDocumentBlocks(
       });
       const pointers: Record<string, readonly string[]> = {};
       for (const attribute of block.attributes ?? []) {
-        // A pointer value is text; only a `minutes` attribute's value is a number.
         if (attribute.kind === "block[]" && typeof attribute.value === "string") {
           pointers[attribute.name] = parseBlockPointerValue(attribute.value) ?? [];
         }
       }
-      // The document's rank, and the block's place inside it as a fraction of one, so no two
-      // documents' blocks interleave.
       const order = ROOT_ORDER.block + rank + index / document.blocks.length;
       const draft = add(drafts, blank(blockNodeId(slug, block.id), block.type as NodeType, order));
       draft.pointers = pointers;
       draft.reference = reference;
       draft.text = context.excerptOf(reference);
-      // The block's own words whole, as the server reads them, where the reference read sent
-      // them: the excerpt above is the block's stored source, cut at 480 runes and unread.
       const tree = context.treeOf(reference);
       if (tree !== undefined) {
         draft.tree = tree;
         draft.source = textSourceOf("artifact", document.artifactId, context.key);
       }
-      // A decision block's row holds the whole block, as does the row of the node the decisions
-      // read draws in its place (`addDecisions`), so a tree reads its words as the block's own
-      // content (`TreeNode.decisionBlock`). The outline keeps this node where that read has not
-      // answered or has failed.
       if (block.type === "decision") draft.decisionBlock = true;
       if (block.type === "requirement" && document.artifactId === specId) draft.statement = true;
-      // A check with no result recorded against it is in no state the results read would name,
-      // and `no-result` is that state (`NODE_STATE_WORDS.check`), so a check drawn before the
-      // results read answers says so rather than drawing a state nothing recorded.
       if (block.type === "check" && document.artifactId === verificationId) {
         draft.state = "no-result";
       }
@@ -392,12 +253,6 @@ function addDocumentBlocks(
   }
 }
 
-/**
- * The ask or decision block of `blocks` that `block` stands in, the parent the block index
- * records for a reading: the innermost ask or decision block whose markdown range holds the
- * block's (`ArtifactBlock.from`, `to`), since the blocks read names no block's parent and lists
- * a block inside another beside it. Undefined for a block no ask or decision holds.
- */
 function holderOf(
   blocks: readonly ArtifactBlock[],
   block: ArtifactBlock
@@ -411,14 +266,6 @@ function holderOf(
   return holder;
 }
 
-/**
- * The issue's children, each a node of the tree and a row of the outline, one group of them in
- * the issue read's order: its title as its words, and how it stands, what blocks it, who holds it
- * and its key as the tag drawn from the child itself (`IssueChildren.tsx`). The model places a
- * child under the words that filed it once it holds that edge; today's reads hold no such edge,
- * so the group sits under the issue. A child's own tree is its own page, so a child holds no
- * node below it.
- */
 function addChildren(drafts: Map<string, Draft>, reads: IssueTreeReads): void {
   const children = reads.issue.children ?? [];
   children.forEach((child, index) => {
@@ -429,17 +276,6 @@ function addChildren(drafts: Map<string, Draft>, reads: IssueTreeReads): void {
   });
 }
 
-/**
- * Every question asked of the issue: the block the server indexed it from, where it has one,
- * else a node of its own under the issue. An approval request belongs to the document it reviews
- * rather than to the reasoning, so the tree draws none.
- *
- * A person's answer is part of the ask and no node of its own: it is kept on the ask's draft as
- * the store holds it, which the ask's own row and body draw.
- *
- * Answers the node id each ask is drawn under, by the ask's own id, which is how a decision
- * names the question it answers (its entry's `from_ask`).
- */
 function addAsks(
   drafts: Map<string, Draft>,
   reads: IssueTreeReads,
@@ -451,8 +287,6 @@ function addAsks(
   }
   const placed = new Map<string, string>();
   for (const ask of asks.values()) {
-    // The document holding the typed `ask` block is `block_artifact`; `artifact_id` is the
-    // document an anchored ask is anchored in, which a block ask does not carry.
     const slug = ask.block_artifact?.slug ?? context.slugOf(ask.artifact_id ?? "");
     const block = ask.block_id ?? undefined;
     const id = slug !== undefined && block !== undefined ? blockNodeId(slug, block) : ask.id;
@@ -481,14 +315,7 @@ function addAsks(
     draft.state = askState(ask);
     draft.text = ask.question;
     draft.tree = ask.question_tree;
-    // An open question is what the fold unfolds the path to, whatever its depth (R6).
     draft.question = ask.state === "open";
-    // An open question whose turn is the reader's own waits on the reader, and is what the
-    // header's count of what waits puts the focus on (R13, `dashboard/useWaitingItems.ts`'s
-    // `waitingItems`): the person the server resolved it waits on (`waiting_on_person`), as every
-    // other count of what waits on the reader reads it (`inbox/BlockedOnYou.tsx`'s
-    // `waitingOnYou`). A question waiting on somebody else is open all the same, and the fold
-    // still unfolds the path to it.
     draft.waiting =
       ask.state === "open" &&
       ask.waiting_on === "human" &&
@@ -498,9 +325,6 @@ function addAsks(
   return placed;
 }
 
-/** An ask's answer as the tree holds it: the person it is theirs, with the agent they answered
- *  through where they did, and their choices and words as stored, with the server's reading of
- *  each where the read sent one. */
 function answerOf(answer: NonNullable<TreeAsk["answer"]>): NodeAnswer {
   return {
     at: answer.at,
@@ -512,14 +336,6 @@ function answerOf(answer: NonNullable<TreeAsk["answer"]>): NodeAnswer {
   };
 }
 
-/**
- * How an ask stands, in one of the words the page declares for an ask (`NODE_STATE_WORDS.ask`):
- * the kind of its resolution for an ask that was closed rather than answered, so the tree says
- * "Declined" where the card and the margin beside it say "Declined", and the `state` the server
- * wrote for every other ask. The server types both as plain strings (`Ask.state`,
- * `AskResolution.kind`), and a token the page declares no word for is drawn as no state rather
- * than as the server's own token (R21).
- */
 export function askState(ask: Ask): AskState | undefined {
   const words: Readonly<Record<string, string | undefined>> = NODE_STATE_WORDS.ask;
   const token =
@@ -527,78 +343,22 @@ export function askState(ask: Ask): AskState | undefined {
   return words[token] === undefined ? undefined : (token as AskState);
 }
 
-/** One turn of the conversation as the tree holds it: a comment and a message are the same row
- *  here, told apart by the kind they are drawn as and by the address they carry. */
 interface Turn {
-  /** When it was made, which is the order the conversation is read in. */
   readonly at: string;
   readonly author: Actor;
   readonly body: string;
-  /** The server's reading of `body`. */
   readonly bodyTree?: DisplayTree;
-  /** Its author's delete of it (`postDeletion`), null for a turn nobody deleted. */
   readonly deleted: PostDeletion | null;
-  /** When its author last replaced its body, null for a turn nobody edited. */
   readonly editedAt: string | null;
   readonly id: string;
   readonly kind: "comment" | "message";
-  /** The node it answers, `null` for a root turn under the issue. */
   readonly replyTo: string | null;
 }
 
-/**
- * The line a deleted comment's or message's node holds in place of its body: the words
- * `DeletedBody` (`refs/PostBody.tsx`) prints where the body was, `Deleted by <who> · <when>`, or
- * `Deleted · <when>` for a delete whose read names nobody (`deletedLineText`). The model is pure
- * and reads no agent registry and no clock, so `<who>` is the actor as `AgentName` names one
- * before the registry answers (`actorLabelText`: a person's login, a session's stamped title
- * else its short id), and `<when>` is the time the read stores (`deleted_at`) as it stores it,
- * never an age; a view that draws the line itself names the actor from `deletedBy` and draws
- * the time from `deletedAt`. It is made from the delete alone, so it holds no part of the body
- * even where a read still carries one.
- */
 function deletedPostLine(deleted: PostDeletion): string {
   return `${deletedLineText(deleted, ACTOR)} · ${deleted.at}`;
 }
 
-/**
- * The conversation's own turns: each comment and each message that is no turn of a thread the
- * panel's history holds, a node of this tree, a root turn under the issue and a reply under
- * the entry it answers (R1, R16). A thread head a page never read is no node, so a reply whose
- * parent is missing falls back to the issue, as every node whose parent is absent does
- * (`assemble`). A thread the history holds is no node at all (`agents-only.ts`): one the Legion
- * daemon began, whoever wrote in it, and one tied to no text that no person wrote in.
- *
- * One conversation is one order, so the turns are drawn by the time they were made and not by
- * their place in the read that carried them: the comments and the messages are two lists, each
- * counting from zero, and a message sent today drawn among yesterday's comments is the reader
- * reading the conversation out of order (`orderConversation`).
- *
- * A comment is drawn under the entry it answers: `answers`, the comment its write named, and
- * never `reply_to`, which that same write climbed to the head of the thread before it stored
- * (`packages/envoy/internal/dispatch/api/comment_create.go`'s `threadHeadOf`), so a reply to a
- * reply parented by `reply_to` would be drawn under the thread's head. A comment stored before
- * `comments.answers` existed (migration 20261105014808) carries none, and its thread's head is
- * then the one entry it names. A reply to an ask names the ask alone (`ask_id`) and is drawn
- * under the ask's node, whatever state the ask is in, a resolved one included. An approval
- * request is no node (`addAsks`), so the replies under one
- * are no node either where only agents wrote them, and sit under the issue once a person has
- * written among them. A message carries no such column, so its thread stays as
- * `in_reply_to` holds it. A comment that is a change a person asked of a decision, and answers
- * nothing else, is drawn under that decision: every change newer than the decision's words, and
- * not only the newest, which `changeOf` holds by the comment's id (`decision-review.ts`'s
- * `decisionChangeComments`), so each change stands tied to the decision it changes.
- *
- * An address naming a comment or a message of the outline (`/comments/<id>`, `/messages/<id>`,
- * `?comment=`) is therefore an address of a row of this tree.
- *
- * A turn its author corrected keeps its place (INFRA-1523, R2 and R3). An edited one keeps its
- * words and carries when it was last edited (`editedAt`). A deleted one carries when and by whom
- * (`deletedAt`, `deletedBy`), and holds the deleted line as its text (`deletedPostLine`) and no
- * reading, so no line, body, filter or citation read from the node reads any part of its body.
- * It carries no `editedAt`: the deleted line already says what became of the text, as the
- * byline's ` · edited` says nothing of a deleted post (`EditedMark`).
- */
 function addTurns(
   drafts: Map<string, Draft>,
   reads: IssueTreeReads,
@@ -606,8 +366,6 @@ function addTurns(
   asks: ReadonlyMap<string, string>,
   changeOf: ReadonlyMap<string, string>
 ): void {
-  // The asks `addAsks` drew its nodes from, which is what tells a reply under a question the
-  // tree draws from one under an approval request, which it does not.
   const history = historyIds(reads.comments, reads.messages, [
     ...(reads.issue.open_asks ?? []),
     ...(reads.asks ?? []),
@@ -662,35 +420,6 @@ function addTurns(
   }
 }
 
-/**
- * Each decision of the issue under the question it settles (R4): an agent's decision is a
- * `decision` block of the spec or of another of the issue's documents (`decisionread`), and the
- * asks its entry names for it (`DecisionEntry.from_ask`, the asks its `from_ask` settles) place
- * it, the first of them where it is edited and every other one a transclusion, as a check sits
- * under each requirement it serves. An ask the tree draws no node for - another issue's, or an
- * approval request - places nothing and stays the decision's chip, so a decision that names no
- * question of this issue sits under the issue, as any node whose spine parent is absent does, and
- * never inside its document, which is no node at all. It carries no gap for that: a lack every
- * such decision shares tells none of them apart (R10). It names every node its `shaped` edge
- * reaches as a chip, since that edge places nothing: the entry's links are those edges
- * (`DecisionEntry.shaped`), and they are what `addRequirements` reads a `shaped_disagreement`
- * from. The decisions are the read's entries that are decisions (`isDecisionEntry`): an open or a
- * declined ask decided nothing.
- *
- * The decision's block was drafted already where the tree read its document's blocks
- * (`addDocumentBlocks`); this draft stands in its place, keeps its pointers, and draws the
- * decision's own content as the read answers it (`decisionContent`), whose references resolve
- * against the document the block stands in (`decisionDocumentId`).
- *
- * Who decided a `decision` block, a person or an agent, is its entry's `decided_by`: the draft's
- * author is that decider (`deciderOf`), and a decision no entry names a decider for has none, so
- * its row says nobody was recorded (R9).
- *
- * An ask a person answered is a decision of its own shape (`DecisionEntry.kind` `person`): the
- * read names it by the ask's own address, and `addAsks` drew the ask with the person's answer on
- * it. It is no decision node of its own, so it neither restates the question under itself nor
- * stands in the ask's place; the ask's node carries the chips of what it shaped.
- */
 function addDecisions(
   drafts: Map<string, Draft>,
   reads: IssueTreeReads,
@@ -698,19 +427,10 @@ function addDecisions(
   asks: ReadonlyMap<string, string>,
   changes: ReadonlyMap<string, ChangeComment>
 ): void {
-  // A decision waits for the reader's review where it is on their review list (R35), which
-  // reads a statement as a requirement the coverage read holds (`coverageStatements`), the rule
-  // the header's count reads too (`features/dashboard/useWaitingItems.ts`), and not as the rows
-  // read one (`Draft.statement`): a spec's `requirement` block that read does not hold - each
-  // one, before it answers - is a statement on its row, and a tie to it puts no decision on the
-  // list.
   const isCoverageStatement = coverageStatements(reads.issue, reads.coverage);
   (reads.decisions?.entries ?? []).filter(isDecisionEntry).forEach((decision, index) => {
     const id = decisionNodeId(decision, context, asks);
     if (id === undefined) return;
-    // A target with no address of its own is named by nothing, so there is no chip to draw for
-    // it (`GraphNode.ref` is optional). Each target is one chip, stale where any of its links is,
-    // though a read names it more than once.
     const linked = new Map<string, NodeChip>();
     for (const link of decision.shaped ?? []) {
       const ref = link.to.ref;
@@ -719,8 +439,6 @@ function addDecisions(
       linked.set(ref, { ...context.chipOf(ref), stale });
     }
     if (decision.kind === "person") {
-      // Two sections of the release before can cite one ask (`personDecisionAsk`): its node
-      // carries each target once, stale where any of its links is.
       const ask = drafts.get(id);
       if (ask === undefined) return;
       const chips = new Map(ask.chips.map((chip) => [chip.ref, chip]));
@@ -755,17 +473,8 @@ function addDecisions(
     draft.source = textSourceOf("artifact", decisionDocumentId(reads.issue, decision), context.key);
     draft.text = own.text;
     draft.tree = own.tree;
-    // `decisionContent` gives a reading that is one `decision` block as that block's content, a
-    // tree of its own, and says so, and any other reading as the read sent it: a section a server
-    // of the release before read.
     if (own.decisionBlock === true) draft.decisionBlock = true;
-    // How the decision stands with the reader, drawn as this node's own state word and shape
-    // the way every other state is (R21).
     draft.state = decisionState(decision, changes.has(decision.ref));
-    // The tie to a statement decides whether it waits on the reader, and a decision the reader
-    // asked to change waits on its agent, not on the reader (`decision-review.ts`). Nothing
-    // waits on a reader whose login has not resolved, as `dashboard/useWaitingItems.ts`'s
-    // `waitingItems` counts it.
     draft.waiting =
       context.viewer !== undefined &&
       inReviewList(decision, isCoverageStatement, changes.has(decision.ref));
@@ -776,13 +485,6 @@ function addDecisions(
   });
 }
 
-/**
- * The node the tree draws `decision` as: an agent's decision its own block's node, and a
- * person's, which is the answered ask itself (`DecisionEntry.kind`), the node `addAsks` drew
- * that ask as (`personDecisionAsk`). Undefined for a decision the tree addresses no node for,
- * and for a person's whose ask it drew no node for. `addDecisions` draws each decision at it and
- * `addRequirements` reads each one's `shaped` edge from it, so the two name one node.
- */
 function decisionNodeId(
   decision: Pick<DecisionEntry, "from_ask" | "kind" | "node" | "ref">,
   context: TreeContext,
@@ -793,14 +495,6 @@ function decisionNodeId(
   return ask === undefined ? undefined : asks.get(ask);
 }
 
-/**
- * Who decided, as the page names an author: the far end of an entry's `decided_by` tuple, a
- * session for an agent (`session:<id>`) and a person by login (`person:<login>`), which every
- * other read names as a `user` actor. A session carries the title it stamped on what it wrote
- * (`decided_by.title`) as its origin's `session_title`, so a session the registry no longer lists
- * is still named by it (`AgentName.tsx`'s `drawnSessionName`); one that stamped none carries no
- * origin. Undefined where the entry names nobody, or a node of another kind.
- */
 export function deciderOf(node: DecisionEntry["decided_by"]): Actor | undefined {
   if (node === null) return undefined;
   if (node.kind === "session") {
@@ -811,18 +505,6 @@ export function deciderOf(node: DecisionEntry["decided_by"]): Actor | undefined 
   return node.kind === "person" ? { id: node.id, kind: "user" } : undefined;
 }
 
-/**
- * Each reading the decisions read names under the ask or the decision its `part_of` reaches:
- * every entry of the read lists the live readings whose `part_of` reaches its node
- * (`DecisionEntry.readings`), and the reading's node is placed under the node the tree draws that
- * entry as - a decision's own block's node, or the ask's node `addAsks` drew (an answered ask's,
- * an open one's or a declined one's alike). That is the block the reading stands in, as
- * `addDocumentBlocks` already placed it, for every reading but one in a copy of another
- * document's answered ask, which reads the source's ask and is placed under it. A reading the read
- * names no document for (`DecisionReading.artifact_id`, null while its document owes its block
- * index), one of a document the tree read no blocks of, and one whose entry the tree draws no
- * node for keep the place their block gave them.
- */
 function addReadingParents(
   drafts: Map<string, Draft>,
   reads: IssueTreeReads,
@@ -842,14 +524,6 @@ function addReadingParents(
   }
 }
 
-/**
- * How an agent's decision stands with the reader, in the states the page draws
- * (`NODE_STATE_WORDS.decision`, R2): replaced by a later one first, since nothing waits on it
- * any longer; then a change the reader asked for, which waits on its agent and not on the
- * reader (`decision-review.ts`); then waiting for review; then kept, by the person whose name the
- * row draws after it (`TreeNode.keptBy`). A person's own decision is the answered ask, which
- * draws the ask's own state (`addDecisions`).
- */
 function decisionState(
   decision: Pick<DecisionEntry, "kept" | "replaced" | "waiting_review">,
   changed: boolean
@@ -860,34 +534,12 @@ function decisionState(
   return decision.kept === null ? undefined : "kept";
 }
 
-/**
- * Every requirement of the issue's spec sits under the node its `from` names. No requirement
- * carries one - the `requirement` block declares no attributes at all
- * (`packages/envoy/internal/dispatch/pmdoc/schema/blocks.json:70-75`, read 2026-11-05) - so each
- * sits under the issue, beside the two counts the coverage read holds for it and the gaps that
- * read already carries. An absent `from` is no gap of its own: every requirement lacks one, so it
- * tells none of them apart (R10). A decision is never a requirement's parent (R4): a `from` that
- * names one places nothing, and the requirement sits under the issue.
- *
- * The decisions read's links are each decision's `shaped` edge (`DecisionEntry.shaped`): they are
- * the decision's chips (`addDecisions`) and what the disagreement is read from. Where a
- * requirement has an origin and a decision that is not that origin links to it, the two edges
- * disagree: the requirement is placed by its `from` and the disagreement is drawn as a gap. The
- * decision its `from` names linking to it is the two edges agreeing, which draws none.
- *
- * Every requirement the coverage read holds is a statement of the spec (`Draft.statement`), as
- * the spec's own `requirement` block was before the read answered (`addDocumentBlocks`).
- */
 function addRequirements(
   drafts: Map<string, Draft>,
   reads: IssueTreeReads,
   context: TreeContext,
   asks: ReadonlyMap<string, string>
 ): void {
-  // The node of every decision whose links name each requirement, by the requirement's node id:
-  // the node `addDecisions` draws it as, a person's decision its answered ask's
-  // (`decisionNodeId`). A decision the tree addresses no node for is one `addDecisions` draws
-  // nothing for either.
   const shapers = new Map<string, Set<string>>();
   for (const decision of (reads.decisions?.entries ?? []).filter(isDecisionEntry)) {
     const shaper = decisionNodeId(decision, context, asks);
@@ -900,13 +552,10 @@ function addRequirements(
       else held.add(shaper);
     }
   }
-  // The spec, which a statement's words are a block of and its references resolve against.
   const specId = primarySpec(reads.issue)?.id;
   (reads.coverage?.requirements ?? []).forEach((requirement, index) => {
     const id = blockNodeId(context.specSlug, requirement.block_id);
     const held = drafts.get(id);
-    // The `from` edge is the single placement authority (R4): the requirement's own pointer,
-    // never the decision that claims to have shaped it.
     const origin = context.nodeIdOf(held?.pointers.from?.[0] ?? "");
     const draft = add(drafts, blank(id, "requirement", ROOT_ORDER.requirement + index));
     draft.chips = held?.chips ?? [];
@@ -917,8 +566,6 @@ function addRequirements(
     draft.reference = requirement.ref;
     draft.statement = true;
     draft.text = requirement.text;
-    // The server's reading of the statement's own words, with the link targets the coverage
-    // read's plain words leave out: the read's own, else the one its block carried.
     const tree = requirement.text_tree ?? held?.tree;
     if (tree !== undefined) {
       draft.tree = tree;
@@ -927,9 +574,6 @@ function addRequirements(
   });
 }
 
-/** The gaps on one requirement: the one the coverage read carries that the page draws, and
- *  `shaped_disagreement` where the requirement has an origin and a decision that links to it
- *  (`shapers`, each by its node id) is not that origin. */
 function requirementGaps(
   coverage: readonly string[],
   origin: string | undefined,
@@ -945,22 +589,6 @@ function requirementGaps(
   return gaps;
 }
 
-/**
- * Each check of the issue's Verification document with the results recorded against it: the
- * check's own words, how it stands and the four attributes its body draws, and one node per
- * result under the check it was recorded against (R4, "a result under its check"), each with
- * what that result recorded (`check-node-facts.ts`). How it stands is the page's one reading of it,
- * as the server reads the commit each of its results ran at (`checkStanding`), so the row, the
- * fold's frontier, the Verification filter's failing count and its body read one state, and the
- * row reads what its result's own fact reads. The check's `serves` is no part of this read
- * (`CheckBlock` carries none), so its placement is the block's own pointer, below.
- *
- * A result is drawn from the server's reading of its observed text (`observed_tree`) where the
- * read carries one, so the page parses no result's text; only from a server that sends none, a
- * build before it, is that text parsed from its stored markdown (`storedReading`). Its node names
- * no `source`: a result is no record the reference graph indexes a text under (`TextSource`), so
- * a `#id` in its observed text declares nothing.
- */
 function addChecks(drafts: Map<string, Draft>, reads: IssueTreeReads, context: TreeContext): void {
   for (const check of reads.results?.checks ?? []) {
     const slug = context.slugOf(check.artifact_id);
@@ -991,54 +619,11 @@ function addChecks(drafts: Map<string, Draft>, reads: IssueTreeReads, context: T
   }
 }
 
-/**
- * A check and a plan task sit under each statement their `serves` names, edited under the
- * first and transcluded under the rest (R4); what their `needs` names is a chip, one per target
- * (`needsChips`), as every edge that is not the spine is. A `serves` naming no statement of
- * this issue places nothing, so the block keeps its place under the issue. A statement is a
- * requirement of the issue's spec (`Draft.statement`), and the `requirement` block of any other
- * document is a block and nothing more, which nothing is placed under.
- *
- * Three of the chain's gaps are read here, from the pointers this pass already resolves (R10):
- *
- * - **A check that names nothing it serves** (`serves_nothing`). A check is there to prove a
- *   statement, so a check whose `serves` names no target at all stands under the issue with
- *   nothing to prove. Only a check that draws a state carries it (`issue-tree.ts`'s `isCheck`),
- *   one of the Verification document or of the results read: a `check` block of any other
- *   document is a block and nothing more. The gap is read only where the page holds the check's
- *   own block, whose attributes its pointers are: a check the results read answers for before
- *   its block arrives holds no pointers yet, which is no `serves` left empty.
- * - **A citation whose target is no statement** (`serves_not_requirement`). `serves` points
- *   only at a requirement (`packages/envoy/internal/dispatch/pmdoc/schema/blocks.json:81-84`),
- *   and the write that introduces one is refused where it does not
- *   (`pmdoc.CheckBlockPointers`). A target retyped after that write leaves the citation naming
- *   a node of another kind, which the drafts hold the type of, and a `requirement` block of a
- *   document other than the spec is a requirement and no statement. A target deleted after it,
- *   such as a requirement taken out of the spec, leaves the citation naming nothing, which the
- *   page can tell only of a document whose blocks it holds: the spec, the plan and the
- *   Verification document (`useIssueTree.ts`'s `treeDocumentIds`), whose blocks
- *   arrive in `IssueTreeReads.documents`. A target of this issue that no draft answers to is
- *   therefore no statement once the blocks of the document it names are held, and no such
- *   citation while they are out: `useIssueTree` hands each document in with no blocks until
- *   its read answers, and a refused read too, so a document is held where it holds a block. A
- *   target in any other document of this issue is no such citation either, since the page
- *   reads no blocks of it, and nor is a reference this issue does not address (`nodeIdOf`):
- *   the page cannot tell it from a statement of an issue above, which a check serves. The
- *   gap's words say what each of these is: not a statement.
- * - **A plan task nobody asked for** (`nobody_asked`). A task naming no requirement it serves
- *   and no declaration it attempts is work no reason stands behind. `attempts` is the route of
- *   the planned declarations read, read from the same `block[]` attributes as every other
- *   pointer, so the day that read lands this pass reads it and nothing else changes. A check is
- *   held to the first gap above and never to this one: it attempts no declaration at all.
- *
- * A check or a plan task whose every target is a statement carries none of these gaps.
- */
 function servePlacements(
   drafts: Map<string, Draft>,
   reads: IssueTreeReads,
   context: TreeContext
 ): void {
-  // Each document whose blocks the page holds, and which document owns each held block.
   const heldDocuments = new Set<string>();
   const heldBlocks = new Map<string, string>();
   for (const document of reads.documents ?? []) {
@@ -1048,9 +633,6 @@ function servePlacements(
     for (const block of document.blocks)
       heldBlocks.set(blockNodeId(slug, block.id), document.artifactId);
   }
-  // Whether `reference`, which names the node `id` where this issue addresses it, names a target
-  // of this issue that is no statement: a node of another kind, or nothing at all in a document
-  // whose blocks the page holds.
   const namesNoStatement = (reference: string, id: string | undefined): boolean => {
     if (id === undefined) return false;
     const target = drafts.get(id);
@@ -1104,11 +686,6 @@ function servePlacements(
   }
 }
 
-/**
- * The chips of what a block `needs`, in first-named order. Local aliases and pins to the same
- * task share a node ID; other references share a chip only when their unpinned addresses match.
- * An unpinned pointer wins over a pinned pointer so the chip names the block's current words.
- */
 function needsChips(
   needs: readonly string[],
   context: TreeContext,
@@ -1131,11 +708,6 @@ function needsChips(
   }));
 }
 
-/**
- * What `reference` names with any version pin dropped, a block's (`#b-a1@v1`) and a document's
- * (`artifact/plan-md@v1`), as the reference its route writes with none (`target`), and whether
- * it pinned one (`pinned`). A reference that does not parse is its own target, pinning nothing.
- */
 function pinDropped(reference: string): { readonly pinned: boolean; readonly target: string } {
   const route = parseNodeReference(reference);
   if (route === undefined) return { pinned: false, target: reference };
