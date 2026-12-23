@@ -7,11 +7,6 @@ import (
 	"github.com/sjawhar/envoy/internal/roles"
 )
 
-// A path checks the fence before it publishes a forward, which bounds when the publish starts and
-// not when the stream stores it. ForwardStoredTooLate is the second question, asked of the
-// acknowledgement: a forward stored later than the fence and the path's own acknowledgement window
-// after its resolution is too late to count as a delivery, since the takeover record that would
-// copy the message to the role's next holder may have ended (cmd/listener takeoverRecordLife).
 func TestForwardStoredTooLate(t *testing.T) {
 	resolved := time.Unix(1_800_000_000, 0)
 	const window = 2 * time.Second
@@ -40,9 +35,6 @@ func TestForwardStoredTooLate(t *testing.T) {
 	}
 }
 
-// ResolutionTooOld and ForwardStoredTooLate ask the two halves of one rule, and a forward that is
-// too old to start is not yet too late to have been stored: a path that resolves again at the
-// fence (refreshStaleRoleForward) is doing so inside the window this leaves it.
 func TestAForwardTooOldToStartIsNotYetTooLateToStore(t *testing.T) {
 	resolved := time.Unix(1_800_000_000, 0)
 	at := resolved.Add(roles.ForwardFenceAge)

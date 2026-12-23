@@ -17,10 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/lookpath"
 )
 
-// loggingGhWrapper is a directory holding a pane's `gh` wrapper, for the head of a test's PATH:
-// the script `legion gh` accepts as the wrapper (ghWrapperScript), whose `legion` is a script
-// that writes one line to log for every start of `legion gh`, its arguments, and then runs this
-// test binary as `legion` with them. It answers the directory and the log.
 func loggingGhWrapper(t *testing.T) (dir, log string) {
 	t.Helper()
 	dir, shims := t.TempDir(), t.TempDir()
@@ -51,10 +47,8 @@ func TestAGuardedGhCallStartsOneLegionGhAndReadsItsVisibilityWithTheRealGh(t *te
 	root, defaultDir := gitCredentialBundle(t)
 	for _, tc := range []struct {
 		name, slug string
-		// read is whether the real gh runs the guard's REST read of slug, lsRemotes how many times
-		// git's ls-remote runs.
-		read      bool
-		lsRemotes int
+		read       bool
+		lsRemotes  int
 	}{
 		{name: "a private repository of an owner the bundle holds", slug: "acme/widgets", read: true},
 		{name: "a repository of an owner the bundle holds no directory for", slug: "other-owner/invented-repo", lsRemotes: 1},
@@ -62,9 +56,6 @@ func TestAGuardedGhCallStartsOneLegionGhAndReadsItsVisibilityWithTheRealGh(t *te
 		t.Run(tc.name, func(t *testing.T) {
 			stub, log := loggingGh(t)
 			wrappers, starts := loggingGhWrapper(t)
-			// The stand-in git answers ls-remote as git does for a public repository, and records
-			// it; every other git, the one `legion gh` reads the working directory's configuration
-			// and remotes with among them, is the real one.
 			bin, lsRemote := t.TempDir(), filepath.Join(t.TempDir(), "ls-remote")
 			git := "#!/bin/sh\nfor a; do if [ \"$a\" = ls-remote ]; then echo ls-remote >> " + shellWord(lsRemote) +
 				"; printf '%s\\tHEAD\\n' " + strings.Repeat("1", 40) + "; exit 0; fi; done\nexec " + shellWord(fixturegit.CompiledGit(t)) + " \"$@\"\n"
@@ -78,8 +69,6 @@ func TestAGuardedGhCallStartsOneLegionGhAndReadsItsVisibilityWithTheRealGh(t *te
 				"XDG_STATE_HOME": t.TempDir(), "XDG_DATA_HOME": t.TempDir(), "HOME": t.TempDir(), testRoleStateEnv: t.TempDir(),
 				"PUBLIC_LEAK_CHECK": leakguardtest.Write(t, t.TempDir(), ghCheckPasses), leakguard.RulesFileVar: leakguardtest.WriteRules(t, t.TempDir()),
 			}, args...)
-			// The call starts at the pane's wrapper, as a role's `gh` does, so that its own start
-			// is the first line of the log.
 			wrapper := filepath.Join(wrappers, "gh")
 			cmd.Path, cmd.Args = wrapper, append([]string{wrapper}, args...)
 			var stdout, stderr bytes.Buffer
@@ -125,7 +114,6 @@ func TestNumberedPullRequestsWithTheInstalledLeakChecker(t *testing.T) {
 	noRemote := t.TempDir()
 	fixture.Run(noRemote, fixturegit.InitWorkTree("", "")...)
 
-	// A failed API read makes the installed checker run without its protected-name list.
 	stub := filepath.Join(t.TempDir(), "gh")
 	script := "#!/bin/sh\n" +
 		"for last; do :; done\n" +
@@ -195,8 +183,6 @@ func TestTheSharedChecksOwnVisibilityReadStartsOneLegionGh(t *testing.T) {
 		"PATH": wrappers + ":" + os.Getenv("PATH"), "GH_STANDIN_VISIBILITY": "private", leakguard.VisibilityReadVar: slug,
 		"XDG_STATE_HOME": t.TempDir(), "XDG_DATA_HOME": t.TempDir(), "HOME": t.TempDir(), testRoleStateEnv: t.TempDir(),
 	}, args...)
-	// The read starts at the pane's wrapper, as the check's `gh` does, so that its own start is the
-	// first line of the log.
 	wrapper := filepath.Join(wrappers, "gh")
 	cmd.Path, cmd.Args = wrapper, append([]string{wrapper}, args...)
 	var stdout, stderr bytes.Buffer
@@ -259,8 +245,6 @@ func TestAGuardedCallTheSharedChecksReadAndTheGuardsReadThroughLegionGhHandTheRe
 				"PATH": wrappers + ":" + os.Getenv("PATH"), "XDG_STATE_HOME": t.TempDir(), testRoleStateEnv: t.TempDir(),
 				"PUBLIC_LEAK_CHECK": leakguardtest.Write(t, t.TempDir(), ghCheckPasses), leakguard.RulesFileVar: leakguardtest.WriteRules(t, t.TempDir()),
 			}
-			// readBy is the environment the real gh wrote for one call of args under env, which
-			// prints want.
 			readBy := func(env map[string]string, want string, args ...string) []string {
 				t.Helper()
 				if err := os.Remove(environ); err != nil && !os.IsNotExist(err) {
@@ -274,8 +258,6 @@ func TestAGuardedCallTheSharedChecksReadAndTheGuardsReadThroughLegionGhHandTheRe
 				if written == "" {
 					t.Fatalf("legion gh %q ran no visibility read of %s with the real gh", args, tc.slug)
 				}
-				// Relay directories are private to each call; the routed environment is the
-				// shared contract, not those unique socket paths.
 				entries := strings.Split(strings.TrimSuffix(written, "\n"), "\n")
 				return slices.DeleteFunc(entries, func(entry string) bool { return strings.HasPrefix(entry, "GH_CONFIG_DIR=") })
 			}
@@ -283,8 +265,6 @@ func TestAGuardedCallTheSharedChecksReadAndTheGuardsReadThroughLegionGhHandTheRe
 			shared := map[string]string{leakguard.VisibilityReadVar: tc.slug}
 			maps.Copy(shared, env)
 			sharedCheckRead := readBy(shared, "private\n", leakguard.VisibilityReadArgs(tc.slug)...)
-			// The askpass program a guard names is `false` on its PATH, else /bin/false
-			// (leakguard's noAnswer).
 			noAnswer, ok := lookpath.On(env["PATH"], "false")
 			if !ok {
 				noAnswer = "/bin/false"

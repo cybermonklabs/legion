@@ -6,14 +6,6 @@ import {
   type HistoricalTreeMemberClass,
 } from "./dispatch-api-history";
 
-/**
- * Which members of an answer at a version (`dispatch-api-history.ts`) may be left out, and how a
- * reader holds an answer's `Dispatch-As-Of-Absent` pointers to its body.
- */
-
-/** One member of an object of the answer: its class, the shape of the object it holds, or of
- *  each element of the list it holds, and the reason the version's records may not give it, or
- *  the contract never carries it. */
 export type HistoricalTreeMemberRule = {
   readonly class: HistoricalTreeMemberClass;
   readonly shape?: string;
@@ -21,14 +13,10 @@ export type HistoricalTreeMemberRule = {
   readonly reason?: string;
 };
 
-/** One object of the answer, by the name of the Go type that writes it: its members, or, for an
- *  object written as one of several forms, those forms. */
 export type HistoricalTreeShapeRule =
   | { readonly members: Readonly<Record<string, HistoricalTreeMemberRule>> }
   | { readonly arms: readonly string[] };
 
-/** Why a member may be unknown, each naming the record the version does not hold, and why an
- *  excluded member is never carried. */
 const WHY = {
   viewOf:
     "No record pinned to the version, and no ancestry proved at its recording event, gives the issue's view.",
@@ -123,13 +111,6 @@ function listOf<const Rule extends HistoricalTreeMemberRule>(rule: Rule, shape: 
   return { ...rule, shape, list: true as const };
 }
 
-/**
- * Every member of every object of the answer, keyed by the Go type that writes the object, with
- * its class (`HISTORICAL_TREE_MEMBER_CLASSES`) and, for one that may be unknown or is excluded,
- * why: the one inventory of the answer. `bun run gen:go` writes it into the api package's tests
- * (`historicalTreeShapes`), which hold the Go types to it. Where an object shows whether a member
- * applies, `classIn` decides the member's class there.
- */
 export const HISTORICAL_TREE_SHAPES = {
   HistoricalIssueTreeRead: {
     members: {
@@ -382,8 +363,6 @@ export const HISTORICAL_TREE_SHAPES = {
   },
   HistoricalTreeSegment: { members: { block: R, from: R, to: R } },
   HistoricalTreeBlockAnchor: { members: { artifact_id: R, block_id: R } },
-  // An actor is copied as it was recorded: each optional member it lacks stays left out, and none
-  // is ever unknown on its own; an actor no record gives is the unknown member holding it.
   Actor: {
     members: {
       kind: R,
@@ -414,28 +393,18 @@ export const HISTORICAL_TREE_SHAPES = {
 
 export type HistoricalTreeShapeName = keyof typeof HISTORICAL_TREE_SHAPES;
 
-/** Where an object of the answer stands: the view the answer reads, the node that holds the
- *  object, and, for a plan, whether it is one of an issue's two halves. */
 type HistoricalTreePlace = {
   readonly view: string;
   readonly node?: Readonly<Record<string, unknown>>;
   readonly half?: true;
 };
 
-/** The kinds of node that carry a post's marks: a comment, a message, and a block of either, which
- *  carries its post's marks. */
 const POST_KINDS: readonly unknown[] = ["comment", "message", "comment_block", "message_block"];
 
-/** A post's marks: when its author last edited it, and when and by whom it was deleted. */
 const POST_MARKS: readonly string[] = ["edited_at", "deleted_at", "deleted_by"];
 
-/** What a graph node that is a block carries beside its id: its block id, its document, and the
- *  version of the document its text last changed in. */
 const BLOCK_MEMBERS: readonly string[] = ["block_id", "document", "changed_version"];
 
-/** The class a member takes in its object where the object, or the answer around it, decides
- *  whether the member applies (`inapplicable` where it does not), and undefined elsewhere, where
- *  the member keeps its own class. */
 function classIn(
   shape: HistoricalTreeShapeName,
   member: string,
@@ -450,7 +419,6 @@ function classIn(
     case "HistoricalTreeNode":
       return nodeClass(member, rule, object, place.view);
     case "HistoricalTreePlan":
-      // An issue's plan has two halves, and a half has none of its own.
       if (member !== "start" && member !== "done") break;
       return place.half !== true && place.node?.["kind"] === "issue" ? "unknown" : "inapplicable";
     case "HistoricalTreeNeed":
@@ -481,9 +449,6 @@ function classIn(
   return undefined;
 }
 
-/** The class of a node's member where what the node is decides it: a block by its type of typed
- *  block (its supertag), so an ask block is an ask, and any other node by its kind; undefined
- *  where what the node is does not decide it. */
 function nodeClass(
   member: string,
   rule: HistoricalTreeMemberRule,
@@ -497,8 +462,6 @@ function nodeClass(
     return POST_KINDS.includes(node["kind"]) ? rule.class : "inapplicable";
   }
   const type = node["kind"] === "block" ? node["supertag"] : node["kind"];
-  // A member a node of one of types carries: there it takes the class given, on a node of another
-  // type it does not apply, and where the version does not record the type it keeps its class.
   const carriedBy = (types: readonly string[], there: HistoricalTreeMemberClass) => {
     if (typeof type !== "string") return rule.class;
     return types.includes(type) ? there : "inapplicable";
@@ -527,7 +490,6 @@ function nodeClass(
     case "anchor":
       return carriedBy(["comment"], rule.class);
     case "block_id":
-      // A block always names its block id apart from its node id, and no other node holds one.
       return node["kind"] === "block" ? "required" : "inapplicable";
     case "document":
       return node["kind"] === "block" ? rule.class : "inapplicable";
@@ -535,17 +497,12 @@ function nodeClass(
   return undefined;
 }
 
-/** Whether an ask, by the `ask` it carries, is a decision: an ask a person answered is one, an ask
- *  the version proves open or declined is none, and one whose answered state the version does not
- *  record, or that carries no `ask`, may be either. */
 function askDecision(ask: unknown, rule: HistoricalTreeMemberRule): HistoricalTreeMemberClass {
   if (ask === null || typeof ask !== "object" || !("answer" in ask)) return rule.class;
   if (typeof ask.answer === "string") return "unknown";
   return ask.answer === null ? "inapplicable" : rule.class;
 }
 
-/** Where the objects a member holds stand: a node's below that node, and a plan's `start` and
- *  `done` as an issue's halves. */
 function placeWithin(
   shape: HistoricalTreeShapeName,
   member: string,
@@ -559,8 +516,6 @@ function placeWithin(
   return place;
 }
 
-/** The form of an object written as one of several that value is: the first arm whose required
- *  members it holds. */
 function armOf(
   arms: readonly string[],
   value: Readonly<Record<string, unknown>>
@@ -576,7 +531,6 @@ function armOf(
   }) as HistoricalTreeShapeName | undefined;
 }
 
-/** Why a pointer that names no member the walk reached is no pointer the header may name. */
 function unreached(pointer: string): string {
   if (!pointer.startsWith("/")) return `${pointer} is no JSON pointer to a member`;
   const tokens = pointer.slice(1).split("/");
@@ -589,14 +543,6 @@ function unreached(pointer: string): string {
   return `${pointer} names no member the answer may leave out`;
 }
 
-/**
- * The problems of an answer's `Dispatch-As-Of-Absent` pointers and of the members its body holds,
- * none where each member keeps its class where it stands (`classIn`): each pointer names, once, a
- * member the body leaves out that may be unknown there, every member the body leaves out that is
- * unknown there is named, and no member the body holds is one that does not apply there. A pointer
- * to a member the body holds, to an element of a list, to a member below one the body leaves out,
- * or to many members at once (`*`) is a problem too.
- */
 export function historicalTreeAbsentProblems(
   body: HistoricalIssueTreeRead,
   pointers: readonly string[]
@@ -665,12 +611,6 @@ export function historicalTreeAbsentProblems(
   return problems;
 }
 
-/**
- * An answer at a version read whole: its body (`HistoricalIssueTreeReadSchema`) and the pointers
- * its `Dispatch-As-Of-Absent` header names (`parseAsOfAbsent`), held to each other by
- * `historicalTreeAbsentProblems`. A reader parses this, never the body alone: only the pointers
- * tell a member the version does not record from one that does not apply.
- */
 export const HistoricalIssueTreeAnswerSchema = z
   .strictObject({
     body: HistoricalIssueTreeReadSchema,

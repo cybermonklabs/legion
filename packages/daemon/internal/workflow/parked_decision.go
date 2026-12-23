@@ -14,15 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// relayParkedDecision hands a person's answer, resolution or reply on ask of key to the one rule
-// for a decision nobody in its tree hears (record.RelayParkedDecision), and logs one line for what
-// became of it: relayed to the project's controller, which decides whether the tree runs again;
-// kept alone for the next architect start of a root that waits for its slot, whose tree already
-// runs again; not relayed, for a session's write on a parked tree or on a root waiting for its
-// slot, or for a lingering root someone moved back into the workflow. A decision on a tree that
-// runs, which hears it itself, and an ask of an issue Legion does not record log nothing: that is
-// every ordinary ask. The writes are in the event's own transaction, which ApplyFact keys by the
-// Dispatch event's id, so a replay writes none of them again.
 func (e *Engine) relayParkedDecision(ctx context.Context, tx pgx.Tx, key, ask string, decision record.ParkedDecision) error {
 	root, err := treeRootOf(ctx, tx, e.store, key)
 	if err != nil || root == nil {
@@ -77,8 +68,6 @@ func RelaysDecision(ctx context.Context, tx pgx.Tx, store record.Store, key, act
 	return outcome == record.RelaySent || outcome == record.RelayKept, nil
 }
 
-// treeRootOf is the record of the root of key's tree in store, nil when key is not recorded: key's
-// own row when it is its tree's root, read once.
 func treeRootOf(ctx context.Context, tx pgx.Tx, store record.Store, key string) (*record.Issue, error) {
 	issue, err := store.Issue(ctx, tx, key)
 	if err != nil || issue == nil || issue.Tree == key {
@@ -89,7 +78,7 @@ func treeRootOf(ctx context.Context, tx pgx.Tx, store record.Store, key string) 
 
 // ParkedDecisionTask is what root's architect is told at its start when the daemon kept a person's
 // decision on an issue of its tree while nobody in the tree could hear it (relayParkedDecision,
-// the outbox's parkDecisionIn): each decision's ref, kind and author, newest first, so the architect
+// the outbox's parkDecision): each decision's ref, kind and author, newest first, so the architect
 // reads what brought it back, as ResumeAwaitedRoot names an answered root's answer. Admission's
 // start carries it as its task; every later launch's ready (claimReady: a relaunch, `legion claims
 // retry`) adds what was kept since to its catch-up. When the re-admission found the root's spec
@@ -217,7 +206,7 @@ func ForgetSuperseded(ctx context.Context, tx pgx.Tx, store record.Store, steps 
 // (SupersedingApproval), so no task can name a kept decision that nobody asked about. A kept
 // decision is asked as its relay is: at the version reviewed, at its own place in Dispatch's log
 // and of the document reviewed (record.DecisionMark.Version, Seq, At and Artifact, which the
-// outbox's parkDecisionIn keeps from the notice's Version, Review and Artifact). The approval is
+// outbox's parkDecision keeps from the notice's Version, Review and Artifact). The approval is
 // the root's own, and it is named only while a person approves its step (record.TakesStep:
 // gates.design off asks no person, and a step the deployment stopped gating asks no person either,
 // unless it is criteria the root registered beside a deployment that gates spec and not criteria),
@@ -326,12 +315,6 @@ func KeptDecisionsTask(gates KeptGates, steps []record.DesignStep, tree string, 
 	return strings.Join(parts, " "), kept
 }
 
-// keptApprovalStands is whether the approval a re-admission kept for tree (owed) is still the
-// person's word, asked of tree's gates in gates under steps, the steps the deployment gates: a
-// person approves its step (record.TakesStep), and the one predicate answers that the step's gate
-// still holds it, asked as a person's approval (StepApprovalStands with no basis). It reads no
-// standing of the step (record.GateOpen, record.ToldStanding): an approval the gate holds is the
-// person's word whether the step stands open on it or not.
 func keptApprovalStands(gates KeptGates, steps []record.DesignStep, tree string, owed record.KeptApproval) bool {
 	step := owed.Step.OrSpec()
 	return owed.Approved > 0 && record.TakesStep(steps, step) &&
@@ -358,17 +341,6 @@ func KeptApprovalWithheld(gates KeptGates, steps []record.DesignStep, tree strin
 	return keptApprovalStands(gates, steps, tree, owed) && !record.GateOpen(gate) && record.ToldStanding(gate)
 }
 
-// keptSuperseded is what took the place of the kept decision mark (SupersedingApproval), nil while
-// it stands, asked of gates, the gates of the issue it was made on, under steps, the steps the
-// deployment gates. It is asked of the step whose document its reference names (RefSuperseded),
-// at the version reviewed, at the review's place in Dispatch's log and of the document reviewed,
-// as the relay of the same decision is asked (NoticeSuperseded): an approval of a later version
-// is the person's word in a changes request's place whichever of the two Dispatch marked first,
-// the approval of a document the step's gate has moved to answers no review of the one it left,
-// and a kept approval stands only while the gate still holds it. A row kept with no version (an
-// earlier release's, or a notice's that carried none) is asked at the version its gate holds
-// approved, and one kept with no document is asked of whichever document the gate holds. A
-// reference that names no step's document is asked of no gate, and stands.
 func keptSuperseded(gates map[record.DesignStep]record.DesignGate, steps []record.DesignStep, mark record.DecisionMark) *Supersession {
 	return RefSuperseded(gates, steps, mark.Issue, mark.Ref, Decision{Kind: mark.Decision, Artifact: mark.Artifact,
 		Version: mark.Version, Mark: record.EventMark{Seq: mark.Seq, At: mark.At}})
@@ -400,9 +372,6 @@ func EnqueueNaming(ctx context.Context, tx pgx.Tx, store record.Store, issue, tr
 	return err
 }
 
-// enqueueNamingID is EnqueueNaming for a caller that needs the id of the row it writes: the row
-// is always written with that id kept (Store.EnqueueID), which refuses another project's key where
-// Store.Enqueue skips it, and kept, where it is not nil, is claimed for that row.
 func enqueueNamingID(ctx context.Context, tx pgx.Tx, store record.Store, issue, tree string, payload record.OutboxPayload,
 	kept *record.KeptDecisions, at time.Time) (int64, error) {
 	row, err := queuedRow(ctx, tx, store, issue, payload, at)
@@ -436,26 +405,21 @@ func (e *Engine) EnqueueNaming(ctx context.Context, tx pgx.Tx, issue, tree strin
 // at once. A row that holds nothing returns at once, so a row whose settle committed and whose
 // finish did not writes no second catch-up when it runs again.
 //
-// Five finishes hand over, and only five: an architect start whose task reached no claim (the
+// Four finishes hand over, and only four: an architect start whose task reached no claim (the
 // outbox's settleKept), a catch-up a newer one supersedes (catchUpSuperseded, the outbox's
 // notice), a receipt timeout on a catch-up the re-hold finds superseded, which queues no copy
-// to carry its claims on (the daemon's reholdNotice, through the same supersededKeptIn), a
+// to carry its claims on (the daemon's reholdNotice, through the same supersededKept), and a
 // receipt timeout on a catch-up whose re-holds are spent, which queues no copy either while its
-// architect still holds its launch (reholdNotice, through spentKeptIn), and the finish of a
-// catch-up that observed its logical notice already ended, a surviving continuation of a telling
-// whose source ended (the outbox's finishEndedNotice, through supersededKeptIn). Every other
+// architect still holds its launch (reholdNotice, through spentKept). Every other
 // undelivered finish keeps the older rule — the row's deletion releases what it claimed, and the
 // architect's next ready names every unclaimed decision in its catch-up. Each of those endings is
 // one where the architect can take no notice at all now — it is unroutable, its architect stopped
-// with its finished tree or will not hold its role again, its holder refused the delivery, the
-// listener's grant denied it or the listener refused the message itself — so a fresh catch-up
-// would reach nobody either, and what the ending releases waits for that architect's next launch,
-// whose ready names every unclaimed decision. A receipt timeout on a catch-up whose architect
-// stopped with its finished tree, and whose key no publish told, releases its claims with its end
-// and hands nothing over, as the row's deletion would: the row, run again after a lost finish,
-// then holds nothing to hand over here. A receipt timeout that draws a copy neither tells nor
-// hands over: the re-held copy carries the claims on (Store.MoveKeptClaims). It runs in the
-// caller's transaction, over the engine's store and design-gate steps.
+// with its finished tree or will not hold its role again, its holder refused the delivery or the
+// listener's grant denied it — so a fresh catch-up would reach nobody either, and what the ending
+// releases waits for that architect's next launch, whose ready names every unclaimed decision. A
+// receipt timeout that draws a copy neither tells nor hands over: the re-held copy carries the
+// claims on (Store.MoveKeptClaims). It runs in the caller's transaction, over the engine's store
+// and design-gate steps.
 func (e *Engine) HandOverKept(ctx context.Context, tx pgx.Tx, from int64, now time.Time) error {
 	trees, err := e.store.ReleaseKeptClaims(ctx, tx, from)
 	if err != nil || len(trees) == 0 {
@@ -541,13 +505,6 @@ func ArchitectHearsSlotted(root record.Issue) bool {
 // admission reads to decide a re-admitted root's kept approval (Admission.keepStaleApproval).
 func (e *Engine) GatedSteps() []record.DesignStep { return e.cfg.Steps }
 
-// stepRef is the Dispatch reference of the document a design-gate step reviews on issue key: the
-// issue's spec for the spec step, which is the reference every design decision carried before a
-// deployment could gate more than one step, and the slug Dispatch files the Verification document
-// under for the criteria step. A person's decision is kept and relayed under it
-// (record.ParkedDecision.Ref, the outbox's parkDecisionIn), and the newest decision per reference is
-// the one kept, so two steps of one root must answer to two references or each person's decision
-// would replace the other's.
 func stepRef(key string, step record.DesignStep) string {
 	if step == record.DesignStepCriteria {
 		return dispatch.DocumentRef(key, false, dispatch.VerificationSlug)
@@ -555,10 +512,6 @@ func stepRef(key string, step record.DesignStep) string {
 	return dispatch.DocumentRef(key, true, "")
 }
 
-// refStep is the design-gate step whose document ref names on issue key, the one stepRef gives
-// it, and false for a reference that names no step's document (an ask's or a comment's). It is
-// how a sender that holds only a decision's reference (record.ParkedDecision.Ref,
-// record.Notice.Ref) finds the step SupersedingApproval asks of (RefSuperseded).
 func refStep(key, ref string) (record.DesignStep, bool) {
 	for _, step := range record.DesignSteps {
 		if stepRef(key, step) == ref {
@@ -574,11 +527,11 @@ func refStep(key, ref string) (record.DesignStep, bool) {
 // records every changes request it applies as told (applyArtifact), and tells one a newer review
 // already replaced without recording it, as the person's words, when no approval followed it; so a
 // notice the gate's record does not match is of a request the person has since replaced. The
-// outbox's parkDecisionIn relays no such notice to the controller: kept, it would take the place of
+// outbox's parkDecision relays no such notice to the controller: kept, it would take the place of
 // the newer decision kept under the same document's ref, and of the claim a start holds on it. A
 // gate that records no request, or no gate of the notice's document, says nothing against it.
 // It does not decide whether the request is still the person's word, which SupersedingApproval
-// decides and parkDecisionIn asks first (NoticeSuperseded): a request a newer one replaced
+// decides and parkDecision asks first (NoticeSuperseded): a request a newer one replaced
 // still is, and the workflow tells it. It decides only which request holds the document's place
 // among what is kept and relayed.
 func ChangesSuperseded(gates map[record.DesignStep]record.DesignGate, issue string, notice record.Notice) bool {
@@ -590,5 +543,4 @@ func ChangesSuperseded(gates map[record.DesignStep]record.DesignGate, issue stri
 	return false
 }
 
-// itemRef is the Dispatch reference of an ask or comment of an issue.
 func itemRef(key, kind, id string) string { return "dispatch://" + key + "/" + kind + "/" + id }

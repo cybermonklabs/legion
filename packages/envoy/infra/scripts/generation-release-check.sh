@@ -1,32 +1,32 @@
 #!/usr/bin/env bash
-# The check of a published envoy-infra release's `roles generation` commands against real Cloud
-# Storage. It proves that the release tag GENERATION_TEST_RELEASE contains the commit
-# GENERATION_TEST_MERGE_COMMIT; that this machine's command archive in that release is the one its
-# SHA256SUMS lists and the one release-envoy-infra.yaml, run on main, attested at the tag's commit;
-# that the binary in it prints the tag's version; and that its `advance` and `show` create, advance,
-# repeat and refuse to create again the object GENERATION_TEST_OBJECT as README.md
-# ("envoy-infra roles generation") says. gcloud reads the object on its own after the first show,
-# the repeated advance and the create, and the script compares each read with what the command
-# printed and with the first read. It builds nothing from source.
-#
-# Inputs, all required, from the environment:
-#   GENERATION_TEST_RELEASE       the release's tag, envoy-infra-v<X.Y.Z>.
-#   GENERATION_TEST_OBJECT        gs://<bucket>/<name>, an object that does not exist yet: each run
-#                                 names a new object, and the script leaves it in place.
-#   GENERATION_TEST_MERGE_COMMIT  the full 40-hex commit that the release must contain.
-#
-# It runs in a Kubernetes Job in namespace builds, after release-envoy-infra.yaml has published a
-# release that contains the commit; it never runs in CI. It reaches GitHub with no token: it unsets
-# every GitHub token, gives gh an empty configuration directory and reads git with no
-# configuration. It reaches Cloud Storage with the Job's Application Default Credentials (Workload
-# Identity), which gcloud and envoy-infra both use. It needs git, gh, curl, jq, sha256sum, tar,
-# gcloud and cmp, and python3 when an attestation has only a bundle_url.
-#
-# `gh attestation verify` fetches attestations only with a token, so the script fetches the
-# archive's attestations from GitHub's public endpoint with curl. It uses each inline bundle or
-# downloads and decodes its raw Snappy bundle_url, with no token, then verifies the archive with
-# --bundle, under the signer README.md ("Install") pins and the tag's commit.
-#
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 # Negative controls, each of which fails the check:
 # - an archive whose SHA-256 is not the one its SHA256SUMS line gives fails before anything
 #   extracts or runs it;
@@ -37,18 +37,18 @@
 #   prints 1 and fails the check that it printed 2, before the comparisons of the unchanged object;
 # - a create with empty conditions, which the Cloud Storage client refuses, exits 1 and fails the
 #   check that the command succeeded.
-#
-# Output: an evidence block on stdout, one fact a line: the merge commit, the release tag and its
-# commit, the archive's SHA-256, the attestation verification's result, the binary's version, the
-# object, each command with its exit status, stdout and stderr, each independent read's generation
-# and bytes (the object holds no secret), and each comparison's result. It prints no credential
-# and no token.
-#
-# Exits 0 when every step held, 1 with `generation-release-check: FAIL: <reason>` when one did not,
-# and 2 when it could not start: a missing or malformed input, a missing tool or a platform with no
-# archive.
+
+
+
+
+
+
+
+
+
+
 set -euo pipefail
-# So the ERR trap records the line of a failure inside a function too.
+
 set -o errtrace
 
 me=generation-release-check
@@ -73,7 +73,7 @@ fail() {
 	exit 1
 }
 
-# finish turns any other failure into a FAIL line and exit 1, and removes the scratch directory.
+
 finish() {
 	local status=$?
 	if [ "$status" -ne 0 ] && [ "$refused" -eq 0 ] && [ "$failed" -eq 0 ]; then
@@ -88,7 +88,7 @@ finish() {
 trap finish EXIT
 trap 'failed_line=$LINENO' ERR
 
-# show_file prints the file $2 under the label $1, each line indented, or that it is empty.
+
 show_file() {
 	local line
 	if [ ! -s "$2" ]; then
@@ -114,7 +114,7 @@ tag=$GENERATION_TEST_RELEASE
 object=$GENERATION_TEST_OBJECT
 merge_commit=$GENERATION_TEST_MERGE_COMMIT
 tag_form='^envoy-infra-v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
-# gcloud reads #, *, ?, [ and ] in an object's address as a generation or a wildcard.
+
 object_form='^gs://[a-z0-9][a-z0-9._-]*/[^][#*?[:space:][:cntrl:]]+$'
 [[ $tag =~ $tag_form ]] || refuse "GENERATION_TEST_RELEASE is not a release tag, envoy-infra-v<X.Y.Z>"
 [[ $object =~ $object_form ]] || refuse "GENERATION_TEST_OBJECT is not gs://<bucket>/<name> with no #, *, ?, [, ] or white space in the name"
@@ -134,18 +134,18 @@ aarch64 | arm64) arch=arm64 ;;
 esac
 
 unset GH_TOKEN GITHUB_TOKEN GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN NATS_URL NATS_URLS
-# --repo names github.com only while GH_HOST is unset.
+
 unset GH_HOST GH_REPO
 scratch=$(mktemp -d)
 mkdir "$scratch/gh-config"
 export GH_CONFIG_DIR="$scratch/gh-config" GH_PROMPT_DISABLED=1 GH_NO_UPDATE_NOTIFIER=1
-# No configuration, so no credential helper hands git a token.
+
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0
 
 say "merge commit: $merge_commit"
 say "release tag: $tag"
 
-# The tag's history without trees, and its commit, peeled where the tag is annotated.
+
 history="$scratch/history"
 git init -q "$history"
 if ! git -C "$history" fetch -q --filter=tree:0 --no-tags "$repo_url" "refs/tags/$tag:refs/tags/$tag" 2>"$scratch/fetch.stderr"; then
@@ -175,7 +175,7 @@ if ! gh release download "$tag" --repo "$repo" --pattern "$archive_name" --patte
 fi
 archive="$release_dir/$archive_name"
 
-# The archive's SHA-256 against its one line of SHA256SUMS, before anything else reads it.
+
 listed_count=0
 listed=""
 while read -r sum file || [ -n "${sum:-}" ]; do
@@ -192,7 +192,7 @@ say "archive sha256: $digest"
 [ "$digest" = "$listed" ] || fail "$archive_name's SHA-256 is $digest, and SHA256SUMS lists $listed"
 say "  check: SHA256SUMS lists $listed for $archive_name: held"
 
-# Provenance, before extraction.
+
 if ! curl -fsS --proto '=https' -H 'Accept: application/vnd.github+json' -H 'X-GitHub-Api-Version: 2022-11-28' \
 	-o "$scratch/attestations.json" "https://api.github.com/repos/$repo/attestations/sha256:$digest" 2>"$scratch/curl.stderr"; then
 	show_file "curl stderr" "$scratch/curl.stderr"
@@ -288,7 +288,7 @@ bundle_count=$(jq -s length "$bundles")
 [ "$bundle_count" -ge 1 ] || fail "no attestation bundle for sha256:$digest"
 say "attestation bundles for sha256:$digest: $bundle_count"
 verified=0
-# --format json prints what was verified; without a terminal, gh prints nothing else on success.
+
 gh attestation verify "$archive" --bundle "$bundles" --repo "$repo" --cert-identity "$signer" \
 	--source-ref refs/heads/main --deny-self-hosted-runners --source-digest "$release_commit" \
 	--format json >"$scratch/verify.json" 2>"$scratch/verify.stderr" || verified=$?
@@ -318,8 +318,8 @@ say "binary: $member"
 step=0
 cli_exit=0
 cli_out=""
-# run_cli runs the binary with the words given, keeps its stdout in $cli_out and its exit status
-# in $cli_exit, and prints the command, its exit status, its stdout and its stderr.
+
+
 run_cli() {
 	step=$((step + 1))
 	cli_out="$scratch/step-$step.stdout"
@@ -332,16 +332,16 @@ run_cli() {
 	show_file stderr "$err"
 }
 
-# expect_line requires the last command to have exited 0 and printed exactly $1 and a newline.
+
 expect_line() {
 	[ "$cli_exit" -eq 0 ] || fail "step $step exited $cli_exit, not 0"
 	printf '%s\n' "$1" | cmp -s - "$cli_out" || fail "step $step printed something other than the line $1"
 	say "  check: exit 0 and stdout $1: held"
 }
 
-# expect_show requires the last command, a show, to have exited 0 and printed one JSON object on
-# one line with exactly show's six keys: generation 2, recovery_id $1, state moving, from and stamp
-# null, and object_generation a decimal string.
+
+
+
 expect_show() {
 	[ "$cli_exit" -eq 0 ] || fail "step $step exited $cli_exit, not 0"
 	jq -e -R -s 'split("\n") | length == 2 and .[1] == ""' "$cli_out" >/dev/null ||
@@ -359,8 +359,8 @@ expect_show() {
 read_generation=""
 read_file=""
 reads=0
-# read_object reads the object with gcloud, not with envoy-infra: its generation, then the bytes
-# of exactly that generation. It keeps them in $read_generation and $read_file and prints both.
+
+
 read_object() {
 	reads=$((reads + 1))
 	local err="$scratch/read-$reads.stderr"
@@ -378,7 +378,7 @@ read_object() {
 	show_file bytes "$read_file"
 }
 
-# expect_shown_object_generation requires the last show's object_generation to be $1, as a string.
+
 expect_shown_object_generation() {
 	local shown
 	shown=$(jq -r .object_generation "$cli_out")
@@ -386,8 +386,8 @@ expect_shown_object_generation() {
 	say "  compare: show's object_generation \"$shown\" equals the object generation gcloud read, $1: held"
 }
 
-# expect_unchanged requires the last independent read to be the first: the same object generation
-# and the same bytes.
+
+
 expect_unchanged() {
 	[ "$read_generation" = "$g1" ] || fail "independent read $reads: object generation $read_generation, not $g1: the object changed"
 	cmp -s "$read_file" "$bytes1" || fail "independent read $reads: the bytes differ from independent read 1's: the object changed"

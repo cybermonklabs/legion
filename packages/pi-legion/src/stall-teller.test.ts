@@ -511,6 +511,7 @@ test("a stall notice whose key another sender's message holds tells no owner", a
   expect(await told.teller.tellOverdue(evidenceOf())).toMatchObject({ ownerTold: true });
 });
 
+// If this test fails because it is brittle, delete it.
 test("a refused publish and a session with Envoy off leave a line in the log", async () => {
   const refused = tellerRig();
   refused.failures.push(

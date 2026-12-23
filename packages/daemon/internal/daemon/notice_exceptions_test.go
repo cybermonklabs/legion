@@ -796,41 +796,49 @@ func TestAStoppedTreesSpecDecisionReportGoesToTheControllerOnce(t *testing.T) {
 	}
 }
 
-// The report arrives over core NATS on the original role topic's exceptions subject; the
-// subscription hears it there and queues the notice again.
+// The report arrives over core NATS on the original role topic's exceptions subject, in either
+// form of the lane's name: the old one names the role alone, and the new one the daemon's Dispatch
+// project first. The subscription hears it there and queues the notice again.
 func TestARoleLaneExceptionOnNATSQueuesTheNoticeAgain(t *testing.T) {
 	t.Parallel()
-	pool := isolatedOutboxPool(t)
-	records := record.NewStore()
-	putOutboxIssue(t, pool, records, record.Issue{Key: "LEGION-1", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-1", Title: "Root", Phase: phase.Implementing, Generation: 1, Status: "in_progress"})
-	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
-	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, project: "legion", now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
-	conn := testnats.Connect(t, testnats.URL(t))
-	failed := make(chan error, 1)
-	sub, err := subscribeNoticeExceptions(conn, func(data []byte) {
-		if err := runner.rehold(context.Background(), data); err != nil {
-			failed <- err
-		}
-	})
-	if err != nil {
-		t.Fatalf("subscribe: %v", err)
-	}
-	t.Cleanup(func() { _ = sub.Unsubscribe() })
-	topic := "notifications.role.legion-legion-legion-1-architect"
-	report := laneReport{"evt-exception", "delivery_failed", topic, "design-approved on LEGION-1", record.Notice{Kind: "design-approved", Version: 3}, "legion-outbox:9", "ses_live"}
-	if err := conn.Publish("notifications.envoy.exceptions."+topic, report.envelope(t)); err != nil {
-		t.Fatalf("publish the report: %v", err)
-	}
-	deadline := time.Now().Add(5 * time.Second)
-	for len(queuedNotices(t, pool)) == 0 && time.Now().Before(deadline) {
-		select {
-		case err := <-failed:
-			t.Fatalf("rehold: %v", err)
-		case <-time.After(50 * time.Millisecond):
-		}
-	}
-	if got := queuedNotices(t, pool); len(got) != 1 || got[0] != `LEGION-1 {"kind": "design-approved", "resends": 1, "version": 3, "resend_of": 9}` {
-		t.Fatalf("queued %v, want the design-approved notice of LEGION-1", got)
+	for _, tc := range []struct{ name, topic string }{
+		{"the old form", "notifications.role.legion-legion-legion-1-architect"},
+		{"the new form", "notifications.role.LEGION.legion-legion-legion-1-architect"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool := isolatedOutboxPool(t)
+			records := record.NewStore()
+			putOutboxIssue(t, pool, records, record.Issue{Key: "LEGION-1", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-1", Title: "Root", Phase: phase.Implementing, Generation: 1, Status: "in_progress"})
+			sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+			runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, project: "legion", now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
+			conn := testnats.Connect(t, testnats.URL(t))
+			failed := make(chan error, 1)
+			sub, err := subscribeNoticeExceptions(conn, func(data []byte) {
+				if err := runner.rehold(context.Background(), data); err != nil {
+					failed <- err
+				}
+			})
+			if err != nil {
+				t.Fatalf("subscribe: %v", err)
+			}
+			t.Cleanup(func() { _ = sub.Unsubscribe() })
+			report := laneReport{"evt-exception", "delivery_failed", tc.topic, "design-approved on LEGION-1", record.Notice{Kind: "design-approved", Version: 3}, "legion-outbox:9", "ses_live"}
+			if err := conn.Publish("notifications.envoy.exceptions."+tc.topic, report.envelope(t)); err != nil {
+				t.Fatalf("publish the report: %v", err)
+			}
+			testwait.Eventually(t, "the reported notice to be queued again", func() bool {
+				select {
+				case err := <-failed:
+					t.Fatalf("rehold: %v", err)
+				default:
+				}
+				return len(queuedNotices(t, pool)) > 0
+			})
+			if got := queuedNotices(t, pool); len(got) != 1 || got[0] != `LEGION-1 {"kind": "design-approved", "resends": 1, "version": 3, "resend_of": 9}` {
+				t.Fatalf("queued %v, want the design-approved notice of LEGION-1", got)
+			}
+		})
 	}
 }
 
@@ -1082,11 +1090,7 @@ func TestAReadyArchitectsNoticesAreReleasedOffTheReadyRoute(t *testing.T) {
 		cancel()
 		testwait.Receive(t, "the readied release loop to end", stopped)
 	}()
-	for deadline := time.Now().Add(5 * time.Second); !due(); time.Sleep(20 * time.Millisecond) {
-		if time.Now().After(deadline) {
-			t.Fatalf("the release loop left the ready architect's notice waiting")
-		}
-	}
+	testwait.Eventually(t, "the release loop to release the ready architect's waiting notice", due)
 }
 
 // A claim can read live while its session hears nothing: a pane's NATS connection is reconnecting,

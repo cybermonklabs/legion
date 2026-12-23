@@ -9,7 +9,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// heldAt is a stored walk of task id on issuePhaseLine, running at place, its step waiting for wait.
 func heldAt(id string, place record.TaskPlace, wait record.StepWait) Walk {
 	w := standsAt(id, record.TaskRunning, place, "")
 	w.Wait = wait

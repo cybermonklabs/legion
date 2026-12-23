@@ -7,10 +7,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/pods"
 )
 
-// The words a woken role reads: WakeTask for each wake and each stop, and the retells a cancel and
-// a release's record make of a wake's start (CancelledWakeTask, PausedWakeTask, ReleasedWakeTask,
-// TakenOverWakeTask). These rows read no database. The wakes themselves are in wake_test.go.
-
 // A followed-topic wake's task names the topic and the release.
 func TestWakeTaskNamesItsWake(t *testing.T) {
 	t.Parallel()
@@ -138,8 +134,7 @@ func TestATakenOverWakeTaskIsTheTaskOfAWakeOfACancelledRelease(t *testing.T) {
 		"Your session, your workspace and any work you had not pushed are as you left them. "
 	for _, tc := range []struct {
 		kind, detail, says string
-		// away is whether the wake's sentence names the time the role was away (releaseAway).
-		away bool
+		away               bool
 	}{
 		{kind: pods.WakeChecks, detail: "head1 failed build", says: "The wake is a CI settlement on your pull request's head: head1 failed build."},
 		{kind: pods.WakeRoleMessage, detail: "legion-LEGION-208-implementer", away: true,
@@ -154,8 +149,6 @@ func TestATakenOverWakeTaskIsTheTaskOfAWakeOfACancelledRelease(t *testing.T) {
 	} {
 		for _, suffix := range []string{"", appended} {
 			released := WakeTask(tc.kind, tc.detail, StoppedByRelease) + suffix
-			// The control: the task the retell is given says that the pod went away, in the words
-			// the retell must not keep.
 			if !strings.HasPrefix(released, wakePreamble) || tc.away != strings.Contains(released, releaseAway) {
 				t.Fatalf("control: WakeTask(%s, %q, StoppedByRelease) = %q, want it to begin %q, and to name %q only for a message wake (here %t)",
 					tc.kind, tc.detail, released, wakePreamble, releaseAway, tc.away)

@@ -8,7 +8,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// planSinksIssue is an issue held for its plan's tasks that no task needs (record.HoldPlanSinks).
 const planSinksIssue = "LEGION-238"
 
 // A caller below the plan-sinks-hold entry reads `holdReason` with a `z.enum` of the three reasons
@@ -18,6 +17,7 @@ const planSinksIssue = "LEGION-238"
 // served `plan-sinks`. The record route serves the issue as the state does, and the state the source
 // answered keeps the reason for the next caller.
 func TestACallerBelowThePlanSinksEntryIsServedThatHoldWithNoReason(t *testing.T) {
+	t.Parallel()
 	const remote = "192.0.2.1:41000"
 	entry := entryNumber(planSinksHoldContract)
 	state := populatedState(t)
