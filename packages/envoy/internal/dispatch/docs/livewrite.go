@@ -81,8 +81,8 @@ type liveWrite struct {
 	// prevalidated is the cold table check's decoded state, read before the document lock.
 	// coldFork reuses it only while its full stamp still matches under that lock.
 	prevalidated *LoadedDocument
-	// opened says the write has taken its read point, so the room is read once per write and
-	// every later operation runs against the point that read found (readFork, writeDocument).
+	// opened says the write has taken its read point (readFork). The point may move until the
+	// first read or operation uses it; later operations keep that state.
 	opened bool
 	// pointInside says the write's first speculation at its read point has run, the first once
 	// opened is set, which is where the read point's pending delete ranges and parked bytes were
@@ -91,6 +91,11 @@ type liveWrite struct {
 	// (prevalidateLiveOperations) - sets none of them, since the room it reads is not yet the
 	// read point's.
 	pointInside bool
+	// pointRead fixes the point once a read or operation has used it, including one that made
+	// no update. conditional fixes it before a guarded edit opens, so taking a newer point
+	// cannot change the precondition's verdict.
+	pointRead   bool
+	conditional bool
 	// point is the room the transaction's read of the document found, at an exact commit position
 	// (Service.readPoint): its cursor, the durable version the fork's basis stands at, which
 	// gates each append of the write (heldThrough), and seq, the room's updates the fork holds,
@@ -538,11 +543,14 @@ func (s *Service) awaitLiveWriter(ctx context.Context, artifactID string) error 
 // by: the write's one read of the room or the store, or the read point its earlier operations
 // ran against. A caller that wants the window after the read alone takes the first call (onFirst
 // in the tests).
+//
+// A joined read fixes the point before entering here (joinRead); an operation may still take
+// the room's current point before its speculation reads anything (changeDocument).
 func (s *Service) writeDocument(ctx context.Context, write *liveWrite) (*crdt.Doc, error) {
 	if err := s.openWrite(ctx, write); err != nil {
 		return nil, err
 	}
-	doc, err := s.operationDocument(ctx, write)
+	doc, err := s.changeDocument(ctx, write)
 	if err != nil {
 		return nil, err
 	}
@@ -560,7 +568,7 @@ func (s *Service) writeDocument(ctx context.Context, write *liveWrite) (*crdt.Do
 	if s.checkRendering != nil {
 		s.checkRendering("fork", write)
 	}
-	return s.operationDocument(ctx, write)
+	return s.changeDocument(ctx, write)
 }
 
 // openWrite takes write's read point where it has none: the one read of the room or the store
@@ -1126,6 +1134,7 @@ func (w *liveWrite) abandoned(panicked bool) {
 // the stored head reads the store instead (heldTree, docTree).
 func (s *Service) joinRead(ctx context.Context, artifactID string) (*crdt.Doc, error) {
 	if write := joinedLiveWrite(ctx, artifactID); write != nil {
+		write.pointRead = true
 		return s.writeDocument(ctx, write)
 	}
 	if tx, joined := txFromContext(ctx); joined {

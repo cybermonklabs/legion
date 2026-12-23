@@ -186,10 +186,9 @@ func (s *Service) openLiveOperation(ctx context.Context, artifactID string) (liv
 	if err != nil {
 		return liveOperation{}, err
 	}
-	// writeDocument answered the document this operation runs on: the room's own while no
-	// commit has landed since the write's read point, and the write's stored state otherwise
-	// (operationDocument). A commit that lands after this answer and before the operation's
-	// speculation sends the operation to the stored state there (speculateWrite).
+	// The first operation may move its unread point to the room's current state under the
+	// speculation's lock. Once an operation or joined read has used that point, later room
+	// commits send the write to its stored state (speculateWrite).
 	// Each operation starts holding no result of its own: what the batch of the operation
 	// before it computed is that operation's and never this one's (keepBatchResult,
 	// operationRendering).
@@ -226,9 +225,9 @@ func (op *liveOperation) abandon() {
 // Yjs state the change left (versionStateIn), which a version of the operation's rendering
 // records. A panic in mutate is the operation's error (recoverMutation), and marks the operation
 // panicked; the speculation restores the document before the panic leaves it, so nothing of the
-// change stands anywhere. The speculation runs on the document openLiveOperation chose unless the
-// room committed past the read point since (speculateWrite), and the operation then runs on the
-// one chosen again.
+// change stands anywhere. The speculation runs on the document openLiveOperation chose. An
+// unread first operation may take the room's current point under that same lock; other
+// operations keep their point and use the stored state if the room has moved (speculateWrite).
 func (op *liveOperation) change(ctx context.Context, s *Service, mutate func(txn *crdt.Transaction) error) (err error) {
 	defer recoverMutation(op.logger, op.write.artifactID, &err, &op.panicked)
 	var state *versionState
@@ -251,15 +250,9 @@ func (op *liveOperation) change(ctx context.Context, s *Service, mutate func(txn
 	op.doc = doc
 	op.spec = read
 	op.state = state
-	// The mark the operation opened with was copied before the write's first speculation, which
-	// is where the read point's pending-delete flag is read (speculateOperation): a first
-	// operation's copy holds that flag unset, and the room's commit note leads its proof with
-	// it (roomRendering.publishedOn). The write's mark is taken again here, where that
-	// speculation has run, and only while it still names the room point this operation opened
-	// at: a read point that moved belongs to another operation's rendering.
-	if op.read.roomPoint == op.write.forkRead.roomPoint {
-		op.read = op.write.forkRead
-	}
+	// The speculation fills the point's pending-delete flag and may move an unread first
+	// operation to a newer point. Its publish must use the mark of the point it actually read.
+	op.read = op.write.forkRead
 	if update != nil {
 		op.updates = append(op.updates, update)
 	}
@@ -1335,6 +1328,15 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 		return Stored{}, err
 	}
 	by := dropperOf(ctx, actor)
+	if precondition != nil {
+		// The precondition is judged against the state the write reads, so the write keeps the
+		// read point it takes for it (liveWrite.conditional).
+		write, err := s.joinLiveWrite(ctx, ledgerFrom(ctx), artifactID)
+		if err != nil {
+			return Stored{}, err
+		}
+		write.conditional = true
+	}
 	// The live document's locks, in their order (see liveWrite), are taken by the write's one read
 	// of the document (applyLive, readFork): its owner's lock and writer slot, then its advisory
 	// lock with the head. The upload's version clears every pending author and each in-flight
@@ -2982,9 +2984,13 @@ func (s *Service) ApplyOps(ctx context.Context, artifactID string, ops []model.E
 	// (readFork), after the table check, so the precondition is checked on the document the batch
 	// is applied to. A document no room holds is forked from the store under that lock (coldFork),
 	// which loads no room while the lock is held.
-	if _, err := s.joinLiveWrite(ctx, ledgerFrom(ctx), artifactID); err != nil {
+	write, err := s.joinLiveWrite(ctx, ledgerFrom(ctx), artifactID)
+	if err != nil {
 		return EditOutcome{}, err
 	}
+	// The precondition is judged against the state the write reads, so the write keeps the read
+	// point it takes for it (liveWrite.conditional).
+	write.conditional = true
 	if err := lockDocumentRoom(ctx, tx, artifactID); err != nil {
 		return EditOutcome{}, err
 	}
@@ -3002,7 +3008,6 @@ func (s *Service) ApplyOps(ctx context.Context, artifactID string, ops []model.E
 		return EditOutcome{Token: token}, nil
 	}
 	var (
-		err       error
 		outcome   EditOutcome
 		snapshots []tableAnchorSnapshot
 	)
