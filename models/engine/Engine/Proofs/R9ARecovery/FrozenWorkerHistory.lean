@@ -17,21 +17,37 @@ def WorkerCaptureFacts (f g : TimedFleet.State) (newDrain : NativeDrain.State)
   let id := source.obligation
   let decision := source.decision
   f.fleet.workRequests transport = some (.commit id decision) ∧
-    (NativeDuties.world f).agents.decisions id = some decision ∧
-    (NativeDuties.world f).dispatch.decided id = none ∧
-    (NativeDuties.world g).dispatch.decided id = some decision.work ∧
-    (NativeDuties.world f).dispatch.obligations id = some source.clock ∧
-    (NativeDuties.world f).daemon.nudged id = source.nudge ∧
+    (NativeDrain.world f).agents.decisions id = some decision ∧
+    (NativeDrain.world f).dispatch.decided id = none ∧
+    (NativeDrain.world g).dispatch.decided id = some decision.work ∧
+    (NativeDrain.world f).dispatch.obligations id = some source.clock ∧
+    (NativeDrain.world f).daemon.nudged id = source.nudge ∧
     (newDrain.rows decision.key.issue).effects (.workDecision, id) = some ⟨id, .workDecision, .a2, decision.modeEpoch⟩ ∧
     (newDrain.rows decision.key.issue).receipts (.workDecision, id) = some decision.modeEpoch
 
 private def CutSources (d : NativeDrain.State) : Prop :=
   ∀ issue epoch source, source ∈ (d.workerCuts (issue, epoch)).getD [] → source ∈ d.committedWorkers
 
+abbrev workerFreezeList (d : NativeDrain.State) (f : TimedFleet.State) (issue epoch : Nat) :=
+  d.committedWorkers.filter fun w =>
+    let decision := w.decision
+    decide (decision.key.issue = issue ∧ decision.modeEpoch+1 = epoch) &&
+      ((NativeDrain.world f).dispatch.issues issue).any (fun x => decide (x.key issue = decision.key)) &&
+      (f.starts decision.work.worker).isNone && ((NativeDrain.world f).daemon.attempts decision.work.worker).isNone &&
+      (d.workerCancellations decision.work.worker).isNone
+
+theorem workerCutReadsFrozenList (d : NativeDrain.State) (f : TimedFleet.State) (issue epoch : Nat)
+    (query : IssueId × Nat) :
+    (d.freezeWorkers f issue epoch).workerCuts query =
+      (if (workerFreezeList d f issue epoch).isEmpty then d.workerCuts
+        else put d.workerCuts (issue, epoch) (some (workerFreezeList d f issue epoch))) query := rfl
+
+#print axioms workerCutReadsFrozenList
+
 private theorem freezePreservesCutSources (d : NativeDrain.State) (f : TimedFleet.State) (issue epoch : Nat)
     (prior : CutSources d) : CutSources (d.freezeWorkers f issue epoch) := by
   intro i e source member
-  unfold NativeDrain.State.freezeWorkers at member
+  rw [workerCutReadsFrozenList] at member
   change source ∈ d.committedWorkers
   split at member
   · exact prior i e source member
@@ -78,44 +94,48 @@ private theorem afterFleetWorkerBirth (d : NativeDrain.State) (f g : TimedFleet.
       cases action <;> try exact (absent present).elim
       case answer transport =>
         let event : TimedFleet.Event := .base (.work (.answer transport))
+        let fresh := match f.fleet.workRequests transport with
+          | some (.commit id decision) =>
+            if NativeDrain.captureCommit f g event decision.key.issue (.workDecision, id) &&
+                decide ((d.rows decision.key.issue).effects (.workDecision, id) =
+                  some (⟨id, .workDecision, .a2, decision.modeEpoch⟩ : OpaqueModeDrain.Effect)) then
+              ((NativeDrain.world f).dispatch.obligations id).map
+                (fun clock => (⟨id, decision, clock, (NativeDrain.world f).daemon.nudged id⟩ : NativeDrain.CommittedWorker))
+            else none
+          | _ => none
+        change worker ∈ (match fresh with | some source => source :: d.committedWorkers | none => d.committedWorkers) at present
         cases request : f.fleet.workRequests transport with
-        | none => exact (absent (by simpa [NativeDrain.State.afterFleet, request] using present)).elim
+        | none => exact (absent (by simpa [fresh, request] using present)).elim
         | some duty =>
           cases duty with
-          | deliver report => exact (absent (by simpa [NativeDrain.State.afterFleet, request] using present)).elim
+          | deliver report => exact (absent (by simpa [fresh, request] using present)).elim
           | commit id decision =>
-            let issue := decision.key.issue
-            let address : NativeDrain.Addr := (.workDecision, id)
-            let stamp : OpaqueModeDrain.Effect := ⟨id, .workDecision, .a2, decision.modeEpoch⟩
-            by_cases commit : NativeDrain.captureCommit f g event issue address = true
-            · by_cases known : (d.rows issue).effects address = some stamp
-              · cases debt : (NativeDuties.world f).dispatch.obligations id with
-                | none =>
-                  exact (absent (by simpa [NativeDrain.State.afterFleet, request, ← event, ← issue, ← address, ← stamp,
-                    commit, known, debt] using present)).elim
+            by_cases commit : NativeDrain.captureCommit f g event decision.key.issue (.workDecision, id) = true
+            · by_cases known : (d.rows decision.key.issue).effects (.workDecision, id) =
+                  some ⟨id, .workDecision, .a2, decision.modeEpoch⟩
+              · cases debt : (NativeDrain.world f).dispatch.obligations id with
+                | none => exact (absent (by simpa [fresh, request, commit, known, debt] using present)).elim
                 | some clock =>
-                  have exactMember : worker ∈ (⟨id, decision, clock, (NativeDuties.world f).daemon.nudged id⟩ :
+                  have exactMember : worker ∈ (⟨id, decision, clock, (NativeDrain.world f).daemon.nudged id⟩ :
                       NativeDrain.CommittedWorker) :: d.committedWorkers := by
-                    simpa [NativeDrain.State.afterFleet, request, ← event, ← issue, ← address, ← stamp,
-                      commit, known, debt] using present
+                    simpa [fresh, request, commit, known, debt] using present
                   rcases List.mem_cons.mp exactMember with rfl | prior
                   · have exactCommit : decide
-                        (id = id ∧ decision.key.issue = issue ∧
-                          (NativeDuties.world f).agents.decisions id = some decision ∧
-                          (NativeDuties.world f).dispatch.decided id = none ∧
-                          (NativeDuties.world g).dispatch.decided id = some decision.work) = true := by
-                      simpa only [event, address, NativeDrain.captureCommit, request] using commit
+                        (id = id ∧ decision.key.issue = decision.key.issue ∧
+                          (NativeDrain.world f).agents.decisions id = some decision ∧
+                          (NativeDrain.world f).dispatch.decided id = none ∧
+                          (NativeDrain.world g).dispatch.decided id = some decision.work) = true := by
+                      simpa only [event, NativeDrain.captureCommit, request] using commit
                     obtain ⟨_, _, signed, waiting, written⟩ := of_decide_eq_true exactCommit
                     refine ⟨transport, rfl, request, signed, waiting, written, debt, rfl, known, ?_⟩
-                    change (if NativeDrain.captureCommit f g event issue address then
-                      ((d.rows issue).effects address).map OpaqueModeDrain.Effect.epoch
-                      else (d.rows issue).receipts address) = some decision.modeEpoch
+                    change (if NativeDrain.captureCommit f g event decision.key.issue (.workDecision, id) then
+                      ((d.rows decision.key.issue).effects (.workDecision, id)).map OpaqueModeDrain.Effect.epoch
+                      else (d.rows decision.key.issue).receipts (.workDecision, id)) = some decision.modeEpoch
                     rw [commit, known]
                     rfl
                   · exact (absent prior).elim
-              · exact (absent (by simpa [NativeDrain.State.afterFleet, request, ← event, ← issue, ← address, ← stamp,
-                  commit, known] using present)).elim
-            · exact (absent (by simpa [NativeDrain.State.afterFleet, request, ← event, ← issue, ← address, commit] using present)).elim
+              · exact (absent (by simpa [fresh, request, commit, known] using present)).elim
+            · exact (absent (by simpa [fresh, request, commit] using present)).elim
 
 private theorem fleetLedgerFrame {s t : RuleRunner.State} {p e event}
     (move : RuleRunner.Step Original s p e t) (seen : e.capturedFleet = some event)

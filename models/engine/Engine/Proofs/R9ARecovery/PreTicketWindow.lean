@@ -78,12 +78,7 @@ private theorem freezeIncludesPendingReservation (d : NativeDrain.State) (f : Ti
   obtain ⟨row, read, sameKey, _⟩ := current
   have found : (NativeDrain.world f).dispatch.issues issue = some row := scope ▸ read
   have named : row.key issue = worker.decision.key := by simpa only [scope] using sameKey.symm
-  let pool := d.committedWorkers.filter fun w =>
-    let decision := w.decision
-    decide (decision.key.issue = issue ∧ decision.modeEpoch + 1 = epoch+1) &&
-    ((NativeDrain.world f).dispatch.issues issue).any (fun x => decide (x.key issue = decision.key)) &&
-    (f.starts decision.work.worker).isNone && ((NativeDrain.world f).daemon.attempts decision.work.worker).isNone &&
-    (d.workerCancellations decision.work.worker).isNone
+  let pool := workerFreezeList d f issue (epoch+1)
   have picked : worker ∈ pool := by
     apply List.mem_filter.mpr
     exact ⟨source, by simp [scope, sameEpoch, found, named, unissued, vacant, undisposed]⟩

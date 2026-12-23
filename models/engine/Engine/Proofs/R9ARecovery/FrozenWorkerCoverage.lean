@@ -13,7 +13,7 @@ private theorem frozenSourceFilter {d : NativeDrain.State} {f : TimedFleet.State
     worker.decision.key.issue = issue ∧ worker.decision.modeEpoch+1 = generation ∧
     (∃ row, (NativeDuties.world f).dispatch.issues issue = some row ∧ row.key issue = worker.decision.key) ∧
     f.starts worker.decision.work.worker = none ∧ d.workerCancellations worker.decision.work.worker = none := by
-  unfold NativeDrain.State.freezeWorkers at member
+  rw [workerCutReadsFrozenList] at member
   split at member
   · rw [fresh] at member
     cases member
