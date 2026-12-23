@@ -2,13 +2,6 @@ package docs
 
 import "testing"
 
-// appendGateRead.after is how a transaction that has queued writes to a document's history reads
-// the gate: the head its queue leaves, and, for a queued rebuild, a history with nothing of the
-// reading room's left in it. The rebuild is carried as oldest 0, the value an empty history
-// reads, and historyIntact is the only thing that reads oldest; were it to take 0 the other way
-// round - no row deleted, so the history is intact - a room standing behind a rebuild this
-// transaction queued would be admitted at the head instead of refused (historyReplaced), and
-// every case below but the first would fail.
 func TestAppendGateReadAfterAQueuedRebuildHoldsNothingOfTheRoom(t *testing.T) {
 	t.Parallel()
 	stored := appendGateRead{latest: 9, oldest: 3}

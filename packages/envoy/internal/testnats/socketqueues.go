@@ -17,14 +17,6 @@ import (
 
 const noSocketQueues = "this kernel reports no socket queues in /proc/net/tcp, so a stalled write cannot be proven"
 
-// RequireSocketQueues is for a row that calls HoldStalledWrite, which reads in /proc/net/tcp that its
-// write is stalled for good (stalledForGood). When this kernel reports no socket queues there, as
-// gVisor's does not, it skips the row outside CI and fails it under GITHUB_ACTIONS, on one line
-// naming why: the job that must run these rows runs on a kernel that reports them, so a CI runner
-// that does not is broken, never a green job with the proof gone from it. The rule is the daemon's
-// role-namespace tests' (skipOutsideCI). A row calls it first, on the test's own goroutine, since
-// HoldStalledWrite may run on a hook's goroutine, where a skip would end the hook rather than the
-// test. The kernel is read once per test binary (probeSocketQueues).
 func RequireSocketQueues(t *testing.T) {
 	t.Helper()
 	socketQueues.once.Do(func() { socketQueues.reported, socketQueues.err = probeSocketQueues(t) })

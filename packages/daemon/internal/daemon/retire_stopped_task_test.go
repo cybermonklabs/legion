@@ -22,12 +22,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// The admission pass's move of a parent into awaiting_children writes a `retire_task` row for the
-// worker it stops (workflow's StopForChildren), and the outbox runs it through the claim's
-// machine: the task the claim held for the stopped phase, not yet sent, is gone. After the return
-// puts the issue back in that phase in the same issue generation, on a new step run and entry —
-// where the phase fence the daemon wires holds its new task — the worker that comes up is sent
-// nothing of the stopped phase, and only the return's own start reaches it.
 func TestTheMovesRetirementLeavesNoTaskOfTheStoppedPhase(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -67,7 +61,6 @@ func TestTheMovesRetirementLeavesNoTaskOfTheStoppedPhase(t *testing.T) {
 		t.Fatalf("pending after the start = %+v, want the phase's task held for the worker coming up", p)
 	}
 
-	// The move: the parent waits on its children, and its row retires the stopped phase's task.
 	waiting := issue
 	waiting.Phase = phase.AwaitingChildren
 	waiting.ChildrenWait = &record.ChildrenWait{Start: phase.Implementing, Task: stopped, Reason: "a child is open", Since: time.Now()}
@@ -81,8 +74,6 @@ func TestTheMovesRetirementLeavesNoTaskOfTheStoppedPhase(t *testing.T) {
 		t.Fatalf("pending after the retirement = %+v, want none", p)
 	}
 
-	// The return stays in the issue's generation, but opens a new step run and raises entry 2,
-	// as ReturnFromChildren does. Merely seeding the unchanged task place opens no run.
 	const back = "Continue Parent. Issue: LEGION-208. Phase: implementing. LEGION-208 waited on its children: merge forward."
 	returnedAt := time.Now()
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -115,13 +106,11 @@ func TestTheMovesRetirementLeavesNoTaskOfTheStoppedPhase(t *testing.T) {
 			t.Fatalf("handle %T: %v", ev, err)
 		}
 	}
-	// A send the ready made would run on the machine's send goroutine: wait for it.
 	testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
 	if pending, prompts := machine.Claim().Pending, conn.Prompts(); pending != nil || len(prompts) != 0 {
 		t.Fatalf("once the worker came up: pending %+v, prompts %+v; want neither: the stopped phase's task was retired", pending, prompts)
 	}
 
-	// The return's own start, on an entry of its own, is what reaches the worker.
 	if err := runner.execute(ctx, mustOutboxRow(t, issue.Key, record.SuperviseRequest{
 		Op: "start", Tree: issue.Tree, Role: claim.RoleImplementer, Generation: 1, Phase: phase.Implementing, Entry: 2, Task: back,
 	}, time.Now())); err != nil {

@@ -1,10 +1,4 @@
 #!/usr/bin/env bash
-# The preview's serving pod, which serve-job.yaml runs from the tree build.sh archived (README.md,
-# "Serve"): a Postgres on loopback, the browser suite's harness with its dev sign-in on
-# 127.0.0.1:8766 (preview-instance.ts), and a tailnet node, tag:dispatch-preview by the pod's own
-# ServiceAccount token (tailnet-join.sh), that serves it at https://$PREVIEW_HOSTNAME.<tailnet>/
-# through preview-proxy.ts. Lines a reader acts on start with PREVIEW-: PREVIEW-OPEN is the
-# address, PREVIEW-FAILED names what stopped the pod.
 set -euo pipefail
 R=/work/legion
 T=$R/.preview
@@ -70,6 +64,5 @@ ts serve --bg --https=443 "http://127.0.0.1:$PROXY_PORT" > "$LOGS/serve.log" 2>&
 echo "PREVIEW-TAILNET-UP name=$name at=$(stamp)"
 echo "PREVIEW-OPEN https://$name/"
 
-# A process that stops by itself ends the pod, with its logs.
 wait -n "${pids[@]}" || true
 fail "a preview process stopped by itself"
