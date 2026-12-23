@@ -29,12 +29,12 @@ import (
 // tests prove that rendering (clusteredhub_listener_test.go's
 // TestClusteredNatsHubListenerEnvironment and the pod's golden
 // testdata/clustered-hub-listener-pod.golden); these prove the binary behaves as the rendering
-// assumes it does: a tailnet.listener with no clientNamespaces starts bound off loopback with no
-// bearer only because ENVOY_API_ALLOW_UNAUTHENTICATED is set, it serves /v1 off loopback with no
-// credential for the one Host ENVOY_ALLOWED_HOSTS names and answers 421 to every other; a listener
-// that pods of the cluster reach refuses every call that presents no token of a listed subject;
-// and a second pod of the same machine id is ready while the first holds the listener's durable
-// and binds it once the first stops, which is the whole of a rolling update of that pod.
+// assumes it does: a tailnet.listener with no clientNamespaces starts with a wildcard bind and no
+// bearer only because ENVOY_API_ALLOW_UNAUTHENTICATED is set. On the alternate loopback address it
+// serves /v1 without a credential for the Host in ENVOY_ALLOWED_HOSTS and answers 421 to other
+// Hosts. A listener configured for in-cluster clients requires a token from a listed subject.
+// A second pod of the same machine ID is ready while the first holds the listener's durable.
+// It binds the durable once the first stops, which is what a rolling update needs.
 //
 // They need no container runtime: the one server they run is the nats-server this binary links
 // in, started in the test process by testnats.Start and shut down with the test. Its version is
@@ -52,6 +52,10 @@ const (
 	// clusteredHubListenerOtherHost is a Host this listener was never told, the one a page that
 	// rebound its own name to the pod's address would carry.
 	clusteredHubListenerOtherHost = "envoy.example.invalid"
+
+	// A wildcard socket answers here, but a socket bound to the health probe's 127.0.0.1 does not.
+	// Both addresses are available in the Linux sandbox without a host network interface.
+	clusteredHubListenerPodIP = "127.0.0.2"
 
 	// clusteredHubListenerLiveMachineID is the machine id every listener here runs as, and so the
 	// one durable consumer they contend for (bus.ListenerDurable).
@@ -226,46 +230,16 @@ func liveListenerLogLines(process *cmdtest.Process, text string) int {
 	return lines
 }
 
-// nonLoopbackIPv4 is an IPv4 address of this machine that is not loopback, which stands for the
-// pod's own address: the listener binds every interface, and only an address that is not loopback
-// shows that a request reaching it from outside the pod is served on the Host fence alone. A
-// machine with no such address fails the test naming the problem, since a skip here would leave
-// the binding the component renders untested.
-func nonLoopbackIPv4(t *testing.T) string {
-	t.Helper()
-	addrs, err := net.InterfaceAddrs()
-	require.NoError(t, err)
-	examined := 0
-	for _, addr := range addrs {
-		ipnet, ok := addr.(*net.IPNet)
-		if !ok {
-			continue
-		}
-		ip := ipnet.IP.To4()
-		if ip == nil {
-			continue
-		}
-		examined++
-		if ip.IsLoopback() {
-			continue
-		}
-		return ip.String()
-	}
-	t.Fatalf("none of the %d IPv4 interface addresses of this machine is off loopback, so nothing here can reach a listener the way a pod's clients do: %v", examined, addrs)
-	return ""
-}
-
 // The listener pod gcp:ClusteredNatsHub renders starts on this machine, and
 // ENVOY_API_ALLOW_UNAUTHENTICATED is what lets it: the listener's own API check refuses a listener
 // bound off loopback with neither bearer nor OIDC pair without it (cmd/listener/apiauth.go,
 // validateListenerAPIAuth), so the same environment without the flag exits non-zero naming the
-// flag and serves nothing at all. The listener that did start then serves /v1 over this machine's
-// own non-loopback address with no Authorization header for the one Host ENVOY_ALLOWED_HOSTS
-// names, answering GET /v1/sessions 200, and answers 421 to the same request carrying any other
-// Host (cmd/listener/apiauth.go, servesHost). That pair is what the NetworkPolicy the component
-// renders fences: the listener itself serves whoever reaches it with the right Host, so what keeps
-// the open port to the tailnet entry's pods is the policy, and what keeps a rebound name from
-// using it is this fence.
+// flag and serves nothing at all. The listener that did start then serves /v1 at 127.0.0.2
+// with no Authorization header for the one Host ENVOY_ALLOWED_HOSTS names, answering GET
+// /v1/sessions 200. It answers 421 to the same request carrying any other Host. That pair is
+// what the NetworkPolicy the component renders fences: the listener serves whoever reaches
+// it with the right Host. The policy limits access to the tailnet entry's pods, and the Host
+// fence rejects a rebound name.
 func TestClusteredNatsHubListenerServesItsPodEnvironment(t *testing.T) {
 	t.Parallel()
 	binary := buildLiveListener(t)
@@ -318,9 +292,8 @@ func TestClusteredNatsHubListenerServesItsPodEnvironment(t *testing.T) {
 	_, _, err = liveListenerHealthz(controlPort)
 	require.Error(t, err, "something answered /healthz on the refused listener's port %d", controlPort)
 
-	// The pod's own address, with no credential: the Host the hub told it is served, every other
-	// is not.
-	addr := net.JoinHostPort(nonLoopbackIPv4(t), strconv.Itoa(port))
+	// Unlike the health probe, this uses an address a 127.0.0.1-only listener would not serve.
+	addr := net.JoinHostPort(clusteredHubListenerPodIP, strconv.Itoa(port))
 	served, body := liveListenerAnswer(t, addr, "/v1/sessions", clusteredHubListenerLiveHost)
 	answers++
 	require.Equal(t, http.StatusOK, served,
@@ -344,10 +317,8 @@ func TestClusteredNatsHubListenerServesItsPodEnvironment(t *testing.T) {
 // component renders for its container, read from the rendered Deployment, with four values
 // replaced for this machine: PORT, NATS_URLS (the test's server), ENVOY_OIDC_ISSUER (a local
 // issuer standing in for the cluster's, which mints the projected tokens), and no
-// NATS_NKEY_SEED_FILE, since this server carries no authorization. Over this machine's own
-// non-loopback address, as a pod of the cluster reaches it, GET /v1/sessions with no
-// Authorization header is refused 401, so is one presenting a token of a subject
-// ENVOY_OIDC_ACCOUNTS does not list, and one presenting a listed subject's token is served 200.
+// NATS_NKEY_SEED_FILE, since this server carries no authorization. On 127.0.0.2, a request
+// without a token or with an unlisted subject's token gets 401. A listed subject's token gets 200.
 //
 // The control is the same environment with the three ENVOY_OIDC_* variables taken out: the
 // listener then refuses to start, naming ENVOY_API_ALLOW_UNAUTHENTICATED, which shows the
@@ -401,7 +372,7 @@ func TestClusteredNatsHubListenerRefusesAnInClusterCallWithoutAToken(t *testing.
 	require.NotZero(t, reads, "no /healthz answer was read while waiting for the listener to hold its durable")
 	t.Logf("the listener held its durable after %.1fs: %s", waited.Seconds(), strings.TrimSpace(healthy))
 
-	addr := net.JoinHostPort(nonLoopbackIPv4(t), strconv.Itoa(port))
+	addr := net.JoinHostPort(clusteredHubListenerPodIP, strconv.Itoa(port))
 	host := "envoy-nats-listener.envoy.svc.cluster.local"
 	for _, call := range []struct {
 		name, token string

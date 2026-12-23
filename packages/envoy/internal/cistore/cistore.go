@@ -464,19 +464,27 @@ func due(r cachedRecord, now int64, debounce time.Duration) bool {
 // UnmarshalJSON maps the retired resettled marker to the durable fact that
 // this record emitted at least one settlement.
 func (state *State) UnmarshalJSON(data []byte) error {
+	_, err := state.decodeJSON(data)
+	return err
+}
+
+// decodeJSON reports whether the input names a record kind. DecodeState can
+// skip its separate marker check for the common record with no kind.
+func (state *State) decodeJSON(data []byte) (hasKind bool, err error) {
 	type stateAlias State
 	*state = State{}
 	wire := struct {
 		*stateAlias
-		Resettled bool `json:"resettled"`
+		Resettled bool            `json:"resettled"`
+		Kind      json.RawMessage `json:"kind"`
 	}{stateAlias: (*stateAlias)(state)}
 	if err := json.Unmarshal(data, &wire); err != nil {
-		return err
+		return false, err
 	}
 	if (wire.Resettled || state.SettledEmitted) && state.EmittedCount == 0 {
 		state.EmittedCount = 1
 	}
-	return nil
+	return len(wire.Kind) != 0, nil
 }
 
 // retiredHeadKind marks the head record an earlier listener kept per pull request under its own
@@ -1388,14 +1396,20 @@ func newCICopy(s *Store) kvwatch.Copy[cachedRecord] {
 // waits out its TTL uncached. It is exported for a reader of the bucket's watch in another
 // package, which reads each put as the listener's own copy reads it.
 func DecodeState(entry kvwatch.Entry) (State, bool, error) {
-	var marker struct {
-		Kind string `json:"kind"`
-	}
-	if err := json.Unmarshal(entry.Value, &marker); err == nil && marker.Kind == retiredHeadKind {
-		return State{}, false, nil
-	}
 	var st State
-	if err := json.Unmarshal(entry.Value, &st); err != nil {
+	hasKind, err := st.decodeJSON(entry.Value)
+	if hasKind || err != nil {
+		// A retired record need not have the shape of a commit record.
+		// Parse just its marker, with the same duplicate and null handling
+		// as the original marker reader.
+		var marker struct {
+			Kind string `json:"kind"`
+		}
+		if json.Unmarshal(entry.Value, &marker) == nil && marker.Kind == retiredHeadKind {
+			return State{}, false, nil
+		}
+	}
+	if err != nil {
 		return State{}, false, err
 	}
 	if entry.Key != Key(st.Owner, st.Repo, st.Number, st.SHA) {

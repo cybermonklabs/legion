@@ -109,6 +109,7 @@ go_library(
 
 go_test(
     name = "bus_test",
+    size = "medium",  # keep
     srcs = [
         "account_state_test.go",
         "adhoc_topic_test.go",
@@ -365,9 +366,11 @@ go_test(
         anchored(CENSUS),
     ],  # keep
     data = glob(["testdata/**"]),  # keep
-    deadline = 1800,  # keep
+    deadline = 300,  # keep
     embed = [":bus"],
     race = "on",  # keep
+    # CI can run the shards in separate legs. They use the same race binary.
+    shards = 8,  # keep
     # bus_census_test runs this test's inner with args of its own, compiled and linked once.
     shared_inner = True,  # keep
     # resources:memory: its processes held 1,312 MB at once (run 50592398535's test-arm64 (1), its
@@ -449,7 +452,7 @@ go_test_part(
         "//packages/envoy:go.mod",
         "//packages/envoy:go_tree",
     ],
-    deadline = 600,
+    deadline = 300,
     shared = True,
 )
 

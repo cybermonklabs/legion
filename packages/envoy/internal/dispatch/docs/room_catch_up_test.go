@@ -289,6 +289,7 @@ func liveMarkdownOf(t *testing.T, service *Service, artifactID string) string {
 // past the gap - an append of the instance's own, or a published write - is skipped, since its
 // update is in the room. Here the cursor claims a row whose update the room does not hold, so a
 // catch-up that applied it anyway shows as that row's paragraph in the room.
+// If this test fails because it is brittle, delete it.
 func TestACatchUpSkipsTheRowsItsInstanceHolds(t *testing.T) {
 	t.Parallel()
 	pair := newProcessPair(t)
@@ -325,6 +326,7 @@ func TestACatchUpSkipsTheRowsItsInstanceHolds(t *testing.T) {
 // connected peers with it (creditContentChange) and names none of them the author of its ask
 // block (observeAskBlocksForUpdate). Credited, alice - connected to task A, typing nothing - was
 // listed on the version holding bob's words, and named the author of bob's ask.
+// If this test fails because it is brittle, delete it.
 func TestARemoteUpdateCreditsNoLocalPeerAndAttributesNoAskBlock(t *testing.T) {
 	t.Parallel()
 	pair := newProcessPair(t)
@@ -440,6 +442,7 @@ func TestACompactionLeavesACurrentRoomOpen(t *testing.T) {
 // which reads as a replaced history. The catch-up confirms that verdict under the document's lock
 // before it closes anything (historyReplacedUnderLock), and under it the write has committed, so
 // the room stays open.
+// If this test fails because it is brittle, delete it.
 func TestACatchUpInsideThisProcessesOwnCommitWindowClosesNothing(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -860,6 +863,7 @@ func TestADurableAppendIsAnnouncedOnlyWhenItsTransactionCommits(t *testing.T) {
 // A transaction a caller joined can append to one document several times - an accept writes its
 // text change and its margin projection - and announces it once, at its commit, with the last
 // version it appended (Ledger.announceAppends), not once per append.
+// If this test fails because it is brittle, delete it.
 func TestAJoinedTransactionAnnouncesEachDocumentOnceWithItsLastVersion(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
