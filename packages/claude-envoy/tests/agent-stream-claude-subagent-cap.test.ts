@@ -155,11 +155,12 @@ const OWN = { status: "completed" } as const
  * more than a `subagents` frame lists, in order: so the records let go of the oldest, child 0,
  * while it runs. Each runs in the background where `background`, and the result of its call
  * launches it; else Claude Code runs each in the foreground, where its call's result is its end,
- * so none has a result yet and each is found by its meta file. Each list the publisher is handed,
- * with its counts, each result it is asked to draw again after the records let go of child 0, and
- * the messages of each page it is asked to draw.
+ * so none has a result yet and each is found by its meta file. Where `foundLate`, the records find
+ * the session's transcript, and the folder of its subagents' files, only after that. Each list the
+ * publisher is handed, with its counts, each result it is asked to draw again after the records
+ * let go of child 0, and the messages of each page it is asked to draw.
  */
-async function pastTheCap(background: boolean) {
+async function pastTheCap(background: boolean, foundLate = false) {
   const configDir = temp()
   const project = join(configDir, "projects", "-work")
   const subagents = join(project, SESSION, "subagents")
@@ -197,7 +198,7 @@ async function pastTheCap(background: boolean) {
     warn: () => {},
   })
   const fed = (row: Row) => records.row(row, { body: new Uint8Array(), start: 0 })
-  records.transcript(join(project, `${SESSION}.jsonl`))
+  if (!foundLate) records.transcript(join(project, `${SESSION}.jsonl`))
   records.caughtUp()
   let atCap = 0
   for (let index = 0; index <= AGENT_STREAM_TOOL_LIMITS.subagents; index += 1) {
@@ -248,6 +249,7 @@ async function pastTheCap(background: boolean) {
     }
   }
   await waitFor(async () => lists.at(-1)?.omitted === 1, "the oldest child left out")
+  if (foundLate) records.transcript(join(project, `${SESSION}.jsonl`))
   const redrawnAtCap = redrawn.slice(atCap)
   redrawn.length = 0
   return { fed, lists, paged, records, redrawn, redrawnAtCap, subagents }
@@ -376,6 +378,30 @@ test("a background subagent left out past the cap keeps the page of its own rows
       { content: [{ text: "Working on Task 0.", type: "text" }], role: "assistant" },
     ])
     expect(await records.answerCursor(SESSION, "s:a0000000000000fff")).toBeUndefined()
+  } finally {
+    records.stop()
+  }
+})
+
+// The records can let go of a child before they find the folder its file lies in.
+test("a background subagent left out past the cap before the records found the session's transcript keeps the page of its own rows once they find it", async () => {
+  const { records, subagents } = await pastTheCap(true, true)
+  try {
+    await writeFile(
+      join(subagents, `agent-${childOf(0)}.jsonl`),
+      jsonl([
+        {
+          agentId: childOf(0),
+          isSidechain: true,
+          message: { content: "go", role: "user" },
+          sessionId: SESSION,
+          timestamp: "2026-12-18T09:00:00.100Z",
+          type: "user",
+          uuid: "child-prompt",
+        },
+      ]),
+    )
+    expect(await records.answerCursor(SESSION, `s:${childOf(0)}`)).toBeDefined()
   } finally {
     records.stop()
   }

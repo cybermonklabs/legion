@@ -24,7 +24,7 @@ import {
 } from "./omp-jobs";
 import type { OmpLiveSource } from "./omp-live-source";
 import { SessionFileCalls, type SessionSource, sessionStored } from "./omp-session-file";
-import { fields, text } from "./omp-tool-kinds";
+import { text } from "./omp-tool-kinds";
 
 /** How many such children are kept, with a later job snapshot of each, as many as the session's
  *  work remembers of the children it forgot. */
@@ -32,6 +32,10 @@ const UNHELD_KEPT = 4_096;
 
 /** The host's list at a take-up, which the work of each such child takes up too. */
 type Listed = Extract<WorkRecord, { readonly kind: "listed" }>;
+
+/** What a work of a child's own keeps of each child its records name: when the record that named
+ *  it was written (`ChildKeeper.make`). */
+const madeTimes: ChildKeeper<ChildTimes>["make"] = (_id, _record, since) => ({ since });
 
 /** A work of its own of one such child, and its own file read into that work. */
 interface UnheldWork {
@@ -110,11 +114,9 @@ export class UnheldChildren {
   /** Keeps each job snapshot the session's record `record` carries that names a child the
    *  session's work keeps no facts of. */
   keepEnds(record: JobRecord): void {
-    const jobs = recordSnapshots(record);
-    for (const item of Array.isArray(jobs) ? jobs : []) {
-      const job = fields(item);
-      const id = job === undefined ? undefined : snapshotChild(job);
-      if (job === undefined || id === undefined || this.#host.held(id) !== undefined) continue;
+    for (const job of recordSnapshots(record)) {
+      const id = snapshotChild(job);
+      if (id === undefined || this.#host.held(id) !== undefined) continue;
       rememberBoundedEntry(this.#ends, id, { at: record.at, job }, UNHELD_KEPT);
       const child = this.#children.get(id);
       if (child !== undefined) this.#remake(child);
@@ -147,7 +149,7 @@ export class UnheldChildren {
         UNHELD_KEPT
       );
     }
-    const unheld = listsOwn ? this.own(id) : undefined;
+    const unheld = listsOwn ? this.#made(id) : undefined;
     const state = known ?? unheld?.work.state(id)?.state ?? listed;
     if (state === undefined) return undefined;
     const agent = text(entry.agent);
@@ -165,10 +167,30 @@ export class UnheldChildren {
     };
   }
 
-  /** The work of its own of the child `id` and its file, which its page is read from, made where it
-   *  was not, with its own file read once into it, after which the call that lists it is drawn
-   *  again; undefined for a child no result listed so, and one with no key. */
-  own(id: string): UnheldWork | undefined {
+  /** The page of the child `id`'s own session at `path`, one the session's work keeps no facts
+   *  of: its file, read into its work of its own where a result lists it with no end there (`file`),
+   *  and the state of the child that page reads its calls with once they are read (`state`); for
+   *  any other such child, its file read into a work no one else reads and the state the
+   *  session's work remembers of it. */
+  page(
+    id: string,
+    path: string
+  ): {
+    readonly file: SessionFileCalls<ChildTimes>;
+    readonly state: () => AgentStreamSubagentState | undefined;
+  } {
+    const made = this.#made(id);
+    if (made !== undefined) return { file: made.file, state: () => made.work.state(id)?.state };
+    const work = new AgentWork<ChildTimes>({ turnStartedAt: () => undefined });
+    const keeper = { make: madeTimes };
+    const file = new SessionFileCalls(path, this.#host.source(id), work, keeper, [id]);
+    return { file, state: () => this.#host.held(id) };
+  }
+
+  /** The work of its own of the child `id` and its file, made where it was not, with its own file
+   *  read once into it, after which the call that lists it is drawn again; undefined for a child
+   *  no result listed so, and one with no key. */
+  #made(id: string): UnheldWork | undefined {
     const child = this.#children.get(id);
     if (child === undefined || child.made !== undefined) return child?.made;
     const path = this.#host.path(id);
@@ -176,7 +198,7 @@ export class UnheldChildren {
     const { live } = this.#host;
     const keeper: ChildKeeper<ChildTimes> = {
       live: (each) => liveRunState(live.runs(each), live.reported(each)),
-      make: (_id, _record, since) => ({ since }),
+      make: madeTimes,
     };
     const work = new AgentWork<ChildTimes>({
       served: () => live.served(),

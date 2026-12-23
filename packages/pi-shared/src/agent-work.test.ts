@@ -680,6 +680,23 @@ const ROWS: readonly (readonly [string, Row])[] = [
     },
   ],
   [
+    "a resume of a child that runs, dated at or before the end its records give the run later, went to the run that end ended, and the first one dated after that end takes the next run then",
+    {
+      steps: [
+        { at: 1, call: "A", child: "c1" },
+        { at: 3, call: "B", resumed: "c1" },
+        { at: 5, call: "C", resumed: "c1" },
+        { at: 8, call: "D", resumed: "c1" },
+        { at: 5, ended: "c1", state: "completed" },
+      ],
+      returned: [true, false, false, false, true],
+      calls: { A: "completed", B: undefined, C: undefined, D: "in_progress" },
+      states: { c1: { startedAt: 8, state: "running" } },
+      under: { c1: "A" },
+      ends: { A: 5, D: undefined },
+    },
+  ],
+  [
     "a resume hands over no child a process's end ended before any record said it ran, and hands over one that ran before that end and one a record of its end says ran",
     {
       steps: [
@@ -1609,6 +1626,22 @@ describe("the state of a session's work, from its lifecycle events", () => {
       { startedAt: 102, state: "running" },
       90,
       105,
+    ]);
+  });
+
+  test("an exit read off the order of the records asks whether the serving process owns a child's work by when that work started, so the work a run it saw began runs on and the work of another run ends", () => {
+    const work = new AgentWork<Facts>({ ...NO_TURN, served: () => ({ earlier: [], start: 100 }) });
+    work.child("kid", "K", () => ({ title: "kid" }), { at: 1 });
+    work.jobStarted("inside", "J1", { at: 15, scope: ["kid"] });
+    work.jobStarted("outside", "J2", { at: 25, scope: ["kid"] });
+    work.lateExit(
+      30,
+      (ids, _rootCall, child, at) =>
+        ids[0] === "kid" && child === undefined && at !== undefined && at >= 10 && at <= 20
+    );
+    expect([work.state("inside")?.state, work.state("outside")]).toEqual([
+      "running",
+      { endedAt: 30, startedAt: 25, state: "incomplete" },
     ]);
   });
 

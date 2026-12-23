@@ -5,7 +5,6 @@ import {
 } from "@legion/contracts/agent-stream-tools";
 import { REMEMBERED } from "./agent-work-remembered";
 import { openCount, type Work } from "./agent-work-state";
-import { rememberBoundedEntry } from "./bounded-set";
 
 /** The work one call started. */
 export interface CallWork {
@@ -185,22 +184,31 @@ export class CallsWork {
   }
 }
 
-/** How many such calls are kept for one child: one per message would grow for good. */
-const RESUMES_KEPT = 8;
-
 /**
  * The calls that sent a child a message that runs it again, by the child, oldest first, read
  * before the child's own records gave an end of the run before (`AgentWork.resumed`): the first
- * one dated at or after an end those records give takes the child's next run then, as live it
- * took it at once, and one dated before that end sent its message to the run that end ended.
+ * one dated after an end those records give takes the child's next run then, as read after that
+ * end it would have taken it at once, and one dated at or before that end sent its message to the
+ * run that end ended, as the records of one file read in order say of a message and an end.
+ * Past `REMEMBERED` calls of all children together, the child kept longest lets go of its oldest
+ * call, so no child loses the call its next end needs to a bound of its own.
  */
 export class PendingResumes {
   readonly #byChild = new Map<string, { readonly toolCallId: string; readonly at: number }[]>();
+  #count = 0;
 
   /** The call `toolCallId` sent the child `id` such a message at `at`. */
   keep(id: string, toolCallId: string, at: number): void {
-    const kept = [...(this.#byChild.get(id) ?? []), { at, toolCallId }];
-    rememberBoundedEntry(this.#byChild, id, kept.slice(-RESUMES_KEPT), REMEMBERED);
+    const kept = this.#byChild.get(id);
+    if (kept === undefined) this.#byChild.set(id, [{ at, toolCallId }]);
+    else kept.push({ at, toolCallId });
+    this.#count += 1;
+    if (this.#count <= REMEMBERED) return;
+    const [oldest] = this.#byChild;
+    if (oldest === undefined) return;
+    oldest[1].shift();
+    this.#count -= 1;
+    if (oldest[1].length === 0) this.#byChild.delete(oldest[0]);
   }
 
   /** The child `id`'s records ended a run of it at `at`: the call kept that takes its next run,
@@ -211,14 +219,17 @@ export class PendingResumes {
   ): { readonly toolCallId: string; readonly at: number } | undefined {
     const kept = this.#byChild.get(id);
     if (kept === undefined || at === undefined) return undefined;
-    const next = kept.findIndex((resume) => resume.at >= at);
-    const rest = next === -1 ? [] : kept.slice(next + 1);
-    if (rest.length > 0) this.#byChild.set(id, rest);
-    else this.#byChild.delete(id);
-    return kept[next];
+    const next = kept.findIndex((resume) => resume.at > at);
+    const resume = kept[next];
+    const taken = next === -1 ? kept.length : next + 1;
+    kept.splice(0, taken);
+    this.#count -= taken;
+    if (kept.length === 0) this.#byChild.delete(id);
+    return resume;
   }
 
   clear(): void {
     this.#byChild.clear();
+    this.#count = 0;
   }
 }

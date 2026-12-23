@@ -61,6 +61,10 @@ export interface AgentWorkOptions<T> {
    *  changed, so the adapter draws exactly those results again. A conversation's `clear` names
    *  none. */
   readonly callsMoved?: (toolCallIds: readonly string[]) => void;
+  /** Names the child `id` whose next run the call `toolCallId` takes as `resumed` moves it, also
+   *  where that call's message waited for the end of the run before (`PendingResumes`), so the
+   *  adapter reads that run as the call's. */
+  readonly resumed?: (id: string, toolCallId: string) => void;
   /** The times the process serving the session served it, read at each use, which tell its own
    *  records from the earlier processes' (`recorded`, `takeUp`). */
   readonly served?: () => AgentWorkServed | undefined;
@@ -107,12 +111,11 @@ export interface AgentWorkOptions<T> {
  */
 export class AgentWork<T> {
   readonly #kept = new Map<string, { readonly work: Work; readonly facts: T }>();
-  readonly #remembered = new RememberedWork((work) => this.#released(work));
+  readonly #remembered = new RememberedWork((work) => this.#calls.released(work));
   /** The work each call started, and the calls the current event changed. */
   readonly #calls = new CallsWork();
   readonly #limit: number;
-  readonly #forget: AgentWorkOptions<T>["forget"];
-  readonly #callsMoved: AgentWorkOptions<T>["callsMoved"];
+  readonly #options: AgentWorkOptions<T>;
   #omitted = 0;
   #runningOmitted = 0;
   /** When the processes that ran the work ended (`processGone`, `takeUp`). */
@@ -133,8 +136,7 @@ export class AgentWork<T> {
 
   constructor(options: AgentWorkOptions<T>) {
     this.#limit = options.limit ?? AGENT_STREAM_TOOL_LIMITS.subagents;
-    this.#forget = options.forget;
-    this.#callsMoved = options.callsMoved;
+    this.#options = options;
     this.#pinnedOmitted = new PinnedOmitted(options.turnStartedAt, options.pinned);
     this.#ends = new ProcessEnds(
       options.served ?? (() => undefined),
@@ -481,13 +483,13 @@ export class AgentWork<T> {
    * Claude Code's `SendMessage` resumes a finished background agent: once the child has an end,
    * the child's next run is that call's work, and its start is `at`, the start of that run. The
    * call that ran it before keeps the end that run had, and the child runs under the new call by
-   * `running`'s rules, so a record of an ended process does not run it. A message to a child with
-   * no end yet, or whose one end is a process's that came before any record said it ran, waits
-   * for the end its own records give the run before, read later as a reader reads a parent's
-   * records before a child's, which reaches the call before: where that end is dated at or before
-   * the message, the message's call takes the next run then (`PendingResumes`). Whether it moved:
-   * false for an id that is no child the module knows, one the call already runs, older news, and
-   * a message that waits.
+   * `running`'s rules, so a record of an ended process does not run it; the adapter hears of the
+   * move (`AgentWorkOptions.resumed`). A message to a child with no end yet, or whose one end is a
+   * process's that came before any record said it ran, waits for the end its own records give the
+   * run before, read later as a reader reads a parent's records before a child's, which reaches
+   * the call before: where that end is dated before the message, the message's call takes the next
+   * run then (`PendingResumes`). Whether it moved: false for an id that is no child the module
+   * knows, one the call already runs, older news, and a message that waits.
    */
   resumed(id: string, toolCallId: string, at?: number): boolean {
     const work = this.#work(id);
@@ -507,6 +509,7 @@ export class AgentWork<T> {
     work.startedAt = at;
     this.#add(work);
     this.running(id, at);
+    this.#options.resumed?.(id, toolCallId);
     this.#report();
     return true;
   }
@@ -890,7 +893,7 @@ export class AgentWork<T> {
       const kept = this.#kept.get(work.id);
       if (kept !== undefined) {
         this.#kept.delete(work.id);
-        this.#forget?.(work.id, kept.facts, false);
+        this.#options.forget?.(work.id, kept.facts, false);
       } else if (work.child) {
         this.#runningOmitted -= openCount(work.state);
       }
@@ -911,7 +914,7 @@ export class AgentWork<T> {
   /** Names the calls whose status or end the current event changed. */
   #report(): void {
     const moved = this.#calls.takeMoved();
-    if (moved.length > 0) this.#callsMoved?.(moved);
+    if (moved.length > 0) this.#options.callsMoved?.(moved);
   }
 
   /** Counts new work in its call's (`CallsWork.add`). */
@@ -988,12 +991,7 @@ export class AgentWork<T> {
       this.#scopeOmitted.add(kept.work.scope, 1);
       this.#runningOmitted += openCount(kept.work.state);
       this.#remembered.remember(kept.work);
-      this.#forget?.(kept.work.id, kept.facts, true);
+      this.#options.forget?.(kept.work.id, kept.facts, true);
     }
-  }
-
-  /** Keeps the counts of `work`, which the module lets go of by id, with its call. */
-  #released(work: Work): void {
-    this.#calls.released(work);
   }
 }

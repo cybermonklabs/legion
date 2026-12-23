@@ -1036,6 +1036,20 @@ const laterTasks = [
     },
   ],
   [
+    "a V1 send_input with no wait before it",
+    () => {
+      const spawn = spawnAgentCall(0, threadOf(0), T)
+      return {
+        later: "call_send_0",
+        lines: [
+          ...spawn.lines,
+          ...collabCall("call_send_0", "send_input", threadOf(0), "running", T + 2_000),
+        ],
+        spawn: spawn.call,
+      }
+    },
+  ],
+  [
     "a task tool's send_message_to_thread",
     () => {
       const spawn = startingCalls[2]?.[1](0, threadOf(0), T)
@@ -1090,6 +1104,40 @@ test.each(rereads)(
     }
   },
 )
+
+// Each later task a task tool hands one subagent, read before any of the subagent's own records,
+// waits for the end of the run before it, however many came before it.
+test("reads each of nine later tasks a task tool's send_message_to_thread handed one subagent as its call's run, after a codex resume", async () => {
+  const host = await watched(T + 60_000)
+  try {
+    const spawn = startingCalls[2]?.[1](0, threadOf(0), T)
+    if (spawn === undefined) throw new Error("no create_thread form")
+    const sends = Array.from({ length: 9 }, (_, index) => `call_message_${index}`)
+    const read = transcriptReader(NO_DELIVERIES)
+    const lines = [
+      ...spawn.lines,
+      ...sends.flatMap((call, index) => messageCall(call, threadOf(0), T + 2_000 * (index + 1))),
+    ]
+    for (const raw of lines) for (const event of read(raw)) host.stream.event(event)
+    const childReaders = new Map<string, RolloutReader>()
+    for (let run = 0; run <= sends.length; run += 1) {
+      childTurn(host.stream, childReaders, threadOf(0), T + 2_000 * run + 1, "task_started")
+      childTurn(host.stream, childReaders, threadOf(0), T + 2_000 * run + 1_000, "task_complete")
+    }
+    const endedAt = (call: string) => {
+      const frame = host
+        .frames()
+        .findLast((each) => each.kind === "tool-result" && each.result.toolCallId === call)
+      return frame?.kind === "tool-result" ? frame.result.endedAt : undefined
+    }
+    expect([spawn.call, ...sends].map(endedAt)).toEqual(
+      Array.from({ length: sends.length + 1 }, (_, run) => T + 2_000 * run + 1_000),
+    )
+  } finally {
+    host.stream.stop()
+    await host.nats.close()
+  }
+})
 
 // A subagent's process is the session's: one whose records were all written before this process
 // began to follow the session, with no end of it, ended with that earlier process.

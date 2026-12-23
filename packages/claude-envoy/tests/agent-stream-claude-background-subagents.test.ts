@@ -2105,3 +2105,69 @@ test("a prompt after a turn a person interrupted before any answer starts a turn
     records.stop()
   }
 })
+
+test("a SendMessage call read before the notification of the run before, and dated after that run's end, takes the next run once that notification is read: the resumed run's rows are read, live and on its page, as when the call is read after it", async () => {
+  const session = await recordedSession(RESUMED, RESUMED_SESSION, CHILD_E)
+  const { childRows, configDir, launch, live, notify, rows } = session
+  const transcript = join(configDir, "projects", PROJECT, `${RESUMED_SESSION}.jsonl`)
+  const childFile = childFileOf(configDir, RESUMED_SESSION, CHILD_E, ".jsonl")
+  const resumedRow = rows.findIndex((row) =>
+    blocks(row).some((block) => block["tool_use_id"] === RESUME_E),
+  )
+  const [firstNotice = -1, secondNotice = -1] = rows.flatMap((row, index) =>
+    (row["origin"] as Row | undefined)?.["kind"] === "task-notification" ? [index] : [],
+  )
+  const secondRun = childRows.findIndex((row) => row["isMeta"] === true)
+  const child = () => subagentsOf(live.frames(RESUMED_SESSION))[0]
+  try {
+    expect(timeOfRow(rows[resumedRow])).toBeGreaterThanOrEqual(timeOfRow(rows[firstNotice]))
+    await writeFile(
+      childFileOf(configDir, RESUMED_SESSION, CHILD_E, ".meta.json"),
+      await readFile(childFileOf(RESUMED, RESUMED_SESSION, CHILD_E, ".meta.json")),
+    )
+    await writeFile(childFile, jsonl(childRows.slice(0, secondRun)))
+    live.mod.push(callStep(rows, STARTED_E, "launch"))
+    await launch()
+    const launched = rows.findIndex((row) =>
+      blocks(row).some((block) => block["tool_use_id"] === STARTED_E),
+    )
+    await appendFile(transcript, jsonl(rows.slice(launched + 1, firstNotice)))
+    live.mod.push(callStep(rows, RESUME_E, "resume"))
+    const resumed = rows[resumedRow]
+    live.mod.push({
+      at: timeOfRow(resumed),
+      door: "tool-result",
+      kind: "append",
+      message: {
+        content: (resumed?.["message"] as Row | undefined)?.["content"] as ModContentBlock[],
+        role: "user",
+        type: "user",
+      },
+      origin: { kind: "tool", tool: "SendMessage" },
+      uuid: String(resumed?.["uuid"]),
+    })
+    await appendFile(transcript, jsonl(rows.slice(firstNotice + 1, resumedRow + 1)))
+    await waitFor(
+      async () => toolCalls(live.frames(RESUMED_SESSION)).get(RESUME_E) !== undefined,
+      "the SendMessage call drawn",
+    )
+    await notify(rows[firstNotice])
+    await appendFile(childFile, jsonl(childRows.slice(secondRun)))
+    await waitFor(async () => child()?.activity === "DONE-2", "the resumed run's reply")
+    expectResumed(live.frames(RESUMED_SESSION), rows, false)
+    await notify(...rows.slice(resumedRow + 1, secondNotice + 1))
+    await waitFor(async () => child()?.state === "completed", "the second notification")
+    expectResumed(live.frames(RESUMED_SESSION), rows)
+    const own = await session.page(child()?.transcript ?? "")
+    expect(
+      own.frames.some(
+        (frame) =>
+          frame.kind === "message" &&
+          frame.message.parts.some((part) => part.type === "text" && part.text.includes("DONE-2")),
+      ),
+    ).toBe(true)
+  } finally {
+    live.runner.stop()
+    live.mod.close()
+  }
+})

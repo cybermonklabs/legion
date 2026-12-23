@@ -33,11 +33,12 @@ export interface OmpLiveSource {
    *  `results` then leaves out. */
   readonly confirmed: (id: string, toolCallId: string) => void;
   /** Whether work under the session's call `rootCall`, and under the children `ids`, is work the
-   *  serving process saw start, work a later run, a wake's or a revive's, of the child of the
-   *  session above it that this process saw start in any serving of it began while that run ran,
-   *  by `at`, or work below a subagent whose binding in this process has not stopped, since the
-   *  release runs a subagent on across the host's moves, with the work it started; `child` is the
-   *  work's own id, the last of `ids`, where it is a child. */
+   *  serving process saw start, or work a run of a child above it that this process saw start
+   *  began while that run ran, by `at`: a run in the serving, which holds every open run of a
+   *  subagent's own subagent an earlier serving saw, or a later run, a wake's or a revive's, in
+   *  any serving of the session, since the release runs a subagent on across the host's moves,
+   *  with the work it started; `child` is the work's own id, the last of `ids`, where it is a
+   *  child. */
   readonly owned: AgentWorkOwned;
   /** The newest progress of each `task` call of the session's own (`agent` undefined), or of its
    *  child `agent`, that the serving process saw, which no journal keeps an entry of. */

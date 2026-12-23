@@ -239,6 +239,7 @@ export class ClaudeSessionRecords {
     this.#work = new AgentWork<ClaudeChild>({
       callsMoved: (toolCallIds) => this.#callsMoved(toolCallIds),
       forget: (id, child, pastLimit) => this.#subagents.forget(id, child, pastLimit),
+      resumed: (id, toolCallId) => this.#subagents.tookNextRun(id, toolCallId),
       turnStartedAt: () => this.#turnStartedAt,
     })
     this.#subagents = new ClaudeSubagents({

@@ -17,7 +17,13 @@ import type {
   OmpLiveLeft,
   OmpLiveProgress,
 } from "./omp-live-binding";
-import { EndedServings, type OmpLiveWindow, ranIn, runWindows } from "./omp-live-ended";
+import {
+  EndedServings,
+  mergedWindow,
+  type OmpLiveWindow,
+  ranIn,
+  runWindows,
+} from "./omp-live-ended";
 import { FRAME_ENDS, lifecycleFrame } from "./omp-live-frames";
 import type { OmpLiveSource } from "./omp-live-source";
 import { fields, text } from "./omp-tool-kinds";
@@ -91,6 +97,9 @@ interface Agent {
    *  until then (`session/agent-session.ts:10036-10042`). */
   bound?: boolean;
   stoppedAt?: number;
+  /** The one window of the runs let go of past `RUNS_KEPT` that this process saw start
+   *  (`mergedWindow`). */
+  past?: OmpLiveWindow;
 }
 
 /** One serving of a session by this process: from its `session_start` or `session_switch` on. */
@@ -522,27 +531,26 @@ export class OmpLiveRuns {
   }
 
   /** The windows this process ran the subagent of `facts` in, its records written then being this
-   *  process's own (`runWindows`): the last to its binding's stop where a binding of this process
-   *  ran it. None for one no run of which this process saw start. */
+   *  process's own (`runWindows`), those of the runs let go of in one: the last to its binding's
+   *  stop where a binding of this process ran it. None for one no run of which this process saw
+   *  start. */
   #windows(facts: Agent | undefined): OmpLiveWindow[] {
     if (facts === undefined) return [];
     const stopped =
       facts.bound === true ? (facts.stoppedAt ?? Number.POSITIVE_INFINITY) : undefined;
-    return runWindows(facts.runs, stopped);
+    const windows = runWindows(facts.runs, stopped);
+    return facts.past === undefined ? windows : [facts.past, ...windows];
   }
 
   /** The windows of the runs of the subagent `id` of `session` this process saw start that own
    *  the work they began while they ran (`OmpLiveSource.owned`): its runs in `serving`, the
-   *  current one, and in the serving its binding in this process reports to while that binding
-   *  has not stopped, and the later runs an earlier serving saw. The release reaps every job a
-   *  subagent owns as the run its call began ends, but cancels only the turn of a later run, whose
-   *  work runs on (`task/executor.ts:3553-3581`, `:5413-5425`). */
+   *  current one, which holds every open run of a subagent's own subagent an earlier serving saw
+   *  (`#begin`), and the later runs an earlier serving saw. The release reaps every job a subagent
+   *  owns as the run its call began ends, but cancels only the turn of a later run, whose work
+   *  runs on (`task/executor.ts:3553-3581`, `:5413-5425`). */
   #owning(session: string, serving: Serving, id: string): OmpLiveWindow[] {
-    const bound = [...this.#subs].find((sub) => sub.id === id && sub.serving.key === session);
-    const elsewhere = bound === undefined || bound.serving === serving ? undefined : bound.serving;
     return [
       ...this.#windows(serving.agents.get(id)),
-      ...this.#windows(elsewhere?.agents.get(id)),
       ...(this.#kept.windows(session, id) ?? []).filter((window) => window.later),
     ];
   }
@@ -820,7 +828,7 @@ export class OmpLiveRuns {
       const state = FRAME_ENDS[frame.status];
       const cut = state === undefined ? undefined : this.#kept.cutSession(frame, at);
       if (state === undefined || cut === undefined) return;
-      this.#kept.keep(cut, frame.id, { end: { at, state }, ran: false }, at);
+      this.#kept.keep(cut, frame.id, { end: { at, state } }, at);
       this.#notify(cut, frame.id);
       return;
     }
@@ -832,7 +840,7 @@ export class OmpLiveRuns {
     if (facts === undefined) {
       const state = sub === undefined ? undefined : FRAME_ENDS[frame.status];
       if (state === undefined) return;
-      this.#kept.keep(session, frame.id, { end: { at, state }, ran: false }, at);
+      this.#kept.keep(session, frame.id, { end: { at, state } }, at);
       this.#notify(session, frame.id);
       return;
     }
@@ -933,13 +941,19 @@ export class OmpLiveRuns {
     }
   }
 
-  /** Adds `run` to the runs of `facts`, letting go of the oldest past `RUNS_KEPT`: the run its
-   *  `task` call began where it is the subagent's first and `began` says that call began it. */
+  /** Adds `run` to the runs of `facts`, letting go of the oldest past `RUNS_KEPT`, whose window
+   *  goes into the window of those let go of before: the run its `task` call began where it is the
+   *  subagent's first and `began` says that call began it. */
   #push(facts: Agent, began: boolean, run: Omit<Run, "first">): void {
     facts.runs.push({ ...run, first: began && facts.runs.length === 0 && facts.dropped === 0 });
     while (facts.runs.length > RUNS_KEPT) {
-      facts.runs.shift();
+      const gone = facts.runs.shift();
       facts.dropped += 1;
+      const until = gone?.end ?? facts.runs[0]?.start;
+      const [window] = gone === undefined ? [] : runWindows([gone], until);
+      if (window !== undefined) {
+        facts.past = mergedWindow(facts.past === undefined ? [window] : [facts.past, window]);
+      }
     }
   }
 

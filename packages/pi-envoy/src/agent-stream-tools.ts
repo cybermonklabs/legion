@@ -210,7 +210,7 @@ export class OmpAgentStreamTools {
     this.#forgotten = new ForgottenChildren(
       this.#work,
       (id, child, state) => this.#rowOf(id, child, state),
-      (_id, child) => child.path
+      (_id, child) => child?.path
     );
     this.#unheld = new UnheldChildren({
       changed: host.changed,
@@ -584,18 +584,10 @@ export class OmpAgentStreamTools {
     if (path === undefined) return undefined;
     const generation = this.#generation;
     const current = () => generation === this.#generation && this.#work.facts(child) === found;
-    const unheld = found === undefined ? this.#unheld.own(child) : undefined;
-    const file =
-      found !== undefined
-        ? this.#fileOf(child, found, path)
-        : (unheld?.file ??
-          new SessionFileCalls(
-            path,
-            this.#sourceOf(child),
-            new AgentWork<ChildTimes>({ turnStartedAt: () => undefined }),
-            { make: (_id, _record, since) => ({ since }) },
-            [child]
-          ));
+    const { file, state } =
+      found === undefined
+        ? this.#unheld.page(child, path)
+        : { file: this.#fileOf(child, found, path), state: () => this.#work.state(child)?.state };
     const calls = await file.calls(current).catch(() => undefined);
     const records = calls === undefined ? undefined : await this.#childRecords(child, path);
     if (calls === undefined || records === undefined || !current()) return undefined;
@@ -616,7 +608,7 @@ export class OmpAgentStreamTools {
       return source.page(
         end === undefined ? messages : messages.slice(0, end),
         (start) => this.#host.mint(JSON.stringify(["c", child, start])),
-        agentStreamSubagentEnded((unheld?.work ?? this.#work).state(child)?.state ?? "pending")
+        agentStreamSubagentEnded(state() ?? "pending")
       );
     } finally {
       this.#scope = undefined;
@@ -657,7 +649,8 @@ export class OmpAgentStreamTools {
    *  limit (`ForgottenChildren.path`), else, for a child it never held, as the progress of a
    *  result of the session's own names one behind a compaction's cut, beside the session's own. */
   #pathOf(id: string): string | undefined {
-    if (this.#work.state(id) !== undefined) return this.#forgotten.path(id);
+    const known = this.#forgotten.path(id);
+    if (known !== undefined || this.#work.state(id) !== undefined) return known;
     const file = this.#host.sessionFile();
     return file === undefined ? undefined : childSessionKey(file, id);
   }
@@ -749,7 +742,7 @@ export class OmpAgentStreamTools {
     if (earlier.start !== undefined) this.#work.laterStart(id, earlier.start);
     const { end } = earlier;
     if (end === undefined) return;
-    const ended = this.#work.ended(id, { ...end, ran: earlier.ran });
+    const ended = this.#work.ended(id, { ...end, ran: earlier.windows !== undefined });
     const judged = end.state !== "completed" && this.#work.endJudged(id, end.state, end.at);
     child.earlierEnd = ended || judged;
   }

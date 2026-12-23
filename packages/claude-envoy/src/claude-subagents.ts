@@ -485,14 +485,21 @@ export class ClaudeSubagents {
   /**
    * The call `toolCallId` resumed the child the agent id `value` names, at `at`, as Claude Code's
    * `SendMessage` resumes a background agent that had finished: where that child is one this
-   * session started and has ended, its next run is that call's work (`AgentWork`'s `resumed`), and
-   * its file is read again from the first row not read before its end, since the rows of that run
-   * follow the end's bound. The call that started the child still lists it, and this call lists
-   * none, since it started none.
+   * session started and has ended, its next run is that call's work (`AgentWork`'s `resumed`),
+   * now, or once the end of its run before is read where the message waits for it (`tookNextRun`).
    */
   resumed(value: unknown, toolCallId: string, at: number | undefined): void {
     const id = stringOf(value)
-    if (id === undefined || !this.#options.work.resumed(id, toolCallId, at)) return
+    if (id !== undefined) this.#options.work.resumed(id, toolCallId, at)
+  }
+
+  /**
+   * The call `toolCallId` took the child `id`'s next run (`AgentWorkOptions.resumed`): its file is
+   * read again from the first row not read before its end, since the rows of that run follow the
+   * end's bound. The call that started the child still lists it, and this call lists none, since
+   * it started none.
+   */
+  tookNextRun(id: string, toolCallId: string): void {
     rememberBoundedEntry(this.#callChildren, toolCallId, id, RECORDS_MAX)
     const child = this.#options.work.facts(id)
     if (child !== undefined) {
@@ -756,12 +763,14 @@ export class ClaudeSubagents {
   }
 
   /** Ends the child `id` as Claude Code's own record of its end says, at that record's time, and
-   *  stops following its file once it is read through. */
+   *  stops following its file once it is read through, unless a message that waited for that end
+   *  took the child's next run (`tookNextRun`), whose rows follow it. */
   #end(id: string, state: AgentWorkEnd, at: number | undefined): void {
-    if (!this.#options.work.ended(id, { state, ...when(at) })) return
+    const { work } = this.#options
+    if (!work.ended(id, { state, ...when(at) })) return
     this.#options.changed()
-    const child = this.#options.work.facts(id)
-    if (child === undefined) return
+    const child = work.facts(id)
+    if (child === undefined || work.state(id)?.state === "running") return
     child.closedAt = this.#fileSize(child)
     this.#unfollow(child)
   }

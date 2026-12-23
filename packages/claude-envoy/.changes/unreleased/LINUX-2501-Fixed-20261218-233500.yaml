@@ -22,7 +22,7 @@ body: |-
   parent's rollout before the subagent's own: such a call, a task tool's
   `send_message_to_thread` and a V1 `send_input` with no `wait` before it among them, takes the
   subagent's next run once the subagent's own rollout gives the end of the run before, where that
-  end is dated at or before the call, so the call that started it keeps that end; a V1
+  end is dated before the call, so the call that started it keeps that end; a V1
   `send_input` whose record names its subagent `not_found`, as Codex writes one that failed, runs
   nothing.
   A V2 message reads as ciphertext unless its call's record says nothing of it was encrypted

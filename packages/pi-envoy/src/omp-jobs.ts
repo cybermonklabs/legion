@@ -170,12 +170,19 @@ export function jobRecord(raw: unknown): JobRecord | undefined {
   return result === undefined ? undefined : resultRecord(result);
 }
 
-/** The job snapshots `record` carries: an `async-result` message's, and a `wait` result's. */
-export function recordSnapshots(record: WorkRecord | JobRecord): unknown {
-  if (record.kind === "jobs") return record.jobs;
-  return record.kind === "call" && record.toolName === "wait"
-    ? fields(record.details)?.jobs
-    : undefined;
+/** The job snapshots `record` carries, each a record: an `async-result` message's, and a `wait`
+ *  result's. */
+export function recordSnapshots(record: WorkRecord | JobRecord): Record<string, unknown>[] {
+  const jobs =
+    record.kind === "jobs"
+      ? record.jobs
+      : record.kind === "call" && record.toolName === "wait"
+        ? fields(record.details)?.jobs
+        : undefined;
+  return (Array.isArray(jobs) ? jobs : []).flatMap((item) => {
+    const job = fields(item);
+    return job === undefined ? [] : [job];
+  });
 }
 
 /** What a reader keeps of each child its records name beyond the child's state (`AgentWork`):
@@ -503,15 +510,13 @@ function noteTask<T extends ChildTimes>(
  *  that run at the record's time. */
 function noteSnapshots<T extends ChildTimes>(
   work: AgentWork<T>,
-  jobs: unknown,
+  jobs: readonly Record<string, unknown>[],
   at: number | undefined,
   keeper: ChildKeeper<T>
 ): void {
-  if (!Array.isArray(jobs)) return;
-  for (const item of jobs) {
-    const job = fields(item);
-    const state = jobStateIn(job?.status);
-    if (job === undefined || state === undefined) continue;
+  for (const job of jobs) {
+    const state = jobStateIn(job.status);
+    if (state === undefined) continue;
     if (job.type !== undefined && job.type !== "task") {
       const id = text(job.jobId) ?? text(job.id);
       // Dated by the record, so a record of an earlier process's job under a reused id is older
@@ -827,10 +832,8 @@ export class BranchCalls<T extends ChildTimes> {
    *  background `task` call's result names, until a job snapshot or a result lists its end. */
   #track(record: JobRecord): void {
     if (this.#scope === undefined || record.kind === "exit") return;
-    const snapshots = recordSnapshots(record);
-    for (const item of Array.isArray(snapshots) ? snapshots : []) {
-      const job = fields(item);
-      if (job === undefined || jobStateIn(job.status) === "running") continue;
+    for (const job of recordSnapshots(record)) {
+      if (jobStateIn(job.status) === "running") continue;
       for (const id of [job.jobId, job.agentId, job.id]) {
         if (typeof id === "string") this.#undelivered.delete(id);
       }

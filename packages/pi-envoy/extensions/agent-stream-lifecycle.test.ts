@@ -5005,6 +5005,30 @@ describe("Oh My Pi's subagents, from each binding's events and the session's own
     }
   );
 
+  // The process keeps a subagent's eight newest runs; the work a wake run started stays this
+  // process's once the process let go of that run.
+  test("back on a session after `/resume` away past the list's retention, the work a worker child's wake started runs on after that child woke more times than the runs the process keeps of it", async () => {
+    const host = await omp("worker-wake-many", "ses_lc_wwake_many1");
+    let seen: unknown;
+    try {
+      await host.main.hook("session_start");
+      await replay(host);
+      const { worker } = await wokenWorker(host);
+      lifecycle(host, "W", "completed", "T");
+      for (let index = 0; index < 8; index += 1) {
+        worker.add({ ...wake, type: "custom_message" }, await past(Date.now()));
+        lifecycle(host, "W", "started", "T");
+        lifecycle(host, "W", "completed", "T");
+      }
+      await resume(host, "ses_lc_wwake_many2");
+      await resume(host, "ses_lc_wwake_many1");
+      seen = stateOf(await view(host), "W.H");
+    } finally {
+      await stop(host);
+    }
+    expect(seen).toBe("running");
+  });
+
   test("a same-file reload in the other session keeps a never-launched child of the first ended at the move's cut, though a child of its name starts there", async () => {
     const host = await omp("reload-other", "ses_lc_reload_other1");
     let seen: unknown;

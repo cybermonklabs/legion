@@ -6,7 +6,7 @@
 import type { AgentWorkEnd, AgentWorkServed } from "@legion/pi-shared/agent-work";
 import { rememberBoundedEntry } from "@legion/pi-shared/bounded-set";
 
-/** How many runs of one subagent the windows this process ran it in are kept for. */
+/** How many windows of one subagent are kept apart: past it, the oldest go into one window. */
 const WINDOWS_KEPT = 8;
 
 /** A run of a subagent this process saw start: from its start until this process last ran it,
@@ -21,6 +21,18 @@ export interface OmpLiveWindow {
 /** Whether `at` lies in one of `windows`. */
 export function ranIn(windows: readonly OmpLiveWindow[] | undefined, at: number): boolean {
   return windows?.some(({ from, until }) => from <= at && at <= until) === true;
+}
+
+/** One window that holds each of `windows`: from the first's start to the last's end, a later
+ *  run's where any of them was. The windows of the runs a bound let go of go into one such
+ *  window, so the work those runs started stays this process's, and so do their records, though
+ *  another process's records between them count as this one's too. */
+export function mergedWindow(windows: readonly OmpLiveWindow[]): OmpLiveWindow {
+  return {
+    from: Math.min(...windows.map(({ from }) => from)),
+    later: windows.some(({ later }) => later),
+    until: Math.max(...windows.map(({ until }) => until)),
+  };
 }
 
 /** The windows this process ran a subagent in, by its runs, oldest first, that this process saw
@@ -42,11 +54,10 @@ export function runWindows(
 }
 
 /** What the events of this process gave of a subagent's last run in a serving whose facts went:
- *  whether this process saw a run of it start, the start of that run where it was a later run (a
- *  wake's or a revive's), when and how it ended, and the windows this process ran it in, which
- *  an end frame that came after the facts went closes. */
+ *  the start of that run where it was a later run (a wake's or a revive's), when and how it ended,
+ *  and the windows of the runs of it this process saw start, which an end frame that came after
+ *  the facts went closes. */
 export interface OmpLiveEarlier {
-  readonly ran: boolean;
   readonly start?: number;
   readonly end?: { readonly at: number; readonly state: AgentWorkEnd };
   readonly windows?: readonly OmpLiveWindow[];
@@ -166,20 +177,21 @@ export class EndedServings {
   }
 
   /** Keeps `earlier` of the subagent `id` of `session`, over what was kept of it before: windows
-   *  of runs kept before that it does not hold stay, and an end frame's time (`closedAt`) closes
-   *  the last window kept where that one is open. */
+   *  of runs kept before that it does not hold stay, the oldest past the bound in one window
+   *  (`mergedWindow`), and an end frame's time (`closedAt`) closes the last window kept where that
+   *  one is open. */
   keep(session: string, id: string, earlier: OmpLiveEarlier, closedAt?: number): void {
     const key = JSON.stringify([session, id]);
     const kept = this.#earlierEnds.get(key);
     const end = earlier.end ?? kept?.end;
     const start = earlier.start ?? kept?.start;
     const given = earlier.windows ?? [];
-    const windows = [
+    const all = [
       ...(kept?.windows ?? []).filter(({ from }) => !given.some((each) => each.from === from)),
       ...given,
-    ]
-      .sort((one, other) => one.from - other.from)
-      .slice(-WINDOWS_KEPT);
+    ].sort((one, other) => one.from - other.from);
+    const past = all.length - WINDOWS_KEPT + 1;
+    const windows = past > 1 ? [mergedWindow(all.slice(0, past)), ...all.slice(past)] : all;
     const open = windows.at(-1);
     if (
       closedAt !== undefined &&
@@ -188,14 +200,13 @@ export class EndedServings {
     ) {
       windows[windows.length - 1] = { ...open, until: closedAt };
     }
+    if (windows.length === 0 && end === undefined) return;
     const now = {
-      ran: earlier.ran || kept?.ran === true,
       session,
       ...(end !== undefined && { end }),
       ...(start !== undefined && { start }),
       ...(windows.length > 0 && { windows }),
     };
-    if (!now.ran && end === undefined) return;
     rememberBoundedEntry(this.#earlierEnds, key, now, this.#bound);
   }
 
@@ -219,7 +230,6 @@ export class EndedServings {
       ...(last?.end !== undefined &&
         last.state !== undefined &&
         last.stopped !== true && { end: { at: last.end, state: last.state } }),
-      ran: runs.some((run) => run.start !== undefined),
       ...(last?.first === false && last.start !== undefined && { start: last.start }),
       windows,
     });

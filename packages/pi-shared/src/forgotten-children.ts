@@ -20,9 +20,10 @@ export type StartedRow<Facts> = (
   state: AgentStreamSubagentState
 ) => AgentStreamStartedChild;
 
-/** The key of the own records of the child `id`, of the facts an adapter keeps of it; undefined
- *  where it keeps none. */
-export type ChildPath<Facts> = (id: string, facts: Facts) => string | undefined;
+/** The key of the own records of the child `id`, of the facts an adapter keeps of it, or, for a
+ *  child it forgot (`undefined`), from its id alone where the adapter can; undefined where it keeps
+ *  none or cannot tell. */
+export type ChildPath<Facts> = (id: string, facts: Facts | undefined) => string | undefined;
 
 /**
  * The row the result of the call that started a child shows of it, and the key of its own records,
@@ -78,10 +79,14 @@ export class ForgottenChildren<Facts> {
   }
 
   /** The key of the child `id`'s own records: from the work's facts while it keeps them, else as
-   *  it was kept; undefined for a child neither holds and one that keeps none. */
+   *  it was kept, or as the adapter works it out from the id now where none was kept, as one kept
+   *  before the adapter knew where its records lie; undefined for a child neither holds and one
+   *  that keeps none. */
   path(id: string): string | undefined {
     const facts = this.#work.facts(id);
-    return facts === undefined ? this.#children.get(id)?.path : this.#pathOf(id, facts);
+    if (facts !== undefined) return this.#pathOf(id, facts);
+    const child = this.#children.get(id);
+    return child === undefined ? undefined : (child.path ?? this.#pathOf(id, undefined));
   }
 
   /** Lets go of every child kept, as a conversation's clear does. */

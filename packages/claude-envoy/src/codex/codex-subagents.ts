@@ -168,7 +168,7 @@ export class CodexSubagents implements CodexCallWork {
     this.#forgotten = new ForgottenChildren(
       this.#work,
       (id, facts, state) => this.#entry(id, facts, state),
-      (_id, facts) => facts.path,
+      (_id, facts) => facts?.path,
     )
     this.#work.processGone(since - 1)
   }

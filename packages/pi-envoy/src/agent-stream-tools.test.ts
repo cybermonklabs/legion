@@ -1456,6 +1456,49 @@ describe("Oh My Pi's tool calls in the live view", () => {
     );
   });
 
+  // The work remembers a forgotten child's state among its jobs, within one bound, so a later
+  // run of jobs lets go of that state before the row the child's call keeps of it goes.
+  test("a grandchild forgotten past the cap keeps its page in the child's directory once the work let go of its state", async () => {
+    const root = scratch();
+    const sessionFile = path.join(root, "session.jsonl");
+    const grandchildFile = path.join(root, "session", "BadCaterpillar", `${GRANDCHILD}.jsonl`);
+    mkdirSync(path.dirname(grandchildFile), { recursive: true });
+    const lines = (file: string) => readFileSync(path.join(NESTED, file), "utf8");
+    writeFileSync(grandchildFile, lines(`session/BadCaterpillar/${GRANDCHILD}.jsonl`));
+    writeFileSync(
+      path.join(root, "session", "BadCaterpillar.jsonl"),
+      lines("session/BadCaterpillar.jsonl")
+    );
+    const branch = lines("session.jsonl")
+      .split("\n")
+      .filter((line) => line !== "")
+      .slice(0, 5)
+      .map((line) => JSON.parse(line) as unknown);
+    const { publisher, tools } = session(branch, sessionFile);
+    tools.restore(branch, 0);
+    publisher.noteViewer();
+    const grandchild = () => tools.subagents().find(({ id }) => id === GRANDCHILD);
+    await until("the grandchild ended", () => grandchild()?.state === "completed");
+    const others = Array.from({ length: AGENT_STREAM_TOOL_LIMITS.subagents }, (_, index) => ({
+      assignment: `Task ${index}`,
+      id: `Other${index}`,
+      status: "completed",
+    }));
+    tools.updated("other", "task", { details: { progress: others } }, 5_000);
+    const forgotten = grandchild() === undefined;
+    for (let index = 0; index <= 4_100; index += 1) {
+      const details = { async: { jobId: `bg_${index}`, state: "completed" } };
+      tools.ended(`b${index}`, "bash", { details }, false, 6_000 + index);
+    }
+    const cursor = publisher.mintCursor(JSON.stringify(["c", GRANDCHILD]));
+    if (cursor === undefined) throw new Error("no cursor for the grandchild's page");
+    const page = await publisher.answerHistory("s1", cursor);
+    expect([
+      forgotten,
+      JSON.stringify(page).includes("Run `sleep 90`, then reply only gc-done"),
+    ]).toEqual([true, true]);
+  });
+
   const BOUNDARIES: readonly (readonly [
     string,
     {
