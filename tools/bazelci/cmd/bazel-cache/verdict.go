@@ -62,6 +62,7 @@ type nativeReport struct {
 	Targets            []nativeTargetVerdict `json:"targets"`
 	TestWork           testWorkReport        `json:"test_work"`
 	DeletedPackages    []string              `json:"deleted_packages"`
+	Options            []string              `json:"options"`
 	InfrastructureExit int32                 `json:"infrastructure_exit,omitempty"`
 }
 
@@ -306,6 +307,10 @@ func nativeVerdictsLogged(s *bep.Stream, readErr error, requested []string, comm
 	}
 	if s.Canonical != nil {
 		r.DeletedPackages = []string{}
+		r.Options = s.Canonical.Options
+		if r.Options == nil {
+			r.Options = []string{}
+		}
 		for _, option := range s.Canonical.Options {
 			if list, ok := strings.CutPrefix(option, "--deleted_packages="); ok && list != "" {
 				r.DeletedPackages = append(r.DeletedPackages, strings.Split(list, ",")...)

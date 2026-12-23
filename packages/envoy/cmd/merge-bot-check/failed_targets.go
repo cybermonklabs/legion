@@ -42,6 +42,9 @@ spawn's exit and whether its class is infrastructure, from which the reader name
 as from a spawn a signal ended. The
 out-of-memory kill counts the ordinary run recorded (--oom-kills, ci-leg.sh's oom-kills.json) go
 in as oom_kills, null for a count it could not read; a rise in either marks the file.
+Optional evidence: --outputs identifies each failed target's own test log, and --tree lists
+the targets that depend on //:tree. The file keeps comparable failure records, named paths
+for whole-tree targets, the leg's canonical Bazel options and separate leg and target defects.
 The file is compact JSON within the reader's FailedTargetsLimit; past it the targets whose entries
 are largest are left out.
 Exit status: 0 the file is written, 1 it could not be written, 2 invalid arguments.`
@@ -60,6 +63,7 @@ type legVerdict struct {
 	Reasons            []string    `json:"reasons"`
 	Targets            []legTarget `json:"targets"`
 	DeletedPackages    *[]string   `json:"deleted_packages"`
+	Options            []string    `json:"options"`
 	InfrastructureExit int32       `json:"infrastructure_exit"`
 }
 
@@ -86,6 +90,7 @@ func (t legTarget) failedTarget(inputs []string) mergebot.FailedTarget {
 
 type failedTargetsInput struct {
 	verdict, inputs, tools, executed, rules, oomKills, workspace string
+	outputs, tree                                                string
 }
 
 func runFailedTargets(args []string, stdout, stderr io.Writer) int {
@@ -103,6 +108,8 @@ func runFailedTargets(args []string, stdout, stderr io.Writer) int {
 	fs.StringVar(&in.executed, "executed", "", "ci.yaml's executed files (ci-executed.json)")
 	fs.StringVar(&in.rules, "rules", "", "the failed targets' own rules (bazel query --output=streamed_jsonproto), for their tags and local attribute")
 	fs.StringVar(&in.oomKills, "oom-kills", "", "the out-of-memory kill counts before and after the ordinary run (ci-leg.sh's oom-kills.json)")
+	fs.StringVar(&in.outputs, "outputs", "", "directory of <n>.label and <n>.log pairs, with <n>.cut for a truncated log")
+	fs.StringVar(&in.tree, "tree", "", "Bazel query labels of failed targets that depend on //:tree")
 	fs.StringVar(&in.workspace, "workspace", os.Getenv("BUILD_WORKSPACE_DIRECTORY"), "the checkout's root")
 	fs.StringVar(&out, "out", "", "the failed-target file to write")
 	if err := fs.Parse(args); err != nil {
@@ -141,7 +148,12 @@ func failedTargetsFile(in failedTargetsInput) mergebot.FailedTargetsFile {
 		Packages: []string{}, Targets: []mergebot.FailedTarget{},
 	}
 	var reasons []string
-	reason := func(format string, args ...any) { reasons = append(reasons, fmt.Sprintf(format, args...)) }
+	legDefects := []string{}
+	reason := func(format string, args ...any) {
+		text := fmt.Sprintf(format, args...)
+		reasons = append(reasons, text)
+		legDefects = append(legDefects, text)
+	}
 
 	var verdict legVerdict
 	if b, err := os.ReadFile(in.verdict); err != nil {
@@ -151,6 +163,7 @@ func failedTargetsFile(in failedTargetsInput) mergebot.FailedTargetsFile {
 	} else if !verdict.Complete {
 		reason("the verdict is %s, complete false: %s", verdict.Outcome, strings.Join(verdict.Reasons, "; "))
 	}
+	file.BazelOptions = verdict.Options
 	deleted := []string{}
 	if verdict.DeletedPackages == nil {
 		reason("the verdict names no deleted packages: the run's build events hold no canonical command line, so the packages are unknown")
@@ -169,6 +182,8 @@ func failedTargetsFile(in failedTargetsInput) mergebot.FailedTargetsFile {
 	if rulesErr != nil {
 		reason("%v", rulesErr)
 	}
+	wholeTree := readWholeTreeLabels(in.tree)
+	outputs := indexFailedTargetOutputs(in.outputs)
 	failed := 0
 	for _, t := range verdict.Targets {
 		if t.Outcome == "PASS" && t.Complete {
@@ -198,14 +213,26 @@ func failedTargetsFile(in failedTargetsInput) mergebot.FailedTargetsFile {
 			reason("%s is left out, as the files it reads did not read whole", t.Label)
 			continue
 		}
+		target := t.failedTarget(inputs)
+		label := ruleLabel(t.Label)
+		target.WholeTree = wholeTree[label]
+		rule, ruleOK := rules[label]
 		if rulesErr == nil {
-			if rule, ok := rules[ruleLabel(t.Label)]; !ok {
-				reason("no rule of %s was read, so whether it can read a state no input shows is unknown", t.Label)
-			} else if found := rule.undeclaredState(); len(found) > 0 {
-				reason("%s can read a state no input shows (%s)", t.Label, strings.Join(found, ", "))
+			if !ruleOK {
+				target.Defects = []string{"no rule read"}
+				reasons = append(reasons, fmt.Sprintf("no rule of %s was read, so whether it can read a state no input shows is unknown", t.Label))
+			} else if target.Defects = rule.undeclaredState(); len(target.Defects) > 0 {
+				reasons = append(reasons, fmt.Sprintf("%s can read a state no input shows (%s)", t.Label, strings.Join(target.Defects, ", ")))
 			}
 		}
-		file.Targets = append(file.Targets, t.failedTarget(inputs))
+		if t.Status == "FAILED" {
+			records, paths := readFailureRecords(outputs[label], in.workspace, label, rule.class)
+			target.Records = records
+			if target.WholeTree {
+				target.NamedPaths = paths
+			}
+		}
+		file.Targets = append(file.Targets, target)
 	}
 	slices.SortFunc(file.Targets, func(a, b mergebot.FailedTarget) int { return strings.Compare(a.Label, b.Label) })
 	if failed == 0 {
@@ -225,6 +252,7 @@ func failedTargetsFile(in failedTargetsInput) mergebot.FailedTargetsFile {
 	file.GlobalNames = slices.Compact(file.GlobalNames)
 	file.Complete = len(reasons) == 0
 	file.Reason = strings.Join(reasons, "; ")
+	file.LegDefects = &legDefects
 	var oom oomReading
 	if in.oomKills != "" {
 		oom = readOOMReading(in.oomKills)
@@ -279,6 +307,7 @@ func legInfrastructure(verdict legVerdict, oom oomReading) string {
 }
 
 type failedRule struct {
+	class string
 	tags  []string
 	local bool
 }
@@ -315,6 +344,7 @@ func readRules(name string) (rules map[string]failedRule, err error) {
 		var target struct {
 			Rule *struct {
 				Name      string `json:"name"`
+				Class     string `json:"ruleClass"`
 				Attribute []struct {
 					Name            string   `json:"name"`
 					StringListValue []string `json:"stringListValue"`
@@ -330,7 +360,7 @@ func readRules(name string) (rules map[string]failedRule, err error) {
 		if target.Rule == nil {
 			continue
 		}
-		var rule failedRule
+		rule := failedRule{class: target.Rule.Class}
 		for _, a := range target.Rule.Attribute {
 			switch a.Name {
 			case "tags":
@@ -366,6 +396,8 @@ func limited(file mergebot.FailedTargetsFile, limit int) ([]byte, mergebot.Faile
 	for keep := all - 1; keep >= 0; keep-- {
 		cut := file
 		cut.Complete, cut.Targets = false, []mergebot.FailedTarget{}
+		// The list cannot attest to completeness once a target has been cut.
+		cut.LegDefects = nil
 		cut.Reason = fmt.Sprintf("%d of the leg's %d failed targets are left out, those whose entries are largest, so the file fits within the %d bytes the merge bot reads", all-keep, all, limit)
 		if file.Reason != "" {
 			cut.Reason = file.Reason + "; " + cut.Reason
