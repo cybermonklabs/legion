@@ -252,6 +252,7 @@ go_test(
         "//packages/envoy/internal/ratelimit",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/testpool",
+        "//packages/envoy/testwait",
         "@com_authelia_provider_oauth2//:oauth2",
         "@com_github_go_jose_go_jose_v4//:go-jose",
         "@com_github_google_uuid//:uuid",

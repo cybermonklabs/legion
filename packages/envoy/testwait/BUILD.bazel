@@ -5,6 +5,7 @@ go_library(
     name = "testwait",
     srcs = [
         "doc.go",
+        "legacy.go",
         "reading.go",
         "run.go",
         "stacks.go",

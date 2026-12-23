@@ -60,5 +60,6 @@ go_test(
         "//packages/daemon/internal/testwait",
         "//packages/daemon/internal/volumestat",
         "//packages/daemon/internal/workspace",
+        "//packages/envoy/testwait",
     ],
 )

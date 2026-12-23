@@ -70,7 +70,15 @@ go_test(
         "//packages/envoy/internal/sockettest",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",
-    ],
+    ] + select({
+        "@rules_go//go/platform:android": [
+            "//packages/envoy/testwait",
+        ],
+        "@rules_go//go/platform:linux": [
+            "//packages/envoy/testwait",
+        ],
+        "//conditions:default": [],
+    }),
 )
 
 # The held-port listener image the envoy-infra live tests run: its image target builds the root

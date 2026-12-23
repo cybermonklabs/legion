@@ -627,10 +627,12 @@ go_test(
     }) + select({
         "@rules_go//go/platform:android_amd64": [
             "//packages/envoy/internal/testpg/testdb",
+            "//packages/envoy/testwait",
             "@org_golang_x_sys//unix",
         ],
         "@rules_go//go/platform:android_arm64": [
             "//packages/envoy/internal/testpg/testdb",
+            "//packages/envoy/testwait",
             "@org_golang_x_sys//unix",
         ],
         "@rules_go//go/platform:darwin_amd64": [
@@ -647,10 +649,12 @@ go_test(
         ],
         "@rules_go//go/platform:linux_amd64": [
             "//packages/envoy/internal/testpg/testdb",
+            "//packages/envoy/testwait",
             "@org_golang_x_sys//unix",
         ],
         "@rules_go//go/platform:linux_arm64": [
             "//packages/envoy/internal/testpg/testdb",
+            "//packages/envoy/testwait",
             "@org_golang_x_sys//unix",
         ],
         "//conditions:default": [],

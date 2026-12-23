@@ -303,6 +303,7 @@ go_test(
         "//packages/daemon/internal/wakepace",
         "//packages/envoy/githubrate",
         "//packages/envoy/testpool",
+        "//packages/envoy/testwait",
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgproto3",
     ],

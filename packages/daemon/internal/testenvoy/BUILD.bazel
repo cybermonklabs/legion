@@ -11,7 +11,7 @@ go_library(
     deps = [
         "//packages/daemon/internal/testlog",
         "//packages/daemon/internal/testport",
-        "//packages/daemon/internal/testwait",
+        "//packages/envoy/testwait",
     ],
 )
 

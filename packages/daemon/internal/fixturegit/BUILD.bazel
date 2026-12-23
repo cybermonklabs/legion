@@ -39,6 +39,7 @@ go_library(
         "//packages/daemon/internal/lookpath",
         "//packages/daemon/internal/testwait",
         "//packages/envoy/programfile",
+        "//packages/envoy/testwait",
         "@in_gopkg_yaml_v3//:yaml_v3",
     ],
 )

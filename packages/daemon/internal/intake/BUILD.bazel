@@ -264,6 +264,7 @@ go_test(
         "//packages/envoy/subjectforms",
         "//packages/envoy/testnatscallout",
         "//packages/envoy/testnatsinprocess",
+        "//packages/envoy/testwait",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgxpool",

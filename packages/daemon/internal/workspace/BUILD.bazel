@@ -160,6 +160,7 @@ go_test(
         "//packages/daemon/internal/vwsclient/vwstest",
         "//packages/daemon/internal/vwsclient/vwsv1",
         "//packages/envoy/testexec",
+        "//packages/envoy/testwait",
         "//packages/envoy/tlstimeout",
         "//packages/envoy/tlstimeout/tlstimeouttest",
         "@org_golang_x_sys//unix",
