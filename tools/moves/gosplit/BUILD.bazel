@@ -1,14 +1,33 @@
 load("//bazel/go:defs.bzl", "go_binary", "go_test")
 
+genrule(
+    name = "tool_sources",
+    testonly = True,
+    srcs = [
+        "common.go",
+        "join.go",
+        "split.go",
+    ],
+    outs = [
+        "fixture_common.go",
+        "fixture_join.go",
+        "fixture_split.go",
+    ],
+    cmd = "\n".join([
+        "sed '1{/^\\/\\/go:build ignore$$/d;}' '$(location common.go)' > '$(location :fixture_common.go)'",
+        "sed '1{/^\\/\\/go:build ignore$$/d;}' '$(location join.go)' > '$(location :fixture_join.go)'",
+        "sed '1{/^\\/\\/go:build ignore$$/d;}' '$(location split.go)' > '$(location :fixture_split.go)'",
+    ]),
+)
+
 # keep
 go_binary(
     name = "split_fixture",
     testonly = True,
     srcs = [
-        "common.go",
-        "split.go",
+        ":fixture_common.go",
+        ":fixture_split.go",
     ],
-    gotags = ["ignore"],
 )
 
 # keep
@@ -16,10 +35,9 @@ go_binary(
     name = "join_fixture",
     testonly = True,
     srcs = [
-        "common.go",
-        "join.go",
+        ":fixture_common.go",
+        ":fixture_join.go",
     ],
-    gotags = ["ignore"],
 )
 
 go_test(
