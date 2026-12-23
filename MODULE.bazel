@@ -46,7 +46,6 @@ single_version_override(
 bazel_dep(name = "rules_oci", version = "2.3.5")
 
 oci = use_extension("@rules_oci//oci:extensions.bzl", "oci")
-
 oci.pull(
     name = "ci_pgvector_textsearch",
     digest = "sha256:9521c4ab0b2ae31cd2bcd7463955935f0d0ed836af89895f74ecc708a3314442",
@@ -154,7 +153,6 @@ oci.pull(
         "linux/arm64",
     ],
 )
-
 use_repo(
     oci,
     "ci_busybox",
