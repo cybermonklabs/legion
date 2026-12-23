@@ -115,7 +115,10 @@ theorem stepKeepsWorkRows {s t : RuleRunner.State} {p e} (move : RuleRunner.Step
   case duties =>
     cases ‹NativeDuties.Step _ _ _ _ _ _ _ _› <;> try exact sameRows rfl rfl
     case delivery => contradiction
-    case finalized => exact trainRows (by assumption)
+    case finalized =>
+      expose_names
+      have frame := trainRows recorded
+      exact ⟨frame.reports, frame.decisions, frame.authors⟩
   case finalization => exact trainRows (by assumption)
   case creditWrongDelivery => expose_names; simp [RuleRunner.Rules.creditsWrongDelivery] at fault
   case eligibility =>
