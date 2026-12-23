@@ -273,9 +273,11 @@ private def tick (s : RuleRunner.State) : RuleRunner.State :=
   {s with fleet := f, native := s.native.captureFleet s.fleet .tick f}
 
 private theorem clockEdge (s : RuleRunner.State) {limits : Limits}
-    (configured : s.native.limits = some limits) (quiet : s.native.pendingInput = none) (ungapped : s.gap = none) :
+    (configured : s.native.limits = some limits) (quiet : s.native.pendingInput = none) (ungapped : s.gap = none)
+    (unattached : s.modeIssue = none) :
     RuleRunner.Step Original s .daemon (.fleet .tick) (tick s) := by
-  refine .fleet s (.native (.tick s.fleet)) (by intro i h; trivial) ungapped trivial (Or.inl rfl) ?_ ?_
+  refine .fleet s (.native (.tick s.fleet)) (by intro i h; rw [unattached] at h; cases h) ungapped
+    trivial (Or.inl rfl) ?_ ?_
   · simp [RuleRunner.Rules.permitsNativeFleet, configured, RuleRunner.Rules.allowsNormal, quiet]
   · rw [RuleRunner.Rules.permitsDrainFleet, configured]
     refine ⟨fun _ row found => ⟨row, found, rfl, rfl⟩, ?_, ?_⟩
@@ -290,9 +292,9 @@ private def clockTail (merge : OpaqueMerge.State) : Nat → RuleRunner.State
 
 private theorem clockConditions (merge : OpaqueMerge.State) (n : Nat) :
     (clockTail merge n).native.limits = some {} ∧ (clockTail merge n).native.pendingInput = none ∧
-    (clockTail merge n).gap = none := by
+    (clockTail merge n).gap = none ∧ (clockTail merge n).modeIssue = none := by
   induction n with
-  | zero => exact ⟨rfl, rfl, rfl⟩
+  | zero => exact ⟨rfl, rfl, rfl, rfl⟩
   | succ n before => exact before
 
 private def tape (merge : OpaqueMerge.State) (n : Nat) : RuleRunner.State :=
@@ -349,12 +351,12 @@ private theorem clockEdges (merge : OpaqueMerge.State) (n : Nat) (later : 16 ≤
   have atNext : ¬ n + 1 < 16 := by omega
   have notEarly : ¬ n < 9 := by omega
   have next : n + 1 - 16 = (n - 16) + 1 := by omega
-  have ⟨configured, quiet, gap⟩ := clockConditions merge (n - 16)
-  have step := clockEdge (clockTail merge (n - 16)) configured quiet gap
+  have ⟨configured, quiet, gap, unattached⟩ := clockConditions merge (n - 16)
+  have step := clockEdge (clockTail merge (n - 16)) configured quiet gap unattached
   have valid : ComposedStep Original (clockTail merge (n - 16)) {} .daemon (.fleet .tick) none
       (clockTail merge (n - 16 + 1)) {} :=
     ⟨step, rfl, Or.inr (Or.inl (by simp [RuleRunner.Rules.allowsNormal, quiet]))⟩
-  simpa only [tape, tapeOwner, tapeEvent, atN, atNext, later, notEarly, if_false, if_true, next, or_true] using valid
+  simpa only [tape, tapeOwner, tapeEvent, atN, atNext, later, notEarly, ite_false, ite_true, next, or_true] using valid
 
 private def execution (merge : OpaqueMerge.State) : Runner Original where
   state := tape merge
@@ -363,7 +365,7 @@ private def execution (merge : OpaqueMerge.State) : Runner Original where
   sender := fun _ => {}
   senderEvent := fun _ => none
   valid n := by
-    simp only [Nat.not_lt_zero, if_false]
+    simp only [Nat.not_lt_zero, ite_false]
     by_cases before : n < 16
     · exact initialEdges merge n before
     · exact clockEdges merge n (Nat.le_of_not_gt before)
@@ -397,16 +399,11 @@ private theorem coveredLegacyFinish (merge : OpaqueMerge.State) :
   ⟨rfl, Or.inl rfl, rfl, rfl, switchCoverage merge, rfl, rfl, rfl, rfl, rfl,
     fun id held => (noPendingGrant merge id held).elim⟩
 
-private theorem installedLegacy (merge : OpaqueMerge.State) :
-    LegacyDeciderOwns (execution merge) 16 key :=
-  ⟨_, slot, rfl, rfl, rfl, List.mem_cons_self .., rfl, rfl, rfl, 15, by decide,
-    1, .a2, .a1, false, coveredLegacyFinish merge, rfl, rfl⟩
-
 private theorem lateExit (merge : OpaqueMerge.State) (b : Boundary) :
     LateDutyCutover (execution merge) b 11 key duty := by
   refine ⟨0, 9, 10, 15, slot, clock, false, by decide, by decide, by decide, ⟨rfl, rfl, .a1, Or.inl rfl⟩,
-    ⟨⟨_, rfl, rfl, rfl⟩, List.mem_cons_self .., rfl⟩, ?_, rfl, rfl, ?_, ?_, coveredLegacyFinish merge,
-    ⟨⟨_, rfl, rfl, rfl⟩, List.mem_cons_self .., rfl⟩, rfl, rfl, installedLegacy merge⟩
+    ⟨⟨_, rfl, rfl, rfl⟩, List.mem_cons_self .., rfl⟩, rfl, ?_, rfl, rfl, rfl, ?_, ?_,
+    coveredLegacyFinish merge, ⟨⟨_, rfl, rfl, rfl⟩, List.mem_cons_self .., rfl⟩, rfl, rfl, ⟨_, rfl, rfl, rfl, rfl⟩⟩
   · rintro ⟨_, absent, _⟩
     cases absent
   · intro k lower upper

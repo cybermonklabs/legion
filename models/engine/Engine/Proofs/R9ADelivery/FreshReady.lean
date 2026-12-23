@@ -68,15 +68,18 @@ private theorem connectedRoutes {e : RuleRunner.Event} {id : Nat}
 private theorem noPlainConfiguredConnection {rules : Rules} {s t : RuleRunner.State} {p id limits}
     (step : RuleRunner.Step rules s p (.fleet (.connected id)) t)
     (configured : s.native.limits = some limits) : False := by
-  cases step <;>
-    (have impossible : rules.permitsNativeFleet s (.connected id) _ := by assumption
-     simp [RuleRunner.Rules.permitsNativeFleet, configured] at impossible)
+  have gate : ∃ u, rules.permitsNativeFleet s (.connected id) u := by
+    cases step <;> exact ⟨_, by assumption⟩
+  obtain ⟨_, impossible⟩ := gate
+  simp [RuleRunner.Rules.permitsNativeFleet, configured] at impossible
 
 private theorem noGapConfiguredConnection {rules : Rules} {s t : RuleRunner.State} {p id limits}
     (step : RuleRunner.Step rules s p (.gap (.fleet (.connected id))) t)
     (configured : s.native.limits = some limits) : False := by
-  cases step
-  have impossible : rules.permitsNativeGap s (.fleet (.connected id)) _ := by assumption
+  have gate : ∃ u, rules.permitsNativeGap s (.fleet (.connected id)) u := by
+    cases step
+    exact ⟨_, by assumption⟩
+  obtain ⟨_, impossible⟩ := gate
   simp [RuleRunner.Rules.permitsNativeGap, RuleRunner.Rules.permitsNativeFleet, configured] at impossible
 
 /-- In a configured run the raw Fleet and replay-routed labels cannot manufacture a
