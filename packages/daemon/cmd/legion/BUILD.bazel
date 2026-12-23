@@ -190,15 +190,17 @@ go_test(
         "LEGION_TEST_FIXTURE_INVALID_CONTRACT": "$(rlocationpath //packages/daemon/internal/api:legion_invalid_contract_fixture)",
         "LEGION_TEST_FIXTURE_RELEASE": "$(rlocationpath //packages/daemon/internal/api:legion_release_fixture)",
     },  # keep
-    # Let independent cases run in separate processes when they use process-wide settings.
+    services = ["postgres"],
     shards = 10,  # keep
-    # These tests run host Git, Jujutsu and tmux and use the job's PostgreSQL server.
     tags = [
         "cpu:2",
-        "no-sandbox",
-        "requires-network",
         "resources:memory:3000",
         "x86_64",
+    ],  # keep
+    tools = [
+        "git",
+        "jj",
+        "tmux",
     ],  # keep
     deps = [
         "//packages/daemon/internal/admit",
