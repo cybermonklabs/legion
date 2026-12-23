@@ -285,8 +285,8 @@ func (d *storedFormatDocument) get(t *testing.T, target string, trees bool) stor
 	return storedFormatAnswerOf(t, response)
 }
 
-// storedFormatAnswer is one answer as answers.json holds it: the status, every header, and the
-// body, decoded where it is JSON and as text where it is not.
+// storedFormatAnswer is one answer as answers.json holds it: the status, headers other than
+// per-request caller identity, and the body, decoded where it is JSON and as text where it is not.
 type storedFormatAnswer struct {
 	Status int                 `json:"status"`
 	Header map[string][]string `json:"header"`
@@ -304,6 +304,10 @@ func (a storedFormatAnswer) member(name string) string {
 func storedFormatAnswerOf(t *testing.T, response *httptest.ResponseRecorder) storedFormatAnswer {
 	t.Helper()
 	answer := storedFormatAnswer{Status: response.Code, Header: response.Header().Clone()}
+	// Caller identity is no part of a stored format, and the caller-header route tests hold it. The
+	// name is spelled out because this file also compiles in the base tree that records answers.json
+	// (testdata/stored-formats/README.md), which has no callerHeader.
+	delete(answer.Header, "Dispatch-Caller")
 	if strings.HasPrefix(response.Header().Get("Content-Type"), "application/json") {
 		body, err := decodeAsOfBody(response.Body.Bytes())
 		if err != nil {
@@ -399,10 +403,8 @@ func (p *storedFormatPlaces) place(value any) any {
 // stableStoredFormatAnswers is answers as answers.json holds them: each decoded as JSON, and each
 // id and time the server makes written as a placeholder (storedFormatPlaces).
 //
-// No member is left out as one the base makes again on each read. The tokens of a version's
-// blocks, which artifact_version_blocks_test.go leaves out (blocksBesideTheirTokens), are not such
-// members: a block's token hashes its content and not its id or its server-owned attributes (docs'
-// nodeToken), so the comparison holds them too.
+// Only per-request caller identity is omitted at capture. A block's token hashes its content,
+// not its id or server-owned attributes (docs' nodeToken), so the comparison holds the token too.
 func stableStoredFormatAnswers(t *testing.T, answers map[string]storedFormatAnswer) map[string]any {
 	t.Helper()
 	places := &storedFormatPlaces{ids: map[string]string{}, times: map[string]string{}}
@@ -501,8 +503,8 @@ func storedFormatDifference(recorded, answered []byte) string {
 // that format captured. It reads them through the raw download, the version JSON without and
 // with its blocks and its tree, the text at a cut between two versions, the changes, the issue's
 // decisions read, the spec-form read and an upload that restores the approved text (answers).
-// Each fixture's answers, each id and time the server makes placed and every other member held
-// whole (stableStoredFormatAnswers), equal its answers.json, which this file wrote at that fixture's
+// Each fixture's answers, with caller identity omitted and each generated id and time placed
+// (stableStoredFormatAnswers), equal its answers.json, which this file wrote at that fixture's
 // base commit under -update-stored-formats: so each format is admitted and reads back as at its base.
 // No captured row records a schema version, as no row before the record does, so each is
 // admitted by its parse, as at its base.
