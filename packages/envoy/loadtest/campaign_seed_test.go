@@ -11,18 +11,31 @@ import (
 
 // testSeedStart is the dry run's start of tc on a seed: -seed-manifest, a replay manifest whose
 // seed's snapshot, the end of its replay window, is weeks before the campaign's clock, and
-// -seed-bucket, in place of the dump's flags.
+// -seed-issue, in place of the dump's flags.
 func testSeedStart(t *testing.T, tc *testCampaign) (string, []string) {
 	t.Helper()
 	seed := writeRestoreTestSeedParts(t, []byte("a seed's dump"))
 	start := dropFlags(testDryRunStart(tc.start), "-dump-bucket", "-dump-prefix", "-dump-snapshot")
-	return seed.manifest, append(start, "-seed-manifest", seed.manifest, "-seed-bucket", restoreTestSeedBucket)
+	return seed.manifest, append(start, "-seed-manifest", seed.manifest, "-seed-issue", restoreTestSeedIssue)
 }
 
-// The dry run on a seed makes both copies, the prepared copy and the A' copy, each by prepare's
-// restore of the seed from the manifest the campaign keeps under its own name and the file store's
-// bucket, and neither from a dump's prefix; no copy is void for the seed's snapshot, weeks before the
-// restores, since no snapshot bounds a seed's copies.
+// testSeedCopyJobs are the names of the prepare Jobs of dump 1's copies.
+func testSeedCopyJobs(st *campaignState) []string {
+	var out []string
+	for _, j := range st.Jobs {
+		if j.Role == campaignRolePrepare {
+			out = append(out, j.Name)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+// The dry run on a seed fetches the seed's parts once, into a directory of its state, before its
+// first prepare Job; makes both copies, the prepared copy and the A' copy, each by prepare's
+// restore of the seed from the manifest the campaign keeps under its own name and the seed's issue,
+// and neither from a dump's prefix; starts one carrier for each of their Jobs; and voids no copy for
+// the seed's snapshot, weeks before the restores, since no snapshot bounds a seed's copies.
 func TestCampaignDryRunMakesBothCopiesFromTheSeed(t *testing.T) {
 	tc := newTestCampaign(t, nil)
 	manifest, start := testSeedStart(t, tc)
@@ -44,8 +57,8 @@ func TestCampaignDryRunMakesBothCopiesFromTheSeed(t *testing.T) {
 		kept := argAfter(args, "--seed-manifest")
 		got, err := os.ReadFile(kept)
 		if err != nil || !bytes.Equal(got, want) || filepath.Base(kept) != filepath.Base(manifest) ||
-			argAfter(args, "--seed-bucket") != restoreTestSeedBucket || slices.Contains(args, "--dump-bucket") || slices.Contains(args, "--dump-prefix") {
-			t.Errorf("the copy %s's prepare takes %v (its manifest read %v); want the seed's manifest under its own name and the bucket, and no dump's bucket or prefix", j.Copy, args, err)
+			argAfter(args, "--seed-issue") != restoreTestSeedIssue || slices.Contains(args, "--dump-bucket") || slices.Contains(args, "--dump-prefix") {
+			t.Errorf("the copy %s's prepare takes %v (its manifest read %v); want the seed's manifest under its own name and its issue, and no dump's bucket or prefix", j.Copy, args, err)
 		}
 	}
 	slices.Sort(copies)
@@ -55,11 +68,24 @@ func TestCampaignDryRunMakesBothCopiesFromTheSeed(t *testing.T) {
 	if d := st.Dumps[0]; slices.ContainsFunc(d.Copies, func(cp *campaignCopy) bool { return cp.Dead != "" }) {
 		t.Errorf("a copy of the seed died: %+v", d.Copies)
 	}
+	if f := tc.tools.seedFetches; len(f) != 1 || f[0].prepared != 0 || f[0].issue != restoreTestSeedIssue ||
+		!strings.HasPrefix(f[0].dir, tc.state+string(filepath.Separator)) || filepath.Base(f[0].manifest) != filepath.Base(manifest) {
+		t.Errorf("the dry run fetched the seed as %+v; want once, before any prepare Job, the kept manifest's parts of %s into a directory of its state %s", f, restoreTestSeedIssue, tc.state)
+	}
+	carried := tc.tools.carried()
+	for _, job := range testSeedCopyJobs(st) {
+		if carried[job] != 1 {
+			t.Errorf("the copy Job %s had %d carriers, want one: %v", job, carried[job], carried)
+		}
+	}
+	if len(carried) != 2 {
+		t.Errorf("the dry run started carriers for %v; want its two copies' prepare Jobs alone", carried)
+	}
 }
 
-// -seed-manifest is the dry run's alone, in place of the dump's flags, and needs its bucket: the
-// counted campaign refuses it, and so does a start that gives it beside a dump's flag or without
-// -seed-bucket, each before anything is made.
+// -seed-manifest is the dry run's alone, in place of the dump's flags, and needs the seed's issue:
+// the counted campaign refuses it, and so does a start that gives it beside a dump's flag or without
+// -seed-issue, each before anything is made.
 func TestCampaignRefusesTheSeedOutsideTheDryRun(t *testing.T) {
 	for _, c := range []struct {
 		name  string
@@ -72,7 +98,10 @@ func TestCampaignRefusesTheSeedOutsideTheDryRun(t *testing.T) {
 		{"a dump's bucket beside it", func(tc *testCampaign, seedStart []string) []string {
 			return append(seedStart, "-dump-bucket", "example-dumps", "-dump-prefix", "dumps/2026-12-20T06:00:00Z/", "-dump-snapshot", "2026-12-20T06:00:00Z")
 		}, "-dump-bucket"},
-		{"no bucket", func(_ *testCampaign, seedStart []string) []string { return dropFlags(seedStart, "-seed-bucket") }, "-seed-bucket"},
+		{"no issue", func(_ *testCampaign, seedStart []string) []string { return dropFlags(seedStart, "-seed-issue") }, "-seed-issue"},
+		{"an issue of no key", func(_ *testCampaign, seedStart []string) []string {
+			return append(dropFlags(seedStart, "-seed-issue"), "-seed-issue", "dispatch://EXAMPLE-639")
+		}, "-seed-issue"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			tc := newTestCampaign(t, nil)
@@ -81,9 +110,38 @@ func TestCampaignRefusesTheSeedOutsideTheDryRun(t *testing.T) {
 			if err == nil || !strings.Contains(err.Error(), c.names) {
 				t.Errorf("%s: the campaign answered %v; want a refusal naming %s", c.name, err, c.names)
 			}
-			if len(tc.cluster.creates) != 0 {
-				t.Errorf("%s: the refused campaign made %v", c.name, tc.cluster.creates)
+			if len(tc.cluster.creates) != 0 || len(tc.tools.seedFetches) != 0 {
+				t.Errorf("%s: the refused campaign made %v and fetched %v", c.name, tc.cluster.creates, tc.tools.seedFetches)
 			}
 		})
+	}
+}
+
+// A prepare Job of the seed that has not ended, whose carrier recorded no success when the issue
+// pod was replaced, gets its carrier again when the campaign is taken up, which fetches (checks) the
+// seed's parts again first; a carrier that failed stops nothing by itself, and its error is posted
+// beside the failure of its copy's Job.
+func TestCampaignStartsAnUnfinishedSeedCarrierAgainOnResume(t *testing.T) {
+	tc := newTestCampaign(t, map[string][]string{tableCopyPrepared: {"job-fails"}})
+	_, start := testSeedStart(t, tc)
+	tc.tools.carryErr = map[string]string{"*": "seed-carry: the restore pod restore-q8x4m never wrote /work/seed/waiting within 1h0m0s"}
+	tc.cluster.crashAt = 2
+	err := tc.run(start...)
+	if err == nil {
+		t.Fatalf("the dry run whose pod was replaced after its second create ended with no error; it printed:\n%s", &tc.out)
+	}
+	prepared := slices.IndexFunc(tc.stateNow().Jobs, func(j *campaignJob) bool { return j.Copy == tableCopyPrepared })
+	preparedJob := tc.stateNow().Jobs[prepared].Name
+	err = tc.run("-state", tc.state, "-resume")
+	st := tc.stateNow()
+	carried := tc.tools.carried()
+	if carried[preparedJob] != 2 {
+		t.Errorf("the prepared copy's Job %s had %d carriers across the replaced pod and its resume, want its carrier started again once: %v", preparedJob, carried[preparedJob], carried)
+	}
+	if len(tc.tools.seedFetches) != 2 {
+		t.Errorf("the campaign fetched the seed %d times, want once at its start and once on its resume: %+v", len(tc.tools.seedFetches), tc.tools.seedFetches)
+	}
+	if st.Outcome == nil || !strings.Contains(st.Outcome.Stopped, "never wrote /work/seed/waiting") {
+		t.Errorf("the campaign whose prepared copy failed after its carrier did ended with %v and the outcome %+v; want the carrier's error posted beside the copy's failure", err, st.Outcome)
 	}
 }

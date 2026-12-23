@@ -20,6 +20,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -814,6 +815,50 @@ type fakeCampaignTools struct {
 	unbuildable map[string]bool
 	// searchLines are the search routes' lines the judge adds to each run of a shape.
 	searchLines map[string][]measure
+	// seedFetches are cluster.sh seed-fetch's calls, each with the prepare Jobs made by then;
+	// carries each seed-carry call's Job, guarded by carryMu, as the campaign's carriers run beside
+	// it; carryErr, where it gives one for a Job or for "*", every Job, that carrier's failure.
+	seedFetches []fakeSeedFetch
+	carryMu     sync.Mutex
+	carries     []string
+	carryErr    map[string]string
+}
+
+type fakeSeedFetch struct {
+	manifest, issue, dir string
+	prepared             int
+}
+
+func (f *fakeCampaignTools) SeedFetch(_ context.Context, clusterSh, namespace, manifest, issue, dir string) error {
+	prepared := 0
+	for _, j := range f.cluster.jobs {
+		if j.role == campaignRolePrepare {
+			prepared++
+		}
+	}
+	f.seedFetches = append(f.seedFetches, fakeSeedFetch{manifest: manifest, issue: issue, dir: dir, prepared: prepared})
+	return os.MkdirAll(dir, 0o755)
+}
+
+func (f *fakeCampaignTools) SeedCarry(_ context.Context, clusterSh, namespace, job, manifest, dir, log string) error {
+	f.carryMu.Lock()
+	defer f.carryMu.Unlock()
+	f.carries = append(f.carries, job)
+	if why := cmp.Or(f.carryErr[job], f.carryErr["*"]); why != "" {
+		return errors.New(why)
+	}
+	return nil
+}
+
+// carried is how many carriers each Job had.
+func (f *fakeCampaignTools) carried() map[string]int {
+	f.carryMu.Lock()
+	defer f.carryMu.Unlock()
+	out := map[string]int{}
+	for _, j := range f.carries {
+		out[j]++
+	}
+	return out
 }
 
 // testRecallTestFiles are the Go test's own files at a commit that changed none of them.

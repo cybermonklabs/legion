@@ -102,7 +102,9 @@ database:
   catalog     any other database (ledger): the DDL of -catalog DATABASE=FILE, the controller's
               read of its catalog (pg_class, pg_attribute, pg_index, pg_get_indexdef), applied as
               one migration.
-Each set is read at -schema-at, or at -release SET=COMMIT where given. Migrations are read as
+Each set is read at -schema-at, or at -release SET=COMMIT where given; -release DATABASE=COMMIT
+reads one database's set at its own commit, as a set named SET@COMMIT, where that database's
+service ran another release than the set's (the daemons of different projects). Migrations are read as
 Envoy's runners read them (pgmigrate: <version>_<name>.up.sql in version order, a
 -- pgmigrate:non-transactional first line run outside a transaction), every comment blanked. A
 database whose schema is a catalog with no -catalog file is named, and the seed makes no database
@@ -111,7 +113,7 @@ for it.`)
 	repo := fs.String("repo", ".", "the repository the migrations are read from with git")
 	at := fs.String("schema-at", "", "the commit every set is read at unless -release names its own (required unless -release names each set)")
 	releases := repeatedPairs{}
-	fs.Var(releases, "release", "SET=COMMIT: the commit one set (broker, daemon, dispatch) is read at, repeated")
+	fs.Var(releases, "release", "SET=COMMIT: the commit one set (broker, daemon, dispatch) is read at, or DATABASE=COMMIT: the commit one database of the profile reads its set at, repeated")
 	catalogs := repeatedPairs{}
 	fs.Var(catalogs, "catalog", "DATABASE=FILE: the DDL a database whose schema no repository holds takes, from its catalog, repeated")
 	out := fs.String("out", "", "where the schemas are written, gzipped JSON (required)")
@@ -123,11 +125,6 @@ for it.`)
 		return fmt.Errorf("unexpected argument %q", fs.Arg(0))
 	case *out == "":
 		return errors.New("-out is required: where the schemas are written")
-	}
-	for set := range releases {
-		if _, ok := neighbourSchemaSources[set]; !ok {
-			return fmt.Errorf("-release names %s, which is none of broker, daemon, dispatch", set)
-		}
 	}
 	p, _, err := readNeighbourProfile(*profilePath)
 	if err != nil {
@@ -159,6 +156,14 @@ func readNeighbourSchemas(p neighbourProfile, repo, at string, releases, catalog
 			return f, fmt.Errorf("-catalog names %s, which the profile does not hold", db)
 		}
 	}
+	for key := range releases {
+		if _, ok := neighbourSchemaSources[key]; ok {
+			continue
+		}
+		if !slices.ContainsFunc(p.Databases, func(d neighbourDatabase) bool { return d.Name == key && d.Schema != neighbourSchemaCatalog }) {
+			return f, fmt.Errorf("-release names %s, which is none of broker, daemon, dispatch and no database of the profile that takes one of them", key)
+		}
+	}
 	for _, d := range p.Databases {
 		name := d.Schema
 		if name == neighbourSchemaCatalog {
@@ -176,19 +181,25 @@ func readNeighbourSchemas(p neighbourProfile, repo, at string, releases, catalog
 				f.Sets = append(f.Sets, neighbourSchemaSet{Name: name, Catalog: file, Migrations: []neighbourMigration{{
 					Version: 1, Name: path.Base(file), Checksum: pgmigrate.Checksum(text), SQL: pgmigrate.WithoutComments(string(text))}}})
 			}
-		} else if _, ok := f.set(name); !ok {
-			commit := releases[name]
-			if commit == "" {
+		} else {
+			commit, key := releases[d.Name], name
+			if commit != "" {
+				key = name + "@" + commit
+			} else if commit = releases[name]; commit == "" {
 				commit = at
 			}
 			if commit == "" {
 				return f, fmt.Errorf("%s takes the %s schema: -schema-at or -release %s=COMMIT is required", d.Name, name, name)
 			}
-			set, err := readNeighbourMigrationSet(repo, name, commit)
-			if err != nil {
-				return f, err
+			if _, ok := f.set(key); !ok {
+				set, err := readNeighbourMigrationSet(repo, name, commit)
+				if err != nil {
+					return f, err
+				}
+				set.Name = key
+				f.Sets = append(f.Sets, set)
 			}
-			f.Sets = append(f.Sets, set)
+			name = key
 		}
 		f.Databases[d.Name] = name
 	}

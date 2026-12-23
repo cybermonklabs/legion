@@ -1,16 +1,15 @@
 package main
 
 import (
-	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log"
-	"net/http"
-	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -19,23 +18,24 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"golang.org/x/oauth2"
 )
 
 // The seed restore loads a replay manifest's seed, the dump it names by seed.dump_sha256, into an
 // empty database, and records the seed as the copy's source, with the restore's start as the start
-// of the copy's build. The seed's parts are file artifacts, which the file store keeps in its
-// bucket under files/sha256/<the part's SHA-256>; the restore reads each, in the manifest's order,
-// with its process's Google identity, and refuses before it loads anything a part that the bucket
-// will not give, a part whose size or SHA-256 differs from the manifest's, and joined parts whose
-// SHA-256 is not the seed's. It then loads the dump as the masked dump's custom-format parts are
-// loaded: its extensions first, their comments left out, then every other entry.
+// of the copy's build. The seed's parts are file artifacts of an issue, which the issue pod fetches
+// and its carrier (cluster.sh seed-carry) copies into the restore's directory, each under its part
+// name, writing seedReadyFile last; the restore writes seedWaitingFile once it waits for them. Once
+// the marker is there it refuses, before it loads anything, a part whose size or SHA-256 differs
+// from the manifest's and joined parts whose SHA-256 is not the seed's. It then loads the dump as
+// the masked dump's custom-format parts are loaded: its extensions first, their comments left out,
+// then every other entry.
 
-// seedObjectEndpoint is the Cloud Storage JSON API the seed's parts are read from.
-const seedObjectEndpoint = "https://storage.googleapis.com/storage/v1/"
-
-// seedAnswerMax is the most of a refused read's answer the restore's error quotes.
-const seedAnswerMax = 4096
+// The markers of the seed's directory: the restore's, that it waits for the parts, and the
+// carrier's, written once every part is in.
+const (
+	seedWaitingFile = "waiting"
+	seedReadyFile   = "ready"
+)
 
 // seedManifest is the part of a schema 1 replay manifest that the seed restore reads.
 type seedManifest struct {
@@ -89,36 +89,39 @@ func readSeedManifest(path string) (*seedManifest, []byte, error) {
 	return &m, raw, nil
 }
 
-// seedSource is the source the seed restore records: the seed, by its dump's SHA-256 and its
-// manifest's name and SHA-256, whose snapshot is the end of the manifest's replay window, and the
-// restore's start, which starts the copy's build.
-func seedSource(m *seedManifest, raw []byte, name string, start, restored time.Time) copySource {
+// seedSource is the source the seed restore records: the seed, by its dump's SHA-256, its
+// manifest's name and SHA-256 and the issue its parts are file artifacts of, whose snapshot is the
+// end of the manifest's replay window, and the restore's start, which starts the copy's build.
+func seedSource(m *seedManifest, raw []byte, name, issue string, start, restored time.Time) copySource {
 	sum := sha256.Sum256(raw)
 	return copySource{Kind: copySourceSeed, SnapshotTime: m.Window.To.UTC(), BuildStartedAt: start.UTC(), ManifestSHA256: hex.EncodeToString(sum[:]),
-		SeedDumpSHA256: m.Seed.DumpSHA256, SeedManifest: name, RestoredAt: &restored}
+		SeedDumpSHA256: m.Seed.DumpSHA256, SeedManifest: name, SeedIssue: issue, RestoredAt: &restored}
 }
 
-// restoreSeedOptions configures restoreSeed. Manifest is the replay manifest's path, Bucket the
-// file store's bucket, Dir where the joined dump is written, and Start the restore's start, which
-// starts the copy's build. Endpoint is the JSON API's (seedObjectEndpoint where empty), and Tokens
-// the identity its reads carry (none where nil).
+// restoreSeedOptions configures restoreSeed. Manifest is the replay manifest's path, Issue the issue
+// whose file artifacts the seed's parts are, Dir the directory the parts are carried into, Wait the
+// most the restore waits for the carrier's marker there, looking every Poll, and Start the
+// restore's start, which starts the copy's build.
 type restoreSeedOptions struct {
 	Manifest string
-	Bucket   string
+	Issue    string
 	Dir      string
+	Wait     time.Duration
+	Poll     time.Duration
 	Start    time.Time
 	Jobs     int
-	Endpoint string
-	Tokens   oauth2.TokenSource
 }
 
-// restoreSeed reads the manifest's seed (readSeedManifest, fetchSeedDump), refuses a target that
-// holds a table in public or whose server does not offer an extension the dump creates, then
-// creates the dump's extensions, loads the rest of it and records the seed as the source. Nothing
-// loads before every check has passed.
+// restoreSeed waits for the seed's parts (waitSeedParts), joins and checks them (joinSeedDump),
+// refuses a target that holds a table in public or whose server does not offer an extension the
+// dump creates, then creates the dump's extensions, loads the rest of it and records the seed as
+// the source. Nothing loads before every check has passed.
 func restoreSeed(ctx context.Context, dsn string, opts restoreSeedOptions, logger *log.Logger) (copySource, error) {
 	m, raw, err := readSeedManifest(opts.Manifest)
 	if err != nil {
+		return copySource{}, err
+	}
+	if err := waitSeedParts(ctx, opts, logger); err != nil {
 		return copySource{}, err
 	}
 	dir, err := os.MkdirTemp(opts.Dir, "loadgen-seed-")
@@ -127,7 +130,7 @@ func restoreSeed(ctx context.Context, dsn string, opts restoreSeedOptions, logge
 	}
 	defer func() { _ = os.RemoveAll(dir) }()
 	dump := filepath.Join(dir, "seed.dump")
-	if err := fetchSeedDump(ctx, opts, m, dump, logger); err != nil {
+	if err := joinSeedDump(opts.Dir, m, dump, logger); err != nil {
 		return copySource{}, err
 	}
 	target, err := newRestoreTarget(dsn)
@@ -180,29 +183,63 @@ func restoreSeed(ctx context.Context, dsn string, opts restoreSeedOptions, logge
 	if _, err := conn.Exec(ctx, `analyze`); err != nil {
 		return copySource{}, fmt.Errorf("analyze the restored database: %w", err)
 	}
-	src := seedSource(m, raw, filepath.Base(opts.Manifest), opts.Start, time.Now().UTC())
+	src := seedSource(m, raw, filepath.Base(opts.Manifest), opts.Issue, opts.Start, time.Now().UTC())
 	if err := writeRestoreSource(ctx, conn, src); err != nil {
 		return copySource{}, err
 	}
 	return src, nil
 }
 
-// fetchSeedDump writes the seed's parts, read from the bucket in the manifest's order, joined into
-// the file out, refusing, naming it, a part the bucket does not give (the call and its answer) or
-// whose size or SHA-256 differs from the manifest's, and then joined parts whose SHA-256 is not the
-// seed's dump_sha256.
-func fetchSeedDump(ctx context.Context, opts restoreSeedOptions, m *seedManifest, out string, logger *log.Logger) error {
+// waitSeedParts makes the seed's directory, writes seedWaitingFile there and waits, looking every
+// opts.Poll, until the carrier's seedReadyFile is there, at most opts.Wait.
+func waitSeedParts(ctx context.Context, opts restoreSeedOptions, logger *log.Logger) error {
+	if err := os.MkdirAll(opts.Dir, 0o755); err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(opts.Dir, seedWaitingFile), nil, 0o644); err != nil {
+		return err
+	}
+	ready := filepath.Join(opts.Dir, seedReadyFile)
+	logger.Printf("waiting at most %s for the seed's parts in %s, until %s is there", opts.Wait, opts.Dir, ready)
+	deadline := time.Now().Add(opts.Wait)
+	for {
+		_, err := os.Stat(ready)
+		switch {
+		case err == nil:
+			return nil
+		case !errors.Is(err, fs.ErrNotExist):
+			return err
+		case !time.Now().Before(deadline):
+			return fmt.Errorf("no carrier finished the seed's parts: %s was not there within the restore's -seed-wait %s", ready, opts.Wait)
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(min(opts.Poll, time.Until(deadline))):
+		}
+	}
+}
+
+// joinSeedDump appends the seed's parts in dir, in the manifest's order, into the file out,
+// removing each once appended so the directory holds the dump about once; it refuses, naming it, a
+// part whose size or SHA-256 differs from the manifest's, and then joined parts whose SHA-256 is not
+// the seed's dump_sha256.
+func joinSeedDump(dir string, m *seedManifest, out string, logger *log.Logger) error {
 	f, err := os.OpenFile(out, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = f.Close() }()
-	endpoint := cmp.Or(opts.Endpoint, seedObjectEndpoint)
 	joined := sha256.New()
 	for _, p := range m.Seed.Parts {
-		call := endpoint + "b/" + url.PathEscape(opts.Bucket) + "/o/" + url.PathEscape("files/sha256/"+p.SHA256) + "?alt=media"
+		path := filepath.Join(dir, p.File)
+		part, err := os.Open(path)
+		if err != nil {
+			return fmt.Errorf("part %s: %w", p.File, err)
+		}
 		h := sha256.New()
-		n, err := fetchSeedPart(ctx, opts.Tokens, call, io.MultiWriter(f, h, joined))
+		n, err := io.Copy(io.MultiWriter(f, h, joined), part)
+		_ = part.Close()
 		if err != nil {
 			return fmt.Errorf("part %s: %w", p.File, err)
 		}
@@ -212,6 +249,9 @@ func fetchSeedDump(ctx context.Context, opts restoreSeedOptions, m *seedManifest
 		if sum := hex.EncodeToString(h.Sum(nil)); sum != p.SHA256 {
 			return fmt.Errorf("part %s has SHA-256 %s; the manifest says %s", p.File, sum, p.SHA256)
 		}
+		if err := os.Remove(path); err != nil {
+			return err
+		}
 		logger.Printf("part %s: %d bytes, SHA-256 matches", p.File, n)
 	}
 	if sum := hex.EncodeToString(joined.Sum(nil)); sum != m.Seed.DumpSHA256 {
@@ -219,37 +259,4 @@ func fetchSeedDump(ctx context.Context, opts restoreSeedOptions, m *seedManifest
 	}
 	logger.Printf("the seed's dump, its %d parts joined, has the manifest's SHA-256 %s", len(m.Seed.Parts), m.Seed.DumpSHA256)
 	return f.Close()
-}
-
-// fetchSeedPart GETs call into w with a token of tokens, where given, and answers the bytes
-// written. An answer other than 200 is an error that names the call, the status and the answer's
-// body.
-func fetchSeedPart(ctx context.Context, tokens oauth2.TokenSource, call string, w io.Writer) (int64, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, call, nil)
-	if err != nil {
-		return 0, err
-	}
-	if tokens != nil {
-		tok, err := tokens.Token()
-		if err != nil {
-			return 0, fmt.Errorf("GET %s: no token of this process's Google identity: %w", call, err)
-		}
-		tok.SetAuthHeader(req)
-	}
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		return 0, fmt.Errorf("GET %s: %w", call, err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, seedAnswerMax))
-		// One line, so the few last lines of the restore's log that prepare quotes hold the call and
-		// its answer whole: GCS answers an error in indented JSON.
-		return 0, fmt.Errorf("GET %s answered %s: %s", call, resp.Status, strings.Join(strings.Fields(string(body)), " "))
-	}
-	n, err := io.Copy(w, resp.Body)
-	if err != nil {
-		return n, fmt.Errorf("GET %s: reading its answer: %w", call, err)
-	}
-	return n, nil
 }

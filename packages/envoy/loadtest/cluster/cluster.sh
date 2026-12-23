@@ -678,7 +678,7 @@
 #   cluster.sh prepare --namespace NS --instance-part PART --delete-after TIME [create's SHAPE flags]
 #                  --instance-prefix P --tool-configmap NAME --tool-key KEY [--scratch-sql-image REF]
 #                  --prod-address IP (--dump-bucket BUCKET --dump-prefix dumps/<snapshot>/
-#                     | --seed-manifest FILE --seed-bucket BUCKET) [restore's flags]
+#                     | --seed-manifest FILE --seed-issue KEY [--seed-wait D]) [restore's flags]
 #                  --mark-sql FILE --guard-sql FILE --neighbour-prefix P
 #                  --private-projects KEYS|none [copy's --multiple, --baseline-*]
 #                  [--before-multiply-sql FILE]... [--neighbour-profile FILE --neighbour-schema FILE]
@@ -778,26 +778,41 @@
 #       instance's memory over each step is Cloud Monitoring's, which the issue pod reads over the
 #       step's times: the Job has no Google identity.
 #       --seed-manifest FILE (a schema 1 replay manifest, the named day's, whose seed the dry run
-#       copies) restores the manifest's seed in place of a dump: --seed-bucket BUCKET is the file
-#       store's bucket, which keeps each of the seed's parts under files/sha256/<its SHA-256>;
-#       --dump-bucket and --dump-prefix are refused beside it, and so are a manifest with no seed or
-#       a failed seed check and a --multiple other than 1, which it copies at (1 without it), each
-#       before the create. After up, loadgen replay-creator-sql must accept the seed's
-#       dump_sha256, the immutable fixture it prepares, or prepare stops before the restore. The
-#       restore Job is the dump's, as the restore identity, with no dump mounted and its /work sized
-#       for the seed's bytes; behind the same guards, loadgen restore -seed-manifest reads each part
-#       in the manifest's order from the bucket with the pod's identity, refuses a part the bucket
-#       does not give (the GET and the bucket's answer on one line of RUN_DIR/logs/restore.log, whose last lines prepare's error quotes), a
-#       part whose size or SHA-256 differs and joined parts that are not the seed's dump_sha256,
-#       before it loads anything, and records the seed as the copy's source (kind seed, the
-#       manifest's name, the dump's SHA-256, the end of the replay window as its snapshot, the
-#       restore's start). After the mark, replay-prepare's preparation of the seed, in the SQL pod
-#       behind the copy's guard (seed-fixture): the restored seed's migration held to the
-#       manifest's seed.migration, loadgen replay-creator-sql's statement, whose record must say it
-#       ran on that dump and changed LINUX's one creation event to person-seed, and the older id
-#       map moved under the names loadgen reads; then the head's migrate step and the copy as
-#       above. state.json's restore and prepare.json's seed ({manifest, dump_sha256, bucket,
-#       fixture_preparation}) name the seed; prepare.json's snapshot is null.
+#       copies) restores the manifest's seed in place of a dump: --seed-issue KEY is the issue whose
+#       file artifacts its parts are, and --seed-wait D (default 60m, below the restore's own
+#       deadline) how long the restore waits for them; --dump-bucket and --dump-prefix are refused
+#       beside it, and so are a manifest with no seed, a failed seed check or no seed.bytes and a
+#       --multiple other than 1, which it copies at (1 without it), each before the create. After
+#       up, loadgen replay-creator-sql must accept the seed's dump_sha256, the immutable fixture it
+#       prepares, or prepare stops before the restore. The restore Job is the dump's, as the
+#       restore identity, with no dump mounted and its /work sized for the seed's parts and their
+#       joined dump; behind the same guards, loadgen restore -seed-manifest writes
+#       /work/seed/waiting and waits at most --seed-wait for the parts the issue pod's carrier
+#       (seed-carry --job, the name of the run-job --own-names Job that runs prepare) copies into /work/seed, until its ready; with none it
+#       ends, naming the wait (on one line of RUN_DIR/logs/restore.log, whose last lines prepare's
+#       error quotes); then it refuses a part whose size or SHA-256 differs and joined parts that
+#       are not the seed's dump_sha256, before it loads anything, and records the seed as the
+#       copy's source (kind seed, the manifest's name, the dump's SHA-256, the issue, the end of the
+#       replay window as its snapshot, the restore's start). After the mark, replay-prepare's
+#       preparation of the seed, in the SQL pod behind the copy's guard (seed-fixture): the restored
+#       seed's migration held to the manifest's seed.migration, loadgen replay-creator-sql's
+#       statement, whose record must say it ran on that dump and changed LINUX's one creation event
+#       to person-seed, and the older id map moved under the names loadgen reads; then the head's
+#       migrate step and the copy as above. state.json's restore and prepare.json's seed ({manifest,
+#       dump_sha256, issue, fixture_preparation}) name the seed; prepare.json's snapshot is null.
+#   cluster.sh seed-fetch --namespace NS --manifest FILE --issue KEY --dir DIR
+#       In the issue pod: the manifest's seed's parts, file artifacts of KEY, fetched one at a time
+#       into DIR, each kept where its SHA-256 matches, else downloaded (through the dispatch CLI,
+#       dispatch api --path, where DISPATCH_TOKEN_FILE is unset), and refused and deleted where its
+#       SHA-256 differs; then the joined parts held to seed.dump_sha256.
+#   cluster.sh seed-carry --namespace NS --job JOB --manifest FILE --dir DIR [--wait D]
+#       In the issue pod: seed-fetch's parts in DIR carried into the restore pod of prepare's Job JOB,
+#       which run-job --own-names must run (seed-carry finds the one running pod of the restore role
+#       of the Job JOB-restore; several refused), once its restore waits (/work/seed/waiting), at most
+#       --wait (default 3h) from its start: each part in the manifest's order copied to
+#       /work/seed/<part>.part and moved to its name, one already there whose SHA-256 matches
+#       skipped, then /work/seed/ready, last. A refused kubectl call stops it, quoting kubectl's
+#       answer: a missing grant to report.
 #   cluster.sh derive --namespace NS --prepared NAME --instance-part PART --delete-after TIME [set's SHAPE flags]
 #                  --instance-prefix P --tool-configmap NAME --tool-key KEY [--scratch-sql-image REF]
 #                  --prod-address IP --shapes NAME[,NAME...] <up's flags but the database's>
@@ -5036,8 +5051,9 @@ RESTORE_PSQL='pq() { PGHOST=$DSN_HOST PGPORT=$DSN_PORT PGUSER=$DSN_USER PGPASSWO
 
 # restore_cloudsql_script LOAD: the restore pod's sh on a database outside the pod, LOAD its loadgen
 # restore line (RESTORE_DUMP_LOAD: $1 to $3 the dump's mount, its prefix and the jobs;
-# RESTORE_SEED_LOAD: the manifest in the pod, the bucket and the jobs). Each step names itself in
-# the log ("restore step: ..."), and the first that fails ends it: the target guard on database
+# RESTORE_SEED_LOAD: $1 to $4 the manifest in the pod, the seed's issue, the jobs and the wait for
+# the parts its carrier brings into /work/seed). Each step names itself in the log ("restore step:
+# ..."), and the first that fails ends it: the target guard on database
 # postgres, which with -restore-create admits it only while the server holds no database
 # dispatch; create database dispatch; the guard on dispatch; loadgen restore; and
 # pg_stat_statements, which loadgen pg-statements reads and only a database it was created in
@@ -5056,7 +5072,7 @@ restore_cloudsql_script() {
 # shellcheck disable=SC2016 # expanded by the restore pod's sh
 RESTORE_DUMP_LOAD='/work/loadgen restore -dump "$1" -dump-prefix "$2" -dsn-file "$f" -jobs "$3"'
 # shellcheck disable=SC2016 # expanded by the restore pod's sh
-RESTORE_SEED_LOAD='/work/loadgen restore -seed-manifest "$1" -seed-bucket "$2" -seed-dir /work -dsn-file "$f" -jobs "$3"'
+RESTORE_SEED_LOAD='/work/loadgen restore -seed-manifest "$1" -seed-issue "$2" -seed-dir /work/seed -seed-wait "$4" -dsn-file "$f" -jobs "$3"'
 
 # RESTORE_WORK and RESTORE_EPHEMERAL: the restore pod's /work and its storage beside it, which a
 # dump read through its mount fits; a seed's restore sizes both for its joined dump
@@ -5179,16 +5195,18 @@ restore_cloudsql_load() {
   fi
 }
 
-# restore_seed_run MANIFEST BUCKET SA JOBS: restore_run's steps on a database outside the pod for
+# restore_seed_run MANIFEST ISSUE WAIT SA JOBS: restore_run's steps on a database outside the pod for
 # the replay manifest MANIFEST's seed in place of a dump (prepare --seed-manifest): the restore Job
-# as SA with no dump mounted, its /work sized for the seed's joined dump (seed.bytes in whole GiB,
-# and 1 GiB more) and its storage 1 GiB beyond that; loadgen and MANIFEST put in its /work,
-# MANIFEST under its own name, which the restore records; then restore_cloudsql_load with
-# RESTORE_SEED_LOAD, which reads the seed's parts from BUCKET. state.json's restore records the
-# seed: kind seed, the manifest's name, the dump's SHA-256 and the bucket, with the record's
-# snapshot (the end of the replay window), the restore's start and the database's size.
+# as SA with no dump mounted, its /work sized for the seed's parts and their joined dump (seed.bytes
+# in whole GiB, and 1 GiB more, as the restore removes each part once joined) and its storage 1 GiB
+# beyond that; loadgen and MANIFEST put in its /work, MANIFEST under its own name, which the restore
+# records; then restore_cloudsql_load with RESTORE_SEED_LOAD, whose loadgen restore waits at most
+# WAIT for the parts the issue pod's carrier (cluster.sh seed-carry --job, the name of the run-job --own-names Job)
+# brings into SEED_DIR. state.json's restore records the seed: kind seed, the manifest's name, the
+# dump's SHA-256 and ISSUE, with the record's snapshot (the end of the replay window), the
+# restore's start and the database's size.
 restore_seed_run() {
-  local manifest=$1 bucket=$2 sa=$3 jobs=$4 name=${1##*/} values=() text job pod bytes gib
+  local manifest=$1 issue=$2 wait=$3 sa=$4 jobs=$5 name=${1##*/} values=() text job pod bytes gib
   bytes=$(jq -er '.seed.bytes | select(type == "number" and . > 0)' "$manifest") ||
     die "restore: the manifest $name names no seed.bytes, the size of the dump the restore's pod holds, so nothing was changed"
   gib=$(((bytes + 1073741823) / 1073741824 + 1))
@@ -5212,12 +5230,12 @@ restore_seed_run() {
     restore_delete
     die "restore: copying loadgen and the manifest $name into the restore's pod $pod failed"
   fi
-  note "restore: in the restore's pod $pod, as $sa with its /work ${gib}Gi for the seed's $bytes bytes, the target guard on database postgres of instance $(state .cloudsql.instance) (loadgen copy -check-target -restore-create), create database dispatch, the guard on dispatch, loadgen restore -seed-manifest $name of the seed's parts in gs://$bucket (-jobs $jobs) and pg_stat_statements; log $RUN_DIR/logs/restore.log"
-  restore_cloudsql_load "$pod" "$RESTORE_SEED_LOAD" "/work/$name" "$bucket" "$jobs"
+  note "restore: in the restore's pod $pod, as $sa with its /work ${gib}Gi for the seed's $bytes bytes, the target guard on database postgres of instance $(state .cloudsql.instance) (loadgen copy -check-target -restore-create), create database dispatch, the guard on dispatch, loadgen restore -seed-manifest $name, which waits at most $wait for the seed's parts in $SEED_DIR (the issue pod's carrier: cluster.sh seed-carry --namespace $NS --job ${RUN_NAME:-<the run-job --own-names Job>} --manifest $name --dir <seed-fetch's directory>) and checks them again (-jobs $jobs), and pg_stat_statements; log $RUN_DIR/logs/restore.log"
+  restore_cloudsql_load "$pod" "$RESTORE_SEED_LOAD" "/work/$name" "$issue" "$jobs" "$wait"
   [[ $RESTORE_SIZE =~ ^[0-9]+$ ]] || die "restore: database dispatch's size reads '$RESTORE_SIZE', not a number of bytes"
-  # shellcheck disable=SC2016 # $r, $b, $t and $z are jq variables
-  state_set '.restore = ($r | fromjson | {kind, seed_manifest, seed_dump_sha256, seed_bucket: $b, snapshot: .snapshot_time, build_started_at,
-      restored_at: $t, size_bytes: ($z | tonumber)})' --arg r "$RESTORE_RECORD" --arg b "$bucket" --arg t "$(utc_now)" --arg z "$RESTORE_SIZE"
+  # shellcheck disable=SC2016 # $r, $t and $z are jq variables
+  state_set '.restore = ($r | fromjson | {kind, seed_manifest, seed_dump_sha256, seed_issue, snapshot: .snapshot_time, build_started_at,
+      restored_at: $t, size_bytes: ($z | tonumber)})' --arg r "$RESTORE_RECORD" --arg t "$(utc_now)" --arg z "$RESTORE_SIZE"
   note "restore done: the seed $(state .restore.seed_dump_sha256) of $name, its snapshot (the end of its replay window) $(state .restore.snapshot), the restore's start $(state .restore.build_started_at); database dispatch is $(awk -v b="$RESTORE_SIZE" 'BEGIN { printf "%.1f", b / 1073741824 }') GiB"
 }
 
@@ -11405,21 +11423,102 @@ step_job_files() {
     die "$CMD: loadgen job-files of $* in the step $name failed; they did not reach the Job's log"
 }
 
+# seed-fetch: in the issue pod, the replay manifest --manifest's seed's parts, file artifacts of
+# --issue, fetched one at a time into --dir and checked as replay-prepare's are (replay_fetch_parts:
+# a part kept where its SHA-256 matches, else downloaded, and refused and deleted where its SHA-256
+# differs; then the joined parts against seed.dump_sha256). Where DISPATCH_TOKEN_FILE is unset, as
+# in the issue pod, each part comes through the dispatch CLI (replay_download).
+cmd_seed_fetch() {
+  parse "namespace manifest issue dir" "" "$@"
+  positional 0 "no positional arguments"
+  local manifest=${OPT[manifest]:-} issue=${OPT[issue]:-} dir=${OPT[dir]:-} why
+  [ -n "$manifest" ] || die "seed-fetch: --manifest FILE is required: the replay manifest whose seed's parts are fetched"
+  replay_manifest_valid "$manifest"
+  why=$(replay_seed_refusal "$manifest") || die "seed-fetch: reading the seed of --manifest '$manifest' failed"
+  [ -z "$why" ] || die "seed-fetch: $why"
+  valid issue "$issue" || die "seed-fetch: --issue '$issue' is not an issue key: the issue whose file artifacts the seed's parts are"
+  [ -n "$dir" ] || die "seed-fetch: --dir DIR is required: the directory the parts are fetched into"
+  mkdir -p -- "$dir" || die "seed-fetch: cannot create --dir '$dir'"
+  LOADTEST_REPLAY_ISSUE=$issue replay_fetch_parts "$manifest" seed "$dir" ""
+  note "seed-fetch: the seed's ${#REPLAY_PARTS[@]} parts in $dir join to the manifest's seed.dump_sha256 $(jq -r .seed.dump_sha256 "$manifest")"
+}
+
+# SEED_DIR: the restore pod's directory the seed's parts are carried into, which its restore waits
+# on; SEED_CARRY_POLL_SECONDS how often seed-carry reads the pod while it waits for it.
+SEED_DIR=/work/seed SEED_CARRY_POLL_SECONDS=10
+
+# seed-carry: in the issue pod, the seed's parts in --dir (seed-fetch's) carried into the restore's
+# pod of the run-job Job --job: under run-job --own-names that run names its restore Job
+# JOB-restore, whose pods carry the run's generated id rather than JOB, so the pod is found by its
+# Job's name and the restore role, several refused at once. Once that pod runs and its restore says
+# it waits (SEED_DIR/waiting), at most --wait from the carrier's start (default 3h, as the
+# instance's create and up come first), each part in the manifest's order is copied to
+# SEED_DIR/<part>.part and moved to its name there, so the restore never reads half a part, a part
+# already there whose SHA-256 is the manifest's skipped; then SEED_DIR/ready, last. A refused
+# kubectl call stops it, quoting kubectl's answer: a missing grant is reported as that call and its
+# answer.
+cmd_seed_carry() {
+  parse "namespace job manifest dir wait" "" "$@"
+  positional 0 "no positional arguments"
+  local job=${OPT[job]:-} manifest=${OPT[manifest]:-} dir=${OPT[dir]:-} wait=${OPT[wait]:-3h} deadline out pod n=0 carried=0 entry file sha have
+  [[ $job =~ ^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$ ]] || die "seed-carry: --job '$job' is not a Job name: the run-job Job of the prepare whose restore takes the seed"
+  [ -n "$manifest" ] || die "seed-carry: --manifest FILE is required: the replay manifest whose seed's parts are carried"
+  replay_manifest_valid "$manifest"
+  [ -d "$dir" ] || die "seed-carry: --dir '$dir' is not a directory: the seed's parts, as seed-fetch fetched them"
+  valid duration "$wait" || die "seed-carry: --wait '$wait' is not a whole number of s, m or h"
+  deadline=$((EPOCHSECONDS + $(duration_seconds "$wait")))
+  note "seed-carry: waiting at most $wait for the Job $job's restore pod to wait for the seed's parts in $SEED_DIR"
+  while :; do
+    out=$(kube get pods -l "job-name=$job-restore,$ROLE_LABEL=restore" -o json 2>&1) ||
+      die "seed-carry: kubectl -n $NS get pods -l job-name=$job-restore,$ROLE_LABEL=restore answered: $out"
+    pod=$(jq -r '[.items[] | select(.status.phase == "Running" and .metadata.deletionTimestamp == null) | .metadata.name] | join(" ")' <<<"$out") ||
+      die "seed-carry: kubectl -n $NS get pods -l job-name=$job-restore,$ROLE_LABEL=restore answered no pod list: $out"
+    [[ $pod != *" "* ]] || die "seed-carry: the Job $job runs several restore pods ($pod), so which takes the seed is unknown"
+    if [ -n "$pod" ]; then
+      out=$(kube exec "$pod" -c restore -- sh -c 'if [ -e "$1/waiting" ]; then echo waiting; fi' sh "$SEED_DIR" 2>&1) ||
+        die "seed-carry: kubectl -n $NS exec $pod -c restore (the read of $SEED_DIR/waiting) answered: $out"
+      [ "$out" != waiting ] || break
+    fi
+    ((EPOCHSECONDS < deadline)) ||
+      die "seed-carry: ${pod:-no restore pod of the Job $job} did not wait for the seed's parts ($SEED_DIR/waiting) within --wait $wait"
+    sleep "$SEED_CARRY_POLL_SECONDS"
+  done
+  while IFS= read -r entry; do
+    file=$(jq -r .file <<<"$entry") sha=$(jq -r .sha256 <<<"$entry") n=$((n + 1))
+    [ -f "$dir/$file" ] || die "seed-carry: $dir holds no part $file: run seed-fetch first"
+    have=$(kube exec "$pod" -c restore -- sh -c 'if [ -f "$1" ]; then sha256sum "$1"; fi' sh "$SEED_DIR/$file" 2>&1) ||
+      die "seed-carry: kubectl -n $NS exec $pod -c restore (the SHA-256 of $SEED_DIR/$file) answered: $have"
+    [ "${have%% *}" != "$sha" ] || continue
+    out=$(kube cp "$dir/$file" "$pod:$SEED_DIR/$file.part" -c restore 2>&1) ||
+      die "seed-carry: kubectl -n $NS cp $dir/$file $pod:$SEED_DIR/$file.part -c restore answered: $out"
+    out=$(kube exec "$pod" -c restore -- mv "$SEED_DIR/$file.part" "$SEED_DIR/$file" 2>&1) ||
+      die "seed-carry: kubectl -n $NS exec $pod -c restore -- mv $SEED_DIR/$file.part $SEED_DIR/$file answered: $out"
+    carried=$((carried + 1))
+  done < <(jq -c '.seed.parts[]' "$manifest")
+  out=$(kube exec "$pod" -c restore -- touch "$SEED_DIR/ready" 2>&1) ||
+    die "seed-carry: kubectl -n $NS exec $pod -c restore -- touch $SEED_DIR/ready answered: $out"
+  note "seed-carry: carried $carried of the seed's $n parts into $pod:$SEED_DIR (the rest were there) and wrote $SEED_DIR/ready"
+}
+
 # seed_check_opts CMD: the seed's flags from OPT, in place of the dump's (dump_check_opts), CMD
 # naming the command in each message: --seed-manifest (a schema 1 replay manifest whose seed is
-# there and passed its check, with a plain file name, which its restore records) and --seed-bucket
-# (required beside it), --dump-bucket and --dump-prefix refused beside them, --restore-service-account
-# and --jobs as the dump's; into SEED_MANIFEST, SEED_BUCKET, DUMP_SA and DUMP_JOBS. The seed is
-# copied at multiple 1: --multiple 1 where none is given, and any other refused.
+# there, passed its check and gives its bytes, with a plain file name, which its restore records),
+# --seed-issue (required beside it: the issue whose file artifacts its parts are) and --seed-wait
+# (how long the restore waits for its carrier, default 60m, inside the restore's own deadline),
+# --dump-bucket and --dump-prefix refused beside them, --restore-service-account and --jobs as the
+# dump's; into SEED_MANIFEST, SEED_ISSUE, SEED_WAIT, DUMP_SA and DUMP_JOBS. The seed is copied at
+# multiple 1: --multiple 1 where none is given, and any other refused.
 seed_check_opts() {
   local cmd=$1 why
-  SEED_MANIFEST=${OPT[seed-manifest]} SEED_BUCKET=${OPT[seed-bucket]:-}
+  SEED_MANIFEST=${OPT[seed-manifest]} SEED_ISSUE=${OPT[seed-issue]:-} SEED_WAIT=${OPT[seed-wait]:-60m}
   DUMP_SA=${OPT[restore-service-account]:-$RESTORE_SERVICE_ACCOUNT_DEFAULT} DUMP_JOBS=${OPT[jobs]:-4}
   [ -z "${OPT[dump-bucket]:-}${OPT[dump-prefix]:-}" ] ||
     die "$cmd: --seed-manifest restores the seed in place of a dump, so --dump-bucket and --dump-prefix are refused beside it"
-  [ -n "$SEED_BUCKET" ] ||
-    die "$cmd: --seed-bucket <bucket> is required with --seed-manifest: the file store's bucket that holds the seed's parts, each under files/sha256/<its SHA-256>"
-  valid bucket "$SEED_BUCKET" || die "$cmd: --seed-bucket '$SEED_BUCKET' is not a bucket name"
+  [ -n "$SEED_ISSUE" ] ||
+    die "$cmd: --seed-issue <key> is required with --seed-manifest: the issue whose file artifacts the seed's parts are, which its restore records"
+  valid issue "$SEED_ISSUE" || die "$cmd: --seed-issue '$SEED_ISSUE' is not an issue key"
+  valid duration "$SEED_WAIT" && (($(duration_seconds "$SEED_WAIT") < RESTORE_SECONDS)) ||
+    die "$cmd: --seed-wait '$SEED_WAIT' is not a whole number of s, m or h below the restore's own $RESTORE_SECONDS s: how long the restore waits for its carrier"
   [[ ${SEED_MANIFEST##*/} =~ ^[A-Za-z0-9._-]+$ ]] ||
     die "$cmd: --seed-manifest '$SEED_MANIFEST' has no plain file name, which the seed's restore records"
   replay_manifest_valid "$SEED_MANIFEST"
@@ -11450,7 +11549,7 @@ cmd_prepare() {
       rest+=("${REST_ARGS[i]}")
     fi
   done
-  parse "$UP_VALUE_FLAGS instance-part delete-after tool-configmap tool-key scratch-sql-image dump-bucket dump-prefix seed-manifest seed-bucket restore-service-account jobs multiple baseline-documents baseline-comments baseline-asks private-projects neighbour-profile neighbour-schema graph-build-timeout mark-sql guard-sql neighbour-prefix" "$UP_BOOLEAN_FLAGS" ${rest[@]+"${rest[@]}"}
+  parse "$UP_VALUE_FLAGS instance-part delete-after tool-configmap tool-key scratch-sql-image dump-bucket dump-prefix seed-manifest seed-issue seed-wait restore-service-account jobs multiple baseline-documents baseline-comments baseline-asks private-projects neighbour-profile neighbour-schema graph-build-timeout mark-sql guard-sql neighbour-prefix" "$UP_BOOLEAN_FLAGS" ${rest[@]+"${rest[@]}"}
   positional 0 "no positional arguments"
   local part=${OPT[instance-part]:-} delete_after=${OPT[delete-after]:-}
   neighbour_seed_files
@@ -11479,11 +11578,11 @@ cmd_prepare() {
     die "prepare: --graph-build-timeout '$PREPARE_GRAPH_BUILD_TIMEOUT' is not a whole number of s, m or h: the most the fill and each meaning-graph build may take"
   PREPARE_FILL_SECONDS=$(duration_seconds "$PREPARE_GRAPH_BUILD_TIMEOUT")
   SEED_FINISH_TIMEOUT=$PREPARE_GRAPH_BUILD_TIMEOUT SEED_FINISH_JOB_SECONDS=$((PREPARE_FILL_SECONDS + PREPARE_GRAPH_BUILD_MARGIN_SECONDS))
-  SEED_MANIFEST="" SEED_BUCKET="" PREPARE_SEED_FIXTURE=null
+  SEED_MANIFEST="" SEED_ISSUE="" SEED_WAIT="" PREPARE_SEED_FIXTURE=null
   if [ -n "${OPT[seed-manifest]:-}" ]; then
     seed_check_opts prepare
   else
-    [ -z "${OPT[seed-bucket]:-}" ] || die "prepare: --seed-bucket goes with --seed-manifest: the file store's bucket that holds the seed's parts"
+    [ -z "${OPT[seed-issue]:-}${OPT[seed-wait]:-}" ] || die "prepare: --seed-issue and --seed-wait go with --seed-manifest"
     dump_check_opts prepare
   fi
   copy_check_opts prepare true
@@ -11535,7 +11634,7 @@ prepare_run() {
   if [ -n "$SEED_MANIFEST" ]; then
     SEED_CREATOR_SQL=$(loadgen_local replay-creator-sql -seed-dump-sha256 "$(jq -r .seed.dump_sha256 "$SEED_MANIFEST")") ||
       die "prepare: the seed $(jq -r .seed.dump_sha256 "$SEED_MANIFEST") of ${SEED_MANIFEST##*/} is not the immutable fixture loadgen prepares (loadgen replay-creator-sql refuses it, above), so nothing was restored"
-    restore_seed_run "$SEED_MANIFEST" "$SEED_BUCKET" "$DUMP_SA" "$DUMP_JOBS"
+    restore_seed_run "$SEED_MANIFEST" "$SEED_ISSUE" "$SEED_WAIT" "$DUMP_SA" "$DUMP_JOBS"
   else
     restore_run "$DUMP_BUCKET" "$DUMP_PREFIX" "$DUMP_SA" "$DUMP_JOBS"
   fi
@@ -12256,7 +12355,7 @@ prepare_ready() {
 
 # prepare_ship: prepare.json (the instance as the tool described it, whose name is the prepared
 # copy's; the dump's snapshot, null for a seed, which seed names instead: its manifest's name, its
-# dump's SHA-256, its bucket and its fixture preparation (PREPARE_SEED_FIXTURE); each step's start and end; frozen_at, the copy server's now() once
+# dump's SHA-256, its issue and its fixture preparation (PREPARE_SEED_FIXTURE); each step's start and end; frozen_at, the copy server's now() once
 # the freeze's checkpoint ended (SCRATCH_FROZEN_AT); the mark (PREPARE_MARK), the guard's sha256 and
 # its end before and after the mark; the database's size, the meaning graphs dropped, the
 # run's --dispatch-env and the restore's start; the restored size against the disk (PREPARE_DISK); whether
@@ -12272,7 +12371,7 @@ prepare_ship() {
   [ -z "${OPT[neighbour-profile]:-}" ] || files+=(neighbour-seed.json)
   # shellcheck disable=SC2016 # $i, $s, $seed, $fx, $steps, $fz, $mark, $gs, $gb, $ga, $z, $g, $e, $r, $t, $disk, $before, $set, $tio, $lg, $lgn and $dbs are jq's variables
   jq -n --slurpfile i "$RUN_DIR/instance.json" --arg s "$(state .restore.snapshot)" --argjson steps "$SCRATCH_STEPS" --argjson z "$SCRATCH_SIZE" \
-    --argjson seed "$(state '.restore | if .kind == "seed" then {manifest: .seed_manifest, dump_sha256: .seed_dump_sha256, bucket: .seed_bucket} else null end')" \
+    --argjson seed "$(state '.restore | if .kind == "seed" then {manifest: .seed_manifest, dump_sha256: .seed_dump_sha256, issue: .seed_issue} else null end')" \
     --argjson fx "${PREPARE_SEED_FIXTURE:-null}" \
     --argjson g "$PREPARE_GRAPH_DROP" --argjson e "$(jq -c '.dispatch_env // {}' "$STATE")" --arg r "$(state .restore.build_started_at)" --arg t "$PREPARE_GRAPH_BUILD_TIMEOUT" \
     --argjson disk "$PREPARE_DISK" --argjson before "$PREPARE_BEFORE_WRITES" --argjson set "$SCRATCH_SETTINGS" --argjson tio "$SCRATCH_TRACK_IO" \
@@ -13803,6 +13902,8 @@ main() {
     catalog) cmd_catalog "$@" ;;
     recall) cmd_recall "$@" ;;
     prepare) cmd_prepare "$@" ;;
+    seed-fetch) cmd_seed_fetch "$@" ;;
+    seed-carry) cmd_seed_carry "$@" ;;
     shape) cmd_shape "$@" ;;
     derive) cmd_derive "$@" ;;
     calibrate) cmd_calibrate "$@" ;;

@@ -137,8 +137,9 @@ const (
 // database (restore.go, restore_seed.go), and the copy reads it from there; for a seed no restore
 // loaded or a database outside the pod, SnapshotTime and BuildStartedAt are the times the run
 // gives. BuildStartedAt is the start of the copy's build: the restore's start, or the creation of a
-// database no restore loaded. A restored seed is named by its dump's SHA-256 and its replay
-// manifest's name; its SnapshotTime is the end of that manifest's replay window.
+// database no restore loaded. A restored seed is named by its dump's SHA-256, its replay
+// manifest's name and the issue its parts are file artifacts of; its SnapshotTime is the end of
+// that manifest's replay window.
 type copySource struct {
 	Kind                 string     `json:"kind"`
 	SnapshotTime         time.Time  `json:"snapshot_time"`
@@ -148,6 +149,7 @@ type copySource struct {
 	ReleaseLastMigration string     `json:"release_last_migration,omitempty"`
 	SeedDumpSHA256       string     `json:"seed_dump_sha256,omitempty"`
 	SeedManifest         string     `json:"seed_manifest,omitempty"`
+	SeedIssue            string     `json:"seed_issue,omitempty"`
 	RestoredAt           *time.Time `json:"restored_at,omitempty"`
 }
 

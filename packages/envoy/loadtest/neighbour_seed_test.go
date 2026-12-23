@@ -184,7 +184,8 @@ func neighbourTestSchemaFile(t *testing.T, profile neighbourProfile, name func(s
 // TestTheNeighbourSchemaIsEachServicesMigrationsAtItsRelease: each database takes its service's
 // migrations as the commit named for its set holds them, in version order, with a set's
 // non-transactional marker kept and every comment blanked; a release named for one set reads that
-// set at its own commit; a database of the catalog takes its catalog file, and one without a file
+// set at its own commit, and one named for a database reads that database's set at its own commit
+// beside the set's; a database of the catalog takes its catalog file, and one without a file
 // is named and gets no schema.
 func TestTheNeighbourSchemaIsEachServicesMigrationsAtItsRelease(t *testing.T) {
 	repo, first, second := neighbourTestRepository(t)
@@ -206,6 +207,20 @@ func TestTheNeighbourSchemaIsEachServicesMigrationsAtItsRelease(t *testing.T) {
 	if f.Databases[name("legion_infra")] != neighbourSchemaDaemon || f.Databases[name("ledger")] != neighbourSchemaCatalog+":"+name("ledger") ||
 		f.Databases[name("dispatch_stg")] != neighbourSchemaDispatch {
 		t.Errorf("the databases take %v, want the daemon's, the ledger catalog and Dispatch's", f.Databases)
+	}
+	f, err = neighbourTestSchemaFile(t, profile, name, "-repo", repo, "-schema-at", first, "-release", "daemon="+second,
+		"-release", name("legion_linux_k8s")+"="+first)
+	if err != nil {
+		t.Fatalf("neighbour-schema with a database's release: %v", err)
+	}
+	own, ok := f.set(neighbourSchemaDaemon + "@" + first)
+	if daemon, _ := f.set(neighbourSchemaDaemon); !ok || own.Commit != first || len(own.Migrations) == len(daemon.Migrations) ||
+		f.Databases[name("legion_linux_k8s")] != own.Name || f.Databases[name("legion_infra")] != neighbourSchemaDaemon || daemon.Commit != second {
+		t.Errorf("legion_linux_k8s's own release gave sets %+v and databases %v, want its daemon set at the first commit beside legion_infra's at the second", f.Sets, f.Databases)
+	}
+	if _, err := neighbourTestSchemaFile(t, profile, name, "-repo", repo, "-schema-at", first, "-release", name("ledger")+"="+second); err == nil ||
+		!strings.Contains(err.Error(), "-release names") {
+		t.Errorf("a release for a database of the catalog answered %v, want it refused", err)
 	}
 	profile.Databases = append(profile.Databases, neighbourDatabase{Name: name("auditlog"), Schema: neighbourSchemaCatalog})
 	f, err = neighbourTestSchemaFile(t, profile, name, "-repo", repo, "-schema-at", first)

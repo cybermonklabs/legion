@@ -364,14 +364,16 @@ type campaignEstimate struct {
 // campaignDump is one dump the campaign runs on: its copies, the plan that decided whether its
 // first wave keeps the headroom steps, and why its runs ended (Done), after which the next dump
 // owes what is left. The dry run's dump may be a seed in place of a masked dump: SeedManifest, the
-// replay manifest kept under the state's inputs, names it by SeedSHA256, its parts in the file
-// store's SeedBucket, and Snapshot is the end of its replay window, which bounds none of its copies.
+// replay manifest kept under the state's inputs, names it by SeedSHA256, its parts file artifacts of
+// SeedIssue, which the campaign fetches into its state's seed directory (campaignSeedDir) and each
+// copy's carrier brings into its restore's pod; Snapshot is the end of its replay window, which
+// bounds none of its copies.
 type campaignDump struct {
 	Index        int             `json:"index"`
 	Bucket       string          `json:"bucket"`
 	Prefix       string          `json:"prefix"`
 	SeedManifest string          `json:"seed_manifest,omitempty"`
-	SeedBucket   string          `json:"seed_bucket,omitempty"`
+	SeedIssue    string          `json:"seed_issue,omitempty"`
 	SeedSHA256   string          `json:"seed_dump_sha256,omitempty"`
 	Snapshot     time.Time       `json:"snapshot"`
 	RulesChecked *time.Time      `json:"rules_checked"`
@@ -672,19 +674,26 @@ type campaignTools interface {
 	StoreMigrations(ctx context.Context, repo, commit string) (map[string]string, error)
 	BuildRecallTest(ctx context.Context, repo, server, from string, files []string, pkg, goarch, lock, out string) error
 	RecallTestFiles(ctx context.Context, repo, commit string, paths []string) (map[string]string, error)
+	SeedFetch(ctx context.Context, clusterSh, namespace, manifest, issue, dir string) error
+	SeedCarry(ctx context.Context, clusterSh, namespace, job, manifest, dir, log string) error
 }
 
-// campaign is one campaign taken up from its state directory.
+// campaign is one campaign taken up from its state directory. carriers are the seed's carriers
+// this process started, each closed once its carrier ended and recorded its end; seedFetched is
+// whether this process fetched and checked the seed's parts, which it does once, since each check
+// reads every part again.
 type campaign struct {
-	dir   string
-	st    *campaignState
-	table shapeTable
-	kube  campaignCluster
-	tools campaignTools
-	now   func() time.Time
-	sleep func(ctx context.Context, d time.Duration) error
-	poll  time.Duration
-	out   io.Writer
+	dir         string
+	st          *campaignState
+	table       shapeTable
+	kube        campaignCluster
+	tools       campaignTools
+	now         func() time.Time
+	sleep       func(ctx context.Context, d time.Duration) error
+	poll        time.Duration
+	out         io.Writer
+	carriers    map[string]chan struct{}
+	seedFetched bool
 }
 
 func (c *campaign) path(parts ...string) string {
@@ -1330,6 +1339,14 @@ func (c *campaign) copies(ctx context.Context, d *campaignDump) error {
 	// restore would start later is void and makes nothing. A seed's data is made, not copied from
 	// production, so its snapshot bounds no copy.
 	_, by := copyWindow(d.Snapshot)
+	if !c.seedFetched && slices.ContainsFunc(d.Copies, func(cp *campaignCopy) bool { return c.seedOwed(d, cp) }) {
+		dir := c.path(campaignSeedDir)
+		c.say("dump %d: fetching the seed's parts, file artifacts of %s, into %s (cluster.sh seed-fetch), each checked, before its copies' restores", d.Index, d.SeedIssue, dir)
+		if err := c.tools.SeedFetch(ctx, c.st.Config.ClusterSh, c.st.Config.Namespace, d.SeedManifest, d.SeedIssue, dir); err != nil {
+			return fmt.Errorf("dump %d: fetching the seed's parts: %w", d.Index, err)
+		}
+		c.seedFetched = true
+	}
 	var prepared *campaignJob
 	var restores []*campaignJob
 	for _, cp := range d.Copies {
@@ -1402,7 +1419,90 @@ func (c *campaign) copyJob(ctx context.Context, d *campaignDump, cp *campaignCop
 			return nil, err
 		}
 	}
+	if c.seedOwed(d, cp) {
+		c.startCarrier(ctx, d, j)
+	}
 	return j, nil
+}
+
+// campaignSeedDir is the state's directory the seed's parts are fetched into.
+const campaignSeedDir = "seed-parts"
+
+// campaignCarrier is a seed carrier's end, which it records in its copy's carriers directory.
+type campaignCarrier struct {
+	OK    bool   `json:"ok"`
+	Error string `json:"error,omitempty"`
+}
+
+// carrierFile is where the seed's carrier for the prepare Job job of dump d records its end, and
+// beside it, with .log for .json, its output.
+func (c *campaign) carrierFile(d *campaignDump, job string) string {
+	return c.path("dumps", strconv.Itoa(d.Index), "carriers", job+".json")
+}
+
+// seedOwed is whether copy cp of dump d is a seed's copy whose prepare Job is not made yet, or has
+// not ended and has no carrier that recorded its success.
+func (c *campaign) seedOwed(d *campaignDump, cp *campaignCopy) bool {
+	if d.SeedManifest == "" || cp.Role != campaignRolePrepare || cp.Dead != "" {
+		return false
+	}
+	j := c.job(cp.Job)
+	if j == nil {
+		return true
+	}
+	if j.EndedAt != nil || j.State == jobSucceeded || j.State == jobFailed {
+		return false
+	}
+	rec, found, err := readStepFile[campaignCarrier](c.carrierFile(d, j.Name), "seed carrier", "a seed carrier's end", true)
+	return err != nil || !found || !rec.OK
+}
+
+// startCarrier starts, beside the campaign, cluster.sh seed-carry for the prepare Job j of the seed
+// dump d, once in this process, which brings the fetched parts into the Job's restore pod; it
+// records its end in carrierFile. A carrier that fails stops nothing: the restore's own wait ends
+// the Job, whose failure names the carrier's error (carrierFailure).
+func (c *campaign) startCarrier(ctx context.Context, d *campaignDump, j *campaignJob) {
+	if _, started := c.carriers[j.Name]; started {
+		return
+	}
+	if c.carriers == nil {
+		c.carriers = map[string]chan struct{}{}
+	}
+	done := make(chan struct{})
+	c.carriers[j.Name] = done
+	rec := c.carrierFile(d, j.Name)
+	log := strings.TrimSuffix(rec, ".json") + ".log"
+	cfg, job, manifest, dir := c.st.Config, j.Name, d.SeedManifest, c.path(campaignSeedDir)
+	c.say("dump %d: the seed's carrier for the copy Job %s starts (cluster.sh seed-carry), its output in %s", d.Index, job, log)
+	go func() {
+		defer close(done)
+		out := campaignCarrier{OK: true}
+		err := os.MkdirAll(filepath.Dir(rec), 0o755)
+		if err == nil {
+			_ = os.Remove(rec)
+			err = c.tools.SeedCarry(ctx, cfg.ClusterSh, cfg.Namespace, job, manifest, dir, log)
+		}
+		if err != nil {
+			out = campaignCarrier{Error: err.Error()}
+		}
+		_ = writeIndentedJSON(rec, out)
+	}()
+}
+
+// carrierFailure is the error the seed's carrier for the prepare Job j of dump d recorded, waiting a
+// minute at most for one this process runs to end; "" where it recorded none.
+func (c *campaign) carrierFailure(d *campaignDump, j *campaignJob) string {
+	if done, started := c.carriers[j.Name]; started {
+		select {
+		case <-done:
+		case <-time.After(time.Minute):
+		}
+	}
+	rec, found, err := readStepFile[campaignCarrier](c.carrierFile(d, j.Name), "seed carrier", "a seed carrier's end", true)
+	if err != nil || !found || rec.OK {
+		return ""
+	}
+	return rec.Error
 }
 
 // copyEnded takes up an ended copy Job once its files are read: a copy the sweeper deleted before it
@@ -1423,6 +1523,9 @@ func (c *campaign) copyEnded(ctx context.Context, j *campaignJob) error {
 			return c.copyDied(d, cp, fmt.Sprintf("its move (Job %s) failed: %s", j.Name, cmp.Or(j.Failure, "no reason given")))
 		}
 		why := fmt.Sprintf("dump %d's copy %s (Job %s) failed: %s", d.Index, cp.Key, j.Name, cmp.Or(j.Failure, "no reason given"))
+		if carried := c.carrierFailure(d, j); d.SeedManifest != "" && carried != "" {
+			why += "; its seed carrier failed: " + carried
+		}
 		if cp.Key == tableCopyPrepared {
 			return c.end(campaignOutcome{Stopped: why})
 		}
@@ -2115,7 +2218,7 @@ var campaignSetFlags = []string{"--namespace", "--prepared", "--instance-part", 
 	"--instance-prefix", "--tool-configmap", "--tool-key", "--scratch-sql-image", "--prod-address", "--reuse-copy",
 	"--neighbour-profile", "--drop-neighbours", "--wave", "--run-kind", "--base-build", "--dispatch-image", "--dispatch-commit",
 	"--headroom", "--headroom-duration", "--prewarm", "--prewarm-duration", "--prewarm-at", "--prewarm-past-60", "--prewarm-past-60-size",
-	"--prewarm-scope-bytes", "--warmup", "--duration", "--fault-delay", "--dump-bucket", "--dump-prefix", "--seed-manifest", "--seed-bucket",
+	"--prewarm-scope-bytes", "--warmup", "--duration", "--fault-delay", "--dump-bucket", "--dump-prefix", "--seed-manifest", "--seed-issue",
 	"--before-multiply-sql", "--shapes", "--hub-claim-bytes", "--pause-after-measured", "--pause-max", "--mark-sql", "--guard-sql", "--neighbour-prefix",
 	"--start-by"}
 
@@ -2167,7 +2270,7 @@ func (c *campaign) copyArgs(d *campaignDump, cp *campaignCopy) ([]string, error)
 	args = append(args, diskArgs(cp.DiskType, c.copyIOPS(cp), c.copyThroughput(cp))...)
 	args = append(args, c.toolArgs()...)
 	if d.SeedManifest != "" {
-		args = append(args, "--seed-manifest", d.SeedManifest, "--seed-bucket", d.SeedBucket)
+		args = append(args, "--seed-manifest", d.SeedManifest, "--seed-issue", d.SeedIssue)
 	} else {
 		args = append(args, "--dump-bucket", d.Bucket, "--dump-prefix", d.Prefix)
 	}
@@ -6172,7 +6275,7 @@ var campaignVersionFlagNames = []string{"recall-version-command", "recall-versio
 	"recall-version-takes", "recall-value", "recall-version-dry-run"}
 
 func campaignCommand(ctx context.Context, args []string, deps campaignDeps) error {
-	fs := newCommandFlagSet("campaign", "-state <dir> -table <table.json> -dump-bucket <bucket> -dump-prefix <prefix> -dump-snapshot <RFC 3339> <inputs...> | -state <dir> -table <table.json> -dry-run -seed-manifest <replay manifest> -seed-bucket <bucket> <inputs...> | -state <dir> -resume [-dump-bucket <bucket> -dump-prefix <prefix> -dump-snapshot <RFC 3339>] [-second-run NAME ...]",
+	fs := newCommandFlagSet("campaign", "-state <dir> -table <table.json> -dump-bucket <bucket> -dump-prefix <prefix> -dump-snapshot <RFC 3339> <inputs...> | -state <dir> -table <table.json> -dry-run -seed-manifest <replay manifest> -seed-issue <key> <inputs...> | -state <dir> -resume [-dump-bucket <bucket> -dump-prefix <prefix> -dump-snapshot <RFC 3339>] [-second-run NAME ...]",
 		`Runs the campaign of candidate Cloud SQL shapes at ten times from the issue pod, holding no Cloud SQL
 administration of its own: every copy, clone, instance step and replay is a Job in -namespace that
 cluster.sh run-job --create --own-names makes, named <campaign>-d<dump>-c<copy> or
@@ -6239,9 +6342,14 @@ carry. In order:
      decides whether the headroom steps fit; the campaign drops them too where a run's clone of a
      copy would come past that copy's --delete-after. A copy whose restore would start more than 24
      hours after the dump's snapshot is void and makes nothing, and its runs go to the next dump;
-     the dry run's seed (-seed-manifest), whose copies prepare restores from the seed's parts
-     (--seed-manifest, --seed-bucket) in place of a dump's prefix and copies at multiple 1, holds no
-     dump of production, so its snapshot, the end of its replay window, bounds no copy. A
+     the dry run's seed (-seed-manifest), whose parts, file artifacts of -seed-issue, cluster.sh
+     seed-fetch fetches once into -state's seed-parts before the first restore (again, checking
+     each, on a resume), and whose copies prepare restores (--seed-manifest, --seed-issue) in place
+     of a dump's prefix and copies at multiple 1, each prepare Job with a carrier beside it in the
+     issue pod, cluster.sh seed-carry, which copies the parts into its restore's pod (its end and
+     output kept in -state's dumps/<n>/carriers; started again on a resume while its Job runs and it
+     recorded no success; its error posted with its copy's failure), holds no dump of production,
+     so its snapshot, the end of its replay window, bounds no copy. A
      run's 24 hours run from its copy's ready time, its copy.json's ready_at (n4-48's from the
      prepared copy's, its move taking no place): each run reuses the copy.json of the copy it clones
      (--reuse-copy, the A' copy's for an A' run, the prepared copy's for every other run, n4-48's
@@ -6432,7 +6540,7 @@ server-code fix, with the version flags of the check their commit carries.`)
 	dumpPrefix := fs.String("dump-prefix", "", "the dump's prefix in -dump-bucket, dumps/<snapshot>/ (required with -dump-bucket)")
 	dumpSnapshot := fs.String("dump-snapshot", "", "the dump's snapshot, RFC 3339 (required with -dump-bucket)")
 	seedManifest := fs.String("seed-manifest", "", "with -dry-run, in place of -dump-bucket, -dump-prefix and -dump-snapshot, the named day's replay manifest whose seed (seed.dump_sha256) the dry run's copies restore and copy at multiple 1; the end of its replay window is the dump's snapshot, which bounds no copy")
-	seedBucket := fs.String("seed-bucket", "", "the file store's bucket that holds the seed's parts, each under files/sha256/<its SHA-256> (required with -seed-manifest)")
+	seedIssue := fs.String("seed-issue", "", "the issue whose file artifacts the seed's parts are, which the campaign fetches through Dispatch's API (required with -seed-manifest)")
 	project := fs.String("project", "", "the Google project whose Cloud Logging and Cloud Monitoring hold the Jobs' logs and the instances' series (required)")
 	prodInstance := fs.String("prod-instance", "", "production's Cloud SQL instance, which must not start with -instance-prefix (required)")
 	prodAddress := fs.String("prod-address", "", "production's Cloud SQL address, which every Job's target guard refuses (required)")
@@ -6587,8 +6695,10 @@ server-code fix, with the version flags of the check their commit carries.`)
 		return errors.New("-dump-bucket, -dump-prefix and -dump-snapshot go together: the dump's bucket, prefix and snapshot")
 	case given["seed-manifest"] && (given["dump-bucket"] || given["dump-prefix"] || given["dump-snapshot"]):
 		return errors.New("-seed-manifest is the dry run's seed in place of a masked dump, so -dump-bucket, -dump-prefix and -dump-snapshot are refused beside it")
-	case given["seed-manifest"] != given["seed-bucket"]:
-		return errors.New("-seed-manifest and -seed-bucket go together: the replay manifest whose seed the dry run restores, and the file store's bucket that holds its parts")
+	case given["seed-manifest"] != given["seed-issue"]:
+		return errors.New("-seed-manifest and -seed-issue go together: the replay manifest whose seed the dry run restores, and the issue whose file artifacts its parts are")
+	case given["seed-issue"] && !issueKeyShape.MatchString(*seedIssue):
+		return fmt.Errorf("-seed-issue %q is not an issue key", *seedIssue)
 	case given["seed-manifest"] && !*dryRun:
 		return errors.New("-seed-manifest goes with -dry-run: the counted campaign runs on a masked dump, -dump-bucket, -dump-prefix and -dump-snapshot")
 	}
@@ -6872,7 +6982,7 @@ server-code fix, with the version flags of the check their commit carries.`)
 		}
 	} else {
 		if err := c.start(ctx, c.dir, given, campaignStart{
-			table: *tablePath, bucket: *dumpBucket, prefix: *dumpPrefix, snapshot: snapshot, seedManifest: *seedManifest, seedBucket: *seedBucket,
+			table: *tablePath, bucket: *dumpBucket, prefix: *dumpPrefix, snapshot: snapshot, seedManifest: *seedManifest, seedIssue: *seedIssue,
 			upArgs: *upArgsFile, replayArgs: *replayArgsFile,
 			prepareArgs: *prepareArgsFile, aprimeSQL: *aprimeSQL, neighbourProfile: *neighbourProfile, neighbourSchemaArgs: *neighbourSchemaArgs, secondRun: secondRun,
 			storageCap: *storageCap, storageCapSource: *storageCapSource,
@@ -6918,7 +7028,7 @@ server-code fix, with the version flags of the check their commit carries.`)
 type campaignStart struct {
 	table, bucket, prefix                 string
 	snapshot                              time.Time
-	seedManifest, seedBucket              string
+	seedManifest, seedIssue               string
 	upArgs, replayArgs, prepareArgs       string
 	aprimeSQL, neighbourProfile, headroom string
 	neighbourSchemaArgs                   string
@@ -7136,7 +7246,7 @@ func (c *campaign) start(ctx context.Context, dir string, given map[string]bool,
 		if multiple := argAfterFlag(cfg.PrepareArgs, "--multiple"); multiple != "" && multiple != "1" {
 			return fmt.Errorf("-prepare-args gives --multiple %s: the seed is copied at multiple 1", multiple)
 		}
-		dump.Snapshot, dump.SeedBucket, dump.SeedSHA256 = m.Window.To.UTC(), in.seedBucket, m.Seed.DumpSHA256
+		dump.Snapshot, dump.SeedIssue, dump.SeedSHA256 = m.Window.To.UTC(), in.seedIssue, m.Seed.DumpSHA256
 	}
 	inputs := filepath.Join(dir, "inputs")
 	if err := os.MkdirAll(inputs, 0o755); err != nil {
@@ -8159,4 +8269,36 @@ func (podCampaignTools) Catalog(ctx context.Context, clusterSh, namespace, image
 		return fmt.Errorf("cluster.sh catalog: %w: %s", err, strings.TrimSpace(stderr.String()))
 	}
 	return nil
+}
+
+func (podCampaignTools) SeedFetch(ctx context.Context, clusterSh, namespace, manifest, issue, dir string) error {
+	cmd := exec.CommandContext(ctx, clusterSh, "seed-fetch", "--namespace", namespace, "--manifest", manifest, "--issue", issue, "--dir", dir)
+	var stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = os.Stdout, io.MultiWriter(os.Stderr, &stderr)
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("cluster.sh seed-fetch: %w: %s", err, lastLines(stderr.String(), 3))
+	}
+	return nil
+}
+
+// SeedCarry runs cluster.sh seed-carry for the prepare Job job, its output in the file log.
+func (podCampaignTools) SeedCarry(ctx context.Context, clusterSh, namespace, job, manifest, dir, log string) error {
+	f, err := os.Create(log)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = f.Close() }()
+	var out bytes.Buffer
+	cmd := exec.CommandContext(ctx, clusterSh, "seed-carry", "--namespace", namespace, "--job", job, "--manifest", manifest, "--dir", dir)
+	cmd.Stdout, cmd.Stderr = f, io.MultiWriter(f, &out)
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("cluster.sh seed-carry --job %s: %w: %s", job, err, lastLines(out.String(), 3))
+	}
+	return nil
+}
+
+// lastLines is s's last n lines, joined by spaces.
+func lastLines(s string, n int) string {
+	lines := strings.Split(strings.TrimSpace(s), "\n")
+	return strings.Join(lines[max(0, len(lines)-n):], " ")
 }

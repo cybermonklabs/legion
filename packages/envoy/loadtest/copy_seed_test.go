@@ -22,11 +22,11 @@ func testRestoredSeedSource(t *testing.T) copySource {
 		t.Fatal(err)
 	}
 	start := time.Now().UTC().Truncate(time.Microsecond)
-	return seedSource(m, raw, filepath.Base(seed.manifest), start, start.Add(time.Hour))
+	return seedSource(m, raw, filepath.Base(seed.manifest), restoreTestSeedIssue, start, start.Add(time.Hour))
 }
 
 // A copy of a database the seed restore loaded reads the source it recorded and keeps it, the
-// seed's dump SHA-256 and manifest named in copy.json, though its build starts weeks after the
+// seed's dump SHA-256, manifest and issue named in copy.json, though its build starts weeks after the
 // seed's snapshot: a seed's data is made, not copied from production, so no snapshot bounds its
 // build. The same record as a dump's is refused by that bound.
 func TestACopyOfARestoredSeedNamesTheSeedAndTakesNoBuildBoundFromItsSnapshot(t *testing.T) {
@@ -62,8 +62,9 @@ func TestACopyOfARestoredSeedNamesTheSeedAndTakesNoBuildBoundFromItsSnapshot(t *
 		t.Fatal(err)
 	}
 	if written.Source["kind"] != copySourceSeed || written.Source["seed_dump_sha256"] != recorded.SeedDumpSHA256 ||
-		written.Source["seed_manifest"] != "replay-2026-10-26.json" || written.Source["build_started_at"] != recorded.BuildStartedAt.Format(time.RFC3339Nano) {
-		t.Errorf("copy.json's source is %v; want the seed by its dump's SHA-256 %s and its manifest's name, with the restore's start %s",
+		written.Source["seed_manifest"] != "replay-2026-10-26.json" || written.Source["seed_issue"] != restoreTestSeedIssue ||
+		written.Source["build_started_at"] != recorded.BuildStartedAt.Format(time.RFC3339Nano) {
+		t.Errorf("copy.json's source is %v; want the seed by its dump's SHA-256 %s, its manifest's name and its issue, with the restore's start %s",
 			written.Source, recorded.SeedDumpSHA256, recorded.BuildStartedAt.Format(time.RFC3339Nano))
 	}
 	asDump := recorded

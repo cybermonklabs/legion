@@ -121,16 +121,20 @@
 # instance, and each refusal, missing profile and failure stops it with the instance deleted
 # (calibrate); (iii) prepare --seed-manifest restores the replay manifest's seed in place of a
 # dump, by loadgen restore -seed-manifest in the restore's pod of the restore identity, with no
-# dump mount and its /work sized for the seed's dump, behind the restore's guards, then marks it,
-# gives it replay-prepare's fixture preparation and runs the head's migrate step before copying it
-# at multiple 1, and names the seed in state.json and prepare.json with no dump snapshot; each
-# refusal, a part the bucket refused (the call and its answer in the Job's log), a seed whose
-# parts do not verify and a fixture that does not prepare stop it before what follows (prepare-seed).
+# dump mount and its /work sized for the seed's parts and joined dump, behind the restore's guards,
+# waiting for the parts its carrier brings, then marks it, gives it replay-prepare's fixture
+# preparation and runs the head's migrate step before copying it at multiple 1, and names the seed
+# and its issue in state.json and prepare.json with no dump snapshot; each refusal, no carrier by
+# the restore's wait, a carried part that does not verify and a fixture that does not prepare stop
+# it before what follows (prepare-seed); (iv) seed-fetch fetches the seed's parts through the
+# dispatch CLI where the pod holds no token file, each and their join checked (seed-fetch); (v)
+# seed-carry copies them into the one restore pod of its Job once its restore waits, each through
+# a .part, then ready, last, and stops on a refused cp or exec quoting kubectl (seed-carry).
 set -euo pipefail
 
 readonly -a cluster_test_parts=(refusals path typing open-docs units daemons waits rollout runner-job cloudsql-up github-fake-up cloudsql-broker cloudsql-no-dispatch copy copy-broker copy-resumes restore copy-pod replay-mix replay-mix-pod replay-mix-fault-delay replay-mix-fault-plant replay-mix-kill replay-mix-kill-outbox-holder replay-mix-rollout replay-mix-fleet replay-mix-rollback-after-ddl replay-mix-creds run-job incluster-up incluster-replay-mix-fleet reuse reuse-foreign tenfold tenfold-reuse tenfold-github-fake github-fake-heads tenfold-seed migrate-order migrate-failed migrate-absent start-sites layout-split layout-samples layout-json stand-ins stand-ins-refusals stand-ins-legion-file-store sign-in background prewindow rollout-split merge-group-cancel
   replay-prepare-migrate copy-rank-migrate rolling-updates errexit-gaps render-refusals all-flags run-job-files-sum replay-mix-window-pods disturbed-pods
-  apply-render-refusals hub-store hub-claims scratch-sql restore-cloudsql prepare prepare-seed derive calibrate shape shape-base-build shape-start-by embed-query-delays run-job-shape own-names catalog recall
+  apply-render-refusals hub-store hub-claims scratch-sql restore-cloudsql prepare prepare-seed seed-fetch seed-carry derive calibrate shape shape-base-build shape-start-by embed-query-delays run-job-shape own-names catalog recall
   shape-window shape-past-60)
 readonly cluster_test_part=${1-}
 if [ "$#" -eq 1 ] && [ "$cluster_test_part" = --parts ]; then
@@ -965,6 +969,17 @@ case $verb in
       fi
       if [[ $c == *"pq() {"* ]]; then
         printf '%s\n' "${cmd[*]}" >>"$FAKE_DIR/restore-runs"
+        mkdir -p "$FAKE_DIR/restore/work"
+        "${cmd[@]//\/work/$FAKE_DIR/restore/work}"
+        exit $?
+      fi
+      # The seed's carrier's reads and moves in /work/seed, run there as the pod runs them;
+      # FAKE_SEED_EXEC_FAIL answers each as a kube identity that may not exec into the pod.
+      if [[ " ${cmd[*]} " == *" /work/seed"* ]]; then
+        if [ -n "${FAKE_SEED_EXEC_FAIL:-}" ]; then
+          echo "Error from server (Forbidden): pods \"${BASH_REMATCH[2]}\" is forbidden: User \"system:serviceaccount:builds:issue\" cannot create resource \"pods/exec\" in API group \"\"" >&2
+          exit 1
+        fi
         mkdir -p "$FAKE_DIR/restore/work"
         "${cmd[@]//\/work/$FAKE_DIR/restore/work}"
         exit $?
@@ -1864,9 +1879,14 @@ case $verb in
     # drive's pod under FAKE_DIR/drive, where that pod's execs run, and one into the restore's pod
     # under FAKE_DIR/restore. A link is copied as a link, as kubectl cp's tar copies one.
     # FAKE_CP_GROWING: a file a writer still appends to, whose copy kubectl cp's tar refuses once
-    # the file outgrows the size it read first.
+    # the file outgrows the size it read first. FAKE_SEED_CP_FAIL: a copy into the restore pod's
+    # /work/seed refused, as kubectl answers an identity that may not exec into the pod.
     if [ -n "${FAKE_CP_GROWING:-}" ] && [ "$(readlink -f -- "$4")" = "$(readlink -f -- "$FAKE_CP_GROWING")" ]; then
       echo 'error: archive/tar: write too long' >&2
+      exit 1
+    fi
+    if [ -n "${FAKE_SEED_CP_FAIL:-}" ] && [[ $5 == restore-*:/work/seed/* ]]; then
+      echo "error: unable to upgrade connection: Forbidden (user=system:serviceaccount:builds:issue, verb=create, resource=pods, subresource=exec)" >&2
       exit 1
     fi
     case $5 in
@@ -2148,10 +2168,10 @@ case $1 in
   # -restore-create, and under it a server that holds dispatch (FAKE_DIR/cloudsql-dispatch-db,
   # which the fake psql's create database makes), naming it. restore records the source as the
   # fake kubectl's does, or, with FAKE_RESTORE=refuse, refuses a changed part. Given -seed-manifest
-  # (a manifest in the pod, "restore seed NAME BUCKET" its line), it records the seed as loadgen's
-  # seed restore does, from that manifest; FAKE_RESTORE=refuse-seed refuses a changed part of it and
-  # FAKE_RESTORE=forbidden answers as a bucket that refuses the identity, with the GET and its
-  # answer.
+  # (a manifest in the pod, "restore seed NAME ISSUE WAIT" its line), it writes waiting into its
+  # -seed-dir, waits there for ready (at most FAKE_SEED_WAIT_S, 60 s), as loadgen's seed restore
+  # does, then holds each part there to the manifest's SHA-256, naming a changed one, and records
+  # the seed from that manifest; with no ready it ends naming its -seed-wait.
   copy)
     dsn="" create="" prev=""
     for a in "$@"; do
@@ -2171,28 +2191,35 @@ case $1 in
     fi
     ;;
   restore)
-    prefix="" seed="" bucket="" prev=""
+    prefix="" seed="" issue="" dir="" wait="" prev=""
     for a in "$@"; do
       [ "$prev" != -dump-prefix ] || prefix=$a
       [ "$prev" != -seed-manifest ] || seed=$a
-      [ "$prev" != -seed-bucket ] || bucket=$a
+      [ "$prev" != -seed-issue ] || issue=$a
+      [ "$prev" != -seed-dir ] || dir=$a
+      [ "$prev" != -seed-wait ] || wait=$a
       prev=$a
     done
     if [ -n "$seed" ]; then
-      printf 'restore seed %s %s\n' "${seed##*/}" "$bucket" >>"$FAKE_DIR/pod-calls"
-      part=$(jq -r '.seed.parts[0].sha256' "$seed") || exit 1
-      case ${FAKE_RESTORE:-} in
-        refuse-seed)
-          echo "restore: part linux-replay-seed-0114.dump.part00 has SHA-256 1111111111111111111111111111111111111111111111111111111111111111; the manifest says $part" >&2
+      printf 'restore seed %s %s %s\n' "${seed##*/}" "$issue" "$wait" >>"$FAKE_DIR/pod-calls"
+      mkdir -p "$dir" && : >"$dir/waiting"
+      for _ in $(seq $((${FAKE_SEED_WAIT_S:-60} * 10))); do
+        [ ! -e "$dir/ready" ] || break
+        read -r -t 0.1 <>"$FAKE_DIR/sample-hold" || :
+      done
+      if [ ! -e "$dir/ready" ]; then
+        echo "restore: no carrier finished the seed's parts: ${dir#"$FAKE_DIR"/restore}/ready was not there within the restore's -seed-wait $wait" >&2
+        exit 1
+      fi
+      while IFS=' ' read -r file sha; do
+        got=$(sha256sum <"$dir/$file" 2>/dev/null | cut -d' ' -f1)
+        if [ "$got" != "$sha" ]; then
+          echo "restore: part $file has SHA-256 ${got:-none}; the manifest says $sha" >&2
           exit 1
-          ;;
-        forbidden)
-          echo "restore: part linux-replay-seed-0114.dump.part00: GET https://storage.googleapis.com/storage/v1/b/$bucket/o/files%2Fsha256%2F$part?alt=media answered 403 Forbidden: example-restore@example.iam.gserviceaccount.com does not have storage.objects.get access to the Google Cloud Storage object." >&2
-          exit 1
-          ;;
-      esac
-      jq -c --arg n "${seed##*/}" '{kind: "seed", snapshot_time: .window.to, build_started_at: "2026-12-19T10:00:00Z", manifest_sha256: "abcd",
-        seed_dump_sha256: .seed.dump_sha256, seed_manifest: $n}' "$seed" >"$FAKE_DIR/restore-source" || exit 1
+        fi
+      done < <(jq -r '.seed.parts[] | "\(.file) \(.sha256)"' "$seed")
+      jq -c --arg n "${seed##*/}" --arg i "$issue" '{kind: "seed", snapshot_time: .window.to, build_started_at: "2026-12-19T10:00:00Z", manifest_sha256: "abcd",
+        seed_dump_sha256: .seed.dump_sha256, seed_manifest: $n, seed_issue: $i}' "$seed" >"$FAKE_DIR/restore-source" || exit 1
       exit 0
     fi
     printf 'restore\n' >>"$FAKE_DIR/pod-calls"
@@ -2396,7 +2423,21 @@ EOF
 
 cat >"$bin/dispatch" <<'EOF'
 #!/usr/bin/env bash
-exit 0
+# The fake dispatch CLI: dispatch api --path /api/v1/issues/ISSUE/artifacts/SLUG/versions/N writes
+# FAKE_DIR/artifacts/ISSUE/SLUG.vN's bytes, each call a line of FAKE_DIR/dispatch-api.log, and
+# answers a version it holds none of, or every one under FAKE_DISPATCH_API_FAIL, as the CLI
+# answers a refusal; anything else does nothing.
+[ "${1:-}" = api ] && [ "${2:-}" = --path ] || exit 0
+printf '%s\n' "$3" >>"$FAKE_DIR/dispatch-api.log"
+re='^/api/v1/issues/([A-Z][A-Z0-9]*-[0-9]+)/artifacts/([a-z0-9-]+)/versions/([0-9]+)$'
+[[ $3 =~ $re ]] || { echo "dispatch: GET $3: 404 Not Found" >&2; exit 1; }
+file=$FAKE_DIR/artifacts/${BASH_REMATCH[1]}/${BASH_REMATCH[2]}.v${BASH_REMATCH[3]}
+if [ -n "${FAKE_DISPATCH_API_FAIL:-}" ]; then
+  echo "dispatch: GET $3: 403 Forbidden: {\"error\":\"the token may not read ${BASH_REMATCH[1]}\"}" >&2
+  exit 1
+fi
+[ -f "$file" ] || { echo "dispatch: GET $3: 404 Not Found: {\"error\":\"no such version\"}" >&2; exit 1; }
+cat -- "$file"
 EOF
 
 cat >"$bin/psql" <<'EOF'
@@ -3154,8 +3195,9 @@ write_typing_bundle() {
 # The daemon and sampler can remove their pidfiles before the last process of their sessions
 # ends. Wait for the marker, not the pidfiles, before reading either log. A part of
 # cluster_test_static_parts makes no kubectl call: start-sites reads the lines of cluster.sh and of
-# the files it sources and runs none of them, and all-flags runs cluster.sh only as far as its flags are read.
-readonly cluster_test_static_parts=" start-sites all-flags "
+# the files it sources and runs none of them, all-flags runs cluster.sh only as far as its flags are
+# read, and seed-fetch reaches the seed's parts through Dispatch alone, in the issue pod.
+readonly cluster_test_static_parts=" start-sites all-flags seed-fetch "
 part_end_check() {
   local label=$1 mark=$2 fake_dir=$3 check_pid=$BASHPID scan=$3/part-processes count
   part_processes_gone term >/dev/null || true
@@ -3849,11 +3891,13 @@ pass "up stops before any manifest when loadgen oidc-mint fails or answers a tok
   [ -z "$evictable" ] || fail "a pod the manifests make does not carry cluster-autoscaler.kubernetes.io/safe-to-evict: \"false\": $(tr '\n' ' ' <<<"$evictable")"
   # The restore Job: the restore identity's ServiceAccount, the dump's prefix alone (only-dir, its
   # colons kept) read-only through the Cloud Storage FUSE CSI driver, the Postgres image by digest,
-  # the role label restore on the Job and its pod (by which the run finds and deletes it), and no
-  # placeholder left.
-  out=$(render_manifest "$MANIFESTS/restore.yaml" RESTORE_SERVICE_ACCOUNT=dispatch-copy-restore RESTORE_DEADLINE=86400 \
+  # the role label restore on its pod (by which the run finds it), /work and the pod's storage at the
+  # sizes given, and no placeholder left.
+  out=$(render_manifest "$MANIFESTS/restore.yaml" RESTORE_SERVICE_ACCOUNT=dispatch-copy-restore RESTORE_DEADLINE=86400 RESTORE_WORK=3Gi RESTORE_EPHEMERAL=4Gi \
     DUMP_BUCKET=example-dump-bucket DUMP_PREFIX=dumps/2026-12-19T03:00:00Z "${values[@]}") || fail "restore.yaml did not render"
   ! grep -qE '__[A-Z][A-Z0-9_]*__' <<<"$out" || fail "restore.yaml keeps a placeholder once rendered"
+  [ "$(grep -cx '              ephemeral-storage: 4Gi' <<<"$out")" = 2 ] && grep -qx '            sizeLimit: 3Gi' <<<"$out" ||
+    fail "restore.yaml does not size /work and the pod's storage as given: $(grep -n 'sizeLimit\|ephemeral-storage' <<<"$out")"
   for want in 'serviceAccountName: dispatch-copy-restore' 'driver: gcsfuse.csi.storage.gke.io' \
     'bucketName: example-dump-bucket' 'mountOptions: "implicit-dirs,only-dir=dumps/2026-12-19T03:00:00Z"' \
     'gke-gcsfuse/volumes: "true"' "image: mirror.gcr.io/pgvector/pgvector@$digest" 'activeDeadlineSeconds: 86400'; do
@@ -3861,7 +3905,7 @@ pass "up stops before any manifest when loadgen oidc-mint fails or answers a tok
   done
   [ "$(grep -c 'readOnly: true' <<<"$out")" = 2 ] || fail "restore.yaml does not mount the dump read-only, in the pod and the CSI volume"
   [ "$(grep -cx '        dispatch-loadtest/role: restore' <<<"$out")" = 1 ] || fail "the restore Job's pod template carries no role label restore"
-  ! (render_manifest "$MANIFESTS/restore.yaml" RESTORE_SERVICE_ACCOUNT=dispatch-copy-restore RESTORE_DEADLINE=86400 \
+  ! (render_manifest "$MANIFESTS/restore.yaml" RESTORE_SERVICE_ACCOUNT=dispatch-copy-restore RESTORE_DEADLINE=86400 RESTORE_WORK=1Gi RESTORE_EPHEMERAL=2Gi \
     DUMP_BUCKET=example-dump-bucket DUMP_PREFIX=dumps/a,uid=0 "${values[@]}") >/dev/null 2>&1 ||
     fail "restore.yaml took a DUMP_PREFIX holding a comma, which would add a mount option"
   # The session label: with a session, each of the seven pods the manifests make carries it, in
@@ -8723,42 +8767,82 @@ FAKE_SCRATCH_TRACK_IO=stuck run_cluster prepare "${up_args[@]}" --dispatch-commi
 pass "prepare runs the tool's create from PART, up on the name and login Secret of its instance line (opening nothing there) with --dispatch-env set on every Dispatch it starts before it serves, the restore's guarded steps, the restored size held to the instance's disk (the largest multiple it holds the multiply's -max-multiple), the mark after the target guard and before anything else connects (the guard, given both prefixes, refused before it and passed after it; prepare.json's mark, guard_sha256, guard_before and guard_after), the head's migrate Job on dispatch, each --before-multiply-sql in the order given with whether it blocks writes, the database's settings and extensions, the meaning_vectors fill by dispatch-fill (a Dispatch with no NATS) until its row reads done, the drop of each meaning graph (in prepare.json), the 1x clone; then, at once, on the clone its guard, dispatch-m1 with no NATS and seed-finish -only meaning_vectors, the 1x HNSW count and the clone's delete, and on the instance copy with its ranking, multiply and probe and its seed-finish timed as fills-after-multiply and by its parts, joined before the 10x count with -compare; the largest meaning graph's build time from the pods' log, the instance's databases, loadgen neighbour-seed with the profile and the schemas, VACUUM (FREEZE, ANALYZE) and CHECKPOINT, then the copy server's now() as frozen_at, which copy.json's ready_at takes once (its ranking leaving it unwritten), job-files of instance.json, copy.json, the counts, prepare.json and neighbour-seed.json, then down, keeping the instance; the restore and copy take --run-start as their run start, and prepare refuses --maintenance-work-mem, --graph-wait-estimate, --graph-wait-measured, --graph-start-bound, either neighbour file without the other and a missing --mark-sql, --guard-sql or --neighbour-prefix; a disk too small and track_io_timing off stop it naming them, a refused mark stops it naming psql's error, a paused fill stops it before any server, a refused compare before the freeze naming the index, a failed 1x reading or multiply deletes the clone once, a failed SQL stops it before the copy, and each leaves the instance with its delete command; a build line missing leaves largest_graph null with its note"
 }
 
+# seed_test_parts DIR: two parts of a seed in DIR and a schema 1 replay manifest naming them in
+# order, file artifacts of EXAMPLE-639, with their joined SHA-256 (seed_sha) and the dump's bytes of
+# the day's seed (1,165,633,327); the manifest's path in seed_manifest.
+seed_test_parts() {
+  local dir=$1
+  mkdir -p "$dir"
+  printf 'the seed dump, its first part\n' >"$dir/linux-replay-seed-0114.dump.part00"
+  printf 'and its second\n' >"$dir/linux-replay-seed-0114.dump.part01"
+  seed_sha=$(cat "$dir/linux-replay-seed-0114.dump.part00" "$dir/linux-replay-seed-0114.dump.part01" | sha256sum | cut -d' ' -f1)
+  seed_manifest=$tmp/replay-2026-10-26.json
+  jq -n --arg sha "$seed_sha" --arg s0 "$(sha256sum <"$dir/linux-replay-seed-0114.dump.part00" | cut -d' ' -f1)" \
+    --arg s1 "$(sha256sum <"$dir/linux-replay-seed-0114.dump.part01" | cut -d' ' -f1)" \
+    --argjson b0 "$(wc -c <"$dir/linux-replay-seed-0114.dump.part00")" --argjson b1 "$(wc -c <"$dir/linux-replay-seed-0114.dump.part01")" \
+    '{schema: 1, project: "LINUX", window: {from: "2026-10-26T22:55:00Z", to: "2026-10-26T23:34:00Z"},
+      seed: {dump_sha256: $sha, bytes: 1165633327, migration: 114, check: {passed: true, version_size_mismatches: 0, anchors_outside_logged_block: 0},
+        parts: [{file: "linux-replay-seed-0114.dump.part00", slug: "linux-replay-seed-0114-dump-part00", version: 1, bytes: $b0, sha256: $s0},
+          {file: "linux-replay-seed-0114.dump.part01", slug: "linux-replay-seed-0114-dump-part01", version: 2, bytes: $b1, sha256: $s1}]},
+      bundle: {tar_zst_sha256: "0fc9", parts: []}}' >"$seed_manifest"
+}
+
 part_prepare_seed() {
 # ---- prepare --seed-manifest: the copy of a replay manifest's seed at multiple 1 -------------------
 
-local part=seed1 inst run_dir manifest=$tmp/replay-2026-10-26.json mark=$tmp/seed-mark-0a.sql guard=$tmp/seed-guard-g1.sql da prep_json flags bad doc sha
-local seed_bucket=example-file-store nomanifest=$tmp/replay-noseed.json failed=$tmp/replay-failed-check.json i
-local image job cm mountdir
+local part=seed1 inst run_dir mark=$tmp/seed-mark-0a.sql guard=$tmp/seed-guard-g1.sql da prep_json flags bad doc i parts=$tmp/seed-parts changed=$tmp/seed-parts-changed
+local nomanifest=$tmp/replay-noseed.json failed=$tmp/replay-failed-check.json image job cm mountdir seed_sha seed_manifest
 inst=$(scratch_full "$part")
-sha=$(printf 'the seed dump' | sha256sum | cut -d' ' -f1)
-jq -n --arg sha "$sha" '{schema: 1, project: "LINUX", window: {from: "2026-10-26T22:55:00Z", to: "2026-10-26T23:34:00Z"},
-  seed: {dump_sha256: $sha, bytes: 1165633327, migration: 114, check: {passed: true, version_size_mismatches: 0, anchors_outside_logged_block: 0},
-    parts: [{file: "linux-replay-seed-0114.dump.part00", slug: "linux-replay-seed-0114-dump-part00", version: 1, bytes: 1165633327, sha256: $sha}]},
-  bundle: {tar_zst_sha256: "0fc9", parts: []}}' >"$manifest"
+seed_test_parts "$parts"
+local manifest=$seed_manifest sha=$seed_sha
+cp -r "$parts" "$changed"
+printf 'another first part\n' >"$changed/linux-replay-seed-0114.dump.part00"
 jq '.seed = null' "$manifest" >"$nomanifest"
 jq '.seed.check.passed = false' "$manifest" >"$failed"
 printf -- '-- the mark: copy_scratch.marker for :copy_instance\n' >"$mark"
 printf -- '-- the guard: the marked copy alone\n' >"$guard"
 da=$(delete_after 24)
 local seed_args=(--instance-part "$part" --delete-after "$da" --tier db-custom-32-212992 --edition ENTERPRISE --zonal --storage-type PD_SSD --storage-gb 7000
-  --seed-manifest "$manifest" --seed-bucket "$seed_bucket" --private-projects none "${tool_args[@]}" --prod-address "$cloudsql_prod_addr"
+  --seed-manifest "$manifest" --seed-issue EXAMPLE-639 --private-projects none "${tool_args[@]}" --prod-address "$cloudsql_prod_addr"
   --mark-sql "$mark" --guard-sql "$guard" --neighbour-prefix loadtest_neighbour_)
+# seed_prepare PARTS NAME=VALUE...: prepare --seed-manifest with each NAME=VALUE set, beside it the
+# carrier of PARTS (seed-carry, as the campaign starts one), none where PARTS is empty; the
+# carrier's output in $tmp/carry.out. The carrier's 10 s polls are real naps, so it reads the pod a
+# few times while prepare runs, not in a loop.
+seed_prepare() {
+  local from=$1 pid=""
+  shift
+  : >"$tmp/carry.out"
+  if [ -n "$from" ]; then
+    env "$@" FAKE_FAST_SLEEP= bash "$cluster" seed-carry --namespace "$ns" --job "$part" --manifest "$manifest" --dir "$from" --wait 300s >"$tmp/carry.out" 2>&1 &
+    pid=$!
+  fi
+  set +e
+  env "$@" FAKE_MIGRATE=carries bash "$cluster" prepare "${up_args[@]}" --dispatch-commit "$commit_ok" "${seed_args[@]}" >"$tmp/out" 2>&1
+  RC=$?
+  [ -z "$pid" ] || wait "$pid"
+  set -e
+}
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-prepare-seed FAKE_FAST_SLEEP='70 30 10' FAKE_COPY_MULTIPLE=1
 scratch_env "$inst"
+# Each refusal comes before the tool's create: the seed is in place of a dump, needs its issue, is
+# copied at multiple 1 and waits for its carrier within the restore's own deadline, and a manifest
+# with no seed or a failed seed check is no seed to restore.
 for bad in "--dump-bucket $restore_bucket|--dump-bucket and --dump-prefix are refused beside it" \
   "--dump-prefix $restore_prefix|--dump-bucket and --dump-prefix are refused beside it" \
-  "--multiple 10|--multiple 10 with --seed-manifest"; do
+  "--multiple 10|--multiple 10 with --seed-manifest" "--seed-wait 2x|--seed-wait '2x' is not a whole number" \
+  "--seed-wait 25h|--seed-wait '25h' is not a whole number of s, m or h below the restore's own"; do
   read -r -a flags <<<"${bad%%|*}"
   run_cluster prepare "${up_args[@]}" --dispatch-commit "$commit_ok" "${seed_args[@]}" "${flags[@]}"
   { ((RC != 0)) && grep -qF -- "${bad#*|}" "$tmp/out"; } || fail "prepare --seed-manifest took '${bad%%|*}': $(cat "$tmp/out")"
 done
 flags=()
 for ((i = 0; i < ${#seed_args[@]}; i++)); do
-  if [ "${seed_args[i]}" = --seed-bucket ]; then i=$((i + 1)); else flags+=("${seed_args[i]}"); fi
+  if [ "${seed_args[i]}" = --seed-issue ]; then i=$((i + 1)); else flags+=("${seed_args[i]}"); fi
 done
 run_cluster prepare "${up_args[@]}" --dispatch-commit "$commit_ok" "${flags[@]}"
-{ ((RC != 0)) && grep -qF -- '--seed-bucket <bucket> is required with --seed-manifest' "$tmp/out"; } || fail "prepare --seed-manifest took no --seed-bucket: $(cat "$tmp/out")"
+{ ((RC != 0)) && grep -qF -- '--seed-issue <key> is required with --seed-manifest' "$tmp/out"; } || fail "prepare --seed-manifest took no --seed-issue: $(cat "$tmp/out")"
 run_cluster prepare "${up_args[@]}" --dispatch-commit "$commit_ok" "${seed_args[@]/#$manifest/$nomanifest}"
 { ((RC != 0)) && grep -qF -- 'names no seed (seed is null)' "$tmp/out"; } || fail "prepare took a manifest with no seed: $(cat "$tmp/out")"
 run_cluster prepare "${up_args[@]}" --dispatch-commit "$commit_ok" "${seed_args[@]/#$manifest/$failed}"
@@ -8766,8 +8850,10 @@ run_cluster prepare "${up_args[@]}" --dispatch-commit "$commit_ok" "${seed_args[
 no_create || fail "a refused prepare --seed-manifest created something"
 [ ! -s "$fake/scratch-sql-calls" ] || fail "a refused prepare --seed-manifest ran the tool: $(cat "$fake/scratch-sql-calls")"
 
-FAKE_MIGRATE=carries run_cluster prepare "${up_args[@]}" --dispatch-commit "$commit_ok" "${seed_args[@]}"
-((RC == 0)) || fail "prepare --seed-manifest exited $RC: $(cat "$tmp/out")"
+seed_prepare "$parts"
+((RC == 0)) || fail "prepare --seed-manifest exited $RC: $(cat "$tmp/out") (its carrier: $(cat "$tmp/carry.out"))"
+grep -qF "seed-carry: carried 2 of the seed's 2 parts into restore-q8x4m:/work/seed" "$tmp/carry.out" ||
+  fail "the carrier beside prepare did not carry the seed's parts: $(cat "$tmp/carry.out")"
 run_dir=$(find "$LOADTEST_CLUSTER_ROOT" -mindepth 1 -maxdepth 1 -name 'lt-*' -type d)
 # 3Gi is the seed's 1,165,633,327 bytes rounded up to whole GiB and 1 GiB more; 4Gi is 1 GiB beyond
 # that.
@@ -8782,23 +8868,24 @@ cmp -s "$manifest" "$fake/restore/work/replay-2026-10-26.json" || fail "the mani
 [ "$(sed -n 1,5p "$fake/pod-calls")" = "guard postgres restore-create
 psql postgres create database dispatch
 guard dispatch
-restore seed replay-2026-10-26.json $seed_bucket
+restore seed replay-2026-10-26.json EXAMPLE-639 60m
 psql dispatch create extension if not exists pg_stat_statements" ] ||
   fail "the seed's restore did not run behind the restore's guards: $(cat "$fake/pod-calls")"
-grep -qF " sh /work/replay-2026-10-26.json $seed_bucket 4" "$fake/restore-runs" ||
-  fail "the seed's restore was not given the manifest in its pod, the bucket and the jobs: $(cat "$fake/restore-runs")"
+grep -qF " sh /work/replay-2026-10-26.json EXAMPLE-639 4 60m" "$fake/restore-runs" ||
+  fail "the seed's restore was not given the manifest in its pod, the issue, the jobs and the wait: $(cat "$fake/restore-runs")"
 in_order "restore=$(kline 'exec restore-q8x4m -c restore')" "mark=$(kline '-f /work/mark.sql')" \
   "migration=$(kline 'select max(version) from schema_migrations')" "fixture=$(kline "-- replay fixture preparation $sha")" \
   "migrate=$(awk '$1 == "create" && $2 == "migrate-dispatch" { print $3; exit }' "$fake/job-events.log")" \
   "multiply=$(kline 'copy-multiply')" "mark-ready=$(kline '/work/loadgen copy -mark-ready ')"
 grep -A12 -- '^copy-multiply ' "$fake/runner-starts" | grep -qE -- '-multiple 1( |$)' && ! grep -q -- '-recovery-point' "$fake/runner-starts" ||
   fail "the seed was not copied at multiple 1 from its restored source: $(grep -A12 -- '^copy-multiply ' "$fake/runner-starts")"
-jq -e --arg sha "$sha" --arg b "$seed_bucket" '.restore | .kind == "seed" and .seed_manifest == "replay-2026-10-26.json" and .seed_dump_sha256 == $sha
-  and .seed_bucket == $b and .snapshot == "2026-10-26T23:34:00Z" and .build_started_at == "2026-12-19T10:00:00Z" and .size_bytes == 10737418240' "$run_dir/state.json" >/dev/null ||
+jq -e --arg sha "$sha" '.restore | .kind == "seed" and .seed_manifest == "replay-2026-10-26.json" and .seed_dump_sha256 == $sha
+  and .seed_issue == "EXAMPLE-639" and .snapshot == "2026-10-26T23:34:00Z" and .build_started_at == "2026-12-19T10:00:00Z" and .size_bytes == 10737418240
+  and (has("seed_bucket") | not)' "$run_dir/state.json" >/dev/null ||
   fail "state.json does not record the seed's restore: $(jq -c .restore "$run_dir/state.json")"
 prep_json=$fake/runner/work/copy/prepare.json
-jq -e --arg sha "$sha" --arg b "$seed_bucket" '.snapshot == null and .build_started_at == "2026-12-19T10:00:00Z"
-  and .seed == {manifest: "replay-2026-10-26.json", dump_sha256: $sha, bucket: $b,
+jq -e --arg sha "$sha" '.snapshot == null and .build_started_at == "2026-12-19T10:00:00Z"
+  and .seed == {manifest: "replay-2026-10-26.json", dump_sha256: $sha, issue: "EXAMPLE-639",
     fixture_preparation: {ran: true, seed_dump_sha256: $sha, project: "LINUX", person: "person-seed", events_changed: 1}}
   and ([.steps[].step] | index("restore") < index("mark") and index("mark") < index("seed-fixture") and index("seed-fixture") < index("migrate")
     and index("migrate") < index("multiply"))' "$prep_json" >/dev/null ||
@@ -8809,41 +8896,43 @@ jq -e --slurpfile p "$prep_json" '.ready_at == $p[0].frozen_at' "$fake/runner/wo
 
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-prepare-seed-old-ids
-FAKE_SEED_OLD_IDS=1 FAKE_MIGRATE=carries run_cluster prepare "${up_args[@]}" --dispatch-commit "$commit_ok" "${seed_args[@]}"
+seed_prepare "$parts" FAKE_SEED_OLD_IDS=1
 ((RC == 0)) && [ -e "$fake/seed-ids-moved" ] || fail "prepare on a seed with the older id map exited $RC or did not move it: $(cat "$tmp/out")"
 in_order "fixture=$(kline "-- replay fixture preparation $sha")" "move=$(kline 'alter table loadtest.replay_ids set schema public')" \
   "migrate=$(awk '$1 == "create" && $2 == "migrate-dispatch" { print $3; exit }' "$fake/job-events.log")"
 
-for bad in "FAKE_LOADGEN_FAIL=replay-creator-sql|is not the immutable fixture loadgen prepares|restore-none" \
-  "FAKE_RESTORE=refuse-seed|part linux-replay-seed-0114.dump.part00 has SHA-256 1111111111111111111111111111111111111111111111111111111111111111; the manifest says $sha|restore" \
-  "FAKE_RESTORE=forbidden|GET https://storage.googleapis.com/storage/v1/b/$seed_bucket/o/files%2Fsha256%2F$sha?alt=media answered 403 Forbidden: example-restore@example.iam.gserviceaccount.com does not have storage.objects.get access|restore" \
-  "FAKE_SEED_MIGRATION=113|the restored seed is at migration 113, the manifest says 114|fixture" \
-  "FAKE_FIXTURE=unverified|the fixture preparation returned no verified changed-event record|fixture"; do
+# Each stop comes before what follows it, prepare runs down, and the instance is left with its
+# delete command: loadgen replay-creator-sql refusing the seed stops before the restore; no carrier
+# by the restore's wait, or a carried part whose SHA-256 is not the manifest's, stops in the restore
+# before anything else runs, its refusal in the Job's log; a seed at another migration than the
+# manifest's, or a fixture preparation that changed no event, stops before the migrate step.
+for bad in "|FAKE_LOADGEN_FAIL=replay-creator-sql|is not the immutable fixture loadgen prepares|restore-none" \
+  "|FAKE_SEED_WAIT_S=1|no carrier finished the seed's parts: /work/seed/ready was not there within the restore's -seed-wait 60m|restore" \
+  "$changed|FAKE_SEED_WAIT_S=60|part linux-replay-seed-0114.dump.part00 has SHA-256 $(sha256sum <"$changed/linux-replay-seed-0114.dump.part00" | cut -d' ' -f1); the manifest says $(jq -r '.seed.parts[0].sha256' "$manifest")|restore" \
+  "$parts|FAKE_SEED_MIGRATION=113|the restored seed is at migration 113, the manifest says 114|fixture" \
+  "$parts|FAKE_FIXTURE=unverified|the fixture preparation returned no verified changed-event record|fixture"; do
+  IFS='|' read -r -a flags <<<"$bad"
   reset_fake
   export LOADTEST_CLUSTER_ROOT=$tmp/root-prepare-seed-stop-$((++i))
-  # shellcheck disable=SC2163 # NAME=VALUE, exported for this run alone
-  export "${bad%%|*}"
-  FAKE_MIGRATE=carries run_cluster prepare "${up_args[@]}" --dispatch-commit "$commit_ok" "${seed_args[@]}"
-  unset "${bad%%=*}"
-  flags=("${bad%%|*}" "$(cut -d'|' -f2 <<<"$bad")" "${bad##*|}")
-  { ((RC == 1)) && grep -qF -- "${flags[1]}" "$tmp/out"; } || fail "prepare --seed-manifest under ${flags[0]} exited $RC or does not say '${flags[1]}': $(cat "$tmp/out")"
-  case ${flags[2]} in
-    restore-none) [ ! -s "$fake/pod-calls" ] && [ ! -s "$fake/restore-job.log" ] || fail "prepare under ${flags[0]} ran the restore: $(cat "$fake/pod-calls" 2>/dev/null)" ;;
+  seed_prepare "${flags[0]}" "${flags[1]}"
+  { ((RC == 1)) && grep -qF -- "${flags[2]}" "$tmp/out"; } || fail "prepare --seed-manifest under ${flags[1]} exited $RC or does not say '${flags[2]}': $(cat "$tmp/out")"
+  case ${flags[3]} in
+    restore-none) [ ! -s "$fake/pod-calls" ] && [ ! -s "$fake/restore-job.log" ] || fail "prepare under ${flags[1]} ran the restore: $(cat "$fake/pod-calls" 2>/dev/null)" ;;
     restore)
-      [ "$(tail -n1 "$fake/pod-calls")" = "restore seed replay-2026-10-26.json $seed_bucket" ] && [ "$(awk '$1 == "delete"' "$fake/restore-job.log" | wc -l)" = 1 ] &&
-        ! grep -qF -- '-f /work/mark.sql' "$fake/kubectl.log" || fail "prepare under ${flags[0]} went on after the seed's restore, or did not delete its Job: $(cat "$fake/pod-calls")"
+      [ "$(tail -n1 "$fake/pod-calls")" = "restore seed replay-2026-10-26.json EXAMPLE-639 60m" ] && [ "$(awk '$1 == "delete"' "$fake/restore-job.log" | wc -l)" = 1 ] &&
+        ! grep -qF -- '-f /work/mark.sql' "$fake/kubectl.log" || fail "prepare under ${flags[1]} went on after the seed's restore, or did not delete its Job: $(cat "$fake/pod-calls")"
       ;;
     fixture)
       ! grep -q ' migrate-dispatch ' "$fake/job-events.log" && ! grep -qF 'copy-multiply' "$fake/kubectl.log" ||
-        fail "prepare under ${flags[0]} ran the migrate step or the copy after the fixture preparation stopped"
+        fail "prepare under ${flags[1]} ran the migrate step or the copy after the fixture preparation stopped"
       ;;
   esac
-  [ ! -f "$fake/lock.json" ] && grep -qF -- "delete $inst" "$tmp/out" || fail "prepare under ${flags[0]} did not run down and name the instance's delete command: $(cat "$tmp/out")"
+  [ ! -f "$fake/lock.json" ] && grep -qF -- "delete $inst" "$tmp/out" || fail "prepare under ${flags[1]} did not run down and name the instance's delete command: $(cat "$tmp/out")"
 done
 
 image=ghcr.io/cybermonklabs/legion/loadtest@sha256:$(printf 'a%.0s' {1..64})
 run_cluster run-job --name lt-20261222t010101-ab12 --namespace dispatch-scratch --image "$image" --active-deadline-seconds 14400 -- \
-  prepare --seed-manifest "$manifest" --seed-bucket "$seed_bucket"
+  prepare --seed-manifest "$manifest" --seed-issue EXAMPLE-639
 ((RC == 0)) || fail "run-job -- prepare --seed-manifest exited $RC: $(cat "$tmp/out")"
 doc=$(PATH=$real_path python3 -c 'import sys,yaml,json; print(json.dumps(yaml.safe_load(open(sys.argv[1]))))' "$tmp/out") || fail "run-job did not print YAML: $(cat "$tmp/out")"
 cm=$(jq -c '.items[] | select(.kind == "ConfigMap")' <<<"$doc")
@@ -8852,7 +8941,95 @@ mountdir=$(jq -r '.spec.template.spec.containers[0].volumeMounts[0].mountPath' <
 [ "$(jq -r '.data["seed-manifest"]' <<<"$cm")" = "$(cat "$manifest")" ] &&
   jq -e --arg p "$mountdir/seed-manifest/replay-2026-10-26.json" '.spec.template.spec.containers[0].args | index("--seed-manifest") as $i | .[$i + 1] == $p' <<<"$job" >/dev/null ||
   fail "run-job did not carry --seed-manifest under its own name: $(jq -c '.spec.template.spec.containers[0].args' <<<"$job")"
-pass "prepare --seed-manifest refuses a dump's flags beside it, no --seed-bucket, a multiple other than 1 and a manifest with no seed or a failed check before the tool's create; restores the seed in the restore's pod of the restore identity with no dump mount and its /work sized for the seed's dump, behind the guard on postgres and on dispatch, records it in state.json, marks it, reads its migration against the manifest's, runs loadgen replay-creator-sql's fixture preparation for its SHA-256 (moving an older id map under the names loadgen reads), runs the head's migrate Job, copies it at multiple 1 from the restored source, and names the seed and its fixture preparation in prepare.json with no dump snapshot; a seed loadgen will not prepare, a part that does not verify, a bucket that refuses the identity (the GET and its answer in the Job's log), another migration or an unverified fixture stop it before what follows, and run-job carries the manifest under its own name"
+pass "prepare --seed-manifest refuses a dump's flags beside it, no --seed-issue, a multiple other than 1, a --seed-wait that is no duration or not inside the restore's deadline and a manifest with no seed or a failed check before the tool's create; restores the seed in the restore's pod of the restore identity with no dump mount and its /work sized for the seed's parts and joined dump, behind the guard on postgres and on dispatch, its restore waiting for the parts its carrier brings into /work/seed, records it in state.json with its issue, marks it, reads its migration against the manifest's, runs loadgen replay-creator-sql's fixture preparation for its SHA-256 (moving an older id map under the names loadgen reads), runs the head's migrate Job, copies it at multiple 1 from the restored source, and names the seed and its fixture preparation in prepare.json with no dump snapshot; a seed loadgen will not prepare, no carrier by the restore's wait, a carried part that does not verify, another migration or an unverified fixture stop it before what follows, and run-job carries the manifest under its own name"
+}
+
+part_seed_fetch() {
+# ---- seed-fetch: the seed's parts through the dispatch CLI in the issue pod --------------------------
+
+local dir=$tmp/seed-fetch seed_sha seed_manifest wrong=$tmp/replay-wrong-sha.json
+seed_test_parts "$tmp/seed-source"
+mkdir -p "$fake/artifacts/EXAMPLE-639"
+cp "$tmp/seed-source/linux-replay-seed-0114.dump.part00" "$fake/artifacts/EXAMPLE-639/linux-replay-seed-0114-dump-part00.v1"
+cp "$tmp/seed-source/linux-replay-seed-0114.dump.part01" "$fake/artifacts/EXAMPLE-639/linux-replay-seed-0114-dump-part01.v2"
+jq '.seed.dump_sha256 = ("e" * 64)' "$seed_manifest" >"$wrong"
+# The issue pod holds no token file: its dispatch CLI holds its own credential.
+unset DISPATCH_TOKEN_FILE
+run_cluster seed-fetch --namespace "$ns" --manifest "$seed_manifest" --issue EXAMPLE-639 --dir "$dir"
+((RC == 0)) || fail "seed-fetch exited $RC: $(cat "$tmp/out")"
+[ "$(cat "$fake/dispatch-api.log")" = "/api/v1/issues/EXAMPLE-639/artifacts/linux-replay-seed-0114-dump-part00/versions/1
+/api/v1/issues/EXAMPLE-639/artifacts/linux-replay-seed-0114-dump-part01/versions/2" ] &&
+  cmp -s "$dir/linux-replay-seed-0114.dump.part00" "$tmp/seed-source/linux-replay-seed-0114.dump.part00" &&
+  cmp -s "$dir/linux-replay-seed-0114.dump.part01" "$tmp/seed-source/linux-replay-seed-0114.dump.part01" ||
+  fail "seed-fetch did not fetch each part once, in order, through dispatch api: $(cat "$fake/dispatch-api.log" 2>/dev/null)"
+: >"$fake/dispatch-api.log"
+run_cluster seed-fetch --namespace "$ns" --manifest "$seed_manifest" --issue EXAMPLE-639 --dir "$dir"
+((RC == 0)) && [ ! -s "$fake/dispatch-api.log" ] || fail "seed-fetch again exited $RC or fetched again parts it held: $(cat "$fake/dispatch-api.log")"
+printf 'changed\n' >"$fake/artifacts/EXAMPLE-639/linux-replay-seed-0114-dump-part01.v2"
+rm -f -- "$dir/linux-replay-seed-0114.dump.part01"
+run_cluster seed-fetch --namespace "$ns" --manifest "$seed_manifest" --issue EXAMPLE-639 --dir "$dir"
+{ ((RC != 0)) && grep -qF "part linux-replay-seed-0114.dump.part01: sha256 $(printf 'changed\n' | sha256sum | cut -d' ' -f1), the manifest says" "$tmp/out" &&
+  [ ! -e "$dir/linux-replay-seed-0114.dump.part01" ]; } || fail "seed-fetch kept a changed part, or did not name it: $(cat "$tmp/out")"
+cp "$tmp/seed-source/linux-replay-seed-0114.dump.part01" "$fake/artifacts/EXAMPLE-639/linux-replay-seed-0114-dump-part01.v2"
+run_cluster seed-fetch --namespace "$ns" --manifest "$wrong" --issue EXAMPLE-639 --dir "$dir"
+{ ((RC != 0)) && grep -qF "the joined seed parts' sha256 is $seed_sha, the manifest's dump_sha256 $(printf 'e%.0s' {1..64})" "$tmp/out"; } ||
+  fail "seed-fetch took parts whose join is not the manifest's seed: $(cat "$tmp/out")"
+rm -rf -- "$dir"
+FAKE_DISPATCH_API_FAIL=1 run_cluster seed-fetch --namespace "$ns" --manifest "$seed_manifest" --issue EXAMPLE-639 --dir "$dir"
+{ ((RC != 0)) && grep -qF "dispatch: GET /api/v1/issues/EXAMPLE-639/artifacts/linux-replay-seed-0114-dump-part00/versions/1: 403 Forbidden" "$tmp/out"; } ||
+  fail "a refused download did not stop seed-fetch with the CLI's answer: $(cat "$tmp/out")"
+run_cluster seed-fetch --namespace "$ns" --manifest "$seed_manifest" --issue 'dispatch://EXAMPLE-639' --dir "$dir"
+{ ((RC != 0)) && grep -qF -- "--issue 'dispatch://EXAMPLE-639' is not an issue key" "$tmp/out"; } || fail "seed-fetch took an issue of no key: $(cat "$tmp/out")"
+pass "seed-fetch fetches the seed's parts one at a time through dispatch api where the pod holds no token file, keeps a part whose SHA-256 matches, refuses and deletes a changed one, refuses parts whose join is not the manifest's seed, and stops on a refused download with the CLI's answer"
+}
+
+part_seed_carry() {
+# ---- seed-carry: the fetched parts into the restore's pod of a prepare Job -------------------------
+
+local parts=$tmp/seed-carry-parts seed_sha seed_manifest pod_dir=$fake/restore/work/seed lines
+reset_fake
+seed_test_parts "$parts"
+export FAKE_FAST_SLEEP=10
+local carry=(seed-carry --namespace "$ns" --job seed1 --manifest "$seed_manifest" --dir "$parts")
+run_cluster "${carry[@]}" --wait 1s
+{ ((RC != 0)) && grep -qF "no restore pod of the Job seed1 did not wait for the seed's parts (/work/seed/waiting) within --wait 1s" "$tmp/out"; } ||
+  fail "seed-carry with no restore pod did not stop at its --wait: $(cat "$tmp/out")"
+jq -n '{items: [{metadata: {name: "restore-q8x4m", labels: {"dispatch-loadtest/role": "restore"}}, status: {phase: "Running"}},
+  {metadata: {name: "restore-x2b7q", labels: {"dispatch-loadtest/role": "restore"}}, status: {phase: "Running"}}]}' >"$fake/pods.role.restore.json"
+run_cluster "${carry[@]}" --wait 1s
+{ ((RC != 0)) && grep -qF "the Job seed1 runs several restore pods (restore-q8x4m restore-x2b7q)" "$tmp/out"; } || fail "seed-carry took one of several restore pods: $(cat "$tmp/out")"
+jq -n '{items: [{metadata: {name: "restore-q8x4m", labels: {"dispatch-loadtest/role": "restore"}}, status: {phase: "Running"}}]}' >"$fake/pods.role.restore.json"
+run_cluster "${carry[@]}" --wait 1s
+{ ((RC != 0)) && grep -qF "restore-q8x4m did not wait for the seed's parts (/work/seed/waiting) within --wait 1s" "$tmp/out" && [ ! -e "$pod_dir/ready" ]; } ||
+  fail "seed-carry carried into a pod whose restore does not wait: $(cat "$tmp/out")"
+mkdir -p "$pod_dir" && : >"$pod_dir/waiting"
+: >"$fake/kubectl.log"
+run_cluster "${carry[@]}"
+((RC == 0)) || fail "seed-carry exited $RC: $(cat "$tmp/out")"
+# run-job --own-names names the run's restore Job seed1-restore; its pods carry the run's own id.
+grep -qF -- "get pods -l job-name=seed1-restore,dispatch-loadtest/role=restore -o json" "$fake/kubectl.log" ||
+  fail "seed-carry did not look for the restore pod of the Job seed1's restore Job: $(grep -F 'get pods' "$fake/kubectl.log")"
+lines=$(grep -E ' cp | mv | touch ' "$fake/kubectl.log" | sed -E 's/^.* (cp|mv|touch) /\1 /; s#'"$parts"'/##; s#restore-q8x4m:##')
+[ "$lines" = "cp linux-replay-seed-0114.dump.part00 /work/seed/linux-replay-seed-0114.dump.part00.part -c restore
+mv /work/seed/linux-replay-seed-0114.dump.part00.part /work/seed/linux-replay-seed-0114.dump.part00
+cp linux-replay-seed-0114.dump.part01 /work/seed/linux-replay-seed-0114.dump.part01.part -c restore
+mv /work/seed/linux-replay-seed-0114.dump.part01.part /work/seed/linux-replay-seed-0114.dump.part01
+touch /work/seed/ready" ] || fail "seed-carry did not copy each part to .part, move it, then write ready last: $lines"
+cmp -s "$parts/linux-replay-seed-0114.dump.part01" "$pod_dir/linux-replay-seed-0114.dump.part01" && [ -e "$pod_dir/ready" ] && ! ls "$pod_dir"/*.part >/dev/null 2>&1 ||
+  fail "the restore's pod does not hold the parts and ready, with no half part: $(ls "$pod_dir")"
+rm -f -- "$pod_dir/ready" "$pod_dir/linux-replay-seed-0114.dump.part01"
+: >"$fake/kubectl.log"
+run_cluster "${carry[@]}"
+((RC == 0)) && [ "$(grep -c ' cp ' "$fake/kubectl.log")" = 1 ] && grep -qF 'dump.part01.part' "$fake/kubectl.log" ||
+  fail "a second carrier copied again a part the pod held: $(grep ' cp ' "$fake/kubectl.log")"
+rm -f -- "$pod_dir/ready" "$pod_dir/linux-replay-seed-0114.dump.part00"
+FAKE_SEED_CP_FAIL=1 run_cluster "${carry[@]}"
+{ ((RC != 0)) && grep -qF "seed-carry: kubectl -n $ns cp $parts/linux-replay-seed-0114.dump.part00 restore-q8x4m:/work/seed/linux-replay-seed-0114.dump.part00.part -c restore answered: error: unable to upgrade connection: Forbidden" "$tmp/out" &&
+  [ ! -e "$pod_dir/ready" ]; } || fail "a refused cp did not stop seed-carry quoting kubectl's answer: $(cat "$tmp/out")"
+FAKE_SEED_EXEC_FAIL=1 run_cluster "${carry[@]}"
+{ ((RC != 0)) && grep -qF "(the read of /work/seed/waiting) answered: Error from server (Forbidden): pods \"restore-q8x4m\" is forbidden" "$tmp/out"; } ||
+  fail "a refused exec did not stop seed-carry quoting kubectl's answer: $(cat "$tmp/out")"
+pass "seed-carry refuses several restore pods of its Job, waits until --wait for the one whose restore waits for the parts, copies each part to .part and moves it to its name, then writes ready last; a second carrier copies only a part the pod lacks; a refused cp or exec stops it quoting kubectl's answer"
 }
 
 part_shape() {

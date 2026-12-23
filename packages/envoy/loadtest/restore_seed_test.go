@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -11,41 +12,38 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
-// restoreTestSeedBucket is the loopback bucket a test seed's parts are stored in, as the file store
-// keeps a file: under files/sha256/<its SHA-256>.
-const restoreTestSeedBucket = "example-file-store"
+// restoreTestSeedIssue is the issue whose file artifacts a test seed's parts are.
+const restoreTestSeedIssue = "EXAMPLE-639"
 
 // restoreTestSeedWindowTo is the end of a test manifest's replay window, the seed's snapshot.
 var restoreTestSeedWindowTo = time.Date(2026, 10, 26, 23, 34, 0, 0, time.UTC)
 
 // restoreTestSeed is a seed the seed restore reads: the replay manifest at manifest naming the
-// dump's parts in order, each stored in gcs, and the source database the dump was taken from.
+// dump's parts in order, and the source database the dump was taken from.
 type restoreTestSeed struct {
 	manifest string
+	names    []string
 	parts    [][]byte
 	dump     []byte
-	gcs      *filestest.GCS
 	srcDSN   string
 }
 
-// writeRestoreTestSeedParts stores dump's bytes as three parts of unequal size in a loopback
-// bucket and writes a schema 1 replay manifest whose seed names them in order with the dump's
-// SHA-256.
+// writeRestoreTestSeedParts cuts dump's bytes into three parts of unequal size and writes a schema 1
+// replay manifest whose seed names them in order, each a file artifact of restoreTestSeedIssue,
+// with the dump's SHA-256.
 func writeRestoreTestSeedParts(t *testing.T, dump []byte) restoreTestSeed {
 	t.Helper()
 	cuts := []int{len(dump) / 5, len(dump) / 2}
-	parts := [][]byte{dump[:cuts[0]], dump[cuts[0]:cuts[1]], dump[cuts[1]:]}
-	gcs := filestest.ServeGCS(t, restoreTestSeedBucket)
+	seed := restoreTestSeed{parts: [][]byte{dump[:cuts[0]], dump[cuts[0]:cuts[1]], dump[cuts[1]:]}, dump: dump}
 	var listed []map[string]any
-	for i, p := range parts {
-		gcs.SetObject("files/sha256/"+sha256Hex(p), "application/octet-stream", p)
+	for i, p := range seed.parts {
 		name := "linux-replay-seed-0114.dump.part0" + string(rune('0'+i))
+		seed.names = append(seed.names, name)
 		listed = append(listed, map[string]any{"file": name, "slug": strings.ReplaceAll(name, ".", "-"), "version": 1, "bytes": len(p), "sha256": sha256Hex(p)})
 	}
 	manifest := map[string]any{
@@ -55,19 +53,19 @@ func writeRestoreTestSeedParts(t *testing.T, dump []byte) restoreTestSeed {
 		"seed":    map[string]any{"dump_sha256": sha256Hex(dump), "bytes": len(dump), "migration": 114, "parts": listed},
 		"bundle":  map[string]any{"tar_zst_sha256": strings.Repeat("b", 64), "parts": []any{}},
 	}
-	path := filepath.Join(t.TempDir(), "replay-2026-10-26.json")
+	seed.manifest = filepath.Join(t.TempDir(), "replay-2026-10-26.json")
 	b, err := json.Marshal(manifest)
 	if err == nil {
-		err = os.WriteFile(path, b, 0o644)
+		err = os.WriteFile(seed.manifest, b, 0o644)
 	}
 	if err != nil {
 		t.Fatal(err)
 	}
-	return restoreTestSeed{manifest: path, parts: parts, dump: dump, gcs: gcs}
+	return seed
 }
 
 // writeRestoreTestSeed seeds a migrated source database, dumps it whole with pg_dump -Fc, as
-// replay-seed's dump is taken, and stores the dump's parts (writeRestoreTestSeedParts).
+// replay-seed's dump is taken, and cuts the dump into parts (writeRestoreTestSeedParts).
 func writeRestoreTestSeed(t *testing.T) restoreTestSeed {
 	t.Helper()
 	ctx := context.Background()
@@ -96,33 +94,65 @@ func writeRestoreTestSeed(t *testing.T) restoreTestSeed {
 	return seed
 }
 
-// restoreTestSeedOptions are the seed restore's options for seed, reading its loopback bucket with
-// no credential.
-func restoreTestSeedOptions(t *testing.T, seed restoreTestSeed, start time.Time) restoreSeedOptions {
-	return restoreSeedOptions{Manifest: seed.manifest, Bucket: restoreTestSeedBucket, Dir: t.TempDir(), Start: start, Jobs: 2, Endpoint: seed.gcs.Endpoint()}
+// carryRestoreTestSeed writes parts into dir under the seed's part names, as the carrier leaves
+// them, then the marker the carrier writes last.
+func carryRestoreTestSeed(t *testing.T, seed restoreTestSeed, dir string, parts [][]byte) {
+	t.Helper()
+	for i, p := range parts {
+		if err := os.WriteFile(filepath.Join(dir, seed.names[i]), p, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(dir, seedReadyFile), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
 }
 
-// TestTheSeedRestoreLoadsTheManifestsPartsInOrderAndRecordsTheSeed restores a seed's dump from its
-// parts in the file store's bucket: each part is read in the manifest's order, every table holds the
-// source's rows, and the database records the seed as the copy's source, by its dump's SHA-256 and
-// the manifest's name, with the restore's start as the start of the copy's build and the end of the
-// manifest's replay window as its snapshot.
-func TestTheSeedRestoreLoadsTheManifestsPartsInOrderAndRecordsTheSeed(t *testing.T) {
+// restoreTestSeedOptions are the seed restore's options for seed, its parts carried into dir, waiting
+// at most wait and looking every 20 ms.
+func restoreTestSeedOptions(seed restoreTestSeed, dir string, wait time.Duration, start time.Time) restoreSeedOptions {
+	return restoreSeedOptions{Manifest: seed.manifest, Issue: restoreTestSeedIssue, Dir: dir, Wait: wait, Poll: 20 * time.Millisecond, Start: start, Jobs: 2}
+}
+
+// The seed restore says it waits, waits for the parts the carrier brings into its directory until
+// the carrier's marker is there, then loads them: every table holds the source's rows, the database
+// records the seed as the copy's source (its dump's SHA-256, its manifest's name and its issue, the
+// restore's start as the copy's build's start and the end of the replay window as its snapshot),
+// and neither the parts nor the joined dump are left.
+func TestTheSeedRestoreWaitsForTheCarriedPartsThenLoadsThemAndRecordsTheSeed(t *testing.T) {
 	t.Parallel()
 	seed := writeRestoreTestSeed(t)
 	target := restoreTestTarget(t)
+	dir := filepath.Join(t.TempDir(), "seed")
 	start := time.Now().UTC().Truncate(time.Microsecond)
-	opts := restoreTestSeedOptions(t, seed, start)
-	src, err := restoreSeed(context.Background(), target, opts, newLogger("restore"))
-	if err != nil {
-		t.Fatalf("restoreSeed: %v", err)
+	type result struct {
+		src copySource
+		err error
 	}
-	var want []string
-	for _, p := range seed.parts {
-		want = append(want, "GET /storage/v1/b/"+restoreTestSeedBucket+"/o/files/sha256/"+sha256Hex(p))
+	done := make(chan result, 1)
+	go func() {
+		src, err := restoreSeed(context.Background(), target, restoreTestSeedOptions(seed, dir, time.Minute, start), newLogger("restore"))
+		done <- result{src, err}
+	}()
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		if _, err := os.Stat(filepath.Join(dir, seedWaitingFile)); err == nil {
+			break
+		}
+		select {
+		case r := <-done:
+			t.Fatalf("the restore ended before it said it waits, with %+v", r)
+		default:
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the restore never said it waits for its parts")
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
-	if got := seed.gcs.Requests(); !slices.Equal(got, want) {
-		t.Errorf("the restore read %v; want each part once, in the manifest's order: %v", got, want)
+	carryRestoreTestSeed(t, seed, dir, seed.parts)
+	r := <-done
+	if r.err != nil {
+		t.Fatalf("restoreSeed: %v", r.err)
 	}
 	wantTables := restoreTestTableDigests(t, seed.srcDSN, false)
 	gotTables := restoreTestTableDigests(t, target, false)
@@ -149,25 +179,36 @@ func TestTheSeedRestoreLoadsTheManifestsPartsInOrderAndRecordsTheSeed(t *testing
 		t.Fatal(err)
 	}
 	if recorded.Kind != copySourceSeed || recorded.SeedDumpSHA256 != sha256Hex(seed.dump) || recorded.SeedManifest != "replay-2026-10-26.json" ||
-		recorded.ManifestSHA256 != sha256Hex(raw) || !recorded.SnapshotTime.Equal(restoreTestSeedWindowTo) || !recorded.BuildStartedAt.Equal(start) ||
-		recorded.RestoredAt == nil || recorded.DumpPrefix != "" {
-		t.Errorf("the source record is %+v; want kind seed, the dump's SHA-256 %s, the manifest's name and SHA-256, the snapshot %s and the build's start %s",
-			recorded, sha256Hex(seed.dump), restoreTestSeedWindowTo, start)
+		recorded.SeedIssue != restoreTestSeedIssue || recorded.ManifestSHA256 != sha256Hex(raw) || !recorded.SnapshotTime.Equal(restoreTestSeedWindowTo) ||
+		!recorded.BuildStartedAt.Equal(start) || recorded.RestoredAt == nil || recorded.DumpPrefix != "" {
+		t.Errorf("the source record is %+v; want kind seed, the dump's SHA-256 %s, the manifest's name and SHA-256, the issue %s, the snapshot %s and the build's start %s",
+			recorded, sha256Hex(seed.dump), restoreTestSeedIssue, restoreTestSeedWindowTo, start)
 	}
-	if recorded.SeedDumpSHA256 != src.SeedDumpSHA256 || !recorded.BuildStartedAt.Equal(src.BuildStartedAt) {
-		t.Errorf("the recorded source %+v is not the one restoreSeed returned %+v", recorded, src)
+	if recorded.SeedDumpSHA256 != r.src.SeedDumpSHA256 || !recorded.BuildStartedAt.Equal(r.src.BuildStartedAt) {
+		t.Errorf("the recorded source %+v is not the one restoreSeed returned %+v", recorded, r.src)
 	}
-	if left, err := os.ReadDir(opts.Dir); err != nil || len(left) != 0 {
-		t.Errorf("the restore left %v (%v) in its directory; want the dump removed", left, err)
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var left []string
+	for _, e := range entries {
+		left = append(left, e.Name())
+	}
+	if !slices.Equal(left, []string{seedReadyFile, seedWaitingFile}) {
+		t.Errorf("the restore left %v in its directory; want only the two markers, every part and the joined dump removed", left)
 	}
 }
 
-// restoreSeedRefusal restores seed into an empty database and wants a refusal holding each of want,
-// with the target left empty: nothing reached pg_restore.
-func restoreSeedRefusal(t *testing.T, seed restoreTestSeed, want ...string) {
+// restoreSeedRefusal restores seed, its parts carried into its directory before the restore starts,
+// into an empty database, and wants a refusal holding each of want, with the target left empty:
+// nothing reached pg_restore.
+func restoreSeedRefusal(t *testing.T, seed restoreTestSeed, parts [][]byte, want ...string) {
 	t.Helper()
 	target := restoreTestTarget(t)
-	_, err := restoreSeed(context.Background(), target, restoreTestSeedOptions(t, seed, time.Now().UTC()), newLogger("restore"))
+	dir := t.TempDir()
+	carryRestoreTestSeed(t, seed, dir, parts)
+	_, err := restoreSeed(context.Background(), target, restoreTestSeedOptions(seed, dir, time.Minute, time.Now().UTC()), newLogger("restore"))
 	if err == nil {
 		t.Fatal("restoreSeed loaded the seed; want a refusal")
 	}
@@ -181,17 +222,15 @@ func restoreSeedRefusal(t *testing.T, seed restoreTestSeed, want ...string) {
 	}
 }
 
-// A part whose bytes in the bucket differ from the manifest's SHA-256 (its last part, whose dump's
-// table of contents and structure would load before its data failed) is refused, naming the part
-// and both SHA-256s, before anything is loaded.
+// A carried part whose bytes differ from the manifest's SHA-256 (its last part, whose dump's table
+// of contents and structure would load before its data failed) is refused, naming the part and
+// both SHA-256s, before anything is loaded.
 func TestTheSeedRestoreRefusesAChangedPartBeforeItLoadsAnything(t *testing.T) {
 	t.Parallel()
 	seed := writeRestoreTestSeed(t)
-	last := seed.parts[2]
-	changed := bytes.Clone(last)
+	changed := bytes.Clone(seed.parts[2])
 	changed[len(changed)-1] ^= 0xff
-	seed.gcs.SetObject("files/sha256/"+sha256Hex(last), "application/octet-stream", changed)
-	restoreSeedRefusal(t, seed, "linux-replay-seed-0114.dump.part02", sha256Hex(changed), sha256Hex(last))
+	restoreSeedRefusal(t, seed, [][]byte{seed.parts[0], seed.parts[1], changed}, "linux-replay-seed-0114.dump.part02", sha256Hex(changed), sha256Hex(seed.parts[2]))
 }
 
 // A manifest whose seed names another dump's SHA-256 than its parts join to is refused, naming
@@ -207,35 +246,35 @@ func TestTheSeedRestoreRefusesADumpThatIsNotTheManifestsSeed(t *testing.T) {
 	if err := os.WriteFile(seed.manifest, bytes.ReplaceAll(raw, []byte(sha256Hex(seed.dump)), []byte(other)), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	restoreSeedRefusal(t, seed, sha256Hex(seed.dump), other, "seed.dump_sha256")
+	restoreSeedRefusal(t, seed, seed.parts, sha256Hex(seed.dump), other, "seed.dump_sha256")
 }
 
-// A bucket that refuses the restore's identity, or holds no object for a part, stops the restore
-// at that part with the exact call it made and the bucket's answer, the status and its body, so a
-// missing grant is reported as the call that showed it.
-func TestTheSeedRestoreNamesTheCallAndTheBucketsAnswerWhereItCannotReadAPart(t *testing.T) {
+// A restore to whose directory no carrier brings the marker within its -seed-wait ends with an error
+// naming the marker and the wait, having said it waits; its parts, all there but the marker, are
+// not read.
+func TestTheSeedRestoreEndsAtItsWaitWhenTheCarrierNeverFinishes(t *testing.T) {
 	t.Parallel()
-	dump := []byte("PGDMP not a dump the refusal reaches")
-	forbidden := writeRestoreTestSeedParts(t, dump)
-	forbidden.gcs.Grant("storage.objects.create")
-	opts := restoreSeedOptions{Manifest: forbidden.manifest, Bucket: restoreTestSeedBucket, Dir: t.TempDir(), Start: time.Now().UTC(), Jobs: 1, Endpoint: forbidden.gcs.Endpoint()}
-	_, err := restoreSeed(context.Background(), "postgres://unused.invalid/dispatch", opts, newLogger("restore"))
-	call := "GET " + forbidden.gcs.Endpoint() + "b/" + restoreTestSeedBucket + "/o/files%2Fsha256%2F" + sha256Hex(forbidden.parts[0]) + "?alt=media"
-	for _, w := range []string{"linux-replay-seed-0114.dump.part00", call, "403 Forbidden", "caller does not have storage.objects.get access"} {
-		if err == nil || !strings.Contains(err.Error(), w) {
-			t.Errorf("a bucket that refuses the identity: the restore answered %v; want it to say %q", err, w)
+	seed := writeRestoreTestSeedParts(t, []byte("PGDMP a dump the restore never reaches"))
+	dir := t.TempDir()
+	for i, p := range seed.parts {
+		if err := os.WriteFile(filepath.Join(dir, seed.names[i]), p, 0o644); err != nil {
+			t.Fatal(err)
 		}
 	}
-
-	missing := writeRestoreTestSeedParts(t, dump)
-	absent := filestest.ServeGCS(t, restoreTestSeedBucket)
-	absent.SetObject("files/sha256/"+sha256Hex(missing.parts[0]), "application/octet-stream", missing.parts[0])
-	opts.Manifest, opts.Endpoint = missing.manifest, absent.Endpoint()
-	_, err = restoreSeed(context.Background(), "postgres://unused.invalid/dispatch", opts, newLogger("restore"))
-	call = "GET " + absent.Endpoint() + "b/" + restoreTestSeedBucket + "/o/files%2Fsha256%2F" + sha256Hex(missing.parts[1]) + "?alt=media"
-	for _, w := range []string{"linux-replay-seed-0114.dump.part01", call, "404 Not Found", "No such object"} {
-		if err == nil || !strings.Contains(err.Error(), w) {
-			t.Errorf("a bucket that holds no object for a part: the restore answered %v; want it to say %q", err, w)
+	started := time.Now()
+	_, err := restoreSeed(context.Background(), "postgres://unused.invalid/dispatch", restoreTestSeedOptions(seed, dir, 300*time.Millisecond, time.Now().UTC()), newLogger("restore"))
+	if err == nil || !strings.Contains(err.Error(), filepath.Join(dir, seedReadyFile)) || !strings.Contains(err.Error(), "-seed-wait 300ms") {
+		t.Errorf("a restore whose carrier never finished answered %v; want an error naming %s and -seed-wait 300ms", err, filepath.Join(dir, seedReadyFile))
+	}
+	if took := time.Since(started); took < 300*time.Millisecond {
+		t.Errorf("the restore gave up after %s, before its -seed-wait of 300ms", took)
+	}
+	if _, err := os.Stat(filepath.Join(dir, seedWaitingFile)); err != nil {
+		t.Errorf("the restore did not say it waits (%s): %v", seedWaitingFile, err)
+	}
+	for _, name := range seed.names {
+		if _, err := os.Stat(filepath.Join(dir, name)); errors.Is(err, os.ErrNotExist) {
+			t.Errorf("the restore that never saw the marker removed the part %s", name)
 		}
 	}
 }

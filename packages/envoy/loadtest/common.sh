@@ -1295,8 +1295,16 @@ export SEED_COUNTS_SQL
 # replay_download OUT ISSUE SLUG VERSION: one version of a Dispatch file artifact into OUT, with
 # the caller's DISPATCH_URL and the bearer token in DISPATCH_TOKEN_FILE. The scripts run in the
 # caller's environment (stack.sh starts only its stack processes under env -i), and the token
-# reaches curl on its standard input, never on a command line or in the script's output.
+# reaches curl on its standard input, never on a command line or in the script's output. With no
+# DISPATCH_TOKEN_FILE and a dispatch command on PATH (an issue pod, whose credential the dispatch
+# CLI holds itself), it is dispatch api --path of that version, whose answer on a refusal is the
+# CLI's own.
 replay_download() {
+  if [ -z "${DISPATCH_TOKEN_FILE:-}" ] && command -v dispatch >/dev/null; then
+    note "downloading dispatch://$2/artifact/$3 version $4 (dispatch api)"
+    dispatch api --path "/api/v1/issues/$2/artifacts/$3/versions/$4" >"$1"
+    return
+  fi
   [ -n "${DISPATCH_URL:-}" ] || die "DISPATCH_URL is not set: set it and DISPATCH_TOKEN_FILE to download the replay's parts, or pass --from-dir"
   [ -r "${DISPATCH_TOKEN_FILE:-}" ] || die "DISPATCH_TOKEN_FILE does not name a readable file: set it to download the replay's parts, or pass --from-dir"
   local token

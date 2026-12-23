@@ -11,9 +11,9 @@
 # Rendered with no dump (# @dump blocks left out, the namespace's default ServiceAccount), the same
 # pod is the SQL pod in which cluster.sh prepare and shape run psql on a database outside the pod.
 # Rendered with no dump as the restore identity, it restores a replay manifest's seed (prepare
-# --seed-manifest): loadgen restore reads the seed's parts from the file store's bucket with the
-# pod's identity and joins them in /work, which cluster.sh sizes for the seed's dump, as it sizes
-# the pod's storage beside it.
+# --seed-manifest): its loadgen restore waits for the seed's parts, which the issue pod's carrier
+# (cluster.sh seed-carry) copies into /work/seed, and joins them in /work, which cluster.sh sizes
+# for the parts and their joined dump, as it sizes the pod's storage beside it.
 # A Job of one pod (backoffLimit 0, restartPolicy Never) that sleeps until its deadline; cluster.sh
 # deletes it once its work ends, and down deletes it by the run label. cluster.sh fills every
 # placeholder from validated values.
