@@ -139,10 +139,10 @@ const maxAnswerBytes = 64 << 10
 // question a call to Dispatch and nothing else.
 const maxCached = 4096
 
-// The paths of Dispatch's two routes.
 const (
-	projectPath = "/api/v1/access/projects/"
-	personPath  = "/api/v1/access/person"
+	projectPath      = "/api/v1/projects/"
+	membershipSuffix = "/membership"
+	personPath       = "/api/v1/access/person"
 	// projectNotFoundCode is the code Dispatch's project route answers a project it does not
 	// hold with, beside its 404; a 404 with any other code is no answer about a project.
 	projectNotFoundCode = "PROJECT_NOT_FOUND"
@@ -562,7 +562,7 @@ func (c *Client) Access(ctx context.Context, project, person string) (Answer, er
 		Answer
 		SlackChannels *[]string `json:"slack_channels"`
 	}
-	status, err := c.get(ctx, projectPath+url.PathEscape(project), query, &wire)
+	status, err := c.get(ctx, projectPath+url.PathEscape(project)+membershipSuffix, query, &wire)
 	switch {
 	case err != nil && c.kept != nil && orKept(ctx) && Unanswered(err):
 		return c.keptProject(ctx, key, err)

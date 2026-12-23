@@ -19,7 +19,3 @@ const (
 	// call carries it and reads no copy of the words.
 	BlockNoneGuide = blockNoneGuide
 )
-
-// AnswerRules is the run's system message, so a test holds that a call sends it and reads none of
-// its words.
-var AnswerRules = answerRules

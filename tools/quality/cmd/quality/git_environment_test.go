@@ -23,8 +23,6 @@ import (
 func TestMainGuardsTheReportsGitCalls(t *testing.T) {
 	const marker = "QUALITY_TEST_GIT_ENV_REPO"
 	if repo := os.Getenv(marker); repo != "" {
-		// This exactly selected child still passes through the package's ordinary TestMain.
-		// Production report Git calls inherit its guarded process, not testgit.Env.
 		useTools(t, &fakeTool{name: census.ShellCheck})
 		failed, _, result, err := reportIn(t, repo, reportFlags{}, noEnv, nil)
 		if err != nil || failed {

@@ -2,6 +2,8 @@ load("//bazel/go:defs.bzl", "all_files", "go_binary")  # keep
 load("//bazel/go:vet.bzl", "go_vet")  # keep
 load("//bazel/tools:defs.bzl", "with_tools_test")  # keep
 
+# gazelle:exclude frontdoor-tailscale/servetest
+
 # This package's all_files, context_files and go_files, and its aggregates (bazel/go/defs.bzl).
 all_files()
 

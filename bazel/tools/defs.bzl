@@ -68,6 +68,7 @@ TOOLS = {
     # test hands docker itself.
     "docker_compose_2_12_2": struct(files = {"DOCKER_COMPOSE_2_12_2": "//bazel/tools:docker_compose_2_12_2"}),
     "docker_compose_2_40_3": struct(files = {"DOCKER_COMPOSE_2_40_3": "//bazel/tools:docker_compose_2_40_3"}),
+    "envoy_stack": struct(files = {"LEGION_ENVOY_STACK_BIN": "//packages/envoy:envoy_stack_binaries"}),
     # The gh the worker image ships, pinned by its Dockerfile's ARG GH_TOOL and ARG GH_SHA256
     # (.github/ci-tools.yaml's gh row), which the stand-in GitHub's tests and the answer proof run:
     # on PATH and in LEGION_TEST_GH, the variable those tests read it from (testbin.GH).
@@ -81,6 +82,15 @@ TOOLS = {
         files = {"LEGION_GO_PROXY": "@go_module_proxy//:proxy"},
         data = ["//:go_work"],
     ),
+    # The go tool with @go_module_proxy_graph//:proxy as its one module source in place of
+    # @go_module_proxy's: every module of each build list, and the go.mod of each version their
+    # graphs name (bazel/go/module_proxy.bzl's graph), for the check that downloads them all
+    # (//bazel/go:check_go_work_sum). It and go both set LEGION_GO_PROXY: a target names one.
+    "go_module_graph": struct(
+        path = ["//bazel/tools:go"],
+        files = {"LEGION_GO_PROXY": "@go_module_proxy_graph//:proxy"},
+        data = ["//:go_work"],
+    ),
     # The SDK's gofmt, built from the source of the SDK go.work selects (bazel/go/sdk_command.bzl).
     "gofmt": struct(path = ["//bazel/tools:gofmt"]),
     "helm": struct(path = ["//bazel/tools:helm"]),
@@ -88,8 +98,9 @@ TOOLS = {
     "jq": struct(path = ["//bazel/tools:jq"]),
     # lean and lake of the toolchain lean-toolchain names, with its library beside them.
     "lean": struct(path = ["//bazel/tools:lean", "//bazel/tools:lake"], data = ["//bazel/tools:lean_toolchain"]),
-    # The nats-server releases a test starts by version, each in its own variable, since
-    # every release answers to one program name.
+    # The nats-server versions a test starts, each in its own variable, since every release
+    # answers to one program name: 2.15.4 is the server the Go modules link (the nats-server fork's
+    # release, built from source), 2.10.29 the upstream release.
     "nats_servers": struct(files = {
         "TESTNATS_SERVER_2_10_29": "//bazel/tools:nats_server_2_10_29",
         "TESTNATS_SERVER_2_15_4": "//bazel/tools:nats_server_2_15_4",
