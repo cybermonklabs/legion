@@ -30,6 +30,11 @@ func contextual(line string) bool {
 	return strings.Contains(line, "on a context that is not the request's")
 }
 
+// unread is whether line reports a field of a route the route reader cannot read.
+func unread(line string) bool {
+	return strings.Contains(line, "the route reader cannot read")
+}
+
 // at is a report of the main tree's root at file:line, in function, of what.
 func at(file string, line int, function, what string) string {
 	return fmt.Sprintf("cmd/tool: internal/dispatch/%s:%d: fencewrite: a route a Legion daemon's write reaches runs, in %s, %s", file, line, function, what)
@@ -67,7 +72,7 @@ func at(file string, line int, function, what string) string {
 // implementation's field.
 func TestEachBareWriteADaemonRouteReachesIsReported(t *testing.T) {
 	t.Parallel()
-	got := reported(t, analysistest.TestData(), func(line string) bool { return !census(line) && !contextual(line) })
+	got := reported(t, analysistest.TestData(), func(line string) bool { return !census(line) && !contextual(line) && !unread(line) })
 	want := []string{
 		at("api/settings.go", 8, "api.server.putDefaultAssignee", "a bare write: update projects set default_assignee = $1"),
 		at("api/handlers.go", 17, "api.server.postComment", "a bare write: insert into comments (id) values ($1)"),
@@ -86,7 +91,7 @@ func TestEachBareWriteADaemonRouteReachesIsReported(t *testing.T) {
 		at("api/mentions.go", 186, "api.server.sendExpressedMention", "a bare write: update mention_attempts set expressed = true"),
 		at("api/uploads.go", 18, "the function literal at internal/dispatch/api/uploads.go:14 in api.server.replayUpload", "a bare write: update uploads set replayed = true"),
 		at("api/keyed.go", 30, "the function literal at internal/dispatch/api/keyed.go:26 in api.server.replayKeptUpload", "a bare write: update uploads set kept = true"),
-		at("api/rereads.go", 21, "api.server.rereadCommentReply", "a bare write: update comments set reread = true"),
+		at("api/rereads.go", 27, "api.server.rereadCommentReply", "a bare write: update comments set reread = true"),
 		at("api/refusals.go", 13, "api.server.refuseClaimKey", "a bare write: update claims set refused = true"),
 		at("api/refusals.go", 24, "api.server.patchIssueKeyedRoute", "a bare write: update issues set keyed = true"),
 		at("api/refusals.go", 35, "api.server.refuseStatusKey", "a bare write: update issues set refused = true"),
@@ -112,7 +117,8 @@ func TestEachBareWriteADaemonRouteReachesIsReported(t *testing.T) {
 // the other (refreshStats); context.Background() handed through a method expression, whose
 // receiver is its first argument, to a method that begins a transaction on it (server.begin) and
 // to a function of another package that derives the context it returns (docs.Service.Derive);
-// and context.Background() in a reread keyedRereads names (rereadMessageReply).
+// and context.Background() in the reread keyedRereads names for a /api/v1 route
+// (rereadMessageReply).
 // Not reported: the request's context, through a method value or a method expression, one derived
 // from it in another package (docs.Service.Derive), through store.WithoutBeforeCommit or by a
 // struct literal that embeds it, store.WithFenceStep with legion.TransactionStep's step or with the
@@ -130,7 +136,7 @@ func TestEachTransactionOnAContextThatIsNotTheRequestsIsReported(t *testing.T) {
 	want := []string{
 		tx("api/derived.go", 17, "api.server.postDerived", background("api/derived.go", 17)),
 		tx("api/expressed.go", 17, "api.server.postExpressed", background("api/expressed.go", 17)),
-		tx("api/rereads.go", 27, "api.server.rereadMessageReply", background("api/rereads.go", 27)),
+		tx("api/rereads.go", 33, "api.server.rereadMessageReply", background("api/rereads.go", 33)),
 		tx("api/expressed.go", 23, "api.server.begin", "the parameter ctx, which api.server.postExpressed's call at internal/dispatch/api/expressed.go:15, which hands it "+background("api/expressed.go", 15)),
 		tx("api/mentions.go", 48, "api.server.sendCommentMention", "the parameter ctx, which api.mentionSender.serve's call at internal/dispatch/api/mentions.go:42, "+
 			"which hands it the field ctx, which no reached function fills at internal/dispatch/api/mentions.go:42"),
@@ -152,4 +158,14 @@ func TestEachTransactionOnAContextThatIsNotTheRequestsIsReported(t *testing.T) {
 	}
 	slices.Sort(want)
 	linttest.Expect(t, got, want...)
+}
+
+// A reread keyedRereads names for a /api/v1 route in a form the route reader cannot read (the
+// comment reply's function literal) is reported at its value, as a Reread the rule cannot tell.
+func TestEachRereadTheRouteReaderCannotReadIsReported(t *testing.T) {
+	t.Parallel()
+	got := reported(t, analysistest.TestData(), unread)
+	linttest.Expect(t, got, "cmd/tool: internal/dispatch/api/rereads.go:16: fencewrite: the route reader cannot read the Reread of a route of package api "+
+		"(a keyedRereads value for POST /api/v1/comments/{id}/reply that is no method of package api, as (*server).name or s.name writes one), "+
+		"so the rule cannot tell whether a Legion daemon's write reaches the route or what it runs")
 }

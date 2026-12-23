@@ -15,14 +15,14 @@
 // passed the first check, a method or what a call that builds one runs, is handed and returns
 // (replayRecovered(s, s.replayComment)), and the same of each call whose result that call is
 // handed (replayUpload's in replayKeptOrRecovered(s, s.replayUpload(s.replayedUploadV2)), and so
-// on down), and from the Reread, RefuseKey and KeyedFor it names, which answer a repeat whose key
-// kept a post, a refusal the keyed layer decides itself and which keyed route a request takes;
-// from each replay keyedReplays builds for the /api/v1 route files, whose declarations name none,
-// each call of its body read as such a call, from each reread keyedRereads names for them, and
-// from each function written into a field of keyedRoute anywhere in package api, or built by a
-// call written there, once for all of their routes, whether or not a daemon's write reaches them
-// (POST /api/v1/broadcasts, a deployment write, among them); and from each layer routeLayers puts
-// inside fenceDaemonWrites, as innerLayers reads them.
+// on down), and from the Reread, RefuseKey and KeyedFor it names (a route file's Reread from
+// keyedRereads, as v1Route reads it), which answer a repeat whose key kept a post, a refusal the
+// keyed layer decides itself and which keyed route a request takes; from each replay keyedReplays
+// builds for the /api/v1 route files, whose declarations name none, each call of its body read as
+// such a call, and from each function written into a field of keyedRoute anywhere in package api,
+// or built by a call written there, once for all of their routes, whether or not a daemon's write
+// reaches them (POST /api/v1/broadcasts, a deployment write, among them); and from each layer
+// routeLayers puts inside fenceDaemonWrites, as innerLayers reads them.
 // A variable or field holds the functions written into it, what a call stored in it returns (what
 // the call hands a parameter its callee returns among it, and what a call through another such
 // variable returns, read again until no stored set grows) and, for a field a declared
@@ -52,11 +52,12 @@
 //
 // The rule is held to what it must see, so it cannot pass by seeing nothing: the functions of
 // Reached are reached, a bare pool statement is seen, each stop of Stops is met, each function of
-// Allowed reached and a function read off each of keyedReplays, keyedRereads and keyedRoute's
-// fields (rootTables). An entry whose function is gone is reported at its package's clause; a
-// route declaration whose method, pattern, handler, mounts, scopes, write class, fence mark,
-// Replay, Reread, RefuseKey or KeyedFor the route reader cannot read, at that declaration or
-// field; and a value of keyedRereads it cannot read, at that value.
+// Allowed reached and a function read off each of keyedReplays and keyedRoute's fields
+// (rootTables). An entry whose function is gone is reported at its package's clause; a route
+// declaration whose method, pattern, handler, mounts, scopes, write class, fence mark, Replay,
+// Reread, RefuseKey or KeyedFor the route reader cannot read, at that declaration or field, a
+// route file's Reread at its value in keyedRereads; and an entry of keyedRereads the reader cannot
+// place on a route, at that entry.
 //
 // The write routes the Legion daemon's client calls are held to the walk outside the rule, by api's
 // TestEachWriteOfTheDaemonsClientIsOnAWalkedRoute: the client is the source of another module,
@@ -93,12 +94,13 @@
 //     nothing of a, since the call of wrap in outer is handed outer's parameter, which holds
 //     nothing there.
 //   - What a route's keyed write runs beside its handler is followed from the declaration of each
-//     daemon route that names it (its Replay, Reread, RefuseKey and KeyedFor), from keyedReplays's
-//     calls and keyedRereads's methods, and from what is written into keyedRoute's fields, once for
-//     all of their routes. A field of keyedRoute written from another field, or from a variable
-//     that is no parameter of a declared function, holds nothing: keyedWrites's copy of a row's
-//     fields, which the declarations and the tables give, and keyedReplays's upload, which its
-//     calls give. Any other such function is followed only where the walk reaches it otherwise.
+//     daemon route that names it (its Replay, Reread, RefuseKey and KeyedFor, a route file's
+//     Reread in keyedRereads), from keyedReplays's calls, and from what is written into
+//     keyedRoute's fields, once for all of their routes. A field of keyedRoute written from another
+//     field, or from a variable that is no parameter of a declared function, holds nothing:
+//     keyedWrites's copy of a row's fields, which the declarations and keyedReplays give, and
+//     keyedReplays's upload, which its calls give. Any other such function is followed only where
+//     the walk reaches it otherwise.
 //   - The project resolvers resolverOf gives, which withinSeenDocument and gateControllerRule
 //     (through admitController) run inside the fence's check, are not reached from them: each
 //     takes its resolver through a two-value assignment (resolve, _ := ... and resolve, addressed
@@ -262,7 +264,6 @@ type rootTable struct {
 var rootTables = []rootTable{
 	{name: "api.server.keyedReplays", what: "the keyed layer's replays of the routes whose declarations name none",
 		read: callsOf(program.Ref{Path: routes.APIPackage, Name: "server.keyedReplays"})},
-	{name: "api.keyedRereads", what: "the rereads of the /api/v1 routes, which routes() puts on their rows", read: methodsOf("keyedRereads")},
 	{name: "api.keyedRoute", what: "the replay, refusal and reread the keyed layer runs for a route, in its fields", read: fieldsOf(routes.APIPackage + ".keyedRoute")},
 }
 
@@ -440,20 +441,6 @@ func callsOf(ref program.Ref) func(*program.Program, *routes.Table) []*program.F
 		var found []*program.Func
 		for _, site := range fn.Calls {
 			found = append(found, built(p, site)...)
-		}
-		return found
-	}
-}
-
-// methodsOf reads a table that is a variable of routes.MethodTables, name, by each method it names
-// as the route reader reads it. None where name is gone.
-func methodsOf(name string) func(*program.Program, *routes.Table) []*program.Func {
-	return func(p *program.Program, table *routes.Table) []*program.Func {
-		var found []*program.Func
-		for _, method := range table.MethodsOf(name) {
-			if fn := p.Method(method); fn != nil {
-				found = append(found, fn)
-			}
 		}
 		return found
 	}
