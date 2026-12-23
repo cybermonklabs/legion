@@ -208,15 +208,28 @@ private theorem afterEndMail (merge : OpaqueMerge.State) (faulty : Bool) :
     (configuredReportAfterEndShutdown merge faulty).sender 40 = finalMail merge faulty := by
   cases faulty <;> rfl
 
-set_option maxHeartbeats 6000000 in
-private theorem afterEndNonWorkReply (merge : OpaqueMerge.State) (faulty : Bool) (req : RuleRunner.RequestRef)
-    (nonWork : ∀ id, req ≠ .work id) :
-    RuleRunner.DurableReply (afterEndFinal merge faulty) req = RuleRunner.DurableReply (final merge faulty) req := by
+private theorem afterEndCompletedMail (merge : OpaqueMerge.State) (faulty : Bool) (req : RuleRunner.RequestRef)
+    (nonWork : ∀ id, req ≠ .work id) (durable : RuleRunner.DurableReply (afterEndFinal merge faulty) req ≠ none) :
+    (finalMail merge faulty).reply req ≠ none := by
   cases req with
   | work id => exact (nonWork id rfl).elim
-  | grant id => cases faulty <;> rfl
-  | terminal id => cases faulty <;> rfl
-  | parent id => cases faulty <;> rfl
+  | parent key => cases faulty <;> exact (durable rfl).elim
+  | grant id =>
+    by_cases same : id = 3
+    · subst id; cases faulty <;> intro absent <;> cases absent
+    · have missing : RuleRunner.DurableReply (afterEndFinal merge faulty) (.grant id) = none := by
+        cases faulty <;> change (put (fun _ : Nat => (none : Option Admission.Reply)) 3
+          (some (.committed ⟨0, 2⟩)) id).map RuleRunner.ReplyPayload.grant = none
+        all_goals simp [put, same]
+      exact (durable missing).elim
+  | terminal id =>
+    by_cases same : id = 4
+    · subst id; cases faulty <;> intro absent <;> cases absent
+    · have missing : RuleRunner.DurableReply (afterEndFinal merge faulty) (.terminal id) = none := by
+        cases faulty <;> change (put (fun _ : Nat => (none : Option TerminalReply)) 4
+          (some .committed) id).map RuleRunner.ReplyPayload.terminal = none
+        all_goals simp [put, same]
+      exact (durable missing).elim
 
 private theorem afterEndLedger (merge : OpaqueMerge.State) (faulty : Bool) (i : IssueId) :
     let s := afterEndFinal merge faulty
@@ -284,9 +297,7 @@ private theorem afterEndCutQuiet (merge : OpaqueMerge.State) (faulty : Bool) :
     have same : id = 4 := by cases faulty <;> exact onlyAt found
     subst id; cases faulty <;> intro absent <;> cases absent
   · rw [afterEndMail]
-    intro req nonWork durable
-    rw [afterEndNonWorkReply merge faulty req nonWork] at durable
-    exact completedMail merge faulty req nonWork durable
+    exact afterEndCompletedMail merge faulty
 
 noncomputable def reportAfterEndPolicy (merge : OpaqueMerge.State) (faulty : Bool) : Policy (rules faulty) Nat Unit := by
   cases faulty
