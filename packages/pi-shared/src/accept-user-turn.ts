@@ -140,12 +140,7 @@ export interface UserTurnAcceptOptions {
   readonly bridgeHeld?: ((from: number, to: number) => boolean) | undefined;
 }
 
-export type HandledSendWords =
-  | "absent"
-  | "row"
-  | "delivered"
-  | "unread"
-  | "unmatchable";
+export type HandledSendWords = "absent" | "row" | "delivered" | "unread" | "unmatchable";
 
 export interface HandledSendRecovery {
   readonly handledBeforeReceipts: (key: string) => boolean;

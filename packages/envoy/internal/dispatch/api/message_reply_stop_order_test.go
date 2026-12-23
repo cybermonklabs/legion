@@ -466,7 +466,11 @@ func (w stopOrderWorld) retriedToTheSession(message model.Message) {
 	if retry.Code != http.StatusCreated {
 		w.t.Fatalf("retry after the Stop: %d %s, want 201", retry.Code, retry.Body)
 	}
-	if retried := decodeBody[model.MessageDelivery](w.t, retry); retried.Attempt != 2 || retried.SessionID != interruptTestSession {
+	retried := decodeBody[model.MessageDelivery](w.t, retry)
+	if retried.State == model.DeliveryStatePending {
+		retried = settledMessageDelivery(w.t, w.database, message.ID, 2)
+	}
+	if retried.Attempt != 2 || retried.SessionID != interruptTestSession {
 		w.t.Fatalf("retry after the Stop = %+v, want attempt 2 to %s", retried, interruptTestSession)
 	}
 	if accepted := acceptDelivery(w.t, w.handler, message.ID, 2, interruptTestSession); accepted.Code != http.StatusOK {
@@ -663,7 +667,11 @@ func TestAReplyNamingAnAttemptNoStopWithdrewStaysOnItAfterARetry(t *testing.T) {
 			if retry.Code != http.StatusCreated {
 				t.Fatalf("retry: %d %s, want 201", retry.Code, retry.Body)
 			}
-			if retried := decodeBody[model.MessageDelivery](t, retry); retried.Attempt != 2 || retried.SessionID != interruptTestSession {
+			retried := decodeBody[model.MessageDelivery](t, retry)
+			if retried.State == model.DeliveryStatePending {
+				retried = settledMessageDelivery(t, w.database, message.ID, 2)
+			}
+			if retried.Attempt != 2 || retried.SessionID != interruptTestSession {
 				t.Fatalf("retry = %+v, want attempt 2 to %s", retried, interruptTestSession)
 			}
 

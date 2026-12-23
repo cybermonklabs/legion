@@ -20,7 +20,6 @@ import {
   type DeliveryOutcome,
   deliveryModesOf,
   deliveryOutcomeState,
-
   keptForRole,
   keptForRoleParts,
   noDeliveryLine,
@@ -28,7 +27,6 @@ import {
   queuedParts,
   resendable,
   rowAnsweredWithError,
-
   withGuidance,
 } from "./delivery";
 

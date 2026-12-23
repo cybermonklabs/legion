@@ -954,6 +954,7 @@ func TestWriteReceiptRolledDeployOutcomesNeitherSpinNorStarveNewlyDueWork(t *tes
 		t.Fatalf("create new Send: %d %s", created.Code, created.Body.String())
 	}
 	world.message = decodeBody[model.Message](t, created)
+	world.message.Deliveries[0] = relayUntilSettled(t, world.server, world.database, world.message.ID, 1)
 	world.accept(t, "required")
 	world.due(t)
 	world.listener.Store(0)

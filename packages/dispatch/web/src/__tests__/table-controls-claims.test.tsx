@@ -71,6 +71,7 @@ function fixedAgent(role: "planner" | "reviewer", title: string, at: number): Ag
   return {
     capabilities: ["aside", "btw"],
     dir: `/srv/${role}`,
+    held_reason: null,
     host: "box-1",
     last_activity: new Date(at).toISOString(),
     last_seen: at,

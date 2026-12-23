@@ -45,6 +45,7 @@ const ownedComment: Comment = { ...comment, anchor: null, id: "comment-2", issue
 const agent: Agent = {
   capabilities: ["aside", "btw", "steer"],
   dir: "/workspaces/legion",
+  held_reason: null,
   host: "planner-host",
   last_activity: null,
   last_seen: Date.now(),
