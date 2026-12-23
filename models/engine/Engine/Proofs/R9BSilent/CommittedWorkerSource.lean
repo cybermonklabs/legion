@@ -142,13 +142,11 @@ private theorem stepWorkerCapture {s t : RuleRunner.State} {p e}
     exact newWorkerCapture (fun _ label => capturedWorkAnswer move (captured.trans (congrArg some label))) worker present
   | none =>
     apply Or.inl
-    cases move <;> try exact present <;> simp [RuleRunner.Event.capturedFleet] at captured
+    cases move <;> try solve | exact present | cases captured
     case mode => exact attachedDoesNotAddCommittedWorker _ _ _ _ _ ▸ present
     case gap =>
-      cases ‹GapControls.Event› <;> first
-      | exact present
-      | (simp [RuleRunner.Event.capturedFleet] at captured)
-      | (simpa [RuleRunner.NativeState.captureGap, configured] using present)
+      cases ‹GapControls.Event› <;> try solve | cases captured
+      all_goals simpa only [RuleRunner.NativeState.captureGap, configured, RuleRunner.NativeState.afterFleet] using present
     case releaseEndInput => unfold RuleRunner.NativeState.recordReleaseEnd at present; split at present <;> exact present
     case ingress => cases ‹RuleRunner.Ingress› <;> exact present
 
