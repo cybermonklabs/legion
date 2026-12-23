@@ -680,7 +680,7 @@ Each logs the size of both derived sets beside the counts the frozen clock proof
 The tests are sealed: their nested Bazel reads no network, and each declares in its data every input that Bazel reads.
 `native_clock.bzl`, beside them, makes those inputs from pins: the commit, held to its tree; a repository cache of each registry file, module archive, patch and overlay that the commit's `MODULE.bazel.lock` names by digest, with the Go SDKs of its facts, the coverage tools archive that Bazel 8.9.0 itself names, and the Bun binary that the commit's `.github/ci-tools.yaml` pins; and the commit's sums files and its Gazelle's `go.sum`, whose module versions a `go_module_proxy` in sums mode downloads.
 Bazel 8.9.0, the commit's `.bazelversion`, comes from its release for each machine, held to its SHA-256.
-The test gives its nested Bazel these through a `~/.bazelrc` of its own, which also turns its downloads off and keeps the commit's `bun install` from npm's registry, since no target of the scenario reads an npm package.
+The test gives its nested Bazel these through a `~/.bazelrc` of its own (`tools/moves/internal/sealedbazel`, which the registry test's `bazel_format` maps also use), which also turns its downloads off and keeps the commit's `bun install` from npm's registry, since no target of the scenario reads an npm package.
 The carry's `go` commands run the commit's own Go SDK with the same module tree.
 It first runs itself once for each input with that input left out, and requires each run to fail naming it.
 At its end, the repository cache must hold the files it was given and no other.
@@ -708,7 +708,7 @@ CI runs it as the Bazel target `//tools/moves/registry:registry_test`.
 On a pull request, a local run or a manual run outside `main`, the test checks the whole branch head.
 For each added map, it applies that map to the head's merge-base tree with the base: `origin/main` in a native Go run, and in Bazel the commit named by `LEGION_BASE_SHA`, which CI sets to the commit the tested tree lands onto.
 It compares the generated tree with the head, excluding the map's own registry directory.
-The Bazel target declares no `bazel`, buildozer or buildifier and runs without network, so a map that sets `bazel_format` fails it; only the native Go run below can check such a map.
+The Bazel target runs in the sandbox with no network; for a map that sets `bazel_format` it declares the inputs of the map's nested Bazel, as the end of this section says.
 Run it yourself with `go -C tools test ./moves/registry -run TestRegistryMoves -count=1 -v` after `git fetch origin main`.
 In jj, resolve any conflicts and run `jj new` before the test, so the move commit is the working copy's single parent.
 CI names its mode in `REGISTRY_MODE` and the head it checks in `REGISTRY_HEAD_SHA`; in head mode the test fails where the checkout stands on another head.
@@ -723,6 +723,11 @@ Bazel uses the Go software development kit selected by `go.work` to collect the 
 For each added map with `patches`, it also packs the `patches_base` commit and its tree, but not its history; a `patches_base` that the comparison's `main` (the base, or a merged-range entry's first parent) does not reach is left out, and the test refuses the map because its `patches_base` is not a commit of `main`.
 For each added `module_merge` map, it keeps the root `go.work.sum` and the `go.sum` of each folded module at the entry's base and, where the map has `patches`, at `patches_base`, and the head's root `go.sum`.
 Bazel downloads every module version these files name into a module tree (`bazel/go/module_proxy.bzl`, mode `sums`), and the map's `go mod tidy` reads only that tree, with `GOPROXY=off` and `GOSUMDB=off`, so a fold whose tidy needs a version none of them names fails the test.
+For each added map that sets `bazel_format`, it keeps the files of the head's tree that the map's nested Bazel reads its pins from: `MODULE.bazel.lock`, `.bazelversion`, `.github/ci-tools.yaml`, `go.work` (or the root `go.mod` where the tree has none), `go.work.sum`, the root `go.sum` and the `go.sum` of each module `go.work` uses.
+The map runs Bazel in a checkout of the tree it makes, which is the head's wherever the map regenerates; `patches_base` takes the kind transform alone, which runs no Bazel.
+From those files Bazel makes the inputs the native clock build's are made from (`tools/moves/internal/sealedbazel/repository_cache.bzl`): a repository cache of each file the lock names by digest, with the Go SDKs of its facts, the coverage tools archive and the Bun binary that `.github/ci-tools.yaml` pins; a module tree of the versions the sums files and the lock's Gazelle module name; and the Bazel of `.bazelversion` for the machine, held to the digest of its `.github/ci-tools.yaml` row.
+The test gives that Bazel a `~/.bazelrc` of its own that names them, with downloads off, and puts it, with this repository's buildozer and buildifier, first on `PATH` (`tools/moves/internal/sealedbazel`), so the map's `bazel_format` reads no network.
+`//tools/moves/registry:bazel_format_test` runs a `bazel_format` map through this declared comparison on the whole tree of the native clock build's fixture, with that tree's inputs; the same comparison with git alone on `PATH` refuses the map with `no-bazel-tool`.
 The test reads these declared inputs in the sandbox, not the live Git checkout.
 Set `CI_COMPARISON_KIND=none` only for a run with no comparison base; it skips the comparison, not the registry unit tests.
 
