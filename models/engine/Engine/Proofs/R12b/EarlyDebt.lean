@@ -301,4 +301,153 @@ theorem wakeWorkerLifecycle (merge : OpaqueMerge.State) (faulty : Bool) :
 #print axioms wakeWorkerFinished
 #print axioms wakeWorkerLifecycle
 
+private def secondAsk : PersonAsk := ⟨debtKey, 0, .issueProgress⟩
+private def secondAuthor : TimedFleet.Event := .base (.engine (.engine (.authorAsk 7 3)))
+private def secondCommit : TimedFleet.Event := .base (.engine (.engine (.commitAsk 7)))
+private def secondDeclare : TimedFleet.Event := .base (.engine (.engine (.declarePersonWait 0 7 3)))
+private def secondRegister : TimedFleet.Event := .base (.engine (.engine (.acceptPersonWait 0)))
+private def secondStamp : OpaqueModeDrain.Effect := ⟨7, .personAsk, .a2, 0⟩
+
+private def secondAuthored (merge : OpaqueMerge.State) (faulty : Bool) :=
+  let s := wakeWorkerFinished merge faulty
+  capture s secondAuthor (updateWorld s { (world s) with agents := { (world s).agents with
+    personAskIntents := put (world s).agents.personAskIntents 7 (some secondAsk) } })
+
+private def secondCommitted (merge : OpaqueMerge.State) (faulty : Bool) :=
+  let s := secondAuthored merge faulty
+  capture s secondCommit (updateWorld s { (world s) with dispatch := { (world s).dispatch with
+    personAsks := put (world s).dispatch.personAsks 7 (some secondAsk) } })
+
+private def secondDeclared (merge : OpaqueMerge.State) (faulty : Bool) :=
+  let s := secondCommitted merge faulty
+  capture s secondDeclare (updateWorld s { (world s) with agents := { (world s).agents with
+    personWaitIntents := put (world s).agents.personWaitIntents 0 (some 7) } })
+
+def secondWaitCut (merge : OpaqueMerge.State) (faulty : Bool) :=
+  let s := secondDeclared merge faulty
+  if faulty then s else
+    capture s secondRegister (updateWorld s { (world s) with daemon := { (world s).daemon with
+      personWaits := put (world s).daemon.personWaits 0 (some 7) } })
+
+private theorem authorSecond (merge : OpaqueMerge.State) (faulty : Bool) :
+    RuleRunner.Step (rules faulty) (wakeWorkerFinished merge faulty) .agent (.fleet secondAuthor)
+      (secondAuthored merge faulty) := by
+  let s := wakeWorkerFinished merge faulty
+  let t := (secondAuthored merge faulty).fleet
+  have edge : TimedFleet.Step s.fleet .agent secondAuthor t := by
+    cases faulty <;> exact .base _ _ _ _ (.engine _ _ _ _ (.engine _ _ _ _
+      (.authorAsk _ 7 0 3 secondAsk parent rfl rfl rfl rfl ⟨rfl, rfl⟩ (List.mem_cons_self ..)) rfl)
+      trivial trivial) trivial trivial
+  have drain : (rules faulty).permitsDrainFleet s secondAuthor t := by
+    cases faulty <;> refine ⟨fun _ row found => ⟨row, found, rfl, rfl⟩, ?_, ?_⟩
+    all_goals rintro i ⟨kind, id⟩
+    all_goals first
+      | (intro wrote
+         change NativeDrain.captureCommit s.fleet t secondAuthor i (kind, id) = true at wrote
+         cases kind <;> cases wrote)
+      | (intro effect queued; cases kind <;> try cases queued
+         change (if decide (7 = id ∧ (world s).agents.personAskIntents id = none) &&
+           (t.fleet.engine.world.agents.personAskIntents id).any (fun a => decide (a.key.issue = i))
+           then _ else none) = some effect at queued
+         by_cases atId : id = 7
+         · subst id
+           by_cases atIssue : i = 0
+           · subst i
+             have same : secondStamp = effect := Option.some.inj queued
+             subst effect
+             exact ⟨rfl, rfl, parent, rfl, (by intro h; cases h), rfl, rfl, rfl, rfl⟩
+           · simp [secondAsk, debtKey, Ne.symm atIssue] at queued
+         · simp [Ne.symm atId] at queued)
+  cases faulty <;> exact .fleet _ (.native edge) (by intro _ h; cases h) rfl trivial (Or.inl rfl)
+    ⟨trivial, secondAsk, rfl, ⟨parent, rfl, rfl, Or.inl rfl⟩,
+      ⟨_, List.mem_cons_self .., rfl, Or.inr ⟨⟨0, 2⟩, rfl⟩⟩,
+      ⟨rfl, rfl⟩, Or.inl ⟨⟨parent, rfl, rfl, rfl, rfl, rfl⟩, rfl⟩⟩ drain
+
+private theorem commitSecond (merge : OpaqueMerge.State) (faulty : Bool) :
+    RuleRunner.Step (rules faulty) (secondAuthored merge faulty) .dispatch (.fleet secondCommit)
+      (secondCommitted merge faulty) := by
+  let s := secondAuthored merge faulty
+  let t := (secondCommitted merge faulty).fleet
+  have edge : TimedFleet.Step s.fleet .dispatch secondCommit t := by
+    cases faulty <;> exact .base _ _ _ _ (.engine _ _ _ _ (.engine _ _ _ _
+      (.commitAsk _ 7 secondAsk parent rfl rfl rfl rfl) rfl) trivial trivial) trivial trivial
+  have drain : (rules faulty).permitsDrainFleet s secondCommit t := by
+    cases faulty <;> refine ⟨fun _ row found => ⟨row, found, rfl, rfl⟩, ?_, ?_⟩
+    all_goals rintro i ⟨kind, id⟩
+    all_goals first
+      | (intro effect queued
+         change NativeDrain.captureQueue s.native.drain s.fleet t secondCommit i (kind, id) = some effect at queued
+         cases kind <;> cases queued)
+      | (intro wrote; cases kind <;> try cases wrote
+         change (decide (7 = id ∧ (world s).dispatch.personAsks id = none) &&
+           (t.fleet.engine.world.dispatch.personAsks id).any (fun a => decide (a.key.issue = i))) = true at wrote
+         by_cases atId : id = 7
+         · subst id
+           have atIssue : i = 0 := by
+             change decide (0 = i) = true at wrote
+             exact (of_decide_eq_true wrote).symm
+           subst i
+           refine ⟨?_, fun _ => rfl⟩
+           intro effect found
+           have same : secondStamp = effect := Option.some.inj found
+           subst effect
+           exact ⟨parent, rfl, Or.inl ⟨(by intro h; cases h), rfl, rfl, rfl, rfl⟩, rfl, rfl, trivial⟩
+         · simp [Ne.symm atId] at wrote)
+  cases faulty <;> exact .fleet _ (.native edge) (by intro _ h; cases h) rfl trivial (Or.inl rfl) ⟨trivial, trivial⟩ drain
+
+private theorem declareSecond (merge : OpaqueMerge.State) (faulty : Bool) :
+    RuleRunner.Step (rules faulty) (secondCommitted merge faulty) .agent (.fleet secondDeclare)
+      (secondDeclared merge faulty) := by
+  let s := secondCommitted merge faulty
+  let t := (secondDeclared merge faulty).fleet
+  have edge : TimedFleet.Step s.fleet .agent secondDeclare t := by
+    cases faulty <;> exact .base _ _ _ _ (.engine _ _ _ _ (.engine _ _ _ _
+      (.declarePersonWait _ 7 0 3 secondAsk parent rfl rfl rfl rfl ⟨rfl, rfl⟩ (List.mem_cons_self ..)) rfl)
+      trivial trivial) trivial trivial
+  have drain : (rules faulty).permitsDrainFleet s secondDeclare t := by
+    cases faulty <;> refine ⟨fun _ row found => ⟨row, found, rfl, rfl⟩, ?_, ?_⟩
+    all_goals first
+      | (rintro _ ⟨kind, _⟩ _ queued; cases kind <;> cases queued)
+      | (rintro _ ⟨kind, _⟩ committed; cases kind <;> cases committed)
+  cases faulty <;> exact .fleet _ (.native edge) (by intro _ h; cases h) rfl trivial (Or.inl rfl)
+    ⟨trivial, secondAsk, rfl, rfl, ⟨parent, rfl, rfl, Or.inl rfl⟩,
+      ⟨_, List.mem_cons_self .., rfl, Or.inr ⟨⟨0, 2⟩, rfl⟩⟩,
+      ⟨rfl, rfl⟩, Or.inl ⟨⟨parent, rfl, rfl, rfl, rfl, rfl⟩, rfl⟩⟩ drain
+
+private theorem registerSecond (merge : OpaqueMerge.State) :
+    RuleRunner.Step Original (secondDeclared merge false) .daemon (.fleet secondRegister) (secondWaitCut merge false) := by
+  let s := secondDeclared merge false
+  let t := (secondWaitCut merge false).fleet
+  have edge : TimedFleet.Step s.fleet .daemon secondRegister t :=
+    .base _ _ _ _ (.engine _ _ _ _ (.engine _ _ _ _ (.acceptPersonWait _ 0 7 rfl rfl) rfl) trivial trivial)
+      trivial trivial
+  have drain : Original.permitsDrainFleet s secondRegister t := by
+    refine ⟨fun _ row found => ⟨row, found, rfl, rfl⟩, ?_, ?_⟩
+    · rintro _ ⟨kind, _⟩ _ queued; cases kind <;> cases queued
+    · rintro _ ⟨kind, _⟩ committed; cases kind <;> cases committed
+  exact .fleet _ (.native edge) (by intro _ h; cases h) rfl trivial (Or.inl rfl)
+    ⟨trivial, 7, secondAsk, rfl, rfl, rfl, rfl, ⟨parent, rfl, rfl, Or.inl rfl⟩,
+      ⟨_, List.mem_cons_self .., rfl, Or.inr ⟨⟨0, 2⟩, rfl⟩⟩⟩ drain
+
+/-- The older answered wait in the faulty run still blocks idle-choice
+scope. Only the original can register the new unanswered wait. -/
+theorem secondWaitSafetyCut (merge : OpaqueMerge.State) :
+    RuleRunner.Path Original (wakeWorkerFinished merge false) (secondWaitCut merge false) ∧
+    RuleRunner.Path dropsWakeRules (wakeWorkerFinished merge true) (secondWaitCut merge true) ∧
+    (world (secondWaitCut merge false)).openPersonWait debtKey ∧
+    (world (secondWaitCut merge true)).daemon.personWaits 0 = some 2 ∧
+    (world (secondWaitCut merge true)).dispatch.personAnswers 2 = some () ∧
+    ∀ faulty, ¬ NativeChoice.idleScope (secondWaitCut merge faulty).fleet debtKey := by
+  refine ⟨.next (.next (.next (.next .initial (authorSecond merge false)) (commitSecond merge false))
+      (declareSecond merge false)) (registerSecond merge),
+    .next (.next (.next .initial (authorSecond merge true)) (commitSecond merge true)) (declareSecond merge true),
+    ⟨7, secondAsk, rfl, rfl, rfl, rfl⟩, rfl, rfl, ?_⟩
+  intro faulty idle
+  cases faulty
+  · exact idle.2.2.1 7 secondAsk rfl rfl rfl
+  · exact idle.2.2.1 2 _ rfl rfl rfl
+
+#print axioms secondWaitCut
+#print axioms secondWaitSafetyCut
+
 end Engine.V7.Proofs.R12b.EarlyAnswerTrace
