@@ -343,11 +343,12 @@ function followHold(user: NativeSessionUser) {
       follow.hold();
       const pending = session.follow([PENDING_FOLLOW]);
       await until("the follow sent", () => follow.held() === 1);
+      // The read the claim owes from the handled position brings the marker.
       session.holdRole(
         ROLE,
         JSON.stringify(grantedRoleClaim(roles, sid, PRESENCE.clientInstanceId ?? ""))
       );
-      await roles.sendFrame(role.marker);
+      await until("the role gap reported", () => gaps.some((gap) => gap.mailbox === "role"));
       const firstSeq = await retentionGap(STATE, clock);
       await until("both gaps reported", () => gaps.length === 2);
 
@@ -382,11 +383,12 @@ function followHold(user: NativeSessionUser) {
         const role = await roleMailExpired();
         const { clock, record, gaps, session } = await begin(NO_ISSUES, follows);
         await until("the direct mail shown", () => shown(record, sid).includes(direct.digest));
+        // The read the claim owes from the handled position brings the marker.
         session.holdRole(
           ROLE,
           JSON.stringify(grantedRoleClaim(roles, sid, PRESENCE.clientInstanceId ?? ""))
         );
-        await roles.sendFrame(role.marker);
+        await until("the role gap reported", () => gaps.some((gap) => gap.mailbox === "role"));
         const firstSeq = await retentionGap(NO_ISSUES, clock);
         await until("both gaps reported", () => gaps.length === 2);
         expect(gaps.find((gap) => gap.mailbox === "session")).toEqual(

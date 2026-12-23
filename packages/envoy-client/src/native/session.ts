@@ -32,6 +32,7 @@ import {
   type RoleCatchupAnswer,
   type RoleCatchupRequest,
   type RoleReceiptRequestRefusal,
+  roleMailboxSubject,
   sessionLiveSubject,
   sessionMailboxSubject,
   sessionReplyPrefix,
@@ -127,6 +128,7 @@ import {
 import {
   NATIVE_CONTEXT_ENDING,
   NATIVE_CONTEXT_HANDOVER,
+  NATIVE_ROLE_HANDOVER,
   type NativeContextEnding,
 } from "./session-end";
 import { wireText } from "./wire-text";
@@ -193,8 +195,12 @@ import { wireText } from "./wire-text";
  * and expiry floor to the role adapter (`RoleMailboxes`), never to the position writer. The adapter
  * releases role frames in each mailbox's stored order and fills a missing predecessor through the
  * contracts' ordered role read on the context inbox, in pages within `rolePage`, whose catch-up
- * frames come on the live subject. Each role copy it releases goes to the host in the same order
- * as every other item, but
+ * frames come on the live subject; each mailbox held at a new pair is read so from its handled
+ * position once the context holds a stream identity, with no host call. A change of scope's new
+ * context reads no mailbox, and hands its host no copy of it, while the context it replaces still
+ * works it: that context's receipt queue of the mailbox runs on past its handover until each
+ * receipt is durable or ended. Each role copy the adapter releases goes to the host in the same
+ * order as every other item, but
  * for an order parked behind a copy only a newer reader reads (7.), and then its receipt to the
  * role service through `RoleReceipts`: a handled receipt, or a refusal receipt for a copy the host
  * must never see, as above (never a catch-up dead letter); a
@@ -385,6 +391,11 @@ export interface ScopedStart {
   /** Resolves once the context the new one replaces has handed over: its handler stopped and its
    *  last receipt durable. Until then the new context is registered and reads nothing. */
   readonly handOver: Promise<void>;
+  /** The handover of role mailbox `mailbox` by the context the new one replaces: undefined when
+   *  that context no longer works it, else settles once each receipt that context owes for it is
+   *  durable or ended and no copy of it is with the host. Until then the new context neither
+   *  reads the mailbox nor hands its host a copy of it. */
+  readonly roleHandOver: (mailbox: string) => Promise<void> | undefined;
 }
 
 export interface NativeSession {
@@ -738,6 +749,14 @@ class Session implements NativeSession {
   /** The context hands its host items; a change of scope or a return to the legacy path takes
    *  its handler away. */
   private handing = true;
+  /** Settles once the handler is handed over, or the context stopped first. */
+  private readonly handlerStopped = Promise.withResolvers<void>();
+  /** The role mailboxes this context hands over to a change of scope's new context, each once
+   *  its receipts settle (`NATIVE_ROLE_HANDOVER`). */
+  private readonly roleHandovers = new Map<string, Promise<void>>();
+  /** A handover stopped the context but for those mailboxes' receipt queues, and no operation
+   *  has taken its hold yet. */
+  private handedOver = false;
   /** A change of scope's new context: it reads nothing before the context it replaces has
    *  handed over. */
   private readonly scoped: ScopedStart | undefined;
@@ -780,7 +799,13 @@ class Session implements NativeSession {
       page: options.rolePage,
       newRequestId: () => randomId128(options.random),
     });
-    for (const held of options.roles ?? []) this.roles.hold(held);
+    // No stream identity is held before the first tail answer, which resumes the reads the start
+    // options' roles owe.
+    this.roles.pause();
+    for (const held of options.roles ?? []) {
+      this.awaitHandovers(held);
+      this.roles.hold(held);
+    }
     const { promise, resolve } = Promise.withResolvers<NativeSessionEnd>();
     this.ended = promise;
     this.endWith = resolve;
@@ -808,9 +833,27 @@ class Session implements NativeSession {
     const held = decodeHeldRole(role, claimAnswer);
     if (this.stopped || this.receipts === undefined) return;
     const before = this.roles.holdsOf(role);
+    this.awaitHandovers(held);
     const decisions = this.roles.hold(held);
     this.holdReceipts(role, before);
     this.actRoles(decisions);
+  }
+
+  /** Holds back each mailbox `held` names that this context does not hold yet and that the
+   *  context a change of scope replaces still works, until that context hands it over. */
+  private awaitHandovers(held: HeldRole): void {
+    const handOver = this.scoped?.roleHandOver;
+    if (handOver === undefined) return;
+    for (const project of Object.keys(held.claim.projects)) {
+      const mailbox = roleMailboxSubject(project, held.role);
+      if (this.roles.holds(mailbox)) continue;
+      const handover = handOver(mailbox);
+      if (handover === undefined) continue;
+      this.roles.holdBack(mailbox);
+      void handover.then(() => {
+        if (!this.stopped) this.actRoles(this.roles.handedOver(mailbox));
+      });
+    }
   }
 
   releaseRole(role: string): void {
@@ -854,10 +897,13 @@ class Session implements NativeSession {
   }
 
   /** The end operation's hold of the context (`endNativeSession`): every background step stops
-   *  now, and only the connection and the context inbox stay, for the retirement. Undefined when
-   *  the context had already stopped. */
+   *  now, the receipt queues a handover left running among them, and only the connection and the
+   *  context inbox stay, for the retirement. Undefined when the context had already stopped, or a
+   *  handover stopped it and its hold was taken. */
   [NATIVE_CONTEXT_ENDING](): NativeContextEnding | undefined {
-    if (!this.halt()) return undefined;
+    if (!this.halt() && !this.handedOver) return undefined;
+    this.handedOver = false;
+    this.receipts?.close();
     const client = this.client as CatchupClient;
     return {
       context: this.context,
@@ -873,17 +919,30 @@ class Session implements NativeSession {
   }
 
   /**
-   * A change of scope's or a return to the legacy path's hold of the context: it hands its host
-   * nothing more, waits until the item its host holds is done and every position write is
-   * durable, so its last receipt is, and then holds the context as the end operation does.
-   * Undefined when the context had already stopped.
+   * A change of scope's or a return to the legacy path's handover of the context: it hands its
+   * host nothing more, waits until the item its host holds is done and every position write is
+   * durable, so its last receipt is, and then stops every background step but the receipt queues
+   * of the role mailboxes it hands over to a change of scope's new context, which run on until
+   * each settles. Its hold is then `NATIVE_CONTEXT_ENDING`'s to take.
    */
-  async [NATIVE_CONTEXT_HANDOVER](): Promise<NativeContextEnding | undefined> {
-    if (this.stopped) return undefined;
+  async [NATIVE_CONTEXT_HANDOVER](): Promise<void> {
+    if (this.stopped) return;
     this.handing = false;
     await this.drainDone;
     await this.keeper?.whenDurable();
-    return this[NATIVE_CONTEXT_ENDING]();
+    this.handedOver = this.halt(new Set(this.roleHandovers.keys()));
+  }
+
+  /** Hands role mailbox `mailbox` over to a change of scope's new context once the handler is
+   *  handed over and each receipt this context owes for the mailbox is durable or ended; undefined
+   *  when this context stopped working the mailbox. */
+  [NATIVE_ROLE_HANDOVER](mailbox: string): Promise<void> | undefined {
+    const known = this.roleHandovers.get(mailbox);
+    if (known !== undefined) return known;
+    if (this.stopped || !this.roles.holds(mailbox)) return undefined;
+    const handover = this.handlerStopped.promise.then(() => this.receipts?.settled(mailbox));
+    this.roleHandovers.set(mailbox, handover);
+    return handover;
   }
 
   /** Resolves once the context's first registration is answered; rejects when the registration
@@ -1021,6 +1080,9 @@ class Session implements NativeSession {
           reason: "failed",
           error: error ?? new Error("the NATS connection closed"),
         });
+      } else {
+        // The receipt queues a handover left running can send nothing more.
+        this.receipts?.close();
       }
     });
     for await (const status of connection.status()) {
@@ -2732,11 +2794,11 @@ class Session implements NativeSession {
   /**
    * Stops every step the session runs on its own: its waits and timers, the registration and the
    * registration again, the reconnect recovery, catch-up, handing items to the host, the role
-   * receipts, the position writes, the sends and its live and control subscriptions. The
-   * connection and the context inbox stay, for `release` or the end's retirement. False when the
-   * session had stopped already.
+   * receipts but the queues of the mailboxes in `keep`, the position writes, the sends and its
+   * live and control subscriptions. The connection and the context inbox stay, for `release` or
+   * the end's retirement. False when the session had stopped already.
    */
-  private halt(): boolean {
+  private halt(keep: ReadonlySet<string> = new Set()): boolean {
     if (this.stopped) return false;
     this.stopped = true;
     const key = servedKey(this.session, this.context);
@@ -2744,7 +2806,8 @@ class Session implements NativeSession {
     for (const cancel of this.timers) cancel();
     this.timers.clear();
     for (const wake of [...this.sleepers]) wake();
-    this.receipts?.close();
+    this.receipts?.close(keep);
+    this.handlerStopped.resolve();
     this.keeper?.close();
     for (const subscription of this.subscriptions) subscription.unsubscribe();
     this.subscriptions = [];
@@ -2761,6 +2824,8 @@ class Session implements NativeSession {
 
   private async stop(end: NativeSessionEnd): Promise<void> {
     if (!this.halt()) {
+      // The receipt queues a handover left running would hold back the retirement awaited here.
+      this.receipts?.close();
       await this.ended;
       return;
     }

@@ -42,6 +42,10 @@ import { wireText } from "./wire-text";
  * carries a turn, and an outcome of an earlier turn, a late answer for an ended receipt among
  * them, changes nothing.
  *
+ * A change of scope's old context stops every queue but those of the mailboxes it hands over to
+ * its new context, which go on until each holds no receipt, every one durable or ended
+ * (`settled`), and only then is the mailbox handed over.
+ *
  * Both requests go on the context inbox to the role service's session endpoints, which the
  * contracts' `roleSessionSubject` builds: `envoy.roles.v1.receipt.session.<sid>.<ctx>` and
  * `envoy.roles.v1.read.session.<sid>.<ctx>`.
@@ -160,6 +164,8 @@ export class RoleReceipts {
   private readonly queues = new Map<string, Queue>();
   private readonly counts: Record<RoleReceiptCounter, number>;
   private closed = false;
+  /** Each wait for a mailbox's queue to settle (`settled`). */
+  private waits: { readonly mailbox: string; readonly resolve: () => void }[] = [];
 
   constructor(options: RoleReceiptsOptions) {
     this.session = options.session;
@@ -234,11 +240,35 @@ export class RoleReceipts {
     }
   }
 
-  /** Stops every queue; no outcome changes anything after this. */
-  close(): void {
-    this.closed = true;
-    for (const queue of this.queues.values()) this.next(queue, "idle");
-    this.queues.clear();
+  /** Resolves once the queue of role mailbox `mailbox` holds no receipt, each one durable or
+   *  ended, or the mailbox has no queue. */
+  settled(mailbox: string): Promise<void> {
+    const { promise, resolve } = Promise.withResolvers<void>();
+    this.waits.push({ mailbox, resolve });
+    this.wake();
+    return promise;
+  }
+
+  /** Stops every queue but those of the mailboxes in `keep`, which go on; no outcome of a stopped
+   *  queue changes anything after this. */
+  close(keep: ReadonlySet<string> = new Set()): void {
+    if (keep.size === 0) this.closed = true;
+    for (const [mailbox, queue] of this.queues) {
+      if (keep.has(mailbox)) continue;
+      this.next(queue, "idle");
+      this.queues.delete(mailbox);
+    }
+    this.wake();
+  }
+
+  /** Resolves each wait whose mailbox's queue has settled. */
+  private wake(): void {
+    this.waits = this.waits.filter(({ mailbox, resolve }) => {
+      const queue = this.queues.get(mailbox);
+      if (queue !== undefined && !queue.ended && queue.receipts.length > 0) return true;
+      resolve();
+      return false;
+    });
   }
 
   /** Moves the head to `step` under a new turn, cancelling any interval armed for the last. */
@@ -290,6 +320,7 @@ export class RoleReceipts {
       case "success":
         this.counts.completed += 1;
         queue.receipts.shift();
+        this.wake();
         this.onCommitted(queue.hold, answer.position);
         this.send(queue);
         return;
@@ -350,5 +381,6 @@ export class RoleReceipts {
     this.counts.ended += queue.receipts.length;
     queue.receipts.length = 0;
     queue.ended = true;
+    this.wake();
   }
 }

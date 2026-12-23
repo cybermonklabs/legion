@@ -90,7 +90,8 @@ const TWO_FRAMES: { readonly bound: LiveBufferBound; readonly page: RolePageBoun
 };
 
 /** A context holding identity I and the role's claim at `position`, the frame-acceptance machine
- *  and the role adapter wired as the session wires them. */
+ *  and the role adapter wired as the session wires them, once the read the hold owes ended: the
+ *  mailbox held nothing above `position`, so its one answer sent no frame. */
 function holding(
   position = 10,
   options: {
@@ -117,7 +118,20 @@ function holding(
   acceptance.connected();
   acceptance.tailSent(TAIL_0);
   acceptance.tailAnswered(TAIL_0, tail(IDENTITY_I));
-  roles.hold({ role: ROLE, claim: claim(position, options.floor) });
+  /** The answer of `read` through the contracts' codec, naming `last` as its last frame. */
+  const answer = (read: RoleCatchupRequest, gaps: readonly FrameGap[] = [], last = read.position) =>
+    roles.catchupAnswered(
+      decodeRoleCatchupAnswer(
+        encodeRoleCatchupAnswer(
+          { request: read.request, mailbox_stream_id: IDENTITY_I, last_seq: last, gaps },
+          read
+        ),
+        read
+      )
+    );
+  const owed = requestOf(roles.hold({ role: ROLE, claim: claim(position, options.floor) }));
+  expect(owed.position).toBe(BigInt(position));
+  expect(said(answer(owed))).toEqual([]);
   /** The role adapter's decisions for frame-acceptance decisions, in their order, as the session
    *  acts on them. */
   const act = (decisions: readonly FrameDecision[]): RoleDecision[] =>
@@ -142,17 +156,6 @@ function holding(
         mailbox: ROLE_MAILBOX,
         requestId: read.request,
       })
-    );
-  /** The answer of `read` through the contracts' codec, naming `last` as its last frame. */
-  const answer = (read: RoleCatchupRequest, gaps: readonly FrameGap[] = [], last = read.position) =>
-    roles.catchupAnswered(
-      decodeRoleCatchupAnswer(
-        encodeRoleCatchupAnswer(
-          { request: read.request, mailbox_stream_id: IDENTITY_I, last_seq: last, gaps },
-          read
-        ),
-        read
-      )
     );
   return { roles, acceptance, act, receive, frame, answer };
 }
@@ -180,14 +183,15 @@ describe("the canonical held role", () => {
     });
   });
 
-  test("a claim at the same pair changes which projects are held and raises positions and floors only", () => {
+  test("a claim at the same pair changes which projects are held and raises positions and floors only, and only a newly named project's mailbox owes a read", () => {
     const { roles, receive } = holding(20, { floor: 25 });
-    roles.hold({ role: ROLE, claim: claim(10, 0) });
+    expect(said(roles.hold({ role: ROLE, claim: claim(10, 0) }))).toEqual([]);
     expect(said(receive(roleFrame(roleCopyHeaders(10n), 20n)))).toEqual(["drop repeat"]);
     expect(said(receive(roleFrame(roleCopyHeaders(20n), 24n)))).toEqual(["read after 20"]);
     const other = { OTHER: { handled_position: 0, expiry_floor: 0 } };
     expect(said(roles.hold({ role: ROLE, claim: { ...claim(), projects: other } }))).toEqual([
       "drop released",
+      "read after 0",
     ]);
     expect(roles.holds(ROLE_MAILBOX)).toBe(false);
     expect(roles.holdsOf(ROLE).map((hold) => hold.project)).toEqual(["OTHER"]);
@@ -496,7 +500,10 @@ describe("a claim's pair and the stream's identity", () => {
     const old = requestOf(receive(roleFrame(roleCopyHeaders(30n), 40n)));
     const [oldHold] = roles.holdsOf(ROLE);
     if (oldHold === undefined) throw new Error("no held mailbox");
-    expect(said(roles.hold({ role: ROLE, claim: claim(20, 0, 3) }))).toEqual(["drop new_pair"]);
+    expect(said(roles.hold({ role: ROLE, claim: claim(20, 0, 3) }))).toEqual([
+      "drop new_pair",
+      "read after 20",
+    ]);
     const lost30: FrameGap = { form: "scalar", kind: "lost", covered_seq: 30n };
     expect(said(answer(old, [lost30], 40n))).toEqual([]);
     expect(said(roles.committed(oldHold, 100n))).toEqual([]);

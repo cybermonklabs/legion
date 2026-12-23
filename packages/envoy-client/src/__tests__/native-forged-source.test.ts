@@ -417,6 +417,9 @@ interface InheritedOutcome {
           await requestsAnswered(clock, periods);
           readsBefore = service.requestsOf("catchup", user).length;
           session.holdRole(role, claim);
+          // The hold's read ends on its one answer before any role copy is stored, so each comes
+          // live alone.
+          await until("the hold's read served", () => reads.pages[0]);
           gate.hold("deadletter");
           await storeSessionCopies();
           for (const sequence of await storeRoleCopies()) await standIn.sendFrame(sequence);
@@ -434,7 +437,12 @@ interface InheritedOutcome {
 
         if (mode === "live") {
           expect(service.requestsOf("catchup", user)).toHaveLength(readsBefore);
-          expect(reads.requests.filter((request) => request.sid === user.sid)).toEqual([]);
+          expect(
+            reads.pages
+              .filter((page) => page.sid === user.sid)
+              .map((page) => [page.request.position, page.frames])
+          ).toEqual([[0n, []]]);
+          expect(reads.requests.filter((request) => request.sid === user.sid)).toHaveLength(1);
         } else {
           expect(reads.pages.flatMap((page) => [...page.frames])).toEqual([...roleSeqs.keys()]);
         }

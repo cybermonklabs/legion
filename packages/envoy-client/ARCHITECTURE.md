@@ -57,6 +57,11 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
 
 - An ordered role read asks one page at a time, bounded to fit the live buffer less a reserve that live frames keep, and releases a page only after its answer.
   A live frame that finds the reserve full is discarded and read by a later page, never a frame of the page, so a backlog larger than the buffer is read in pages and never loops.
+  Each role mailbox a claim gives a context at a pair it does not hold it at is read once from the claim's handled position, with no host call, since a message stored just before the claim moved the live push reaches no subject the session listens on.
+
+- Two contexts never work one role mailbox at once.
+  A change of scope's new context holds a mailbox the old one still works at once, but reads, decides and receipts nothing of it until the old context has handed it over: no copy of it with the host, and each receipt the old context owes for it durable or ended.
+  The old context's receipt queue of that mailbox outlives its handover, and the old context retires only after it has handed over each mailbox the new context holds, unless the session ends first.
 
 ## Decisions
 

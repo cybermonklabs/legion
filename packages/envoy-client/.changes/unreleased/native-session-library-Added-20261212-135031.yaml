@@ -40,8 +40,11 @@ body: |-
   registers again acknowledging it. A held role's
   ordered catch-up reads its mailbox in pages that fit the live buffer less a reserve for live
   frames (`rolePage`), and a session whose live buffer cannot hold a page and its reserve is
-  refused at its start. Every period and clock it uses is its caller's (`NativeClock`,
-  `nativePeriods`).
+  refused at its start. Each hold at a new pair reads its mailbox once from the claim's handled
+  position with no host call, and a change of scope's new context reads and receipts a role
+  mailbox the old context still holds only once the old context has handed it over with each of
+  its receipts durable or ended; the old context retires after that. Every period and clock it
+  uses is its caller's (`NativeClock`, `nativePeriods`).
 time: 2026-12-12T13:50:31Z
 custom:
   Issue: pr9105

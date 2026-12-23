@@ -42,6 +42,14 @@ import { wireText } from "./wire-text";
  * position and inherits no frame or read; one at the same pair raises the positions and changes
  * which projects are held; one at an older pair changes nothing.
  *
+ * Each mailbox a claim gives that the context does not already hold at that pair, a project newly
+ * named at the same pair and a mailbox let go and named again among them, owes one ordered read
+ * from its handled position, which a pause or a full live buffer leaves owed: a role message stored
+ * just before the claim moved the live push here reaches no subject the session listens on, and no
+ * later frame need show its gap. A mailbox that a change of scope's new context holds while the
+ * context it replaces still works it waits (`holdBack`): it is neither read nor decided until that
+ * context has handed it over (`handedOver`), so two contexts never work one mailbox at once.
+ *
  * A data copy at s with stored predecessor p goes to the host when p is at or below head and s
  * above it, and head moves to s; it is a repeat at or below head; otherwise it waits, and the
  * adapter asks one ordered role read of the mailbox from head (`read`). Gap evidence (a role gap
@@ -60,14 +68,15 @@ import { wireText } from "./wire-text";
  * chain's last frame, its `last_seq`; its gaps then go among the page's frames, and the page is
  * released in stored order. A broken chain, an answer missing its last frame and no answer each end
  * the page with nothing of it released. The mailbox is then read on from its head, where a
- * released page leaves it at its `last_seq`, while a live frame waits or the head is below the
- * last frame the adapter, or frame acceptance's full live buffer (`discarded`), discarded; a read
- * from where the last one started waits the retry interval first (`delayed`). While a page is in
- * flight the live frames are held within the reserve: a live frame that finds it full is
- * discarded and counted, never a frame of the page, and the read goes on, since the copy stays
- * stored and a later page reads it. Outside a page in flight the waiting frames are held within
- * the live buffer's bound; a full buffer discards them, each counted, and reads each mailbox that
- * held one again.
+ * released page leaves it at its `last_seq`, while its hold's read is owed, a live frame waits or
+ * the head is below the last frame the adapter, or frame acceptance's full live buffer
+ * (`discarded`), discarded; the owed read ends at a complete answer that sends no frame above its
+ * requested position. A read from where the last one started waits the retry interval first
+ * (`delayed`), unless the mailbox had nothing to read in between. While a page is in flight the
+ * live frames are held within the reserve: a live frame that finds it full is discarded and
+ * counted, never a frame of the page, and the read goes on, since the copy stays stored and a later
+ * page reads it. Outside a page in flight the waiting frames are held within the live buffer's
+ * bound; a full buffer discards them, each counted, and reads each mailbox that held one again.
  * While the context holds no stream identity no read is asked, and each read under way ends. A
  * replaced stream discards the old identity's frames and starts each mailbox again from the new
  * identity's first copy: the committed position, head and floor are sequences of the old identity,
@@ -197,6 +206,8 @@ interface Mailbox {
   /** The last sequence of a frame the adapter discarded that stays stored: the mailbox is read
    *  on, page by page, until its head passes it. */
   through: bigint;
+  /** The hold's ordered read from its handled position has not ended yet. */
+  owed: boolean;
 }
 
 function maxOf(a: bigint, b: bigint): bigint {
@@ -223,6 +234,8 @@ export class RoleMailboxes {
   private lastRead: string | undefined;
   /** The context holds no stream identity: no read is asked. */
   private paused = false;
+  /** The mailboxes that wait for the context a change of scope replaces to hand them over. */
+  private readonly heldBack = new Set<string>();
   private readonly drops: Record<RoleDropReason, number>;
 
   constructor(input: RoleMailboxesInput) {
@@ -249,6 +262,23 @@ export class RoleMailboxes {
     return [...this.mailboxes.values()]
       .filter((mailbox) => role === undefined || mailbox.hold.role === role)
       .map((mailbox) => mailbox.hold);
+  }
+
+  /** `mailbox` waits for the context a change of scope replaces to hand it over: it is neither
+   *  read nor decided until `handedOver`, whether the context holds it yet or later. */
+  holdBack(mailbox: string): void {
+    this.heldBack.add(mailbox);
+  }
+
+  /** The context a change of scope replaces handed `mailbox` over: from here it is decided, and
+   *  read as its hold owes. */
+  handedOver(mailbox: string): RoleDecision[] {
+    this.heldBack.delete(mailbox);
+    const out: RoleDecision[] = [];
+    const held = this.mailboxes.get(mailbox);
+    if (held !== undefined) this.drain(held, out);
+    this.settle(out);
+    return out;
   }
 
   /**
@@ -310,6 +340,7 @@ export class RoleMailboxes {
           read: undefined,
           answeredFrom: undefined,
           through: 0n,
+          owed: true,
         };
         this.mailboxes.set(subject, mailbox);
       } else if (same) {
@@ -325,6 +356,7 @@ export class RoleMailboxes {
         mailbox.read = undefined;
         mailbox.answeredFrom = undefined;
         mailbox.through = 0n;
+        mailbox.owed = true;
       }
       this.drain(mailbox, out);
     }
@@ -485,12 +517,14 @@ export class RoleMailboxes {
 
   /**
    * Ends the page in flight. An answer that names the last frame its chain took completes it: its
-   * frames go to the chain with the answer's gaps among them, in stored order. Otherwise nothing of
-   * the page is released, and its frames are forgotten for the next page to bring again.
+   * frames go to the chain with the answer's gaps among them, in stored order, and a page that
+   * took no frame ends the hold's owed read. Otherwise nothing of the page is released, and its
+   * frames are forgotten for the next page to bring again.
    */
   private endRead(mailbox: Mailbox, answer: RoleCatchupAnswer | undefined): void {
     const read = mailbox.read as NonNullable<Mailbox["read"]>;
     if (answer?.last_seq === read.head) {
+      if (read.frames.length === 0) mailbox.owed = false;
       mailbox.chain.push(...read.frames);
       for (const gap of answer.gaps) {
         // A scalar gap goes before the first frame at or above the message it covers, a retention
@@ -600,22 +634,35 @@ export class RoleMailboxes {
   /**
    * Keeps the bounds once the frames held changed: while a page is in flight, the latest live
    * frames past the reserve are discarded; a full live buffer is discarded; and with no page in
-   * flight, the next mailbox that waits, in turn after the one read last, is read: one where a live
-   * frame waits, or whose head is below a frame it discarded.
+   * flight, the next mailbox that waits, in turn after the one read last, is read (`wants`).
    */
   private settle(out: RoleDecision[]): void {
     this.keepReserve(out);
     if (this.frames > this.bound.frames || this.bytes > this.bound.bytes) this.overflow(out);
     if (this.paused || this.inFlight() !== undefined) return;
     const mailboxes = [...this.mailboxes.values()];
+    for (const mailbox of mailboxes) {
+      // A mailbox with nothing to read has no page to ask again: its next read is a new one, and
+      // waits no interval for the page that ended its last.
+      if (!this.wants(mailbox)) mailbox.answeredFrom = undefined;
+    }
     const after = mailboxes.findIndex((mailbox) => mailbox.subject === this.lastRead);
     for (let turn = 1; turn <= mailboxes.length; turn++) {
       const mailbox = mailboxes[(after + turn) % mailboxes.length] as Mailbox;
-      if (mailbox.waiting.length === 0 && mailbox.head >= mailbox.through) continue;
+      if (!this.wants(mailbox)) continue;
       out.push(this.askRead(mailbox, mailbox.answeredFrom === mailbox.head));
       this.keepReserve(out);
       return;
     }
+  }
+
+  /** Whether `mailbox` is to be read: no handover holds it back, and its hold's read is owed, a
+   *  live frame waits, or its head is below a frame it discarded. */
+  private wants(mailbox: Mailbox): boolean {
+    return (
+      !this.heldBack.has(mailbox.subject) &&
+      (mailbox.owed || mailbox.waiting.length > 0 || mailbox.head < mailbox.through)
+    );
   }
 
   /** While a page is in flight, discards the latest live frames until the live ones fit the
@@ -673,7 +720,7 @@ export class RoleMailboxes {
    *  frames in any, again while a decision lets another go. A page frame it cannot decide is
    *  forgotten with the rest of the page, for the next page to bring again. */
   private drain(mailbox: Mailbox, out: RoleDecision[]): void {
-    if (this.paused) return;
+    if (this.paused || this.heldBack.has(mailbox.subject)) return;
     for (let progressed = true; progressed; ) {
       progressed = false;
       for (let item = mailbox.chain[0]; item !== undefined; item = mailbox.chain[0]) {

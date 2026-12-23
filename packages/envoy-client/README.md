@@ -563,7 +563,10 @@ match this session and its presence's client instance. The initial `roles` optio
 `holdRole(role, rawClaimAnswer)` use the same snapshot; `releaseRole(role)` ends it. Each project's
 handled position, traversal position and expiry floor stay separate. The ordered role read uses
 the declared role catch-up endpoint on NATS; each copy's receipt goes to the role service
-(`RoleReceipts`).
+(`RoleReceipts`). Each mailbox a claim gives the context at a pair it does not hold it at, a
+project newly named at the same pair and a mailbox let go and named again among them, is read
+once from the claim's handled position with no host call, so a message stored just before the
+claim moved the live push to this context still reaches the host.
 A copy the host must never see reaches no host: an agent-input copy the origin rule refuses
 (`agent_input_refused`); a copy whose body holds no envelope (`envelope_refused`): one the
 contracts' format-first `decodeEnvelope` refuses, or one whose text field Go's
@@ -606,11 +609,16 @@ or `unknown` with no tail check, no report and no registration again, while a co
 only suspends it.
 `changeNativeScope(from, to)` moves a session to a new context, which reads its merged view up to
 its activation point while the old one is retired, a retirement refused either word taking the
-tail check and the registration again as a change does, and `returnToLegacy(contexts, delivery)`
-stops native delivery and builds the legacy relay's registration. Every time the library reads
-and every wait it arms goes through the `NativeClock` and `NativePeriods` its caller hands it
-(`systemClock` and `nativePeriods()` outside tests), so its tests drive a clock and wait on no
-real period, and every wire fact it uses comes from `@legion/contracts`.
+tail check and the registration again as a change does. A role mailbox the new context holds
+while the old one still works it is held at once but waits: the old context sends on the receipts
+it owes for it, and only once each is durable or ended does the new context read it from its
+claim's handled position and send receipts of it, while the new context's other mailboxes go on;
+the old context retires only after that, unless `endNativeSession` ends the session first.
+`returnToLegacy(contexts, delivery)` stops native delivery and builds the legacy relay's
+registration. Every time the library reads and every wait it arms goes through the `NativeClock`
+and `NativePeriods` its caller hands it (`systemClock` and `nativePeriods()` outside tests), so
+its tests drive a clock and wait on no real period, and every wire fact it uses comes from
+`@legion/contracts`.
 
 A host hands `startNativeSession` a `NativeHost`: `handle(copy)` shows and records one copy
 through the host's durable record and answers `applied`, `already-applied` or `wait`, only once

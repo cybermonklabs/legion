@@ -4,7 +4,9 @@ import type { DeliveryRequest } from "../transport";
 import { type NativeSession, type NativeSessionOptions, startScopedContext } from "./session";
 import {
   type ContextRetirement,
+  NATIVE_CONTEXT_ENDING,
   NATIVE_CONTEXT_HANDOVER,
+  NATIVE_ROLE_HANDOVER,
   notRetired,
   retireContext,
   sessionContexts,
@@ -23,12 +25,17 @@ import {
  *    it reaches its activation point; until then a live copy only starts a merged read, and N
  *    handles no copy outside one. From there N takes live copies of its own subject by their
  *    predecessor and reads no other mailbox, and it gains no live permission to them.
- * 4. Retire O on O's connection, then close it. Step 3 does not wait for this step, so a
- *    retirement that fails, and is sent again after each retry refusal's interval, blocks nothing.
- *    A retirement refused `retired` or `unknown` takes O's tail check first; where it answers a
- *    challenge, the host reports O's gap, O is registered again with its follow set and
- *    `acknowledges`, and the retirement is sent again under its change id (`retireContext`'s rule
- *    `recheck`).
+ *    A role mailbox N holds, from its start options or `holdRole`, while O still holds it, N holds
+ *    at once but reads and decides nothing of until O hands it over: O's receipt queue of that
+ *    mailbox runs on past step 2 until each receipt O owes for it is durable or ended. Only that
+ *    mailbox waits; N's session mailbox and its other role mailboxes go on.
+ * 4. Retire O on O's connection, once O has handed over each role mailbox N holds, then close it.
+ *    Step 3 does not wait for this step, so a retirement that fails, and is sent again after each
+ *    retry refusal's interval, blocks nothing. A retirement refused `retired` or `unknown` takes
+ *    O's tail check first; where it answers a challenge, the host reports O's gap, O is
+ *    registered again with its follow set and `acknowledges`, and the retirement is sent again
+ *    under its change id (`retireContext`'s rule `recheck`). A session end before then retires O
+ *    with every other context, as `endNativeSession` does, and this step sends nothing.
  *
  * A return to the legacy path stops native delivery: each context's handler stops and its last
  * receipt is durable, and its connection closes with no retirement. The legacy relay then
@@ -66,22 +73,32 @@ export async function changeNativeScope(
     throw new TypeError(`the new scope gives context ${old.context}, the one it would replace`);
   }
   const handOver = Promise.withResolvers<void>();
-  const started = await startScopedContext(to, { handOver: handOver.promise });
+  const roleHandovers: Promise<void>[] = [];
+  const started = await startScopedContext(to, {
+    handOver: handOver.promise,
+    roleHandOver: (mailbox) => {
+      const handover = old[NATIVE_ROLE_HANDOVER](mailbox);
+      if (handover !== undefined) roleHandovers.push(handover);
+      return handover;
+    },
+  });
   try {
     await started.registered;
   } catch (error) {
     await started.context.close();
     throw error;
   }
-  const ending = await old[NATIVE_CONTEXT_HANDOVER]();
+  await old[NATIVE_CONTEXT_HANDOVER]();
   handOver.resolve();
-  const retirement =
-    ending === undefined
-      ? Promise.resolve(notRetired(old.context))
-      : retireContext(ending, "recheck").then(async (retired) => {
-          await ending.close();
-          return retired;
-        });
+  // O's handover took every role handover it will give: a later hold of N finds O stopped.
+  const retirement = Promise.all(roleHandovers).then(() => {
+    const ending = old[NATIVE_CONTEXT_ENDING]();
+    if (ending === undefined) return notRetired(old.context);
+    return retireContext(ending, "recheck").then(async (retired) => {
+      await ending.close();
+      return retired;
+    });
+  });
   return { context: started.context, retirement };
 }
 
@@ -96,7 +113,7 @@ export async function returnToLegacy(
   legacy: ConsumerDelivery
 ): Promise<DeliveryRequest> {
   const held = sessionContexts(contexts, "a return to the legacy path");
-  const endings = await Promise.all(held.map((context) => context[NATIVE_CONTEXT_HANDOVER]()));
-  await Promise.all(endings.map((ending) => ending?.suspend()));
+  await Promise.all(held.map((context) => context[NATIVE_CONTEXT_HANDOVER]()));
+  await Promise.all(held.map((context) => context[NATIVE_CONTEXT_ENDING]()?.suspend()));
   return legacy.registration();
 }

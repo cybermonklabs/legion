@@ -75,6 +75,10 @@ export const NATIVE_CONTEXT_ENDING: unique symbol = Symbol("native context endin
  *  return to the legacy path (`./scope`). The package's entry does not export it. */
 export const NATIVE_CONTEXT_HANDOVER: unique symbol = Symbol("native context handover");
 
+/** The key of the method by which a context hands one role mailbox over to a change of scope's
+ *  new context (`./scope`). The package's entry does not export it. */
+export const NATIVE_ROLE_HANDOVER: unique symbol = Symbol("native role handover");
+
 /** A context the end operation holds: its background steps stopped, its connection and inbox
  *  kept. */
 export interface NativeContextEnding {
@@ -101,16 +105,27 @@ export interface NativeContextEnding {
  *  scope made. */
 export interface HeldContext extends NativeSession {
   /** Stops every background step now and returns the hold, or undefined for a context that had
-   *  already stopped. */
+   *  already stopped. A context a handover stopped gives its hold once, and its receipt queues
+   *  stop then. */
   [NATIVE_CONTEXT_ENDING](): NativeContextEnding | undefined;
-  /** Stops handing its host items, waits until its last receipt is durable, and returns the hold
-   *  as the end does. */
-  [NATIVE_CONTEXT_HANDOVER](): Promise<NativeContextEnding | undefined>;
+  /** Stops handing its host items, waits until the item its host holds is done and its last
+   *  position durable, and then stops every background step but the receipt queues of the role
+   *  mailboxes it hands over (`NATIVE_ROLE_HANDOVER`). Its hold is then `NATIVE_CONTEXT_ENDING`'s
+   *  to take. */
+  [NATIVE_CONTEXT_HANDOVER](): Promise<void>;
+  /** Hands role mailbox `mailbox` over to a change of scope's new context: undefined when this
+   *  context no longer works it, else settles once its handler has handed over and each receipt
+   *  it owes for the mailbox is durable or ended. */
+  [NATIVE_ROLE_HANDOVER](mailbox: string): Promise<void> | undefined;
 }
 
 /** Whether `context` is one the library started. */
 function isHeldContext(context: NativeSession): context is HeldContext {
-  return NATIVE_CONTEXT_ENDING in context && NATIVE_CONTEXT_HANDOVER in context;
+  return (
+    NATIVE_CONTEXT_ENDING in context &&
+    NATIVE_CONTEXT_HANDOVER in context &&
+    NATIVE_ROLE_HANDOVER in context
+  );
 }
 
 /**
