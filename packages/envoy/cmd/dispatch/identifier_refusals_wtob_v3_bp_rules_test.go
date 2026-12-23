@@ -1057,7 +1057,7 @@ func wtobV3TestWB65(t *testing.T) {
 		beside := build(credPersonalPerson, resolve, body, other, session, session)
 		beside.W.RequestEffects = wtobFxDelta(wtobFxLWin, map[string][]r4TableRow{"events": {wtobFxRow("id=41", "added", nil, eventOf(session, false, []any{keyOnly, asker}))}, "issue_sessions": {issued(created)}},
 			map[string][]map[string]any{"nats": {note(9, keyOnly, session, "ses-a", false), note(10, asker, session, "ses-a", false)}}, map[string]int64{"nats_stream_head": 10})
-		beside.B.RequestEffects = wtobFxDelta(wtobFxRWin, map[string][]r4TableRow{"events": {wtobFxRow("id=41", "added", nil, eventOf(bActor, true, []any{keyOnly, owner, asker}))}},
+		beside.B.RequestEffects = wtobFxDelta(wtobFxRWin, map[string][]r4TableRow{"events": {wtobFxRow("id=41", "added", nil, eventOf(bActor, true, []any{keyOnly, owner, asker}))}, "issue_sessions": nil},
 			map[string][]map[string]any{"nats": {note(9, keyOnly, bActor, nil, true), note(10, asker, bActor, nil, true), note(11, owner, bActor, nil, true)}}, map[string]int64{"nats_stream_head": 11})
 		beside.B.RequestEffects.Projects = map[string]string{"P7-1": "P7"}
 		wtobFxExpect(t, "the person's event beside WB-10a's project-keyed copy", true, wtobFxEffects(compareWToB, beside, wtobWB65Answer, wtobWB10aAnswer))
