@@ -612,6 +612,7 @@ filegroup(
     visibility = [
         "//packages/dispatch:__pkg__",
         "//packages/envoy/cmd/listener:__pkg__",
+        "//packages/envoy/contractshape:__pkg__",
         "//packages/envoy/githubbody:__pkg__",
         "//packages/envoy/internal/contracts:__pkg__",
         "//packages/envoy/internal/dispatch/cievents:__pkg__",
@@ -875,46 +876,58 @@ go_srcs(
 )
 
 # Job test-arm64: callout-check.sh's proof of the hub behind the NATS auth service on the local
-# stack. dev-stack.sh builds the stack's nine commands with the host go and runs them on the job's
-# Postgres (LEGION_TEST_PG_DSN), on loopback ports, in the checkout: no-sandbox. Its data is those
-# commands' sources (go_srcs) and the scripts it sources.
+# stack. dev-stack.sh runs the stack's nine commands of :callout_check_binaries (--binaries, which
+# callout-check.sh passes on): it builds nothing. It runs them on the Postgres its services start
+# (LEGION_TEST_PG_DSN), on loopback addresses and ports, in the sandbox, with the psql of the
+# declared PostgreSQL tree (POSTGRES, whose bin/ callout-check.sh puts first on PATH); every other
+# program it runs (curl, jq, python3 and the shell's utilities) is a host program whose bytes
+# LEGION_RUNNER_TOOLS holds. It reads no checkout file but its data, no HOME but harness.sh's, and
+# without --project-access no docker, so Bazel can reuse its result. TMPDIR is the sandbox's own
+# /tmp, since the stack's port keepers serve Unix sockets under it and a socket's path holds at
+# most 107 bytes, which $TEST_TMPDIR's path alone can pass.
 # resources:memory: its processes held 1,797 MB at once (run 50601219288's test-arm64 (3), its
 # leg's `ci-leg: machine` line at 08:28:34Z), with a tenth more (INFRA-6469).
 # keep
 harness_test(
     name = "callout_check_stack_test",
-    timeout = "long",
+    size = "medium",
     src = "callout-check.sh",
-    checkout = True,
+    args = [
+        "--binaries",
+        "$(rootpath :callout_check_binaries)",
+    ],
     data = [
-        ":callout_check_go_srcs",
+        ":callout_check_binaries",
         ":files",
-        "//:go_work",
+        "//bazel/postgres",
+        "//bazel/postgres:bin_postgres",
         "//scripts/e2e/lib:all_files",
     ],
-    deadline = 360,
-    tags = [
-        "no-sandbox",
-        "requires-network",
-        "resources:memory:2000",
-    ],
+    deadline = 300,
+    env = {
+        "POSTGRES": "$(rlocationpath //bazel/postgres:bin_postgres)",
+        "TMPDIR": "/tmp",
+    },
+    services = ["postgres"],
+    tags = ["resources:memory:2000"],
 )
 
-# The nine commands dev-stack.sh --callout builds.
+# The nine commands dev-stack.sh --callout runs, in one directory under the names it runs them by
+# (its STACK_ENTRIES), each built with cgo off.
 # keep
-go_srcs(
-    name = "callout_check_go_srcs",
-    deps = [
-        "//packages/envoy/cmd/cipher",
-        "//packages/envoy/cmd/cipher-helper",
-        "//packages/envoy/cmd/cipherd",
-        "//packages/envoy/cmd/dev-oidc-issuer",
-        "//packages/envoy/cmd/dispatch",
-        "//packages/envoy/cmd/listener",
-        "//packages/envoy/cmd/natsprobe",
-        "//packages/envoy/internal/testnats/cmd/fixturebuckets",
-        "//packages/envoy/internal/testnats/cmd/natsd",
-    ],
+static_binaries(
+    name = "callout_check_binaries",
+    binaries = {
+        "//packages/envoy/cmd/cipher": "agent-secrets",
+        "//packages/envoy/cmd/cipher-helper": "agent-secrets-helper",
+        "//packages/envoy/cmd/cipherd": "broker",
+        "//packages/envoy/cmd/dev-oidc-issuer": "dev-oidc-issuer",
+        "//packages/envoy/cmd/dispatch": "dispatch",
+        "//packages/envoy/cmd/listener": "listener",
+        "//packages/envoy/cmd/natsprobe": "natsprobe",
+        "//packages/envoy/internal/testnats/cmd/fixturebuckets": "fixturebuckets",
+        "//packages/envoy/internal/testnats/cmd/natsd": "natsd",
+    },
 )
 
 # What the count-filters HTTP driver (count-filters/) reads: its files, the Dispatch stack
