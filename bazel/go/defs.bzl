@@ -58,10 +58,8 @@ resolved, and fails when the largest process of the inner's tree passes the cap,
 test passed (race_memory_attributes). With services, the servers are svcinit's children, outside
 that tree. The cap is per target, as tools are: a part takes none from its base.
 
-go_vet_darwin is the darwin vet of one Go module, a step_test that its job's Bazel unit runs.
-go_code_rules_vet is the linux vet of packages/envoy with its code-rule analyzers, one test that
-loops over the tag sets, and go_analysis_test the go_test of a package of those analyzers, with a
-part of its own for the census tests that stat the module's files, whose data is their paths alone.
+go_analysis_test is the go_test of a package of analyzers, with a part of its own for tests that
+stat the module's file paths.
 
 A wrapped go_test: a test with services, tools, a memory cap, a deadline, a check or a tag, and
 go_tagged_test.
@@ -109,6 +107,7 @@ load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("//bazel/control:defs.bzl", "control_sources")
 load("//bazel/go:services.bzl", "JOB_URLS", "SERVICES", "external_job_env_inherit", "service_data", "service_env", "service_test_tags")
 load("//bazel/go:srcs.bzl", "go_srcs")
+load("//bazel/go:vet.bzl", "vet_module", "vet_targets", "vet_twin")
 load("//bazel/sh:defs.bzl", "DOCKER_ENV", "IMAGE_TAG", "deadline_of", "deadline_test", "docker_images_check", "service_deadline_test", "step_test", "test_tags", "without_docker")
 load("//bazel/tools:defs.bzl", "image_attributes", "merge_data", "race_memory_attributes", "tool_attributes", "with_tools_test")
 load("//packages/envoy:source_checks.bzl", "envoy_source_checks")
@@ -282,6 +281,18 @@ def _aggregates():
     # packages are none of this go_tree's; a subpackage that holds a go.mod gives nothing through
     # its go_subtree.
     modules = [path[:-len("go.mod")] for path in native.glob(["**/go.mod"], allow_empty = True) if path != "go.mod"]
+    module = vet_module(package)
+    if module:
+        vet_targets(
+            name = "vet_inputs",
+            children = [
+                prefix + sub + ":vet_inputs_tree"
+                for sub in below
+                if vet_module(package + "/" + sub) == module and not any([sub.startswith(other) for other in modules])
+            ],
+            visibility = ["//" + module + ":__subpackages__"],
+        )
+
     native.filegroup(
         name = "go_tree",
         srcs = [":go_files", ":go_tree_srcs"] + [
@@ -398,6 +409,7 @@ def go_test(name, data = [], tags = [], deadline = None, check = None, tagged = 
     leg. A test added, renamed or removed lands in a shard with no edit here. `<name>_shards_test`
     holds the binary to the deal: each test it lists in exactly one shard (shard-partition-check.sh)."""
     all_files()
+    vet_twin(name, kwargs)
     kwargs["args"] = _PANIC_ON_EXIT0 + kwargs.get("args", [])
     _go_test_or_wrapper(
         name = name,

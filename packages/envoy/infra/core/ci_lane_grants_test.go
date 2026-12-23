@@ -17,15 +17,6 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
-// On a server whose authorization is the one this module renders, with the CI events stream as its
-// topology row declares it, a workflow_job published directly on the CI lane is stored only under
-// DispatchPermissions and WebhookListenerHostPermissions. ListenerPermissions,
-// ListenerHostPermissions, EdgePermissions and HostPermissions each send the same publish and are
-// refused it by name. Every one of those users, the two that publish there included, is refused an
-// exact subscription to the subject by name, and the host its subscription to notifications.ci.>,
-// so no rendered user can give a push consumer aimed at the lane a subscriber to deliver to.
-// The refused users publish first, each flushed before the next user publishes, so a stream that
-// holds more than the two accepted messages fails the test before it waits for any refusal.
 func TestOnlyDispatchAndTheWebhookListenerHostPublishOnTheCILane(t *testing.T) {
 	t.Parallel()
 	subject := contracts.GithubCISubject("acme", "widgets", contracts.GithubWorkflowJob)
@@ -106,8 +97,6 @@ func TestOnlyDispatchAndTheWebhookListenerHostPublishOnTheCILane(t *testing.T) {
 	requireSubscribeRefused(t, refusals["example-host-a"], contracts.CITopicPrefix+">")
 }
 
-// makeCIEventsStream makes, through js, the CI events stream as its row of topology.Declared()
-// declares it, on one replica and with a byte limit of 1 MiB, which a single test server takes.
 func makeCIEventsStream(t *testing.T, js natsgo.JetStreamContext) {
 	t.Helper()
 	for _, store := range topology.Declared() {
@@ -122,8 +111,6 @@ func makeCIEventsStream(t *testing.T, js natsgo.JetStreamContext) {
 	t.Fatalf("topology.Declared() holds no row of %s", topology.CIEventsStream)
 }
 
-// ciEventsBodies are the bodies the CI events stream holds, oldest first, as js reads them
-// (testnats.StoredMessages), and whether the read answered.
 func ciEventsBodies(js natsgo.JetStreamContext) ([]string, bool) {
 	stored, err := testnats.StoredMessages(js, topology.CIEventsStream)
 	if err != nil {
@@ -136,12 +123,6 @@ func ciEventsBodies(js natsgo.JetStreamContext) ([]string, bool) {
 	return held, true
 }
 
-// On a server whose authorization is the one this module renders, the user every session on a
-// host shares (HostPermissions) is refused, by name, the update of the interest bucket's stream
-// that adds a republish of its keys onto the CI lane, and the key it then writes, which that
-// bucket stores, reaches no CI lane. The control is a listener's own user (ListenerPermissions),
-// whose listener raises that bucket: its same update is answered, and the key it writes next is
-// the one message the CI events stream holds, so the read sees a republish where one is made.
 func TestTheRenderedHostUserCannotRepublishOntoTheCILane(t *testing.T) {
 	t.Parallel()
 	interests := "KV_" + bus.InterestBucket
@@ -176,7 +157,6 @@ func TestTheRenderedHostUserCannotRepublishOntoTheCILane(t *testing.T) {
 	requirePublishRefused(t, hostRefusals, update)
 	require.NoError(t, hostConn.Publish(keys+"host", []byte("written-by-host")))
 	require.NoError(t, hostConn.Flush())
-	// A core publish is stored after Flush returns, so the read waits for it.
 	testwait.Until(t, interests+" to hold the host's write, without which a republish would carry nothing", func() (struct{}, bool) {
 		_, err := admin.GetLastMsg(interests, keys+"host")
 		return struct{}{}, err == nil

@@ -16,15 +16,8 @@ import (
 // none admits a node by itself. Only a workload the Google account trusts can get its token.
 // Plain inputs let the component refuse bad values at preview, before registering anything.
 type TailnetIdentityArgs struct {
-	// ClientID is the bare Tailscale client id. The component adds the ephemeral and
-	// preauthorized attributes itself, so a consumer cannot turn either off with '?' or '&'.
-	ClientID string `pulumi:"clientId"`
-	// Audience is the audience Tailscale trusts. The pod requests its token for this exact
-	// value, which must be nonempty and contain no whitespace or control characters.
-	Audience string `pulumi:"audience"`
-	// GoogleServiceAccount is the email of a project-owned IAM service account. GKE uses
-	// it to obtain the token, so a person's address or a Compute Engine default account
-	// does not satisfy this input.
+	ClientID             string `pulumi:"clientId"`
+	Audience             string `pulumi:"audience"`
 	GoogleServiceAccount string `pulumi:"googleServiceAccount"`
 }
 
@@ -32,14 +25,8 @@ func (i *TailnetIdentityArgs) Annotate(a infer.Annotator) {
 	a.SetToken("gcp", "TailnetIdentity")
 }
 
-// gkeServiceAccountAnnotation is the Kubernetes ServiceAccount annotation that names the Google
-// service account GKE's metadata server gives that account's pods the tokens of (Workload Identity
-// Federation for GKE).
 const gkeServiceAccountAnnotation = "iam.gke.io/gcp-service-account"
 
-// googleServiceAccountRule checks Google's IAM account and project ids. Each is 6 to 30
-// characters, starts with a lowercase letter, ends with a lowercase letter or digit, and permits
-// only lowercase letters, digits and hyphens in between.
 var googleServiceAccountRule = regexp.MustCompile(`^[a-z][a-z0-9-]{4,28}[a-z0-9]@[a-z][a-z0-9-]{4,28}[a-z0-9]\.iam\.gserviceaccount\.com$`)
 
 func tailnetIdentitySeedFields(i *TailnetIdentityArgs) []struct{ path, value string } {
@@ -76,8 +63,6 @@ func tailnetIdentityAccountMeta(meta *metav1.ObjectMetaArgs, i *TailnetIdentityA
 	return googleAccountMeta(meta, i.GoogleServiceAccount)
 }
 
-// googleAccountMeta is meta with gkeServiceAccountAnnotation naming account, the Google service
-// account whose tokens GKE gives the ServiceAccount's pods; with account empty it is meta as given.
 func googleAccountMeta(meta *metav1.ObjectMetaArgs, account string) *metav1.ObjectMetaArgs {
 	if account != "" {
 		meta.Annotations = pulumi.StringMap{gkeServiceAccountAnnotation: pulumi.String(account)}
