@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/sjawhar/legion/tools/models/internal/checker"
 	"github.com/sjawhar/legion/tools/models/internal/manifest"
@@ -45,6 +46,9 @@ func (s *session) quintTree(ctx context.Context, model manifest.Model, opts tree
 func (s *session) tree(ctx context.Context, model manifest.Model, opts treeOptions) (string, error) {
 	if ctx.Err() != nil {
 		return "", context.Cause(ctx)
+	}
+	if s.clock != nil {
+		defer s.clock.preparedTree(time.Now())
 	}
 	paths := append([]string{model.Dir}, opts.extra...)
 	if model.Kind == "quint" {
@@ -167,7 +171,7 @@ func (s *session) tree(ctx context.Context, model manifest.Model, opts treeOptio
 }
 
 func (s *session) patchRemovals(ctx context.Context, tree, patch string) (map[string]bool, error) {
-	out := s.capture(ctx, checker.Command{Args: []string{"git", "apply", "--summary", "-p1", filepath.Join(s.Root, patch)}, Dir: tree, Env: s.env})
+	out := s.capture(ctx, checker.Command{Args: []string{"git", "apply", "--summary", "-p1", filepath.Join(s.Root, patch)}, Dir: tree, Env: s.env, Timeout: manifest.FaultPatchBound})
 	if out.Problem != "" {
 		return nil, errors.New(out.Problem)
 	}
@@ -243,7 +247,7 @@ func (s *session) populateTree(ctx context.Context, m manifest.Model, opts treeO
 		return err
 	}
 	if opts.fault != "" {
-		out := s.capture(ctx, checker.Command{Args: []string{"git", "apply", "-p1", filepath.Join(s.Root, opts.fault)}, Dir: tree, Env: s.env})
+		out := s.capture(ctx, checker.Command{Args: []string{"git", "apply", "-p1", filepath.Join(s.Root, opts.fault)}, Dir: tree, Env: s.env, Timeout: manifest.FaultPatchBound})
 		if out.Problem != "" {
 			return errors.New(out.Problem)
 		}

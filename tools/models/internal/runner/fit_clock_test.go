@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math/rand/v2"
 	"os"
 	"path/filepath"
 	"slices"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/sjawhar/legion/tools/models/internal/checker"
 	"github.com/sjawhar/legion/tools/models/internal/manifest"
+	"github.com/sjawhar/legion/tools/models/internal/report"
 	"github.com/sjawhar/legion/tools/models/internal/selection"
 	"github.com/sjawhar/legion/tools/models/internal/verdict"
 )
@@ -24,8 +26,10 @@ import (
 // fitMeter counts the --jobs slots and the JVM heaps in use at once over a run, and their peaks.
 type fitMeter struct {
 	mu                sync.Mutex
+	commands          int
 	slots, peakSlots  int
 	heapGiB, peakHeap float64
+	shorten           func(int, time.Duration) time.Duration
 }
 
 func (fm *fitMeter) add(slots int, gib float64) {
@@ -65,41 +69,136 @@ func xmxGiB(t *testing.T, args []string) float64 {
 	return 0
 }
 
-// fitTree writes what the runner reads of m into root: its main file, which declares the runs its
-// faults' tests name, and each fault's patch, which changes one line of it; and, for its Go tests,
-// their module and package.
-func fitTree(t *testing.T, root string, m manifest.Model) {
+const fitRunNumber = 7
+
+// fitTree provides only the sources and side effects the runner itself reads.
+// Checker processes are fake; copying trees and applying patches are real.
+func fitTree(t *testing.T, root string, m manifest.Model) []fitFamily {
 	t.Helper()
-	main := filepath.Join(m.Dir, m.Quint.Main)
-	lines := []string{"module " + m.Quint.Module + " {"}
-	for _, f := range m.Faults {
-		for _, run := range f.Tests {
-			if line := "  run " + run + " = true"; !slices.Contains(lines, line) {
-				lines = append(lines, line)
+	var patchTarget, before, after string
+	deep := m.Depths["deep"]
+	if m.Kind == "quint" {
+		files := map[string][]string{}
+		add := func(name, module string) {
+			path := filepath.Join(m.Dir, name)
+			if !slices.Contains(files[path], module) {
+				files[path] = append(files[path], module)
 			}
 		}
+		add(m.Quint.Main, m.Quint.Module)
+		for _, name := range m.Quint.Tests {
+			add(name, m.Quint.Module)
+		}
+		for _, stage := range []struct {
+			name   string
+			bounds *manifest.Search
+		}{{"simulate", deep.Simulate}, {"exhaustive", deep.Exhaustive}} {
+			if stage.bounds != nil {
+				for _, p := range m.Properties {
+					e := stage.bounds.Entry(m.Quint, stage.name, p)
+					add(e.Main, e.Module)
+				}
+			}
+		}
+		if deep.Inductive != nil {
+			e := deep.Inductive.Entry(m.Quint)
+			add(e.Main, e.Module)
+		}
+		if deep.Faults != nil {
+			add(deep.Faults.Main, deep.Faults.Module)
+		}
+		var runs []string
+		for _, f := range m.Faults {
+			for _, run := range f.Tests {
+				if !slices.Contains(runs, run) {
+					runs = append(runs, run)
+				}
+			}
+		}
+		patchTarget = filepath.Join(m.Dir, m.Quint.Main)
+		before, after = "  val catalogFit = 0", "  val catalogFit = 1"
+		for path, modules := range files {
+			var source strings.Builder
+			for i, module := range modules {
+				fmt.Fprintf(&source, "module %s {\n", module)
+				if i == 0 {
+					fmt.Fprintln(&source, before)
+					for _, run := range runs {
+						fmt.Fprintf(&source, "  run %s = true\n", run)
+					}
+				}
+				fmt.Fprintln(&source, "}")
+			}
+			file(t, root, path, source.String())
+		}
+	} else {
+		patchTarget = filepath.Join(m.Dir, m.Lean.Proofs)
+		before, after = "def catalogFit := false", "def catalogFit := true"
+		file(t, root, patchTarget, before+"\n")
+		file(t, root, filepath.Join(m.Dir, "lean-toolchain"), "leanprover/lean4:test\n")
+		file(t, root, m.Lean.AxiomsScript, "#!/bin/sh\n")
 	}
-	lines = append(lines, "  val state = 0", "}")
-	file(t, root, main, strings.Join(lines, "\n")+"\n")
-	hunk := fmt.Sprintf("--- a/%s\n+++ b/%s\n@@ -1,%d +1,%d @@\n", main, main, len(lines), len(lines))
-	for _, line := range lines {
-		if line == "  val state = 0" {
-			hunk += "-" + line + "\n+  val state = 1\n"
-		} else {
-			hunk += " " + line + "\n"
+	if len(m.Faults) != 0 {
+		var hunk strings.Builder
+		fmt.Fprintf(&hunk, "--- a/%s\n+++ b/%s\n", patchTarget, patchTarget)
+		lines := strings.Split(strings.TrimSuffix(contents(t, filepath.Join(root, patchTarget)), "\n"), "\n")
+		fmt.Fprintf(&hunk, "@@ -1,%d +1,%d @@\n", len(lines), len(lines))
+		for _, line := range lines {
+			if line == before {
+				fmt.Fprintf(&hunk, "-%s\n+%s\n", before, after)
+			} else {
+				fmt.Fprintf(&hunk, " %s\n", line)
+			}
+		}
+		for _, f := range m.Faults {
+			file(t, root, f.Patch, hunk.String())
 		}
 	}
-	for _, f := range m.Faults {
-		file(t, root, f.Patch, hunk)
-	}
 	for _, test := range m.GoTests {
-		file(t, root, filepath.Join(test.Module, "go.mod"), "go 1.27.3\n")
-		file(t, root, filepath.Join(test.Module, test.Package, "lock_test.go"), "package lock\n")
+		file(t, root, filepath.Join(test.Module, "go.mod"), "module example.com/catalogfit\n\ngo 1.27.3\n")
+		file(t, root, filepath.Join(test.Module, test.Package, "fit_test.go"), "package catalogfit\n")
 	}
 	file(t, root, manifest.ToolRows, "")
+	var families []fitFamily
+	for _, in := range m.Inputs {
+		switch {
+		case in.Family != "" && manifest.InputAt(in.Depth, "deep"):
+			shard := strconv.Itoa(fitRunNumber % in.Shards)
+			path := filepath.Clean(strings.ReplaceAll(in.Path, manifest.ShardToken, shard))
+			module := strings.TrimSuffix(filepath.Base(path), filepath.Ext(path))
+			var source strings.Builder
+			fmt.Fprintf(&source, "module %s {\n", module)
+			for _, p := range m.Properties {
+				if selection.FamilyHold(p) {
+					fmt.Fprintf(&source, "  val %s = true\n", p.Name)
+				}
+			}
+			fmt.Fprintln(&source, "}")
+			args := slices.Clone(in.Generate)
+			for i := 1; i < len(args); i++ {
+				args[i] = strings.ReplaceAll(args[i], manifest.ShardToken, shard)
+				if manifest.RelativePath(args[i]) && args[i] != path && filepath.Ext(args[i]) != "" &&
+					!manifest.RegularFile(filepath.Join(root, args[i])) {
+					file(t, root, args[i], "// generator input\n")
+				}
+			}
+			families = append(families, fitFamily{path, module, source.String(), args, parseBound(in.Timeout)})
+			if len(args) == 0 {
+				file(t, root, path, source.String())
+			} else if !manifest.GeneratorIsTool(root, args[0]) {
+				file(t, root, args[0], "#!/bin/sh\n")
+			}
+		case in.Use == "quint-test" && manifest.InputAt(in.Depth, "deep"):
+			if !manifest.RegularFile(filepath.Join(root, in.Path)) {
+				file(t, root, in.Path, "module catalogFitInput { run fitTest = true }\n")
+			}
+		case in.Use == "go-test-data" && manifest.InputAt(in.Depth, "deep"):
+			file(t, root, filepath.Join(in.Path, "fit.input"), "catalog fit input\n")
+		}
+	}
+	return families
 }
 
-// fitModels reads the checked-in bounds for the models the fake clock runs.
 func fitModels(t *testing.T) []manifest.Model {
 	t.Helper()
 	data, err := os.ReadFile(filepath.Join("..", "..", "..", "..", manifest.Path))
@@ -110,36 +209,43 @@ func fitModels(t *testing.T) []manifest.Model {
 	if err := json.Unmarshal(data, &catalog); err != nil {
 		t.Fatal(err)
 	}
-	ids := []string{"agentsession", "fixture", "role-epoch"}
-	models := make([]manifest.Model, len(ids))
+	if len(catalog.Models) == 0 {
+		t.Fatal("the catalog has no models")
+	}
+	models := make([]manifest.Model, 0, len(catalog.Models))
 	for _, raw := range catalog.Models {
 		m, err := manifest.ModelOf(raw)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if i := slices.Index(ids, m.ID); i >= 0 {
-			models[i] = m
-		}
-	}
-	for i, m := range models {
-		if m.ID == "" {
-			t.Fatalf("the manifest has no %s entry", ids[i])
-		}
+		models = append(models, m)
 	}
 	return models
 }
 
-// fitRun runs m's deep depth at --jobs jobs on the fake clock, every checker taking its full bound
-// and missing every search, and gives the run's end, its peak slots and its peak heaps.
-func fitRun(t *testing.T, m manifest.Model, jobs int) (time.Duration, *fitMeter) {
+func fitSelect(t *testing.T, root string, m manifest.Model, leg string, jobs int) selection.Model {
 	t.Helper()
-	root := t.TempDir()
-	fitTree(t, root, m)
+	models, err := selection.Select(t.Context(), root, []manifest.Model{m}, selection.Options{
+		Models: []string{m.ID}, Depth: "deep", Jobs: jobs, Leg: leg,
+	}, nil, io.Discard)
+	if err != nil || len(models) != 1 {
+		t.Fatalf("selecting deep leg %q returned %d models: %v", leg, len(models), err)
+	}
+	return models[0]
+}
+
+func fitRun(t *testing.T, root string, model selection.Model, families []fitFamily, jobs int, sample ...func(int, time.Duration) time.Duration) (time.Duration, *fitMeter) {
+	t.Helper()
 	s := &session{Runner: Runner{Root: root, Stdout: io.Discard, Stderr: io.Discard}, work: t.TempDir(),
-		options: Options{Depth: "deep", Jobs: jobs}, env: checker.Environment(), java: true, apalache: "0.62.4"}
-	s.env["QUINT_HOME"] = "/quint-home"
+		options: Options{Depth: "deep", Jobs: jobs, RunNumber: fitRunNumber}, env: checker.Environment(), java: true, apalache: "0.62.4"}
+	s.InstallLean = func(context.Context, checker.Env, string) error { return nil }
+	s.env["QUINT"], s.env["QUINT_HOME"] = "quint", "/quint-home"
+	s.env["LEGION_TEST_PG_DSN"] = "fake"
 	servers := withFakeServers(t, s)
 	meter := &fitMeter{}
+	if len(sample) != 0 {
+		meter.shorten = sample[0]
+	}
 	s.StartServer = func(ctx context.Context, c checker.Command, port int) (Server, error) {
 		srv, err := servers.start(ctx, c, port)
 		if err != nil {
@@ -152,34 +258,262 @@ func fitRun(t *testing.T, m manifest.Model, jobs int) (time.Duration, *fitMeter)
 	s.Packages = func(_ context.Context, test manifest.GoTest) (map[string][]string, error) {
 		return map[string][]string{filepath.Join(test.Module, test.Package): nil}, nil
 	}
-	s.Capture = fitClockCapture(t, meter, jobs, func(c checker.Command) checker.Output {
-		if isVerify(c) {
-			return checker.Output{Text: indOK}
-		}
-		return reply(c)
+	capture := fitClockCapture(t, meter, jobs, func(c checker.Command) checker.Output {
+		return catalogFitReply(t, c, model, families, s.work)
 	})
-	var props []manifest.Property
-	for _, p := range m.Properties {
-		if p.ChecksAt("deep") {
-			props = append(props, p)
+	s.Capture = func(ctx context.Context, c checker.Command) checker.Output {
+		if family, _ := fitFamilyCommand(t, c, families); family != nil {
+			// Generation, translation and TLC share one context deadline. Give each phase
+			// part of that budget so the fake generator cannot hide the other two commands.
+			bound := family.limit / 4
+			if c.Timeout == 0 || c.Timeout > bound {
+				c.Timeout = bound
+			}
+			if !c.Deadline.IsZero() && c.Deadline.After(time.Now().Add(bound)) {
+				c.Deadline = time.Now().Add(bound)
+			}
+		}
+		return capture(ctx, c)
+	}
+	end := timedFitRun(t, s, model)
+	done := map[[2]string]bool{}
+	completedFamilies := map[string]bool{}
+	completedFaults, completedTestFiles := map[string]bool{}, map[string]bool{}
+	for _, row := range s.results.Rows {
+		if row.Elapsed == nil || row.Verdict.Status == verdict.NoResult || row.Verdict.Status == "" ||
+			row.Verdict.Status == verdict.NotRun && !row.Verdict.Searched {
+			t.Errorf("incomplete check: stage=%s property=%s fault=%s family=%s: %+v",
+				row.Stage, row.Property, row.Fault, row.Family, row.Verdict)
+			continue
+		}
+		if row.Fault == "" {
+			done[[2]string{row.Stage, row.Property}] = true
+			if row.Stage == "test" && row.Verdict.Status == verdict.Pass {
+				path, _, _ := strings.Cut(strings.TrimPrefix(row.Bounds, "file="), " samples=")
+				completedTestFiles[path] = true
+			}
+		} else {
+			completedFaults[row.Fault] = true
+		}
+		if row.Family != "" && row.Verdict.Status == verdict.Pass {
+			completedFamilies[row.Family] = true
 		}
 	}
-	m.Properties = props
-	return timedFitRun(t, s, selection.Model{Model: m, Stages: manifest.QuintStages}), meter
+	deep := model.Depths["deep"]
+	for _, p := range model.Properties {
+		for _, stage := range p.DecidingStages() {
+			if stage == "fuzz" && !slices.ContainsFunc(model.GoTests, func(test manifest.GoTest) bool {
+				return test.Name == p.GoTest && selection.FuzzApplies(test, deep.Fuzz)
+			}) || stage == "simulate" && deep.Simulate == nil || stage == "exhaustive" && deep.Exhaustive == nil {
+				continue
+			}
+			if slices.Contains(model.Stages, stage) && !done[[2]string{stage, p.Name}] {
+				t.Errorf("no completed %s row for %s", stage, p.Name)
+			}
+		}
+	}
+	for _, stage := range []string{"typecheck", "build"} {
+		if slices.Contains(model.Stages, stage) && !slices.ContainsFunc(s.results.Rows, func(row report.Row) bool {
+			return row.Stage == stage && row.Fault == "" && row.Verdict.Status == verdict.Pass && row.Elapsed != nil
+		}) {
+			t.Errorf("no completed %s row", stage)
+		}
+	}
+	if slices.Contains(model.Stages, "test") {
+		for _, name := range model.Quint.Tests {
+			path := filepath.Join(model.Dir, name)
+			if !completedTestFiles[path] {
+				t.Errorf("no completed Quint tests for %s", path)
+			}
+		}
+		for _, in := range model.Inputs {
+			if in.Use == "quint-test" && manifest.InputAt(in.Depth, "deep") && !completedTestFiles[filepath.Clean(in.Path)] {
+				t.Errorf("no completed Quint tests for input %s", in.Path)
+			}
+		}
+	}
+	for _, f := range model.Faults {
+		i := slices.IndexFunc(model.Properties, func(p manifest.Property) bool { return p.Name == f.Violates })
+		if i < 0 {
+			continue
+		}
+		p := model.Properties[i]
+		selected := func(stage string) bool { return slices.Contains(model.Stages, stage) }
+		var shouldRun bool
+		switch {
+		case f.InTest():
+			shouldRun = selected("test")
+		case p.GoTest != "":
+			shouldRun = selected("go-tests")
+		case p.Theorem != "":
+			shouldRun = selected("axioms")
+		default:
+			shouldRun = selected("simulate") && deep.Simulate != nil && manifest.SimulatesFault(p, f) ||
+				selected("exhaustive") && deep.Exhaustive != nil && manifest.SearchesFault(p, f, "exhaustive") ||
+				selected("inductive") && deep.Inductive != nil && deep.Inductive.Faults && p.Stage == "inductive"
+		}
+		if shouldRun && !completedFaults[f.Name] {
+			t.Errorf("no completed row for fault %s", f.Name)
+		}
+	}
+	if model.RunsFamilies("deep") {
+		for _, in := range model.Inputs {
+			if in.Family != "" && !completedFamilies[in.Family] {
+				t.Errorf("family %q did not complete", in.Family)
+			}
+		}
+	}
+	return end, meter
+}
+
+type fitFamily struct {
+	path, module, source string
+	generate             []string
+	limit                time.Duration
+}
+
+func fitFamilyCommand(t *testing.T, c checker.Command, families []fitFamily) (*fitFamily, bool) {
+	t.Helper()
+	if len(families) == 0 {
+		return nil, false
+	}
+	var tlcModule string
+	if isTLC(c) {
+		tlcModule = tlcModuleOf(t, c)
+	}
+	for i := range families {
+		f := &families[i]
+		if (isTranspile(c) && strings.HasSuffix(c.Args[len(c.Args)-1], "/"+f.path)) || tlcModule == f.module {
+			return f, false
+		}
+		if len(f.generate) > 0 &&
+			(c.Args[0] == f.generate[0] || c.Args[0] == filepath.Join(c.Dir, f.generate[0])) &&
+			slices.Equal(c.Args[1:], f.generate[1:]) {
+			return f, true
+		}
+	}
+	return nil, false
+}
+
+func catalogFitReply(t *testing.T, c checker.Command, model selection.Model, families []fitFamily, cache string) checker.Output {
+	t.Helper()
+	if f, generate := fitFamilyCommand(t, c, families); generate {
+		file(t, c.Dir, f.path, f.source)
+		return checker.Output{}
+	}
+	requireFile := func(path string) {
+		if !manifest.RegularFile(path) {
+			t.Errorf("missing checker input %q for %v", path, c.Args)
+		}
+	}
+	switch {
+	case isTLC(c):
+		check := tlcCheckOf(t, c)
+		for _, p := range model.Properties {
+			if p.Kind == "witness" && check == "q_noObservation0 == ~"+p.Name &&
+				slices.ContainsFunc(model.Faults, func(f manifest.Fault) bool { return f.Violates == p.Name }) {
+				// A planted witness fault can run only after the baseline observes it.
+				return checker.Output{Text: tlcWitness, Code: 12}
+			}
+		}
+		return checker.Output{Text: tlcOK}
+	case isTranspile(c):
+		requireFile(c.Args[len(c.Args)-1])
+		return checker.Output{Text: transpiled}
+	case isVerify(c):
+		requireFile(c.Args[2])
+		return checker.Output{Text: indOK}
+	case slices.Equal(c.Args, []string{"lake", "build"}):
+		requireFile(filepath.Join(c.Dir, "lean-toolchain"))
+		file(t, c.Dir, filepath.Join(".lake", "build", "bin", model.Lean.Exe), "#!/bin/sh\n")
+		return checker.Output{Text: "Build completed successfully.\n"}
+	case c.Args[0] == "bash" && c.SplitStderr:
+		requireFile(c.Args[1])
+		var text strings.Builder
+		for _, p := range model.Properties {
+			if p.Theorem != "" {
+				fmt.Fprintf(&text, "'%s' does not depend on any axioms\n", p.Theorem)
+			}
+		}
+		return checker.Output{Text: text.String()}
+	case c.Args[0] == "go":
+		switch c.Args[1] {
+		case "list":
+			return checker.Output{Text: goPackage + "\n"}
+		case "env":
+			return checker.Output{Text: cache + "\n"}
+		case "test":
+			if i := slices.Index(c.Args, "-run"); i >= 0 && slices.Contains(c.Args, "-json") {
+				if model.Kind == "lean" {
+					requireFile(c.Env[model.Lean.ExeEnv])
+				}
+				if match := manifest.LiteralGoRun.FindStringSubmatch(c.Args[i+1]); match != nil {
+					var text strings.Builder
+					names := strings.Split(match[1]+match[2], "|")
+					for i, name := range names {
+						events := goEvents(name, "pass")
+						if i != 0 {
+							_, events, _ = strings.Cut(events, "\n") // Start the package once.
+						}
+						if i != len(names)-1 {
+							events = events[:strings.LastIndexByte(strings.TrimSuffix(events, "\n"), '\n')+1]
+						}
+						text.WriteString(events)
+					}
+					return checker.Output{Text: text.String()}
+				}
+			}
+		}
+	case c.Args[0] == "quint":
+		switch c.Args[1] {
+		case "typecheck":
+			requireFile(c.Args[2])
+			result := c.Args[len(c.Args)-1]
+			file(t, filepath.Dir(result), filepath.Base(result), `{"stage":"typechecking","modules":[{}],"types":{}}`)
+			return checker.Output{}
+		case "test":
+			requireFile(c.Args[2])
+			return checker.Output{Text: "1 passing (2ms)\n"}
+		case "run":
+			for _, arg := range c.Args[2:] {
+				if filepath.IsAbs(arg) && strings.HasSuffix(arg, ".qnt") {
+					requireFile(arg)
+				}
+				if witness, ok := strings.CutPrefix(arg, "--observation="); ok {
+					return checker.Output{Text: "[not observed] No trace reached " + witness + "\n"}
+				}
+			}
+			text := simOK
+			if i := slices.Index(c.Args, "--witnesses"); i >= 0 {
+				for _, witness := range c.Args[i+1:] {
+					if slices.ContainsFunc(model.Faults, func(f manifest.Fault) bool { return witness == manifest.FaultWitness(f.Name) }) {
+						text += fmt.Sprintf("%s was observed in 1 trace(s) out of 1 explored\n", witness)
+					}
+				}
+			}
+			return checker.Output{Text: text}
+		}
+	}
+	t.Errorf("unexpected catalog fit command: %v", c.Args)
+	return checker.Output{Code: -1, Problem: "unexpected command"}
 }
 
 func fitClockCapture(t *testing.T, meter *fitMeter, jobs int, respond func(checker.Command) checker.Output) func(context.Context, checker.Command) checker.Output {
 	t.Helper()
 	return func(ctx context.Context, c checker.Command) checker.Output {
-		if c.Args[0] == "git" {
-			return checker.Capture(ctx, c)
-		}
+		meter.mu.Lock()
+		meter.commands++
+		index := meter.commands - 1
+		meter.mu.Unlock()
 		bound := c.Timeout
 		if bound == 0 {
 			bound = checker.Timeout
 		}
 		if !c.Deadline.IsZero() {
 			bound = time.Until(c.Deadline)
+		}
+		if meter.shorten != nil {
+			bound = meter.shorten(index, bound)
 		}
 		slots, gib := 1, 0.0
 		if isTLC(c) {
@@ -196,10 +530,49 @@ func fitClockCapture(t *testing.T, meter *fitMeter, jobs int, respond func(check
 			return checker.Output{Code: -1, Problem: ctx.Err().Error()}
 		case <-time.After(bound):
 		}
-		out := respond(c)
+		var out checker.Output
+		if c.Args[0] == "git" {
+			if meter.shorten == nil {
+				out = checker.Capture(ctx, c)
+			} else {
+				out = fitSyntheticPatch(t, c)
+			}
+		} else {
+			out = respond(c)
+		}
 		out.Elapsed = new(bound)
 		return out
 	}
+}
+
+// fitSyntheticPatch replays the single-line patch constructed by fitTree without starting
+// thousands of Git processes in the duration experiment. The full-cap test uses real Git.
+func fitSyntheticPatch(t *testing.T, c checker.Command) checker.Output {
+	t.Helper()
+	if slices.Contains(c.Args, "--summary") {
+		return checker.Output{} // fitTree makes no file removals.
+	}
+	lines := strings.Split(contents(t, c.Args[len(c.Args)-1]), "\n")
+	if len(lines) < 4 || !strings.HasPrefix(lines[1], "+++ b/") {
+		t.Fatalf("invalid fixture patch: %v", c.Args)
+	}
+	path := filepath.Join(c.Dir, strings.TrimPrefix(lines[1], "+++ b/"))
+	var before, after string
+	for _, line := range lines[3:] {
+		if text, ok := strings.CutPrefix(line, "-"); ok {
+			before = text
+		} else if text, ok := strings.CutPrefix(line, "+"); ok {
+			after = text
+		}
+	}
+	source := contents(t, path)
+	if before == "" || after == "" || !strings.Contains(source, before) {
+		t.Fatalf("fixture patch does not apply to %s", path)
+	}
+	if err := os.WriteFile(path, []byte(strings.Replace(source, before, after, 1)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return checker.Output{}
 }
 
 func timedFitRun(t *testing.T, s *session, model selection.Model) time.Duration {
@@ -214,14 +587,25 @@ func timedFitRun(t *testing.T, s *session, model selection.Model) time.Duration 
 }
 
 func TestHeavyTLCStopsTranspilerBeforeChecking(t *testing.T) {
-	m := fitModels(t)[1]
+	var m manifest.Model
+	for _, candidate := range fitModels(t) {
+		if candidate.ID == "fixture" {
+			m = candidate
+			break
+		}
+	}
+	if m.ID == "" {
+		t.Fatal("the manifest has no fixture model")
+	}
 	heavy := *m.Depths["deep"].Exhaustive
 	heavy.Heap = "12G"
 	d := m.Depths["deep"]
 	d.Exhaustive = &heavy
 	m.Depths["deep"] = d
 	fit := manifest.FitAt(m, "deep", "", manifest.HostedRunner, 2)
-	_, meter := fitRun(t, m, 2)
+	root := t.TempDir()
+	families := fitTree(t, root, m)
+	_, meter := fitRun(t, root, fitSelect(t, root, m, "", 2), families, 2)
 	if fit.HeapGiB != 12.25 || meter.peakHeap != 12.25 || meter.heapGiB != 0 {
 		t.Fatalf("isolated TLC: fit peak %.2f GiB, runner peak %.2f GiB, remaining %.2f GiB", fit.HeapGiB, meter.peakHeap, meter.heapGiB)
 	}
@@ -259,29 +643,124 @@ func TestWaitingJavaDoesNotBlockNonJavaChecks(t *testing.T) {
 	})
 }
 
-// The fit rule's schedule (manifest.Fit) is a model of this runner. Run on a fake clock with every
-// checker taking its full bound and every search missing, the runner holds the slots and the heaps
-// at once that the model says. Checkers that ask for slots at the same instant are served in
-// goroutine order, which no model fixes; such ties move the runner's end, mostly earlier, so the
-// test holds the end to the model's W(J) plus a one-minute allowance, with no lower bound.
+// Each leg follows one legal schedule on the fake clock. The bound must cover
+// that schedule exactly, with no allowance for the order of concurrent requests.
 func TestFitMatchesRunnerOnAFakeClock(t *testing.T) {
-	models := fitModels(t)
-	for _, tc := range []struct {
-		model manifest.Model
-		jobs  int
-	}{{models[0], 4}, {models[0], 3}, {models[0], 1}, {models[1], 4}, {models[2], 4}} {
-		t.Run(fmt.Sprintf("%s/jobs=%d", tc.model.ID, tc.jobs), func(t *testing.T) {
-			fit := manifest.FitAt(tc.model, "deep", "", manifest.HostedRunner, tc.jobs)
-			end, meter := fitRun(t, tc.model, tc.jobs)
-			t.Logf("the runner ended at %.2f minutes and held %v GiB of heaps; the model's W is %v and H %v", end.Minutes(), meter.peakHeap, fit.WorstMinutes, fit.HeapGiB)
-			if end.Minutes() > fit.WorstMinutes+1 {
-				t.Errorf("the runner ended at %.2f minutes, more than a minute after the model's %v", end.Minutes(), fit.WorstMinutes)
+	foundRoleEpoch := false
+	for _, model := range fitModels(t) {
+		deep, ok := model.Depths["deep"]
+		if !ok {
+			continue
+		}
+		t.Run(model.ID, func(t *testing.T) {
+			root := t.TempDir()
+			families := fitTree(t, root, model)
+			legs := deep.Legs
+			if len(legs) == 0 {
+				legs = []manifest.Leg{{}}
 			}
-			if want := manifest.PeakSlots(tc.model, "deep", "", tc.jobs); meter.peakSlots != want {
-				t.Errorf("peak slots %d, the model's %d", meter.peakSlots, want)
+			for _, leg := range legs {
+				name := leg.Name
+				if name == "" {
+					name = "whole"
+				}
+				best := manifest.Fit(model, "deep", leg.Name, manifest.HostedRunner)
+				jobCounts := []int{4}
+				switch model.ID {
+				case "role-epoch":
+					foundRoleEpoch = true
+					jobCounts = append(jobCounts, 2)
+				case "agentsession":
+					jobCounts = append(jobCounts, 3, 1)
+				}
+				for _, jobs := range jobCounts {
+					t.Run(fmt.Sprintf("%s/jobs=%d", name, jobs), func(t *testing.T) {
+						at := manifest.FitAt(model, "deep", leg.Name, manifest.HostedRunner, jobs)
+						selected := fitSelect(t, root, model, leg.Name, jobs)
+						end, meter := fitRun(t, root, selected, families, jobs)
+						t.Logf("catalog_fit model=%s leg=%s jobs=%d at_minutes=%g at_fits=%t fit_jobs=%d fits=%t end_ns=%d commands=%d peak_slots=%d peak_heap_gib=%g at_heap_gib=%g",
+							model.ID, name, jobs, at.WorstMinutes, at.Fits, best.Jobs, best.Fits, end.Nanoseconds(), meter.commands, meter.peakSlots, meter.peakHeap, at.HeapGiB)
+						if meter.commands == 0 || end <= 0 {
+							t.Fatal("the fake clock ran no bounded commands")
+						}
+						if end.Minutes() > at.WorstMinutes {
+							t.Errorf("runner ended at %s after bound of %g minutes", end, at.WorstMinutes)
+						}
+						if want := manifest.PeakSlots(model, "deep", leg.Name, jobs); meter.peakSlots > want {
+							t.Errorf("runner used %d slots, above bound of %d", meter.peakSlots, want)
+						}
+						if meter.peakHeap > at.HeapGiB {
+							t.Errorf("runner used %g GiB of heaps, above bound of %g GiB", meter.peakHeap, at.HeapGiB)
+						}
+					})
+				}
 			}
-			if meter.peakHeap != fit.HeapGiB {
-				t.Errorf("peak heaps %v GiB, the model's %v", meter.peakHeap, fit.HeapGiB)
+		})
+	}
+	if !foundRoleEpoch {
+		t.Error("the manifest has no deep role-epoch model")
+	}
+}
+
+// Run with MODELS_FIT_DURATION_SAMPLES=200 for the catalog experiment. The sample is a control
+// for list-scheduling anomalies, not part of the full-cap bound or a proof about shorter runs.
+func TestFitDurationAnomalies(t *testing.T) {
+	count, err := strconv.Atoi(os.Getenv("MODELS_FIT_DURATION_SAMPLES"))
+	if err != nil || count <= 0 {
+		t.Skip("set MODELS_FIT_DURATION_SAMPLES to run the early-exit experiment")
+	}
+	const seed = 0xA24B
+	for _, model := range fitModels(t) {
+		deep, ok := model.Depths["deep"]
+		if !ok {
+			continue
+		}
+		t.Run(model.ID, func(t *testing.T) {
+			t.Parallel()
+			root := t.TempDir()
+			families := fitTree(t, root, model)
+			legs := deep.Legs
+			if len(legs) == 0 {
+				legs = []manifest.Leg{{}}
+			}
+			for _, leg := range legs {
+				name := leg.Name
+				if name == "" {
+					name = "whole"
+				}
+				t.Run(name, func(t *testing.T) {
+					jobs := manifest.HostedRunner.CPUs
+					selected := fitSelect(t, root, model, leg.Name, jobs)
+					full := manifest.FitAt(model, "deep", leg.Name, manifest.HostedRunner, jobs)
+					_, baseline := fitRun(t, root, selected, families, jobs)
+					if baseline.commands == 0 {
+						t.Fatal("the full-cap control ran no commands")
+					}
+					var longest time.Duration
+					for i := range count {
+						shorten := func(index int, bound time.Duration) time.Duration {
+							// Alternately sample all commands and shorten just one. The latter
+							// keeps the schedule near the caps, where an anomaly matters more.
+							if i%2 == 1 && index != (i/2)%baseline.commands {
+								return bound
+							}
+							if bound <= 0 {
+								return bound
+							}
+							r := rand.New(rand.NewPCG(seed+uint64(i), uint64(index)))
+							return max(1, time.Duration(float64(bound)*(0.1+0.9*r.Float64())))
+						}
+						end, meter := fitRun(t, root, selected, families, jobs, shorten)
+						longest = max(longest, end)
+						if meter.commands != baseline.commands {
+							t.Fatalf("sample %d ran %d commands, want %d", i, meter.commands, baseline.commands)
+						}
+						if end.Minutes() > full.WorstMinutes {
+							t.Fatalf("sample %d with seed %d ended at %s, above the full-cap maximum %g minutes", i, seed, end, full.WorstMinutes)
+						}
+					}
+					t.Logf("duration samples=%d seed=%d longest=%s cap_minutes=%g", count, seed, longest, full.WorstMinutes)
+				})
 			}
 		})
 	}
