@@ -425,98 +425,102 @@ func TestReportRemovesTheBaseWorktree(t *testing.T) {
 	}
 }
 
-func useWorktreeRemoval(t *testing.T, remove func(context.Context, string, string) error) {
-	t.Helper()
-	saved := removeWorktree
-	removeWorktree = remove
-	t.Cleanup(func() { removeWorktree = saved })
-}
-
 func TestReportNormalTeardownRemovesPreparedWorktreeAfterCleanupGrace(t *testing.T) {
 	repo, _ := mergeRepo(t, map[string]string{"a.go": "package a\n"})
-	var baseRoot string
-	prepare := func(_ context.Context, _ run.Env, side run.Side, _ run.Plan) (run.Result, error) {
-		if side.Name == "base" {
-			baseRoot = side.Root
-			testgit.Write(t, baseRoot, map[string]string{"node_modules/fixture/index.js": "module.exports = {};\n"})
-		}
-		return run.Result{Version: "1.0.0", Inputs: 1}, nil
-	}
-	useTools(t, &fakeTool{name: census.Golangci, units: []string{"."}, run: prepare})
 	synctest.Test(t, func(t *testing.T) {
-		removed := false
-		realRemove := removeWorktree
-		useWorktreeRemoval(t, func(ctx context.Context, dir, root string) error {
-			if root != baseRoot || baseRoot == "" {
-				t.Fatalf("removal got %q, want prepared base %q", root, baseRoot)
-			}
-			timer := time.NewTimer(reportCleanupTimeout + time.Second)
-			defer timer.Stop()
+		original := removeBaseWorktree
+		t.Cleanup(func() { removeBaseWorktree = original })
+		removeBaseWorktree = func(ctx context.Context, repo, root string) error {
 			select {
 			case <-ctx.Done():
 				return ctx.Err()
-			case <-timer.C:
+			case <-time.After(reportCleanupTimeout + time.Second):
+				return original(ctx, repo, root)
 			}
-			err := realRemove(ctx, dir, root)
-			removed = err == nil
-			return err
-		})
-		failedRow, _, r, err := reportIn(t, repo, reportFlags{deadline: time.Minute}, noEnv, nil)
-		if err != nil || failedRow || !removed {
-			t.Fatalf("report = failed %v, %v, removed %v; want successful normal teardown", failedRow, err, removed)
+		}
+		var baseRoot string
+		prepare := func(_ context.Context, _ run.Env, side run.Side, _ run.Plan) (run.Result, error) {
+			if side.Name == "base" {
+				baseRoot = side.Root
+				testgit.Write(t, baseRoot, map[string]string{"node_modules/fixture/index.js": "module.exports = {};\n"})
+			}
+			return run.Result{Version: "1.0.0", Inputs: 1}, nil
+		}
+		useTools(t, &fakeTool{name: census.Golangci, units: []string{"."}, run: prepare})
+		stubWorker(t, jobStarted, nil)
+		atJobMinute(t, 20)
+		failedRow, _, r, err := reportIn(t, repo, reportFlags{deadline: 14 * time.Minute, jobTimeout: 30 * time.Minute}, noEnv, nil)
+		if err != nil || failedRow {
+			t.Fatalf("report = failed %v, %v; want successful normal teardown", failedRow, err)
 		}
 		if row := rowOf(t, r, census.Golangci); row.Status != run.StatusRan {
 			t.Fatalf("row %+v, want ran", row)
 		}
+		if baseRoot == "" {
+			t.Fatal("the report did not prepare a base worktree")
+		}
+		if _, err := os.Stat(baseRoot); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("prepared worktree remains: %v", err)
+		}
+		if list := testgit.Git(t, repo, "worktree", "list", "--porcelain"); strings.Count(list, "worktree ") != 1 {
+			t.Fatalf("worktree list %q, want the repository's own worktree alone after removal", list)
+		}
 	})
-	if _, err := os.Stat(baseRoot); !errors.Is(err, os.ErrNotExist) {
-		t.Errorf("prepared worktree remains: %v", err)
-	}
-	if list := testgit.Git(t, repo, "worktree", "list", "--porcelain"); strings.Count(list, "worktree ") != 1 {
-		t.Fatalf("worktree list %q, want only the original worktree", list)
-	}
 }
 
 func TestReportNormalTeardownObservesEarlierJobDeadline(t *testing.T) {
 	repo, _ := mergeRepo(t, map[string]string{"a.go": "package a\n"})
-	useTools(t, &fakeTool{name: census.Golangci, units: []string{"."}})
 	synctest.Test(t, func(t *testing.T) {
-		const jobTimeout, jobTimeLeft = 30 * time.Minute, 5 * time.Second
-		started := time.Now()
-		stubWorker(t, started.Add(-jobTimeout+jobMargin+jobTimeLeft), nil)
-		jobEnds := started.Add(jobTimeLeft)
+		var jobEnds time.Time
+		observe := func(ctx context.Context, _ run.Env, _ run.Side, _ run.Plan) (run.Result, error) {
+			jobEnds, _ = ctx.Deadline()
+			return run.Result{Version: "1.0.0", Inputs: 1}, nil
+		}
+		useTools(t, &fakeTool{name: census.Golangci, units: []string{"."}, run: observe})
+		stubWorker(t, jobStarted, nil)
+		atJobMinute(t, 27)
+		clock := nowFunc
+		nowFunc = func() time.Time { return clock().Add(-5 * time.Second) }
 		var logs bytes.Buffer
 		previous := log.Writer()
 		log.SetOutput(&logs)
 		t.Cleanup(func() { log.SetOutput(previous) })
-		removalErr := errors.New("fixture removal blocked")
-		removing := false
-		useWorktreeRemoval(t, func(ctx context.Context, _, _ string) error {
-			removing = true
-			if ctx.Err() != nil || !time.Now().Before(jobEnds) {
-				t.Errorf("removal began at %v with %v; want active before %v", time.Now(), ctx.Err(), jobEnds)
+		original := removeBaseWorktree
+		t.Cleanup(func() { removeBaseWorktree = original })
+		var removed bool
+		removeBaseWorktree = func(ctx context.Context, _, _ string) error {
+			removed = true
+			if jobEnds.IsZero() || !time.Now().Before(jobEnds) {
+				t.Error("removal did not start while the job was live")
 			}
-			guard := time.NewTimer(time.Until(jobEnds.Add(reportCleanupTimeout + time.Second)))
-			defer guard.Stop()
 			select {
 			case <-ctx.Done():
-				if cause := context.Cause(ctx); !errors.Is(cause, context.DeadlineExceeded) || time.Now() != jobEnds.Add(reportCleanupTimeout) {
-					t.Errorf("removal ended at %v with %v; want job deadline plus cleanup grace", time.Now(), cause)
+				if want := jobEnds.Add(reportCleanupTimeout); !time.Now().Equal(want) {
+					t.Errorf("removal stopped at %v, want the job deadline plus its grace (%v)", time.Now(), want)
 				}
-			case <-guard.C:
-				t.Error("removal did not observe the job deadline")
+				return ctx.Err()
+			case <-time.After(20 * time.Second):
+				t.Error("removal did not see the job's cancellation grace")
+				return errors.New("fixture stopped waiting for cancellation")
 			}
-			return removalErr
-		})
-		failedRow, _, r, err := reportIn(t, repo, reportFlags{deadline: 14 * time.Minute, jobTimeout: jobTimeout}, noEnv, nil)
-		if err != nil || failedRow || !removing {
-			t.Fatalf("report = failed %v, %v, removing %v; want successful rows before deferred removal", failedRow, err, removing)
 		}
-		if row := rowOf(t, r, census.Golangci); row.Status != run.StatusRan {
-			t.Fatalf("row %+v, want ran", row)
+		var stdout bytes.Buffer
+		f := reportFlags{repo: repo, head: "HEAD", out: t.TempDir(), deadline: 14 * time.Minute, jobTimeout: 30 * time.Minute}
+		failedRow, err := runReport(t.Context(), f, &stdout, noEnv, nil)
+		if err != nil || failedRow || !removed {
+			t.Fatalf("report = failed %v, %v, removal started %v; want successful rows before removal", failedRow, err, removed)
 		}
-		if !strings.Contains(logs.String(), removalErr.Error()) {
-			t.Fatalf("cleanup failure did not reach the caller: %q", logs.String())
+		if !strings.Contains(stdout.String(), "the report's deadline is 5s, what the job's 30m limit leaves less 3m") {
+			t.Fatalf("summary %q does not name the earlier job deadline", stdout.String())
+		}
+		for _, want := range []string{
+			"quality: remove base worktree ",
+			"context canceled",
+			fmt.Sprintf("the %v cleanup grace after cancellation passed: context deadline exceeded", reportCleanupTimeout),
+		} {
+			if !strings.Contains(logs.String(), want) {
+				t.Fatalf("cleanup log %q lacks %q", logs.String(), want)
+			}
 		}
 	})
 }
