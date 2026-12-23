@@ -57,6 +57,16 @@ func (c *stateClock) advance(d time.Duration) {
 	c.offset += d
 }
 
+// hold stops a clock that follows the wall clock at the instant it reads now, so from then on it
+// moves only when the test advances it. A clock that already holds an instant keeps it.
+func (c *stateClock) hold() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.at.IsZero() {
+		c.at = time.Now().Add(c.offset)
+	}
+}
+
 // streamCreatedClock is a stateClock held at the stream's creation time, truncated to the
 // millisecond that UpdatedAt keeps.
 func streamCreatedClock(t *testing.T, client *bus.Client) *stateClock {
@@ -143,7 +153,7 @@ func TestAStalledSessionIsListedOnlyWhenTheCallerAsksForTheUnresponsiveOnes(t *t
 	listed := func(query string) []listenerwire.SessionInfo {
 		t.Helper()
 		recorder := httptest.NewRecorder()
-		sessionsHandler(d.registry, d.sessions, nil).ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/v1/sessions"+query, nil))
+		sessionsHandler(d.registry, d.sessions, nil, nil).ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/v1/sessions"+query, nil))
 		if recorder.Code != http.StatusOK {
 			t.Fatalf("GET /v1/sessions%s: status %d, body %s", query, recorder.Code, recorder.Body.String())
 		}
@@ -261,9 +271,13 @@ func TestLookupsAndAReaperPassLeaveAStalledHoldersRoleClaimExactlyAsItWas(t *tes
 	logger := logging.New("test")
 	// A live window of zero, so the claim's own renewal keeps nothing: what must keep it here
 	// is the holder, which is unresponsive rather than gone.
-	sweep, err := d.registry.ReapRoleClaims(context.Background(), func(sessionID string) bool {
-		return roleHolderMayBeLive(logger, clock.Real(), d.sessions, sessionID)
-	}, live, 0)
+	reap := func() (store.RoleClaimSweep, error) {
+		return d.registry.ReapRoleClaims(context.Background(), func(sessionID string) bool {
+			return roleHolderMayBeLive(logger, clock.Real(), d.sessions, sessionID)
+		}, live, 0)
+	}
+	now.advance(30 * time.Second)
+	sweep, err := reap()
 	if err != nil || sweep.Reaped != 0 {
 		t.Fatalf("the role reaper released %+v, %v; want none while the holder is only unresponsive", sweep, err)
 	}
@@ -272,7 +286,14 @@ func TestLookupsAndAReaperPassLeaveAStalledHoldersRoleClaimExactlyAsItWas(t *tes
 		t.Fatalf("read the claim after the lookups and the pass: %v", err)
 	}
 	if after.HolderSessionID != holder || after.ClaimedAt != claimed.ClaimedAt {
-		t.Fatalf("the claim after the lookups and the pass = %+v, want %+v, untouched", after, claimed)
+		t.Fatalf("the claim at the gone horizon = %+v, want %+v, untouched", after, claimed)
+	}
+	now.advance(time.Millisecond)
+	if sweep, err := reap(); err != nil || sweep.Reaped != 1 {
+		t.Fatalf("the pass 1 ms past the gone horizon released %+v, %v; want one claim freed", sweep, err)
+	}
+	if claim, err := d.registry.RoleClaim(context.Background(), role); err != nil || claim.HolderSessionID != "" {
+		t.Fatalf("the claim past the gone horizon = %+v, %v; want no holder", claim, err)
 	}
 }
 

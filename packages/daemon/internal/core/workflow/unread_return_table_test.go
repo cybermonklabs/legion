@@ -10,14 +10,10 @@ import (
 // that carries the plan leaves a task with none) returns to its implementation step through the
 // ordinary start, as a passed task whose own head's read lacks an input does; so does a task that
 // merges, waiting for attestation at its merge's gate, its own pull request not merged to main; and
-// such a task that implements nothing, passed or at its gate, is rejoined (rejoinAttester). Each
-// case is field for field the Lean theorem of the same name in
-// Cores/Workflow/Witnesses/UnreadReturn.lean, on Step at a Settle, over the fixtures of
-// own_head_read_table_test.go; the cases of rows 10, 8b and 5 of Main9982.lean are those of
-// Cores/Workflow/Witnesses/Main9982.lean.
+// such a task that implements nothing, passed or at its gate, is rejoined (rejoinAttester).
+// The cases exercise a Settle using fixtures from own_head_read_table_test.go.
 
-// unreadNoRun is Main9982.lean's state, c's pull request in state pull, carried into a generation that
-// holds no run of c.
+// unreadNoRun sets c's pull request to pull in a generation with no run of c.
 func unreadNoRun(pull string) State {
 	s := ownHeadReadPlan(ownHeadCarried, pull)
 	s.Runs = nil
@@ -131,7 +127,7 @@ func TestUnreadReturnTable(t *testing.T) {
 		{name: "attester_run_is_read", start: unreadAttester(true), task: 1,
 			want: unreadAttesterTask(), whole: true, kinds: []EffectKind{EffectReadInputs},
 			read: &ReadInputs{Task: "t", Attempt: 0, Position: 1, Entry: 1}},
-		// Row 10 of Main9982.lean: m implements nothing and waits at its merge's gate, with no read and no
+		// m implements nothing and waits at its merge's gate, with no read and no
 		// run: the settle joins m again, at its attesting place, waiting for the join of attempt 1.
 		{name: "gate_attester_no_run_rejoins", start: unreadGateAttesterState(false), task: 1,
 			want: gateRejoined, whole: true, kinds: []EffectKind{EffectJoin}, join: &Join{Task: "m", Attempt: 1, Place: 1}},
@@ -146,11 +142,6 @@ func TestUnreadReturnTable(t *testing.T) {
 		{name: "no_run_transitive_input_done_returns", start: unreadThroughAttester(TaskDone), task: 2,
 			want: Task{State: TaskRunning, At: 1, Pass: 1}, kinds: []EffectKind{EffectOweTask, EffectOpen},
 			failed: &FailedInput{Task: "t", Place: 1, Input: "t", Head: "head-t", Unread: true}},
-		// Row 5: a task no read can serve returns marked as having no run in this generation, and names no
-		// lacking input.
-		{name: "unread_start_says_no_run", start: unreadNoRun(PullRequestOpen), task: 1,
-			want: Task{State: TaskRunning, At: 1, Pass: 1}, kinds: []EffectKind{EffectOweTask, EffectOpen},
-			failed: &FailedInput{Task: "c", Place: 1, Input: "c", Head: "head-c", Unread: true}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()

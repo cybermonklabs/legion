@@ -2,9 +2,11 @@
  * A body the live editor loads with `setMarkdown` reads as the headless engine reads it. The pmdoc
  * fixture table (`packages/envoy/internal/dispatch/pmdoc/testdata/fixtures.json`) stores, for each
  * file of its corpus, the reading of the engine's parse (`readDocument`, as `gen/gen.ts` takes it),
- * which Go's reader is held to as well; the first row loads every fixture's Markdown into one live
- * editor and reads its document the same way. A fixture that reads otherwise is a defect of the
- * live parse, never of the table, so no fixture is left out and no reading is regenerated.
+ * which Go's reader is held to as well. The first row loads every fixture's Markdown into one
+ * live editor and reads its document the same way. A fixture that reads otherwise is a defect
+ * of the live parse, never of the table, so no fixture is left out and no reading is regenerated.
+ * The second row loads testdata/plan-with-pull-request.json through Yjs and checks the engine's
+ * reading. `setMarkdown` refuses to create that staged value.
  *
  * A load is not an edit: prosemirror-tables' `fixTables`, which gives a table with a header row
  * alone a cell for each column of its empty body row, waits for the table's first edit after
@@ -136,6 +138,39 @@ test("live editor setMarkdown matches every pmdoc fixture table reading", async 
     `the live editor reads ${mismatches.length} of ${fixtures.length} fixtures otherwise than the engine:\n` +
       mismatches.map(({ name, difference }) => `${name}: ${difference}`).join("\n")
   ).toEqual([]);
+});
+
+test("the live editor reads a stored staged pull request but cannot create it", async () => {
+  const [staged]: Fixture[] = JSON.parse(
+    readFileSync(
+      new URL(
+        "../../envoy/internal/dispatch/pmdoc/testdata/plan-with-pull-request.json",
+        import.meta.url
+      ),
+      "utf8"
+    )
+  );
+  if (staged === undefined) throw new Error("no stored plan task fixture");
+  const stored = new Y.Doc();
+  Y.applyUpdate(stored, Buffer.from(staged.yjs_update_v1_b64, "base64"));
+  try {
+    await withMarksEditor(
+      stored,
+      ({ handle, view }) => {
+        const task = view.state.doc.child(1);
+        expect(task.type.name).toBe("plan_task");
+        expect(task.attrs.pull_request).toBe("acme/widgets#41");
+        const live = readDocument(view.state.doc, window.document);
+        expect(live, firstDifference(live, staged.reading)).toEqual(staged.reading);
+        expect(() => handle.setMarkdown(staged.markdown.replace("#imported", "#new-task"))).toThrow(
+          'this editor cannot write "acme/widgets#41" into typed block "plan_task" attribute "pull_request" yet'
+        );
+      },
+      { blockSchema: serverBlockSchema }
+    );
+  } finally {
+    stored.destroy();
+  }
 });
 
 /** The corpus's table with a header row alone (`testdata/corpus/table-header-only.md`), which

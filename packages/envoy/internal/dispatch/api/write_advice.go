@@ -3,19 +3,24 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -74,7 +79,7 @@ type writeAdvice struct {
 	DeclinedAsks []adviceDeclinedAsk `json:"declined_asks,omitempty"`
 	// Suggestions is the related-item check's result, set only on an issue or ask
 	// creation; nil (omitted) everywhere else.
-	Suggestions *model.Suggestions `json:"suggestions,omitempty"`
+	Suggestions *displaymodel.Suggestions `json:"suggestions,omitempty"`
 }
 
 // suggestionsOnlyAdvice is the advice of a write with no issue state to report: an ask on an
@@ -82,7 +87,7 @@ type writeAdvice struct {
 // issue-scoped open-ask list, or an issue or ask write whose write-advice read failed. It still
 // carries the related-item check's result (withSuggestions).
 type suggestionsOnlyAdvice struct {
-	Suggestions *model.Suggestions `json:"suggestions"`
+	Suggestions *displaymodel.Suggestions `json:"suggestions"`
 }
 
 type adviceQueryError struct {
@@ -174,8 +179,8 @@ type adviceAsks struct {
 // adds an ask block. The fourth, whether Legion owns the issue's status, runs only on an issue
 // whose status is triage: that is the only line the answer decides, so an ordinary write on an
 // ordinary issue gains no query at all. status is the issue's status as the write committed it,
-// the same value writeAdvice reports. route names the caller for the two queries whose failure
-// is logged rather than returned (declinedAsksAdvice, legionManagedStatusAdvice). appending is
+// the same value writeAdvice reports. route names the caller for the two queries whose failed
+// read is logged rather than returned (declinedAsksAdvice, legionManagedStatusAdvice). appending is
 // the event the write appends after the advice is read (writeAdvice), and moved what the write
 // moves about the issue's open asks (adviceAsks). row is the issue row as the write leaves it
 // when the write reads its advice before it writes that row (writeAdviceBefore), nil to read
@@ -236,61 +241,60 @@ func (s *server) computeWriteAdvice(
 	if err := rows.Err(); err != nil {
 		return nil, &adviceQueryError{query: "your_open_asks", err: err}
 	}
-	// The issue's declined asks, for a write that opens a question. Its failure is not fatal to
+	// The issue's declined asks, for a write that opens a question. A failed read is not fatal to
 	// the advice either (declinedAsksAdvice).
 	if opensAQuestion {
-		advice.DeclinedAsks = s.declinedAsksAdvice(ctx, tx, route, issueKey)
+		if advice.DeclinedAsks, err = s.declinedAsksAdvice(ctx, tx, route, issueKey); err != nil {
+			return nil, err
+		}
 	}
 	if status == model.IssueStatusTriage {
-		advice.LegionManagedStatus = s.legionManagedStatusAdvice(ctx, tx, route, issueKey, row)
+		if advice.LegionManagedStatus, err = s.legionManagedStatusAdvice(ctx, tx, route, issueKey, row); err != nil {
+			return nil, err
+		}
 	}
 	return advice, nil
 }
 
 // legionManagedStatusAdvice answers whether Legion owns the issue's status for a write's advice,
 // or nil when the walk failed. It is the last step of computeWriteAdvice and, with the declined
-// asks read before it, one of the two whose failure the advice survives: the two reads at the
+// asks read before it, one of the two whose failed read the advice survives: the two reads at the
 // top are what a session asked for, while this one decides a single line, and every issue is
-// created in triage, so returning an adviceQueryError here would put a third failure mode on
-// the path that runs for every session-authored `dispatch issue`. What that would cost a
-// creation is its issue state alone: the related-item check runs after the write commits
-// whatever the advice answered, and rides a suggestions-only advice when it failed
-// (withSuggestions). Nothing runs after this step, so the advice already assembled is complete
-// without it.
+// created in triage, so failing the advice with it would put a third failure mode on the path
+// that runs for every session-authored `dispatch issue`. What that would cost a creation is its
+// issue state alone: the related-item check runs after the write commits whatever the advice
+// answered, and rides a suggestions-only advice when it failed (withSuggestions). Nothing runs
+// after this step, so the advice already assembled is complete without it.
 //
-// The walk takes a savepoint of its own inside the advice savepoint, because a failed statement
-// aborts the transaction it ran in: run directly on the advice savepoint, its failure would also
-// take the statement_timeout reset and the release that follow it (writeAdvice), and the advice
-// would be dropped anyway. The failure is logged once, in the shape every omitted advice query
-// takes. The 500 ms bound writeAdvice set still covers it: SET LOCAL holds across a savepoint
-// opened under it.
-func (s *server) legionManagedStatusAdvice(ctx context.Context, tx pgx.Tx, route, issueKey string, row *adviceIssueRow) *bool {
-	walk, err := tx.Begin(ctx)
-	if err != nil {
-		s.logAdviceError(route, issueKey, "legion_managed_status", err)
-		return nil
-	}
-	if err := s.runAdviceQueryHook(ctx, walk, "legion_managed_status"); err != nil {
-		_ = walk.Rollback(ctx)
-		s.logAdviceError(route, issueKey, "legion_managed_status", err)
-		return nil
-	}
+// The walk reads on a savepoint of its own inside the advice's (readOnSavepoint, which says what
+// such a nested read sets and what its end costs), because a failed statement aborts the
+// transaction it ran in: run directly on the advice's savepoint, its failure would also fail the
+// statement_timeout reset that follows it (readUnderBound), and the advice would be dropped
+// anyway. A failed walk is logged once, in the shape every omitted advice query takes. A walk
+// whose savepoint was lost (readOnSavepoint's lostErr) is the advice's failure instead, and
+// returned as one: no statement of the advice can run after it.
+func (s *server) legionManagedStatusAdvice(ctx context.Context, tx pgx.Tx, route, issueKey string, row *adviceIssueRow) (*bool, error) {
 	var managed bool
-	if row != nil {
-		managed, err = legionManagedStatusOfRow(ctx, walk, issueKey, row.project, row.parent, row.labels)
-	} else {
-		managed, err = legionManagedStatus(ctx, walk, issueKey)
+	readErr, lostErr := readOnSavepoint(ctx, tx, func(walk pgx.Tx) error {
+		if err := s.runAdviceQueryHook(ctx, walk, "legion_managed_status"); err != nil {
+			return err
+		}
+		var err error
+		if row != nil {
+			managed, err = legionManagedStatusOfRow(ctx, walk, issueKey, row.project, row.parent, row.labels)
+		} else {
+			managed, err = legionManagedStatus(ctx, walk, issueKey)
+		}
+		return err
+	})
+	if lostErr != nil {
+		return nil, &adviceQueryError{query: "legion_managed_status", err: errors.Join(readErr, lostErr)}
 	}
-	if err != nil {
-		_ = walk.Rollback(ctx)
-		s.logAdviceError(route, issueKey, "legion_managed_status", err)
-		return nil
+	if readErr != nil {
+		s.logAdviceError(route, issueKey, "legion_managed_status", readErr)
+		return nil, nil
 	}
-	if err := walk.Commit(ctx); err != nil {
-		s.logAdviceError(route, issueKey, "legion_managed_status", err)
-		return nil
-	}
-	return &managed
+	return &managed, nil
 }
 
 // declinedAsksAdvice is each ask of issueKey a person declined to answer, for the advice of a
@@ -300,28 +304,26 @@ func (s *server) legionManagedStatusAdvice(ctx context.Context, tx pgx.Tx, route
 // this field exists to prevent. What bounds the read is the 500 ms statement_timeout the advice
 // holds every query of a write to, not a count of rows.
 //
-// Its failure is not fatal to the advice, and it takes a savepoint of its own inside the advice
-// savepoint, both for the reasons legionManagedStatusAdvice gives for its own. What a failure
-// costs here is the reminder alone: the two reads before it are what the calling session asked
-// about - the write it just made, and its own open asks - while this one only keeps it from
-// asking again what a person has already refused to answer.
-func (s *server) declinedAsksAdvice(ctx context.Context, tx pgx.Tx, route, issueKey string) []adviceDeclinedAsk {
-	read, err := tx.Begin(ctx)
-	if err != nil {
-		s.logAdviceError(route, issueKey, "declined_asks", err)
-		return nil
+// It reads on a savepoint of its own inside the advice's, and a failed read is not fatal to the
+// advice while a lost savepoint is, all for the reasons legionManagedStatusAdvice gives for its
+// own. What a failed read costs here is the reminder alone: the two reads before it are what the
+// calling session asked about - the write it just made, and its own open asks - while this one
+// only keeps it from asking again what a person has already refused to answer.
+func (s *server) declinedAsksAdvice(ctx context.Context, tx pgx.Tx, route, issueKey string) ([]adviceDeclinedAsk, error) {
+	var declined []adviceDeclinedAsk
+	readErr, lostErr := readOnSavepoint(ctx, tx, func(read pgx.Tx) error {
+		var err error
+		declined, err = s.readDeclinedAsks(ctx, read, issueKey)
+		return err
+	})
+	if lostErr != nil {
+		return nil, &adviceQueryError{query: "declined_asks", err: errors.Join(readErr, lostErr)}
 	}
-	declined, err := s.readDeclinedAsks(ctx, read, issueKey)
-	if err != nil {
-		_ = read.Rollback(ctx)
-		s.logAdviceError(route, issueKey, "declined_asks", err)
-		return nil
+	if readErr != nil {
+		s.logAdviceError(route, issueKey, "declined_asks", readErr)
+		return nil, nil
 	}
-	if err := read.Commit(ctx); err != nil {
-		s.logAdviceError(route, issueKey, "declined_asks", err)
-		return nil
-	}
-	return declined
+	return declined, nil
 }
 
 // declinedAskHeadUnits is how much of a declined ask's question and of the person's note the
@@ -360,7 +362,7 @@ func declinedAskHead(body string) string {
 const declinedResolution = `resolution->>'kind' = '` + model.AskResolutionDeclined + `'`
 
 // readDeclinedAsks is declinedAsksAdvice's read, apart so its rows are closed before the
-// savepoint they were read on is released. Nil, not an empty list, where the issue holds no
+// savepoint they were read on is rolled back. Nil, not an empty list, where the issue holds no
 // declined ask: the field is omitted rather than sent empty.
 //
 // The cut is here rather than in the statement because what it must match is the reader, not
@@ -492,37 +494,18 @@ func (s *server) adviseWrite(
 	if actor.Kind != "session" {
 		return &writeAdvice{YourOpenAsks: []adviceAsk{}, IssueStatus: status, SessionWritesSinceHuman: new(int)}
 	}
-	adviceTx, err := tx.Begin(ctx)
-	if err != nil {
-		s.logAdviceError(route, issueKey, "savepoint", err)
-		return nil
-	}
-	// Healthy advice queries complete in single-digit milliseconds. Bound them at 500 ms so a
-	// future plan regression cannot hold the issue's owner lock and a pool connection indefinitely.
-	if _, err := adviceTx.Exec(ctx, "set local statement_timeout = '500ms'"); err != nil {
-		_ = adviceTx.Rollback(ctx)
-		s.logAdviceError(route, issueKey, "statement_timeout", err)
-		return nil
-	}
-	advice, err := s.computeWriteAdvice(ctx, adviceTx, route, issueKey, actor, asks, status, appending, opensAQuestion, row)
-	if err != nil {
-		_ = adviceTx.Rollback(ctx)
-		query := "unknown"
-		if queryErr, ok := err.(*adviceQueryError); ok {
+	var advice *writeAdvice
+	readErr, lostErr := readOnSavepoint(ctx, tx, readUnderBound(ctx, adviceTimeoutSetting, func(adviceTx pgx.Tx) error {
+		var err error
+		advice, err = s.computeWriteAdvice(ctx, adviceTx, route, issueKey, actor, asks, status, appending, opensAQuestion, row)
+		return err
+	}))
+	if err := errors.Join(readErr, lostErr); err != nil {
+		query := "savepoint"
+		if queryErr := (*adviceQueryError)(nil); lostErr == nil && errors.As(readErr, &queryErr) {
 			query = queryErr.query
 		}
 		s.logAdviceError(route, issueKey, query, err)
-		return nil
-	}
-	// SET LOCAL crosses a released savepoint, so restore the outer transaction's default before
-	// releasing this one. An error path rolls back the savepoint and clears the setting.
-	if _, err := adviceTx.Exec(ctx, "set local statement_timeout = default"); err != nil {
-		_ = adviceTx.Rollback(ctx)
-		s.logAdviceError(route, issueKey, "statement_timeout_reset", err)
-		return nil
-	}
-	if err := adviceTx.Commit(ctx); err != nil {
-		s.logAdviceError(route, issueKey, "savepoint", err)
 		return nil
 	}
 	return advice
@@ -532,30 +515,97 @@ func (s *server) logAdviceError(route, issueKey, query string, err error) {
 	s.log().Warn("dispatch: write advice omitted", "route", route, "issue", issueKey, "query", query, "error", docs.LoggedError(err))
 }
 
-// adviceSavepoint opens the savepoint one document report runs behind and bounds its statements,
-// or reports false when the savepoint or the bound could not be set, logging that failure under
-// field, the report's own name. Each report runs behind one of these rather than sharing a
-// savepoint with the report beside it, so a failed read costs its own report and no other.
+// adviceTimeoutSetting bounds each statement of a write's advice. Healthy advice queries
+// complete in single-digit milliseconds; the bound keeps a future plan regression from holding the
+// write's locks and a pool connection indefinitely. The claim's walk opens with the same text
+// (boundClaimWalk), and xid_window_test.go's advisoryStatement finds advisory reads by it.
+const adviceTimeoutSetting = "set local statement_timeout = '500ms'"
+
+// readSavepoints numbers the savepoints readOnSavepoint opens, so that no two savepoints of a
+// transaction share a name. Postgres takes a savepoint's name to mean the newest savepoint of that
+// name, so under one name for all, the end of an outer read whose inner read left its savepoint
+// behind would roll back and release that inner savepoint, and leave the outer one open with the
+// outer read's bound in force for the rest of the write. Under a name of its own, the outer end
+// acts on its own savepoint, and its rollback discards every savepoint opened after it. A number
+// drawn at each call needs nothing from the caller, where a depth handed down a read's calls would
+// be wrong wherever a caller passed on the outer transaction or context instead of its own.
+var readSavepoints atomic.Uint64
+
+// readOnSavepoint runs read on a savepoint of tx and then rolls the savepoint back, whatever read
+// answered: each caller only reads, and the rollback undoes both the settings read made and a
+// failure that aborted the savepoint. A write's advisory reads run here, so a failed read costs
+// its own answer and never the write.
 //
-// The caller rolls the savepoint back, in a defer of its own: a report writes nothing, so its
-// savepoint is always rolled back rather than released, and that rollback restores the
-// statement_timeout this set. Where this answers false it has rolled back already, and there is
-// no savepoint for the caller to hold.
-func (s *server) adviceSavepoint(ctx context.Context, tx pgx.Tx, route, issueKey, field string) (pgx.Tx, bool) {
-	adviceTx, err := tx.Begin(ctx)
-	if err != nil {
-		s.logAdviceError(route, issueKey, field, err)
-		return nil, false
+// readErr is read's own error, or the cancel the first rollback met (below); tx is usable either
+// way. lostErr is set only when tx is not: the SAVEPOINT failed, which leaves nothing to roll back
+// to, or the rollback failed for another reason, or failed twice. Every later statement of tx then
+// fails with 25P02, until a rollback to a savepoint opened before this one.
+//
+// A read that bounds its statements sets the bound inside the savepoint, after the SAVEPOINT, and
+// sets it back as its last statement (readUnderBound). The rollback then starts with no timer of
+// the read's armed, and a rollback that completes gives back the outer transaction's own bound.
+// Postgres arms a statement's timer when the statement starts, and a timer that fires after that
+// statement's last interrupt check is raised on the next statement, which after the rollback
+// would be one of the write's own.
+//
+// A read may run another on a savepoint of its own, as the advice runs its declined asks and its
+// walk for who owns the status. The inner read sets no bound of its own: SET LOCAL holds across a
+// savepoint opened under it, so the outer read's bound covers it. A cancel of that bound that
+// Postgres raises on the inner read's rollback is spent there, by the second rollback below, and
+// costs the inner read alone: the outer read still sets its bound back before its own rollback
+// starts. An inner lostErr is the outer read's failure, returned as its own: nothing can run on tx
+// until the outer rollback, which then starts under the outer read's bound (readUnderBound) and
+// discards the inner savepoint with its own (readSavepoints).
+func readOnSavepoint(ctx context.Context, tx pgx.Tx, read func(pgx.Tx) error) (readErr, lostErr error) {
+	savepoint := "read_on_savepoint_" + strconv.FormatUint(readSavepoints.Add(1), 10)
+	if _, err := tx.Exec(ctx, "savepoint "+savepoint); err != nil {
+		return nil, err
 	}
-	// Healthy advice queries complete in single-digit milliseconds. Bound them at 500 ms so a
-	// future plan regression cannot hold the write's row locks and a pool connection
-	// indefinitely.
-	if _, err := adviceTx.Exec(ctx, "set local statement_timeout = '500ms'"); err != nil {
-		_ = adviceTx.Rollback(ctx)
-		s.logAdviceError(route, issueKey, field, err)
-		return nil, false
+	readErr = read(tx)
+	// One round trip rolls the savepoint back and releases it, so the statements after a read that
+	// wrote nothing run in no subtransaction of it.
+	end := "rollback to savepoint " + savepoint + "; release savepoint " + savepoint
+	_, err := tx.Exec(ctx, end)
+	if pgErr := (*pgconn.PgError)(nil); errors.As(err, &pgErr) && pgErr.Code == "57014" {
+		// The second rollback is for one cancel: one pending when the first arrived - a
+		// statement_timeout of the read's last statement that fired after that statement's last
+		// interrupt check - or one that fired during it. Postgres raises a pending cancel when the
+		// next command arrives, before it runs any of it, and raising it spends it (postgres.c,
+		// REL_18_STABLE: ProcessInterrupts clears QueryCancelPending at line 3419 and raises the
+		// timeout at 3445-3450, called from PostgresMain at 4736, right after ReadCommand). So the
+		// savepoint is still in place, and the failure aborted it, which gave back the outer
+		// transaction's settings: the second rollback runs under the outer bound, not the read's,
+		// with that cancel spent. A second 57014 is not that cancel's, and neither is any other
+		// failure.
+		if readErr == nil {
+			readErr = fmt.Errorf("the rollback to the read's savepoint was cancelled, so it ran again: %w", err)
+		}
+		_, err = tx.Exec(ctx, end)
 	}
-	return adviceTx, true
+	return readErr, err
+}
+
+// readUnderBound is read under the statement_timeout that bound sets, set inside the savepoint
+// readOnSavepoint runs it on and put back as read's last statement, so the rollback after it
+// starts with no timer of the read's armed and gives back the outer transaction's own bound.
+// A read Postgres failed is left as it is, since any statement sent now would fail with 25P02. A
+// failure of read's own statement aborted this savepoint, which put the setting back (xact.c
+// AbortSubTransaction, AtEOXact_GUC); an inner read's lost savepoint (readOnSavepoint) put back
+// only that savepoint's, and the rollback after it runs under the bound.
+func readUnderBound(ctx context.Context, bound string, read func(pgx.Tx) error) func(pgx.Tx) error {
+	return func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, bound); err != nil {
+			return &adviceQueryError{query: "statement_timeout", err: err}
+		}
+		err := read(tx)
+		if pgErr := (*pgconn.PgError)(nil); errors.As(err, &pgErr) {
+			return err
+		}
+		if _, resetErr := tx.Exec(ctx, "set local statement_timeout = default"); resetErr != nil && err == nil {
+			return &adviceQueryError{query: "statement_timeout_reset", err: resetErr}
+		}
+		return err
+	}
 }
 
 // documentBlocks is what a document write's advice reports about the typed blocks in the document
@@ -586,9 +636,9 @@ type editBlocks struct {
 // decisionBlockCheck is one added ask block's related-item check: the block, its
 // question, and the check's result.
 type decisionBlockCheck struct {
-	BlockID     string             `json:"block_id"`
-	Question    string             `json:"question"`
-	Suggestions *model.Suggestions `json:"suggestions"`
+	BlockID     string                    `json:"block_id"`
+	Question    string                    `json:"question"`
+	Suggestions *displaymodel.Suggestions `json:"suggestions"`
 }
 
 // supersededApproval is what a document write reports when the version it stored replaced the
@@ -651,10 +701,9 @@ type supersededApprovalGate struct {
 // that newest review approves the version right below this one: an older approval was already
 // stale before this write, and a newer changes request had already closed the gate.
 //
-// Like every other advice query this runs behind a savepoint of its own (adviceSavepoint),
-// because a failed statement aborts the transaction it ran in and this must never fail the write
-// it describes. It writes nothing, so the savepoint is always rolled back, which also restores
-// the statement_timeout it set.
+// Like every other advice query this runs on a savepoint of its own (readOnSavepoint), because a
+// failed statement aborts the transaction it ran in and this must never fail the write it
+// describes, and a report of its own, so a failed read costs this report and no other.
 func (s *server) supersededApprovalAdvice(
 	ctx context.Context,
 	tx pgx.Tx,
@@ -669,32 +718,32 @@ func (s *server) supersededApprovalAdvice(
 	if review, queued := ledger.PendingReview(artifactID); queued {
 		return supersededBy(&review, version)
 	}
-	adviceTx, ok := s.adviceSavepoint(ctx, tx, route, issueKey, "superseded_approval")
-	if !ok {
-		return nil
-	}
-	defer func() { _ = adviceTx.Rollback(ctx) }()
-	approval, err := newestReviewAsApproval(ctx, adviceTx, artifactID, version)
-	if err != nil {
+	var approval *supersededApproval
+	var gates []supersededApprovalGate
+	readErr, lostErr := readOnSavepoint(ctx, tx, readUnderBound(ctx, adviceTimeoutSetting, func(adviceTx pgx.Tx) error {
+		var err error
+		if approval, err = newestReviewAsApproval(ctx, adviceTx, artifactID, version); err != nil || approval == nil {
+			// A write that superseded no approval asks no question about gates, so there is no
+			// gate read either: the clause the gates qualify is the one this read did not write.
+			return err
+		}
+		gates, err = supersededApprovalGates(ctx, adviceTx, artifactID)
+		return err
+	}))
+	if err := errors.Join(readErr, lostErr); err != nil {
 		s.logAdviceError(route, issueKey, "superseded_approval", err)
+	}
+	if lostErr != nil || approval == nil {
 		return nil
 	}
-	if approval == nil {
-		// A write that superseded no approval asks no question about gates, so there is no
-		// gate read either: the clause the gates qualify is the one this read did not write.
-		return nil
+	// The gates run on the savepoint the approval read ran on, under the same bound: one more
+	// statement on a connection the write already holds. A failed or timed-out read after the
+	// approval's costs the gate list alone - never the write, which commits as it always does,
+	// and never the first sentence, since the approval this write superseded is true whatever
+	// Dispatch holds about gates.
+	if readErr == nil {
+		approval.DesignGates = gates
 	}
-	// The gates run on the savepoint the approval read ran on, under the statement_timeout set
-	// above: one more statement on a connection the write already holds. A failed or timed-out
-	// read of them costs the gate list alone - never the write, which commits as it always
-	// does, and never the first sentence, since the approval this write superseded is true
-	// whatever Dispatch holds about gates.
-	gates, err := supersededApprovalGates(ctx, adviceTx, artifactID)
-	if err != nil {
-		s.logAdviceError(route, issueKey, "superseded_approval", err)
-		return approval
-	}
-	approval.DesignGates = gates
 	return approval
 }
 
@@ -750,7 +799,7 @@ func supersededApprovalGates(ctx context.Context, q store.Queryer, artifactID st
 		order by g.issue, array_position($2::text[], g.step)
 	`, artifactID, model.GatedStepsKnown,
 		// kept for one release: check-narrowings
-		model.GatedStepSpec, retiredDecisionsStep)
+		model.GatedStepSpec, inboxsql.RetiredDecisionsStep)
 	if err != nil {
 		return nil, fmt.Errorf("read the design gates this document records: %w", err)
 	}
@@ -837,11 +886,10 @@ type movedApprovalDocument struct {
 // the quiet flag of a later move (docs.MoveApprovalAsk) apply, asked here of the request as this
 // write left it.
 //
-// Like every other advice query this runs behind a savepoint of its own (adviceSavepoint),
-// because a failed statement aborts the transaction it ran in and this must never fail the write
-// it describes. It writes nothing, so the savepoint is always rolled back, which also restores
-// the statement_timeout it set. A failure costs the report alone: the write commits as it always
-// does, and the agent is left where it is today, with the request unnamed.
+// Like every other advice query this runs on a savepoint of its own (readOnSavepoint), because a
+// failed statement aborts the transaction it ran in and this must never fail the write it
+// describes. A failure costs the report alone: the write commits as it always does, and the agent
+// is left where it is today, with the request unnamed.
 func (s *server) movedApprovalRequestAdvice(
 	ctx context.Context,
 	tx pgx.Tx,
@@ -850,36 +898,45 @@ func (s *server) movedApprovalRequestAdvice(
 	issueKey string,
 	artifactID string,
 ) *movedApprovalRequest {
-	adviceTx, ok := s.adviceSavepoint(ctx, tx, route, issueKey, "moved_approval_request")
-	if !ok {
+	var moved *movedApprovalRequest
+	readErr, lostErr := readOnSavepoint(ctx, tx, readUnderBound(ctx, adviceTimeoutSetting, func(adviceTx pgx.Tx) error {
+		var err error
+		moved, err = readMovedApprovalRequest(ctx, adviceTx, ledger, artifactID)
+		return err
+	}))
+	if err := errors.Join(readErr, lostErr); err != nil {
+		s.logAdviceError(route, issueKey, "moved_approval_request", err)
 		return nil
 	}
-	defer func() { _ = adviceTx.Rollback(ctx) }()
+	return moved
+}
+
+// readMovedApprovalRequest is movedApprovalRequestAdvice's read, on the savepoint q holds: the
+// request it reports, nil where there is none to report, or the read's error.
+func readMovedApprovalRequest(ctx context.Context, q pgx.Tx, ledger *docs.Ledger, artifactID string) (*movedApprovalRequest, error) {
 	ask, queued := ledger.PendingApproval(artifactID)
 	if !queued {
-		stored, err := docs.OpenApprovalAsk(ctx, adviceTx, artifactID)
+		stored, err := docs.OpenApprovalAsk(ctx, q, artifactID)
 		if err != nil {
-			s.logAdviceError(route, issueKey, "moved_approval_request", err)
-			return nil
+			return nil, err
 		}
 		if stored == nil {
-			return nil
+			return nil, nil
 		}
 		ask = *stored
 	}
 	if ask.State != "open" || ask.Approval == nil {
 		// A request this write's own carry answered is the person's no longer, so it took
 		// nothing back from them.
-		return nil
+		return nil, nil
 	}
 	if !docs.ApprovalAwaitsHandBack(ask.Approval.Documents) {
 		// The request still waits on the person, so this write took nothing back from them.
-		return nil
+		return nil, nil
 	}
-	rows, err := movedApprovalArtifacts(ctx, adviceTx, ask.Approval.Documents)
+	rows, err := movedApprovalArtifacts(ctx, q, ask.Approval.Documents)
 	if err != nil {
-		s.logAdviceError(route, issueKey, "moved_approval_request", err)
-		return nil
+		return nil, err
 	}
 	moved := &movedApprovalRequest{
 		AskID:     ask.ID,
@@ -912,7 +969,7 @@ func (s *server) movedApprovalRequestAdvice(
 		}
 		moved.Documents = append(moved.Documents, entry)
 	}
-	return moved
+	return moved, nil
 }
 
 // movedApprovalArtifacts reads the artifacts rows of every document the request names, keyed by

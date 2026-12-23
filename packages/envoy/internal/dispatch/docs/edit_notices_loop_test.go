@@ -17,10 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// newEditNoticeSweeper is a second document service on database that only sweeps, as another
-// process's would: given a traced store, every statement its loop makes is counted apart from the
-// settlements the test drives through its own service. Its lines, its loop's lease lines among
-// them, go to logger (Deps.Logger), or where the default logger points when logger is nil.
 func newEditNoticeSweeper(t *testing.T, database *store.Store, logger *slog.Logger) *Service {
 	t.Helper()
 	service := New(Deps{Store: database, Events: events.NewBroker(), Origins: testOrigins, Settle: time.Hour, Logger: logger})
@@ -28,8 +24,6 @@ func newEditNoticeSweeper(t *testing.T, database *store.Store, logger *slog.Logg
 	return service
 }
 
-// runEditNoticeLoop runs the sweep until the test ends, and fails the test if it does not return
-// once its context ends.
 func runEditNoticeLoop(t *testing.T, run func(ctx context.Context)) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -44,8 +38,6 @@ func runEditNoticeLoop(t *testing.T, run func(ctx context.Context)) {
 	})
 }
 
-// startEditNoticeHub runs a real pglisten.Hub on database's listener with the sweep's channel
-// registered, until the test ends, and returns its wake once the hub has connected.
 func startEditNoticeHub(t *testing.T, database *store.Store) <-chan struct{} {
 	t.Helper()
 	hub := &pglisten.Hub{Owner: "edit notices test", Dial: database.Pool.Listener}
@@ -95,9 +87,6 @@ func TestEditNoticeSweepMakesNoStatementWithNothingDue(t *testing.T) {
 	leases := excerptLeases(t, counted)
 	runEditNoticeLoop(t, func(ctx context.Context) { sweeper.RunEditNotices(ctx, leases, nil) })
 
-	// The first statement the pass makes is its lease's, on a connection the lease pool hands it
-	// first, so a count above zero with no connection of that pool out is a pass that has run and
-	// given its lease back.
 	waitFor(t, 10*time.Second, "the sweep's boot pass to take its lease and give it back", func() bool {
 		return counter.Count() > 0 && leases.Stat().AcquiredConns() == 0
 	})
@@ -116,10 +105,9 @@ func TestEditNoticeSweepMakesNoStatementWithNothingDue(t *testing.T) {
 // makes no statement until then, and the notice goes once its quiet window ends, not before. The
 // loop had no due time before the edit, so only the wake can have scheduled the sweep that sends
 // it. The sweep here starts passes 200 ms apart, not five seconds.
+//
+//nolint:paralleltest // it holds the notice to going at the end of its 3 s quiet window, within the sweep's 200 ms gap and a second, and among the package's parallel tests it went 2.24 s late (envoy-go-docs-finalizers job 137379091221).
 func TestEditNoticeSweepSendsAWokenNoticeAtItsDueTime(t *testing.T) {
-	// Not parallel: it holds the notice to going at the end of its 3 s quiet window, within the
-	// sweep's 200 ms gap and a second, and among the package's parallel tests it went 2.24 s late
-	// (envoy-go-docs-finalizers job 137379091221).
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour
 	const quiet = 3 * time.Second
@@ -134,7 +122,6 @@ func TestEditNoticeSweepSendsAWokenNoticeAtItsDueTime(t *testing.T) {
 	leases := excerptLeases(t, counted)
 	schedule := editNoticeSchedule{minGap: 200 * time.Millisecond}
 	runEditNoticeLoop(t, func(ctx context.Context) { sweeper.runEditNotices(ctx, leases, wake, schedule) })
-	// The boot pass and the one the hub's signal after its LISTEN earns, then nothing.
 	storetest.AwaitQuiet(t, counter, 500*time.Millisecond, 10*time.Second)
 
 	woken := counter.Count()
@@ -151,7 +138,6 @@ func TestEditNoticeSweepSendsAWokenNoticeAtItsDueTime(t *testing.T) {
 	if edits := humanEdits(t, service.store, artifactID); len(edits) != 0 {
 		t.Fatalf("the woken sweep sent %d notices inside the quiet window; want none before it ends", len(edits))
 	}
-	// Until shortly before the due time the sweep holds its timer and asks nothing.
 	if idle := time.Until(due) - 500*time.Millisecond; idle > 0 {
 		storetest.RequireNoStatements(t, counter, idle, "the edit notice sweep waiting for a notice's due time")
 	}

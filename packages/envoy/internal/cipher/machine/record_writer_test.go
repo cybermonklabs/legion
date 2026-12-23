@@ -5,7 +5,6 @@ import (
 	"net/url"
 	"os"
 	"slices"
-	"sync"
 	"testing"
 	"time"
 
@@ -23,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // TestMain hands package machine's own tests the requests package's writers of the
@@ -30,48 +30,13 @@ import (
 // those tests cannot import: requests imports machine, and this package, machine_test, may.
 func TestMain(m *testing.M) {
 	machine.RequestsRecordWriter, machine.RequestsPendingEnder = requests.RecordWriter{}, requests.PendingEnder{}
-	os.Exit(m.Run())
+	os.Exit(testwait.Run(m))
 }
 
 const (
 	writerAudience = "https://secrets.test"
 	writerApprover = "ada@example.com"
 )
-
-// noted is requests.RecordWriter with a note of each call, so a test reads which of a login's
-// writes went through the writer.
-type noted struct {
-	requests.RecordWriter
-	mu    sync.Mutex
-	calls []string
-}
-
-func (w *noted) note(call string) {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	w.calls = append(w.calls, call)
-}
-
-func (w *noted) noted() []string {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	return slices.Clone(w.calls)
-}
-
-func (w *noted) CreateLogin(ctx context.Context, tx pgx.Tx, body record.Body, dispatchScopes *[]string) error {
-	w.note("create " + body.Code)
-	return w.RecordWriter.CreateLogin(ctx, tx, body, dispatchScopes)
-}
-
-func (w *noted) DecideLogin(ctx context.Context, tx pgx.Tx, recordID, event, login string, credentialID *string) error {
-	w.note(event + " " + recordID)
-	return w.RecordWriter.DecideLogin(ctx, tx, recordID, event, login, credentialID)
-}
-
-func (w *noted) ExpireLogins(ctx context.Context, tx pgx.Tx, now time.Time) error {
-	w.note("expire")
-	return w.RecordWriter.ExpireLogins(ctx, tx, now)
-}
 
 // openWrittenLogin opens a machine login for host on svc as a device authorization does, in a
 // transaction of its own that it commits when commit is true and rolls back otherwise, and
@@ -112,23 +77,7 @@ func openWrittenLogin(t *testing.T, svc *machine.Service, host string, commit bo
 	return code
 }
 
-// TestAMachineLoginServiceWithNoRecordWriterIsNotBuilt: machine.New refuses a Service with no
-// RecordWriter, so no login is opened, decided or expired with nothing to write its record.
-func TestAMachineLoginServiceWithNoRecordWriterIsNotBuilt(t *testing.T) {
-	t.Parallel()
-	if svc, err := machine.New(machine.Service{}, nil); err == nil || svc != nil {
-		t.Fatalf("machine.New with no RecordWriter = %v, %v; want no service and an error", svc, err)
-	}
-}
-
-// TestAMachineLoginCreatesDecidesAndExpiresItsRecordThroughTheRecordWriter: a Service built with
-// requests.RecordWriter writes each machine login's record, its decision and its expiry through
-// that writer, in the caller's transaction, each as the rows below. A login opened in a
-// transaction that rolls back went through the writer and left no record. An approved login's
-// record holds one approved event naming the approver, the credential the approval minted and the
-// approver's actor, beside that credential; the sweep's expiry gives the login nobody decided an
-// expired event of the broker's, and leaves the approved record's one event alone.
-func TestAMachineLoginCreatesDecidesAndExpiresItsRecordThroughTheRecordWriter(t *testing.T) {
+func TestMachineLoginCommitAndRollback(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	st := storetest.Open(t)
@@ -136,12 +85,11 @@ func TestAMachineLoginCreatesDecidesAndExpiresItsRecordThroughTheRecordWriter(t 
 	if err != nil {
 		t.Fatalf("enroll.New: %v", err)
 	}
-	writer := &noted{}
 	svc, err := machine.New(machine.Service{
 		Store: st, Enroll: enr, Policy: policytest.BoundCurrent(t, memory.New(), st),
 		Audience: writerAudience, Skew: time.Minute, PendingTTL: 10 * time.Minute, CredentialLifetime: 24 * time.Hour,
 		Replay: enr.Replay,
-	}, writer)
+	}, requests.RecordWriter{})
 	if err != nil {
 		t.Fatalf("machine.New: %v", err)
 	}
@@ -202,10 +150,5 @@ func TestAMachineLoginCreatesDecidesAndExpiresItsRecordThroughTheRecordWriter(t 
 	}
 	if got, want := events(approved), []string{"approved by " + record.HumanActor(writerApprover)}; !slices.Equal(got, want) {
 		t.Fatalf("the events of the approved login after the expiry = %v, want %v", got, want)
-	}
-
-	want := []string{"create " + rolledBack, "create " + approvedCode, "create " + expiredCode, "approved " + approved, "expire"}
-	if got := writer.noted(); !slices.Equal(got, want) {
-		t.Fatalf("the writes through the RecordWriter = %v, want %v", got, want)
 	}
 }

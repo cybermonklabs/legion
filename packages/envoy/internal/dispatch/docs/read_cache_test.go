@@ -26,14 +26,11 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// proofHistory writes a document's stored history as a room stores one: each write is the update
-// that takes its document from what it held to markdown's tree.
 type proofHistory struct {
 	t   *testing.T
 	doc *crdt.Doc
 }
 
-// newProofHistory is a writer of client's updates, starting from the updates in from.
 func newProofHistory(t *testing.T, client crdt.ClientID, from ...[]byte) *proofHistory {
 	t.Helper()
 	doc := crdt.New(crdt.WithClientID(client))
@@ -88,7 +85,6 @@ func loadDocument(t *testing.T, versioned *PgVersioned, artifactID string) Loade
 	return loaded
 }
 
-// docMarkdown is what doc renders, or why it does not.
 func docMarkdown(doc *crdt.Doc) string {
 	markdown, err := renderDocument(doc)
 	if err != nil {
@@ -270,11 +266,9 @@ func TestALoadedDocumentIsTheLoadedStateDecoded(t *testing.T) {
 // A history whose updates merge past ygo's item cap does not decode: LoadDocument names it as the
 // one state a rebuild repairs (ErrDocumentUnloadable), and so does a read of it, not wrapped in
 // the unavailable service any failed room or store answers.
+//
+//nolint:paralleltest // it writes the package variable coldReadTimeout (letTheColdFoldFinish). It also adds hundreds of megabytes: with oversizedHistory it peaks at 543 MB of HeapInuse without the race detector; the detector multiplies that, and beside the package's other tests that would take the binary past the memory its race targets reserve (BUILD.bazel).
 func TestAnUndecodableHistoryLoadsAsDocumentUnloadable(t *testing.T) {
-	// Not parallel: it writes the package variable coldReadTimeout (letTheColdFoldFinish).
-	// It also adds hundreds of megabytes: with oversizedHistory it peaks at 543 MB of HeapInuse
-	// without the race detector; the detector multiplies that, and beside the package's other
-	// tests that would take the binary past the memory its race targets reserve (BUILD.bazel).
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "before\n")
 	versioned := NewPgVersioned(database)
@@ -290,13 +284,6 @@ func TestAnUndecodableHistoryLoadsAsDocumentUnloadable(t *testing.T) {
 	}
 }
 
-// letTheColdFoldFinish lets a cold read's fold of the stored history run until the test binary's
-// deadline, less a margin to fail in, rather than coldReadTimeout's minute, until t ends. The fold
-// of oversizedHistory replays eleven rows of 100,000 items each and merges them before ygo's item
-// cap refuses the result (documentThrough, mergedThrough): CPU work whose length depends on the
-// machine. A test that reads such a history waits on that fold's end, which is its subject, and
-// not on how fast the machine is. It writes a package variable, so its caller does not run in
-// parallel.
 func letTheColdFoldFinish(t *testing.T) {
 	t.Helper()
 	old := coldReadTimeout
@@ -448,8 +435,6 @@ func TestColdReadAfterAnEditSeesTheEdit(t *testing.T) {
 	if cacheEntry(t, service, artifactID) == nil {
 		t.Fatal("the first cold read did not populate the rendering cache")
 	}
-	// The cold read above answered the token this replacement names, so the write adds no read
-	// of its own to the count.
 	if _, err := joinedReplaceTextNaming(service, artifactID, "# Heading\n\nafter\n",
 		model.Actor{Kind: "user", ID: "alice"}, &model.EditPrecondition{Document: before.token}); err != nil {
 		t.Fatalf("replace document text: %v", err)
@@ -528,7 +513,6 @@ func TestCancelledColdReaderLeavesTheFoldForOtherReaders(t *testing.T) {
 			results <- err
 		}()
 	}
-	// Give the followers a chance to enter DoChan while the first fold is still blocked.
 	time.Sleep(20 * time.Millisecond)
 	cancel()
 	if err := testwait.Receive(t, "the cancelled leader to leave the shared fold", leader); !errors.Is(err, context.Canceled) {
@@ -566,9 +550,8 @@ func TestPanickingColdLoadFailsTheRoomAndRecovers(t *testing.T) {
 	waitForDocumentText(t, service, artifactID, "before\n")
 }
 
+//nolint:paralleltest // it writes the package variable coldReadTimeout, 20 ms here, which bounds every cold read in the process.
 func TestColdLoadTimeoutIsServiceUnavailable(t *testing.T) {
-	// Not parallel: it writes the package variable coldReadTimeout, 20 ms here, which bounds every
-	// cold read in the process.
 	database := storetest.Open(t)
 	persistence := &timeoutLoadStore{VersionedStore: NewPgVersioned(database), started: make(chan struct{}, 1)}
 	artifactID := createDocument(t, database, "before")
@@ -717,12 +700,6 @@ func TestColdReadCacheEvictsTheLeastRecentlyReadDocument(t *testing.T) {
 		artifactIDs[index] = createIssueDocument(t, database, index+1, "body\n")
 		seedServiceText(t, service, artifactIDs[index], "body\n")
 	}
-	// Every document's own weight, measured under the budget the service starts with, which holds
-	// them all. The documents are alike but need not weigh the same byte for byte: a read's weight
-	// counts its stamp's row, which is the xmin of the row it was folded from as text
-	// (documentStampSQL), so one document recorded as the transaction counter crosses a power of
-	// ten weighs a byte more than the one before it. A budget taken from one document alone is a
-	// budget the next one need not fit.
 	weights := make([]int64, len(artifactIDs))
 	for index, artifactID := range artifactIDs {
 		if _, err := service.Text(context.Background(), artifactID); err != nil {
@@ -734,10 +711,6 @@ func TestColdReadCacheEvictsTheLeastRecentlyReadDocument(t *testing.T) {
 		}
 		weights[index] = entry.weight
 	}
-	// The budget is eight of the heaviest document the test reads, since the cache stores no entry
-	// heavier than an eighth of it (documentReads.put): so every one of the nine is storable, and
-	// the eight the fill reads leave less than the ninth's weight free, which is what makes the
-	// ninth read evict.
 	fill := int64(0)
 	for _, documentWeight := range weights[:8] {
 		fill += documentWeight
@@ -791,8 +764,6 @@ func TestColdReadCacheEvictsTheLeastRecentlyReadDocument(t *testing.T) {
 	}
 }
 
-// historyDecodeCountingStore counts each read of a document's whole stored history a read of it
-// can make: a cold read's fold (LoadDocument), and a room's or a socket admission's load (Load).
 type historyDecodeCountingStore struct {
 	VersionedStore
 	folds, loads atomic.Int64

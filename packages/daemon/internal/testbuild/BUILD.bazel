@@ -5,33 +5,19 @@ go_library(
     srcs = ["testbuild.go"],
     importpath = "github.com/sjawhar/legion/daemon/internal/testbuild",
     visibility = ["//packages/daemon:__subpackages__"],
-    deps = ["//packages/envoy/testcheckout"],
+    deps = [
+        "//packages/envoy/testcheckout",
+        "//packages/envoy/testgo",
+    ],
 )
 
 go_test(
     name = "testbuild_test",
-    srcs = ["testbuild_test.go"],
-    data = [
-        "//packages/envoy/cmd/dev-oidc-issuer:dev-oidc-issuer_test_plain",
-        "//packages/envoy/cmd/dispatch:dispatch_test_plain",
-        "//packages/envoy/cmd/listener:listener_test_plain",
-        "//packages/envoy/internal/testnats/cmd/fixturebuckets:fixturebuckets_test_plain",
-        "//packages/envoy/internal/testnats/cmd/natsd:natsd_test_plain",
+    size = "small",  # keep
+    srcs = [
+        "bazel_test.go",
+        "prebuilt_test.go",
     ],
     embed = [":testbuild"],
-    env = {
-        "LEGION_TEST_BUILD_BAZEL": "1",
-        "LEGION_TEST_BUILD_DISPATCH": "$(rlocationpath //packages/envoy/cmd/dispatch:dispatch_test_plain)",
-        "LEGION_TEST_BUILD_FIXTUREBUCKETS": "$(rlocationpath //packages/envoy/internal/testnats/cmd/fixturebuckets:fixturebuckets_test_plain)",
-        "LEGION_TEST_BUILD_LISTENER": "$(rlocationpath //packages/envoy/cmd/listener:listener_test_plain)",
-        "LEGION_TEST_BUILD_NATSD": "$(rlocationpath //packages/envoy/internal/testnats/cmd/natsd:natsd_test_plain)",
-        "LEGION_TEST_BUILD_OIDC_ISSUER": "$(rlocationpath //packages/envoy/cmd/dev-oidc-issuer:dev-oidc-issuer_test_plain)",
-    },  # keep
-    # Under race on x86_64, as main's daemon-go race unit ran it.
-    race = "on",  # keep
-    tags = ["x86_64"],
-    deps = [
-        "//packages/daemon/internal/fixtureenv",
-        "//packages/envoy/testexec",
-    ],
+    tools = ["go"],  # keep
 )

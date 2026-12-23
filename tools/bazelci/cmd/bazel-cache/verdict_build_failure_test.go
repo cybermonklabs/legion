@@ -14,13 +14,16 @@ import (
 	"github.com/sjawhar/legion/tools/bazelci/bep"
 )
 
-// nativeBuildFailure is the captured failing test's events rewritten, synthetically, to the shape
-// Bazel 8.9.0 writes for a target whose build failed (bep's TestCompletedCarriesTheFailureDetailAndStderr
-// holds the two events it wrote for one): the test's results and summary are gone, its
-// TargetCompleted fails with a failure detail of category spawn and the code given and announces
-// the failed action as its root cause, whose ActionExecuted, posted just before it, names its
-// stderr at stderrURI, and the build ends with exit 1, BUILD_FAILURE.
 func nativeBuildFailure(t *testing.T, code, stderrURI string) []byte {
+	t.Helper()
+	exit := 0
+	if code == "NON_ZERO_EXIT" {
+		exit = 1
+	}
+	return nativeBuildFailureExit(t, code, exit, stderrURI)
+}
+
+func nativeBuildFailureExit(t *testing.T, code string, exit int, stderrURI string) []byte {
 	t.Helper()
 	const label = "//:fail_test"
 	var out bytes.Buffer
@@ -42,7 +45,11 @@ func nativeBuildFailure(t *testing.T, code, stderrURI string) []byte {
 		}
 		if id := nativeID(e, "targetCompleted"); id != nil && id["label"] == label {
 			action := map[string]any{"primaryOutput": "bazel-out/k8-fastbuild/bin/fail_test.o", "label": label, "configuration": id["configuration"]}
-			detail := map[string]any{"message": "compile failed: error executing Compile command (from target //:fail_test)", "spawn": map[string]any{"code": code}}
+			spawn := map[string]any{"code": code}
+			if exit != 0 {
+				spawn["spawnExitCode"] = exit
+			}
+			detail := map[string]any{"message": "compile failed: error executing Compile command (from target //:fail_test)", "spawn": spawn}
 			encode(map[string]any{"id": map[string]any{"actionCompleted": action}, "action": map[string]any{
 				"exitCode": 1, "type": "Compile", "label": label, "stderr": map[string]any{"name": "stderr", "uri": stderrURI}, "failureDetail": detail}})
 			e["children"] = []any{map[string]any{"actionCompleted": action}}
@@ -81,7 +88,6 @@ func TestVerdictIsIncompleteForAnExitOtherThanZeroOneOrThree(t *testing.T) {
 		{name: "a failed test that exits 3 is complete", data: failedTest, labels: labels, want: fail},
 		{name: "a failed build that exits 1 is complete", data: failedBuild, labels: labels, want: fail},
 	}
-	// infrastructureExit is the infrastructure_exit each case's verdict names, by its name.
 	infrastructureExit := map[string]int32{}
 	for _, e := range []struct {
 		code int32
@@ -138,20 +144,22 @@ func TestVerdictNamesABuildFailuresClassAndLogLine(t *testing.T) {
 	}
 	for _, tc := range []struct {
 		name, code, uri string
+		exit            int
 		args            []string
-		class, log      string
+		want            nativeFailure
 	}{
-		{"read where the build events name it", "NON_ZERO_EXIT", "file://" + stderr, nil, "spawn.NON_ZERO_EXIT", "pkg/a.go:3:2: undefined: b"},
-		{"read from the kept copies", "NON_ZERO_EXIT", "file:///gone/stderr-7", []string{"--action-logs", kept}, "spawn.NON_ZERO_EXIT", "kept/a.go:1:1: syntax error"},
-		{"an infrastructure failure", "REMOTE_CACHE_EVICTED", "file://" + stderr, nil, "spawn.REMOTE_CACHE_EVICTED", "pkg/a.go:3:2: undefined: b"},
-		{"a stderr that is gone", "NON_ZERO_EXIT", "file:///gone/stderr-7", nil, "spawn.NON_ZERO_EXIT", ""},
-		{"a stderr that is no local file", "NON_ZERO_EXIT", "bytestream://cache/blobs/abc/1", nil, "spawn.NON_ZERO_EXIT", ""},
+		{"read where the build events name it", "NON_ZERO_EXIT", "file://" + stderr, 1, nil, nativeFailure{Class: "spawn.NON_ZERO_EXIT", Log: "pkg/a.go:3:2: undefined: b", Exit: 1}},
+		{"read from the kept copies", "NON_ZERO_EXIT", "file:///gone/stderr-7", 1, []string{"--action-logs", kept}, nativeFailure{Class: "spawn.NON_ZERO_EXIT", Log: "kept/a.go:1:1: syntax error", Exit: 1}},
+		{"an infrastructure failure", "REMOTE_CACHE_EVICTED", "file://" + stderr, 0, nil, nativeFailure{Class: "spawn.REMOTE_CACHE_EVICTED", Log: "pkg/a.go:3:2: undefined: b"}},
+		{"a spawn a signal killed", "NON_ZERO_EXIT", "file://" + stderr, 137, nil, nativeFailure{Class: "spawn.NON_ZERO_EXIT", Log: "pkg/a.go:3:2: undefined: b", Exit: 137}},
+		{"a stderr that is gone", "NON_ZERO_EXIT", "file:///gone/stderr-7", 1, nil, nativeFailure{Class: "spawn.NON_ZERO_EXIT", Exit: 1}},
+		{"a stderr that is no local file", "NON_ZERO_EXIT", "bytestream://cache/blobs/abc/1", 1, nil, nativeFailure{Class: "spawn.NON_ZERO_EXIT", Exit: 1}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			target := verdict(t, nativeBuildFailure(t, tc.code, tc.uri), tc.args...).Targets[0]
-			if target.Status != "FAILED_TO_BUILD" || target.Failure == nil || *target.Failure != (nativeFailure{Class: tc.class, Log: tc.log}) {
-				t.Fatalf("target %s %s failure %+v, want FAILED_TO_BUILD with class %q and log line %q", target.Label, target.Status, target.Failure, tc.class, tc.log)
+			target := verdict(t, nativeBuildFailureExit(t, tc.code, tc.exit, tc.uri), tc.args...).Targets[0]
+			if target.Status != "FAILED_TO_BUILD" || target.Failure == nil || *target.Failure != tc.want {
+				t.Fatalf("target %s %s failure %+v, want FAILED_TO_BUILD with %+v", target.Label, target.Status, target.Failure, tc.want)
 			}
 		})
 	}

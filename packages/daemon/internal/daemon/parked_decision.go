@@ -10,19 +10,19 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 // parkedDecisionSource is the processed-event source of the parked-decision notices the outbox
-// writes. Its event id is the dedupe key the undelivered notice went under (record.Notice.
-// Published: a re-held copy's is its original row's), so one decision writes one notice however
-// many rows and reports carry it, and however often a row whose finish did not commit runs again.
-// Nothing downstream can: each relay is a controller row of its own, published under its own
-// row's key, so neither the listener's delivery caches nor a host's dedupe
+// writes. Its event id is the key of the row the undelivered notice names (record.OutboxKey, as
+// record.Notice.Published gives it: a re-held copy's is its original row's), so one decision writes
+// one notice however many rows and reports carry it, and however often a row whose finish did not
+// commit runs again. Nothing downstream can: each relay is a controller row of its own, published
+// under its own row's key, so neither the listener's delivery caches nor a host's dedupe
 // (dedupeKeyNamesItsEvent, packages/contracts/src/envelope.ts) can tell that two rows relay one
 // decision.
 const parkedDecisionSource = "parked-decision"
@@ -146,9 +146,9 @@ func (r *outbox) parkDecision(ctx context.Context, issue, root string, notice re
 
 // keptPodControllerSource is the processed-event source of the copies of workspace-kept and
 // workspace-taken notices that the outbox queues for the controller (tellControllerOfKeptPod). Its
-// event id is the dedupe key the undelivered notice went under (record.Notice.Published: a re-held
-// copy's is its original row's), so one notice queues one controller row however often its row
-// runs and however many copies carry it.
+// event id is the key of the row the undelivered notice names (record.OutboxKey, as
+// record.Notice.Published gives it: a re-held copy's is its original row's), so one notice queues
+// one controller row however often its row runs and however many copies carry it.
 const keptPodControllerSource = "workspace-kept-controller"
 
 // diskNotice is whether kind is a notice of an issue pod's disk that must not finish with nobody
@@ -239,7 +239,11 @@ func (r *outbox) settleKept(ctx context.Context, row record.OutboxRow, payload r
 	if err != nil {
 		return fmt.Errorf("derive the architect of %s: %w", root, err)
 	}
-	held := r.supervisedClaim(token).Claim
+	view, err := r.heldClaim(ctx, nil, token)
+	if err != nil {
+		return err
+	}
+	held := view.Claim
 	if gave || slices.Contains(held.DeliveredRows, row.ID) {
 		return nil
 	}
@@ -282,17 +286,14 @@ func (r *outbox) writeSettlement(ctx context.Context, root string, row int64, wr
 	return nil
 }
 
-// settleUnderFacts runs write in a transaction of its own that serializes with every fact
-// (intake.SerializeFacts) and owns the commit hooks its writes register (projectRecords,
+// settleUnderFacts runs write in a transaction of its own under the project barrier held exclusive,
+// as every fact runs (store.TransactScoped), and owns the commit hooks its writes register (projectRecords,
 // pg.OnCommit), so the lane of each row its writes queue wakes as it commits. Every settlement
 // the outbox writes under the fact lock runs here: a hand-over of what a root keeps
 // (writeSettlement), and the settlement of the news a tree is owed (settleNews). The caller names
 // what was settled in the error.
 func (r *outbox) settleUnderFacts(ctx context.Context, write func(context.Context, pgx.Tx) error) error {
-	if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := intake.SerializeFacts(ctx, tx); err != nil {
-			return fmt.Errorf("serialize the settlement with every fact: %w", err)
-		}
+	if err := store.TransactScoped(ctx, r.pool, "write a settlement", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		return write(ctx, tx)
 	}); err != nil {
 		return err
@@ -304,12 +305,12 @@ func (r *outbox) settleUnderFacts(ctx context.Context, write func(context.Contex
 // in a transaction of its own and before anything forgets them (settleTold). The forget can fail —
 // a database error, or the daemon dying between the publish and its commit — and this mark is then
 // the only thing that says the architect was told: without it the row's ending would release what
-// it named and the next start or catch-up would tell it a second time. The mark goes under the
-// telling's dedupe key, which a re-held copy shares with the row it copies
-// (record.Notice.Published), since one key is one telling however many rows publish it. A start
-// needs none: its claim records the row with the delivery (supervise.Claim.DeliveredRows). It marks
-// the telling alone: whether a text published under the key withheld the kept approval was marked
-// before that publish (withheldKept).
+// it named and the next start or catch-up would tell it a second time. The mark goes under the key
+// of the telling's row (record.OutboxKey, as record.Notice.Published gives it), which a re-held
+// copy shares with the row it copies, since one key is one telling however many rows publish it.
+// A start needs none: its claim records the row with the delivery (supervise.Claim.DeliveredRows).
+// It marks the telling alone: whether a text published under the key withheld the kept approval
+// was marked before that publish (withheldKept).
 func (r *outbox) toldKept(ctx context.Context, root, key string) error {
 	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		_, err := r.records.MarkProcessed(ctx, tx, record.KeptToldSource, key)
@@ -325,25 +326,27 @@ func (r *outbox) toldKept(ctx context.Context, root, key string) error {
 // (readNoticeTree, workflow.KeptApprovalWithheld): it marks key under
 // record.KeptApprovalWithheldSource in a transaction of its own, which commits before the publish,
 // so the settle of every row of that key leaves the approval's row KEPT (settleTold). The mark
-// cannot wait for the answer: each attempt of the row, and each re-held copy under the same key,
-// writes the text again from the gates as they stand then, and the listener answers a repeat of a
-// key from the forward it stored for the first attempt that reached it, so the text the architect
-// read can be an earlier attempt's than the one the daemon saw answered — an attempt whose answer
-// was lost, or one an older listener answered `receipt_timeout` after it forwarded it. Written
-// before each publish, the mark stands for every attempt that withheld the approval, whatever
-// answer came back. A key already told (record.KeptToldSource) is marked no more: every attempt up
-// to that telling was published while the key was not told, so the mark already stands for each
-// of them that withheld the approval; a later publish under the key is answered from the forward
-// the listener stored, or dropped by a session that holds a forward under it, and the settle after
-// the telling may have forgotten the approval's row already. Where an attempt that withheld the
-// approval never reached the session and a later one named it, the approval is told a second
-// time. One case loses it: a listener of a release before the confirmed publish route can answer
-// a publish 200 and report later, on its role lane, that its forward failed (rehold). Where that
-// 200 was for a text that named the approval, its telling marked the key told and its settle
-// forgot the approval's row; the copy rehold queues under the same key is then the text the
-// architect reads, and where the copy's text withholds the approval, no mark can keep a row that
-// is already gone, and no later start or ready names that approval. A failure returns an error
-// before anything is published, so the row retries.
+// cannot wait for the answer: each re-held copy under the same key writes the text again from the
+// gates as they stand then (a row's later attempts send the text of its first, firstPublish), and
+// the listener answers a repeat from the forward it stored for the first publish that reached it (a
+// repeat of the key and its bytes, packages/envoy/internal/bus, MsgIDKey, or, for a listener whose
+// release predates that digest, of the key alone), so a text the architect read can be an earlier
+// row's than the one the daemon saw answered — one an older listener answered `receipt_timeout`
+// after it forwarded it — and the answer to the publish whose text it read can be lost. Written
+// before the first publish of each row, the mark stands for every text that withheld the approval,
+// whatever answer came back. A key already told (record.KeptToldSource) is marked no more: every
+// publish up to that telling was made while the key was not told, so the mark already stands for
+// each of them that withheld the approval; a later publish under the key that the listener takes
+// for a repeat is answered from the forward it stored, or dropped by a session that holds a forward
+// under it, and the settle after the telling may have forgotten the approval's row already. Where a
+// text that withheld the approval never reached the session and a later copy's named it, the
+// approval is told a second time. One case loses it: a listener of a release before the confirmed
+// publish route can answer a publish 200 and report later, on its role lane, that its forward
+// failed (rehold). Where that 200 was for a text that named the approval, its telling marked the
+// key told and its settle forgot the approval's row; the copy rehold queues under the same key is
+// then the text the architect reads, and where the copy's text withholds the approval, no mark can
+// keep a row that is already gone, and no later start or ready names that approval. A failure
+// returns an error before anything is published, so the row retries.
 func (r *outbox) withheldKept(ctx context.Context, root, key string) error {
 	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		told, err := r.records.Processed(ctx, tx, record.KeptToldSource, key)
@@ -372,10 +375,10 @@ func (r *outbox) withheldKept(ctx context.Context, root, key string) error {
 // One row it does not forget: the kept approval, where the key is marked as withholding it by the
 // told standing alone (record.KeptApprovalWithheldSource, which the delivery writes before a
 // publish whose own read withholds it, withheldKept, workflow.KeptApprovalWithheld). Such a text
-// may be the one the architect read, since the listener answers a repeat of a key from the first
-// forward it stored, and nothing has ended that row: no later decision superseded the approval,
-// and the gate did not stand open on it. So the rest of what the row named is forgotten, and the
-// claim the row still holds then, which is that approval's, is released
+// may be one the architect read, since the listener answers a repeat from the first forward it
+// stored (withheldKept says what a repeat is), and nothing has ended that row: no later decision
+// superseded the approval, and the gate did not stand open on it. So the rest of what the row named
+// is forgotten, and the claim the row still holds then, which is that approval's, is released
 // (record.Store.ReleaseKeptClaims): the approval is KEPT at once for the next start or ready to
 // name, as a compose in that window leaves it (workflow.ParkedDecisionTask). What this leaves to
 // a second telling, and the one case in which it loses the approval, is withheldKept's. The
@@ -390,7 +393,7 @@ func (r *outbox) settleTold(ctx context.Context, row record.OutboxRow, payload r
 	}
 	// A catch-up is enqueued on the issue whose architect it tells (workflow.QueueCatchUp): a
 	// root's for its tree, a child's for its own subtree. Only a root's carries kept decisions, so
-	// the row's issue here is that root; the key is the one its publish went out under, a re-held
+	// the row's issue here is that root; the key is that of the row its publish names, a re-held
 	// copy's being the row it copies (record.Notice.Published).
 	root := row.Issue
 	_, key := payload.Published(row.ID)

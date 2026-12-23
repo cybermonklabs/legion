@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -64,13 +65,26 @@ func stepRootOf(t *testing.T, pool *pgxpool.Pool, key string, at phase.Phase) re
 // mints, so such a root stands at generation 2 or more.
 func stepRootAt(t *testing.T, pool *pgxpool.Pool, key string, at phase.Phase, generation uint64) record.Issue {
 	t.Helper()
+	root := stepRootIssue(t, pool, key, at, generation)
+	seedStepRootPullRequest(t, pool, root)
+	return root
+}
+
+// stepRootIssue is stepRootAt without its pull request.
+func stepRootIssue(t *testing.T, pool *pgxpool.Pool, key string, at phase.Phase, generation uint64) record.Issue {
+	t.Helper()
 	root := record.Issue{Key: key, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: key,
 		Project: "LEGION", Title: "root", Phase: at, Generation: generation, Status: "in_progress", Rank: "U", LastDispatchSeq: 1}
 	seedIssue(t, pool, root)
 	seedTreeLifecycle(t, pool, root.Key)
+	return root
+}
+
+// seedStepRootPullRequest writes root's open pull request #42 on its own branch.
+func seedStepRootPullRequest(t *testing.T, pool *pgxpool.Pool, root record.Issue) {
+	t.Helper()
 	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: root.Key, Repo: "sjawhar/legion", Number: 42,
 		Branch: claim.IssueBranch(root.Key), HeadSHA: "head", Failing: []string{}})
-	return root
 }
 
 // stepChild is the child key of the root standing at at (seedAt), held where hold names a hold,
@@ -806,6 +820,7 @@ func TestAcceptingAndAMergeGitHubMadeGetAStart(t *testing.T) {
 			t.Fatalf("the merge's start = %+v, want a merge with no agent", start)
 		}
 		assertEnd(t, end, "merge", 0, 1, "passed", nil)
+		assertMadeMergePullRequest(t, start, end)
 		// The end writes again the moment its start wrote, never the merger's entry of an earlier
 		// merge (stepClock less 48 hours), since no merger started for this one.
 		if end.ID != start.ID || end.Agent != "" || end.StartedAt == nil || !end.StartedAt.Equal(*start.StartedAt) {
@@ -818,6 +833,19 @@ func TestAcceptingAndAMergeGitHubMadeGetAStart(t *testing.T) {
 			t.Fatalf("step_starts holds %d runs of LEGION-208's merge, want none: no merger ran it", runs)
 		}
 	})
+}
+
+func assertMadeMergePullRequest(t *testing.T, start, end record.StepRecord) {
+	t.Helper()
+	if start.StepPullRequest != nil {
+		t.Errorf("the synthetic merge's start names %v, want no pull request", *start.StepPullRequest)
+	}
+	if want := (record.StepPullRequest{Repo: "sjawhar/legion", Number: 42}); end.StepPullRequest == nil || *end.StepPullRequest != want {
+		t.Errorf("the synthetic merge's end names %q, want sjawhar/legion#42", pullRequestOfWrite(&end))
+	}
+	if got := commitOf(end.EndCommit); got != "head" {
+		t.Errorf("the synthetic merge ends at %q, want the pull request's head", got)
+	}
 }
 
 // The acceptance of a child is its own architect's, the owner of its acceptance by rule
@@ -1002,6 +1030,7 @@ func TestAnUpgradedMergeNamesOnlyAMergerOfItsOwnVisit(t *testing.T) {
 					t.Fatalf("the merge's start = %+v, want a merge with no agent", start)
 				}
 				assertEnd(t, end, "merge", 0, 1, "passed", nil)
+				assertMadeMergePullRequest(t, start, end)
 				if end.Agent != "" || end.Role != "merger" || end.StartedAt == nil || !end.StartedAt.Equal(*start.StartedAt) {
 					t.Fatalf("the merge's end = %+v, want no agent and the start's moment %v: the merger's entry %s is an earlier visit's",
 						end, start.StartedAt, tc.entry)

@@ -24,7 +24,7 @@ func (c *Conn) Close(ctx context.Context) error { return c.c.Close(ctx) }
 
 func (c *Conn) IsClosed() bool { return c.c.IsClosed() }
 
-func ConnectURL(ctx context.Context, dsn string) (*Conn, error) {
+func connectSessionURL(ctx context.Context, dsn string) (*Conn, error) {
 	conn, err := pgx.Connect(ctx, dsn)
 	if err != nil {
 		return nil, err
@@ -103,29 +103,29 @@ func genericPointer[T interface{ *pinned }](loose *looseTransaction) T {
 type looseConnection struct{ c *pgx.Conn }
 
 func elidedConn(raw *pgx.Conn) *Conn {
-	return []*Conn{{c: raw}}[0] // want "&Conn{…} (a Conn built outside ConnectURL)"
+	return []*Conn{{c: raw}}[0] // want "&Conn{…} (a Conn built outside connectSessionURL)"
 }
 
 func pointerConvertedConn(loose *looseConnection) *Conn {
-	return (*Conn)(loose) // want "(*Conn)(loose) (a Conn built outside ConnectURL)"
+	return (*Conn)(loose) // want "(*Conn)(loose) (a Conn built outside connectSessionURL)"
 }
 
 func writtenOutConn(raw *pgx.Conn) Conn {
-	return struct{ c *pgx.Conn }{raw} // want "struct{c *pgx.Conn}{…} (a Conn built outside ConnectURL)"
+	return struct{ c *pgx.Conn }{raw} // want "struct{c *pgx.Conn}{…} (a Conn built outside connectSessionURL)"
 }
 
 func writtenOutAndFieldedConn(raw *pgx.Conn) Conn {
 	var shaped struct{ c *pgx.Conn }
-	shaped.c = raw // want "shaped.c (the connection a Conn holds, reached outside inTransaction, ConnectURL and Conn's Close and IsClosed)"
-	return shaped  // want "shaped (a value of Conn's struct type, which becomes a Conn with no conversion, outside ConnectURL)"
+	shaped.c = raw // want "shaped.c (the connection a Conn holds, reached outside inTransaction, connectSessionURL and Conn's Close and IsClosed)"
+	return shaped  // want "shaped (a value of Conn's struct type, which becomes a Conn with no conversion, outside connectSessionURL)"
 }
 
 func genericConn[T ~struct{ c *pgx.Conn }](raw *pgx.Conn) T {
-	return T{c: raw} // want "T{…} (a Conn built outside ConnectURL)"
+	return T{c: raw} // want "T{…} (a Conn built outside connectSessionURL)"
 }
 
 func genericConvertedConn[T ~struct{ c *pgx.Conn }](loose looseConnection) T {
-	return T(loose) // want "T(loose) (a Conn built outside ConnectURL)"
+	return T(loose) // want "T(loose) (a Conn built outside connectSessionURL)"
 }
 
 type holder struct{ tx pgx.Tx }

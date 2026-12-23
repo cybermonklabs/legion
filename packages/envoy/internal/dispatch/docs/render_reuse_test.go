@@ -17,6 +17,7 @@ import (
 	"github.com/reearth/ygo/crdt"
 	ygws "github.com/reearth/ygo/provider/websocket"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest/crafted"
@@ -25,18 +26,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The tests here hold the reuse of renderings (the room's commit note, roomRendering.note;
-// warmFork's forkMarkdown; applyLive's before-rendering) to what rendering would have answered.
-// Every expected value comes from a render of its own, never from the code under test: a shadow of
-// each room (renderShadow) opens a second update log on the room's document, applies the logged
-// base and every logged update in commit order to a copy of its own, and renders that copy after
-// each one. Each case also asserts the exact number of times each rendering path ran
-// (renderPathCounts), so none of them passes by rendering where it means to reuse, or by reusing
-// where it means to render.
-
-// renderReuseDocument is a generated document of about 400 KB, the size of the heaviest documents
-// agents edit: headings, paragraphs, bullet and ordered lists, a table, callouts and ask blocks.
-// Every section's sentences carry the section's number, so each one is a unique quote.
 func renderReuseDocument() string {
 	var b strings.Builder
 	b.WriteString("# Equivalence specification\n\n")
@@ -60,7 +49,6 @@ func renderReuseDocument() string {
 	return b.String()
 }
 
-// renderPaths is a reading of the service's renderPathCounts.
 type renderPaths struct {
 	noteReused, noteRendered                        uint64
 	noteIncremental, noteUntouched                  uint64
@@ -92,45 +80,30 @@ func (p renderPaths) minus(base renderPaths) renderPaths {
 	}
 }
 
-// observed is how many commits the room's commit notes classified on any of their paths: one each.
 func (p renderPaths) observed() int {
 	return int(p.noteReused + p.noteRendered + p.noteIncremental + p.noteUntouched)
 }
 
-// renderShadow follows every room instance the service loads for one document (watchRenders).
 type renderShadow struct {
 	service    *Service
 	artifactID string
 
-	mu sync.Mutex
-	// rooms are the shadows of the room instances loaded since watchRenders, in load order, and
-	// byDoc finds the one of a resident document; neither holds the document.
-	rooms []*shadowRoom
-	byDoc map[weak.Pointer[crdt.Doc]]*shadowRoom
-	// failures are what the room observer found, reported by the next check.
+	mu       sync.Mutex
+	rooms    []*shadowRoom
+	byDoc    map[weak.Pointer[crdt.Doc]]*shadowRoom
 	failures []string
-	// aligned counts the observer runs after which the room's rendering state and the shadow stood
-	// at the same commit and were compared.
-	aligned int
-	closed  bool
+	aligned  int
+	closed   bool
 
-	// opCtx is the transaction of the operation under way (op), reads its fork reads.
-	opCtx context.Context
-	reads []shadowRead
-	// forkMarkdownChecks counts the fork reads whose forkMarkdown was compared with a render of
-	// the fork.
+	opCtx              context.Context
+	reads              []shadowRead
 	forkMarkdownChecks int
-	// onForkRead is the test's own action at a fork read, run after the shadow has copied the fork.
-	onForkRead func()
+	onForkRead         func()
 
-	// ops are the operations of the transaction under way, and lastAfter the render of its fork as
-	// its latest operation left it.
 	ops       []shadowOp
 	lastAfter *string
 }
 
-// shadowRoom is the shadow of one room instance: its own copy of the room's document, moved
-// through the room's commits in order, and what each commit did to its rendering.
 type shadowRoom struct {
 	doc      *crdt.Doc
 	log      *crdt.UpdateLog
@@ -139,16 +112,12 @@ type shadowRoom struct {
 }
 
 type shadowUpdate struct {
-	update   []byte
-	origin   any
-	changed  bool
-	observed int
-	// classes is how many classes the service recorded for the update, class the last one's
-	// contentChanged.
-	classes int
-	class   bool
-	// parkedOnly says the commit only parked what waits for an edit the room lacks: ygo calls no
-	// update observer for it, and hands the room's persistence nothing of it.
+	update     []byte
+	origin     any
+	changed    bool
+	observed   int
+	classes    int
+	class      bool
 	parkedOnly bool
 }
 
@@ -161,10 +130,6 @@ type shadowOp struct {
 	changed bool
 }
 
-// watchRenders shadows every room service loads for artifactID from now on. Its observer is
-// registered after the service's own (onLoadDocument) and before ygo's persistence observer, so it
-// runs once the service's observer has classified the update, and while the class it recorded is
-// still there to read (queueUpdateClass, consumeUpdateClass).
 func watchRenders(t *testing.T, service *Service, artifactID string) *renderShadow {
 	t.Helper()
 	sh := &renderShadow{service: service, artifactID: artifactID, byDoc: make(map[weak.Pointer[crdt.Doc]]*shadowRoom)}
@@ -186,8 +151,6 @@ func watchRenders(t *testing.T, service *Service, artifactID string) *renderShad
 		doc.OnUpdate(func(update []byte, origin any) {
 			sh.observed(shadow, log, doc, rendering, update, origin)
 		})
-		// As the service's own after-transaction drain does, only for a transaction that changed
-		// no shared type while the log holds an update: a commit that only parked.
 		doc.OnAfterTransaction(func(txn *crdt.Transaction) {
 			if log.Pending() > 0 && len(txn.ChangedTypes()) == 0 {
 				sh.observedWithoutUpdate(shadow, log, doc, rendering)
@@ -213,8 +176,6 @@ func (sh *renderShadow) failf(format string, args ...any) {
 	sh.failures = append(sh.failures, fmt.Sprintf(format, args...))
 }
 
-// shadowRender renders doc as a read of the document would: the markdown, or nil outside the
-// schema, and the ask blocks it holds.
 func shadowRender(doc *crdt.Doc) (*string, map[string]struct{}, error) {
 	tree, err := treeOf(doc)
 	if err != nil {
@@ -234,9 +195,6 @@ func sameRendering(a, b *string) bool {
 	return *a == *b
 }
 
-// renderingMarkdown is the markdown of the rendering live's room keeps, or nil for a room that
-// keeps none, read inside one read of live, where the note that writes it cannot run. The
-// markdown is the room's own string, which no one writes in place.
 func renderingMarkdown(live *crdt.Doc, rendering *roomRendering) (markdown *string) {
 	live.View(func(*crdt.ApplyView) {
 		if rendering.rendering != nil {
@@ -253,8 +211,6 @@ func describeRendering(markdown *string) string {
 	return fmt.Sprintf("%d bytes", len(*markdown))
 }
 
-// take moves the shadow through what log has logged since its last drain, rendering after each
-// update. The caller holds sh.mu.
 func (room *shadowRoom) take(sh *renderShadow, log *crdt.UpdateLog) {
 	base, updates := log.Drain()
 	if base != nil {
@@ -272,15 +228,11 @@ func (room *shadowRoom) take(sh *renderShadow, log *crdt.UpdateLog) {
 		if err := crdt.ApplyUpdateV1(room.doc, logged.Update, nil); err != nil {
 			sh.failf("the shadow could not apply a logged update: %v", err)
 		}
-		// What the commit parked follows its update, so the shadow holds what the room holds
-		// (crdt.LoggedUpdate).
 		if len(logged.Parked) > 0 {
 			if err := crdt.ApplyUpdateV1(room.doc, logged.Parked, nil); err != nil {
 				sh.failf("the shadow could not apply a logged update's parked bytes: %v", err)
 			}
 		}
-		// Guarded bytes stay outside the shadow, as they do outside the replica. The
-		// landing's own Update supplies them only after its check accepts them.
 		markdown, _, _ := shadowRender(room.doc)
 		changed := markdown == nil || room.markdown == nil || *markdown != *room.markdown
 		room.markdown = markdown
@@ -292,8 +244,6 @@ func (room *shadowRoom) take(sh *renderShadow, log *crdt.UpdateLog) {
 	}
 }
 
-// observed runs after the service's own update observer for each commit of room that changed the
-// document.
 func (sh *renderShadow) observed(room *shadowRoom, log *crdt.UpdateLog, live *crdt.Doc, rendering *roomRendering, update []byte, origin any) {
 	sh.mu.Lock()
 	defer sh.mu.Unlock()
@@ -327,10 +277,6 @@ func (sh *renderShadow) observed(room *shadowRoom, log *crdt.UpdateLog, live *cr
 	sh.alignLocked(room, log, live, rendering)
 }
 
-// observedWithoutUpdate runs after the service's own after-transaction drain for each transaction
-// of room that changed no shared type (onLoadDocument). A commit that only parked is logged but
-// has no update observer, so this is where it counts as observed - once, by the transaction that
-// made it, which is the one that logged it; a transaction that logged nothing compares nothing.
 func (sh *renderShadow) observedWithoutUpdate(room *shadowRoom, log *crdt.UpdateLog, live *crdt.Doc, rendering *roomRendering) {
 	sh.mu.Lock()
 	defer sh.mu.Unlock()
@@ -360,10 +306,6 @@ func (sh *renderShadow) observedWithoutUpdate(room *shadowRoom, log *crdt.Update
 	}
 }
 
-// alignLocked compares the room's rendering as its commit note left it with the shadow at the same
-// commit: the shadow takes its log, and the rendering is read inside one read of live in which the
-// shadow's log still holds nothing it has not taken, so no commit landed between the two. A
-// rendering state no room load made has nothing to compare. The caller holds sh.mu.
 func (sh *renderShadow) alignLocked(room *shadowRoom, log *crdt.UpdateLog, live *crdt.Doc, rendering *roomRendering) {
 	if rendering.log == nil {
 		return
@@ -389,8 +331,6 @@ func (sh *renderShadow) alignLocked(room *shadowRoom, log *crdt.UpdateLog, live 
 	}
 }
 
-// forkRead is afterForkRead: it renders a copy of the fork the operation under way just read and
-// holds what the write knows of that fork without rendering it to that render.
 func (sh *renderShadow) forkRead() {
 	sh.mu.Lock()
 	if sh.closed || sh.opCtx == nil {
@@ -426,10 +366,6 @@ func (sh *renderShadow) forkRead() {
 	}
 }
 
-// op runs one operation of the transaction joined in ctx and records whether a version written
-// from it must be a content change: what a render of the fork before it (its first fork read, or
-// the fork as the previous operation left it when the operation read none) and of the fork after
-// it say.
 func (sh *renderShadow) op(t *testing.T, ctx context.Context, run func(ctx context.Context) error) *liveWrite {
 	t.Helper()
 	sh.mu.Lock()
@@ -469,7 +405,6 @@ func (sh *renderShadow) op(t *testing.T, ctx context.Context, run func(ctx conte
 	return write
 }
 
-// write runs ops as one committed transaction and returns its write.
 func (sh *renderShadow) write(t *testing.T, ops ...func(ctx context.Context) error) *liveWrite {
 	t.Helper()
 	var write *liveWrite
@@ -484,10 +419,6 @@ func (sh *renderShadow) write(t *testing.T, ops ...func(ctx context.Context) err
 	return write
 }
 
-// writeThenLoad runs ops as one transaction, as write does, but loads the document's room between
-// the commit and the publish: a cold write's publish loads no room (publishLiveWrite), so a room
-// whose load read the head after the commit is how a cold write's updates meet a room that holds
-// them already.
 func (sh *renderShadow) writeThenLoad(t *testing.T, ops ...func(ctx context.Context) error) *liveWrite {
 	t.Helper()
 	ctx := context.Background()
@@ -515,8 +446,6 @@ func (sh *renderShadow) writeThenLoad(t *testing.T, ops ...func(ctx context.Cont
 	return write
 }
 
-// versions checks the content_changed of every version write appended against the renders of its
-// operations' forks, and returns them.
 func (sh *renderShadow) versions(t *testing.T, write *liveWrite) []bool {
 	t.Helper()
 	if len(write.versions) != len(sh.ops) {
@@ -537,8 +466,6 @@ func (sh *renderShadow) versions(t *testing.T, write *liveWrite) []bool {
 	return stored
 }
 
-// renderMeasure is the service's path counts, the commits shadowed and the rendering comparisons
-// made as of one moment (measure).
 type renderMeasure struct {
 	sh      *renderShadow
 	paths   renderPaths
@@ -560,9 +487,6 @@ func (sh *renderShadow) loggedLocked() int {
 	return logged
 }
 
-// expect asserts that each path ran exactly as often as want says since m, that the rooms' commit
-// notes classified every commit logged since m once, and that the room's rendering was compared
-// with the shadow after every one.
 func (m renderMeasure) expect(t *testing.T, want renderPaths) {
 	t.Helper()
 	got := m.since()
@@ -580,14 +504,10 @@ func (m renderMeasure) expect(t *testing.T, want renderPaths) {
 	}
 }
 
-// since is the service's path counts since m.
 func (m renderMeasure) since() renderPaths {
 	return readRenderPaths(m.sh.service).minus(m.paths)
 }
 
-// check compares, for the resident room, its rendering, the shadow's and a render of the room as
-// of now, the ask blocks the room records with that render's, every class the drains recorded
-// with the shadow's, and asserts every published update's rendering left its origin.
 func (sh *renderShadow) check(t *testing.T) {
 	t.Helper()
 	sh.mu.Lock()
@@ -609,8 +529,6 @@ func (sh *renderShadow) check(t *testing.T) {
 			if _, repair := update.origin.(*identityClosureOrigin); repair {
 				continue
 			}
-			// A commit that only parked hands the room's persistence nothing, so no class is
-			// recorded for it (classifyDrained).
 			if update.parkedOnly {
 				if update.classes != 0 {
 					t.Errorf("room %d commit %d: %d classes recorded for a commit that only parked", roomIndex, index, update.classes)
@@ -635,8 +553,6 @@ func (sh *renderShadow) check(t *testing.T) {
 	snapshot := live.Clone(documentCopyOptions(maxUpdateItems)...)
 	rendered, asks, _ := shadowRender(snapshot)
 	if room.doc == nil {
-		// A room that has committed nothing since its load logs no base, so its shadow holds no
-		// document to compare: a publish the loaded room already held is no commit.
 		if len(room.updates) != 0 {
 			t.Errorf("the room logged %d commits and no base", len(room.updates))
 		}
@@ -686,35 +602,28 @@ func sortedIDs(ids map[string]struct{}) []string {
 	return slices.Sorted(maps.Keys(ids))
 }
 
-// newRenderReuseService is a service whose settlement waits an hour and whose rooms stay resident
-// for the test's run (holdRoomsResident), with renders watched from before the document is seeded
-// with renderReuseDocument. No room holds the document yet.
 func newRenderReuseService(t *testing.T) (*Service, string, *renderShadow) {
 	t.Helper()
 	return newRenderReuseServiceTo(t, nil)
 }
 
-// newRenderReuseServiceTo is newRenderReuseService writing its lines to logger
-// (newTestServiceTo).
 func newRenderReuseServiceTo(t *testing.T, logger *slog.Logger) (*Service, string, *renderShadow) {
 	t.Helper()
 	service, artifactID := newTestServiceTo(t, logger)
 	service.settle = time.Hour
+	service.shutdownDrain = clock.DeadlineAt(time.Unix(1, 0), true)
+	testcleanup.Add(t, func() { waitForLandedAppends(t, service, artifactID) })
 	holdRoomsResident(t, service)
 	sh := watchRenders(t, service, artifactID)
 	seedServiceText(t, service, artifactID, renderReuseDocument())
 	return service, artifactID, sh
 }
 
-// newWarmRenderReuseRoom is newRenderReuseService with the document's room loaded and one browser
-// edit committed and durable, so the room stands at its first commit position.
 func newWarmRenderReuseRoom(t *testing.T) (*Service, string, *renderShadow) {
 	t.Helper()
 	return newWarmRenderReuseRoomTo(t, nil)
 }
 
-// newWarmRenderReuseRoomTo is newWarmRenderReuseRoom writing its lines to logger
-// (newTestServiceTo).
 func newWarmRenderReuseRoomTo(t *testing.T, logger *slog.Logger) (*Service, string, *renderShadow) {
 	t.Helper()
 	service, artifactID, sh := newRenderReuseServiceTo(t, logger)
@@ -870,7 +779,6 @@ func TestRenderReuseABrowserEditAfterTheForkReadIsRendered(t *testing.T) {
 	}
 }
 
-// serviceEdit writes edit into the room as the service's own repair (serviceTransact).
 func serviceEdit(t *testing.T, service *Service, artifactID string, edit func(*pmdoc.Node) *pmdoc.Node) {
 	t.Helper()
 	var updateErr error
@@ -932,10 +840,6 @@ func TestRenderReuseAServiceCommitAfterTheForkReadIsRendered(t *testing.T) {
 			editAsConnectedPeer(t, service, artifactID, 2, reuseBob, appendBlockWithCraftedID(t, "A paragraph repeating the first block's id.\n", first))
 			awaitAppendLandedOrQueued(t, service, artifactID)
 		}
-		// The repair appends in its own transaction, under the document's advisory lock the write
-		// holds from its fork read until it commits, so it runs in the window after that commit and
-		// before the publish: its commit still reaches the room after the write's fork read, which
-		// is what moves the room's commit position past that read.
 		repaired := false
 		service.afterLiveCommit = onFirst(artifactID, func() {
 			report := service.backfillBlockIDs(context.Background(), artifactID)
@@ -1068,11 +972,6 @@ func TestRenderReuseAForeignCommitBetweenOperations(t *testing.T) {
 			service.beforeObserveUpdate = nil
 			waitForLandedAppends(t, service, artifactID)
 			sh.check(t)
-			// The transaction reads the document once, so F never reaches its fork: the second
-			// operation takes the rendering the first left, and both published updates are
-			// classified from the room's state, since F committed after the one fork read. When
-			// the room delivers F makes no difference to either. Each update changed one
-			// paragraph, so each is spliced into the room's markdown.
 			m.expect(t, renderPaths{beforeFromRoom: 1, beforeFromWrite: 1, noteIncremental: 3})
 			sh.versions(t, write)
 		})
@@ -1192,8 +1091,6 @@ func TestRenderReuseAColdWriteAppendedDuringALoadIsRendered(t *testing.T) {
 func TestRenderReuseADocumentOutsideTheSchema(t *testing.T) {
 	t.Parallel()
 	const updatedOutside = "updated document outside Proof schema"
-	// Every write below repairs a tree outside the Proof schema, which renders no markdown and
-	// has no token for any caller to name (ReplaceText's one exception).
 	replaceWhole := func(service *Service, artifactID string) func(ctx context.Context) error {
 		return func(ctx context.Context) error {
 			_, err := service.ReplaceText(ctx, artifactID, renderReuseDocument(), reuseAgent, nil)
@@ -1330,8 +1227,6 @@ func TestRenderReuseAReplicaRebuiltFromTheLogHoldsWhatTheRoomParked(t *testing.T
 	if rendering == nil {
 		t.Fatal("the warm room has no rendering state")
 	}
-	// A log of the test's own, opened before the peer's commits, to read what each one parked:
-	// the room's log hands its updates to the observer, which drains it.
 	parked := live.OpenUpdateLog()
 	testcleanup.Add(t, parked.Close)
 
@@ -1394,8 +1289,6 @@ func TestRenderReuseAReplicaRebuiltFromTheLogHoldsWhatTheRoomParked(t *testing.T
 	if markdown := renderingMarkdown(live, rendering); markdown == nil || *markdown != rendered {
 		t.Errorf("the room's rendering is %s and a render of the room %d bytes", describeRendering(markdown), len(rendered))
 	}
-	// Each commit that integrated a page's paragraph - the first transaction, then the landing of
-	// the guarded second - appended a block at the end, so each changed the room's markdown.
 	for _, update := range integrated {
 		if changed := storedClassOf(t, service, artifactID, update.Update); !changed {
 			t.Error("a commit that integrated a page's paragraph was not recorded as a content change")
@@ -1407,9 +1300,6 @@ func TestRenderReuseAReplicaRebuiltFromTheLogHoldsWhatTheRoomParked(t *testing.T
 	m.expect(t, renderPaths{noteUntouched: 1, noteIncremental: 2})
 }
 
-// peerAppendsBlock writes markdown as a paragraph at the end of the peer's document, in one
-// transaction of its own, and sends the room nothing: the test sends the transactions itself, out
-// of the order they were made (sendPeerUpdate).
 func peerAppendsBlock(t *testing.T, peer *roomPeer, markdown string) {
 	t.Helper()
 	tree, err := treeOf(peer.doc)
@@ -1424,9 +1314,6 @@ func peerAppendsBlock(t *testing.T, peer *roomPeer, markdown string) {
 	}
 }
 
-// sendPeerUpdate applies one of the peer's updates to the room as its connection does - through
-// the service's peer update hook (onPeerUpdate) - and returns once the room's update observer, or
-// its after-transaction drain for a commit that changed nothing, has run for it.
 func sendPeerUpdate(t *testing.T, service *Service, artifactID string, live *crdt.Doc, update []byte) {
 	t.Helper()
 	if err := service.onPeerUpdate(ygws.PeerUpdateInfo{Room: artifactID, Doc: live, Update: update, Origin: "peer"}, func() error {
@@ -1436,8 +1323,6 @@ func sendPeerUpdate(t *testing.T, service *Service, artifactID string, live *crd
 	}
 }
 
-// drainOneLoggedUpdate is the one commit log has taken since the last drain, named by what made
-// it.
 func drainOneLoggedUpdate(t *testing.T, log *crdt.UpdateLog, made string) crdt.LoggedUpdate {
 	t.Helper()
 	_, updates := log.Drain()
@@ -1447,14 +1332,6 @@ func drainOneLoggedUpdate(t *testing.T, log *crdt.UpdateLog, made string) crdt.L
 	return updates[0]
 }
 
-// shadowHoldsTheRoom asserts that the shadow's replay copy (built with newDocumentCopy, which
-// replays Update and Parked from the room's log with format cleanup off) is the room, read every
-// way a drift shows in: the same state vector, the same structs and deletions parked
-// (crdt.Doc.PendingStats), the same delete set - a format cleanup the copy ran alone tombstones
-// markers the room keeps - the same tree, the same runs and marks for every text node of the
-// fragment, walked in order, and the same whole state, which carries what is parked
-// (crdt.EncodeStateAsUpdateV1), and that the room's rendering state has drained its log and
-// matches the shadow's rendering.
 func shadowHoldsTheRoom(t *testing.T, sh *renderShadow, live *crdt.Doc, rendering *roomRendering, after string) {
 	t.Helper()
 	if rendering == nil {
@@ -1505,7 +1382,6 @@ func shadowHoldsTheRoom(t *testing.T, sh *renderShadow, live *crdt.Doc, renderin
 	}
 }
 
-// waitForDrainedLog waits until rendering's update log holds no undelivered commits.
 func waitForDrainedLog(t *testing.T, rendering *roomRendering) {
 	t.Helper()
 	waitFor(t, 0, "the room never delivered its latest commit", func() bool {
@@ -1513,8 +1389,6 @@ func waitForDrainedLog(t *testing.T, rendering *roomRendering) {
 	})
 }
 
-// storedClassOf is the content_changed the room's persistence stored for update, the very bytes
-// its commit was logged and observed with (sameUpdate).
 func storedClassOf(t *testing.T, service *Service, artifactID string, update []byte) bool {
 	t.Helper()
 	var changed bool
@@ -1526,9 +1400,6 @@ func storedClassOf(t *testing.T, service *Service, artifactID string, update []b
 	return changed
 }
 
-// typingDocument is renderReuseDocument behind a section a browser types into - a paragraph, a
-// nested list, a code block, and paragraphs it splits, deletes and leaves to an agent - and ahead
-// of appendices holding deeper nested lists and more code blocks.
 func typingDocument() string {
 	var b strings.Builder
 	b.WriteString("# Typing specification\n\n")
@@ -1545,9 +1416,6 @@ func typingDocument() string {
 	return b.String()
 }
 
-// splitParagraph is the edit Enter makes in the top-level paragraph whose text starts with
-// prefix, typed just before the word at: the words from at on move into a new paragraph after it,
-// which the browser editor stamps with a block id of its own.
 func splitParagraph(t *testing.T, prefix, at string) func(*pmdoc.Node) *pmdoc.Node {
 	t.Helper()
 	return func(tree *pmdoc.Node) *pmdoc.Node {
@@ -1574,8 +1442,6 @@ func splitParagraph(t *testing.T, prefix, at string) func(*pmdoc.Node) *pmdoc.No
 	}
 }
 
-// insertBlocksAfter is the edit that inserts the blocks parsed from markdown, stamped with block
-// ids as the browser editor would, after the top-level paragraph whose text starts with prefix.
 func insertBlocksAfter(t *testing.T, prefix, markdown string) func(*pmdoc.Node) *pmdoc.Node {
 	t.Helper()
 	parsed, err := pmdoc.Parse(markdown)
@@ -1640,31 +1506,25 @@ func TestRenderReuseABrowserTypingScript(t *testing.T) {
 	}
 	const typedParagraph, nestedItem, question = "The typed paragraph", "Nested item one", "Which store backs the typing"
 
-	// Words, a space and backspaces in a top-level paragraph, then in a nested list item.
 	typeAt(typedParagraph, len(typedParagraph), " quickly")
 	backspace(typedParagraph, len(typedParagraph+" quickly"), 2)
 	typeAt(typedParagraph, len(typedParagraph+" quick"), "ly")
 	typeAt(nestedItem, len(nestedItem), " now")
 	backspace(nestedItem, len(nestedItem+" now"), 1)
 	typeAt(nestedItem, len(nestedItem+" no"), "w")
-	// A bold mark over one word.
 	text := browser.text(typedParagraph)
 	browser.send(func(txn *crdt.Transaction) {
 		text.Format(txn, len("The "), len("typed"), crdt.Attributes{"strong": map[string]any{}})
 	})
 	spliced++
-	// Enter, twice, splitting a paragraph.
 	browser.editTree(splitParagraph(t, "The split paragraph", "until"))
 	browser.editTree(splitParagraph(t, "until the browser", "presses"))
 	enters += 2
-	// An ask block the browser inserts, then types into.
 	browser.editTree(insertBlocksAfter(t, typedParagraph, ":::ask{#typed-ask urgency=\"high\" multiple=\"false\"}\n"+question+"?\n:::\n"))
 	blockEdits++
 	typeAt(question, len(question), " now")
-	// A block delete.
 	browser.editTree(dropBlock(t, "The doomed paragraph"))
 	blockEdits++
-	// An agent's write, which the browser takes in, then types after.
 	waitForLandedAppends(t, service, artifactID)
 	write := sh.write(t, applyOps(service, artifactID, reuseAgent, model.EditOp{Op: "replace", Find: "The agent paragraph is rewritten", With: "The agent paragraph was rewritten"}))
 	agentWrites++
@@ -1673,7 +1533,6 @@ func TestRenderReuseABrowserTypingScript(t *testing.T) {
 	}
 	browser.sync()
 	typeAt(typedParagraph, len(typedParagraph+" quickly"), ",")
-	// A margin record, which changes nothing the rendering reads.
 	marks := browser.doc.GetMap(marksMapName)
 	browser.send(func(txn *crdt.Transaction) {
 		marks.Set(txn, "c-typing", map[string]any{"kind": "comment", "by": "user:bob", "text": "a margin note"})
@@ -1752,7 +1611,6 @@ func TestRenderReuseAnUnreadableAskBlockKeepsTheRoomsAskAuthors(t *testing.T) {
 	}
 }
 
-// topLevelAskElement is the one ask block among fragment's top-level blocks.
 func topLevelAskElement(t *testing.T, fragment *crdt.YXmlFragment) *crdt.YXmlElement {
 	t.Helper()
 	for _, child := range fragment.Children() {
@@ -1794,7 +1652,6 @@ func TestRenderReuseACatchUpTakesTheLoadsRendering(t *testing.T) {
 	}
 }
 
-// loadRoomForCatchUp loads artifactID's room, committing nothing, and answers its rendering state.
 func loadRoomForCatchUp(t *testing.T, service *Service, artifactID string) *roomRendering {
 	t.Helper()
 	if err := service.warmLiveDocument(context.Background(), artifactID); err != nil {

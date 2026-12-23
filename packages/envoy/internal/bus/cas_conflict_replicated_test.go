@@ -98,9 +98,9 @@ func TestAConditionalWriteThatLosesToAReplicatingWriteIsACASConflict(t *testing.
 // write's error as it is (kv.go:737-738): neither nats.ErrKeyExists nor nats.ErrKeyRevisionMismatch
 // wraps it, so the leader's 10164 is caught by IsCASConflict's code alone. Neither the store's
 // interest write nor its role claim takes this path: each writes with an Update at the revision of
-// the entry its read found, a delete marker's included (putInterestAt, roleClaimToWrite), and
-// nats.go names that Update's lost race nats.ErrKeyRevisionMismatch, which IsCASConflict matches by
-// class.
+// the entry its read found, a delete marker's included (putInterestAt, readRoleRecordFromLeader),
+// and nats.go names that Update's lost race nats.ErrKeyRevisionMismatch, which IsCASConflict
+// matches by class.
 //
 // The read must be answered while the routes are frozen. A direct get, which every bucket of this
 // build reads by, goes to whichever copy's queue subscriber the server picks, a remote one as
@@ -222,8 +222,9 @@ func TestACursorWriteThatLosesToAReplicatingWriteIsCursorMoved(t *testing.T) {
 // A takeover record write over a sequence that loses to a write of its subject still being
 // replicated, on a stream of three copies, is ErrTakeoverRecordMoved: the leader answers it 10164,
 // not the 10071 a stream of one copy answers, and a lost race is a lost race whichever it answers.
+//
+//nolint:paralleltest // routes frozen past the 4 s election timeout let a follower campaign.
 func TestATakeoverRecordWriteThatLosesToAReplicatingWriteIsMoved(t *testing.T) {
-	// Not parallel: routes frozen past the 4 s election timeout let a follower campaign.
 	cluster := testnats.StartCluster(t, 3)
 	client, err := ConnectOwningStream([]string{cluster.Servers[0].URL()}, WithReplicas(3))
 	if err != nil {

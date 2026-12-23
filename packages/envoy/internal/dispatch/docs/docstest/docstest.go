@@ -2,9 +2,10 @@
 // tests in more than one package: Dial, which connects a docspeer.Peer through the shared wait and
 // closes it when the test ends; the waits on a peer that fail the test by name (AwaitAwareness,
 // AwaitText, AwaitAuthentication); Shutdown, which shuts a document service down through the
-// shared wait; and the historical tree's fixtures (history.go). The peer itself, which a program
-// may link, is docspeer's. It is an ordinary package rather than a _test.go file because api, docs
-// and cmd/dispatch cannot import one another's test helpers, and it imports none of them.
+// shared wait; the history of a document rewritten up to the decode cap (capped_history.go); and
+// the historical tree's fixtures (history.go). The peer itself, which a program may link, is
+// docspeer's. It is an ordinary package rather than a _test.go file because api, docs and
+// cmd/dispatch cannot import one another's test helpers, and it imports none of them.
 package docstest
 
 import (
@@ -55,7 +56,6 @@ func Dial(t testing.TB, url string, header http.Header, artifactID string, doc *
 	testcleanup.Add(t, func() {
 		stop()
 		<-returned
-		// An answer the test never took, its wait having given up first.
 		select {
 		case late := <-answered:
 			if late.peer != nil {
@@ -66,8 +66,6 @@ func Dial(t testing.TB, url string, header http.Header, artifactID string, doc *
 	})
 	got := testwait.Receive(t, fmt.Sprintf("document %s's room to answer the upgrade of %s", artifactID, url), answered)
 	if got.err != nil {
-		// Through Fatalf, which a caller that dials again overrides to take the refusal
-		// (cmd/dispatch's lenientT).
 		t.Fatalf("%v", got.err)
 	}
 	testcleanup.Add(t, got.peer.Close)
@@ -84,7 +82,6 @@ func (p *Peer) AwaitAwareness(t testing.TB, holds func(map[uint64]json.RawMessag
 	testwait.Until(t, "the awareness states the room sent the peer to hold what was awaited", func() (string, bool) {
 		select {
 		case <-p.Ended:
-			// The reader has stopped, so these states are the last.
 			final := p.AwarenessStates()
 			if !holds(final) {
 				ended = fmt.Errorf("%s before its awareness states held what was awaited; they hold %s", p.Ending(), docspeer.DescribeStates(final))
@@ -115,7 +112,6 @@ func (p *Peer) AwaitText(t testing.TB, render func(*Peer) string, want string) e
 	testwait.Until(t, fmt.Sprintf("the peer's copy of the document to render %q", want), func() (string, bool) {
 		select {
 		case <-p.Ended:
-			// The reader has stopped, so this render is the last.
 			if got = render(p); got != want {
 				failed = fmt.Errorf("%s before the room sent the document: its copy renders %q, want %q", p.Ending(), got, want)
 			}
@@ -159,8 +155,6 @@ func (p *Peer) AwaitAuthentication(t testing.TB, token string) (string, error) {
 		case reply = <-p.AuthReplies:
 			return "an answer", true
 		case <-p.Ended:
-			// The reader hands on every answer it read before it stops and Ended closes, so an
-			// answer the room sent before its close is taken here, not reported as the close.
 			select {
 			case reply = <-p.AuthReplies:
 			default:

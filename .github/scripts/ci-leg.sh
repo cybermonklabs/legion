@@ -164,10 +164,8 @@
 #             instead: the bytes those targets run that no target declares (the contracts bundle
 #             prepare built, the generated API types and OpenAPI document, the leg's tools, the
 #             container's image and options from BROWSER_IMAGE and BROWSER_CONTAINER_OPTIONS, and
-#             its PostgreSQL server), as main's dispatch-browser workflow declared them before each
-#             shard, built and run from the checkout's root, which it reads, so they enter the
-#             shards' keys; a failed run, or an output other than the two assignments, fails the
-#             leg by name. In a test-arm64 leg,
+#             its PostgreSQL server). A failed run or output other than the two assignments fails
+#             the leg by name. In a test-arm64 leg,
 #             GOCACHE at the one fixed path the go-daemon restore fills; then every
 #             line of $RUNNER_TEMP/runtime.bazelrc.d/*.bazelrc, which a step before this one may
 #             write. Each further line must be a `test:ci --<option>=<value>` line; none may name
@@ -181,7 +179,9 @@
 #             named-job dispatch). A lost remote-cache input is recovered inside that one command
 #             (.bazelrc's build:ci --rewind_lost_inputs), and Bazel's restart of the whole command
 #             after one is off (--experimental_remote_cache_eviction_retries=0), since each restart
-#             truncates the BEP file and would erase a test that failed before it. It records
+#             truncates the BEP file and would erase a test that failed before it. It reruns an
+#             incomplete cached browser PASS only for a target missing an alone project's report
+#             or row count, keeping the other targets' evidence under the same deadline. It records
 #             Bazel's exit status in leg/ordinary/status, and succeeds unless the run was cut: the
 #             verdict judges the run. It cuts the run itself at the leg's deadline, 60 s
 #             (CI_LEG_DEADLINE_MARGIN_SECONDS) before the step's limit, the entry's step_minutes,
@@ -199,6 +199,16 @@
 #             leg/<run>/go-test-events/bazel/: invocations.jsonl, the one line {"name":
 #             "<job>-<leg>"}, and in <job>-<leg>/ targets.txt, the labels the run requests, and an
 #             empty executed.jsonl, so a missing or cut BEP never reads as a run with nothing in it.
+#             Before Bazel starts and after its client ends, it reads the kernel's out-of-memory
+#             kill counts (oom_kills: /proc/vmstat's oom_kill and the job cgroup's memory.events
+#             oom_kill) into leg/ordinary/oom-kills.json, {"vmstat":{"before":N,"after":N},
+#             "cgroup":{...}}, null for a count it cannot read, never 0, and logs both, so
+#             failed-targets marks the leg's file when the kernel killed a process during the run.
+#             Before the first reading it plants one kill (oom_control: `tail /dev/zero` in a 32 MiB
+#             systemd scope). Where it ran, a count it does not raise by 1 reads as unread, since it
+#             is blind; where it cannot run (no systemd in a job container), the counts are used as
+#             read and oom-kills.json's control says `not_run (exit N)`. It logs which, and whether
+#             systemd-oomd or earlyoom runs.
 #   evidence  ci-leg.sh evidence <job> <leg> <ordinary|fresh>: leg-evidence.sh beside this file,
 #             which keeps the run's results, testlogs, each failed action's stderr and its Go
 #             tests' test2json events (each executed result's file listed in the ledger's
@@ -220,9 +230,15 @@
 #             part, so a FLAKY summary or any failed attempt fails it. A non-empty part whose
 #             ordinary run left no BEP fails by name. Where a daily pair is owed, it also judges the
 #             run from nothing the same way, and requires leg/fresh/cache-hits.txt empty and the
-#             comparator's status 0.
+#             comparator's status 0. The reader is the tree under test's bazel-cache, built under
+#             the frozen rc in the leg's own Bazel server. Where that build fails (a member broke a
+#             package the reader depends on), the leg builds the reader from the change base through
+#             base-tool.sh beside this file and judges with it, so the leg still has a verdict.
 #   failed-targets
-#             After a failed verdict: leg-failed-targets.sh beside this file, under the frozen rc.
+#             After a failed verdict: leg-failed-targets.sh beside this file. Its queries run under
+#             the frozen rc; merge-bot-check failed-targets is built from the change base
+#             (base-tool.sh), except in a run outside GitHub Actions with no change base
+#             (CI_COMPARISON_KIND=none), which builds it from the checkout.
 #
 # Every subcommand but evidence validates the manifest first, so each acts on the same validated
 # entry, and none acts on a manifest validate refused; on a validated empty part, prepare,
@@ -731,26 +747,6 @@ export_prepared() {
   done
 }
 
-# browser_identities: writes runtime.bazelrc's two service identities from `runtime-inputs browser`
-# (the header's service step). The program reads the checkout from its working directory, which
-# `bazel run` would set to its runfiles, so the step builds it and runs it from the checkout's root.
-browser_identities() {
-  local root files program lines
-  bazel build --config=ci //tools/bazelci/cmd/runtime-inputs ||
-    fail "building //tools/bazelci/cmd/runtime-inputs failed, so the browser shards' runtime inputs are unknown"
-  root=$(bazel info --config=ci execution_root) || fail "reading the execution root for runtime-inputs failed"
-  files=$(bazel cquery --config=ci --output=files //tools/bazelci/cmd/runtime-inputs) ||
-    fail "reading the output of //tools/bazelci/cmd/runtime-inputs failed"
-  program=$root/$files
-  lines=$("$program" browser) ||
-    fail "runtime-inputs browser failed (its error is above), so the browser shards' runtime inputs are unknown"
-  local want='^LEGION_SERVICE_IMAGES=[^[:space:]]+'$'\n''LEGION_SERVICE_SETTINGS=[^[:space:]]+$'
-  [[ $lines =~ $want ]] ||
-    fail "runtime-inputs browser printed \"$lines\", not the two assignments LEGION_SERVICE_IMAGES=<identity> and LEGION_SERVICE_SETTINGS=<identity>"
-  sed 's/^/test:ci --test_env=/' <<<"$lines" > "$rc"
-  echo "ci-leg: $job leg $leg: the browser runtime inputs are this leg's service identities"
-}
-
 cmd_service() {
   [ ! -e "$rc" ] || fail "$rc exists already; the service step writes it once"
   # test-browser's container, which every test of that job runs in (its image, and the options it
@@ -766,7 +762,9 @@ cmd_service() {
     settings=$(jq -cn --arg options "${BROWSER_CONTAINER_OPTIONS:-}" '{container: {options: $options}}')
   fi
   if [ "$job" = test-browser ] && [ "$playwright" = true ]; then
-    browser_identities
+    bash "$script_dir/dispatch-browser-runtime-inputs.sh" --bazelrc "$rc" ||
+      fail "the browser shards' runtime inputs are unknown (the error above names the cause)"
+    echo "ci-leg: $job leg $leg: the browser runtime inputs are this leg's service identities"
   else
     bazel run --config=ci //tools/bazelci/cmd/runtime-inputs -- services \
       --images-json "$images" --settings-json "$settings" --bazelrc "$rc"
@@ -812,6 +810,75 @@ cmd_service() {
   printf '%s\n' "${sum%% *}" > "$rc_record"
   echo "ci-leg: $job leg $leg: froze $rc, SHA-256 ${sum%% *}:"
   cat "$rc"
+}
+
+# oom_kills <vmstat|cgroup>: the kernel's count of processes its out-of-memory killer ended: the
+# whole machine's oom_kill of /proc/vmstat (Linux 4.13 and later), which on a hosted runner, one job
+# a machine, also counts the requires-docker containers outside the job's cgroup, or the oom_kill
+# of the job cgroup's memory.events (cgroup v2, the 0:: line of /proc/self/cgroup), which counts
+# every process under it. null where it cannot be read: no file, or no oom_kill line in it, as on a
+# kernel that keeps none. CI_LEG_VMSTAT and CI_LEG_MEMORY_EVENTS name other files for the test.
+oom_kills() {
+  local file count='' cgroup=''
+  case "$1" in
+    vmstat) file=${CI_LEG_VMSTAT:-/proc/vmstat} ;;
+    cgroup)
+      file=${CI_LEG_MEMORY_EVENTS:-}
+      if [ -z "$file" ]; then
+        cgroup=$(awk -F: '$1 == "0" { print $3 }' /proc/self/cgroup 2> /dev/null) || cgroup=''
+        file=/sys/fs/cgroup$cgroup/memory.events
+      fi
+      ;;
+  esac
+  count=$(awk '$1 == "oom_kill" { print $2; exit }' "$file" 2> /dev/null) || count=''
+  if [[ $count =~ ^[0-9]+$ ]]; then printf '%s' "$count"; else printf null; fi
+}
+
+# oom_span <before> <after>: a count's two readings for the log, "unreadable" where either is null.
+oom_span() {
+  if [ "$1" = null ] || [ "$2" = null ]; then printf unreadable; else printf '%s to %s' "$1" "$2"; fi
+}
+
+# oom_control: the planted kill that shows each count can see one. It runs `tail /dev/zero`, whose
+# memory grows without end, in a transient systemd scope held to 32 MiB with no swap, so the
+# kernel's out-of-memory killer ends it there within about a second; it never runs past 30 s. It
+# prints `ran` where the killer ended it, whose SIGKILL reaches this shell as exit 137 through sudo
+# and timeout, else `not_run (exit N)`, as in a job container that has no systemd (test-browser).
+# CI_LEG_OOM_CONTROL names another command for the test, whose exit is read the same way.
+oom_control() {
+  local status=0
+  if [ -n "${CI_LEG_OOM_CONTROL:-}" ]; then
+    bash -c "$CI_LEG_OOM_CONTROL" > /dev/null 2>&1 || status=$?
+  else
+    timeout 30 sudo -n systemd-run --scope --quiet -p MemoryMax=32M -p MemorySwapMax=0 -- tail /dev/zero \
+      > /dev/null 2>&1 || status=$?
+  fi
+  if [ "$status" -eq 137 ]; then printf ran; else printf 'not_run (exit %s)' "$status"; fi
+}
+
+# oom_controlled <control> <before> <after>: after, where the planted kill ran and raised the count
+# from before by exactly 1, else null: a count that did not see the kill it was shown is blind, so
+# it reads as unread, never as 0. Where the kill did not run, the count is used as read, unproven,
+# and the leg's oom-kills.json says so in control.
+oom_controlled() {
+  if [ "$1" != ran ]; then
+    printf '%s' "$3"
+  elif [ "$2" != null ] && [ "$3" != null ] && [ "$3" -eq $(($2 + 1)) ]; then
+    printf '%s' "$3"
+  else
+    printf null
+  fi
+}
+
+# oom_killers: whether systemd-oomd and earlyoom run, out-of-memory killers in userspace whose kills
+# raise neither count; "unknown" where systemctl cannot say, as in a job container.
+oom_killers() {
+  local state oomd earlyoom
+  state=$(systemctl is-active systemd-oomd 2> /dev/null) || true
+  oomd=${state:-unknown}
+  state=$(systemctl is-active earlyoom 2> /dev/null) || true
+  earlyoom=${state:-unknown}
+  printf 'systemd-oomd %s, earlyoom %s' "$oomd" "$earlyoom"
 }
 
 # machine_line: one line of what the runner has left: its available memory, the swap in use, the
@@ -894,8 +961,90 @@ forward_cut() {
   cut="${cut:+$cut, then }$1"
   if [ "$signals" -lt 2 ]; then
     signals=$((signals + 1))
-    kill -INT "$pid" 2> /dev/null || true
+    [ -z "$pid" ] || kill -INT "$pid" 2> /dev/null || true
   fi
+}
+
+# A wait a trap interrupts returns 128 and the signal's number; wait again while the client runs,
+# then once more for the client's own exit, which bash keeps for a reaped child.
+await_ordinary_client() {
+  local last
+  while :; do
+    status=0
+    wait "$pid" || status=$?
+    kill -0 "$pid" 2> /dev/null || break
+  done
+  last=0
+  wait "$pid" || last=$?
+  status=$last
+  pid=''
+}
+
+# Use the same project and test.log path as the browser row reader and evidence collector.
+missing_browser_cache_outputs() {
+  local bep=$1 expected=$RUNNER_TEMP/ci-targets/browser-expected.json rows label project uri outputs
+  [ -f "$expected" ] && [ -f "$bep" ] || return 0
+  rows=$(jq -Rrn --slurpfile expected "$expected" --rawfile part "$part" '
+    def canonical: sub("^@@?(?=//)"; "");
+    ($part | split("\n")) as $requested
+    | ($expected[0].targets | map(select(.project != null and (.label | endswith("_alone")))
+      | {key: (.label | canonical), value: .project}
+      | select(.key as $label | $requested | index($label))) | from_entries) as $alone
+    | [inputs | fromjson? |
+        ((.id.testResult // .id.testSummary).label // "" | canonical) as $label
+        | select($alone[$label] != null) | {label: $label, result: .testResult, summary: .testSummary}]
+    | group_by(.label)[]
+    | (map(.result // empty)) as $results
+    | select((map(.summary.overallStatus // empty)) == ["PASSED"])
+    | select(($results | length) > 0 and all($results[]; .status == "PASSED" and
+        (.cachedLocally == true or .executionInfo.cachedRemotely == true)))
+    | .[0].label as $label
+    | [$label, $alone[$label], (first($results[].testActionOutput[]? | select(.name == "test.log") | .uri) // "")]
+    | @tsv
+  ' "$bep") || return
+  while IFS=$'\t' read -r label project uri; do
+    [ -n "$label" ] || continue
+    case "$uri" in
+      file://*/testlogs/*/test.log)
+        outputs=${uri#file://}
+        outputs=${outputs%/test.log}/test.outputs
+        if [ -f "$outputs/blob-report/report-alone-$project.zip" ] && [ -f "$outputs/rows/alone-$project.txt" ]; then
+          continue
+        fi
+        ;;
+    esac
+    printf '%s\n' "$label"
+  done <<< "$rows"
+}
+
+# A retry that did not finish cannot borrow the first invocation's completion marker.
+merge_browser_retry() {
+  local first=$1 retry=$2 targets=$3
+  [ -f "$retry" ] || : > "$retry"
+  jq -Rrn --rawfile retry "$retry" --rawfile targets "$targets" '
+    def event_label: (.id | .targetConfigured // .targetCompleted // .targetSummary //
+      .testResult // .testSummary // .testProgress).label // "" | sub("^@@?(?=//)"; "");
+    def infrastructure_exit: . != 0 and . != 1 and . != 3;
+    ($targets | split("\n") | map(select(length > 0))) as $wanted
+    | ($retry | split("\n") | map(select(length > 0) | try fromjson catch null)) as $events
+    | ([ $events[] | select(.id.buildFinished != null) ][0]) as $finished
+    | ($events[-1].lastMessage == true and $finished.finished.exitCode != null and all($events[]; . != null)) as $ended
+    # Numeric file-set IDs from the two invocations can collide.
+    | inputs as $line
+    | ($line | try fromjson catch null) as $event
+    | if $event.id.buildFinished != null then
+        ($events[] | select(.id.actionCompleted != null or (event_label as $label | $wanted | index($label))) |
+          del(.completed.outputGroup) | tojson),
+        (($event.finished.exitCode.code // 0) as $first_exit
+         | ($finished.finished.exitCode.code // 0) as $retry_exit
+         | if ($first_exit | infrastructure_exit | not)
+             and (($retry_exit | infrastructure_exit) or $first_exit == 0)
+             and $finished.finished.exitCode != null
+           then ($event | .finished = $finished.finished | tojson) else $line end)
+      elif ($event | event_label) as $label | $wanted | index($label) then empty
+      elif $event.lastMessage == true and ($ended | not) then $event | del(.lastMessage) | tojson
+      else $line end
+  ' "$first"
 }
 
 cmd_ordinary() {
@@ -929,6 +1078,24 @@ cmd_ordinary() {
   # which GitHub keeps as the step writes it: when a hosted runner is lost mid-run, no later step of
   # the job runs, and these lines are the only reading of what the runner had left before it went.
   machine_line || true
+  # The kernel's out-of-memory kill counts as the run starts, each first shown a planted kill: where
+  # the kill ran, a count it does not raise by 1 reads as unread; where it could not run, the counts
+  # are used as read, unproven, and oom-kills.json says so. Read again when the run ends, a rise
+  # says the kernel killed a process meanwhile, perhaps the compiler rules_go's builder runs, after
+  # which the builder exits 1 as for a compile error; failed-targets marks the leg's file for it.
+  local control control_vmstat control_cgroup vmstat_shown cgroup_shown vmstat_before cgroup_before
+  control_vmstat=$(oom_kills vmstat)
+  control_cgroup=$(oom_kills cgroup)
+  control=$(oom_control)
+  vmstat_shown=$(oom_kills vmstat)
+  cgroup_shown=$(oom_kills cgroup)
+  vmstat_before=$(oom_controlled "$control" "$control_vmstat" "$vmstat_shown")
+  cgroup_before=$(oom_controlled "$control" "$control_cgroup" "$cgroup_shown")
+  if [ "$control" = ran ]; then
+    echo "ci-leg: $job leg $leg: a planted out-of-memory kill moved the counts: machine $(oom_span "$control_vmstat" "$vmstat_shown"), job cgroup $(oom_span "$control_cgroup" "$cgroup_shown"); a count it did not raise by 1 reads as unread; userspace killers: $(oom_killers)"
+  else
+    echo "ci-leg: $job leg $leg: the planted out-of-memory kill did not run ${control#not_run }, so the counts are used as read, unproven; userspace killers: $(oom_killers)"
+  fi
   # The sleep holds none of the step's output open, so a caller that reads this step's output to
   # its end is not held until the sleep after the kill ends; and the kill ends the sleep too, so a
   # cut step leaves no process of its own behind.
@@ -942,7 +1109,7 @@ cmd_ordinary() {
       machine_line || true
     done
   ) &
-  local watch=$! status=0 started=$SECONDS pid last signals=0 cut='' timer
+  local watch=$! status=0 started=$SECONDS pid signals=0 cut='' timer
   # One command, never restarted: a restart after a lost input truncates the BEP file, so a test
   # that failed before it would leave no trace; build:ci --rewind_lost_inputs recovers the input.
   # A subshell's exec starts the client with this shell's own dispositions, where a background
@@ -967,16 +1134,42 @@ cmd_ordinary() {
     kill -USR1 "$$" 2> /dev/null || true
   ) < /dev/null > /dev/null 2>&1 &
   timer=$!
-  # A wait a trap interrupts returns 128 and the signal's number; wait again while the client runs,
-  # then once more for the client's own exit, which bash keeps for a reaped child.
-  while :; do
-    status=0
-    wait "$pid" || status=$?
-    kill -0 "$pid" 2> /dev/null || break
-  done
-  last=0
-  wait "$pid" || last=$?
-  status=$last
+  await_ordinary_client
+  local first_status=$status recovery_error='' needed='' first=$legdir/ordinary/bep.json
+  if [ "$job" = test-browser ] && [ "${#fresh[@]}" -eq 0 ] && [ -z "$cut" ] &&
+    [ "$status" -ne 8 ] && [ "$status" -ne 130 ] && [ "$status" -ne 143 ]; then
+    needed=$(missing_browser_cache_outputs "$first") || recovery_error='could not read cached browser results'
+  fi
+  if [ -n "$needed" ] && [ -z "$recovery_error$cut" ]; then
+    local retry_dir=$legdir/ordinary/cache-recovery retry_part retry_bep
+    retry_part=$retry_dir/targets.txt retry_bep=$retry_dir/rerun.json
+    mkdir -p "$retry_dir"
+    printf '%s\n' "$needed" > "$retry_part"
+    if ! cp -- "$first" "$retry_dir/first.json" ||
+      ! bash "$script_dir/leg-evidence.sh" snapshot "$job" "$leg" "$retry_part"; then
+      recovery_error='could not keep browser evidence before the uncached rerun'
+    elif [ -z "$cut" ]; then
+      echo "ci-leg: $job leg $leg: rerunning incomplete cached PASS: $(paste -sd ' ' "$retry_part")"
+      (exec bazel --bazelrc="$rc" test --config=ci --nocache_test_results "${fast[@]}" --experimental_remote_cache_eviction_retries=0 \
+        --build_event_json_file="$retry_bep" --nobuild_event_json_file_path_conversion \
+        --nozip_undeclared_test_outputs --target_pattern_file="$retry_part") &
+      pid=$!
+      [ -z "$cut" ] || kill -INT "$pid" 2> /dev/null || true
+      await_ordinary_client
+      echo "ci-leg: $job leg $leg: the uncached rerun exited $status"
+      if ! merge_browser_retry "$first" "$retry_bep" "$retry_part" > "$retry_dir/merged.json" ||
+        ! mv -- "$retry_dir/merged.json" "$first"; then
+        recovery_error='could not merge the uncached browser results'
+      fi
+    fi
+  fi
+  case "$first_status" in
+    0) ;;
+    1 | 3)
+      case "$status" in 0 | 1 | 3) status=$first_status ;; esac
+      ;;
+    *) status=$first_status ;;
+  esac
   # The client has ended, so a SIGUSR1 still on its way is no cut: the trap goes first, then the
   # timer and the watch are ended and reaped. A kill of this shell ends them with it.
   trap '' USR1
@@ -999,9 +1192,16 @@ cmd_ordinary() {
   else
     printf '%s\n' "$status" > "$legdir/ordinary/status"
   fi
+  local vmstat_after cgroup_after
+  vmstat_after=$(oom_kills vmstat)
+  cgroup_after=$(oom_kills cgroup)
+  printf '{"vmstat":{"before":%s,"after":%s},"cgroup":{"before":%s,"after":%s},"control":"%s"}\n' \
+    "$vmstat_before" "$vmstat_after" "$cgroup_before" "$cgroup_after" "$control" > "$legdir/ordinary/oom-kills.json"
+  echo "ci-leg: $job leg $leg: the out-of-memory killer's count while Bazel ran: machine $(oom_span "$vmstat_before" "$vmstat_after"), job cgroup $(oom_span "$cgroup_before" "$cgroup_after")"
   # The verdict step compares uncached attempt work with this wall time.
   printf '%s\n' "$((SECONDS - started))" > "$legdir/ordinary/wall-seconds"
   echo "ci-leg: $job leg $leg: the ordinary run exited $status; the verdict step judges its BEP"
+  [ -z "$recovery_error" ] || fail "$recovery_error"
   case "$cut" in
     '') ;;
     deadline*)
@@ -1074,7 +1274,11 @@ report_ordinary_work() {
 # judge <run> <requested labels file>: reads bazel-cache verdict's judgment of leg/<run>/bep.json
 # over the labels, kept as leg/<run>/verdict.json, and names each reason it is not a pass. Each
 # failed build's log line comes from leg/<run>/action-stderr, where leg-evidence.sh kept each
-# failed action's stderr before a later Bazel command of the output base emptied it.
+# failed action's stderr before a later Bazel command of the output base emptied it. The reader is
+# built from the tree under test in the leg's own server, which costs that server one warm build.
+# Where a member broke a package the reader depends on, that build fails, and the leg would have no
+# verdict and no failed-target file. Then, on that path alone, the reader is built from the change
+# base in a worktree of its own (base-tool.sh), which costs a second, cold Bazel server.
 judge() {
   local run=$1 requested=$2
   local bep=$legdir/$run/bep.json verdict=$legdir/$run/verdict.json
@@ -1083,8 +1287,12 @@ judge() {
     if [ "$run" = ordinary ]; then report_ordinary_work unknown; fi
     return 0
   fi
-  local status=0
-  bazel --bazelrc="$rc" run --config=ci //tools/bazelci/cmd/bazel-cache -- verdict --command test \
+  local status=0 reader=(bazel --bazelrc="$rc" run --config=ci //tools/bazelci/cmd/bazel-cache --)
+  if ! bazel --bazelrc="$rc" build --config=ci //tools/bazelci/cmd/bazel-cache >&2; then
+    echo "ci-leg: $job leg $leg: the verdict reader does not build from the tree under test, so it is built from the change base ${LEGION_BASE_SHA:-(none: CI_COMPARISON_KIND=${CI_COMPARISON_KIND:-unset})}"
+    reader=(bash "$script_dir/base-tool.sh" "$rc" //tools/bazelci/cmd/bazel-cache)
+  fi
+  "${reader[@]}" verdict --command test \
     --requested "$requested" --action-logs "$legdir/$run/action-stderr" "$bep" > "$verdict" || status=$?
   if [ "$status" -ne 0 ]; then
     problem "the verdict reader failed on the $run run's BEP: it exited $status"
@@ -1180,12 +1388,12 @@ fast_only() {
   [ "$(field route)" = pull_request ]
 }
 
-# The tools ci.yaml installs at a path a test reads from a variable, never on PATH, each as
+# What CI restores or installs at a path a test reads from a variable rather than from PATH.
 # <restores output>=<the variable its tests declare in env_inherit>.
-VARIABLE_TOOLS=(uv=LEGION_TEST_UV docker-plugin=ENVOY_INFRA_DOCKER_PLUGIN)
+VARIABLE_RESTORES=(uv=LEGION_TEST_UV docker-plugin=ENVOY_INFRA_DOCKER_PLUGIN worker-tar-cache=LEGION_WORKER_TAR_CACHE)
 
 cmd_restores() {
-  local empty=false whole=false infra=false darwin_vet=false label pair tool variable wanted name tools=()
+  local empty=false whole=false infra=false darwin_vet=false label pair output variable wanted name restores=()
   # A part with no label skips the leg's setup, unless its entry says docker: then the leg sets up
   # to run the test Docker's canary, its one step of a test, and its empty part runs no test.
   [ "${#labels[@]}" -gt 0 ] || [ "$docker" = true ] || empty=true
@@ -1214,13 +1422,13 @@ cmd_restores() {
   echo "go-envoy-infra=$infra" >> "$GITHUB_OUTPUT"
   echo "go-envoy-darwin-vet=$darwin_vet" >> "$GITHUB_OUTPUT"
   echo "dispatch-build-cache=$dispatch_build_cache" >> "$GITHUB_OUTPUT"
-  for pair in "${VARIABLE_TOOLS[@]}"; do
-    tool=${pair%%=*} variable=${pair#*=} wanted=false
+  for pair in "${VARIABLE_RESTORES[@]}"; do
+    output=${pair%%=*} variable=${pair#*=} wanted=false
     for name in "${inherited[@]}"; do
       [ "$name" != "$variable" ] || wanted=true
     done
-    echo "$tool=$wanted" >> "$GITHUB_OUTPUT"
-    tools+=("$tool=$wanted")
+    echo "$output=$wanted" >> "$GITHUB_OUTPUT"
+    restores+=("$output=$wanted")
   done
   echo "docker=$docker" >> "$GITHUB_OUTPUT"
   if [ "$empty" = true ]; then
@@ -1228,7 +1436,7 @@ cmd_restores() {
   elif [ "${#labels[@]}" -eq 0 ]; then
     echo "ci-leg: $job leg $leg: an empty part whose entry says docker, so the leg sets up and runs the test Docker's canary (empty=false)"
   fi
-  echo "ci-leg: $job leg $leg: empty=$empty host-go=$whole buildx=$whole go-envoy-infra=$infra go-envoy-darwin-vet=$darwin_vet docker=$docker ${tools[*]}"
+  echo "ci-leg: $job leg $leg: empty=$empty host-go=$whole buildx=$whole go-envoy-infra=$infra go-envoy-darwin-vet=$darwin_vet docker=$docker ${restores[*]}"
 }
 
 # evidence validates no manifest: it keeps what a run left, whatever happened before it.

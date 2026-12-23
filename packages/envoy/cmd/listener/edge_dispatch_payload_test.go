@@ -111,11 +111,17 @@ func routed(t *testing.T, event model.Event, destination, dedupeKey string) []by
 // message Dispatch's client builds), with role as its role mark when the send is for a role.
 func sent(t *testing.T, event model.Event, delivery map[string]any, key, role string) []byte {
 	t.Helper()
+	return edgeDispatchPayloadTo(t, payloadSession, event, delivery, key, role)
+}
+
+// edgeDispatchPayloadTo is sent to session.
+func edgeDispatchPayloadTo(t *testing.T, session string, event model.Event, delivery map[string]any, key, role string) []byte {
+	t.Helper()
 	frame := payloadJSON(t, struct {
 		Event    model.Event `json:"event"`
 		Delivery any         `json:"delivery"`
 	}{event, delivery})
-	item := contracts.AgentSendEnvelope(payloadSession, key, contracts.Message{Source: "dispatch", Text: "approved, go ahead", Payload: &frame})
+	item := contracts.AgentSendEnvelope(session, key, contracts.Message{Source: "dispatch", Text: "approved, go ahead", Payload: &frame})
 	item.Role = role
 	return []byte(payloadJSON(t, item))
 }
@@ -316,7 +322,8 @@ func TestEdgeFrameVerdictPassesADispatchFrameOnlyOfAListedProject(t *testing.T) 
 // re-send built before #4683, when loadCommentCreatedEvent read the events row's own project,
 // which a document's event leaves empty - are withheld, as frames the edge cannot place in a
 // project; the same mention with the document's project on its event, as the API sends it since
-// #4683, is judged by that project. A listener that is no edge one hands every such frame on.
+// #4683, is judged by that project. A listener that is no edge one holds such a frame only by the
+// private rule (privateFrameProjects).
 func TestEdgeFrameVerdictPassesAPersonsMessageInTheSessionsOwnConversation(t *testing.T) {
 	t.Parallel()
 	own := contracts.LegacyAgentSubject(payloadSession)

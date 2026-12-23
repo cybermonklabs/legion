@@ -652,7 +652,7 @@ func TestAWriteOfTheSameURLDeletesTheHeldPartsOfASplitTransaction(t *testing.T) 
 // setting's URL again, so it makes no starting read and defers no call (Intake.startingPoint): the
 // daemon serves no read after the write, a minute on included, and INFRA's next event, at 13, past
 // the read's snapshot, is applied. So the read that answers the write began before the write. An
-// operator who needs a read made after the write writes the setting once more (docs/kubernetes.md,
+// operator who needs a read made after the write writes the setting once more (docs/rollbacks/20261126163320_state_events.md,
 // on an edit of the daemon's database by SQL).
 //
 // The wake has queued INFRA's starting point on its runner by the time the intake has handled it

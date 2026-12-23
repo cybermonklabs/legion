@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -81,7 +82,7 @@ func queueMentionAttempt(
 		b.Queue("", `
 			insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, resolve_error, state, claimed_at)
 			values ($1, $2, 1, $3, null, null, 'pending', now())
-			returning `+commentDeliveryColumns,
+			returning `+inboxsql.CommentDeliveryColumns,
 			commentID, mention.Target, mention.Delivery,
 		).QueryRow(func(row pgx.Row) error {
 			read, err := scanCommentDelivery(row)

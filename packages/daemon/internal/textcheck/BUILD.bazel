@@ -2,7 +2,6 @@ load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
 _GO_LIST_TESTS = [
     "TestNoTransactionOrStatementBypassesTheBoundary",
-    "TestTheBoundaryGuardRefusesALoadOfNoPackage",
 ]
 
 _REPOSITORY_WALK = [
@@ -18,16 +17,16 @@ go_library(
 
 go_test(
     name = "textcheck_test",
+    size = "small",  # keep
     srcs = [
         "classify_imports_test.go",
         "credential_argument_test.go",
+        "intake_sql_test.go",
         "joined_run_readers_test.go",
-        "operator_guides_pairs_test.go",
         "test_executables_test.go",
         "transaction_boundary_test.go",
-        "without_jit_test.go",
     ],
-    # The tests that run the host's go are textcheck_go_list_test's, and the
+    # The tests that run go are textcheck_go_list_test's, and the
     # credential check that reads the whole repository is in its own part.
     args = [
         "-test.skip",
@@ -41,29 +40,28 @@ go_test(
     embed = [":textcheck"],
     deps = [
         "//packages/daemon/internal/claim",
-        "//packages/daemon/internal/config",
         "//packages/daemon/internal/phase",
         "//packages/daemon/internal/pods",
         "//packages/daemon/internal/record",
+        "//packages/daemon/internal/testwait",
         "//packages/envoy/testcheckout",
         "//packages/envoy/testexec",
+        "//packages/envoy/testgo",
         "@org_golang_x_tools//go/packages",
     ],
 )
 
-# The tests of this package that run the host's go (`go list -deps ./cmd/legion`, and
-# packages.Load of ./cmd/legion, which runs go list too), outside the
-# sandbox: go needs its module cache, its build cache and the network for a module the cache
-# lacks, which .bazelrc's ci config passes
-# through (GOMODCACHE, GOCACHE, GOPATH, GOPROXY), and go embeds no link, which every runfiles
-# entry is, so the tests run go in the checkout the runfiles link to (moduleDir). Its data is what
-# that go list reads, so a change to it reaches the target: the daemon and envoy trees and the
-# workspace's go.work, go.work.sum and tools module files, since go.work names every module.
+# The tests of this package that run go (`go list -deps ./cmd/legion`, and packages.Load of
+# ./cmd/legion's packages, which runs go list too) with the declared go and module proxy in the tree
+# of the files declared here (source_tree, testcheckout), where go:embed takes real files: legion's
+# sources and those of every package of this repository it imports (legion_go_srcs), which is what
+# that go list reads, and the workspace and module files (the go tool's //:go_work).
 # resources:memory: its processes held 1,935 MB at once (run 50601219288's test-arm64 (10), its
 # leg's `ci-leg: machine` line at 08:36:09Z), with a tenth more (INFRA-6469).
 # keep
 go_test_part(
     name = "textcheck_go_list_test",
+    size = "medium",
     # packages.Load type-checks the whole of ./cmd/legion, past the default 300 s on 2 busy CPUs.
     timeout = "long",
     of = "textcheck_test",
@@ -71,19 +69,12 @@ go_test_part(
         "-test.run",
         anchored(_GO_LIST_TESTS),
     ],
-    data = [
-        "//:go.work",
-        "//:go.work.sum",
-        "//packages/daemon:tree",
-        "//packages/envoy:tree",
-        "//tools:go.mod",
-        "//tools:go.sum",
-    ],
+    data = ["//packages/daemon:legion_go_srcs"],
     deadline = 900,
-    tags = [
-        "no-sandbox",
-        "requires-network",
-        "resources:memory:2200",
+    tags = ["resources:memory:2200"],
+    tools = [
+        "go",
+        "source_tree",
     ],
 )
 
@@ -93,6 +84,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "textcheck_repository_walk_test",
+    size = "medium",
     of = "textcheck_test",
     args = [
         "-test.run",

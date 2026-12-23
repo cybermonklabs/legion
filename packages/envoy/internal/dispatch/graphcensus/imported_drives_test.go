@@ -6,12 +6,15 @@ import (
 	"net/url"
 	"slices"
 	"testing"
+	"time"
 
+	"github.com/sjawhar/envoy/going/eval"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -609,7 +612,35 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 				map[string]any{"state": graphstore.StateOvertaken}, "alice", http.StatusOK)
 		},
 		Counts: map[graphcensus.StoredKind][]string{{graphstore.KindLens, graphstore.AttributeState}: {graphstore.KindLens}},
-	}}, askDrives(t, r)...)
+	}}, append(askDrives(t, r), evalSeedDrive(t))...)
+}
+
+func evalSeedDrive(t *testing.T) graphcensus.StoreDrive {
+	t.Helper()
+	database := storetest.Open(t)
+	return graphcensus.StoreDrive{
+		Name: "command bar evaluation seed", Database: database,
+		Sites: []string{"going/eval/write.go#writeDocumentVersion", "going/eval/write.go#writeComment"},
+		Drive: func(t *testing.T) {
+			at := time.Date(2026, 11, 20, 0, 0, 0, 0, time.UTC)
+			seed := &eval.Seed{
+				Now: at, People: []eval.Person{{Login: "alice"}}, Projects: []eval.Project{{Key: "EVAL", Name: "Evaluation"}},
+				Issues:   []eval.Issue{{Key: "EVAL-1", Title: "Example issue", Status: "todo", CreatedAt: at, Spec: "A paragraph.\n"}},
+				Comments: []eval.Comment{{ID: "note", Owner: "EVAL-1", Author: "alice", Body: "A comment.", CreatedAt: at}},
+			}
+			if wrote, err := eval.WriteSeed(t.Context(), database, seed); err != nil || !wrote {
+				t.Fatalf("write evaluation seed: wrote=%t, err=%v", wrote, err)
+			}
+		},
+		Counts: merged(newBlockCounted, map[graphcensus.StoredKind][]string{
+			{graphstore.KindComment, graphstore.AttributeVisibility}: {graphstore.KindComment},
+			{graphstore.KindComment, graphstore.AttributeState}:      {graphstore.KindComment},
+			{graphstore.KindComment, graphstore.AttributeProject}:    {graphstore.KindComment},
+			{graphstore.KindComment, graphstore.TupleAuthoredBy}:     {graphstore.TupleAuthoredBy},
+			{graphstore.KindPerson, graphstore.AttributeVisibility}:  {graphstore.KindPerson},
+			{graphstore.KindPerson, graphstore.AttributeState}:       {graphstore.KindPerson},
+		}),
+	}
 }
 
 // The terms that count what several drives here append: a block a version states afresh, with its

@@ -3,10 +3,11 @@
 Each Sandbox carries `legion.dev/project`, `legion.dev/tree` and `legion.dev/issue` (`names.go`):
 one Sandbox per issue, shared by every role that works it, owning its pod and the role Secrets and no volume, except the kept volume of a microVM pod ([A kept volume on a microVM pod](a-kept-volume-on-a-microvm-pod.md#a-kept-volume-on-a-microvm-pod)).
 A microVM issue pod's template carries one label more, `legion.dev/sandbox: microvm`, which the Sandbox and its Secrets do not carry ([Pods in microVMs](pods-in-microvms.md#pods-in-microvms)).
+A microVM issue pod whose workspace is a virtual one carries `legion.dev/workspace: virtual` too, runs vwsd's `vws` sidecar before `workspace-init`, and its roles work in the workspace vwsd mounts under `/vws/workspaces` ([A virtual workspace](a-virtual-workspace.md#a-virtual-workspace)); the rest of this page describes the pod of a checkout.
 Each project controller pod always, and each issue pod whose record resolves to P0, also carries `legion.dev/gateway-class: high` beside the fencing counter annotation `legion.dev/gateway-class-seq` on the pod template alone — never on the Sandbox, its Secrets or any volume claim template ([The gateway-class mark](#the-gateway-class-mark)).
 The pod template (`manifest.go`) has one init container, `workspace-init`, and one container,
 `roles`, which runs every role of the issue: each of `claim.Roles` (architect, planner,
-implementer, tester, reviewer, merger) and each role of the deployment's `roles`:
+implementer, tester, reviewer, merger) and each agent of the issue's plan whose name none of those six has, the agent of a role the plan defines among them:
 
 1. `workspace-init` mounts the provisioning Secret read-only, its in-memory `TMPDIR`, the issue
    volume at `/legion`, and the config home.
@@ -18,7 +19,8 @@ implementer, tester, reviewer, merger) and each role of the deployment's `roles`
    [The repository cache](the-repository-cache.md#the-repository-cache)), checks each pack and its index against the
    checksums git wrote into them and that every object the refs reach is there, then fetches the
    GitHub delta with the one-shot credential.
-   Where no cache serves the repository, it fetches from GitHub directly.
+   Where no cache serves the repository, it builds the clone from that fetch alone.
+   The fetch keeps any Git URL routing the operator supplied in the init container's environment.
    In either case it creates the clone at `/legion/repos/github.com/<owner>/<repo>` and the
    colocated jj workspace on the issue volume.
 
@@ -68,7 +70,7 @@ implementer, tester, reviewer, merger) and each role of the deployment's `roles`
    A role that needs another branch or tag fetches it by name:
    `jj git fetch --branch <name>`, `jj git fetch --tag <name>`, or
    `git fetch origin <ref>:refs/remotes/origin/<ref>`.
-   Until then a revset naming another branch's `<branch>@origin` or a tag fails.
+   Until then, a revision expression that names the other remote branch or tag can have no match.
 
    - The leak guard counts a commit as published only where an advertised tip or the update's remote commit reaches it in the clone ([The deployment's private-name rules](the-deployments-private-name-rules.md#the-deployments-private-name-rules)).
      For a fork, commits reached by a branch tip of its public parent also count, as do commits reached by a parent tag tip the clone has.
@@ -82,7 +84,7 @@ implementer, tester, reviewer, merger) and each role of the deployment's `roles`
 2. The `roles` container's PID 1 is one `legion launcher` in multi-role mode:
    `/opt/legion/bin/legion launcher --connect tcp://<advertise_host, or bind with none
    set>:<worker_stream_port> --sandbox <name> --roles-dir /var/run/legion/roles --role architect
-   --role planner --role implementer --role tester --role reviewer --role merger --stop-grace <d>`, with one `--role <role>` more after `--role merger` for each role of the deployment's `roles`, sorted by name, and the pod's uid from `POD_UID` (the downward API).
+   --role planner --role implementer --role tester --role reviewer --role merger --stop-grace <d>`, with one `--role <slot>` more after `--role merger` for each agent of the issue's plan in force whose name none of the six has, sorted by name, then the launching claim's own slot where the pod lacks it, and the pod's uid from `POD_UID` (the downward API).
    A microVM issue pod's command adds `--microvm`, and, where the deployment sets `runtime.kubernetes.sandbox.microvm.metadata`, `--metadata-workload-pool <pool> --metadata-identity-provider <provider>` after it, all before `--stop-grace` ([Pods in microVMs](pods-in-microvms.md#pods-in-microvms)).
    It holds one authenticated worker-stream connection per role, each with that role's own launcher token, read from `/var/run/legion/roles/<role>/launcher/LAUNCHER_TOKEN`, and starts and stops each role's `legion worker-shim` (Oh My Pi) child on the daemon's command, never a worker process of its own.
    Its log has one line for each connection the daemon accepted, `launcher: connected to the
@@ -231,9 +233,8 @@ A directory is named for its owner's login, lowercased, and takes every login Gi
 So the login of every owner a repository can be configured or recorded under is a directory's name, the issue's own owner among them.
 A login GitHub lists that is no such name is left out the same way: no lease is asked for it, it is said once on the daemon's stderr naming it, and only where it is the owner a controller's bundle is asked for does it fail the bundle instead.
 Every directory's token is the role's own App's, the App it acts as on the issue.
-It is the implement App's for the implementer, the merger, each role of `roles` whose `github_app` is `implement` and that the issue's plan does not define, and each role of the issue's plan of the type implementation.
-It is the review App's for every other role, `acceptance`, a role of `roles` with no `github_app` and each role of a plan of another type or of none among them.
-A plan cannot define a name the deployment already defines; where the deployment defines that name later, the issue keeps its plan's role, and that role's App, until a version of its plan changes it.
+It is the implement App's for the implementer, the merger and each role of the issue's plan of type `implementation`.
+It is the review App's for every other role.
 Each token is a lease of its owner's installation, minted at the role's permissions and cut to what that installation grants.
 It reaches every repository the installation holds.
 A directory the bundle leaves out receives no new token, so any token it held expires within the hour.
@@ -365,7 +366,7 @@ Where the pod that ended kept its test database in the `testpg` `emptyDir`, whic
 The daemon reads that from the ended pod's own spec (`testDatabaseCounted`, `end_reading.go`) and not from the setting, so a pod made before `runtime.kubernetes.test_postgres_disk` was set is told what its own limit counted, and a pod whose test database is on a disk of its own ([A test database in the pod](a-test-database-in-the-pod.md#a-test-database-in-the-pod), "A disk of its own"), or that runs none, is told of no database.
 For a `roles` container killed for memory that sentence is the task's one statement that the pod ran out of memory: the note behind it keeps its guidance, that the work can be another role's and the pointer to the worker guide, and drops its own `Your pod ran out of memory.` and the sentence after it (`outOfMemoryNote`), which it still carries whole where the daemon names no limit.
 The claim's `lastDeathCause` opens with the same sentence, as `<sentence>. The runtime's detail: <detail>`.
-So when those deaths fail the claim, the hold notice its architect gets and the `worker-died` beside it carry it as `failure.death`, and for the tree's own architect so does the `worker-died` the controller gets.
+So when those deaths fail the claim, the `worker-died` its architect gets carries it as `failure.death` (a phase worker's failure holds nothing, so no hold notice goes beside it), and for the tree's own architect so does the `worker-died` the controller gets.
 A death of any other cause carries the runtime's detail alone, as before.
 
 Every container carries a reservation, a cpu and memory limit with a request no greater than it, and an ephemeral-storage limit over a smaller request:
@@ -394,8 +395,8 @@ Under that setting a role in a pod that carries the exchange identity is told `D
 | `DISPATCH_TOKEN_FILE` | `/var/run/legion/private/g<generation>/DISPATCH_TOKEN` | `manifest.go`, over `generationDir`, `names.go` |
 | `LEGION_ROOT_WORKSPACE` | the runtime sets it in no container | — |
 | `LEGION_WORKSPACE` | `/legion/workspaces/<owner>/<repo>/<key-lower>` for every issue role | `agentEnv`, `podkind.go` |
-| `LEGION_REVIEW_HEAD` | the recorded head of the pull request of the role's own step's task, or of the issue's pull request where the role's agent runs no step, for the reviewer and each role of type `review` that the deployment or the issue's plan defines (the plan's type decides for a name both define) alone; set in no container where the daemon records no head | `agentEnv`, `podkind.go` |
-| `LEGION_REVIEW_BASE` | the base tip from the same pull request record as the head, for the reviewer and each role of type `review` that the deployment or the issue's plan defines (the plan's type decides for a name both define) alone; set in no container where the daemon records no head | `agentEnv`, `podkind.go` |
+| `LEGION_REVIEW_HEAD` | for the reviewer and each plan role of type `review`, the recorded head of the pull request for the role's task, or of the issue's pull request if the agent runs no step; unset if the daemon records no head | `agentEnv`, `podkind.go` |
+| `LEGION_REVIEW_BASE` | for each role told `LEGION_REVIEW_HEAD`, the base tip from the same pull request record | `agentEnv`, `podkind.go` |
 | `LEGION_REVIEW_GIT` | the compiled Git used to prepare the recorded commits and supplied to the optional `legion review-read` helper; set only for a role told `LEGION_REVIEW_HEAD` | `prepareReviewObjects`, `roleinit_linux.go` |
 | `LEGION_BOOT_TOKEN_FILE` | `/var/run/legion/private/g<generation>/LEGION_BOOT_TOKEN` | `launcherCommand`, `launcher.go` |
 | `LEGION_TERMINATION_GRACE_SECONDS` | the runtime sets it in no container; the pod's grace reaches the shim as its `--stop-grace` argument | `launcherCommand`, `launcher.go` |
@@ -474,9 +475,13 @@ In a checkout whose one gh-resolved line is `remote.origin.gh-resolved base`, on
 The helper reads such a repository from GitHub once (`GET /repos/<owner>/<name>` through `/usr/bin/curl`, within 10 s), with the token of the directory `GH_CONFIG_DIR` names where that is a directory of the bundle, and answers a fork with the token it would answer for the fork's `parent`, or else for its `source`, where the bundle holds that owner's directory, and every other repository of such an owner with nothing.
 That is how a role pushes a commit to the branch of an outside contributor's pull request from a fork in a personal account: the helper answers the token of the repository the fork was made from, which is usually the base of its pull requests, and GitHub decides which branch of the fork that token may update.
 The issue clone names it as its `credential.helper`: `workspace-init provision` is passed it as `--credential-helper '!legion git-credential'`.
-Every role is also told it outside any clone, among nine git configuration entries git reads after every configuration file, the clone's own `.git/config` among them (`gitConfigPairs`, `manifest.go`):
-`GIT_CONFIG_COUNT=9`, `credential.https://github.com.helper` reset to empty and then set to `!legion git-credential`, `credential.https://github.com.useHttpPath=true`, `core.fsmonitor` set to empty, `core.hooksPath=/dev/null`, and the four pack settings `core.packedGitWindowSize=32m`, `core.packedGitLimit=256m`, `pack.windowMemory=64m` and `core.deltaBaseCacheLimit=64m` (`packWindowConfig`, `internal/workspace/config.go`).
-The reviewer receives those same nine pairs, with no reviewer-only `GIT_CONFIG_GLOBAL`, `GIT_CONFIG_NOSYSTEM` or extra forced pairs.
+The launcher keeps the container's numbered Git configuration (`GIT_CONFIG_COUNT`, `GIT_CONFIG_KEY_<n>` and `GIT_CONFIG_VALUE_<n>`) and appends the nine settings Legion supplies to every role.
+These select the GitHub helper with the repository path, pin `core.fsmonitor` and `core.hooksPath`, and bound pack memory.
+The operator can supply an `include.path` pair for Git routing without changing the repository's stored origin.
+The same includes reach the task-branch fetch when a role's shim creates its working copy.
+For pushes, the worker's Git wrapper omits the container's includes so the pre-push checks see the original destination.
+This preserves both a repository's own push rewrites and an explicit `remote.<name>.pushurl`.
+`legion gh` still ignores that include: it uses the GitHub remote to select an owner and starts its own Git with restricted configuration.
 Normal issue-pod provisioning persists `gc.auto=0` and `maintenance.auto=false` in the shared clone (`configureIssueCloneMaintenance`, `internal/workspace/config.go`).
 Ordinary Git and jj commands in the pod read those maintenance settings from the clone, rather than from reviewer-only overrides.
 Tmux shared clones keep Git's automatic maintenance for every role.
@@ -485,8 +490,7 @@ These include `GIT_CONFIG_GLOBAL`, `GIT_CONFIG_NOSYSTEM`, and `GIT_CONFIG_KEY_<n
 
 The pack settings bound the pack data one git maps, 32 MiB at a time and 256 MiB at most; the last two bound the `pack-objects` a push runs, which the first two do not.
 git's defaults map 1 GiB windows up to 32 TiB, and gVisor counts every window a process has touched whole as the pod's memory: with the defaults, a `git log`, `git status`, push or fetch on one pack of 5.94 GB or 12.3 GB reached 5.2 GiB to 8.8 GB, and pods were killed at their 8 GiB limit.
-The same four are in the worker image's `/etc/gitconfig`, for provisioning's git, which reads none of these entries; in the issue clone's own `.git/config`, written at every provisioning, for the shared public leak check's git, which reads no other configuration; and on the command line of the repository cache's own git, whose repack keeps its own larger settings (`repackMemory`).
-The git of the verified review reader, and of the reviewer's fill of its launch commits, reads neither the image's `/etc/gitconfig` nor these entries nor the workspace's Git configuration, so it carries the four itself as `-c` arguments (`isolatedGit`, `internal/workspace/fetch.go`), with Git metadata of its own.
+Provisioning and the reviewer's fill of its recorded commits keep the container's pairs, but do not depend on them for pack limits: they carry the four limits as `-c` arguments because they do not read the worker image's Git system configuration.
 Every Kubernetes issue clone and every host clone of the tmux runtime takes them in its `.git/config`, where they only bound git's pack windows.
 A role's own `-c` still overrides one of them for its command, and the entries win over a deployment image's own `/etc/gitconfig`.
 A role that runs when the release lands keeps its five pairs until its next generation: the entries travel in the role's start command, and a role the daemon adopts again is not relaunched for a change of them.
@@ -629,7 +633,7 @@ The roles of an issue share one scratch, the state homes under its `state` direc
 — the four the issue's roles share, plus the shared Go pair
 — before Oh My Pi starts (`podsafety.EnsureScratch`), since a role told a temporary directory nothing created cannot run;
 `podsafety.EnsureStateHome` makes Oh My Pi's profile directory under the state home.
-A review role's role-init, the reviewer's or that of each role of type `review` that the deployment or the issue's plan defines (the plan's type decides for a name both define), makes none of them: its fill of the launch commits makes its own Git directory under the role's own `/tmp`, never under `TMPDIR`, so a review role that is the first role a new issue pod starts needs no scratch before its shim starts (`roleWorkspace`, `internal/launcher/roleinit_linux.go`).
+A review role's role-init, the reviewer's or that of each role of type `review` that the issue's plan defines, makes none of them: its fill of the launch commits makes its own Git directory under the role's own `/tmp`, never under `TMPDIR`, so a review role that is the first role a new issue pod starts needs no scratch before its shim starts (`roleWorkspace`, `internal/launcher/roleinit_linux.go`).
 The volume's directories carry the set-group-ID bit, which the kubelet sets with the pod's `fsGroup`, and Linux gives that bit to every directory made under one:
 so `podsafety.EnsureScratch` clears it on `TMPDIR`, one it makes and one it finds on a retained volume, and a directory a role's tool makes `0700` in its temporary directory is exactly `0700`.
 It changes nothing else: not `TMPDIR`'s access bits, owner or group, not its parent, and not the other directories of the scratch.
@@ -832,6 +836,8 @@ A new clone runs these steps, in this order:
 - where a cache is named, `cache-wait`, the wait for a ready cache; `bucket-attempt`, the bucket's `/packs`, downloads and refs, which ends at once where the cache serves no `/packs`; where the bucket did not fill the clone, `cache-transfer`, the removal of what the bucket's attempt wrote and the stream from `/tar`; then `pack-check`, the packs' checksums (or `git index-pack` for a pack the tar sent without its index), and `history-check`, `git fsck --connectivity-only`, or no command at all where the clone holds exactly the history the `/tar` answer named as checked by the cache ([The repository cache](the-repository-cache.md#the-repository-cache), "The checked history").
   A bucket attempt whose own check fails logs its `pack-check`, and its `history-check` where its packs passed, before `cache-transfer`;
 
+- where the cache is a git cache, which only a virtual workspace's checkout instead reads ([A virtual workspace](a-virtual-workspace.md#the-cache)), `git-cache-fetch` in place of the steps above: one `git fetch` of the default branch from the git cache, under the provisioning token as HTTP Basic auth;
+
 - `github-delta`, GitHub's `HEAD`, the origin's configuration and the fetch, with its retries;
 
 - `ref-pruning`, the local default branches, the removal of every ref but the default branches' and the issue's, and `origin/HEAD`;
@@ -854,10 +860,13 @@ Within `workspace-registration`, right after `jj workspace add` registers a fres
 A stop between the checkout's end and that removal leaves the marker on a whole workspace, which `checkout-check` removes at the next pod start, before any role starts; a tmux launch likewise provisions a whole workspace that still carries the marker before its pane starts.
 On a retry after a provision failed or stopped anywhere between that add and the checkout's end, the workspace holds no sparse pattern and `.jj/legion-checkout` is still there.
 No role has started in such a workspace, since the roles start only once `workspace-init` succeeds.
-So `workspace-reset` takes it away under the store lock: it deletes the issue's bookmark `legion/<KEY>` where the stopped provision set it on the workspace's working-copy commit, renames the workspace directory aside to `<dir>.removing`, forgets the workspace in the shared clone and removes its git worktree entry.
-`workspace-registration` then adds the workspace again from nothing, as a first provision does: at `origin`'s `legion/<KEY>` as GitHub has it then, or at the default branch with `legion/<KEY>` set on its working-copy commit, with a new creation record and marker.
+`workspace-reset` takes it away under the store lock: it deletes the issue's bookmark `legion/<KEY>` if it points at the unfinished working-copy commit, renames the workspace directory aside to `<dir>.removing`, forgets the workspace in the shared clone and removes its Git worktree entry.
+`workspace-registration` adds the workspace again, with a new creation record and marker.
+It starts at an existing unconflicted local bookmark.
+With no local bookmark, it tracks the issue's origin bookmark only if that bookmark is present, untracked and unconflicted.
+It refuses a conflicted origin bookmark, or a tracked origin branch whose local bookmark was deleted.
+If neither a local issue bookmark nor an origin branch exists, the working copy starts on the default branch without creating a local issue bookmark.
 With the store lock let go, `workspace-delete` deletes `<dir>.removing` without following a link, so the space the old workspace held is free before `checkout` checks out the whole tree, and on the tmux runtime the provisions of the repository's other issues do not wait for that delete.
-Whatever the stopped provision left goes with the old workspace: a creation record that is missing, empty, unreadable or no regular file, a bookmark it never set, and a half-written checkout.
 A provision stopped after `workspace-reset`'s rename and before `workspace-delete` ended leaves `<dir>.removing`, which the next provision's `workspace-delete` after `stale-locks` deletes.
 Where that stop came before the new workspace's registration, no workspace is left at `<dir>`, so the next provision runs no `checkout-check` or `workspace-reset`, and its `workspace-registration` adds the workspace again, forgetting the old registration first where `workspace-reset` stopped before its forget.
 Where a workspace holds no sparse pattern and no marker (an agent cleared its patterns, or an earlier release registered the workspace, as on a microVM pod's kept volume), `workspace-reset` does not run and `checkout` writes no marker, so the workspace's untracked files stay.

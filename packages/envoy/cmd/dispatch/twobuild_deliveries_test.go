@@ -16,7 +16,10 @@
 //     and of the message opens an attempt of its own and does send - the release before this one
 //     has no other way to retry - under the post's one key, which the stream holds to one copy.
 //     This build then takes the hold and relays each intent, and every key is stored exactly
-//     once: no delivery is lost and none is doubled (R3).
+//     once: no delivery is lost and none is doubled (R3). A previous build that knows intents -
+//     the same-build pairing (dispatch_twobuild_same_test), or a release that carries them - is a
+//     relay as this build is: holding the hold, it relays each intent this build committed, and
+//     every key is again stored exactly once.
 //
 //   TestThisReleaseSendsEachDeliveryThePreviousReleaseLeftOnce - the previous build commits a
 //     mention and a targeted message and is SIGKILLed while the listener holds its sends, so each
@@ -299,9 +302,13 @@ func (l *intentListener) await(r *http.Request) bool {
 
 func TestThePreviousReleaseSendsNoDeliveryThisReleaseCommittedAgain(t *testing.T) {
 	t.Parallel()
+	build := openPreviousBuild(t)
+	// Whether the previous build knows delivery intents, as a database its own migrations alone
+	// prepared holds them (TestThePreviousPublisherSendsANewAttemptAfterItsClaimLapses reads it so).
+	knowsIntents := hasTable(t, soloDatabase(t, build.executable()), "delivery_intents")
 	// Two processes of this row serve at once, so both slots are reserved before the first start.
 	dispatchSlots.reserve(t, 2)
-	builds := newTwoBuilds(t)
+	builds := newTwoBuildsOf(t, build)
 	listener := startIntentListener(t)
 	// The previous build starts first, so it takes the outbox's publisher hold and this build is
 	// its standby, relaying nothing while that stands - the arrangement of a rollout's first
@@ -379,10 +386,11 @@ func TestThePreviousReleaseSendsNoDeliveryThisReleaseCommittedAgain(t *testing.T
 	}
 
 	// The previous build's keyed repeat of each write, which its key answers from the recovery
-	// point, and several passes of its delivery sweep beside them. Neither sends anything: a
-	// repeat opens no attempt, and the sweep's selection is the attempts no sender holds, which
-	// the claim this build's writers took keeps it off. TestAnOldBuildSendsNoIntentOfANewBuildAgain
-	// (internal/dispatch/api) drives that selection against an intent past the claim's lease.
+	// point, and several passes of its delivery sweep beside them. On a previous build before
+	// intents neither sends anything: a repeat opens no attempt, and the sweep's selection is the
+	// attempts no sender holds, which the claim this build's writers took keeps it off.
+	// TestAnOldBuildSendsNoIntentOfANewBuildAgain (internal/dispatch/api) drives that selection
+	// against an intent past the claim's lease.
 	for _, repeat := range []struct {
 		what, path, body, key string
 	}{
@@ -403,13 +411,25 @@ func TestThePreviousReleaseSendsNoDeliveryThisReleaseCommittedAgain(t *testing.T
 			t.Errorf("the %s's keyed repeat on the %s answered %s", repeat.what, builds.previousName(), again)
 		}
 	}
-	testwait.Span(t, 3*intentSweep, "No test state can show that the previous build never sends: its keyed "+
-		"repeats and its delivery sweep run in its own process, outside synctest, and a send it made would "+
-		"show only as one more send at the listener, which nothing later in the row waits for. Its sweep "+
-		"passes once each intentSweep, so a send it would make lands inside three passes.")
-	if sends := listener.sends(); len(sends) != 0 {
-		t.Fatalf("the %s sent %d delivery of this build's writes under its keyed repeats and its sweep: %+v",
-			builds.previousName(), len(sends), sends)
+	if knowsIntents {
+		// A previous build that knows intents relays the ones this build committed, as the holder
+		// of the publisher hold does; the rows below hold each key to one stored delivery.
+		testwait.Until(t, "the "+builds.previousName()+", which knows delivery intents and holds the publisher hold, to relay every delivery this build committed", func() ([]intentSend, bool) {
+			stored := 0
+			for id := range owed {
+				stored += len(listener.storedOf(id))
+			}
+			return listener.sends(), stored >= len(owed)
+		})
+	} else {
+		testwait.Span(t, 3*intentSweep, "No test state can show that the previous build never sends: its keyed "+
+			"repeats and its delivery sweep run in its own process, outside synctest, and a send it made would "+
+			"show only as one more send at the listener, which nothing later in the row waits for. Its sweep "+
+			"passes once each intentSweep, so a send it would make lands inside three passes.")
+		if sends := listener.sends(); len(sends) != 0 {
+			t.Fatalf("the %s sent %d delivery of this build's writes under its keyed repeats and its sweep: %+v",
+				builds.previousName(), len(sends), sends)
+		}
 	}
 
 	// A Retry of the mention and of the message on the previous build. Neither takes the attempt
@@ -594,7 +614,7 @@ func ageOwedDeliveryAttempts(t *testing.T, builds *twoBuilds) {
 func TestThePreviousPublisherSendsANewAttemptAfterItsClaimLapses(t *testing.T) {
 	t.Parallel()
 	build := openPreviousBuild(t)
-	oldSchema := soloDatabase(t, "delivery intents capability "+build.dir, build.executable())
+	oldSchema := soloDatabase(t, build.executable())
 	if hasTable(t, oldSchema, "delivery_intents") {
 		t.Skipf("previous build %s already has delivery intents; its sweep is not the pre-intent sender", shortCommit(build.commit))
 	}

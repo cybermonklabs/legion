@@ -26,6 +26,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/termsafe"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // The live test's environment. TestMemoryGuardLiveSandbox runs only where liveEnv is 1, which the
@@ -130,8 +131,7 @@ const (
 	// liveIssueActDefault is an issue pod's default act share, which v2's verdict holds the guard's
 	// started line and its first kill to where liveSettingsEnv sets no settings.
 	// It is the head's shimwire.MemoryGuardIssueActDefault, which this file cannot name: v2's
-	// negative control builds the file in main's package, which has no such constant, and
-	// TestLiveVerdictReadsTheGuardsOwnWords holds the two equal.
+	// negative control builds the file in main's package, which has no such constant.
 	liveIssueActDefault = 75
 	liveSmalls          = 100
 	liveSmallBytes      = 2 << 20
@@ -148,10 +148,10 @@ const (
 	// liveKillLineBound bounds v2's wait for the processes line of the first kill, whose scan
 	// starts at the kill's reading and whose line comes at the guard's reading after the scan ends.
 	liveKillLineBound = 30 * time.Second
-	// The guard's words a verdict reads that main's package lacks, so this file writes them itself
-	// and TestLiveVerdictReadsTheGuardsOwnWords holds each to the head's own: the processes line's
-	// prefix (processesLine), two of its triggers (triggerBand, triggerKill), the since-stop rule
-	// (ruleSinceStop), and the least time between two band scans of a stay (bandScanEvery).
+	// The guard's words a verdict reads that main's package lacks, so this file writes them itself:
+	// the processes line's prefix (processesLine), two of its triggers (triggerBand, triggerKill),
+	// the since-stop rule (ruleSinceStop), and the least time between two band scans of a stay
+	// (bandScanEvery).
 	liveProcessesPrefix = linePrefix + "processes "
 	liveTriggerBand     = "band"
 	liveTriggerKill     = "kill"
@@ -650,10 +650,15 @@ func (r *liveRun) startGuard() {
 		g.Run(ctx)
 	}()
 	r.guard = g
-	r.stopGuard = sync.OnceFunc(func() {
+	stopped := false
+	r.stopGuard = func() {
+		if stopped {
+			return
+		}
+		stopped = true
 		cancel()
-		<-done
-	})
+		testwait.Receive(r.t, "the guard's Run to return after its context ended", done)
+	}
 }
 
 // measureCPU runs the guard alone for the CPU window, with no scenario and no sampling, and

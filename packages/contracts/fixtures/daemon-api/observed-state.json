@@ -60,6 +60,7 @@
           }
         },
         "session_store": "postgres",
+        "capture_session_evidence": true,
         "agent_secrets": {
           "url": "https://agent-secrets.internal.example",
           "audience": "fixture-broker-audience",
@@ -257,15 +258,6 @@
         ],
         "prompt_file": "/etc/legion/hooks/back-to-implementing.md"
       }
-    ],
-    "roles": [
-      {
-        "name": "checker",
-        "type": "testing",
-        "model": "checker-model",
-        "github_app": "review",
-        "prompt_file": "/etc/legion/roles/checker.md"
-      }
     ]
   },
   "admission": {
@@ -361,6 +353,7 @@
   "issues": {
     "LEGION-207": {
       "key": "LEGION-207",
+      "generation": 2,
       "phase": "done",
       "tree": "LEGION-207",
       "workers": {
@@ -373,6 +366,7 @@
     },
     "LEGION-208": {
       "key": "LEGION-208",
+      "generation": 3,
       "phase": "implementing",
       "tree": "LEGION-208",
       "slot": {
@@ -396,11 +390,13 @@
     },
     "LEGION-209": {
       "key": "LEGION-209",
+      "generation": 1,
       "phase": "admitted",
       "tree": "LEGION-208"
     },
     "LEGION-210": {
       "key": "LEGION-210",
+      "generation": 1,
       "phase": "held",
       "tree": "LEGION-210",
       "slot": {
@@ -416,6 +412,7 @@
     },
     "LEGION-211": {
       "key": "LEGION-211",
+      "generation": 2,
       "phase": "implementing",
       "tree": "LEGION-211",
       "workers": {
@@ -428,6 +425,7 @@
     },
     "LEGION-212": {
       "key": "LEGION-212",
+      "generation": 1,
       "phase": "awaiting_person",
       "tree": "LEGION-212",
       "slot": {
@@ -450,21 +448,25 @@
     },
     "LEGION-214": {
       "key": "LEGION-214",
+      "generation": 1,
       "phase": "admitted",
       "tree": "LEGION-214"
     },
     "LEGION-215": {
       "key": "LEGION-215",
+      "generation": 1,
       "phase": "admitted",
       "tree": "LEGION-215"
     },
     "LEGION-216": {
       "key": "LEGION-216",
+      "generation": 1,
       "phase": "admitted",
       "tree": "LEGION-216"
     },
     "LEGION-218": {
       "key": "LEGION-218",
+      "generation": 1,
       "phase": "reviewing",
       "tree": "LEGION-218",
       "slot": {
@@ -488,6 +490,7 @@
     },
     "LEGION-219": {
       "key": "LEGION-219",
+      "generation": 3,
       "phase": "reviewing",
       "tree": "LEGION-219",
       "slot": {
@@ -511,6 +514,7 @@
     },
     "LEGION-220": {
       "key": "LEGION-220",
+      "generation": 1,
       "phase": "implementing",
       "tree": "LEGION-208",
       "slot": {
@@ -529,6 +533,7 @@
     },
     "LEGION-240": {
       "key": "LEGION-240",
+      "generation": 1,
       "phase": "step",
       "stepRole": "checker",
       "tree": "LEGION-240",
@@ -538,6 +543,7 @@
     },
     "LEGION-241": {
       "key": "LEGION-241",
+      "generation": 1,
       "phase": "held",
       "stepRole": "checker",
       "tree": "LEGION-241",

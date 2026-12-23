@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
 // Three of the migrations that restate graph_edges after 20261109215947: the one that adds the
@@ -60,10 +62,7 @@ const (
 func TestTheLastGraphEdgesRestatementAnswersWhatTheStoreClassRestatementAnswered(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	store := openEmptyTestStore(t)
-	if err := store.Migrate(ctx); err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
+	store := openTestStore(t)
 	storeClassView, err := migrationFiles.ReadFile("migrations/" + storeClassRestatement + ".up.sql")
 	if err != nil {
 		t.Fatalf("read %s: %v", storeClassRestatement, err)
@@ -188,15 +187,18 @@ func TestGraphEdgesEndsOnOneDefinitionWhateverOrderItsRestatementsRan(t *testing
 }
 
 // migrationsWithout is the embedded set without every file of the migrations it names, each
-// named by its file's stem (<version>_<name>). It names at least one: the whole set is
-// Store.Migrate's. A name that matches no file fails the test: such a set would be the whole set
-// under another name.
+// named by its file's stem (<version>_<name>), and without its baselines
+// (pgmigrate.WithoutBaselines), since the database it stands for applied each file it holds; a
+// baseline that covers a file it leaves out would also make Load refuse the set. It names at least
+// one: the whole set is Store.Migrate's. A name that matches no file fails the test: such a set
+// would be the whole set under another name.
 func migrationsWithout(t *testing.T, names ...string) fstest.MapFS {
 	t.Helper()
 	if len(names) == 0 {
 		t.Fatal("migrationsWithout names no migration to leave out: migrate the whole set with Store.Migrate")
 	}
-	entries, err := fs.ReadDir(migrationFiles, "migrations")
+	embedded := pgmigrate.WithoutBaselines(migrationFiles, "migrations")
+	entries, err := fs.ReadDir(embedded, "migrations")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -211,7 +213,7 @@ func migrationsWithout(t *testing.T, names ...string) fstest.MapFS {
 			delete(left, stem)
 			continue
 		}
-		data, err := migrationFiles.ReadFile("migrations/" + entry.Name())
+		data, err := fs.ReadFile(embedded, "migrations/"+entry.Name())
 		if err != nil {
 			t.Fatal(err)
 		}

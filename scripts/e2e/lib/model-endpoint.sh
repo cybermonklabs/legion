@@ -1,19 +1,7 @@
 # shellcheck shell=bash
-# The model endpoint a key file's key is for: Anthropic's own, or the Anthropic-compatible gateway
-# (a LiteLLM proxy, say) LEGION_E2E_MODEL_BASE_URL names. Sourced by claude-backend-tmux.sh,
-# whose own note and fail model_key_preflight calls, by clean-session-stop-tmux.sh and
-# envoy-session-states.sh, by dispatch-session-settings.sh, which checks each provider's base URL
-# with model_base_url_refusal, by lib/install-key-file-model-route.sh, which checks its --base-url
-# with model_base_url_refusal, and by nats-callout-sessions.sh, which also holds Codex's OpenAI
-# Responses-compatible endpoint to its key with responses_key_preflight.
 
-# anthropic_base_url is the endpoint when no base URL is named.
 anthropic_base_url=https://api.anthropic.com
 
-# model_base_url_refusal URL prints why URL cannot be a model base URL, and nothing when it can: an
-# http:// or https:// URL of letters, digits and :/._~- alone, so it carries no user or password
-# and stays a plain YAML scalar in an Oh My Pi models.yml and legion.yaml, ending in neither a colon
-# (YAML reads that as a mapping key) nor a slash (every caller appends /v1/… to it).
 model_base_url_refusal() {
   case "$1" in
   *[!A-Za-z0-9:/._~-]*) echo "holds a character other than letters, digits and :/._~- (so a URL carrying a user or password is refused)" ;;
@@ -24,10 +12,6 @@ model_base_url_refusal() {
   esac
 }
 
-# model_get URL HEADER BODY prints the HTTP code GET URL answered, the response body going to BODY,
-# sent with the key's header file HEADER (no key when HEADER is empty) and the anthropic-version
-# header Anthropic's API requires; `unreachable (curl exited N)` when nothing answered. The key
-# reaches curl by file, never in an argv.
 model_get() {
   local code
   local -a args=(-sS --max-time 30 -o "$3" -w '%{http_code}' -H 'anthropic-version: 2023-06-01')
@@ -36,15 +20,6 @@ model_get() {
   printf '%s\n' "$code"
 }
 
-# model_key_preflight BASE KEY HEADER WHAT holds the model endpoint BASE (Anthropic's own when
-# empty) to the key in KEY, the run's 0600 copy of the key file WHAT names, before anything is
-# created: GET /v1/models with the key must answer 200. With BASE named, two more. GET /v1/models
-# with no key must answer something else, or the endpoint checks no key and its 200 proves nothing
-# about this one. GET /key/info with the key, which a LiteLLM proxy answers with the key's
-# `key_alias`, notes that non-secret name, or that the endpoint names no alias, and never refuses.
-# The key reaches curl in HEADER, a 0600 header file removed before this returns (a refusal is the
-# caller's fail, an exit, so the caller's cleanup removes HEADER too); neither the key nor a
-# response body is printed.
 model_key_preflight() {
   local base=$1 key=$2 header=$3 what=$4 endpoint code alias
   endpoint=${base:-$anthropic_base_url}
@@ -67,7 +42,6 @@ model_key_preflight() {
       fail "the model endpoint $endpoint did not answer GET /v1/models with no key ($code), so whether it checks keys is unknown"
       ;;
     esac
-    # The body may echo the key back, so it is 0600 and read for key_alias alone.
     code=$(umask 077 && model_get "$endpoint/key/info" "$header" "$header.key-info")
     alias=
     [ "$code" != 200 ] || alias=$(jq -r '(.key_alias // .info.key_alias) | strings' "$header.key-info" 2>/dev/null) || alias=
@@ -81,14 +55,6 @@ model_key_preflight() {
   rm -f "$header"
 }
 
-# responses_key_preflight BASE KEY HEADER WHAT MODEL holds the OpenAI Responses-compatible endpoint
-# BASE (what a Codex model provider's base_url names, its /v1 included) to the key in KEY, the run's
-# 0600 copy of the key file WHAT names, before anything is created: GET BASE/models with the key as
-# a bearer must answer 200 and list MODEL, and GET BASE/models with no key must answer something
-# else, or the endpoint checks no key and its 200 proves nothing about this one. The key reaches
-# curl in HEADER, a 0600 header file removed before this returns (a refusal is the caller's fail,
-# an exit, so the caller's cleanup removes HEADER too); neither the key nor a response body is
-# printed.
 responses_key_preflight() {
   local base=$1 key=$2 header=$3 what=$4 model=$5 code listed
   (umask 077 && printf 'Authorization: Bearer %s\n' "$(cat "$key")" >"$header")
@@ -118,4 +84,50 @@ responses_key_preflight() {
     ;;
   esac
   rm -f "$header"
+}
+
+responses_call() {
+  local code
+  local -a args=(-sS --max-time 120 -X "$1" -o "$5" -w '%{http_code}' -H "@$3")
+  [ -z "$4" ] || args+=(-H 'Content-Type: application/json' --data-binary "$4")
+  code=$(umask 077 && curl "${args[@]}" "$2") || code="unreachable (curl exited $?)"
+  printf '%s\n' "$code"
+}
+
+responses_turn_preflight() {
+  local base=$1 header=$2 model=$3 dir=$4 code listed body call
+  mkdir -p "$dir"
+  for call in models responses; do
+    if ! (umask 077 && : >"$dir/$call.body"); then
+      rm -f "$header"
+      fail "could not create the response body file $dir/$call.body"
+    fi
+  done
+  jq -n --arg url "$base/models" '{method: "GET", url: $url, header_names: ["Authorization"], body: null}' \
+    >"$dir/models.request.json"
+  code=$(responses_call GET "$base/models" "$header" "" "$dir/models.body")
+  printf '%s\n' "$code" >"$dir/models.status"
+  listed=false
+  [ "$code" != 200 ] ||
+    listed=$(jq -r --arg m "$model" 'any(.data[]?; .id == $m)' "$dir/models.body" 2>/dev/null) || listed=false
+  if [ "$code" != 200 ]; then
+    rm -f "$header"
+    fail "the model endpoint $base refuses the key: GET $base/models answered $code; its body, never printed, is kept in $dir/models.body"
+  fi
+  if [ "$listed" != true ]; then
+    rm -f "$header"
+    fail "the model endpoint $base answers the key but lists no model $model: GET $base/models answered 200; its body, never printed, is kept in $dir/models.body"
+  fi
+  body=$(jq -cn --arg model "$model" '{model: $model, input: "Reply with the one word: ready.", stream: false}')
+  jq -n --arg url "$base/responses" --argjson body "$body" \
+    '{method: "POST", url: $url, header_names: ["Authorization", "Content-Type"], body: $body}' >"$dir/responses.request.json"
+  code=$(responses_call POST "$base/responses" "$header" "$body" "$dir/responses.body")
+  rm -f "$header"
+  printf '%s\n' "$code" >"$dir/responses.status"
+  if [ "$code" != 200 ] || ! jq -e '.status == "completed" and .error == null and
+    any(.output[]?; .type == "message" and .role == "assistant" and
+      any(.content[]?; .type == "output_text" and ((.text | strings | length) > 0)))' "$dir/responses.body" >/dev/null 2>&1; then
+    fail "the model endpoint $base gives the key no turn of $model: POST $base/responses answered $code, not 200 with a completed result, no error and assistant output_text; its body, never printed, is kept in $dir/responses.body"
+  fi
+  note "the model endpoint $base gives the key a turn of $model: GET /models lists it, and POST /responses answered 200 with a completed result holding assistant text (each call kept in $dir)"
 }

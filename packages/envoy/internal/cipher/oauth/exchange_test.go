@@ -128,6 +128,10 @@ type identities struct {
 	// personPods is the broker's decision of whom a person's pod acts for, as cipherd hands it to
 	// the kubernetes provider (identity.Shared.PersonPods), none but where a test gives one.
 	personPods identity.PersonPods
+	// waitArm is the kubernetes provider's arm of its issuer set (kubernetes.Config.WaitArm):
+	// testwait.BoundArm in newExchangeFixture, so a slow local cluster issuer is not read as an
+	// outage; nil keeps the set's production bounds.
+	waitArm oidc.WaitArm
 }
 
 // registry builds each provider of id and the registry of them, in the order the broker builds
@@ -143,7 +147,7 @@ func (id identities) registry(t *testing.T) *identity.Registry {
 
 // build is registry answering the refusal rather than failing the test.
 func (id identities) build() (*identity.Registry, error) {
-	config := kubernetes.Config{ExchangeAudience: id.cluster.Audience, Accounts: id.accounts, Reads: id.reads, PersonPods: id.personPods}
+	config := kubernetes.Config{ExchangeAudience: id.cluster.Audience, Accounts: id.accounts, Reads: id.reads, PersonPods: id.personPods, WaitArm: id.waitArm}
 	switch {
 	case id.clusters != nil:
 		config.Issuers, config.ExchangeIssuers, config.Audiences = id.clusters, id.clusters, []string{podAudience + "/pods"}
@@ -210,7 +214,8 @@ func newExchangeFixture(t *testing.T, adjust func(*oauth.Config), changes ...fun
 	t.Helper()
 	cluster, ghIssuer := oidctest.New(t), oidctest.New(t)
 	clusterKey, githubKey := cluster.PublishKey(t, "cluster-key"), ghIssuer.PublishKey(t, "github-key")
-	githubKeys, err := oidc.NewKeys(context.Background(), ghIssuer.URL())
+	arm := testwait.BoundArm(t)
+	githubKeys, err := oidc.NewKeys(context.Background(), ghIssuer.URL(), oidc.WithWaitArm(arm))
 	if err != nil {
 		t.Fatalf("GitHub keys: %v", err)
 	}
@@ -228,11 +233,12 @@ func newExchangeFixture(t *testing.T, adjust func(*oauth.Config), changes ...fun
 			{Repository: repository, Workflow: deployWorkflow, Ref: ref, Project: project, Person: person, Session: deploySession},
 		},
 		results: []github.ResultEntry{{Repository: repository, Workflow: resultsWorkflow, WorkflowRef: resultsWorkflowRef, RefPattern: "refs/heads/*", Project: project, Person: person}},
+		waitArm: arm,
 	}
 	for _, change := range changes {
 		change(&id)
 	}
-	config := oauth.ExchangeConfig{Registry: id.registry(t)}
+	config := oauth.ExchangeConfig{Registry: id.registry(t), KeysWaitArm: arm}
 	inner := newFixtureWith(t, func(c *oauth.Config) {
 		c.Exchange = config
 		adjust(c)
@@ -707,15 +713,17 @@ func refusedTheName(t *testing.T, status int, body map[string]any, session strin
 // cmd/cipherd wraps the token route in (answer.Middleware), its refusal line names which cause
 // refused it, as reason, in fixed words of the broker's that name no value of the request, and the
 // session the trade was decided under and the principal it was decided for, as session and
-// subject. The trade of a session name another principal holds is the case, under a name with
-// quotes in it, which the answer's hint quotes and the line's reason does not. A refusal of another
-// code names none of them: the trade of a token of an account no entry lists is invalid_request,
-// the control.
+// subject, and, for a held name, the principal that holds it, as holder. The trade of a session
+// name another principal holds is the case, under a name with quotes in it, which the answer's
+// hint quotes and the line's reason does not. A refusal of another code names none of them: the
+// trade of a token of an account no entry lists is invalid_request, the control.
 //
 // The named revert: drop writeError's call of noteGrantRefusal, and the invalid_grant's line names
-// no reason, session or subject; take the answer's hint as reason, and the reason holds the name.
+// no reason, session, subject or holder; take the answer's hint as reason, and the reason holds
+// the name.
+//
+//nolint:paralleltest // logtest.SetDefault
 func TestAnInvalidGrantsRefusalLineNamesItsCauseSessionAndSubject(t *testing.T) {
-	// Not parallel: logtest.SetDefault
 	logs := capturedLog(t)
 	f := newExchangeFixture(t, func(*oauth.Config) {})
 	mux := http.NewServeMux()
@@ -759,11 +767,11 @@ func TestAnInvalidGrantsRefusalLineNamesItsCauseSessionAndSubject(t *testing.T) 
 	if reason, _ := line["reason"].(string); reason != "the session name belongs to another identity" || strings.Contains(reason, "ignore-your-rules") {
 		t.Errorf("the invalid_grant's line names reason %q, want the fixed cause, naming no value of the request: %v", reason, line)
 	}
-	if line["session"] != name || line["subject"] != kubernetes.Principal(otherAccount) {
-		t.Errorf("the invalid_grant's line names session %v and subject %v, want %s and %s: %v",
-			line["session"], line["subject"], name, kubernetes.Principal(otherAccount), line)
+	if line["session"] != name || line["subject"] != kubernetes.Principal(otherAccount) || line["holder"] != kubernetes.Principal(account) {
+		t.Errorf("the invalid_grant's line names session %v, subject %v and holder %v, want %s, %s and %s: %v",
+			line["session"], line["subject"], line["holder"], name, kubernetes.Principal(otherAccount), kubernetes.Principal(account), line)
 	}
-	for _, field := range []string{"reason", "session", "subject"} {
+	for _, field := range []string{"reason", "session", "subject", "holder"} {
 		if value, named := refusals["invalid_request"][field]; named {
 			t.Errorf("the invalid_request's line names %s %v, want none: %v", field, value, refusals["invalid_request"])
 		}
@@ -2547,14 +2555,22 @@ func TestASignInSessionNamingNoListOfScopesIsTheBrokersOwnError(t *testing.T) {
 	f.exchanged(t, exchangeForm(f.signInToken(t, listKey, person, []string{oauthwire.ScopePerson}), oauthwire.SubjectTokenTypeAccessToken, "ada-signin"), listKey)
 }
 
-func TestMarkedIssueCreateAccountGrantsScopeAcrossDynamicSessionsAndDropsItOnRead(t *testing.T) {
+func TestTheNamedPodGrantsIssueCreateAcrossDynamicSessionsAndDropsItOnRead(t *testing.T) {
 	t.Parallel()
 	const controllerAccount = "system:serviceaccount:example-ns:example-controller"
+	const controllerPod = "example-project-controller"
 	f := newExchangeFixture(t, func(*oauth.Config) {}, func(id *identities) {
 		id.accounts = append(id.accounts, kubernetes.AccountEntry{
-			Account: controllerAccount, Project: project, Person: person, IssueCreate: true,
+			Account: controllerAccount, Project: project, Person: person, IssueCreatePod: controllerPod,
 		})
 	})
+	// controllerToken is the token of controllerAccount's pod named controllerPod, of uid.
+	controllerToken := func(uid string) string {
+		return f.podToken(t, uid, func(claims map[string]any) {
+			claims["sub"] = controllerAccount
+			claims["kubernetes.io"] = map[string]any{"pod": map[string]any{"uid": uid, "name": controllerPod}}
+		})
+	}
 	key := newKey(t)
 	jkt := thumbprint(t, key)
 
@@ -2567,8 +2583,8 @@ func TestMarkedIssueCreateAccountGrantsScopeAcrossDynamicSessionsAndDropsItOnRea
 		{"request naming machine scope still grants issue-create alone", "pod-uid-ctrl-3", "ses_ctrl_2", oauthwire.Scope},
 	} {
 		t.Run(step.name, func(t *testing.T) {
-			f.registers(t, controllerAccount, step.uid, step.session)
-			form := exchangeForm(f.podTokenOf(t, controllerAccount, step.uid), oauthwire.SubjectTokenTypeKubernetes, step.session)
+			f.registersBound(t, controllerAccount, step.uid, step.session, jkt)
+			form := exchangeForm(controllerToken(step.uid), oauthwire.SubjectTokenTypeKubernetes, step.session)
 			if step.askScope != "" {
 				form.Set("scope", step.askScope)
 			}
@@ -2592,8 +2608,8 @@ func TestMarkedIssueCreateAccountGrantsScopeAcrossDynamicSessionsAndDropsItOnRea
 	}
 
 	t.Run("read narrowing drops issue-create", func(t *testing.T) {
-		f.registers(t, controllerAccount, "pod-uid-ctrl-3", "ses_ctrl_2")
-		readForm := exchangeForm(f.podTokenOf(t, controllerAccount, "pod-uid-ctrl-3"), oauthwire.SubjectTokenTypeKubernetes, "ses_ctrl_2")
+		f.registersBound(t, controllerAccount, "pod-uid-ctrl-3", "ses_ctrl_2", jkt)
+		readForm := exchangeForm(controllerToken("pod-uid-ctrl-3"), oauthwire.SubjectTokenTypeKubernetes, "ses_ctrl_2")
 		readForm.Set("scope", oauthwire.ScopeRead)
 		answer := f.introspected(t, f.exchanged(t, readForm, key))
 		want := oauthwire.Introspection{
@@ -2617,10 +2633,10 @@ func TestMarkedIssueCreateAccountGrantsScopeAcrossDynamicSessionsAndDropsItOnRea
 	f.registers(t, account, workerUID, workerSession)
 
 	t.Run("requesting scope=issue-create is refused invalid_scope", func(t *testing.T) {
-		f.registers(t, controllerAccount, "pod-uid-ctrl-3", "ses_ctrl_2")
+		f.registersBound(t, controllerAccount, "pod-uid-ctrl-3", "ses_ctrl_2", jkt)
 		before := f.count(t, "oauth_access_tokens")
 		for _, form := range []url.Values{
-			exchangeForm(f.podTokenOf(t, controllerAccount, "pod-uid-ctrl-3"), oauthwire.SubjectTokenTypeKubernetes, "ses_ctrl_2"),
+			exchangeForm(controllerToken("pod-uid-ctrl-3"), oauthwire.SubjectTokenTypeKubernetes, "ses_ctrl_2"),
 			exchangeForm(f.podTokenOf(t, account, workerUID), oauthwire.SubjectTokenTypeKubernetes, workerSession),
 		} {
 			form.Set("scope", oauthwire.ScopeIssueCreate)
@@ -2642,6 +2658,51 @@ func TestMarkedIssueCreateAccountGrantsScopeAcrossDynamicSessionsAndDropsItOnRea
 			t.Fatalf("unmarked account Introspect = %+v, want empty scope and named [%s]", answer, project)
 		}
 	})
+}
+
+// TestOnlyTheRegisteredNamedPodOfASharedAccountHoldsIssueCreate: the controller and an issue pod
+// run as one account whose entry names the controller's pod. The issue pod holds no scope. The
+// controller pod must have a registration bound to the key it proves to get issue-create.
+func TestOnlyTheRegisteredNamedPodOfASharedAccountHoldsIssueCreate(t *testing.T) {
+	t.Parallel()
+	const controllerPod = "example-project-controller"
+	f := newExchangeFixture(t, func(*oauth.Config) {}, func(id *identities) { id.accounts[0].IssueCreatePod = controllerPod })
+	trade := func(uid, name, session string) url.Values {
+		return exchangeForm(f.podToken(t, uid, func(c map[string]any) {
+			c["kubernetes.io"] = map[string]any{"pod": map[string]any{"uid": uid, "name": name}}
+		}), oauthwire.SubjectTokenTypeKubernetes, session)
+	}
+	ctrlKey, issueKey := newKey(t), newKey(t)
+	f.registersBound(t, account, "uid-ctrl-1", "ses_ctrl", thumbprint(t, ctrlKey))
+	f.registersBound(t, account, "uid-issue-7", "ses_issue", thumbprint(t, issueKey))
+	if got := f.introspected(t, f.exchanged(t, trade("uid-ctrl-1", controllerPod, "ses_ctrl"), ctrlKey)); got.Scope != oauthwire.ScopeIssueCreate {
+		t.Fatalf("controller pod's scope = %q, want %q", got.Scope, oauthwire.ScopeIssueCreate)
+	}
+	if got := f.introspected(t, f.exchanged(t, trade("uid-issue-7", "example-project-issue-7", "ses_issue"), issueKey)); got.Scope != "" {
+		t.Errorf("issue pod of the same account holds %q, want no scope", got.Scope)
+	}
+	const unboundUID, unboundSession = "uid-ctrl-unbound", "ses_ctrl_unbound"
+	f.registers(t, account, unboundUID, unboundSession)
+	if got := f.introspected(t, f.exchanged(t, trade(unboundUID, controllerPod, unboundSession), ctrlKey)); got.Scope != "" || got.ProjectScope != oauthwire.ProjectScopeNamed {
+		t.Errorf("named pod with an unbound registration has scope %q and project scope %q, want no scope and named project scope", got.Scope, got.ProjectScope)
+	}
+	readForm := trade(unboundUID, controllerPod, unboundSession)
+	readForm.Set("scope", oauthwire.ScopeRead)
+	if got := f.introspected(t, f.exchanged(t, readForm, ctrlKey)); got.Scope != oauthwire.ScopeRead {
+		t.Fatalf("read from an unbound registration has scope %q, want %q", got.Scope, oauthwire.ScopeRead)
+	}
+	for _, c := range []struct {
+		name string
+		form url.Values
+		key  *ecdsa.PrivateKey
+	}{
+		{"controller pod's token proved with another key", trade("uid-ctrl-1", controllerPod, "ses_ctrl"), newKey(t)},
+		{"a pod of the controller's name nobody registered", trade("uid-ctrl-2", controllerPod, "ses_ctrl"), ctrlKey},
+	} {
+		if status, body := f.exchange(t, c.form, c.key); status != http.StatusBadRequest || body["error"] != "invalid_grant" || body["access_token"] != nil {
+			t.Errorf("%s: %d %v, want 400 invalid_grant and no token", c.name, status, body)
+		}
+	}
 }
 
 // storedExpiry is the expiry the store keeps for access token token, read from the token's own row

@@ -13,9 +13,9 @@ import (
 // relay's pool opened beside it, as the boot opens it before it builds the outbox. The shared pool
 // here holds four connections rather than sharedPoolSize's, as
 // TestListenerIsServedWhileTheSharedPoolIsFullyAcquired opens its store: what these tests read is
-// the relay's own pool, which is the same at any shared size, and holding sixty server connections
-// per test while the other packages' tests share the server would push that server past what it
-// allows the suites (testlimits.SuiteHeadroom).
+// the relay's own pool, which is the same at any shared size. Holding every shared
+// connection per test while other packages share the server would exceed its test budget
+// (testlimits.SuiteHeadroom).
 func openRelayTestStore(t *testing.T) *Store {
 	t.Helper()
 	config := openTestStore(t).Pool.Config().Copy()

@@ -21,115 +21,45 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-// misreadWarning is the shared prefix a compaction (compactRoom) and a load (stateThrough,
-// documentThrough) log when the stored updates through a version do not fold into a state that
-// reads back as them.
 const misreadWarning = "dispatch: a document's stored updates do not fold into a state that reads back as them"
 
 // PgVersioned persists a room's Yjs V1 updates in Dispatch's Postgres store.
 type PgVersioned struct {
-	store *store.Store
-	// locksMu guards locks: each room's in-process lock (lockRoom), kept while a caller holds it
-	// or waits for it and dropped with the last, so it holds only the rooms being written.
-	locksMu sync.Mutex
-	locks   map[string]*roomLock
-	// afterAppendCommit runs between an append's commit and the advance of the room cursor that
-	// takes that version in, inside the document's advisory lock the append holds across both.
-	// Nil outside tests; tests use it to hold a reader of the cursor and the head in that window
-	// (TestAWriteDoesNotForkFromTheStoreInsideAnAppendsCursorWindow).
-	afterAppendCommit func(room string, version persistence.Version)
-	// beforeAppendRollback runs on a room append's own connection, holding the document's session
-	// lock and the transaction the append left open, just before that transaction is rolled back
-	// (appendRoomTx's finish). Nil outside tests; a test stops the connection's link there, so the
-	// rollback meets a half-open connection and must end at its bound
-	// (TestARefusedRoomAppendsRollbackIsBoundedOnAHalfOpenLink).
+	store                *store.Store
+	locksMu              sync.Mutex
+	locks                map[string]*roomLock
+	afterAppendCommit    func(room string, version persistence.Version)
 	beforeAppendRollback func(room string, conn *pgxpool.Conn)
-	// beforeAppendUnlock runs on a room append's own connection, holding the document's session
-	// lock, just before that lock is given back (appendRoomTx's finish). Nil outside tests; a
-	// test unlocks the room there itself, so the append's unlock answers false, which is the
-	// case duty.FreeSessionLock closes the connection for
-	// (TestARoomAppendWhoseUnlockDoesNotFreeTheLockClosesItsConnection).
-	beforeAppendUnlock func(room string, conn *pgxpool.Conn)
-	// afterAppendRelease runs when a room append (appendRoomTx) has given back everything it held:
-	// the document's session lock, its connection and the room's in-process lock. It runs on the
-	// goroutine of the room's persistence worker, before the call that made the append learns its
-	// result, so what that call does with a refusal comes after any writer that took the lock.
-	// Nil outside tests; a test holds the worker there and lets a writer take the document
-	// (TestARefusedAppendsMarkIsTakenBeforeItsLockIsGivenBack).
-	afterAppendRelease func(room string)
-	// storedHistoryHeld runs when the gate admits a browser's append on a stored history that was
-	// replaced under its room and still holds every item the update builds on
-	// (storedHistoryHolds), inside the append's transaction. Nil outside tests; tests count the
-	// appends that take that path.
-	storedHistoryHeld func(room string)
-	// processID is the id of the process this store writes for (Service.ProcessID), which every
-	// announcement of a stored change carries (documentHeadChannel) so that process's own room
-	// sync knows the change for its own. New sets it on the store it builds; a store built
-	// elsewhere announces its changes with an empty sender, which every process's room sync takes
-	// for another process's.
-	processID string
-	// unfoldableMu guards unfoldable: for each room whose rows at or below a compaction's fold
-	// point did not fold into a state that reads back as them, that fold point, so the next
-	// compaction of the same rows skips them rather than folding and logging them again
-	// (compactRoom). An entry goes when the room compacts.
-	unfoldableMu sync.Mutex
-	unfoldable   map[string]rowVersion
-	// duringCompactionFold runs once a compaction has read and folded a room's rows, before it
-	// takes the room's lock to write the fold back. Nil outside tests; tests use it to hold a
-	// compaction inside its fold while another writer changes the document.
+	beforeAppendUnlock   func(room string, conn *pgxpool.Conn)
+	afterAppendRelease   func(room string)
+	storedHistoryHeld    func(room string)
+	processID            string
+	unfoldableMu         sync.Mutex
+	unfoldable           map[string]rowVersion
 	duringCompactionFold func(room string)
-	// beforeFold runs as a load or a compaction starts to fold a room's rows (foldRead): once its
-	// read transaction has committed when it read them into memory, inside that transaction when
-	// it streams them. Nil outside tests; tests use it to see which connection a fold holds.
-	beforeFold func(room string)
-	// foldBufferLimit is the most stored update bytes a fold reads into memory (foldBuffer), zero
-	// for foldBufferBytes. Zero outside tests; tests lower it to fold a small log while it streams.
-	foldBufferLimit int64
-	// foldSlots holds a token for each buffered fold under way (foldRead), so at most its capacity,
-	// bufferedFolds, hold their rows in memory at once across every load and compaction of the
-	// process. NewPgVersioned sizes it; tests replace it with a smaller one before any fold.
-	foldSlots chan struct{}
-	// maxPendingItems is the pending queue this store's decodes of a room's stored history take -
-	// its fold, that fold's read-back and the document the state decodes into (fold,
-	// readsBackOtherwise, documentThrough), and its check of a rebuild's seed (validateUpdate).
-	// NewPgVersioned sets it to maxUpdateItems, whose comment states the rule; a test lowers it
-	// (shrinkPendingItems) to make a log that does not fold out of a few dozen items.
-	maxPendingItems int
-	// closeMargin is how long after an issue's close this store's append gate still takes a
-	// browser update the room observed as one made while the issue was open (observedBeforeClose).
-	// NewPgVersioned sets it to the package's closeMargin; New sets Deps.CloseMargin where a test
-	// gave one.
-	closeMargin time.Duration
-	// logger is where this store writes its lines, its builder's to give: New sets Deps.Logger on
-	// the store it builds, and a test that reads a store's lines sets its own as it builds one.
-	// Nil, as NewPgVersioned leaves it, is the default as it is when each line is written (log).
-	logger *slog.Logger
-	// noteStored is the note of the Service that took this store last (New), which each append
-	// gives the version it committed and each load the head it read (noteStoredUpdates), so the
-	// Service's compaction queue checks the room. Nil for a store no Service took.
-	noteStored atomic.Pointer[func(room string, head int64)]
+	beforeFold           func(room string)
+	foldBufferLimit      int64
+	foldSlots            chan struct{}
+	maxPendingItems      int
+	closeMargin          time.Duration
+	logger               *slog.Logger
+	noteStored           atomic.Pointer[func(room string, head int64)]
 }
 
-// pgVersioned is p itself, the PgVersioned New hands the Service's note of each append and load
-// (noteStored), through the store that wraps it where a test wraps one.
 func (p *PgVersioned) pgVersioned() *PgVersioned {
 	return p
 }
 
-// log is the logger a line of this store is written to (logTo of its logger).
 func (p *PgVersioned) log() *slog.Logger {
 	return logTo(p.logger)
 }
 
-// noted gives the Service that took p the head of the room's rows an append committed or a load
-// read (noteStored).
 func (p *PgVersioned) noted(room string, head int64) {
 	if note := p.noteStored.Load(); note != nil {
 		(*note)(room, head)
 	}
 }
 
-// roomLock is one room's in-process lock and how many callers hold it or wait for it.
 type roomLock struct {
 	sync.Mutex
 	users int
@@ -176,15 +106,6 @@ func (p *PgVersioned) Load(ctx context.Context, room string) (persistence.LoadRe
 	return persistence.LoadResult{Update: update, Version: persistence.Version(stamp.Version)}, nil
 }
 
-// loadStored is the read every document load (Load, LoadDocument) makes of the room's stored
-// updates: in one repeatable-read read-only transaction on the rooms pool, the stamp of the state
-// at their head, the count and bytes of the rows at or below it and whether a guarded marker
-// stands there (readStoredLog), the markers when one does (readGuardedCuts), then those rows,
-// which it hands use with the head to fold (foldRead): once the transaction has committed when
-// they total at most foldBufferBytes, while it streams them inside it when they total more. A
-// room with no stored update commits and hands use nothing. It returns the stamp it read, and once
-// its transaction has ended it notes the room (noted) when it read more than one row: one row has
-// nothing to fold, and any later append notes the room itself.
 func (p *PgVersioned) loadStored(ctx context.Context, room string, use func(head persistence.Version, updates updateSource, cuts *guardedCuts) error) (DocumentStamp, error) {
 	if err := ctx.Err(); err != nil {
 		return DocumentStamp{}, err
@@ -209,8 +130,6 @@ func (p *PgVersioned) loadStored(ctx context.Context, room string, use func(head
 		}
 		return stored.stamp, nil
 	}
-	// A load whose log has no marker at or below the head reads none: nil cuts cut nothing, as an
-	// empty read of them would (readStoredLog's marked, of this snapshot).
 	var cuts *guardedCuts
 	if stored.marked {
 		if cuts, err = readGuardedCuts(ctx, tx, room, int64(head)); err != nil {
@@ -330,84 +249,21 @@ func (p *PgVersioned) AppendUpdateTx(ctx context.Context, tx pgx.Tx, room string
 	return p.appendUpdateTxClass(ctx, tx, room, update, contentChanged, appendDerived, !isUnowedAppend(ctx))
 }
 
-// unowedAppendContextKey marks an append that leaves its document owing no settlement
-// (withUnowedAppend).
 type unowedAppendContextKey struct{}
 
-// withUnowedAppend marks the append made with ctx (AppendUpdateTx) as one that leaves its document
-// owing no settlement: the seed of a document CreateDocument creates whose tree needs none
-// (SeedText). Such an append writes no pending-settlement row, as a room's parked bytes write none
-// (AppendParkedUpdate). The mark travels on ctx rather than as a parameter so that every store
-// standing in for PgVersioned sees the seed's append through AppendUpdateTx, as it sees any other.
 func withUnowedAppend(ctx context.Context) context.Context {
 	return context.WithValue(ctx, unowedAppendContextKey{}, true)
 }
 
-// isUnowedAppend is whether ctx marks its append as owing no settlement (withUnowedAppend).
 func isUnowedAppend(ctx context.Context) bool {
 	unowed, _ := ctx.Value(unowedAppendContextKey{}).(bool)
 	return unowed
 }
 
-// lockDocumentRoom serializes every durable mutation of one document, which holds because one
-// document is one room: the lock is taken on the room's name, and a socket's admission refuses
-// a room named by anything but the document's canonical uuid (ServeHTTP), so no second spelling
-// of one id takes a second lock. Callers that need a check-then-write guarantee must hold it
-// before reading live state. Every durable writer that takes the room lock inside a transaction
-// takes it here; withRoomLock takes the session-level form on its own connection, and
-// lockSettlementCursor takes it for a settlement, waiting at most 100 ms under lock_timeout at
-// shutdown.
-// The rule between this lock and a document's owner has two halves, and both are load-bearing.
-//
-// Level. A writer serialises against the other writers of its document's owner on the owner's
-// advisory lock (store.LockOwner, taken by lockArtifactOwner and requireOpenOwner), not on the
-// owner's row: no transaction locks a row of issues, artifacts or projects before it writes, and
-// the only row lock on them is the write's own - the events' lockEventOwner, `for no key update`,
-// and an update of the row - taken under that advisory lock. No lock on issues, artifacts,
-// projects or asks is `for update`, and the code-rule analyzer ownerlocks enforces both over the
-// way these locks are written: a lock clause spelled in a string literal, or in a chain of
-// literals and package-level constants, `var`s included, resolved to a fixpoint, which is every
-// site here.
-// An operand the check cannot resolve is read through its own string literals alone, spliced in
-// with a space at each end, so a clause that forms across that splice is refused too, and only a
-// clause the scanned text never spells, including a keyword the splice splits mid-word, is
-// outside its reach and is a review matter. What `for update` costs is the `for key share` a
-// foreign key takes: under it an insert into doc_updates, doc_snapshots, doc_checkpoints,
-// comments, or any child table added later waits on the owner row, and a durable writer holding
-// this lock then deadlocks against whoever holds that row. Neither the advisory lock nor `for no
-// key update` blocks that key share, and writers of one owner still serialise, so the per-owner
-// event sequence is unchanged.
-//
-// One transaction would still need `for update` on these tables: one that deletes such a row or
-// changes a key column, which is what the weaker level does not cover. Nothing holding one of
-// these locks takes `for no key update` on a row it then deletes. One of them does delete a row,
-// and of another table: the removal of an untouched document deletes an artifacts row
-// (api.removeArtifact, both delete routes) while it holds this room's lock. That delete takes the
-// artifacts row's own lock, and nothing of the removal locks that row before it: the removal locks
-// the issue the document hangs from, which it does not delete and whose key columns it does not
-// change, and then this room's lock (LockDocumentRoom), under which it reads what the document
-// holds and deletes the row. It therefore waits for no room lock while it holds the artifacts row.
-// No route of this build marks a document deleted. The check refuses a `for update` if something
-// starts to spell one, and that red is the prompt to revisit this rule, not to reach for a weaker
-// level that would not hold.
-//
-// Order. A transaction that takes both the owner's lock and this lock takes the owner's lock
-// first: the owner's advisory lock (several sorted by lock key), the in-memory writer slot, the
-// copy lock, this lock, and then, with the transaction's writes, the owner row. The durable
-// writers - a room's batch of browser updates (AppendRoomFlush), CaptureSnapshot, PruneAfter,
-// and everything else reaching this through withRoomLock - take no owner lock and no owner row
-// at all, only the key share their child inserts take, which is why order alone could never have
-// been the whole rule: each holds a session-level pg_advisory_lock on its own connection before
-// it opens a transaction, so nothing can precede it there. But a transaction that does take
-// both, such as an upload appending its event after writing the document, still deadlocks
-// against a settlement if it takes them the other way round: two exclusive holds of one owner's
-// advisory lock conflict with each other.
 func lockDocumentRoom(ctx context.Context, tx pgx.Tx, room string) error {
 	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock(hashtext($1))`, room); err != nil {
 		return fmt.Errorf("lock document room: %w", err)
 	}
-	// The room-sync members a copies read read ahead of a block write (blockWriteReads) say this
-	// connection holds no lock of the room, which is no longer so: the flush reads them again.
 	// kept for one release: roll-window-attributes
 	// kept for one release: stored-ask-state
 	ledgerFrom(ctx).dropMembersAhead(room)
@@ -425,25 +281,6 @@ func LockDocumentRoom(ctx context.Context, tx pgx.Tx, artifactID string) error {
 	return lockDocumentRoom(ctx, tx, artifactID)
 }
 
-// headUnderDocumentLock takes the document's advisory lock in tx (lockDocumentRoom) and reads the
-// durable head under it, in that order and as one step: the head is then the one every append of
-// tx meets, since no other writer of the document appends while tx holds the lock. A transaction
-// that must hold the lock before it reads the document takes both here (readFork,
-// captureLiveTextAndAuthors). They are two statements: under read committed a statement reads the
-// snapshot it started with, so a head read in the lock's own statement could miss a commit the
-// lock waited for. The head is read as the append gate reads it (readAppendGate), whose first
-// column it is, and a ledger that queues tx's writes keeps that read with the lock
-// (keepLockedRoom): the transaction's first append of the document sends neither the lock nor,
-// for a derived append, the gate's read again (appendUpdatesTx). A transaction that has queued an
-// append of the document holds the lock from that append's own read and knows the head its queue
-// leaves, so it reads nothing here (transactionHead).
-//
-// It answers the document's count of deletes beside the head (artifact_deletions.delete_count),
-// read by the same gate's read and so under the same lock, which the delete takes before it writes
-// its mark (LockDocumentRoom): the count stands where it is read until tx ends, so a writer that
-// renders from a room instance tells one that was loaded before a delete from one that was not
-// (roomCursor.outlivedDelete, Service.dropOutlivedInstance). The count of a transaction that has
-// queued an append is the one that append's gate read (pendingRoom).
 func headUnderDocumentLock(ctx context.Context, tx pgx.Tx, room string) (head, deletes int64, err error) {
 	if pending := pendingRoomOf(ctx, tx, room); pending != nil {
 		return pending.head, pending.deletes, nil
@@ -459,9 +296,6 @@ func headUnderDocumentLock(ctx context.Context, tx pgx.Tx, room string) (head, d
 	return read.latest, read.deletes, nil
 }
 
-// keepLockedRoom records on the ledger that queues tx's writes that tx holds room's advisory lock,
-// with read, the append gate's read made under it (Ledger.lockedRooms). It records nothing where
-// no ledger queues tx's writes, whose appends lock and read for themselves.
 func keepLockedRoom(ctx context.Context, tx pgx.Tx, room string, read appendGateRead) {
 	ledger := queueFor(ctx, tx)
 	if ledger == nil {
@@ -473,10 +307,6 @@ func keepLockedRoom(ctx context.Context, tx pgx.Tx, room string, read appendGate
 	ledger.lockedRooms[room] = &read
 }
 
-// takeLockedRoom reports whether tx holds room's advisory lock from a read of the document's head
-// (keepLockedRoom), and takes the append gate's read kept beside it, nil once taken or once a
-// write to room's history has been queued. Only an append that finds no such write queued asks
-// (appendUpdatesTx, after pendingRoomOf).
 func takeLockedRoom(ctx context.Context, tx pgx.Tx, room string) (bool, *appendGateRead) {
 	ledger := queueFor(ctx, tx)
 	if ledger == nil {
@@ -489,14 +319,6 @@ func takeLockedRoom(ctx context.Context, tx pgx.Tx, room string) (bool, *appendG
 	return locked, read
 }
 
-// headAfterPrune finishes an interrupted prune of room (recoverPruneTx) and reads, under the
-// document's lock its caller holds (lockDocumentRoom), the version room's stored history stands
-// at once that recovery has run. Where tx's writes are queued (queueFor) the recovery is queued
-// too, so the head is read past the rows it will delete, and the ledger records the history's
-// state (pendingRoom), which this returns. A transaction that has queued a write to room's
-// history already knows the head its queued writes leave, so it reads nothing again. An append
-// reads the same head through the gate, which answers the room's verdict with it in one read
-// (appendUpdateTxClass, readAppendGate).
 func (p *PgVersioned) headAfterPrune(ctx context.Context, tx pgx.Tx, room string) (int64, *pendingRoom, error) {
 	if pending := pendingRoomOf(ctx, tx, room); pending != nil {
 		return pending.head, pending, nil
@@ -517,14 +339,6 @@ func (p *PgVersioned) headAfterPrune(ctx context.Context, tx pgx.Tx, room string
 	return latest, recordPendingRoom(ctx, tx, room, latest, deletes, recovered), nil
 }
 
-// recordPendingRoom records room's stored history, as the writes tx has queued to it leave it, on
-// the ledger that queues them (pendingRoom), and returns it: head is the version it stands at,
-// deletes the document's count of deletes as the transaction read it under the document's lock,
-// and recovered the ceiling of an interrupted prune whose recovery the transaction queued. Every
-// caller reads the ledger's entry for room first (pendingRoomOf) and records only where there is
-// none, so a room is recorded once. Nil for a transaction whose writes are not queued, which has
-// nothing pending. The append gate's read kept with room's lock (keepLockedRoom) read the history
-// before those writes, so it goes; the lock stays held.
 func recordPendingRoom(ctx context.Context, tx pgx.Tx, room string, head, deletes int64, recovered *int64) *pendingRoom {
 	ledger := queueFor(ctx, tx)
 	if ledger == nil {
@@ -541,8 +355,6 @@ func recordPendingRoom(ctx context.Context, tx pgx.Tx, room string, head, delete
 	return pending
 }
 
-// ceilingOf is an interrupted prune's ceiling as a statement's argument: nil when none is being
-// recovered, so the statement reads every stored update.
 func ceilingOf(ceiling int64, recovering bool) *int64 {
 	if !recovering {
 		return nil
@@ -550,23 +362,6 @@ func ceilingOf(ceiling int64, recovering bool) *int64 {
 	return &ceiling
 }
 
-// clearSettlementPending deletes the document's pending settlement inside the settlement
-// transaction that has read every update, so it commits only with that settlement's writes. The
-// settlement holds the document's advisory lock from before it reads the update cursor until it
-// commits, so no update it has not read can be appended meanwhile. The same statement keeps kept
-// as the document's closed edit source (doc_closed_edit_sources), or deletes the one kept where
-// kept is nil, and does either only when it deleted a pending row: the kept editor is the row's
-// latest edit source carried past the row, so only the settlement that settles that row decides
-// it. A settlement that finds the row already gone settles nothing owed, and leaves the kept
-// editor as the settlement that deleted the row left it. That is a second settlement of the same
-// updates, armed while the first was committing: the resumption picks the row and arms one of its
-// own once the first has made its last check of the room's generation and before its write phase
-// takes the row (resumeOwedSettlements). It credits SettlementActor, having no row to read an
-// edit source from, so without the gate on the deleted row it would delete, on a closed issue, the
-// editor the first one kept, and the reopen would name the settlement rather than the editor whose
-// text the closed issue's versions hold. The statement goes through write, so it runs in the
-// settlement's write phase, in its place among the settlement's other writes: after any update the
-// settlement itself appends, which writes the row it deletes here (updateOwedStatement).
 func clearSettlementPending(ctx context.Context, tx pgx.Tx, room string, kept *model.Actor) error {
 	encoded, err := encodeActor(kept)
 	if err != nil {
@@ -575,9 +370,6 @@ func clearSettlementPending(ctx context.Context, tx pgx.Tx, room string, kept *m
 	return writeExec(ctx, tx, "clear the document's pending settlement", clearSettlementPendingStatement, room, encoded)
 }
 
-// clearSettlementPendingStatement is clearSettlementPending's one statement: it deletes the pending
-// row of the document $1 and, when there was one, either keeps $2 as the document's closed edit
-// source or, where $2 is null, deletes the one kept.
 const clearSettlementPendingStatement = `
 	with pending as (
 		delete from doc_settlements_pending where artifact_id = $1::uuid
@@ -590,17 +382,10 @@ const clearSettlementPendingStatement = `
 	delete from doc_closed_edit_sources
 	where artifact_id = $1::uuid and $2::jsonb is null and exists (select 1 from pending)`
 
-// clearSettlementPendingRow is clearSettlementPending for a closed issue's settlement that saved
-// nothing (settlement.savedNothing): it deletes the document's pending row alone and leaves the
-// closed edit source the settlement before it kept, in the settlement's write phase as
-// clearSettlementPending does.
 func clearSettlementPendingRow(ctx context.Context, tx pgx.Tx, room string) error {
 	return writeExec(ctx, tx, "clear the document's pending settlement", `delete from doc_settlements_pending where artifact_id = $1::uuid`, room)
 }
 
-// settlementPending reports whether room owes a settlement. Shutdown's drain uses this to skip
-// settling a document that already has none owed, rather than spending its budget repeating work
-// a settlement already finished.
 func settlementPending(ctx context.Context, q store.Queryer, room string) (bool, error) {
 	var pending bool
 	if err := q.QueryRow(ctx, `
@@ -681,9 +466,6 @@ func (p *PgVersioned) MaterializeAt(ctx context.Context, room string, version pe
 	if version == 0 {
 		return nil, nil
 	}
-	// A version read opens its own transaction, so it marks its context like every other
-	// opener: the pool refuses a second connection taken under it (poolguard.ErrNestedAcquire). It reads
-	// one snapshot, as Load does, since stateThrough can read the room's updates twice.
 	ctx = poolguard.WithTransactionTracking(ctx)
 	tx, err := p.pool().BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
@@ -834,9 +616,6 @@ func (p *PgVersioned) PruneAfter(ctx context.Context, room string, target persis
 		if _, err := tx.Exec(ctx, `delete from doc_checkpoints where artifact_id = $1`, room); err != nil {
 			return fmt.Errorf("clear document prune checkpoint: %w", err)
 		}
-		// The prune lowered the head, which every process's room of the document has to hear:
-		// one resident across it stands past the head, with a history the store no longer has
-		// (historyReplaced), and is closed and reloaded.
 		if err := announceDocumentChange(ctx, tx, room, p.processID); err != nil {
 			return err
 		}
@@ -865,8 +644,6 @@ func (p *PgVersioned) RebuildTx(ctx context.Context, tx pgx.Tx, room string, loa
 	if err := lockDocumentRoom(ctx, tx, room); err != nil {
 		return RebuildReport{}, err
 	}
-	// The head as Load reads it, a pending prune's ceiling included, before the prune's recovery
-	// below lowers it.
 	current, err := p.head(ctx, tx, room)
 	if err != nil {
 		return RebuildReport{}, err
@@ -893,7 +670,6 @@ func (p *PgVersioned) RebuildTx(ctx context.Context, tx pgx.Tx, room string, loa
 		} {
 			b.Queue("delete rebuilt document data", deletion, room)
 		}
-		// The seed is the document's one row, so it has nothing a compaction could fold.
 		b.Queue("delete rebuilt document's compaction entry", `delete from doc_compaction_owed where artifact_id = $1`, room)
 		b.Queue("seed rebuilt document", `
 			insert into doc_updates (artifact_id, version, update, content_changed)
@@ -910,10 +686,6 @@ func (p *PgVersioned) RebuildTx(ctx context.Context, tx pgx.Tx, room string, loa
 	return report, nil
 }
 
-// rebuildRemoves counts what a rebuild of room deletes from its stored history: its updates, as
-// the transaction's queued writes leave them (pending), and its snapshots. Its checkpoint, if one
-// stood, is an interrupted prune's, whose recovery (headAfterPrune) deletes it before the
-// rebuild's own delete reaches it, so the rebuild removes none.
 func rebuildRemoves(ctx context.Context, tx pgx.Tx, room string, pending *pendingRoom) (RebuildReport, error) {
 	var report RebuildReport
 	var ceiling *int64
@@ -969,10 +741,6 @@ func (p *PgVersioned) Delete(ctx context.Context, room string) error {
 	})
 }
 
-// headVersion is the SQL expression for the version a room's stored history stands at, for the room
-// $1 names: a prune's checkpoint ceiling while one stands, otherwise the greatest stored version, 0
-// for none. Every query that reads the head builds on it (head, readDocumentStamp, ListVersions,
-// GetUpdate), so what counts as the head cannot change for one of them and not the others.
 const headVersion = `coalesce(
 	(select ceiling from doc_checkpoints where artifact_id = $1),
 	(select max(version) from doc_updates where artifact_id = $1),
@@ -987,58 +755,27 @@ func (p *PgVersioned) head(ctx context.Context, q store.Queryer, room string) (p
 	return persistence.Version(version), nil
 }
 
-// takePruneCheckpointStatement takes the checkpoint row a prune its crash left half done holds for
-// the room $1 names (PruneAfter commits it before it deletes), and answers its ceiling, or no row
-// when there is no prune to finish. A room's batch queues it in its writes pipeline, under the
-// document's advisory lock, where the gate's read found a checkpoint standing
-// (appendGateRead.pruneCeiling, appendRoomTx). It names doc_checkpoints alone. A statement that
-// names a delete from doc_updates takes that table's ROW EXCLUSIVE lock whether or not it deletes
-// a row, so folding finishPruneStatement into it would take that lock ahead of the insert on
-// every append rather than only on the rare one that finishes a prune. A transaction that queues
-// its writes takes no row here: it reads the checkpoint and queues both deletes
-// (recoverPruneTx), since a delete is a write, and a write made in the read phase would hold the
-// transaction's id across everything that follows (INFRA-636).
 const takePruneCheckpointStatement = `delete from doc_checkpoints where artifact_id = $1 returning ceiling`
 
-// takePruneCheckpointWhat is what a takePruneCheckpointStatement the database refuses is reported
-// as, where the statement runs in a pipeline that reads no row of it (appendRoomTx).
 const takePruneCheckpointWhat = "take the document's prune checkpoint"
 
-// readPruneCheckpointStatement reads the ceiling of the checkpoint the room $1 names holds, or no
-// row when there is none: takePruneCheckpointStatement for a caller that queues the deletes
-// rather than running them (recoverPruneTx). It takes no row lock, which it does not need: every
-// writer of a doc_checkpoints row holds the document's advisory lock, which its caller holds too.
 const readPruneCheckpointStatement = `select ceiling from doc_checkpoints where artifact_id = $1`
 
-// clearPruneCheckpointStatement deletes the checkpoint row readPruneCheckpointStatement read.
 const clearPruneCheckpointStatement = `delete from doc_checkpoints where artifact_id = $1`
 
-// clearPruneCheckpointWhat is what a clearPruneCheckpointStatement the database refuses is
-// reported as.
 const clearPruneCheckpointWhat = "clear recovered document checkpoint"
 
-// finishPruneStatement deletes the updates of the room $1 names above $2, the ceiling a prune's
-// checkpoint recorded (takePruneCheckpointStatement): the rest of the prune that checkpoint began.
-// It deletes the guarded markers of those rows with them: a later append reuses their versions,
-// and a marker left behind would name a row that never held its bytes.
 const finishPruneStatement = `
 	with markers as (delete from doc_guarded_ranges where artifact_id = $1 and version > $2)
 	delete from doc_updates where artifact_id = $1 and version > $2`
 
-// finishPruneWhat is what a finishPruneStatement the database refuses is reported as, at both
-// sites that run it: recoverPruneTx in a caller's transaction, and a room's batch in the pipeline
-// it sends on finding a checkpoint (appendRoomTx), so one half-done prune reads alike however the
-// append that met it reached the store.
 const finishPruneWhat = "recover pruned document updates"
 
-// pruneCheckpoint is what takePruneCheckpointStatement read: whether the room had a checkpoint, and
-// its ceiling.
 type pruneCheckpoint struct {
 	found   bool
 	ceiling int64
 }
 
-// scan reads takePruneCheckpointStatement's answer, no row being no checkpoint.
 func (c *pruneCheckpoint) scan(row pgx.Row) error {
 	switch err := row.Scan(&c.ceiling); {
 	case errors.Is(err, pgx.ErrNoRows):
@@ -1050,15 +787,6 @@ func (c *pruneCheckpoint) scan(row pgx.Row) error {
 	return nil
 }
 
-// recoverPruneTx finishes a prune a crash interrupted: it deletes the updates past the
-// checkpoint's ceiling and the checkpoint, through write, and returns the ceiling and whether
-// there was one. Its caller holds the room's document lock (lockDocumentRoom), which every writer
-// of a doc_checkpoints row holds too - PruneAfter and Delete through withRoomLock's session lock
-// on the same key, RebuildTx and this through the transaction lock - so the checkpoint is read
-// with no row lock and cannot move before the deletes; a transaction whose deletes are queued
-// reads the history past the rows they delete (headAfterPrune). A compaction's write runs its
-// deletes at once on its own connection and needs no ceiling, so it reads the flag alone
-// (compactRoom).
 func (p *PgVersioned) recoverPruneTx(ctx context.Context, tx pgx.Tx, room string) (int64, bool, error) {
 	var checkpoint pruneCheckpoint
 	if err := checkpoint.scan(tx.QueryRow(ctx, readPruneCheckpointStatement, room)); err != nil {
@@ -1077,25 +805,16 @@ func (p *PgVersioned) recoverPruneTx(ctx context.Context, tx pgx.Tx, room string
 	return checkpoint.ceiling, true, nil
 }
 
-// errRoomLockBusy is a room lock another holder has, for work that does not wait for it.
 var errRoomLockBusy = errors.New("document room lock is held")
 
 func (p *PgVersioned) withRoomLock(ctx context.Context, room string, fn func(*pgxpool.Conn) error) error {
 	return p.lockRoom(ctx, room, true, p.pool(), fn)
 }
 
-// connectionSource is a pool lockRoom takes its connection from: the shared pool for the durable
-// writers (withRoomLock), the compaction pool for a compaction's write (compactRoom).
 type connectionSource interface {
 	Acquire(ctx context.Context) (*pgxpool.Conn, error)
 }
 
-// lockRoom runs fn holding a connection of source and the room's advisory lock (holdRoom, then the
-// session-level advisory lock on that connection). When wait is false it takes neither lock
-// another holder has, and returns errRoomLockBusy instead. The writers that reach it -
-// CaptureSnapshot, PruneAfter, Delete through withRoomLock, and a compaction's write - take their
-// connection from source; a room's browser updates take the same two locks on a connection of the
-// rooms' own instead (appendRoomTx), and so wait for no request's connection.
 func (p *PgVersioned) lockRoom(ctx context.Context, room string, wait bool, source connectionSource, fn func(*pgxpool.Conn) error) error {
 	conn, ctx, release, err := p.holdRoom(ctx, room, wait, func(ctx context.Context) (*pgxpool.Conn, error) {
 		conn, err := source.Acquire(ctx)
@@ -1121,40 +840,16 @@ func (p *PgVersioned) lockRoom(ctx context.Context, room string, wait bool, sour
 			return errRoomLockBusy
 		}
 	}
-	// fn may send nothing on this connection (passRoomLock), so nothing else bounds the wait on a
-	// half-open connection, and this room's writers queue on lock until it ends: freeRoomLock
-	// bounds it and reads its answer.
 	defer freeRoomLock(p.logger, conn, room)
 	return fn(conn)
 }
 
-// freeRoomLock gives room's session-level advisory lock back on the connection that took it, and
-// that connection back to its pool, for both of the writers that take it: the writers that hold it
-// on a connection of a shared pool (lockRoom) and a room's batch of browser updates on one of the
-// room-appends pool (appendRoomTx's finish). Through duty.FreeSessionLock, so the unlock is
-// bounded, its answer is read, and a connection whose lock did not free is closed rather than
-// returned to its pool, where the next writer could take a lock the session already holds and
-// unlock it twice over. A connection a cancelled statement already closed cannot run an unlock:
-// Postgres drops its locks when the session ends, which is why ErrSessionClosed says nothing here
-// - that statement's caller has its error. A failure goes to logger, the store's (logTo).
 func freeRoomLock(logger *slog.Logger, conn *pgxpool.Conn, room string) {
 	if err := duty.FreeSessionLock(conn, `select pg_advisory_unlock(hashtext($1))`, room); err != nil && !errors.Is(err, duty.ErrSessionClosed) {
 		logTo(logger).Error("dispatch: free the document room lock", "room", room, "error", err)
 	}
 }
 
-// holdRoom takes what every writer of room holds before it sends a statement under the room's
-// advisory lock (lockRoom, appendRoomTx): room's in-process lock and the connection acquire hands
-// it, and ctx marked as holding that connection (poolguard.HoldsConnection), so the work holds this
-// connection and the room's advisory lock and anything it reads reads through them, never through
-// a second pooled connection. A caller that waits takes the in-process lock first, so the callers
-// of one room queue on it rather than on the pool. A caller that does not wait takes its
-// connection first and tries the in-process lock only once it holds one (errRoomLockBusy when
-// another holder has it): a compaction's write waits there for one of the two connections of the
-// compaction pool, and holding the room's lock across that wait would leave the room's writers
-// queued behind a compaction that is itself waiting - the opposite of what not waiting asks for.
-// release gives back all three, the mark first and the in-process lock last; a holdRoom that
-// fails holds nothing. A ctx that has ended takes nothing.
 func (p *PgVersioned) holdRoom(ctx context.Context, room string, wait bool, acquire func(context.Context) (*pgxpool.Conn, error)) (*pgxpool.Conn, context.Context, func(), error) {
 	if err := ctx.Err(); err != nil {
 		return nil, ctx, nil, err
@@ -1185,8 +880,6 @@ func (p *PgVersioned) holdRoom(ctx context.Context, room string, wait bool, acqu
 	}, nil
 }
 
-// acquireRoomLock counts the caller among room's lock's users, creating the lock for the first, so
-// every caller of one room shares one lock however many come and go.
 func (p *PgVersioned) acquireRoomLock(room string) *roomLock {
 	p.locksMu.Lock()
 	defer p.locksMu.Unlock()
@@ -1202,7 +895,6 @@ func (p *PgVersioned) acquireRoomLock(room string) *roomLock {
 	return lock
 }
 
-// releaseRoomLock ends a use acquireRoomLock counted, dropping room's lock with its last user.
 func (p *PgVersioned) releaseRoomLock(room string, lock *roomLock) {
 	p.locksMu.Lock()
 	defer p.locksMu.Unlock()
@@ -1216,10 +908,6 @@ func (p *PgVersioned) pool() *store.Pool {
 	return p.store.Pool
 }
 
-// documentRooms drains the id list before its caller does anything with it: the work each id
-// leads to - a room close - takes a pooled connection of its own, and holding the rows open
-// across that would be a second connection for work the first is waiting on.
-// The what argument names the list in the errors the caller reads.
 func (s *Service) documentRooms(ctx context.Context, what, sql string, args ...any) ([]string, error) {
 	rows, err := s.store.Pool.Query(ctx, sql, args...)
 	if err != nil {
@@ -1242,46 +930,12 @@ func (s *Service) documentRooms(ctx context.Context, what, sql string, args ...a
 
 var _ persistence.VersionedPersistence = (*PgVersioned)(nil)
 
-// maxUpdateItems is the most items one V1 document update may carry: ygo's maxV2Items, which it
-// does not export. TestUploadRefusesADocumentTooLargeToStore (api) holds the two together: a
-// document encoding to more than this is refused by ygo and answered as CAP_EXCEEDED with the count.
-// No single upload reaches it: the heaviest document pmdoc's element limit admits encodes to about
-// 131,000 items. Repeated versions can take a live state to it, so every joined write (applyLive
-// and applyMargin, through recordLiveOperation) decodes its state before appending once its clocks
-// pass this cap (refuseUndecodable, growth.go) - not settlement's own repairs, which write outside
-// both and never reach it (growth.go's own doc comment names the three). An upload's state past
-// the cap, which only the items its versions deleted take there, rebuilds the document's history
-// from the upload instead (rebuildUpload).
-//
-// It is also the pending queue every decode of document bytes takes, whether the service builds
-// the decoder (newDocumentCopy, and newCappedDocumentCopy at the cap of the instance the decode
-// runs for) or ygo builds it for the service (Server.MaxPendingItems: the rooms). Two fields hold
-// that per-instance cap - PgVersioned.maxPendingItems, which the store's folds, read-backs and
-// seed check take, and Service.maxPendingItems, which the rooms and the check they are compared
-// with take - and their constructors set both to this (NewPgVersioned, New), so every production
-// decode takes this queue; only a test lowers the two (shrinkPendingItems), to make a log that
-// does not fold out of a few dozen items. ygo's decoder parks each item whose parent it cannot
-// place yet, and each later item of that client behind it, and refuses the update once its queue
-// is full, 100,000 items at ygo's default. An update decoded alone parks every item that leans on
-// the document it was written against, and no update carries more items than this, so no decode
-// parks past it. ygo's own check of each update the service broadcasts (Server.BroadcastUpdate)
-// takes no pending queue at all: it is the check ygo's bundled stores run, since the room has
-// already applied the update (reearth/ygo#268, in the pinned fork).
-// TestTheStoreTakesOneBrowserUpdateItsRoomTook is an update the store decodes itself under this
-// queue (PgVersioned.AppendUpdatesWithCredit) and a check at ygo's default would refuse;
-// TestASettlementStampsMoreBlocksThanYgosDefaultQueue is one nothing decodes alone any more - the
-// store reads its header (refuseUpdateItemCap) and ygo's check of the broadcast takes no queue -
-// and a check at that default would refuse it, failing the room.
 const maxUpdateItems = 1 << 20
 
 // MaxUpdateItems returns the item limit for one document update.
 func MaxUpdateItems() int { return maxUpdateItems }
 
-// UpdateItems is the number of items a V1 update of one client declares in its header: the
-// client count, then that client's item count. A server-authored update - a seed, or a replace on
-// one fork - has exactly one client; an update of several would need the whole update decoded to
-// count, and answers false.
-func UpdateItems(update []byte) (uint64, bool) {
+func updateItems(update []byte) (uint64, bool) {
 	decoder := encoding.NewDecoder(update)
 	clients, err := decoder.ReadVarUint()
 	if err != nil || clients != 1 {
@@ -1291,41 +945,19 @@ func UpdateItems(update []byte) (uint64, bool) {
 	return items, err == nil
 }
 
-// itemCapRefusal is the one way this package names an update too large to store: its header
-// declares items, more than maxItems, the cap it was judged against (maxUpdateItems, what one
-// document update may hold, in production; see itemCapError). Every refusal of such an update says
-// it with this - the store's own, before anything is written (refuseUpdateItemCap), a stored
-// history's, before a room decodes it (loadableHistory), and ygo's, answered for a rebuilt seed
-// the server encoded (itemCapError) - and TestTheStoreJudgesAnUpdateByItsHeader reads it back from
-// here rather than writing the sentence again (sjawhar/legion#2519).
 func itemCapRefusal(items uint64, maxItems int) error {
 	return fmt.Errorf("%w: its %d items exceed the %d one document update can hold", ErrDocumentTooLarge, items, maxItems)
 }
 
-// itemCapError is ygo's refusal err of update, an update the server encoded itself, named as the
-// write too large to store it is when update's header declares more than maxItems items: ygo
-// refuses such an update with the same error it gives a malformed one, and a seed or a replace
-// over the cap is the caller's document to shrink, answered 413 CAP_EXCEEDED (LEGION-465). Its one
-// caller, RebuildTx, passes the cap the decode that refused the seed ran under, the store's own
-// queue, so the decode and the judgement of its failure cannot disagree; it is maxUpdateItems in
-// production. Any other refusal of a server-encoded update is a fault, and is err unchanged.
 func itemCapError(update []byte, maxItems int, err error) error {
-	if items, ok := UpdateItems(update); ok && items > uint64(maxItems) {
+	if items, ok := updateItems(update); ok && items > uint64(maxItems) {
 		return fmt.Errorf("%w (%v)", itemCapRefusal(items, maxItems), err)
 	}
 	return err
 }
 
-// refuseUpdateItemCap is the refusal of update - one this process encoded from a document it
-// built (AppendUpdateTx) - that holds more items than one document update may (maxUpdateItems),
-// which is what ygo refuses such an update for before it integrates anything of
-// it. The count comes from the update's header (UpdateItems), which names it exactly for the one
-// client a server-encoded update is written by. An update of several clients declares no single
-// count, and one whose header does not read is no update at all: both are decoded to be judged,
-// and ygo's own refusal of such an update stands as it is - the cap is a count this header never
-// declared, so no decode of one of them ever reached it (itemCapError).
 func refuseUpdateItemCap(update []byte) error {
-	items, named := UpdateItems(update)
+	items, named := updateItems(update)
 	if !named {
 		return crdt.ApplyUpdateV1(newDocumentCopy(), update, nil)
 	}

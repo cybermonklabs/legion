@@ -244,6 +244,10 @@ func (w *workflowRuntime) run(ctx context.Context) error {
 		w.tickEntrySweep(pg.Worker(running, pg.ClassSupervise))
 		return nil
 	})
+	group.Go(func() error {
+		w.tickWorkerLane(pg.Worker(running, pg.ClassSupervise))
+		return nil
+	})
 	if w.rates != nil {
 		group.Go(func() error {
 			w.rates.run(running)
@@ -269,8 +273,9 @@ func (w *workflowRuntime) run(ctx context.Context) error {
 		return nil
 	})
 	group.Go(func() error {
-		// The start read is the daemon's one read of every issue in the workflow: it covers the
-		// deliveries GitHub made while the daemon was down, which nothing redelivers.
+		// The start read is the daemon's one read of every issue in the workflow, once the GitHub
+		// consumer has applied what the stream held at the start (awaitGitHubBacklog): it covers the
+		// facts no event brought.
 		w.readIssuesAtStart(pg.Worker(running, pg.ClassSupervise))
 		return nil
 	})

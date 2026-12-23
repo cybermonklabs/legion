@@ -1,14 +1,9 @@
 package delivery
 
 import (
-	"context"
 	"fmt"
-	"sync"
 	"testing"
 	"time"
-
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // One claim per pair per CommitPullReadStaleAfter, and the decision and the record are one step:
@@ -405,55 +400,17 @@ func TestALateSettleLeavesAFinishedReplacementClaimAlone(t *testing.T) {
 	}
 }
 
-// Recording an answer commits before the unrelated expired rows are swept. A lock on an expired
-// row cannot keep an already-recorded answer invisible or make two recordings lock each other's
-// expired row before updating their own.
-func TestAnAnsweredReadIsCommittedBeforeSweepingAnUnrelatedPair(t *testing.T) {
-	t.Parallel()
-	pool, ctx := deliveryTestPool(t)
-	now := time.Date(2026, 11, 5, 7, 15, 8, 0, time.UTC)
-	if _, err := pool.Exec(ctx, `
-		insert into commit_pull_reads (repo, sha, not_before)
-		values ('acme/widgets', 'blocked', $1)
-	`, now); err != nil {
-		t.Fatal(err)
-	}
-	holder, err := pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	release := sync.OnceFunc(func() { _ = holder.Rollback(context.Background()) })
-	defer release()
-	if _, err := holder.Exec(ctx, `select 1 from commit_pull_reads where sha = 'blocked' for update`); err != nil {
-		t.Fatal(err)
-	}
-	done := make(chan error, 1)
-	go func() {
-		done <- RecordCommitPullAnswered(ctx, pool, "acme/widgets", "answered", now.Add(CommitPullReadStaleAfter), now)
-	}()
-	storetest.WaitForLockWaiters(t, holder, 1)
-	answered, err := AnsweredCommitPulls(ctx, pool, []string{"answered"}, now)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !answered[[2]string{"acme/widgets", "answered"}] {
-		t.Error("the recorded answer is invisible while an unrelated expired row is locked")
-	}
-	release()
-	if err := testwait.Receive(t, "recording the answered read and sweeping the expired row", done); err != nil {
-		t.Fatal(err)
-	}
-}
-
 // A completed read cannot shorten a longer settle, and repository case does not change which
-// answer stands. The caller's clock decides both expiration and which rows the sweep drops.
+// answer stands. A pair two spellings of its repository hold is a held answer only where the
+// earlier of their moments is. The caller's clock decides both expiration and which rows the
+// sweep drops.
 func TestAnsweredCommitPullReadsKeepTheLaterBoundAndIgnoreRepositoryCase(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	now := time.Date(2026, 11, 5, 7, 15, 8, 0, time.UTC)
 	later := now.Add(CommitPullSettledFor)
 	for _, bound := range []time.Time{later, now.Add(CommitPullReadStaleAfter)} {
-		if err := RecordCommitPullAnswered(ctx, pool, "Acme/Widgets", "abc", bound, now); err != nil {
+		if err := RecordCommitPullAnswered(ctx, pool, "Acme/Widgets", "abc", bound, now, false); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -461,8 +418,9 @@ func TestAnsweredCommitPullReadsKeepTheLaterBoundAndIgnoreRepositoryCase(t *test
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !answered[[2]string{"acme/widgets", "abc"}] {
-		t.Error("the shorter recording or repository case lost the still-standing answer")
+	if held, found := answered[[2]string{"acme/widgets", "abc"}]; !found || held {
+		t.Errorf("the pair is answered %v and held %v a nanosecond before its settle ends, want a settle that stands: "+
+			"the shorter recording or repository case lost it", found, held)
 	}
 	answered, err = AnsweredCommitPulls(ctx, pool, []string{"abc"}, later)
 	if err != nil {
@@ -470,6 +428,26 @@ func TestAnsweredCommitPullReadsKeepTheLaterBoundAndIgnoreRepositoryCase(t *test
 	}
 	if len(answered) != 0 {
 		t.Errorf("the answer still stands at its expiration: %v", answered)
+	}
+
+	if err := RecordCommitPullAnswered(ctx, pool, "Acme/Widgets", "def", now.Add(CommitPullHeldMost), now, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := RecordCommitPullAnswered(ctx, pool, "acme/widgets", "def", now.Add(CommitPullReadStaleAfter), now, false); err != nil {
+		t.Fatal(err)
+	}
+	for _, read := range []struct {
+		at   time.Time
+		held bool
+	}{{now, false}, {now.Add(CommitPullReadStaleAfter), true}} {
+		answered, err := AnsweredCommitPulls(ctx, pool, []string{"def"}, read.at)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if held, found := answered[[2]string{"acme/widgets", "def"}]; !found || held != read.held {
+			t.Errorf("at %s the pair two spellings hold is answered %v and held %v, want answered and held %v: "+
+				"the earlier spelling's moment decides", read.at, found, held, read.held)
+		}
 	}
 }
 

@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
@@ -60,7 +61,7 @@ type projectedLookState struct {
 }
 
 func (p projectedLookState) State(ctx context.Context, tx pgx.Tx) (State, []supervise.Claim, error) {
-	claims, err := p.st.EveryClaimOfProjectTx(ctx, tx, testProject)
+	claims, err := snapshotClaimsTx(ctx, p.st, tx, testProject)
 	if err != nil {
 		return State{}, nil, err
 	}
@@ -258,7 +259,7 @@ func newLookIDFixture(t *testing.T, sent bool) *lookIDFixture {
 	if ready.Code != http.StatusNoContent {
 		t.Fatalf("ready %s = %d: %s", token, ready.Code, ready.Body)
 	}
-	machine.Wait()
+	testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
 	c := machine.Claim()
 	if c.Pending == nil || c.Pending.DeliveredAt.IsZero() || c.Pending.LookID != hiddenLookID {
 		t.Fatalf("sent fixture pending = %+v, want sent delivery carrying %q", c.Pending, hiddenLookID)
@@ -731,6 +732,8 @@ func TestEveryRouteIsSearchedForTheLookID(t *testing.T) {
 		"POST /legion/v1/operator/intake/discard":   {notRead: "operator discard of a failed intake event; reads no claim or check"},
 		"POST /legion/v1/operator/project/pause":    {notRead: "operator project pause; returns only the pause record"},
 		"POST /legion/v1/operator/project/resume":   {notRead: "operator project resume; returns only the pause record"},
+		"POST /legion/v1/operator/project/release":  {notRead: "operator project release or its dry run; returns only the release record, whose lines name each Sandbox and each stopped claim's token, issue, role, session and end, never a task or a check"},
+		"GET /legion/v1/operator/project/release":   {notRead: "operator read of the newest project release; returns only the release record, whose lines name each Sandbox and each stopped claim's token, issue, role, session and end, never a task or a check"},
 		"POST /legion/v1/operator/project/p0-bound": {notRead: "operator P0 bound write; returns only the bound"},
 		"POST /legion/v1/operator/project/p0-bound/clear": {
 			notRead: "operator P0 bound clear; returns only the bound",

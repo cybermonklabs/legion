@@ -49,7 +49,7 @@ body: |-
   three notices that skip the hour, and a cycle whose anchor is A at its first rise costs at most
   3 × ⌊(100 − A) / 5⌋ such notices, nine at the default high mark, besides the recovery
   episode's reports, which come at most one an hour; what fills of a given shape cost a pod in a
-  day is measured in docs/kubernetes.md, in the paragraph on `runtime.kubernetes.volume_trim`,
+  day is measured in docs/kubernetes/configuration.md, in the paragraph on `runtime.kubernetes.volume_trim`,
   under "Configuration" of "Kubernetes runtime: the Go daemon on Agent Sandbox". The
   switched-off notice is sent whatever the bounds stand at. A rollback below this release deletes
   the queued notices first, by the way back of `20261111090000_volume_trim_notices`, the last

@@ -7,6 +7,7 @@ import (
 	"net/http"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/githubrate"
 
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/ghbranch"
@@ -16,6 +17,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
+
+// CloseRootReadCaller is the caller kind (githubrate.WithCaller) of the root close check's branch
+// and pull request reads, which the daemon's rate reading counts its calls on each installation by.
+const CloseRootReadCaller = "close_root_read"
 
 // heldRootRead is GitHub's answer on each branch of recorded, a held root its architect closes:
 // each branch the plan of its generation names (record.IssueBranches), with the commits it holds
@@ -36,7 +41,7 @@ import (
 // is 500 RECORD_UNAVAILABLE, and a server with no token source 500
 // GITHUB_TOKEN_SOURCE_UNAVAILABLE.
 func (s *server) heldRootRead(w http.ResponseWriter, r *http.Request, recorded record.Issue) (*intake.HeldRead, bool) {
-	ctx := r.Context()
+	ctx := githubrate.WithCaller(r.Context(), CloseRootReadCaller)
 	if s.tokens == nil {
 		s.writeFailure(w, r, http.StatusInternalServerError, "GITHUB_TOKEN_SOURCE_UNAVAILABLE", "GitHub token source is unavailable")
 		return nil, false
@@ -116,7 +121,9 @@ func (s *server) refusedBeforeRead(w http.ResponseWriter, r *http.Request, fact 
 		return false
 	}
 	var refusal *intake.Refusal
-	if err := store.TransactWith(r.Context(), s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+	// One snapshot for the whole judgement, as the plan route's read (plan.go): the close's fences,
+	// the plan's hold and the close's own refusals read the same record.
+	if err := store.TransactWith(r.Context(), s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly, IsoLevel: pgx.RepeatableRead}, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
 		refusal, err = s.acceptance.CloseRootRefusal(ctx, tx, fact)
 		return err

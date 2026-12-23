@@ -16,12 +16,9 @@ import (
 )
 
 // RollupGraphQLTimePerMinute is the GraphQL processing time a process's first pass allows its read
-// of the CI rollups (readRollups) in a minute on average, of the 60 seconds GitHub allows the whole
-// App: each query after the first waits, before it is sent, five times the duration of the query
-// before it (githubapp.GraphQLWait), so the read's last query holds back nothing after it. It is
-// an average, not a ceiling: a query of 1 second, its wait of 5 and a query of 9.5 take 10.5
-// seconds of GraphQL time in 16. The merge window's reconcile allows itself 20
-// (delivery.WindowGraphQLTimePerMinute), which leaves 30 for delivery's search and other reads.
+// of the CI rollups (readRollups) in a minute on average. Each query after the first waits five
+// times the duration of the query before it (githubapp.GraphQLWait). The last query adds no
+// pause. A slot wait is not counted as time at GitHub for this pace.
 const RollupGraphQLTimePerMinute = 10 * time.Second
 
 // RollupShare is the share of the pass's period (Reconciler.PassTimeout, else Interval) a process's
@@ -43,9 +40,10 @@ const RollupGraphQLTimePerMinute = 10 * time.Second
 // which the client's deadlines of its own requests end -- in a cold first pass the installation
 // lookup, the grant read and the mint. Between the check of its share before a wait and the check
 // before the query it reads the shared limits once and leaves one pause (RequestPace), so the read
-// ends within its share, one read of the shared limits, one pause and that one call. Every head the
-// read did not class stays unread, and where nothing failed before, the read's failure names its
-// share.
+// ends within its share, one read of the shared limits, one pause and that one call, which can
+// include the client's wait for the installation's bulk GraphQL slot.
+// The pace uses the client's measurement of the GitHub request alone. Every head the read
+// did not class stays unread, and where nothing failed before, the read's failure names its share.
 const RollupShare = 5
 
 // rollupsPerQuery is the most heads one query of the CI rollups asks about (rollupQuery): a
@@ -280,12 +278,12 @@ func (read *rollupRead) fail(err error) {
 // takes the same one), groups the heads by the installation the token is of, in the batch's order,
 // and asks about each group's heads in queries of at most rollupsPerQuery (queryRollups). Before
 // each query after the first it waits the share of GitHub's GraphQL time the query before it
-// leaves (githubapp.GraphQLWait, RollupGraphQLTimePerMinute) on the pass's clock, as the merge
-// window's reconcile waits between its own; no wait follows the last query. Then it reads the
-// shared limits on the token's scopes, as a head's read does (takeUpHead), and leaves the pause a
-// REST request leaves (pace): the queries are within the pass's bound, and the pass's first request
-// waits nothing. RollupShare states the read's share of the pass and every way the read ends
-// (askRollups).
+// leaves (githubapp.GraphQLWait, RollupGraphQLTimePerMinute) on the pass's clock. The client
+// also acquires the installation's bulk GraphQL slot. No wait follows the last query. Then
+// it reads the shared limits on the token's scopes, as a query reads them (queryLimited), and
+// leaves the pause a REST request leaves (pace): the queries are within the pass's bound, and the
+// pass's first request waits nothing. RollupShare states the read's share of the pass and every way
+// the read ends (askRollups).
 //
 // A token that fails other than as RollupShare says leaves its repository's heads unread, and the
 // read goes on. queryRollups says what of an answer leaves one head unread.
@@ -413,7 +411,7 @@ func (r *Reconciler) askRollups(ctx context.Context, asked []rollupHead, c *coun
 			if r.cutShort(ctx, c) {
 				return
 			}
-			if at := r.limited(ctx, scopes(group.scope)...); at != nil {
+			if at := r.queryLimited(ctx, scopes(group.scope)...); at != nil {
 				read.fail(at.endedThe(rollupsRead))
 				return
 			}
@@ -436,7 +434,7 @@ const rollupsRead = "read of the CI rollups"
 
 // queryRollups sends one query of the CI rollups of batch, heads of one installation, with token
 // (rollupQuery), and writes in read the class GitHub answered for each head and the first
-// failure. It answers how long the query took on the pass's clock, which sets the wait before the
+// failure. It answers the request duration measured by the client, which sets the wait before the
 // next query (askRollups), and false where the query failed or met a rate limit or the pass's end
 // (RollupShare lists them), which ends the read and leaves every head of batch unread. An errors
 // entry names no head of batch where its path is empty or does not begin with the field h<i> of
@@ -447,12 +445,9 @@ const rollupsRead = "read of the CI rollups"
 // did, and else the first.
 func (r *Reconciler) queryRollups(ctx context.Context, token, scope string, batch []rollupHead, c *counts, read *rollupRead) (took time.Duration, goOn bool) {
 	query, variables := rollupQuery(batch)
-	clock := r.deadlineClock()
-	began := clock.Now()
-	body, status, header, err := r.GitHub.GraphQL(ctx, token, query, variables)
-	took = clock.Now().Sub(began)
-	// A query a limit the shared ledger holds was not sent (githubapp.Client.GraphQL).
-	if limited, ok := githubapp.AsRateLimit(err); !ok || !limited.Held {
+	body, status, header, times, err := r.GitHub.GraphQLTimed(ctx, token, query, variables, githubapp.GraphQLBulk)
+	took = times.GitHub
+	if times.Sent {
 		c.queries++
 	}
 	if err == nil {

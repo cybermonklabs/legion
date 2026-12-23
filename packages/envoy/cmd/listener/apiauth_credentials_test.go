@@ -281,8 +281,15 @@ func requestSeries(t *testing.T, met *metrics.Registry) map[[2]string]int64 {
 	t.Helper()
 	recorder := httptest.NewRecorder()
 	met.Handler().ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	return parseRequestSeries(t, recorder.Body.String())
+}
+
+// parseRequestSeries reads envoy_listener_requests_total from a /metrics exposition, keyed by its
+// credential and path labels.
+func parseRequestSeries(t *testing.T, exposition string) map[[2]string]int64 {
+	t.Helper()
 	series := map[[2]string]int64{}
-	scanner := bufio.NewScanner(strings.NewReader(recorder.Body.String()))
+	scanner := bufio.NewScanner(strings.NewReader(exposition))
 	for scanner.Scan() {
 		labels, ok := strings.CutPrefix(scanner.Text(), "envoy_listener_requests_total{")
 		if !ok {
@@ -607,21 +614,27 @@ func TestResolveListenerGoogleConfig(t *testing.T) {
 	}
 }
 
-// A listener that takes Google identities requires a bearer, so the boot log's hosts line says
-// /v1 is served to any Host, as it says for the other two bearers.
+// A listener that takes Google identities requires a bearer, and one that requires a broker token
+// requires that credential, so the boot log's hosts line says /v1 is served to any Host, as it says
+// for the other two bearers. A listener that takes broker tokens and requires none is served to
+// loopback and its allowed hosts, as an open one is.
 func TestDescribeListenerAPIHostsCountsEveryBearer(t *testing.T) {
 	t.Parallel()
 	google := &googleIdentities{audience: listenerGoogleAudience, accounts: []string{listenerGoogleAccount}}
+	brokers := newBrokerTokens(listenerBrokerConfig{BrokerURL: "http://broker.example", AccountTokenFile: "/var/run/secrets/broker/token", Origin: listenerBrokerOrigin})
+	allowed := []string{"hub.internal.example"}
 	for _, tc := range []struct {
 		name string
 		auth listenerAPIAuth
 		want string
 	}{
 		{name: "open", auth: listenerAPIAuth{}, want: "loopback"},
-		{name: "open with allowed hosts", auth: listenerAPIAuth{allowedHosts: []string{"hub.internal.example"}}, want: "loopback, hub.internal.example"},
-		{name: "the shared token", auth: listenerAPIAuth{token: "expected-token"}, want: "any (a bearer is required)"},
-		{name: "Google identities alone", auth: listenerAPIAuth{google: google}, want: "any (a bearer is required)"},
-		{name: "Google identities beside allowed hosts", auth: listenerAPIAuth{google: google, allowedHosts: []string{"hub.internal.example"}}, want: "any (a bearer is required, so ENVOY_ALLOWED_HOSTS is unused)"},
+		{name: "open with allowed hosts", auth: listenerAPIAuth{allowedHosts: allowed}, want: "loopback, hub.internal.example"},
+		{name: "the shared token", auth: listenerAPIAuth{token: "expected-token"}, want: "any (a credential is required)"},
+		{name: "Google identities alone", auth: listenerAPIAuth{google: google}, want: "any (a credential is required)"},
+		{name: "Google identities beside allowed hosts", auth: listenerAPIAuth{google: google, allowedHosts: allowed}, want: "any (a credential is required, so ENVOY_ALLOWED_HOSTS is unused)"},
+		{name: "broker tokens it does not require", auth: listenerAPIAuth{brokers: brokers, allowedHosts: allowed}, want: "loopback, hub.internal.example"},
+		{name: "a broker token it requires", auth: listenerAPIAuth{brokers: brokers, brokerRequired: true, allowedHosts: allowed}, want: "any (a credential is required, so ENVOY_ALLOWED_HOSTS is unused)"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := describeListenerAPIHosts(tc.auth); got != tc.want {

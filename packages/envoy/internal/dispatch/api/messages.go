@@ -15,11 +15,13 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/inbox"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -46,6 +48,11 @@ type createMessageInput struct {
 	Actor          *model.Actor `json:"actor"`
 	sendRequestKey *string
 	liveView       bool
+	mentionPeople  *[]string
+	// recordWith queues a caller's own record of the message in the transaction that stores it,
+	// after its first delivery attempt, so no reader can find the message sent and that record
+	// missing: a Rewrite's run names its side question on its row this way (sendRewriteSideQuestion).
+	recordWith func(b *store.WriteBatch, messageID string)
 }
 
 // messageRead is one conversation as a route answers it: its root message and every message
@@ -107,12 +114,16 @@ func (s *server) postIssueMessage(w http.ResponseWriter, r *http.Request, actor 
 		return
 	}
 	issueKey := r.PathValue("key")
+	var people []string
+	input.mentionPeople = &people
 	message, advice, err := s.createStoredMessage(r.Context(), "", &issueKey, input, delivery, false, actor)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	WriteJSON(w, http.StatusCreated, withAdvice(newShapedMessage(message, wantsDisplayTrees(r)), advice))
+	WriteJSON(w, http.StatusCreated, withAdvice(issueMessageResponse{
+		shapedMessage: newShapedMessage(message, wantsDisplayTrees(r)), People: people,
+	}, advice))
 }
 
 // createAgentMessageInput is the body of POST /api/v1/agents/{session_id}/messages and of POST
@@ -590,6 +601,11 @@ func (s *server) createStoredMessage(
 			insert into messages (id, issue_key, author, body, target, in_reply_to, replies_to_block, replies_to_quote, replies_to_occurrence, created_at)
 			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
 		`, messageID, issueKey, author, input.Body, input.Target, input.InReplyTo, message.RepliesToBlock, quote, occurrence, createdAt)
+		if input.mentionPeople != nil {
+			inbox.RecordMentions(b, inbox.MentionWrite{
+				ThreadID: root, Kind: "message", IssueKey: issueKey, ID: messageID, At: createdAt, Author: actor,
+			}, bodyPersonMentions(input.Body, s.deps.Origins), nil, mentionedPeople(input.mentionPeople))
+		}
 		// A direct Send's request key commits with its message (message_send_request_keys), so
 		// the author's read finds the key as soon as it finds the message.
 		if input.sendRequestKey != nil {
@@ -650,6 +666,9 @@ func (s *server) createStoredMessage(
 				connectedOnly: connectedOnly,
 				dedupeID:      model.MessageIdempotencyKey(messageID, delivery),
 			}, &intentIDs)
+		}
+		if input.recordWith != nil {
+			input.recordWith(b, messageID)
 		}
 		return nil
 	}); err != nil {
@@ -1155,20 +1174,20 @@ func (s *server) readMessage(ctx context.Context, who model.Actor, issueKey, id 
 
 // hydrateMessageThreadRows reads each side table once for all roots: the roots' deliveries,
 // the replies at every depth, and the blocks those messages answer, as visible to who.
-func (s *server) hydrateMessageThreadRows(ctx context.Context, who model.Actor, roots []model.Message) (map[string][]model.MessageDelivery, map[string][]model.Message, error) {
+func (s *server) hydrateMessageThreadRows(ctx context.Context, q queryer, who model.Actor, roots []model.Message) (map[string][]model.MessageDelivery, map[string][]model.Message, error) {
 	rootIDs := make([]string, len(roots))
 	for index, root := range roots {
 		rootIDs[index] = root.ID
 	}
-	deliveries, err := s.loadMessageDeliveries(ctx, s.deps.Store.Pool, rootIDs)
+	deliveries, err := s.loadMessageDeliveries(ctx, q, rootIDs)
 	if err != nil {
 		return nil, nil, err
 	}
-	replies, err := s.loadMessageReplyChains(ctx, s.deps.Store.Pool, rootIDs)
+	replies, err := s.loadMessageReplyChains(ctx, q, rootIDs)
 	if err != nil {
 		return nil, nil, err
 	}
-	if err := hydrateThreadReplyBlocks(ctx, s.deps.Store.Pool, who, roots, replies); err != nil {
+	if err := hydrateThreadReplyBlocks(ctx, q, who, roots, replies); err != nil {
 		return nil, nil, err
 	}
 	return deliveries, replies, nil
@@ -1177,7 +1196,7 @@ func (s *server) hydrateMessageThreadRows(ctx context.Context, who model.Actor, 
 // hydrateMessageThreads shapes the batch in one display-tree reader, which fetches the trees
 // and stores back any that were missing.
 func (s *server) hydrateMessageThreads(ctx context.Context, who model.Actor, roots []model.Message, trees bool) ([]messageRead, error) {
-	deliveries, replies, err := s.hydrateMessageThreadRows(ctx, who, roots)
+	deliveries, replies, err := s.hydrateMessageThreadRows(ctx, s.deps.Store.Pool, who, roots)
 	if err != nil {
 		return nil, err
 	}
@@ -1264,18 +1283,15 @@ func (s *server) issueRootMessages(ctx context.Context, key string) ([]model.Mes
 	return roots, rows.Err()
 }
 
-// agentConversationRootsCTE names `roots`: every root of one session's conversations, with the
-// time it last moved and whether it holds a reply the caller has not read. Its parameters are
-// unreadDirectRepliesCTE's own (unreadDirectRepliesArgs), the session in $3, so a read appending
-// its own starts at $4; the reads select messageColumns and then unread from it, the columns
-// readAgentConversations scans.
-const agentConversationRootsCTE = `
+// The root query appends the viewer in $4 after the unread query's session in $3.
+// Authorize issue roots before walking replies or cutting a page: their replies share the issue.
+var agentConversationRootsCTE = `
 		with recursive` + unreadDirectRepliesCTE + `,
 		-- Two indexed branches rather than one scan with an OR across two tables: the roots
 		-- targeted at this session (messages_session_roots) and the roots one of its deliveries
 		-- names (message_deliveries_session). An OR spanning messages and message_deliveries can
 		-- use neither index, and Postgres reads every root there is.
-		candidates as (
+		targeted as (
 			select m.id, m.issue_key, m.author, m.body, m.target, m.in_reply_to, m.broadcast_id, m.created_at, m.replies_to_block, m.edited_at, m.deleted_at, m.deleted_by
 			from messages m
 			where m.in_reply_to is null and m.target = 'session:' || $3::text
@@ -1284,6 +1300,10 @@ const agentConversationRootsCTE = `
 			from messages m
 			join message_deliveries d on d.message_id = m.id
 			where m.in_reply_to is null and d.session_id = $3::text
+		),
+		candidates as (
+			select m.* from targeted m
+			where m.issue_key is null or ` + access.IssueProjectClause("m.issue_key", "$4") + `
 		),
 		-- One walk down every candidate's replies, not one per candidate. A lateral per root
 		-- estimates at the recursive walk's cost times the number of roots, which put the plan
@@ -1321,23 +1341,7 @@ func (s *server) listAgentMessages(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apicode.MessageInput, "session id is required")
 		return
 	}
-	// Newest activity first: a conversation moves up when anyone replies anywhere in it, so the
-	// newest one the Agents page opens on is the one that last moved, not the one last started.
-	// The window is the 50 that moved last, plus every conversation holding a reply this viewer
-	// has not read, in one activity order. The unread term has no ceiling: it is exactly what
-	// `unread_replies` counts (both read the shared unreadDirectRepliesCTE), so the count and the
-	// window can never disagree. Bounding it would reopen LEGION-301's defect at a higher
-	// threshold - a reply counted, never shown, and then marked read by a watermark that only
-	// moves forward.
-	result, err := s.readAgentConversations(r.Context(), actor, agentConversationRootsCTE+`,
-		ranked as (
-			select *, row_number() over (order by moved desc, id desc) as rank from roots
-		)
-		select `+messageColumns+`, unread
-		from ranked
-		where rank <= 50 or unread
-		order by moved desc, id desc
-	`, unreadDirectRepliesArgs(actor.ID, &sessionID), wantsDisplayTrees(r))
+	result, _, err := s.agentConversations(r.Context(), actor, sessionID, nil, wantsDisplayTrees(r))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -1345,11 +1349,84 @@ func (s *server) listAgentMessages(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, result)
 }
 
+// The v1 window includes every unread conversation, even when it falls outside the 50 that
+// moved last. A reply counted but not shown could otherwise be cleared by a read mark.
+var agentConversationWindow = agentConversationRootsCTE + `,
+		ranked as (
+			select *, row_number() over (order by moved desc, id desc) as rank from roots
+		)
+		select ` + messageColumns + `, unread
+		from ranked
+		where rank <= 50 or unread
+		order by moved desc, id desc
+	`
+
+var agentConversationPage = agentConversationRootsCTE + `
+	select ` + messageColumns + `, unread
+	from roots
+	where not $5::boolean or unread
+	order by moved desc, id desc
+	limit $6 offset $7`
+
+// conversationVisibility uses the credential saved by the person-scope gate, not the actor
+// actingPerson builds for posts, which no longer carries the credential's project list.
+func conversationVisibility(ctx context.Context, q store.Queryer) ([]byte, error) {
+	caller, ok := ctx.Value(resolvedCallerKey{}).(resolvedCaller)
+	if !ok {
+		return nil, errNoRequestViewer
+	}
+	if caller.err != nil {
+		return nil, caller.err
+	}
+	viewer, err := access.Resolve(ctx, q, caller.actor)
+	if err != nil {
+		return nil, err
+	}
+	return access.VisibilityArgument(viewer), nil
+}
+
+func (s *server) agentConversations(ctx context.Context, actor model.Actor, session string, query *agentMessagesV2Query, trees bool) ([]agentConversationRead, int, error) {
+	// An access change can race a read. A snapshot that saw the old grant must not see new
+	// rows that were written after that grant ended, including replies added to old roots.
+	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return nil, 0, err
+	}
+	defer tx.Rollback(ctx)
+	visibility, err := conversationVisibility(ctx, tx)
+	if err != nil {
+		return nil, 0, err
+	}
+	statement := agentConversationWindow
+	args := append(unreadDirectRepliesArgs(actor.ID, &session), visibility)
+	var total int
+	if query != nil {
+		statement = agentConversationPage
+		args = append(args, query.Unread, query.Limit, query.Offset)
+		if err := tx.QueryRow(ctx, agentConversationRootsCTE+`
+			select count(*) from roots where not $5::boolean or unread
+		`, args[:5]...).Scan(&total); err != nil {
+			return nil, 0, fmt.Errorf("count the session's conversations: %w", err)
+		}
+	}
+	reader := s.readDisplayTrees(ctx, trees)
+	result, err := s.readAgentConversations(ctx, tx, actor, statement, args, reader)
+	if err != nil {
+		return nil, 0, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, 0, err
+	}
+	// This cache is addressed by the text already read in the snapshot, not the source row.
+	reader.resolve()
+	return result, total, nil
+}
+
 // readAgentConversations reads roots and their unread verdicts in query order, then hydrates and
 // shapes their threads in one batch for both route versions, with the request key of each message
 // of who's own (sendRequestKeys).
-func (s *server) readAgentConversations(ctx context.Context, who model.Actor, query string, args []any, trees bool) ([]agentConversationRead, error) {
-	rows, err := s.deps.Store.Pool.Query(ctx, query, args...)
+func (s *server) readAgentConversations(ctx context.Context, q queryer, who model.Actor, query string, args []any, reader *displayTreeReader) ([]agentConversationRead, error) {
+	rows, err := q.Query(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -1369,7 +1446,7 @@ func (s *server) readAgentConversations(ctx context.Context, who model.Actor, qu
 		return nil, err
 	}
 	rows.Close()
-	deliveries, replies, err := s.hydrateMessageThreadRows(ctx, who, roots)
+	deliveries, replies, err := s.hydrateMessageThreadRows(ctx, q, who, roots)
 	if err != nil {
 		return nil, err
 	}
@@ -1384,11 +1461,10 @@ func (s *server) readAgentConversations(ctx context.Context, who model.Actor, qu
 			}
 		}
 	}
-	keys, err := s.sendRequestKeys(ctx, owned)
+	keys, err := sendRequestKeys(ctx, q, owned)
 	if err != nil {
 		return nil, err
 	}
-	reader := s.readDisplayTrees(ctx, trees)
 	result := make([]agentConversationRead, len(roots))
 	for index, root := range roots {
 		row := &result[index]
@@ -1402,18 +1478,17 @@ func (s *server) readAgentConversations(ctx context.Context, who model.Actor, qu
 			row.Replies[i].shapeFor(reply, keys[reply.ID], who, reader)
 		}
 	}
-	reader.resolve()
 	return result, nil
 }
 
 // sendRequestKeys is the request key of each message of ids that has one, by the message's id
 // (message_send_request_keys). It sends no query for no id.
-func (s *server) sendRequestKeys(ctx context.Context, ids []string) (map[string]*string, error) {
+func sendRequestKeys(ctx context.Context, q queryer, ids []string) (map[string]*string, error) {
 	keys := map[string]*string{}
 	if len(ids) == 0 {
 		return keys, nil
 	}
-	rows, err := s.deps.Store.Pool.Query(ctx, `
+	rows, err := q.Query(ctx, `
 		select message_id::text, send_request_key from message_send_request_keys where message_id = any($1::uuid[])
 	`, ids)
 	if err != nil {

@@ -36,7 +36,7 @@ type ownerlessThread struct {
 	database                   *store.Store
 	issue, project             string
 	post, reply                string
-	postBody, tailBlock        string
+	tailBlock                  string
 	kept, keptReply, keptBlock string
 	document, documentID       string
 	citer                      string
@@ -98,7 +98,7 @@ func newOwnerlessThread(t *testing.T) ownerlessThread {
 		return decodeBody[model.Comment](t, created).ID
 	}
 	post := thread.writeSided(t, onIssue, ownerlessHead, ownerlessTail, ownerlessReply+", a reply in the direct conversation.")
-	thread.post, thread.reply, thread.postBody, thread.tailBlock = post.id, post.reply, post.body, post.tailBlock
+	thread.post, thread.reply, thread.tailBlock = post.id, post.reply, post.tailBlock
 	for _, control := range []struct {
 		name, marker string
 		create       func(map[string]any) string
@@ -119,8 +119,8 @@ func newOwnerlessThread(t *testing.T) ownerlessThread {
 	return thread
 }
 
-// sidedComment is a comment writeSided wrote: its id, its body, its last block and its reply.
-type sidedComment struct{ id, body, tailBlock, reply string }
+// sidedComment is a comment writeSided wrote: its id, its last block and its reply.
+type sidedComment struct{ id, tailBlock, reply string }
 
 // writeSided writes through create, as alice, a person, a comment with the side records a comment of
 // release 1 can have: a mention of tourRecipient whose attempt the listener took, sent; an edit,
@@ -139,7 +139,7 @@ func (thread ownerlessThread) writeSided(t *testing.T, create func(map[string]an
 		thread.ref(thread.kept, "#b-"+thread.keptBlock)+", dispatch://"+thread.issue+" and "+thread.document+".")
 	requireEdit(t, "edit comment "+id, editCommentAs(t, thread.handler, id, body, nil, nil))
 	blocks := commentBlockIDs(t, thread.database, id)
-	return sidedComment{id: id, body: body, tailBlock: blocks[len(blocks)-1], reply: create(map[string]any{"body": reply, "reply_to": id})}
+	return sidedComment{id: id, tailBlock: blocks[len(blocks)-1], reply: create(map[string]any{"body": reply, "reply_to": id})}
 }
 
 // longCommentBody is a body that runs past the cut the event log makes of a body (model.EventBody),
@@ -176,9 +176,9 @@ var ownerlessReaders = []struct {
 	{"an agent", func(request *http.Request) { request.Header.Set("Authorization", "Bearer agent-token") }},
 }
 
-// readAs is GET path as reader, asking for display trees, so an answer that gives a text gives its
-// tree too.
-func readAs(handler http.Handler, path string, reader func(*http.Request)) *httptest.ResponseRecorder {
+// readTreesAs is GET path as reader, asking for display trees, so an answer that gives a text gives
+// its tree too.
+func readTreesAs(handler http.Handler, path string, reader func(*http.Request)) *httptest.ResponseRecorder {
 	request := httptest.NewRequest(http.MethodGet, path, nil)
 	reader(request)
 	request.Header.Set(displayTreesHeader, "1")
@@ -522,9 +522,10 @@ func TestEveryCommentRouteRefusesAnOwnerlessComment(t *testing.T) {
 	awaitBackgroundWrites(t, tour.served)
 	after := databaseFingerprint(t, tour.database)
 	for _, table := range slices.Sorted(maps.Keys(after)) {
-		// A credential's check records, before any route runs, each broker-issued proof it spent
-		// and a personal token's last use (agentTokenUse).
-		if table != "dpop_proofs" && table != "agent_tokens" && before[table] != after[table] {
+		// A credential's check records, before any route runs, each broker-issued proof it spent,
+		// a personal token's last use (agentTokenUse) and the person a broker-issued token's
+		// session acts for (recordSessionToken).
+		if table != "dpop_proofs" && table != "agent_tokens" && table != "session_owners" && before[table] != after[table] {
 			t.Errorf("the refused requests changed the table %s", table)
 		}
 	}
@@ -597,14 +598,15 @@ func TestEveryCommentRouteRefusesAnOwnerlessComment(t *testing.T) {
 		}
 	}
 
-	// No route of a comment and no loader of the graph stands between the answers view and the
-	// comments it reads: it lists the post as it lists a direct message to the session.
+	// The answers view lists a comment only by its issue's or its document's project, or by the
+	// conversation file it sits on (sessionanswers' readablePost), so it lists the post to nobody.
 	answers := dispatchRequest(t, tour.handler, http.MethodGet, "/api/v1/agents/"+tourRecipient+"/answers", nil, "alice")
-	listed := decodeBody[model.SessionAnswersResponse](t, answers)
-	at := slices.IndexFunc(listed.Items, func(item model.SessionAnswer) bool { return item.Kind == "comment" && item.ID == post })
-	if answers.Code != http.StatusOK || at < 0 || listed.Items[at].Text != thread.postBody {
-		t.Errorf("GET /api/v1/agents/%s/answers: status=%d, the post at item %d, want 200 listing the post %s whole, from %s to %s: %.3000s",
-			tourRecipient, answers.Code, at, post, ownerlessHead, ownerlessTail, answers.Body.String())
+	requireNoOwnerlessText(t, "GET /api/v1/agents/"+tourRecipient+"/answers", answers)
+	listed := decodeBody[displaymodel.SessionAnswersResponse](t, answers)
+	at := slices.IndexFunc(listed.Items, func(item displaymodel.SessionAnswerWithTrees) bool { return item.ID == post || item.ID == reply })
+	if answers.Code != http.StatusOK || at >= 0 {
+		t.Errorf("GET /api/v1/agents/%s/answers: status=%d, the ownerless thread at item %d, want 200 listing neither %s nor %s: %.3000s",
+			tourRecipient, answers.Code, at, post, reply, answers.Body.String())
 	}
 
 	other := tour.issue(t).Key
@@ -701,7 +703,7 @@ func TestTheReferenceReadsSkipAnOwnerlessComment(t *testing.T) {
 		for _, version := range []string{"v1", "v2"} {
 			references := func(query url.Values) (string, *httptest.ResponseRecorder) {
 				path := "/api/" + version + "/references?" + query.Encode()
-				return "GET " + path + " as " + reader.name, readAs(thread.handler, path, reader.request)
+				return "GET " + path + " as " + reader.name, readTreesAs(thread.handler, path, reader.request)
 			}
 			for _, key := range []string{thread.issue, unheld} {
 				comment := "dispatch://" + key + "/comment/" + thread.post
@@ -750,7 +752,7 @@ func TestTheReferenceReadsSkipAnOwnerlessComment(t *testing.T) {
 			"/api/v2" + issueRefs + "?relation=links": false, "/api/v2" + issueRefs + "?relation=members": false,
 			"/api/v1" + documentRefs: true, "/api/v2" + documentRefs + "?direction=in": true, "/api/v2" + documentRefs + "?direction=out": false,
 		} {
-			references := readAs(thread.handler, path, reader.request)
+			references := readTreesAs(thread.handler, path, reader.request)
 			requireNoOwnerlessText(t, path+" as "+reader.name, references)
 			body := references.Body.String()
 			if references.Code != http.StatusOK || strings.Contains(body, thread.post) || strings.Contains(body, thread.reply) ||
@@ -760,7 +762,7 @@ func TestTheReferenceReadsSkipAnOwnerlessComment(t *testing.T) {
 			}
 		}
 		replied := false
-		for _, edge := range decodeBody[model.GraphReferences](t, readAs(thread.handler, "/api/v1/references?"+url.Values{"to": {kept}}.Encode(), reader.request)).Edges {
+		for _, edge := range decodeBody[model.GraphReferences](t, readTreesAs(thread.handler, "/api/v1/references?"+url.Values{"to": {kept}}.Encode(), reader.request)).Edges {
 			replied = replied || edge.Node.ID == thread.keptReply
 		}
 		if !replied {
@@ -777,7 +779,7 @@ func TestTheReferenceReadsSkipAnOwnerlessComment(t *testing.T) {
 			refs[index] = name.ref
 		}
 		for _, path := range []string{"/api/v1/reference-targets?", "/api/v2/reference-targets?"} {
-			answer := readAs(thread.handler, path+url.Values{"ref": refs}.Encode(), reader.request)
+			answer := readTreesAs(thread.handler, path+url.Values{"ref": refs}.Encode(), reader.request)
 			requireNoOwnerlessText(t, path+" as "+reader.name, answer)
 			var targets []displaymodel.ReferenceTarget
 			if strings.HasPrefix(path, "/api/v1/") {
@@ -810,7 +812,7 @@ func TestTheReferenceReadsSkipAnOwnerlessComment(t *testing.T) {
 		}
 		for _, version := range []string{"v1", "v2"} {
 			step := "the read of several records on /api/" + version + " as " + reader.name
-			several := readAs(thread.handler, referenceReadsOf(version, reads...), reader.request)
+			several := readTreesAs(thread.handler, referenceReadsOf(version, reads...), reader.request)
 			requireNoOwnerlessText(t, step, several)
 			members := decodeBody[page[referenceRead]](t, several).Items
 			statuses := make([]int, len(members))
@@ -866,7 +868,7 @@ func TestAShortIDSkipsAnOwnerlessComment(t *testing.T) {
 
 	for _, reader := range ownerlessReaders {
 		for _, path := range []string{"/api/v1/comments/" + one, "/api/v2/comments/" + one, "/api/v1/references?" + reference(one), "/api/v2/references?" + reference(one)} {
-			answer := readAs(handler, path, reader.request)
+			answer := readTreesAs(handler, path, reader.request)
 			requireNoOwnerlessText(t, path+" as "+reader.name, answer)
 			var named string
 			switch {
@@ -887,7 +889,7 @@ func TestAShortIDSkipsAnOwnerlessComment(t *testing.T) {
 			"/api/v1/references/questions?" + url.Values{"kind": {"comment"}, "id": {every}}.Encode(),
 			"/api/v2/asks?" + url.Values{"source": {"comment:" + every}}.Encode(),
 		} {
-			ambiguous := readAs(handler, path, reader.request)
+			ambiguous := readTreesAs(handler, path, reader.request)
 			requireNoOwnerlessText(t, path+" as "+reader.name, ambiguous)
 			answer := decodeBody[ambiguousIDAnswer](t, ambiguous)
 			ids := make([]string, len(answer.Candidates))

@@ -19,16 +19,15 @@ body: |-
   A server started with `DISPATCH_NATS_DISABLED=1` holds the publisher hold and runs the relay
   alone, so it delivers mentions, messages and broadcasts with no NATS.
 
-  Migration `20261218032553_delivery_intents` adds the `delivery_intents` table, its indexes, its
+  Migration `20261222210717_delivery_intents` adds the `delivery_intents` table, its indexes, its
   insert trigger on `dispatch_delivery_intents`, and `comment_mentions.added_at`. A pending attempt
   that a build before this one left behind is adopted by the outbox's intent pass, which gives it
   the intent the relay sends it under; the delivery sweep sends nothing and settles only the
   attempts nothing can send.
 
-  The relay works through a pool of its own, 4 connections that the server opens at boot, taken
-  from the shared pool, which holds 60 connections now instead of 64. A server still opens at most
-  124 connections to Postgres. A burst of requests that waits for the shared pool's connections no
-  longer holds back the deliveries.
+  The relay has its own pool of four connections, opened at boot. It takes those connections
+  from the shared request pool without increasing the process's connection budget.
+  Requests waiting on the shared pool no longer hold back deliveries.
 
   One issue's deliveries to one session, or to one role, go in the order of their writes, and so
   do the direct messages and broadcast copies to one session. Up to 4 of them are relayed at once:

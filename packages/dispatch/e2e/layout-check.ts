@@ -29,9 +29,9 @@ const HEIGHT = 900;
  *  draws them in what it holds, and the list's exact counts follow the text's width. Each face is
  *  declared under the first family its stack names, and an installed font of that name loses to
  *  it on any browser. A stack whose first family is a keyword some browser resolves itself
- *  (`ui-monospace`, `-apple-system`) cannot be won that way, since `@font-face` does not override
- *  a keyword, so the two stacks that open with one, which are Tailwind's variables, are set below
- *  to open with their pinned face:
+ *  (`ui-monospace`, `-apple-system`) cannot be won that way, since a declared face does not
+ *  override a keyword, so the two stacks that open with one, which are Tailwind's variables, are
+ *  set below to open with their pinned face:
  *  - `Inter`, the root's first family, written on `:root` in `web/src/styles.css` (every page but
  *    the new issue page, which ships its own face): DejaVu Sans 2.37.
  *  - `--font-mono`, Tailwind's `font-mono`, which `code`, `kbd`, `samp` and `pre` take through
@@ -71,19 +71,13 @@ export const PINNED_FAMILIES: readonly string[] = [
 ];
 /** Each pinned face by the family and weight a page asks for it and finds it under. */
 const PINNED_FACE_NAMES = PINNED_FACES.map(({ family, weight }) => ({ family, weight }));
-const PINNED_FACE_PATH = "/__layout-fonts/";
-/** The faces, and Tailwind's two font variables opened with their pinned face. */
-export const PINNED_FACE_SHEET = [
-  ...PINNED_FACES.map(
-    ({ dir, family, file, weight }) =>
-      `@font-face { font-family: ${JSON.stringify(family)}; font-style: normal; font-weight: ${weight}; src: url("${PINNED_FACE_PATH}${dir}/${file}") format("truetype"); }`
-  ),
-  ':root { --font-mono: "Liberation Mono", monospace; --font-sans: "Liberation Sans", sans-serif; }',
-].join("\n");
+/** Tailwind's two font variables, opened with their pinned face. */
+export const PINNED_STACK_SHEET =
+  ':root { --font-mono: "Liberation Mono", monospace; --font-sans: "Liberation Sans", sans-serif; }';
 
 /** The sheet every document a layout row loads gets before it draws: no transitions, so a width
- *  change is read settled (as `e2e/accessibility.e2e.ts` says of colours), and the pinned faces. */
-const LAYOUT_SHEET = `*, *::before, *::after { transition: none !important; }\n${PINNED_FACE_SHEET}`;
+ *  change is read settled (as `e2e/accessibility.e2e.ts` says of colours), and the pinned stacks. */
+const LAYOUT_SHEET = `*, *::before, *::after { transition: none !important; }\n${PINNED_STACK_SHEET}`;
 /** The id of that sheet's `style` element, so it is added to a document once. */
 const LAYOUT_SHEET_ID = "layout-pinned-sheet";
 
@@ -94,19 +88,57 @@ type LayoutSheetInstall = {
   timeOrigin?: number;
   token?: string;
 };
-type LayoutSheetWindow = Window & { __layoutPinnedSheetInstall?: LayoutSheetInstall };
+type LayoutSheetWindow = Window & {
+  __layoutPinnedFaces?: true;
+  __layoutPinnedSheetInstall?: LayoutSheetInstall;
+};
+
+/** What `addLayoutSheet` gives a document: the sheet under its id, and each pinned face, made from
+ *  its file's bytes, which `files` holds base64 by the file's path under `e2e/fonts/`. */
+interface LayoutSheetInit {
+  readonly faces: readonly {
+    readonly family: string;
+    readonly file: string;
+    readonly weight: number;
+  }[];
+  readonly files: Readonly<Record<string, string>>;
+  readonly id: string;
+  readonly sheet: string;
+}
+
+let sheetInit: LayoutSheetInit | undefined;
+
+/** This worker's `LayoutSheetInit`, its files read from `e2e/fonts/` the first time a page pins
+ *  its faces: the files are committed and do not change during a run. */
+function layoutSheetInit(): LayoutSheetInit {
+  if (sheetInit === undefined) {
+    const files: Record<string, string> = {};
+    for (const { dir, file } of PINNED_FACES) {
+      const path = `${dir}/${file}`;
+      files[path] ??= readFileSync(new URL(`./fonts/${path}`, import.meta.url)).toString("base64");
+    }
+    sheetInit = {
+      faces: PINNED_FACES.map(({ dir, family, file, weight }) => ({
+        family,
+        file: `${dir}/${file}`,
+        weight,
+      })),
+      files,
+      id: LAYOUT_SHEET_ID,
+      sheet: LAYOUT_SHEET,
+    };
+  }
+  return sheetInit;
+}
 
 const pinnedPages = new WeakSet<Page>();
 
-/** Each pinned face's file by its path under `e2e/fonts/`, read the first time a page of this
- *  worker asks for it and answered from here after that: the files are committed and do not
- *  change during a run. Only the read is kept: each request a document sends still reaches the
- *  page's routes, so one registered after this (the 404 for one face in
- *  `e2e/layout-measure.stub.e2e.ts`) still answers it first. */
-const faceFiles = new Map<string, Buffer>();
-
-/** Adds the layout sheet to every document the page loads from now on, before its first frame,
- *  and answers the faces' requests from `e2e/fonts/`; once per page. An init script, not a style
+/** Adds the layout sheet and the pinned faces to every document the page loads from now on,
+ *  before its first frame; once per page. The faces are `FontFace`s each document makes from
+ *  their files' bytes (`addLayoutSheet`), so no document requests a font file. A route that
+ *  answered such requests would cost every load of the page: Playwright has Chromium pause each
+ *  request of a routed page for the worker to answer or pass on, and keep none in its cache, so
+ *  each document would download and compile the app's scripts again. An init script, not a style
  *  tag added after the load: a page can replace its document after `page.goto` returns - a
  *  reload for a chunk that failed to download (`features/shell/DeploymentResilience.tsx`),
  *  which a loaded box can provoke - and a tag added then lands in the old document, or fails
@@ -115,28 +147,29 @@ const faceFiles = new Map<string, Buffer>();
 async function installLayoutSheet(page: Page): Promise<void> {
   if (pinnedPages.has(page)) return;
   pinnedPages.add(page);
-  await page.route(`**${PINNED_FACE_PATH}**`, async (route) => {
-    const asked = new URL(route.request().url()).pathname.slice(PINNED_FACE_PATH.length);
-    const face = PINNED_FACES.find((candidate) => `${candidate.dir}/${candidate.file}` === asked);
-    if (face === undefined) {
-      await route.fulfill({ body: `no pinned face ${asked}`, status: 404 });
-      return;
-    }
-    let body = faceFiles.get(asked);
-    if (body === undefined) {
-      body = readFileSync(new URL(`./fonts/${asked}`, import.meta.url));
-      faceFiles.set(asked, body);
-    }
-    await route.fulfill({ body, contentType: "font/ttf" });
-  });
-  await page.addInitScript(addLayoutSheet, { id: LAYOUT_SHEET_ID, sheet: LAYOUT_SHEET });
+  await page.addInitScript(addLayoutSheet, layoutSheetInit());
 }
 
-/** Adds the sheet to the document it runs in, once: now when the document has a root element,
- *  else as soon as it has one. Each insertion is recorded on `window.__layoutPinnedSheetInstall`,
- *  which `expectPinnedFacesLoaded` reports when a face does not load. Runs in the page, so it
- *  closes over nothing. */
-function addLayoutSheet({ id, sheet }: { id: string; sheet: string }): void {
+/** Adds the pinned faces to the document it runs in, once and at once, and the sheet, once: now
+ *  when the document has a root element, else as soon as it has one. A face made from bytes the
+ *  browser cannot read is `error`, which `expectPinnedFaces` fails on. Each insertion of the sheet
+ *  is recorded on `window.__layoutPinnedSheetInstall`, which `expectPinnedFaces` reports when a
+ *  face or the sheet is missing. Runs in the page, so it closes over nothing. */
+function addLayoutSheet({ faces, files, id, sheet }: LayoutSheetInit): void {
+  const pinned = window as LayoutSheetWindow;
+  if (pinned.__layoutPinnedFaces !== true) {
+    pinned.__layoutPinnedFaces = true;
+    // The browser's own decoder (Chromium, Firefox and WebKit all ship it): a loop over atob's
+    // characters cost each document about 70 ms of its load for the faces' 3.6 MB. The cast:
+    // TypeScript's lib does not declare Uint8Array.fromBase64 yet.
+    const Bytes = Uint8Array as unknown as { fromBase64(data: string): Uint8Array<ArrayBuffer> };
+    const bytes = new Map<string, Uint8Array<ArrayBuffer>>();
+    for (const [path, data] of Object.entries(files)) bytes.set(path, Bytes.fromBase64(data));
+    for (const { family, file, weight } of faces) {
+      const data = bytes.get(file) ?? new Uint8Array();
+      document.fonts.add(new FontFace(family, data, { style: "normal", weight: String(weight) }));
+    }
+  }
   const add = (): boolean => {
     if (document.getElementById(id) !== null) return true;
     const root = document.documentElement;
@@ -170,192 +203,25 @@ function addLayoutSheet({ id, sheet }: { id: string; sheet: string }): void {
   observer.observe(document, { childList: true });
 }
 
-/** Fails unless every pinned face loaded in the page's current document. A route that stopped
- *  answering, or a sheet that never reached the page, would leave the text in the host's own
- *  faces, which only a host with other fonts than CI's would show; `document.fonts.ready`
- *  resolves either way, so each face is asked for by its family and weight. That downloads every
- *  face, drawn or not, so it is `pinFontFaces`' check, made by a row before its text draws, and
- *  not a layout reading's (`expectDrawnInPinnedFaces`). The faces are asked for together, since
- *  no load waits on another, and each that did not load is named in `PINNED_FACES`' order. */
-async function expectPinnedFacesLoaded(page: Page): Promise<void> {
-  // One read is enough: the page awaits each face's own load before it answers, and the
-  // verdict below is the original assertion.
-  const { unloaded, diagnostics } = await page.evaluate(
+/** Fails unless the page's current document holds the layout sheet and each pinned face as a
+ *  `FontFace` that is `loaded`. A sheet or a face that never reached the document, or a face whose
+ *  bytes the browser could not read, would leave its text in the host's own faces, which only a
+ *  host with other fonts than CI's would show, so each is named, in `PINNED_FACES`' order.
+ *  A row that pinned its faces (`pinFontFaces`) holds it once its `goto` has loaded the document,
+ *  before its text is read, and a layout reading (`measureSettledPage`) once the page has
+ *  settled, in the document current then. A failure's message carries what the
+ *  document holds of the sheet's install and of its faces. */
+export async function expectPinnedFaces(page: Page): Promise<void> {
+  // This read waits inside the document until its font set is ready.
+  const { diagnostics, problems } = await page.evaluate(
     async ({ faces, sheetId }) => {
-      type ReturnedFaceDiagnostic = { family?: string; weight?: string; status?: string };
-      type LoadDiagnostic = {
-        family: string;
-        weight: number;
-        returnedLength: number | null;
-        returnedFaces: ReturnedFaceDiagnostic[];
-        rejection?: string;
-        install?: LayoutSheetInstall | null;
-        timeOrigin?: number;
-        sheetElementPresent?: boolean;
-        sheetIdInStyleSheets?: boolean;
-        elementSheetInStyleSheets?: boolean;
-        styleSheetCount?: number;
-        fontSetSize?: number;
-        fontSetStatus?: string;
-      };
-      const diagnose = (
-        family: string,
-        weight: number,
-        returned: FontFace[] | undefined,
-        rejection: unknown
-      ): LoadDiagnostic => {
-        // Each diagnostic read follows the verdict and cannot prevent another field's read.
-        const diagnostic: LoadDiagnostic = {
-          family,
-          weight,
-          returnedLength: null,
-          returnedFaces: [],
-        };
-        if (returned === undefined) {
-          try {
-            diagnostic.rejection =
-              rejection instanceof Error ? rejection.message : String(rejection);
-          } catch {}
-        } else {
-          try {
-            diagnostic.returnedLength = returned.length;
-          } catch {}
-          try {
-            for (const face of returned) {
-              const returnedFace: ReturnedFaceDiagnostic = {};
-              try {
-                returnedFace.family = face.family;
-              } catch {}
-              try {
-                returnedFace.weight = face.weight;
-              } catch {}
-              try {
-                returnedFace.status = face.status;
-              } catch {}
-              diagnostic.returnedFaces.push(returnedFace);
-            }
-          } catch {}
-        }
-        let install: LayoutSheetInstall | undefined;
-        try {
-          install = (window as LayoutSheetWindow).__layoutPinnedSheetInstall;
-          if (install === undefined) diagnostic.install = null;
-        } catch {}
-        if (install !== undefined) {
-          const snapshot: LayoutSheetInstall = {};
-          diagnostic.install = snapshot;
-          try {
-            snapshot.count = install.count;
-          } catch {}
-          try {
-            snapshot.installedAt = install.installedAt;
-          } catch {}
-          try {
-            snapshot.timeOrigin = install.timeOrigin;
-          } catch {}
-          try {
-            snapshot.token = install.token;
-          } catch {}
-        }
-        try {
-          diagnostic.timeOrigin = performance.timeOrigin;
-        } catch {}
-        try {
-          diagnostic.sheetElementPresent = document.getElementById(sheetId) !== null;
-        } catch {}
-        try {
-          diagnostic.sheetIdInStyleSheets = [...document.styleSheets].some(
-            (sheet) => (sheet.ownerNode as Element | null)?.id === sheetId
-          );
-        } catch {}
-        try {
-          const elementSheet = (document.getElementById(sheetId) as HTMLStyleElement | null)?.sheet;
-          diagnostic.elementSheetInStyleSheets =
-            elementSheet != null && [...document.styleSheets].includes(elementSheet);
-        } catch {}
-        try {
-          diagnostic.styleSheetCount = document.styleSheets.length;
-        } catch {}
-        try {
-          diagnostic.fontSetSize = document.fonts.size;
-        } catch {}
-        try {
-          diagnostic.fontSetStatus = document.fonts.status;
-        } catch {}
-        return diagnostic;
-      };
-      // The faces load together, since no load waits on another. Each face's verdict, then its
-      // diagnostic, is read when its own load settles, and both lists keep the faces' order.
-      const results = await Promise.all(
-        faces.map(async ({ family, weight }) => {
-          let missing: string | null = null;
-          let returned: FontFace[] | undefined;
-          let rejection: unknown;
-          try {
-            const loaded = await document.fonts.load(`${weight} 16px ${JSON.stringify(family)}`);
-            if (loaded.length === 0 || loaded.some((face) => face.status !== "loaded")) {
-              missing = `${family} ${weight}`;
-            }
-            returned = loaded;
-          } catch (error) {
-            missing = `${family} ${weight} (load rejected)`;
-            rejection = error;
-          }
-          return { missing, diagnostic: diagnose(family, weight, returned, rejection) };
-        })
-      );
-      const missing: string[] = [];
-      for (const result of results) {
-        if (result.missing !== null) missing.push(result.missing);
-      }
-      // Only a failure's message prints the diagnostics, so a pass sends none back.
-      return {
-        unloaded: missing,
-        diagnostics: missing.length > 0 ? results.map((result) => result.diagnostic) : [],
-      };
-    },
-    { faces: PINNED_FACE_NAMES, sheetId: LAYOUT_SHEET_ID }
-  );
-  let message = "pinned faces that did not load: the font route or the sheet is broken";
-  if (unloaded.length > 0) {
-    try {
-      message += `\nfont load diagnostics: ${JSON.stringify(diagnostics)}`;
-    } catch {}
-  }
-  expect(unloaded, message).toEqual([]);
-}
-
-/** The face the root's stack opens with, which every app page but the new issue page draws its
- *  text in: `Inter` at 400, DejaVu Sans Book. */
-const ROOT_FACE = { family: "Inter", weight: 400 } as const;
-
-/** Fails unless the page's current document draws its text in the pinned faces: a layout
- *  reading's check (`measureSettledPage`), made once the page has settled, when the text it
- *  measures has drawn. It waits for `document.fonts.ready`, then fails on:
- *  - no layout sheet in the document;
- *  - a pinned face with no `FontFace` in the document, as when the sheet never reached the page;
- *  - a pinned face that is `error`, as when the page drew it and its request failed, or that is
- *    still `loading`;
- *  - `Inter` 400 still `unloaded` where the root's stack opens with `Inter`, so the root's text
- *    is not drawn in DejaVu Sans Book. The new issue page sets its own face on
- *    `html[data-issue-page-drawn]`, so its root opens with another family, and there no pinned
- *    face has to load unless the page draws one.
- *  Unlike `pinFontFaces`, it asks the browser to load no face: a face no text draws changes no
- *  reading, so loading each face would download, on every reading, the files of faces the page
- *  never draws; and a load by name marks the face loaded, so it would hide an `Inter` 400 the
- *  text is not drawn in. */
-export async function expectDrawnInPinnedFaces(page: Page): Promise<void> {
-  const problems = await page.evaluate(
-    async ({ faces, root, sheetId }) => {
-      // A web font that lands after the wait widens every line it sets.
+      // A web font of the page's own that lands after the wait widens every line it sets. The
+      // pinned faces, made from bytes, are `loaded` or `error` from the start.
       await document.fonts.ready;
       // The browser may write a family name in quotes.
       const unquoted = (family: string): string => family.trim().replace(/^(["'])(.*)\1$/s, "$2");
       const found: string[] = [];
       if (document.getElementById(sheetId) === null) found.push("no layout sheet");
-      const rootFamily = unquoted(
-        getComputedStyle(document.documentElement).fontFamily.split(",")[0]
-      );
       const fontFaces = [...document.fonts];
       for (const { family, weight } of faces) {
         const name = `${family} ${weight}`;
@@ -363,46 +229,48 @@ export async function expectDrawnInPinnedFaces(page: Page): Promise<void> {
           .filter((face) => unquoted(face.family) === family && Number(face.weight) === weight)
           .map((face) => face.status);
         if (statuses.length === 0) found.push(`${name} (no FontFace)`);
-        for (const status of statuses) {
-          if (status !== "unloaded" && status !== "loaded") found.push(`${name} (${status})`);
-        }
-        // A face that is `error` or `loading` is named above already.
-        if (
-          rootFamily === root.family &&
-          family === root.family &&
-          weight === root.weight &&
-          statuses.length > 0 &&
-          statuses.every((status) => status === "unloaded")
-        ) {
-          found.push(`${name} (unloaded)`);
-        }
+        for (const status of statuses) if (status !== "loaded") found.push(`${name} (${status})`);
       }
-      return found;
+      if (found.length === 0) return { diagnostics: null, problems: found };
+      const pinned = window as LayoutSheetWindow;
+      return {
+        diagnostics: {
+          facesMade: pinned.__layoutPinnedFaces === true,
+          fontSetSize: document.fonts.size,
+          fontSetStatus: document.fonts.status,
+          install: pinned.__layoutPinnedSheetInstall ?? null,
+          styleSheetCount: document.styleSheets.length,
+          timeOrigin: performance.timeOrigin,
+        },
+        problems: found,
+      };
     },
-    {
-      faces: PINNED_FACE_NAMES,
-      root: ROOT_FACE,
-      sheetId: LAYOUT_SHEET_ID,
-    }
+    { faces: PINNED_FACE_NAMES, sheetId: LAYOUT_SHEET_ID }
   );
   expect(
     problems,
-    "pinned faces the page does not draw in: the font route or the sheet is broken"
+    "the pinned faces or the layout sheet did not reach the document" +
+      (diagnostics === null ? "" : `\nfont diagnostics: ${JSON.stringify(diagnostics)}`)
   ).toEqual([]);
 }
 
-/** Draws the page's text in the pinned faces, and waits until each has loaded in the current
- *  document. From the first call on, every document the page loads gets the sheet before it
- *  draws; the current one gets it now if it has not. Call it before reading anything whose size
- *  follows its text, as a row that measures text does, such as a header's height. It asks for
- *  every face by name (`expectPinnedFacesLoaded`), not only those the page draws now: such a row
- *  calls it once, after it loads its page and before the text it measures has drawn, so each
- *  face must have loaded before that text draws. A layout reading pins its faces itself
- *  (`checkLayout`) and checks only the faces its page draws (`expectDrawnInPinnedFaces`). */
+/** Draws every document the page loads from now on in the pinned faces, from its first frame, for
+ *  a row that reads anything whose size follows its text, such as a table's columns or a header's
+ *  height. Call it before the page's first `goto`, then hold that the loaded document has its faces
+ *  with `expectPinnedFaces`. A page that loaded a document before its first pin is refused: that
+ *  document drew in other faces, and a width the page measured then stays. A face made from bytes
+ *  is loaded when it is added, so the browser fires no `loadingdone` for it (Chromium), and
+ *  `loadingdone` is what the app's text measures run again on, `@legion/proof-editor`'s
+ *  `cell-line-widths.ts` and `nesting-room.ts` among them. A layout
+ *  reading pins its faces itself (`checkLayout`). */
 export async function pinFontFaces(page: Page): Promise<void> {
+  if (!pinnedPages.has(page) && page.url() !== "about:blank") {
+    throw new Error(
+      `pinFontFaces comes before the page's first goto: the page already holds ${page.url()}, ` +
+        "which drew in other faces than the pinned ones"
+    );
+  }
   await installLayoutSheet(page);
-  await page.evaluate(addLayoutSheet, { id: LAYOUT_SHEET_ID, sheet: LAYOUT_SHEET });
-  await expectPinnedFacesLoaded(page);
 }
 
 /** One reading: a route, in one of its states or as it loads, at one width. */
@@ -681,10 +549,10 @@ export async function resizeDrawn(page: Page, width: number): Promise<void> {
   }, width);
 }
 
-/** Reads the settled page: the pinned faces it draws loaded in the document that is current now
- *  (`expectDrawnInPinnedFaces`), then `measureLayout`. */
+/** Reads the settled page: the pinned faces and the layout sheet in the document that is current
+ *  now (`expectPinnedFaces`), then `measureLayout`. */
 async function measureSettledPage(page: Page, column: boolean): Promise<LayoutReading> {
-  await expectDrawnInPinnedFaces(page);
+  await expectPinnedFaces(page);
   return await page.evaluate(measureLayout, { column });
 }
 
@@ -852,12 +720,12 @@ async function countDocumentLoads(page: Page): Promise<() => number> {
 
 /** Reads `route` at every width `layoutWidthsOf` gives it: the page loaded fresh and settled, and
  *  then each of its states acted on and settled again. A reading changes nothing a state draws:
- *  `measureLayout` only reads, and `expectDrawnInPinnedFaces` asks the browser to load no face. So
- *  the first state acts on the page the plain reading has just read, and a later state that
- *  continues the state just before it in the route's list (`LayoutState.after`) acts on the page
- *  that state's reading has just read. Every other later state acts on the page loaded fresh
- *  again, so it draws over nothing an earlier state opened. A state whose `after` names any state
- *  but the one just before it is refused before the first load (`refuseMisplacedContinuation`).
+ *  `measureLayout` and `expectPinnedFaces` only read. So the first state acts on the page the
+ *  plain reading has just read, and a later state that continues the state just before it in the
+ *  route's list (`LayoutState.after`) acts on the page that state's reading has just read. Every
+ *  other later state acts on the page loaded fresh again, so it draws over nothing an earlier
+ *  state opened. A state whose `after` names any state but the one just before it is refused
+ *  before the first load (`refuseMisplacedContinuation`).
  *
  *  Each place is also held to the documents the page loaded since the place before it
  *  (`expectedDocumentLoads`): a width's plain reading after its reading, and a state before its

@@ -41,6 +41,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipherclient/repeatprobe"
 	"github.com/sjawhar/envoy/testcheckout"
 	"github.com/sjawhar/envoy/testexec"
+	"github.com/sjawhar/envoy/testgo"
 )
 
 // TestACredentialThatRepeatsAKeyIsRefused: an X.509 credential that repeats a key, exactly or in
@@ -208,8 +209,9 @@ func TestACredentialsFileThatRepeatsAKeyRunsNoSigner(t *testing.T) {
 // TestAMachineCredentialsFileThatRepeatsAKeyIsAnError: the machine source finds no identity in a
 // credentials file that repeats a key, and stops there, as for a file that is not JSON: the
 // error names the variable and not the path, and the metadata server is not asked.
+//
+//nolint:paralleltest // t.Setenv through externalAccountFile and startDetectMetadata
 func TestAMachineCredentialsFileThatRepeatsAKeyIsAnError(t *testing.T) {
-	// Not parallel: t.Setenv through externalAccountFile and startDetectMetadata
 	externalAccountFile(t, "http://127.0.0.1:9", "https://iamcredentials.invalid")
 	path := os.Getenv(credentialsFileVar)
 	data, err := os.ReadFile(path)
@@ -481,7 +483,7 @@ func googleAuthSource(t *testing.T) func(file string) string {
 	}
 	list := exec.Command("go", "list", "-m", "-f", "{{.Dir}}", "cloud.google.com/go/auth")
 	list.Dir = testcheckout.Dir(t)
-	out, err := list.Output()
+	out, err := testgo.Output(list)
 	if err != nil {
 		t.Fatalf("go list -m cloud.google.com/go/auth: %v", err)
 	}

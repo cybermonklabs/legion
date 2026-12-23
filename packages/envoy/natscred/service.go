@@ -1,6 +1,7 @@
 package natscred
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"os"
@@ -10,20 +11,17 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/googleidentity"
 	"github.com/sjawhar/envoy/internal/redact"
 )
 
-// ServiceUser is the CONNECT user a service presents beside its platform identity token as the
-// password, which is how the auth service tells a service's credential from a session's. It asks
-// for the service's account's entry of BROKER_NATS_SERVICES of any kind but stepdown, and never
-// for a stepdown entry (StepDownUser).
+// ServiceUser selects an account's default BROKER_NATS_SERVICES entry when the client presents
+// its platform identity token as the CONNECT password.
 const ServiceUser = "service"
 
-// StepDownUser is the CONNECT user a client presents beside its platform identity token to ask for
-// its account's stepdown entry of BROKER_NATS_SERVICES, whose grant is natsgrant.StepDown
-// (StepDown). One account may hold a stepdown entry and an entry of another kind, and the user
-// names which: StepDownUser the stepdown entry, ServiceUser the other.
+// StepDownUser selects an account's stepdown entry and its natsgrant.StepDown grant, separately
+// from the default entry.
 const StepDownUser = "stepdown"
 
 // ClickHouseUser is the CONNECT user ClickHouse's NATS reader, Redpanda Connect, presents beside
@@ -94,6 +92,9 @@ func serviceCredentialOf(reader TokenReader, user string) (nats.Option, Keeper) 
 type serviceCredential struct {
 	user   string
 	reader TokenReader
+	// clock is nil but in a test: the Keeper waits beside a connection to a real server, which no
+	// synctest bubble can hold, so its test moves a clocktest.Fake instead.
+	clock clock.Clock
 
 	mu        sync.Mutex
 	presented string
@@ -118,6 +119,10 @@ func (c *serviceCredential) token() string {
 	return c.presented
 }
 
+func (c *serviceCredential) clk() clock.Clock {
+	return cmp.Or[clock.Clock](c.clock, clock.Real())
+}
+
 // Keep moves nc to a later token ServiceRenewBefore ahead of each one it presented, reconnecting
 // it only once a probe with that token is admitted, until ctx ends or nc closes. Past
 // serviceProbeCutoff before the presented token lapses it stops trying for that token, and waits
@@ -130,9 +135,9 @@ func (c *serviceCredential) Keep(ctx context.Context, nc *nats.Conn) {
 		expiry, err := expiryOf(presented)
 		wait := servicePoll
 		if err == nil {
-			wait = time.Until(expiry.Add(-ServiceRenewBefore))
+			wait = expiry.Add(-ServiceRenewBefore).Sub(c.clk().Now())
 		}
-		if !sleep(ctx, wait) || nc.IsClosed() {
+		if !c.sleep(ctx, wait) || nc.IsClosed() {
 			return
 		}
 		if err != nil || c.token() != presented {
@@ -150,7 +155,7 @@ func (c *serviceCredential) Keep(ctx context.Context, nc *nats.Conn) {
 		// Wait for the connection to present another token: the reconnect just made, or, past
 		// the cutoff, the one nats.go makes once the server drops the connection at expiry.
 		for c.token() == presented {
-			if !sleep(ctx, servicePoll) || nc.IsClosed() {
+			if !c.sleep(ctx, servicePoll) || nc.IsClosed() {
 				return
 			}
 		}
@@ -163,13 +168,13 @@ func (c *serviceCredential) Keep(ctx context.Context, nc *nats.Conn) {
 // presented on a reconnect of nats.go's own. live is false when ctx ended or nc closed first.
 func (c *serviceCredential) admitLater(ctx context.Context, nc *nats.Conn, presented string, expiry time.Time) (admitted, live bool) {
 	cutoff := expiry.Add(-serviceProbeCutoff)
-	for time.Now().Before(cutoff) && c.token() == presented {
+	for c.clk().Now().Before(cutoff) && c.token() == presented {
 		if token, err := c.reader.Read(); err == nil {
 			if later, err := expiryOf(token); err == nil && later.After(expiry) && probe(nc, c.user, token) == nil {
 				return true, true
 			}
 		}
-		if !sleep(ctx, servicePoll) || nc.IsClosed() {
+		if !c.sleep(ctx, servicePoll) || nc.IsClosed() {
 			return false, false
 		}
 	}
@@ -217,16 +222,16 @@ func probe(nc *nats.Conn, user, token string) error {
 }
 
 // sleep waits d, reporting false when ctx ended first.
-func sleep(ctx context.Context, d time.Duration) bool {
+func (c *serviceCredential) sleep(ctx context.Context, d time.Duration) bool {
 	if d <= 0 {
 		return ctx.Err() == nil
 	}
-	timer := time.NewTimer(d)
+	timer := c.clk().NewTimer(d)
 	defer timer.Stop()
 	select {
 	case <-ctx.Done():
 		return false
-	case <-timer.C:
+	case <-timer.C():
 		return true
 	}
 }

@@ -121,13 +121,13 @@ func agentWaitSubject(issue string, w AgentWaiter) string {
 }
 
 // waitAgent holds start, the start of t's step at its place, on a wait for its busy agent from
-// since: the start's Claim, MovedBack, Report, Reason and Failed, and that step's Role, Task, Place
-// and Phase. The task's earlier waits are withdrawn first (mootAgentTask).
+// since: the start's Claim, MovedBack, Report, Reason, Failed and Fresh, and that step's Role, Task,
+// Place and Phase. The task's earlier waits are withdrawn first (mootAgentTask).
 func (st *stepping) waitAgent(t Task, step LineStep, start Owe, since core.Time) {
 	st.mootAgentTask(t.ID, core.EntrySuperseded)
 	claim := start.Claim
 	o := Owe{Claim: claim, Role: step.Role, Task: t.ID, Place: t.At, Phase: step.Phase,
-		MovedBack: start.MovedBack, Report: start.Report, Reason: start.Reason, Failed: start.Failed}
+		MovedBack: start.MovedBack, Report: start.Report, Reason: start.Reason, Failed: start.Failed, Fresh: start.Fresh}
 	a := agentOfStep(step, claim)
 	identity := AgentWaitIdentity{Generation: st.s.Generation, Since: since, Agent: a.planned, ClaimAgent: a.claim}
 	id := st.emit(Effect{Kind: EffectAwaitAgent, Owe: o, AgentWait: identity})
@@ -217,9 +217,8 @@ func (st *stepping) mootAgentTask(task string, by core.Withdrawal) {
 
 // agentAvailable checks a fresh record snapshot. At a work point it only attempts the named wait;
 // on a run-end or task-change event it also withdraws obsolete owned waits and checks every waiter.
-// Each pass visits as many waiters as the list held when the pass began, as the copy's agentAvailable
-// does: a waiter that an entry parks again during the pass is not visited again in that pass, so the
-// pass ends whatever an entry does (the copy's CHECK).
+// Each pass visits as many waiters as the list held when the pass began. A waiter that an entry parks
+// again during the pass is not visited again in that pass, so the pass ends whatever an entry does.
 func agentAvailable(s State, at core.Time, generation int64, point *WorkPoint) (State, []Effect) {
 	if generation != s.Generation {
 		return s, nil
@@ -260,18 +259,17 @@ func agentAvailable(s State, at core.Time, generation int64, point *WorkPoint) (
 		st.s.Tasks = putTask(st.s.Tasks, ti, t)
 		// The re-entry runs the same entry checks as a direct entry: a child that opened while the
 		// start waited for its agent holds the retro and tells the owner, rather than entering it.
-		if st.holdsStart(t, w.Start.MovedBack, w.Start.Report, Notice{}) {
+		if st.holdsStart(t, w.Start.MovedBack, w.Start.Report, w.Start.Reason, Notice{}) {
 			st.rememberHeldRetroAgent(t.ID)
 			continue
 		}
 		t = st.s.Tasks[ti]
-		st.enterReady(t, step, w.Claim, w.Start.MovedBack, w.Start.Report, w.Start.Reason, Notice{}, true, w.Start.Failed)
+		st.enterReady(t, step, w.Claim, w.Start.MovedBack, w.Start.Report, w.Start.Reason, Notice{}, true, w.Start.Failed, w.Start.Fresh)
 	}
 	return st.s, st.effects
 }
 
-// waiterAt is waiters' waiter at i, the empty waiter (Episode 0, which no pass takes) past its end,
-// as the copy reads it (getD).
+// waiterAt is waiters' waiter at i, the empty waiter (Episode 0, which no pass takes) past its end.
 func waiterAt(waiters []AgentWaiter, i int) AgentWaiter {
 	if i < len(waiters) {
 		return waiters[i]
@@ -355,7 +353,7 @@ func awaitAgent(s State, at core.Time, start Owe) (State, []Effect) {
 		}) {
 			return s, nil
 		}
-		st.enterReady(t, step, start.Claim, start.MovedBack, start.Report, start.Reason, Notice{}, true, start.Failed)
+		st.enterReady(t, step, start.Claim, start.MovedBack, start.Report, start.Reason, Notice{}, true, start.Failed, start.Fresh)
 		return st.s, st.effects
 	}
 	st.mootOwed(func(o Owed) bool { return o.Task == t.ID && o.Place == t.At && o.Role == step.Role }, core.EntrySuperseded)

@@ -6,36 +6,16 @@ package going
 func (a *Answerer) SetAskAgain(times int) { a.askAgain = times }
 
 // The sentences the check asks the model again with, and the server's own answer in place of a
-// reply its rules refuse, so a test builds the sentence it wants as the program does, from the
-// format and the read, the tool or the issue it names, and reads no copy of the words.
+// reply its rules refuse, so a test builds the sentence it wants as the program does and reads no
+// copy of the words.
 const (
-	NoAnswerBesideRead      = noAnswerBesideRead
-	NoCountBesideRead       = noCountBesideRead
-	NoAnswerBesideUnfilled  = noAnswerBesideUnfilled
-	NoAnswerBesideUnread    = noAnswerBesideUnread
-	NoCountBesideUnread     = noCountBesideUnread
-	NoAnswerBeforeRead      = noAnswerBeforeRead
-	NoAnswerBeforeAnyRead   = noAnswerBeforeAnyRead
-	NoAnswerBesideNamedRows = noAnswerBesideNamedRows
-	NoAnswerBesideKindRows  = noAnswerBesideKindRows
-	NoTextBeforeSearch      = noTextBeforeSearch
-	NoSessionBeforeRead     = noSessionBeforeRead
-	NoIssueBeforeRead       = noIssueBeforeRead
-	NoLinkRead              = noLinkRead
-	NoneWithoutRead         = noneWithoutRead
-	CountsBeforeRead        = countsBeforeRead
-	CountsWithoutRead       = countsWithoutRead
-	ChartBeforeRead         = chartBeforeRead
-	ChartWithoutRead        = chartWithoutRead
-	BlockNumber             = blockNumber
-	UncheckedAnswer         = uncheckedAnswer
-)
-
-// The parts of a run's system message (answerRun.systemMessage), so a test holds how a message is
-// composed of them and reads none of their words.
-const ReadRules = readRules
-
-var (
-	AnswerRules = answerRules
-	RosterRule  = rosterRule
+	NoLinkRead          = noLinkRead
+	NoAnswerBesideItems = noAnswerBesideItems
+	NoneWithoutRead     = noneWithoutRead
+	CountsWithoutRead   = countsWithoutRead
+	ChartWithoutRead    = chartWithoutRead
+	UncheckedAnswer     = uncheckedAnswer
+	// BlockNoneGuide is what the structured call is told of its block field, so a test holds the
+	// call carries it and reads no copy of the words.
+	BlockNoneGuide = blockNoneGuide
 )

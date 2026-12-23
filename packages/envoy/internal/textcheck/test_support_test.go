@@ -24,6 +24,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/testcheckout"
+	"github.com/sjawhar/envoy/testgo"
 )
 
 // supportEntryKind names the role of an entry in the committed support list.
@@ -91,7 +92,17 @@ var envoySupportList = []supportListEntry{
 	{
 		kind:   entryTestSupport,
 		entry:  "internal/dispatch/text/fencecases",
-		reason: "The fence table's row schema and decoder that the tests of every fence reader share; no production code imports it.",
+		reason: "The fence table's row schema and decoder that the tests of text, pmdoc and refs share; no production code imports it.",
+	},
+	{
+		kind:   entryTestSupport,
+		entry:  "internal/dispatch/model/answercases",
+		reason: "The answer table's row schema and decoder that the tests of model and of every reader of an answer's line share; no production code imports it.",
+	},
+	{
+		kind:   entryTestSupport,
+		entry:  "internal/dispatch/text/units16cases",
+		reason: "The UTF-16 table's row schema, decoder and fuzz seeds that the tests of text and of every UTF-16 counter share; no production code imports it.",
 	},
 	{
 		kind:   entryTestSupport,
@@ -214,16 +225,21 @@ var envoySupportList = []supportListEntry{
 		reason: "Seeds and recreates KV buckets on a fixture NATS server for the refill e2e rig.",
 	},
 	{
-		kind:   entryNoProgramYet,
-		entry:  "internal/dispatch/mergebot/runner",
-		until:  "cybermonklabs/legion#11063 (cmd/merge-bot-runner) links it",
-		reason: "The merge bot runner's check inventory and its comparison of a group run with ci-ok, whose program comes in its own change.",
+		kind:   entryNamedMain,
+		entry:  "internal/testnats/cmd/natsd",
+		reason: "Runs the loopback NATS server of the e2e-local and e2e-refill scripts, and provisions its private-projects bucket through bustest.",
 	},
 	{
 		kind:   entryNoProgramYet,
 		entry:  "internal/dispatch/rerank",
 		until:  "INFRA-5540's integrate-selected change (the reranker step in runSearch) links it",
 		reason: "The Cohere Rerank client on Azure AI Foundry, which no setting selects yet.",
+	},
+	{
+		kind:   entryNoProgramYet,
+		entry:  "internal/dispatch/lanerepair",
+		until:  "INFRA-3663's backfill and reconcile changes, which call its publisher from envoy-dispatch, link it",
+		reason: "The publisher of Dispatch's own CI reads on the GitHub lane's repair subject, which nothing calls yet.",
 	},
 	{
 		kind:   entryKeptImport,
@@ -249,6 +265,8 @@ var envoyRequiredTestSupport = []string{
 	"internal/dispatch/pmdoc/heavybodies",
 	"internal/dispatch/legionfacts/independent",
 	"internal/dispatch/text/fencecases",
+	"internal/dispatch/text/units16cases",
+	"internal/dispatch/model/answercases",
 }
 
 // testSupportConfig configures analyzeTestSupport for either the real Envoy module or a fixture.
@@ -473,14 +491,9 @@ func runGoList(cfg testSupportConfig) ([]goListPackage, []string, error) {
 		"GOFLAGS=",
 	}, cfg.listEnv...)
 	cmd.Env = append(os.Environ(), overrides...)
-	out, err := cmd.Output()
+	out, err := testgo.Output(cmd)
 	if err != nil {
-		var stderr string
-		var exitErr *exec.ExitError
-		if errors.As(err, &exitErr) {
-			stderr = strings.TrimSpace(string(exitErr.Stderr))
-		}
-		return nil, nil, fmt.Errorf("go %s in %s: %v: %s", strings.Join(args, " "), cfg.moduleDir, err, stderr)
+		return nil, nil, fmt.Errorf("go %s in %s: %w", strings.Join(args, " "), cfg.moduleDir, err)
 	}
 
 	var pkgs []goListPackage

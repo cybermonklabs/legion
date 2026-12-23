@@ -56,7 +56,6 @@ type Census struct {
 	CoveredAbove       []Covered
 }
 
-// newAnalyzer is the rule over census.
 func newAnalyzer(census Census) *analysis.Analyzer {
 	return &analysis.Analyzer{
 		Name:     "projectionwrites",
@@ -93,14 +92,8 @@ func (s RuntimeTableSite) String() string { return s.Function.String() + ": " + 
 // and so is a site it names where no such statement stands any longer. A site that reaches a
 // projected table is then held as a statement naming that table is.
 var RuntimeTableSites = []RuntimeTableSite{
-	// The one-time pin of a legacy quote anchor's block, over asks and then comments
-	// (BackfillAnchorBlocks): the anchor's block_id key alone, which keeps its artifact.
 	{Function: Function{"internal/dispatch/docs/anchor_blocks.go", "docs.*Service.backfillAnchorBlock"}, Verb: "update", Table: "table", Tables: []string{"comments"}, Sets: []string{"the anchor's block_id key"}},
-	// A version's refresh of the anchors on its document, over asks and comments: the anchor's
-	// quote and orphaned keys alone, which keep its artifact.
 	{Function: Function{"internal/dispatch/docs/anchor_refresh.go", "docs.*Service.refreshAnchors"}, Verb: "update", Table: "update.table", Tables: []string{"comments"}, Sets: []string{"the anchor's orphaned and quote keys"}},
-	// The block index of a comment, a message and an ask, over the item's own tables (refs'
-	// itemTables): its block state, blocks, block texts and block links, none of them projected.
 	{Function: Function{"internal/dispatch/refs/item_blocks.go", "refs.ItemIndexing.queueRecordIndexed"}, Verb: "update", Table: "i.tables.state"},
 	{Function: Function{"internal/dispatch/refs/item_blocks.go", "refs.clearItemWindowsOwed"}, Verb: "update", Table: "tables.state"},
 	{Function: Function{"internal/dispatch/refs/item_blocks.go", "refs.ItemIndexing.queueStateLock"}, Verb: "insert into", Table: "i.tables.state"},
@@ -110,52 +103,26 @@ var RuntimeTableSites = []RuntimeTableSite{
 	{Function: Function{"internal/dispatch/refs/item_blocks.go", "refs.ItemIndexing.queueBlockRefs"}, Verb: "delete from", Table: "tables.refs"},
 	{Function: Function{"internal/dispatch/refs/item_blocks.go", "refs.ItemIndexing.queueBlockRefs"}, Verb: "insert into", Table: "tables.refs"},
 	{Function: Function{"internal/dispatch/refs/item_blocks.go", "refs.markItemBlocksOwed"}, Verb: "update", Table: "tables.state"},
-	// The tombstone of a deleted comment or message (refs.TombstoneItem): each block's stored
-	// excerpt and each text a revision recorded, over the item's own blocks and block texts
-	// tables, none of them projected.
 	{Function: Function{"internal/dispatch/refs/item_blocks.go", "refs.TombstoneItem"}, Verb: "update", Table: "tables.blocks"},
 	{Function: Function{"internal/dispatch/refs/item_blocks.go", "refs.TombstoneItem"}, Verb: "update", Table: "tables.texts"},
-	// A delete's settle of its post's pending send attempts (queueDeletedPostSettlement):
-	// comment_deliveries or message_deliveries, neither of them projected.
 	{Function: Function{"internal/dispatch/api/post_history.go", "api.queueDeletedPostSettlement"}, Verb: "update", Table: "read.table"},
-	// A delivery intent's claim mirrored onto its attempt row - the relay's re-take of it
-	// (intentClaimMirrorSQL) and the outbox's adoption of an older build's attempt
-	// (Outbox.adoptAttempt): comment_deliveries or message_deliveries, neither of them projected.
 	{Function: Function{"internal/dispatch/api/relay_intent.go", "api.intentClaimMirrorSQL"}, Verb: "update", Table: "table"},
 	{Function: Function{"internal/dispatch/outbox/intents_adoption.go", "outbox.*Outbox.adoptAttempt"}, Verb: "update", Table: "claimed"},
-	// The stamp of an item's block links (refs.Stamp): comment_block_refs, message_block_refs or
-	// ask_block_refs, never block_refs, whose stamp is a statement of its own beside it.
 	{Function: Function{"internal/dispatch/refs/refs.go", "refs.queueStamp"}, Verb: "update", Table: "tables.refs"},
-	// The settle of one source an owed-index queue held: block_grammar_owed or refs_grammar_owed.
 	{Function: Function{"internal/dispatch/refs/rebuild.go", "refs.OwedQueue.settleOwedStatement"}, Verb: "delete from", Table: "queue.table"},
-	// The advance of a boot fill's cursor and done flag (CursorFill.batch) over its own progress
-	// row: priority_members_fill, priority_members_fields_fill, priority_members_order_fill or
-	// issue_resolved_fill, none of them projected, for the fills itemwriters.CursorFillTables
-	// declares alone, the list the code-rule analyzer itemwriters holds every CursorFill to.
 	{Function: Function{"internal/dispatch/store/cursor_fill.go", "store.*CursorFill.batch"}, Verb: "update", Table: "f.table"},
-	// The partition attach moves rows only into the newly created meaning-vector partition,
-	// which is not a node or tuple projection.
 	{Function: Function{"internal/dispatch/store/meaning_vectors_partitions.go", "store.attachMeaningVectorPartitionInTx"}, Verb: "insert into", Table: "child"},
-	// A migration runner's version table, which its caller names: schema_migrations for
-	// Dispatch's store (store.versionTable) and the broker's own for the broker. pgmigrate
-	// records each migration it applies and fills the identity of a row an earlier runner wrote;
-	// its test helper package, which every runner's tests share, writes rows of that table to
-	// drive the refusals. Neither reaches a projected table.
+	{Function: Function{"internal/pgmigrate/baseline.go", "pgmigrate.RecordBaseline"}, Verb: "insert into", Table: "pgx.Identifier{…}.Sanitize()"},
 	{Function: Function{"internal/pgmigrate/identity.go", "pgmigrate.writeFixes"}, Verb: "update", Table: "pgx.Identifier{…}.Sanitize()"},
 	{Function: Function{"internal/pgmigrate/identity.go", "pgmigrate.Record"}, Verb: "insert into", Table: "pgx.Identifier{…}.Sanitize()"},
 	{Function: Function{"internal/pgmigrate/pgmigratetest/identity.go", "pgmigratetest.RunIdentityChecks"}, Verb: "insert into", Table: "table"},
 	{Function: Function{"internal/pgmigrate/pgmigratetest/identity.go", "pgmigratetest.RunIdentityChecks"}, Verb: "update", Table: "table"},
 	{Function: Function{"internal/pgmigrate/pgmigratetest/identity.go", "pgmigratetest.CheckVersionsOfAnEarlierRunner"}, Verb: "update", Table: "table"},
 	{Function: Function{"internal/pgmigrate/pgmigratetest/identity.go", "pgmigratetest.CheckVersionsOfAnEarlierRunner"}, Verb: "insert into", Table: "table"},
-	// A consumer-name family's selection records and sentinel (consumernames/pgstore's put, the
-	// store of Dispatch's and the daemons' families): intake_consumers
-	// (consumernames.IntakeConsumersTable), which is not projected.
+	{Function: Function{"internal/dispatch/store/cmd/baseline/cut.go", "main.freezeVarying"}, Verb: "update", Table: "table.sql"},
+	{Function: Function{"internal/dispatch/store/cmd/baseline/cut.go", "main.recomputeVarying"}, Verb: "update", Table: "table.sql"},
 	{Function: Function{"consumernames/pgstore/pgstore.go", "pgstore.*Store.put"}, Verb: "insert into", Table: "table"},
 	{Function: Function{"consumernames/pgstore/pgstore.go", "pgstore.*Store.put"}, Verb: "update", Table: "table"},
-	// The writer hold's tables in cipher's own database (natshold.Store, created by
-	// internal/cipher/store/migrations/0044_nats_hold.up.sql), each named by its schema at
-	// run time (Store.table): nats_hold and its log, the hold records and their deletes, and the
-	// cutover rows, none of which is projected.
 	{Function: Function{"internal/cipher/natshold/store.go", "natshold.Store.Move"}, Verb: "update", Table: `s.table("nats_hold")`},
 	{Function: Function{"internal/cipher/natshold/store.go", "natshold.Store.Move"}, Verb: "insert into", Table: `s.table("nats_hold_log")`},
 	{Function: Function{"internal/cipher/natshold/store.go", "natshold.Store.Restore"}, Verb: "insert into", Table: `s.table("nats_hold")`},
@@ -177,6 +144,7 @@ var CommentsRowWriters = []Function{
 	{"internal/dispatch/api/comment_create.go", "api.queueCommentRow"},
 	{"internal/dispatch/api/comment_delivery.go", "api.*server.answerCommentDelivery"},
 	{"cmd/dispatch-seed/write_items.go", "main.*seedRun.writeComments"},
+	{"going/eval/write.go", "eval.*seedWriter.writeComment"},
 	{"internal/dispatch/refs/comment_nodes.go", "refs.CommentWrite.Queue"},
 }
 
@@ -198,33 +166,17 @@ var CoveredAbove = []Covered{
 	},
 }
 
-// projectedColumns are the columns of each projected table that the store states, each with
-// what states it.
 var projectedColumns = censustest.ProjectedColumns
 
-// anchorKeysOutsideTheTuple are the keys of a comment's anchor that its anchored_to tuple does
-// not state: where in the artifact the anchor sits and whether it still finds its text. A
-// jsonb_set of these alone sets no projected column.
 var anchorKeysOutsideTheTuple = []string{"block_id", "orphaned", "quote"}
 
-// Each pattern writes the space between two words of SQL as \s+, so this package's own source
-// folds to no statement a rule refuses. The head of a write of a projected table and what follows
-// an update's table up to its assignments (its alias and set) are package program's
-// (ProjectionWriteHead, UpdateGoesOn), which keeps the literals that hold such a head.
 var (
-	// setListEnd matches the words an update's set list ends at, where they stand outside
-	// parentheses and quotes.
-	setListEnd = regexp.MustCompile(`(?i)\b(?:from|where|returning)\b`)
-	// assignedColumn matches a column an assignment names. anchorColumn and anchorKeyPath match
-	// the first two arguments of a jsonb_set anchorKeys reads: the anchor itself, and the path of
-	// one of its keys.
+	setListEnd     = regexp.MustCompile(`(?i)\b(?:from|where|returning)\b`)
 	assignedColumn = regexp.MustCompile(`^[a-z_][a-z0-9_$]*$`)
 	anchorColumn   = regexp.MustCompile(`(?i)^(?:\w+\.)?anchor$`)
 	anchorKeyPath  = regexp.MustCompile(`(?i)^'\{\s*"?([a-z_][a-z0-9_]*)"?\s*\}'(?:\s*::\s*text\s*\[\s*\])?$`)
 )
 
-// write is one statement that writes a projected table. held marks one a store write must cover:
-// an insert, a delete, or an update that sets a column a tuple projects.
 type write struct {
 	table  string
 	clause string
@@ -234,8 +186,6 @@ type write struct {
 	held   bool
 }
 
-// unit is one declared function and the function literals its body holds, which the rule reads as
-// one function.
 type unit struct {
 	fn      *program.Func
 	members []*program.Func
@@ -268,8 +218,6 @@ func run(pass *analysis.Pass, census Census) error {
 		}
 		u.members = append(u.members, fn)
 	}
-	// lookup is the function f names and its package, nil where the closure holds no such
-	// package: a root judges only the entries whose package its closure holds.
 	lookup := func(f Function) (*unit, *program.Package) {
 		pkg := p.Package(program.PackageOf(f.File))
 		if pkg == nil {
@@ -368,8 +316,6 @@ func run(pass *analysis.Pass, census Census) error {
 		}
 	}
 
-	// commentWrites is every held write of comments by the function it is in, as
-	// CommentsRowWriters names one.
 	commentWrites := map[Function][]write{}
 	for _, w := range found {
 		if !w.held {
@@ -408,8 +354,6 @@ func run(pass *analysis.Pass, census Census) error {
 	return nil
 }
 
-// scanName is fn's name as the rule names a writer: "<package>.<name>", a method's
-// "<package>.<receiver as its declaration writes it>.<name>".
 func scanName(fn *program.Func) string {
 	f := fn.Function
 	if f.Receiver == "" {
@@ -418,13 +362,10 @@ func scanName(fn *program.Func) string {
 	return fn.Package.Name + "." + f.Receiver + "." + f.Name[strings.LastIndex(f.Name, ".")+1:]
 }
 
-// writes is whether u calls a graphstore writer itself.
 func writes(u *unit) bool {
 	return slices.ContainsFunc(u.members, func(fn *program.Func) bool { return len(fn.Function.StoreWrites) > 0 })
 }
 
-// reaches is each unit from reaches through calls: what a call names or runs through a variable
-// or a field, a function literal as the function whose body holds it.
 func reaches(units map[*program.Func]*unit, from []*unit) map[*unit]bool {
 	reached := map[*unit]bool{}
 	queue := slices.Clone(from)
@@ -452,18 +393,12 @@ func reaches(units map[*program.Func]*unit, from []*unit) map[*unit]bool {
 	return reached
 }
 
-// matchedClause is one statement found that writes a projected table: its table, how the rule
-// names it, where its head starts in the text it was found in, and whether a store write must
-// cover it.
 type matchedClause struct {
 	table, text string
 	offset      int
 	held        bool
 }
 
-// projectionClauses finds every statement of text that writes a projected table. An insert and a
-// delete are held, and an update is held when it sets a column a tuple projects or when the rule
-// cannot read what it sets.
 func projectionClauses(text string) []matchedClause {
 	var found []matchedClause
 	for _, match := range program.ProjectionWriteHead.FindAllStringSubmatchIndex(text, -1) {
@@ -498,19 +433,11 @@ func Clauses(text string) []Clause {
 	return clauses
 }
 
-// updateClause reads what an update of table sets, rest being the statement after the table's
-// name, and answers how the rule names the update and whether it sets a column a tuple projects
-// (updateSets).
 func updateClause(table, rest string) (string, bool) {
 	named, held := updateSets(table, rest)
 	return updateText(table, named), held
 }
 
-// updateText is how the rule names an update of the table label names, which sets what named
-// says (updateSets): nil for a set list the rule cannot read. The name is no statement to any
-// rule that reads this package's own strings: it is formatted, not concatenated, since a + chain
-// whose left side ends at an update's keyword is a write whose table a runtime value fills (to
-// this rule and to itemwriters), and the word set follows no update in it.
 func updateText(label string, named []string) string {
 	if named == nil {
 		return fmt.Sprintf("update %s, whose assignments the rule cannot read", label)
@@ -518,10 +445,6 @@ func updateText(label string, named []string) string {
 	return fmt.Sprintf("update %s setting %s", label, strings.Join(named, ", "))
 }
 
-// updateSets reads the set list of an update of table, rest being the statement after the table's
-// name: each assignment as the rule names it, and whether one sets a column a tuple projects
-// (projectedColumns, read for that table). An assignment the rule cannot read is held as one that
-// does, and so is a set list it cannot find, for which it answers no names.
 func updateSets(table, rest string) ([]string, bool) {
 	set := program.UpdateGoesOn.FindStringIndex(rest)
 	if set == nil {
@@ -556,9 +479,6 @@ func updateSets(table, rest string) ([]string, bool) {
 	return named, held
 }
 
-// assignedColumns answers the columns the target of one assignment names - one column, or a
-// parenthesised list of them - each without the subscript or field it may assign into, and nil
-// for a target the rule cannot read.
 func assignedColumns(target string) []string {
 	target = strings.TrimSpace(target)
 	if strings.HasPrefix(target, "(") && strings.HasSuffix(target, ")") {
@@ -579,11 +499,6 @@ func assignedColumns(target string) []string {
 	return columns
 }
 
-// anchorWrite names what value, what an assignment gives a comment's anchor, writes of it, and
-// whether that sets the column the anchored_to tuple projects. A jsonb_set of keys of
-// anchorKeysOutsideTheTuple alone, one over another, keeps the artifact that tuple names and sets
-// nothing it projects. A jsonb_set of the artifact_id key sets it, and so does every other write
-// of the anchor - the whole anchor, or a key the rule cannot tell from the artifact's.
 func anchorWrite(value string) (string, bool) {
 	keys, readable := anchorKeys(value)
 	if !readable || len(keys) == 0 {
@@ -603,9 +518,6 @@ func anchorWrite(value string) (string, bool) {
 	return named, false
 }
 
-// anchorKeys reads value as the anchor itself or a jsonb_set of one key of what it is given, that
-// being the anchor or another such jsonb_set, and answers the keys it sets, innermost first. It
-// answers false for any other value.
 func anchorKeys(value string) ([]string, bool) {
 	value = strings.TrimSpace(value)
 	if anchorColumn.MatchString(value) {
@@ -634,9 +546,6 @@ func anchorKeys(value string) ([]string, bool) {
 	return append(keys, strings.ToLower(path[1])), true
 }
 
-// splitOutside splits text at its commas that stand outside parentheses, quotes and SQL comments,
-// up to the first closing parenthesis text did not open, the first semicolon, or the first match
-// of stop, each outside them too. It answers the parts and the index it stopped at.
 func splitOutside(text string, stop *regexp.Regexp) ([]string, int) {
 	ends := map[int]bool{}
 	if stop != nil {
@@ -661,7 +570,6 @@ func splitOutside(text string, stop *regexp.Regexp) ([]string, int) {
 		case char == ')' && depth > 0:
 			depth--
 		case depth > 0:
-			// Inside parentheses only their nesting is read.
 		case char == ')' || char == ';' || ends[index]:
 			return append(parts, text[start:index]), index
 		case char == ',':
@@ -672,8 +580,6 @@ func splitOutside(text string, stop *regexp.Regexp) ([]string, int) {
 	return append(parts, text[start:]), len(text)
 }
 
-// closingQuote answers the index of the quote that closes the one at open, a doubled quote
-// standing for one inside, or the end of text where none does.
 func closingQuote(text string, open int) int {
 	for index := open + 1; index < len(text); index++ {
 		if text[index] != text[open] {

@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
@@ -314,7 +315,7 @@ func TestEveryPodTokenReaderTakesEachListedAudience(t *testing.T) {
 		take: func(t *testing.T, kind podTokenKind) {
 			bearer, session := tokenOf(t, registrarAccount, kind, ""), next("example-session-")
 			podToken := audienceToken(t, rig.cluster, rig.key, podAccount, listRegistrationAudience, next("example-pod-uid-"), false)
-			if status, body := live.registerPodSession(t, podToken, session, bearer); status != http.StatusOK || body["session"] != session {
+			if status, body := live.registerPodSession(t, podToken, session, "", bearer); status != http.StatusOK || body["session"] != session {
 				t.Fatalf("the registration by the registrar's token of %s = %d %v, want 200 naming %s", kind.audience, status, body, session)
 			}
 			if status, body := live.postJSON(t, releasePath, map[string]any{"sessions": []string{session}}, bearer); status != http.StatusOK {
@@ -324,7 +325,7 @@ func TestEveryPodTokenReaderTakesEachListedAudience(t *testing.T) {
 		refuse: func(t *testing.T, kind podTokenKind) readerRefusal {
 			bearer, session := tokenOf(t, registrarAccount, kind, ""), next("example-session-")
 			podToken := audienceToken(t, rig.cluster, rig.key, podAccount, listRegistrationAudience, next("example-pod-uid-"), false)
-			registered := refusalFromJSON(live.registerPodSession(t, podToken, session, bearer))
+			registered := refusalFromJSON(live.registerPodSession(t, podToken, session, "", bearer))
 			released := refusalFromJSON(live.postJSON(t, releasePath, map[string]any{"sessions": []string{session}}, bearer))
 			if released.status != registered.status || released.code != registered.code {
 				t.Errorf("the registrar's token was answered %d %s by the release and %d %s by the registration: both routes are serviceAuth's, which answers one token alike at both",
@@ -338,12 +339,12 @@ func TestEveryPodTokenReaderTakesEachListedAudience(t *testing.T) {
 		name: "M5 the pod token a registration carries",
 		take: func(t *testing.T, kind podTokenKind) {
 			session := next("example-session-")
-			if status, body := live.registerPodSession(t, tokenOf(t, podAccount, kind, next("example-pod-uid-")), session, registrarToken(t)); status != http.StatusOK || body["session"] != session {
+			if status, body := live.registerPodSession(t, tokenOf(t, podAccount, kind, next("example-pod-uid-")), session, "", registrarToken(t)); status != http.StatusOK || body["session"] != session {
 				t.Fatalf("the registration of a pod by its token of %s = %d %v, want 200 naming %s", kind.audience, status, body, session)
 			}
 		},
 		refuse: func(t *testing.T, kind podTokenKind) readerRefusal {
-			return refusalFromJSON(live.registerPodSession(t, tokenOf(t, podAccount, kind, next("example-pod-uid-")), next("example-session-"), registrarToken(t)))
+			return refusalFromJSON(live.registerPodSession(t, tokenOf(t, podAccount, kind, next("example-pod-uid-")), next("example-session-"), "", registrarToken(t)))
 		},
 		wants: listedAudienceReader(readerWant{status: http.StatusUnauthorized, code: "POD_TOKEN_EXPIRED"},
 			readerWant{status: http.StatusUnauthorized, code: "POD_TOKEN_INVALID"}, listRegistrationAudience),
@@ -567,7 +568,9 @@ func TestTheBrokerBuildsOnePodVerifierForTheListAndKeepsTheNATSAudienceApart(t *
 	t.Run("two listed audiences beside the NATS auth service", func(t *testing.T) {
 		asked = nil
 		cfg := load(t, []string{"BROKER_K8S_OIDC_ISSUER=" + cluster.URL(), "BROKER_K8S_OIDC_AUDIENCE=" + podAudienceList}, nats)
-		identities, err := identityboot.Open(t.Context(), cfg.Identity, readKeys)
+		// The provider's reads of the cluster wait at the test's give-up (Settings.WithWaitArm):
+		// the row checks which verifiers read the one issuer set, not that set's bounds.
+		identities, err := identityboot.Open(t.Context(), cfg.Identity.WithWaitArm(testwait.BoundArm(t)), readKeys)
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/dpopreplay"
 )
@@ -82,6 +83,12 @@ func maintenancePass(ctx context.Context, pool *store.Pool, settleDeliveries fun
 	}
 	if err := sweepGoingRequests(ctx, pool, nil); err != nil {
 		slog.Warn("dispatch: going request sweep failed", "error", err)
+	}
+	if err := goingrun.Recover(ctx, pool); err != nil {
+		slog.Warn("dispatch: command-bar run recovery failed", "error", err)
+	}
+	if err := goingrun.Sweep(ctx, pool); err != nil {
+		slog.Warn("dispatch: command-bar run retention sweep failed", "error", err)
 	}
 	count, err := store.RepairMeaningVectorOwners(ctx, pool, store.MeaningVectorOwnerRepairBatch)
 	if err != nil {

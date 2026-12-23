@@ -3,6 +3,7 @@
 A running issue pod holds the issue's own working copy and, beside it, one working copy for each task that has a branch of its own.
 Each can hold work that its branch on GitHub lacks: commits no role pushed, and edits not yet in a commit.
 To keep that work when the pod must go (step 2 of [Rolling back the upgrade](../rollbacks/sections/rolling-back-the-upgrade.md#rolling-back-the-upgrade)), copy the clone's objects and each working copy's files out of the pod with `tar`, rebuild each copy's work in a throwaway container, and push each resulting bundle to that copy's branch from a clone of your own.
+No command saves every issue pod's work at once: before a project moves, use this procedure for each pod.
 Run no `git` or `jj` in the pod, and bring no credential into it, for two reasons.
 
 - **The shell can read every role's credentials.**
@@ -16,7 +17,9 @@ Run no `git` or `jj` in the pod, and bring no credential into it, for two reason
   Under `writer_audience`, the shell reads the session writer token, because the token is in the container's namespaces, outside every role's.
   With it, the shell can impersonate the account and write the project's session database.
   So whoever may exec into a Legion pod may write its project's session database.
-  A deployment that sets the member must therefore grant `pods/exec` on Legion pods to no agent identity.
+  A deployment that sets the member must therefore grant `pods/exec` on Legion pods to no agent identity, but for one it may choose: its project's own controller pod, into its own project's issue pods alone, never into the daemon's pod or a repository cache pod, which hold credentials that the controller's pod does not.
+  Where that pod runs as the issue pods' account, an admission policy must also refuse the exec to every other pod of the account, by the pod name in the caller's bound token.
+  The controller then holds every role's credentials in those issue pods.
   No role reads the token: role-init covers `/var/run/legion/roles/` in each role's namespaces.
 
 - **The clone's configuration is every role's to write.**

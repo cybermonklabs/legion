@@ -11,10 +11,11 @@
 -- here is left as it is. A compaction that leaves no row above its fold point deletes the
 -- document's row in its write's transaction, and one that leaves younger rows keeps it. A rebuild,
 -- which leaves one row, and a document's deletion delete it too. Every one of those writes holds the
--- document's advisory lock, so none races another. The sweep deletes a row whose document holds no
--- row after its first, as a prune or an artifact's deletion (which cascades to doc_updates, not
--- here) leaves it. No foreign key reaches artifacts: it would lock artifacts on every append that
--- records a document.
+-- document's advisory lock, so none races another. The sweep deletes, under the same lock, a row
+-- whose document holds no row after its first, as a prune leaves it; the route that removes a
+-- document deletes its doc_updates rows and this row itself (api/artifact_removal.go,
+-- artifactRemovalClears). No foreign key reaches artifacts: it would lock artifacts on every append
+-- that records a document.
 --
 -- The backfill names every document holding more than one row now. It reads doc_updates (ACCESS
 -- SHARE) and writes only the table it creates.
@@ -25,6 +26,7 @@
 --
 -- The migration refuses and rewrites no existing row.
 -- replaces: 20261028195714_doc_compaction_owed.up.sql sha256:2187b1a40c5e13f7d67358da39fd2b62efa546f3d18b080bdfb2b4a42ef3d624
+-- replaces: 20261028195714_doc_compaction_owed.up.sql sha256:8163b4f36b3bb5638b709a00de5616f687fe1aaeb1caf136059bf7db8931d918
 create table doc_compaction_owed (
   artifact_id uuid primary key
 );

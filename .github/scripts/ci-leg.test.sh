@@ -84,10 +84,10 @@
 #
 # Bazel, Docker, Git and Go are stand-ins, written below, on PATH ahead of everything else; jq,
 # sha256sum and the rest are the machine's. The checkout the script runs in is written here under
-# $TMPDIR (mktemp -d honours it): ci-leg.sh and the script it runs (leg-evidence.sh) beside a
-# ci.yaml, ci-images.yaml and ci-tools.yaml of fixed text, a tools directory and a packages/envoy
-# directory; gh-read.test.sh there is a stand-in too. The real-git cases of validate make their
-# own checkouts, with the real git and the real fetch-main-history.sh, as their comment says.
+# $TMPDIR (mktemp -d honours it): ci-leg.sh and its helpers beside a ci.yaml, ci-images.yaml and
+# ci-tools.yaml of fixed text, a tools directory and a packages/envoy directory; gh-read.test.sh
+# there is a stand-in too. Validate's real-git cases make their own checkouts, with the real git
+# and the real fetch-main-history.sh.
 # The stand-in answers `bazel-cache verdict` with the real reader when the harness has one: the
 # harness_test target passes the built //tools/bazelci/cmd/bazel-cache in CI_LEG_TEST_BAZEL_CACHE,
 # so under Bazel the FLAKY control is the real reader's judgment of the captured shape. Run directly,
@@ -105,7 +105,7 @@ source "$script_dir/test-lib.sh"
 
 work=$(mktemp -d)
 # One removal, of this harness's own root by its exact path.
-trap 'rm -rf "$work"' EXIT
+trap 'chmod -R u+w -- "$work"; rm -rf "$work"' EXIT
 
 # has <text> <line>: true when the text holds the line whole.
 has() { grep -qxF -- "$2" <<<"$1" && echo true || echo false; }
@@ -116,7 +116,8 @@ head_sha=0123456789abcdef0123456789abcdef01234567
 base_sha=89abcdef0123456789abcdef0123456789abcdef
 root="$work/root"
 mkdir -p "$root/.github/scripts" "$root/.github/workflows" "$root/tools" "$root/packages/envoy"
-cp "$script_dir/ci-leg.sh" "$script_dir/leg-evidence.sh" "$script_dir/leg-failed-targets.sh" "$root/.github/scripts/"
+cp "$script_dir/ci-leg.sh" "$script_dir/dispatch-browser-runtime-inputs.sh" "$script_dir/base-tool.sh" \
+  "$script_dir/leg-evidence.sh" "$script_dir/leg-failed-targets.sh" "$root/.github/scripts/"
 printf 'name: CI\n' > "$root/.github/workflows/ci.yaml"
 printf 'images: {}\n' > "$root/.github/ci-images.yaml"
 printf 'tools: {}\n' > "$root/.github/ci-tools.yaml"
@@ -125,6 +126,7 @@ printf '# comment\nbuild:ci --lockfile_mode=error\n' > "$root/.bazelrc"
 reader=
 if [ -n "${CI_LEG_TEST_BAZEL_CACHE:-}" ]; then
   reader="$script_dir/../../$CI_LEG_TEST_BAZEL_CACHE"
+  [[ $CI_LEG_TEST_BAZEL_CACHE != /* ]] || reader=$CI_LEG_TEST_BAZEL_CACHE
   [ -x "$reader" ] || { echo "ci-leg.test.sh: CI_LEG_TEST_BAZEL_CACHE names no program: $reader" >&2; exit 1; }
   echo "bazel-cache verdict: the real reader, $CI_LEG_TEST_BAZEL_CACHE"
 else
@@ -176,12 +178,18 @@ fast_flags="--test_timeout_filters=short,moderate --test_tag_filters=-external"
 #   cquery, as Bazel's, reads one expression and exits 2 for more than one argument that is not
 #         an option (Bazel: "unexpected token ... after query expression");
 #   build exits 1 when any of its targets is $STUB_FAILING_BUILD;
+#   build and run fail with a compile error where the directory they run in is $STUB_UNBUILDABLE,
+#         as Bazel's build of a tool fails in a tree whose packages do not compile; a run of
+#         bazel-cache or merge-bot-check first logs `run <target> in <directory>`;
 #   run //bazel/tools:publish_bun_checkout   prints that it published;
 #   run //tools/bazelci/cmd/bazel-cache -- verdict ... BEP
 #         runs $STUB_READER where the harness has the real reader, else prints
 #         $STUB_VERDICTS/<the BEP's BuildStarted uuid>.json with $STUB_TEST_WORK_JSON when set;
 #   run //tools/bazelci/cmd/bazel-cache -- daily ...
 #         prints `same <label>` for each --target and exits $STUB_DAILY_EXIT (0 by default);
+#   run //packages/envoy/cmd/merge-bot-check -- failed-targets ... --out FILE
+#         writes a version-1 file to FILE;
+#   clean --expunge and shutdown   do nothing;
 #   query --query_file=FILE --output=label
 #         logs the query and answers from the `<word> <label> [<answer>]` lines of
 #         $STUB_INHERITS: for each line whose word the query asks about (`\b<word>\b`) and whose
@@ -215,8 +223,13 @@ while [ "$#" -gt 0 ] && [ "${1#--}" != "$1" ]; do shift; done
 command=$1
 shift
 case "$command" in
-  shutdown) ;;
+  shutdown | clean) ;;
   build)
+    if [ "$PWD" = "${STUB_UNBUILDABLE:-}" ]; then
+      echo "stand-in bazel: $*: a package it depends on does not compile" >&2
+      echo "ERROR: Build did NOT complete successfully" >&2
+      exit 1
+    fi
     if [ -n "${STUB_FAILING_BUILD:-}" ]; then
       for target in "$@"; do
         if [ "$target" = "$STUB_FAILING_BUILD" ]; then
@@ -265,10 +278,36 @@ case "$command" in
     esac
     ;;
   test)
-    bep=
+    bep= patterns= uncached=false
     for argument in "$@"; do
-      case "$argument" in --build_event_json_file=*) bep=${argument#*=} ;; esac
+      case "$argument" in
+        --build_event_json_file=*) bep=${argument#*=} ;;
+        --target_pattern_file=*) patterns=${argument#*=} ;;
+        --nocache_test_results) uncached=true ;;
+      esac
     done
+    if [ -n "${STUB_BROWSER_RECOVERY:-}" ]; then
+      selected=$(< "$patterns")
+      printf '%s %s\n' "$uncached" "${selected//$'\n'/ }" >> "$RUNNER_TEMP/test-invocations"
+      case "$uncached:$selected" in
+        "false:""$(< "$RUNNER_TEMP/ci-targets/parts/test-browser-1.txt")")
+          cp -- "$STUB_ORDINARY_BEP" "$bep"
+          exit "${STUB_ORDINARY_EXIT:-0}"
+          ;;
+        true://packages/dispatch:e2e_firefox_alone)
+          retry_exit=$(< "$STUB_BROWSER_RECOVERY/retry.status")
+          if [ "$retry_exit" -eq 0 ]; then
+            cached="$STUB_BROWSER_RECOVERY/testlogs/packages/dispatch/e2e_firefox_alone"
+            chmod -R u+w -- "$cached"
+            rm -rf -- "$cached"
+            cp -R -- "$STUB_BROWSER_RECOVERY/firefox" "$cached"
+          fi
+          cp -- "$STUB_BROWSER_RECOVERY/retry.json" "$bep"
+          exit "$retry_exit"
+          ;;
+        *) echo "unexpected browser test invocation: $uncached:$selected" >&2; exit 2 ;;
+      esac
+    fi
     printf 'env LEGION_RUN_FUZZ_ITERS=%s LEGION_KEPT_PROPERTY_RUNS=%s LEGION_BASE_SHA=%s GITHUB_EVENT_NAME=%s CI_COMPARISON_KIND=%s\n' \
       "${LEGION_RUN_FUZZ_ITERS-unset}" "${LEGION_KEPT_PROPERTY_RUNS-unset}" "${LEGION_BASE_SHA-unset}" \
       "${GITHUB_EVENT_NAME-unset}" "${CI_COMPARISON_KIND-unset}" >> "$STUB_LOG"
@@ -313,6 +352,15 @@ case "$command" in
       exit 8
     fi
     [ -z "$source" ] || cp "$source" "$bep"
+    # The kernel's out-of-memory killer ending a process while the run lasts, as when it kills the
+    # compiler rules_go's builder runs: each count the step reads rises by STUB_OOM_KILLS.
+    if [ -n "${STUB_OOM_KILLS:-}" ] && [ "${bep##*/ordinary/}" = bep.json ]; then
+      for counts in "${CI_LEG_VMSTAT:-}" "${CI_LEG_MEMORY_EVENTS:-}"; do
+        [ -f "$counts" ] || continue
+        awk -v n="$STUB_OOM_KILLS" '$1 == "oom_kill" { $2 += n } { print }' "$counts" > "$counts.new"
+        mv "$counts.new" "$counts"
+      done
+    fi
     exit "$status"
     ;;
   run)
@@ -324,6 +372,16 @@ case "$command" in
         *) target=$1; shift ;;
       esac
     done
+    case "$target" in
+      //tools/bazelci/cmd/bazel-cache | //packages/envoy/cmd/merge-bot-check)
+        printf 'run %s in %s\n' "$target" "$PWD" >> "$STUB_LOG"
+        ;;
+    esac
+    if [ "$PWD" = "${STUB_UNBUILDABLE:-}" ]; then
+      echo "stand-in bazel: $target: a package it depends on does not compile" >&2
+      echo "ERROR: Build did NOT complete successfully" >&2
+      exit 1
+    fi
     case "$target" in
       //tools/bazelci/cmd/runtime-inputs)
         rc=
@@ -338,6 +396,15 @@ case "$command" in
         case "$1" in
           verdict)
             [ -z "${STUB_READER:-}" ] || exec "$STUB_READER" "$@"
+            if [ -n "${STUB_BROWSER_RECOVERY:-}" ]; then
+              jq -s '
+                [.[] | select(.id.testResult) | {label: .id.testResult.label, complete: true,
+                  outcome: (if .testResult.status == "PASSED" then "PASS" else "FAIL" end), reasons: []}]
+                | {targets: ., complete: true, reasons: [],
+                   outcome: (if any(.[]; .outcome == "FAIL") then "FAIL" else "PASS" end)}
+              ' "${!#}"
+              exit
+            fi
             uuid=$(jq -r 'select(.started) | .started.uuid' "${!#}")
             jq --argjson work "${STUB_TEST_WORK_JSON:-null}" '.test_work = $work' "$STUB_VERDICTS/$uuid.json"
             ;;
@@ -436,8 +503,9 @@ STUB
 # checkout: whether it is shallow ($STUB_SHALLOW, false unless a case says otherwise), whether it
 # holds the change base ($STUB_BASE_MISSING names a commit it does not hold), whether that base is
 # an ancestor of the commit the leg tests ($STUB_ANCESTOR_EXIT, 0 unless a case says otherwise),
-# and ci-leg.sh's update-ref. A git call no step of the leg makes is an error, so a step that
-# fetched would fail the case rather than pass it.
+# and ci-leg.sh's update-ref; and, for failed-targets, a detached worktree added (an empty
+# directory) and removed. A git call no step of the leg makes is an error, so a step that fetched
+# would fail the case rather than pass it.
 cat > "$work/bin/git" <<'STUB'
 #!/usr/bin/env bash
 set -euo pipefail
@@ -449,6 +517,8 @@ case "$*" in
     ;;
   "merge-base --is-ancestor "*) exit "${STUB_ANCESTOR_EXIT:-0}" ;;
   "update-ref refs/remotes/origin/main "*) ;;
+  "worktree add --quiet --detach "*) mkdir -p "$5" ;;
+  "worktree remove --force "*) rm -rf "$4" ;;
   *) echo "stand-in git: no answer for $*" >&2; exit 2 ;;
 esac
 STUB
@@ -484,7 +554,11 @@ new_case() {
     STUB_TEST_WORK_JSON LEGION_RUN_FUZZ_ITERS LEGION_KEPT_PROPERTY_RUNS \
     CI_LEG_MACHINE_SNAPSHOT STUB_IMAGE_PLATFORM STUB_IMAGE_MISSING STUB_BROWSER_EXIT STUB_BROWSER_OUTPUT \
     BROWSER_IMAGE BROWSER_CONTAINER_OPTIONS STUB_OMP_REPO STUB_ORDINARY_STALL STUB_CANCEL_SECONDS \
-    STUB_END_AT_SECOND STUB_HOLD CI_LEG_DEADLINE_MARGIN_SECONDS ends_by deadline_at leftovers_by
+    STUB_END_AT_SECOND STUB_HOLD CI_LEG_DEADLINE_MARGIN_SECONDS ends_by deadline_at leftovers_by \
+    CI_LEG_VMSTAT CI_LEG_MEMORY_EVENTS STUB_OOM_KILLS STUB_UNBUILDABLE
+  unset STUB_BROWSER_RECOVERY
+  # No case runs the real planted kill (sudo systemd-run): a case that reads the counts names its own.
+  export CI_LEG_OOM_CONTROL=:
   event=pull_request
   ref=refs/pull/7/merge
   actions=true
@@ -535,6 +609,214 @@ manifest_sha() {
   sum=$(sha256sum < "$temp/ci-targets/selection.json")
   echo "${sum%% *}"
 }
+
+browser_label() { printf '//packages/dispatch:e2e_%s_alone' "$1"; }
+
+# browser_events <project> <status> <local|remote|executed>: target events from one Bazel test.
+browser_events() {
+  local project=$1
+  jq -nc --arg label "$(browser_label "$project")" --arg status "$2" --arg cache "$3" \
+    --arg log "file://$temp/testlogs/packages/dispatch/e2e_${project}_alone/test.log" '
+    {label: $label, configuration: {id: "browser-config"}} as $target
+    | ($target + {run: 1, shard: 1, attempt: 1}) as $attempt
+    | {id: {targetConfigured: {label: $label}}, children: [{targetCompleted: $target}],
+       configured: {targetKind: "sh_test rule", testSize: "MEDIUM"}},
+      {id: {targetCompleted: $target}, children: [{testResult: $attempt}, {testSummary: $target}],
+       completed: {success: true}},
+      {id: {testResult: $attempt}, testResult: {status: $status, testAttemptDurationMillis: "1000",
+       cachedLocally: ($cache == "local"), executionInfo: {cachedRemotely: ($cache == "remote")},
+       testActionOutput: [{name: "test.log", uri: $log}]}},
+      {id: {testSummary: $target}, testSummary: {overallStatus: $status, totalRunCount: 1,
+      runCount: 1, shardCount: 1, attemptCount: 1, totalNumCached: (if $cache == "executed" then 0 else 1 end)}}'
+}
+
+browser_outputs() {
+  local dir=$1 project=$2
+  mkdir -p "$dir/test.outputs/"{blob-report,rows}
+  printf 'fixture report\n' > "$dir/test.outputs/blob-report/report-alone-$project-alone.zip"
+  printf '3\n' > "$dir/test.outputs/rows/alone-$project-alone.txt"
+}
+
+browser_cache_leg() {
+  local sibling=$1 missing=${2:-both} retry=${3:-passed}
+  local projects=(firefox webkit) project labels expected_status=0 retry_exit=0
+  if [ "$sibling" = failed ]; then
+    projects+=(chromium)
+    expected_status=1
+  fi
+  [ "$retry" = passed ] || expected_status=1
+  labels=$(printf '//packages/dispatch:e2e_%s_alone\n' "${projects[@]}" | jq -R . | jq -s .)
+  select_leg test-browser 1 "$labels"
+  printf '%s\n' "${projects[@]}" | jq -Rn '
+    {targets: [inputs | {label: ("//packages/dispatch:e2e_" + . + "_alone"), project: (. + "-alone")}]}
+  ' > "$temp/ci-targets/browser-expected.json"
+  local logs="$temp/testlogs/packages/dispatch"
+  for project in "${projects[@]}"; do
+    mkdir -p "$logs/e2e_${project}_alone"
+    printf 'original %s log\n' "$project" > "$logs/e2e_${project}_alone/test.log"
+  done
+  browser_outputs "$logs/e2e_webkit_alone" webkit
+  if [ "$missing" != both ]; then
+    local firefox="$logs/e2e_firefox_alone"
+    browser_outputs "$firefox" firefox
+    case "$missing" in
+      count) rm "$firefox/test.outputs/rows/alone-firefox-alone.txt" ;;
+      blob) rm "$firefox/test.outputs/blob-report/report-alone-firefox-alone.zip" ;;
+      neither) ;;
+    esac
+  fi
+  browser_outputs "$temp/firefox" firefox
+  printf 'rerun firefox log\n' > "$temp/firefox/test.log"
+  if [ "$retry" = passed ]; then
+    chmod -R a-w -- "$logs"/e2e_* "$temp/firefox"
+  fi
+  {
+    echo '{"id":{"started":{}},"started":{"uuid":"first-browser-run","command":"test"}}'
+    browser_events firefox PASSED remote
+    browser_events webkit PASSED local
+    if [ "$sibling" = failed ]; then
+      browser_events chromium FAILED executed
+      echo '{"id":{"buildFinished":{}},"finished":{"exitCode":{"code":3,"name":"TESTS_FAILED"}}}'
+    else
+      echo '{"id":{"buildFinished":{}},"finished":{"exitCode":{"name":"SUCCESS"}}}'
+    fi
+    echo '{"id":{"buildMetrics":{}},"lastMessage":true,"buildMetrics":{}}'
+  } > "$temp/first.json"
+  {
+    echo '{"id":{"started":{}},"started":{"uuid":"retry-browser-run","command":"test"}}'
+    case "$retry" in
+      passed)
+        browser_events firefox PASSED executed
+        echo '{"id":{"buildFinished":{}},"finished":{"exitCode":{"name":"SUCCESS"}}}'
+        ;;
+      remote-error)
+        retry_exit=34
+        echo '{"id":{"buildFinished":{}},"finished":{"exitCode":{"code":34,"name":"REMOTE_ERROR"}}}'
+        ;;
+      build-failed)
+        retry_exit=1
+        mkdir -p "$temp/bazel-out/_tmp/actions"
+        printf 'firefox fixture: compilation failed\n' > "$temp/bazel-out/_tmp/actions/stderr-7"
+        jq -nc --arg label "$(browser_label firefox)" --arg uri "file://$temp/bazel-out/_tmp/actions/stderr-7" '
+          {label: $label, configuration: {id: "browser-config"}} as $target
+          | ($target + {label: "//packages/dispatch:browser_fixture_dependency",
+                        primaryOutput: "bazel-out/bin/firefox.o"}) as $action
+          | {message: "compile failed", spawn: {code: "NON_ZERO_EXIT", spawnExitCode: 1}} as $detail
+          | {id: {targetConfigured: {label: $label}}, children: [{targetCompleted: $target}],
+             configured: {targetKind: "sh_test rule", testSize: "MEDIUM"}},
+            {id: {actionCompleted: $action}, action: {exitCode: 1, type: "Compile", label: $action.label,
+             stderr: {name: "stderr", uri: $uri}, failureDetail: $detail}},
+            {id: {targetCompleted: $target}, children: [{actionCompleted: $action}],
+             completed: {failureDetail: $detail}},
+            {id: {buildFinished: {}}, finished: {exitCode: {code: 1, name: "BUILD_FAILURE"}}}
+        '
+        ;;
+    esac
+    echo '{"id":{"buildMetrics":{}},"lastMessage":true,"buildMetrics":{}}'
+  } > "$temp/retry.json"
+  printf '%s\n' "$retry_exit" > "$temp/retry.status"
+  export STUB_BROWSER_RECOVERY="$temp" STUB_ORDINARY_BEP="$temp/first.json" STUB_ORDINARY_EXIT=0
+  if [ "$sibling" = failed ]; then export STUB_ORDINARY_EXIT=3; fi
+  export BROWSER_IMAGE=browser-image BROWSER_CONTAINER_OPTIONS=''
+  leg service test-browser 1
+  check "the browser service step succeeds" "$(is "$status" 0)"
+  leg ordinary test-browser 1
+  printf '%s\n' "$out" "$err"
+  check "the ordinary step leaves evidence for the verdict" "$(is "$status" 0)"
+  leg evidence test-browser 1 ordinary
+  if [ "$status" -ne 0 ]; then printf '%s\n' "$err"; fi
+  check "the browser leg keeps its evidence" "$(is "$status" 0)"
+  local readonly_logs
+  readonly_logs=$(find "$temp/leg/ordinary/testlogs" -type f ! -perm -u+w -print)
+  check "every copied browser log is owner-writable" "$(is "$readonly_logs" '')"
+  leg verdict test-browser 1
+  printf '%s\n' "$out" "$err"
+  check "the leg verdict exits $expected_status" "$(is "$status" "$expected_status")"
+  if [ "$sibling" = failed ]; then
+    check "the verdict still names the failing sibling" "$(contains "$err" "$(browser_label chromium): FAIL")"
+  fi
+}
+
+if [ "${1:-}" = --browser-cache-artifacts ]; then
+  new_case "browser cache recovery artifacts"
+  browser_cache_leg passed
+  mkdir -p "$2/ci-targets" "$2/bazel-bep-test-browser-1"
+  cp -R "$temp/ci-targets/." "$2/ci-targets/"
+  cp -R "$temp/leg/." "$2/bazel-bep-test-browser-1/"
+  summary "browser cache recovery artifact producer"
+  exit 0
+fi
+
+for sibling in passed failed; do
+  new_case "recover an incomplete cached browser pass; sibling $sibling"
+  browser_cache_leg "$sibling"
+  invocation=$(< "$temp/test-invocations")
+  check "only the incomplete cached target reruns, in one invocation without test cache" \
+    "$(is "$(printf '%s\n' "$invocation" | sed -n '2,$p')" "true $(browser_label firefox)")"
+  ordinary="$temp/leg/ordinary"
+  records=$(jq -rs 'map([.id.label, .status, .execution] | join(" ")) | sort | .[]' "$ordinary/test-results.jsonl")
+  expected="$(browser_label firefox) PASSED executed"$'\n'"$(browser_label webkit) PASSED reused-local"
+  if [ "$sibling" = failed ]; then
+    expected="$(browser_label chromium) FAILED executed"$'\n'"$expected"
+  fi
+  check "results file has one final result per target, including its original siblings" "$(is "$records" "$expected")"
+  for kind in testResult testSummary targetCompleted; do
+    labels=$(jq -rs --arg kind "$kind" 'map(.id[$kind].label // empty) | sort | .[]' "$ordinary/bep.json")
+    check "the merged build events have exactly one $kind per requested target" \
+      "$(is "$labels" "$(LC_ALL=C sort "$temp/ci-targets/parts/test-browser-1.txt")")"
+  done
+  for entry in 'firefox rerun' 'webkit original'; do
+    read -r project origin <<< "$entry"
+    log="$ordinary/testlogs/packages/dispatch/e2e_${project}_alone/test.log"
+    check "the $project evidence retains the $origin log" "$(is "$(cat "$log")" "$origin $project log")"
+  done
+  if [ "$sibling" = failed ]; then
+    check "the failed sibling's log survives" \
+      "$(is "$(cat "$ordinary/testlogs/packages/dispatch/e2e_chromium_alone/test.log")" 'original chromium log')"
+  fi
+  if [ "$sibling" = passed ]; then
+    mkdir "$temp/records"
+    cp -R "$temp/leg" "$temp/records/bazel-bep-test-browser-1"
+    status=0
+    out=$(bun "$script_dir/../../packages/dispatch/e2e/tools/dispatch-browser-target-rows.ts" \
+      --expected "$temp/ci-targets/browser-expected.json" --records "$temp/records" 2>&1) || status=$?
+    printf '%s\n' "$out"
+    check "the real browser reader accepts the artifacts of a passing leg" "$(is "$status" 0)"
+  fi
+done
+
+for missing in blob count neither; do
+  new_case "browser cache missing outputs: $missing"
+  browser_cache_leg passed "$missing"
+  invocations=$(< "$temp/test-invocations")
+  expected=''
+  if [ "$missing" != neither ]; then expected="true $(browser_label firefox)"; fi
+  check "the second invocation exists only if a file is missing" \
+    "$(is "$(printf '%s\n' "$invocations" | sed -n '2,$p')" "$expected")"
+done
+
+# The native verdict reader, not the direct-run status stand-in, owns failure classification.
+if [ -n "$reader" ]; then
+  new_case "an infrastructure exit on the browser rerun takes precedence over a failed sibling"
+  browser_cache_leg failed both remote-error
+  check "the verdict names the rerun remote error" "$(contains "$err" 'BuildFinished exit 34 (REMOTE_ERROR)')"
+  check "the verdict records infrastructure exit 34" \
+    "$(is "$(jq -r .infrastructure_exit "$temp/leg/ordinary/verdict.json")" 34)"
+  check "ordinary status records the same infrastructure exit" "$(is "$(< "$temp/leg/ordinary/status")" 34)"
+
+  new_case "a browser rerun that fails to build keeps the failed action's stderr"
+  browser_cache_leg passed both build-failed
+  target=$(jq -c --arg label "$(browser_label firefox)" \
+    '.targets[] | select(.label == $label)' "$temp/leg/ordinary/verdict.json")
+  check "the retried target is FAILED_TO_BUILD" "$(is "$(jq -r .status <<< "$target")" FAILED_TO_BUILD)"
+  check "the verdict contains the rerun's stderr line" \
+    "$(is "$(jq -r .failure.log <<< "$target")" 'firefox fixture: compilation failed')"
+fi
+
+if [ "${1:-}" = --browser-cache-tests ]; then
+  summary "ci-leg.sh browser cache recovery"
+  exit 0
+fi
 
 # ------------------------------------------------------------------------------- the empty part
 
@@ -892,7 +1174,7 @@ real_checkout() {
   rgit -C "$dir" checkout -q --detach FETCH_HEAD
   mkdir -p "$dir/.github/scripts"
   cp "$script_dir/ci-leg.sh" "$script_dir/leg-evidence.sh" "$script_dir/leg-failed-targets.sh" \
-    "$script_dir/fetch-main-history.sh" "$dir/.github/scripts/"
+    "$script_dir/base-tool.sh" "$script_dir/fetch-main-history.sh" "$dir/.github/scripts/"
   if [ "${1:-}" = history ]; then
     (cd "$dir" && PATH="$real_stubs:$PATH" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 \
       .github/scripts/fetch-main-history.sh) > /dev/null
@@ -1175,6 +1457,101 @@ check "verdict asks the reader about exactly the part" \
   "$(has "$calls" "--bazelrc=$temp/runtime.bazelrc run --config=ci //tools/bazelci/cmd/bazel-cache -- verdict --command test --requested $temp/ci-targets/parts/test-arm64-1.txt --action-logs $temp/leg/ordinary/action-stderr $temp/leg/ordinary/bep.json")"
 check "keeps the judgment" "$(is "$(jq -r .outcome "$temp/leg/ordinary/verdict.json")" PASS)"
 check "a pull-request run owes no daily pair" "$(is "$(count "$calls" "/fresh/")" 0)"
+check "runs the reader built from the tree under test, which builds" \
+  "$(has "$calls" "run //tools/bazelci/cmd/bazel-cache in $root")"
+check "and makes no worktree of the base" "$(is "$(count "$git_calls" "worktree")" 0)"
+
+# A member that breaks a package the verdict reader depends on (tools/bazelci/bep or execlog) would
+# leave the leg no verdict, so no failed-target file, and the bot no cause. Where the reader does
+# not build from the tree under test, the leg builds it from the change base and judges with it.
+new_case "the verdict of a group whose tree does not build the verdict reader: the reader is built from the base"
+select_leg test-arm64 1 '["//:pass_test"]'
+leg validate test-arm64 1
+leg service test-arm64 1
+export STUB_ORDINARY_BEP="$shapes/cold/bep.json"
+leg ordinary test-arm64 1
+leg evidence test-arm64 1 ordinary
+export STUB_UNBUILDABLE=$root
+leg verdict test-arm64 1
+check "verdict exits 0" "$(is "$status" 0)"
+check "verdict passes it" "$(contains "$out" "PASS, every label of its part PASS and complete")"
+check "keeps the judgment" "$(is "$(jq -r .outcome "$temp/leg/ordinary/verdict.json" 2> /dev/null)" PASS)"
+check "says the reader is built from the base" \
+  "$(contains "$out$err" "the verdict reader does not build from the tree under test, so it is built from the change base $base_sha")"
+check "builds it in a worktree of base.txt's commit" \
+  "$(contains "$git_calls" "^worktree add --quiet --detach $temp/base-tool\.[A-Za-z0-9]*/base $base_sha\$")"
+check "runs it there" "$(contains "$calls" "^run //tools/bazelci/cmd/bazel-cache in $temp/base-tool\.[A-Za-z0-9]*/base\$")"
+check "asks it about exactly the part" \
+  "$(has "$calls" "--bazelrc=$temp/runtime.bazelrc run --config=ci //tools/bazelci/cmd/bazel-cache -- verdict --command test --requested $temp/ci-targets/parts/test-arm64-1.txt --action-logs $temp/leg/ordinary/action-stderr $temp/leg/ordinary/bep.json")"
+check "then removes the worktree" "$(contains "$git_calls" "^worktree remove --force $temp/base-tool\.[A-Za-z0-9]*/base\$")"
+
+new_case "the ordinary run records the kernel's out-of-memory kill counts before and after Bazel"
+select_leg test-arm64 1 '["//:pass_test"]'
+leg validate test-arm64 1
+leg service test-arm64 1
+export STUB_ORDINARY_BEP="$shapes/cold/bep.json"
+# A machine's /proc/vmstat and a job cgroup's memory.events, each with its oom_kill line. The
+# planted kill raises each by 1, as the kernel's killer does when it ends the planted process, and
+# exits 137, the SIGKILL that reaches the step through sudo and timeout; the stand-in Bazel raises
+# each by 1 again while it runs, as when the kernel kills a compiler.
+printf '%s\n' 'pgfault 99' 'oom_kill 3' 'pgmajfault 4' > "$temp/vmstat"
+printf '%s\n' 'low 0' 'high 0' 'max 0' 'oom 1' 'oom_kill 0' 'oom_group_kill 0' > "$temp/memory.events"
+raise="for counts in $temp/vmstat $temp/memory.events; do awk '\$1 == \"oom_kill\" { \$2 += 1 } { print }' \"\$counts\" > \"\$counts.new\" && mv \"\$counts.new\" \"\$counts\"; done; exit 137"
+export CI_LEG_VMSTAT="$temp/vmstat" CI_LEG_MEMORY_EVENTS="$temp/memory.events" STUB_OOM_KILLS=1 CI_LEG_OOM_CONTROL="$raise"
+leg ordinary test-arm64 1
+check "exits 0" "$(is "$status" 0)"
+check "logs the planted kill's effect on each count, and the userspace killers' state" \
+  "$(contains "$out" "^ci-leg: test-arm64 leg 1: a planted out-of-memory kill moved the counts: machine 3 to 4, job cgroup 0 to 1; a count it did not raise by 1 reads as unread; userspace killers: systemd-oomd [a-z]*, earlyoom [a-z]*$")"
+check "records each count before and after the run, and that the planted kill ran" \
+  "$(is "$(jq -c . "$temp/leg/ordinary/oom-kills.json")" '{"vmstat":{"before":4,"after":5},"cgroup":{"before":1,"after":2},"control":"ran"}')"
+check "logs both counts" \
+  "$(contains "$out" "^ci-leg: test-arm64 leg 1: the out-of-memory killer's count while Bazel ran: machine 4 to 5, job cgroup 1 to 2$")"
+
+new_case "a count the planted kill ran and did not raise by 1 reads as unread, since it is blind"
+select_leg test-arm64 1 '["//:pass_test"]'
+leg validate test-arm64 1
+leg service test-arm64 1
+export STUB_ORDINARY_BEP="$shapes/cold/bep.json"
+printf '%s\n' 'pgfault 99' 'oom_kill 3' 'pgmajfault 4' > "$temp/vmstat"
+printf '%s\n' 'low 0' 'high 0' 'max 0' 'oom 1' 'oom_kill 0' 'oom_group_kill 0' > "$temp/memory.events"
+# The planted kill lands outside the job cgroup, as a systemd scope does: only the machine count sees it.
+raise="awk '\$1 == \"oom_kill\" { \$2 += 1 } { print }' $temp/vmstat > $temp/vmstat.new && mv $temp/vmstat.new $temp/vmstat; exit 137"
+export CI_LEG_VMSTAT="$temp/vmstat" CI_LEG_MEMORY_EVENTS="$temp/memory.events" STUB_OOM_KILLS=1 CI_LEG_OOM_CONTROL="$raise"
+leg ordinary test-arm64 1
+check "exits 0" "$(is "$status" 0)"
+check "records the count the planted kill did not raise as unread before the run" \
+  "$(is "$(jq -c . "$temp/leg/ordinary/oom-kills.json")" '{"vmstat":{"before":4,"after":5},"cgroup":{"before":null,"after":1},"control":"ran"}')"
+check "logs it as unreadable" \
+  "$(contains "$out" "^ci-leg: test-arm64 leg 1: the out-of-memory killer's count while Bazel ran: machine 4 to 5, job cgroup unreadable$")"
+
+new_case "where the planted kill cannot run, as in a job container, the counts are used as read and marked unproven"
+select_leg test-arm64 1 '["//:pass_test"]'
+leg validate test-arm64 1
+leg service test-arm64 1
+export STUB_ORDINARY_BEP="$shapes/cold/bep.json"
+printf '%s\n' 'pgfault 99' 'oom_kill 3' 'pgmajfault 4' > "$temp/vmstat"
+printf '%s\n' 'low 0' 'high 0' 'max 0' 'oom 1' 'oom_kill 0' 'oom_group_kill 0' > "$temp/memory.events"
+export CI_LEG_VMSTAT="$temp/vmstat" CI_LEG_MEMORY_EVENTS="$temp/memory.events" STUB_OOM_KILLS=1 CI_LEG_OOM_CONTROL='exit 1'
+leg ordinary test-arm64 1
+check "exits 0" "$(is "$status" 0)"
+check "logs that the planted kill did not run, and that the counts are unproven" \
+  "$(contains "$out" "^ci-leg: test-arm64 leg 1: the planted out-of-memory kill did not run (exit 1), so the counts are used as read, unproven; userspace killers: systemd-oomd [a-z]*, earlyoom [a-z]*$")"
+check "records the counts as read, and that the planted kill did not run" \
+  "$(is "$(jq -c . "$temp/leg/ordinary/oom-kills.json")" '{"vmstat":{"before":3,"after":4},"cgroup":{"before":0,"after":1},"control":"not_run (exit 1)"}')"
+
+new_case "an out-of-memory count the step cannot read is recorded as unreadable, never as 0"
+select_leg test-arm64 1 '["//:pass_test"]'
+leg validate test-arm64 1
+leg service test-arm64 1
+export STUB_ORDINARY_BEP="$shapes/cold/bep.json"
+printf '%s\n' 'pgfault 99' > "$temp/vmstat"
+export CI_LEG_VMSTAT="$temp/vmstat" CI_LEG_MEMORY_EVENTS="$temp/no-such-memory.events" STUB_OOM_KILLS=1
+leg ordinary test-arm64 1
+check "exits 0" "$(is "$status" 0)"
+check "records a count with no oom_kill line, and one in no file, as null" \
+  "$(is "$(jq -c '{vmstat, cgroup}' "$temp/leg/ordinary/oom-kills.json")" '{"vmstat":{"before":null,"after":null},"cgroup":{"before":null,"after":null}}')"
+check "logs each as unreadable" \
+  "$(contains "$out" "^ci-leg: test-arm64 leg 1: the out-of-memory killer's count while Bazel ran: machine unreadable, job cgroup unreadable$")"
 
 new_case "the ordinary run reports predicted and actual test work and wall time"
 select_leg test-arm64 1 '["//:pass_test"]' '[]' '.legs["test-arm64"]["1"].predicted_test_seconds = 12.5'
@@ -1227,7 +1604,16 @@ check "runs Bazel once: a failed ordinary run is never started again" \
 # 2.5 s after that, and never signals its process group; in a job container it signals only the
 # host's docker exec client, so the step's own deadline is what stops it there.
 ci_yaml="$script_dir/../workflows/ci.yaml"
-step_text=$(yq -r '.jobs["test-arm64"].steps[] | select(.name == "Run this leg'"'"'s ordinary bazel test") | .run' "$ci_yaml")
+step_text=$(python3 - "$ci_yaml" <<'PY'
+import sys
+import yaml
+
+with open(sys.argv[1], encoding="utf-8") as workflow:
+    steps = yaml.safe_load(workflow)["jobs"]["test-arm64"]["steps"]
+command, = (step["run"] for step in steps if step.get("name") == "Run this leg's ordinary bazel test")
+print(command, end="")
+PY
+)
 step_text=${step_text//'${{ matrix.leg }}'/1}
 
 # marked: the PIDs of every process whose environment holds this case's CI_LEG_TEST_MARK, one a
@@ -2348,7 +2734,7 @@ new_case "restores names go-envoy-infra for a part that holds one of the entry's
 select_leg test-x86_64 1 '["//:pass_test", "//packages/envoy/infra/host:host_pulumilive_test"]' '[]' '.route = "group"'
 GITHUB_OUTPUT="$temp/output" leg restores test-x86_64 1
 check "exits 0" "$(is "$status" 0)"
-check "writes go-envoy-infra=true for host_pulumilive_test, whose provider build reads it" \
+check "writes go-envoy-infra=true for host_pulumilive_test, whose SDK consumer build reads it" \
   "$(has "$(cat "$temp/output")" "go-envoy-infra=true")"
 check "writes empty=false, so the leg sets up" "$(has "$(cat "$temp/output")" "empty=false")"
 check "runs no Bazel command" "$(is "$calls" "")"
@@ -2471,6 +2857,16 @@ select_leg test-x86_64 1 '["//:pass_test"]'
 GITHUB_OUTPUT="$temp/no-build-output" leg restores test-x86_64 1
 check "a part without inheritors skips it" "$(has "$(cat "$temp/no-build-output")" "dispatch-build-cache=false")"
 
+new_case "restores requests the worker tar cache only for its declared env_inherit variable"
+select_leg test-x86_64 1 '["//packages/daemon:worker_image"]' '[]' \
+  '.route = "group" | .legs["test-x86_64"]["1"].env_inherit = ["LEGION_WORKER_TAR_CACHE"]'
+GITHUB_OUTPUT="$temp/tar-cache" leg restores test-x86_64 1
+check "requests the cache for its reader" "$(has "$(cat "$temp/tar-cache")" "worker-tar-cache=true")"
+select_leg test-x86_64 1 '["//:pass_test"]' '[]' \
+  '.route = "group" | .legs["test-x86_64"]["1"].env_inherit = ["LEGION_WORKER_TAR_CACHE_OTHER"]'
+GITHUB_OUTPUT="$temp/no-tar-cache" leg restores test-x86_64 1
+check "does not request it for a near match" "$(has "$(cat "$temp/no-tar-cache")" "worker-tar-cache=false")"
+
 new_case "restores writes each variable tool true only where a test of the part declares its variable"
 select_leg test-x86_64 1 '["//packages/daemon/internal/runtime/sandbox:sandbox_test"]' '[]' \
   '.legs["test-x86_64"]["1"].env_inherit = ["HOME", "LEGION_TEST_OMP", "LEGION_TEST_UV"]'
@@ -2565,14 +2961,69 @@ check "queries the tools ci.yaml executes" "$(is "$([[ $calls == *'let t = set("
 check "the query file names its label first" "$(is "$(head -n 1 "$temp/leg-failed-work/inputs/1.txt")" "//b:b_test")"
 check "queries the failed targets' own tags and local attribute" \
   "$(is "$([[ $calls == *'query set("//b:b_test")'* && $calls == *'--output=streamed_jsonproto '*'--proto:output_rule_attrs=tags,local'* ]] && echo yes)" yes)"
-check "runs merge-bot-check failed-targets on the verdict, under the frozen rc" \
-  "$(is "$([[ $calls == *"--bazelrc=$temp/runtime.bazelrc run --config=ci //packages/envoy/cmd/merge-bot-check -- failed-targets --verdict $temp/leg/ordinary/verdict.json"* ]] && echo yes)" yes)"
+check "runs merge-bot-check failed-targets on the verdict" \
+  "$(is "$([[ $calls == *"run --config=ci //packages/envoy/cmd/merge-bot-check -- failed-targets --verdict $temp/leg/ordinary/verdict.json"* ]] && echo yes)" yes)"
+check "builds it from base.txt's commit, in a worktree of its own" \
+  "$(contains "$git_calls" "^worktree add --quiet --detach $temp/base-tool\.[A-Za-z0-9]*/base $base_sha\$")"
+check "runs it there" "$(contains "$calls" "^run //packages/envoy/cmd/merge-bot-check in $temp/base-tool\.[A-Za-z0-9]*/base\$")"
+check "on the files of the checkout under test" "$(is "$([[ $calls == *"--workspace $root --out"* ]] && echo yes)" yes)"
 check "with the rules it read" "$(is "$([[ $calls == *"--rules $temp/leg-failed-work/rules.jsonl"* ]] && echo yes)" yes)"
+check "with the out-of-memory counts the ordinary run recorded" \
+  "$(is "$([[ $calls == *"--oom-kills $temp/leg/ordinary/oom-kills.json"* ]] && echo yes)" yes)"
 check "into the file the step uploads" "$(is "$(test -s "$temp/leg-failed/failed-targets.json" && echo yes)" yes)"
+check "then expunges the worktree's output base" "$(has "$calls" "--bazelrc=$temp/runtime.bazelrc clean --expunge")"
+check "and removes the worktree" "$(contains "$git_calls" "^worktree remove --force $temp/base-tool\.[A-Za-z0-9]*/base\$")"
+check "  which is gone" "$(is "$(compgen -G "$temp/base-tool.*" || true)" "")"
 rm "$temp/leg/ordinary/verdict.json"
 leg failed-targets test-arm64 3
 check "no verdict fails" "$(is "$status" 1)"
 check "naming it" "$(contains "$err" "no verdict names this leg's failed targets")"
+
+# Staging run 51114548132: a member's change broke the compile of packages/envoy/internal/bus, which
+# merge-bot-check depends on, so a merge-bot-check built from the tree under test could not be built
+# to write the file, and the bot had no cause. Built from the change base, it writes the file.
+new_case "failed-targets writes the file of a group whose tree does not compile, since merge-bot-check is built from the base"
+event=merge_group ref=refs/heads/gh-readonly-queue/main/pr-1-abc
+select_leg test-arm64 3 '["//packages/dispatch:e2e_webkit_alone"]'
+mkdir -p "$temp/leg/ordinary"
+printf '%s\n' '{"outcome":"FAIL","complete":true,"reasons":[],"targets":[{"label":"//packages/dispatch:e2e_webkit_alone","outcome":"FAIL","complete":true,"reasons":[],"status":"FAILED_TO_BUILD","failure":{"class":"spawn.NON_ZERO_EXIT","log":"packages/envoy/internal/bus/nats.go:4017:9: undefined: envelopeMsgID","exit":1}}]}' \
+  > "$temp/leg/ordinary/verdict.json"
+printf '%s\n' '{"Files":[".github/workflows/ci.yaml"],"Data":[],"Tools":[]}' > "$temp/ci-targets/ci-executed.json"
+export STUB_UNBUILDABLE=$root
+leg failed-targets test-arm64 3
+check "exits 0" "$(is "$status" 0)"
+check "writes the file the step uploads" "$(is "$(test -s "$temp/leg-failed/failed-targets.json" && echo yes)" yes)"
+check "builds merge-bot-check in the base's worktree" \
+  "$(contains "$calls" "^run //packages/envoy/cmd/merge-bot-check in $temp/base-tool\.[A-Za-z0-9]*/base\$")"
+check "  and not in the tree under test" "$(is "$(has "$calls" "run //packages/envoy/cmd/merge-bot-check in $root")" false)"
+
+new_case "failed-targets outside Actions with no change base builds merge-bot-check from the checkout"
+event=merge_group ref=refs/heads/gh-readonly-queue/main/pr-1-abc
+actions=false
+select_leg test-arm64 3 '["//b:b_test"]'
+printf 'CI_COMPARISON_KIND=none\n' > "$temp/ci-targets/base.txt"
+mkdir -p "$temp/leg/ordinary"
+printf '%s\n' '{"outcome":"FAIL","complete":true,"reasons":[],"targets":[{"label":"//b:b_test","outcome":"FAIL","complete":true,"reasons":["TestSummary reports FAILED"]}]}' \
+  > "$temp/leg/ordinary/verdict.json"
+printf '%s\n' '{"Files":[".github/workflows/ci.yaml"],"Data":[],"Tools":[]}' > "$temp/ci-targets/ci-executed.json"
+leg failed-targets test-arm64 3
+check "exits 0" "$(is "$status" 0)"
+check "says why" "$(contains "$err" "no change base (CI_COMPARISON_KIND=none), so it is built from the checkout")"
+check "runs merge-bot-check in the checkout" "$(has "$calls" "run //packages/envoy/cmd/merge-bot-check in $root")"
+check "  under the frozen rc" \
+  "$(is "$([[ $calls == *"--bazelrc=$temp/runtime.bazelrc run --config=ci //packages/envoy/cmd/merge-bot-check -- failed-targets"* ]] && echo yes)" yes)"
+check "makes no worktree" "$(is "$(count "$git_calls" "worktree")" 0)"
+
+new_case "base-tool.sh with neither a change base nor the no-base fact fails by name, and builds nothing"
+select_leg test-arm64 3 '["//b:b_test"]'
+status=0
+env -u LEGION_BASE_SHA -u CI_COMPARISON_KIND RUNNER_TEMP="$temp" PATH="$work/bin:$PATH" STUB_LOG="$temp/bazel.log" \
+  STUB_GIT_LOG="$temp/git.log" bash "$root/.github/scripts/base-tool.sh" "$temp/runtime.bazelrc" //x:x > /dev/null 2> "$work/err" ||
+  status=$?
+check "exits 1" "$(is "$status" 1)"
+check "names the missing base" "$(contains "$(< "$work/err")" "no change base to build it from: LEGION_BASE_SHA is \"\"")"
+check "runs no Bazel and no git" "$(is "$(test -e "$temp/bazel.log" && echo bazel)$(test -e "$temp/git.log" && echo git)" "")"
+
 new_case "a job, leg or argument count it does not know is a usage error"
 select_leg test-arm64 1 '[]'
 leg verdict test-gpu 1

@@ -465,7 +465,8 @@ func TestCommentPartiesOfNamesThePersonByKind(t *testing.T) {
 	}{
 		{"an agent", "[p](dispatch://agent/s1) please look.", []string{"session:s1"}, nil, true, false},
 		{"a role", "[r](dispatch://role/reviewer) please look.", []string{"role:reviewer"}, nil, true, false},
-		{"a person", "[a](dispatch://person/alice@example.com) should see this.", nil, []string{"alice@example.com"}, true, false},
+		{"a person mention", "[@Alice](dispatch://person/alice@example.com) should see this.", nil, []string{"alice@example.com"}, true, false},
+		{"a person citation", "[Alice](dispatch://person/alice@example.com) wrote this.", nil, nil, true, false},
 		{"an agent address no route reaches", "[x](dispatch://agent/a.b) please look.", nil, nil, false, true},
 		{"an agent address in a code span", "`dispatch://agent/s1` names nobody.", nil, nil, false, false},
 	} {
@@ -486,13 +487,11 @@ func TestCommentPartiesOfNamesThePersonByKind(t *testing.T) {
 	}
 }
 
-// The people a comment names are kept as their logins, each once and in the order the body names
-// them, so a later write can say what the comment said about each of them. Naming one twice names
-// one person, and nothing is delivered to either: a person reads the record (R5).
+// Person mentions keep their login in first-mention order without making a session delivery.
 func TestCommentPartiesOfKeepsEachPersonsLoginOnceInOrder(t *testing.T) {
 	t.Parallel()
-	body := "[Bob](dispatch://person/bob@example.com), [Alice](dispatch://person/alice@example.com) " +
-		"and [Bob again](dispatch://person/bob@example.com) should see this."
+	body := "[Bob wrote this](dispatch://person/bob@example.com), [@Bob](dispatch://person/bob@example.com), " +
+		"[@Alice](dispatch://person/alice@example.com) and [@Bob again](dispatch://person/bob@example.com) should see this."
 	parties, err := commentPartiesOf(commentInput{}, text.ExtractAt(body, text.Origins{}))
 	if err != nil {
 		t.Fatalf("commentPartiesOf(%q) = %v", body, err)
@@ -505,8 +504,7 @@ func TestCommentPartiesOfKeepsEachPersonsLoginOnceInOrder(t *testing.T) {
 	}
 }
 
-// The same body through the route: both people are named, so a delivery mode is not refused, and
-// neither is delivered to, resolved for or counted.
+// Person mentions never enter the session delivery machinery, even with a delivery mode.
 func TestCommentBodyNamingTwoPeopleDeliversToNeither(t *testing.T) {
 	t.Parallel()
 	listener, sends := partyListener(t)
@@ -515,8 +513,8 @@ func TestCommentBodyNamingTwoPeopleDeliversToNeither(t *testing.T) {
 	issue := createInteractionIssue(t, handler, "TEST", "Two people", "before")
 
 	created := decodeMentionedComment(t, postMentionedComment(t, handler, issue.Key, map[string]any{
-		"body": "[Bob](dispatch://person/bob@example.com), [Alice](dispatch://person/alice@example.com) " +
-			"and [Bob again](dispatch://person/bob@example.com) should see this.",
+		"body": "[@Bob](dispatch://person/bob@example.com), [@Alice](dispatch://person/alice@example.com) " +
+			"and [@Bob again](dispatch://person/bob@example.com) should see this.",
 		"delivery": "btw",
 	}))
 	if len(created.Mentions) != 0 || len(created.Deliveries) != 0 {

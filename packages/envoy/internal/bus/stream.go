@@ -32,8 +32,8 @@ const Stream = "ENVOY_NOTIFICATIONS"
 // election all keep it. The stream's Created time is no identity: a restore changes it, and after
 // a clustered restore the servers can report different Created times (per nats-server's clustered
 // restore code), so it can change again at a later leader election. Every relay frame carries the
-// key's value in its Envoy-Stream-Id header (cmd/listener/session_relay.go), so a session can tell
-// a cursor of its own apart from one belonging to a stream that was restored. It is the library's
+// key's value in its Envoy-Stream-Id header (RelayFrameHeader), so a session can tell a cursor
+// of its own apart from one belonging to a stream that was restored. It is the library's
 // key (consumernames.StreamIdentityMetadataKey), so a last floor every family records is read
 // against the one identity.
 const StreamIDMetadataKey = consumernames.StreamIdentityMetadataKey
@@ -105,13 +105,16 @@ const (
 	// it is in no ListenerBuckets list: no listener copies, watches or keeps it, and its grant is
 	// narrower than KVWrite (natsgrant.ConsumerRepairs).
 	ConsumerRepairsBucket = "envoy_consumer_repairs"
-	// PrivateProjectsBucket holds one key per private project, its value the repositories
-	// Dispatch names for it, and a key exists exactly while its project is private: Dispatch writes
-	// it and the listeners read it to hold each session to its token's projects. It is deliberately
-	// in no list of the buckets a static grant reaches (ListenerBuckets): only the auth service
-	// grants its calls, so a hub that runs none refuses both its write and its read, which both
-	// sides read as no project being private.
-	PrivateProjectsBucket = "envoy_private_projects"
+	// PrivateProjectsBucket holds one key for each private Dispatch project, the project's key,
+	// present exactly while Dispatch's database holds the project private and deleted once it is
+	// public or gone, beside the writer's completion marker (PrivateProjectsSyncedKey). Each
+	// project key's value is the bytes "private", which no reader reads: a listener reads the keys
+	// alone, to hold each session to the projects its token names. The topology provisioner creates
+	// the bucket and Dispatch alone writes its keys. It is not a copied bucket (CopiedBuckets) and
+	// no static listener grant reaches it (ListenerBuckets). The auth service grants its calls to
+	// Dispatch and the listeners. Before a listener first sees a synced listing, a missing or
+	// unsynced bucket is absent; thereafter either is a failed read.
+	PrivateProjectsBucket = topology.PrivateProjectsBucket
 )
 
 // ListenerBuckets reports the KV buckets envoy-listener opens, in the order its NATS grant lists
@@ -262,12 +265,12 @@ const NotificationTopicPrefix = "notifications."
 const ExceptionTopicPrefix = NotificationTopicPrefix + "envoy.exceptions."
 
 // DispatchTopicPrefix begins Dispatch's lane: every topic Dispatch publishes an issue's, a
-// document's or a project's events on, and its own announcements. Only Dispatch's NATS user may
-// publish directly under it, since the Legion daemon trusts an event there as Dispatch's
-// (packages/envoy/natsgrant, listenerGrant's publish deny, which a hub's users and the auth
-// service's answers both carry). A session on a host user it shares with the host's listener can
-// still have a message stored under it, by a stream update that adds a subject transform, until
-// the host's sessions connect through the auth service.
+// document's or a project's events on, the Legion records of a run of an issue, and its own
+// announcements. Only Dispatch's NATS user may publish directly under it, since the Legion daemon
+// trusts an event there as Dispatch's (packages/envoy/natsgrant, listenerGrant's publish deny,
+// which a hub's users and the auth service's answers both carry). A session on a host user it
+// shares with the host's listener can still have a message stored under it, by a stream update
+// that adds a subject transform, until the host's sessions connect through the auth service.
 const DispatchTopicPrefix = NotificationTopicPrefix + "dispatch."
 
 // LegionWakeTopic is the shared topic the listener reports a wake of a released Legion issue pod
@@ -298,6 +301,32 @@ func IsLegionWakeSubject(topic string) bool {
 	return legion && wake && token != "" && !strings.Contains(token, ".")
 }
 
+// LegionReportSubject is where the listener stores its reports to a Legion daemon of project about
+// the daemon's own role messages, notifications.legion.<project>.reports: the receipt that a
+// holder's session took one, and the dead letter of a kept copy of one no session took. Only a
+// message whose keep asks for receipts is reported there (Keep.Receipts, which the publish route
+// sets for a daemon's publish under its own session, legion-daemon:<project>); every other
+// sender's dead letter stays on its agent subject. It is a leaf under notifications.legion.>,
+// which the stream already carries. A shared listener's grant publishes every project's report
+// subject, an edge listener's only the report subjects of the projects it serves (natsgrant.Edge),
+// and no session's grant any (natsgrant.Session), so a report there was stored by a listener user:
+// a shared listener's, an edge's of a project it serves, or a host user its sessions share, which
+// reaches every wake subject today too. The listener's publish route refuses it to every caller
+// (IsLegionReportSubject). The daemon's notice core reads it alone.
+func LegionReportSubject(project string) string {
+	return contracts.LegionNoticeTopicPrefix + project + ".reports"
+}
+
+// IsLegionReportSubject reports whether topic is a project's report subject,
+// notifications.legion.<token>.reports for exactly one token, which is not empty, whatever the
+// token, a wildcard included, as IsLegionWakeSubject reads the wake subjects: a Legion daemon acts
+// on a report it reads there, so the listener's publish route refuses each to every caller.
+func IsLegionReportSubject(topic string) bool {
+	rest, legion := strings.CutPrefix(topic, contracts.LegionNoticeTopicPrefix)
+	token, report := strings.CutSuffix(rest, ".reports")
+	return legion && report && token != "" && !strings.Contains(token, ".")
+}
+
 // DispatchDeliveryDurable is the stream's durable consumer Dispatch's delivery intake binds, over
 // every GitHub notification (internal/dispatch/delivery): the family table's
 // (consumernames.DispatchDeliveryDurable), one of the two keys of Dispatch's selection store.
@@ -312,6 +341,9 @@ const DispatchJobDurable = consumernames.DispatchJobDurable
 // over every Legion daemon's state lane, notifications.legion.*.state
 // (internal/dispatch/legion, intake.go).
 const DispatchLegionStateDurable = "legion-state-events"
+
+// DispatchMergeBotRunnerDurable is the merge bot's pull consumer of the runner's run events.
+const DispatchMergeBotRunnerDurable = "merge-bot-runner-events"
 
 // ClickHouseDurable is the stream's durable pull consumer the event store's reader, Redpanda
 // Connect, reads (natsgrant.ClickHouse), over the subjects whose owners publish their own facts
@@ -456,8 +488,7 @@ const DeliverSubjectPrefix = NotificationTopicPrefix + "envoy.deliver."
 // DeliverSubject is the relay subject of session sessionID: the subject the listener that owns the
 // session publishes each message of its consumer (SessionConsumerName) on, and the session
 // subscribes to. Every message a session on NATS gets travels on it: no session takes a message
-// from a plain NATS subscription of its own (packages/envoy/docs/architecture.md, "Session
-// consumers" under "Runtime shape").
+// from a plain NATS subscription of its own (packages/envoy/ARCHITECTURE.md, "Principles").
 func DeliverSubject(sessionID string) string {
 	return DeliverSubjectPrefix + sessionID
 }
@@ -519,7 +550,7 @@ func SessionReplies(sessionID string) string {
 // relay subject (DeliverSubject), with the value "1", and no body: a core request whose answer, or
 // a second of silence, says something still subscribes the subject, and whose no-responders says
 // nothing does (cmd/listener/connection_probe.go). It is not a relay frame header (Envoy-Subject
-// and the rest, cmd/listener/session_relay.go): the probe carries none of those, since a message on
+// and the rest, RelayFrameHeader): the probe carries none of those, since a message on
 // the relay subject that carried them would be read as a frame and move the session's resume point
 // past the messages it stands for. Every subscriber of a relay subject that stands for a session -
 // the plugins, and each stand-in for one in the tests, the load test and the end-to-end scripts -
@@ -710,13 +741,21 @@ func listenerOwnLanePrefix(lane string) string {
 	return strings.TrimSuffix(lane, ">")
 }
 
-// streamCarriedSubjects is every subject the stream itself carries: the notification subjects
-// and the listener's own lanes (listenerOwnStreamLanes).
-var streamCarriedSubjects = slices.Concat(streamSubjects, listenerOwnStreamLanes)
+// readerOwnStreamLanes are the subjects the stream carries for a reader outside the listener: each
+// program's GitHub API use (contracts.GithubRateTopicPrefix), which ClickHouse's durable reads
+// (clickHouseFilters). No consumer filter the listener builds over the stream's subjects takes one
+// (consumerFilterSubjects, StreamSubjects), so the listener's fan-out reads none.
+var readerOwnStreamLanes = []string{contracts.GithubRateTopicPrefix + ">"}
+
+// streamCarriedSubjects is every subject the stream itself carries: the notification subjects,
+// the listener's own lanes (listenerOwnStreamLanes) and the lanes of a reader outside it
+// (readerOwnStreamLanes).
+var streamCarriedSubjects = slices.Concat(streamSubjects, listenerOwnStreamLanes, readerOwnStreamLanes)
 
 // privateStreamSubjects are the subjects of streamCarriedSubjects a topic under which ever carries
 // one agent session's private payload, read from the code that publishes it. A session may register
-// no interest reaching one but its own agent subject and its own project's controller notice lane
+// no interest reaching one but its own agent subject, exact task-subagent subjects it owns, and
+// its own project's controller notice lane
 // (ReachesPrivateStreamSubject, which POST /v1/interests/subscribe applies), since a registered
 // interest is any topic a caller names and the stored topics drive both the listener's fan-out and
 // the session's own consumer filter. Every other stream subject is deliberately absent, which
@@ -810,12 +849,23 @@ func NamesControllerNoticeLane(topics []string) bool {
 	})
 }
 
+// IsTaskSubagentAgentTopic includes malformed aliases so they cannot fall back to ordinary agent subjects.
+func IsTaskSubagentAgentTopic(topic string) bool {
+	rest, ok := strings.CutPrefix(topic, contracts.AgentTopicPrefix)
+	if !ok {
+		return false
+	}
+	_, target, _ := strings.Cut(rest, ".")
+	return strings.HasPrefix(rest, contracts.TaskSubagentPrefix) || strings.HasPrefix(target, contracts.TaskSubagentPrefix)
+}
+
 // ReachesPrivateStreamSubject reports whether a topic sessionID registers as an interest reaches a
 // private stream subject (privateStreamSubjects) that is not its own: it overlaps one under NATS
 // wildcard rules (subjectsOverlap), so another session's inbox, a failed-delivery lane (a session's
 // own included), another project's controller notice lane, and wildcards reaching any of them
-// (notifications.>, notifications.*.<x>, notifications.envoy.>) count. Two literal subjects are a
-// session's own: its agent subject, in either form (contracts.LegacyAgentSubject, and
+// (notifications.>, notifications.*.<x>, notifications.envoy.>) count. It permits an exact
+// task-subagent subject that names this session as parent, with no wildcard in either form. It
+// also permits the session's agent subject, in either form (contracts.LegacyAgentSubject, and
 // contracts.AgentSubject under a project, NoProject or a wildcard over every project, whose old
 // form contracts.LegacyTwin reads back), and the controller notice lane of a project whose
 // controller role roles names (ControllerNoticeRole), which its holder registers because a session
@@ -831,6 +881,10 @@ func ReachesPrivateStreamSubject(sessionID, topic string, roles []string) bool {
 	}
 	if role, lane := ControllerNoticeRole(topic); lane {
 		return !slices.Contains(roles, role)
+	}
+	if IsTaskSubagentAgentTopic(topic) {
+		owner, ok := contracts.TaskSubagentTopicOwner(topic)
+		return !ok || owner != sessionID || strings.ContainsAny(topic, "*>")
 	}
 	own := contracts.LegacyAgentSubject(sessionID)
 	twin, _ := contracts.LegacyTwin(topic)
@@ -854,8 +908,8 @@ func StreamSubjects() []string {
 }
 
 // StreamCarriedSubjects reports every subject the stream itself carries (streamCarriedSubjects):
-// the notification subjects and the listener's own kept and resume lanes. A caller that builds or
-// checks the stream takes it, where a consumer's filter takes StreamSubjects.
+// the notification subjects, the listener's own lanes and the lanes of a reader outside it. A
+// caller that builds or checks the stream takes it, where a consumer's filter takes StreamSubjects.
 func StreamCarriedSubjects() []string {
 	return slices.Clone(streamCarriedSubjects)
 }
@@ -908,14 +962,17 @@ func readStreamSubjects(js nats.JetStreamContext) ([]string, error) {
 }
 
 // streamConfigGeneration is the generation of streamCfg's settings, stamped on the stream as its
-// streamGenerationKey metadata. Every change to streamCfg's MaxAge, Duplicates, Discard or
-// Subjects takes a new generation and a new row in
-// TestTheStreamConfigEqualsItsGenerationsPinnedRow. A build that finds a higher generation
-// deployed leaves the stream as it is, at the start (ensureStreamWithConfig) and in the keeper
-// (keepStream), so while two builds run, the older one never reverts what the newer one set.
-// The consumer cap (streamMaxConsumers) takes none: like the copies and the byte limit it is
-// only ever raised, so two builds that compile different caps never lower each other's.
-const streamConfigGeneration = 5
+// streamGenerationKey metadata. Every change to streamCfg's MaxAge, Duplicates, Discard, Subjects
+// or Retention, and every change to the retention durable's filters (retentionFilters, a new
+// GitHub kind included, even with the stream's subjects unchanged), takes a new generation and a
+// new row in TestTheStreamConfigEqualsItsGenerationsPinnedRow: the generation names that durable
+// (RetentionDurable), so two builds never give one name two filter sets. A build that finds a
+// higher generation deployed leaves the stream as it is, at the start (ensureStreamWithConfig,
+// switchRetention) and in the keeper (keepStream), so while two builds run, the older one never
+// reverts what the newer one set. The consumer cap (streamMaxConsumers) takes none: like the
+// copies and the byte limit it is only ever raised, so two builds that compile different caps
+// never lower each other's.
+const streamConfigGeneration = 8
 
 // streamGenerationKey is the stream metadata key that holds the generation of its settings. A
 // stream without it was last set by a build before generations: generation 0.
@@ -1088,14 +1145,17 @@ func versionNumber(field string) int {
 // (WithReplicas) and byte limit (WithStreamMaxBytes). Its age equals the duplicate window by
 // construction: the dashboard promises a same-mode retry cannot deliver twice for exactly as long
 // as the stream can still recognise the repeat, and a deployment where the two differed would break
-// that promise. A full stream refuses a new message (DiscardNew) rather than drop a stored one, so a
-// stored message leaves only by age: the stream holds every message it took for the whole window,
-// byte limit or not, and the promise holds. The refused publish's sender gets ErrStreamFull, which
-// is not an ErrRefused: the same publish is taken once age has made room.
+// that promise. The stream recognises a repeat by its record of message ids. While a server runs,
+// that record keeps each id for the whole window, also after interest retention removed the
+// message (nats-server v2.15.4 server/stream.go, purgeMsgIds); a server that starts again rebuilds
+// it from the stored messages only (rebuildDedupe), so a GitHub CI copy removed before the restart
+// is no longer recognised as a repeat: a reader of CI copies must dedupe them by delivery id.
 //
 // It carries the consumer cap (streamMaxConsumers) as well, which a create takes on every
 // nats-server; an update that changes a deployed stream's cap needs streamMaxConsumersFloor or
-// later, and the reconcile owns the cap from there (ownedStream).
+// later, and the reconcile owns the cap from there (ownedStream). Its retention is limits, and no
+// write of it changes a deployed stream's: only switchRetention switches the stream to interest
+// retention, once this generation's retention durable exists.
 var streamCfg = &nats.StreamConfig{
 	Name:         Stream,
 	Subjects:     streamCarriedSubjects,
@@ -1143,12 +1203,14 @@ func purgeLegacyRoleMessages(js nats.JetStreamContext) error {
 	return nil
 }
 
-// consumerFilterSubjects is subjects without the listener's own lanes
-// (listenerOwnStreamLanes), the list a consumer's filter may carry: the stream's own list holds
-// both prefixes (streamCarriedSubjects) and no consumer filter ever does.
+// consumerFilterSubjects is subjects without the listener's own lanes (listenerOwnStreamLanes)
+// and the lanes of a reader outside it (readerOwnStreamLanes), the list a consumer's filter may
+// carry: the stream's own list holds them all (streamCarriedSubjects) and no consumer filter ever
+// does.
 func consumerFilterSubjects(subjects []string) []string {
+	lanes := slices.Concat(listenerOwnStreamLanes, readerOwnStreamLanes)
 	return slices.DeleteFunc(slices.Clone(subjects), func(subject string) bool {
-		return slices.ContainsFunc(listenerOwnStreamLanes, func(lane string) bool {
+		return slices.ContainsFunc(lanes, func(lane string) bool {
 			return subjectsOverlap(subject, lane)
 		})
 	})
@@ -1191,10 +1253,11 @@ func subjectsOverlap(a, b string) bool {
 
 // SubjectsOverlap reports whether some subject matches both patterns a and b (subjectsOverlap), for
 // a caller outside this package. No production code calls it: the listener weighs a session's
-// filters through SessionConsumerReduction, which records which topics fed each merge. The
-// listener's reduction test reads it to check that each of its rows overlaps as the case says
-// (cmd/listener's TestAFilterWhoseTopicsReduceToAnotherSessionsSubjectsLeavesThemOut), and it stays
-// exported because a test in another package cannot reach the unexported one.
+// filters through SessionConsumerReduction, which records which topics fed each merge. Its callers
+// are the listener's reduction test, which checks that each of its rows overlaps as the case says
+// (cmd/listener's TestAFilterWhoseTopicsReduceToAnotherSessionsSubjectsLeavesThemOut), and the CI
+// load rig's keeper check (loadtest/cmd/ci-webhook-replay's keeper), which weighs each filter of
+// the stream's retention keeper against the CI copies' pattern.
 func SubjectsOverlap(a, b string) bool {
 	return subjectsOverlap(a, b)
 }
@@ -1405,6 +1468,18 @@ func ensureStreamWithConfig(ctx context.Context, logger *slog.Logger, js nats.Je
 	read, create := Stream+" STREAM.INFO", Stream+" STREAM.CREATE"
 	streamInfo := func() (*nats.StreamInfo, error) { return js.StreamInfo(Stream) }
 	readStream := func() (*nats.StreamInfo, error) { return readAgain(ctx, logger, read, limits, streamInfo) }
+	checkMessageTTL := func(current *nats.StreamInfo, mustBeEnabled bool) error {
+		if !cfg.AllowMsgTTL {
+			return nil
+		}
+		if current.Config.Retention != nats.LimitsPolicy {
+			return fmt.Errorf("%s=true requires Limits retention on %s, found %s", NotificationsAllowMsgTTLEnvVar, Stream, current.Config.Retention)
+		}
+		if mustBeEnabled && !current.Config.AllowMsgTTL {
+			return fmt.Errorf("%s=true: %s does not report allow_msg_ttl=true", NotificationsAllowMsgTTLEnvVar, Stream)
+		}
+		return nil
+	}
 	info, err := readStream()
 	if errors.Is(err, nats.ErrStreamNotFound) {
 		created := *cfg
@@ -1415,12 +1490,16 @@ func ensureStreamWithConfig(ctx context.Context, logger *slog.Logger, js nats.Je
 		// equal create and answers it with the stream (v2.15.1 server/jetstream_cluster.go
 		// jsClusteredStreamRequest, "This is an equal assignment"), so the start goes on; only
 		// another start's create, which carries another id, draws ErrStreamNameAlreadyInUse.
-		_, err = sentAgain(ctx, logger, create, func() (*nats.StreamInfo, error) { return js.AddStream(&created) })
+		var made *nats.StreamInfo
+		made, err = sentAgain(ctx, logger, create, func() (*nats.StreamInfo, error) { return js.AddStream(&created) })
 		if err == nil {
 			if created.Replicas > 1 {
 				err = awaitStreamLeader(ctx, logger, js, afterCreate, Stream)
 			}
 			if err != nil {
+				return nil, err
+			}
+			if err := checkMessageTTL(made, true); err != nil {
 				return nil, err
 			}
 			return created.Subjects, nil
@@ -1440,6 +1519,9 @@ func ensureStreamWithConfig(ctx context.Context, logger *slog.Logger, js nats.Je
 	if err != nil {
 		return nil, err
 	}
+	if err := checkMessageTTL(info, false); err != nil {
+		return nil, err
+	}
 	if leaderless(info) && at == atStart {
 		// The stream another start created or raised a moment ago has no leader that takes writes
 		// yet: that start's own wait does not reach this one, and a write sent now draws no answer.
@@ -1448,7 +1530,14 @@ func ensureStreamWithConfig(ctx context.Context, logger *slog.Logger, js nats.Je
 		}
 	}
 	if newerBuild(info) {
+		if err := checkMessageTTL(info, true); err != nil {
+			return nil, err
+		}
 		logLeftToNewerBuild(logger, info)
+		return info.Config.Subjects, nil
+	}
+	if leftToTheRetentionDurable(ctx, info) {
+		logLeftToTheRetentionDurable(logger, info)
 		return info.Config.Subjects, nil
 	}
 	desired, reconciliation := reconciledStream(info, cfg, defaultsAnUnsetCap)
@@ -1472,9 +1561,9 @@ func ensureStreamWithConfig(ctx context.Context, logger *slog.Logger, js nats.Je
 		return nil, err
 	}
 	// An update sent again is reconciled from the stream as its read found it, and none is sent
-	// onto a stream a newer build stamped while this one's update went unanswered (updateStream).
+	// onto a stream this client leaves as it is (leavesStreamAsItIs).
 	reconcile := func(current *nats.StreamInfo) (nats.StreamConfig, bool) {
-		if newerBuild(current) {
+		if leavesStreamAsItIs(ctx, current) || checkMessageTTL(current, false) != nil {
 			return nats.StreamConfig{}, false
 		}
 		reconciled, _ := reconciledStream(current, cfg, defaultsAnUnsetCap)
@@ -1491,20 +1580,38 @@ func ensureStreamWithConfig(ctx context.Context, logger *slog.Logger, js nats.Je
 	case err != nil:
 		return nil, refusedSettings(err, &update.from.Config, &update.sent)
 	case update.declined:
-		// A newer build's start wrote the stream while this one's update was unanswered: its
-		// settings stand, as on a first read that finds them, and so does its new election.
+		if err := checkMessageTTL(update.from, true); err != nil {
+			return nil, err
+		}
+		// Another writer left the stream one this client leaves as it is: a newer build's
+		// generation, or interest retention at a lower generation before this client confirmed its
+		// retention durable. Its settings stand, as on a first read that finds them, and so does its
+		// new election.
 		if leaderless(update.from) && at == atStart {
 			if err := awaitStreamLeader(ctx, logger, js, afterOpen, Stream); err != nil {
 				return nil, err
 			}
 		}
-		logLeftToNewerBuild(logger, update.from)
+		if newerBuild(update.from) {
+			logLeftToNewerBuild(logger, update.from)
+		} else {
+			logLeftToTheRetentionDurable(logger, update.from)
+		}
 		return update.from.Config.Subjects, nil
 	}
 	_, reconciliation = reconciledStream(update.from, cfg, defaultsAnUnsetCap)
 	reconciliation.log(logger)
 	if update.sent.Replicas > info.Config.Replicas {
 		if err := awaitStreamLeader(ctx, logger, js, afterRaise, Stream); err != nil {
+			return nil, err
+		}
+	}
+	if cfg.AllowMsgTTL && !update.from.Config.AllowMsgTTL {
+		applied, err := readStream()
+		if err != nil {
+			return nil, fmt.Errorf("%s=true: read back %s: %w", NotificationsAllowMsgTTLEnvVar, Stream, err)
+		}
+		if err := checkMessageTTL(applied, true); err != nil {
 			return nil, err
 		}
 	}
@@ -1548,6 +1655,12 @@ func newerBuild(info *nats.StreamInfo) bool {
 func logLeftToNewerBuild(logger *slog.Logger, info *nats.StreamInfo) {
 	logger.Info("envoy nats stream settings belong to a newer build, so this build leaves them as they are",
 		slog.Int("deployed_generation", MetadataGeneration(info.Config.Metadata, streamGenerationKey)), slog.Int("own_generation", streamConfigGeneration))
+}
+
+func logLeftToTheRetentionDurable(logger *slog.Logger, info *nats.StreamInfo) {
+	logger.Info("envoy nats stream runs interest retention at a lower generation and this client has not created its generation's retention durable, so it leaves the stream as it is",
+		slog.Int("deployed_generation", MetadataGeneration(info.Config.Metadata, streamGenerationKey)), slog.Int("own_generation", streamConfigGeneration),
+		slog.String("durable", RetentionDurable))
 }
 
 // MetadataGeneration is the generation metadata holds under key, as a stream or a durable consumer
@@ -1632,6 +1745,8 @@ func keptStream(info *nats.StreamInfo, cfg *nats.StreamConfig, defaultsAnUnsetCa
 // that already exists (refusedSettings).
 func ownedStream(info *nats.StreamInfo, cfg *nats.StreamConfig, defaultsAnUnsetCap bool) nats.StreamConfig {
 	owned := info.Config
+	// JetStream rejects true-to-false updates, including updates from owners with the setting off.
+	owned.AllowMsgTTL = owned.AllowMsgTTL || (cfg.AllowMsgTTL && owned.Retention == nats.LimitsPolicy)
 	owned.Replicas = max(info.Config.Replicas, cfg.Replicas)
 	if cfg.MaxBytes > 0 {
 		owned.MaxBytes = max(info.Config.MaxBytes, cfg.MaxBytes)
@@ -1835,6 +1950,9 @@ func refusedSettings(err error, deployed, request *nats.StreamConfig) error {
 	}
 	if request.MaxBytes > 0 && (deployed == nil || request.MaxBytes != deployed.MaxBytes) {
 		settings = append(settings, fmt.Sprintf("%s=%d", StreamMaxBytesEnvVar, request.MaxBytes))
+	}
+	if request.Name == Stream && request.AllowMsgTTL && (deployed == nil || !deployed.AllowMsgTTL) {
+		settings = append(settings, NotificationsAllowMsgTTLEnvVar+"=true")
 	}
 	if deployed != nil && request.MaxConsumers != deployed.MaxConsumers {
 		named := fmt.Sprintf("max_consumers %d", request.MaxConsumers)

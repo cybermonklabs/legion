@@ -76,8 +76,9 @@ import (
 //     on past it holds its key a lease longer at most. Clients wait for this same shared limit.
 //   - The handler runs on a writer that keeps its answer (keyedAnswer). A 2xx, a 4xx and
 //     503 CHECK_STATES_UNSETTLED, a verdict rather than an outage (storedAnswer), are stored and
-//     the row finished in one statement. Other 5xx, a 401 (a session that lapsed mid-write), a 408,
-//     a 429 and a panic release the key, so the next attempt runs the handler again, unless the
+//     the row finished in one statement. Other 5xx, a 401 (a session that lapsed mid-write), a
+//     403 ISSUE_CREATE_SCOPE_REQUIRED (a grant the deployment can still turn on), a 408, a 429
+//     and a panic release the key, so the next attempt runs the handler again, unless the
 //     request committed a write (below) or its run kept its failure (keepKeyedFailure). A run that
 //     has done what a repeat must not do again and no commit records, a Define's model call, keeps
 //     a 5xx it answers from there as its key's answer, stored as a 4xx is. A repeat is answered
@@ -305,10 +306,10 @@ func keyedAnswerPost(stored []byte) string {
 // replayKeptMembers are the members of a write's first answer a replay keeps beside the resource
 // as it stands now: what the write's answer carried that a read of the resource does not - a
 // write's advice, a reply's ask_waiting_on, whether an accept's text was already gone from the
-// live document (lost), and whether a reply route posted nothing (duplicate). A recovery replay
+// live document (lost), whether a reply route posted nothing (duplicate), and which people the write reached. A recovery replay
 // keeps none of them from an answer a delete ended (answerHeldKey); a reread keeps them
 // from any, as none of a reread route's holds the text of a post.
-var replayKeptMembers = []string{"advice", "ask_waiting_on", "lost", "duplicate"}
+var replayKeptMembers = []string{"advice", "ask_waiting_on", "lost", "duplicate", "people"}
 
 // writeRefreshed answers a keyed replay with fresh, the resource as it stands now, in the first
 // answer's shape: the replayKeptMembers stored holds and fresh does not kept, and nothing else of
@@ -377,9 +378,10 @@ func keyedMethod(route apiRoute) bool {
 }
 
 // answerHoldsSecret is every route whose answer carries a credential, by method and pattern. A key
-// never keeps such an answer: request_keys would hold the plaintext for a day where the route's own
-// table holds only its hash. The request is released as a 5xx's is, so a write it committed answers
-// a repeat with 409 KEY_COMMITTED - made, and not shown again - and one it did not runs again.
+// never keeps such an answer: request_keys would hold the plaintext for contracts.IdempotencyKeyTTL
+// where the route's own table holds only its hash. The request is released as a 5xx's is, so a
+// write it committed answers a repeat with 409 KEY_COMMITTED - made, and not shown again - and one
+// it did not runs again.
 var answerHoldsSecret = map[string]bool{
 	http.MethodPost + " /api/v1/me/agent-tokens": true,
 }
@@ -1615,7 +1617,7 @@ const answerEndedQuery = `
 // writes nothing to any key. It is ended when it holds:
 //
 //   - an object whose own id is a comment or a message that is deleted: the post itself, or a
-//     related-item check's hit standing for it with its snippet (model.WriteSuggestion), in a
+//     related-item check's hit standing for it with its snippet (displaymodel.WriteSuggestion), in a
 //     check of its own or in a write's advice;
 //   - a version, listed in its document's versions, that a delete renamed
 //     (artifact_versions.renamed_by_delete, renameAcceptedVersion): an accept named it after the
@@ -1748,16 +1750,29 @@ func storedStatus(status int, keepsFailure bool) bool {
 // states. That verdict is kept so a repeat under the key, which a client sends after its attempt
 // fell silent, is answered the refusal again and never writes the handoff once the states settle
 // later. The caller writes it again under a new key. Other 503s release the key unless the run kept
-// its failure.
+// its failure. A 403 ISSUE_CREATE_SCOPE_REQUIRED is no key's answer either: it wrote nothing, and
+// the grant it lacked can be turned on while the key is kept (a project's outage grant,
+// DISPATCH_ISSUE_CREATE_OUTAGE_PROJECTS, or a credential's issue-create), so the next attempt under
+// the key, such as the Legion daemon's repeat of its outage join, runs the create again.
 func storedAnswer(status int, body []byte, keepsFailure bool) bool {
-	if storedStatus(status, keepsFailure) {
-		return true
+	switch status {
+	case http.StatusForbidden:
+		return keptRefusalCode(body) != apicode.IssueCreateScopeRequired.Name()
+	case http.StatusServiceUnavailable:
+		if !keepsFailure {
+			return keptRefusalCode(body) == contracts.CheckStatesUnsettled
+		}
 	}
-	if status != http.StatusServiceUnavailable {
-		return false
-	}
+	return storedStatus(status, keepsFailure)
+}
+
+// keptRefusalCode is the code of a refusal's kept body, and "" for a body that is no refusal.
+func keptRefusalCode(body []byte) string {
 	var refusal errorBody
-	return json.Unmarshal(body, &refusal) == nil && refusal.Code == contracts.CheckStatesUnsettled
+	if json.Unmarshal(body, &refusal) != nil {
+		return ""
+	}
+	return refusal.Code
 }
 
 // settleRequestKey records what claim's handler answered: a stored answer (storedAnswer) finishes
