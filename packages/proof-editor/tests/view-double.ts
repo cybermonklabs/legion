@@ -6,8 +6,6 @@ export interface ViewDouble {
   readonly transactions: readonly Transaction[];
 }
 
-/** A view with the two members mark commands read, the state and dispatch applying to it, for
- *  commands that need no DOM. */
 export function viewDouble(state: EditorState): ViewDouble {
   const transactions: Transaction[] = [];
   const double = {

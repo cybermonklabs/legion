@@ -1,13 +1,3 @@
-// packages/envoy/cmd/cipher/chain_test.go
-//
-// The spec's R4: `agent-secrets NAME -- command` takes its broker identity from the
-// first of four sources that has one — a launcher's key directory, a person's sign-in, the helper
-// for a caller inside a session it registered, and the machine's own cloud identity found with no
-// setting — skipping a source that has nothing for the caller and stopping on one that is present
-// but broken. These tests run the built binary in an environment of their own (chainRig), never
-// the one the test inherited, against a broker (chainBroker) and a metadata server
-// (gcptest.ServeMetadata) of their own, so what they read is what the binary did: which
-// exchange the broker saw, which enrollment signed the request, and what is on disk afterwards.
 package main
 
 import (
@@ -46,38 +36,24 @@ import (
 	"github.com/sjawhar/envoy/internal/testport"
 )
 
-// chainValue is the value chainBroker releases for TEST_KEY. The use command's child prints its
-// length, so no test output carries it.
 const chainValue = "chain-test-value"
 
-// chainBroker is the broker routes a use command calls: its settings, the token exchange a
-// machine trades its identity at, the enrollment it then registers, the request and the release.
-// It records every exchange's form, counts the enrollments and keeps the key thumbprint each was
-// registered for, and keeps the enrollment each request's session proof named. As the real broker
-// does, it refuses a request whose enrollment it ended (401 ENROLLMENT_NOT_LIVE) and one whose
-// signed request object is not that enrollment's own key (400 REQUEST_INVALID).
 type chainBroker struct {
 	server *httptest.Server
 
-	mu          sync.Mutex
-	settings    map[string]any
-	refuse      bool
-	exchanges   []url.Values
-	enrollments int
-	thumbprints map[string]string
-	ended       map[string]bool
-	signedBy    []string
-	calls       int
-	// proofInvalid makes an ended enrollment's refusal the legacy `PROOF_INVALID` "proof
-	// invalid: not live" the production broker answered on 2026-11-22, in place of
-	// ENROLLMENT_NOT_LIVE.
+	mu           sync.Mutex
+	settings     map[string]any
+	refuse       bool
+	exchanges    []url.Values
+	enrollments  int
+	thumbprints  map[string]string
+	ended        map[string]bool
+	signedBy     []string
+	calls        int
 	proofInvalid bool
-	// selfReads counts GET /v1/enrollments/self, the read a sign-in this machine cannot renew is
-	// checked by.
-	selfReads int
+	selfReads    int
 }
 
-// writeNotLive answers the refusal of a proof that names an enrollment b ended.
 func (b *chainBroker) writeNotLive(w http.ResponseWriter) {
 	b.mu.Lock()
 	legacy := b.proofInvalid
@@ -91,33 +67,24 @@ func (b *chainBroker) writeNotLive(w http.ResponseWriter) {
 	_, _ = w.Write([]byte(`{"code":"ENROLLMENT_NOT_LIVE","error":"this enrollment is not live"}`))
 }
 
-// answerNotLiveAsProofInvalid makes every refusal of an ended enrollment from now on the legacy
-// PROOF_INVALID one (chainBroker.proofInvalid).
 func (b *chainBroker) answerNotLiveAsProofInvalid() {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.proofInvalid = true
 }
 
-// pinKey records thumbprint as the key enrollmentID was registered for, as the broker records a
-// sign-in's box key: GET /v1/enrollments/self then verifies its proof against that key, and POST
-// /v1/requests its request object, as the real broker does.
 func (b *chainBroker) pinKey(enrollmentID, thumbprint string) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.thumbprints[enrollmentID] = thumbprint
 }
 
-// selfReadCount is how many GET /v1/enrollments/self the broker answered.
 func (b *chainBroker) selfReadCount() int {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return b.selfReads
 }
 
-// storeSettings is GET /v1/settings of a broker on the store whose registry ID is store ("aws",
-// "gcp" or "memory"), naming google as its Google exchange audience where it is not empty. A
-// memory broker names a file no test reads: the chain reads the broker alone.
 func storeSettings(store, google string) map[string]any {
 	settings := map[string]any{}
 	switch store {
@@ -262,31 +229,24 @@ func newChainBroker(t *testing.T, settings map[string]any) *chainBroker {
 
 func (b *chainBroker) URL() string { return b.server.URL }
 
-// refuseExchanges makes every token exchange from now on answer 400 invalid_grant, as a broker
-// whose entries list no such machine does.
 func (b *chainBroker) refuseExchanges() {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.refuse = true
 }
 
-// setSettings changes what GET /v1/settings answers from now on.
 func (b *chainBroker) setSettings(settings map[string]any) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.settings = settings
 }
 
-// endEnrollment makes every request signed by enrollmentID from now on answer 401
-// ENROLLMENT_NOT_LIVE, as the broker answers once a session's lease lapsed.
 func (b *chainBroker) endEnrollment(enrollmentID string) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.ended[enrollmentID] = true
 }
 
-// thumbprintOf is the key thumbprint enrollmentID was registered for here, "" for one it never
-// registered.
 func (b *chainBroker) thumbprintOf(enrollmentID string) string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -317,8 +277,6 @@ func (b *chainBroker) callCount() int {
 	return b.calls
 }
 
-// proofEID is the enrollment a request's session proof names (its `eid` claim), "" where it
-// carries none.
 func proofEID(r *http.Request) string {
 	parts := strings.Split(r.Header.Get("Proof"), ".")
 	if len(parts) != 3 {
@@ -335,27 +293,18 @@ func proofEID(r *http.Request) string {
 	return claims.EnrollmentID
 }
 
-// chainBinary builds agent-secrets.
 func chainBinary(t *testing.T) string {
 	t.Helper()
 	return cmdtest.BuildCommand(t, cmdtest.Command{Name: "agent-secrets"})
 }
 
-// chainPeerPatience is the budget a chain row whose stand-in helper, metadata server and broker
-// run in this test process gives each of the child's waits on them (peerPatienceEnv), in place of
-// production's 1.5 s, 2 s, 5 s and 30 s. The test runner's own deadline (go test -timeout) is
-// separate and bounds the whole row. A stand-in that this process leaves unanswered for longer
-// than the budget still fails the row.
 const chainPeerPatience = "5m"
 
-// chainPatientBinary builds agent-secrets with backoffTag, the hooked build that takes
-// peerPatienceEnv (buildRecordingBackoff says why every hooked row shares one link).
 func chainPatientBinary(t *testing.T) string {
 	t.Helper()
 	return buildRecordingBackoff(t)
 }
 
-// writeProjectedToken writes a projected service-account token minted for aud at path.
 func writeProjectedToken(t *testing.T, path string, aud ...string) {
 	t.Helper()
 	payload, err := json.Marshal(map[string]any{"aud": aud, "sub": "system:serviceaccount:legion:worker"})
@@ -368,9 +317,6 @@ func writeProjectedToken(t *testing.T, path string, aud ...string) {
 	}
 }
 
-// chainRig is one process's world: a home, a runtime directory and a state directory of its own,
-// PATH, the metadata server's address (nothing listening, unless a row starts one), and the broker
-// it is told of. Nothing of the environment the test inherited reaches the binary.
 type chainRig struct {
 	t                    *testing.T
 	binary               string
@@ -391,8 +337,6 @@ func newChainRig(t *testing.T, binary string, broker *chainBroker) *chainRig {
 	return r
 }
 
-// withMetadata starts a metadata server for this rig and points the rig's GCE_METADATA_HOST at
-// it, and no variable of the test process.
 func (r *chainRig) withMetadata() *gcptest.MetadataServer {
 	r.t.Helper()
 	m, host := gcptest.ServeMetadata(r.t, "machine@example.iam.gserviceaccount.com")
@@ -403,11 +347,8 @@ func (r *chainRig) withMetadata() *gcptest.MetadataServer {
 func (r *chainRig) keyDir() string       { return filepath.Join(r.runtime, "agent-secrets") }
 func (r *chainRig) machineCache() string { return filepath.Join(r.state, "agent-secrets", "machine") }
 
-// getenv reads the rig's environment as os.Getenv reads the process's, for the helpers that name
-// a default path from one (helper.DefaultSocket, helper.UnitPath).
 func (r *chainRig) getenv(name string) string { return r.env[name] }
 
-// command is the binary with args, in the rig's environment and no other.
 func (r *chainRig) command(args ...string) *exec.Cmd {
 	cmd := exec.Command(r.binary, args...)
 	cmd.Env = nil
@@ -417,7 +358,6 @@ func (r *chainRig) command(args ...string) *exec.Cmd {
 	return cmd
 }
 
-// run runs the binary with args in the rig's environment.
 func (r *chainRig) run(args ...string) (code int, stdout, stderr string) {
 	r.t.Helper()
 	cmd := r.command(args...)
@@ -450,17 +390,13 @@ func TestTheCLIKeepsItsKeyDirSigner(t *testing.T) {
 	}
 }
 
-// useArgs is the use command whose child prints the length of the value it was given.
 var useArgs = []string{"TEST_KEY", "--wait", "0s", "--", "sh", "-c", "echo ${#TEST_KEY}"}
 
-// use runs useArgs.
 func (r *chainRig) use() (code int, stdout, stderr string) {
 	r.t.Helper()
 	return r.run(useArgs...)
 }
 
-// mustUse is use, failing the test unless the child ran with the released value, and answers the
-// command's stderr.
 func (r *chainRig) mustUse() string {
 	r.t.Helper()
 	code, stdout, stderr := r.use()
@@ -470,10 +406,6 @@ func (r *chainRig) mustUse() string {
 	return stderr
 }
 
-// assertInjectedFromStore fails t unless stderr holds the use command's injection line naming the
-// kind of store a broker on store ("aws" or "gcp") keeps its secrets in. That line is the use
-// path's one per-store branch (source.withSettings), so a counted `aws` or `gcp` row that checks
-// it runs its own backend's code rather than the other's.
 func assertInjectedFromStore(t *testing.T, store, stderr string) {
 	t.Helper()
 	kind := ""
@@ -487,15 +419,11 @@ func assertInjectedFromStore(t *testing.T, store, stderr string) {
 	}
 }
 
-// writeMachineCacheFixture keeps a machine session for enrollmentID in the rig's machine cache,
-// as an earlier use would have, and answers its key.pem bytes.
 func (r *chainRig) writeMachineCacheFixture(enrollmentID string) []byte {
 	r.t.Helper()
 	return writeSessionFiles(r.t, r.machineCache(), enrollmentID)
 }
 
-// writeSessionFiles writes a fresh key as key.pem and enrollmentID as enrollment into dir, in
-// the modes this client keeps them in, and answers the key.pem bytes.
 func writeSessionFiles(t *testing.T, dir, enrollmentID string) []byte {
 	t.Helper()
 	key, err := proof.NewKey()
@@ -518,8 +446,6 @@ func writeSessionFiles(t *testing.T, dir, enrollmentID string) []byte {
 	return pemBytes
 }
 
-// assertMachineCache fails the test unless the rig's machine cache holds key.pem and enrollment
-// in mode 0600 in a 0700 directory.
 func (r *chainRig) assertMachineCache() {
 	r.t.Helper()
 	for path, want := range map[string]os.FileMode{
@@ -537,8 +463,6 @@ func (r *chainRig) assertMachineCache() {
 	}
 }
 
-// machineExchanges is every exchange broker saw that traded a machine's own Google identity token
-// as its subject.
 func machineExchanges(broker *chainBroker) []url.Values {
 	var out []url.Values
 	for _, form := range broker.exchanged() {
@@ -549,10 +473,6 @@ func machineExchanges(broker *chainBroker) []url.Values {
 	return out
 }
 
-// TestAUnitWithNoEnvironmentReadsTheConfigFile is Review Focus 3: a systemd unit or a cron job
-// starts with no AGENT_SECRETS_* variable at all, and the use command still finds the broker in
-// ~/.config/agent-secrets/config and trades the machine's own identity there. A variable that is
-// set wins over the file.
 func TestAUnitWithNoEnvironmentReadsTheConfigFile(t *testing.T) {
 	t.Parallel()
 	binary := chainBinary(t)
@@ -587,15 +507,6 @@ func TestAUnitWithNoEnvironmentReadsTheConfigFile(t *testing.T) {
 	}
 }
 
-// TestUseCommandOutsideASessionReachesTheMachineSource is Review Focus 2: a process that inherited
-// AGENT_SECRETS_HELPER_SOCK but is in no session the helper registered is skipped by the helper
-// and reaches the machine, which trades its own identity, registers one enrollment and keeps it in
-// the machine cache. Each backend's row reads the injection line its own store names. The broker
-// is one of this release, whose settings list its declared kinds beside the exchange audience.
-// The stand-in helper, metadata server and broker run in this test process, so the child is the
-// hooked build with peerPatienceEnv set: each of its waits on them, which production holds to
-// 2 s (helper probe), 1.5 s (metadata probe), 5 s (the settings read that names the store) or
-// 30 s (broker calls), gets chainPeerPatience instead.
 func TestUseCommandOutsideASessionReachesTheMachineSource(t *testing.T) {
 	t.Parallel()
 	binary := chainPatientBinary(t)
@@ -626,11 +537,6 @@ func TestUseCommandOutsideASessionReachesTheMachineSource(t *testing.T) {
 	}
 }
 
-// TestUseCommandUnderTheServiceBrokerNamingNoSessionStopsBeforeTheMachine: a process under omp's
-// service broker for which the helper names no session (its OMP_SERVICE_REQUESTER names no live
-// omp process in a registered session) is refused with SERVICE_SESSION_UNKNOWN, which stops the
-// command, unlike NOT_A_SESSION above: the machine source, which this rig's metadata server and
-// broker would serve, is never asked, so a service of one session never acts as the machine either.
 func TestUseCommandUnderTheServiceBrokerNamingNoSessionStopsBeforeTheMachine(t *testing.T) {
 	t.Parallel()
 	binary := chainBinary(t)
@@ -654,9 +560,6 @@ func TestUseCommandUnderTheServiceBrokerNamingNoSessionStopsBeforeTheMachine(t *
 	}
 }
 
-// TestAnOlderBrokerWithoutExchangeAudiencesSkipsTheMachineSource: a broker that names no exchange
-// audience accepts no machine identity, so the machine source is skipped with that reason and the
-// metadata server is never asked.
 func TestAnOlderBrokerWithoutExchangeAudiencesSkipsTheMachineSource(t *testing.T) {
 	t.Parallel()
 	binary := chainBinary(t)
@@ -692,10 +595,6 @@ func (r *chainRig) writeConfigFile(settings map[string]string) {
 	}
 }
 
-// TestAForcedMachineIdentityIsTheOnlyMachineSource: AGENT_SECRETS_MACHINE_IDENTITY names the one
-// identity the machine source trades, from the environment or the config file, and detection is
-// not tried: a broker that names no exchange audience, which detection would skip, still sees the
-// forced identity's trade. A machine session already in the cache signs before either.
 func TestAForcedMachineIdentityIsTheOnlyMachineSource(t *testing.T) {
 	t.Parallel()
 	binary := chainBinary(t)
@@ -738,10 +637,6 @@ func TestAForcedMachineIdentityIsTheOnlyMachineSource(t *testing.T) {
 	})
 }
 
-// TestAKubernetesMachineIdentityIsRefusedBeforeAnyTrade: the broker mints no launcher credential
-// for a Kubernetes identity, so AGENT_SECRETS_MACHINE_IDENTITY=kubernetes, from the environment or
-// the config file, is a usage error naming the values agent-secrets takes, and nothing is asked of
-// the broker or the metadata server.
 func TestAKubernetesMachineIdentityIsRefusedBeforeAnyTrade(t *testing.T) {
 	t.Parallel()
 	binary := chainBinary(t)
@@ -771,11 +666,6 @@ func TestAKubernetesMachineIdentityIsRefusedBeforeAnyTrade(t *testing.T) {
 	}
 }
 
-// TestAGitHubActionsMachineIdentityIsRefusedBeforeAnyTrade: the broker mints no launcher
-// credential for a GitHub Actions run either, so AGENT_SECRETS_MACHINE_IDENTITY=github-actions,
-// from the environment or the config file, is the same usage error, and nothing is asked of the
-// broker, GitHub or the metadata server. GitHub sets the request URL and its token in the job's
-// environment, which is where they are in both rows: the config file takes neither.
 func TestAGitHubActionsMachineIdentityIsRefusedBeforeAnyTrade(t *testing.T) {
 	t.Parallel()
 	binary := chainBinary(t)
@@ -816,9 +706,6 @@ func TestAGitHubActionsMachineIdentityIsRefusedBeforeAnyTrade(t *testing.T) {
 	}
 }
 
-// TestSignInTakesEffectAfterAMachineCache is c5's unit half: a machine that has already used its
-// own identity, and so holds a machine session in its cache, acts as a person from the first use
-// after they sign in, and the cache stays on disk for the next process with no sign-in.
 func TestSignInTakesEffectAfterAMachineCache(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (t.Setenv of XDG_STATE_HOME, cipherclient.SignInDirVar, cipherclient.BrokerURLVar and cipherclient.SessionVar; loginIssuer's t.Setenv; forceMetadataMachine, its t.Setenv and gcptest.StartMetadataServer), which signInForTest reads in the test process.
 	binary := chainBinary(t)
@@ -851,10 +738,6 @@ func TestSignInTakesEffectAfterAMachineCache(t *testing.T) {
 	}
 }
 
-// TestAnOldKeyDirMachineSessionMovesToTheMachineCacheOnce: before #4143 a machine kept its own
-// session in the launcher's key directory, marked machine-session. The first use moves it into the
-// machine cache, so the key directory is a launcher's alone again, and signs with it; a cache that
-// already holds a session keeps its own and the key directory's is removed.
 func TestAnOldKeyDirMachineSessionMovesToTheMachineCacheOnce(t *testing.T) {
 	t.Parallel()
 	binary := chainBinary(t)
@@ -915,15 +798,6 @@ func TestAnOldKeyDirMachineSessionMovesToTheMachineCacheOnce(t *testing.T) {
 	})
 }
 
-// TestTheChainSkipsAbsenceAndStopsOnABrokenSource is c6: a source that has nothing for the caller
-// is skipped, and one that is present but broken, or a broker refusal, stops the command with its
-// own error rather than falling through to the next source. A helper this machine expects (its
-// socket named, or its unit installed) that is not running is present but broken, and so is a
-// launcher still enrolling the key directory; a plain-http broker off loopback is refused before
-// its settings are read, since those choose the audience the machine mints its token for. A
-// machine with no identity keeps no audience pin, so a later audience or broker still gets the
-// no-source refusal. Each backend's rows that run the command read the injection line its own
-// store names.
 func TestTheChainSkipsAbsenceAndStopsOnABrokenSource(t *testing.T) {
 	t.Parallel()
 	binary := chainBinary(t)
@@ -960,6 +834,47 @@ func TestTheChainSkipsAbsenceAndStopsOnABrokenSource(t *testing.T) {
 		pin := filepath.Join(r.machineCache(), "google-exchange-audience")
 		if _, err := os.Stat(pin); !os.IsNotExist(err) {
 			t.Fatalf("%s is there (%v); a machine that minted nothing keeps no audience", pin, err)
+		}
+	}
+	launcherFiles := func(t *testing.T, r *chainRig, named bool, files ...string) {
+		t.Helper()
+		if err := os.MkdirAll(r.keyDir(), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		for _, name := range files {
+			if err := os.WriteFile(filepath.Join(r.keyDir(), name), []byte("broker 503\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if named {
+			r.env["AGENT_SECRETS_KEY_DIR"] = r.keyDir()
+		}
+	}
+	launcherLinks := func(t *testing.T, r *chainRig, names ...string) {
+		t.Helper()
+		launcherFiles(t, r, true)
+		for _, name := range names {
+			if err := os.Symlink(filepath.Join(r.keyDir(), "nothing-here"), filepath.Join(r.keyDir(), name)); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	unfinished := func(why string) func(*testing.T, *chainRig, *chainBroker, *gcptest.MetadataServer, int, string, string) {
+		return func(t *testing.T, _ *chainRig, broker *chainBroker, metadata *gcptest.MetadataServer, code int, stdout, stderr string) {
+			t.Helper()
+			want := "AGENT_SECRETS_KEY_DIR holds no key.pem, and its launcher's enrollment did not finish (" + why + ")"
+			if code != 1 || stdout != "" || !strings.Contains(stderr, want) || strings.Contains(stderr, "no broker identity for this process") || strings.Contains(stderr, "broker 503") {
+				t.Fatalf("exit %d, stdout %q, stderr %q; want exit 1 naming %q, and no fall through to the next source", code, stdout, stderr, want)
+			}
+			if n, exchanges := metadata.TotalRequests(), broker.exchanged(); n != 0 || len(exchanges) != 0 {
+				t.Fatalf("the metadata server saw %d requests and the broker the exchanges %v; an unfinished enrollment stops before the machine source", n, exchanges)
+			}
+		}
+	}
+	machineSigns := func(t *testing.T, _ *chainRig, broker *chainBroker, _ *gcptest.MetadataServer, code int, stdout, stderr string) {
+		t.Helper()
+		if code != 0 || strings.TrimSpace(stdout) != fmt.Sprint(len(chainValue)) || len(machineExchanges(broker)) != 1 {
+			t.Fatalf("exit %d, stdout %q, stderr %q, %d machine exchanges; want the machine source to sign", code, stdout, stderr, len(machineExchanges(broker)))
 		}
 	}
 	for _, b := range backends.All() {
@@ -1026,6 +941,77 @@ func TestTheChainSkipsAbsenceAndStopsOnABrokenSource(t *testing.T) {
 							t.Fatalf("the metadata server saw %d requests and the broker the exchanges %v; a launcher still enrolling stops before the machine source", n, exchanges)
 						}
 					},
+				},
+				{
+					name: "a key directory whose launcher's enrollment the broker refused",
+					setup: func(t *testing.T, r *chainRig, _ *chainBroker) *gcptest.MetadataServer {
+						launcherFiles(t, r, true, "enrollment.error")
+						return r.withMetadata()
+					},
+					check: unfinished("enrollment.error"),
+				},
+				{
+					name: "a key directory with an enrollment and no key.pem",
+					setup: func(t *testing.T, r *chainRig, _ *chainBroker) *gcptest.MetadataServer {
+						launcherFiles(t, r, true, "enrollment")
+						return r.withMetadata()
+					},
+					check: unfinished("an enrollment with no key.pem"),
+				},
+				{
+					name: "a key directory whose enrollment.pending is a link to nothing",
+					setup: func(t *testing.T, r *chainRig, _ *chainBroker) *gcptest.MetadataServer {
+						launcherLinks(t, r, "enrollment.pending")
+						return r.withMetadata()
+					},
+					check: unfinished("a stale enrollment.pending"),
+				},
+				{
+					name: "a key directory whose key.pem is a link to nothing",
+					setup: func(t *testing.T, r *chainRig, _ *chainBroker) *gcptest.MetadataServer {
+						launcherLinks(t, r, "key.pem")
+						return r.withMetadata()
+					},
+					check: unfinished("a key.pem that cannot be read"),
+				},
+				{
+					name: "a key directory AGENT_SECRETS_KEY_DIR names that is a file",
+					setup: func(t *testing.T, r *chainRig, _ *chainBroker) *gcptest.MetadataServer {
+						if err := os.MkdirAll(filepath.Dir(r.keyDir()), 0o700); err != nil {
+							t.Fatal(err)
+						}
+						if err := os.WriteFile(r.keyDir(), []byte("not a directory\n"), 0o600); err != nil {
+							t.Fatal(err)
+						}
+						r.env["AGENT_SECRETS_KEY_DIR"] = r.keyDir()
+						return r.withMetadata()
+					},
+					check: func(t *testing.T, r *chainRig, broker *chainBroker, metadata *gcptest.MetadataServer, code int, stdout, stderr string) {
+						want := "look for a launcher's files in AGENT_SECRETS_KEY_DIR: "
+						if code != 1 || stdout != "" || !strings.Contains(stderr, want) || !strings.Contains(stderr, "not a directory") ||
+							strings.Contains(stderr, "stale") || strings.Contains(stderr, r.keyDir()) || strings.Contains(stderr, "no broker identity for this process") {
+							t.Fatalf("exit %d, stdout %q, stderr %q; want exit 1 saying the key directory could not be looked in, not a stale marker, not its path, and no fall through", code, stdout, stderr)
+						}
+						if n, exchanges := metadata.TotalRequests(), broker.exchanged(); n != 0 || len(exchanges) != 0 {
+							t.Fatalf("the metadata server saw %d requests and the broker the exchanges %v; a key directory that cannot be looked in stops before the machine source", n, exchanges)
+						}
+					},
+				},
+				{
+					name: "control: a key directory AGENT_SECRETS_KEY_DIR names, with no file of a launcher's",
+					setup: func(t *testing.T, r *chainRig, _ *chainBroker) *gcptest.MetadataServer {
+						launcherFiles(t, r, true)
+						return r.withMetadata()
+					},
+					check: machineSigns,
+				},
+				{
+					name: "control: the default key directory holding enrollment.error",
+					setup: func(t *testing.T, r *chainRig, _ *chainBroker) *gcptest.MetadataServer {
+						launcherFiles(t, r, false, "enrollment.error")
+						return r.withMetadata()
+					},
+					check: machineSigns,
 				},
 				{
 					name: "a plain-http broker off loopback",
@@ -1134,11 +1120,6 @@ func TestTheChainSkipsAbsenceAndStopsOnABrokenSource(t *testing.T) {
 	}
 }
 
-// TestTheMachineMintsOnlyForTheGoogleAudienceItFirstRead: the broker's unauthenticated settings
-// choose the audience the machine mints its Google identity token for, so the first audience the
-// machine reads is kept beside its session, and a later read naming another is refused before any
-// token is minted for it, naming both audiences and the file that keeps the first, by where the
-// machine cache is and never by its path, since the cache holds the machine session's key.pem.
 func TestTheMachineMintsOnlyForTheGoogleAudienceItFirstRead(t *testing.T) {
 	t.Parallel()
 	binary := chainBinary(t)
@@ -1166,11 +1147,6 @@ func TestTheMachineMintsOnlyForTheGoogleAudienceItFirstRead(t *testing.T) {
 	}
 }
 
-// TestAMachineRegistersAgainUnderAFreshKey: when the broker says the machine's cached session is
-// not live, the machine registers again under a key it makes for that registration, so a copy of
-// the old key.pem (a home backup, a disk kept across a reboot) signs for no later enrollment. The
-// call that met the refusal is signed again by the new key, its request object included, which the
-// broker holds to the enrollment's own key.
 func TestAMachineRegistersAgainUnderAFreshKey(t *testing.T) {
 	t.Parallel()
 	binary := chainBinary(t)
@@ -1208,10 +1184,6 @@ func TestAMachineRegistersAgainUnderAFreshKey(t *testing.T) {
 	r.assertMachineCache()
 }
 
-// TestAUnitWithNoHomeKeepsItsStateUnderItsUsersHome: systemd starts a system unit that names no
-// User= with no HOME at all. The client then reads its settings file, and keeps its machine
-// session, under the home the password database gives its user, so the unit's second command
-// signs with the session its first registered rather than trading and enrolling again.
 func TestAUnitWithNoHomeKeepsItsStateUnderItsUsersHome(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (t.Setenv of HOME, XDG_STATE_HOME, AGENT_SECRETS_KEY_DIR, AGENT_SECRETS_HELPER_SOCK and GOOGLE_APPLICATION_CREDENTIALS); it sets a package variable the package's other tests read (passwdHome, set to the test's home).
 	isolateChain(t)
@@ -1253,7 +1225,6 @@ func TestAUnitWithNoHomeKeepsItsStateUnderItsUsersHome(t *testing.T) {
 	}
 }
 
-// pemThumbprint is the thumbprint of the key a key.pem holds.
 func pemThumbprint(t *testing.T, data []byte) string {
 	t.Helper()
 	key, err := parseKeyPEM(data, "key.pem")
@@ -1267,16 +1238,12 @@ func pemThumbprint(t *testing.T, data []byte) string {
 	return thumbprint
 }
 
-// TestIdentitySourceNamesTheSourceItWouldUse: `identity --source` prints the source a use command
-// would take its identity from, registering nothing, and the helper's socket on a line of its own
-// whenever the helper answered and is not that source; with none it prints nothing on stdout and
-// the chain's refusal on stderr.
 func TestIdentitySourceNamesTheSourceItWouldUse(t *testing.T) {
 	t.Parallel()
 	binary := chainBinary(t)
 	rows := []struct {
 		name  string
-		setup func(t *testing.T, r *chainRig) string // the stdout the row wants
+		setup func(t *testing.T, r *chainRig) string
 		exit  int
 	}{
 		{name: "key dir", setup: func(t *testing.T, r *chainRig) string {
@@ -1331,9 +1298,6 @@ func TestIdentitySourceNamesTheSourceItWouldUse(t *testing.T) {
 	}
 }
 
-// writeSignInFixture keeps a sign-in for person in the rig's state directory, as `agent-secrets
-// login` would, holding an enrollment already made, and answers its box key's thumbprint, the
-// key a broker holds that enrollment to (chainBroker.pinKey).
 func writeSignInFixture(t *testing.T, r *chainRig, person string) string {
 	t.Helper()
 	key, err := proof.NewKey()
