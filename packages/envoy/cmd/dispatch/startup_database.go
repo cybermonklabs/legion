@@ -179,9 +179,9 @@ func (startup *startupState) openDatabase() {
 	// reconcile, the intakes and the merge window share the one Attributor built here
 	// (delivery.NewAttributor), and the API builds its own (api.NewDeps). This process's also
 	// takes the window's approval check, none where the window does not run: its evaluator's
-	// snapshots read approval by it, and its intake asks the reconcile for reads of it. Both take
-	// the process's one memo of whole histories (commitHistories); packages/envoy's ARCHITECTURE.md
-	// states its conditions.
+	// snapshots read approval by it, and its intake asks the reconcile for reads of it. This
+	// process's holds the process's one memo of whole histories (processAttributor), which
+	// buildAppContext gives the API's; packages/envoy's ARCHITECTURE.md states its conditions.
 	mergeWindow, approvalCheck := boot.MergeWindowRepos, boot.MergeWindowApprovalCheck
 	if appCfg == nil || appCfg.PEM == "" {
 		mergeWindow, approvalCheck = nil, mergewindow.ApprovalCheck{}
@@ -191,10 +191,7 @@ func (startup *startupState) openDatabase() {
 		slog.Error("dispatch: read the mergeability process-start barrier", "error", err)
 		startup.exitBoot()
 	}
-	commitHistories := delivery.NewCommitHistories()
-	attributor := delivery.NewAttributor().WithMergeWindow(mergeWindow).WithApprovalCheck(approvalCheck).
-		WithMergeableReadSince(mergeableReadSince).WithCommitHistories(commitHistories).
-		WithMergeBotClaims(mergeBotRepositories(boot.MergeBotModes, mergeWindow))
+	attributor := processAttributor(mergeWindow, approvalCheck, mergeableReadSince, mergeBotRepositories(boot.MergeBotModes, mergeWindow))
 
 	// kept for one release: decisions-step
 	decisionStep := docs.NewDecisionStep(database, buildCommit, nil)
@@ -250,7 +247,6 @@ func (startup *startupState) openDatabase() {
 	startup.approvalCheck = approvalCheck
 	startup.mergeableReadSince = mergeableReadSince
 	startup.attributor = attributor
-	startup.commitHistories = commitHistories
 	startup.webDistDir = webDistDir
 	startup.release = release
 	startup.dashboardEntry = dashboardEntry
@@ -258,6 +254,15 @@ func (startup *startupState) openDatabase() {
 	startup.fileStore = fileStore
 	startup.searchIndexesInBackground = searchIndexesInBackground
 	startup.decisionStep = decisionStep
+}
+
+// processAttributor is Delivery's Attributor for this process: the delivery reconcile's, the
+// intakes' and the merge window's. It holds the process's one memo of whole histories
+// (delivery.CommitHistories), which buildAppContext gives the API's Attributor.
+func processAttributor(mergeWindow []string, approvalCheck mergewindow.ApprovalCheck, mergeableReadSince time.Time, mergeBotClaims []string) *delivery.Attributor {
+	return delivery.NewAttributor().WithMergeWindow(mergeWindow).WithApprovalCheck(approvalCheck).
+		WithMergeableReadSince(mergeableReadSince).WithCommitHistories(delivery.NewCommitHistories()).
+		WithMergeBotClaims(mergeBotClaims)
 }
 
 // textTreePartitionBootWindow is how long a step-off boot, or envoy-dispatch migrate before a

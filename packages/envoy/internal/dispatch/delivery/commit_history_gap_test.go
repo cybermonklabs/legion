@@ -879,12 +879,6 @@ func TestAReconcilePassAsksNothingOfAHistoryPastGitHubsCapThatItCannotRead(t *te
 	issues := seedFirstSourceIssues(t, ctx, pool)
 	const number = 6162
 	g := cappedGraph("acme/gadgets", number, 10_844, 10, issues.own)
-	var pageOnes atomic.Int32
-	g.headPage = func(page int) {
-		if page == 1 {
-			pageOnes.Add(1)
-		}
-	}
 	fake := newFakeGitHub(t)
 	serveGraphHistory(t, fake, g)
 	tuning := tuningFor(t)
@@ -894,7 +888,12 @@ func TestAReconcilePassAsksNothingOfAHistoryPastGitHubsCapThatItCannotRead(t *te
 	if _, err := intake.handlePullRequestEnvelope(ctx, nil, envelope); err != nil {
 		t.Fatalf("handle the envelope: %v", err)
 	}
-	reconcile := NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor())
+	var asked atomic.Int32
+	reconcileClient := newAppClient(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+		asked.Add(1)
+		fake.mux.ServeHTTP(w, r)
+	}})
+	reconcile := NewReconcile(pool, reconcileClient, events.NewBroker(), NewAttributor())
 	if err := reconcile.reconcilePullRequestHeads(ctx, time.Now()); err != nil {
 		t.Fatalf("the first reconcile pass: %v", err)
 	}
@@ -905,12 +904,12 @@ func TestAReconcilePassAsksNothingOfAHistoryPastGitHubsCapThatItCannotRead(t *te
 	if checked == nil {
 		t.Fatalf("the first pass left the head of #%d unread, want it read: no later pass takes the history", number)
 	}
-	first := pageOnes.Load()
+	first := asked.Load()
 	if err := reconcile.reconcilePullRequestHeads(ctx, time.Now()); err != nil {
 		t.Fatalf("the second reconcile pass: %v", err)
 	}
-	if asked := pageOnes.Load() - first; asked != 0 || g.compares.Load() != 0 {
-		t.Fatalf("the second pass asked the comparison's page 1 %d times and %d gap comparisons, want none", asked, g.compares.Load())
+	if second := asked.Load() - first; second != 0 || g.compares.Load() != 0 {
+		t.Fatalf("the second pass asked GitHub %d requests, after %d gap comparisons in all; want none", second, g.compares.Load())
 	}
 }
 

@@ -71,7 +71,7 @@ const (
 	loadBeingRead  = "the process's load of it is still reading it"
 	loadRanOut     = "the process's load of it ran out of its GitHub deadline, keeping what it read for the next load"
 	loadStopped    = "the process's load of it stopped with its server"
-	loadReplaced   = "a load of another head of its pull request started while the process's load of it waited for its turn"
+	loadReplaced   = "a load of another base or head of its pull request started while the process's load of it waited for its turn"
 	loadNotStarted = "no load of it runs, and only a writer's results read starts one"
 )
 
@@ -79,10 +79,10 @@ const (
 // reason that says nothing of the history (HistoryNotReadYet): the load the read waited on was
 // not done by the read's own deadline or before its caller left (loadBeingRead), the load ran out
 // of its own GitHub deadline or stopped with its server, keeping what it read (loadRanOut,
-// loadStopped), a load of another head of its pull request started before its turn, as a push
-// does (loadReplaced), or no load runs for a read that starts none (loadNotStarted). by is the
-// load's id, "" where there is none, and cause, which it unwraps to, is what ended the wait or the
-// load. No hold is made of it.
+// loadStopped), a load of another base or head of its pull request started before its turn, as
+// a push or a moved base does (loadReplaced), or no load runs for a read that starts none
+// (loadNotStarted). by is the load's id, "" where there is none, and cause, which it unwraps to,
+// is what ended the wait or the load. No hold is made of it.
 type historyLoadError struct {
 	by, reason string
 	cause      error
@@ -125,8 +125,8 @@ func heldAnswer(held *pastCapHeldError) error {
 
 // historyLoad is one load of a history at GitHub's cap: its key, its pull request's number, its
 // id (ReadIDOf), and, once done is closed, its messages or its error, as a reader is answered.
-// replaced and turned are under the memo's lock: replaced is set where a load of another head of the
-// same pull request starts before this one takes its turn, and turned once it takes it.
+// replaced and turned are under the memo's lock: replaced is set where a load of another base or
+// head of the same pull request starts before this one takes its turn, and turned once it takes it.
 type historyLoad struct {
 	key              commitHistoryKey
 	number           int
@@ -191,15 +191,14 @@ func (m *CommitHistories) answerAtCap(ctx context.Context, repoFull, base, head 
 }
 
 // historyAtCap answers the history of read, a pull request's history its count finds at GitHub's
-// cap, for a read on ctx: the one function every read of such a history reaches that answerAtCap
-// does not answer first. It answers the history m keeps; else the failure it holds of a load of it
-// (holdPastCap); else, for a read on a history deadline (WithHistoryDeadline), the answer of the
+// cap, for a read on ctx. It answers the history m keeps; else the failure it holds of a load of
+// it (holdPastCap); else, for a read on a history deadline (WithHistoryDeadline), the answer of the
 // load of it under way, or of one it starts where the read fills the memo (fills, a writer's) and
-// its deadline gives loads, waited for within ctx (historyLoad.wait). A results read that may start
-// none and finds none running is answered loadNotStarted, and a read on no history deadline, which
-// joins no load, meets errPastCapNeedsResultsRead. It also answers the id of the load or hold it
-// answered from, "" for none. A nil m keeps and holds nothing: a writer's read on it starts a load
-// of its own, which no other read joins.
+// its deadline gives loads, waited for within ctx (historyLoad.wait). A results read that may
+// start none and finds none running is answered loadNotStarted, and a read on no history deadline,
+// which joins no load, meets errPastCapNeedsResultsRead. It also answers the id of the load or
+// hold it answered from, "" for none. A nil m keeps and holds nothing: a writer's read on it
+// starts a load of its own, which no other read joins.
 func (m *CommitHistories) historyAtCap(ctx context.Context, read comparisonRead, fills bool) ([]string, string, error) {
 	repoFull := read.owner + "/" + read.repo
 	deadline, _ := ctx.Value(historyDeadlineKey{}).(*historyDeadline)
@@ -225,8 +224,8 @@ func (m *CommitHistories) historyAtCap(ctx context.Context, read comparisonRead,
 }
 
 // loadFor is the load of read's history m runs, and whether this call made it: the one under way
-// or waiting for its turn, or a new one, which marks each load of another head of read's pull
-// request that waits for its turn replaced, taking the later start for the newer head. Where m
+// or waiting for its turn, or a new one, which marks each load of another base or head of read's
+// pull request that waits for its turn replaced, taking the later start for the newer one. Where m
 // came to keep the history or hold a load's failure of it, judged at now, since its caller looked
 // (answerAtCap), it answers that instead. A nil m makes a new load each time.
 func (m *CommitHistories) loadFor(read comparisonRead, now time.Time) (*historyLoad, bool, *capAnswer) {
@@ -389,8 +388,8 @@ func (m *CommitHistories) passTurnLocked() {
 	close(next)
 }
 
-// takesTurn marks load as holding its turn, and reports whether a load of another head of its pull
-// request started while it waited (loadFor).
+// takesTurn marks load as holding its turn, and reports whether a load of another base or head of
+// its pull request started while it waited (loadFor).
 func (m *CommitHistories) takesTurn(load *historyLoad) bool {
 	if m == nil {
 		return false

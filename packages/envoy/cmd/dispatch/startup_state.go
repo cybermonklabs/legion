@@ -80,7 +80,6 @@ type startupState struct {
 	approvalCheck      mergewindow.ApprovalCheck
 	mergeableReadSince time.Time
 	attributor         *delivery.Attributor
-	commitHistories    *delivery.CommitHistories
 	webDistDir         string
 	release            readiness.Build
 	dashboardEntry     string

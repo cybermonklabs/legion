@@ -516,6 +516,15 @@ func (a *Attributor) WithCommitHistories(histories *CommitHistories) *Attributor
 	return a
 }
 
+// CommitHistories is a's memo of whole histories (WithCommitHistories), nil for a nil a and for one
+// given none.
+func (a *Attributor) CommitHistories() *CommitHistories {
+	if a == nil {
+		return nil
+	}
+	return a.histories
+}
+
 // WithApprovalCheck gives a the merge window's approval check: the boot's
 // DISPATCH_MERGE_WINDOW_APPROVAL_CHECK and DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID where the window
 // runs, and none where it does not. The window's snapshot reads each pull request's approval by it
