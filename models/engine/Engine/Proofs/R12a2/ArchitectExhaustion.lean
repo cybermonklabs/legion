@@ -22,7 +22,8 @@ private theorem noWorkerAtSend (merge : OpaqueMerge.State) (id : SessionId) (k :
   by_cases exactId : id = 3
   · subst id
     cases congrArg Attempt.role (Option.some.inj worker)
-  · change put (fun _ : SessionId => none) 3 (some ⟨key, .architect, .pending⟩) id = some ⟨k, .worker, .running⟩ at worker
+  · change put (fun _ : SessionId => (none : Option Attempt)) 3 (some ⟨key, .architect, .pending⟩) id =
+      some ⟨k, .worker, .running⟩ at worker
     simp [put, exactId] at worker
 
 private theorem noWorkerAfterFailure (merge : OpaqueMerge.State) (id : SessionId) (k : EscalationKey) :
@@ -32,7 +33,8 @@ private theorem noWorkerAfterFailure (merge : OpaqueMerge.State) (id : SessionId
   by_cases exactId : id = 3
   · subst id
     cases congrArg Attempt.role (Option.some.inj worker)
-  · exact noWorkerAtSend merge id k (by simpa [put, exactId] using worker)
+  · rw [put, ite_eq_right exactId] at worker
+    exact noWorkerAtSend merge id k worker
 
 private theorem expiredMove (merge : OpaqueMerge.State) (rules : Rules)
     (normal : rules.allowsNormal (due merge).native) (mode : rules.mode = .original)
