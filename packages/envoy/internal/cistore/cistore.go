@@ -2260,7 +2260,7 @@ func appRunsOf(st *State, name, ownApp string) map[string]AppRun {
 		delete(runs, ownApp)
 	}
 	if own, held := st.Checks[name]; held && !own.MergeWindow && !own.MergeBot && own.AppID != ownApp {
-		runs = foldAppRun(runs, own.AppID, own.appRun(), appRunRanksAbove)
+		runs = foldAppRun(runs, own.AppID, own.appRun(), appRunRanksAbove(name))
 	}
 	return runs
 }
@@ -2304,8 +2304,9 @@ func appRunMayReplace(run, held AppRun) bool {
 
 // appRunRanksAbove is whether run ranks above held, two copies of one run (appRunOrder), the rule
 // by which records fold in any order (MergeStates).
-func appRunRanksAbove(run, held AppRun) bool {
-	return appRunOrder(run, held) > 0
+func appRunRanksAbove(name string) func(AppRun, AppRun) bool {
+	verification := name == checknames.DispatchVerificationCheck
+	return func(run, held AppRun) bool { return appRunOrder(run, held, verification) > 0 }
 }
 
 // keepAppRuns stores runs beside the primary run, excluding its App and any copy of its run ID.
@@ -2446,15 +2447,22 @@ func (s *Store) dropForeignVerificationRun(observation contracts.CIObservation) 
 func verificationWakes(next, previous AppRun) bool {
 	return next.Verification && next.Status == "completed" &&
 		classify(Check{Status: next.Status, Conclusion: next.Conclusion}) != catRunning &&
-		(next.CheckRunID != previous.CheckRunID || next.Status != previous.Status || next.Conclusion != previous.Conclusion)
+		verificationResultChanged(next, previous)
+}
+
+// A time-only change matters because readers order a verification result across records by
+// that GitHub time. Equivalent timestamps and older observations are not new results.
+func verificationResultChanged(next, previous AppRun) bool {
+	return next.CheckRunID != previous.CheckRunID || next.Status != previous.Status ||
+		next.Conclusion != previous.Conclusion ||
+		(next.ObservedAt != previous.ObservedAt && observedOrder(next.ObservedAt, previous.ObservedAt) > 0)
 }
 
 func (s *Store) verificationUpdateTime(next, previous AppRun) int64 {
 	if !next.Verification {
 		return 0
 	}
-	if next.CheckRunID == previous.CheckRunID && previous.VerificationUpdatedAt != 0 &&
-		next.Status == previous.Status && next.Conclusion == previous.Conclusion {
+	if previous.VerificationUpdatedAt != 0 && !verificationResultChanged(next, previous) {
 		return previous.VerificationUpdatedAt
 	}
 	return max(s.clock.Now().UnixMicro(), previous.VerificationUpdatedAt+1)
@@ -2689,7 +2697,7 @@ func MergeStates(states ...State) State {
 	for _, st := range states {
 		for name, check := range st.Checks {
 			held, ok := merged.Checks[name]
-			if !ok || checkOrder(check, held) > 0 {
+			if !ok || checkOrder(name, check, held) > 0 {
 				merged.Checks[name] = check
 			}
 			if ok && check.CheckRunID == held.CheckRunID && (check.Verification || held.Verification) {
@@ -2698,13 +2706,14 @@ func MergeStates(states ...State) State {
 				merged.Checks[name] = kept
 			}
 			if !check.MergeWindow && !check.MergeBot && check.AppID != "" && check.CheckRunID != 0 {
-				byApp[name] = foldAppRun(byApp[name], check.AppID, check.appRun(), appRunRanksAbove)
+				byApp[name] = foldAppRun(byApp[name], check.AppID, check.appRun(), appRunRanksAbove(name))
 			}
 		}
 		for name, appRuns := range st.ChecksByApp {
 			runs := byApp[name]
+			ranksAbove := appRunRanksAbove(name)
 			for app, run := range appRuns {
-				runs = foldAppRun(runs, app, run, appRunRanksAbove)
+				runs = foldAppRun(runs, app, run, ranksAbove)
 			}
 			if len(runs) > 0 {
 				byApp[name] = runs
@@ -2769,8 +2778,8 @@ func identityOrder(a, b State) int {
 // as written, so two copies that differ in anything rank the same way in any order. Of two copies
 // of one run neither of which carries a time, the one that finished ranks highest, where the
 // listener would keep whichever came last.
-func checkOrder(a, b Check) int {
-	if order := appRunOrder(a.appRun(), b.appRun()); order != 0 {
+func checkOrder(name string, a, b Check) int {
+	if order := appRunOrder(a.appRun(), b.appRun(), name == checknames.DispatchVerificationCheck); order != 0 {
 		return order
 	}
 	return cmp.Or(
@@ -2785,10 +2794,18 @@ func checkOrder(a, b Check) int {
 // time it was observed at, then the further status, then a conclusion over none, and last the
 // rest of the copy as written, so two copies that differ in anything rank the same way in any
 // order.
-func appRunOrder(a, b AppRun) int {
+func appRunOrder(a, b AppRun, verification bool) int {
+	if id := cmp.Compare(a.CheckRunID, b.CheckRunID); id != 0 {
+		return id
+	}
+	if verification {
+		if order := compareVerificationResults(a.ObservedAt, a.VerificationUpdatedAt, a.Conclusion, b.ObservedAt, b.VerificationUpdatedAt, b.Conclusion); order != 0 {
+			return order
+		}
+	} else if order := observedOrder(a.ObservedAt, b.ObservedAt); order != 0 {
+		return order
+	}
 	return cmp.Or(
-		cmp.Compare(a.CheckRunID, b.CheckRunID),
-		compareRunUpdate(a.ObservedAt, b.ObservedAt, a.VerificationUpdatedAt, b.VerificationUpdatedAt),
 		cmp.Compare(progressRank(a.Status), progressRank(b.Status)),
 		concludedOrder(a.Conclusion, b.Conclusion),
 		strings.Compare(a.Conclusion, b.Conclusion),
@@ -2796,8 +2813,28 @@ func appRunOrder(a, b AppRun) int {
 		strings.Compare(a.ObservedAt, b.ObservedAt))
 }
 
-func compareRunUpdate(observed, heldObserved string, updated, heldUpdated int64) int {
-	return cmp.Or(observedOrder(observed, heldObserved), cmp.Compare(updated, heldUpdated))
+// verificationResultTime gives each observation one time, so sorting several records cannot
+// create a cycle when one record lacks GitHub's time.
+func verificationResultTime(observed string, updated int64) time.Time {
+	if at, err := time.Parse(time.RFC3339, observed); err == nil {
+		return at
+	}
+	if updated <= 0 {
+		return time.Time{}
+	}
+	return time.UnixMicro(updated)
+}
+
+// compareVerificationResults is the common order for the same verification run in the record
+// fold and in the window. The result's own time decides first. A tie uses recorder time, then
+// prefers a non-pass, then the literal values so even replicas' exact ties are deterministic.
+func compareVerificationResults(observed string, updated int64, conclusion string, heldObserved string, heldUpdated int64, heldConclusion string) int {
+	return cmp.Or(
+		verificationResultTime(observed, updated).Compare(verificationResultTime(heldObserved, heldUpdated)),
+		cmp.Compare(updated, heldUpdated),
+		boolOrder(conclusion != "success", heldConclusion != "success"),
+		strings.Compare(conclusion, heldConclusion),
+		strings.Compare(observed, heldObserved))
 }
 
 // suiteOrder ranks two records' copies of one suite as checkOrder ranks a check's, with no run id:

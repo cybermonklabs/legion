@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -110,28 +111,30 @@ func TestTheWindowOrdersMarkedRunsWithMissingGitHubTimes(t *testing.T) {
 	const name = "Dispatch verification"
 	const older = "2026-11-22T00:10:00Z"
 	const newer = "2026-11-22T00:20:00Z"
+	epoch := time.Date(2026, 11, 22, 0, 0, 0, 0, time.UTC)
+	record := func(owner, repo, conclusion, observed string, minutes int64) cistore.State {
+		return cistore.State{Owner: owner, Repo: repo, Number: "1", SHA: "head",
+			Checks: map[string]cistore.Check{name: {Name: name, CheckRunID: 200, AppID: "5341305",
+				Status: "completed", Conclusion: conclusion, ObservedAt: observed, Verification: true,
+				VerificationUpdatedAt: epoch.Add(time.Duration(minutes) * time.Minute).UnixMicro()}}}
+	}
 	for _, tc := range []struct {
 		name                    string
 		failureAt, successAt    string
 		failureStamp, passStamp int64
 		want                    string
 	}{
-		{"GitHub time before recorder time", older, newer, 300, 200, "success"},
-		{"old undated failure", "", newer, 100, 200, "success"},
-		{"later undated failure", "", older, 300, 200, "failure"},
-		{"unusable GitHub time", "invalid", older, 300, 200, "failure"},
-		{"equal recorder times", "", older, 200, 200, "failure"},
-		{"missing GitHub times", "", "", 100, 200, "success"},
+		{"GitHub time before recorder time", older, newer, 30, 10, "success"},
+		{"old undated failure", "", newer, 5, 15, "success"},
+		{"later undated failure", "", older, 30, 20, "failure"},
+		{"unusable GitHub time", "invalid", older, 30, 20, "failure"},
+		{"equal recorder times", "", older, 10, 10, "failure"},
+		{"equal GitHub and recorder times", older, older, 10, 10, "failure"},
+		{"missing GitHub times", "", "", 10, 20, "success"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			record := func(repo, conclusion, observed string, updated int64) cistore.State {
-				return cistore.State{Owner: "o", Repo: repo, Number: "1", SHA: "head",
-					Checks: map[string]cistore.Check{name: {Name: name, CheckRunID: 200, AppID: "5341305",
-						Status: "completed", Conclusion: conclusion, ObservedAt: observed,
-						Verification: true, VerificationUpdatedAt: updated}}}
-			}
-			failed := record("R", "failure", tc.failureAt, tc.failureStamp)
-			passed := record("r", "success", tc.successAt, tc.passStamp)
+			failed := record("o", "R", "failure", tc.failureAt, tc.failureStamp)
+			passed := record("o", "r", "success", tc.successAt, tc.passStamp)
 			for _, pair := range [][2]cistore.State{{failed, passed}, {passed, failed}} {
 				view := reduceWindowChecks(nil, cistore.SummaryOf(pair[0], true))
 				view = reduceWindowChecks(&view, cistore.SummaryOf(pair[1], true))
@@ -146,6 +149,24 @@ func TestTheWindowOrdersMarkedRunsWithMissingGitHubTimes(t *testing.T) {
 			}
 		})
 	}
+	t.Run("three_records", func(t *testing.T) {
+		a := record("o", "R", "failure", older, 30)
+		b := record("o", "r", "success", newer, 10)
+		c := record("O", "r", "failure", "", 20)
+		for _, states := range [][3]cistore.State{{a, b, c}, {a, c, b}, {b, a, c}, {b, c, a}, {c, a, b}, {c, b, a}} {
+			view := reduceWindowChecks(nil, cistore.SummaryOf(states[0], true))
+			for _, st := range states[1:] {
+				view = reduceWindowChecks(&view, cistore.SummaryOf(st, true))
+			}
+			if got := view.VerificationUpdates[200]; got.Repo != "O/r" {
+				t.Errorf("window chose %+v, want the run from O/r", got)
+			}
+			if got := cistore.MergeStates(states[:]...).Checks[name]; got.VerificationUpdatedAt != c.Checks[name].VerificationUpdatedAt ||
+				got.Conclusion != "failure" {
+				t.Errorf("folded CI records chose %+v, want O/r's failure", got)
+			}
+		}
+	})
 }
 
 type windowChecksWriter struct {

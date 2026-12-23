@@ -318,7 +318,7 @@ func mergeWindowAppRuns(held, incoming cistore.Summary, incomingNewer bool) ([]c
 		kept, found := runs[k]
 		newer := incomingNewer
 		if found && ref.ID == kept.ref.ID && ref.Name == checknames.DispatchVerificationCheck &&
-			(next.order.UpdatedAt > 0 || kept.order.UpdatedAt > 0) {
+			(next.order.Repo != "" || kept.order.Repo != "") {
 			newer = newerVerificationResult(next.ref, kept.ref, next.order, kept.order)
 		}
 		if !found || ref.ID > kept.ref.ID || ref.ID == kept.ref.ID && newer {
@@ -332,7 +332,7 @@ func mergeWindowAppRuns(held, incoming cistore.Summary, incomingNewer bool) ([]c
 	var updates map[uint64]cistore.VerificationUpdate
 	for _, run := range runs {
 		merged = append(merged, run.ref)
-		if run.order.UpdatedAt > 0 {
+		if run.order.Repo != "" {
 			if updates == nil {
 				updates = make(map[uint64]cistore.VerificationUpdate)
 			}
@@ -346,10 +346,10 @@ func mergeWindowAppRuns(held, incoming cistore.Summary, incomingNewer bool) ([]c
 }
 
 func newerVerificationResult(next, kept cistore.CheckRunRef, order, prior cistore.VerificationUpdate) bool {
-	if order.UpdatedAt <= 0 || order.Repo == "" {
+	if order.Repo == "" {
 		return false
 	}
-	if prior.UpdatedAt <= 0 {
+	if prior.Repo == "" {
 		return true
 	}
 	// The window's repository key is lowercase; both spellings describe the same logical head,
@@ -360,14 +360,14 @@ func newerVerificationResult(next, kept cistore.CheckRunRef, order, prior cistor
 	if order.Repo == prior.Repo && order.Generation < prior.Generation {
 		return false
 	}
-	if cmp := order.Compare(prior); cmp != 0 {
+	if cmp := order.Compare(prior, next.Conclusion, kept.Conclusion); cmp != 0 {
 		return cmp > 0
 	}
-	if next.Conclusion != kept.Conclusion {
-		// Equal observations cannot turn a non-pass into a pass.
-		return next.Conclusion != "success" && kept.Conclusion == "success"
+	// Identical run facts still pick a stable source for the next same-record fence.
+	if order.Repo != prior.Repo {
+		return order.Repo > prior.Repo
 	}
-	return order.Repo == prior.Repo && order.Generation > prior.Generation
+	return order.Generation > prior.Generation
 }
 
 // windowViewAppRuns is appRuns, a view's runs by App in the order of name and then App, as the

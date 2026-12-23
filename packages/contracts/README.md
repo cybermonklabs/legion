@@ -293,7 +293,10 @@ Older consumers ignore the field; older listeners send none and drop the extra A
 
 The optional `verification_updates` object maps each marked verification run's ID to its CI record's repository spelling and generation, GitHub observation time when available, and the recorder's update time in Unix microseconds.
 The merge window compares generations only for results from the same CI record.
-Across spellings of the same repository it orders a run's results by the GitHub observation time, then the recorder's update time.
+To compare results, each observation uses its GitHub time when known, or its recorder update time otherwise.
+The recorder update time breaks ties.
+If neither time orders the results, a non-pass takes precedence over a pass, then the literal results break any remaining tie.
+A later GitHub observation of a finished marked run publishes again even when its conclusion is unchanged.
 None of these fields changes the CI snapshot or groups.
 
 The payload's `statuses` names each commit status the record holds for that commit, as `{context, state, created_at}` in context order, with `state` one of `success`, `failure` and `error` and `created_at` GitHub's RFC 3339 text of when it created the status.

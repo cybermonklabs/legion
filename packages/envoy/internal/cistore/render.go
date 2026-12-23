@@ -158,9 +158,9 @@ type VerificationUpdate struct {
 	UpdatedAt  int64  `json:"updated_at"`
 }
 
-// Compare orders the run's observations without comparing generations from different records.
-func (u VerificationUpdate) Compare(v VerificationUpdate) int {
-	return compareRunUpdate(u.ObservedAt, v.ObservedAt, u.UpdatedAt, v.UpdatedAt)
+// Compare orders the results without comparing generations from different records.
+func (u VerificationUpdate) Compare(v VerificationUpdate, conclusion, heldConclusion string) int {
+	return compareVerificationResults(u.ObservedAt, u.UpdatedAt, conclusion, v.ObservedAt, v.UpdatedAt, heldConclusion)
 }
 
 // ConcludedRunRef names a check's concluded run (Check.Concluded): the check's name, the run's id,
