@@ -867,12 +867,31 @@ go_tagged_test(
     ]
 ]
 
+# The index-build tests whose bound is on wall time run alone, since the CPU the other shards'
+# servers take can push a timing past its bound.
+# keep
+_INDEX_BUILD_BOUNDS = [
+    "TestIndexBuildAServerThatMigratesInItsStartServesBeforeALargeBuildEnds",
+    "TestIndexBuildAnEarlierBuildReportsAnIndexOnlyALaterBuildDeclared",
+    "TestIndexBuildMigrateRecordsALargeBuildAndTheServerIsReadyBeforeItEnds",
+]
+
+# keep
+_INDEX_BUILD_WINDOWS = [
+    "TestIndexBuildASmallBuildBehindTheJobsPartialBuildIsRecordedOwed",
+    "TestIndexBuildThreeStalledSmallBuildsSpendTheStepsBudget",
+]
+
 # keep
 go_tagged_test(
     name = "dispatch_multiprocess_test",
     size = "medium",
     timeout = "moderate",
     of = "dispatch_test",
+    args = [
+        "-test.skip",
+        anchored(_INDEX_BUILD_BOUNDS + _INDEX_BUILD_WINDOWS),
+    ],
     deadline = 300,
     env = {
         "DISPATCH_TEST_LAZY_TEMPLATES": "1",
@@ -882,6 +901,26 @@ go_tagged_test(
     shard_count = 16,
     tag = "multiprocess",
 )
+
+# keep
+[
+    go_test_part(
+        name = name,
+        of = "dispatch_multiprocess_test",
+        args = [
+            "-test.run",
+            anchored(cases),
+        ],
+        tags = [
+            "cpu:16",
+            "exclusive-if-local",
+        ],
+    )
+    for name, cases in [
+        ("dispatch_index_build_bounds_test", _INDEX_BUILD_BOUNDS),
+        ("dispatch_index_build_windows_test", _INDEX_BUILD_WINDOWS),
+    ]
+]
 
 # keep
 dispatch_test_parts(_DISPATCH_TEST_PARTS)
