@@ -13,7 +13,7 @@ QUINT_INPUTS = [
 
 # keep
 SIM_PARTS = {
-    "quint": 12,
+    "quint": 24,
     "random": 6,
     "saved": 4,
     "sweep": 8,

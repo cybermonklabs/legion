@@ -984,6 +984,16 @@ func readQuintTraces(t *testing.T, path string, opts modelreplay.RunOptions) []m
 		t.Fatalf("Quint archive options are %q, want %q", got, want)
 	}
 	count := opts.Traces
+	part, stride := schedulePart(t, count)
+	sorted := make([]string, count)
+	for i := range count {
+		sorted[i] = fmt.Sprintf("trace_%d.itf.json", i)
+	}
+	slices.Sort(sorted)
+	own := make(map[string]bool, count/stride+1)
+	for i := part; i < count; i += stride {
+		own[sorted[i]] = true
+	}
 	traces := make([]modelreplay.Trace, 0, count)
 	names := make(map[string]bool, count)
 	for {
@@ -994,7 +1004,11 @@ func readQuintTraces(t *testing.T, path string, opts modelreplay.RunOptions) []m
 		if err != nil {
 			t.Fatal(err)
 		}
-		trace, err := modelreplay.ReadITF(reader)
+		read := modelreplay.ReadITF
+		if !own[header.Name] {
+			read = readActions
+		}
+		trace, err := read(reader)
 		if err != nil {
 			t.Fatalf("read %s: %v", header.Name, err)
 		}
@@ -1012,6 +1026,28 @@ func readQuintTraces(t *testing.T, path string, opts modelreplay.RunOptions) []m
 	}
 	slices.SortFunc(traces, func(a, b modelreplay.Trace) int { return strings.Compare(a.Name, b.Name) })
 	return traces
+}
+
+// readActions reads only the action of each state of a trace that another part replays: the
+// sample's action check needs no more, and decoding every trace whole costs a part more than
+// replaying its own.
+func readActions(r io.Reader) (modelreplay.Trace, error) {
+	var wire struct {
+		States []struct {
+			Action string `json:"mbt::actionTaken"`
+		} `json:"states"`
+	}
+	if err := json.NewDecoder(r).Decode(&wire); err != nil {
+		return modelreplay.Trace{}, err
+	}
+	if len(wire.States) == 0 {
+		return modelreplay.Trace{}, errors.New("ITF trace has no states")
+	}
+	trace := modelreplay.Trace{States: make([]modelreplay.State, len(wire.States))}
+	for i, s := range wire.States {
+		trace.States[i] = modelreplay.State{Index: i, Action: s.Action}
+	}
+	return trace, nil
 }
 
 // modelActions is every action of the model's step.

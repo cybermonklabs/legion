@@ -23,7 +23,7 @@ result-after-cancel) kind=saved part=3 witness=cancel-running want='CancelEndsTu
   ;;
 esac
 case $kind in
-quint) parts=12; limit=30m ;;
+quint) parts=24; limit=30m ;;
 saved) parts=4; limit=50s ;;
 esac
 if [ -n "${LEGION_TEST_SIM_TRACES:-}" ]; then limit=50s; fi
