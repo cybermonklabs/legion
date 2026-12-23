@@ -70,6 +70,7 @@ A test that carries a patch it never applies names no patch, so the inventory fa
 | | `ignore-summary-output-tokens` | `//packages/daemon/internal/agentsession/e2e:control_e2e_ignore_summary_output_tokens` |
 | | `ignore-fallback-image-tokens` | `//packages/daemon/internal/agentsession/e2e:control_e2e_ignore_fallback_image_tokens` |
 | | `measure-tail-by-index` | `//packages/daemon/internal/agentsession/e2e:control_e2e_measure_tail_by_index` |
+| | `shallow-step-prefix` | `//packages/daemon/internal/agentsession/e2e:control_e2e_shallow_step_prefix` |
 
 The harness's patches sit beside `controls.sh` under `packages/daemon/internal/agentsession/e2e/controls/`, outside the directories the inventory reads, so the inventory does not count them; each has its control test all the same.
 

@@ -1,4 +1,4 @@
-load("//bazel:controls.bzl", "go_control_run_test", "go_control_test")  # keep
+load("//bazel:controls.bzl", "data_control_test", "go_control_run_test", "go_control_test")  # keep
 load("//bazel/go:defs.bzl", "anchored", "go_test", "go_test_part")
 load("//packages/daemon/internal/agentsession/credentialtest:defs.bzl", "CREDENTIAL_ENV", "CREDENTIAL_IMAGES")  # keep
 
@@ -223,6 +223,14 @@ go_test(
     )
     for part, test, size, deadline in MEMORY_PARTS
 ]
+
+# keep
+data_control_test(
+    name = "control_e2e_shallow_step_prefix",
+    size = "small",
+    patch = "controls/shallow-step-prefix.patch",
+    source = "steps_long_test.go",
+)
 
 # keep
 go_control_test(
