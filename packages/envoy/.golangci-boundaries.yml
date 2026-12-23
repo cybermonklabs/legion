@@ -165,6 +165,43 @@ linters:
       - linters: [forbidigo]
         text: Dispatch reaches Envoy's bus only through the operations Envoy publishes, never through the bus client's raw NATS handles
         path: _test\.go$
+      # Legacy CI readers and writers stay until the event-backed lane takes over.
+      - path: ^cmd/dispatch/cireconcile\.go$ # bus and cistore: dispatch://INFRA-7179
+        linters: [depguard]
+        text: ^import 'github\.com/sjawhar/envoy/internal/(bus|cistore)'
+      - path: ^cmd/dispatch/cireconcile\.go$ # bus.Client's Connection() and JS(): dispatch://INFRA-7179
+        linters: [forbidigo]
+        text: ^use of `[^`]*\.(Connection|JS)`
+      - path: ^internal/dispatch/cireconcile/cireconcile\.go$ # cistore: dispatch://INFRA-7179
+        linters: [depguard]
+        text: ^import 'github\.com/sjawhar/envoy/internal/(cistore)'
+      - path: ^internal/dispatch/cireconcile/heads\.go$ # bus and cistore: dispatch://INFRA-7179
+        linters: [depguard]
+        text: ^import 'github\.com/sjawhar/envoy/internal/(bus|cistore)'
+      - path: ^internal/dispatch/cireconcile/verify\.go$ # bus: dispatch://INFRA-7179
+        linters: [depguard]
+        text: ^import 'github\.com/sjawhar/envoy/internal/(bus)'
+      - path: ^internal/dispatch/delivery/window_checks\.go$ # cistore: dispatch://INFRA-7179
+        linters: [depguard]
+        text: ^import 'github\.com/sjawhar/envoy/internal/(cistore)'
+      - path: ^internal/dispatch/delivery/window_facts\.go$ # cistore: dispatch://INFRA-7179
+        linters: [depguard]
+        text: ^import 'github\.com/sjawhar/envoy/internal/(cistore)'
+      - path: ^internal/dispatch/delivery/window_reconcile\.go$ # cistore: dispatch://INFRA-7179
+        linters: [depguard]
+        text: ^import 'github\.com/sjawhar/envoy/internal/(cistore)'
+      - path: ^internal/dispatch/api/check_states_ci_legacy\.go$ # cistore: dispatch://INFRA-7401
+        linters: [depguard]
+        text: ^import 'github\.com/sjawhar/envoy/internal/(cistore)'
+      - path: ^internal/dispatch/delivery/ci_record_marks\.go$ # bus, cistore and kvwatch: dispatch://INFRA-7401
+        linters: [depguard]
+        text: ^import 'github\.com/sjawhar/envoy/internal/(bus|cistore|kvwatch)'
+      - path: ^internal/dispatch/delivery/ci_record_marks\.go$ # bus.Client's Connection() and JS(): dispatch://INFRA-7401
+        linters: [forbidigo]
+        text: ^use of `[^`]*\.(Connection|JS)`
+      - path: ^internal/dispatch/delivery/ci_merged_heads\.go$ # bus and cistore: dispatch://INFRA-3663
+        linters: [depguard]
+        text: ^import 'github\.com/sjawhar/envoy/internal/(bus|cistore)'
       # The redeliver sweep stays: dispatch://INFRA-7349 moves its bus and kvwatch imports onto the
       # bus operations Envoy publishes.
       - path: ^cmd/dispatch/redeliver\.go$ # bus: dispatch://INFRA-7349
@@ -251,7 +288,16 @@ linters:
       - path: ^internal/dispatch/api/message_queue_publish\.go$ # bus: dispatch://INFRA-7349
         linters: [depguard]
         text: ^import 'github\.com/sjawhar/envoy/internal/(bus)'
+      - path: ^internal/dispatch/cievents/repair_loss\.go$ # bus: dispatch://INFRA-7349
+        linters: [depguard]
+        text: ^import 'github\.com/sjawhar/envoy/internal/(bus)'
+      - path: ^internal/dispatch/cievents/repair_receipts\.go$ # bus: dispatch://INFRA-7349
+        linters: [depguard]
+        text: ^import 'github\.com/sjawhar/envoy/internal/(bus)'
       - path: ^internal/dispatch/delivery/ci_event_intake\.go$ # bus: dispatch://INFRA-7349
+        linters: [depguard]
+        text: ^import 'github\.com/sjawhar/envoy/internal/(bus)'
+      - path: ^internal/dispatch/delivery/ci_event_intake_gaps\.go$ # bus: dispatch://INFRA-7349
         linters: [depguard]
         text: ^import 'github\.com/sjawhar/envoy/internal/(bus)'
       - path: ^internal/dispatch/delivery/held_durable\.go$ # bus: dispatch://INFRA-7349
