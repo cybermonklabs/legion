@@ -1375,7 +1375,6 @@ func TestEverySearchStatementReadsEachGrowingTableThroughAnIndex(t *testing.T) {
 			}
 		}
 	}
-	// Bound the planners without changing the leaf subtest names or copying the fixture.
 	const plannerLimit = 4
 	workers := min(plannerLimit, runtime.GOMAXPROCS(0))
 	var planning sync.WaitGroup
