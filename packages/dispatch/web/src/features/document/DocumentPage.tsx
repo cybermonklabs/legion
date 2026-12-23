@@ -42,8 +42,6 @@ function DocumentSubscribers({ artifact }: { readonly artifact: Artifact }): Rea
         isSubscriberNotFound
       );
     },
-    // An unsubscribe that may have been made is read again as one that landed: that read is what
-    // takes its Unsubscribe away.
     reread: ({ artifactId }) =>
       readWithinBound(queryClient.invalidateQueries({ queryKey: ["subscribers", artifactId] })),
   });

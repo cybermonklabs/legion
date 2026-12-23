@@ -361,10 +361,6 @@ func TestPublicIssueSubscribersIncludeProjectOnlyInterests(t *testing.T) {
 	}
 }
 
-// A subscriber whose session is no longer live is shown with the last heartbeat the listener still
-// knows for it, which is later than its interest row's updated_at, and with that updated_at when
-// the listener sends none. A live subscriber keeps its session's own last_seen. The list is read
-// straight from the listener, so this asks the handler body with no database behind it.
 func TestSubscribersShowADeadSessionsLastHeartbeat(t *testing.T) {
 	t.Parallel()
 	const topic = "notifications.dispatch.issue.TEST-1.>"
@@ -402,15 +398,6 @@ func TestSubscribersShowADeadSessionsLastHeartbeat(t *testing.T) {
 	}
 }
 
-// A subscriber list belongs to its issue's or its document's project, so every credential that
-// sees the project reads it, on both versions, as the person's browser reads it: the deployment's
-// shared token, which holds no scope, and a personal token holding none. A private project's issue
-// and document are another matter: the person who owns the project reads their lists, and a
-// credential that does not see the project - the shared token, which lists no project, and the
-// person's own token listing none - is answered 404 ISSUE_NOT_FOUND or ARTIFACT_NOT_FOUND, as for
-// an issue or a document that does not exist, with the listener never asked. So is an issue's
-// document of that project: its owner is told 400 ARTIFACT_LINKED naming the issue, and a
-// credential that does not see the project 404 ARTIFACT_NOT_FOUND, which names nothing.
 // If this test fails because it is brittle, delete it.
 func TestListIssueSubscribersAnswersACredentialThatSeesTheProject(t *testing.T) {
 	t.Parallel()
@@ -537,9 +524,6 @@ func TestListIssueSubscribersReportsEnvoyUnavailable(t *testing.T) {
 	}
 }
 
-// Both subscriber reads need the listener's interest list and its session list. Either one
-// refused as refilling answers 503 ENVOY_REFILLING with the listener's Retry-After, never a
-// subscriber list missing rows; any other refusal is still ENVOY_UNAVAILABLE.
 func TestListSubscribersReportsARefillingListenerAsRefilling(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -827,17 +811,6 @@ func TestUnsubscribeIssueSessionReportsNotFoundForAnUnknownSession(t *testing.T)
 	}
 }
 
-// A session removes its own subscription with no scope: the deployment's shared token, which
-// holds none, naming the session in actor, removes it on both versions, and the removal is recorded
-// as that session. Removing another session's subscription is the person's act: the same token
-// naming a session other than the path's is refused 403 OAUTH_SCOPE_REQUIRED naming the person
-// scope, with nothing removed, a bearer that names no session is told so (400 ACTOR_KIND), and a
-// personal token holding the person scope, sending no body, removes it as its person. An issue of
-// a private project the shared token does not see answers it 404 ISSUE_NOT_FOUND before anything
-// else, whichever session it names and whichever it removes, with nothing removed, while the
-// project's owner removes a subscription there as before. A personal token holding the person
-// scope that lists no project does not see that project either, so its removal there answers it
-// the same 404 on both versions, with nothing removed.
 // If this test fails because it is brittle, delete it.
 func TestUnsubscribeIssueSessionTakesAsSessionsOwnRemovalAndRefusesAnothers(t *testing.T) {
 	t.Parallel()
@@ -961,10 +934,6 @@ func TestUnsubscribeIssueSessionTakesAsSessionsOwnRemovalAndRefusesAnothers(t *t
 	}
 }
 
-// A /api/v2 subscriber DELETE reads its optional body once, in the /api/v2 decoder: a session's own
-// broker token removing that session's subscription with an empty JSON body of no stated length,
-// as a client that streams its body sends it (chunked), is answered 204, on an issue and on a
-// project document, and each removal reaches the listener.
 func TestUnsubscribeOnV2ReadsAnEmptyChunkedBodyOnce(t *testing.T) {
 	t.Parallel()
 	envoyURL, listener := newFakeListener(t, nil, nil)
@@ -1027,12 +996,6 @@ func TestUnsubscribeArtifactSessionRejectsIssueLinkedArtifacts(t *testing.T) {
 	}
 }
 
-// The completion of a subscription removal reads, under its owner's lock, whether a
-// subscription.removed already answers the pending request, and appends one only where none does
-// (completeSubscriptionRemoval). The test holds the issue's owner lock as another completion of the
-// same request does, lets this completion queue behind it, and commits that other completion's
-// subscription.removed: read under the lock, the request is answered and nothing more is appended;
-// read before it, the request would be answered twice.
 func TestASubscriptionRemovalCompletionQueuedBehindAnotherAppendsNoSecondRemoval(t *testing.T) {
 	t.Parallel()
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{settle: time.Hour})
@@ -1100,12 +1063,6 @@ func TestASubscriptionRemovalCompletionQueuedBehindAnotherAppendsNoSecondRemoval
 	}
 }
 
-// An unsubscribe reads, under the owner's lock, whether a removal of the same topics is already
-// pending, and appends its own subscription.remove_requested only where none is
-// (unsubscribeSession, pendingSubscriptionRemoval). The test holds the issue's owner lock as a
-// second unsubscribe of the same session does, lets this one queue behind it, and commits that
-// other unsubscribe's request: read under the lock, this one takes the pending request as its own
-// and the issue holds one request; read before it, the issue would hold two.
 func TestAnUnsubscribeQueuedBehindAnotherTakesItsPendingRequest(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

@@ -23,16 +23,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// The doors of a merged issue's close: an issue whose pull request merged closes by itself only
-// where every agreed check passed, and a person's close is no such close. An issue in verifying
-// stands in done once its own state is done (derivedStanding), and the one automatic writer of that
-// is closeOnChecks, which judgeCloseNoting alone calls, where the close waits for nothing
-// (record.CloseWait.Done) and the boot has taken the links. Each case drives one door with a close
-// that still waits and asserts the issue stays in verifying with no done written; each door of the
-// automatic close is then driven with a close that waits for nothing, and closes, so every case can
-// fail. The merge enters verifying whatever the close waits for, in a lingering tree too, and
-// writes no done itself (Close.Doors.decide, Close.Faults.MergeCloses). A person's done and a
-// person's backlog end the wait as a person's acts, never marked as a close on the checks.
 func TestEachDoorToDoneOfAMergedIssueJudgesItsClose(t *testing.T) {
 	t.Parallel()
 
@@ -305,12 +295,9 @@ var closeDoorSites = map[string]string{
 	"admit.putNewRoot: OwnState: record.IssueAdmitted":          "n: admit a new root",
 	"admit.readmit: OwnState = record.IssueAdmitted":            "n: admit a later generation",
 	"admit.promoteHolds: OwnState = record.IssueAdmitted":       "n: resume a root that awaited a person",
+	"workflowcore.Load: OwnState: string(issue.OwnState)":       "n: the core's load copies the record's own state into its State; it writes no issue",
 }
 
-// The writes that can stand an issue in done are the listed ones, each classified: a new write, or
-// a write changed, fails here until it is classified, and a classified write that is gone fails as
-// stale. The control plants a move to done and a write of the own state outside the judge in a file
-// of its own, and the reading names both as unclassified.
 func TestTheWritesOfDoneAreTheClassifiedOnes(t *testing.T) {
 	t.Parallel()
 	sources := map[string]string{filepath.Join("..", "admit", "admit.go"): ""}
@@ -495,10 +482,6 @@ func doneSite(node ast.Node, coreWriter bool) string {
 	return ""
 }
 
-// Out of verifying the table holds one row, the close on the checks into done, in every line that
-// merges; out of merging on the merge it holds one row too, into verifying, which every snapshot
-// takes: no row of the merge writes done (Close.Faults.MergeCloses). A line with no merge holds
-// neither.
 func TestTheOnlyRowOutOfVerifyingIsTheCloseOnTheChecks(t *testing.T) {
 	t.Parallel()
 	for _, line := range [][]phase.Phase{phase.Order, {phase.Implementing, phase.Retro, phase.Merging}, {phase.Implementing, phase.Testing}} {

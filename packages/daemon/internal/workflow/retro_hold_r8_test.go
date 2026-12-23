@@ -135,19 +135,6 @@ func heldForARestingRoot(t *testing.T) (*pgxpool.Pool, *Engine) {
 	return pool, engine
 }
 
-// A parent whose plan has no acceptance step passes its last step while a root of another tree
-// rests on its approval (dispatch://INFRA-3320 R8): P (LEGION-100) walks `implementer reviewer`,
-// and R (LEGION-208), a view root of its own tree, has its spec step waiting on P's open approval
-// request. The checks of the issues under an ancestor prove its requirements together, so P is
-// accepted only after R, which no sign-off reads on such a plan. So the reviewer's pass holds P
-// before its retro: held from retro for its children, accepted by nothing, R's wait on P's request
-// standing, and P's architect told once which root holds it, in the words of the sign-off's
-// refusal. A retry of the hold is refused naming R. R's leave of the workflow ends the hold with
-// nobody acting: P's retro starts in the fact of the leave, which writes no issue of P's tree. The
-// release accepts P (record.Accepted), so it ends the wait of every step of another root on P's
-// request (startMove): here LEGION-207's, a root out of the workflow that holds nothing, whose step
-// still waits as a release that ended no such wait at a root's leave left it (a rollback, then
-// this release again).
 func TestARootRestingOnAParentHoldsItsRetroUntilTheRootLeaves(t *testing.T) {
 	t.Parallel()
 	pool, engine := heldForARestingRoot(t)
@@ -190,13 +177,6 @@ func TestARootRestingOnAParentHoldsItsRetroUntilTheRootLeaves(t *testing.T) {
 	}
 }
 
-// A parent held before its retro by a root that rests on its approval, and by nothing else, is
-// released once that root's step stops waiting on its approval request while the root stays in
-// the workflow (dispatch://INFRA-3320 R8): here a session closes P's request ask-100 with no
-// approval, which queues R's pending-basis seed, and the seed's read of Dispatch, which shows the
-// request closed, ends R's wait (tellPendingEnded) and leaves R's step resting on nothing. That
-// fact writes no issue of P's tree, so its settle reads P's tree only because the end names P to
-// it (restEnded), and P's retro starts in that fact, with nobody acting.
 func TestTheEndOfAWaitOnTheParentsRequestStartsItsHeldRetro(t *testing.T) {
 	t.Parallel()
 	pool, engine := heldForARestingRoot(t)
@@ -228,15 +208,6 @@ func TestTheEndOfAWaitOnTheParentsRequestStartsItsHeldRetro(t *testing.T) {
 	}
 }
 
-// A parent whose plan has no acceptance step passes its last step while a Dispatch child of it
-// that its architect filed and never released is open (dispatch://INFRA-3320 R8, record.ChildOpen):
-// the child has no record, so nothing beneath the parent is in the workflow, and only the mirror of
-// Dispatch shows it. A parent is accepted after its children, so the reviewer's pass holds it
-// before its retro, accepted by nothing, its architect told once which child holds it, and a retry
-// is refused naming it. The admission pass that releases it once Dispatch closes the child is
-// admit's TestAParentHeldForAChildNeverReleasedStartsItsRetroWhenDispatchClosesIt. The child is
-// filed after the review began: before it, an open child would have held the start of the review
-// itself (childrenHolding).
 func TestAChildNeverReleasedHoldsAParentBeforeItsRetro(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

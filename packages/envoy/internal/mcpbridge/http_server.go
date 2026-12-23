@@ -12,7 +12,6 @@ import (
 	"sync/atomic"
 )
 
-// HTTPServer connects to a pre-existing MCP server over HTTP/SSE transport.
 type HTTPServer struct {
 	cfg        ServerConfig
 	session    *session
@@ -26,7 +25,6 @@ type HTTPServer struct {
 	stopped    atomic.Bool
 }
 
-// NewHTTPServer creates an HTTP/SSE server from config. Call Start() to connect.
 func NewHTTPServer(cfg ServerConfig, onNotify func(uri string)) *HTTPServer {
 	s := &HTTPServer{
 		cfg:      cfg,
@@ -38,22 +36,18 @@ func NewHTTPServer(cfg ServerConfig, onNotify func(uri string)) *HTTPServer {
 	return s
 }
 
-// Name returns the server's configured name.
 func (s *HTTPServer) Name() string {
 	return s.cfg.Name
 }
 
-// State returns the current server state.
 func (s *HTTPServer) State() ServerState {
 	return ServerState(s.state.Load())
 }
 
-// Stopped returns true if Stop() was called intentionally (as opposed to SSE failure).
 func (s *HTTPServer) Stopped() bool {
 	return s.stopped.Load()
 }
 
-// Start connects to the MCP server's SSE endpoint, performs the handshake, and subscribes.
 func (s *HTTPServer) Start() error {
 	sseURL := strings.TrimRight(s.cfg.URL, "/") + "/sse"
 	req, err := http.NewRequest("GET", sseURL, nil)
@@ -112,7 +106,6 @@ func (s *HTTPServer) Start() error {
 	return nil
 }
 
-// Stop gracefully shuts down the SSE connection.
 func (s *HTTPServer) Stop() {
 	s.stopped.Store(true)
 	s.closeOnce.Do(func() { close(s.stopCh) })
@@ -120,12 +113,10 @@ func (s *HTTPServer) Stop() {
 	s.closeSSE()
 }
 
-// WaitForExit blocks until the SSE connection is lost or intentionally closed.
 func (s *HTTPServer) WaitForExit() error {
 	return <-s.exitCh
 }
 
-// ReadResource calls resources/read via HTTP POST and returns the content.
 func (s *HTTPServer) ReadResource(uri string) ([]resourceContent, error) {
 	return s.session.readResource(uri)
 }

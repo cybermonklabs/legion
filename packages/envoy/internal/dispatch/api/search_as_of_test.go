@@ -1,9 +1,3 @@
-// search_as_of_test.go holds a search at a past time (decisions 7, 8 and 14 and departures D1 and
-// D2 of INFRA-4620's plan; the check t-search): a search with as_of reads the text each item had
-// at the cut, from the keyword table that textversions fills from the events, and never later
-// text. Each test writes through the routes, takes the cut from the database's clock, writes
-// again after it, runs the fill that reads those events (textversions.FillToHorizon), and reads
-// the search with as_of at the cut.
 package api
 
 import (
@@ -185,21 +179,6 @@ func requireNoWord(t *testing.T, answer searchAnswer, word, why string) {
 	}
 }
 
-// TestAPastTimeKeywordSearchFindsTheTextThen: a keyword search at a cut finds each item by the
-// text it had at the cut and by no later text. An issue retitled after the cut is found by its
-// old title and not its new one; a comment edited after the cut by its old words and not its new
-// ones; a comment written after the cut, and an answer given after the cut, not at all; a
-// document by the version it had at the cut, not by a version made after it; and a comment the
-// cut left alone is found as it stood. Each snippet holds only text at the cut.
-//
-// A search that narrows by status, author or updated_since, or whose query has no word to rank
-// by, reads each post kind's matches whole (ranksFirstAtACut, searchAsOfPosts), and each of its
-// filters reads the state at the cut: the status the issue had at the cut (text_issues reads the
-// issues shadow), the edited_at a comment had at the cut (searchAsOfEditedAt reads the comments
-// shadow), the post's author, and, for a query of stop words and an excluded word, the post's
-// text at the cut. The issue's status and the comment's edit change after the cut. So the present
-// answers the status and updated_since rows otherwise, and so would a search at the cut that read
-// the present status or edited_at.
 func TestAPastTimeKeywordSearchFindsTheTextThen(t *testing.T) {
 	t.Parallel()
 	w := newSearchAtCutWorld(t, "ASKW", "Chart the lagoon soundings", "The survey's first notes.")
@@ -317,9 +296,6 @@ func TestAPastTimeKeywordSearchFindsTheTextThen(t *testing.T) {
 	}
 }
 
-// A later cut proves that the changed text and late embedding, rather than their vectors, keep
-// these message windows out of the earlier cut. "rope" also checks that the changed message keeps
-// its keyword rank without a meaning contribution.
 func TestAPastTimeMeaningSearchSkipsAnItemChangedSinceTheCut(t *testing.T) {
 	t.Parallel()
 	w := newSearchAtCutWorld(t, "ASME", "Rig the schooner", "The rigging plan.")
@@ -383,8 +359,6 @@ func TestAPastTimeMeaningSearchSkipsAnItemChangedSinceTheCut(t *testing.T) {
 	}
 }
 
-// The reserved windows crowd the ask and message limits for their author but not for another
-// reader.
 func TestAMeaningSearchAtACutCountsNoWindowOfAnItemItsReaderMayNotSee(t *testing.T) {
 	t.Parallel()
 	const project = "ASVI"
@@ -449,11 +423,6 @@ func TestAMeaningSearchAtACutCountsNoWindowOfAnItemItsReaderMayNotSee(t *testing
 	}
 }
 
-// TestASearchAtACutTheFillHasNotReachedIsRefused (decision 7): a search at a cut the keyword
-// table's fill has not reached answers 409 AS_OF_SEARCH_NOT_FILLED, which names the time the fill
-// reached in its message and in Dispatch-As-Of-Filled-Through, and no result: on a database whose
-// fill has reached no time, it names none; on one whose fill stands before a comment written
-// after it, the reach is before that comment, and a cut the fill has reached is answered.
 func TestASearchAtACutTheFillHasNotReachedIsRefused(t *testing.T) {
 	t.Parallel()
 	w := newSearchAtCutWorld(t, "ASNF", "Fill the keyword table", "The fill's notes.")
@@ -503,8 +472,6 @@ func requireNotFilled(t *testing.T, handler http.Handler, target string) *httpte
 	return response
 }
 
-// The pre-delete searches distinguish removal from a fixture that never matched: keywords find
-// both posts, and the retained message meaning arm finds the message without matching words.
 func TestAPastTimeSearchFindsNoPostDeletedAfterTheCut(t *testing.T) {
 	t.Parallel()
 	w := newSearchAtCutWorld(t, "ASDL", "Count the shorebirds", "The count's notes.")
@@ -547,10 +514,6 @@ func TestAPastTimeSearchFindsNoPostDeletedAfterTheCut(t *testing.T) {
 	}
 }
 
-// TestAPastTimeSearchFindsAnEditedMessageByItsTextThen: an issue message edited before the cut and
-// again after it is found at the cut by the text it had then, and never by the text before or
-// after. The edit before the cut is longer than an event carries whole, with a word past what its
-// event holds, so the fill reads that body whole from the message's body history.
 func TestAPastTimeSearchFindsAnEditedMessageByItsTextThen(t *testing.T) {
 	t.Parallel()
 	w := newSearchAtCutWorld(t, "ASEM", "Count the waders", "The count's notes.")
@@ -587,8 +550,6 @@ func TestAPastTimeSearchFindsAnEditedMessageByItsTextThen(t *testing.T) {
 	}
 }
 
-// Equal search vectors do not prove equal historical text: case and punctuation changes must
-// reject a message's old window, while its historical keyword hit keeps the original snippet.
 func TestAnEditOfCaseOrPunctuationAloneIsAChangeForMeaningSearch(t *testing.T) {
 	t.Parallel()
 	w := newSearchAtCutWorld(t, "ASCP", "Rig the schooner", "The rigging plan.")
@@ -624,12 +585,6 @@ func TestAnEditOfCaseOrPunctuationAloneIsAChangeForMeaningSearch(t *testing.T) {
 	}
 }
 
-// TestAPastTimeSearchANDsItsWords (D2): a search at a cut ANDs the query's words. A query of two
-// words that matched nothing at the cut, while text at the cut holds one of them and text written
-// after the cut the other, answers no result at the cut, by keyword and by meaning. The same query
-// searched before the cut was read finds the text that holds the one word, since a search of the
-// present ranks by BM25 and any word may match, so a build that runs the present's statements at
-// the cut answers a result.
 func TestAPastTimeSearchANDsItsWords(t *testing.T) {
 	t.Parallel()
 	w := newSearchAtCutWorld(t, "ASBR", "Keep the light", "The keeper's notes.")

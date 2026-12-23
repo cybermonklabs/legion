@@ -12,10 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// TestAV1ReadAnswersAsItDidBefore holds that a /api/v1 read whose row names no TaggedAtV1 stays
-// outside the conditional-read layer: the issue read carries no ETag and no Cache-Control, and a
-// read that names any tag, the /api/v2 read's of the same issue among them, is answered the same
-// bytes whole.
 func TestAV1ReadAnswersAsItDidBefore(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})
@@ -100,15 +96,6 @@ type v1ConditionalReadRow struct {
 	otherReader string
 }
 
-// TestTheV1ConditionalReadsAnswerAnETagAndA304 reads /api/v1 reads the conditional-read layer
-// serves, each row on a rig of its own and each read as alice unless it says otherwise. The first
-// reads are the rules of every read the layer serves
-// (requireConditionalReads): a 200 carrying a strong ETag, the SHA-256 of its bytes, and
-// Cache-Control: private, no-cache, plain and under gzip, and a 304 with no body to a read naming
-// that tag. Then, where the row makes a change alice's answer shows, a read naming the old tag
-// is answered 200 with the new bytes under another tag; and where the row names a second person
-// whose answer differs from alice's, their read naming alice's tag is answered their own bytes
-// under their own tag, never a 304.
 func TestTheV1ConditionalReadsAnswerAnETagAndA304(t *testing.T) {
 	t.Parallel()
 	openAnAsk := func(t *testing.T, rig *v1ConditionalRig) { rig.openAskForAlice(t, "Which way first?") }

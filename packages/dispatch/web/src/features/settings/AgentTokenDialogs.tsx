@@ -1,6 +1,7 @@
 import { type FormEvent, type ReactNode, useRef, useState } from "react";
 
 import type { AgentToken, DispatchTokenScope } from "../../api/types";
+import { MultiSelect } from "../../components/MultiSelect";
 import {
   hasFocusVisibleRing,
   primaryButton,
@@ -133,39 +134,41 @@ export function EditTokenDialog({
 export interface NewTokenInput {
   readonly expiresAt: Date;
   readonly name: string;
+  readonly projects: readonly string[];
   readonly scopes: readonly DispatchTokenScope[];
 }
 
-/**
- * The dialog New token opens: the token's label, its scopes with what each allows (Act as you
- * and Approve to start with, `NEW_TOKEN_SCOPES`, as a mint that names none gets), and its
- * expiry, 90 days unless the reader picks 7, 30 or 366 days or a date, with the date it gives
- * under the choices. Create
- * token mints it (`onMint`); a label left empty, and a date that is not from tomorrow to 366
- * days ahead, send nothing. `offered` is the boxes the dialog draws; while the mint is out,
- * `minting` holds the boxes and Create token and disables the expiry choices and the date; and
- * `refusal` is the mint's refusal, drawn above the buttons. `onLabelChange` runs on each edit of
- * the label.
- */
 export function NewTokenDialog({
+  callerPending,
+  limited,
   minting,
   offered,
   onCancel,
   onLabelChange,
   onMint,
+  projectError,
+  projectKeys,
   refusal,
 }: {
+  callerPending: boolean;
+  limited: boolean;
   minting: boolean;
   offered: readonly DispatchScopeChoice<DispatchTokenScope>[];
   onCancel: () => void;
   onLabelChange: () => void;
   onMint: (input: NewTokenInput) => void;
+  projectError: boolean;
+  projectKeys: readonly string[] | undefined;
   refusal: ReactNode;
 }): ReactNode {
   const labelRef = useRef<HTMLInputElement>(null);
   const dateRef = useRef<HTMLInputElement>(null);
   const [name, setName] = useState("");
   const [scopes, setScopes] = useState<readonly DispatchTokenScope[]>(NEW_TOKEN_SCOPES);
+  const [projects, setProjects] = useState<string[]>([]);
+  const [choosingProjects, setChoosingProjects] = useState(false);
+  const projectRequired = limited && projects.length === 0;
+  const createHeld = minting || callerPending || projectRequired;
   const [choice, setChoice] = useState<ExpiryChoice>(DEFAULT_EXPIRY);
   const [date, setDate] = useState("");
   const now = Date.now();
@@ -173,14 +176,14 @@ export function NewTokenDialog({
   const expiry = expiryOf(choice, date, now);
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (name.trim() === "" || minting) return;
+    if (name.trim() === "" || createHeld) return;
     const expiresAt = expiryOf(choice, date, Date.now());
     if (expiresAt === undefined) {
       dateRef.current?.reportValidity();
       return;
     }
     const drawn = scopes.filter((scope) => offered.some(({ id }) => id === scope));
-    onMint({ expiresAt, name, scopes: drawn });
+    onMint({ expiresAt, name, projects, scopes: drawn });
   };
   return (
     <ModalForm initialFocusRef={labelRef} onCancel={onCancel} onSubmit={submit} title="New token">
@@ -207,6 +210,23 @@ export function NewTokenDialog({
           subject="new token"
         />
       </fieldset>
+      {!limited && scopes.includes("read") ? null : (
+        <div className="space-y-1">
+          {limited ? <p className="text-sm">Choose at least one project.</p> : null}
+          <MultiSelect
+            ariaDisabled={minting}
+            emptyMessage={projectKeys === undefined ? "Loading projects…" : "No matching project."}
+            error={projectError ? "Could not load projects." : null}
+            label={limited ? "Projects for new token" : "Projects for private access"}
+            onChange={setProjects}
+            onOpenChange={setChoosingProjects}
+            open={choosingProjects}
+            options={projectKeys ?? []}
+            searchLabel="Search projects"
+            selected={projects}
+          />
+        </div>
+      )}
       <fieldset className="space-y-2">
         <legend className={groupLegend}>Expires</legend>
         <div className="flex flex-wrap gap-2">
@@ -259,7 +279,7 @@ export function NewTokenDialog({
         <button className={secondaryButton} onClick={onCancel} type="button">
           Cancel
         </button>
-        <button aria-disabled={minting || undefined} className={submitButton} type="submit">
+        <button aria-disabled={createHeld || undefined} className={submitButton} type="submit">
           {minting ? "Creating token…" : "Create token"}
         </button>
       </div>

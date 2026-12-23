@@ -114,30 +114,6 @@ func (f stallFloor) count(since time.Time) (from time.Time, said string) {
 		f.pause, f.at.UTC().Format(time.RFC3339))
 }
 
-// ArchitectStallArms is, by root key, every arm of the stall reading that holds for that root's
-// own architect now, in the order a controller is told them, and nothing for a root no arm holds
-// for. It is the reading the admission pass makes before it wakes the controller — the same
-// reads of the project (reread), the same holders (readSlotHolders) and the same arms
-// (architectStalls) — and it reads nothing of the marks, of the controller's registration or of
-// a wake, so an arm is in the answer whether or not the controller was told of it. It writes
-// nothing, so the state route asks it in its own read-only snapshot (internal/daemon's
-// source.State), which serves the answer as each root's `architectStalls`
-// (api.Issue.ArchitectStalls) and is what `legion state`'s plain line prints.
-//
-// It reads the record as the passes before it committed it, which is what the next pass reads
-// before its sends: a start an earlier pass wrote is a queued start here, and the second arm reads
-// it so (workflow.ArchitectRelaunchOf).
-//
-// While the project is paused it answers no arm and reads nothing past the pause, which it reads
-// once, first, with the floor it hands the arms (readStallFloor). The pause has stopped every
-// architect an arm would name, and holds every start and task the daemon would send one, so no
-// arm says anything of the architect, and `legion state` lists no stall the pause made. After the
-// resume it reads the arms as the pass does: from no earlier than the pause's end (stallFloor),
-// with no time counted by the first arm while an architect waits for its launch in the resume's
-// wave of launches, and with the third counting from no earlier than the let-out of a launch the
-// pause held, and than the first confirmation of the architect's entry where there is one, as
-// the stuck clocks start at each launch's let-out (decision 14 and departure 2 of
-// dispatch://INFRA-3759).
 func (a *Admission) ArchitectStallArms(ctx context.Context, tx pgx.Tx) (map[string][]record.ArchitectStallArm, error) {
 	stalls, err := a.readArchitectStalls(ctx, tx, "")
 	if err != nil || len(stalls) == 0 {
@@ -150,12 +126,6 @@ func (a *Admission) ArchitectStallArms(ctx context.Context, tx pgx.Tx) (map[stri
 	return arms, nil
 }
 
-// ArchitectStallArmsOf is ArchitectStallArms of the one root key, in its order, and none for an
-// issue that is no root or holds no arm: what one issue's record serves as its `architectStalls`
-// (internal/daemon's source.Record). Its reading is cut to that root's own architect
-// (readSlotHolders' architectOf): its architect entry and the run of its architect's
-// token alone, so the record reads no claim of another slot holder. A root's arms come from its
-// own architect alone (architectStalls), so the arms equal the root's entry in ArchitectStallArms.
 func (a *Admission) ArchitectStallArmsOf(ctx context.Context, tx pgx.Tx, key string) ([]record.ArchitectStallArm, error) {
 	stalls, err := a.readArchitectStalls(ctx, tx, key)
 	if err != nil {
@@ -340,7 +310,7 @@ func architectSlowBeforeGate(root record.Issue, gate record.TreeGate, admittedAt
 	}
 	from, counted := floor.count(since)
 	if letOut.After(from) {
-		from, counted = letOut, fmt.Sprintf(" That time is counted from %s, when the wake pacing let out its architect's launch, which pause %d held.",
+		from, counted = letOut, fmt.Sprintf(" That time is counted from %s, when the daemon let out its architect's launch, which pause %d held.",
 			letOut.UTC().Format(time.RFC3339), floor.pause)
 	}
 	if held := run.Claim; held != nil && row.Entry != 0 && held.Handshake.Entry == row.Entry &&

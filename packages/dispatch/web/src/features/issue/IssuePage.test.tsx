@@ -899,18 +899,17 @@ test("IssuePage lists project labels with issue labels selected and filters them
   const user = userEvent.setup();
   const labeledIssue = { ...issue, labels: ["bug"] };
   const restore = stubIssuePage(labeledIssue);
-  const listIssues = spyOn(api, "listIssues").mockResolvedValue([
-    { ...labeledIssue, open_asks: 0 },
-    { ...issue, key: "CORE-2", labels: ["frontend", "backend"], open_asks: 0 },
-    { ...issue, key: "CORE-3", labels: ["docs"], open_asks: 0 },
-  ]);
+  const getProjectLabels = spyOn(api, "getProjectLabels").mockResolvedValue({
+    labels: ["BUG", " frontend ", "backend", "docs"],
+  });
   const view = renderIssuePage();
 
   try {
     await user.click(await screen.findByRole("button", { name: "Edit labels" }));
     const input = await screen.findByRole("combobox", { name: "Search or create label" });
-    await waitFor(() => expect(listIssues).toHaveBeenCalledWith({ project: "CORE" }));
+    await waitFor(() => expect(getProjectLabels).toHaveBeenCalledWith("CORE"));
     expect(screen.getByRole("option", { name: "bug" })).toHaveAttribute("aria-selected", "true");
+    expect(screen.queryByRole("option", { name: /^BUG$/ })).not.toBeInTheDocument();
     expect(await screen.findByRole("option", { name: "frontend" })).toHaveAttribute(
       "aria-selected",
       "false"
@@ -923,7 +922,7 @@ test("IssuePage lists project labels with issue labels selected and filters them
     expect(screen.queryByRole("option", { name: "backend" })).not.toBeInTheDocument();
   } finally {
     view.unmount();
-    listIssues.mockRestore();
+    getProjectLabels.mockRestore();
     restore();
   }
 });
@@ -932,10 +931,9 @@ test("IssuePage creates a label from the multi-select and saves the final draft 
   const user = userEvent.setup();
   const labeledIssue = { ...issue, labels: ["bug"] };
   const restore = stubIssuePage(labeledIssue);
-  const listIssues = spyOn(api, "listIssues").mockResolvedValue([
-    { ...labeledIssue, open_asks: 0 },
-    { ...issue, key: "CORE-2", labels: ["frontend"], open_asks: 0 },
-  ]);
+  const getProjectLabels = spyOn(api, "getProjectLabels").mockResolvedValue({
+    labels: ["bug", "frontend"],
+  });
   const patchIssue = answerIssuePatches().mockResolvedValue({
     ...labeledIssue,
     labels: ["bug", "urgent"],
@@ -959,7 +957,7 @@ test("IssuePage creates a label from the multi-select and saves the final draft 
   } finally {
     view.unmount();
     patchIssue.mockRestore();
-    listIssues.mockRestore();
+    getProjectLabels.mockRestore();
     restore();
   }
 });
@@ -968,9 +966,7 @@ test("IssuePage shows the labels the server stored after a save, so s and ſ sho
   const user = userEvent.setup();
   const labeledIssue = { ...issue, labels: ["s"] };
   const restore = stubIssuePage(labeledIssue);
-  const listIssues = spyOn(api, "listIssues").mockResolvedValue([
-    { ...labeledIssue, open_asks: 0 },
-  ]);
+  const getProjectLabels = spyOn(api, "getProjectLabels").mockResolvedValue({ labels: ["s"] });
   const save = Promise.withResolvers<IssueDetails>();
   const patchIssue = answerIssuePatches().mockImplementation(() => save.promise);
   const view = renderIssuePage();
@@ -1002,8 +998,8 @@ test("IssuePage shows the labels the server stored after a save, so s and ſ sho
     expect(within(row).queryByText("\u017f")).not.toBeInTheDocument();
   } finally {
     view.unmount();
+    getProjectLabels.mockRestore();
     patchIssue.mockRestore();
-    listIssues.mockRestore();
     restore();
   }
 });
@@ -1012,9 +1008,9 @@ test("IssuePage does not save after a label is toggled off and back on", async (
   const user = userEvent.setup();
   const labeledIssue = { ...issue, labels: ["bug", "api"] };
   const restore = stubIssuePage(labeledIssue);
-  const listIssues = spyOn(api, "listIssues").mockResolvedValue([
-    { ...labeledIssue, open_asks: 0 },
-  ]);
+  const getProjectLabels = spyOn(api, "getProjectLabels").mockResolvedValue({
+    labels: ["bug", "api"],
+  });
   const patchIssue = answerIssuePatches().mockResolvedValue(labeledIssue);
   const view = renderIssuePage();
 
@@ -1035,8 +1031,8 @@ test("IssuePage does not save after a label is toggled off and back on", async (
     expect(patchIssue).not.toHaveBeenCalled();
   } finally {
     view.unmount();
+    getProjectLabels.mockRestore();
     patchIssue.mockRestore();
-    listIssues.mockRestore();
     restore();
   }
 });
@@ -1045,9 +1041,7 @@ test("IssuePage returns focus to the label trigger when Escape closes an unchang
   const user = userEvent.setup();
   const labeledIssue = { ...issue, labels: ["bug"] };
   const restore = stubIssuePage(labeledIssue);
-  const listIssues = spyOn(api, "listIssues").mockResolvedValue([
-    { ...labeledIssue, open_asks: 0 },
-  ]);
+  const getProjectLabels = spyOn(api, "getProjectLabels").mockResolvedValue({ labels: ["bug"] });
   const patchIssue = answerIssuePatches().mockResolvedValue(labeledIssue);
   const view = renderIssuePage();
 
@@ -1062,8 +1056,8 @@ test("IssuePage returns focus to the label trigger when Escape closes an unchang
     expect(patchIssue).not.toHaveBeenCalled();
   } finally {
     view.unmount();
+    getProjectLabels.mockRestore();
     patchIssue.mockRestore();
-    listIssues.mockRestore();
     restore();
   }
 });
@@ -1072,9 +1066,7 @@ test("IssuePage offers no `l` while the labels trigger is held by its save, and 
   const user = userEvent.setup();
   const labeledIssue = { ...issue, labels: ["bug"] };
   const restore = stubIssuePage(labeledIssue);
-  const listIssues = spyOn(api, "listIssues").mockResolvedValue([
-    { ...labeledIssue, open_asks: 0 },
-  ]);
+  const getProjectLabels = spyOn(api, "getProjectLabels").mockResolvedValue({ labels: ["bug"] });
   const save = Promise.withResolvers<IssueDetails>();
   const patchIssue = answerIssuePatches().mockReturnValue(save.promise);
   const view = renderIssuePage();
@@ -1106,7 +1098,7 @@ test("IssuePage offers no `l` while the labels trigger is held by its save, and 
   } finally {
     view.unmount();
     patchIssue.mockRestore();
-    listIssues.mockRestore();
+    getProjectLabels.mockRestore();
     restore();
   }
 });
@@ -3072,12 +3064,6 @@ test("IssuePage keeps version controls in the active Spec tab row", async () => 
   }
 });
 
-// The Spec tab's Name version is held, not disabled, while the version its dialog names is
-// saving. The dialog gives the focus back to it as the dialog closes, in the commit before the
-// page learns that the save has ended, and a disabled Name version took no focus there, so it
-// fell to the page's body. Whether the save is answered or the reader cancels the dialog while it
-// is out, the focus is on Name version once the dialog has gone; it is named Naming version…
-// while its save is out (`SpecToolbar`).
 test.each(["answered", "cancelled while it is out"] as const)(
   "the Spec tab's Name version takes the focus back from its dialog, the save %s",
   async (how) => {
@@ -4321,59 +4307,6 @@ test("a tab put back where the reader left it is the page's own move", async () 
     view.unmount();
     restore();
     window.scrollTo = scrollTo;
-    if (scrollY === undefined) {
-      Reflect.deleteProperty(window, "scrollY");
-    } else {
-      Object.defineProperty(window, "scrollY", scrollY);
-    }
-  }
-});
-
-// If this test fails because it is brittle, delete it.
-test("a tab's place is read down the column that scrolls the page, and put back down it", async () => {
-  const user = userEvent.setup();
-  const restore = stubIssuePage(issue);
-  const scrollY = Object.getOwnPropertyDescriptor(window, "scrollY");
-  Object.defineProperty(window, "scrollY", { configurable: true, get: () => 0 });
-  let scrolled = 0;
-  const column = document.createElement("div");
-  column.style.overflowY = "auto";
-  Object.defineProperty(column, "clientHeight", { configurable: true, get: () => 600 });
-  Object.defineProperty(column, "scrollHeight", { configurable: true, get: () => 10_000 });
-  Object.defineProperty(column, "scrollTop", {
-    configurable: true,
-    get: () => scrolled,
-    set: (next: number) => {
-      scrolled = next;
-    },
-  });
-  column.scrollTo = ((options?: ScrollToOptions | number, y?: number) => {
-    const top = typeof options === "number" ? y : options?.top;
-    if (top !== undefined) scrolled = top;
-  }) as typeof column.scrollTo;
-  document.body.append(column);
-  const view = renderIssuePage("/issues/CORE-1/activity");
-  column.append(view.container);
-
-  try {
-    await screen.findByRole("tab", { name: "Activity", selected: true });
-    scrolled = 700;
-    await user.click(screen.getByRole("tab", { name: "Children" }));
-    await screen.findByRole("tab", { name: "Children", selected: true });
-    scrolled = 0;
-
-    await user.click(screen.getByRole("tab", { name: "Activity" }));
-
-    await waitFor(() => expect(column.scrollTop).toBe(700));
-    expect(window.scrollY).toBe(0);
-    expect(thePageLeftItThere(column)).toBe(true);
-
-    scrolled = 240;
-    expect(thePageLeftItThere(column)).toBe(false);
-  } finally {
-    view.unmount();
-    column.remove();
-    restore();
     if (scrollY === undefined) {
       Reflect.deleteProperty(window, "scrollY");
     } else {

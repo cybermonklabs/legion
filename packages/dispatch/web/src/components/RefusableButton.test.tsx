@@ -115,8 +115,6 @@ test("a held button still hands its mousedown to the host, so a host that keeps 
   }
 });
 
-/** Remove can disappear before its write starts or after it answers. The disabled case sets
- *  native `disabled` on the same button when the answer draws, since `busy` never sets it. */
 function Removal({
   answer,
   loss,

@@ -307,6 +307,73 @@ describe("the boxes and the send (R9, R11)", () => {
     }
   });
 
+  test("a reply to a non-root comment names that comment in reply_to", async () => {
+    const [parent] = REMARK.replies ?? [];
+    if (parent === undefined) throw new Error("The captured remark holds no reply.");
+    const window = stubWindow(1440);
+    answerThreads();
+    const user = userEvent.setup();
+    const create = spyOn(api, "createComment").mockResolvedValue({
+      ...REMARK.comment,
+      answers: parent.id,
+      body: BODY,
+      id: "nested-reply",
+      reply_to: REMARK.comment.id,
+    });
+    const drawn = drawThreads(threadsAt(REMARK.comment.id));
+    try {
+      await waitFor(() => expect(entry(parent.id)).toBeDefined());
+      await user.click(
+        within(entry(parent.id) as HTMLElement).getByRole("button", { name: CONTROL_LABELS.reply })
+      );
+      await user.click(replyField(parent.id));
+      await user.paste(BODY);
+      await user.click(
+        within(box(parent.id) as HTMLElement).getByRole("button", { name: CONTROL_LABELS.send })
+      );
+      expect(create.mock.calls.map(([, input]) => input.reply_to)).toEqual([parent.id]);
+    } finally {
+      create.mockRestore();
+      drawn.done();
+      window.restore();
+    }
+  });
+
+  test("a reply to a non-root message names that message in in_reply_to", async () => {
+    const parent = FIRST_MESSAGE?.replies?.find(
+      (reply) => reply.in_reply_to !== FIRST_MESSAGE.message.id
+    );
+    if (FIRST_MESSAGE === undefined || parent === undefined) {
+      throw new Error("The captured message holds no reply below its first.");
+    }
+    const window = stubWindow(1440);
+    answerThreads();
+    const user = userEvent.setup();
+    const create = spyOn(api, "createMessage").mockResolvedValue({
+      ...parent,
+      body: BODY,
+      id: "nested-message-reply",
+      in_reply_to: parent.id,
+    });
+    const drawn = drawThreads(threadsAt(FIRST_MESSAGE.message.id));
+    try {
+      await waitFor(() => expect(entry(parent.id)).toBeDefined());
+      await user.click(
+        within(entry(parent.id) as HTMLElement).getByRole("button", { name: CONTROL_LABELS.reply })
+      );
+      await user.click(replyField(parent.id));
+      await user.paste(BODY);
+      await user.click(
+        within(box(parent.id) as HTMLElement).getByRole("button", { name: CONTROL_LABELS.send })
+      );
+      expect(create.mock.calls.map(([, input]) => input.in_reply_to)).toEqual([parent.id]);
+    } finally {
+      create.mockRestore();
+      drawn.done();
+      window.restore();
+    }
+  });
+
   test("the reader leaves a reply box with Escape, and it goes", async () => {
     const window = stubWindow(1440);
     answerThreads();
@@ -329,9 +396,6 @@ describe("the boxes and the send (R9, R11)", () => {
     }
   });
 
-  // A reply box's own close - Cancel reply, or Escape in its field - takes the box away from under
-  // the entry it answers, whose Reply opened it and stays: the focus goes back to that Reply, an
-  // entry's or the settled ask's, rather than to the page's body.
   test.each([
     ["an entry's", "Cancel reply"],
     ["an entry's", "Escape in the field"],
@@ -375,9 +439,6 @@ describe("the boxes and the send (R9, R11)", () => {
     }
   );
 
-  // The edit box's own close - Escape, then Discard of the question it asks over the edit, or
-  // Discard draft over a save the reader stopped - draws the entry again with its Edit: the focus
-  // goes to that Edit, the control that opened the box, rather than to the page's body.
   test.each(["Escape, then the prompt's Discard", "Discard draft after a stopped save"] as const)(
     "the edit box closed by %s from the keyboard hands the focus to the entry's Edit drawn again",
     async (close) => {
@@ -452,9 +513,6 @@ describe("the boxes and the send (R9, R11)", () => {
     }
   );
 
-  // A closed issue takes no edit, so the entry draws no Edit, while an edit box opened before the
-  // close stays open. The box's own close, Escape and then the prompt's Discard, hands the focus
-  // to the entry's Reply, which a closed issue still draws, rather than to the page's body.
   test("the edit box closed by Escape and Discard from the keyboard once its issue closed in another session hands the focus to the entry's Reply", async () => {
     const window = stubWindow(1440);
     answerThreads();

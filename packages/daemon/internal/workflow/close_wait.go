@@ -352,12 +352,6 @@ func checksJudged(issue record.Issue) bool {
 	return issue.Phase == phase.Verifying && InWorkflow(issue) || worksOpenChange(issue)
 }
 
-// ChecksReadUsed says whether anything will read issue's next read of its checks: a judge of its
-// close or of the next change it works (checksJudged), or the next look of an open production
-// check of the issue, which reads the newest stored read and asks for a fresh one where that read
-// is unusable (lookChecks), whether or not the issue is still in the workflow. Where it answers
-// false, a read of the checks would cost Dispatch its calls for nothing: the leave drops such a
-// read that waits to run (dropUnreadRows), and the outbox finishes one it runs without reading.
 func ChecksReadUsed(ctx context.Context, store record.Store, tx pgx.Tx, issue record.Issue) (bool, error) {
 	if checksJudged(issue) {
 		return true, nil
@@ -412,9 +406,6 @@ func (e *Engine) publishWait(ctx context.Context, tx pgx.Tx, issue record.Issue)
 	return e.enqueue(ctx, tx, issue.Key, record.CloseWaitPublish{Generation: issue.Generation})
 }
 
-// ReadAgainMost is the longest wait before a read that failed or did not decide is made again: the
-// cap of closeReadAgain's wait, and of the outbox's backoff of a failed read of an issue's checks
-// or of a linked pull request. An event that changes what the read waits for makes it at once.
 const ReadAgainMost = time.Hour
 
 func closeReadAgain(now time.Time, unreadSince time.Time) time.Time {
@@ -466,8 +457,6 @@ func enteredAt(issue record.Issue, now time.Time) (record.StoredWait, error) {
 	return stored, err
 }
 
-// EnterCarriedVerification keeps the wait but requires a fresh read after hand-over.
-// It queues that read with the new entry so the child need not wait for a periodic read.
 func (e *Engine) EnterCarriedVerification(ctx context.Context, tx pgx.Tx, issue *record.Issue) error {
 	if issue.Phase != phase.Verifying {
 		return nil
@@ -677,7 +666,7 @@ func (e *Engine) openChecksInVerifying(ctx context.Context, tx pgx.Tx, issue rec
 	}
 	merges := []record.Merge{issue.Merge}
 	for _, pr := range runs {
-		if !pr.MergedIntoIssueBase && (pr.Number != issue.Merge.Number || !e.sameRepository(pr.Repo, issue.Merge.Repo)) {
+		if pr.Number != issue.Merge.Number || !e.sameRepository(pr.Repo, issue.Merge.Repo) {
 			merges = append(merges, e.mergeOf(issue, *pr))
 		}
 	}
@@ -1238,6 +1227,9 @@ func (e *Engine) closeLingeringMember(ctx context.Context, tx pgx.Tx, s TaskScop
 	}
 	issue, err := e.putScope(ctx, tx, &s)
 	if err != nil {
+		return err
+	}
+	if err := e.store.EndFlowRun(ctx, tx, issue, e.now(), status); err != nil {
 		return err
 	}
 	e.logOnCommit(ctx, "workflow: a lingering tree's member closed on its checks", "issue", issue.Key, "tree", issue.Tree, "status", issue.Status)

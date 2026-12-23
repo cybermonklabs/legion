@@ -155,8 +155,6 @@ function deliveryModes(capabilities: readonly string[]): MessageDeliveryMode[] {
   return advertised.length === 0 ? ["aside"] : advertised;
 }
 
-/** The turn a send under `mutationKey` sends again from the live view (`onSend`'s Send again), or
- *  undefined for any other send. */
 function sentAgainTurn(mutationKey: readonly string[]): string | undefined {
   const [scope, , action, turn] = mutationKey;
   return scope === "agent-live" && action === "send-again" ? turn : undefined;
@@ -251,10 +249,6 @@ export function AgentConversationPage({
   const stopping = useRef(false);
   const stopTurn =
     status === "live" && turn?.running === true && turn.stoppable ? turn.turnId : null;
-  // Stop goes with its turn, at a frame that can come after the stop's answer. A stop the session
-  // made holds Stop, and keeps the press live, until that frame is drawn, so the focus Stop takes
-  // away is handed on. A stop that may have been made holds nothing here: Stop can be pressed
-  // again, and the write store keeps its press live for that frame (`pressFollowsWrite`).
   const [stopEnding, holdUntilTurnEnds] = useHoldUntilDrawn(stopTurn);
   const stopWrite = useKeyedWrite({
     detail: () => null,
@@ -268,7 +262,6 @@ export function AgentConversationPage({
   const onStop = async (turnId: string) => {
     if (stopping.current) return;
     stopping.current = true;
-    // Read at the press: the reader may press elsewhere before the answer comes.
     const press = pressOfWrite();
     setStopPress({ ended: false, turnId });
     let result: string | null;
@@ -276,8 +269,6 @@ export function AgentConversationPage({
       const answer = await stopWrite.mutateAsync(turnId);
       switch (answer?.outcome) {
         case "stopped":
-          // This render's hold, on the turn pressed on: a stop that lands once another turn has
-          // begun holds nothing.
           holdUntilTurnEnds(press);
           void queryClient.invalidateQueries({ queryKey: agentMessagesQuery(sessionId).queryKey });
           result = "The turn stopped.";
@@ -311,12 +302,6 @@ export function AgentConversationPage({
     setStopPress((press) => (press === null ? null : { ...press, result }));
   };
   const sends = useSessionSends(sessionId, () => setOwnSendCount((previous) => previous + 1));
-  // A Send again stays held, with the press it went out under kept live (`HeldSend.focus`),
-  // through the read of the conversation its own landing starts (`HeldSendOutcome.readBack`):
-  // that read draws the new attempt, which takes Not run and Send again away. Each turn waits on
-  // its own hold, not on the read's shared one (`useReadBound`'s `holding`), which follows only
-  // the latest landing: the session's queue sends a Send again of another turn as this one lands,
-  // so that one can land while this one's read is out.
   const [, holdThroughRead] = useReadBound(agentMessagesQuery(sessionId).queryKey);
   const [againReads, setAgainReads] = useState<ReadonlySet<string>>(() => new Set());
   useSessionSendLandings(sessionId, (send, _answer, readBack) => {

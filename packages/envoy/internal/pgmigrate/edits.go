@@ -7,26 +7,13 @@ import (
 	"strings"
 )
 
-// EditRule is what CheckEdits holds a store's landed migrations to, the forward migrations its base
-// commit holds, when the head changes one.
 type EditRule int
 
 const (
-	// ReplacesRule is the chain of replaces lines alone: a head file that differs from the base's
-	// begins its replaces lines with the base's chain, so every database the base accepts boots on
-	// the head. The broker's store keeps it.
 	ReplacesRule EditRule = iota
-	// StatementRule holds the statements and the directive lines of a landed migration as the base
-	// has them, then the chain: a database that applied the base's text keeps what that text made,
-	// while a fresh database applies the head's, so a head that changes a statement, or a directive
-	// line compared byte for byte, can make the two differ, which no replaces line mends. The rule
-	// holds the exact text, so no one has to judge whether an edit changes what a database does. An
-	// edit of a comment or of the space between tokens that leaves every directive line as it is,
-	// on the same line, passes with its replaces lines. Dispatch's store takes it.
 	StatementRule
 )
 
-// String names the rule as Write prints it.
 func (r EditRule) String() string {
 	switch r {
 	case ReplacesRule:
@@ -37,8 +24,6 @@ func (r EditRule) String() string {
 	return fmt.Sprintf("EditRule(%d)", int(r))
 }
 
-// EditCheck is CheckEdits' answer for one store's set: how many files the base holds were compared
-// with the head's file of the same version, under which rule, and how each compared.
 type EditCheck struct {
 	Store     string
 	Rule      EditRule
@@ -48,28 +33,6 @@ type EditCheck struct {
 	Refusals  []error
 }
 
-// CheckEdits compares each forward migration of base, the set a base commit holds as Load gives
-// it, with the head's file of the same version (head, as Load gives it). A database the base's
-// runner accepts records, of each version, an identity the base's file is or names in a replaces
-// line and, where a runner applied the file, the base file's text or one its replaces lines name:
-// a release whose file was an earlier edit applied that one. The head's file must accept all of
-// them, as Reconcile judges them, or the runner refuses that database at its next boot. So a head
-// file that differs from the base's begins its replaces lines with the base's chain, in its order,
-// each line naming the same file and text: the base's replaces lines, then the base file itself,
-// as every edit keeps the lines before it, adds the one naming the file it edits, then its own.
-// The first line is the identity a runner records (Migration.RecordedIdentity), so a head whose
-// first differs records what the base refuses. A pull request that edits an applied migration in
-// place, a comment included, is caught here, before any database boots it. A base file whose
-// version the head has no file for is refused as well: every database that ran it keeps a version
-// no file of the head names.
-//
-// rule is the store's (EditRule). Under ReplacesRule the chain is all CheckEdits holds. Under
-// StatementRule a head file that differs from the base's must also hold the base's statements,
-// token for token as Postgres reads them, and its -- pgmigrate: directive lines, byte for byte on
-// the same lines (landedDifference), or it is refused before the chain is read, naming the file,
-// the line, and the token or directive line that differs, with the base's where it has one, and
-// asking for a new migration: no replaces line is offered as the remedy, since a database that
-// applied the base's text would keep what that text made.
 func CheckEdits(store string, rule EditRule, base, head []Migration) *EditCheck {
 	byVersion := make(map[int]Migration, len(head))
 	for _, migration := range head {
@@ -158,8 +121,6 @@ func keptLines(base Migration) string {
 	return strings.Join(lines, ", ") + " and -- replaces: " + base.Identity().String()
 }
 
-// Write prints the check, one fact to a line, each naming the store and its rule. A check that
-// compared no file says so: it saw nothing, which is no pass.
 func (c *EditCheck) Write(w io.Writer) {
 	if c.Compared == 0 {
 		_, _ = fmt.Fprintf(w, "edited-migrations: %s: %s: NOTHING COMPARED: the base holds no forward migration of this store\n", c.Store, c.Rule)

@@ -52,7 +52,6 @@ func cachedOf(st State, revision uint64) cachedRecord {
 	}
 }
 
-// Hash is the record's snapshot, as State.Hash writes it.
 func (r cachedRecord) Hash() string {
 	return hex.EncodeToString(r.snapshot[:])
 }

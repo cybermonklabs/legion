@@ -248,7 +248,6 @@ ci_tools_archive(
     strip_prefix = "nats-server-v{version}-linux-arm64",
 )
 
-# npm and npx load their JavaScript from lib/node_modules beside bin/node.
 ci_tools_archive(
     name = "node_linux_amd64",
     build_file_content = 'exports_files(["bin/node"])\nfilegroup(name = "npm_distribution", srcs = glob(["bin/npm", "bin/npx", "lib/node_modules/**"]), visibility = ["//visibility:public"])',

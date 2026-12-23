@@ -86,6 +86,7 @@ const ON_PAGE = {
 } as const;
 
 interface SharedProps {
+  readonly afterOptions?: ReactNode;
   readonly children?: ReactNode;
   readonly chevron?: boolean;
   readonly createLabel?: (value: string) => string;
@@ -100,6 +101,7 @@ interface SharedProps {
   readonly marks?: ListMarks;
   readonly onOpenChange: (open: boolean, closedBy?: ListClosing) => void;
   readonly onQueryChange?: (query: string) => void;
+  readonly onScrollEnd?: (() => void) | undefined;
   readonly onTriggerFocus?: (from: Element | null) => void;
   readonly open: boolean;
   readonly options: readonly string[];
@@ -226,13 +228,6 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
   const isPicked = (value: string) => selected.some((current) => fold(current) === fold(value));
   opensOn.current =
     open && props.mode === "single" ? (options.find(isPicked) ?? props.value) : undefined;
-  // A single pick puts the focus on the trigger before it hands the value over, so a pick that
-  // takes the trigger away - the search bar's Project list, gone once its narrowing is on - takes
-  // it from the trigger's own place, from which the panel around it hands the focus on
-  // (`useFocusPlace`), rather than from a list portalled outside that panel. The pick is a press
-  // of the trigger's place (`armPickFrom`), so a write it starts hands the focus on from there,
-  // even outside a component that hands on its own focus. A multi-select's pick waits for the
-  // host's answer (`awaiting`), with whether a pointer pressed the row (`pointer`).
   const choose = (value: string, pointer: boolean) => {
     setActiveValue(value);
     if (props.mode === "single") {
@@ -539,6 +534,7 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
           focusOnOpen={focusOnOpen}
           id={panelId}
           onDismiss={(how) => onOpenChange(false, how)}
+          onScrollEnd={props.onScrollEnd}
           overflowAnchor={single ? undefined : "none"}
         >
           <div
@@ -643,6 +639,7 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
               </button>
             )}
           </div>
+          {props.afterOptions}
           {error === null ? null : (
             <p
               className={`border-t px-3 py-2 text-sm ${tooltips ? `${borderDefault} ${dangerText}` : ON_PAGE.failure}`}

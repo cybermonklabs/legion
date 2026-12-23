@@ -284,16 +284,6 @@ function useKeepPlaceOnChange(answered: AnsweredAsk): (event: MouseEvent) => voi
   };
 }
 
-/**
- * The reading column of an answered ask: its head, then the ask, then the record under it. The
- * ask is its own card (`DoneAskCard`); while the reader has its thread dismissed it is that
- * thread as the thread column draws an ask's thread (`AskThreadPane`) - the card with its thread
- * and its read mark, or a decision block's ask inside its document - save while a press of
- * Change answer is on for it, when the card stands in its change form there instead. The card's
- * own Change answer is the column's one, and keeps the row's place (`useKeepPlaceOnChange`). The
- * swap that takes the change's card away as the change ends is the Inbox's own hand-off to land
- * (`useInboxHandOff`): on the ask's Change answer in the thread's card, as the control now there.
- */
 export function AnsweredPane({ answered }: { answered: AnsweredAsk }): ReactNode {
   const view = useContext(DoneViewContext);
   const keepPlace = useKeepPlaceOnChange(answered);

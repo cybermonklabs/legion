@@ -1,9 +1,10 @@
+load("@legion_workspace_packages//:packages.bzl", "PACKAGES")  # keep
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")  # keep
 load("//bazel:tree_files.bzl", "tree_files")  # keep
 load("//bazel/go:defs.bzl", "all_files", "go_test")  # keep
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 load("//bazel/go:static_binaries.bzl", "static_binaries")  # keep
-load("//bazel/go:vet.bzl", "go_vet", "vet_subpackages")  # keep
+load("//bazel/go:vet.bzl", "go_vet", "vet_subpackages", "vet_tag_sources")  # keep
 load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
 load("//bazel/images:defs.bzl", "built_image_loader")  # keep
 load("//bazel/images:tags.bzl", "IMAGE_TAGS", "built_image_tag")  # keep
@@ -182,9 +183,11 @@ _CIPHER_VET_INPUTS = [
     "//packages/envoy/internal/cipherclient:vet_inputs_tree",
 ] + vet_subpackages("internal/cipher")
 
+_VET_TAG_SOURCES = vet_tag_sources(PACKAGES)
+
 _VET_TAG_SETS = [
-    "basebuild,cipher_test_backoff,cipher_test_time_unit,e2e,failover,farm,memory,moto,multiprocess,natslive,onepasswordlive,serverchange,smoke,taskprogressroll,twobuild",
-    "basebuild,cipher_test_backoff,cipher_test_time_unit,e2e,failover,farm,memory,moto,multiprocess,natslive,serverchange,smoke,taskprogressroll,twobuild",
+    "basebuild,bazel,cipher_test_backoff,cipher_test_time_unit,e2e,failover,farm,intake_image,memory,moto,multiprocess,natslive,onepasswordlive,serverchange,smoke,taskprogressroll,testhooks,twobuild",
+    "basebuild,bazel,cipher_test_backoff,cipher_test_time_unit,e2e,failover,farm,intake_image,memory,moto,multiprocess,natslive,serverchange,smoke,taskprogressroll,twobuild",
 ]
 
 # keep
@@ -218,6 +221,7 @@ go_vet(
 # keep
 go_vet(
     name = "go_vet_darwin",
+    tag_sources = _VET_TAG_SOURCES,
     tags = ["x86_64"],
     variants = {"darwin_arm64": _VET_TAG_SETS},
 )
@@ -232,6 +236,7 @@ go_vet(
 go_vet(
     name = "code_rules_vet",
     derived_host = True,
+    tag_sources = _VET_TAG_SOURCES,
     variants = {"host": _VET_TAG_SETS},
 )
 
@@ -268,6 +273,7 @@ with_tools_test(
         "go",
         "go_licenses",
         "source_tree",
+        "tar",
     ],
 )
 
@@ -311,10 +317,9 @@ tree_files(
 )
 
 # keep
-tree_files(
+workspace_sources(
     name = "squawk_migrations_files",
-    srcs = [":tree"],
-    name_suffixes = [".up.sql"],
+    kind = "migrations",
 )
 
 # The Squawk lint's tree: its migrations, .squawk.toml and the script, run by checkout.sh.
@@ -357,27 +362,14 @@ with_tools_test(
     ],
 )
 
-# The files the edited-migrations check compares: every file of :tree below a store's directory
-# (the stores of internal/pgmigrate/cmd/edited-migrations), so a file a change adds there joins
-# them, and an edit to any other file leaves the check cached.
-# keep
-tree_files(
-    name = "edited_migrations_files",
-    srcs = [":tree"],
-    directories = [
-        "packages/envoy/internal/cipher/store/migrations",
-        "packages/envoy/internal/dispatch/store/migrations",
-        "packages/envoy/internal/dispatch/telemetry/schema",
-    ],
-)
-
-# The edited-migrations check's tree: the stores' migrations and the command, run by checkout.sh.
 # keep
 sh_binary(
     name = "edited_migrations_command",
     srcs = ["//bazel/sh:checkout.sh"],
     data = [
-        ":edited_migrations_files",
+        "//packages/envoy/internal/cipher/store:files_migrations_any",
+        "//packages/envoy/internal/dispatch/store:files_migrations_any",
+        "//packages/envoy/internal/dispatch/telemetry:files_schema_all",
         "//packages/envoy/internal/pgmigrate/cmd/edited-migrations",
     ],
 )
@@ -412,7 +404,10 @@ static_binaries(
         "//packages/envoy/internal/dispatch/store/cmd/connections": "connections",
         "//packages/envoy/internal/testnats/cmd/natsd": "natsd",
     },
-    visibility = ["//packages/dispatch:__pkg__"],
+    visibility = [
+        "//docs/site:__pkg__",
+        "//packages/dispatch:__pkg__",
+    ],
 )
 
 static_binaries(

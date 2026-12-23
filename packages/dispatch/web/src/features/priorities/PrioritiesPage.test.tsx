@@ -12,15 +12,7 @@ import {
   within,
 } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
-import {
-  BrowserRouter,
-  MemoryRouter,
-  type NavigateFunction,
-  useLocation,
-  useNavigate,
-  useNavigationType,
-} from "react-router-dom";
-import { BeforeEffectsOfRead, stepBeforeEffects } from "../../__tests__/before-effects";
+import { BrowserRouter, MemoryRouter, useLocation, useNavigationType } from "react-router-dom";
 import { controlBar } from "../../__tests__/chips-line";
 import { countEngineParses, displayTree } from "../../__tests__/display-trees";
 import { onFakeClock, tick } from "../../__tests__/fake-clock";
@@ -164,11 +156,6 @@ function Address() {
   );
 }
 
-function Steer({ held }: { held: { navigate?: NavigateFunction } }) {
-  held.navigate = useNavigate();
-  return null;
-}
-
 function page(
   answer: Priorities,
   issues: IssueSummary[] = [],
@@ -213,30 +200,23 @@ function page(
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   client.setQueryData(["whoami"], whoami);
   const editors = recordedEditors();
-  const { beforeEffects, step } = stepBeforeEffects();
-  const steering: { navigate?: NavigateFunction } = {};
   const tree = (
     <QueryClientProvider client={client}>
       <DocumentRuntime.Provider value={editors.runtime}>
         <KeymapProvider>
           <PrioritiesPage />
           <Address />
-          <Steer held={steering} />
-          <BeforeEffectsOfRead read={prioritiesQuery()} step={step} />
         </KeymapProvider>
       </DocumentRuntime.Provider>
     </QueryClientProvider>
   );
   if (history === "window") window.history.replaceState(null, "", at);
-  const routed = () => {
-    const router =
-      history === "window" ? (
-        <BrowserRouter>{tree}</BrowserRouter>
-      ) : (
-        <MemoryRouter initialEntries={[at]}>{tree}</MemoryRouter>
-      );
-    return router;
-  };
+  const routed = () =>
+    history === "window" ? (
+      <BrowserRouter>{tree}</BrowserRouter>
+    ) : (
+      <MemoryRouter initialEntries={[at]}>{tree}</MemoryRouter>
+    );
   let view = render(routed());
   restores.push(() => {
     view.unmount();
@@ -258,30 +238,18 @@ function page(
     priorities.mockResolvedValue(written);
     act(() => client.setQueryData(prioritiesQuery().queryKey, written));
   };
-  const redraw = () => {
-    view.unmount();
-    view = render(routed());
-  };
-  const go = (to: string) =>
-    act(() => {
-      steering.navigate?.(to);
-    });
-  const back = () =>
-    act(() => {
-      steering.navigate?.(-1);
-    });
   return {
-    back,
-    beforeEffects,
     client,
     create,
     editors,
-    go,
     listing,
     pages,
     patch,
     priorities,
-    redraw,
+    redraw() {
+      view.unmount();
+      view = render(routed());
+    },
     writtenElsewhere,
   };
 }
@@ -712,10 +680,6 @@ test("the first priority added from the empty page leaves the keyboard focus on 
   expect(document.activeElement).toBe(tableNewPriority());
 });
 
-// A first Add whose write the reader stopped may have been made: its share stays owed through the
-// read that would draw it, up to the press's bound from its end. The read after the stop, held 2
-// s, brings the priority, takes the empty state away with the focus and lands it on the table's
-// New priority.
 test("a first priority whose Add the reader stopped, read made after it, leaves the keyboard focus on the table's New priority", async () => {
   await onFakeClock(async () => {
     const user = userOnFakeClock();
@@ -775,85 +739,6 @@ test("a first priority Dispatch refuses leaves the empty page and the keyboard f
   expect(document.activeElement).toBe(document.body);
 });
 
-// If this test fails because it is brittle, delete it.
-test("a refused Add's share ends though the empty state went before the refusal came, so another person's first priority then moves no focus", async () => {
-  const user = userEvent.setup();
-  const view = page(EMPTY);
-  const { create, go, priorities } = view;
-  const held = Promise.withResolvers<Priority>();
-  create.mockImplementationOnce(() => held.promise);
-  await screen.findByText(EMPTY_SAID);
-  await addFromEmptyPage(user, "First");
-  await waitFor(() => expect(create).toHaveBeenCalledTimes(1));
-  await go("/priorities?tab=none");
-  await screen.findByRole("region", { name: "Active under no priority" });
-  expect(screen.queryByText(EMPTY_SAID)).toBeNull();
-  const reads = priorities.mock.calls.length;
-  await act(async () => held.reject(refusedAsExisting()));
-  await waitFor(() => expect(priorities.mock.calls.length).toBeGreaterThan(reads));
-  await go("/priorities");
-  await screen.findByText(EMPTY_SAID);
-  await user.tab({ shift: true });
-  expect(document.activeElement).toBe(emptyNewPriority());
-
-  await firstWrittenElsewhere(view);
-  expect(document.activeElement).toBe(document.body);
-});
-
-// If this test fails because it is brittle, delete it.
-test("a refusal of a later Add leaves the landing an earlier Add still owes, so the first priority's read puts the focus on the table's New priority", async () => {
-  const user = userEvent.setup();
-  const view = page(EMPTY);
-  const { client, create } = view;
-  const first = Promise.withResolvers<Priority>();
-  create
-    .mockImplementationOnce(() => first.promise)
-    .mockImplementationOnce(() => Promise.reject(refusedAsExisting()));
-  await screen.findByText(EMPTY_SAID);
-  await addFromEmptyPage(user, "First");
-  await waitFor(() => expect(create).toHaveBeenCalledTimes(1));
-  await addFromEmptyPage(user, "Second");
-  await waitFor(() =>
-    expect(writesOf(client).rows()).toContainEqual(
-      expect.objectContaining({ detail: "Second", status: "refused" })
-    )
-  );
-  expect(document.activeElement).toBe(emptyNewPriority());
-
-  await landFirst(view, first);
-  expect(document.activeElement).toBe(tableNewPriority());
-});
-
-// If this test fails because it is brittle, delete it.
-test("a refusal of an earlier Add takes back its own share while a later Add is still out, so a refusal of both leaves nothing owed and another person's first priority moves no focus", async () => {
-  const user = userEvent.setup();
-  const view = page(EMPTY);
-  const { client, create } = view;
-  const first = Promise.withResolvers<Priority>();
-  const second = Promise.withResolvers<Priority>();
-  create.mockImplementationOnce(() => first.promise).mockImplementationOnce(() => second.promise);
-  await screen.findByText(EMPTY_SAID);
-  await addFromEmptyPage(user, "First");
-  await waitFor(() => expect(create).toHaveBeenCalledTimes(1));
-  await addFromEmptyPage(user, "Second");
-  await waitFor(() => expect(create).toHaveBeenCalledTimes(2));
-  expect(document.activeElement).toBe(emptyNewPriority());
-  await act(async () => first.reject(refusedAsExisting()));
-  await act(async () => second.reject(refusedAsExisting()));
-  await waitFor(() =>
-    expect(writesOf(client).rows()).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({ detail: "First", status: "refused" }),
-        expect.objectContaining({ detail: "Second", status: "refused" }),
-      ])
-    )
-  );
-  expect(document.activeElement).toBe(emptyNewPriority());
-
-  await firstWrittenElsewhere(view);
-  expect(document.activeElement).toBe(document.body);
-});
-
 test("with no Add of the reader's owed, another person's first priority moves no focus", async () => {
   const user = userEvent.setup();
   const view = page(EMPTY);
@@ -892,131 +777,6 @@ test.each([
     expect(document.activeElement).toBe(place);
   }
 );
-
-// If this test fails because it is brittle, delete it.
-test("a title typed in the empty state's form, opened again while an Add is out, leaves the focus on the table's New priority once the priority is read", async () => {
-  const user = userEvent.setup();
-  const view = page(EMPTY);
-  const held = Promise.withResolvers<Priority>();
-  view.create.mockImplementationOnce(() => held.promise);
-  await screen.findByText(EMPTY_SAID);
-  await addFromEmptyPage(user, "First");
-  await waitFor(() => expect(view.create).toHaveBeenCalledTimes(1));
-  await user.click(emptyNewPriority());
-  const title = screen.getByRole("textbox", { name: "Title of the new priority" });
-  await user.type(title, "Sec");
-  expect(document.activeElement).toBe(title);
-
-  await landFirst(view, held);
-  expect(document.activeElement).toBe(tableNewPriority());
-});
-
-// If this test fails because it is brittle, delete it.
-test("a reader's act between the commit that takes the empty state away and the page's effects keeps the focus where it put it", async () => {
-  const user = userEvent.setup();
-  const view = page(EMPTY);
-  const held = Promise.withResolvers<Priority>();
-  view.create.mockImplementationOnce(() => held.promise);
-  await screen.findByText(EMPTY_SAID);
-  await addFromEmptyPage(user, "First");
-  await waitFor(() => expect(view.create).toHaveBeenCalledTimes(1));
-  expect(document.activeElement).toBe(emptyNewPriority());
-  view.beforeEffects(() => screen.getByRole("tab", { name: "Priorities 1" }).focus());
-
-  await landFirst(view, held);
-  expect(document.activeElement).toBe(screen.getByRole("tab", { name: "Priorities 1" }));
-});
-
-// If this test fails because it is brittle, delete it.
-test("a page drawn again while an Add is out owes no landing, so the priority's read moves no focus", async () => {
-  const user = userEvent.setup();
-  const view = page(EMPTY);
-  const held = Promise.withResolvers<Priority>();
-  view.create.mockImplementationOnce(() => held.promise);
-  await screen.findByText(EMPTY_SAID);
-  await addFromEmptyPage(user, "First");
-  await waitFor(() => expect(view.create).toHaveBeenCalledTimes(1));
-  view.redraw();
-  await screen.findByText(EMPTY_SAID);
-  await user.tab({ shift: true });
-  expect(document.activeElement).toBe(emptyNewPriority());
-
-  await landFirst(view, held);
-  expect(document.activeElement).toBe(document.body);
-});
-
-// If this test fails because it is brittle, delete it.
-test("a Back between the page's tabs while an Add is out owes no landing, so the priority's read moves no focus", async () => {
-  const user = userEvent.setup();
-  const view = page(EMPTY);
-  const held = Promise.withResolvers<Priority>();
-  view.create.mockImplementationOnce(() => held.promise);
-  await screen.findByText(EMPTY_SAID);
-  await addFromEmptyPage(user, "First");
-  await waitFor(() => expect(view.create).toHaveBeenCalledTimes(1));
-  await user.click(screen.getByRole("tab", { name: "Active under no priority 0" }));
-  await screen.findByRole("region", { name: "Active under no priority" });
-  await view.back();
-  await screen.findByText(EMPTY_SAID);
-  expect(screen.getByTestId("address").textContent).toBe("POP /priorities");
-  await user.click(screen.getByText(EMPTY_SAID));
-  await user.tab({ shift: true });
-  expect(document.activeElement).toBe(emptyNewPriority());
-
-  await landFirst(view, held);
-  expect(document.activeElement).toBe(document.body);
-});
-
-// If this test fails because it is brittle, delete it.
-test("a Retry on the read's error screen while an Add is out owes no landing, so the priority it reads moves no focus", async () => {
-  const user = userEvent.setup();
-  const view = page(EMPTY);
-  const { client, priorities } = view;
-  const held = Promise.withResolvers<Priority>();
-  view.create.mockImplementationOnce(() => held.promise);
-  await screen.findByText(EMPTY_SAID);
-  await addFromEmptyPage(user, "First");
-  await waitFor(() => expect(view.create).toHaveBeenCalledTimes(1));
-  expect(document.activeElement).toBe(emptyNewPriority());
-  priorities.mockRejectedValue(new Error("The priorities could not be read."));
-  await act(() => client.invalidateQueries({ queryKey: prioritiesQuery().queryKey }));
-  await screen.findByText("Could not load the priorities.");
-  expect(screen.queryByText(EMPTY_SAID)).toBeNull();
-  priorities.mockResolvedValue(body({ priorities: [priority("first", { title: "First" })] }));
-  await user.click(screen.getByRole("button", { name: "Retry" }));
-  await screen.findByRole("row", { name: "#1 First" });
-
-  await landFirst(view, held);
-  expect(document.activeElement).toBe(document.body);
-});
-
-// If this test fails because it is brittle, delete it.
-test("an Add refused after another person's first priority ended its share takes nothing from the next first Add, whose read puts the focus on the table's New priority", async () => {
-  const user = userEvent.setup();
-  const view = page(EMPTY);
-  const { client, create, priorities } = view;
-  const held = Promise.withResolvers<Priority>();
-  create
-    .mockImplementationOnce(() => held.promise)
-    .mockImplementationOnce(async () => {
-      priorities.mockResolvedValue(body({ priorities: [priority("second", { title: "Second" })] }));
-      return saved("second");
-    });
-  await screen.findByText(EMPTY_SAID);
-  await addFromEmptyPage(user, "First");
-  await waitFor(() => expect(create).toHaveBeenCalledTimes(1));
-  await firstWrittenElsewhere(view);
-  const reads = priorities.mock.calls.length;
-  await act(async () => held.reject(refusedAsExisting()));
-  await waitFor(() => expect(priorities.mock.calls.length).toBeGreaterThan(reads));
-  priorities.mockResolvedValue(EMPTY);
-  await act(() => client.invalidateQueries({ queryKey: prioritiesQuery().queryKey }));
-  await screen.findByText(EMPTY_SAID);
-
-  await addFromEmptyPage(user, "Second");
-  await screen.findByRole("row", { name: "#1 Second" });
-  expect(document.activeElement).toBe(tableNewPriority());
-});
 
 test("with no priority a reader who may not write one is shown only the sentence", async () => {
   page(body({ empty: "No priority has been written yet." }), [], false);

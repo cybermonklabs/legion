@@ -27,10 +27,8 @@ export const DECISION_ACT_WORDS = Object.freeze({
   change: "Change",
   change_to: "Change to",
   keep: "Keep",
-  /** On Keep while its write is out. */
   keeping: "Keeping…",
   send_change: "Send change",
-  /** On Send change while its write is out. */
   sending_change: "Sending…",
   stopped: Object.freeze({
     change: "your change",

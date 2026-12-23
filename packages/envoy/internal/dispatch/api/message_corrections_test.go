@@ -102,10 +102,6 @@ func messageBlockState(t *testing.T, database *store.Store, messageID string) (o
 	return owed, sum
 }
 
-// The refusals are in one order on this write: the author first, so a caller that is not the
-// author learns nothing else about the post; then the kind, since only a message on an issue is
-// edited; then a post already deleted. Each refusal of a writer that is not the author names the
-// author and that writer.
 func TestEditMessageIsAuthorOnlyAndOnlyOnAnIssue(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -155,7 +151,6 @@ func TestEditMessageIsAuthorOnlyAndOnlyOnAnIssue(t *testing.T) {
 	}
 }
 
-// The same order on the delete, with the second delete refused: a delete is final.
 func TestDeleteMessageIsAuthorOnlyAndOnlyOnAnIssueAndFinal(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -191,8 +186,6 @@ func TestDeleteMessageIsAuthorOnlyAndOnlyOnAnIssueAndFinal(t *testing.T) {
 	}
 }
 
-// A read of the message gives the new body and the time of the edit, and the event the edit
-// appended carries the new body, as comment.edited does.
 func TestEditMessageReadsBackTheNewBodyAndTheTimeOfTheEdit(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -240,8 +233,6 @@ func TestEditMessageReadsBackTheNewBodyAndTheTimeOfTheEdit(t *testing.T) {
 	}
 }
 
-// The block index follows the body on both writes: an edit re-indexes from the new body, and a
-// delete leaves no block in the body with no excerpt a reply read could serve.
 func TestMessageBlockIndexFollowsAnEditAndADelete(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -298,10 +289,6 @@ func TestMessageBlockIndexFollowsAnEditAndADelete(t *testing.T) {
 	}
 }
 
-// The blocks of a message whose index is owed are stamped at the edit and not at the creation
-// (refs.IndexItemIfOwed): a build before this one updated no message body, so a message owed an
-// index at a time of its own could only have been written then; an edited one is read at
-// coalesce(edited_at, created_at), as a comment is.
 func TestOwedBlocksOfAnEditedMessageAreStampedAtTheEdit(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -340,8 +327,6 @@ func TestOwedBlocksOfAnEditedMessageAreStampedAtTheEdit(t *testing.T) {
 	}
 }
 
-// A send still pending would carry the text after the delete, so the delete fails it with the
-// one error that says why, and appends the message.delivery receipt that settle owes.
 func TestDeleteMessageFailsEachPendingSend(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)

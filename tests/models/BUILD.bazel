@@ -9,41 +9,39 @@ ci_tools_excerpt(
     rows = ["quint"],
 )
 
-ci_tools_excerpt(
-    name = "model_tools_rows",
-    ci_tools = "//:.github/ci-tools.yaml",
-    registry = True,
-    rows = [
-        "quint",
-        "quint-aarch64",
-        "quint-evaluator",
-        "quint-evaluator-aarch64",
-        "apalache",
-        "temurin-jre",
-        "temurin-jre-aarch64",
-    ],
-    visibility = [
-        "//packages/envoy/modelreplay/roleepoch:__pkg__",
-    ],
-)
-
-_MANIFEST_READS = [
+_CATALOG_READS = [
     ":manifest_paths",
     "//:bazel_pins",
-    "//:go_work",
-    "//packages/envoy/cmd/dispatch:all_files",
-    "//packages/envoy/cmd/listener:all_files",
-    "//packages/envoy/internal/cipher/proxyrules:all_files",
-    "//packages/envoy/internal/dispatch/githubapp:all_files",
     "//packages/envoy/internal/fold:go_files",
+    "//packages/envoy/scripts:airlock-lean-axioms.sh",
+    "//tools/models/cmd/models",
+    "//tools/models/internal/runner:manifest_source_paths",
+]
+
+_CATALOG_VALIDATION_READS = _CATALOG_READS + [
+    "//:go_work",
+    "//packages/envoy/internal/mergestate:go_files",
+    "//packages/envoy/internal/store:go_files",
+    "//packages/envoy/listenerwire/native:go_files",
+    "//packages/envoy/modelreplay/deliverypromise:manifest_directory",
+    "//packages/envoy/modelreplay/roleepoch:go_import_files",
+]
+
+# keep
+filegroup(
+    name = "delivery_promise_model_reads",
+    testonly = True,
+    srcs = _CATALOG_VALIDATION_READS + ["matrix-leg.sh"],
+    visibility = ["//packages/envoy/modelreplay/deliverypromise:__pkg__"],
+)
+
+_MANIFEST_READS = _CATALOG_READS + [
+    "//:go_work",
     "//packages/envoy/internal/mergestate:all_files",
     "//packages/envoy/internal/store:all_files",
-    "//packages/envoy/internal/webhook:all_files",
     "//packages/envoy/listenerwire/native:all_files",
     "//packages/envoy/modelreplay/deliverypromise:all_files",
     "//packages/envoy/modelreplay/roleepoch:tree",
-    "//packages/envoy/scripts:airlock-lean-axioms.sh",
-    "//tools/models/cmd/models",
 ]
 
 # keep
@@ -60,6 +58,17 @@ filegroup(
     ],
 )
 
+# keep
+filegroup(
+    name = "role_epoch_model_reads",
+    testonly = True,
+    srcs = _MANIFEST_READS + [
+        "matrix-leg.sh",
+        "//packages/envoy/modelreplay/roleepoch:formal_model_go_srcs",
+    ],
+    visibility = ["//packages/envoy/modelreplay/roleepoch:__pkg__"],
+)
+
 with_tools_test(
     name = "formal_models_validate",
     size = "small",
@@ -71,7 +80,7 @@ with_tools_test(
         "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
         "$${TEST_SRCDIR}/_main/$(rootpath :quint_pin_row)",
     ],
-    data = _MANIFEST_READS + [
+    data = _CATALOG_VALIDATION_READS + [
         "matrix-leg.sh",
         ":quint_pin_row",
     ],
@@ -113,8 +122,6 @@ exports_files(
 filegroup(
     name = "stall_notice_envoy",
     srcs = [
-        "manifest.json",
-        "stall-notice-envoy/README.md",
         "stall-notice-envoy/namespace_replay.qnt",
         "stall-notice-envoy/stall_notice_envoy.qnt",
         "stall-notice-envoy/stall_notice_envoy_checks.qnt",

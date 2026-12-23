@@ -64,11 +64,6 @@ func (seeded seededPassage) blockHit(snippet string) going.Hit {
 		Href: "/issues/ITEM-1/artifacts/notes?q=marker#b-" + text.EncodeBlockID(seeded.block)}
 }
 
-// TestAHitsBodyIsThePassageSearchMatched: a hit whose href names a block is given the passage that
-// block stands in - the characters of its document's latest version that start at most 150 before
-// the block's start - and no more than its runes, so a document of 10,000 characters whose matched
-// block starts at character 7,000 gives a body that holds the block's marker word, at most 600
-// characters long, where the document's first characters would hold none of it.
 func TestAHitsBodyIsThePassageSearchMatched(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -89,8 +84,6 @@ func TestAHitsBodyIsThePassageSearchMatched(t *testing.T) {
 	}
 }
 
-// A hit whose href names no block is given search's own snippet for it, cut to its runes, and so is
-// a block hit whose block's text the document's latest version no longer holds.
 func TestAHitWithNoBlockIsGivenItsSnippet(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -110,8 +103,6 @@ func TestAHitWithNoBlockIsGivenItsSnippet(t *testing.T) {
 	}
 }
 
-// The passage is cut by runes and not by bytes: a document of two-, three- and four-byte
-// characters gives the characters asked for, where text.HeadRunes cuts them.
 func TestThePassageIsCutToRunes(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -134,7 +125,6 @@ func TestThePassageIsCutToRunes(t *testing.T) {
 	}
 }
 
-// A page of hits costs one statement however many of them name a block.
 // If this test fails because it is brittle, delete it.
 func TestGoingItemTextReadsOnePageInOneStatement(t *testing.T) {
 	t.Parallel()
@@ -151,9 +141,6 @@ func TestGoingItemTextReadsOnePageInOneStatement(t *testing.T) {
 	}
 }
 
-// A search result reaches the answerer with its snippet as plain text: the marks search draws the
-// matched words with are dropped and the HTML search escapes is read back, so the model is given
-// the words a reader reads.
 func TestASearchHitCarriesItsSnippetAsPlainText(t *testing.T) {
 	t.Parallel()
 	hit := goingHitOf(displaymodel.SearchResult{
@@ -164,10 +151,6 @@ func TestASearchHitCarriesItsSnippetAsPlainText(t *testing.T) {
 	}
 }
 
-// TestANamedIssueJoinsOnlyWhereTheAskerMaySeeIt: the issues a question names are read as issue hits
-// only where the run's project holds them and the viewer sees their project: of ITEM-7 (seen),
-// SECRET-1 (a project the viewer does not see) and ITEM-99 (no issue), a viewer that sees ITEM is
-// answered ITEM-7 alone, with its title and href; scoped to another project, it is answered none.
 func TestANamedIssueJoinsOnlyWhereTheAskerMaySeeIt(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -191,11 +174,6 @@ func TestANamedIssueJoinsOnlyWhereTheAskerMaySeeIt(t *testing.T) {
 	}
 }
 
-// TestAnIssueHitCarriesItsFields: an issue hit's body is its snippet as its passage and its fields
-// apart, read in the same statement as the page's passages: its status, its assignee, how many of
-// its children are open (any status but done), who holds its claim and its pull requests. An issue
-// with three open children and one done child names 3; one with no assignee, no claim and no pull
-// request says so.
 func TestAnIssueHitCarriesItsFields(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -228,11 +206,6 @@ func TestAnIssueHitCarriesItsFields(t *testing.T) {
 	}
 }
 
-// TestAnIssueHitsPassageStaysWithinItsCapBesideItsFields: an issue hit's passage is cut to the cap
-// and its fields line stands apart, so a field cannot push the passage past it: an issue whose
-// snippet runs past contracts.GoingHitRuneMax and which has a pull request is given a passage of
-// exactly the cap and its fields, pull request included, apart. A body counted whole, snippet and
-// fields, was 638 characters at a cap of 600 (INFRA-1588 S3).
 func TestAnIssueHitsPassageStaysWithinItsCapBesideItsFields(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -257,12 +230,6 @@ func TestAnIssueHitsPassageStaysWithinItsCapBesideItsFields(t *testing.T) {
 	}
 }
 
-// TestAnIssueHitCarriesItsPullRequests: an issue hit's fields end with its pull requests, newest
-// number first, each with its state where Dispatch holds its row: the pull request attributed to
-// the issue (pull_request_heads.issue_key) and each pull request its external links name, read in
-// the same statement as its other fields. A link that names no pull request is none, and a pull
-// request named both ways is named once. So a question that asks which pull request did an
-// issue's work is answered from the hit (INFRA-1588 S3: #5283 on INFRA-5534).
 func TestAnIssueHitCarriesItsPullRequests(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -291,12 +258,6 @@ func TestAnIssueHitCarriesItsPullRequests(t *testing.T) {
 	}
 }
 
-// TestAPullRequestStoredUnderTwoSpellingsIsNamedOnce: pull_request_heads keys a row by repository
-// and number as spelled, so one pull request can hold two rows whose repository differs in case,
-// in different states. Attributed to the issue under both spellings and linked from it, it is
-// named once, read from the row that wins its spellings (delivery.HeadWinsItsSpellings), and the
-// read answers no SQLSTATE 21000, which would fail the card of every seed holding the issue. Which
-// state it names is the database's collation's, so the test does not say.
 func TestAPullRequestStoredUnderTwoSpellingsIsNamedOnce(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -322,10 +283,6 @@ func TestAPullRequestStoredUnderTwoSpellingsIsNamedOnce(t *testing.T) {
 	}
 }
 
-// TestAnIssueHitNamesItsNewestTenPullRequests: an issue's links are not bounded in number, so its
-// fields name its newest 10 pull requests and say how many more it has: an issue that links 50
-// names #50 to #41 and "and 40 more", where each would otherwise have stood outside the passage's
-// cap and the seed's budget.
 func TestAnIssueHitNamesItsNewestTenPullRequests(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

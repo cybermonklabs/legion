@@ -267,14 +267,6 @@ func markedEvent(key, writeID string, seq int64) intake.DispatchIssue {
 	return fact
 }
 
-// A child's and a root's next change, each promoted by admission's pass into planning, and the
-// event of the change's own todo write coming back only then. The event goes through the
-// workflow's handler and admission's, in that order, and moves nothing: no generation, change,
-// phase, status, gate or hold, no notice of a re-entry or a child's status and no row queued;
-// Dispatch's todo and the event's sequence are recorded, and the root's status is not written
-// over. Read as a new todo, it re-entered the child at the next generation (ReenterChild), whose
-// change no read could end, and admission's observation wrote todo over the root's in_progress.
-// The change then goes on: a passing read of its checks ends it with no pull request.
 func TestTheMarkedEventOfANextChangesTodoAfterPromotionMovesNothing(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -387,26 +379,6 @@ func (r *ncwRig) phases(key string) []record.PhaseRow {
 	return rows
 }
 
-// Every other todo of an issue on its next change takes its own path, whether or not the store
-// keeps an open identity of the change's own todo write: none of them carries a write id, so the
-// workflow takes each down the path a todo with no write id takes. Each move runs twice, with no
-// identity and with one, and gives its result by value, which the comments name:
-//
-//   - a person's todo after admission's promotion asks for the work the child's running change does
-//     already, so the child keeps that change (keptChange): its generation, its change, its phase,
-//     its status, its hold, its gates and its phase rows, with one write of its status back over
-//     the todo and no re-entry;
-//   - the controller's set_status todo and an architect's rerun_child, each with the route's own
-//     fact before its event and with its event before the route's fact: whichever comes first keeps
-//     the change as the person's todo does, and the other finds its sequence applied;
-//   - the hand-over of the child of a closed tree (record.HandOverStatusWrite), with its fence,
-//     while the change's own todo row has not finished: the child is re-admitted as a root of its
-//     own at generation 3, as on main;
-//   - a person's hand-over (record.PersonHandoverStatusWrite) of a root whose work merged, which a
-//     person parked on its next change, which dropped the change's todo row after its identity was
-//     kept, as a row dropped mid-send leaves it: the hand-over's todo is a request for new work on a
-//     closed issue whose work merged, so it starts the root's next change 3, its second, carrying
-//     the request, and no new run of its tree (requestedChange).
 func TestTodoFactsWithoutWriteIDsKeepOrStartWorkWithoutMatchingTheNextChangeWrite(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -561,14 +533,6 @@ func listedRoot(status string, seq int64, writeID string, writeSeq int64) intake
 	return fact
 }
 
-// A boot listing of the promoted child at 3, taken after the event of its change's own todo write
-// at 2, which is the newest status change of its log at or below the listing's sequence (a comment
-// came after it, at 3), so its preparation names that write on the listed fact, at 2. Admission
-// hands the listed todo to the workflow, which takes it as it takes the write's event: nothing
-// moves, nothing is queued, the identity is matched at the write's sequence, 2, and Dispatch's todo
-// is recorded at the listing's 3. A later listing that still shows todo, with a new rank, then
-// names no write (the identity is matched) and is an edit: the rank is taken and nothing else
-// moves. Read as a todo, the first listing re-entered the child at the next generation.
 func TestABootListingWhoseNewestStatusChangeIsTheMarkedWriteMovesNothing(t *testing.T) {
 	t.Parallel()
 	r := newNCWRig(t, true)
@@ -596,10 +560,6 @@ func TestABootListingWhoseNewestStatusChangeIsTheMarkedWriteMovesNothing(t *test
 	}
 }
 
-// The event of the change's own todo write, at 2, comes back after a boot listing at 3 matched the
-// write at 2 (row 2 of the workflow's ownNextChangeWrite): the event is the write's own, at the
-// matched sequence, and at or below the sequence the listing recorded (row 3), so it records
-// nothing, queues nothing and leaves the match at 2.
 func TestTheMarkedEventAfterTheBootListingMatchedItMovesNothing(t *testing.T) {
 	t.Parallel()
 	r := newNCWRig(t, true)
@@ -621,15 +581,6 @@ func TestTheMarkedEventAfterTheBootListingMatchedItMovesNothing(t *testing.T) {
 	}
 }
 
-// A root's next change ended with no pull request before admission promoted it: a passing read of
-// its checks stood it in verifying with testing again. The todo the change started at was written,
-// marked, at 20, and a comment after it took the issue's log to 30. A listing at 30 whose
-// preparation named that write at 20, as the retry after the boot prepares one, reaches admission
-// only after the write's own event at 20 has applied and matched the identity there. The listing is
-// of the write at its matched sequence, and newer than the record: its observation is recorded at
-// 30 with the record's status kept, so the root stays in verifying with testing, nothing is queued,
-// and the match stays at 20. Consumed with nothing recorded, the listing left the record at 20,
-// behind it, and admission's observation wrote the listing's todo over the root's testing.
 func TestAListedSummaryPastItsMatchedTodoRecordsTheObservationWithTheStatusKept(t *testing.T) {
 	t.Parallel()
 	r := newNCWRig(t, true)
@@ -670,15 +621,6 @@ func childParked(seq int64) changeMoveOutcome {
 		)}
 }
 
-// A boot listing of the promoted child whose newest status change, at or below the listing's
-// sequence, is someone else's, so its preparation names no write on the listed fact although the
-// store keeps an open identity of the change's own todo write: a person's todo, a person's backlog,
-// and Dispatch at the promotion's in_progress because the change's own todo never landed (its
-// fence failed, and the identity stays open until the sweep). Each listing gives its result by
-// value: the person's todo asks for the work the child's running change does already, so the child
-// keeps that change with its phase rows, and one write sets its status back over the todo
-// (keptChange); the backlog takes it out of the workflow, as on main; the in_progress is recorded
-// as what Dispatch shows, and nothing else moves, as on main. The identity stays open.
 func TestBootListingsWithoutWriteIDsApplyStatusWithoutMatchingTheNextChangeWrite(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
