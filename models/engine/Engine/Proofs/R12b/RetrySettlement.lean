@@ -317,14 +317,20 @@ private def fullPrefix (merge : OpaqueMerge.State) (faulty : Bool) : Prefix (mod
   | false => recoveredRetryHistory merge
   | true => strandedRetryHistory merge
 
-private def entries (n : Nat) : Option Input :=
-  if n < 17 then prefixEntries n else
-    match n with
-    | 20 => some (.agent RootShutdown.submit)
-    | 22 => some (.stopFeed RootShutdown.receipt)
-    | 26 => some (.senderAccepted grantRef)
-    | 29 => some (.senderAccepted stopRef)
-    | _ => none
+private def entries : Nat → Option Input
+  | 0 => some (.dispatch (.base (.engine (.engine (.create 0)))))
+  | 1 => some (.eligibility RuleRunner.grantLaunchVerdict)
+  | 6 => some (.ready 3)
+  | 8 => some (.agent (.base (.engine (.engine (.authorAsk 2 3)))))
+  | 10 => some (.agent (.base (.engine (.engine (.declarePersonWait 0 2 3)))))
+  | 11 => some (.personAnswer 2 0)
+  | 12 => some (.agent (.base (.engine (.engine (.workDecided 4)))))
+  | 16 => some (.wireLoss 5)
+  | 20 => some (.agent RootShutdown.submit)
+  | 22 => some (.stopFeed RootShutdown.receipt)
+  | 26 => some (.senderAccepted grantRef)
+  | 29 => some (.senderAccepted stopRef)
+  | _ => none
 
 private def input : InputTrace := sampleScript entries (fun _ => true) {}
 
@@ -413,8 +419,10 @@ private theorem nativeFits {faulty} (r : Runner (modelRules faulty))
     (atEvent : ∀ n, r.event n = traceEvent faulty n) : NativeInputsFit r input := by
   constructor
   · intro n entry; rw [atEvent]; cases faulty <;> retry_cases n <;> simp
-  · intro n entry native; rw [atEvent]; cases faulty <;> retry_cases n <;> simp <;>
-      (intro same; cases same <;> cases native)
+  · intro n entry native arrived
+    rw [atEvent]
+    cases faulty <;> retry_cases n <;> simp at arrived ⊢
+    all_goals first | (cases arrived; rfl) | (cases arrived; cases native)
 
 private theorem runtimeFits {faulty} (r : Runner (modelRules faulty)) (atEvent : ∀ n, r.event n = traceEvent faulty n) :
     (∀ n id, input.at n = some (.ready id) ↔ r.event n = .ingress (.ready id)) ∧
@@ -428,6 +436,7 @@ private theorem runtimeFits {faulty} (r : Runner (modelRules faulty)) (atEvent :
     cases faulty <;> retry_cases n <;> simp at seen
     all_goals (cases seen; exact ⟨6, by decide, rfl⟩)
 
+set_option maxHeartbeats 650000 in
 private theorem actorFits {faulty} (r : Runner (modelRules faulty))
     (labels : ∀ n, r.owner n = ownerAt faulty n ∧ r.event n = traceEvent faulty n ∧ r.senderEvent n = traceSignal n) :
     (∀ n e, r.senderEvent n = none → r.owner n = .agent → timedEvent (r.event n) = some e → input.at n = some (.agent e)) ∧
@@ -528,7 +537,7 @@ private theorem joinedBoot {merge faulty} (tail : Runner (modelRules faulty)) (u
   unfold Boots
   rw [boot.1, boot.2]
   cases faulty <;> refine ⟨⟨1, 1, _, rfl⟩, ⟨.a2, rfl⟩, ?_, ?_, rfl, rfl⟩ <;>
-    (intro cursor absent; cases absent)
+    (intro cursor absent; cases absent <;> rfl)
 
 private theorem noReleaseCarry (merge : OpaqueMerge.State) (faulty : Bool) :
     (fullPrefix merge faulty).ReleaseCarry := by
@@ -550,6 +559,7 @@ private theorem onlyMissingRetry : SingleFault { request := .dropsTimedOutRetry 
 
 /-- The same fitted loss input is followed by recovery or by a permanently
 off-wire cursor. Neither arm receives a retained-reply replay. -/
+set_option maxHeartbeats 1000000 in
 theorem missingRetryOfRequests (original : CertifiedOriginal Temporal Requests) :
     r12_15_lostAnswerNoRetry { request := .dropsTimedOutRetry } := by
   let merge := OpaqueMerge.initial ⟨⟨0⟩, ⟨0⟩⟩ ⟨⟨0⟩, []⟩
