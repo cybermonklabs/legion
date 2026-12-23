@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_test", "go_test_part")
 
 go_library(
     name = "legion-carry_lib",
@@ -35,6 +35,7 @@ go_test(
         "jj_immutable_test.go",
         "main_test.go",
         "modulemerge_test.go",
+        "outputbase_test.go",
         "patch_test.go",
         "specifiers_test.go",
     ],
@@ -66,4 +67,34 @@ go_test(
         "@org_golang_x_mod//module",
         "@org_golang_x_mod//zip",
     ],
+)
+
+# The carry's bazel_format, run by the built CLI under a user .bazelrc whose startup --output_base
+# names an output base that the test holds unchanged. It runs the declared Bazel, buildozer and
+# buildifier on a workspace of Bazel's default module graph, whose registry files and archives
+# @downloader_config_registry pins, so it reads no network and runs in the sandbox.
+go_test_part(
+    name = "output_base_test",
+    of = "legion-carry_test",
+    args = [
+        "-test.run",
+        anchored(["TestApplyLeavesTheOutputBaseAnRcNames"]),
+    ],
+    data = [
+        ":legion-carry",
+        "//bazel/tools:bazel",
+        "@com_github_bazelbuild_buildtools//buildifier",
+        "@com_github_bazelbuild_buildtools//buildozer",
+        "@downloader_config_registry//:registry",
+        "@downloader_config_registry//:registry.json",
+    ],
+    deadline = 300,
+    env = {
+        "LEGION_CARRY_BINARY": "$(rlocationpath :legion-carry)",
+        "LEGION_TEST_BAZEL": "$(rlocationpath //bazel/tools:bazel)",
+        "LEGION_TEST_BAZEL_REGISTRY": "$(rlocationpath @downloader_config_registry//:registry.json)",
+        "LEGION_TEST_BUILDIFIER": "$(rlocationpath @com_github_bazelbuild_buildtools//buildifier)",
+        "LEGION_TEST_BUILDOZER": "$(rlocationpath @com_github_bazelbuild_buildtools//buildozer)",
+    },
+    tags = [],
 )

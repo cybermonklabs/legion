@@ -27,10 +27,11 @@ const (
 	bazelGraphSource = "LEGION_TEST_BAZEL_GRAPH"
 )
 
-// nativeCheckout is a git checkout of bazelGraph, on branch main, for one test.
+// nativeCheckout is a git checkout of bazelGraph, on branch main, for one test. Each bazel
+// command it runs names outputBase, beside dir, which no rc can send elsewhere.
 type nativeCheckout struct {
-	dir, bin string
-	started  bool // a bazel command ran in dir
+	dir, bin, outputBase string
+	started              bool // a bazel command ran in dir
 }
 
 // newNative skips the test, naming what is missing and how to give it, unless bazel, buildozer
@@ -62,12 +63,12 @@ func newNative(t *testing.T) *nativeCheckout {
 	testrepo.Git(t, parent, "init", "-q", "-b", "main", dir)
 	testrepo.Git(t, dir, "fetch", "-q", "--depth=1", "--no-tags", source, bazelGraph)
 	testrepo.Git(t, dir, "checkout", "-q", "-B", "main", bazelGraph)
-	c := &nativeCheckout{dir: dir, bin: bin}
+	c := &nativeCheckout{dir: dir, bin: bin, outputBase: filepath.Join(parent, "output-base")}
 	t.Cleanup(func() {
 		if !c.started {
 			return
 		}
-		if code, _, stderr := nativeRun(dir, "bazel", "clean", "--expunge"); code != 0 {
+		if code, _, stderr := c.bazel("clean", "--expunge"); code != 0 {
 			t.Errorf("bazel clean --expunge in the test's checkout: exit %d\n%s", code, stderr)
 		}
 	})
@@ -103,7 +104,7 @@ func tail(s string) string {
 
 func (c *nativeCheckout) bazel(args ...string) (int, string, string) {
 	c.started = true
-	return nativeRun(c.dir, "bazel", args...)
+	return nativeRun(c.dir, "bazel", append([]string{"--output_base=" + c.outputBase}, args...)...)
 }
 
 // requireGazelleClean runs the checkout's own Gazelle in diff mode over the whole tree, which
