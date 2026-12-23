@@ -243,10 +243,11 @@ func sentFrame(t *testing.T, event model.Event, delivery map[string]any, key, ro
 
 // edgeVerdictFrames are the frames the listener's edge frame rule and private rule judge
 // (TestEdgeFrameVerdictPassesADispatchFrameOnlyOfAListedProject,
-// TestEdgeFrameVerdictPassesAPersonsMessageInTheSessionsOwnConversation, edge_withheld_log_test.go,
+// TestEdgeFrameVerdictPassesAPersonsMessageInTheSessionsOwnConversation,
+// TestTheEdgeRequiresBothProjectsOfAChildEvent, edge_withheld_log_test.go,
 // edge_notice_isolation_test.go, private_frames_test.go and private_scope_test.go in cmd/listener),
 // each by its row's name: every kind Dispatch sends an issue's or a document's event to a session
-// by, built as Dispatch builds it.
+// by, and the outbox's copy of a child's event on its parent's subject, built as Dispatch builds it.
 func edgeVerdictFrames(t *testing.T) map[string]string {
 	t.Helper()
 	own := contracts.LegacyAgentSubject(frameSession)
@@ -304,6 +305,20 @@ func edgeVerdictFrames(t *testing.T) map[string]string {
 	frames["a Dispatch event of PRIV whose issue key is INFRA's"] = routedFrame(t, contradictory, own, "", "")
 	frames["a Dispatch event naming neither a project nor an issue"] = routedFrame(t,
 		frameAPIEvent("", "comment.created", frameCommentPayload("", "no project")), own, "", "")
+	// A write to a child appends its event on the parent (queueChildStatusEvent and
+	// writeIssueAttempt in internal/dispatch/api), naming the child's key, which can be another
+	// project's.
+	for _, kind := range contracts.DispatchChildEventTypes() {
+		for _, c := range []struct{ project, child string }{{"PRIV", "OTHER-2"}, {"PRIV", "PRIV-2"}, {"ALPHA", "PRIV-2"}} {
+			payload := map[string]any{contracts.DispatchChildKeyField: c.child}
+			if kind == contracts.DispatchChildStatus {
+				payload["from"], payload["to"] = "todo", "in_progress"
+			}
+			parent := c.project + "-1"
+			frames[kind+" on "+parent+", naming the child "+c.child] = routedFrame(t,
+				frameIssueEvent(c.project, kind, payload), contracts.DispatchIssueSubject(c.project, parent, kind), "", "")
+		}
+	}
 
 	conversation := func(change func(*model.MessageEventPayload)) string {
 		payload := frameMessagePayload("", "Look at the build.", target)

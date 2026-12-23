@@ -266,6 +266,45 @@ func TestARoleClaimedWhileItsProjectWasPublicHandsNothingOnceItIsPrivate(t *test
 	}
 }
 
+// A child's event on its parent carries the child's key, which can name another project, on the
+// parent's subject, which names the parent's project alone: Dispatch's half of this test, of the
+// same name in internal/dispatch/api, holds the writes to a child and the outbox's copies to that.
+// With PRIV private, each kind of event of PRIV's child on ALPHA's issue reaches a session
+// following the parent's child events on a token naming ALPHA and PRIV, and nothing of it reaches
+// one whose token names only ALPHA before a marker stored after it.
+func TestAParentSubscriptionRespectsTheChildsProject(t *testing.T) {
+	t.Parallel()
+	for _, kind := range []string{"child.status", "child.added", "child.removed"} {
+		t.Run(kind, func(t *testing.T) {
+			t.Parallel()
+			rig := newPrivateRig(t)
+			rig.makePrivate(t, "PRIV")
+			limited := startSessionStandIn(t, rig.url, privIntruder, answerDone)
+			allowed := startSessionStandIn(t, rig.url, privOwner, answerDone)
+			markerSubject := contracts.DispatchIssueSubject("ALPHA", "ALPHA-1", "issue.marker")
+			topics := []string{contracts.DispatchIssueSubject("ALPHA", "ALPHA-1", "child.>"), markerSubject}
+			requireStatus(t, rig.subscribe(t, rig.namedToken(privIntruder, "ALPHA"), privIntruder, topics...), http.StatusOK, "parent-only subscription")
+			requireStatus(t, rig.subscribe(t, rig.personToken(privOwner, "ALPHA", "PRIV"), privOwner, topics...), http.StatusOK, "subscription with both projects")
+
+			frame := childEventFrame(t, kind, "ALPHA-1", "PRIV-2")
+			var child contracts.Envelope
+			if err := json.Unmarshal(frame, &child); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := rig.harness.client.JS().Publish(child.Topic, frame); err != nil {
+				t.Fatalf("store the child's event on %s: %v", child.Topic, err)
+			}
+			marker, _ := rig.storeEvent(t, markerSubject)
+			limited.noneBefore(t, marker)
+			frames := receiveFrames(t, allowed, 2)
+			if frames[0].item.EventID != child.EventID || frames[1].item.EventID != marker.EventID {
+				t.Errorf("the subscriber naming both projects received %s then %s, want the child's event %s then the marker %s",
+					frames[0].item.EventID, frames[1].item.EventID, child.EventID, marker.EventID)
+			}
+		})
+	}
+}
+
 // consumerInfo is the server's state of sessionID's session consumer.
 func consumerInfo(t *testing.T, rig *privateRig, sessionID string) *natsgo.ConsumerInfo {
 	t.Helper()

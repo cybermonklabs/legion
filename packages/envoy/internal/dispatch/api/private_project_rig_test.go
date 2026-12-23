@@ -2,15 +2,199 @@ package api
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
+
+func TestIssueActivityRespectsTheChildsProject(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateProjectRig(t, testServerOptions{})
+	parent := rig.issue(t, brokerTestProject, "Public parent", nil)
+	child := rig.issue(t, privateTestProject, "Child in another project", nil)
+	patch := func(fields map[string]any) *httptest.ResponseRecorder {
+		return rig.asPerson(t, http.MethodPatch, "/api/v1/issues/"+child, fields)
+	}
+	requireTaken(t, "link the child", patch(map[string]any{"parent": parent}), http.StatusOK)
+	requireTaken(t, "change the child's status", patch(map[string]any{"status": "in_progress"}), http.StatusOK)
+	requireTaken(t, "unlink the child", patch(map[string]any{"parent": nil}), http.StatusOK)
+
+	paths := []string{
+		"/api/v1/issues/" + parent + "/events",
+		"/api/v2/issues/" + parent + "/events",
+	}
+	tags := make([]string, len(paths))
+	assertChild := func(t *testing.T, response *httptest.ResponseRecorder) {
+		t.Helper()
+		requireTaken(t, "read the visible child's events", response, http.StatusOK)
+		for _, text := range []string{child, `"in_progress"`, `"child.added"`, `"child.removed"`, `"child.status"`} {
+			if !strings.Contains(response.Body.String(), text) {
+				t.Fatalf("visible child activity lacks %q: %s", text, response.Body)
+			}
+		}
+	}
+	for i, path := range paths {
+		open := rig.send(t, scopedToken, http.MethodGet, path, nil)
+		assertChild(t, open)
+		tags[i] = open.Header().Get("ETag")
+		if tags[i] == "" {
+			t.Fatalf("public activity feed %s has no validator", path)
+		}
+	}
+	rig.makePrivate(t)
+	requireTaken(t, "read the private child without access",
+		rig.send(t, scopedToken, http.MethodGet, "/api/v1/issues/"+child, nil), http.StatusNotFound)
+	for i, path := range paths {
+		t.Run(path, func(t *testing.T) {
+			assertChild(t, rig.asPerson(t, http.MethodGet, path, nil))
+			// Losing access does not advance the parent's sequence. A 304 here would
+			// tell the client to reuse the formerly public payload.
+			request := rig.caller.presenting(t, http.MethodGet, path, scopedToken, nil)
+			request.Header.Set("If-None-Match", tags[i])
+			conditional := rig.serve(request)
+			if conditional.Code != http.StatusOK || conditional.Header().Get("ETag") == tags[i] {
+				t.Errorf("after closing the child's project, %s answered %d with ETag %q; want a fresh page",
+					path, conditional.Code, conditional.Header().Get("ETag"))
+			}
+			v2 := strings.HasPrefix(path, "/api/v2/")
+			assertParentOnly := func(response *httptest.ResponseRecorder) {
+				t.Helper()
+				requireTaken(t, "read the parent's visible activity", response, http.StatusOK)
+				var items []model.Event
+				if v2 {
+					page := decodeBody[page[model.Event]](t, response)
+					items = page.Items
+					if page.Total != 1 {
+						t.Errorf("parent-only activity total = %d; want 1", page.Total)
+					}
+				} else {
+					items = decodeBody[[]model.Event](t, response)
+				}
+				if len(items) != 1 || items[0].Type != "issue.created" ||
+					strings.Contains(response.Body.String(), child) || strings.Contains(response.Body.String(), `"in_progress"`) {
+					t.Errorf("parent-only activity reader got %s; want only the parent's creation", response.Body)
+				}
+			}
+			assertParentOnly(rig.send(t, scopedToken, http.MethodGet, path, nil))
+			assertParentOnly(conditional)
+			sort := "?order=desc"
+			if v2 {
+				sort = "?sort=-seq"
+			}
+			assertParentOnly(rig.send(t, scopedToken, http.MethodGet, path+sort+"&limit=1", nil))
+		})
+	}
+	batch := "/api/v2/events/pages?issue=" + parent + "&events_limit=1"
+	inside := rig.asPerson(t, http.MethodGet, batch, nil)
+	if inside.Code != http.StatusOK || !strings.Contains(inside.Body.String(), `"child.removed"`) {
+		t.Fatalf("latest activity of the parent for the authorized reader: %d %s", inside.Code, inside.Body)
+	}
+	outside := rig.send(t, scopedToken, http.MethodGet, batch, nil)
+	if outside.Code != http.StatusOK || !strings.Contains(outside.Body.String(), `"issue.created"`) {
+		t.Errorf("latest activity in the projected page: got %d %s, want the parent's creation",
+			outside.Code, outside.Body)
+	}
+}
+
+// A write to a child of PRIV, a private project, under BRK's issues appends the child's event on
+// each parent the write concerns, naming the child's key and, for a status, its new one, and the
+// outbox publishes it on the parent's own subjects, which name the parent's project alone. The
+// listener's half of this test, of the same name in cmd/listener, holds a session following the
+// parent's subject to the child's project.
+func TestAParentSubscriptionRespectsTheChildsProject(t *testing.T) {
+	t.Parallel()
+	published := &recordingOutboxPublisher{}
+	rig := newPrivateProjectRig(t, testServerOptions{outboxPublisher: published, relay: true})
+	parent := rig.issue(t, brokerTestProject, "Parent issue", nil)
+	nextParent := rig.issue(t, brokerTestProject, "Another parent issue", nil)
+	child := rig.issue(t, privateTestProject, "Child issue", map[string]any{"parent": parent})
+	rig.makePrivate(t)
+
+	type childEvent struct {
+		ID       int64  `json:"id"`
+		Type     string `json:"type"`
+		IssueKey string `json:"issue_key"`
+		Project  string `json:"project"`
+		Payload  struct {
+			ChildKey string `json:"child_key"`
+			To       string `json:"to"`
+		} `json:"payload"`
+	}
+	// handedAfter is each copy of a kind event after head the outbox handed published, by topic.
+	handedAfter := func(t *testing.T, head int64, kind string) map[string][]contracts.Envelope {
+		t.Helper()
+		published.mu.Lock()
+		defer published.mu.Unlock()
+		handed := map[string][]contracts.Envelope{}
+		for _, item := range published.items {
+			var event childEvent
+			if err := json.Unmarshal([]byte(item.Payload), &event); err != nil {
+				t.Fatalf("decode the envelope handed on %s: %v", item.Topic, err)
+			}
+			if event.ID > head && event.Type == kind {
+				handed[item.Topic] = append(handed[item.Topic], item)
+			}
+		}
+		return handed
+	}
+	for _, row := range []struct {
+		name   string
+		write  map[string]any
+		status string
+		want   map[string]string
+	}{
+		{"status", map[string]any{"status": "in_progress"}, "in_progress", map[string]string{parent: contracts.DispatchChildStatus}},
+		{"unlink", map[string]any{"parent": nil}, "", map[string]string{parent: contracts.DispatchChildRemoved}},
+		{"link", map[string]any{"parent": parent}, "", map[string]string{parent: contracts.DispatchChildAdded}},
+		{"move", map[string]any{"parent": nextParent}, "", map[string]string{parent: contracts.DispatchChildRemoved, nextParent: contracts.DispatchChildAdded}},
+		{"close", map[string]any{"status": "done"}, "done", map[string]string{nextParent: contracts.DispatchChildStatus}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			head := eventHead(t, rig.database)
+			requireTaken(t, row.name, rig.asPerson(t, http.MethodPatch, "/api/v1/issues/"+child, row.write), http.StatusOK)
+			for issue, kind := range row.want {
+				subjects := []string{contracts.LegacyDispatchIssueSubject(issue, kind), contracts.DispatchIssueSubject(brokerTestProject, issue, kind)}
+				handed := testwait.Until(t, fmt.Sprintf("the outbox to publish %s's %s on %v", issue, kind, subjects), func() (map[string][]contracts.Envelope, bool) {
+					handed := handedAfter(t, head, kind)
+					for _, subject := range subjects {
+						if len(handed[subject]) == 0 {
+							return handed, false
+						}
+					}
+					return handed, true
+				})
+				eventID := ""
+				for _, subject := range subjects {
+					if len(handed[subject]) != 1 {
+						t.Fatalf("the outbox handed %d copies of %s's %s on %s, want one", len(handed[subject]), issue, kind, subject)
+					}
+					item := handed[subject][0]
+					var event childEvent
+					if err := json.Unmarshal([]byte(item.Payload), &event); err != nil {
+						t.Fatalf("decode the envelope handed on %s: %v", subject, err)
+					}
+					if eventID == "" {
+						eventID = item.EventID
+					}
+					if item.EventID != fmt.Sprintf("dispatch-%d", event.ID) || item.EventID != eventID || item.DedupeKey != item.EventID ||
+						event.IssueKey != issue || event.Project != brokerTestProject || event.Payload.ChildKey != child || event.Payload.To != row.status {
+						t.Errorf("the copy on %s is event %s (dedupe key %s) carrying %s; want the one event of %s's %s, project %s, naming the child %s with status %q",
+							subject, item.EventID, item.DedupeKey, item.Payload, issue, kind, brokerTestProject, child, row.status)
+					}
+				}
+			}
+		})
+	}
+}
 
 const (
 	// privateTestProject is the project each test makes private.

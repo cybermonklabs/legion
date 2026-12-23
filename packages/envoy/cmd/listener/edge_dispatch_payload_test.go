@@ -142,8 +142,41 @@ func payloadOf(t *testing.T, frame []byte) string {
 	return item.Payload
 }
 
+// childEventFrame is the outbox's copy of the kind event Dispatch appends on the issue parent for
+// its child, on the parent's subject, as dispatchFramesFile holds it.
+func childEventFrame(t *testing.T, kind, parent, child string) []byte {
+	t.Helper()
+	return dispatchFrame(t, kind+" on "+parent+", naming the child "+child)
+}
+
+func TestTheEdgeRequiresBothProjectsOfAChildEvent(t *testing.T) {
+	t.Parallel()
+	for _, kind := range []string{"child.status", "child.added", "child.removed"} {
+		t.Run(kind, func(t *testing.T) {
+			subject := contracts.DispatchIssueSubject("PRIV", "PRIV-1", kind)
+			other := childEventFrame(t, kind, "PRIV-1", "OTHER-2")
+			for _, row := range []struct {
+				name     string
+				data     []byte
+				projects []string
+				want     frameVerdict
+			}{
+				{"only parent", other, []string{"PRIV"}, frameDrops(withheldProjectNotHeld)},
+				{"both", other, []string{"PRIV", "OTHER"}, framePasses()},
+				{"same project", childEventFrame(t, kind, "PRIV-1", "PRIV-2"), []string{"PRIV"}, framePasses()},
+				{"unreadable child", withPayload(t, other, strings.Replace(payloadOf(t, other), `"child_key":"OTHER-2"`, `"child_key":"not-an-issue"`, 1)),
+					[]string{"PRIV", "OTHER"}, frameDrops(withheldDispatchProjectUnread)},
+			} {
+				if got := edgeFrameVerdict(nil, payloadSession, row.projects, subject, row.data); got != row.want {
+					t.Errorf("%s: verdict %+v, want %+v", row.name, got, row.want)
+				}
+			}
+		})
+	}
+}
+
 // TestEdgeFrameVerdictPassesADispatchFrameOnlyOfAListedProject holds the edge's frame rule to the
-// project of the Dispatch event a frame carries (dispatchFrameWithheld, dispatchEventProject).
+// project of the Dispatch event a frame carries (dispatchFrameWithheld, dispatchEventProjects).
 // Dispatch sends an issue's event to a session by the session's name - the owner route, the
 // claimant, a primary document's author, an author route, a follower, the previous claimant, a
 // mention (the API's send, and the outbox's copy to a session whose mention failed), a targeted
