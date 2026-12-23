@@ -9,10 +9,9 @@ import (
 
 // Every statement form the repository's migrations take a lock with names its table, once, with
 // a public. qualifier, quotes and case removed; a statement inside a comment or a string literal
-// names nothing, and one inside a DO block is read like any other. A function's body written as a
-// literal is defined by the migration, not run, so a statement inside it names nothing. A foreign
-// key locks the table it references (SHARE ROW EXCLUSIVE), so a table that is only referenced is
-// touched too.
+// names nothing, and the statements readMigration reads as the migration's own are read like any
+// other. A foreign key locks the table it references (SHARE ROW EXCLUSIVE), so a table that is only
+// referenced is touched too.
 func TestTouchedTablesFindsEveryStatementFormTheMigrationsUse(t *testing.T) {
 	t.Parallel()
 	for sql, want := range map[string][]string{
@@ -65,8 +64,8 @@ func TestTouchedTablesFindsEveryStatementFormTheMigrationsUse(t *testing.T) {
 }
 
 // RowWrittenTables names the tables whose rows a statement writes, by any form a migration could
-// write them with, and none a statement only locks or indexes, or names in a function's body
-// written as a literal; a begin atomic body is read as statements.
+// write them with, and none a statement only locks or indexes, or names where readMigration reads
+// no statement.
 func TestRowWrittenTablesNamesOnlyTheTablesWhoseRowsAStatementWrites(t *testing.T) {
 	t.Parallel()
 	for sql, want := range map[string][]string{
@@ -90,6 +89,8 @@ func TestRowWrittenTablesNamesOnlyTheTablesWhoseRowsAStatementWrites(t *testing.
 		"create table tester_history as select id from events with no data;":                                                                    nil,
 		"create table tester_history as select id from events with no data; insert into tester_history (id) values (1);":                        {"tester_history"},
 		"update public.issues_history * set event_seq = 0;":                                                                                     {"issues_history"},
+		"update public.issues_history *set event_seq = 0;":                                                                                      {"issues_history"},
+		"create table public.snapshot_history using \"heap\" as table public.events;":                                                           {"snapshot_history"},
 	} {
 		if got := RowWrittenTables(sql); !slices.Equal(got, want) {
 			t.Errorf("RowWrittenTables(%q) = %v, want %v", sql, got, want)
