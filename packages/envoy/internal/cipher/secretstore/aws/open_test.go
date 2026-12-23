@@ -44,6 +44,7 @@ func (r *bodyRecorder) Do(request *http.Request) (*http.Response, error) {
 // early.
 //
 // The named revert: build either client without awsbody.Client, and its call's body has a WriteTo.
+// If this test fails because it is brittle, delete it.
 func TestTheStoresClientsSendEachBodyThroughAWSBody(t *testing.T) {
 	recorder := &bodyRecorder{}
 	store := awsstore.StoreOn(sdkaws.Config{
@@ -75,6 +76,7 @@ func TestTheStoresClientsSendEachBodyThroughAWSBody(t *testing.T) {
 // Close, as the store's own clients do.
 //
 // The named revert: build either client without awsbody.Client, and its call's body has a WriteTo.
+// If this test fails because it is brittle, delete it.
 func TestTheWritersClientsSendEachBodyThroughAWSBody(t *testing.T) {
 	recorder := &bodyRecorder{}
 	writer, caller := awsstore.WriterClientsOn(sdkaws.Config{
@@ -88,8 +90,6 @@ func TestTheWritersClientsSendEachBodyThroughAWSBody(t *testing.T) {
 	if _, err := writer.ListSecrets(ctx, &secretsmanager.ListSecretsInput{}); err != nil {
 		t.Fatalf("ListSecrets: %v", err)
 	}
-	// The stand-in answers JSON, which STS's query protocol does not parse: the call fails after the
-	// body it sent is recorded, and the body is what this test reads.
 	_, _ = caller.GetCallerIdentity(ctx, &sts.GetCallerIdentityInput{})
 	if len(recorder.writeTos) != 2 {
 		t.Fatalf("the stand-in saw %d request bodies, want one for each of the two calls", len(recorder.writeTos))

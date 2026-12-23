@@ -53,6 +53,7 @@ describe("subscriptionCovers", () => {
 });
 
 describe("the follow notice", () => {
+  // If this test fails because it is brittle, delete it.
   test("names the ask, its issue, and the subscribe line only when no subscription covers the issue", () => {
     const details = { issue: "DSP-42", ask: "ask-1", follows: { ask: "ask-1" } };
     const follows =
@@ -74,6 +75,7 @@ describe("the follow notice", () => {
     expect(issueTopic("unqualified").topic).toBe("notifications.dispatch.issue.unqualified.>");
   });
 
+  // If this test fails because it is brittle, delete it.
   test("names a project document by project/slug with the document topic", () => {
     const details = {
       project: "CORE",

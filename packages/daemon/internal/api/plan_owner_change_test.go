@@ -26,6 +26,7 @@ import (
 // and the store holds only the current owner's version. Without the change, both versions stay
 // in the store and the later give adds no tasks.
 func TestAGiveWhoseOwnerChangesBeforeTheFactIsJudgedAsAFirstPlan(t *testing.T) {
+	// Keep this test serial: its process-global hook matches plans by issue and version.
 	for _, tc := range []struct {
 		name    string
 		version int

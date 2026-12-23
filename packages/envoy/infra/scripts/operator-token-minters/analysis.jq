@@ -1,9 +1,3 @@
-# operator-token-minters/analysis.jq: analyze's records (iam-analysis.sh) from Policy Analyzer's answer,
-# with impersonation: a `row` per binding and identity, a `chain` per impersonator of a service
-# account holder through any number of service accounts, and one `error` for an answer that cannot
-# be read as complete. $wi, $gsa, $bwi and $broker name the designed links, as analyze says; a chain
-# whose outermost link is a member by UID ($uid_form, principals.sh's UID_MEMBER_FORM) acting as
-# $broker is `broker-uid`, which live_iam judges with broker_uid_verdict, deciding nothing here.
 include "rec";
       def sa_email: if test("^serviceAccount:[^@\\[]+@") then sub("^serviceAccount:"; "") else empty end;
       if (.mainAnalysis | type) != "object" then ["error", "the answer holds no mainAnalysis"] | rec
@@ -27,8 +21,6 @@ include "rec";
             def designed($l): ($l.id == $wi and $l.target == $gsa)
               or ($bwi != "" and $l.id == $bwi and $l.target == $broker)
               or ($broker != "" and $l.id == "serviceAccount:\($broker)" and $l.target == $gsa);
-            # chains(E; SEEN): each chain of impersonators of the service account E, innermost first,
-            # never through a principal twice.
             def chains($email; $seen):
               $imp[] | select(.target == $email) | . as $l | select(any($seen[]; . == $l.id) | not)
               | [$l], (($l.id | sa_email) as $next | [$l] + chains($next; $seen + [$l.id]));
