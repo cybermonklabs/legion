@@ -50,6 +50,8 @@ bash models/engine/build-job.sh HEAD --controls \
   "08=$sha08" "09=$sha09" "10=$sha10" "11=$sha11" "12=$sha12" "13=$sha13"
 ```
 
+For a larger proof build, set the build container's memory request and limit with `--memory`, for example `bash models/engine/build-job.sh "$proof_sha" --memory 12Gi`. Use this launcher's checkout even when the proof commit is on another branch. For a control batch, put `--memory 12Gi` before `--controls`. Both modes default to `4Gi`.
+
 | Design rule / control ref suffix | Transition and property | Designated theorem and control |
 | --- | --- | --- |
 | §1.1 (A) / `1.1-a` | `start`, `send`, `connected`, `timeout`: an admitted issue has an owed start even if the daemon crashes before recording its attempt | `Engine.V7.TimedFleet.r9A_startSendAtReleaseGaps`, `Engine.V7.TimedFleet.r9A_timedAttemptSettles`; `Engine.V7.RuleRunner.ControlProofs.skippedStartCounterexample` skips the granted issue after choosing its start action. |
