@@ -70,7 +70,7 @@ printf '%s\n' "$key" >> "$GH_TRACE"
 
 const curlReceipts = `#!/bin/bash
 set -eu
-prefix="$LEGION_FULL_SUITE_RECEIPT_ORIGIN/v1/$GITHUB_REPOSITORY/commits/"
+prefix="https://receipts.example.invalid/v1/$GITHUB_REPOSITORY/commits/"
 url=${!#}
 path=${url#"$prefix"}
 if [[ $path == "$url" || ! $path =~ ^(main|groups)/([a-f0-9]{40})\.json$ ]]; then
@@ -133,6 +133,7 @@ func newGitReceipts(t *testing.T, w workflows) gitReceipts {
 	must(t, os.WriteFile(api, []byte("{}"), 0o600))
 	must(t, os.WriteFile(trace, nil, 0o600))
 	must(t, os.Mkdir(filepath.Join(dir, ".github"), 0o700))
+	must(t, os.WriteFile(filepath.Join(dir, ".github", "release-receipt-origin"), []byte("https://receipts.example.invalid\n"), 0o600))
 	must(t, os.Symlink(filepath.Join(w.root, ".github", "scripts"), filepath.Join(dir, ".github", "scripts")))
 	r := gitReceipts{w: w, path: dir, env: map[string]string{
 		"PATH": bin + string(os.PathListSeparator) + os.Getenv("PATH"), "HOME": home, "LANG": "C",

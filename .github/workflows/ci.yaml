@@ -1033,14 +1033,13 @@ jobs:
         if: github.event_name == 'pull_request' || github.event_name == 'merge_group' || github.event_name == 'push'
         env:
           GH_TOKEN: ${{ github.token }}
-          LEGION_FULL_SUITE_RECEIPT_ORIGIN: ${{ vars.LEGION_FULL_SUITE_RECEIPT_ORIGIN }}
           LEGION_FULL_SUITE_CUTOVER_SHA: ${{ vars.LEGION_FULL_SUITE_CUTOVER_SHA }}
         run: |
           git fetch --no-tags --depth=1 origin +refs/heads/main:refs/remotes/origin/main
           landed_workflow=$(git show refs/remotes/origin/main:.github/workflows/release.yaml)
           # Once main uses the receipt, releases verify it themselves. Do not make future
-          # pull requests wait on the rollout's temporary evidence artifact.
-          if grep -qx '  status:' <<< "$landed_workflow"; then
+          # pull requests wait on the rollout's temporary evidence.
+          if grep -qx '# Release intake: immutable full-suite receipts.' <<< "$landed_workflow"; then
             exit 0
           fi
           if [[ ! "$LEGION_FULL_SUITE_CUTOVER_SHA" =~ ^[0-9a-f]{40}$ ]]; then

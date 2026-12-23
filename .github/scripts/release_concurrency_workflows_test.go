@@ -205,7 +205,7 @@ func (w workflows) context(t *testing.T, run recordedRun, file string, source *r
 	ctx := object{"github": object{"workflow": w.doc(t, file).Name, "event_name": run.event, "ref": "refs/heads/" + run.branch,
 		"ref_name": run.branch, "sha": run.sha, "run_id": strconv.FormatInt(run.id, 10), "repository": repository, "event": event,
 		"token": "", "actor": "github-actions[bot]"}, "inputs": object{}, "needs": object{}, "source_name": sourceName,
-		"vars": object{fullSuiteStatusVar: strconv.Itoa(fullSuiteStatusActorID), "LEGION_FULL_SUITE_RECEIPT_ORIGIN": "https://receipts.example.invalid"}}
+		"vars": object{fullSuiteStatusVar: strconv.Itoa(fullSuiteStatusActorID)}}
 	if file == packagesFile {
 		ctx["inputs"] = workflowInputs(t, w.docs[file].On["workflow_dispatch"].Inputs, nil, ctx)
 	}

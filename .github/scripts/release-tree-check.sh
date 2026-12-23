@@ -13,10 +13,15 @@ fi
 
 [[ ${GITHUB_REF:-} == refs/heads/main ]] || exit 0
 commit=${GITHUB_SHA:-}
-origin=${LEGION_FULL_SUITE_RECEIPT_ORIGIN:-}
 [[ $commit =~ ^[0-9a-f]{40}$ ]] || { echo '::error::Invalid receiving source SHA.' >&2; exit 2; }
+origin_file="$(git rev-parse --show-toplevel)/.github/release-receipt-origin"
+if [[ ! -f $origin_file || -L $origin_file ]]; then
+  echo '::error::The protected release receipt origin file is missing.' >&2
+  exit 2
+fi
+origin=$(<"$origin_file")
 [[ $origin =~ ^https://[a-zA-Z0-9.-]+(:[0-9]+)?$ ]] || {
-  echo '::error::Set LEGION_FULL_SUITE_RECEIPT_ORIGIN to the protected HTTPS receipt origin.' >&2
+  echo '::error::The protected release receipt origin is not enrolled as an HTTPS origin.' >&2
   exit 2
 }
 

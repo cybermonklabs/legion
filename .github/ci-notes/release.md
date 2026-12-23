@@ -15,10 +15,11 @@ workflow-level default, so it stays empty rather than becoming an unreviewed gra
 added later with no block of its own.
 
 A `legion/full-suite` status can wake the workflow but never proves a release.
-The intake reads the immutable receipt from the protected `LEGION_FULL_SUITE_RECEIPT_ORIGIN`.
+The intake reads the immutable receipt from the origin pinned in `.github/release-receipt-origin`.
 It verifies the publisher's recorded suite attempt, tested commit and exact receiving Git tree.
 The intake pins the receiving main commit and skips it if all publishers have already finished on that commit.
 
+An empty or missing origin refuses release. Enroll the deployed origin in that file with code-owner approval.
 Until main uses this intake, the required `ci-ok` check verifies the deployed receipt for
 the landed main commit named by `LEGION_FULL_SUITE_CUTOVER_SHA`.
 

@@ -5,7 +5,6 @@ checker=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/release-tree-check.s
 work=$(mktemp -d "${TEST_TMPDIR:-${TMPDIR:-/tmp}}/release-tree-check.XXXXXXXX")
 trap 'rm -rf -- "$work"' EXIT
 export FIXTURES="$work" GITHUB_REPOSITORY=example/widgets GITHUB_REF=refs/heads/main
-export LEGION_FULL_SUITE_RECEIPT_ORIGIN=https://receipts.example.invalid
 export PATH="$work:$PATH" RELEASE_TREE_CHECK_GH="$work/gh"
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_ALLOW_PROTOCOL=file
 export GIT_AUTHOR_NAME='Release fixture' GIT_AUTHOR_EMAIL=release@example.invalid
@@ -31,7 +30,11 @@ for arg in "$@"; do
     exit 97
   fi
 done
-prefix="$LEGION_FULL_SUITE_RECEIPT_ORIGIN/v1/$GITHUB_REPOSITORY/commits/"
+prefix="${url%%/v1/*}/v1/$GITHUB_REPOSITORY/commits/"
+case "$url" in
+  https://receipts.example.invalid/*|https://replacement.example.invalid/*) ;;
+  *) printf 'unexpected receipt origin: %s\n' "$url" >> "$FIXTURES/unexpected"; exit 97 ;;
+esac
 path=${url#"$prefix"}
 if [[ $path == "$url" || ! $path =~ ^(main|groups)/([a-f0-9]{40})\.json$ ]]; then
   printf 'unexpected receipt request: %s\n' "$url" >> "$FIXTURES/unexpected"
@@ -40,7 +43,7 @@ fi
 key=${BASH_REMATCH[1]}-${BASH_REMATCH[2]}
 printf '%s\n' "$key" >> "$FIXTURES/reads"
 [[ ${FAIL_READ:-} != "$key" ]] || exit 28
-if [[ -f $FIXTURES/$key ]]; then
+if [[ -f $FIXTURES/$key && ( ${REPLACEMENT_ONLY:-0} != 1 || $url == https://replacement.example.invalid/* ) ]]; then
   cat "$FIXTURES/$key"
   printf '\n%s' "${HTTP_CODE:-200}"
 else
@@ -58,6 +61,9 @@ git -C "$history" add service
 git -C "$history" commit -qm 'Base checkout'
 base=$(git -C "$history" rev-parse HEAD)
 git clone -q --depth=1 "file://$history" "$checkout"
+mkdir "$checkout/.github"
+origin_file="$checkout/.github/release-receipt-origin"
+printf 'https://receipts.example.invalid\n' > "$origin_file"
 train_ref=refs/heads/automation/merge-bot/group/1
 git -C "$history" switch -qc "${train_ref#refs/heads/}"
 printf 'new service\n' > "$history/service"
@@ -118,12 +124,24 @@ printf '{"context":"legion/full-suite","state":"success","sender":{"id":1},"targ
 expect 'same-App status alone cannot release' "$main" tested=false GITHUB_EVENT_NAME=status GITHUB_EVENT_PATH="$work/event.json"
 expect 'off-main source cannot release' "$main" '' GITHUB_REF="$train_ref"
 expect 'tested ref outside main history cannot be a receiving source' "$group" ''
-expect 'incorrect receipt origin cannot release' "$main" error LEGION_FULL_SUITE_RECEIPT_ORIGIN=https://receipts.example.invalid/unpinned
 
 good_group=$(receipt "$train_ref" "$group")
 printf '%s\n' "$good_group" > "$work/groups-$group"
 expect 'different tree cannot release the prefix' "$prefix_sha" tested=false
 expect 'matching group receipt pins the receiving main SHA' "$main" "$pin"
+expect 'a valid receipt at a replacement HTTPS origin cannot release' "$main" tested=false \
+  LEGION_FULL_SUITE_RECEIPT_ORIGIN=https://replacement.example.invalid REPLACEMENT_ONLY=1
+expect 'a repository variable cannot override the enrolled origin' "$main" "$pin" \
+  LEGION_FULL_SUITE_RECEIPT_ORIGIN=https://replacement.example.invalid
+: > "$origin_file"
+expect 'an empty origin cannot release even with a matching receipt at a supplied variable' "$main" error \
+  LEGION_FULL_SUITE_RECEIPT_ORIGIN=https://receipts.example.invalid
+[[ ! -s "$work/reads" ]]
+rm -- "$origin_file"
+expect 'a missing origin cannot release even with a matching receipt at a supplied variable' "$main" error \
+  LEGION_FULL_SUITE_RECEIPT_ORIGIN=https://receipts.example.invalid
+[[ ! -s "$work/reads" ]]
+printf 'https://receipts.example.invalid\n' > "$origin_file"
 expect 'main receipt transport error does not fall back to group' "$main" error FAIL_READ="main-$main"
 expect 'group receipt transport error cannot release' "$main" error FAIL_READ="groups-$group"
 expect 'GraphQL transport error cannot release' "$main" error FAIL_READ=graphql

@@ -1,3 +1,9 @@
 **/AGENTS.md @sjawhar
 **/SKILL.md @sjawhar
 skills/ @sjawhar
+/.github/CODEOWNERS @sjawhar
+/.github/release-receipt-origin @sjawhar
+/.github/scripts/release-tree-check.sh @sjawhar
+/.github/workflows/ci.yaml @sjawhar
+/.github/workflows/release-tree-tested.yaml @sjawhar
+/.github/workflows/release.yaml @sjawhar

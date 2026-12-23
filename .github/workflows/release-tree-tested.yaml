@@ -40,7 +40,6 @@ jobs:
         id: check
         env:
           GH_TOKEN: ${{ github.token }}
-          LEGION_FULL_SUITE_RECEIPT_ORIGIN: ${{ vars.LEGION_FULL_SUITE_RECEIPT_ORIGIN }}
         run: .github/scripts/release-tree-check.sh >> "$GITHUB_OUTPUT"
       - name: Require the tested commit to match the attestation source
         id: pin

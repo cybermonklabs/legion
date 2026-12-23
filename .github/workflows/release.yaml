@@ -36,6 +36,7 @@ run-name: ${{ inputs.request_id && format('{0} · {1}', github.workflow, inputs.
 #
 # GOPROXY's `|` falls through to direct after any error, where `,` does only after a 404 or a 410,
 # and go.sum still checks what direct serves.
+# Release intake: immutable full-suite receipts.
 on:
   push:
     branches: [main]
