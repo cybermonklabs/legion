@@ -633,14 +633,6 @@ exports_files(
     visibility = ["//.github/scripts:__pkg__"],
 )
 
-# The agent-secrets client's inventory of its environment reads, which
-# //packages/envoy/internal/textcheck:textcheck_cipher_deps_test holds to the client's sources.
-# keep
-exports_files(
-    ["scripts/skill-scenarios/testdata/agent-secrets-env-reads.txt"],
-    visibility = ["//packages/envoy/internal/textcheck:__pkg__"],
-)
-
 # Run the SDK's gofmt over the skill-scenario rig's standalone Go files in the sandbox.
 # keep
 sh_binary(
