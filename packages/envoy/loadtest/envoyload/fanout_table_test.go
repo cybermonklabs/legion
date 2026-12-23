@@ -456,6 +456,97 @@ func TestTheFanoutTableReadsEachCriterionFromItsPhase(t *testing.T) {
 			t.Errorf("with the kill run's trace gone the command answers %v, want its run refused naming %s", err, trace)
 		}
 	})
+	t.Run("each short Job's own record: its one-times phase alone, and the full-store phase apart", func(t *testing.T) {
+		t.Parallel()
+		for _, short := range fanoutShortJobs {
+			run := fanoutShortRun(t, short.job)
+			table, err := fanoutTableOfRuns(t, run)
+			if err != nil || len(table.Rows) != 1 {
+				t.Fatalf("the table of %s is %s (%v), want one row", short.job, workloadRaw(table), err)
+			}
+			row := table.Rows[0]
+			// A short Job's file runs no ten-times phase, so no ten-times criterion has a value.
+			if row.Arm != short.arm || row.Partitions != 2 || row.Seed != 20903 || len(row.Phases) != 1 || row.Phases[0].Name != "one-times" {
+				t.Fatalf("the row of %s is %s, want the %s arm at 2 partitions and seed 20903 with its one-times phase alone", short.job, workloadRaw(row), short.arm)
+			}
+			for _, arm := range table.Arms {
+				for _, pooled := range []FanoutPooledReading{arm.TakeoverRoundTrip, arm.MailboxFenceDelete} {
+					if pooled.Count != 0 || pooled.MS != nil || !pooled.Short {
+						t.Errorf("%s's %s arm pools %s, want no ten-times reading", short.job, arm.Arm, workloadRaw(arm))
+					}
+				}
+			}
+			one := row.Phases[0]
+			var counts StorageToReceiptSummary
+			if err := json.Unmarshal(workloadRaw(fanoutPhaseOf(t, run.record, "one-times")["counts"]), &counts); err != nil || !bytes.Equal(workloadRaw(one.Counts), workloadRaw(counts)) {
+				t.Errorf("%s's one-times counts read %s, want the phase's own %s (%v)", short.job, workloadRaw(one.Counts), workloadRaw(counts), err)
+			}
+			if one.DecisionTrace == nil || one.DecisionTrace.Observed != "off" {
+				t.Errorf("%s's one-times decision trace reads %s, want observed off", short.job, workloadRaw(one.DecisionTrace))
+			}
+			full, fill := row.FullStore, fanoutFillOf(run.record)
+			if err := json.Unmarshal(workloadRaw(fanoutPhaseOf(t, run.record, "full-store")["counts"]), &counts); err != nil || full == nil || !bytes.Equal(workloadRaw(full.Counts), workloadRaw(counts)) {
+				t.Fatalf("%s's full-store row is %s, want the phase's own counts %s (%v)", short.job, workloadRaw(full), workloadRaw(counts), err)
+			}
+			for _, field := range []struct {
+				name      string
+				got, want any
+			}{
+				{"drain_finished", full.DrainFinished, fill["drain_finished"]},
+				{"sources_above_checkpoints", full.SourcesAboveCheckpoints, fill["sources_above_checkpoints"]},
+				{"window_max_above_checkpoint", full.WindowMaxAboveCheckpoint, fill["window_max_above_checkpoint"]},
+				{"backlog_at_drain", full.BacklogAtDrain, fill["backlog_at_drain"]},
+				{"m", full.M, fill["m"]},
+				{"batch", full.Batch, fill["batch"]},
+			} {
+				if !bytes.Equal(workloadRaw(field.got), workloadRaw(field.want)) {
+					t.Errorf("%s's full-store %s reads %s, want the fill_mailboxes record's %s", short.job, field.name, workloadRaw(field.got), workloadRaw(field.want))
+				}
+			}
+
+			// The full-store step's measures, far above the one-times phase's, reach no phase's row.
+			raised := fanoutShortRun(t, short.job)
+			for _, p := range raised.record["processes"].([]any) {
+				if rc, ok := p.(jobj)["replica_container"].(jobj); ok {
+					for _, w := range rc["windows"].([]any) {
+						if w.(jobj)["phase"] == "full-store" {
+							w.(jobj)["peak_memory_bytes"] = 1 << 40
+						}
+					}
+				}
+			}
+			for _, s := range raised.record["steps"].([]any) {
+				if s.(jobj)["phase"] == "full-store" {
+					for _, srv := range s.(jobj)["servers"].([]any) {
+						srv.(jobj)["memory_current_bytes"] = 1 << 40
+					}
+				}
+			}
+			if got := fanoutShortRowOf(t, raised); !bytes.Equal(workloadRaw(got.Phases), workloadRaw(row.Phases)) {
+				t.Errorf("with %s's full-store step's measures raised the phases read %s, want %s", short.job, workloadRaw(got.Phases), workloadRaw(row.Phases))
+			}
+
+			// A source lost below a committed checkpoint inside the phase still counts against
+			// correctness, and the one-times phase keeps its own counts.
+			lost := fanoutShortRun(t, short.job)
+			fanoutPhaseOf(t, lost.record, "full-store")["counts"].(jobj)["lost"] = 1
+			if got := fanoutShortRowOf(t, lost); got.FullStore.Counts.Lost != 1 || !bytes.Equal(workloadRaw(got.Phases), workloadRaw(row.Phases)) {
+				t.Errorf("with one source of %s lost inside the phase the row reads %s, want 1 lost there and the one-times phase unchanged", short.job, workloadRaw(got))
+			}
+
+			// A drain its bound cut, with sources still above the checkpoints, is no loss: the
+			// deliveries they hold are owed.
+			cut := fanoutShortRun(t, short.job)
+			cutFill := fanoutFillOf(cut.record)
+			cutFill["drain_finished"], cutFill["sources_above_checkpoints"] = false, 3
+			cutFill["drain"].(jobj)["finished"] = false
+			fanoutPhaseOf(t, cut.record, "full-store")["counts"].(jobj)["owed"] = 3
+			got := fanoutShortRowOf(t, cut).FullStore
+			if got.DrainFinished || got.SourcesAboveCheckpoints != 3 || got.Counts.Lost != 0 || got.Counts.Owed == nil || *got.Counts.Owed != 3 {
+				t.Errorf("with %s's drain cut by its bound the full-store row reads %s, want drain_finished false, 3 sources above, 3 owed and none lost", short.job, workloadRaw(got))
+			}
+		}
+	})
 }
 
 // fanoutReadFile is the bytes of file.
@@ -480,6 +571,36 @@ func fanoutGunzip(t *testing.T, file string) []byte {
 		t.Fatalf("%s: %v", file, err)
 	}
 	return data
+}
+
+// fanoutShortJobs are the short Jobs whose records testdata/fanout-table/ holds, one for each arm,
+// each in a folder named for its Job: its results.json gzipped, as results.json.gz, and its trace
+// in artifacts/ beside it, as the run stored it.
+var fanoutShortJobs = []struct{ arm, job string }{
+	{NativeLayoutScan, "envoy-harness-short-p2-s20903-261223-113812-0458-66c4j"},
+	{NativeLayoutRouter, "envoy-harness-short-p2-s20903-261223-113815-0277-lp67l"},
+}
+
+// fanoutShortRun is job's stored record, as an editable JSON object, with its stored trace.
+func fanoutShortRun(t *testing.T, job string) fanoutTestRun {
+	t.Helper()
+	dir := filepath.Join("testdata", "fanout-table", job)
+	var m jobj
+	if err := json.Unmarshal(fanoutGunzip(t, filepath.Join(dir, "results.json.gz")), &m); err != nil {
+		t.Fatal(err)
+	}
+	artifact, _ := m["cluster"].(jobj)["fanout_requests"].(jobj)["artifact"].(string)
+	return fanoutTestRun{m, fanoutTraceLines(t, fanoutGunzip(t, filepath.Join(dir, "artifacts", artifact)))}
+}
+
+// fanoutShortRowOf is the one row of the table of run.
+func fanoutShortRowOf(t *testing.T, run fanoutTestRun) FanoutTableRow {
+	t.Helper()
+	table, err := fanoutTableOfRuns(t, run)
+	if err != nil || len(table.Rows) != 1 || table.Rows[0].FullStore == nil {
+		t.Fatalf("the table is %s (%v), want one row with its full-store phase", workloadRaw(table), err)
+	}
+	return table.Rows[0]
 }
 
 // The table refuses a deciding record whose decision trace a replica's own lines show on, or not
