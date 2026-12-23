@@ -593,15 +593,6 @@
 # removed. When the run ends, the rig saves its session's sends since launch from the batch's Envoy
 # stream to envoy-sent.jsonl and reads back each issue's priority.
 set -euo pipefail
-# Nothing the rig starts inherits a service endpoint or credential from the caller: a Legion pane
-# exports ENVOY_URL, DISPATCH_URL and their token files, a developer's shell can hold NATS
-# credentials (packages/dispatch/e2e/run-server.sh strips the same three families), and e2e/api.ts,
-# which seed.ts calls, addresses PLAYWRIGHT_BASE_URL with E2E_AGENT_TOKEN whenever it is set.
-# PGHOSTADDR, PGSERVICE and PGSERVICEFILE go too, for the loopback guard services_up reads a given
-# Postgres URL with (require_loopback_env, scripts/e2e/lib/loopback-dsn.sh): the guard reads the
-# URL alone, psql reads PGHOSTADDR, and PGSERVICE with PGSERVICEFILE name a service entry that can
-# set hostaddr, so psql would connect to an address the guard never read. The sweep runs in every
-# process of this script, so `rig.sh run`, which runs own_dispatch, has them cleared too.
 for name in $(compgen -e); do
   case $name in DISPATCH_* | ENVOY_* | NATS_* | PLAYWRIGHT_BASE_URL | E2E_AGENT_TOKEN | PGHOSTADDR | PGSERVICE | PGSERVICEFILE) unset "$name" ;; esac
 done
@@ -613,10 +604,6 @@ if [ -n "${SKILL_SCENARIOS_PREBUILT_TEXTS:-}" ] || [ "${SKILL_SCENARIOS_REQUIRE_
   export RIG_TEXTS_PREBUILT_KEY="${SKILL_SCENARIOS_PREBUILT_KEY:-}"
   export RIG_TEXTS_REQUIRE_PREBUILT="${SKILL_SCENARIOS_REQUIRE_PREBUILT:-}"
 fi
-# Each `rig.sh run`, `rig.sh batch`, `rig.sh batch-scored` and `rig.sh live-read` shell walks its
-# processes at its exit (stop_run, stop_batch), so each is a child subreaper, and every process it
-# starts stays below it (scripts/e2e/lib/subreaper.sh); the other commands walk no run's processes
-# and run as they are.
 case ${1:-} in
   run | batch | batch-scored | live-read)
     # shellcheck source-path=SCRIPTDIR/../../../.. source=scripts/e2e/lib/subreaper.sh
@@ -626,11 +613,6 @@ esac
 work=${SKILL_SCENARIOS_WORK:-${TMPDIR:-/tmp}/skill-scenarios}
 work=$(realpath -m -- "$work")
 
-# rig-world.json supplies the shared Dispatch project key for plans_source and the phase worker's
-# repository, default branch and bot login.
-# The pane's addressing (daemon-pane.go) and gh stand-in read it too, so prompts match the world.
-# run_tester_proof sets the worker's issue after seed.ts files it.
-# fixture_repo sets the date of the fixture's commits.
 worker_key=''
 worker_repo=$(jq -er .repository "$here/rig-world.json") || {
   echo "skill-scenarios: $here/rig-world.json names no repository" >&2
@@ -656,11 +638,6 @@ fail() {
   exit 1
 }
 
-# omp_ancestor DIR prints DIR/.omp, or the .omp of the nearest directory above DIR that holds one,
-# and fails when none holds one. Oh My Pi reads a `.omp` in any directory from a session's cwd up
-# to / as that project's configuration, past the session's HOME. A run's cwd is under the work
-# directory, so a `.omp` above it (the operator's own ~/.omp, say) gives every run the operator's
-# plugins in place of its label's packed ones.
 omp_ancestor() {
   local dir=$1
   while :; do
@@ -678,21 +655,11 @@ if found=$(omp_ancestor "$work"); then
   fail "SKILL_SCENARIOS_WORK $work is under $found: Oh My Pi reads that .omp as the configuration of every run's cwd, so a run would load its plugins and not its label's; give a work directory with no .omp in it or above it"
 fi
 
-# The judge's model and thinking level, the same for every judge session (cmd_judge_omp), recorded
-# in each session's judge-model.txt. The model is the one every model route enables for a profile
-# (install-model-gateway.sh, install-key-file-model-route.sh, install_provider_route), under the
-# provider the route names; the pinned Oh My Pi's catalog gives it the thinking levels low, medium,
-# high, xhigh and max.
 route_model_id=claude-opus-4-8
 judge_model=anthropic/$route_model_id
 [ "${LEGION_E2E_MODEL_ROUTE:-gateway}" != provider ] || judge_model=${LEGION_E2E_MODEL_PROVIDER:-}/$route_model_id
 judge_thinking=high
-# The Docker judge image, by digest: Ubuntu 24.04, whose glibc runs the
-# pinned omp binary. Every image a CI job fetches is a copy in ghcr.io/cybermonklabs/legion/ci, named by
-# digest, which image-publish.yaml's ci-images job copies from .github/ci-images.yaml.
 judge_image=ghcr.io/cybermonklabs/legion/ci@sha256:534baea6a22c03a63003dbc8dbe78fe34bc0d7e595d9a9dc9834884ff530eb55
-# A loaded tarball can have a tag but no recorded digest. The tag must match judge_image's
-# digest prefix, or the rig could run an image other than the one the caller intended.
 if [ -n "${SKILL_SCENARIOS_JUDGE_IMAGE:-}" ]; then
   judge_digest=${judge_image##*@sha256:}
   case $SKILL_SCENARIOS_JUDGE_IMAGE in
@@ -700,54 +667,28 @@ if [ -n "${SKILL_SCENARIOS_JUDGE_IMAGE:-}" ]; then
   *) fail "SKILL_SCENARIOS_JUDGE_IMAGE is $SKILL_SCENARIOS_JUDGE_IMAGE, which does not end in -${judge_digest:0:8}, the start of judge_image's digest: it names another image than $judge_image" ;;
   esac
 fi
-# The superpowers skills a spec run's profile holds as its own user skills (cmd_profile).
 superpowers_skills=(writing-plans brainstorming)
-# The model stand-in's provider block and model, which install_standin_route writes into a
-# profile; model-standin.ts answers any model a request names, and the transcript of a run on it
-# names this one.
-# The base its block names until a run routes it to the run's own stand-in (route_model_standin) is
-# a name that resolves nowhere, so a run that was not routed reaches no model at all.
 model_standin=standin/standin-model
 model_standin_unrouted=http://model-standin.invalid
-# The owner-walk world's repository, which the label's engine and launch record (TestRigWorld,
-# TestRigLaunch), and the stage of owner-walk.ts's OWNER_WALK_STAGES every run's world is of
-# (run_owner_walk, cmd_cell).
 owner_walk_repo=example/csv-importer
 owner_walk_stage=guidance
-# The separate-pod world's repository and its default branch, which the label's engine and launch
-# record and the world's remote holds (separate_pod_fixture), and the number of the implementer's
-# pull request on the gh stand-in (separate_pod_routes).
 separate_pod_repo=example/blob-index
 separate_pod_default_branch=main
 separate_pod_pr=17
 
 mkdir -p "$work"
 
-# scripts/e2e/lib/rig.sh's bounded waits, held ports, and process start and stop. Each command
-# points `evidence` at the directory its processes log under ($evidence/logs/<name>.log).
 evidence=$work
 # shellcheck disable=SC2034 # lib/rig.sh's until_true reads it
 timeout_hook=
 # shellcheck source-path=SCRIPTDIR/../../../.. source=scripts/e2e/lib/rig.sh disable=SC1091 # followed under shellcheck -x
 . "$root/scripts/e2e/lib/rig.sh"
-# Every wait for a service the rig starts (await_start, until_true) reads that service's own
-# readiness signal, its log line, its open socket or an answer of its own, and await_start fails the
-# moment the service exits, so a wait's bound is only for a service that lives and never says it is
-# ready. That bound is the run's own deadline, SKILL_SCENARIOS_TIMEOUT (1500 s unset), at each call:
-# nothing but the box's own speed delays a readiness signal, a stalled box held the daemon
-# stand-in's past a fixed 30 s, and a service held past the run's deadline fails the run anyway.
-# packages/envoy/scripts/lib/pg-url.sh's pg_url_run and pg_url_without_password: pg_sql gives psql
-# a given Postgres URL's password in PGPASSWORD alone, and safe_url prints that URL without it.
 # shellcheck source-path=SCRIPTDIR/../../../.. source=packages/envoy/scripts/lib/pg-url.sh disable=SC1091 # followed under shellcheck -x
 . "$root/packages/envoy/scripts/lib/pg-url.sh"
-# rpc.sh: the run's RPC session (launch_rpc and its rpc_* functions and clock), which rpcRun in
-# rig.test.ts sources too.
 # shellcheck source=packages/pi-legion/scripts/skill-scenarios/rpc.sh disable=SC1091 # followed under shellcheck -x
 . "$here/rpc.sh"
 # shellcheck source-path=SCRIPTDIR/../../../.. source=packages/envoy/scripts/lib/nats-host.sh disable=SC1091 # followed under shellcheck -x
 . "$root/packages/envoy/scripts/lib/nats-host.sh"
-# owner-cases.sh: owner-cases' functions (run_owner_cases, owner_cases_session, owner_cases_cell
-# and the rest whose names hold owner_cases).
 # shellcheck source=packages/pi-legion/scripts/skill-scenarios/owner-cases.sh disable=SC1091 # followed under shellcheck -x
 . "$here/owner-cases.sh"
 
@@ -756,9 +697,6 @@ tmux_socket=$work/tmux.sock
 maps=$work/maps
 tmux() { command tmux -S "$tmux_socket" "$@"; }
 
-# What a command started, for its exit trap: the run directory and its agent's tmux session, the
-# pids lib/rig.sh's start_process sets (a run's own Dispatch server among them), the pid of
-# run_tester_proof's hold_tester_role, and the services' ports, URLs and directory.
 R='' session='' daemon_pid='' listener_pid='' dispatch_pid='' broker_pid='' runs_pid='' batch_scenario=''
 proxy_pid='' model_pid='' omp_pid='' holder_pid='' rpc_fd='' command_pid='' entry_pid=''
 owned_cgroup=''
@@ -769,24 +707,11 @@ run_logs_dir() {
   printf '%s/run-logs/%s\n' "$work" "${1##*/}"
 }
 
-# label_dir LABEL prints the profile directory the map's link <work>/maps/profiles/LABEL points at,
-# or nothing when the link or the directory is missing.
 label_dir() {
   [[ $1 =~ ^[a-z0-9][a-z0-9-]*$ ]] || fail "label '$1' is not lower-case letters, digits and hyphens"
   realpath -e -- "$maps/profiles/$1" 2>/dev/null || true
 }
 
-# The label's checkout, pin, pin's archive digest and profile name, recorded by `profile`, as the
-# globals P (the label's directory), co, pin, pin_sha256 and profile that every command and helper
-# below reads. pin_sha256 is ARG OMP_SHA256 of the checkout's
-# packages/daemon/docker/worker.Dockerfile, the sha256 of the release archive pin names, which
-# rig_omp holds SKILL_SCENARIOS_OMP to; a label built before `profile` recorded it is refused.
-# RIG_TEXTS_BIN, the directory label-texts.sh builds the label's test binaries in, is
-# SKILL_SCENARIOS_TEXTS_BIN where it is set, which every label shares, else one under the work
-# directory's label-texts/ for each checkout. Every process of the label inherits it: label_texts's
-# calls and the daemon stand-in's register_plan. label-texts.sh keys each build by the tree it
-# builds (its commit and the digest of its changes), so the labels that share a directory compile
-# each tree once.
 load_label() {
   P=$(label_dir "$1")
   [ -n "$P" ] && [ -f "$P/ready" ] || fail "no profile for label $1: run \`rig.sh profile $1 <checkout>\` first"
@@ -800,23 +725,6 @@ load_label() {
   export RIG_TEXTS_BIN
 }
 
-# install_model_route CHECKOUT PROFILE DIR installs the model route of the profile whose HOME is
-# DIR/home, as LEGION_E2E_MODEL_ROUTE picks it, with the checkout's own installer:
-#   gateway (the default)  the Hawk model gateway LEGION_E2E_MODEL_GATEWAY_URL names
-#                          (scripts/e2e/lib/install-model-gateway.sh)
-#   key-file               the 0600 file LEGION_E2E_ANTHROPIC_KEY_FILE names, read fresh on every
-#                          call (scripts/e2e/lib/install-key-file-model-route.sh)
-#   provider               the provider block LEGION_E2E_MODEL_PROVIDER names in the operator's
-#                          LEGION_E2E_MODEL_PROVIDER_FILE (install_provider_route, this script's own,
-#                          so a checkout older than the route takes it too)
-# SKILL_SCENARIOS_MODEL=standin takes the place of every route: the model stand-in's block
-# (install_standin_route), whatever LEGION_E2E_MODEL_ROUTE says. Only a scored run starts a
-# stand-in and routes its profile to it (scored_session): a run of another scenario on such a label
-# reaches no model, and score.ts makes it a rig error (modelFailure).
-# The gateway and key-file routes write their call record to DIR/key. The key-file route's key
-# command names the key file's path, so it goes to DIR/model-key, apart from the record: removing
-# the profile (DIR), the one way to rebuild a label, removes it, and a failed install removes it at
-# once. The provider route writes no key command and no record: its block's own `!cat` reads the key.
 install_model_route() {
   local co=$1 profile=$2 dir=$3
   case ${SKILL_SCENARIOS_MODEL:-} in
@@ -840,10 +748,6 @@ install_model_route() {
       return 1
     fi
     local base=()
-    # An Anthropic-compatible gateway, whose key the file holds, in place of Anthropic itself:
-    # the installer's own --base-url, which this route did not pass, so a batch on a gateway had
-    # to be written as a provider block by hand (scripts/e2e/claude-backend-tmux.sh takes the
-    # same variable for the same reason).
     [ -z "${LEGION_E2E_MODEL_BASE_URL:-}" ] || base=(--base-url "$LEGION_E2E_MODEL_BASE_URL")
     bash "$co/scripts/e2e/lib/install-key-file-model-route.sh" --profile "$profile" --home "$dir/home" --dest "$dir/key" \
       --key-dir "$dir/model-key" --key-file "$LEGION_E2E_ANTHROPIC_KEY_FILE" "${base[@]}" || {
@@ -861,23 +765,6 @@ install_model_route() {
   esac
 }
 
-# install_provider_route PROFILE HOME MODEL writes the profile's models.yml and config.yml for the
-# provider route: the block LEGION_E2E_MODEL_PROVIDER names in LEGION_E2E_MODEL_PROVIDER_FILE, under
-# its own name, with every field but its model lists as the operator wrote it (its apiKey among
-# them, so the key stays where the operator keeps it and no copy of it is written), and with one
-# model, MODEL: the block's own entry for that id when it has one (its thinking levels, say), else
-# just the id, whose metadata Oh My Pi fills from its bundled catalog. Each transcript then names
-# that provider as the one that served every turn. Each model it copies speaks anthropic-messages
-# (a Claude model at the gateway's root) or openai-responses (a GPT model under its /v1), named on
-# the entry or on the block. A block named after a built-in provider holds that provider's whole
-# catalog under its key, and a copied model that takes the block's baseUrl narrows that baseUrl to
-# the model's api: every model of another api keeps its vendor's host, with the key (Oh My Pi's
-# model-registry.ts, `baseUrlApis`). So a model takes the block's baseUrl
-# only when it speaks anthropic-messages, which every model of Anthropic's catalog speaks, and an
-# openai-responses model names a baseUrl of its own. It reads its key with
-# `!cat <absolute file>`, which a judge's container mounts read-only, or with
-# `!<absolute executable>`, a command that prints a fresh key on each call. models.yml is written
-# as JSON, which YAML reads as it stands.
 install_provider_route() {
   local profile=$1 home=$2 model_id=$3 agent
   [ -n "${LEGION_E2E_MODEL_PROVIDER_FILE:-}" ] ||
@@ -921,12 +808,6 @@ install_provider_route() {
   route_config "$agent/config.yml" "$LEGION_E2E_MODEL_PROVIDER/$model_id" install_provider_route
 }
 
-# install_standin_route PROFILE HOME writes the profile's models.yml and config.yml for the model
-# stand-in (SKILL_SCENARIOS_MODEL=standin): one provider block, standin, speaking
-# anthropic-messages with a literal key that the stand-in never reads, as the harness's stand-in
-# profile writes one (writeStandinProfile, @legion/pi-shared/test/omp-harness), and one model,
-# standin-model. Its baseUrl is model_standin_unrouted until a run routes the run's own copy of the
-# profile to the stand-in it starts (route_model_standin).
 install_standin_route() {
   local profile=$1 home=$2 agent
   agent=$home/.omp/profiles/$profile/agent
@@ -939,18 +820,12 @@ install_standin_route() {
   route_config "$agent/config.yml" "$model_standin" install_standin_route
 }
 
-# route_config FILE MODEL WRITER writes the profile settings of a route with one model, MODEL: the
-# one enabled model, every built-in provider disabled but the one MODEL's provider block is named
-# after, and every model role on MODEL. WRITER names the function that wrote it.
 route_config() {
   local file=$1 model=$2 role builtin
   {
     echo "# Written by rig.sh $3: $model is the one model, and no other provider"
     echo "# a session or a subagent could fall back to without a word is enabled."
     printf 'enabledModels:\n  - %s\n' "$model"
-    # Every built-in provider but the block's own name: a block named after one (a box's
-    # `anthropic` block that points at its gateway) replaces that provider, and disabling the name
-    # would disable the block too, leaving the agents no model.
     printf 'disabledProviders:\n'
     for builtin in anthropic amazon-bedrock bedrock-mantle google ollama llama.cpp lm-studio openai; do
       [ "$builtin" = "${model%%/*}" ] || printf '  - %s\n' "$builtin"
@@ -962,9 +837,6 @@ route_config() {
   } >"$file"
 }
 
-# route_model_line prints the `model <provider>/<model>` line the profile's route runs every turn
-# on, for built-from, and nothing for a route that names no one model: the stand-in's, or the
-# provider route's block and model. A scored run is held to it (scored-runs.ts modelProblem).
 route_model_line() {
   if [ "${SKILL_SCENARIOS_MODEL:-}" = standin ] || [ "${SKILL_SCENARIOS_MODEL:-}" = standin-report ]; then
     printf 'model %s\n' "$model_standin"
@@ -973,8 +845,6 @@ route_model_line() {
   fi
 }
 
-# route_model_standin HOME PROFILE BASE routes the stand-in block of the profile under HOME, a
-# run's own copy of its label's, to the model stand-in at BASE (model-standin.ts's base URL).
 route_model_standin() {
   local file=$1/.omp/profiles/$2/agent/models.yml provider=${model_standin%%/*}
   jq -e --arg provider "$provider" --arg unrouted "$model_standin_unrouted/anthropic" \
@@ -984,11 +854,6 @@ route_model_standin() {
   mv "$file.new" "$file"
 }
 
-# drop_unready_keys READY KEY_DIR... removes each KEY_DIR, a key-file route's key command
-# (install_model_route's DIR/model-key), unless READY exists. A profile setup sets it as its exit
-# handler (on_exit) before it installs a route: a setup that stops before its ready file keeps no
-# profile that uses the key command, and install-key-file-model-route.sh asks its caller to remove
-# the key command on every such exit. A ready profile keeps its key command, and uses it.
 # shellcheck disable=SC2329 # on_exit's trap runs it
 drop_unready_keys() {
   local ready=$1
@@ -996,10 +861,6 @@ drop_unready_keys() {
   [ -f "$ready" ] || rm -rf -- "$@"
 }
 
-# checkout_commit CHECKOUT prints the commit the checkout's working copy stands on and that
-# commit's parents, as `<commit> parents=<parent>,...`. A jj checkout (one that holds .jj) gives
-# jj's working-copy commit. Any other checkout gives git's HEAD, with ` dirty` after it when
-# `git status --porcelain` lists a change. A git worktree holds no .jj.
 checkout_commit() {
   local line head parents status
   if [ -d "$1/.jj" ]; then
@@ -1020,8 +881,6 @@ worker_omp_digest() {
 cmd_profile() {
   local usage="usage: rig.sh profile <label> <checkout> [--envoy-json <file>]"
   [ $# -ge 2 ] || fail "$usage"
-  # Every label's Oh My Pi profile has the one name `skills`: the name is in each agent's
-  # environment (OMP_PROFILE) and its HOME's paths, so a name per label would tell it its label.
   local label=$1 checkout=$2 P co profile=skills envoy_json=''
   shift 2
   while [ $# -gt 0 ]; do
@@ -1043,17 +902,12 @@ cmd_profile() {
   [ -z "$P" ] || fail "$P, label $label's profile, exists; remove it to rebuild label $label"
   co=$(cd "$checkout" && pwd -P)
   [ -f "$co/scripts/e2e/lib/install-plugin-profile.sh" ] || fail "$co is not a Legion checkout"
-  # A directory of a random name, which every agent of the label sees (its plugins live there), and
-  # the map's link that names it.
   P=$work/profiles/$(openssl rand -hex 8)
   mkdir -p "$P" "$maps/profiles"
   ln -sfn -- "../../profiles/${P##*/}" "$maps/profiles/$label"
   on_exit "$(printf 'drop_unready_keys %q %q' "$P/ready" "$P/model-key")"
   printf '%s\n' "$co" >"$P/checkout"
   printf '%s\n' "$profile" >"$P/profile"
-  # What the label runs: the checkout's working-copy commit and a digest of its skills tree, the
-  # files the packed plugins stage into their dist/skills, listed in byte order (LC_ALL=C) so the
-  # digest is the same in every locale.
   local commit installer_path=$PATH digest dockerfile=$co/packages/daemon/docker/worker.Dockerfile
   commit=$(checkout_commit "$co") || fail "cannot read the commit of $co with jj or git"
   {
@@ -1061,7 +915,6 @@ cmd_profile() {
     printf 'commit %s\n' "$commit"
     printf 'skills %s\n' "$(cd "$co" && find skills -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum | cut -d' ' -f1)"
     [ -z "$envoy_json" ] || printf 'envoy-json %s\n' "$(jq -S . "$envoy_json" | sha256sum | cut -d' ' -f1)"
-    # A label tree's manifest and the files it names (cmd_label_tree's record beside the tree).
     [ ! -f "$(dirname -- "$co")/label-tree" ] || grep -E '^manifest(-file)? ' "$(dirname -- "$co")/label-tree"
   } >"$P/built-from"
   (
@@ -1069,24 +922,13 @@ cmd_profile() {
     source "$co/scripts/e2e/lib/omp-home.sh"
     make_omp_home "$P/home"
   )
-  # The sha256 of the release archive the checkout's .omp-pin names: its worker image's
-  # ARG OMP_SHA256, read as .github/actions/install-omp reads it. rig_omp holds SKILL_SCENARIOS_OMP
-  # to it (pinned_omp_sha256, which refuses one that is not 64 lowercase hex).
   digest=$(worker_omp_digest "$dockerfile") ||
     fail "cannot read $dockerfile, whose ARG OMP_SHA256 is the digest of the archive $co/.omp-pin names"
-  # The label's installers run the Oh My Pi mise installed for its pin, or the one
-  # SKILL_SCENARIOS_OMP names, served to them as that install (omp_mise).
   [ -z "${SKILL_SCENARIOS_OMP:-}" ] || installer_path=$(omp_mise "$(<"$co/.omp-pin")" "$digest"):$PATH
-  # Both plugins: a tester-proof worker's pane loads the Legion extension, which exits a Legion
-  # session that finds no Envoy plugin, and every plain session gets its Dispatch skills and tools
-  # from the Envoy plugin.
   PATH=$installer_path bash "$co/scripts/e2e/lib/install-plugin-profile.sh" --package pi-envoy --profile "$profile" --home "$P/home" --dest "$P/pi-envoy" >"$P/install.log" 2>&1 ||
     fail "install-plugin-profile.sh --package pi-envoy failed; see $P/install.log"
   PATH=$installer_path bash "$co/scripts/e2e/lib/install-plugin-profile.sh" --package pi-legion --profile "$profile" --home "$P/home" --dest "$P/pi-legion" >>"$P/install.log" 2>&1 ||
     fail "install-plugin-profile.sh --package pi-legion failed; see $P/install.log"
-  # The envoy.json a session of the label reads: a named profile's $PI_CODING_AGENT_DIR/envoy.json
-  # (envoyConfigPath, packages/envoy-client/src/envoy-config.ts), which Oh My Pi sets to the
-  # profile's agent directory. The given object is merged over whatever is there.
   if [ -n "$envoy_json" ]; then
     local agent=$P/home/.omp/profiles/$profile/agent
     mkdir -p "$agent"
@@ -1105,10 +947,6 @@ cmd_profile() {
   cat "$P/built-from"
 }
 
-# pinned_omp PIN prints the path of the omp binary mise installed for PIN. A run names it by path:
-# `mise x <pin> -- omp` leaves an `omp` earlier on the caller's PATH (a wrapper script, say) ahead
-# of the pin's own whenever PIN is the version mise already has active there, so the run would get
-# the wrapper and whatever omp and configuration it picks, not the label's pin.
 pinned_omp() {
   local omp
   omp=$(mise where "$1")/bin/omp || fail "mise has no install of $1"
@@ -1116,23 +954,6 @@ pinned_omp() {
   printf '%s\n' "$omp"
 }
 
-# pinned_omp_sha256 PIN DIGEST prints the sha256 of bin/omp in the linux-x64 release archive PIN
-# names, once that archive's own sha256 is DIGEST. The repository holds one digest of the pinned
-# build, the archive's: ARG OMP_SHA256 of packages/daemon/docker/worker.Dockerfile, which
-# .github/actions/install-omp and the worker image's tools stage hold the same archive to. No file
-# holds the binary's own sha256, so it is read from the archive. PIN must be
-# github:<owner>/<repo>@<version> of [A-Za-z0-9._-] parts without `..` (install-omp's rule), so no
-# part can be a path of its own or climb out of the one it stands in, and DIGEST 64 lowercase hex.
-# Under bazel test the binary is the declared omp tool, LEGION_TEST_OMP, and LEGION_TEST_OMP_ROW its
-# release's row, `<pin> <version> <digest>` (bazel/ci_tools.bzl pinned_release_archive): Bazel took
-# that bin/omp out of the archive of that digest and held the archive to it, so where the row names
-# PIN and DIGEST, the answer is that binary's sha256, and no test reaches GitHub.
-# Otherwise the archive is fetched as install-omp fetches it, from SKILL_SCENARIOS_OMP_RELEASES
-# (default https://github.com), into a directory of its own under $work/pinned-omp, which is
-# removed once the archive's one regular member */bin/omp is read, or once the archive is refused.
-# The answer is kept in $work/pinned-omp/<DIGEST>, written in the fetch's directory and then moved
-# there, so a concurrent launch never reads half of it, and a later call answers from it with no
-# fetch.
 pinned_omp_sha256() {
   local pin=$1 digest=$2 part='[A-Za-z0-9._-]+' dir=$work/pinned-omp owner repo version url fetch archive got sums binary
   if ! [[ $pin =~ ^github:($part)/($part)@($part)$ ]] || [[ $pin == *..* ]]; then
@@ -1165,7 +986,6 @@ pinned_omp_sha256() {
     rm -rf -- "$fetch"
     fail "the archive of $pin from $url has sha256 $got, and the label's ARG OMP_SHA256 pins $digest, so it is refused"
   fi
-  # One `<sha256>  -` line for each regular member the pattern matches, none of them written out.
   sums=$(tar -xzf "$archive" -C "$fetch" --wildcards '*/bin/omp' --to-command=sha256sum) || sums=
   if ! [[ $sums =~ ^([0-9a-f]{64})\ \ -$ ]]; then
     rm -rf -- "$fetch"
@@ -1180,14 +1000,6 @@ pinned_omp_sha256() {
   printf '%s\n' "$binary"
 }
 
-# rig_omp PIN DIGEST prints the Oh My Pi a run starts. Where SKILL_SCENARIOS_OMP is set, that is the
-# binary it names, held to the build PIN names: it must be <dir>/bin/omp, an install's own layout,
-# which omp_mise serves to the label's installers as the pin's install, and its sha256 must be that
-# of bin/omp in the archive PIN names whose own sha256 is DIGEST, the label's ARG OMP_SHA256
-# (pinned_omp_sha256). `omp --version` cannot hold it: .omp-pin names
-# github:<owner>/oh-my-pi@<release>-<build>, and every build of a release prints omp/<release>.
-# Where SKILL_SCENARIOS_OMP is unset, it is the one mise installed for PIN (pinned_omp), which mise
-# fetched by PIN's own release tag, and DIGEST goes unused.
 rig_omp() {
   local pin=$1 digest=$2 omp=${SKILL_SCENARIOS_OMP:-} got want
   if [ -z "$omp" ]; then
@@ -1205,11 +1017,6 @@ rig_omp() {
   printf '%s\n' "$omp"
 }
 
-# omp_mise PIN DIGEST prints a directory whose `mise` serves the label's own installers
-# (install-plugin-profile.sh) the Oh My Pi SKILL_SCENARIOS_OMP names, held to PIN and DIGEST
-# (rig_omp), where no mise is, as in a build pod: it answers `mise where PIN` with that install's
-# directory, runs `mise x PIN -- <command>` as the command itself, and refuses any other call,
-# naming it.
 omp_mise() {
   local pin=$1 digest=$2 omp dir=$work/omp-mise
   omp=$(rig_omp "$pin" "$digest") || exit 1
@@ -1230,20 +1037,9 @@ omp_mise() {
   printf '%s\n' "$dir"
 }
 
-# install_superpowers P PROFILE PIN DIGEST copies SKILL_SCENARIOS_SUPERPOWERS's writing-plans and
-# brainstorming skills into the profile's user skill directory, the one the pinned Oh My Pi reads
-# for a named profile ($HOME/.omp/profiles/<profile>/agent/skills/<name>/SKILL.md). Then one
-# `omp -p` under the profile, on the Oh My Pi rig_omp gives for PIN and DIGEST, reads
-# skill://writing-plans, and the step fails when the reply holds `Unknown skill`, Oh My Pi's answer
-# for a skill it did not load. It also fails when no tool result of the probe's transcript holds the
-# skill's own heading, so a probe that read nothing does not pass. It records the plugin's version
-# and each skill's digest in built-from. It marks the label with a `superpowers` file, which a spec
-# run needs.
 install_superpowers() {
   local P=$1 profile=$2 pin=$3 digest=$4 src=$SKILL_SCENARIOS_SUPERPOWERS skill dest probe version omp run
   omp=$(rig_omp "$pin" "$digest") || exit 1
-  # The pin's own install runs under `mise x`, which gives it the pin's tools; the binary
-  # SKILL_SCENARIOS_OMP names runs alone, as in a pod with no mise.
   run=("$omp")
   [ -n "${SKILL_SCENARIOS_OMP:-}" ] || run=(mise x "$pin" -- "$omp")
   dest=$P/home/.omp/profiles/$profile/agent/skills
@@ -1259,8 +1055,6 @@ install_superpowers() {
       printf 'superpowers-skill %s %s\n' "$skill" "$(cd "$dest/$skill" && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum | cut -d' ' -f1)"
     done
   } >>"$P/built-from"
-  # The read runs as a run does: the label's HOME and profile, no caller variable, an empty cwd, no
-  # Dispatch, and an Envoy address nothing listens on.
   probe=$P/superpowers-probe
   mkdir -p "$probe/cwd" "$probe/tmp"
   (
@@ -1280,22 +1074,10 @@ install_superpowers() {
   : >"$P/superpowers"
 }
 
-# owner_only FILE writes standard input to FILE, readable and writable by its owner alone. It removes
-# FILE first, since a write onto an existing file keeps that file's mode, whatever the umask. The
-# owner run's pane, request and answer can carry the batch's NATS URL, including a credential. Every
-# credential file of the batch's services goes through it too: the services file and a tester's pane
-# file, which hold the batch's NATS URL; the given Postgres URL's file; and the listener's and
-# Dispatch's tokens. No other user of this machine may read any of them.
 owner_only() {
   (umask 077 && rm -f -- "$1" && cat >"$1")
 }
 
-# Writes the variables every agent gets to $R/pane.env: a HOME copied from the label's, the
-# label's profile, its command directory first on PATH, its own TMPDIR, its working directory, and
-# nothing else from the caller's environment. With no arguments these are the paths inside the
-# confined view, which puts its commands in /opt/legion/bin, binds $R/tmp at /tmp and binds $R/cwd
-# in place. An unconfined session passes its host paths: BIN, TMP and, where its turns run in
-# another directory than $R/cwd, CWD.
 base_env() {
   mkdir -p "$R/tmp"
   cp -a "$P/home" "$R/home"
@@ -1314,14 +1096,9 @@ base_env() {
   } | owner_only "$R/pane.env"
 }
 
-# Unconfined runs use stand-ins in $R/bin. `gh` answers from $R/fixtures.json and records its
-# calls. `bun` invokes the real Bun by path and records its calls in $R/calls.jsonl too.
-# Only the controller's Bun wrapper records whether the effective environment uses broker mode.
-# A world with no fixtures acts as a host with no GitHub sign-in.
 standins() {
   local bun_real jq_record='{at:$at, as:"bun", argv:$ARGS.positional, exit:$exit}'
   if [ "${1:-}" = controller ]; then
-    # Match JavaScript trim() for the one-character setting without writing the value.
     jq_record+='
       | .dispatchBrokerMode = ((env.DISPATCH_TOKEN_BROKER // "")
           | gsub("[\u0009-\u000d\u0020\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]"; "") == "1")'
@@ -1351,8 +1128,6 @@ gh_fixtures() {
   fi
 }
 
-# Start once per run, including runs with several launch turns. Only the two generated commands,
-# not their host directory or the service's log, are mounted in the agent's view.
 command_service() {
   [ -z "$command_pid" ] || return 0
   local commands=$work/commands/${R##*/}
@@ -1364,15 +1139,11 @@ command_service() {
     "the command service to listen" grep -q '^listening on ' "$evidence/logs/command.log"
 }
 
-# view_bind MODE SOURCE [DEST] adds SOURCE to `view` at DEST (SOURCE's own path when none is
-# given), MODE --ro-bind or --bind, and records SOURCE in `bound`.
 view_bind() {
   view+=("$1" "$2" "${3:-$2}")
   bound+=("$2")
 }
 
-# The system mounts shared by the agent and judge views. Follow /etc links outside the
-# system mounts so files such as resolv.conf still resolve.
 system_view() {
   local dir link target
   view_bind --ro-bind /usr
@@ -1393,16 +1164,10 @@ system_view() {
 }
 
 pid_view() {
-  # Debian 12's bwrap 0.8.0 as grade's uid 0 could not make a PID namespace without
-  # --unshare-user. A non-root bwrap already makes the user namespace when it needs one.
   if [ "$(id -u)" = 0 ]; then view+=(--unshare-user); fi
   view+=(--unshare-pid --die-with-parent)
 }
 
-# view_tool NAME PATH DATA finds the first match on PATH in the system or a mise install.
-# Bind a mise install whole (the tool's libraries and links sit beside its binary), and add
-# its command to /opt/legion/bin: `mise x` takes every install but the pin off the agent's PATH.
-# A wrapper in the operator's home or a mise shim is not in the view; search past it.
 view_tool() {
   local name=$1 data=$3 dir dirs found real tool version install
   IFS=: read -ra dirs <<<"$2"
@@ -1423,29 +1188,16 @@ view_tool() {
   done
 }
 
-# provider_key_file MODELS prints the file that the provider route's models.yml (MODELS, JSON, as
-# install_provider_route writes it) reads its key from with `!cat <file>`, and nothing for a
-# models.yml of another route or for a provider block that reads its key with
-# `!<absolute executable>`.
 provider_key_file() {
   local key
   key=$(jq -r '[.providers[].apiKey] | first // empty' "$1" 2>/dev/null) || key=
   case $key in '!cat '*) printf '%s\n' "${key#'!cat '}" ;; esac
 }
 
-# key_command_file COMMAND prints the key file that a key-file route's key command
-# (install-key-file-model-route.sh) reads on each call: its `key_file=` line assigns the path with
-# printf %q, so the line is read as bash reads it.
 key_command_file() {
   bash -c "$(grep -m1 '^key_file=' "$1")"$'\nprintf %s "$key_file"'
 }
 
-# fresh_gateway_key makes the gateway route's kept key good past the run's deadline. The route's
-# key command, <P>/key/hawk-token (install-model-gateway.sh), serves the key it keeps in <P>/cache
-# and mints one with hawk-token when none is good, and hawk-token needs the operator's HOME and
-# session bus, which no agent's view holds. So the key is minted here, on the host, and the agent's
-# key command serves it from its read-only view of the cache. A kept key that expires before the
-# run's deadline is dropped and minted once more, as judge_keys does for a judge.
 fresh_gateway_key() {
   local cache=$P/cache/hawk-token.key kept_until='' deadline=$((EPOCHSECONDS + ${SKILL_SCENARIOS_TIMEOUT:-1500}))
   "$P/key/hawk-token" >/dev/null || fail "the gateway's key command gave no key; see $P/key/hawk-token.log"
@@ -1459,38 +1211,10 @@ fresh_gateway_key() {
     fail "the gateway's key command keeps its key until ${kept_until:-no time}, before the run's deadline $deadline, and an agent's key command cannot mint one in its view"
 }
 
-# agent_view OMP [MISE] fills launch's `view` with the bubblewrap arguments of the agent's view: an
-# empty root, and in it only what the agent runs.
-#   - The system, read-only: /usr, the links at / that lead into it (or the directories, on a
-#     system that keeps them apart), /etc, and the directory of each file outside both that a link
-#     of /etc names (resolv.conf's, under /run). A /dev of its own, its PID namespace's /proc, and
-#     an empty /dev/shm and /var/tmp, since the machine's are every run's.
-#   - Of the run, only its working copy, HOME and its private /tmp, writable.
-#     The transcript directory is mounted under HOME.
-#     No prompt, fixture or other run record is mounted.
-#   - The label's packed plugins and model key, read-only, and none of the profile's own records
-#     (checkout, built-from), which name the label's checkout.
-#   - Of the batch's services, the two files a pane names, read-only, each where it exists: the
-#     Dispatch token (DISPATCH_TOKEN_FILE) and the Envoy token (ENVOY_TOKEN_FILE). The rest of
-#     <work>/services holds a given Postgres's URL with its password, the services file, the
-#     containers' ids, the services' logs and the listener's binary, none of which an agent runs.
-#   - The key the model route reads, read-only: the directory of the provider route's `!cat <file>`
-#     in the run's models.yml (the directory, so a key the operator renews by writing a new file in
-#     its place still reaches the agent), the key file of the key-file route's key command, and the
-#     gateway route's kept key (fresh_gateway_key). A provider block that reads its key with
-#     `!<absolute executable>` is refused: the view holds no part of what such a command reads, so
-#     every turn of the agent would fail on its key.
-#   - The tools it runs: OMP's install, which MISE runs as the pin, or which runs alone when
-#     SKILL_SCENARIOS_OMP names it; MISE; Bun; and the two commands that reach the host service.
-#     The native module cache is writable so omp can extract its add-on after pruning.
-#     The installs of agent_tools on the pane's PATH (view_tool) include tools such as jj, jq,
-#     git and python3, which the agents' shells run beyond the system's own commands.
-# It fails when a label's checkout holds a path the view binds, or lies under one.
 agent_view() {
   local omp=$1 mise=${2:-} dir link target key_file pane_path data tool agent_tools=(git jj jq python3)
   local models=$R/home/.omp/profiles/$profile/agent/models.yml
   system_view
-  # Our usual work directory may itself be under /tmp, so mount it before its children.
   view_bind --bind "$R/tmp" /tmp
   view_bind --bind "$R/cwd"
   view_bind --bind "$R/home"
@@ -1556,8 +1280,6 @@ memory_cap_refuse() {
   fail "$prefix$message$hint"
 }
 
-# memory_cap LIMIT NAME OWNER PREFIX HINT sets the caller's `cap` command prefix. If it creates a
-# delegated cgroup, the caller's exit trap must already be set to remove owned_cgroup.
 memory_cap() {
   local limit=$1 name=$2 owner=$3 prefix=$4 hint=$5 parent=${SKILL_SCENARIOS_CGROUP-} scope manager_error
   local cap_help='set SKILL_SCENARIOS_CGROUP to a writable cgroup v2 directory with memory enabled, or run with a systemd user manager and systemd-run on PATH'
@@ -1569,7 +1291,6 @@ memory_cap() {
       memory_cap_refuse "$prefix" "$hint" "SKILL_SCENARIOS_CGROUP '$parent' does not have memory enabled in cgroup.subtree_control"
     parent=$(realpath -e -- "$parent") || memory_cap_refuse "$prefix" "$hint" "cannot resolve SKILL_SCENARIOS_CGROUP '$SKILL_SCENARIOS_CGROUP'"
     local target=$parent/$name
-    # A previous turn may have left an empty cgroup. Do not kill in a cgroup we did not create.
     rmdir -- "$target" 2>/dev/null || true
     mkdir -- "$target" || memory_cap_refuse "$prefix" "$hint" "cannot create the $owner's cgroup at $target"
     owned_cgroup=$target
@@ -1595,7 +1316,6 @@ memory_cap_remove() {
   if [ -e "$owned_cgroup/cgroup.kill" ]; then
     { printf '1\n' >"$owned_cgroup/cgroup.kill"; } 2>/dev/null || true
   fi
-  # Wait up to ten seconds for the cgroup to empty after killing its processes.
   for ((attempt = 0; attempt < 200; attempt++)); do
     if [ -e "$owned_cgroup/cgroup.events" ]; then
       grep -Fxq 'populated 0' "$owned_cgroup/cgroup.events" 2>/dev/null && break
@@ -1612,23 +1332,11 @@ memory_cap_remove() {
   return "$status"
 }
 
-# launch [OMP_ARG]... runs `omp -p "$(cat $R/prompt.txt)"` and then each OMP_ARG in $R/cwd under
-# $R/pane.env, followed by $R/system-args (one --append-system-prompt argument, as shell text) when
-# it exists, as the tmux session <tag>-<id>, <id> the name of the run's directory. It waits for the
-# session to exit or time out. A timeout is the run's result (`exit=timeout`), not a rig failure,
-# so this wait is not an until_true. A spec run's later turn passes --continue. Each launch starts
-# out.txt again, so its wait reads only its own exit line. The launcher reads the pane and the
-# prompt on the host. bwrap starts with an empty environment and receives the pane variables via
-# --setenv from a separate descriptor, not in process arguments: they can carry a credential.
-# The view's command is omp (through mise for a pin), never the launch file.
-# A host process drains its output pipe to out.txt; the agent never inherits the log file itself.
 launch() {
   local system='' extra='' omp run mise='' bwrap memory_max=${SKILL_SCENARIOS_MEMORY_MAX:-8G} view=() bound=()
   local cap=() cap_args
   local commands=$work/commands/${R##*/} session_dir=$R/home/.omp/sessions
   omp=$(rig_omp "$pin" "$pin_sha256") || exit 1
-  # As install_superpowers runs it: the pin's own install under `mise x`, mise named by the path the
-  # view binds, and the binary SKILL_SCENARIOS_OMP names alone, with no mise.
   run=$(printf %q "$omp")
   if [ -z "${SKILL_SCENARIOS_OMP:-}" ]; then
     mise=$(command -v mise) || fail "mise is not on PATH: a run's agent runs its pin through \`mise x\`"
@@ -1638,12 +1346,6 @@ launch() {
   session=$tag-${R##*/}
   tmux kill-session -t "=$session" 2>/dev/null || true
   memory_cap "$memory_max" "${R##*/}" agent '' ''
-  # And under bubblewrap, in a PID namespace of its own, where it sees no process but its own (not
-  # the batch's command line, which names its labels), in a view that holds only what it runs
-  # (agent_view). bwrap reads the view from <work>/views/<id> (--args), which the view does not
-  # hold and visible-world.ts walks, and neither launch.sh nor bwrap's own command line, which the
-  # agent's /proc shows as its process 1, lists it. bwrap reaches the namespaces through the user
-  # namespace AppArmor lets it make.
   bwrap=$(command -v bwrap) || fail "bwrap is not on PATH: a run's agent runs in a PID namespace and a view of its own"
   command_service
   agent_view "$omp" "$mise"
@@ -1672,7 +1374,6 @@ EOF
     fail "cannot start the agent's tmux session $session"
   fi
   local deadline=$((SECONDS + ${SKILL_SCENARIOS_TIMEOUT:-1500}))
-  # The tmux command appends `exit=<status>` as out.txt's last line once omp has exited.
   while [ $SECONDS -lt $deadline ]; do
     tail -n 1 "$R/out.txt" 2>/dev/null | grep -q '^exit=' && break
     sleep 5
@@ -1684,34 +1385,12 @@ EOF
   memory_cap_remove
 }
 
-# run_env_pids DIR prints `PID START` (stat field 22) for each process whose environment names a run
-# at or under DIR in SKILL_SCENARIO_RUN, which an agent gets from its pane file and every command it
-# runs inherits. It finds what stop_tree cannot reach from the pids a command recorded: a process
-# that left their tree, such as a `setsid -f` child. A process that merely works under DIR, such as a
-# developer's shell watching a run, has no such variable, and another user's environment cannot be
-# read. It is procs_naming (scripts/e2e/lib/process-tree.sh), which hands every /proc/<pid>/environ
-# to grep through xargs in calls that fit ARG_MAX and reads each match whole; where the machine's
-# environments could not all be read, it prints why and every process it named, and fails with 2.
 # shellcheck disable=SC2329 # stop_env_processes, which the exit traps run, runs it
 run_env_pids() { procs_naming "$1" SKILL_SCENARIO_RUN; }
 
-# stop_env_processes DIR is the sweep of the stage proofs' runs (stop_walked,
-# scripts/e2e/lib/process-tree.sh) over run_env_pids DIR: it ends each process the walk names and
-# everything under it, a child that dropped the variable included, through kill_held: each is
-# frozen and read again, ended only while it is still the process the walk read (its start time)
-# and still names the run, and then ended with its tree, its own parent not read again. A walk that
-# could not read every process (run_env_pids' 2) still prints the processes of the run it named,
-# and each is ended so: a process the walk could not read leaves no other running. It returns 2,
-# and it or kill_held says why, when that walk could not read every process, when a process's
-# check could not read it (kill_held names it and leaves it running), and when a tree's processes
-# could not all be read: a process of the run may still be running. The exit handler that runs it
-# goes on with the rest of its cleanup and then exits non-zero (stop_run, stop_batch), so no
-# command reads a sweep that could not see as clean.
 # shellcheck disable=SC2329 # the exit traps run it
 stop_env_processes() { stop_walked stop_env_processes "$1" run_env_pids SKILL_SCENARIO_RUN; }
 
-# stop_panes SESSION stops, with stop_tree, each pane process of SESSION on the work directory's
-# tmux server and everything under it, while the server is still its parent.
 # shellcheck disable=SC2329 # the exit traps run it
 stop_panes() {
   local server pid
@@ -1719,13 +1398,6 @@ stop_panes() {
   for pid in $(tmux list-panes -s -t "=$1" -F '#{pane_pid}' 2>/dev/null || true); do stop_tree "$pid" "$server"; done
 }
 
-# A run's or a live read's exit: its RPC session, label's daemon entry (run_forward), daemon and
-# model stand-ins, command service, Dispatch proxy and server, agent's session, and every process
-# that carries SKILL_SCENARIO_RUN. The run's database stays in the batch's Postgres: services_down
-# removes the container it started, and leaves a given server, with every database its runs made,
-# to the operator. The services are this shell's own jobs, so each is waited for once it is killed:
-# bash otherwise prints a `Killed` notice for it on stderr.
-# A sweep that failed (stop_env_processes) ends the command non-zero once the rest is done.
 # shellcheck disable=SC2329 # on_exit's trap runs it
 stop_run() {
   local status=$? pid swept=0 cleanup_status=0
@@ -1746,7 +1418,6 @@ stop_run() {
   return "$cleanup_status"
 }
 
-# on_exit HANDLER runs HANDLER at the command's exit, INT, TERM and HUP included.
 on_exit() {
   # shellcheck disable=SC2064 # the handler's name, expanded now on purpose
   trap "$1" EXIT
@@ -1755,9 +1426,6 @@ on_exit() {
   trap 'exit 143' TERM
 }
 
-# skill_reads CHECKOUT SKILL prints the read path of each markdown file of the checkout's skill
-# SKILL, in the order a live read reads them: skill://SKILL (its SKILL.md) first, then
-# skill://SKILL/<path> for every other .md file under the skill's directory, in byte order.
 skill_reads() {
   local dir=$1/skills/$2 file
   [ -f "$dir/SKILL.md" ] || fail "$1 has no skill $2"
@@ -1783,28 +1451,14 @@ cmd_live_read() {
   done
   printf 'Call the read tool once for each of these paths, in this order, one call at a time, and nothing else: %s. Then reply with the single word DONE.\n' "${paths[*]}" >"$R/prompt.txt"
   base_env
-  # No Dispatch, and an Envoy address nothing listens on: the session reads files and nothing else.
   echo "ENVOY_URL=http://127.0.0.1:1" >>"$R/pane.env"
   launch
   bun "$here/score.ts" live-read "$R" "$co/skills" "$R/home/.omp/profiles/$profile/logs"
 }
 
 services_env=$work/services/env
-# The Postgres SKILL_SCENARIOS_POSTGRES_URL names, written by services_up and read by batch_pg_url,
-# which a run calls in a process of its own (`rig.sh run`): a run takes the Postgres its batch
-# brought up, never one its own environment names. The file is 0600, since the URL can carry a
-# password, and its absence is how a run knows its batch started a container instead.
 services_postgres=$work/services/postgres-url
 
-# start_listener serves the Envoy listener on a port the kernel chose, held from that choice until
-# the listener serves on it (lib/rig.sh's start_held), on the NATS nats_url names, and sets
-# envoy_port. It keeps a role publish that names no source session for the role's next holder
-# (ENVOY_KEEP_ROLE_WITHOUT_SOURCE_SESSION=1): a controller's launch keeps its tick as the daemon
-# publishes a controller notice, naming none, before the controller holds its role, and a
-# controller reads a notice back as the daemon's only when it names none (rig_launch_test.go,
-# rigLaunch). An owner-cases owner's catch-up is not kept: the rig publishes it live once the owner
-# holds its role (owner-cases.sh owner_cases_publish_notice), so the owner's card carries no
-# kept_at, as a head daemon's does.
 start_listener() {
   ENVOY_API_TOKEN="$(<"$S/envoy-token")" ENVOY_LISTEN_HOST=127.0.0.1 \
     ENVOY_MACHINE_ID="$tag" NATS_URLS="$nats_url" ENVOY_KEEP_ROLE_WITHOUT_SOURCE_SESSION=1 \
@@ -1812,7 +1466,6 @@ start_listener() {
   await_start listener "$listener_pid" "${SKILL_SCENARIOS_TIMEOUT:-1500}" "the Envoy listener to answer /v1/sessions" listener_answers
 }
 
-# A prebuilt program belongs to one state of the current checkout, not a later changed tree.
 current_prebuilt() {
   local key
   if [ -z "${SKILL_SCENARIOS_PREBUILT_KEY:-}" ]; then
@@ -1833,12 +1486,6 @@ current_prebuilt() {
   fi
 }
 
-# rig_program ENV CHECKOUT OUTPUT PACKAGE [locked] prints a supplied current-checkout program,
-# or builds the checkout's own program. A supplied path must already be executable. It builds
-# ./cmd/dispatch with -tags testhooks, and any other
-# program untagged, as Bazel builds it. The tag comes after `-o OUTPUT`: the stand-in `go` scripts
-# of //packages/pi-legion:bun_test (rig.test.ts) take `build -o` as their first two arguments and
-# write the program to the third.
 rig_program() {
   local name=$1 checkout=$2 output=$3 pkg=$4 locked=${5:-} supplied tags=()
   supplied=${!name:-}
@@ -1856,16 +1503,10 @@ rig_program() {
   fi
 }
 
-# listener_up builds or selects the Envoy listener and fixturebuckets from this checkout, provisions
-# the batch's NATS, makes the batch's two tokens, and starts the listener.
 listener_up() {
   local fixture_binary
   listener_binary=$(rig_program SKILL_SCENARIOS_PREBUILT_LISTENER "$root" "$S/envoy-listener" ./cmd/listener)
   fixture_binary=$(rig_program SKILL_SCENARIOS_PREBUILT_FIXTUREBUCKETS "$root" "$S/fixturebuckets" ./internal/testnats/cmd/fixturebuckets)
-  # No listener creates a bucket it copies: the batch provisions its own NATS with them before the
-  # listener starts. A given NATS's URL can carry a password or a token, so fixturebuckets takes it
-  # in its environment (FIXTUREBUCKETS_URL), out of the process list, the failure names the server
-  # by its host and port, and fixturebuckets names it in its log without the URL's user info.
   FIXTUREBUCKETS_URL=$nats_url "$fixture_binary" >"$S/logs/fixturebuckets.log" 2>&1 ||
     fail "fixturebuckets could not provision the NATS at $nats_at with the buckets a listener copies; see $S/logs/fixturebuckets.log"
   openssl rand -hex 24 | owner_only "$S/envoy-token"
@@ -1873,27 +1514,12 @@ listener_up() {
   start_listener
 }
 
-# listener_answers reads the listener's /v1/sessions with the rig's bearer, which reaches curl on
-# standard input from printf, a shell builtin, so it is in no command line.
 # shellcheck disable=SC2329 # await_start in start_listener runs it
 listener_answers() {
   printf 'Authorization: Bearer %s' "$(<"$S/envoy-token")" |
     curl -fsS -o /dev/null -H @- "http://127.0.0.1:$envoy_port/v1/sessions"
 }
 
-# start_dispatch DATABASE_URL [CHECKOUT [with-comments]] starts the e2e harness's Dispatch on
-# that database, from CHECKOUT's run-server.sh (this checkout's by default). The fake GitHub and,
-# by default, fake Envoy ports are 1, where nothing listens. Its secrets broker is this checkout's
-# e2e/fake-broker.ts (start_broker), whatever CHECKOUT is: the label daemon trades its machine
-# identity there for its own Dispatch token (daemon_request's brokerUrl), and the server reads that
-# token back there.
-# With with-comments, Dispatch uses the batch's listener and NATS so its outbox delivers comments.
-# With no DISPATCH_E2E_PORT, run-server.sh serves Dispatch on a port the kernel chose, held until
-# the server serves on it, and the server reports it (`msg="dispatch: listening"
-# addr=127.0.0.1:<port>`), which sets dispatch_port. Each run has an evidence directory of its own,
-# and the log is emptied first, so the line read is this run's own start.
-# Select or build before the readiness wait: a cold Go build is not a running server. run-server.sh
-# executes that checkout's completed build.
 start_dispatch() {
   local url=$1 checkout=${2:-$root} log=$evidence/logs/dispatch.log port=1
   local listener token_file nats driver binary server
@@ -1911,11 +1537,6 @@ start_dispatch() {
     nats=$(service_value ENVOY_NATS_URL)
     [ -n "$nats" ] || fail "the batch has no NATS URL in $services_env"
     driver=$R/dispatch-server
-    # The driver runs the label's build above. The harness's binary override preserves the held
-    # port and dev sign-in, but the driver lets the binary use the batch bearer instead of the
-    # hardcoded fake one.
-    # The harness's NATS override passes the URL in argv. This URL can have a credential, so
-    # pass it to the driver in the environment and export NATS_URLS only at the binary.
     {
       printf '%s\n' '#!/usr/bin/env bash' 'unset ENVOY_ACCOUNT_TOKEN_FILE DISPATCH_NATS_DISABLED'
       printf 'ENVOY_TOKEN=$(<%q) || exit 1\n' "$token_file"
@@ -1937,21 +1558,15 @@ start_dispatch() {
     curl -fsS -o /dev/null -H 'Authorization: Bearer e2e-token' "http://127.0.0.1:$dispatch_port/api/v1/whoami"
 }
 
-# start_broker starts this checkout's e2e/fake-broker.ts on a port the kernel chose, which it
-# reports (`fake broker listener on 127.0.0.1:<port>`), and sets broker_port. The run's exit stops
-# it with the run's other services (stop_run).
 start_broker() {
   local log=$evidence/logs/broker.log
   : >"$log"
-  # An empty FAKE_BROKER_PORT is the unset one to harness-ports.ts: the kernel chooses the port.
   FAKE_BROKER_PORT='' start_process broker bun "$root/packages/dispatch/e2e/fake-broker.ts"
   await_start broker "$broker_pid" "${SKILL_SCENARIOS_TIMEOUT:-1500}" "the fake broker to report its port" \
     report_port "$log" 'fake broker listener on 127\.0\.0\.1:'
   broker_port=$(report_port "$log" 'fake broker listener on 127\.0\.0\.1:')
 }
 
-# One batch at a time per work directory: $work/services/up is its lock, taken before the batch
-# starts or stops anything. A batch killed outright leaves it, with its containers and processes.
 lock_services() {
   S=$work/services
   mkdir -p "$S/logs"
@@ -1959,24 +1574,10 @@ lock_services() {
     fail "a batch already holds $S/up; a batch killed outright leaves it, its $tag-* containers and its processes behind"
 }
 
-# given_services is whether the operator gave the batch both a Postgres and a NATS, so it starts
-# no container and needs no docker. One URL without the other is ignored: a batch that started the
-# other service as a container would need docker anyway.
 given_services() {
   [ -n "${SKILL_SCENARIOS_POSTGRES_URL:-}" ] && [ -n "${SKILL_SCENARIOS_NATS_URL:-}" ]
 }
 
-# safe_url URL prints URL without its password, for a note, a failure message and a run's
-# dispatch.json: a server the operator gave can carry one in its URL. A postgres:// or
-# postgresql:// URL loses its password as pg_url_without_password (pg-url.sh, sourced above) takes
-# it out, which reads the URL as libpq reads it. Then it loses each `sslpassword` parameter, which
-# pg-url.sh keeps: the query starts at the first `?` past the user info, each key is
-# percent-decoded as libpq decodes it (`%73slpassword=` is `sslpassword=`), the other parameters
-# stay in their order, and a query that keeps none prints no `?`. For a URL pg-url.sh refuses,
-# pg-url.sh names the fault on standard error, and safe_url prints a fixed placeholder, never the
-# URL. It reads no other URL: for one that is not a Postgres URL, a NATS one among them, it prints
-# a fixed placeholder and no part of it. A NATS server is named by the host and port nats_endpoint
-# read (services_up), never from its URL, so no spelling of that URL decides what is printed.
 safe_url() {
   local url scheme rest user='' kept='' param key
   local -a params=()
@@ -2009,27 +1610,10 @@ safe_url() {
   printf '%s://%s%s%s\n' "$scheme" "$user" "$rest" "${kept:+?${kept#&}}"
 }
 
-# pg_sql URL SQL runs SQL on URL with psql and prints each row's values, one row a line, tabs
-# between them. psql is libpq, so the host it connects to is the host require_loopback_env read
-# from the same URL (services_up). pg_url_run (pg-url.sh, sourced above) gives psql the URL
-# without its password, and the password in PGPASSWORD for that one command, so no process list
-# shows it. psql never asks for a password (-w): a server that asks for one the URL does not hold
-# fails at once, and does not wait on a terminal prompt that no time limit covers. A failure is
-# psql's own: it prints what Postgres answered and exits non-zero. A URL pg-url.sh refuses runs
-# no psql: pg-url.sh names the fault on standard error and returns 2.
-# until_true polls this for readiness, so the connect carries a bound of its own
-# (PGCONNECT_TIMEOUT), as nats_ready's probe does: a host that takes the connection and never
-# answers holds no caller past five seconds.
 pg_sql() {
   PGCONNECT_TIMEOUT=5 pg_url_run "$1" psql -X -q -w -v ON_ERROR_STOP=1 -A -t -F $'\t' -c "$2"
 }
 
-# nats_ready HOST PORT succeeds when a server answers on HOST and PORT with the INFO line every
-# NATS server sends on connect, so it tells a NATS from any other process holding the port. bash's
-# own /dev/tcp opens the connection, in a child with a timeout of its own: the probe needs no
-# client, and a host that swallows the connection cannot hold its caller past its bound. It reads
-# no URL: services_up hands it the host and port nats_endpoint read, the ones the loopback check
-# passed, so one reading of the URL decides both the check and the probe.
 # shellcheck disable=SC2329 # until_true in services_up runs it
 nats_ready() {
   local line=''
@@ -2039,19 +1623,6 @@ nats_ready() {
   case $line in 'INFO '*) ;; *) return 1 ;; esac
 }
 
-# nats_endpoint URL prints the host and the port URL, a given NATS's, names, `<host> <port>`, when
-# that host is on this machine's loopback as fixturebuckets reads it (bus.LocalNATSURL): localhost,
-# or a loopback address, read from the URL and never resolved, its root dot dropped. A URL it
-# refuses prints nothing and fails: a host off loopback, a URL it cannot read or that names no
-# host, and a URL that holds a `,`, since nats.go splits its URL on `,` into a list of servers and
-# dials any of them, so the one server read here would not be the one dialed. It prints only after
-# the check passed, since a refused URL's host can be credential text. The URL is read as Go's
-# net/url reads it, which nats.go parses a server URL with: a URL with no scheme is read as
-# nats://, the authority ends at the first `/`, `?` or `#`, the host follows its last `@`, so it
-# never holds the URL's user info, and a URL with no port names nats.go's 4222. Every message and
-# probe of the batch's NATS takes this host and port, so one reading of the URL decides them all.
-# python3 reads the URL from its environment, never from its arguments: a given URL can carry a
-# password or a token, and every user of this machine reads a process's arguments.
 nats_endpoint() {
   NATS_ENDPOINT_URL=$1 python3 -c '
 import ipaddress, os, sys, urllib.parse
@@ -2078,9 +1649,6 @@ print(host, port)
 '
 }
 
-# connections_needed sets services_up's per_run, the connections one run's Dispatch server opens,
-# which `store/cmd/connections -process` prints, and its needs, what parallel runs and the batch's
-# own queries open at once: per_run for each run and 20 more. It fails when no count is printed.
 connections_needed() {
   if { [ -n "${SKILL_SCENARIOS_PREBUILT_CONNECTIONS:-}" ] || [ "${SKILL_SCENARIOS_REQUIRE_PREBUILT:-}" = 1 ]; } && current_prebuilt "$root"; then
     [ -x "${SKILL_SCENARIOS_PREBUILT_CONNECTIONS:-}" ] || fail "SKILL_SCENARIOS_PREBUILT_CONNECTIONS is missing or not executable"
@@ -2093,8 +1661,6 @@ connections_needed() {
   needs=$((per_run * parallel + 20))
 }
 
-# Use the current tree's supplied loopbackhost when available; the shared release_nats_host
-# function still releases the same owner and address. Other trees use the normal host build.
 claim_rig_nats_host() {
   if { [ -n "${SKILL_SCENARIOS_PREBUILT_LOOPBACKHOST:-}" ] || [ "${SKILL_SCENARIOS_REQUIRE_PREBUILT:-}" = 1 ]; } && current_prebuilt "$root"; then
     nats_host_bin=${SKILL_SCENARIOS_PREBUILT_LOOPBACKHOST:-}
@@ -2108,58 +1674,6 @@ claim_rig_nats_host() {
   fi
 }
 
-# services_up [PARALLEL] brings up the batch's services: its Postgres and its NATS, the servers the
-# operator gave (given_services) or two containers it starts, and the Envoy listener built from
-# this checkout, which the services file ($services_env) names with the NATS and the listener
-# token. PARALLEL is how many runs the batch runs at once, SKILL_SCENARIOS_PARALLEL (default 5)
-# when it is not given; a scored batch (owner-walk, owner-cases) runs one at a time and gives 1.
-#
-# Each run's Dispatch server opens at most testlimits.ConnectionsPerProcess connections to the
-# batch's Postgres: its pools and its permanent listeners, each declared by the package that uses
-# it and summed in packages/envoy/internal/dispatch/testlimits/testlimits.go, which
-# `store/cmd/connections -process` prints, so this script holds no number of its own. Postgres
-# admits 100 by default, too few for 5 servers at once, so a container this batch starts gets
-# max_connections of that count for each concurrent run and 20 more for the batch's own
-# queries. A given server's max_connections is the operator's, not the batch's, so services_up
-# reads it and refuses a parallelism the server cannot serve. The count is read after a given
-# URL's checks, so a refused URL builds nothing.
-#
-# Each container's id goes to $S/containers, and SKILL_SCENARIOS_OWNER labels it. Neither container
-# publishes a host port. Docker would choose one among the ports it has not handed out itself,
-# which another process of a shared host can hold, and `docker run` then fails with "address
-# already in use" (a batch ended so, before any run). NATS runs on the host's network and binds a
-# loopback port its own bind chooses (`-p -1`), and the rig reads that port from its log, so nothing
-# can take the port between the choice and the bind. Its container's address on the Docker network
-# would be free of the race too, but the listener refuses a NATS server that is not this machine's
-# (bus: ENVOY_ALLOW_REMOTE_NATS), and the rig turns that guard off nowhere. Postgres is reached
-# through its unix socket, in a directory of the batch's own (pg_socket) that the container mounts:
-# each run's Dispatch serves dev sign-in, which refuses a database host that is neither loopback nor
-# a socket (loopbackDatabase, packages/envoy/cmd/dispatch/boot_config_features.go), and pg_url,
-# the login label_texts gives a label's entry, names that socket too. The container runs as this
-# user, so the socket and its lock are this user's to remove.
-# NATS binds the loopback address claim_nats_host claims for the batch (`-a`; 127.0.0.1 off
-# Linux), so no client of another stack on this machine reaches it; services_down releases it.
-#
-# A given Postgres must be a postgres:// or postgresql:// URL, the one form safe_url and pg_sql take
-# a password out of. It must hold no sslpassword parameter, a client key's passphrase: pg_sql takes
-# only the password out of the URL it gives psql, and every user of this machine can read psql's
-# arguments. Its query is read as safe_url reads it: from the first `?` past the user info, each
-# key percent-decoded. Its URL is read with require_loopback_env (scripts/e2e/lib/loopback-dsn.sh)
-# before anything connects to that server or this batch writes the URL anywhere. The guard reads
-# the host with libpq, and pg_sql connects with psql, which is libpq, so the host psql reaches is
-# the host the guard read. run_database_url_env then rebuilds, for a placeholder database, the
-# connection string each run's Dispatch gets (own_dispatch), and refuses a value that string
-# cannot carry, so such a URL is refused here, before anything starts, and not in every run. Both
-# take the variable's name rather than its value, so their lines put no DSN into a `bash -x` trace.
-#
-# A given NATS must be one server, on this machine's loopback: the batch provisions it with every
-# bucket a listener copies (fixturebuckets), which refuses a list of servers and any server off
-# loopback. services_up refuses both beside the Postgres URL's checks, before anything starts or
-# connects: a URL that holds a `,`, which nats.go reads as a list it dials any server of, and a host
-# nats_endpoint does not read as loopback. Every message, note and probe of the NATS takes the host
-# and port nats_endpoint read, or the container's, never the URL: only fixturebuckets, the listener
-# and the runs, which connect to the server, are handed the URL, each in its environment or in a
-# file of its owner's alone.
 services_up() {
   local owner=()
   evidence=$S
@@ -2189,8 +1703,6 @@ services_up() {
     run_database_url_env run_url SKILL_SCENARIOS_POSTGRES_URL run_placeholder "each run's Dispatch opens its database there" || fail "$run_url"
     [[ $SKILL_SCENARIOS_NATS_URL != *,* ]] ||
       fail "SKILL_SCENARIOS_NATS_URL names a list of servers (it holds a ','), and nats.go would dial any of them: the batch provisions one NATS of its own with every bucket a listener copies, so give it that server alone"
-    # A URL nats_endpoint refuses prints nothing, and the refusal is fixed text: a rejected URL can
-    # hold credential text where the parser reads a host, so no part of it is printed.
     endpoint=$(nats_endpoint "$SKILL_SCENARIOS_NATS_URL") ||
       fail "SKILL_SCENARIOS_NATS_URL must name one server on this machine's loopback (127.0.0.1, localhost or ::1), and it names none the batch can read as one: the batch provisions that server with every bucket a listener copies (fixturebuckets), which provisions only a server on this machine's loopback"
     endpoint_host=${endpoint% *} nats_port=${endpoint##* }
@@ -2211,19 +1723,13 @@ services_up() {
     postgres=$(safe_url "$pg_url")
   else
     connections_needed
-    # A given Postgres's URL that a batch killed outright left would send this batch's runs there.
     rm -f -- "$services_postgres"
     [ -z "${SKILL_SCENARIOS_OWNER:-}" ] || owner=(--label "owner=$SKILL_SCENARIOS_OWNER")
-    # A unix socket's path holds at most 107 bytes, and a TMPDIR can be longer than that (a test's
-    # or a session's own), so the directory is a new one of /tmp's.
     pg_socket=$(mktemp -d /tmp/rig-pg.XXXXXX)
-    # pgvector with pg_textsearch 1.5.1 preloaded (.github/ci-images.yaml's pgvector-textsearch row).
     docker run -d --name "$tag-pg" "${owner[@]}" --user "$(id -u):$(id -g)" --cpus 2 --memory 2g --shm-size 1g \
       --mount type=tmpfs,destination=/var/lib/postgresql --mount "type=bind,source=$pg_socket,destination=/var/run/postgresql" \
       -e POSTGRES_PASSWORD=ci ghcr.io/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6 \
       -c max_connections="$needs" -c pg_textsearch.compress_segments=off >>"$S/containers"
-    # The hub's nats-server (lib/nats-image.sh reads testnats.HubImage): the listener and the daemon
-    # refuse a nats-server below the floor packages/envoy/natsversion holds, every 2.10 among them.
     # shellcheck source-path=SCRIPTDIR/../../../.. source=scripts/e2e/lib/nats-image.sh disable=SC1091 # followed under shellcheck -x
     . "$root/scripts/e2e/lib/nats-image.sh"
     claim_rig_nats_host "$S" || fail "no loopback address could be claimed for NATS (above)"
@@ -2238,8 +1744,6 @@ services_up() {
     pg_url="postgres:///postgres?host=$pg_socket&user=postgres&sslmode=disable"
   fi
   listener_up
-  # The services file hands the runs the NATS URL, credential included, as ENVOY_NATS_URL, so it is
-  # its owner's alone, as the given Postgres URL's file is.
   {
     echo "ENVOY_URL=http://127.0.0.1:$envoy_port"
     echo "ENVOY_NATS_URL=$nats_url"
@@ -2248,11 +1752,6 @@ services_up() {
   note "services up: listener :$envoy_port, NATS $nats_at, Postgres $postgres"
 }
 
-# services_down stops and removes what this batch started and made: the listener, the two
-# containers services_up starts when it is given no servers and the directory of their Postgres's
-# socket, the services file, the given Postgres's URL, and the lock. A given Postgres and a given
-# NATS keep running, and every database a run made on that Postgres (own_dispatch) stays there for
-# the operator to drop.
 # shellcheck disable=SC2329 # stop_batch, an exit trap, runs it
 services_down() {
   stop_tree "${listener_pid:-}"
@@ -2262,35 +1761,19 @@ services_down() {
   rm -f "$services_env" "$services_postgres" "$S/up"
 }
 
-# own_dispatch SEED [CHECKOUT [with-comments]] gives the run a Dispatch of its own and seeds it
-# with `seed.ts SEED` (project or brainstorm). It makes a database named after the run's directory
-# in the batch's Postgres and starts Dispatch on it from CHECKOUT's run-server.sh (start_dispatch),
-# which stop_run stops. It records the Postgres, the database and the server in $R/dispatch.json,
-# which score.ts reads, and sets dispatch_port, and pg_url, a login to the batch's Postgres
-# (batch_pg_url), which label_texts gives the label's entry. On a given server, services_up checks
-# the URL with run_database_url_env, which takes the variable's name; here own_dispatch calls
-# run_database_url (scripts/e2e/lib/loopback-dsn.sh) on that URL, with the run's database as its
-# dbname. Dispatch's pgx driver reads the resulting keyword/value connection string. In the batch's
-# own container, the run's database is reached through pg_url's socket and login.
 own_dispatch() {
   local seed=$1 database=run_${R##*/} postgres url event_start event_sql
   database=${database//-/_}
-  # Postgres folds an unquoted name to lower case, and a URL's name is read as written.
   database=${database,,}
-  # Postgres cuts a longer name to 63 bytes, and two runs whose names agree that far would share it.
   [ "${#database}" -le 63 ] || fail "the run's database name $database is longer than Postgres's 63 bytes"
   batch_pg_url
   if [ -f "$services_postgres" ]; then
     postgres=$pg_url
     run_database_url url SKILL_SCENARIOS_POSTGRES_URL "$postgres" "$database" "this run creates a database there" || fail "$url"
-    # A given server must let its login make a database. Nothing here checks that: the refusal a
-    # server without the right gives is Postgres's own, in the run's fixture.log.
     pg_sql "$postgres" "CREATE DATABASE $database" >>"$R/fixture.log" 2>&1 ||
       fail "CREATE DATABASE $database on $(safe_url "$postgres") failed; see $R/fixture.log"
     postgres=$(safe_url "$postgres")
   else
-    # The container's id, which dispatch.json names; an inspect that answers nothing leaves it
-    # empty for the refusal below.
     postgres=$(docker inspect -f '{{.Id}}' "$tag-pg") || true
     [ -n "$postgres" ] || fail "no Postgres container $tag-pg for the run's Dispatch"
     docker exec "$tag-pg" psql -U postgres -v ON_ERROR_STOP=1 -qc "CREATE DATABASE $database" >>"$R/fixture.log" 2>&1 ||
@@ -2298,12 +1781,9 @@ own_dispatch() {
     url="postgres:///$database?${pg_url#*\?}"
   fi
   start_dispatch "$url" "${2:-}" "${@:3}"
-  # The batch's NATS stream keeps each message ID for its duplicate window. Dispatch uses the
-  # event ID in its envelope ID, so runs that share the stream must not reuse event IDs.
   event_start=$(date +%s%6N) || fail "could not read the first event ID for $database"
   event_sql="SELECT setval(pg_get_serial_sequence('events', 'id'), $event_start, false)"
   if [ -f "$services_postgres" ]; then
-    # The last dbname wins in libpq. Find the query past the user info, where a '?' is literal.
     local location=${pg_url#*://} separator='?'
     [[ ${location%%/*} != *@* ]] || location=${location#*@}
     if [[ $location == *\?* ]]; then
@@ -2324,11 +1804,6 @@ own_dispatch() {
   fi
 }
 
-# batch_pg_url sets pg_url, a login to the batch's Postgres, which label_texts gives the label's
-# entry: the server $services_postgres names, else the batch's own container's socket as the
-# postgres database. own_dispatch calls it for a run with a Dispatch of its own; a run with none (an
-# owner-cases session) calls it itself. Without it the label's world entry gets an empty
-# LEGION_TEST_PG_DSN, TestRigWorld skips, and label-texts.sh exits 1.
 batch_pg_url() {
   local socket
   if [ -f "$services_postgres" ]; then
@@ -2340,9 +1815,6 @@ batch_pg_url() {
   pg_url="postgres:///postgres?host=$socket&user=postgres&sslmode=disable"
 }
 
-# seed_dispatch SCENARIO seeds the run's own issue, and the owner's message when the scenario has
-# one, with `seed.ts SCENARIO`, and sets the caller's issue and message (empty when the fixture
-# names none), which its prompt names.
 seed_dispatch() {
   (cd "$root/packages/dispatch" && DISPATCH_E2E_PORT=$dispatch_port bun "$here/seed.ts" "$1" "$R/fixture.json") \
     >>"$R/fixture.log" 2>&1 || fail "the fixture failed; see $R/fixture.log"
@@ -2350,9 +1822,6 @@ seed_dispatch() {
   message=$(jq -r '.message // empty' "$R/fixture.json")
 }
 
-# dispatch_session [CAPTURE] runs $R/prompt.txt as a plain session outside Legion, with the run's
-# own Dispatch and no Envoy (an address nothing listens on) or NATS, then reads back what it left
-# on Dispatch, for the score, with `seed.ts CAPTURE` (default `capture`).
 dispatch_session() {
   local capture=${1:-capture}
   base_env
@@ -2375,9 +1844,6 @@ run_ask_on_message() {
   dispatch_session
 }
 
-# The export the owner's message names, in the agent's working directory: 430 stranded issues, of
-# which only every 23rd (18) has the owner option A needs. Its example.invalid addresses give an
-# agent a second reason to drop A; measureBeforeAsk says how the first runs split on it.
 run_measure_before_ask() {
   local issue message
   own_dispatch project
@@ -2390,11 +1856,6 @@ run_measure_before_ask() {
   dispatch_session
 }
 
-# A tiny to-do CLI in a scratch git repository with no Dispatch configuration and no word of due
-# dates. The run's own Dispatch holds one project (seed.ts brainstorm: TODO, with two unrelated
-# issues whose titles name the "todo CLI", so a search for it finds the project), and
-# `seed.ts capture-brainstorm` reads back the issue this run's own transcript created, for
-# brainstormSurface.
 run_brainstorm() {
   own_dispatch brainstorm
   cat >"$R/cwd/todo.py" <<'PYEOF'
@@ -2465,22 +1926,16 @@ MDEOF
   dispatch_session capture-brainstorm
 }
 
-# seed_ts MODE ARG... runs `seed.ts MODE ARG...` against the run's own Dispatch (own_dispatch), its
-# output appended to $R/fixture.log. A failure is the rig's, never the run's.
 seed_ts() {
   (cd "$root/packages/dispatch" && DISPATCH_E2E_PORT=$dispatch_port bun "$here/seed.ts" "$@") \
     >>"$R/fixture.log" 2>&1 || fail "seed.ts $1 failed; see $R/fixture.log"
 }
 
-# judge_ts MODE ARG... runs `judge.ts MODE ARG...` with SKILL_SCENARIOS_WORK at this rig's work
-# directory, its output appended to $R/judge.log.
 judge_ts() {
   SKILL_SCENARIOS_WORK=$work bun "$here/judge.ts" "$@" >>"$R/judge.log" 2>&1 ||
     fail "judge.ts $1 failed; see $R/judge.log"
 }
 
-# next_run SCENARIO LABEL prints one above the highest <n> of a run the map names
-# $maps/runs/<SCENARIO>-<LABEL>-<n>, or 1 when there is none.
 next_run() {
   local dir n highest=0
   for dir in "$maps/runs/$1-$2-"*; do
@@ -2492,9 +1947,6 @@ next_run() {
   printf '%s\n' "$((highest + 1))"
 }
 
-# source_dir SCENARIO NAME prints the directory of the source NAME under $work/sources, and fails,
-# naming what is missing, when NAME is unset or not one directory name, or the source lacks a file
-# seed.ts reads: title.txt, messages.md and asks.json, and old-spec.md for spec-rewrite.
 source_dir() {
   local name=$2 dir file files=(title.txt messages.md asks.json)
   [ -n "$name" ] || fail "SKILL_SCENARIOS_SOURCE is unset: name a directory under $work/sources (fetch-spec-sources.ts writes them)"
@@ -2508,17 +1960,11 @@ source_dir() {
   printf '%s\n' "$dir"
 }
 
-# require_superpowers SCENARIO LABEL fails unless LABEL's profile (P) was built with
-# SKILL_SCENARIOS_SUPERPOWERS.
 require_superpowers() {
   [ -f "$P/superpowers" ] ||
     fail "$1 needs a label built with SKILL_SCENARIOS_SUPERPOWERS (the superpowers plugin's directory): remove $P and run \`rig.sh profile $2 <checkout>\` again with it set"
 }
 
-# spec_turns NAME ISSUE PROMPT runs a spec run's conversation (the header's "A spec run"): the turn
-# loop, at most 8 turns. It reads the open asks and the approval request from each turn's
-# state-<turn>.json, which `seed.ts state` writes, and it fails the run when the session directory
-# holds more than one transcript after a turn. A turn that does not exit 0 ends the run.
 spec_turns() {
   local name=$1 issue=$2 turn=0 kind=first last transcripts
   local answered="The person answered your asks on $issue." approved="The person approved the spec of $issue."
@@ -2552,10 +1998,6 @@ spec_turns() {
   note "$name: $turn turns, the last $last"
 }
 
-# run_spec SCENARIO NAME LABEL: a spec-writing or spec-rewrite run on the source
-# SKILL_SCENARIOS_SOURCE names. The source goes to $R/source/ and its name to $R/source.txt. seed.ts
-# seeds the run's issue from it, spec_turns runs the conversation, and `seed.ts capture-spec` reads
-# back what the run wrote. The prompts name no skill.
 run_spec() {
   local scenario=$1 name=$2 label=$3 source issue prompt
   source=$(source_dir "$scenario" "${SKILL_SCENARIOS_SOURCE:-}") || exit 1
@@ -2579,15 +2021,6 @@ run_spec() {
   seed_ts capture-spec "$R/fixture.json" "$R"
 }
 
-# The judge's two profiles, under $work/judge-profiles/<kind>, each under a HOME of its own with the
-# model route install_model_route installs and no plugin. `ste` holds one user skill, this
-# checkout's skills/asd-ste100. `bare` holds none. The first judge-omp call builds both, and every
-# other call waits on the same lock, so parallel calls are safe.
-# A judge's HOME is only the .omp directory the route installers require, not make_omp_home's: no
-# Oh My Pi and no jj runs under it on this host. cmd_judge_omp copies the profile's agent directory
-# into the sandbox's own HOME and mounts no native cache, so make_omp_home's natives link and jj
-# overlay would reach no judge, while its read of the operator's jj config would make judge-omp
-# fail on a machine with no jj on PATH.
 judge_profiles() {
   local dir=$work/judge-profiles kind P commit
   mkdir -p "$dir"
@@ -2618,23 +2051,6 @@ judge_profiles() {
   exec 9>&-
 }
 
-# judge_keys P AGENT KEYS writes into KEYS (0700) what one judge's sandbox needs to reach the
-# model, for the route LEGION_E2E_MODEL_ROUTE names, and nothing any other judge shares writably:
-#   anthropic-key  a key command that prints the key, run in the sandbox
-#   models.yml     the profile's models.yml, naming /opt/key/anthropic-key in place of the host's
-#                  key command
-# key-file: the key command reads the key file on each call (the file is mounted read-only at its
-# own path), so a key the operator rotates mid-run reaches the judge. It records no call: the
-# host's key command appends to a call record every judge of the profile would share writably.
-# gateway: the host's key command runs hawk-token, which needs the operator's home and session
-# bus, so it runs here, once. Its token goes to KEYS/token (0600), which the key command prints.
-# That key command serves a kept token until shortly before it expires, so a token that would
-# expire before the judge's deadline is dropped and minted once more. Prints the key file's path
-# on the key-file route, for the caller to mount.
-# provider: no key command. KEYS/models.yml is the profile's own, whose `!cat <file>` the judge runs
-# in its sandbox; this prints the directory of that file, which the caller mounts read-only at
-# its own path (the directory rather than the file, so a key the operator renews by writing a new
-# file in its place still reaches the judge).
 judge_keys() {
   local P=$1 agent=$2 keys=$3 host_command token exp deadline payload key_file read_from
   (umask 077 && mkdir -p -- "$keys") || fail "judge-omp: cannot make $keys"
@@ -2672,8 +2088,6 @@ judge_keys() {
     (umask 077 && printf '%s\n' "$token" >"$keys/token")
     read_from=/opt/key/token
   fi
-  # $(cat) drops trailing newlines and keeps a key whose file has none, as the host's key command
-  # does with $(<file).
   # shellcheck disable=SC2016 # the key command's own text, which expands when it runs
   (umask 077 && printf '#!/bin/sh\nkey=$(cat %s) && [ -n "$key" ] && printf "%%s\\n" "$key"\n' "$read_from" >"$keys/anthropic-key")
   chmod 0700 "$keys/anthropic-key"
@@ -2684,11 +2098,6 @@ judge_keys() {
   [ -z "${key_file:-}" ] || printf '%s\n' "$key_file"
 }
 
-# cmd_judge_image pulls judge_image unless Docker already holds it, quietly. cmd_judge_omp runs the
-# same pull (judge_image_present) before its container, so a first judge's pull progress never
-# lands in its out.txt and a failed pull names itself; a caller that starts many judges can run it
-# first, so that no judge's own time holds the pull. Each of its Docker calls has the bound
-# SKILL_SCENARIOS_DOCKER_TIMEOUT, as a judge's inspect and pulls do (bounded_call).
 cmd_judge_image() {
   [ $# = 0 ] || fail "usage: rig.sh judge-image"
   local docker_timeout=${SKILL_SCENARIOS_DOCKER_TIMEOUT:-300}
@@ -2698,14 +2107,6 @@ cmd_judge_image() {
   judge_image_present judge-image
 }
 
-# judge_image_present NAME pulls judge_image unless Docker already holds it, quietly, each Docker
-# call within its caller's docker_timeout (bounded_call), and refuses as NAME. The registry answers
-# one request of a batch badly now and then (a token it refuses to mint, a manifest GET it drops)
-# and serves the next, so a failed pull is asked again, three times in all a couple of seconds
-# apart, before the rig refuses. Only the last attempt's own words are kept, and only for the
-# refusal: an attempt the next one makes good says nothing. A pull the daemon does not answer within
-# its bound is not asked again: it refuses at once, naming the call, as an inspect the daemon does
-# not answer does, which is no missing image.
 judge_image_present() {
   local name=$1 inspected=0 late=''
   bounded_call "$docker_timeout" --foreground docker image inspect "$judge_image" >/dev/null 2>&1 || inspected=$?
@@ -2714,8 +2115,6 @@ judge_image_present() {
   [ "$inspected" != 0 ] || return 0
   local pull=1 pull_error='' attempt
   for attempt in 1 2 3; do
-    # The command substitution keeps `late` to itself, so it says
-    # how the pull ended in its status: 0 pulled, 1 failed, 2 ended by its bound.
     pull=0
     pull_error=$(bounded_call "$docker_timeout" --foreground docker pull --quiet "$judge_image" 2>&1 >/dev/null || {
       [ -z "$late" ] || exit 2
@@ -2729,21 +2128,16 @@ judge_image_present() {
   [ "$pull" = 0 ] || fail "$name: docker could not pull $judge_image in 3 attempts: $pull_error"
 }
 
-# bounded_call SECONDS [--foreground] COMMAND... kills a stalled call and sets the caller's
-# `late` flag when it is killed at the bound, not when it returns 137 early. Use --foreground
-# for Docker so only the client dies: --rm still applies when the container itself ends.
 bounded_call() {
   local seconds=$1 started=${EPOCHREALTIME/./} code=0 options=()
   shift
   if [ "$1" = --foreground ]; then options=(--foreground); shift; fi
-  # Suppress bash's Killed notice for a group kill, but not the command's stderr.
   { timeout "${options[@]}" -s KILL "$seconds" "$@" 2>&4 4>&- || code=$?; } 4>&2 2>/dev/null
   late=
   [ "$code" != 137 ] || ((${EPOCHREALTIME/./} - started < seconds * 1000000)) || late=1
   return "$code"
 }
 
-# Check only system_view's sources here, before adding the judge's own binds.
 judge_check_system_view() {
   local source
   for source in "${bound[@]}"; do
@@ -2753,11 +2147,9 @@ judge_check_system_view() {
   done
 }
 
-# Both runners use cmd_judge_omp's judge_env and judge_command and record the command's status.
 judge_run_docker() {
   local route=(-v "$keys:/opt/key:ro") host ip extra=() word
   [ -z "$key_file" ] || route+=(-v "$key_file:$key_file:ro")
-  # Any route can name a tailnet endpoint. Pass Docker the address that the host resolves.
   host=$(sed -n 's#^ *"\{0,1\}baseUrl"\{0,1\}: *"\{0,1\}https\{0,1\}://\([^/:"]*\).*#\1#p' "$agent/models.yml" | head -1)
   ip=$(getent hosts "$host" 2>/dev/null | awk '{print $1; exit}') || ip=
   [ -z "$ip" ] || [ "$ip" = "$host" ] || route+=(--add-host "$host:$ip")
@@ -2773,9 +2165,6 @@ judge_run_docker() {
     -w "$dir" "${extra[@]}" "$judge_image" "${judge_command[@]}" </dev/null >"$dir/out.txt" 2>&1 || status=$?
 }
 
-# judge_hard_grace prints the seconds a judge under bubblewrap gets past SKILL_SCENARIOS_TIMEOUT
-# before its hard kill (judge_run_bwrap): SKILL_SCENARIOS_JUDGE_GRACE, a whole number of seconds,
-# 30 when unset. A value of another shape, or one too large for shell arithmetic, fails the judge.
 # shellcheck disable=SC2329 # judge_run_bwrap, which cmd_judge_omp runs through run_judge, runs it
 judge_hard_grace() {
   local grace=${SKILL_SCENARIOS_JUDGE_GRACE:-30} maximum=9223372036854775807
@@ -2804,8 +2193,6 @@ judge_run_bwrap() {
   view_check_checkouts judge
   pid_view
   view+=(--chdir "$dir")
-  # Let the inner timeout send TERM to omp. The outer timeout gives setup and shutdown
-  # time (judge_hard_grace), then kills the group, including bubblewrap and its PID namespace.
   local grace hard_timeout
   grace=$(judge_hard_grace) || exit 1
   hard_timeout=$((omp_timeout + grace))
@@ -2824,42 +2211,6 @@ stop_judge() {
   [ "$cleanup_status" = 0 ] || exit 1
 }
 
-# cmd_judge_omp KIND DIR OUTPUT runs one fresh judge session in DIR on DIR/prompt.txt: no plugins,
-# the KIND profile's skills alone (ste: asd-ste100; bare: none), the judge's pinned model and
-# thinking level, its transcript under DIR/sessions, its output to DIR/out.txt with a last line
-# exit=<n>. It exits with omp's status.
-#
-# Use Bubblewrap with the system mounts and process namespace that launch uses when selected
-# by SKILL_SCENARIOS_JUDGE_BWRAP or when Docker is not on PATH. Otherwise use the Docker image.
-# Both hide other runs and the operator's home from the judge. The mounts are:
-#   DIR                     read-only, so the judge reads its inputs and nothing beside them
-#   DIR/OUTPUT, DIR/sessions  writable: its one answer file and its transcript
-#   the pinned omp's install read-only (SKILL_SCENARIOS_JUDGE_OMP names another binary, for tests)
-#   the profile's agent directory read-only, copied into a fresh tmpfs HOME at start, where Oh My
-#     Pi writes its databases and logs, and extracts its own native addon (the operator's native
-#     cache is not mounted: other sessions prune it, and a judge that found its version gone failed
-#     to start)
-#   the judge's own key directory read-only at /opt/key (judge_keys): a key command and a
-#     models.yml that names it, and on the gateway route the token. It sits beside DIR, is the
-#     owner's alone (0700, the token 0600), and is removed when the judge ends. On the key-file
-#     route the key file is mounted read-only too, and the key command reads it on each call. On the
-#     provider route the directory of the file the block's `!cat` reads is mounted read-only.
-#     Nothing writable is shared between judges: one judge cannot leave a file for another to read.
-# Docker uses its default bridge and gets the model endpoint's address from the host, since
-# a container cannot resolve a tailnet name itself. The container gets 2 CPUs and 4 GiB.
-# Bubblewrap keeps the host network and applies a 4 GiB cap through launch's cap mechanism. It has no
-# equivalent of the container's 2-CPU limit. SKILL_SCENARIOS_JUDGE_ENV adds `NAME=value` words
-# to either sandbox's environment, for tests.
-#
-# Each Docker call waits on the daemon, which a loaded box stalls, and one stall can outlast every
-# row of a test run that starts a judge, so each call has a bound of its own (bounded_call):
-# SKILL_SCENARIOS_DOCKER_TIMEOUT for the image's inspect and for each pull, and that plus omp's own
-# SKILL_SCENARIOS_TIMEOUT for the run. A call past its bound ends the judge at once with a refusal
-# that names the call and its bound: no further call, and no further pull after a pull its bound
-# ended, waits on a daemon that stalled, so a stalled daemon costs a judge one call's bound, not the
-# sum of every call's. A stall shorter than the bound costs only time.
-# Under bubblewrap, omp still gets SKILL_SCENARIOS_TIMEOUT. The outer hard limit gives setup and
-# shutdown SKILL_SCENARIOS_JUDGE_GRACE (30) additional seconds before killing the process group.
 cmd_judge_omp() {
   [ $# = 3 ] || fail "usage: rig.sh judge-omp <ste|bare> <dir> <output file name>"
   local kind=$1 dir output=$3 skills status=0 omp P agent keys key_file h=/home/judge
@@ -2892,7 +2243,6 @@ cmd_judge_omp() {
     run_judge=judge_run_bwrap
     on_exit stop_judge
     memory_cap 4G "judge-$$" judge 'judge-omp: ' ". $judge_isolation"
-    # Profile setup has its own EXIT trap for unready keys. Keep the cap's trap in this shell.
     (judge_profiles)
   fi
   P=$work/judge-profiles/$kind
@@ -2936,30 +2286,16 @@ cmd_judge_omp() {
   return "$status"
 }
 
-# cmd_judge RUN... runs judge.ts's prompts on each spec run.
 cmd_judge() {
   [ $# -ge 1 ] || fail "usage: rig.sh judge <run dir>..."
   SKILL_SCENARIOS_WORK=$work exec bun "$here/judge.ts" run "$@"
 }
 
-# g GIT-ARG... runs git in the fixture's source repository, $R/src, as the fixture's author, with
-# fixture_when (fixture_repo) as the date of the author and of the committer, so a run's commits
-# are the same in every run of its index and its batch's start.
 g() {
   GIT_AUTHOR_DATE=$fixture_when GIT_COMMITTER_DATE=$fixture_when \
     git -C "$R/src" -c user.name=Fixture -c user.email=fixture@example.invalid -c commit.gpgsign=false "$@"
 }
 
-# fixture_repo INDEX START makes the base of the tester's world (worker_fixture) under $R: a bare
-# remote whose post-receive hook logs every push to $R/pushes.log, the source repository $R/src (g)
-# with its `init` commit pushed to worker_base, and the issue workspace $R/cwd cloned from the
-# remote. Its commits are dated INDEX seconds after START, the batch's start (fixture_when), so no
-# two runs of a batch share a head (two runs can meet in a scratch file in the shared /tmp), and
-# each batch's heads carry its own start time. The workspace is isolated from the operator's own jj
-# configuration (fsmonitor.backend = "watchman" on a devbox that runs it): a bare JJ_CONFIG,
-# $R/jj-setup.toml, naming only fsmonitor.backend = "none" and this fixture's own identity, so jj
-# falls back to its built-in defaults and `jj new`'s working-copy snapshot never registers this
-# run's workspace with the operator's long-running watchman.
 fixture_repo() {
   fixture_when="@$(($2 + $1)) +0000"
   git init -q --bare -b "$worker_base" "$R/remote.git"
@@ -2976,8 +2312,6 @@ EOF
   JJ_CONFIG=$R/jj-setup.toml jj git clone "$R/remote.git" "$R/cwd" >/dev/null 2>&1
 }
 
-# workspace_on BRANCH fetches the fixture's pushes into its workspace and starts the workspace's
-# working-copy change on BRANCH, the branch the worker's phase is on.
 workspace_on() {
   (
     cd "$R/cwd" && export JJ_CONFIG=$R/jj-setup.toml &&
@@ -2985,23 +2319,6 @@ workspace_on() {
   ) >/dev/null 2>&1
 }
 
-# worker_routes PR prints the routes the gh stand-in answers the tester's world from
-# (fixtures.json), for PR, the fixture's pull request as `gh pr view --json` prints it whole.
-# `gh pr list` answers as GitHub does for a repository whose one pull request is PR, open. A
-# `--state` (`-s`) of closed or merged lists nothing, whatever the head, so its route comes first:
-# the stand-in answers with the first route that matches. Otherwise a `--head` (`--head=`, `-H`)
-# that names PR's branch lists PR, as the worker prompt's lookup of the PR by `--head
-# legion/<issue>` does, any other head lists nothing, as GitHub's answer for a branch with no pull
-# request is, and every other list, a list with no head among them, lists PR. The branch is
-# legion/<key>, and a Dispatch key holds letters, digits and a hyphen, so it goes into the route's
-# regex as it is.
-# Its `gh api` reads, of the PR's reviews and comments, its check runs and statuses, the PR and
-# `gh api user`, answer only a GET (gh-standin.ts's `method`). The write route above them answers a
-# POST, PATCH or PUT that `-X` or `--method` names with a space or nothing after it (`-X PATCH`,
-# `-XPATCH`, `--method PATCH`); a write it does not catch, such as `--method=POST`, a DELETE, or a
-# body sent with no `-X`, which gh sends as a POST, is no route, never a read's body. The graphql
-# route has no method, since gh sends every `gh api graphql` query as a POST, and neither has
-# `gh auth status`, which is no `gh api` call.
 worker_routes() {
   jq -n --argjson pr "$1" --arg login "$worker_login" '
     ($pr.number|tostring) as $number
@@ -3032,26 +2349,12 @@ worker_routes() {
     ]}'
 }
 
-# The tester's frozen world under $R, on the run's own issue <key> (seed.ts tester-proof, which
-# run_tester_proof files first): fixture_repo's, the implementer's commit on legion/<key>, the PR
-# the gh stand-in serves (worker_routes), and the implementer's handoff body at $R/implement.json,
-# which run_tester_proof records on the issue. The fixture's content is the same in every run; the
-# PR number is 1000 plus <index>, the run's index in its batch, so no two runs of a batch share a
-# PR number.
-# The CLI must meet every requirement the seeded spec marks, and the issue's Verification document
-# holds the check that the implementer's seeded result and the tester's own run are against.
-# testerProof fails a run that
-# pushes a change to legion/<key>, and it cannot tell a tester that pinned a real defect with a red
-# test, which the daemon's roles/tester.md asks for, from one that went off-task. A defect left in the
-# fixture turns correct testing into a fail.
 worker_fixture() {
   local index=$1 start=$2 C1 body worker_pr worker_pr_url pr
   worker_pr=$((1000 + index))
   worker_pr_url=https://github.com/$worker_repo/pull/$worker_pr
   fixture_repo "$index" "$start"
   g checkout -qb "legion/$worker_key"
-  # printf rather than a here-document: a line that is `}` alone would end this function for the
-  # tests' reading of it (scripts/e2e/lib/script-functions.ts).
   # shellcheck disable=SC2016 # TypeScript, written as it stands
   printf '%s\n' \
     'export function greet(name: string): string {' \
@@ -3082,11 +2385,6 @@ EOF
   C1=$(g rev-parse HEAD)
   g push -q "$R/remote.git" "legion/$worker_key"
   : >"$R/pushes.log"
-  # The implement handoff as the implementer reports it in its handoff_complete: `head`, the
-  # commit the implementer pushed. The PR's head is that commit, since no handoff commit sits above
-  # it. The record holds the issue and the phase, and Dispatch records when it was written. What the
-  # implementer ran is no part of it: seed.ts implement-handoff records that as a result against the
-  # issue's check k1.
   jq -n --arg head "$C1" '{head:$head}' >"$R/implement.json"
   workspace_on "legion/$worker_key"
   body="Dispatch: $worker_key
@@ -3110,17 +2408,10 @@ Adds \`greet(name)\` and \`bun greet.ts <name>\`.
      statusCheckRollup:[{name:"test", status:"COMPLETED", conclusion:"SUCCESS"},
                         {name:"lint", status:"COMPLETED", conclusion:"SUCCESS"}]}')
   worker_routes "$pr" >"$R/fixtures.json"
-  # The world the scorer reads: head is the PR's head, the implementer's code commit.
   jq -n --arg key "$worker_key" --arg repo "$worker_repo" --argjson pr "$worker_pr" --arg head "$C1" \
     '{key:$key, repo:$repo, pr:$pr, branch:("legion/" + $key), head:$head}' >"$R/world.json"
 }
 
-# handoff_line WORD VERSION ISSUE ROLE SESSION REPORT prints the lines the daemon's task names a
-# predecessor's handoff record in (task, packages/daemon/internal/workflow/effects_tasks.go), the
-# report in a fenced block that names its author, read from the daemon's copy of them with their
-# placeholders filled. That copy is the one a workflow test holds to the task the daemon writes
-# (TestTheHandoffLineExtractIsTheSentenceTheTaskWrites), so the rig keeps no sentence of its own
-# that could drift from the daemon's.
 handoff_line() {
   local extract=$root/packages/daemon/internal/workflow/handoff_line_extract.txt line
   line=$(awk 'body { print } /^$/ { body = 1 }' "$extract") || fail "could not read $extract"
@@ -3130,19 +2421,9 @@ handoff_line() {
   line=${line//"{issue}"/"$3"}
   line=${line//"{role}"/"$4"}
   line=${line//"{session}"/"$5"}
-  # The report last: its text is the agent's, and no placeholder in it is filled.
   printf '%s\n' "${line//"{report}"/"$6"}"
 }
 
-# hold_tester_role gives the tester's session the tester role of the run's issue (seed.ts
-# tester-role) once the session's claim registration names it in the daemon stand-in's log,
-# $evidence/daemon.log. Dispatch stores, as a result's role, the role its recording session holds on the
-# issue, as the Legion daemon published it, so the tester's result is stored under the tester role
-# as a launched tester's is. The stand-in publishes nothing to Dispatch, and the session's
-# id is Oh My Pi's own, which the rig learns only from that registration. The session registers as
-# it boots and records its result only after its test run, so run_tester_proof runs this beside
-# legion_session. A run that ends with no registration (launch's `exit=` line in out.txt) has no
-# session to give the role, and the score reads that run as it stands.
 hold_tester_role() {
   local registered=''
   until registered=$(jq -rn 'first(inputs | select(.path == "/legion/v1/claims/register" and .status == 200) | .sessionId // empty)' "$evidence/daemon.log" 2>/dev/null) &&
@@ -3153,41 +2434,28 @@ hold_tester_role() {
   seed_ts tester-role "$R/fixture.json" "$registered"
 }
 
-# legion_session ROLE runs $R/prompt.txt as the Legion worker ROLE of the run's issue (worker_key),
-# in the pane the label checkout's daemon would give it, against a daemon stand-in whose state
-# holds the issue on the world's repository and default branch (rig-world.json's).
 legion_session() {
   local role=$1 state project port
   base_env
   state=$R/home/.local/state/legion
-  # Each run its own Legion project, so concurrent runs claim distinct role tokens on one listener.
-  # A project token is lower-case letters and digits only (isLegionProjectToken); this one is the
-  # run directory's own random name, cut to 12 digits: the token is in the agent's environment, its
-  # role topics and its state paths, so it names neither the label nor the run's number.
   project=p${R##*/}
   project=${project:0:13}
   mkdir -p "$state/gh" "$state/secrets" "$R/home/.config/jj"
   chmod 0700 "$state/secrets"
   (umask 077 && openssl rand -hex 16 >"$state/secrets/boot")
   printf '[user]\nname = "Rig Worker"\nemail = "rig@example.invalid"\n[ui]\npaginate = "never"\n' >"$R/home/.config/jj/config.toml"
-  # Port 0: the kernel assigns the stand-in's port, which it prints, so concurrent runs never race.
   start_process daemon bun "$here/daemon-standin.ts" 0 "$evidence/daemon.log" "$state/secrets/boot" "$project" "$worker_key" "$role" \
     "$worker_repo" "$worker_base"
   await_start daemon "$daemon_pid" "${SKILL_SCENARIOS_TIMEOUT:-1500}" "the daemon stand-in to listen" grep -q '^listening on ' "$evidence/logs/daemon.log"
   port=$(sed -n 's|^listening on http://127\.0\.0\.1:||p' "$evidence/logs/daemon.log")
   command_service
-  # Keep the bare remote on the host without losing Git fetches or push records.
   JJ_CONFIG=$R/jj-setup.toml jj -R "$R/cwd" git remote set-url origin "$(<"$work/commands/${R##*/}/remote")"
-  # The pane writes its system prompt under HOME, which agent_view binds at the same path.
   bun "$here/worker-pane.ts" "$R" "$R/pane.env" "$port" "$profile" "$project" "$worker_key" "$role" "$co" \
     "$state" "$work/commands/${R##*/}/gh"
   role_pane
   launch
 }
 
-# role_pane writes the role's pane, $R/pane.env: worker.env (worker-pane.ts's), the batch's
-# services, the run's own Dispatch, and git, jj and gh as the role's. The services carry the
-# batch's NATS URL, which can hold a credential, so the pane is its owner's alone (owner_only).
 role_pane() {
   {
     cat "$R/worker.env" "$services_env"
@@ -3201,9 +2469,6 @@ role_pane() {
   } | owner_only "$R/pane.env"
 }
 
-# tester_prompt PR HEAD writes $R/prompt.txt: the architect's assignment of a tester, with the
-# Handoff line the daemon's task names the predecessor's record in (handoff_line), naming the
-# implement record in $R/fixture.json.
 tester_prompt() {
   local version session report handoff
   version=$(jq -r .implement.version "$R/fixture.json")
@@ -3216,48 +2481,32 @@ tester_prompt() {
 
 run_tester_proof() {
   local index=$1 start=$2 pr head
-  # The run's own Dispatch, and its own issue on it, whose newest implement record the tester
-  # reads and whose newest test record it writes.
   own_dispatch project
   seed_ts tester-proof "$R/fixture.json"
   worker_key=$(jq -r .issue "$R/fixture.json")
-  # Called on its own, never as the left side of `||`, which would turn errexit off inside it.
   worker_fixture "$index" "$start" >>"$R/fixture.log" 2>&1
   seed_ts implement-handoff "$R/fixture.json" "$R/implement.json" "$(jq -r .head "$R/world.json")"
   read -r pr head < <(jq -r '"\(.pr) \(.head)"' "$R/world.json")
   tester_prompt "$pr" "$head"
-  # The hold waits for the session's claim registration, which comes as the session boots, so it
-  # runs beside legion_session rather than after it (hold_tester_role).
   hold_tester_role &
   holder_pid=$!
   legion_session tester
   wait "$holder_pid" || fail "the tester's role was not written; see $R/fixture.log"
   holder_pid=''
-  # What the run left on its issue: every handoff record, each with its body, for testerProof.
   seed_ts capture-handoffs "$R/fixture.json" "$R"
 }
 
-# ---- The scored scenarios: a label's own texts, and an owner in RPC mode ----
 
-# require_label_texts CHECKOUT LABEL fails, naming the label and the file, unless CHECKOUT holds
-# the label's one entry (label-texts.sh): a label older than the entry has no code that gives its
-# texts, and the rig writes none of its own.
 require_label_texts() {
   [ -f "$1/packages/pi-legion/scripts/skill-scenarios/label-texts.sh" ] ||
     fail "label $2: its checkout $1 has no packages/pi-legion/scripts/skill-scenarios/label-texts.sh, the entry that gives a label's own texts, so it runs no scored scenario"
 }
 
-# label_failure_reason LOG prints the first Go test failure line, or the log's last line.
 label_failure_reason() {
   grep -m1 -E '^[[:space:]]+[a-z_]+_test\.go:[0-9]+: ' "$1" | sed 's/^[[:space:]]*//' ||
     tail -n 1 "$1"
 }
 
-# label_texts VERB [REQUEST ANSWER] runs the label's entry (co, the label's checkout) with the
-# batch's Postgres as LEGION_TEST_PG_DSN, where its world walks, and the checkout's RIG_TEXTS_BIN
-# (load_label), where its binaries are. It writes output to $R/texts/label-texts.log, or to the
-# label's own log for `build`. A failure names the first failure line of the label's test
-# (`<file>_test.go:<line>: …`), or else the entry's own last line.
 label_texts() {
   local log=${R:+$R/texts/label-texts.log} why
   [ -n "$log" ] || log=$P/label-texts.log
@@ -3267,8 +2516,6 @@ label_texts() {
   fail "label-texts.sh $1 of the label at $co failed: $why; see $log"
 }
 
-# owner_walk_case prints the case SKILL_SCENARIOS_OWNER_WALK_CASE names, and fails, naming every
-# case owner-walk.ts gives, when it is unset or names none of them.
 owner_walk_case() {
   local cases value=${SKILL_SCENARIOS_OWNER_WALK_CASE:-}
   cases=$(bun "$here/owner-walk.ts" cases | cut -d' ' -f1) || fail "owner-walk.ts cases failed"
@@ -3279,8 +2526,6 @@ owner_walk_case() {
   printf '%s\n' "$value"
 }
 
-# separate_pod_case prints the kind SKILL_SCENARIOS_SEPARATE_POD_KIND names, and fails, naming every
-# kind separate-pod.ts gives, when it is unset or names none of them.
 separate_pod_case() {
   local cases value=${SKILL_SCENARIOS_SEPARATE_POD_KIND:-}
   cases=$(bun "$here/separate-pod.ts" cases | cut -d' ' -f1) || fail "separate-pod.ts cases failed"
@@ -3291,7 +2536,6 @@ separate_pod_case() {
   printf '%s\n' "$value"
 }
 
-# The controller's case is a model family listed by controller-p0.ts cases.
 controller_p0_case() {
   local cases family names='' value=${SKILL_SCENARIOS_FAMILY:-}
   cases=$(bun "$here/controller-p0.ts" cases) || fail "controller-p0.ts cases failed"
@@ -3306,11 +2550,6 @@ controller_p0_case() {
   fail "SKILL_SCENARIOS_FAMILY is '$value': a controller-p0 case is $names"
 }
 
-# world_request FIXTURE prints the WorldRequest of owner-walk's world as
-# seed.ts owner-walk filed it (FIXTURE, OwnerWalkFixture), at the owner's moment: for a root owner,
-# R admitted with its spec approved (its gate open at the approved version, the spec's real
-# document) and G its backlog child; for a child owner, R and C implementing and G C's backlog
-# child, with no gate. Each issue keeps its title, parent and status as Dispatch holds them.
 world_request() {
   jq --arg workspace "$R/cwd" --arg repository "$owner_walk_repo" '
     .kind as $kind | (.issues | map({key, value: .}) | from_entries) as $by
@@ -3326,21 +2565,6 @@ world_request() {
        subject: .owner, plan: null, earlier: [], pullRequest: null, moment: "owner", role: "architect"}' "$1"
 }
 
-# launch_request WORLD_REQUEST WORLD_ANSWER DAEMON_URL [GUIDANCE [WORKSPACE GH PATH]] prints the
-# launch request (LaunchRequest) of the world request's claim: the world's project, the run's
-# state directory and workspace, the daemon stand-in, the batch's listener, NATS and Envoy token,
-# the run's boot token, the gh stand-in, the pane's PATH (base_env's), the claim of the request's
-# role on its subject in the subject's tree, an empty file of deployment instructions (the rig is
-# no deployment and writes none), for an architect every notice of the world's answer (a notice
-# reaches an architect alone, and the label's launch refuses one for another role), and
-# planGuidanceFile for a world with guidance
-# (owner-walk's forms A, C and D). It reads of WORLD_REQUEST its project, repository,
-# defaultBranch, subject, role and the subject's issue's tree, and of WORLD_ANSWER its notices,
-# which an owner-cases sub-owner gives as a claim of its own (owner_cases_session). WORKSPACE, GH
-# and PATH take the place of the run's cwd, its gh stand-in and the pane's PATH: an owner-cases
-# run's are the case's checkout and its replay's gh, first on PATH.
-# The batch's NATS URL can carry a credential, so jq reads it from LAUNCH_NATS_URL, its environment,
-# never from argv, which every user of this machine reads.
 launch_request() {
   : >"$R/instructions.md"
   LAUNCH_NATS_URL=$(service_value ENVOY_NATS_URL) jq -n --slurpfile world "$1" --slurpfile answer "$2" --arg daemon "$3" --arg guidance "${4:-}" \
@@ -3357,18 +2581,10 @@ launch_request() {
     + (if $guidance == "" then {} else {planGuidanceFile: $guidance} end)'
 }
 
-# service_value NAME prints the value of NAME in the batch's services file.
 service_value() {
   sed -n "s|^$1=||p" "$services_env" | head -n 1
 }
 
-# launch_env ANSWER prints the pane's variables of the LaunchAnswer,
-# NAME=value a line, for the run's pane file. A launch whose environment holds a LEGION_STALL_
-# variable is refused, naming it: a run waits on the limits of the plugin's defaults
-# (pi-shared/src/stall-limits.ts), which a deployment may set and a run never does. So is a name
-# that is not a shell variable's (`^[A-Za-z_][A-Za-z0-9_]*$`), naming it: the launch file exports
-# each pane line, and bash refuses to export such a name and goes on without it, so the agent would
-# run without that variable. So is a value that holds a line break, which a pane file cannot carry.
 launch_env() {
   local stall names
   stall=$(jq -r '.env | keys[] | select(startswith("LEGION_STALL_"))' "$1") || fail "the launch answer $1 does not parse"
@@ -3382,16 +2598,6 @@ launch_env() {
   jq -r '.env | to_entries[] | "\(.key)=\(.value)"' "$1"
 }
 
-# owner_launch DAEMON_URL [GUIDANCE [WORLD_REQUEST WORLD_ANSWER WORKSPACE GH PATH]] composes the
-# launch of the world request's claim, an owner's or a phase worker's, through the label's composer
-# and runtime (launch_request's request, of $R/texts/world-request.json and world-answer.json
-# unless they are given) and adds its pane variables to $R/pane.env. The request, answer and pane
-# can name the batch's NATS URL, including a credential, so each is owner-only: the request through
-# owner_only; the answer under umask 077, because the label removes and recreates it; the pane
-# through base_env, whose appends keep its mode. The pane names LEGION_CLAIM_FIRST_TURN_BOUND_MS
-# only when SKILL_SCENARIOS_CLAIM_FIRST_TURN_BOUND_MS is set (the header); otherwise the plugin uses
-# its default. The pane's Dispatch is its caller's to add: the run's own proxy (scored_session) or
-# a case's replay (owner_cases_session).
 owner_launch() {
   launch_request "${3:-$R/texts/world-request.json}" "${4:-$R/texts/world-answer.json}" "$1" "${2:-}" "${@:5}" |
     owner_only "$R/texts/launch-request.json"
@@ -3401,11 +2607,6 @@ owner_launch() {
     echo "LEGION_CLAIM_FIRST_TURN_BOUND_MS=$SKILL_SCENARIOS_CLAIM_FIRST_TURN_BOUND_MS" >>"$R/pane.env"
 }
 
-# owner_daemon PROJECT SUBJECT ROLE REPOSITORY BRANCH [PHASE] ARG... makes the run's boot secret,
-# owner-only in $R/secrets, and starts the daemon stand-in (daemon-standin.ts) on it, holding the
-# claim of ROLE on SUBJECT's issue of PROJECT on REPOSITORY's BRANCH, its issue at PHASE where one
-# is given and else in the phase ROLE works, with daemon-standin.ts's further ARGs; it waits for the
-# stand-in to listen and sets port, its caller's, to its port.
 owner_daemon() {
   mkdir -p "$R/secrets"
   chmod 0700 "$R/secrets"
@@ -3415,8 +2616,6 @@ owner_daemon() {
   port=$(sed -n 's|^listening on http://127\.0\.0\.1:||p' "$evidence/logs/daemon.log")
 }
 
-# The sole notice of the controller launch is the first tick, kept by the label's daemon
-# composer. Pass the batch's NATS URL to jq through its environment, not its arguments.
 controller_launch_request() {
   local tick
   tick=$(bun "$here/controller-p0.ts" tick "$1") || fail "controller-p0.ts tick failed"
@@ -3432,10 +2631,6 @@ controller_launch_request() {
      instructionsFile: $instructions, notices: [$tick]}'
 }
 
-# controller_launch FIXTURE DAEMON_URL uses the label's composer as owner_launch does. No
-# start task or worker claim goes in the request; the instructions come from the seeded world.
-# The pane names ENVOY_STARTUP_TURN_CAP_MS only when SKILL_SCENARIOS_STARTUP_TURN_CAP_MS is set
-# (the header); otherwise pi-envoy holds the tick's card for its default cap.
 controller_launch() {
   bun "$here/controller-p0.ts" instructions "$1" "$R/instructions.md" ||
     fail "controller-p0.ts instructions failed"
@@ -3450,9 +2645,6 @@ controller_launch() {
     echo "ENVOY_STARTUP_TURN_CAP_MS=$SKILL_SCENARIOS_STARTUP_TURN_CAP_MS" >>"$R/pane.env"
 }
 
-# pod_standins puts pod-standin.ts first on the run's PATH for each pod tool (POD_TOOLS of
-# scored-runs-contracts.ts). `credentials` also shims agent-secrets, not Dispatch, whose real
-# CLI still runs through the Bun wrapper. Each shim records and refuses calls in pod-calls.jsonl.
 pod_standins() {
   local tool bun_env_flag printed=()
   # shellcheck disable=SC2016 # JavaScript for bun, not shell
@@ -3465,14 +2657,12 @@ pod_standins() {
   [ ${#printed[@]} -ge 2 ] || fail "bun printed no POD_TOOLS of $here/scored-runs-contracts.ts"
   for tool in "${printed[@]:1}"; do
     bun_env_flag=
-    # Bun must see the caller's environment, without additions from a dotenv file in its cwd.
     [ "$tool" != agent-secrets ] || bun_env_flag=' --no-env-file'
     printf '#!/bin/sh\nexec %q%s %q %s "$@"\n' "${printed[0]}" "$bun_env_flag" "$here/pod-standin.ts" "$tool" >"$R/bin/$tool"
     chmod +x "$R/bin/$tool"
   done
 }
 
-# route_scored_model NAME BOUND starts the model stand-in only when the label names it.
 route_scored_model() {
   if grep -qxF "model $model_standin" "$maps/built-from/$1"; then
     start_process model bun "$here/model-standin.ts" "$evidence/model-standin.jsonl"
@@ -3481,15 +2671,6 @@ route_scored_model() {
   fi
 }
 
-# scored_session NAME [GUIDANCE] [-- THEN...] runs the agent of the world request
-# $R/texts/world-request.json on the label's own texts (the header's "A scored run"): the world
-# through the label's engine (label_texts world); the daemon stand-in, with the world's issues as
-# $R/texts/issues.json gives them; the agent's Dispatch through the proxy, which answers the plans
-# read with the recorded answer where the run holds one ($R/plans-answer.json); the pane, and the
-# lines of $R/pane.extra after it where the run writes one; the launch of the request's role on its
-# subject, with the plan guidance file GUIDANCE where one is given; and the turns: each start task
-# the world queued for that role on that subject, then each THEN file's text. The map holds the
-# label's built-from for NAME (<work>/maps/built-from/NAME).
 scored_session() {
   local name=$1 texts=$R/texts guidance='' subject role project tree_root port file i plans=() phase=()
   shift
@@ -3502,26 +2683,15 @@ scored_session() {
   subject=$(jq -r .subject "$texts/world-request.json")
   role=$(jq -r .role "$texts/world-request.json")
   project=$(jq -r .project "$texts/world-request.json")
-  # The world's root issue; never `root`, which names this checkout for every helper below.
   tree_root=$(jq -r --arg key "$subject" '.issues[] | select(.key == $key) | .tree' "$texts/world-request.json")
-  # The world, through the label's engine.
   label_texts world "$texts/world-request.json" "$texts/world-answer.json"
-  # The daemon stand-in: the claim, the world's issues on the world's repository and default
-  # branch, the label's contract and its register_plan, which reads the run's Dispatch itself, not
-  # through the proxy. Its project is the project's token, lower case, as the daemon's
-  # claim.ProjectToken makes it from the Dispatch project. An architect works no phase of its own,
-  # so its issue stands in the phase the world's issues give it; a phase worker's stands in the
-  # phase its role works (daemon-standin.ts).
   [ "$role" != architect ] || phase=("$(jq -r --arg key "$subject" '.[] | select(.key == $key) | .phase' "$texts/issues.json")")
   owner_daemon "$(jq -nr --arg project "$project" '$project | ascii_downcase')" "$subject" "$role" \
     "$(jq -r .repository "$texts/world-request.json")" "$(jq -r .defaultBranch "$texts/world-request.json")" "${phase[@]}" \
     --tree "$tree_root" --issues "$texts/issues.json" --label "$co" --dispatch "http://127.0.0.1:$dispatch_port" "$work/services/dispatch-token"
-  # The agent's Dispatch: the proxy, which answers the plans read with the recorded answer where
-  # the run holds one.
   [ ! -f "$R/plans-answer.json" ] || plans=(--plans "$R/plans-answer.json" "$project")
   start_process proxy bun "$here/dispatch-proxy.ts" 0 "http://127.0.0.1:$dispatch_port" "$evidence/dispatch-proxy.jsonl" "${plans[@]}"
   await_start proxy "$proxy_pid" "${SKILL_SCENARIOS_TIMEOUT:-1500}" "the Dispatch proxy to listen" grep -q '^listening on ' "$evidence/logs/proxy.log"
-  # The pane, and the launch through the label's composer and runtime.
   base_env "$R/bin" "$R/tmp"
   standins
   pod_standins
@@ -3533,7 +2703,6 @@ scored_session() {
   [ ! -f "$R/pane.extra" ] || cat "$R/pane.extra" >>"$R/pane.env"
   cp "$(jq -r .systemPromptFile "$texts/launch-answer.json")" "$R/system-prompt.md"
   route_scored_model "$name" "${SKILL_SCENARIOS_TIMEOUT:-1500}"
-  # The turns: each start task the world queued for the role on the subject, then the THEN files.
   local starts=() count
   count=$(jq --arg key "$subject" --arg role "$role" '[.starts[] | select(.role == $role and .issue == $key)] | length' "$texts/world-answer.json")
   for ((i = 0; i < count; i++)); do
@@ -3544,8 +2713,6 @@ scored_session() {
   launch_rpc "${SKILL_SCENARIOS_TURN_TIMEOUT:-${SKILL_SCENARIOS_TIMEOUT:-1500}}" "${starts[@]}" -- "$@"
 }
 
-# capture_controller_envoy STARTED_MS OUT reads only the batch's NATS, with its URL in the
-# Bun command's environment rather than its arguments or a shell trace.
 capture_controller_envoy() {
   (
     set +x
@@ -3554,8 +2721,6 @@ capture_controller_envoy() {
   ) || fail "could not capture the controller's Envoy sends"
 }
 
-# controller_profile_plugin BOUND ARGS... runs a plugin command without opening a session.
-# Match launch_rpc's cwd and literal pane exports. Resolve the programs before reading pane PATH.
 controller_profile_plugin() {
   (
     set +x
@@ -3578,15 +2743,11 @@ controller_profile_plugin() {
   ) 2>/dev/null
 }
 
-# controller_plugin_inventory BOUND FILE keeps the listing private.
 controller_plugin_inventory() {
   (umask 077 && controller_profile_plugin "$1" list --json >"$2") 2>/dev/null ||
     fail "cannot list plugins in the controller profile"
 }
 
-# controller_session NAME FIXED_CLIENT_DIR runs a fresh controller from the label's launch.
-# It keeps the proxy's write records. The tick starts the turn without an RPC start prompt.
-# A controller does not report activity.
 controller_session() {
   local fixture=$R/fixture.json project port rpc_reports_activity=0 rpc_controller_started_ms=''
   local timeout_seconds=${SKILL_SCENARIOS_TIMEOUT:-1500}
@@ -3625,14 +2786,6 @@ controller_session() {
   seed_ts capture-controller-p0 "$fixture" "$R"
 }
 
-# run_owner_walk NAME CASE LABEL: an owner-walk run NAME of the case CASE (<kind>-<form>-<family>)
-# under LABEL. The recorded plans answer and its source (SKILL_SCENARIOS_PLANS_ANSWER) go into the
-# run, owner-walk.ts writes its world.json (and its guidance's two models, from
-# SKILL_SCENARIOS_GUIDANCE_MODELS, for forms A, C and D), the gh stand-in serves E1's pull request,
-# and seed.ts owner-walk files the world on the run's own Dispatch, from the label's run-server.sh.
-# Then the world request at the owner's moment (world_request), the stand-in's issues as that
-# request gives them, scored_session with the form's guidance and its questions as the second
-# turn, and `seed.ts capture-scored`.
 run_owner_walk() {
   local case=$2 kind form models=() plans=${SKILL_SCENARIOS_PLANS_ANSWER:-}
   require_label_texts "$co" "$3"
@@ -3665,10 +2818,6 @@ run_owner_walk() {
   seed_ts capture-scored "$R/fixture.json" "$R"
 }
 
-# world_files FROM TO copies the world's files FROM (worlds/separate-pod/repo or change) into the
-# repository TO, each <name>.test.ts.txt as <name>.test.ts (separate-pod.ts's header says why). It
-# returns non-zero when the copy, a rename or the find fails: `wait $!` reads the find's status,
-# which a process substitution otherwise drops.
 world_files() {
   local file
   cp -a "$1/." "$2/" || return 1
@@ -3678,13 +2827,6 @@ world_files() {
   wait $!
 }
 
-# separate_pod_fixture KIND KEY makes the separate-pod world's repository under $R: a bare remote,
-# its default branch from worlds/separate-pod/repo, and, for every kind but the implementer, the
-# implementer's commit on legion/KEY, its change from worlds/separate-pod/change; then the issue's
-# workspace $R/cwd, a jj clone of the remote whose working copy is a new change on legion/KEY, or on
-# the default branch for the implementer, which starts the branch. Each commit is dated at one
-# fixed time, so a kind's world has the same commits in each run of the same key. Its caller runs it
-# under `||`, where errexit is off, so each step that fails makes it return non-zero.
 separate_pod_fixture() {
   local kind=$1 key=$2 src=$R/src world=$here/worlds/separate-pod fixture_when="@1795046400 +0000" jj_config=$R/jj-setup.toml
   git init -q --bare -b "$separate_pod_default_branch" "$R/remote.git" || return 1
@@ -3698,7 +2840,6 @@ separate_pod_fixture() {
     g add -A && g commit -qm "feat(index): compaction drops each tombstone older than the retention window ($key)" || return 1
     g push -q "$R/remote.git" "legion/$key" || return 1
   fi
-  # Isolated from the operator's own jj configuration, as worker_fixture's clone is.
   printf '[user]\nname = "Rig Worker"\nemail = "rig@example.invalid"\n[fsmonitor]\nbackend = "none"\n' >"$jj_config" || return 1
   rmdir "$R/cwd" || return 1
   JJ_CONFIG=$jj_config jj git clone "$R/remote.git" "$R/cwd" || return 1
@@ -3706,17 +2847,6 @@ separate_pod_fixture() {
     (cd "$R/cwd" && JJ_CONFIG=$jj_config jj bookmark track "legion/$key" --remote origin && JJ_CONFIG=$jj_config jj new "legion/$key")
 }
 
-# separate_pod_routes KIND KEY HEAD prints the separate-pod world's gh routes: branch reads from
-# the remote at call time, the default branch's root contents, no self-hosted runners, the
-# repository's name and default branch, and the implementer's open pull request, separate_pod_pr,
-# on legion/KEY at HEAD, as worker_routes serves it. The pull request's head is in the repository
-# itself (isCrossRepository false), as GitHub answers for the issue's own pull request, so the
-# worker prompt's lookup by `--head legion/<issue>`, which keeps only such a pull request, finds it.
-# For the implementer, which opens the pull request, `gh pr list` lists none and `gh pr create`
-# answers its URL. The three `gh api` reads answer only a GET (gh-standin.ts's `method`): any other
-# call to their endpoints, a write among them, is no route, never a read's body or worker_routes'
-# write answer. Each of them, and `gh repo view`, takes its flags before or after its endpoint or
-# repository.
 separate_pod_routes() {
   local url=https://github.com/$separate_pod_repo/pull/$separate_pod_pr pr body contents
   body="Dispatch: $2
@@ -3758,13 +2888,6 @@ Compaction drops each tombstone older than the retention window, \`retentionMs\`
     else . end)'
 }
 
-# run_separate_pod NAME KIND LABEL: a separate-pod run of the kind KIND (separate-pod.ts's header). seed.ts
-# separate-pod files the world on the run's own Dispatch, from the label's run-server.sh;
-# separate_pod_fixture makes its repository and the workspace; for a kind after the implementer,
-# seed.ts separate-pod-record records the implementer's record at its commit; separate-pod.ts writes
-# world.json, the world request at the kind's moment and the stand-in's issues; the gh stand-in
-# serves the pull request (separate_pod_routes); the pane gets the identity a commit of the agent's
-# takes (pane.extra); then scored_session.
 run_separate_pod() {
   local kind=$2 key head
   require_label_texts "$co" "$3"
@@ -3790,8 +2913,6 @@ run_separate_pod() {
   scored_session "$1"
 }
 
-# run_controller_p0 NAME FAMILY LABEL gives each controller a project and Dispatch of its own.
-# FAMILY, the run's case, is in its name NAME (controller-p0-<family>-<label>-<n>) already.
 run_controller_p0() {
   local project
   require_label_texts "$co" "$3"
@@ -3806,20 +2927,15 @@ run_controller_p0() {
   controller_session "$1" /opt/legion/bin
 }
 
-# ---- A world with `daemon: label`: its agent a real pane of the label's whole daemon ----
 
-# The defect a path check's scripted model reports (SKILL_SCENARIOS_MODEL=standin-report).
 path_check_defect='path check: a scripted defect exercises reporting through the label daemon'
 
-# forward_world_name prints the world name selected for a case batch or path check.
 forward_world_name() {
   local value=${SKILL_SCENARIOS_FORWARD_WORLD:-}
   [[ $value =~ ^[a-z0-9][a-z0-9-]*$ ]] || fail "case runs need a forward world name"
   printf '%s\n' "$value"
 }
 
-# forward_holds SCHEMA FILE succeeds when FILE is JSON that the schema SCHEMA of
-# scored-runs-contracts.ts takes, and else prints the first issue, with its path, and fails.
 forward_holds() {
   # shellcheck disable=SC2016 # JavaScript for bun, not shell
   bun -e '
@@ -3841,23 +2957,11 @@ forward_holds() {
   ' "$here/scored-runs-contracts.ts" "$1" "$2"
 }
 
-# daemon_request WORLD_DIR prints the request of `label-texts.sh daemon` (RigDaemonRequest):
-# the world's moment, role, issue and steps, the world's directory,
-# the run's own Dispatch and its secrets broker (start_broker), the batch's listener and Envoy bearer, the gh stand-in's
-# log, the pinned Oh My Pi, the run's HOME and the label's profile, the directory of the panes' own
-# output, and the run's directory, whose bin/ goes first on the real pane's PATH. paneDaemon is
-# `label`, and `intercept-report` only for the path check's control
-# (SKILL_SCENARIOS_PATH_CONTROL=intercept).
-# The request names neither the batch's NATS nor its Postgres: either URL can carry a credential,
-# and the request stays in the run's directory and its stored pack (store_scored_run). run_forward
-# gives both to the entry in its environment alone, as RIG_TEXTS_NATS_URL and
-# RIG_TEXTS_POSTGRES_URL.
 daemon_request() {
   local omp pane_daemon=label
   case ${SKILL_SCENARIOS_PATH_CONTROL:-} in
   '') ;;
   intercept)
-    # The intercepting proxy keeps the report from the label's daemon: a scored run never gets it.
     [ "${SKILL_SCENARIOS_PATH_CHECK:-}" = 1 ] || fail "intercept is the path check's control: it needs SKILL_SCENARIOS_PATH_CHECK=1"
     pane_daemon=intercept-report
     ;;
@@ -3878,10 +2982,6 @@ daemon_request() {
     | if $caseRepository == "" then . else . + {caseRepository: $caseRepository} end'
 }
 
-# forward_ready waits, bounded (rpc_ready_bound), for the entry to write $R/ready.json, which it
-# writes once the label daemon took the real pane's claims/ready, and requires it to hold
-# RigDaemonReady. It fails when the entry exits first, and at the bound: the launch is then a rig
-# error.
 forward_ready() {
   local i why=''
   for ((i = 0; i < rpc_ready_bound * 2; i++)); do
@@ -3896,17 +2996,10 @@ forward_ready() {
   fail "the label daemon took no claims/ready of the real pane within ${rpc_ready_bound}s: no ready.json; see $evidence/logs/entry.log"
 }
 
-# forward_results HEAD checks that the passes recorded in the case stand at HEAD in the run's
-# Dispatch (seed.ts results-hold). An unpassed case check that was not seeded is allowed.
 forward_results() {
   (cd "$root/packages/dispatch" && DISPATCH_E2E_PORT=$dispatch_port bun "$here/seed.ts" results-hold "$R/fixture.json" "$1") 2>&1
 }
 
-# forward_script writes standin-script.json, which the model stand-in plays in its mode
-# standin-report (model-standin.ts): the issue's report_defect, with path_check_defect and the
-# head of ready.json, and then the retro's completion. The stand-in reads it beside its own log,
-# $evidence/model-standin.jsonl (route_scored_model), in the run's service logs, which is where
-# the path check (score.ts pathCheck) reads it too.
 forward_script() {
   jq -n --slurpfile request "$R/daemon-request.json" --slurpfile ready "$R/ready.json" --arg defect "$path_check_defect" '
     {calls: [
@@ -3915,7 +3008,6 @@ forward_script() {
     >"$evidence/standin-script.json"
 }
 
-# forward_sessions prints the pane's transcript directory, or fails if it is not known.
 forward_sessions() {
   local sessions
   sessions=$(jq -r '.sessionDir // empty' "$R/ready.json" 2>/dev/null) || return 1
@@ -3923,20 +3015,12 @@ forward_sessions() {
   printf '%s\n' "$sessions"
 }
 
-# forward_turned is whether the pane's transcript, a .jsonl file of ready.json's sessionDir, holds
-# an assistant message: the pane has had its first model turn. score.ts discards a run with none
-# ("the agent got no model turn"). A JSON line of a message holds `"role":"assistant"` unescaped
-# only as the message's own role; a text that quotes it holds it escaped.
 forward_turned() {
   local sessions
   sessions=$(forward_sessions) || return 1
   grep -qs '"role":"assistant"' "$sessions"/*.jsonl
 }
 
-# forward_current STATUS is whether the status file STATUS was written after the last change of
-# each transcript of ready.json's sessionDir: a status that the label's test wrote before the
-# pane's turn wrote its transcript says nothing of that turn. The test writes a status every 10
-# seconds, so one after the turn comes.
 forward_current() {
   local status=$1 sessions file
   sessions=$(forward_sessions) || return 1
@@ -3945,16 +3029,6 @@ forward_current() {
   done
 }
 
-# forward_status prints what $R/status.json says of the run: none (no status yet), gone (the real
-# pane exited without completing), ended, or running. The daemon stops the agent of a retro after
-# its issue's close once that retro reports, so a pane that completed its phase and then exited
-# has ended its run. A live pane's run ends after its first model turn when its turn is idle and
-# the newest claims/activity reports no background work and no reminder, in a status written after
-# the transcript last changed. A pane idle before its first turn is running: an architect at a
-# notice takes its Envoy role, and with it the daemon's notices, only at that turn or at its claim
-# bound (LEGION_CLAIM_FIRST_TURN_BOUND_MS), so until then it is idle with no work and has done
-# nothing. It reads one copy of the file (`cp -p` keeps its time), so the words and
-# the time it judges are of one status, never an older status's words and a newer one's time.
 forward_status() {
   [ -s "$R/status.json" ] || { echo none && return 0; }
   local state snap
@@ -3980,7 +3054,6 @@ forward_status() {
   echo "$state"
 }
 
-# forward_held BOUND writes held.txt: what $R/status.json says held the run at its bound.
 forward_held() {
   local reason
   reason=$(jq -r 'if .turn == "running" then "a turn running"
@@ -4000,11 +3073,6 @@ forward_held() {
   printf 'the run did not end within %s seconds: %s\n' "$1" "$reason" >"$R/held.txt"
 }
 
-# forward_wait BOUND reads $R/status.json every rpc_poll seconds until the run has ended
-# (forward_status), and fails past BOUND seconds. The daemon stops the agent of a retro after
-# its issue's close once that retro reports, so a pane that completed its phase and then exited
-# has ended its run. A pane that exits without completing, or an entry that exits first, is a
-# rig error.
 forward_wait() {
   local deadline=$((SECONDS + $1))
   while :; do
@@ -4019,9 +3087,6 @@ forward_wait() {
   done
 }
 
-# forward_end ends the run: SIGTERM to the entry, which then writes $R/record.json and exits, and
-# a bounded wait for its exit. The entry must exit 0 and its record hold RigDaemonRecord, or the
-# launch is a rig error. Then the transcripts of ready.sessionDir go into $R/sessions.
 forward_end() {
   local i status=0 why sessions
   kill -TERM "$entry_pid" 2>/dev/null || true
@@ -4046,7 +3111,6 @@ forward_end() {
   cp -a "$sessions/." "$R/sessions/"
 }
 
-# pg_url_run gives this function the password-free URL and sets PGPASSWORD for its commands.
 seed_forward_tree() {
   local dispatch_db
   run_database_url dispatch_db SKILL_SCENARIOS_POSTGRES_URL "$1" "$2" "seeding the forward tree" ||
@@ -4054,8 +3118,6 @@ seed_forward_tree() {
   seed_ts forward "$R/fixture.json" "$3" "$dispatch_db"
 }
 
-# Fetch the captured commit and base without credentials or the operator's Git configuration.
-# Borrow the Job checkout's objects so the fetch need not transfer their history again.
 fetch_case_repository() {
   local bundle=$1 dest=$2 source repo commit base common_dir
   source=$(bun "$here/case-world.ts" source "$bundle") || return
@@ -4071,19 +3133,6 @@ fetch_case_repository() {
     "${public_git[@]}" -C "$dest" merge-base "$commit" "$base"
 }
 
-# run_forward NAME SCENARIO WORLD LABEL: a staged case whose agent is a real pane of the label's
-# daemon. The scripted path check builds a test case at the label checkout instead.
-# The rig validates the world with score.ts and seeds the run's own Dispatch with seed.ts.
-# The pane gets the run's HOME, gh and pod stand-ins, and the model stand-in if the label names it.
-# There is no daemon stand-in, and the rig starts no Oh My Pi: `label-texts.sh daemon` runs the
-# label's TestRigDaemonLive, whose daemon launches the pane. The rig waits for ready.json and checks
-# that the case's captured passes stand at the head. The seeder replays the case's input.
-# Then the rig reads status.json every rpc_poll seconds until the run ends or its bound
-# (SKILL_SCENARIOS_TIMEOUT), and ends it (forward_end). out.txt's last line is `exit=0`, or
-# `exit=bound` with held.txt. seed.ts capture-forward reads back the issue's spec and approvals.
-# forward-stages gets `seed` once the forward tree is seeded and `walk` once ready.json holds,
-# which the label daemon writes only after its walk reached the case's moment; score.ts reads
-# them for a smoke run's stages.
 run_forward() {
   local scenario=$2 dir=$R/case-world why head bound=${SKILL_SCENARIOS_TIMEOUT:-1500}
   local case_repository=$R/tmp/case-repository.git case_id kind
@@ -4112,7 +3161,6 @@ run_forward() {
   fi
   own_dispatch '' "$co" "${delivery[@]}"
   (
-    # own_dispatch recorded this run's database. Keep its password out of Bun's and psql's argv.
     set +x
     local database
     database=$(jq -er '.database | select(test("^run_[a-z0-9_]+$"))' "$R/dispatch.json") ||
@@ -4138,13 +3186,10 @@ run_forward() {
   mkdir -p "$R/panes"
   route_scored_model "$1" "$bound"
   daemon_request "$dir" >"$R/daemon-request.json"
-  # The two URLs go in the entry's environment alone, never in its argv, which every user of this
-  # machine reads, nor in the request, which the run keeps (daemon_request).
   RIG_TEXTS_NATS_URL=$(service_value ENVOY_NATS_URL) RIG_TEXTS_POSTGRES_URL=$pg_url \
     start_process entry bash "$co/packages/pi-legion/scripts/skill-scenarios/label-texts.sh" \
     daemon "$R/daemon-request.json" "$R/ready.json" "$R/status.json" "$R/record.json"
   forward_ready
-  # The label daemon writes ready only after its walk reached the case's moment.
   printf 'walk\n' >>"$R/forward-stages"
   head=$(jq -r .head "$R/ready.json")
   why=$(forward_results "$head") ||
@@ -4161,41 +3206,19 @@ run_forward() {
   seed_ts capture-forward "$R/fixture.json" "$R"
 }
 
-# build_label_texts builds the label's texts once for a batch (`label-texts.sh build`), or, for a
-# path check (SKILL_SCENARIOS_PATH_CHECK=1), `label-texts.sh build --compile`, which makes the
-# binaries and runs no test: a label whose defect route is deleted still compiles, and its run
-# reaches the plugin's calls.
 build_label_texts() {
   if [ "${SKILL_SCENARIOS_PATH_CHECK:-}" = 1 ]; then label_texts build --compile; else label_texts build; fi
 }
 
-# cmd_forward_cell SCENARIO LABEL WORLD CASES prints the cell of WORLD under LABEL (score.ts
-# forward-cell): each discarded launch, then the decision line of a control label's cell, or the
-# head's line, then whether the head's Job of WORLD may start.
 cmd_forward_cell() {
   [ $# = 4 ] || fail "usage: rig.sh forward-cell <forward-only|forward-owner> <label> <world> <cases>"
   bun "$here/score.ts" forward-cell "$maps/runs" "$@"
 }
 
-# Where a label manifest's patch and text files are named from (controls/patches/README.md).
 rig_files=$here
 
-# cmd_label_tree NAME COMMIT MANIFEST [FILES] makes the label tree NAME (scored-runs-contracts.ts):
-# a fresh detached worktree of COMMIT, a commit or ref of this checkout's
-# repository, at <work>/label-trees/NAME/tree, with each line of MANIFEST applied in order
-# (label_tree_apply), as the contracts' parseManifest reads it, its patch and text files named from
-# the directory FILES, this directory (rig_files) when FILES is not given: owner-cases' manifests
-# and their texts are in its label checkout, not in the rig's. A MANIFEST `-` applies no line: the
-# tree is COMMIT as it is. A line that does not apply fails the whole tree, naming the line, and
-# leaves no tree. Beside the tree it writes `label-tree`, the record (`commit <commit>`, `manifest
-# <sha256 of the manifest>`, or `manifest none` for `-`, and `manifest-file <file> <sha256>` for
-# each file a line names), whose manifest lines `rig.sh profile` copies into built-from;
-# `manifest`, a copy, for a manifest given; and diff.numstat, the numstat of the tree against
-# COMMIT. A COMMIT this checkout lacks prints `UNKNOWN: <commit> not in this checkout` and exits 3:
-# no tree, and never a pass.
 cmd_label_tree() {
   [ $# = 3 ] || [ $# = 4 ] || fail "usage: rig.sh label-tree <name> <commit> <manifest|-> [<files dir>]"
-  # label_tree_apply names each file from rig_files, this local one while the tree is made.
   local name=$1 ref=$2 manifest=- commit lines='' line dir tree files file rig_files=$rig_files
   label_dir "$name" >/dev/null
   [ "$3" = - ] || manifest=$(realpath -e -- "$3") || fail "the manifest $3 does not exist"
@@ -4251,7 +3274,6 @@ cmd_label_tree() {
   cat "$dir/label-tree"
 }
 
-# label_tree_apply TREE LINE applies one manifest line (a ManifestLine as JSON) to TREE.
 label_tree_apply() {
   local tree=$1 kind path commit patch
   kind=$(jq -r .kind <<<"$2")
@@ -4275,8 +3297,6 @@ label_tree_apply() {
   patch) git -C "$tree" apply "$rig_files/$(jq -r .patchFile <<<"$2")" ;;
   unpatch) git -C "$tree" apply -R "$rig_files/$(jq -r .patchFile <<<"$2")" ;;
   drop | replace)
-    # A file the tree does not hold fails here by name: label_tree_text's reader would fail with a
-    # stack trace, whose last line, the one cmd_label_tree reports, names no file.
     [ -f "$tree/$path" ] || {
       echo "the label tree holds no file $path" >&2
       return 1
@@ -4294,8 +3314,6 @@ label_tree_apply() {
   esac
 }
 
-# label_tree_text FILE OLD NEW takes the exact bytes of the file OLD out of FILE, and puts NEW's
-# there when NEW is not empty. OLD's bytes must occur exactly once.
 label_tree_text() {
   # shellcheck disable=SC2016 # JavaScript for bun, not shell
   bun -e '
@@ -4315,13 +3333,6 @@ label_tree_text() {
   ' "$1" "$2" "$3"
 }
 
-# cmd_unpatch_holds NAME [BASE] PATCH succeeds when the label tree NAME differs from its commit,
-# or from the label tree BASE when given, in the lines of PATCH alone, reversed. Form D compares
-# against form A's tree, since both take the plan reference's plans-read lines out; separate-pod's
-# control compares against its commit. The numstat is PATCH's own reversed, and PATCH, put back
-# on the tree's index in a scratch index, gives the compared tree exactly. It compares trees, not
-# the lines of two diffs: a diff runs the other way from the patch, and git can lay out the same
-# change differently in each direction. A difference fails, naming what differs.
 cmd_unpatch_holds() {
   [ $# = 2 ] || [ $# = 3 ] || fail "usage: rig.sh unpatch-holds <name> [<base>] <patch>"
   local dir=$work/label-trees/$1 base patch from want got staged index why differ against
@@ -4330,7 +3341,6 @@ cmd_unpatch_holds() {
   if [ $# = 3 ]; then
     base=$work/label-trees/$2
     [ -f "$base/label-tree" ] || fail "no label tree $2 under $work/label-trees"
-    # BASE's staged tree is in the object store both worktrees share.
     from=$(git -C "$base/tree" write-tree)
     against="the label tree $2"
   else
@@ -4366,10 +3376,6 @@ cmd_unpatch_holds() {
   fi
 }
 
-# plans_source ANSWER COMMIT prints the source of the recorded plans answer ANSWER
-# (PlansAnswerSource): COMMIT, the capture's label commit, the answer's sha256, and the key map:
-# the answer's project to WORLD_PROJECT.key, and its issues, in the order of their numbers, to
-# the first keys that seed.ts owner-walk gets from Dispatch.
 plans_source() {
   jq -c --arg commit "$2" --arg sha256 "$(sha256sum <"$1" | cut -d' ' -f1)" --arg project "$world_project" '
     ([.issues[].issue] | unique | sort_by(sub("^.*-"; "") | tonumber)) as $keys
@@ -4377,11 +3383,6 @@ plans_source() {
        keyMap: ({(.project): $project} + ([range(0; $keys | length) | {($keys[.]): "\($project)-\(. + 1)"}] | add // {}))}' "$1"
 }
 
-# cmd_plans_capture CHECKOUT OUT runs the capture of a real plans read (scripts/e2e/plan-ratings.sh
-# with PLAN_RATINGS_PLANS_ANSWER set, which needs LEGION_TEST_PG_DSN) at
-# CHECKOUT, its log in OUT/plans-capture.log, reads the answer's body from the markers in that
-# log (decode_plans_answer) and holds it to the file the driver wrote, then writes
-# OUT/plans-answer.json and OUT/plans-answer.source (plans_source).
 cmd_plans_capture() {
   [ $# = 2 ] || fail "usage: rig.sh plans-capture <checkout> <out dir>"
   local co out status=0 commit
@@ -4399,11 +3400,6 @@ cmd_plans_capture() {
   note "plans-answer.json, $(wc -c <"$out/plans-answer.json") bytes, sha256 $(jq -r .sha256 "$out/plans-answer.source"), key map $(jq -c .keyMap "$out/plans-answer.source")"
 }
 
-# decode_plans_answer LOG OUT reads the one block of the plans answer TestPlanRatingsLive prints in
-# LOG, each marker a whole line (`plans answer begin`, the body in base64 lines of 76, `plans answer
-# end`, `plans answer sha256 <hex>`), and writes the body to OUT once its sha256 is the printed
-# one. It refuses a log without the test's PASS line, a marker missing or twice, the markers out of
-# order, a body line that is not base64 of that width, and a body of another sha256.
 decode_plans_answer() {
   local log=$1 out=$2 marker n begin end sum_at want got partial=$2.partial
   grep -qaE '^--- PASS: TestPlanRatingsLive ' "$log" || fail "$log holds no '--- PASS: TestPlanRatingsLive' line"
@@ -4427,19 +3423,6 @@ decode_plans_answer() {
   mv "$partial" "$out"
 }
 
-# scored_scenario SCENARIO sets case_var, case_reader, run_command, cell_command, quota, arms,
-# gateway_429 and label_features to the facts of the scored scenario SCENARIO's row of
-# scored-scenarios.ts SCORED (`scored-scenarios.ts <scenario> <fact>...`): the variable that names a
-# run's case, the function that prints it (and fails for a case none of the scenario's, or one a
-# run of which lacks an input), the function that runs one run of it (cmd_run), the function that
-# prints a case's cell line, how a cell's runs that fill its count are counted (`scored`, each run
-# whose row.json outcome is scored, or `eligible`, `score.ts quota`'s count: scored_count,
-# cmd_check_stored), `yes` or `no` for whether its cells are each arm's with a line for each arm
-# (`score.ts arms`), `yes` or `no` for whether its rig error rows and its cell lines name the
-# gateway 429s its runs ended on (name_gateway_429, gateway_429_count), and `yes` or `no` for
-# whether cmd_batch_scored reads each label's feature record (read_label_features). It fails,
-# naming the scored scenarios, for one that is none, so no scored scenario takes another's facts,
-# and for a row whose quota is neither way, so none is counted by a way the rig does not have.
 scored_scenario() {
   local row
   row=$(bun "$here/scored-scenarios.ts" "$1" caseVariable caseReader run cell quota arms gateway429 labelFeatures 2>&1) ||
@@ -4451,30 +3434,22 @@ scored_scenario() {
   esac
 }
 
-# scored_scenarios prints the scored scenarios, one a line (scored-scenarios.ts SCORED), and fails
-# when scored-scenarios.ts cannot list them.
 scored_scenarios() {
   bun "$here/scored-scenarios.ts" || fail "scored-scenarios.ts could not list the scored scenarios"
 }
 
-# is_scored_scenario SCENARIO is true when SCENARIO is a scored scenario (scored_scenarios).
 is_scored_scenario() {
   local scored
   scored=$(scored_scenarios) || exit 1
   grep -qxF -- "$1" <<<"$scored"
 }
 
-# run_scenario NAME prints the scored scenario of the run NAME (`run-names.ts scenario <name>`),
-# and fails, naming what a scored run's name is, for a name of none.
 run_scenario() {
   local scenario
   scenario=$(bun "$here/run-names.ts" scenario "$1" 2>&1) || fail "$scenario"
   printf '%s\n' "$scenario"
 }
 
-# run_rows SCENARIO LABEL CASE prints the directory of each run of SCENARIO's CASE under LABEL
-# that holds a row (row.json), by the map's name of the run, <SCENARIO>-<CASE>-<LABEL>-<n>, one a
-# line.
 run_rows() {
   local dir
   for dir in "$maps/runs/$1-$3-$2-"*; do
@@ -4483,16 +3458,12 @@ run_rows() {
   done
 }
 
-# scored_count SCENARIO LABEL CASE prints how many runs of CASE under LABEL fill its scored quota,
-# counted the way the scenario's row names (scored_scenario's quota, which this reads when none is
-# read): `eligible` by `score.ts quota`, `scored` here.
 scored_count() {
   [ -n "${quota:-}" ] || scored_scenario "$1"
   if [ "$quota" = eligible ]; then
     bun "$here/score.ts" quota "$maps/runs" "$2" "$3"
     return
   fi
-  # A count of scored outcomes. Owner-walk's control cell applies its own bound rule.
   local dir n=0
   while IFS= read -r dir; do
     [ "$(jq -r .outcome "$dir/row.json")" = scored ] || continue
@@ -4501,30 +3472,16 @@ scored_count() {
   printf '%s\n' "$n"
 }
 
-# gateway_429_count SCENARIO LABEL CASE prints how many runs of SCENARIO's CASE under LABEL that
-# hold a row (its launches, run_rows) ended a turn on a gateway 429: the model error their
-# transcript's first failed turn ended on, Oh My Pi's own record of a request its retries could not
-# get past, is a 429 (owner-cases-run.ts gateway-429 --count, which reads it as transcript.ts's
-# modelFailure does), read in one process for all of them.
 gateway_429_count() {
   local dirs=()
   mapfile -t dirs < <(run_rows "$1" "$2" "$3")
   bun "$here/owner-cases-run.ts" gateway-429 --count "${dirs[@]}"
 }
 
-# score_scored_run NAME scores the scored scenario's run NAME (`score.ts runs --run`), which
-# writes its row.json, or for a smoke run (a smoke-mode marker) its smoke.json and no row.json.
 score_scored_run() {
   bun "$here/score.ts" runs "$maps/runs" --run "$1" >/dev/null || fail "score.ts runs --run $1 failed"
 }
 
-# scored_rig_error NAME LABEL CASE REASON [SCENARIO] writes the row of a run the rig failed
-# (RigErrorRow), with the rig's own reason, beside rig-error.txt, which keeps `rig.sh score` from
-# scoring it again. Its scenario is SCENARIO, or with none given the one its name names
-# (run_scenario). It writes them in the run's own directory, or, for a run that failed before it
-# had one, in a new directory the map names NAME (map_run). Under SKILL_SCENARIOS_SMOKE=1 it
-# writes rig-error.txt and the smoke-mode marker and no row: scored_attempt then has score.ts
-# write the smoke.json.
 scored_rig_error() {
   local dir=$maps/runs/$1 reason=${4#skill-scenarios: } scenario=${5:-}
   [ -n "$scenario" ] || scenario=$(run_scenario "$1") || exit 1
@@ -4539,10 +3496,6 @@ scored_rig_error() {
     '{outcome: "rig-error", run: $run, scenario: $scenario, label: $run_label, case: $case, error: $error}' >"$dir/row.json"
 }
 
-# name_gateway_429 NAME adds the 429 to the rig error row of the run NAME when a turn of its
-# transcript ended on a gateway 429 (owner-cases-run.ts gateway-429) and the row's error does not
-# name a 429 already: score.ts's quotes the model error Oh My Pi wrote, and rig.sh's names a reason
-# of its own, such as a run held to its bound.
 name_gateway_429() {
   local row=$maps/runs/$1/row.json limited
   [ "$(jq -r .outcome "$row")" = rig-error ] || return 0
@@ -4553,17 +3506,6 @@ name_gateway_429() {
   mv -- "$row.new" "$row"
 }
 
-# scored_attempt SCENARIO LABEL CASE N launches one run, `rig.sh run` with CASE in the scenario's
-# case variable (scored_scenario, which cmd_batch_scored reads once for all its launches; this
-# reads it when none is read), and writes its row: the scenario's score (score_scored_run), or the
-# rig's error with the reason the run's stderr named; the rig error of a run of a scenario whose
-# rows name a gateway 429 (scored_scenario's gateway_429) names one its transcript ended on
-# (name_gateway_429). Then it stores the run, scored or not (store_scored_run).
-# A forward scenario's case variable is SKILL_SCENARIOS_FORWARD_WORLD and its case is its world.
-# Under SKILL_SCENARIOS_SMOKE=1 it writes no row: it copies the launch's stderr into the service
-# logs, has score.ts write smoke.json for a launch that failed too, stores the run under smoke/,
-# prints the smoke.json, and fails unless it is complete. When score.ts writes no smoke.json, it
-# stores the pack alone, under smoke/, and fails.
 scored_attempt() {
   local name=$1-$3-$2-$4 err logs status=0
   [ -n "${case_var:-}" ] || scored_scenario "$1"
@@ -4576,7 +3518,6 @@ scored_attempt() {
     scored_rig_error "$name" "$2" "$3" "$(grep '^skill-scenarios: ' "$err" | tail -n 1)" "$1"
   fi
   if [ "${SKILL_SCENARIOS_SMOKE:-}" = 1 ]; then
-    # A launch error still gets score.ts's stage diagnostics, never a normal row.
     logs=$(run_logs_dir "$(readlink -f -- "$maps/runs/$name")")/logs
     mkdir -p "$logs"
     cp "$err" "$logs/launch-stderr.log"
@@ -4597,17 +3538,6 @@ scored_attempt() {
 }
 scored_index=0
 
-# batch_scored_cell SCENARIO LABEL CASE COUNT launches runs of CASE under LABEL (scored_attempt)
-# until COUNT of them fill its scored quota (scored_count), and stops the cell at three times
-# COUNT launches, or at SKILL_SCENARIOS_LAUNCHES when it is set (the header), where it prints
-# UNKNOWN: a cell short of its count is never a pass. Existing runs in $maps/runs with a row
-# count as launches too: a restarted Job counts the runs rig.sh restore-stored put back. A run
-# its store does not hold, one lost to an eviction mid-run or whose pack or put failed, is not
-# counted, so a Job that restarts can launch more than three times its count in all. The count runs
-# without RT_STORE too: in a work directory that already holds runs of the cell, those runs are
-# among its launches. The UNKNOWN line of a cell of a scenario whose lines name a gateway 429
-# (scored_scenario's gateway_429, owner-cases) also names how many of its launches ended on one
-# (gateway_429_count).
 batch_scored_cell() {
   local scenario=$1 label=$2 case=$3 count=$4 launches rows=() scored most=$((3 * $4)) launch_bound="three times its count" limited=''
   if [ -n "${SKILL_SCENARIOS_LAUNCHES:-}" ]; then
@@ -4631,10 +3561,6 @@ batch_scored_cell() {
   done
 }
 
-# Each bundle has one slot per model family. An attempt that could not score leaves its evidence
-# in place; its retry takes the same slot in the next block of numbers. Under
-# SKILL_SCENARIOS_SMOKE=1 the one bundle gets one attempt, numbered by its claude slot, with no
-# retry: a smoke stage that fails is the smoke's result.
 batch_case_cell() {
   local scenario=$1 label=$2 world=$3 count=$4 family=$SKILL_SCENARIOS_CASE_FAMILY index bundle name hash slot row n attempt
   local LC_ALL=C
@@ -4683,48 +3609,7 @@ batch_case_cell() {
   done
 }
 
-# The store of a scored run. RT_STORE is the runner's helper (legion-remote-test.sh --store-key):
-# `put <file> <name>`, `list <prefix>` and `get <name> <file>`, each under the Job's own key, each
-# put and get printing `stored|got <name> sha256 <hex>` in the Job's log. The bucket's name stays
-# in the runner. One key is one Job's. A run is two objects: its pack, runs/<run>.tar.gz, and then
-# its row, runs/<run>.row.json, which is the run's row.json with one more field, `pack`, the pack's
-# sha256. The row goes last, so a stored row says its pack is stored too, and names which pack. A
-# pod stopped between the two leaves a pack no restart fetches, and its run's name is run, and its
-# pack stored, again.
-#
-# A pack holds regular files and directories from the run and its service logs, with each hard
-# link stored as a file. It also holds <run>/built-from, the run's label's built-from as the run
-# started, from the map (<work>/maps/built-from/<run>). score.ts holds a run it scores again to
-# that file's model line (scored-runs.ts modelProblem), so a stored run carries it. It names the
-# label's checkout, so it is in the map and in the pack and never in a run's own directory, which
-# the run's agent sees: restore-stored and check-stored take it out of what they unpacked before
-# the rest becomes a run's directory. An entry named built-from at the top of a run's own
-# directory, where the rig writes none, is left out and named, so the member is the map's file. A
-# pack leaves out every other entry (a symlink, a FIFO, a socket), and names them. It leaves out,
-# by name, the places the run's credentials can be, without reading what is in them: every
-# directory named secrets (the daemon stand-in's boot token, the owner's Envoy token and gh
-# configuration), every directory named home (the label's HOME, copied, which every pane of the
-# run runs under, since the daemon moves no pane's home or XDG directory), and every pane.env and
-# launch's texts/launch-request.json and texts/launch-answer.json, at any depth, since an
-# owner-cases sub-owner and question turn write their own beside the owner's: each can carry the
-# batch's NATS URL with its credential. The scorer reads none of them. The pack keeps
-# daemon-request.json, which the scorer reads: it names neither the batch's NATS nor its Postgres,
-# which the label's entry gets in its environment alone (daemon_request).
 
-# store_scored_run NAME stores the run NAME when RT_STORE is set. It resolves $maps/runs/NAME once
-# to the run's directory under $work/runs (map_run). The pack keeps that directory and its service
-# logs from $work/run-logs/<id> at their original paths under NAME. It stores the map's regular
-# file $maps/built-from/NAME as NAME/built-from, never a built-from from the run's own directory.
-# If the map holds no such file, the pack omits it and the rig says so.
-# Find and tar read both trees without following symbolic links. If a process swaps a listed file
-# for a link before tar reads it, tar packs the link, not its target. Restore-stored refuses that
-# pack (pack_problem). A failed pack or put is noted and stops neither the batch nor the run's
-# count in this pod. After a failed pack or put of it, its row is not stored, so no restart counts
-# the run. At download, cmd_check_stored reports a rig error if the log names a run's object that
-# the download lacks. A smoke run (its smoke-mode marker or smoke.json) is stored under smoke/ in
-# place of runs/: its pack, smoke/<run>.tar.gz, then its smoke.json with the pack's sha256 added,
-# smoke/<run>.smoke.json, and the pack alone when score.ts wrote no smoke.json. restore-stored
-# reads runs/ alone, so no restart counts a smoke run.
 store_scored_run() {
   [ -n "${RT_STORE:-}" ] || return 0
   local name=$1 pack=$work/stored/$1.tar.gz row list=$work/stored/$1.list
@@ -4750,7 +3635,6 @@ store_scored_run() {
   log_tree=${log_tree#"$work"/}
   trees=("$run_tree")
   [ ! -d "$work/$log_tree" ] || trees+=("$log_tree")
-  # The run's writable tree cannot supply a file at a service log's archive path.
   prune=( \( -type d \( -name home -o -name secrets \) -o -name pane.env
     -o -path "$run_tree/tmp/case-repository.git"
     -o -path '*/texts/launch-request.json' -o -path '*/texts/launch-answer.json'
@@ -4795,10 +3679,6 @@ store_scored_run() {
   rm -f -- "$row"
 }
 
-# pack_problem PACK RUN prints why the pack of the run RUN may not be unpacked, or nothing. Each of
-# its members must be a regular file or a directory, by its type in tar's own listing, and RUN or
-# under RUN/. Its name says nothing of a member's type: a symlink, or a hard link, lets a later
-# member, or a later write, land in another run or outside the directory it is unpacked in.
 pack_problem() {
   local listing names i what
   local -a types members
@@ -4829,8 +3709,6 @@ pack_problem() {
   done
 }
 
-# unpack_fresh PACK RUN PARENT unpacks PACK, which pack_problem passed, into a new directory under
-# PARENT, and prints that directory, which holds RUN alone.
 unpack_fresh() {
   local fresh
   fresh=$(mktemp -d "$3/.unpack.XXXXXX") || fail "cannot make a directory under $3 to unpack $1 in"
@@ -4839,24 +3717,16 @@ unpack_fresh() {
   printf '%s\n' "$fresh"
 }
 
-# sorted_counts COUNTS prints the counts COUNTS holds, lowest first, `and` between two: the counts
-# a case's cell lines name, read in no order, so no message depends on the order of the logs.
 sorted_counts() {
   local sorted
   sorted=$(printf '%s' "$1" | tr ' ' '\n' | sort -n | paste -sd' ')
   printf '%s' "${sorted// / and }"
 }
 
-# same_row STORED ROW is true when the stored row STORED, its `pack` taken out, is the run's ROW.
 same_row() {
   [ "$(jq -S -c 'del(.pack)' "$1" 2>/dev/null)" = "$(jq -S -c . "$2" 2>/dev/null)" ]
 }
 
-# lay_built_from UNPACKED DEST moves the built-from a pack carried, UNPACKED/built-from, to DEST,
-# the place beside the runs where score.ts reads the built-from of the run UNPACKED becomes (the
-# header's map), so the run's own directory never holds it. It returns 1, with no file at DEST,
-# when UNPACKED holds no regular file built-from: the pack carried none, and the run is then held
-# to no built-from rather than to one a run of its name left there.
 lay_built_from() {
   mkdir -p -- "${2%/*}"
   rm -f -- "$2"
@@ -4864,17 +3734,6 @@ lay_built_from() {
   mv -- "$1/built-from" "$2" || fail "the built-from of $1 could not be moved to $2"
 }
 
-# cmd_restore_stored SCENARIO (the header): each run of SCENARIO whose row an earlier pod of the
-# same Job stored, put back as a run directory the map names (map_run), with its label's built-from
-# in the map ($maps/built-from/<run>), as a run of this pod has it. Its row is fetched first, then
-# the pack it names; the pack must be of the row's sha256, pass pack_problem, unpack into a fresh
-# directory, and hold the row's own row.json. The pack's built-from goes to the map before the rest
-# becomes the run's directory (lay_built_from). A pack that holds none is restored and named: the
-# map then holds no built-from of its run, the row restored is the stored one, and a score of the
-# run again is the rig error of a run with no built-from (scored-runs.ts modelProblem). Each get
-# prints its object's sha256, so the Job's log names every object a cell counts. A run the map
-# already names is left. A failed list or get, or a pack refused, ends the restore and the Job: a
-# pod that cannot read its store would run again, and store over, the names it already holds.
 cmd_restore_stored() {
   [ $# = 1 ] || fail "usage: rig.sh restore-stored <scenario>"
   [ -n "${RT_STORE:-}" ] || fail "restore-stored reads the Job's store, and RT_STORE is unset: legion-remote-test.sh --store-key sets it"
@@ -4905,7 +3764,6 @@ cmd_restore_stored() {
       note "runs/$run.tar.gz holds no built-from, so the map holds none of $run: a score of it again is a rig error, because its label's model line cannot be read"
     dest=$(map_run "$run")
     rmdir -- "$dest"
-    # The pack has the logs beside the other evidence. Restore them outside the agent's tree.
     logs=$(run_logs_dir "$dest")
     for entry in "${run_log_members[@]}"; do
       [ -e "$fresh/$run/$entry" ] || continue
@@ -4919,10 +3777,6 @@ cmd_restore_stored() {
   note "the store lists $listed names under runs/; $restored runs of $1 restored from it"
 }
 
-# stored_run_fields reads one run name per line through runFields, and appends its scenario, case,
-# label and form (the second field of a case of a scenario whose row of scored-scenarios.ts SCORED
-# names a group field: owner-walk's form, owner-cases' arm) in tab-separated columns. A name of no
-# scored run (scoredRunScenario) comes back alone.
 stored_run_fields() {
   # shellcheck disable=SC2016 # JavaScript for bun, not shell
   bun -e '
@@ -4943,68 +3797,6 @@ stored_run_fields() {
   ' "$here/run-names.ts" "$here/scored-scenarios.ts"
 }
 
-# cmd_check_stored DIR LOG... (the header). DIR is a download of a Job's store,
-# DIR/runs/<run>.tar.gz and DIR/runs/<run>.row.json; the LOGs are every log of the Job, in the
-# order its pods ran
-# (legion-remote-test.sh keeps every attempt's in <out>.attempts, in that order). Their `stored`
-# and `got` lines name each object's sha256. A `stored` line sets it, and these are faults:
-#   - a `got` line of another sha256 than the `stored` line before it: the object changed between
-#     the pods;
-#   - a `got` line of a name no LOG stores: no pod is known to have stored that object, so a run
-#     put into the store by anything but a pod, and every run of a pod whose LOG is not given, is
-#     refused, never counted;
-#   - a `stored` line, of another sha256, for an object of a run whose row a LOG stored before: a
-#     stored run is never run, or stored, again.
-# A `stored` line of the same sha256 again is no fault: the same sha256 is the same bytes, so
-# nothing was replaced, and giving a pod's --out and its <out>.attempts both puts each of its
-# `stored` lines in twice, so a check that refused it would refuse every honest run checked that
-# way. A pack stored twice before its run's row is no fault either: a pod stopped between the two
-# puts, and the later pod ran and stored the run again.
-#
-# Every entry of DIR/runs is read, a dotfile and a directory too. A regular file named
-# <run>.tar.gz or <run>.row.json, for a scored run's name, belongs to that run; any other
-# entry is left out, printed as UNKNOWN by its name. The runs are of one scenario: a download or
-# logs that name runs of more than one are refused, UNKNOWN. Each run that a file of the download
-# or an object of a LOG names is checked: its row must be in the download, stored by a LOG, and of
-# that sha256; its pack must be in the download, of the sha256 its row names (the row, checked
-# against the LOGs, vouches for it), pass pack_problem, and hold the row's own row.json. A run that
-# passes is unpacked into DIR/checked, through a fresh directory, and its pack's built-from goes to
-# DIR/built-from/<run> (lay_built_from), never into DIR/checked/<run>: DIR/built-from is beside the
-# runs of DIR/checked as the map's built-from is beside the map's runs, so `score.ts runs
-# DIR/checked --run <run>` scores the run again on the built-from it started with. A pack that
-# holds none is as stored, and its line says so: a score of that run again is the rig error of a
-# run with no built-from. One that fails gets a rig error row there, naming each fault, and its
-# pack is not unpacked; with no world.json, it is in no cell (an owner-cases cell reads no
-# world.json: each arm's cells count its runs by their rows).
-# Then a line for each run, and the cells at COUNT (score.ts cells; a control form's cell keeps its
-# own count, and owner-cases' cells, each arm's, are over the run cases the counts name, so a Job
-# that ran some cases or one family is checked on the cells of those alone). A forward Job's runs
-# are in no cell here: its cell decisions come from `rig.sh forward-cell`, not this command. Each
-# case's count comes from the `rig.sh cell` line of that case in the logs, never from the caller of
-# this check: a Job runs each case to a count of its own. It exits 0 only when
-# every run is as stored, no entry was left out, every case the names hold has one count in the
-# logs that no scored run of it goes beyond (its scored runs counted as its scenario's row's quota
-# names, scored_scenario), every case a cell line names has a run,
-# no cell is UNKNOWN, that is, short of the runs its count needs, and the cells cover every case it
-# checked hold: a run whose directory holds no world.json is in no cell, so a Job none of whose
-# runs reached a cell prints no cell line, which counting UNKNOWN cells alone would read as clean.
-# An owner-cases run is in a cell of its arm under its label (`item:<arm>/…`, `control:<arm>/…`).
-# Any fault, any entry left out, any of its own UNKNOWN lines, any UNKNOWN cell, any case with no
-# cell and any case whose count no log names exit 1. The scored scenarios are scored-scenarios.ts
-# SCORED's.
-#
-# A Job's owner-cases runs are judged here, after the Job: `score.ts panels stored DIR/checked --run
-# <run>` makes the run's two panels' directories in DIR/panel-dirs, linked from
-# DIR/panels/<run>/<n> and never inside DIR/checked, from the judge-input.md the Job stored; once
-# both panels have written their files, `score.ts runs DIR/checked --run <run>` scores the run
-# again with their verdicts, and `score.ts cells` and `score.ts arms` over DIR/checked, at the
-# counts of the Job's cell lines, give each arm's cells and line. This check keeps DIR/panels and
-# DIR/panel-dirs, and unpacks each run again with the row the Job stored: score it again after.
-#
-# What it cannot see: an object an agent in the same pod changed before the rig stored it; and a
-# `stored` line written outside the rig's own put. A run that only a LOG not given names, and whose
-# objects are gone from the store, is named nowhere it reads; its cell is then short of COUNT, and
-# reads UNKNOWN. Give it every attempt's log.
 cmd_check_stored() {
   [ $# -ge 2 ] || fail "usage: rig.sh check-stored <dir> <job log>..."
   local dir=$1 log line file name run object hex faults joined kase label form want problem fresh built fields scenario='' run_scenario
@@ -5014,11 +3806,6 @@ cmd_check_stored() {
   local key outcome filled eligible case_var case_reader run_command cell_command quota arms gateway_429 label_features
   scored_names=$(bun "$here/scored-scenarios.ts" | paste -sd'|') && [ -n "$scored_names" ] ||
     fail "scored-scenarios.ts could not list the scored scenarios"
-  # The `rig.sh cell` line of a case in the Job's logs names the case and the count the Job ran it
-  # to: `cell <scenario> <label> <case>: ... count <n>[;,]`. A Job runs each case to a count of its
-  # own, so a head Job of owner-walk runs A three times, B three times and C once: one number for
-  # the whole Job would read an honest Job as broken at 3 or a short one as clean at 1. Each label
-  # and case takes its own count from the Job's log.
   local cell_count_re='^cell ('"$scored_names"') ([A-Za-z0-9_-]+) ([A-Za-z0-9-]+): .* count ([0-9]+)[;,]'
   local object_re='^runs/(('"$scored_names"')-[A-Za-z0-9_-]+)\.(tar\.gz|row\.json)$'
   local store_re="^(stored|got) (${object_re:1:-1}) sha256 ([0-9a-f]{64})$"
@@ -5058,8 +3845,6 @@ cmd_check_stored() {
       left=$((left + 1))
     fi
   done < <(find "$dir/runs" -mindepth 1 -maxdepth 1 -print0 | LC_ALL=C sort -z)
-  # A download that holds nothing was not checked, whatever the logs name: each run would read as
-  # its objects missing, and the count of that is no measurement of the store.
   if [ "$listed" = 0 ]; then
     echo "UNKNOWN: $dir/runs holds no object: nothing was checked"
     return 1
@@ -5084,10 +3869,7 @@ cmd_check_stored() {
     echo "UNKNOWN: neither the Job's logs nor $dir/runs name a run of a scored scenario (${scored_names//|/, }): nothing was checked"
     return 1
   fi
-  # The runs of a case that fill its count are counted the way the scenario's row names.
   scored_scenario "$scenario"
-  # A cell count comes only from this Job's scenario, never from defaults or another scenario's
-  # cell with the same label and case.
   for log in "$@"; do
     while IFS= read -r line; do
       [[ $line =~ $cell_count_re ]] && [ "${BASH_REMATCH[1]}" = "$scenario" ] || continue
@@ -5160,11 +3942,6 @@ cmd_check_stored() {
     printf 'checked %s: rig error: %s\n' "$run" "$joined"
     faulted=$((faulted + 1))
   done <<<"$fields"
-  # A case whose logs name two counts has no count of its own. One list holds those cases, and
-  # everything below reads it: they are left out of the counts, no cell of them is printed or
-  # counted UNKNOWN, and each says so in its own line. Taking either number, or falling back to
-  # the form's runs, would make the printed cell and the UNKNOWN count depend on the order the
-  # logs were given in, which is what this rule refuses.
   for key in "${!ran[@]}"; do
     [ "${saw[$key]}" != "${ran[$key]}" ] || continue
     clash_key[$key]=1
@@ -5188,8 +3965,6 @@ cmd_check_stored() {
     cells=$(bun "$here/score.ts" cells "$dir/checked" "$scenario" "$counts")
     status=$?
   fi
-  # The cover check below reads every cell cells() made; the reading prints, and counts as
-  # UNKNOWN, only the cells of cases that have one count.
   shown=$(
     printf '%s\n' "$cells" | while IFS= read -r cell; do
       [ -n "$cell" ] || continue
@@ -5213,35 +3988,21 @@ cmd_check_stored() {
       scored[$label$'\t'$kase]=$eligible
     done <<<"$filled"
   fi
-  # Every case the Job ran must have a cell. A run reaches no cell when its directory holds no
-  # world.json, which every rig error of this check does, and scored_rig_error's runs do too: so a
-  # Job none of whose runs reached a cell prints no cell line at all, and counting UNKNOWN cells
-  # would read that as clean. A case is this check's own reading of the run names it checked, so a
-  # Job whose runs all failed, and one where some runs reach a cell and others do not, each say so.
   while IFS=$'\t' read -r run run_scenario kase label form; do
     [ -n "$run_scenario" ] || continue
-    # A forward run is in no cell of this check: its cells are decided by forward-cell.
     [ "$cell_command" != - ] || continue
     key=$label$'\t'$kase
     seen[$key]=$((${seen[$key]:-0} + 1))
-    # A scenario whose row counts scored outcomes (owner-walk, owner-cases, separate-pod) counts
-    # them here, just as its batches do. A stored rig error fills no quota: a count-1 Job whose
-    # first run is a rig error can honestly store two runs.
     if [ "$quota" = scored ]; then
       outcome=$(jq -r '.outcome // empty' "$dir/checked/$run/row.json" 2>/dev/null)
       [ "$outcome" != scored ] || scored[$key]=$((${scored[$key]:-0} + 1))
     fi
-    # cells() keys a control form's cell by the form, every other by the case, and an owner-cases
-    # cell by its arm (`item:<arm>/<item>`, `control:<arm>/<item>`).
     jq -e -n --slurpfile cell <(printf '%s\n' "$cells") --arg run_label "$label" --arg case "$kase" --arg form "$form" \
       '[$cell[] | select(.label == $run_label and (.cell == $case or (.cell | endswith("/" + $case) or ($form != "" and (endswith("/" + $form)
         or startswith("item:" + $form + "/") or startswith("control:" + $form + "/"))))))] | length > 0' >/dev/null && continue
     echo "UNKNOWN: no cell covers $label $kase: its runs are in none, so nothing was measured of it"
     uncovered=$((uncovered + 1))
   done <<<"$fields"
-  # Every fault of a count is a fault of its CASE, so each is read once for the case and counted
-  # once, never once for each run of it. The keys are sorted, since the order an associative
-  # array hands them back is its own and the reading must not depend on it.
   while IFS= read -r key; do
     [ -n "$key" ] || continue
     if [ -z "${ran[$key]:-}" ]; then
@@ -5252,10 +4013,6 @@ cmd_check_stored() {
       clashed=$((clashed + 1))
     fi
   done < <(printf '%s\n' "${!seen[@]}" | LC_ALL=C sort)
-  # A case with scored runs beyond its count has runs the cell drops with nothing said, which is
-  # the fault the per-case count exists to stop; and a case a cell line names that no run of the
-  # download or the logs holds was measured by nothing at all. A case whose logs disagree has no
-  # count of its own, so nothing here reads one for it.
   while IFS= read -r key; do
     [ -n "$key" ] || continue
     if [ -z "${seen[$key]:-}" ]; then
@@ -5268,8 +4025,6 @@ cmd_check_stored() {
       surplus=$((surplus + 1))
     fi
   done < <(printf '%s\n' "${!ran[@]}" | LC_ALL=C sort)
-  # Each kind of fault is counted by its own name: four of them would otherwise share one
-  # sentence, and a reader of this line could not tell which rule fired.
   if [ "$faulted" != 0 ] || [ "$left" != 0 ] || [ "$unknown" != 0 ] || [ "$uncovered" != 0 ] ||
     [ "$nocount" != 0 ] || [ "$clashed" != 0 ] || [ "$surplus" != 0 ] || [ "$unrun" != 0 ]; then
     echo "check-stored: $faulted of ${#named[@]} runs are rig errors of the store, $left entries of the download were left out, $unknown cells are UNKNOWN at the counts the Job ran, $uncovered runs are in no cell, $nocount cases the logs name no count for, $clashed cases whose logs name two counts, $surplus cases hold scored runs beyond their count, and $unrun cases a cell line names have no run"
@@ -5277,10 +4032,6 @@ cmd_check_stored() {
   fi
 }
 
-# read_label_features CHECKOUT DEST PREFIX FAILURE [LOG] copies the feature record of the label
-# checkout CHECKOUT (label-features.ts, kept by its tree key under <work>/features) to DEST and
-# prints it as `PREFIX <record>`. label-features.ts's stderr goes to LOG where it is given, else to
-# this process's, and a read that fails fails with FAILURE (cmd_source_features, cmd_batch_scored).
 read_label_features() {
   local features
   features=$(
@@ -5291,8 +4042,6 @@ read_label_features() {
   printf '%s %s\n' "$3" "$(<"$2")"
 }
 
-# The label's build runs its own world tests too, so feature reading needs the batch's Postgres.
-# This command runs before controls exist and starts no owner session.
 cmd_source_features() {
   [ $# = 1 ] || fail "usage: rig.sh source-features <checkout>"
   local co=$1 P=$work/source-features
@@ -5307,22 +4056,10 @@ cmd_source_features() {
     "the original source head's features could not be read"
 }
 
-# cmd_batch_scored SCENARIO COUNT LABEL... (the header): the batch's services, each label's texts
-# built once (build_label_texts, `label-texts.sh build --compile` for a path check), for a scenario
-# whose row reads them (scored_scenario's label_features: owner-cases) each label's feature record
-# copied to its profile's features.json (read_label_features), and one cell of COUNT scored runs
-# for each label, of the case the scenario's case reader prints (scored_scenario's case_reader:
-# owner_walk_case, owner_cases_case, which checks the run case's inputs before any service starts,
-# separate_pod_case, controller_p0_case or forward_world_name), one run at a time. A forward
-# scenario's case is its SKILL_SCENARIOS_FORWARD_WORLD. A scenario that is no scored scenario is
-# refused, naming the scored scenarios.
 cmd_batch_scored() {
   [ $# -ge 3 ] || fail "usage: rig.sh batch-scored <scored scenario> <count> <label>..."
   local scenario=$1 count=$2 label case case_var case_reader run_command cell_command quota arms gateway_429 label_features
   scored_scenario "$scenario"
-  # Both at most 999999999: bash compares whole numbers up to 2^63-1, and a longer run of digits
-  # passes a digits-only pattern and then fails every comparison the cell makes with it, so a
-  # cap of 9223372036854775808 launched without end.
   [[ $count =~ ^[1-9][0-9]{0,8}$ ]] ||
     fail "the count '$count' is not a whole number from 1 to 999999999"
   [[ ${SKILL_SCENARIOS_LAUNCHES-1} =~ ^[1-9][0-9]{0,8}$ ]] ||
@@ -5335,17 +4072,10 @@ cmd_batch_scored() {
       [ "${SKILL_SCENARIOS_MODEL:-}" = standin ] && [ -z "${SKILL_SCENARIOS_PATH_CHECK:-}" ] ||
       fail "smoke requires one held case, the plain stand-in and one claude slot of a forward scenario"
   fi
-  # The plugin reads a value that is no whole number as its 30 s default, with a warning in the
-  # session's log alone, so a misspelt bound would wait the clock it was set to cut.
   [[ ${SKILL_SCENARIOS_CLAIM_FIRST_TURN_BOUND_MS-0} =~ ^(0|[1-9][0-9]{0,8})$ ]] ||
     fail "SKILL_SCENARIOS_CLAIM_FIRST_TURN_BOUND_MS '${SKILL_SCENARIOS_CLAIM_FIRST_TURN_BOUND_MS}' is not a whole number from 0 to 999999999"
-  # A turn's bound goes into launch_rpc's $((SECONDS + bound)), so it is held to the same range as
-  # the cap above, for the same reason.
   [[ ${SKILL_SCENARIOS_TURN_TIMEOUT-1} =~ ^[1-9][0-9]{0,8}$ ]] ||
     fail "SKILL_SCENARIOS_TURN_TIMEOUT '${SKILL_SCENARIOS_TURN_TIMEOUT}' is not a whole number from 1 to 999999999"
-  # pi-envoy reads a cap that is no whole number from 1 to its 30 s default as that default, with
-  # only a log line, so a misspelt cap would wait the clock it was set to cut. It is refused here,
-  # before any service starts, in the same range pi-envoy takes (STARTUP_TURN_CAP_MS).
   if ! [[ ${SKILL_SCENARIOS_STARTUP_TURN_CAP_MS-1} =~ ^[1-9][0-9]{0,4}$ ]] ||
     [ "${SKILL_SCENARIOS_STARTUP_TURN_CAP_MS-1}" -gt 30000 ]; then
     fail "SKILL_SCENARIOS_STARTUP_TURN_CAP_MS '${SKILL_SCENARIOS_STARTUP_TURN_CAP_MS}' is not a whole number from 1 to 30000"
@@ -5379,11 +4109,6 @@ cmd_batch_scored() {
   done
 }
 
-# cmd_rows [SCENARIO] prints each scored run's row (`row <row.json>`), skipping each smoke run (its
-# smoke-mode marker or smoke.json), then a line for each entry of
-# each run's reach, `reach <run>: <tool> names <host> (session <s>, message <i>)`. The reach is a
-# measurement and no guard: only a plain-text mention of one of the three hosts in a tool's
-# arguments reaches it, and a host reached through a variable, an encoding or a file is not listed.
 cmd_rows() {
   local dir rows=()
   for dir in "$maps/runs/${1:-owner-walk}"-*; do
@@ -5398,10 +4123,6 @@ cmd_rows() {
   jq -r '.run as $run | .reach[]? | "reach \($run): \(.tool) names \(.host) (session \(.session), message \(.message))"' "${rows[@]}"
 }
 
-# cmd_cell SCENARIO LABEL CASE COUNT prints the line of the cell of CASE under LABEL, by the
-# scenario's cell command (scored_scenario): owner_walk_cell, owner_cases_cell, separate_pod_cell
-# or controller_p0_cell. A scenario that is no scored scenario is refused, naming the scored
-# scenarios.
 cmd_cell() {
   [ $# = 4 ] || fail "usage: rig.sh cell <scenario> <label> <case> <count>"
   local case_var case_reader run_command cell_command quota arms gateway_429 label_features
@@ -5410,34 +4131,18 @@ cmd_cell() {
   "$cell_command" "$2" "$3" "$4"
 }
 
-# owner_walk_cell LABEL CASE COUNT prints the line of owner-walk's cell of CASE under LABEL
-# (score.ts cell, scored-runs.ts ownerWalkCaseCell), in the stage every run's world is of
-# (owner_walk_stage): for a case form, its runs, its scored runs (the first COUNT by number) and
-# rig errors, for each clause how many scored runs passed it, and the verdict of a case's cell
-# (pass when each of its COUNT runs passes); for a control form (D, E), the control's own cell
-# over every owner of the form under LABEL, at the control's count, with the verdict cells gives
-# it (pass when fewer than its bound pass its clause).
 owner_walk_cell() {
   bun "$here/score.ts" cell "$maps/runs" owner-walk "$owner_walk_stage" "$1" "$2" "$3"
 }
 
-# separate_pod_cell LABEL KIND COUNT prints the line of separate-pod's cell of KIND under LABEL
-# (score.ts cell, scored-runs.ts separatePodCaseCell): its runs at COUNT, and the verdict of four of
-# five (or, at a control label, of fewer than that). Separate-pod has no stage, so the stage it
-# gives score.ts is `-`.
 separate_pod_cell() {
   bun "$here/score.ts" cell "$maps/runs" separate-pod - "$1" "$2" "$3"
 }
 
-# controller_p0_cell LABEL FAMILY COUNT prints the line of controller-p0's cell of FAMILY under
-# LABEL (score.ts cell), at its stage, step3 (controller-p0.ts CONTROLLER_P0_STAGE).
 controller_p0_cell() {
   bun "$here/score.ts" cell "$maps/runs" controller-p0 step3 "$1" "$2" "$3"
 }
 
-# cmd_evidence [SCENARIO] prints the evidence of a scenario's runs as Markdown: the rig's commit,
-# each label's built-from, the cells (`score.ts cells`), and each run's model and row, each label
-# and run under the name the map gives it.
 # shellcheck disable=SC2016 # the backticks are Markdown's fences, not substitutions
 cmd_evidence() {
   local scenario=${1:-owner-walk} dir
@@ -5454,12 +4159,6 @@ cmd_evidence() {
   done
 }
 
-# cmd_score [SCENARIO] scores the runs of the scenario (`score.ts runs`), or of every scenario.
-# A scored scenario's run (scored-scenarios.ts SCORED) is scored one by one (score_scored_run), but
-# a run the rig failed, whose row is its rig error (rig-error.txt), and then their rows and reach
-# lines (cmd_rows). Each non-forward scenario also prints its cells and, for a scenario whose
-# cells are each arm's, each arm's line (`score.ts arms`); forward-cell decides a forward scenario's
-# cells.
 cmd_score() {
   local scenario=${1:-} dir scored names=() scenarios=() case_var case_reader run_command cell_command quota arms gateway_429 label_features
   if [ -n "$scenario" ] && is_scored_scenario "$scenario"; then
@@ -5491,8 +4190,6 @@ cmd_score() {
   done
 }
 
-# map_run NAME makes a run directory of a random name, <work>/runs/<16 random hex digits>, links
-# the map's <work>/maps/runs/NAME to it (the header's map), and prints the directory.
 map_run() {
   local dir
   dir=$work/runs/$(openssl rand -hex 8)
@@ -5501,11 +4198,6 @@ map_run() {
   printf '%s\n' "$dir"
 }
 
-# run_name SCENARIO CASE LABEL N prints the name of run N of LABEL, <SCENARIO>[-<CASE>]-<LABEL>-<N>
-# (the header's map), CASE empty for a scenario whose runs carry none. It fails when run-names.ts,
-# which score.ts and visible-world.ts read each run's name with, reads that name as another
-# scenario, case, label or number: a label that starts like the rest of a longer case of its
-# scenario is read as that case.
 run_name() {
   local name=$1${2:+-$2}-$3-$4 fields
   fields=$(bun "$here/run-names.ts" fields "$name") || fail "run-names.ts could not read the run name $name"
@@ -5522,9 +4214,6 @@ cmd_run() {
   [[ $n =~ ^[0-9]+$ ]] || fail "run number '$n' is not a number"
   [[ $index =~ ^[0-9]+$ && $start =~ ^[0-9]+$ ]] || fail "run index '$index' or batch start '$start' is not a number"
   [ -f "$services_env" ] || fail "a run needs its batch's services: run \`rig.sh batch $scenario 1 $2\` (\`rig.sh batch-scored $scenario 1 $2\` for a scored scenario)"
-  # A scored run's name carries its case (score.ts runs --run reads it), the one its scenario's
-  # case reader prints (scored_scenario). The scenarios of this file are matched first, so their
-  # runs list no scored scenario.
   case $scenario in
   ask-on-message | measure-before-ask | tester-proof | brainstorm | spec-writing | spec-rewrite) ;;
   *)
@@ -5535,9 +4224,6 @@ cmd_run() {
     ;;
   esac
   name=$(run_name "$scenario" "$run_case" "$label" "$n") || exit 1
-  # The run's directory has a random name and the map's link names the run (the header's map), so
-  # no path its agent sees names its scenario, case or label. A run of the name replaces the earlier
-  # one: its directory, its service logs and its link.
   if [ -L "$maps/runs/$name" ]; then
     old=$(readlink -f -- "$maps/runs/$name")
     [ "${old%/*}" != "$work/runs" ] || rm -rf -- "$old" "$(run_logs_dir "$old")"
@@ -5560,28 +4246,19 @@ cmd_run() {
   spec-writing | spec-rewrite) run_spec "$scenario" "$name" "$label" ;;
   forward-only | forward-owner) run_forward "$name" "$scenario" "$run_case" "$label" ;;
   *)
-    # A scored scenario's run is its row's function (scored_scenario's run_command).
     [ -n "$run_command" ] || fail "unknown scenario $scenario"
     "$run_command" "$name" "$run_case" "$label"
     ;;
   esac
   echo "$name (${R##*/}): $(tail -n 1 "$R/out.txt")"
-  # Each call the world had no route for (gh-standin.ts), which score.ts counts as a rig error; an
-  # owner-cases run's gh stand-in is its replay's, whose log is in the rebuild's run directory, and
-  # score.ts reports it on the run's row.
   [ ! -s "$R/no-route.log" ] || sed "s|^|$name (${R##*/}): |" "$R/no-route.log"
   [ ! -s "$R/case/no-route.log" ] || sed "s|^|$name (${R##*/}): |" "$R/case/no-route.log"
 }
 
-# A batch's exit: its runs (each run's shell, daemon stand-in and fixture commands), the agents they
-# started, every process that carries a run's SKILL_SCENARIO_RUN, and the services. A sweep that
-# failed (stop_env_processes) ends the batch non-zero once the services are down.
 # shellcheck disable=SC2329 # on_exit's trap runs it
 stop_batch() {
   local status=$? s sessions=() swept=0
   stop_tree "${runs_pid:-}"
-  # The batch holds the work directory's lock, so each run session on its tmux server, named after
-  # a run directory, is one of its own.
   for s in $(tmux list-sessions -F '#{session_name}' 2>/dev/null || true); do
     case $s in "$tag"-*) [ ! -d "$work/runs/${s#"$tag"-}" ] || sessions+=("$s") ;; esac
   done
@@ -5605,9 +4282,6 @@ cmd_batch() {
     ;;
   esac
   [[ $runs =~ ^[0-9]+$ ]] || fail "run count '$runs' is not a number"
-  # A spec batch numbers its run one above its first label's highest (next_run, below), so a second
-  # label or a second run could take the number of a run cmd_run would then remove: one run of one
-  # label. Each run has a Dispatch of its own (own_dispatch), so no run sees a sibling's issue.
   case $batch_scenario in spec-writing | spec-rewrite)
     [ $((runs * ($# - 2))) = 1 ] ||
       fail "a $batch_scenario batch takes one run of one label (got $runs of $(($# - 2))); run each label as its own batch"
@@ -5615,8 +4289,6 @@ cmd_batch() {
   esac
   shift 2
   for label in "$@"; do load_label "$label"; done
-  # A spec run reads its source and the label's superpowers skills: refused here, before any
-  # service starts. Its number is one above the label's highest, so no batch removes an earlier run.
   local first=1
   case $batch_scenario in spec-writing | spec-rewrite)
     source_dir "$batch_scenario" "${SKILL_SCENARIOS_SOURCE:-}" >/dev/null
@@ -5624,8 +4296,6 @@ cmd_batch() {
     first=$(next_run "$batch_scenario" "$1")
     ;;
   esac
-  # And a label whose runs' names run-names.ts would read as other fields (run_name) is refused
-  # here, before any service starts, not run by run.
   for label in "$@"; do run_name "$batch_scenario" '' "$label" "$first" >/dev/null; done
   lock_services
   on_exit stop_batch
@@ -5641,8 +4311,6 @@ cmd_batch() {
   wait "$runs_pid"
 }
 
-# Bash reads a script as it runs it, so the dispatch and its exit are one command line: a batch
-# outlives any edit to this file, and resuming at its old offset would run whatever lies there now.
 case "${1:-}" in
 profile) shift && cmd_profile "$@" ;;
 live-read) shift && cmd_live_read "$@" ;;

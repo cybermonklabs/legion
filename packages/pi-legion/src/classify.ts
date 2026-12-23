@@ -13,23 +13,15 @@ export function classifySession(env: NodeJS.ProcessEnv): LegionSessionKind {
     throw new Error("Legion session has both controller and tree launch markers");
   }
 
-  // The controller marker is LEGION_CONTROLLER alone. `legion controller start` also sets
-  // LEGION_ROLE=controller on that process, but "controller" is no claim's role of an issue and
-  // this extension never reads LEGION_ROLE for it — one signal, checked once, so the two markers
-  // can never disagree in practice.
   if (env.LEGION_CONTROLLER === "1") return { kind: "controller" };
 
   if (env.LEGION_ROLE === undefined) return { kind: "not-legion" };
 
-  // A phase worker's role is one of Legion's six or a role of its issue's plan.
   if (!isStepRole(env.LEGION_ROLE)) {
     throw new Error(`LEGION_ROLE "${env.LEGION_ROLE}" is not an issue role`);
   }
   const tree = requiredEnvironment(env, "LEGION_TREE");
   const issue = requiredEnvironment(env, "LEGION_ISSUE");
-  // The daemon roots an issue tree at itself: the root architect's own issue
-  // key equals the tree's. A sub-architect on a child issue is a phase
-  // worker like any other role.
   if (env.LEGION_ROLE === "architect" && issue === tree) {
     return { kind: "root-architect", tree };
   }
@@ -42,12 +34,6 @@ export function requiredEnvironment(env: NodeJS.ProcessEnv, key: string): string
   return value;
 }
 
-/** `<key>_FILE` (trimmed file contents, read without holding the event loop) ahead of `<key>`: the
- * daemon hands every pane secret over as a 0600 file pointer, never as a tmux `-e` argv value. A
- * set pointer is authoritative — a missing, unreadable, or blank file rejects naming the variable
- * and the read error's code, never the path, which is what a secret pasted into the variable would
- * be (`readSecretFile`), and never falls back to `<key>`. Either way the secret is held, so every
- * line this process prints is scrubbed of it (`@legion/contracts/held-secrets`). */
 export async function requiredSecret(env: NodeJS.ProcessEnv, key: string): Promise<string> {
   const fileKey = `${key}_FILE`;
   const file = env[fileKey];
