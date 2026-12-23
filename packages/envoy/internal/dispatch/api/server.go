@@ -1848,6 +1848,9 @@ func socketCheckRefusal(r *http.Request, ended error) error {
 	if refusal, refused := brokerTokenRefusal(ended); refused {
 		return refusal
 	}
+	if !errors.Is(ended, identity.ErrNoIdentity) {
+		return errCheckPastBound
+	}
 	return ended
 }
 
