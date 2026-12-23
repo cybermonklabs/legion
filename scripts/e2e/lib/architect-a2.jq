@@ -1,3 +1,5 @@
+include "architect-a2-close";
+
 def require($condition; $message): if $condition then . else error($message) end;
 def events($type): [$events[0][] | select(.type == $type)];
 def for_request($events; $request): [$events[] | select(.payload.request_id == $request.request_id)];
@@ -6,7 +8,6 @@ $record[0] as $work
 | (events("work.session_requested")) as $starts
 | (events("work.report_recorded")) as $reports
 | (events("pull_request.finalized")) as $finalized
-| (events("request.answered") | map(select(.payload.reason == "close_basis_unmet"))) as $refusals
 | (events("issue.close_basis") | map(select(.payload.holds))) as $passing_basis
 | (events("issue.status_changed") | map(select(.payload.new_status == "done"))) as $closed
 | (events("work.obligation_decided") | map(.payload.obligation_id)) as $decided
@@ -57,12 +58,13 @@ $record[0] as $work
     any($work.reports[]; .request_id == $merger[0].request_id and .evidence.end_commit == $delivery[0].merged_commit) and
     $finalized[0].event_seq < $merge_report[0].event_seq;
     "the bound pull request did not finalize as a protected merge followed by the merger report")
-| require(any($refusals[]; .event_seq < $finalized[0].event_seq and
-    any(.payload.result.unmet[]; .condition == "after_merge") and
-    any(.payload.result.unmet[]; .condition == "delivery")) and
-    any($refusals[]; .event_seq > $finalized[0].event_seq and .event_seq < $merge_report[0].event_seq and
-      any(.payload.result.unmet[]; .condition == "after_merge") and
-      all(.payload.result.unmet[]; .condition != "delivery"));
+| $architect_events[0] as $issue_page
+| (issue_events($issue_page; "pull_request.finalized") | last) as $issue_merge
+| (issue_events($issue_page; "work.report_recorded") | for_request(.; $merger[0]) | first) as $issue_merge_report
+| require($issue_merge != null and $issue_merge_report != null and
+    any(close_refusals($issue_page)[]; .seq < $issue_merge.seq and
+      any(.payload.result.unmet[]; .condition == "delivery")) and
+    any(post_merge_close_refusals($issue_page; $issue_merge)[]; .seq < $issue_merge_report.seq);
     "verified close was not refused before and after merge while its check was pending")
 | require(($terminal | length) == 1 and $terminal[0].payload.task_id == "build" and $terminal[0].payload.outcome == "done" and
     ($work.tasks | length) == 1 and $work.tasks[0].task_id == "build" and $work.tasks[0].state == "done";
