@@ -23,16 +23,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// conflictEvery makes the paced worker's conflicts: two pull requests conflict where their numbers
-// are equal modulo it.
 const conflictEvery = 50
 
-// pacedWorker is the conflict worker's stand-in of the verdict-time test. It answers the changes of
-// two pull requests it knows the heads of conflicting where their numbers are equal modulo
-// conflictEvery, and clean otherwise; once paced, it answers a request pace after it took it for
-// each question the request carries, as a worker that answers its questions one at a time. Every
-// push is of new work: no pair it is asked to forward-merge only merges the base, so no approval
-// carries to a pushed head.
 type pacedWorker struct {
 	mu      sync.Mutex
 	numbers map[string]int
@@ -47,14 +39,12 @@ func newPacedWorker(t *testing.T) (*pacedWorker, *conflicts.Client) {
 	return w, conflicts.NewClient(server.URL, server.Client())
 }
 
-// head makes head pull request number's.
 func (w *pacedWorker) head(head string, number int) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.numbers[head] = number
 }
 
-// paced makes each later answer of a question take pace.
 func (w *pacedWorker) paced(pace time.Duration) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -103,15 +93,6 @@ func (w *pacedWorker) serve(rw http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(rw).Encode(out)
 }
 
-// TestMergeWindowVerdictForEveryPullRequestDecidesWithin30Seconds: a repository whose bot mode is
-// not off holds 700 open pull requests (legion held 662 on 2026-12-17), each ready, and the window
-// runs as Dispatch runs it (mergewindow.Run, woken by each insert of its journal on
-// MergeWindowChannel) on the real clock, with the conflict worker's stand-in answering each question
-// 50 ms after the one before it. A push to one pull request, and then a change of another's issue
-// results, are each decided within 30 seconds: each journal row either writes has its decided_at
-// within 30 seconds of its event_at, and the decisions the pass records are of the changed facts.
-// It fails where a change does not wake the window, where the window asks the worker again what it
-// answered already, and where the rows are filled from the decisions before the change.
 func TestMergeWindowVerdictForEveryPullRequestDecidesWithin30Seconds(t *testing.T) {
 	t.Parallel()
 	const (
@@ -191,7 +172,6 @@ func TestMergeWindowVerdictForEveryPullRequestDecidesWithin30Seconds(t *testing.
 	}
 }
 
-// journalLastID is the greatest id of the decision journal.
 func journalLastID(t *testing.T, r *verdictRig) int64 {
 	t.Helper()
 	var id int64
@@ -201,9 +181,6 @@ func journalLastID(t *testing.T, r *verdictRig) int64 {
 	return id
 }
 
-// requireDecidedWithin waits until the journal holds a row of the repository after since and a
-// pass decided every such row, then fails the test unless each was decided within bound of its
-// event_at.
 func requireDecidedWithin(t *testing.T, r *verdictRig, what string, since int64, bound time.Duration) {
 	t.Helper()
 	type row struct {
@@ -250,8 +227,6 @@ func requireDecidedWithin(t *testing.T, r *verdictRig, what string, since int64,
 	}
 }
 
-// decisionOf is pull request number's decision as the last pass recorded it: its head, its verdict
-// and its holders' numbers, in order, comma-separated.
 func decisionOf(t *testing.T, r *verdictRig, number int) (head, verdict, holders string) {
 	t.Helper()
 	var held []mergewindow.HeadRef

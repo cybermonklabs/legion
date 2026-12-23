@@ -143,14 +143,6 @@ func typeInRoom(t *testing.T, service *Service, artifactID string, connection ui
 	return editAsPeer(t, service, artifactID, edit)
 }
 
-// A room whose browser types twenty keystrokes while its first append waits for the document's
-// lock - another writer holds it, as a settlement or a live write does - queues the other nineteen
-// behind that append. Stored one at a time, each of them takes a connection of the shared request
-// pool and about ten round trips under the document's lock, so a person typing costs the API's
-// requests a connection per keystroke. The queued updates are stored together instead: in fewer
-// transactions than updates, as consecutive rows in the order the room applied them, each
-// transaction in at most three round trips, and on connections of the rooms' own, so the shared
-// pool hands the room none.
 func TestQueuedBrowserUpdatesOfOneRoomCommitInOneTransactionOffTheSharedPool(t *testing.T) {
 	t.Parallel()
 	const queued = 20
@@ -317,14 +309,6 @@ func creditRowsSince(t *testing.T, database *store.Store, artifactID string, bas
 	return found
 }
 
-// The rows a room's queued updates leave are the rows the same updates leave stored one at a time:
-// a pending author per credited update, recorded at that update's own version, none for a credit a
-// committed version already listed, and a pending settlement whose latest edit source is the last
-// credited update's actor when that update names one, and is kept otherwise, and whose latest
-// person sender is what the credited updates do to it in order by latestPersonOf: a person's
-// update names that person, a two-peer update crediting a person clears it, and a session's update
-// leaves it (updateOwedStatement). Each scenario is made twice on two documents, queued and one at
-// a time.
 // If this test fails because it is brittle, delete it.
 func TestABatchLeavesThePendingAuthorRowsOneAtATimeAppendsLeave(t *testing.T) {
 	t.Parallel()
@@ -400,20 +384,6 @@ func failDocumentCommits(t *testing.T, database *store.Store, artifactID string)
 	}
 }
 
-// A room whose queued updates the store cannot take - the gate refuses them, the room's stored
-// history replaced under it, or their commit fails - stores none of them, and every one of them
-// ends exactly once: the first one's call fails the room and returns the error, and each other
-// meets the failed room on its own call and is dropped, its credit landed, its pending and
-// durable counts ended. That holds for the one ygo hands on late, after the failed room's
-// eviction has handed its record over to the one registered in its place: it is still gated on
-// the instance it was made in, so it is refused rather than stored with no gate at all. The
-// three updates are recorded and handed to the room's persistence here as the room's own
-// observer and ygo's worker do, so the test decides when each call is made.
-//
-// A room merely behind the head is not one of these cases: the gate admits a browser's updates
-// from a room whose stored history is intact, and the room's cursor folds them in once catch-up
-// fills the gap (gateAppend). What it refuses is a room whose history was replaced under it, a
-// rebuild on another process here.
 func TestAGateRefusalOrFailedCommitStoresNothingOfTheBatchAndEachUpdateEndsOnce(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
@@ -526,18 +496,6 @@ func TestAGateRefusalOrFailedCommitStoresNothingOfTheBatchAndEachUpdateEndsOnce(
 	}
 }
 
-// A room's queue holds more than one room's updates at times: a published live write's update,
-// already durable, which the room's persistence must skip by its suppression slot, and an update a
-// retired instance of the room made, gated on that instance and not the resident one. Two peers
-// type around both, while the first peer's append is held so the rest queue behind it. The live
-// write stores the room's unstored updates through the point it read the room before its own
-// version (Ledger.flushThrough), the two typed before it among them, so the held append finds them
-// stored. Every update is stored once and the live write's never a second time, and the stored
-// history decodes with nothing left pending, on the room's first load and on the reload after it
-// is evicted. The history starts past 2^32 (startHistoryPastInt32), so a version these paths hold
-// in a narrower integer fails in round 0. Where a batch's run stops - at a stored, handed or
-// retired instance's update, or at none while a suppression slot is queued - does not change what
-// this scenario stores, so TestABatchRunStopsWhereItsRulesSay holds those stops.
 func TestABatchStopsAtASuppressedUpdateAndAtAnotherRoomInstance(t *testing.T) {
 	t.Parallel()
 	const rounds = 2
@@ -671,11 +629,6 @@ func TestABatchStopsAtASuppressedUpdateAndAtAnotherRoomInstance(t *testing.T) {
 	t.Logf("%d rounds in %s", rounds, time.Since(started).Round(time.Millisecond))
 }
 
-// A batch's run takes its first class and each later one of the same room instance until one it
-// may not take - stored, handed to another append, a repair (not durable) or another instance's -
-// or a cap (batchRunLocked); with a suppression slot queued for the room it takes its first class
-// alone (roomBatchThrough). The run to the queue's end, and the same queue's run once the slot is
-// gone, show each stop is its rule's and not the queue's end.
 // If this test fails because it is brittle, delete it.
 func TestABatchRunStopsWhereItsRulesSay(t *testing.T) {
 	t.Parallel()
@@ -784,19 +737,6 @@ func (s *countingBurstStore) AppendUpdatesWithCredit(ctx context.Context, room s
 	return version, err
 }
 
-// Two calls of one room instance can run at the same time, one storing its update with the update
-// recorded after it as a batch, the other storing that later update alone, as a call that finds a
-// suppression slot of the room queued does. ygo serialises its calls for one room instance, but
-// what the store holds must not rest on that: each update is stored once, and in the order the
-// room committed them, whichever append takes the document's lock first. The two updates are
-// recorded and handed to the room's persistence here as the room's own observer and ygo's worker
-// do, and the store holds each append as it arrives, so the test decides the order. An append
-// stores the room's unstored updates through its position in commit order (Service.flushRun):
-// the batch's append, taken first, stores both when it commits first, and the lone update's append
-// committing first stores both too, the batch's update ahead of its own, so the other append then
-// finds nothing left to store. The lone update's call taken first, the batch's position stops
-// before the update that call has taken, and each append stores one. Each way every update is
-// stored once, in commit order, and the room's record ends every count it held.
 func TestALoneUpdateAndABatchHoldingItStoreItOnce(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
@@ -942,13 +882,6 @@ func standingCheckpoints(t *testing.T, database *store.Store, artifactID string)
 	return standing
 }
 
-// A standing prune checkpoint is the head every reader counts (headVersion), so a room that loads
-// while one stands loads at its ceiling, with the rows above that ceiling still stored. The first
-// keystroke typed into that room is the append that finishes the prune: its opening pipeline takes
-// the checkpoint and reads the head with those rows still there, and the pipeline that deletes them
-// reads the head again (appendRoomTx), so the gate decides on the head the prune leaves. Without
-// that second read the keystroke is refused as behind the head and the room fails, with nothing
-// wrong with the room or with what the browser typed.
 func TestTheFirstKeystrokeOfARoomLoadedOnAStrandedPruneFinishesIt(t *testing.T) {
 	t.Parallel()
 	const ceiling = 3
@@ -995,12 +928,6 @@ func TestTheFirstKeystrokeOfARoomLoadedOnAStrandedPruneFinishesIt(t *testing.T) 
 	}
 }
 
-// An append that finds a prune its crash left half done - a checkpoint at ceiling 3 over five
-// stored rows - finishes that prune before it stores: rows 4 and 5 go, the checkpoint goes, and
-// the append's own update is stored at version 4, on the head the prune leaves, with the rows
-// under the ceiling exactly as they were stored. Both ways an update reaches the store do it: a
-// room's batch, whose pipelines carry the recovery (appendRoomTx), and a caller's transaction,
-// which runs it statement by statement (recoverPruneTx, appendUpdatesTx).
 func TestAnAppendFinishesAStrandedPruneAndStoresOnTheHeadItLeaves(t *testing.T) {
 	t.Parallel()
 	const ceiling = 3
@@ -1063,18 +990,6 @@ func TestAnAppendFinishesAStrandedPruneAndStoresOnTheHeadItLeaves(t *testing.T) 
 	}
 }
 
-// Every holder of a document's session-level advisory lock gives it back through
-// duty.FreeSessionLock - the writers that take it on a connection of a shared pool (lockRoom)
-// and a room's batch on one of the room-appends pool (appendRoomTx's finish): the unlock is
-// bounded, its answer is read, and a connection whose lock did not free is closed rather than
-// returned to its pool, where the next batch could take a lock the session already holds and
-// unlock it twice over.
-//
-// Here the room's lock is given back on the append's own connection just before the append's own
-// unlock (beforeAppendUnlock), so that unlock answers false on a connection that is otherwise
-// healthy: nothing failed, nothing is closed, and the only sign that what the session holds is
-// unknown is the answer the append used to throw away. The append still returns, and its
-// connection must leave the room-appends pool destroyed, its backend ending with it.
 func TestARoomAppendWhoseUnlockDoesNotFreeTheLockClosesItsConnection(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1221,8 +1136,6 @@ func (w *rollbackWitness) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data
 
 func (*rollbackWitness) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
 
-// TraceBatchEnd runs inside pgx, on the connection that sent the batch: it hands the test the first
-// rollback's end and never blocks a later one.
 func (w *rollbackWitness) TraceBatchEnd(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchEndData) {
 	if end, ok := ctx.Value(rollbackContextKey{}).(rollbackEnd); ok {
 		end.cause, end.err = ctx.Err(), data.Err
@@ -1233,20 +1146,6 @@ func (w *rollbackWitness) TraceBatchEnd(ctx context.Context, _ *pgx.Conn, data p
 	}
 }
 
-// A room's append that returns before its commit rolls its transaction back on its own connection
-// before it gives the document's session lock back, and that rollback runs under the bound the
-// unlock runs under (duty.LeaseCall). Unbounded, on a half-open connection it waits for the
-// kernel's retransmission limit - about fifteen minutes - and it waits holding the room's
-// in-process lock, a connection of the room-appends pool and the document's session lock, so the
-// room's next writer waits all of that out at holdRoom. Every path that returns before its commit
-// sends it: an empty run, a gate refusal, a gate read error, a failed writes batch.
-//
-// Here the gate refuses a browser's update on an issue closed longer ago than closeMargin
-// (ErrIssueClosed), and the link under the append's connection stops forwarding just before the
-// rollback (beforeAppendRollback), so the rollback meets a connection whose sends draw neither an
-// answer nor an error. The tracer reads the context the rollback batch runs under and its end: a
-// deadline no further off than duty.LeaseCall's bound, reached while the proxy still blocks. The
-// append's answer and the next writer's way past holdRoom are then waited for as facts.
 // If this test fails because it is brittle, delete it.
 func TestARefusedRoomAppendsRollbackIsBoundedOnAHalfOpenLink(t *testing.T) {
 	t.Parallel()

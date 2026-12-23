@@ -2,44 +2,15 @@ package asof
 
 import "slices"
 
-// askStateTypes are the events whose payload is the whole ask (model.AskEventPayload, flat, and
-// the edit's and the answer's payloads that embed it). The follower events carry no ask and are
-// not among them.
 var askStateTypes = []string{
 	"ask.opened", "ask.answered", "ask.edited", "ask.resolved",
 	"ask.handed_back", "ask.asked_of", "ask.anchor_refreshed",
 }
 
-// AskStateTypes are the event types the asks shadow reads an ask's state from. The predicate of
-// the partial index events_ask_state (migration 20261120004316) names exactly these types, in
-// this order, so that the planner can prove that the index serves that read: a change here needs
-// a new index. That predicate also holds created_at is not null, so each read of the index
-// compares created_at, as askEvents does (ownEvents says why).
 func AskStateTypes() []string { return slices.Clone(askStateTypes) }
 
-// askEvents is the read of the state events of the ask whose id the expression id gives, by the
-// id in their payload, through events_ask_state: ownEvents, dated, since that index's predicate
-// holds created_at is not null. It names every state type, and a read of one of them tests its
-// type outside, as rewriteAfterCut does, so that each read of an ask's state takes that index: a
-// list of ask.opened alone implies the predicate of events_ask_payload_id too.
 func askEvents(id string) string { return ownEvents("id", id, askStateList, true) }
 
-// AskEventsAtCut is a from item for a read at a cut of the events of each ask whose id the text[]
-// expression ids holds, at the cut cut (a timestamptz literal or parameter): the ask's state
-// events (askStateTypes) at or before the cut, aliased e, with their id, type, created_at, payload
-// and actor. A read of some of the types, such as an ask's edits, its answers or its opening
-// event, tests the types outside it, with its other tests, its order, its grouping and any
-// distinct on. Each id is read once, as a test of payload->>'id' = any(ids) reads each event once
-// however many times ids holds its ask.
-//
-// It reads the events of each ask in a lateral read of its own, askEvents, which names the ask's
-// id and its state types alone, so the read goes through events_ask_state keyed by the ask's id at
-// every cut. It tests the cut outside that read: beside the ask's id, a test of the time can be
-// planned near the start of the log through events_created_at, every event before the cut, or
-// through another index by created_at (ownEvents says why). It names public.events for the same
-// reason, so that the binding at a cut (Bind) reads no events shadow in its place, whose test of
-// the cut would sit beside the ask's id. It serves a read at a cut alone (api's askEventsSource
-// says why).
 func AskEventsAtCut(ids, cut string) string {
 	return `(select ev.id, ev.type, ev.created_at, ev.payload, ev.actor
 		from (select distinct u.id from unnest(` + ids + `) as u(id)) u
@@ -47,18 +18,6 @@ func AskEventsAtCut(ids, cut string) string {
 		where ev.created_at <= ` + cut + `) e`
 }
 
-// ApprovalAsksNamingDocuments selects the IDs of asks whose state events at the
-// cut name any document in the text[] expression ids. The events shadow enforces
-// the cut. Both the documents array and the legacy first-document field count.
-// A later writer can remove a document from the current row, so that row cannot
-// supply the candidates. Earlier matching events are a superset: the caller must
-// still test the newest state and approval from the asks shadow.
-//
-// events_approval_documents indexes this expression over the ask state types whose payload has an
-// approval key, the one event a match can come from, and the read states that key as the index's
-// predicate does: a read of ask events that does not state it, such as the metrics' ask turns,
-// cannot take the index as a scan with no condition. Each matching event names its ask once, so
-// callers deduplicate the IDs before reading each candidate through the asks shadow.
 func ApprovalAsksNamingDocuments(ids string) string {
 	return `select e.payload->>'id' as candidate_id from events e
 		where e.type in ` + askStateList + `
@@ -67,37 +26,8 @@ func ApprovalAsksNamingDocuments(ids string) string {
 		       jsonb_path_query_array(e.payload, '$.approval.artifact_id')) ?| ` + ids
 }
 
-// AsksWordingUnknownStatement reads which asks hold a wording at a cut that no record gives. Of
-// the asks whose ids $1 holds (text[]), it answers the id of each ask whose wording at the cut $2
-// (timestamptz) is unknown: a write with no event changed that wording, and that write can be
-// later than the cut. A past-time answer leaves out the wording of each such ask (api's
-// askFieldsAtTheCut, sessionAnswersAtTheCut and searchAsksAtTheCut).
-//
-// The wording is the question, the options, multiple and the urgency. The restore of a decided
-// ask's wording (docs' decidedWordingRestore, at boot and at a document's settlement) writes them
-// back to the wording before the ask's first edit after its decision, and no event carries the
-// change. So at each cut after the restore and before the ask's next event, the asks shadow gives
-// the wording that the restore undid. Let w be the wording of the ask's newest state event at the
-// cut, which the shadow gives. The wording just after the cut, by the record, is:
-//   - that of n, the ask's first state event after the cut, when n is an ask.edited whose
-//     previous wording records a question: the previous wording, where each of options, multiple
-//     and urgency that it does not record counts as w's;
-//   - that of any other n, its own: no other state event changes the wording;
-//   - with no n, that of the present row.
-//
-// Where that wording is not w, a write with no event changed the wording after w's event, at a
-// time the records do not give. The wording at the cut is then unknown, and the answer leaves out
-// the four members (reason E). The options are compared with no part id: a payload's options
-// carry each option's part id, and the row's options and an edit's previous options do not.
-//
-// It names public.events and public.asks by their schema, so that the store's binding at a cut
-// does not read a shadow in their place (Bind). The partial index events_ask_state serves each
-// read of an ask's events (askEvents), and asks_pkey the read of its row. An id that is no uuid
-// names no row.
 var AsksWordingUnknownStatement = AsksWordingUnknownSQL("$1::text[]", "$2::timestamptz")
 
-// AsksWordingUnknownSQL embeds the existing unknown-wording read in another statement.
-// ids and cut are trusted SQL expressions supplied by the reader, never request text.
 func AsksWordingUnknownSQL(ids, cut string) string {
 	return `select a.id
 	from unnest(` + ids + `) as a(id)
@@ -121,12 +51,8 @@ func AsksWordingUnknownSQL(ids, cut string) string {
 	end`
 }
 
-// askWording is the wording of an ask as four SQL expressions: its question, its options (a JSON
-// array), whether it takes several options, and its urgency.
 type askWording struct{ question, options, multiple, urgency string }
 
-// askWordingOf is the wording that the JSON object payload holds, as the asks shadow gives it:
-// each key that a payload of an older shape lacks reads as the column's default.
 func askWordingOf(payload string) askWording {
 	return askWording{
 		question: `coalesce(` + payload + `->>'question', '')`,
@@ -136,10 +62,6 @@ func askWordingOf(payload string) askWording {
 	}
 }
 
-// The wordings that AsksWordingUnknownStatement compares: the ask's at the cut, of its newest
-// state event at the cut (s), which the asks shadow gives too; its row's (r); and the previous
-// wording of its first edit after the cut (n), where each part that the edit does not record is
-// the wording at the cut's.
 var (
 	askWordingAt            = askWordingOf(`s.payload`)
 	askWordingOfTheRow      = askWording{question: `r.question`, options: `r.options`, multiple: `r.multiple`, urgency: `r.urgency`}
@@ -151,30 +73,22 @@ var (
 	}
 )
 
-// askWordingDiffers is the SQL test that wording a is not wording b, the options of each read
-// with no part id (optionsWithoutIDs).
 func askWordingDiffers(a, b askWording) string {
 	return `((` + a.question + `, ` + optionsWithoutIDs(a.options) + `, ` + a.multiple + `, ` + a.urgency + `) is distinct from (` +
 		b.question + `, ` + optionsWithoutIDs(b.options) + `, ` + b.multiple + `, ` + b.urgency + `))`
 }
 
-// optionsWithoutIDs is the JSON array of options options with no id in any option, in their
-// order.
 func optionsWithoutIDs(options string) string {
 	return `(select coalesce(jsonb_agg(o.value - 'id' order by o.ordinality), '[]'::jsonb)
 		from jsonb_array_elements(` + options + `) with ordinality o)`
 }
 
-// commentCreatedTypes are the events that create a comment: comment.created, and comment.answered,
-// which a delivery callback's reply is created with (api/comment_delivery.go).
 var commentCreatedTypes = []string{"comment.created", "comment.answered"}
 
 // CommentCreatedTypes are the event types the asks, ask followers and comment deliveries shadows
 // read a reply's creating event from.
 func CommentCreatedTypes() []string { return slices.Clone(commentCreatedTypes) }
 
-// The type lists of the asks' shadows and of the creating events of a comment as SQL lists
-// (sqlList), each quoted once.
 var (
 	askStateList       = sqlList(askStateTypes)
 	askFollowerList    = sqlList(askFollowerTypes)
@@ -190,12 +104,6 @@ var askHistoryWording = askWording{
 	urgency:  `coalesce(s.urgency, 'med')`,
 }
 
-// AskAnchorBlocksNotGivenStatement reads, of the asks whose ids $1 holds (uuid[]), the id of each
-// ask whose anchor's block id at the cut $2 (timestamptz) no record gives (reason E), by the rule
-// of CommentAnchorBlocksNotGivenStatement: the backfill of anchor blocks writes an ask's row as it
-// writes a comment's. It reads each ask's events through events_ask_state, and its row through
-// asks_pkey. The backfill writes no wording of an ask, so the statement is apart from
-// AsksWordingUnknownStatement: a block id that the backfill wrote leaves the ask's wording known.
 var AskAnchorBlocksNotGivenStatement = anchorBlocksNotGiven("asks", askEvents)
 
 // asksShadow is decision 2's asks: the newest ask.* event of each ask at the cut, by event id, the
@@ -422,8 +330,6 @@ func askFollowersPayloadShadow(cut string) string {
 // askFollowersShadow's payload derivation: a change here needs a new index.
 var askFollowerTypes = []string{"ask.follower_added", "ask.follower_removed"}
 
-// AskFollowerTypes are the event types the ask followers shadow reads a follow and an unfollow
-// from, in the order of the predicate of events_ask_follower.
 func AskFollowerTypes() []string { return slices.Clone(askFollowerTypes) }
 
 // replyCreatedInHistory is the event that created the comment aliased comment, as the history

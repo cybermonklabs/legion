@@ -10,13 +10,6 @@ import (
 	. "github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// A held task whose step waited for a verifying (it ran and waited for its attestation when the
-// settle's guard held it, and a hold keeps its step's wait) is given its attestation wait back by
-// the release of the settle that finds no task verifying, as a running task is, and stays held; its
-// hold's release makes it running at that wait, so the next settle rejoins it. The
-// fault it catches is a record that refuses that write on a held task, so the apply of that settle
-// fails. Its controls: a held task's wait for nothing or for its agent is still refused, and so is
-// an attestation wait on a held task that waited for no verifying.
 func TestAHeldTaskHeldForAVerifyingGetsItsAttestationWaitBack(t *testing.T) {
 	ctx := context.Background()
 	st := migratedStore(t)

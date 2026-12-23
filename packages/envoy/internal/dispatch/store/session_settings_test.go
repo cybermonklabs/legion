@@ -137,12 +137,6 @@ func TestEverySessionDispatchOpensRunsWithJITOff(t *testing.T) {
 	t.Cleanup(copied.Close)
 	off("a pool opened from Pool.Config", copied.QueryRow)
 
-	// CheckVersions' own connection, read from the database's side with no hook in Dispatch: the
-	// version table it reads is put behind a view, under the same name, whose filter refuses a
-	// session whose jit is not off. CheckVersions finds the table by information_schema.columns,
-	// which lists a view's columns too, and reads it in its read-only transaction, so the read
-	// answers only on a session that runs with jit = off. The control: the plain connection's read
-	// of the same view is refused. The table is put back after the check.
 	swap := []string{
 		`create function session_settings_test_jit_off() returns boolean language plpgsql volatile as $$
 		begin
@@ -177,7 +171,6 @@ func TestEverySessionDispatchOpensRunsWithJITOff(t *testing.T) {
 		}
 	}
 
-	// The setting replaces what the connection string asks for the same name.
 	asking, err := neturl.Parse(url)
 	if err != nil {
 		t.Fatalf("parse the database's URL: %v", err)

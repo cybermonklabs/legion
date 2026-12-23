@@ -2,19 +2,8 @@ package asof
 
 import "slices"
 
-// projectDefaultsRecordedFrom is when Dispatch began to record a project's default assignee in
-// events: 2026-11-15T07:01:28Z, the time of production's first
-// settings.project_default_assignee.updated (event 563,436). Migration 20261111210103 filled the
-// column with no event before then, so a default no event at or before the cut names is the
-// present one only for a cut from this time on (decision 2).
 const projectDefaultsRecordedFrom = `'2026-11-15T07:01:28Z'::timestamptz`
 
-// projectDefaultRepoMigration is migration 20261119000230, which added and filled
-// projects.default_repo without an event. projectDefaultRepoBegan is its applied_at in
-// schema_migrations. From then on every write of the column appends a project.updated that
-// carries the project. A cut before the migration reads null, as with default_assignee before
-// projectDefaultsRecordedFrom. A later cut also reads null if the project's first create or
-// update event since the migration is still after the cut: no event records the migration's value.
 const (
 	projectDefaultRepoMigration = "20261119000230"
 	projectDefaultRepoBegan     = `(select m.applied_at from public.schema_migrations m where m.version = ` + projectDefaultRepoMigration + `)`
@@ -34,15 +23,11 @@ var (
 	projectSettingTypes  = slices.Concat(projectTypes, defaultAssigneeTypes)
 )
 
-// projectList and defaultAssigneeList are projectTypes and defaultAssigneeTypes as SQL lists
-// (sqlList), each quoted once.
 var (
 	projectList         = sqlList(projectTypes)
 	defaultAssigneeList = sqlList(defaultAssigneeTypes)
 )
 
-// ProjectSettingTypes are the event types projectsShadow reads a project's settings from, in the
-// order of the predicate of events_project_setting.
 func ProjectSettingTypes() []string { return slices.Clone(projectSettingTypes) }
 
 // projectsShadow is decision 2's projects: each project created at or before the cut.
@@ -195,10 +180,6 @@ func projectsPayloadShadow(cut string) string {
 	where p.created_at <= ` + cut
 }
 
-// priorityTuplesShadow is each tuple written at or before the cut. The log is append-only, and
-// at is the writer's clock (api/priorities.go, writeIssueAdvances), later than its transaction's
-// start: a tuple whose write began before the cut and stated a later time is not seen (decision
-// 2, the error is that transaction's length).
 func priorityTuplesShadow(cut string) string {
 	return "select * from public.priority_tuples where at <= " + cut
 }

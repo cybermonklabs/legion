@@ -15,39 +15,23 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// stopGrace is how long Dispatch's runtime lets it run after SIGTERM before killing it: ECS's
-// default stop timeout, which Dispatch's task definition leaves unset, the compose file's
-// stop_grace_period, and the pod the gcp:Dispatch component renders, whose grace period is its
-// terminationGracePeriodSeconds input, 35 s by default, this value plus the default of its
-// preStopSeconds wait (5 s), since the kubelet spends that wait inside the same period; the
-// component refuses a grace period under the wait plus this value (pod_grace_period_test.go fails
-// when the pod's budget stops covering it).
-//
-// At serving shutdown, Dispatch sets one exit deadline 25 s after shutdown starts, before the
-// HTTP drain. Waits that a stalled NATS write can hold end by that deadline. Dispatch then
-// waits at most 2 s each for the agent-stream connection and the publisher to close, in that
-// order, leaving 1 s for process exit. Each close that reaches its bound logs the client name.
 const stopGrace = 30 * time.Second
 
 const natsExitCloseBound = 2 * time.Second
 
-// shutdownExitReserve leaves time for both NATS closes and 1 s for exit.
 const shutdownExitReserve = 2*natsExitCloseBound + time.Second
 
-// closeNATSOnExit lets a healthy client flush as it closes, but does not wait past the bound
-// for a write holding nats.go's connection lock. The process exit closes any socket left open.
-func closeNATSOnExit(client string, closeClient func()) {
-	timer := time.NewTimer(natsExitCloseBound)
+func closeNATSOnExit(clk clock.Clock, client string, closeClient func()) {
+	timer := clk.NewTimer(natsExitCloseBound)
 	defer timer.Stop()
 	closed := make(chan struct{})
-	// Per-process shutdown worker.
 	go func() {
 		closeClient()
 		close(closed)
 	}()
 	select {
 	case <-closed:
-	case <-timer.C:
+	case <-timer.C():
 		select {
 		case <-closed:
 			return
@@ -70,15 +54,8 @@ func closeNATSOnExit(client string, closeClient func()) {
 // settlements-unconfirmed error instead of reading back what committed.
 const documentShutdownTimeout = docs.ShutdownDrainBudget + documentShutdownReserve
 
-// documentShutdownReserve is how far past its drain budget the document service's own budget
-// runs (documentShutdownTimeout says what it is for).
 const documentShutdownReserve = 5 * time.Second
 
-// httpDrainBeforeDocuments is how long the document service waits for the requests in flight to
-// finish before it settles the documents owed with requests still running, so that its budget ends
-// 5 s inside stopGrace. An open live socket holds none of it: HTTP shutdown never waits for a
-// hijacked connection, and every live socket closes with the process context (the lifetime
-// api.Register takes), which is cancelled before shutdown starts.
 const httpDrainBeforeDocuments = stopGrace - shutdownExitReserve - documentShutdownTimeout
 
 // silentProbes is how many health probes (store.HealthProbe.SchemaVersionOn, each within
@@ -90,9 +67,6 @@ const httpDrainBeforeDocuments = stopGrace - shutdownExitReserve - documentShutd
 // it replaces the task.
 const silentProbes = 3
 
-// drainPollInterval is how often the last phase asks whether the requests in flight and the
-// connections in use are done, and a deployment's pause between the health probes waitUntilIdle
-// and closePool run (shutdownProbes); a test process's pause is shorter.
 const drainPollInterval = 250 * time.Millisecond
 
 // silenceBounds time the health probes by which waitUntilIdle and closePool learn that the database
@@ -148,17 +122,10 @@ func (p processPools) use() store.ConnectionUse {
 	return store.ConnectionUseOf(p.shared, rooms, roomAppends)
 }
 
-// processStarted is when this process started, as near as its Go code can say: the moment the
-// package's variables were set, before main ran. The listening line gives the milliseconds since
-// then (since_start_ms), which the fill-length check reads
-// (TestTheServerFillsTheCoverageCountsAtScale): how long a start took to serve, the migrations
-// included.
 var processStarted = time.Now()
 
-// startServing starts the process's one HTTP server. A serve failure cancels boot or serving.
 func startServing(cancel context.CancelFunc, server *http.Server, listener net.Listener) <-chan error {
 	serveErr := make(chan error, 1)
-	// Per-process worker.
 	go func() {
 		slog.Info("dispatch: listening", "addr", listener.Addr().String(), "since_start_ms", time.Since(processStarted).Milliseconds())
 		if err := server.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
@@ -255,7 +222,6 @@ func serveUntilStopped(ctx context.Context, cancel context.CancelFunc, server *h
 // c (TestSIGTERMWithTheDatabaseUnansweringExitsWithinTheShutdownBudget).
 func shutdown(c clock.Clock, server *http.Server, pools processPools, waitBackground, waitIntakes, deregister func(), outboxStopped <-chan struct{}, httpDrain time.Duration, exitDeadline time.Time, probes silenceBounds) {
 	drained := make(chan struct{})
-	// Per-process shutdown worker.
 	go func() {
 		defer close(drained)
 		if err := server.Shutdown(context.Background()); err != nil {
@@ -281,8 +247,6 @@ func shutdown(c clock.Clock, server *http.Server, pools processPools, waitBackgr
 	}
 }
 
-// waitForOutbox waits until outboxStopped closes or by passes on c, whichever comes first; a nil
-// outboxStopped is no outbox, and nothing to wait for.
 func waitForOutbox(c clock.Clock, outboxStopped <-chan struct{}, by time.Time) {
 	if outboxStopped == nil {
 		return
@@ -292,7 +256,6 @@ func waitForOutbox(c clock.Clock, outboxStopped <-chan struct{}, by time.Time) {
 	select {
 	case <-outboxStopped:
 	case <-deadline.Done():
-		// If both are ready, a stopped outbox does not need a warning.
 		select {
 		case <-outboxStopped:
 			return
@@ -343,7 +306,6 @@ func waitUntilIdle(drained <-chan struct{}, pools processPools, bounds silenceBo
 // callbacks (store.LeaseCallers.Close), but every close still joins ordinary connections.
 func closePool(pools processPools, bounds silenceBounds) {
 	closed := make(chan struct{})
-	// Per-process shutdown worker.
 	go func() {
 		defer close(closed)
 		var owners sync.WaitGroup

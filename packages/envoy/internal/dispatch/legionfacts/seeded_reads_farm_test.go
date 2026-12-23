@@ -15,10 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// TestTheBoundedReadsOnTheSeededDatabase checks the consumer's actual tree and admission
-// scopes, plus the sessions/titles/retitles of the newest 1,000 events. Both custom and
-// generic plans use the production-shaped planner's own settings, including seqscans.
-//
 //nolint:paralleltest // logtest.Swap captures the real consumer and both farm tests mutate one disposable seed.
 func TestTheBoundedReadsOnTheSeededDatabase(t *testing.T) {
 	m := openFarmMeasurement(t)
@@ -33,8 +29,6 @@ func TestTheBoundedReadsOnTheSeededDatabase(t *testing.T) {
 	m.measuredPass(t, "untimed seed settling pass", 0)
 	m.catchUp(t)
 
-	// Choose a small existing tree with a filing, not a fabricated issue list. Its
-	// phase observation names one issue; the consumer itself widens that to its tree.
 	var issue string
 	var phase []byte
 	if err := pool.QueryRow(t.Context(), `
@@ -55,14 +49,6 @@ func TestTheBoundedReadsOnTheSeededDatabase(t *testing.T) {
 	m.moveAdmission(t)
 	admission, _ := m.measuredPass(t, admissionPage, 0)
 
-	// The seed assigns its asks/deliveries the highest IDs, so its newest page can
-	// contain only people. Append two events of an existing Legion session on the issue
-	// it works, under its own worker title and then under another worker role's title of
-	// that issue, before selecting the newest 1,000 events: the page then retitles the
-	// session and carries two valid titles naming one issue. Cleanup removes that input
-	// and restores its title; the measurement's snapshot restores facts, filings and
-	// cursors. The session's pre-existing issue_sessions pair is checked after the
-	// event-delete trigger recomputes it.
 	m.catchUp(t)
 	appendFarmRetitle(t, m)
 	var before int64
@@ -136,7 +122,6 @@ func TestTheBoundedReadsOnTheSeededDatabase(t *testing.T) {
 						for _, statement := range sent {
 							sql := baseObservationsStatement
 							if read.name == "runs" {
-								// IssuesSteps is unchanged from fa1a7917; its actual SQL is both sides.
 								sql = statement.SQL
 							}
 							base = append(base, baseRun{statement: sql, args: statement.Args})
@@ -165,11 +150,6 @@ func TestTheBoundedReadsOnTheSeededDatabase(t *testing.T) {
 	t.Logf("observations seed negative control demonstrated=%t; the observations control is required on production, not on the seed; a seed control miss does not relax any head bound", controls["observations"])
 }
 
-// appendFarmRetitle adds two events of a seeded Legion worker's session on the issue it
-// already works: the first under its own worker title, the second under the title of
-// another worker role on the same issue. The newest page then carries two valid titles
-// that name one issue, and retitles the session. It does not manufacture a session or
-// move its filings to another tree.
 func appendFarmRetitle(t *testing.T, m *farmMeasurement) {
 	t.Helper()
 	var session, title, issue string
@@ -228,10 +208,6 @@ func appendFarmRetitle(t *testing.T, m *farmMeasurement) {
 	t.Logf("appended retitle input: events=%v session=%s issue=%s titles %q then %q; newest seeded IDs otherwise hold no session actors; cleanup removes these events and restores the original title/pair", ids, session, issue, title, retitled)
 }
 
-// titledIssues is the issue each of the page's worker titles names, once for each title and in
-// the titles' order: the list sessionIssues binds as $2, which holds an issue twice where two
-// titles of the page, of two worker roles, name it. namedIssues holds each issue once, as the
-// bounds of the reads count them.
 func (page tracedPage) titledIssues() []string {
 	titled := []string{}
 	for _, title := range page.titles {
@@ -242,9 +218,6 @@ func (page tracedPage) titledIssues() []string {
 	return titled
 }
 
-// farmEventScope takes titles from exactly the page readEventPage consumes and calls
-// its own retitledSessions rule. The test compares these sets with the traced SQL's
-// actual arguments rather than substituting a selected session list.
 func farmEventScope(t *testing.T, m *farmMeasurement, before int64) (sessions, retitled, titles []string) {
 	t.Helper()
 	rows, err := m.run.database.Pool.Query(t.Context(), `

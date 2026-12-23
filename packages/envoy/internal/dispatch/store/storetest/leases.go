@@ -19,7 +19,6 @@ import (
 // at once, as the server's pool bounds its callers'.
 const LeasePoolSize = 38
 
-// testLeaseCallers numbers test reservations because the lease pool refuses a name used twice.
 var testLeaseCallers atomic.Uint64
 
 // LeaseCallers opens a lease pool of LeasePoolSize beside pool, as the server opens its own

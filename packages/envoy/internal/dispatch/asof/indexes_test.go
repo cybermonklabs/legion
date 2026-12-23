@@ -61,13 +61,9 @@ func TestTheShadowsUseTheirIndexes(t *testing.T) {
 		// events_pkey under no index condition, which walks the event log from its first event,
 		// fails, and the read fails on a sequential scan of events as well.
 		index, payloadIndex string
-		// whole allows a read to scan its index without an index condition. The project settings
-		// index holds only three event types, none among the seeded events.
-		whole bool
+		whole               bool
 	}{
 		{
-			// The listing's own filters and order (api/issue_queries.go, issueListFilters and
-			// issueListOrder), reduced to the ones this seed decides.
 			name: "the issue listing",
 			statement: `select i.key, i.status, i.rank from issues i
 				where ($1 = '' or i.project_key = $1) and (not $2::boolean or i.closed_at is null)
@@ -77,7 +73,6 @@ func TestTheShadowsUseTheirIndexes(t *testing.T) {
 			payloadIndex: "events_issue_state",
 		},
 		{
-			// Every open ask of every project, as the inbox and the open asks read them.
 			name:         "the open asks",
 			statement:    `select a.id, a.issue_key, a.question from asks a where a.state = 'open' order by a.created_at, a.id`,
 			index:        "asks_history_state",
@@ -183,8 +178,6 @@ func TestTheShadowsUseTheirIndexes(t *testing.T) {
 			index:     "events_created_at",
 		},
 		{
-			// Which asks hold a wording no record gives at the cut (api's askFieldsAtTheCut):
-			// each ask's events through the index of its types.
 			name:         "the asks whose wording no record gives, read alone",
 			statement:    asof.AsksWordingUnknownStatement,
 			arguments:    []any{[]string{"ask-7"}, cut.Time()},
@@ -198,7 +191,6 @@ func TestTheShadowsUseTheirIndexes(t *testing.T) {
 			index:     "events_approval_documents",
 		},
 		{
-			// Which comments' anchors no record dates at the cut (api's commentsAtTheCut).
 			name:         "the comment anchors orphaned with no event",
 			statement:    asof.CommentAnchorsOrphanedNotGivenStatement,
 			arguments:    []any{[]string{"00000000-0000-4000-8000-000000000007"}, cut.Time()},
@@ -206,9 +198,6 @@ func TestTheShadowsUseTheirIndexes(t *testing.T) {
 			payloadIndex: "events_comment_state",
 		},
 		{
-			// Which comments' and asks' anchors name at the cut no block that the record after it
-			// names (api's commentsAtTheCut and askFieldsAtTheCut): each item's events through
-			// the index of its own types.
 			name:         "the comment anchor blocks pinned with no event",
 			statement:    asof.CommentAnchorBlocksNotGivenStatement,
 			arguments:    []any{[]string{"00000000-0000-4000-8000-000000000007"}, cut.Time()},
@@ -223,9 +212,6 @@ func TestTheShadowsUseTheirIndexes(t *testing.T) {
 			payloadIndex: "events_ask_state",
 		},
 		{
-			// The candidates of an issue's children at the cut (api's issueChildrenStatementAtCut
-			// and issueProgressLateralAtCut): the issues whose whole-issue events name the
-			// parent, before the shadow builds their state.
 			name:         "the children of an issue",
 			statement:    `select c.key from issues c where c.parent_key = $1 and c.key in (` + asof.IssuesNamingParent("$1") + `)`,
 			arguments:    []any{"IDX-1"},
@@ -233,9 +219,6 @@ func TestTheShadowsUseTheirIndexes(t *testing.T) {
 			payloadIndex: "events_issue_parent",
 		},
 		{
-			// The candidates of the issues an issue blocks at the cut (api's
-			// issueBlocksStatementAtCut): the issues whose whole-issue events name the target in
-			// blocked_by, before the shadow builds their state.
 			name:         "the issues an issue blocks",
 			statement:    `select l.issue_key from issue_links l where l.target_key = $1 and l.kind = 'blocked_by' and l.issue_key in (` + asof.IssuesNamingBlocker("$1") + `)`,
 			arguments:    []any{"IDX-6"},
@@ -299,17 +282,11 @@ func TestTheShadowsUseTheirIndexes(t *testing.T) {
 		}
 	}
 
-	// The retirement at the cut of a document retired before the cut and again after it: the
-	// shadow answers the first retirement's time and version mark, which it reads from that
-	// retirement's document.retired event, and that read runs, keyed by the document's owner: an
-	// issue's document's events by issue_key, a project document's by artifact_id.
 	eventIndexes := indexesOf(t, w, "events")
 	for _, retired := range []struct {
 		name, document string
-		// first is the first retirement's time, and owner the first key column of the events
-		// index the read probes.
-		first time.Time
-		owner string
+		first          time.Time
+		owner          string
 	}{
 		{"an issue's document", "notes-20", when(t, "2026-11-01T00:40:01Z"), "issue_key"},
 		{"a project document", "handbook-2", when(t, "2026-11-01T00:31:01Z"), "artifact_id"},
@@ -387,10 +364,6 @@ func TestTheShadowsUseTheirIndexes(t *testing.T) {
 	}
 }
 
-// roleReadBound is the most rows the role read at a cut takes from the owner's events index for a
-// document whose owner's first events are a creation and the document's retirement: the creation,
-// which its filter removes, and the retirement, where it stops. A read whose order and limit stand
-// above the owner's arms reads every keyed event of the owner instead.
 const roleReadBound = 2
 
 // anyKeyedIndex is the index of a read of TestTheShadowsUseTheirIndexes that may search any index
@@ -398,9 +371,6 @@ const roleReadBound = 2
 // refused: explaintest.AnyIndex is the empty name.
 const anyKeyedIndex = "any keyed index"
 
-// ownerEventsRead is how many rows plan, an analyzed plan, read through its executed scans of an
-// index of events (eventIndexes) keyed by owner: the rows they answered and the rows their filter
-// removed, over every loop; probed is whether such a scan ran.
 func ownerEventsRead(t *testing.T, keys *explaintest.IndexKeys, eventIndexes map[string]bool, plan json.RawMessage, owner string) (read float64, probed bool) {
 	t.Helper()
 	for _, node := range explaintest.Nodes(t, plan) {
@@ -458,13 +428,6 @@ func TestAReadOfOneItemsEventsGoesThroughItsOwnIndex(t *testing.T) {
 		"2026-11-01T00:03:00Z", "2026-11-01T01:40:00Z", "2026-11-01T03:20:00Z",
 	} {
 		cut := mustCut(t, at)
-		// The reads at the cut of the events of the asks whose ids $1 holds, each a copy of the
-		// text its code sends at a cut: api's of their edits and their answers (askEventsSource),
-		// events' of their opening events (OpenedEventIDs), docs' of what each copied ask asked
-		// and decided (copiedAskHistoryStatement), and sessionanswers' of the answers to each ask
-		// whose answer a session received (cutQuery's answer_events). Each reads the asks' events
-		// from asof.AskEventsAtCut and tests the type, and for api's answers the actor, outside it;
-		// the edits and api's answers order outside it, and the opening events group outside it.
 		askEvents := asof.AskEventsAtCut("$1::text[]", cut.Literal())
 		askEdits := `select e.payload->>'id', e.payload->'previous', e.payload->'edited_by', e.created_at
 			from ` + askEvents + `
@@ -477,8 +440,6 @@ func TestAReadOfOneItemsEventsGoesThroughItsOwnIndex(t *testing.T) {
 				indexes         []string
 			}{
 				{
-					// The page's read of a comment hit (api's searchAsOfShown), which reads no
-					// body: the shadow joins the comment's first edit after the cut all the same.
 					name:      "the page's read of one comment hit",
 					statement: `select coalesce(c.artifact_id, (c.anchor->>'artifact_id')::uuid) from comments c where c.id = $1`,
 					arguments: []any{post},
@@ -497,14 +458,12 @@ func TestAReadOfOneItemsEventsGoesThroughItsOwnIndex(t *testing.T) {
 					indexes:   []string{"messages_history_message"},
 				},
 				{
-					// Which comments' bodies no record holds at the cut (api's commentsAtTheCut).
 					name:      "the comment bodies no record holds",
 					statement: asof.CommentBodiesNotGivenStatement,
 					arguments: []any{[]string{post}, cut.Time()},
 					indexes:   []string{"events_comment_state"},
 				},
 				{
-					// Which comments' anchors no record dates at the cut (api's commentsAtTheCut).
 					name:      "the comment anchors orphaned with no event",
 					statement: asof.CommentAnchorsOrphanedNotGivenStatement,
 					arguments: []any{[]string{post}, cut.Time()},
@@ -531,23 +490,18 @@ func TestAReadOfOneItemsEventsGoesThroughItsOwnIndex(t *testing.T) {
 					indexes:   []string{"events_message_state", "messages_history_message"},
 				},
 				{
-					// An ask as it stood at the cut, which reads no hand-back.
 					name:      "an ask",
 					statement: `select a.question, a.state from asks a where a.id = $1`,
 					arguments: []any{post},
 					indexes:   []string{"asks_history_state"},
 				},
 				{
-					// The reply that an approval ask's newest hand-back at the cut names: the
-					// hand-back through the ask's own index, the creating event of each reply of
-					// its thread through the reply's.
 					name:      "an ask's hand-back reply",
 					statement: `select a.handed_back_reply_id from asks a where a.id = $1`,
 					arguments: []any{post},
 					indexes:   []string{"asks_history_state", "asks_history_created"},
 				},
 				{
-					// Which asks' wording no record gives at the cut (api's askFieldsAtTheCut).
 					name:      "the asks whose wording no record gives",
 					statement: asof.AsksWordingUnknownStatement,
 					arguments: []any{[]string{post}, cut.Time()},
@@ -569,24 +523,18 @@ func TestAReadOfOneItemsEventsGoesThroughItsOwnIndex(t *testing.T) {
 					indexes:   []string{"ask_followers_history_item", "ask_followers_history_ask"},
 				},
 				{
-					// An ask's edits (api's loadAskEditsByAsk for the one ask, for GET
-					// /api/v1/asks/{id}).
 					name:      "an ask's edits",
 					statement: askEdits,
 					arguments: []any{[]string{post}},
 					indexes:   []string{"events_ask_state"},
 				},
 				{
-					// The edits of each ask of an inbox page, or of an issue's ask list asked for
-					// its threads (api's loadAskEditsByAsk).
 					name:      "the inbox's ask edits",
 					statement: askEdits,
 					arguments: []any{[]string{post, otherAsk}},
 					indexes:   []string{"events_ask_state"},
 				},
 				{
-					// The real answers of each listed ask, one for each answer time (api's
-					// loadAskAnswersByAsk, through answerEventsQuery).
 					name: "an ask's answers",
 					statement: `select distinct on (e.payload->>'id', e.payload->'answer'->>'at') e.payload->>'id', e.payload->'answer', e.id
 						from ` + askEvents + `
@@ -597,10 +545,6 @@ func TestAReadOfOneItemsEventsGoesThroughItsOwnIndex(t *testing.T) {
 					indexes:   []string{"events_ask_state"},
 				},
 				{
-					// The opening event of each listed ask, for every read of an ask but api's
-					// loadAsk, which resolves its one ask's in its own row statement (events'
-					// AskOpenedEventIDSQL): events' OpenedEventIDs, through api's
-					// attachOpenedEventIDs and queueAskDetails.
 					name: "the asks' opening events",
 					statement: `select e.payload->>'id', min(e.id)
 						from ` + askEvents + `
@@ -610,9 +554,6 @@ func TestAReadOfOneItemsEventsGoesThroughItsOwnIndex(t *testing.T) {
 					indexes:   []string{"events_ask_state"},
 				},
 				{
-					// What each ask a document's blocks copy asked and decided, for GET
-					// /api/v1/artifacts/{id}/text (docs' copiedAskHistoryStatement, through
-					// textAsks).
 					name: "the copied asks' histories",
 					statement: `select e.id, e.payload->>'id', e.type, e.payload
 						from ` + askEvents + `
@@ -621,10 +562,6 @@ func TestAReadOfOneItemsEventsGoesThroughItsOwnIndex(t *testing.T) {
 					indexes:   []string{"events_ask_state"},
 				},
 				{
-					// The answers to each ask whose answer a session received, for GET
-					// /api/v1/agents/{session_id}/answers (sessionanswers' cutQuery): its
-					// answer_events as it is sent, with the cut its parameter. answer_ids, which
-					// cutQuery reads from the session's events, is the list $1 here.
 					name: "a session's answers' events",
 					statement: `with answer_ids as (
 						select unnest($1::text[]) as id
@@ -775,8 +712,6 @@ func TestEachEventIndexNamesTheTypesItsShadowReads(t *testing.T) {
 	}
 }
 
-// indexedTypes are the types that the predicate `where type in (...)`, or `where type not in
-// (...)`, of the one migration that builds index names, in its order.
 func indexedTypes(t *testing.T, index string) []string {
 	t.Helper()
 	files, err := filepath.Glob(filepath.Join("..", "store", "migrations", "*_"+index+".up.sql"))
@@ -804,27 +739,6 @@ func indexedTypes(t *testing.T, index string) []string {
 	return types
 }
 
-// seedIndexedReads writes 400 issues of project IDX, each with one ask, a message, 18 comments
-// and a document, and the events their writers append: per issue an issue.created, a
-// message.created, 18 comment.created, an issue.claimed, an issue.updated, an ask.opened, an
-// ask.answered and an ask.follower_added, one a second from n × 30 seconds after
-// 2026-11-01T00:00Z for issue n, then six comment.edited, a comment.deleted and a message.edited.
-// Most of an issue's events do not record its state, as in production. The issue.updated of
-// every tenth issue names a parent, IDX-1 for issues 10 to 90 and one more for each next hundred,
-// and blocked_by names IDX-6 for those issues and one more for each next hundred, for the
-// candidate reads of events_issue_parent and events_issue_blocked_by. The project holds four
-// documents of its own too. The document of every tenth issue and each of the project's own is
-// retired 3 h 30 min after it was made, with version mark 0 and the document.retired event the
-// retirement appends on its owner: the issue, else the document (docs.RetireDocument). The
-// document of issue 20 and the project's second document were first retired 30 min after they
-// were made, with version mark 1 and an event of their own, so a cut between the two retirements
-// reads the first one's event; their latest retirement has version mark 2. The issues' events run
-// to 03:20 and the retirements to 06:50, past the test's cut. The edits and deletes fill
-// events_post_text_changes (20261121160853), the index of every post's text change, keyed by
-// event id, as production's holds every edit and delete of every post; no read of a post's edits
-// may take it (TestAReadOfOneItemsEventsGoesThroughItsOwnIndex). It also writes
-// seedLongHistory's two documents, whose owners hold 500 events after the retirement. The seed
-// vacuums and analyzes the tables, so the planner uses these counts.
 func seedIndexedReads(t *testing.T, w world) {
 	t.Helper()
 	w.exec(`insert into projects (key, name, default_assignee, created_at) values ('IDX', 'IDX', 'carol', '2026-11-01T00:00:00Z')`)
@@ -921,11 +835,6 @@ func seedIndexedReads(t *testing.T, w world) {
 		message_deliveries_history`)
 }
 
-// seedLongHistory writes two documents whose owner's first events are a creation and the
-// document's one retirement, at 02:00, after the test's cut, followed by 500 events of the owner:
-// the plan of issue IDX-401, made at 00:30 with its issue.created, and 500 comment.created on the
-// issue; and the project's own long-handbook, made at 00:30 with its artifact.created, and 500
-// artifact.version of it. Each retirement records the role the document played, plan.
 func seedLongHistory(t *testing.T, w world) {
 	t.Helper()
 	w.exec(`
@@ -958,10 +867,6 @@ func seedLongHistory(t *testing.T, w world) {
 		where a.id in (md5('long-notes')::uuid, md5('long-handbook')::uuid)`)
 }
 
-// planWithoutSequentialScans is the plan PostgreSQL makes for statement in a transaction of its
-// own with sequential scans off. The seed is far smaller than production's event log, and a
-// table this small is read fastest whole however a statement is written; with sequential scans
-// off, the plan shows which index the statement's shape lets the planner read.
 func planWithoutSequentialScans(t *testing.T, w world, statement string, arguments ...any) json.RawMessage {
 	t.Helper()
 	ctx := context.Background()
@@ -980,7 +885,6 @@ func planWithoutSequentialScans(t *testing.T, w world, statement string, argumen
 	return explaintest.OnePlan(t, raw)
 }
 
-// indexesOf is the set of the names of table's indexes, as the catalog holds them.
 func indexesOf(t *testing.T, w world, table string) map[string]bool {
 	t.Helper()
 	rows, err := w.database.Pool.Query(context.Background(),

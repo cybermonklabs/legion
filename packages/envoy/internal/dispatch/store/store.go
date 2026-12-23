@@ -41,6 +41,9 @@ type Store struct {
 	// as Open leaves it and as production runs, is IssueSessionsFillBatch (5,000). A test sets a
 	// smaller value so a small fixture spans several batches.
 	IssueSessionsFillRows int
+	// CursorFillBatchSize lets a test span several cursor-fill batches with a small fixture.
+	// Set it before starting the fills. Zero keeps each fill's production limit.
+	CursorFillBatchSize int
 	// afterNonTransactionalStatement runs on the connection a marked migration was applied on,
 	// once its statement has returned and before its version is recorded, and its error fails
 	// that migration. Only a test sets it: the runner closes that connection before Migrate

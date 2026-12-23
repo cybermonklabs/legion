@@ -19,9 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/mergestate"
 )
 
-// mergeStateCaller is the caller kind of the merge-state reader's calls to GitHub
-// (githubrate.WithCaller): its installation and repository reads, its token mints and its
-// merge-state queries, which the rate reading and the github_rate messages count under it.
 const mergeStateCaller = "merge_state"
 
 // mergeStateLoop builds the loop of Dispatch's half of the merge-state path (internal/mergestate):
@@ -63,8 +60,6 @@ func mergeStateLoop(natsClient *bus.Client, database *store.Store, app *auth.App
 	}}, nil
 }
 
-// appMergeStates reads the merge state of up to mergestate.QueryChunk pull requests of one
-// repository in one GraphQL query, as the App's installation of that repository.
 type appMergeStates struct{ client *githubapp.Client }
 
 func (g appMergeStates) MergeStates(ctx context.Context, owner, repo string, numbers []string) (map[string]mergestate.Answer, error) {
@@ -85,8 +80,6 @@ func (g appMergeStates) MergeStates(ctx context.Context, owner, repo string, num
 	return mergestate.ParseAnswer(owner, repo, numbers, body)
 }
 
-// appRepositoryCatalog reads the App's installations and their repositories fresh, for a
-// discovery pass (mergestate.NewRepositoryResolver).
 type appRepositoryCatalog struct{ client *githubapp.Client }
 
 func (c appRepositoryCatalog) ReadInstallations(ctx context.Context) ([]mergestate.Installation, error) {

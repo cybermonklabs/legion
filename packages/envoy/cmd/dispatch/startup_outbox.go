@@ -9,7 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/roles"
 )
 
-// Open the pools before starting the intakes, so a pool failure takes no intake hold.
 func (startup *startupState) openOutboxPools() *store.Pool {
 	database := startup.database
 	// The delivery relay's own pool (outbox.RelayPurpose), opened with every one of its connections
@@ -36,15 +35,10 @@ func (startup *startupState) openOutboxPools() *store.Pool {
 func (startup *startupState) startOutbox(outboxPool *store.Pool) {
 	ctx, natsClient, database := startup.ctx, startup.natsClient, startup.database
 	broker, met := startup.broker, startup.met
-	// The relay runs with or without NATS: a write commits its delivery intent but does not send
-	// it. With no NATS, the outbox only relays intents and /healthz reports outbox_publisher false.
 	outboxPublishFailures := met.NewCounter(
 		"envoy_dispatch_outbox_publish_failures_total",
 		"Destinations of an outbox publish attempt that were not reached, by reason: denied (the server refused the send under the connection's own publish permissions), refused (NATS refuses it however often it is retried), unanswered (NATS took the forward and the stream did not acknowledge the copy it stored, which is the whole of a forward's answer) or failed (every other failure)",
 	)
-	// The holds beside the failures: a role-routed event whose holder is not answering is waiting
-	// for that session, with nothing sent and nothing failed, so it is counted here rather than
-	// under the publish failures an operator alerts on (outbox.Deps.RoleForwardsHeld).
 	outboxRoleForwardsHeld := met.NewCounter(
 		"envoy_dispatch_outbox_role_forwards_held_total",
 		"Role forwards an event's holder resolution held pending with nothing sent, by the holder's state: unresponsive (the holder is past the live window), undated (nothing dates the holder) or unresolved (the role claim or the holder's session could not be read)",
@@ -70,8 +64,6 @@ func (startup *startupState) startOutbox(outboxPool *store.Pool) {
 	stopped := make(chan struct{})
 	startup.outboxStopped = stopped
 	serving := startup.serving
-	// Held duty. Wait for admission before taking the publisher hold or trying a send. Run scans
-	// pending work on its first pass, so no event committed while waiting needs another wake.
 	go func() {
 		defer close(stopped)
 		select {
@@ -83,8 +75,6 @@ func (startup *startupState) startOutbox(outboxPool *store.Pool) {
 	}()
 }
 
-// roleHolderDeps uses the supplied store and, with NATS, the listeners' holder windows.
-// The publisher and write-recipient resolver use separate database pools.
 func (startup *startupState) roleHolderDeps(database *store.Store) outbox.Deps {
 	deps := outbox.Deps{Store: database}
 	if startup.natsClient != nil {

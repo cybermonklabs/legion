@@ -17,12 +17,6 @@ func TestMain(m *testing.M) {
 	os.Exit(storetest.Main(m))
 }
 
-// A cut is PostgreSQL's precision, a microsecond, and never later than the time the caller
-// named: a cut rounded up would read an event written after that time. The Dispatch-As-Of
-// header and the literal in the shadows both come from the parsed time, in UTC. A value that is
-// not an RFC 3339 time is refused. So is a comma before the fraction of a second, which
-// time.Parse takes and RFC 3339 does not, and a time before the year 1 in UTC, which time.Parse
-// takes and PostgreSQL refuses as a timestamptz literal.
 func TestParseCutRoundsDownToTheMicrosecond(t *testing.T) {
 	for _, row := range []struct {
 		name string

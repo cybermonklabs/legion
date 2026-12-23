@@ -26,7 +26,6 @@ type probeReadDeadline struct {
 	seen chan readDeadline
 }
 
-// readDeadline is what a context reported of its deadline: ctx.Deadline()'s two answers.
 type readDeadline struct {
 	At      time.Time
 	Bounded bool
@@ -69,8 +68,6 @@ func TestTheHealthProbeEndsItsReadAtTheBoundArmedOnItsClock(t *testing.T) {
 		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			// A database of the row's own at the newest schema, so the lock it takes on
-			// schema_migrations holds no other row, on a pool whose tracer the health pool copies.
 			read := &probeReadDeadline{seen: make(chan readDeadline, 1)}
 			database := openTestStoreWithPool(t, func(config *pgxpool.Config) { config.ConnConfig.Tracer = read })
 			t.Cleanup(func() {
@@ -96,9 +93,6 @@ func TestTheHealthProbeEndsItsReadAtTheBoundArmedOnItsClock(t *testing.T) {
 			due := start.Add(row.bound)
 			fake.AwaitArmedAt(t, "the probe's bound on the fake", due)
 			testwait.Until(t, "the probe's read to queue behind the lock on schema_migrations (the waiting reads last counted)", func() (int, bool) {
-				// Through the pool, a transaction of its own each read: a transaction keeps the copy of
-				// pg_stat_activity its first read took until it ends, so a poll in the holder's
-				// transaction that read before the probe's backend sent its read would count 0 for good.
 				var waiting int
 				if err := database.Pool.QueryRow(ctx, `
 					select count(*) from pg_locks l join pg_stat_activity a using (pid)

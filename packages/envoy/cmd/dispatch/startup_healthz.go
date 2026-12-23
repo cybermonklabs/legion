@@ -22,15 +22,8 @@ import (
 	"github.com/sjawhar/envoy/internal/oidc"
 )
 
-// notificationStreamName is the stream the server reads and names: the start check and the
-// presence watcher log it (stream_presence.go), registerStreamMetric labels its sample with it,
-// and healthzHandler reports it in missing_streams. startup_healthz.go names it because its
-// import of internal/bus has a file-local allowance, and stream_presence.go
-// imports no internal/bus.
 const notificationStreamName = bus.Stream
 
-// natsHealth is the connection and notification stream presence reported by /healthz.
-// Both are nil when NATS is disabled.
 type natsHealth struct {
 	client   *bus.Client
 	presence *streamPresence
@@ -74,7 +67,7 @@ func mountDispatchHandlers(mux routing.Mux, handler http.Handler, registry *metr
 	// kept for one release: decisions-step
 	decisions *docs.DecisionStep,
 	issuers issuers, reads *gitHubReads) {
-	healthzPath.Handle(mux, healthzHandler(health, d, nats, publisher, fileStore, commit, announcer,
+	healthzPath.Handle(mux, healthzHandler(health, clock.Real(), d, nats, publisher, fileStore, commit, announcer,
 		// kept for one release: decisions-step
 		decisions,
 		issuers, reads))
@@ -84,8 +77,6 @@ func mountDispatchHandlers(mux routing.Mux, handler http.Handler, registry *metr
 	routerPath.Handle(mux, handler)
 }
 
-// registerStreamMetric publishes a sample only when a read determined presence. With NATS
-// disabled, the metric family itself is absent.
 func registerStreamMetric(registry *metrics.Registry, presence *streamPresence) {
 	if presence == nil {
 		return
@@ -104,16 +95,6 @@ func registerStreamMetric(registry *metrics.Registry, presence *streamPresence) 
 	})
 }
 
-// refuseContentSniffing writes `X-Content-Type-Options: nosniff` on every answer, before the
-// handler below it runs, so the header is set whoever writes the answer and whatever it answers:
-// a probe, a route of the API table, the 404 of a path no route answers, a sign-in route, the
-// GitHub proxy, or a refusal the router gives before any route. A browser that reads a body as a
-// type it guessed from the bytes, rather than the type the answer names, can run text a person
-// wrote as a page of Dispatch's own origin.
-//
-// The API table sets the same header on its own answers (api.compressAnswers), for the entry
-// points that serve that table without this wrapper; setting the same value twice changes
-// nothing.
 func refuseContentSniffing(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
@@ -121,56 +102,32 @@ func refuseContentSniffing(next http.Handler) http.Handler {
 	})
 }
 
-// issuers are the OIDC issuers the process discovers in the background, as /healthz reports them:
-// the sign-in issuer's code flow and the service-account token verifiers, each nil when boot
-// configures none. service_tokens is true once every service-token issuer is discovered.
 type issuers struct {
 	signIn        *oidc.CodeFlow
 	serviceTokens *oidc.VerifierSet
 }
 
-// gitHubReads is what /healthz names the GitHub reads from (githubreads): which of the four this
-// process runs, and its copy of the record of each read's newest attempt. main builds it only
-// where a GitHub App is configured, and nil names none (`github: null`).
 type gitHubReads struct {
-	// runs holds true for each read whose loop this process runs.
-	runs map[githubreads.Read]bool
-	// recordCopy is the copy githubreads.Copy.Run keeps, which a write by any process refreshes.
+	runs       map[githubreads.Read]bool
 	recordCopy *githubreads.Copy
 }
 
-// gitHubReadState is the state /healthz names for one GitHub read.
 type gitHubReadState string
 
 const (
-	// gitHubReadSucceeded: the newest recorded attempt sent requests to GitHub and noted no
-	// failure.
 	gitHubReadSucceeded gitHubReadState = "succeeded"
-	// gitHubReadFailed: the newest recorded attempt noted a failure.
-	gitHubReadFailed gitHubReadState = "failed"
-	// gitHubReadNoAttempt: the record holds no attempt of the read yet.
+	gitHubReadFailed    gitHubReadState = "failed"
 	gitHubReadNoAttempt gitHubReadState = "no_attempt"
-	// gitHubReadUnknown: this process has not read the record yet.
-	gitHubReadUnknown gitHubReadState = "unknown"
-	// gitHubReadOff: this process does not run the read.
-	gitHubReadOff gitHubReadState = "off"
+	gitHubReadUnknown   gitHubReadState = "unknown"
+	gitHubReadOff       gitHubReadState = "off"
 )
 
-// gitHubReadEntry is one read's entry in /healthz's github member. gitHubReadEntryOf alone makes
-// one: it sets At only where the state is an attempt the record holds, and Cause only where that
-// attempt failed, so no entry says failed without its cause, or names a time or a cause its state
-// does not carry.
 type gitHubReadEntry struct {
 	State gitHubReadState `json:"state"`
-	// At is when the newest attempt was recorded, by the database's clock, in UTC.
-	At *time.Time `json:"at"`
-	// Cause is the newest attempt's first failure, at most githubreads.CauseLimit bytes.
-	Cause *string `json:"cause"`
+	At    *time.Time      `json:"at"`
+	Cause *string         `json:"cause"`
 }
 
-// gitHubReadEntryOf is read's entry: off when this process does not run it (runs false), unknown
-// before the copy's first load (loaded false), no_attempt when the copy holds no row for it, and
-// otherwise the row's own outcome, with its time, and with its cause when it failed.
 func gitHubReadEntryOf(read githubreads.Read, runs, loaded bool, rows map[githubreads.Read]githubreads.Recorded) gitHubReadEntry {
 	if !runs {
 		return gitHubReadEntry{State: gitHubReadOff}
@@ -190,8 +147,6 @@ func gitHubReadEntryOf(read githubreads.Read, runs, loaded bool, rows map[github
 	return gitHubReadEntry{State: gitHubReadFailed, At: &at, Cause: &cause}
 }
 
-// gitHubReadsMember is /healthz's github member: one entry for each read, in the order
-// githubreads.Reads names them. It is a struct and not a map so that the keys keep that order.
 type gitHubReadsMember struct {
 	WebhookRedelivery  gitHubReadEntry `json:"webhook_redelivery"`
 	ArchitectureImport gitHubReadEntry `json:"architecture_import"`
@@ -199,8 +154,6 @@ type gitHubReadsMember struct {
 	CIReconcile        gitHubReadEntry `json:"ci_reconcile"`
 }
 
-// member is the github member of one answer, nil where no App is configured. It reads the copy
-// once, so the four entries come from one load, and reads nothing else.
 func (g *gitHubReads) member() *gitHubReadsMember {
 	if g == nil {
 		return nil
@@ -301,7 +254,7 @@ func (g *gitHubReads) member() *gitHubReadsMember {
 // has counted - the boot's pass counts nothing (docs.DecisionStep.Boot), and
 // DISPATCH_TEST_HOLD_DECISIONS_STEP holds the tick for as long as it is set - and it is read from
 // the step, so the probe adds no statement to the database. It never decides `ok`.
-func healthzHandler(health *store.HealthProbe, d clock.Deadline, nats natsHealth, publisher *outbox.Outbox, fileStore files.Store, commit string, announcer *startup.Announcer,
+func healthzHandler(health *store.HealthProbe, probeClock clock.Clock, d clock.Deadline, nats natsHealth, publisher *outbox.Outbox, fileStore files.Store, commit string, announcer *startup.Announcer,
 	// kept for one release: decisions-step
 	decisions *docs.DecisionStep,
 	issuers issuers, reads *gitHubReads) http.HandlerFunc {
@@ -314,7 +267,6 @@ func healthzHandler(health *store.HealthProbe, d clock.Deadline, nats natsHealth
 		var filesOK *bool
 		filesProbed := make(chan struct{})
 		if fileStore != nil {
-			// Request-scoped probe, joined before the response; not a process background loop.
 			go func() {
 				defer close(filesProbed)
 				reachable := true
@@ -330,11 +282,7 @@ func healthzHandler(health *store.HealthProbe, d clock.Deadline, nats natsHealth
 		databaseOK := health != nil
 		var schemaVersion *int
 		if databaseOK {
-			// A 503 that records no reason works against the point of the probe: a closed
-			// pool, a deadline on a stalled link, an authentication failure and a refused
-			// dial are four incidents with four next steps, and the body distinguishes
-			// none of them. One line per failed poll, for as long as the outage lasts.
-			version, err := health.SchemaVersionOnBy(req.Context(), clock.Real(), d)
+			version, err := health.SchemaVersionOnBy(req.Context(), probeClock, d)
 			if err != nil {
 				slog.Warn("dispatch: health probe failed", "error", err)
 				databaseOK = false

@@ -13,19 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The record each pass leaves in ci_reconcile_passes, and the reading of it the API answers
-// (passes.go). The cases here are the ones the issue's verification document names: a pass held
-// open, the record outliving the process that wrote it, the prune, a pass its own bound cut
-// short, a pass a kill left open, and the liveness rule that decides the last of those when
-// nothing else can; and beside them the pass its caller cancelled, which the record tells from
-// a pass that finished and the pass's own line does not.
-
-// registerProcess writes the row processes.Register writes for a live server process, with a
-// heartbeat of the given age, and answers the instance id. Written here rather than by calling
-// Register because these tests need a heartbeat older than the live window, which a registration
-// that keeps beating cannot have. It names this build's owner lock protocol, as Register does: a
-// row at the column's default, 0, is an earlier build's arrival, whose insert waits for the owner
-// lock gate (fleetProcess in internal/dispatch/docs says why).
 func registerProcess(t *testing.T, pool *store.Pool, heartbeatAge time.Duration) string {
 	t.Helper()
 	var instance string
@@ -39,8 +26,6 @@ func registerProcess(t *testing.T, pool *store.Pool, heartbeatAge time.Duration)
 	return instance
 }
 
-// deregisterProcess deletes a process's registry row, which is what Deregister does once a
-// process's HTTP drain has ended, and what a restart leaves behind.
 func deregisterProcess(t *testing.T, pool *store.Pool, instance string) {
 	t.Helper()
 	if _, err := pool.Exec(t.Context(), `delete from server_processes where instance = $1`, instance); err != nil {
@@ -48,8 +33,6 @@ func deregisterProcess(t *testing.T, pool *store.Pool, instance string) {
 	}
 }
 
-// seedPass writes a pass row that was started the given time ago and never ended: what a process
-// killed in the middle of a pass leaves behind.
 func seedPass(t *testing.T, pool *store.Pool, instance string, startedAgo time.Duration) int64 {
 	t.Helper()
 	var id int64
@@ -63,8 +46,6 @@ func seedPass(t *testing.T, pool *store.Pool, instance string, startedAgo time.D
 	return id
 }
 
-// rowCount is how many rows the table holds, whatever their age: what the prune is measured by,
-// since RecentPasses reads only the last day and the prune keeps two.
 func rowCount(t *testing.T, pool *store.Pool) int {
 	t.Helper()
 	var count int
@@ -74,8 +55,6 @@ func rowCount(t *testing.T, pool *store.Pool) int {
 	return count
 }
 
-// recent is the passes of the last day as the API answers them, with the live window every server
-// the deployment builds judges a process by (processes.LiveWindow).
 func recent(t *testing.T, pool *store.Pool) []PassRecord {
 	t.Helper()
 	passes, err := RecentPasses(t.Context(), pool, processes.LiveWindow)
@@ -85,7 +64,6 @@ func recent(t *testing.T, pool *store.Pool) []PassRecord {
 	return passes
 }
 
-// passOf is the row of one id among those, and fails when the answer does not hold it.
 func passOf(t *testing.T, passes []PassRecord, id int64) PassRecord {
 	t.Helper()
 	for _, pass := range passes {
@@ -97,16 +75,8 @@ func passOf(t *testing.T, passes []PassRecord, id int64) PassRecord {
 	return PassRecord{}
 }
 
-// holdLease takes the `ci-reconcile` lease exactly as the loop takes it -- duty.Exclusive, on a
-// connection of its own -- runs body under it, and holds it until the returned function is
-// called or the test ends. taken is closed once the lease is held and before body starts, and
-// finished once body has returned; a nil body holds the lease and does nothing, which is what a
-// test standing for a session the database has not reaped wants.
 func holdLease(t *testing.T, pool *store.Pool, body func(ctx context.Context)) (release func(), taken, finished <-chan struct{}) {
 	t.Helper()
-	// The lease pool is handed out as reservations, one per caller that can be inside a lease
-	// statement at the same moment (`store.LeaseCallers`), so this hold takes a name of its own
-	// as the server's CI reconcile loop does.
 	callers := storetest.LeaseCallers(t, pool)
 	leases, err := callers.For("CI reconcile test hold")
 	if err != nil {
@@ -140,9 +110,6 @@ func holdLease(t *testing.T, pool *store.Pool, body func(ctx context.Context)) (
 	return release, held, ran
 }
 
-// waitForPass polls the recent passes until one answers want for id, and fails when it does not
-// within the bound. The pass it is waiting on runs in a goroutine of its own, so there is nothing
-// to wait on but the row.
 func waitForPass(t *testing.T, pool *store.Pool, id int64, want PassState) PassRecord {
 	t.Helper()
 	return testwait.Until(t, "the pass row in its expected state", func() (PassRecord, bool) {
@@ -155,8 +122,6 @@ func waitForPass(t *testing.T, pool *store.Pool, id int64, want PassState) PassR
 	})
 }
 
-// waitForRow polls until the table holds a pass of this instance with no end time, which is the
-// row a pass writes when it starts, and answers its id.
 func waitForRow(t *testing.T, pool *store.Pool, instance string) int64 {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -170,23 +135,12 @@ func waitForRow(t *testing.T, pool *store.Pool, instance string) int64 {
 	})
 }
 
-// A pass that is still reading GitHub reads as running: its row has no end time, its process is
-// live, the lease its loop holds is held, and it is the newest row. This is the whole point of
-// writing the row at the start of the pass rather than at its end -- a person who asks why
-// nothing has settled wants to know that a pass is running now, not only what the last one did.
-//
-// The pass here is held open by a GitHub that does not answer the check runs of the head it reads.
-// The test waits for that request before reading its row or ending its bound: the row is opened
-// before the pass binds its writer or reads GitHub, so a running row alone is not the stall.
-// It runs under its lease exactly as the loop runs it (duty.Exclusive).
 func TestAPassHeldOpenReadsAsRunning(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, verdictAppID)
 	h.listHead()
 	instance := registerProcess(t, h.pool, 0)
 	h.reconciler.Instance = func() string { return instance }
-	// The pass stays open until the test ends its fake deadline (endBound), or the test gives up:
-	// the client ends a held read at that give-up and not at a timer of its own (fakeGitHub.client).
 	h.reconciler.PassTimeout = 10 * time.Second
 	h.boundByTheTest()
 	h.github.stall(checkRunsPath)
@@ -209,7 +163,6 @@ func TestAPassHeldOpenReadsAsRunning(t *testing.T) {
 		t.Errorf("the row names instance %q, want this process's %q", running.Instance, instance)
 	}
 
-	// The pass ends on its own bound, and the same row then says so.
 	h.endBound()
 	testwait.Receive(t, "the end of the pass its bound cut short", finished)
 	ended := passOf(t, recent(t, h.pool), id)
@@ -218,10 +171,6 @@ func TestAPassHeldOpenReadsAsRunning(t *testing.T) {
 	}
 }
 
-// A pass its own bound cut short records its end and says the bound did it. The end write runs
-// on a context of its own for exactly this case: the pass's own context is the thing that has
-// just expired, and a write made on it would land nowhere, leaving a row that reads as a pass
-// that vanished -- the one state that must mean a process died.
 func TestAPassCutShortByItsDeadlineRecordsThatItsBoundEndedIt(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, verdictAppID)
@@ -231,8 +180,6 @@ func TestAPassCutShortByItsDeadlineRecordsThatItsBoundEndedIt(t *testing.T) {
 	instance := registerProcess(t, h.pool, 0)
 	h.reconciler.Instance = func() string { return instance }
 	h.reconciler.PassTimeout = Interval
-	// The pass reads the first head and stalls on the second; the stand-in ends the fake bound
-	// once that held request lands, after checkedPassClock confirms it was armed at PassTimeout.
 	h.boundEndsAtTheStall()
 	h.github.stall(runsOf(second))
 
@@ -252,15 +199,12 @@ func TestAPassCutShortByItsDeadlineRecordsThatItsBoundEndedIt(t *testing.T) {
 	if pass.Counts == nil {
 		t.Fatal("a pass its bound cut short recorded no counts")
 	}
-	// The one head it did read, which the log line reports as the same number, of the two it took
-	// up.
 	if pass.Counts.Heads != 1 || pass.Counts.HeadsKnown != 2 {
 		t.Errorf("the row records %d heads read of %d taken up, want 1 of 2: %+v", pass.Counts.Heads, pass.Counts.HeadsKnown, pass.Counts)
 	}
 	if line := h.passLine(); line["heads"] != float64(pass.Counts.Heads) {
 		t.Errorf("the row records %d heads and the line %v: the row carries the count the line carries", pass.Counts.Heads, line["heads"])
 	}
-	// The head the bound fell on is left unread for the next pass, and the one read is recorded.
 	if read := h.ciReadSHA(gitHubRepository, second.number); read != "" {
 		t.Errorf("the head the bound fell on is stamped read at %s, want it unread for the next pass", read)
 	}
@@ -269,15 +213,6 @@ func TestAPassCutShortByItsDeadlineRecordsThatItsBoundEndedIt(t *testing.T) {
 	}
 }
 
-// A pass its caller cancelled -- the process shutting down under it -- records that it was
-// cancelled, never that it was complete. It is not the pass's own bound either: the bound is a
-// pass that ran out of the interval it was given, where this is a pass that lost the process
-// running it. A row reading `complete` would have the reader take the heads the shutdown left
-// unread for heads a finished pass found nothing to do about.
-//
-// The pass is given no bound of its own, so nothing but the cancellation can end it, and GitHub
-// holds back the page it is reading until the test cancels the context the pass was handed,
-// which is what the loop's own context does when the process is told to stop.
 func TestAPassCancelledByItsCallerRecordsThatItWasCancelled(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, verdictAppID)
@@ -293,7 +228,6 @@ func TestAPassCancelledByItsCallerRecordsThatItWasCancelled(t *testing.T) {
 		defer close(ended)
 		h.reconciler.Pass(shutting)
 	}()
-	// The row the pass opened, which says the pass has started; the stalled page holds it there.
 	id := waitForRow(t, h.pool, instance)
 	shutdown()
 	testwait.Receive(t, "the end of the pass its caller cancelled", ended)
@@ -308,20 +242,11 @@ func TestAPassCancelledByItsCallerRecordsThatItWasCancelled(t *testing.T) {
 	if pass.Counts == nil {
 		t.Error("a cancelled pass recorded no counts, and what it did before the shutdown is what the row is for")
 	}
-	// The line is the pass's own account and reports the bound alone, as it always has: the
-	// record is what tells a cancelled pass from one that finished.
 	if line := h.passLine(); line["deadline_reached"] != false {
 		t.Errorf("the pass reports deadline_reached = %v, want false: its own bound did not end it: %v", line["deadline_reached"], line)
 	}
 }
 
-// A pass whose caller is already cancelled when it begins still records a row, and that row says
-// the caller cancelled it. Cancelling first is a shorter road to the same insert than a shutdown
-// landing while the insert is in flight. Were the insert on the pass's context, pgxpool would
-// refuse at the acquire on this road, before any insert was sent. On the in-flight road, the read
-// of the id would fail after Postgres had committed the row. On both roads, the pass would hold
-// no row's id and record nothing of how it ended. beginPass says why the insert runs on a context
-// of its own.
 func TestAPassWhoseCallerIsAlreadyCancelledStillRecordsTheCancellation(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, verdictAppID)
@@ -348,10 +273,6 @@ func TestAPassWhoseCallerIsAlreadyCancelledStillRecordsTheCancellation(t *testin
 	}
 }
 
-// The record outlives the process that wrote it. A restart deletes the process's registry row
-// (Deregister) and the next process registers under an id of its own, and the day of passes the
-// route answers still holds both -- which is the whole reason the counts are in Postgres rather
-// than only in a container log the restart rotated away.
 func TestTheRecordSurvivesARestartOfTheProcessThatWroteIt(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, verdictAppID)
@@ -361,7 +282,6 @@ func TestTheRecordSurvivesARestartOfTheProcessThatWroteIt(t *testing.T) {
 
 	h.pass()
 
-	// The process stops: its drain ends, it deregisters, and the pod is replaced.
 	deregisterProcess(t, h.pool, before)
 	after := registerProcess(t, h.pool, 0)
 	h.reconciler.Instance = func() string { return after }
@@ -372,7 +292,6 @@ func TestTheRecordSurvivesARestartOfTheProcessThatWroteIt(t *testing.T) {
 	if len(passes) != 2 {
 		t.Fatalf("the read answered %d passes, want the two this test ran: %+v", len(passes), passes)
 	}
-	// Newest first.
 	if passes[0].Instance != after || passes[1].Instance != before {
 		t.Fatalf("the passes read %q then %q, want the newest first: %q then %q", passes[0].Instance, passes[1].Instance, after, before)
 	}
@@ -386,9 +305,6 @@ func TestTheRecordSurvivesARestartOfTheProcessThatWroteIt(t *testing.T) {
 	}
 }
 
-// Rows past the retention go with the next pass that ends. The prune runs with a pass and
-// nowhere else: the passes are the only writer of this table, so there is nothing to tidy
-// between two of them.
 func TestRowsPastTheRetentionArePrunedByThePassThatEnds(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, verdictAppID)
@@ -421,12 +337,6 @@ func TestRowsPastTheRetentionArePrunedByThePassThatEnds(t *testing.T) {
 	}
 }
 
-// A pass whose process was killed between its start and its end reads as ended without
-// completing, and no later pass repairs it: nothing knows what it had done. Here the killed
-// process's registry row is still there and still live -- a killed process stays live for up to
-// processes.LiveWindow after its last heartbeat -- and another process holds the lease and is
-// running a pass of its own, so the only thing that can decide the open row is that it is no
-// longer the newest.
 func TestAKilledPassReadsAsEndedWithoutCompletingWhileAnotherProcessHoldsTheLease(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, verdictAppID)
@@ -434,7 +344,6 @@ func TestAKilledPassReadsAsEndedWithoutCompletingWhileAnotherProcessHoldsTheLeas
 	killed := registerProcess(t, h.pool, 0)
 	open := seedPass(t, h.pool, killed, time.Minute)
 
-	// The other process of the deployment, with a reconciler and a registry row of its own.
 	other := registerProcess(t, h.pool, 0)
 	replica := h.replica()
 	replica.Instance = func() string { return other }
@@ -453,7 +362,6 @@ func TestAKilledPassReadsAsEndedWithoutCompletingWhileAnotherProcessHoldsTheLeas
 	if newest.Instance != other || newest.State != outcomeComplete {
 		t.Errorf("the newest pass is %q %q, want the other process's completed one", newest.Instance, newest.State)
 	}
-	// The killed process's registry row is still there: the row was not decided by its absence.
 	var live int
 	if err := h.pool.QueryRow(t.Context(), `select count(*) from server_processes where instance = $1`, killed).Scan(&live); err != nil {
 		t.Fatalf("read the killed process's registry row: %v", err)
@@ -463,18 +371,6 @@ func TestAKilledPassReadsAsEndedWithoutCompletingWhileAnotherProcessHoldsTheLeas
 	}
 }
 
-// The liveness rule on its own. The killed process's row is the newest there is, and the
-// `ci-reconcile` lease is held by a session of its own -- which is what a dead process whose
-// backend Postgres has not yet reaped leaves behind -- so neither of the other two rules can
-// decide this row. Only the heartbeat can: the killed process's registry row is older than
-// processes.LiveWindow, so the pass is over whatever the lease says.
-//
-// The heartbeat is written older than processes.LiveWindow, so the test waits for nothing at all
-// and changes no package variable.
-//
-// The mutation this case exists to catch is "live while its row exists": read that way, the
-// killed process is live, the lease is held and the row is the newest, and the pass reads as
-// running for ever.
 func TestTheLivenessRuleEndsTheNewestPassOfAProcessThatStoppedHeartbeating(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, verdictAppID)
@@ -506,10 +402,6 @@ func TestTheLivenessRuleEndsTheNewestPassOfAProcessThatStoppedHeartbeating(t *te
 	}
 }
 
-// A pass of a process the registry does not hold yet writes no row. cmd/dispatch starts the
-// loops before it registers the process, because registration waits out a live peer whose
-// signing keys do not match, so the first pass of a process can run before its instance id
-// exists -- and a row naming no process could be read neither as running nor as ended.
 func TestAPassBeforeItsProcessIsRegisteredRecordsNothing(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, verdictAppID)

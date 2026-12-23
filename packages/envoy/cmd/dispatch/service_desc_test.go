@@ -21,15 +21,11 @@ import (
 
 const wantServiceDescLink = `</api/v2/openapi>; rel="service-desc"`
 
-// TestEveryAPIV2AnswerLinksTheDocumentOnce follows discovery through the handler main serves,
-// including answers written before a route runs and answers the drain or keyed layer writes.
-// The path as received decides which answers link the document, even on redirects.
 func TestEveryAPIV2AnswerLinksTheDocumentOnce(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	const person = "alice@example.com"
 
-	// The same boot settings enable the host and trusted-proxy refusals in both inventories.
 	router := func(t *testing.T, hooks string) http.Handler {
 		t.Helper()
 		boot, err := resolveBootConfig(devSignInEnvironment(map[string]string{
@@ -46,8 +42,6 @@ func TestEveryAPIV2AnswerLinksTheDocumentOnce(t *testing.T) {
 	serve := func(inner http.Handler) http.Handler {
 		return dispatchHandler(inner, metrics.New(), database, health, nil, clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{}, nil, nil, "", nil, nil, issuers{}, nil)
 	}
-	// The test client sees the redirect itself, not the answer at its Location. The proxy row
-	// uses a recorder because its peer must be in the trusted range, not on loopback.
 	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	t.Cleanup(client.CloseIdleConnections)
 	request := func(t *testing.T, serverURL, method, path, body string) *http.Request {
@@ -128,7 +122,6 @@ func TestEveryAPIV2AnswerLinksTheDocumentOnce(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			body := ""
 			if row.name == "body-drain" {
-				// The decoder refuses the query without reading the body; the drain replaces its 400.
 				body = `{"title":"` + strings.Repeat("x", contracts.JSONRequestMaxBytes) + `"}`
 			}
 			req := request(t, url, row.method, row.path, body)
@@ -161,7 +154,6 @@ func TestEveryAPIV2AnswerLinksTheDocumentOnce(t *testing.T) {
 		answer.requireLink(t)
 	})
 
-	// Go's outer mux answers 307 before the router can see the original path.
 	t.Run("outer-mux-redirects", func(t *testing.T) {
 		for _, row := range []struct{ name, path, location string }{
 			{"double-slash", "/api/v2//issues", "/api/v2/issues"},
@@ -264,8 +256,6 @@ func TestEveryAPIV2AnswerLinksTheDocumentOnce(t *testing.T) {
 	})
 }
 
-// serviceDescServer listens on a test-only loopback address so clients can read the actual wire
-// headers without sharing a listener with any other command test.
 func serviceDescServer(t *testing.T, handler http.Handler) string {
 	t.Helper()
 	listener, err := testport.ListenLoopback()
@@ -280,8 +270,6 @@ func serviceDescServer(t *testing.T, handler http.Handler) string {
 	return server.URL
 }
 
-// serviceDescReply keeps the request label beside the response so a failed inventory row names
-// the route it read rather than stopping the walk.
 type serviceDescReply struct {
 	request string
 	status  int
@@ -289,8 +277,6 @@ type serviceDescReply struct {
 	body    []byte
 }
 
-// readServiceDescReply reads and closes the body so the client can reuse its connection when
-// walking the index. A row that needs to check an error code reads it from these bytes.
 func readServiceDescReply(t *testing.T, response *http.Response) serviceDescReply {
 	t.Helper()
 	defer response.Body.Close()
@@ -302,7 +288,6 @@ func readServiceDescReply(t *testing.T, response *http.Response) serviceDescRepl
 	return serviceDescReply{label, response.StatusCode, response.Header, body}
 }
 
-// require checks that the request reached the intended writer before the test checks its Link.
 func (answer serviceDescReply) require(t *testing.T, status int, code string) {
 	t.Helper()
 	gotCode := ""
@@ -314,8 +299,6 @@ func (answer serviceDescReply) require(t *testing.T, status int, code string) {
 	}
 }
 
-// requireLink reports missing, duplicate or misdirected discovery links without stopping the
-// walk at the first route that fails.
 func (answer serviceDescReply) requireLink(t *testing.T) {
 	t.Helper()
 	links := answer.header.Values("Link")
@@ -330,8 +313,6 @@ func (answer serviceDescReply) requireLink(t *testing.T) {
 	}
 }
 
-// serviceDescRelation identifies discovery links by relation so a link to the wrong target is
-// not mistaken for a different kind of link.
 func serviceDescRelation(value string) bool {
 	return strings.Contains(value, `; rel="service-desc"`)
 }

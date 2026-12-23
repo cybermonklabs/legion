@@ -63,8 +63,6 @@ func otherProcessPool(t *testing.T, store *Store, size int32) *Pool {
 	return tracedProcessPool(t, store, size, nil)
 }
 
-// tracedProcessPool is otherProcessPool with tracer on each of its connections, where tracer is not
-// nil.
 func tracedProcessPool(t *testing.T, store *Store, size int32, tracer pgx.QueryTracer) *Pool {
 	t.Helper()
 	config := store.Pool.Config()
@@ -82,11 +80,6 @@ func tracedProcessPool(t *testing.T, store *Store, size int32, tracer pgx.QueryT
 	return NewPool(opened)
 }
 
-// holdUntilWaitedFor returns once a backend of store's database running a statement whose text is
-// ILIKE statement has waited for one lock at least d (pg_locks' waitstart), or once ended reports
-// that the statement's caller has returned. A test that holds a lock its statement must wait out
-// for d calls it before it lets go, so the hold is d of the statement's own wait whenever the
-// statement starts.
 func holdUntilWaitedFor(t *testing.T, store *Store, d time.Duration, statement string, ended func() bool) {
 	t.Helper()
 	testwait.Until(t, fmt.Sprintf("a statement like %q to wait %s for a lock, or to end", statement, d), func() (bool, bool) {
@@ -104,7 +97,6 @@ func holdUntilWaitedFor(t *testing.T, store *Store, d time.Duration, statement s
 	})
 }
 
-// partitionNames is the names of partitions, in their order.
 func partitionNames(partitions []TextTreePartition) []string {
 	names := make([]string, 0, len(partitions))
 	for _, p := range partitions {
@@ -113,7 +105,6 @@ func partitionNames(partitions []TextTreePartition) []string {
 	return names
 }
 
-// readPartitions is TextTreePartitions on store's pool, failing t on an error.
 func readPartitions(t *testing.T, store *Store) []TextTreePartition {
 	t.Helper()
 	partitions, err := TextTreePartitions(context.Background(), store.Pool)
@@ -123,7 +114,6 @@ func readPartitions(t *testing.T, store *Store) []TextTreePartition {
 	return partitions
 }
 
-// partitionNamed is the partition of text_trees named name, failing t where there is none.
 func partitionNamed(t *testing.T, store *Store, name string) TextTreePartition {
 	t.Helper()
 	for _, p := range readPartitions(t, store) {
@@ -135,7 +125,6 @@ func partitionNamed(t *testing.T, store *Store, name string) TextTreePartition {
 	return TextTreePartition{}
 }
 
-// ensure is EnsureTextTreePartition on store's pool, failing t on an error.
 func ensure(t *testing.T, store *Store, version int) {
 	t.Helper()
 	if err := EnsureTextTreePartition(context.Background(), store.Pool, store.TextTreeVersions(), version); err != nil {
@@ -143,10 +132,6 @@ func ensure(t *testing.T, store *Store, version int) {
 	}
 }
 
-// leaveDetachPending starts a concurrent detach of the partition name and ends it while the
-// detach waits for a transaction that holds a lock on text_trees, after its first step committed:
-// the partition is left pending (pg_inherits.inhdetachpending), as a detach that ran past its
-// statement_timeout or whose process died leaves it.
 func leaveDetachPending(t *testing.T, store *Store, name string) {
 	t.Helper()
 	ctx := context.Background()
@@ -174,11 +159,6 @@ func leaveDetachPending(t *testing.T, store *Store, name string) {
 	}
 }
 
-// A row no partition covers is told from a CHECK violation by the error's fields, not its words:
-// Postgres refuses the first with 23514 naming text_trees and no constraint, and the second with
-// 23514 naming a partition and the constraint. The CHECK constraint here is named so that its
-// violation's message reads "no partition of relation", which a test of the message would take for
-// the routing error; messages are also translated under lc_messages.
 func TestARowNoPartitionCoversIsToldFromACheckViolationByItsFields(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -200,8 +180,6 @@ func TestARowNoPartitionCoversIsToldFromACheckViolationByItsFields(t *testing.T)
 	}
 }
 
-// A partition's bound reads as the catalog writes it: the legacy partition's from MINVALUE, below
-// every version, and a version's from N to N+1.
 func TestTextTreePartitionBoundsParse(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -233,9 +211,6 @@ func TestTextTreePartitionBoundsParse(t *testing.T) {
 	}
 }
 
-// An ensure of a version no partition covers makes text_trees_v<N> for it alone, which a row of
-// that version is stored in; a second ensure, and an ensure of a version the legacy partition
-// covers, make none.
 func TestAnEnsureMakesOnePartitionForItsVersion(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -263,7 +238,6 @@ func TestAnEnsureMakesOnePartitionForItsVersion(t *testing.T) {
 	if table != "text_trees_v12" {
 		t.Errorf("the row of version 12 landed in %s, want text_trees_v12", table)
 	}
-	// The partition carries the parent's key and version index.
 	var indexes []string
 	rows, err := store.Pool.Query(ctx, `select parent.relname::text from pg_inherits i
 		join pg_class parent on parent.oid = i.inhparent
@@ -342,8 +316,6 @@ func TestAPoolOpenReturnsAndItsFillPoolDoNotEnsureAVersionTwice(t *testing.T) {
 	}
 }
 
-// Eight sessions of as many processes ensuring one version at once make one partition, and none of
-// them fails: the advisory lock serializes them, and each reads the catalog only once it holds it.
 func TestConcurrentEnsuresOfOneVersionMakeOnePartition(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -382,9 +354,6 @@ func TestConcurrentEnsuresOfOneVersionMakeOnePartition(t *testing.T) {
 	}
 }
 
-// A pass that ends between a partition's detach and its DROP - the DROP's timeout, a pod killed
-// in a roll, ctx ending - leaves a standalone table, since the detach commits; the next pass drops
-// it before it detaches anything. A standalone table of a version at or above the bound stays.
 func TestAPassThatEndsBetweenTheDetachAndTheDropLeavesATableTheNextPassDrops(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -393,7 +362,6 @@ func TestAPassThatEndsBetweenTheDetachAndTheDropLeavesATableTheNextPassDrops(t *
 		ensure(t, store, version)
 		insertTextTrees(t, store, version, 2, "seed")
 	}
-	// The pass that ends after its detach: the detach is the pass's own step.
 	for _, name := range []string{"text_trees_v9", "text_trees_v11"} {
 		if err := detachTextTreePartition(ctx, store.Pool, name, detachConcurrently); err != nil {
 			t.Fatalf("detach %s: %v", name, err)
@@ -421,9 +389,6 @@ func TestAPassThatEndsBetweenTheDetachAndTheDropLeavesATableTheNextPassDrops(t *
 	}
 }
 
-// An ensure of a version whose name a standalone table holds - a detach that ended before its
-// DROP, and a rollback that needs the version again - drops that table, whose rows are a cache, and
-// makes the partition afresh.
 func TestAnEnsureOfAVersionAStandaloneTableNamesDropsItAndMakesThePartition(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -455,8 +420,6 @@ func TestAnEnsureOfAVersionAStandaloneTableNamesDropsItAndMakesThePartition(t *t
 	}
 }
 
-// A detach of a table that is no partition any more - someone else finished it (42P01, "is not a
-// partition of relation") - is no error: the pass goes on to the guarded drop.
 func TestADetachOfATableNoLongerAPartitionIsNoError(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -470,10 +433,6 @@ func TestADetachOfATableNoLongerAPartitionIsNoError(t *testing.T) {
 	}
 }
 
-// A concurrent detach beside a reader that holds text_trees until the detach has waited 4 s for it
-// (holdUntilWaitedFor) waits the reader out and detaches: its lock timeout bounds each wait at 14 s,
-// long since no read or store waits on it; at 2 s it ended such a detach. The reader's transaction
-// stays on the test goroutine; the detach runs on a goroutine of its own.
 func TestAConcurrentDetachWaitsOutAReaderOfTextTrees(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -514,10 +473,6 @@ func TestAConcurrentDetachWaitsOutAReaderOfTextTrees(t *testing.T) {
 	}
 }
 
-// A concurrent detach beside a reader that holds text_trees past the detach's lock timeout ends
-// with that lock timeout (55P03), which the next pass tries again, and not with its statement
-// timeout (57014): the lock timeout is below the statement timeout. The reader's transaction stays
-// on the test goroutine; the detach runs on a goroutine of its own.
 func TestAConcurrentDetachBehindAReaderPastItsLockTimeoutEndsWithIt(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -543,10 +498,6 @@ func TestAConcurrentDetachBehindAReaderPastItsLockTimeoutEndsWithIt(t *testing.T
 	}
 }
 
-// The detach sets its own lock_timeout rather than take its pool's: on a pool whose connections
-// start with a lock_timeout of 500 ms, a concurrent detach beside a reader that holds text_trees
-// until the detach has waited 2 s for it still waits the reader out and detaches, and its
-// connection reads the pool's 500 ms again afterwards.
 func TestADetachOnAPoolWithAShortLockTimeoutWaitsOutAReader(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -599,9 +550,6 @@ func TestADetachOnAPoolWithAShortLockTimeoutWaitsOutAReader(t *testing.T) {
 	}
 }
 
-// The detach's 55 s statement_timeout and 14 s lock_timeout are session SETs on one connection,
-// which the pass resets: every connection of the display tree fill's pool reads the pool's own
-// minute and no lock_timeout after a pass that detached.
 func TestADetachLeavesItsConnectionAtThePoolsStatementTimeout(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -631,8 +579,6 @@ func TestADetachLeavesItsConnectionAtThePoolsStatementTimeout(t *testing.T) {
 	}
 }
 
-// backendIO is the relation blocks a backend found in shared buffers or read into them, summed over
-// every context (pg_stat_get_backend_io; pg_stat_io has no relation column).
 func backendIO(t *testing.T, store *Store, pid uint32) int64 {
 	t.Helper()
 	var blocks int64
@@ -643,7 +589,6 @@ func backendIO(t *testing.T, store *Store, pid uint32) int64 {
 	return blocks
 }
 
-// singleBackend is pool's one backend's pid, with pool holding at most one connection.
 func singleBackend(t *testing.T, pool *Pool) uint32 {
 	t.Helper()
 	var pid uint32
@@ -653,8 +598,6 @@ func singleBackend(t *testing.T, pool *Pool) uint32 {
 	return pid
 }
 
-// fillLargeTrees writes count rows of version, each with a tree of 8,000 bytes stored out of line
-// and uncompressed, so each row costs about a TOAST page to read.
 func fillLargeTrees(t *testing.T, store *Store, version, count int) {
 	t.Helper()
 	ctx := context.Background()
@@ -669,7 +612,6 @@ func fillLargeTrees(t *testing.T, store *Store, version, count int) {
 	}
 }
 
-// relationBlocks is the blocks of the table name, its TOAST table and every index of both.
 func relationBlocks(t *testing.T, store *Store, name string) int64 {
 	t.Helper()
 	var blocks int64
@@ -679,17 +621,6 @@ func relationBlocks(t *testing.T, store *Store, name string) int64 {
 	return blocks
 }
 
-// Retention with partitions for 9, 10 and 11 and a bound of 10 drops the 9 partition and keeps 10
-// and 11, and reads no row of what it drops: across the detach, the partition's own counters do not
-// move; across the whole pass, the dropping backend's relation I/O is catalog work, no more than a
-// pass that drops the same shapes empty, far below the dropped partitions' blocks. It finishes the
-// pending detach of 8 first, and drops the standalone table of 7 a pass left behind. The scan
-// counters are compared across the retention's steps alone: making a partition with LIKE ...
-// INCLUDING ALL and attaching it empty each add one seq_scan.
-//
-// The I/O counts hits as well as reads (pg_stat_get_backend_io): the rows were just written, so
-// they sit in shared buffers, and a read of them would be hits alone. Dispatch's catalog is large,
-// so a detach or a drop costs hundreds of catalog blocks; the empty pass measures that in the run.
 func TestRetentionDropsThePartitionsBelowItsBoundAndReadsNoRowOfThem(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -730,17 +661,12 @@ func TestRetentionDropsThePartitionsBelowItsBoundAndReadsNoRowOfThem(t *testing.
 		return backendIO(t, store, pid) - before
 	}
 
-	// The baseline: the same shapes, empty - a standalone table, a pending detach, and a detach -
-	// and the legacy partition.
 	if err := detachTextTreePartition(ctx, retention, "text_trees_v3", detachConcurrently); err != nil {
 		t.Fatalf("detach text_trees_v3: %v", err)
 	}
 	leaveDetachPending(t, store, "text_trees_v4")
 	empty := pass(6, []string{"text_trees_v3", "text_trees_v4", "text_trees_legacy", "text_trees_v5"})
 
-	// Controls, on the retention's own backend: a read of the rows of 10 moves 10's counters, and
-	// moves the backend's relation I/O by at least half of 10's blocks. Both instruments see a read
-	// of rows.
 	v10, v10Blocks := tableOID("text_trees_v10"), relationBlocks(t, store, "text_trees_v10")
 	beforeControl, ioBeforeControl := readTableReads(t, store.Pool, v10), backendIO(t, store, pid)
 	if _, err := retention.Exec(ctx, `select count(distinct md5(tree)) from text_trees where version = 10`); err != nil {
@@ -755,7 +681,6 @@ func TestRetentionDropsThePartitionsBelowItsBoundAndReadsNoRowOfThem(t *testing.
 		t.Fatalf("control: a read of every row of version 10 (%d blocks) moved the backend's relation I/O by %d", v10Blocks, ioAfterControl-ioBeforeControl)
 	}
 
-	// The detach reads no row: the partition's counters stand still across it.
 	v7 := tableOID("text_trees_v7")
 	beforeDetach := readTableReads(t, store.Pool, v7)
 	if err := detachTextTreePartition(ctx, retention, "text_trees_v7", detachConcurrently); err != nil {
@@ -765,10 +690,8 @@ func TestRetentionDropsThePartitionsBelowItsBoundAndReadsNoRowOfThem(t *testing.
 	if afterDetach := readTableReads(t, store.Pool, v7); afterDetach != beforeDetach {
 		t.Errorf("text_trees_v7's counters moved across its detach, from %+v to %+v", beforeDetach, afterDetach)
 	}
-	// Only one partition can be pending at a time, so 8's detach is left pending after 7's.
 	leaveDetachPending(t, store, "text_trees_v8")
 
-	// The pass: the standalone 7 first, the pending 8, then 9.
 	droppedBlocks := relationBlocks(t, store, "text_trees_v7") + relationBlocks(t, store, "text_trees_v9")
 	full := pass(10, []string{"text_trees_v7", "text_trees_v8", "text_trees_v9"})
 	t.Logf("the pass over empty tables cost its backend %d relation blocks, the pass over %d blocks of rows %d", empty, droppedBlocks, full)
@@ -788,14 +711,6 @@ func TestRetentionDropsThePartitionsBelowItsBoundAndReadsNoRowOfThem(t *testing.
 	}
 }
 
-// A guarded drop of a standalone table waits out maintenance on the table's TOAST and indexes,
-// which its DROP locks beside the table: an autovacuum of a detached partition's TOAST holds SHARE
-// UPDATE EXCLUSIVE on it, and Postgres cancels a routine one only after deadlock_timeout (1 s), the
-// guard's lock timeout on the table itself. LOCK TABLE refuses a TOAST relation, so here another
-// session holds it with a read of it in a transaction it keeps open until the DROP has waited 2 s
-// for it (holdUntilWaitedFor), past that 1 s; the drop waits for it and drops the table. The drop
-// runs on a goroutine of its own, on the store's pool; the holder's connection stays on the test
-// goroutine, which rolls it back and then reads the drop's result.
 func TestAGuardedDropWaitsOutAMaintenanceLockOnItsTablesTOAST(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -846,18 +761,12 @@ func TestAGuardedDropWaitsOutAMaintenanceLockOnItsTablesTOAST(t *testing.T) {
 	}
 }
 
-// A guarded drop that finds its table attached again - an ensure made and attached a table of the
-// name between retention's read and its DROP - skips it, and takes no lock on text_trees while it
-// looks: with every lock on text_trees itself held off by another transaction (LOCK TABLE ONLY, so
-// the holder holds no partition), it answers at once.
 func TestAGuardedDropFindsTheNameAttachedAgainAndSkipsItHoldingNoLockOnTheParent(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	store := openTestStore(t)
 	ensure(t, store, 12)
 	holdLock(t, store, "only public.text_trees", "access exclusive")
-	// Control: the holder holds off any lock on text_trees, so a guard that took one would wait for
-	// its lock_timeout and answer 55P03.
 	probe := connectForTest(t, ctx, store)
 	probeTx, err := probe.Begin(ctx)
 	if err != nil {

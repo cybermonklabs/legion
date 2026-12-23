@@ -70,10 +70,6 @@ func storedDocumentWith(t *testing.T, database *store.Store, artifactID string, 
 	return markdown
 }
 
-// A flush is answered only once the other process's room has stored what it applied: task B's
-// room applied bob's edit and holds its append at the gate, and task A's flush returns once the
-// gate opens, with the edit stored and task B's answer saying it holds the room. It names no
-// actors: only a share's asker reads them.
 func TestAFlushWaitsForTheOtherProcessesHeldAppend(t *testing.T) {
 	t.Parallel()
 	pair := newQueryProcesses(t)
@@ -114,9 +110,6 @@ func TestAFlushWaitsForTheOtherProcessesHeldAppend(t *testing.T) {
 	}
 }
 
-// A share is answered at once, appending nothing, with the updates the other process's room holds
-// and the store does not - here bob's paragraph, whose append is under way and held at the gate -
-// and an answer that large crosses in several notifications and is put back together whole.
 func TestAShareReturnsTheOtherProcessesInFlightAppend(t *testing.T) {
 	t.Parallel()
 	pair := newQueryProcesses(t)
@@ -161,12 +154,6 @@ func deliverRoomQuery(t *testing.T, service *Service, sender, room, kind string)
 	service.roomQueries.query(context.Background(), string(payload))
 }
 
-// A room's browser appends linger for the room's next keystrokes before they go (roomAppendLinger),
-// and a flush has roomQueryWait to answer in, spent by an asker holding whatever it asked the
-// flush for. So a query of another process asks the room's appends to go before it waits for
-// them, as a wait for the room's own appends does (waitForRoomIdle): every linger already
-// waiting is woken, no update the room recorded before the query lingers any more, and none
-// lingers while the answer waits (askRoomAppends).
 // If this test fails because it is brittle, delete it.
 func TestARoomQueryOfAnotherProcessEndsAPendingBatchesLinger(t *testing.T) {
 	t.Parallel()
@@ -206,11 +193,6 @@ func TestARoomQueryOfAnotherProcessEndsAPendingBatchesLinger(t *testing.T) {
 	}
 }
 
-// Every update of a pending batch stays listed as its room instance's unstored work until its own
-// append has returned, so a share answers a query that arrives while the batch is still to go with
-// all of them: here the update whose append waits at the gate and the keystroke queued behind it,
-// whose call has not taken it yet. Once the gate opens, both are stored once and the instance
-// lists neither: a stored update is unlisted exactly once, by its own call.
 func TestAShareHoldsEveryQueuedUpdateOfAPendingBatch(t *testing.T) {
 	t.Parallel()
 	pair := newQueryProcesses(t)
@@ -250,8 +232,6 @@ func TestAShareHoldsEveryQueuedUpdateOfAPendingBatch(t *testing.T) {
 	}
 }
 
-// What a share holds past roomShareLimit is not sent: the answer says too_large, carries no
-// updates, and the asker logs a WARN and judges without them.
 func TestAShareTooLargeForOneQueryAnswersTooLarge(t *testing.T) {
 	t.Parallel()
 	logs, logger := testLogger(slog.LevelWarn)
@@ -271,9 +251,6 @@ func TestAShareTooLargeForOneQueryAnswersTooLarge(t *testing.T) {
 	}
 }
 
-// A member that never answers - an older build, or a process that has just died - costs a query
-// the wait and no more, and a WARN naming it. The silent member here holds the listener
-// connection's name, which is all membership reads, and listens to nothing.
 func TestAMemberThatNeverAnswersCostsTheWaitAndAWarn(t *testing.T) {
 	t.Parallel()
 	logs, logger := testLogger(slog.LevelWarn)
@@ -322,9 +299,6 @@ func TestAMemberThatNeverAnswersCostsTheWaitAndAWarn(t *testing.T) {
 	}
 }
 
-// A flush is never sent while the asker holds the document's advisory lock, which every other
-// process's append waits on: it would wait out every member. The query reads the lock from the
-// database, skips the flush at once and logs it at ERROR.
 func TestAFlushIsNeverSentUnderTheDocumentsAdvisoryLock(t *testing.T) {
 	t.Parallel()
 	logs, logger := testLogger(slog.LevelWarn)
@@ -362,12 +336,6 @@ func TestAFlushIsNeverSentUnderTheDocumentsAdvisoryLock(t *testing.T) {
 	}
 }
 
-// An agent's write on task A inserts into a paragraph that bob, on task B, deletes while the
-// write is open: task A's room never sees the delete, and task B's append of it waits at the gate.
-// The write's version capture shares task B's unstored updates into a scratch copy of its fork and
-// refuses the write as lost, naming everyone connected on either process - alice on task A, bob
-// (in two tabs) on task B - once each, and not the writer, connected on task B too. The refused
-// write leaves bob's delete to be stored, once the gate opens.
 func TestALostWriteNamesTheParticipantsOfEveryProcess(t *testing.T) {
 	t.Parallel()
 	pair := newQueryProcesses(t)
@@ -408,10 +376,6 @@ func TestALostWriteNamesTheParticipantsOfEveryProcess(t *testing.T) {
 	}
 }
 
-// Before a write forks, every other process holding the document's room stores what it applied:
-// bob deleted the paragraph on task B, whose append is held, and an agent's edit of that paragraph
-// through task A, which holds no room, waits for the append rather than forking a store without
-// the delete, and is refused as an edit whose target is gone.
 func TestALiveWriteForksOnlyOnceTheOtherProcessHasStoredItsRoom(t *testing.T) {
 	t.Parallel()
 	pair := newQueryProcesses(t)
@@ -428,11 +392,6 @@ func TestALiveWriteForksOnlyOnceTheOtherProcessHasStoredItsRoom(t *testing.T) {
 	}
 }
 
-// A write's verdict after its commit is judged on the document at the stored head: here the write
-// went through task A, which holds no room, and bob deleted its paragraph on task B between the
-// write's commit and its publish, with task B's append of the delete held. The second flush waits
-// for that append, and the write's lost operations name the one bob removed. The write loads no
-// room on task A, publishing into none.
 func TestAPublishedWritesLossIsJudgedAtTheStoredHeadAfterTheOtherProcessFlushes(t *testing.T) {
 	t.Parallel()
 	pair := newQueryProcesses(t)
@@ -476,13 +435,6 @@ func withoutFirstTopLevelBlock(tree *pmdoc.Node) *pmdoc.Node {
 	return &pmdoc.Node{Type: tree.Type, Attrs: tree.Attrs, Children: slices.Clone(tree.Children[1:])}
 }
 
-// A cold write's fork is read under the document's advisory lock, which its transaction takes with
-// the head (readFork) and holds until it ends, so the other process cannot store an edit between
-// that read and the write's appends: task B's browser edit, made while the write is open, waits on
-// that lock, and the version the write renders holds the agent's edit and nothing of bob's. Once
-// the write commits, bob's append lands on top of it and the stored document holds both. Read
-// without that lock, the write's fork could miss an edit the other process stored under it, and
-// the version recorded a cursor over text it did not hold.
 func TestAColdWritesVersionIsNotRacedByTheOtherProcessesAppend(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -529,9 +481,6 @@ func TestAColdWritesVersionIsNotRacedByTheOtherProcessesAppend(t *testing.T) {
 	}
 }
 
-// An answer whose notification would pass the payload limit is split into numbered parts, the
-// actors and then the updates spread across them, the last flagged; put back together, it is the
-// answer that was split.
 func TestARoomAnswerTooLargeForOneNotificationIsSplitIntoParts(t *testing.T) {
 	t.Parallel()
 	actors := make([]model.Actor, 0, 300)

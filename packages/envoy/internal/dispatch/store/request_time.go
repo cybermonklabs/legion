@@ -35,9 +35,6 @@ import (
 // storetest.Traced opens replaces the tracer, so its requests' lines count nothing.
 type requestTimer struct{}
 
-// withRequestTime returns tracer with requestTimer ahead of it, so a request's statement is timed
-// from before any other tracer's start: requestTimer alone when tracer is nil, otherwise both
-// through pgx's multitracer.
 func withRequestTime(tracer pgx.QueryTracer) pgx.QueryTracer {
 	if tracer == nil {
 		return requestTimer{}
@@ -45,10 +42,6 @@ func withRequestTime(tracer pgx.QueryTracer) pgx.QueryTracer {
 	return multitracer.New(requestTimer{}, tracer)
 }
 
-// timedSpan is the context a request's statement, batch, copy or acquire runs under: the context
-// it was started with, the request's Timing, when it started and how many statements it sends. It
-// is one allocation, made only for a request's context, and its end finds it among the context's
-// values (timedSpanOf).
 type timedSpan struct {
 	context.Context
 	timing     *accesslog.Timing
@@ -84,7 +77,6 @@ func endStatements(ctx context.Context) {
 	}
 }
 
-// TraceQueryStart implements pgx.QueryTracer: Query, QueryRow and Exec.
 func (requestTimer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
 	return startTimed(ctx, 1)
 }
@@ -119,7 +111,6 @@ func (requestTimer) TraceAcquireStart(ctx context.Context, _ *pgxpool.Pool, _ pg
 	return startTimed(ctx, 0)
 }
 
-// TraceAcquireEnd implements pgxpool.AcquireTracer: a failed acquire's wait counts too.
 func (requestTimer) TraceAcquireEnd(ctx context.Context, _ *pgxpool.Pool, _ pgxpool.TraceAcquireEndData) {
 	if span := timedSpanOf(ctx); span != nil {
 		span.timing.AddPoolWait(time.Since(span.started))

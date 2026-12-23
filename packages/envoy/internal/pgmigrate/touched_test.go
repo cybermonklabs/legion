@@ -84,7 +84,6 @@ func TestFirstLockNamesRestrictsOnlyToEnablingRowLevelSecurity(t *testing.T) {
 		{`DO $$ BEGIN IF true THEN ALTER TABLE parent ADD COLUMN note text; END IF; END $$;`, "parent", false},
 	} {
 		code, touches := matchedTouches(row.sql)
-		// None of these statements looks up indexes or foreign keys.
 		got, err := firstLockNames(context.Background(), nil, code, touches, nil)
 		if want := map[string]bool{row.name: row.only}; err != nil || !maps.Equal(got, want) {
 			t.Errorf("firstLockNames(%q) = %v, %v; want %v", row.sql, got, err, want)

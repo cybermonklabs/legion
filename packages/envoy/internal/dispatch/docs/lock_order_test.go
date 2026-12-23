@@ -168,15 +168,6 @@ func awaitUnblocked(t *testing.T, subject string, op func(ctx context.Context) e
 	}
 }
 
-// An owner-locked writer and a room-locked writer must not block each other. A settlement, an
-// event append and a comment write all take the document owner's lock - for a project document
-// that owner is the artifact itself - and an append then its row, while the durable writers take
-// the room lock and then reach that same row through doc_updates', doc_snapshots' and
-// doc_checkpoints' foreign keys. A `for update` row lock would conflict with those key-share
-// checks, so the two would close a cycle that Postgres breaks with `deadlock detected` - a 500
-// for an upload that races the settlement its own previous write armed. The owner lock is an
-// advisory lock and the append's row lock is `for no key update`: they still serialise the
-// writers that take them, including the event sequence allocation, and do not block a foreign key.
 func TestDurableAppendIsNotBlockedByTheOwnerLock(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -219,13 +210,6 @@ func TestSnapshotIsNotBlockedByTheOwnerLock(t *testing.T) {
 	}
 }
 
-// The live-document path is the same cycle with the worst loser. A browser edit reaches
-// AppendRoomFlush through websocket.go - and AppendUpdatesWithCredit, the append this exercises,
-// when its room recorded no class for it - which takes the room lock on its own connection
-// and then the artifact row through doc_updates' foreign key; when the owner lock was
-// `for update` and an event append held it, Postgres killed one of them, and on this path the
-// loser is failRoom - it evicts the room and drops the in-flight update rather than returning
-// an error to anyone.
 func TestLiveUpdateIsNotBlockedByTheOwnerLock(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()

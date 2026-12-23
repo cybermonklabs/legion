@@ -40,17 +40,6 @@ const (
 	heapPeerUserEnv  = "DOCS_HEAP_PEER_USER"
 )
 
-// TestMain runs this binary as a heap-test websocket peer when heapPeerChildEnv is set, and
-// otherwise runs the package's tests and reports any services they left alive (service_leak_test.go):
-// the memory a test that never shuts its service down holds for the rest of the binary's run. Only
-// TestMain makes a peer of a copy a test starts: in a build of these tests without it, such a copy
-// runs the tests, each of which starts copies that run them again. heapPeerCopy refuses to start a
-// copy in such a process (heapPeerCopyRefusal), and TestACopyStartedAsAHeapPeerRunsAsThePeer fails
-// in such a build by name. A service still alive fails the run - the exit code stays
-// storetest.Main's when that is already non-zero, and becomes non-zero when the tests passed and a
-// service is still alive. The fix such a run asks for is a testcleanup.Add on the test the report
-// names, shutting down the service that test built (testcleanup.Add rather than t.Cleanup: testing
-// keeps a finished parallel test's cleanups, and the service each captured, until the run ends).
 func TestMain(m *testing.M) {
 	if os.Getenv(heapPeerChildEnv) == "1" {
 		os.Exit(runHeapPeerChild())

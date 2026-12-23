@@ -8,18 +8,11 @@ import (
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
-// refusedStatementLength is how many characters of a refused statement RefusedError names.
 const refusedStatementLength = 80
 
-// RefusedError is a statement that Bind does not bind: a read at a cut writes nothing, and a
-// statement that Bind cannot read as one read is not sent at all. The store returns it before
-// it sends anything.
 type RefusedError struct {
-	// Statement is the first 80 characters of the statement, from its first word. Leading
-	// whitespace and comments are not part of it.
 	Statement string
-	// Reason says which rule refused the statement.
-	Reason string
+	Reason    string
 }
 
 func (e *RefusedError) Error() string {
@@ -119,8 +112,6 @@ func BindWith(sql string, cut Cut, histories store.HistoryDone) (string, error) 
 	return sql[:first.Start] + "with " + list + "\n" + sql[first.Start:], nil
 }
 
-// passes reports whether a statement that begins with word reads and sets no table: Bind
-// returns it unchanged.
 func passes(word string) bool {
 	for _, keyword := range [...]string{"set", "show", "savepoint", "release", "rollback"} {
 		if strings.EqualFold(word, keyword) {
@@ -130,7 +121,6 @@ func passes(word string) bool {
 	return false
 }
 
-// refuse is the refusal of sql for reason, naming the statement from its first token.
 func refuse(sql string, first pgmigrate.Token, reason string) *RefusedError {
 	statement := sql[first.Start:]
 	characters := 0
@@ -144,20 +134,13 @@ func refuse(sql string, first pgmigrate.Token, reason string) *RefusedError {
 	return &RefusedError{Statement: statement, Reason: reason}
 }
 
-// statementHead is what Bind reads from the front of a statement.
 type statementHead struct {
-	// with is whether the statement opens with its own WITH list, and headerEnd is where its
-	// WITH or WITH RECURSIVE ends.
 	with      bool
 	headerEnd int
-	// main is the first token after the WITH list, or the first token when there is none.
-	main pgmigrate.Token
-	// write is the keyword of a data-modifying member of the WITH list (insert, update, delete
-	// or merge), or empty when the list holds none.
-	write string
+	main      pgmigrate.Token
+	write     string
 }
 
-// reads reports whether the statement's first token after its WITH list begins a read.
 func (h statementHead) reads(sql string) bool {
 	switch h.main.Kind {
 	case pgmigrate.TokenOpen:
@@ -169,7 +152,6 @@ func (h statementHead) reads(sql string) bool {
 	return false
 }
 
-// notARead says how a statement that does not begin a read begins.
 func (h statementHead) notARead(sql string) string {
 	word := "nothing"
 	if h.main.Kind != pgmigrate.TokenEnd {
@@ -224,7 +206,6 @@ func (r *reader) head(first pgmigrate.Token) statementHead {
 		t = r.next()
 	}
 	for {
-		// name [ ( column, ... ) ] as [ [ not ] materialized ] ( statement )
 		if t.Kind != pgmigrate.TokenWord && t.Kind != pgmigrate.TokenQuoted {
 			head.main = t
 			return head
@@ -265,7 +246,6 @@ func (r *reader) head(first pgmigrate.Token) statementHead {
 			r.skipTo(t.Depth)
 		}
 		t = r.next()
-		// [ search { breadth | depth } first by column, ... set column ]
 		if r.isWord(t, "search") {
 			r.next() // breadth or depth
 			r.next() // first
@@ -274,7 +254,6 @@ func (r *reader) head(first pgmigrate.Token) statementHead {
 			r.next() // the sequence column
 			t = r.next()
 		}
-		// [ cycle column, ... set column [ to value default value ] using column ]
 		if r.isWord(t, "cycle") {
 			r.columns()
 			r.next() // the mark column
@@ -295,8 +274,6 @@ func (r *reader) head(first pgmigrate.Token) statementHead {
 	}
 }
 
-// columns reads a list of column names, one or more separated by commas, and the set that
-// follows the list in a search or cycle clause.
 func (r *reader) columns() {
 	r.next()
 	for r.next().Kind == pgmigrate.TokenComma {
@@ -304,7 +281,6 @@ func (r *reader) columns() {
 	}
 }
 
-// skipTo reads tokens until the ")" that closes the "(" opened at depth, or the end.
 func (r *reader) skipTo(depth int) {
 	for {
 		t := r.next()
@@ -314,8 +290,6 @@ func (r *reader) skipTo(depth int) {
 	}
 }
 
-// single reads the rest of the statement and gives why it is more than one statement, or ""
-// when it is one: a ";" followed by any token.
 func (r *reader) single() string {
 	for t := r.next(); t.Kind != pgmigrate.TokenEnd; t = r.next() {
 		if t.Kind != pgmigrate.TokenSemicolon {

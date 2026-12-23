@@ -19,10 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// deregisterTimeout bounds the delete that takes this process out of the registry of live server
-// processes at shutdown. It is one delete by primary key, so five seconds is a slow round trip
-// rather than a slow statement; a deregistration that does not land leaves a row whose heartbeat
-// has stopped, which drops out of the live window (processes.LiveWindow) on its own.
 const deregisterTimeout = 5 * time.Second
 
 // bootProbeTimeout bounds each probe that this process's boot makes of the database, below. It
@@ -55,29 +51,6 @@ const deregisterTimeout = 5 * time.Second
 // bound is derived from the boot's own context, so a signal still ends the wait at once.
 const bootProbeTimeout = 30 * time.Second
 
-// joinRegistry enters this process into the registry of live server processes (INFRA-555) as
-// instance once it holds its listener (bound, or inherited as DISPATCH_LISTEN_FD). It probes the
-// database within bootProbeTimeout before trying to register. Admission checks the build's stored
-// assets under the registry lock; when they are missing it waits for publication and tries again.
-// In step-on mode a connection error, or a probe that reaches bootProbeTimeout, keeps the gate
-// closed, and /readyz reports database beside registry until a readiness read succeeds. After two
-// seconds, the process probes again and tries to register on a new connection.
-// In step-off mode a connection error ends the boot without a retry.
-// Until admission, step-off leaves requests queued on the listener and step-on serves only its
-// starting handler; neither serves application requests.
-// Registration refuses a key set a live peer does not share (processes.Register): a cookie this
-// process minted would not verify there, or the reverse, and the people it signed in would be
-// signed out on the next request the load balancer sends to the other. A refusal stands only once
-// the refusing process has kept heartbeating for a live window and a heartbeat after it
-// (Register's wait), so a process restarted after a kill starts once the dead process's row
-// lapses. A refusal that stands ends the process with 1 before it serves application requests.
-// The new pod stalls while the old ones keep serving. A signal during the wait ends it with 0.
-// The registration's heartbeat runs until shutdown deregisters it, after the HTTP drain, so
-// a draining process counts as live until its last request is answered. A heartbeat that lapsed
-// (the process frozen, or cut from the database) or whose row was pruned checks the keys again
-// before the process counts as live once more; beside a live process whose keys it does not share
-// it refuses (Registration.Lost), and serving stops as at a signal and ends the process with 1
-// once drained (serveUntilStopped). The caller starts the serving loops after admission.
 func joinRegistry(ctx context.Context, database *store.Store, health *store.HealthProbe, instance processes.Instance,
 	assets []string, gate *readinessGate) (*processes.Registration, error) {
 	precondition := func(ctx context.Context, tx pgx.Tx) (bool, error) {
@@ -93,7 +66,6 @@ func joinRegistry(ctx context.Context, database *store.Store, health *store.Heal
 			}
 		}
 		if err == nil {
-			// Per-process heartbeat worker.
 			registration, err = processes.Register(ctx, database.Pool, instance, precondition)
 		}
 		switch {
@@ -111,8 +83,6 @@ func joinRegistry(ctx context.Context, database *store.Store, health *store.Heal
 				waitingForAssets = true
 			}
 			retryingConnection = false
-		// ctx is alive here, so a deadline is the probe's own bootProbeTimeout: a database that
-		// drops packets rather than refusing them.
 		case gate != nil && (isConnectionError(err) || errors.Is(err, context.DeadlineExceeded)):
 			gate.noteFailedRead()
 			if !retryingConnection {
@@ -130,15 +100,6 @@ func joinRegistry(ctx context.Context, database *store.Store, health *store.Heal
 	}
 }
 
-// isConnectionError recognizes a pgconn dial failure or closed connection, EOF or unexpected EOF,
-// a network error (not the context deadline itself), or a Postgres connection exception (SQLSTATE
-// class 08), too many connections (53300), admin shutdown (57P01), crash shutdown (57P02), or
-// server not accepting connections (57P03). Each can clear without a change to the deployment: a
-// 53300 slot frees once another client, such as a rolling release's old process, closes its
-// connection. A server's SQLSTATE takes precedence over a connection wrapper, so every other code
-// is permanent and needs a person, among them an invalid password (28P01), an invalid authorization
-// (28000), a missing database (3D000), a missing privilege (42501) and the rest of class 53, such
-// as out of memory (53200). Wrapped errors count too.
 func isConnectionError(err error) bool {
 	if s := store.ReadSQLState(err); s.PgError() != nil {
 		return s.ConnectionException() || s.Is(pgerrcode.TooManyConnections, pgerrcode.AdminShutdown, pgerrcode.CrashShutdown, pgerrcode.CannotConnectNow)
@@ -153,17 +114,8 @@ func isConnectionError(err error) bool {
 	return ok && networkErr != context.DeadlineExceeded
 }
 
-// schemaRefreshTimeout bounds one write of this process's schema numbers into its registry row
-// (refreshRegistrySchema), so a database that does not answer delays the installer's next read by
-// no more than this.
 const schemaRefreshTimeout = 5 * time.Second
 
-// refreshRegistrySchema writes the schema numbers this process serves now into its registry row
-// (processes.Registration.RefreshSchema). The server runs it on every reinstall that moved the
-// schema, before it closes its document sockets, and once after it registers, for a reinstall
-// that came between the numbers its registration read and the moment the installer could reach
-// the registration. A failure is logged: the row keeps its numbers until the next reinstall or
-// the next refresh, and the document sockets are closed all the same.
 func refreshRegistrySchema(ctx context.Context, registration *processes.Registration) {
 	ctx, cancel := context.WithTimeout(ctx, schemaRefreshTimeout)
 	defer cancel()
@@ -174,8 +126,6 @@ func refreshRegistrySchema(ctx context.Context, registration *processes.Registra
 	}
 }
 
-// deregisterAfterDrain is the deregistration shutdown runs once HTTP has drained: registration's
-// row deleted within deregisterTimeout, a failure logged.
 func deregisterAfterDrain(registration *processes.Registration) func() {
 	return func() {
 		ctx, cancel := context.WithTimeout(context.Background(), deregisterTimeout)

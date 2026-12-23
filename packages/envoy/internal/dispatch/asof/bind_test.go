@@ -27,11 +27,6 @@ type boundRow struct {
 	want string
 }
 
-// Bind puts the shadows of the tables a statement names in front of the statement's own text. A
-// statement that opens its own WITH list gets the shadows as the first members of that list,
-// since a statement holds one WITH list and its members may read the shadows only from a later
-// place in it. Text inside a literal, a quoted identifier or a dollar-quoted body is not SQL, so a
-// "with" there does not open a list and a ")" there does not close a member.
 func TestBindKeepsTheStatementsOwnWithList(t *testing.T) {
 	cut := mustCut(t, "2026-11-10T00:00:00Z")
 	shadows := asof.Shadows(cut, "events")
@@ -99,9 +94,6 @@ func ownWithListRows(cut asof.Cut) []boundRow {
 	}
 }
 
-// A read at a cut writes nothing. Bind refuses a statement that writes before the store sends
-// it, and the refusal names the statement so the route that sent it can be found. The rule is
-// the statement's form: select ... for update locks rows but writes none, so it passes.
 func TestABoundStatementThatWritesIsRefused(t *testing.T) {
 	cut := mustCut(t, "2026-11-10T00:00:00Z")
 
@@ -162,11 +154,6 @@ var refusedWriteRows = []struct {
 // TestABoundStatementThatWritesIsRefused.
 const selectForUpdate = "select id from issues where key = $1 for update"
 
-// PostgreSQL parses and analyses each member of a WITH list for each statement, so Bind writes
-// only the shadows of the tables a statement names, in the order of the shadows. A table is named
-// by a word, in any case, or by a quoted identifier in the table's own case. A word in a string
-// literal, a dollar-quoted body or a comment names nothing, and a statement that names no
-// shadowed table is sent as it is written, though a write is refused still.
 func TestBindWritesOnlyTheShadowsAStatementNames(t *testing.T) {
 	cut := mustCut(t, "2026-11-10T00:00:00Z")
 
@@ -226,8 +213,6 @@ func namedShadowsRows(cut asof.Cut) []boundRow {
 			want: "-- events\nselect 'issues' as a, E'asks' as b, $q$ comments $q$ as c /* messages */ from people",
 		},
 		{
-			// PostgreSQL goes on with an E'...' string across a newline and a second quote, and
-			// reads the second part with escapes too: the literal is x' and events is a table.
 			name: "an E string that goes on after a newline",
 			sql:  "select e'x'\n'\\'' as a from events where 'y' = 'y'",
 			want: "with " + asof.Shadows(cut, "events") + "\nselect e'x'\n'\\'' as a from events where 'y' = 'y'",
@@ -250,9 +235,6 @@ func namedShadowsRows(cut asof.Cut) []boundRow {
 // TestBindWritesOnlyTheShadowsAStatementNames.
 const unshadowedWrite = "insert into people (login) values ('x')"
 
-// The meaning search sets its statement's bounds with set local and wraps a read in a
-// savepoint. Those statements read and set no table, so they reach PostgreSQL as written: a
-// WITH list in front of them is a syntax error.
 func TestBindPassesStatementsThatReadNoTable(t *testing.T) {
 	cut := mustCut(t, "2026-11-10T00:00:00Z")
 	for _, sql := range passedStatements {
@@ -283,12 +265,6 @@ var passedStatements = []string{
 	"set local hnsw.iterative_scan = relaxed_order",
 }
 
-// The store runs each read at a cut in a read-only transaction, and PostgreSQL refuses each write
-// in it. A statement that Bind passes unchanged must not take a read out of that transaction. Set
-// transaction read write, as a transaction's first statement, makes it read-write, and so does
-// set transaction_read_only = off. A rollback that does not roll back to a savepoint ends the
-// transaction, and the statements after it run outside it. Bind refuses each of these, and the
-// refusal says why.
 func TestBindRefusesAStatementThatLeavesTheReadOnlyTransaction(t *testing.T) {
 	cut := mustCut(t, "2026-11-10T00:00:00Z")
 	for _, row := range leavingReadOnlyRows() {
@@ -350,9 +326,6 @@ func leavingReadOnlyRows() []struct {
 	}
 }
 
-// The escapes of a U&"..." identifier can spell the name of any table, which Bind does not read
-// from them, so Bind refuses a statement that holds one rather than send it unbound. A U&'...'
-// string is a literal, which names no table, and passes.
 func TestBindRefusesAUnicodeEscapedIdentifier(t *testing.T) {
 	cut := mustCut(t, "2026-11-10T00:00:00Z")
 	for _, sql := range unicodeIdentifierStatements {

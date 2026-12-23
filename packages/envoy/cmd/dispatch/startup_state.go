@@ -52,19 +52,11 @@ type startupState struct {
 	dataDir     string
 	appCfg      *auth.AppConfig
 
-	// signals ends at SIGINT or SIGTERM. ctx, the boot's and the loops' context, ends with it and
-	// at every exit of the boot, so only signals says whether a signal stopped the process.
 	signals     context.Context
 	stopSignals context.CancelFunc
 	ctx         context.Context
 	cancel      context.CancelFunc
 
-	// In step-on mode (DISPATCH_MIGRATE_STEP=on) listenWhileStarting makes the listener, the
-	// server, its request observer and the readiness gate after the publisher's stream check, and
-	// serveErr is that server's. In step-off mode serve makes the listener, server and observer;
-	// state.gate and state.observer stay nil.
-	// registration is this process's row in the registry of live server processes once the
-	// registry admitted it: in registerBeforeLoops in step-on mode, in serve in step-off mode.
 	listener     net.Listener
 	server       *http.Server
 	serveErr     <-chan error
@@ -95,42 +87,38 @@ type startupState struct {
 	// delivery relay's and the events outbox's are opened before the outbox is built
 	// (openOutboxPools), the relay's served through relayRoute, the shared pool's route to it, and
 	// shutdown closes them all (processPools).
-	health             *store.HealthProbe
-	listen             *store.PurposePool
-	horizon            *store.PurposePool
-	leasePool          *store.PurposePool
-	relayPurpose       *store.PurposePool
-	relayRoute         *store.Route
-	outboxPurpose      *store.PurposePool
-	listenDial         func(ctx context.Context) (*pgx.Conn, error)
-	mergeWindow        []string
-	approvalCheck      mergewindow.ApprovalCheck
-	mergeableReadSince time.Time
-	attributor         *delivery.Attributor
-	webDistDir         string
-	release            readiness.Build
-	dashboardEntry     string
-	releaseEnv         releasePassEnv
-	fileStore          files.Store
-	// searchIndexesInBackground is that openDatabase left the search indexes to the background
-	// task, which startStoreLoops starts (buildSearchIndexesAtBoot).
+	health                    *store.HealthProbe
+	listen                    *store.PurposePool
+	horizon                   *store.PurposePool
+	leasePool                 *store.PurposePool
+	relayPurpose              *store.PurposePool
+	relayRoute                *store.Route
+	outboxPurpose             *store.PurposePool
+	listenDial                func(ctx context.Context) (*pgx.Conn, error)
+	mergeWindow               []string
+	approvalCheck             mergewindow.ApprovalCheck
+	mergeableReadSince        time.Time
+	attributor                *delivery.Attributor
+	webDistDir                string
+	release                   readiness.Build
+	dashboardEntry            string
+	releaseEnv                releasePassEnv
+	fileStore                 files.Store
 	searchIndexesInBackground bool
 
-	signIn          *oidc.CodeFlow
-	people          *peoplestore.PgPeopleStore
-	signingKey      auth.SigningKeys
-	sessions        *peoplestore.PgSessionStore
-	requestIdentity identity.Identity
-	identityCache   *identity.Cache
-	broker          *events.Broker
-	documentService *docs.Service
-	specForm        api.SpecForm
-	decisionStep    *docs.DecisionStep
-	serviceTokens   *oidc.VerifierSet
-	embedder        embed.Embedder
-	gitHubCalls     *githubrate.Counter
-	// githubRatePublications counts the github_rate messages the process publishes
-	// (githubRatePass).
+	signIn                 *oidc.CodeFlow
+	people                 *peoplestore.PgPeopleStore
+	signingKey             auth.SigningKeys
+	sessions               *peoplestore.PgSessionStore
+	requestIdentity        identity.Identity
+	identityCache          *identity.Cache
+	broker                 *events.Broker
+	documentService        *docs.Service
+	specForm               api.SpecForm
+	decisionStep           *docs.DecisionStep
+	serviceTokens          *oidc.VerifierSet
+	embedder               embed.Embedder
+	gitHubCalls            *githubrate.Counter
 	githubRatePublications *metrics.Counter
 	answersLatency         *sessionanswers.Latency
 	built                  routes.AppContextOptions
@@ -157,22 +145,17 @@ type startupState struct {
 	windowReconcileRecords delivery.CIRecords
 	reconcile              *delivery.Reconcile
 
-	waitIntakes func()
-	waitFill    func()
-	waitCounts  func()
-	// waitCancel waits for the merge-group cancel's worker to stop (startGitHubLoops); only a
-	// cancelled ctx stops it.
-	waitCancel func()
-	// stopGitHubRate stops the rate publisher and waits for its final flush, which ends by the
-	// serving exit deadline, before NATS closes.
+	waitIntakes      func()
+	waitFill         func()
+	waitCounts       func()
+	waitCancel       func()
 	stopGitHubRate   func()
 	exitAfterIntakes func()
 	announcer        *startup.Announcer
 	background       api.Background
 	routesHandler    http.Handler
 	serving          chan struct{}
-	// exitDeadline is serveUntilStopped's exit deadline, zero until serving stops.
-	exitDeadline time.Time
+	exitDeadline     time.Time
 }
 
 type startupLeases struct {
@@ -211,6 +194,7 @@ type startupWakes struct {
 	embeddings, settings, legionSettings, gitHubReads <-chan struct{}
 	gitHubAuthority                                   <-chan struct{}
 	excerpts, editNotices, events, checkStates        <-chan struct{}
+	blockIndexTest                                    <-chan struct{}
 	factsEvents, factsState, factsChanges             <-chan struct{}
 	factsWorkflow                                     *legionfacts.WorkflowSignals
 	schema                                            <-chan struct{}

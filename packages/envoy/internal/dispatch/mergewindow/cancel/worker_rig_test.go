@@ -34,7 +34,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The worker's own lines, which every row reads.
 const (
 	decisionLine = "dispatch: merge group cancel decision"
 	outcomeLine  = "dispatch: merge group cancel outcome"
@@ -43,13 +42,8 @@ const (
 	waitsLine    = "dispatch: merge group cancel waits"
 )
 
-// appKey is the cancel App's one key every rig signs with, generated once per test binary on
-// first use: each rig has a fake GitHub of its own, so no row needs a key of its own, and
-// rsa.PrivateKey signs safely from many goroutines.
 var appKey = sync.OnceValues(func() (*rsa.PrivateKey, error) { return rsa.GenerateKey(rand.Reader, 2048) })
 
-// rig is one row's world: a database of its own, a fake GitHub, the fake clock every worker reads
-// and the log every worker writes, one JSON object a line.
 type rig struct {
 	t      *testing.T
 	db     *store.Store
@@ -75,10 +69,6 @@ func newRig(t *testing.T) *rig {
 	}
 }
 
-// worker is a worker with a memory of its own, as a second process's is: its own cancel client and
-// token cache, its own HTTP connections, whose requests the fake attributes to name, on db, whose
-// reads of the runs the intake records find every delivery that has reached Dispatch by then
-// (deliveringDB).
 func (r *rig) worker(name string, db cancel.DB) *cancel.Worker {
 	r.t.Helper()
 	transport := &http.Transport{}
@@ -95,9 +85,6 @@ func (r *rig) worker(name string, db cancel.DB) *cancel.Worker {
 	}
 }
 
-// deliveringDB is DB whose every read of merge_group_cancel_runs first records the workflow_run
-// deliveries that have reached Dispatch by the fake's moment (rig.deliverWebhooks), as a
-// deployment's intake records each as it arrives.
 type deliveringDB struct {
 	cancel.DB
 	r *rig
@@ -110,10 +97,6 @@ func (d deliveringDB) Query(ctx context.Context, sql string, args ...any) (pgx.R
 	return d.DB.Query(ctx, sql, args...)
 }
 
-// deliverWebhooks records each run of the fake on a merge queue branch as the intake records its
-// workflow_run delivery (cancel.RecordRun), at its status, attempt 1, updated at its creation:
-// every run a listing names by the fake's moment, but those whose deliveries were lost
-// (fakeRun.WebhooksLost, loseWebhooks).
 func (r *rig) deliverWebhooks(ctx context.Context) {
 	r.gh.mu.Lock()
 	lost := r.gh.webhooksLost
@@ -136,14 +119,10 @@ func (r *rig) deliverWebhooks(ctx context.Context) {
 	}
 }
 
-// loseWebhooks is every workflow_run delivery failing to reach Dispatch, so the worker finds no run
-// recorded and reads the runs a listing names.
 func (r *rig) loseWebhooks() {
 	r.gh.change(func(f *fakeGitHub) { f.webhooksLost = true })
 }
 
-// forgetDeliveries is every workflow_run delivery lost from here on, and the runs recorded so far
-// gone, as rows the purge took, so the worker finds no run recorded.
 func (r *rig) forgetDeliveries() {
 	r.t.Helper()
 	r.loseWebhooks()
@@ -152,7 +131,6 @@ func (r *rig) forgetDeliveries() {
 	}
 }
 
-// namedTransport names its worker on each request it sends.
 type namedTransport struct {
 	name string
 	base http.RoundTripper
@@ -164,8 +142,6 @@ func (t namedTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	return t.base.RoundTrip(r)
 }
 
-// otherPool is a pool of its own on the rig's database, as another process holds: closing it is a
-// process that stops making statements.
 func (r *rig) otherPool() *pgxpool.Pool {
 	r.t.Helper()
 	pool, err := pgxpool.NewWithConfig(context.Background(), r.db.Pool.Config().Copy())
@@ -176,7 +152,6 @@ func (r *rig) otherPool() *pgxpool.Pool {
 	return pool
 }
 
-// record records d as the intake does, received at the fake's moment, and answers its event's id.
 func (r *rig) record(d cancel.Delivery) int64 {
 	r.t.Helper()
 	return r.recordAt(d, r.clock.Now())
@@ -193,7 +168,6 @@ func (r *rig) recordAt(d cancel.Delivery, receivedAt time.Time) int64 {
 	return id
 }
 
-// startedOf is the checks_requested delivery guid of the group whose run asking is.
 func startedOf(guid string, asking *fakeRun) cancel.Delivery {
 	return cancel.Delivery{
 		Key: "github." + guid, GUID: guid, Repo: testRepo, Workflow: testWorkflow, Action: cancel.ChecksRequested,
@@ -202,7 +176,6 @@ func startedOf(guid string, asking *fakeRun) cancel.Delivery {
 	}
 }
 
-// destroyedOf is the destroyed delivery guid of the group whose run of is, for reason.
 func destroyedOf(guid string, of *fakeRun, reason string) cancel.Delivery {
 	return cancel.Delivery{
 		Key: "github." + guid, GUID: guid, Repo: testRepo, Workflow: testWorkflow, Action: cancel.Destroyed,
@@ -211,8 +184,6 @@ func destroyedOf(guid string, of *fakeRun, reason string) cancel.Delivery {
 	}
 }
 
-// drain runs w's passes, moving the clock to each due time a pass answers, until one answers none,
-// and answers the moments the passes started.
 func (r *rig) drain(w *cancel.Worker) []time.Time {
 	r.t.Helper()
 	var started []time.Time
@@ -231,7 +202,6 @@ func (r *rig) drain(w *cancel.Worker) []time.Time {
 	return nil
 }
 
-// lines is the worker lines of msg about delivery guid (every delivery for "").
 func (r *rig) lines(msg, guid string) []map[string]any {
 	r.t.Helper()
 	var lines []map[string]any
@@ -243,7 +213,6 @@ func (r *rig) lines(msg, guid string) []map[string]any {
 	return lines
 }
 
-// verdicts is each run the decision lines of guid judged, and the verdict of its last line.
 func (r *rig) verdicts(guid string) map[int64]string {
 	r.t.Helper()
 	verdicts := map[int64]string{}
@@ -253,7 +222,6 @@ func (r *rig) verdicts(guid string) map[int64]string {
 	return verdicts
 }
 
-// why is the reason guid's last decision line gives run.
 func (r *rig) why(guid string, run int64) string {
 	r.t.Helper()
 	why := ""
@@ -265,7 +233,6 @@ func (r *rig) why(guid string, run int64) string {
 	return why
 }
 
-// outcome is guid's last outcome line.
 func (r *rig) outcome(guid string) map[string]any {
 	r.t.Helper()
 	lines := r.lines(outcomeLine, guid)
@@ -275,8 +242,6 @@ func (r *rig) outcome(guid string) map[string]any {
 	return lines[len(lines)-1]
 }
 
-// requireOutcome fails the row unless event id of guid is decided want, in the table and in its
-// outcome line.
 func (r *rig) requireOutcome(id int64, guid string, want cancel.Outcome) {
 	r.t.Helper()
 	if got := decision(r.t, r.db.Pool, id); got != string(want) {
@@ -287,7 +252,6 @@ func (r *rig) requireOutcome(id int64, guid string, want cancel.Outcome) {
 	}
 }
 
-// timeOf is the time a log line's value v writes.
 func timeOf(t *testing.T, v any) time.Time {
 	t.Helper()
 	text, _ := v.(string)
@@ -298,7 +262,6 @@ func timeOf(t *testing.T, v any) time.Time {
 	return at
 }
 
-// requirePosts fails the row unless the fake was sent force-cancels of exactly want, in order.
 func (r *rig) requirePosts(want ...int64) {
 	r.t.Helper()
 	if got := r.gh.posts(); !slices.Equal(got, want) {
@@ -306,8 +269,6 @@ func (r *rig) requirePosts(want ...int64) {
 	}
 }
 
-// requireVerdicts fails the row unless guid's decision lines judged exactly the runs of want, each
-// as want says.
 func (r *rig) requireVerdicts(guid string, want map[int64]string) {
 	r.t.Helper()
 	got := r.verdicts(guid)
@@ -329,9 +290,6 @@ func (r *rig) sentText() string {
 	return text.String()
 }
 
-// requireEveryRequestLogged fails the row unless each request the fake was sent has its request
-// line, naming the cancel App, the call, the template and the authentication, and unless no line
-// of the log holds a token.
 func (r *rig) requireEveryRequestLogged() {
 	r.t.Helper()
 	lines := r.lines(requestLine, "")
@@ -348,7 +306,6 @@ func (r *rig) requireEveryRequestLogged() {
 	}
 }
 
-// lookups is the asking run's reads: the listings of one branch and head with no status.
 func (r *rig) lookups() []request {
 	var lookups []request
 	for _, req := range r.gh.of("list") {
@@ -359,7 +316,6 @@ func (r *rig) lookups() []request {
 	return lookups
 }
 
-// moments is the fake moments of reqs, from t0.
 func moments(reqs []request) []time.Duration {
 	at := make([]time.Duration, len(reqs))
 	for i, req := range reqs {
@@ -368,7 +324,6 @@ func moments(reqs []request) []time.Duration {
 	return at
 }
 
-// every is the moments from first to last, step apart.
 func every(first, last, step time.Duration) []time.Duration {
 	var at []time.Duration
 	for d := first; d <= last; d += step {
@@ -377,23 +332,18 @@ func every(first, last, step time.Duration) []time.Duration {
 	return at
 }
 
-// sha is a commit named by n, and branchOf the queue branch of pull request pr's group on parent.
 func sha(n int) string { return fmt.Sprintf("%040x", n) }
 
 func branchOf(pr, parent int) string {
 	return fmt.Sprintf("gh-readonly-queue/main/pr-%d-%s", pr, sha(parent))
 }
 
-// ago is minutes before t0.
 func ago(minutes int) time.Time { return t0.Add(-time.Duration(minutes) * time.Minute) }
 
-// groupRun is the in_progress merge_group run id of pull request pr's group on parent at head.
 func groupRun(id int64, pr, parent, head int, created time.Time) *fakeRun {
 	return &fakeRun{ID: id, HeadBranch: branchOf(pr, parent), HeadSHA: sha(head), Status: "in_progress", CreatedAt: created}
 }
 
-// replacement is a queued replacement run id of run of: on its branch at its head, by
-// github-actions[bot], titled for it.
 func replacement(id int64, of *fakeRun, created time.Time) *fakeRun {
 	return &fakeRun{
 		ID: id, Event: "workflow_dispatch", HeadBranch: of.HeadBranch, HeadSHA: of.HeadSHA, Status: "queued", CreatedAt: created,
@@ -401,8 +351,6 @@ func replacement(id int64, of *fakeRun, created time.Time) *fakeRun {
 	}
 }
 
-// gone is a ref answer for a branch that is gone at every moment, at names one commit at every
-// moment, and until names before until and after from it.
 func gone(time.Time) string { return "" }
 
 func until(at time.Time, before, after string) func(time.Time) string {
@@ -414,8 +362,6 @@ func until(at time.Time, before, after string) func(time.Time) string {
 	}
 }
 
-// removal is a destroyed row's world: run of a group on pull request 7, unfinished, whose branch is
-// gone at every read unless the row says otherwise.
 func (r *rig) removal(id int64) *fakeRun {
 	a := groupRun(id, 7, 1, int(id), ago(10))
 	r.gh.add(a)
@@ -423,16 +369,12 @@ func (r *rig) removal(id int64) *fakeRun {
 	return a
 }
 
-// olderAndAsking adds pull request 7's older group run older and its asking group run asking.
 func (r *rig) olderAndAsking(older, asking int64) (*fakeRun, *fakeRun) {
 	a, b := groupRun(older, 7, 1, int(older), ago(10)), groupRun(asking, 7, 2, int(asking), ago(5))
 	r.gh.add(a, b)
 	return a, b
 }
 
-// stopMidRequest runs a pass of w, the worker named name, whose process stops while the fake holds
-// a request of w's that holding names: the pass's context is cancelled once the fake holds the
-// request, and stopMidRequest returns once the pass has.
 func (r *rig) stopMidRequest(w *cancel.Worker, name string, holding func(request) bool) {
 	r.t.Helper()
 	held := make(chan struct{}, 1)
@@ -461,9 +403,6 @@ func (r *rig) stopMidRequest(w *cancel.Worker, name string, holding func(request
 	r.gh.change(func(f *fakeGitHub) { f.hold = nil })
 }
 
-// requireReleased fails the row unless event id of guid is open, held by no pass and due at once,
-// with no outcome line, and the stopped pass's line says its process is stopping. It answers the
-// event.
 func (r *rig) requireReleased(id int64, guid string) cancel.Event {
 	r.t.Helper()
 	now := r.clock.Now()
@@ -485,9 +424,6 @@ func (r *rig) requireReleased(id int64, guid string) cancel.Event {
 	return events[0]
 }
 
-// failingDB is a store that refuses each statement fail names, as one whose connection dropped
-// would: the statement is not sent and answers errRefused. Every other statement goes to DB. Exec
-// and Query are the routes of the statements a row refuses (RecordAnswer's, MarkUnknown's).
 type failingDB struct {
 	cancel.DB
 	fail    func(sql string) bool
@@ -518,18 +454,12 @@ func (d *failingDB) Query(ctx context.Context, sql string, args ...any) (pgx.Row
 	return d.DB.Query(ctx, sql, args...)
 }
 
-// markUnknownSQL and recordAnswerSQL name MarkUnknown's statement and RecordAnswer's, by text each
-// alone holds. A row counts what its store refused, so a statement that no longer holds its text
-// fails the row rather than passing it unrefused.
 func markUnknownSQL(sql string) bool { return strings.Contains(sql, "set state = 'unknown'") }
 
 func recordAnswerSQL(sql string) bool {
 	return strings.Contains(sql, "then 'answered' else 'unknown'")
 }
 
-// requireLapsed fails the row unless event id of guid is open and still held under an owner token,
-// its claim and request deadline lapsing at expiry, with no release, and worker logged that it left
-// its claim to lapse. It answers the event.
 func (r *rig) requireLapsed(id int64, guid, worker string, expiry time.Time) cancel.Event {
 	r.t.Helper()
 	var held *cancel.Event
@@ -551,9 +481,6 @@ func (r *rig) requireLapsed(id int64, guid, worker string, expiry time.Time) can
 	return *held
 }
 
-// takeOverAfterLapse holds next, the worker named name, to the lapsing claim on the one open
-// event: a pass before expiry claims nothing, sends nothing and answers expiry. It then moves the
-// clock to expiry, drains next's passes and fails the row unless next took the event over.
 func (r *rig) takeOverAfterLapse(next *cancel.Worker, name string, expiry time.Time) {
 	r.t.Helper()
 	sent := len(r.gh.sent())
@@ -570,22 +497,14 @@ func (r *rig) takeOverAfterLapse(next *cancel.Worker, name string, expiry time.T
 	}
 }
 
-// runReads is the run of each read by ID worker sent to judge a run (call run_read): an earlier
-// force-cancel's unknown result, or a run a replacement's title names. It leaves out the reads of
-// the runs the worker found recorded (storedReads).
 func (r *rig) runReads(worker string) []int64 {
 	return r.readsBy(worker, "run_read")
 }
 
-// storedReads is the run of each read by ID worker sent of a run it found recorded (call
-// stored_run_read), in order.
 func (r *rig) storedReads(worker string) []int64 {
 	return r.readsBy(worker, "stored_run_read")
 }
 
-// readsBy is the run of each read by ID worker sent whose request line names call, in order. One
-// worker sends one request at a time, so its requests as the fake recorded them and its request
-// lines hold one sequence.
 func (r *rig) readsBy(worker, call string) []int64 {
 	r.t.Helper()
 	var sent []request
@@ -612,8 +531,6 @@ func (r *rig) readsBy(worker, call string) []int64 {
 	return reads
 }
 
-// readsOfRun is every read of run id by its ID, whatever worker sent it and whatever it was for,
-// in order.
 func (r *rig) readsOfRun(id int64) []request {
 	var reads []request
 	for _, req := range r.gh.of("run") {
@@ -624,7 +541,6 @@ func (r *rig) readsOfRun(id int64) []request {
 	return reads
 }
 
-// kinds counts reqs by what each asked for.
 func kinds(reqs []request) map[string]int {
 	counted := map[string]int{}
 	for _, req := range reqs {
@@ -633,8 +549,6 @@ func kinds(reqs []request) map[string]int {
 	return counted
 }
 
-// atOnceUntilDecided runs the workers' passes at once (atOnce), moving the clock to the earliest due
-// time they answer, until none answers one.
 func atOnceUntilDecided(t *testing.T, r *rig, workers ...*cancel.Worker) {
 	t.Helper()
 	for range 10 {
@@ -647,10 +561,6 @@ func atOnceUntilDecided(t *testing.T, r *rig, workers ...*cancel.Worker) {
 	t.Fatalf("the workers' passes never ended:\n%s", r.sentText())
 }
 
-// atOnce runs one pass of each worker at once, each request held at the fake until a pass has
-// returned or every worker has sent, so every pass reads the events before any decides one. It
-// fails the row unless one worker alone sent requests, and answers the earliest due time a pass
-// answered.
 func atOnce(t *testing.T, r *rig, workers ...*cancel.Worker) time.Time {
 	t.Helper()
 	before := len(r.gh.sent())
@@ -690,7 +600,6 @@ func atOnce(t *testing.T, r *rig, workers ...*cancel.Worker) time.Time {
 	return next
 }
 
-// workersOf is the workers reqs came from.
 func workersOf(reqs []request) []string {
 	var workers []string
 	for _, req := range reqs {

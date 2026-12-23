@@ -36,14 +36,6 @@ func intakeHoldName(durable string) string { return "delivery-intake-" + durable
 
 const intakeFallbackRetry = 15 * time.Minute
 
-// PushIntakeHold is the name of the hold (duty_holds) of the delivery intake's durable, under which
-// the one process that delivers from it hands each push of a branch to its importer (PushImports).
-// The intake takes the row before its NATS client has connected (attempt takes the hold before its
-// first call to NATS), renews it every intakeHoldRenew while the database answers, whether NATS
-// answers or not, and releases it when it stops; a dead holder's row lapses intakeHoldTTL after its
-// last renewal. A live row so says that a process runs the intake that would hand a push over, not
-// that pushes are arriving: while that process's NATS is out of reach, a source a recent sync
-// covers waits for the importer's one-hour cover, which bounds the lag.
 func PushIntakeHold() string { return intakeHoldName(bus.DispatchDeliveryDurable) }
 
 type intakeHoldToken struct {
@@ -87,11 +79,12 @@ type bindThrottle struct {
 	mu            sync.Mutex
 	standby       time.Time
 	standbyReason string
+	everyDecision bool
 }
 
 func (t *bindThrottle) reportStandby(logger *slog.Logger, name, message string) {
 	t.mu.Lock()
-	if t.standbyReason == message && time.Since(t.standby) < standbyLogEvery {
+	if !t.everyDecision && t.standbyReason == message && time.Since(t.standby) < standbyLogEvery {
 		t.mu.Unlock()
 		return
 	}
@@ -138,7 +131,7 @@ func newHeldDurable(tuning *intakeTuning, natsClient *bus.Client, leases Durable
 	key func(*natsgo.Msg) (string, *contracts.Envelope, bool), handle func(*intakeDelivery, intakeMessage),
 ) heldDurable {
 	return heldDurable{
-		nats: natsClient, leases: leases, holder: uuid.New(), throttle: &bindThrottle{},
+		nats: natsClient, leases: leases, holder: uuid.New(), throttle: &bindThrottle{everyDecision: tuning.reportEveryStandby},
 		config: config, name: config(tuning).Durable, tuning: tuning, key: key, handle: handle,
 		clock: tuning.clock, holdClock: clock.Real(),
 	}

@@ -52,19 +52,6 @@ const costBenchMarkerStatement = `
 
 type pageUpdateCheckPage struct{ name string }
 
-// BenchmarkPageUpdateCheck measures what the page update check adds to a page's one-character
-// update. Each op is one update that a page's socket hands its room (Service.onPeerUpdate, with
-// the apply ygo runs for a page's frame, crdt.ApplyUpdateV1Outcome under the page's origin), into
-// a document of 50 or of 5,000 typed and plain blocks, with the check installed as a room's load
-// installs it (check) and without it (none). The updates alternate between the paragraph of a
-// requirement and a plain paragraph in the middle of the document. Run it with -benchtime 1000x:
-// the check costs what the update changes, so (check - none) at 5,000 blocks is at most twice
-// (check - none) at 50.
-//
-// The service's store counts each statement its pool runs, and a run fails on any statement
-// during its updates or its refusal: the check makes no database query. After its updates each
-// run sends an update that puts a list in the requirement, which the check must refuse and which
-// applies without it, so a run cannot measure a check that is not there.
 func BenchmarkPageUpdateCheck(b *testing.B) {
 	database := storetest.Open(b)
 	counter := &storetest.StatementCounter{}
@@ -152,26 +139,6 @@ func runPageUpdateCheck(b *testing.B, service *Service, traced *store.Store, cou
 	}
 }
 
-// BenchmarkDurableApplies measures the applies a room makes of what is durable already, which the
-// page update check leaves unjudged, on a document of 5,000 typed and plain blocks with no guarded
-// marker, the case of every document until a page parks. Its history is one compacted row, which
-// holds the seed and one edit by each of 1 or of 1,000 page clients (clients=N), and 15 rows
-// stored after it, one edit each.
-//
-//   - load: what a room's load runs (servicePersistenceAdapter.LoadDoc, which reads and folds the
-//     rows, and the room's decode of the state it read, bootstrapLoadedState).
-//   - catch-up-batch: a resident room's catch-up (catchUpRoom) of 100 rows that another process
-//     stored, one character each in another block.
-//   - catch-up-row: the catch-up of one such row, which is how another process's update reaches
-//     this process's room.
-//   - live-write: the publish of a committed live write into its room (publishLiveUpdate), one
-//     sentence in one block, which the write stored first.
-//
-// Each op's rows are stored before its timer starts, through a store of no service, as another
-// process stores them. It uses only what a build without the check has, so the same file runs on
-// both builds, and each median is compared with that build's. A resident room counts the commits
-// ygo's persistence observer sees toward Server.CompactEvery (200), so the resident ops run at
-// most 100 iterations (-benchtime 100x): their room compacts nothing under them.
 func BenchmarkDurableApplies(b *testing.B) {
 	database := storetest.Open(b)
 	for _, op := range []struct {
@@ -200,15 +167,6 @@ func BenchmarkDurableApplies(b *testing.B) {
 	}
 }
 
-// BenchmarkMarkedLoads measures a room's load (load-marked) and a cold read (cold-read-marked,
-// foldDocument, the read of a document no room holds) of the history BenchmarkDurableApplies
-// loads with one client, followed by rows a page's update parked: 20 rows of a page whose earlier
-// update the check refused, so that each waits for that update, and one row of a page whose update
-// waits for another page's, which no process stored. A build with the check stores those rows with
-// their guarded markers and reads them through the markers: the room's load cuts the marked rows
-// and restores their part in OnRoomReady (onRoomReady), and the cold read lands the complete
-// groups of that part on its own document. A build without the check stores and reads the same
-// rows unmarked. Each median is compared with that build's.
 func BenchmarkMarkedLoads(b *testing.B) {
 	database := storetest.Open(b)
 	for _, op := range []struct {

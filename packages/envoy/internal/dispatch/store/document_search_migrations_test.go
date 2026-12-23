@@ -10,8 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
-// issueSessionsTable is 20261204124950_issue_sessions, the migration that creates the
-// issue_sessions derived table.
 const issueSessionsTable = 20261204124950
 
 // What each migration of the document-search table, of session_titles' and issue_sessions'

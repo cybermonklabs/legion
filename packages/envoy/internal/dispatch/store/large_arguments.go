@@ -13,23 +13,10 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-// largeArgumentBytes is the size of one statement's counted arguments (knownArgumentBytes) past
-// which its connection gives them back when it returns to its pool (argumentReleaser). The bound
-// is per statement: a statement under it is never given back, and its release costs nothing. A
-// run of such statements with falling argument counts can leave each one's buffer held through
-// the slots the next did not overwrite, up to keptArgumentSlots buffers, 4 MiB, on a connection.
-// The release does not track that case: it would have to count every statement's arguments into
-// the connection's mark, not only a large one's.
 const largeArgumentBytes = 64 << 10
 
-// keptArgumentSlots is the most encoded arguments pgx keeps on a connection after a statement. Its
-// builder replaces the slice of them once it holds more than 64 (pgx v5.13.0,
-// extended_query_builder.go:102-104), so a statement of more arguments keeps none.
 const keptArgumentSlots = 64
 
-// argumentReleaseTimeout bounds the statement that overwrites a connection's kept arguments, which
-// its releasing caller waits for. The statement is one round trip, measured well under a
-// millisecond; a connection that has not answered it in a second is closed instead.
 const argumentReleaseTimeout = time.Second
 
 const largeArgumentsKey = "dispatch.store.largeArguments"
@@ -101,8 +88,6 @@ func (argumentReleaser) TraceQueryStart(ctx context.Context, conn *pgx.Conn, dat
 
 func (argumentReleaser) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
-// TraceBatchStart implements pgx.BatchTracer. pgx encodes a batch's queries one after another with
-// the same builder, so each query is judged on its own arguments.
 func (argumentReleaser) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
 	if data.Batch != nil {
 		for _, queued := range data.Batch.QueuedQueries {
@@ -124,8 +109,6 @@ func (argumentReleaser) TraceRelease(_ *pgxpool.Pool, data pgxpool.TraceReleaseD
 		return
 	}
 	delete(custom, largeArgumentsKey)
-	// Release destroys a connection in any of these states (pgxpool/conn.go:32-38), and its
-	// arguments go with it.
 	if conn.IsClosed() || conn.PgConn().IsBusy() || conn.PgConn().TxStatus() != 'I' {
 		return
 	}
@@ -133,8 +116,6 @@ func (argumentReleaser) TraceRelease(_ *pgxpool.Pool, data pgxpool.TraceReleaseD
 	defer cancel()
 	sql, args := overwriteArguments(slots)
 	if _, err := conn.Exec(ctx, sql, args...); err != nil {
-		// A healthy connection that missed the bound under load is closed too, so the log says
-		// why the pool dialled another.
 		slog.Warn("dispatch: a released connection could not give back a large statement's arguments, so it is closed",
 			"error", err, "arguments", slots)
 		_ = conn.Close(ctx)
@@ -150,8 +131,6 @@ func markLargeArguments(conn *pgx.Conn, args []any) {
 	if size <= largeArgumentBytes {
 		return
 	}
-	// args may begin with a pgx.QueryExecMode, which encodes nothing; counting it costs at most
-	// one NULL argument more in the overwrite.
 	slots := min(len(args), keptArgumentSlots)
 	custom := conn.PgConn().CustomData()
 	if marked, _ := custom[largeArgumentsKey].(int); marked >= slots {
@@ -160,12 +139,6 @@ func markLargeArguments(conn *pgx.Conn, args []any) {
 	custom[largeArgumentsKey] = slots
 }
 
-// knownArgumentBytes is how many bytes arg holds, and whether its kind is one whose size is read
-// without reflection: a string, bytes or raw JSON, a pointer to a string or to bytes, or a slice
-// of strings, of pointers to strings or of bytes, each element of a slice counted elementBytes
-// more (the length the wire puts before an array's element). The tracer counts these kinds alone,
-// on every statement's arguments, so it reads no value through reflection; writebatch.go's
-// argumentBytes, which bounds a write phase, reads every other kind through reflection.
 func knownArgumentBytes(arg any, elementBytes int) (int, bool) {
 	switch value := arg.(type) {
 	case string:
@@ -190,7 +163,6 @@ func knownArgumentBytes(arg any, elementBytes int) (int, bool) {
 			size += elementBytes + len(element)
 		}
 		return size, true
-	// The block-text writes bind their texts so, a NULL where a block has no text.
 	case []*string:
 		size := 0
 		for _, element := range value {
@@ -210,9 +182,6 @@ func knownArgumentBytes(arg any, elementBytes int) (int, bool) {
 	return 0, false
 }
 
-// overwriteArguments is the statement that overwrites slots kept arguments, and its arguments:
-// slots NULLs after pgx.QueryExecModeExec. That mode sends the statement unnamed, in one round trip,
-// so no connection's statement cache keeps one statement per number of slots.
 func overwriteArguments(slots int) (string, []any) {
 	var sql strings.Builder
 	sql.WriteString("select cardinality(array[")

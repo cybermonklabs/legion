@@ -10,13 +10,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-// largeArgumentRows is each way a store write passes a large argument, as a statement that takes
-// three arguments and reads the second, as a row's write takes its body among other columns. A
-// connection that ran one with a large second argument still keeps that argument after a later
-// statement of one argument (argumentReleaser), so a release that overwrote only one argument
-// would leave it held. The block-text writes bind their texts as a slice of pointers to strings,
-// a NULL where a block has no text, and queue that statement in a write phase's batch
-// (refs/blocks.go, WriteBatch.Send), which TraceBatchStart marks rather than TraceQueryStart.
 var largeArgumentRows = []struct {
 	name      string
 	statement string
@@ -53,8 +46,6 @@ func TestAReleasedConnectionKeepsNoLargeArguments(t *testing.T) {
 			if size := pool.Config().MaxConns; size != 1 {
 				t.Fatalf("the health probe's pool holds %d connections, want the one this test reads", size)
 			}
-			// The connection is dialled and the statement prepared before the first
-			// measurement, so neither counts as growth.
 			if err := runStatement(ctx, pool, row.batched, row.statement, "a", row.argument("b"), 0); err != nil {
 				t.Fatalf("run the statement with small arguments: %v", err)
 			}
@@ -76,9 +67,6 @@ func TestAReleasedConnectionKeepsNoLargeArguments(t *testing.T) {
 	}
 }
 
-// runStatement runs statement with args on pool: on its own, or batched as the last query of a
-// batch after a statement of one argument, so the batch's last build is the large one and nothing
-// after it in the batch overwrites what it encoded.
 func runStatement(ctx context.Context, pool *pgxpool.Pool, batched bool, statement string, args ...any) error {
 	if !batched {
 		_, err := pool.Exec(ctx, statement, args...)
@@ -90,9 +78,6 @@ func runStatement(ctx context.Context, pool *pgxpool.Pool, batched bool, stateme
 	return pool.SendBatch(ctx, &batch).Close()
 }
 
-// runWithLargeArgument runs statement on pool with an 8 MiB text, passed as argument makes it, as
-// its second argument, and keeps no copy of that argument once it returns, so what stays live is
-// what the connection keeps.
 func runWithLargeArgument(ctx context.Context, t *testing.T, pool *pgxpool.Pool, batched bool, statement string, argument func(text string) any) {
 	t.Helper()
 	if err := runStatement(ctx, pool, batched, statement, "a", argument(strings.Repeat("x", 8<<20)), 0); err != nil {
@@ -100,7 +85,6 @@ func runWithLargeArgument(ctx context.Context, t *testing.T, pool *pgxpool.Pool,
 	}
 }
 
-// liveHeap is the bytes of heap still live after two collections.
 func liveHeap() uint64 {
 	runtime.GC()
 	runtime.GC()
