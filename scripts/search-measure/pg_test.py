@@ -93,10 +93,9 @@ class RowsTest(unittest.TestCase):
         self.assertEqual(read, [{"v": "a\u2028b"}, {"v": "c\u2029d"}, {"v": "e\u0085f"}])
 
 
-# The corpus the four splits share: packages/dispatch/e2e/__tests__/psql-password.test.ts,
-# packages/envoy/scripts/dev-broker.test.sh and packages/envoy/pgdsn's
-# TestWithoutPasswordSplitsAsLibpq read it too, so the four are held to one table, each case of
-# which was checked against libpq's own PQconninfoParse.
+# The corpus the three splits share: packages/envoy/scripts/dev-broker.test.sh and
+# packages/envoy/pgdsn's TestWithoutPasswordSplitsAsLibpq read it too, so the three are held to
+# one table, each case of which was checked against libpq's own PQconninfoParse.
 CORPUS = pathlib.Path(__file__).resolve().parents[2] / "packages/envoy/scripts/fixtures/pg-url.json"
 
 

@@ -430,12 +430,11 @@ if [[ "$helper_status" -ne 2 || -s "$helper_calls" ]] || grep -qF 'not-a-secret'
   exit 1
 fi
 printf 'PASS: pg_url_run, a password with a %% that starts no escape: refused with 2 before psql runs, printing nothing of the URL\n'
-# The shared corpus, fixtures/pg-url.json, which scripts/search-measure/pg_test.py,
-# packages/dispatch/e2e/__tests__/psql-password.test.ts and packages/envoy/pgdsn's
-# TestWithoutPasswordSplitsAsLibpq read too, so the four splits are held to one table, each case
-# of which was checked against libpq's own PQconninfoParse. Each accepted case goes through
-# helper_case; each refused one must exit 2 before psql runs, naming its fault and printing
-# nothing of the URL.
+# The shared corpus, fixtures/pg-url.json, which scripts/search-measure/pg_test.py and
+# packages/envoy/pgdsn's TestWithoutPasswordSplitsAsLibpq read too, so the three splits are held
+# to one table, each case of which was checked against libpq's own PQconninfoParse. Each accepted
+# case goes through helper_case; each refused one must exit 2 before psql runs, naming its fault
+# and printing nothing of the URL.
 readonly corpus="${project_root}/packages/envoy/scripts/fixtures/pg-url.json"
 corpus_cases=0
 while IFS= read -r -d '' url && IFS= read -r -d '' bare && IFS= read -r -d '' password; do
