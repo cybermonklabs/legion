@@ -638,16 +638,29 @@ def DutyClock (s : RuleRunner.State) : DutyId → Option (Nat × Nat)
   | .parent id => ((fleet s).engine.owed id).map fun d => (d.owedSince, d.deadline)
   | .refusal id => ((timed s).refusalDuties id).map fun d => (0, d.nextBy)
 
+def IssueDrainPhase (s : RuleRunner.State) (issue : IssueId)
+    (owner target : OpaqueModeDrain.Mode) : Prop :=
+  (s.native.drain.ledger s.fleet issue).phase = .draining owner target
+
+def IssueFenceEvent {rules : Rules} (r : Runner rules) (issue fence : Nat)
+    (target : OpaqueModeDrain.Mode) : Prop :=
+  r.event fence = .drain (.fence issue target) ∨
+    ((r.state fence).modeIssue = some issue ∧ r.event fence = .mode (.fence target))
+
+def IssueFenceAt {rules : Rules} (r : Runner rules) (issue epoch fence : Nat)
+    (owner target : OpaqueModeDrain.Mode) : Prop :=
+  let ledger := (r.state fence).native.drain.ledger (r.state fence).fleet issue
+  ledger.phase = .active owner ∧ ledger.epoch = epoch ∧ IssueFenceEvent r issue fence target
+
 def DutyFenceAt {rules : Rules} (r : Runner rules) (issue old fence : Nat) : Prop :=
   let s := r.state fence
   let ledger := s.native.drain.ledger s.fleet issue
   ledger.phase = .active .a2 ∧ ledger.epoch = old ∧
-  ∃ target, r.event fence = .drain (.fence issue target) ∨
-    (s.modeIssue = some issue ∧ r.event fence = .mode (.fence target))
+  ∃ target, IssueFenceEvent r issue fence target
 
 def DutyDrainAt (s : RuleRunner.State) (issue old : Nat) : Prop :=
   let ledger := s.native.drain.ledger s.fleet issue
-  ledger.epoch = old + 1 ∧ ∃ target, ledger.phase = .draining .a2 target
+  ledger.epoch = old + 1 ∧ ∃ target, IssueDrainPhase s issue .a2 target
 
 def DutyInstallAt {rules : Rules} (r : Runner rules) (issue old m : Nat)
     (owner : OpaqueModeDrain.Mode) (epoch : Nat) : Prop :=
@@ -733,7 +746,7 @@ def CutoverConclusion {rules : Rules} (r : Runner rules) (m issue epoch : Nat)
     else .finishSwitch epoch target
   r.owner m = .dispatch ∧
   (r.event m = .drain native ∨ (s.modeIssue = some issue ∧ r.event m = .mode attached)) ∧
-  ledger.phase = .draining old target ∧ ledger.epoch = epoch ∧
+  IssueDrainPhase s issue old target ∧ ledger.epoch = epoch ∧
   s.native.drain.coveredAtSwitch s.fleet issue generation ∧
   (next.native.drain.ledger next.fleet issue).phase = .active decider ∧
   (next.native.drain.ledger next.fleet issue).epoch = generation ∧
@@ -767,7 +780,7 @@ def LegacyWakeAnswerOrigin {rules : Rules} (r : Runner rules) (fence nativeSwitc
     (r.state (source + 1)).native.duties.sources owed = some (.answer ask, key) ∧
     (world (r.state (source + 1))).dispatch.obligations owed = some record ∧
     (((fence < source ∧ source < nativeSwitch ∧
-        ((r.state source).native.drain.ledger (timed (r.state source)) key.issue).phase = .draining .a2 .a1 ∧
+        IssueDrainPhase (r.state source) key.issue .a2 .a1 ∧
         ((r.state source).native.drain.ledger (timed (r.state source)) key.issue).epoch = epoch + 1) ∨
       nativeSwitch < source) ∨
       (world (r.state fence)).dispatch.decided owed ≠ none ∨
@@ -882,9 +895,9 @@ def WaitDeliveryDebt {rules : Rules} (r : Runner rules) (b : Boundary) (n : Nat)
 
 /-- Actual loss of a live reader before its first read of this duty keeps
 the same debt and clock with its replacement or its admitted person wait. -/
-def DepartedDuty {rules : Rules} (r : Runner rules) (b : Boundary) (n : Nat)
+def DepartedDutyAt {rules : Rules} (r : Runner rules) (b : Boundary) (n m : Nat)
     (key : EscalationKey) (duty : DutyId) (attempt : SessionId) : Prop :=
-  ∃ m ≥ n, (world (r.state m)).currentArchitect key attempt ∧
+  (world (r.state m)).currentArchitect key attempt ∧
     ¬ (world (r.state (m + 1))).currentArchitect key attempt ∧
     (∀ h, n ≤ h → h ≤ m → ¬ ReadDuty r b h duty key attempt) ∧
     DutyOpen (r.state (m + 1)) key duty ∧ DutyClock (r.state (m + 1)) duty = DutyClock (r.state n) duty ∧
@@ -892,6 +905,10 @@ def DepartedDuty {rules : Rules} (r : Runner rules) (b : Boundary) (n : Nat)
       (∃ fresh, fresh ≠ attempt ∧ (world (r.state (m + 1))).currentArchitect key fresh) ∨
       ∃ ask, CurrentWait (r.state (m + 1)) key ask ∧ (world (r.state (m + 1))).dispatch.personAnswers ask = none ∧
         (fleet (r.state (m + 1))).hasAdmittedSlot key ∧ WaitDeliveryDebt r b (m + 1) key duty)
+
+def DepartedDuty {rules : Rules} (r : Runner rules) (b : Boundary) (n : Nat)
+    (key : EscalationKey) (duty : DutyId) (attempt : SessionId) : Prop :=
+  ∃ m ≥ n, DepartedDutyAt r b n m key duty attempt
 
 def RuntimeAvailable {rules : Rules} (r : Runner rules) (b : Boundary) (send : Nat)
     (id : SessionId) (ticket : StartClock) : Prop :=
@@ -1024,7 +1041,7 @@ def WakeAnswerDrainExit {rules : Rules} (r : Runner rules) (k epoch : Nat) (key 
     ∃ m > k,
       (∀ j, k ≤ j → j ≤ m →
         CutoverRunAt (r.state j) key (epoch + 1) res ∧
-        ((r.state j).native.drain.ledger (timed (r.state j)) key.issue).phase = .draining .a2 .a1 ∧
+        IssueDrainPhase (r.state j) key.issue .a2 .a1 ∧
         ((r.state j).native.drain.ledger (timed (r.state j)) key.issue).epoch = epoch + 1 ∧
         (r.state j).native.duties.sources owed = some (.answer ask, key) ∧
         (world (r.state j)).dispatch.obligations owed = some record) ∧
@@ -1187,11 +1204,11 @@ def CutoverOwed {rules : Rules} (r : Runner rules) (n : Nat) (key : EscalationKe
   let ledger := s.native.drain.ledger s.fleet key.issue
   ∃ row old target res, (world s).dispatch.issues key.issue = some row ∧ row.key key.issue = key ∧
     res ∈ (fleet s).occupied ∧ res.key = key ∧
-    ledger.phase = .draining old target ∧ ledger.epoch = row.modeEpoch ∧
+    IssueDrainPhase s key.issue old target ∧ ledger.epoch = row.modeEpoch ∧
     ∃ m ≥ n,
       (∀ k, n ≤ k → k ≤ m →
         CutoverRunAt (r.state k) key row.modeEpoch res ∧
-        ((r.state k).native.drain.ledger (timed (r.state k)) key.issue).phase = .draining old target ∧
+        IssueDrainPhase (r.state k) key.issue old target ∧
         ((r.state k).native.drain.ledger (timed (r.state k)) key.issue).epoch = row.modeEpoch) ∧
       ((∃ abort, CutoverConclusion r m key.issue row.modeEpoch old target abort ∧
         CutoverRunAt (r.state (m + 1)) key (if abort then row.modeEpoch + 1 else row.modeEpoch) res) ∨
@@ -1362,7 +1379,7 @@ def SilentDutyCutover {rules : Rules} (r : Runner rules) (n : Nat) (key : Escala
     ∃ m > fence,
       (∀ j, fence < j → j ≤ m →
         CutoverRunAt (r.state j) key (epoch + 1) res ∧
-        ((r.state j).native.drain.ledger (timed (r.state j)) key.issue).phase = .draining .a2 .a1 ∧
+        IssueDrainPhase (r.state j) key.issue .a2 .a1 ∧
         ((r.state j).native.drain.ledger (timed (r.state j)) key.issue).epoch = epoch + 1 ∧
         (world (r.state j)).dispatch.obligations id = some owed) ∧
       (CutoverTerminalExit r m key (epoch + 1) res ∨
@@ -1424,49 +1441,74 @@ def SilentReplacement {rules : Rules} (r : Runner rules) (b : Boundary) : Prop :
             (ArchitectOwed (r.state (k + 1)) key ∨
               ∃ next ticket, next ≠ attempt ∧ ticket.key = key ∧ SubmittedStart r b k next ticket)))
 
-/-- Returning to A2 does not deliver the duty. It must still have a delivery,
-valid disposition, an owed architect, or a permitted wait. A current reader
-counts only in the installed generation. -/
-def ResumedNativeDelivery {rules : Rules} (r : Runner rules) (b : Boundary) (n : Nat)
-    (key : EscalationKey) (duty : DutyId) : Prop :=
+def NativeDutyGenerationAt (s : RuleRunner.State) (key : EscalationKey) (generation : Nat)
+    (res : Admission.Reservation) : Prop :=
+  CutoverRunAt s key generation res ∧
+    (s.native.drain.ledger (timed s) key.issue).phase = .active .a2 ∧
+    (s.native.drain.ledger (timed s) key.issue).epoch = generation
+
+/-- An actual read or departure settles only at the selected edge of
+this installed generation. A later generation cannot supply the event. -/
+def ResumedNativeDelivery {rules : Rules} (r : Runner rules) (b : Boundary) (installed n : Nat)
+    (key : EscalationKey) (duty : DutyId) (generation : Nat) (res : Admission.Reservation) : Prop :=
   RuleRunner.nativeDeciderOwns (r.state n).native.drain (timed (r.state n)) key ∧
-  (DeliveryOutcome r b n key duty ∨
-    (∃ attempt, (world (r.state n)).currentArchitect key attempt ∧
-      ActiveDeliveryReader (r.state n) key attempt ∧ DepartedDuty r b n key duty attempt) ∨
-    (∃ old fence, n ≤ fence ∧ DutyModeDispositionAt r n key duty old fence) ∨
+  ((NativeDutyGenerationAt (r.state (n + 1)) key generation res ∧
+    ((∃ attempt, AccountableReadDuty r b n duty key attempt) ∨
+     ∃ attempt, ActiveDeliveryReader (r.state n) key attempt ∧ DepartedDutyAt r b installed n key duty attempt)) ∨
     ArchitectOwed (r.state n) key ∨
     ∃ ask, CurrentWait (r.state n) key ask ∧ (world (r.state n)).dispatch.personAnswers ask = none ∧
       (fleet (r.state n)).hasAdmittedSlot key ∧ WaitDeliveryDebt r b n key duty)
 
-/-- A source written after the A2 fence is not an old duty disposition.
-The exact source remains open with its original clock through the covered
-compare-and-set on the same run and slot. A1 takes responsibility there;
-an abort keeps the native delivery obligation. -/
+/-- After A2 installs, the exact open debt stays on the installed run and
+reservation until native service resumes or the first onward fence. An
+onward fence must actually dispose of or install the same debt. -/
+def InstalledNativeDutySettlement {rules : Rules} (r : Runner rules) (b : Boundary) (installed : Nat)
+    (key : EscalationKey) (duty : DutyId) (generation : Nat) (res : Admission.Reservation)
+    (debt : NativeDutyDrain.Debt) : Prop :=
+  ∃ next ≥ installed,
+    (∀ k, installed ≤ k → k ≤ next →
+      NativeDutyGenerationAt (r.state k) key generation res ∧
+      DutyOpen (r.state k) key duty ∧
+      DutyClock (r.state k) duty = some (debt.since, debt.deadline)) ∧
+    (ResumedNativeDelivery r b installed next key duty generation res ∨
+      CutoverTerminalExit r next key generation res ∨
+      (∃ snapshot,
+        (r.state (next + 1)).native.dutyDrain.snapshots (key.issue, generation, duty.native) = some snapshot ∧
+        snapshot.key = key ∧ snapshot.since = debt.since ∧ snapshot.deadline = debt.deadline ∧
+        DutyModeDispositionAt r next key duty generation next))
+
+/-- A source written after either fence is not an old duty disposition.
+The covered compare-and-set installs the next decider with the same
+source clock. A1 takes responsibility; A2 must resume or actually hand
+on the same debt. -/
 def LateDutyCutover {rules : Rules} (r : Runner rules) (b : Boundary) (n : Nat)
     (key : EscalationKey) (duty : DutyId) : Prop :=
-  ∃ old fence source settled res debt abort,
-    fence < source ∧ source < n ∧ n ≤ settled ∧ DutyFenceAt r key.issue old fence ∧
+  ∃ old fence source settled res debt abort owner target,
+    fence < source ∧ source < n ∧ n ≤ settled ∧ IssueFenceAt r key.issue old fence owner target ∧
     CutoverRunAt (r.state fence) key old res ∧
     let address : NativeDutyDrain.Address := (key.issue, old, duty.native)
     let generation := if abort then old + 2 else old + 1
+    let decider := if abort then owner else target
     r.owner source = .dispatch ∧ ¬ DutyOpen (r.state source) key duty ∧ debt.key = key ∧
     NativeDutyDrain.source (timed (r.state source)) duty.native = none ∧
     NativeDutyDrain.source (timed (r.state (source + 1))) duty.native = some debt ∧
     (∀ k, fence < k → k ≤ settled →
       CutoverRunAt (r.state k) key (old + 1) res ∧
-      DutyDrainAt (r.state k) key.issue old ∧
+      IssueDrainPhase (r.state k) key.issue owner target ∧
+      ((r.state k).native.drain.ledger (timed (r.state k)) key.issue).epoch = old + 1 ∧
       (r.state k).native.dutyDrain.snapshots address = none ∧
       (r.state k).native.dutyDrain.proposals address = none ∧
       (r.state k).native.dutyDrain.dispositions address = none) ∧
     (∀ k, source < k → k ≤ settled + 1 →
       DutyOpen (r.state k) key duty ∧ DutyClock (r.state k) duty = some (debt.since, debt.deadline)) ∧
-    CutoverConclusion r settled key.issue (old + 1) .a2 .a1 abort ∧
+    CutoverConclusion r settled key.issue (old + 1) owner target abort ∧
     CutoverRunAt (r.state (settled + 1)) key generation res ∧
     (r.state (settled + 1)).native.dutyDrain.dispositions address = none ∧
     (r.state (settled + 1)).native.dutyDrain.successors address = none ∧
-    if abort then ResumedNativeDelivery r b (settled + 1) key duty
-    else ∃ row, (world (r.state (settled + 1))).dispatch.issues key.issue = some row ∧
-      row.key key.issue = key ∧ row.modeEpoch = generation ∧ row.stepless = false
+    match decider with
+    | .a2 => InstalledNativeDutySettlement r b (settled + 1) key duty generation res debt
+    | .a1 => ∃ row, (world (r.state (settled + 1))).dispatch.issues key.issue = some row ∧
+        row.key key.issue = key ∧ row.modeEpoch = generation ∧ row.stepless = false
 
 /-- Dispatch opens this exact duty after the covered installation of its
 current legacy decider. Old duties in the native fence snapshot do not
