@@ -95,6 +95,22 @@ func (r refusalReads) UpdateStream(cfg *nats.StreamConfig, opts ...nats.JSOpt) (
 	})
 }
 
+func (r refusalReads) streamInfoServed(stream string, opts ...nats.JSOpt) (servedStream, error) {
+	return refusalCall(r, requestContext(opts), func(r refusalReads) (servedStream, error) {
+		return refusedVia(r, []string{jsAPI("STREAM.INFO", stream)}, func() (servedStream, error) {
+			return readServedStream(r.JetStreamContext, stream, opts...)
+		})
+	})
+}
+
+func (r refusalReads) updateStreamServed(cfg *nats.StreamConfig, settings servedSettings, opts ...nats.JSOpt) (*nats.StreamInfo, error) {
+	return refusalCall(r, requestContext(opts), func(r refusalReads) (*nats.StreamInfo, error) {
+		return refusedVia(r, []string{jsAPI("STREAM.UPDATE", cfg.Name)}, func() (*nats.StreamInfo, error) {
+			return updateServedStream(r.JetStreamContext, cfg, settings, opts...)
+		})
+	})
+}
+
 func (r refusalReads) PurgeStream(stream string, opts ...nats.JSOpt) error {
 	_, err := refusalCall(r, requestContext(opts), func(r refusalReads) (struct{}, error) {
 		return refusedVia(r, []string{jsAPI("STREAM.PURGE", stream)}, func() (struct{}, error) {

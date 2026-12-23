@@ -248,10 +248,11 @@ func (c *Client) awaitKeeper() {
 }
 
 func keepStream(ctx context.Context, logger *slog.Logger, js nats.JetStreamContext, cfg *nats.StreamConfig, defaultsAnUnsetCap bool) ([]string, error) {
-	info, err := readAgain(ctx, logger, Stream+" STREAM.INFO", readLimitOf(ctx), func() (*nats.StreamInfo, error) { return js.StreamInfo(Stream) })
+	served, err := readAgain(ctx, logger, Stream+" STREAM.INFO", readLimitOf(ctx), func() (servedStream, error) { return readServedStream(js, Stream) })
 	if err != nil {
 		return nil, err
 	}
+	info := served.info
 	if leavesStreamAsItIs(ctx, info) {
 		return nil, nil
 	}
@@ -268,7 +269,7 @@ func keepStream(ctx context.Context, logger *slog.Logger, js nats.JetStreamConte
 		}
 		return keptStream(current, cfg, defaultsAnUnsetCap), true
 	}
-	update, err := updateStream(ctx, logger, js, info, keep, func(again *nats.StreamInfo) bool {
+	update, err := updateStream(ctx, logger, js, info, served.settings, keep, func(again *nats.StreamInfo) bool {
 		kept, write := keep(again)
 		return write && reflect.DeepEqual(kept, again.Config)
 	})

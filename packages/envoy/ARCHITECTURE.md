@@ -108,6 +108,9 @@ The three share one module, which pins their dependency versions, and one image;
   The notification stream keeps non-CI messages for up to 72 hours, including while a session consumer is absent.
   With interest retention enabled, the session listener's retention durable keeps every non-CI message to that age; a CI copy is stored only while a consumer covers it, and leaves once every consumer that covers it acknowledges it, or with the last deleted consumer that wanted it.
 
+- `ENVOY_NOTIFICATIONS` allows JetStream fast batches (`allow_batched`) and keeps atomic batches off.
+  The stream's topology row sets the setting, and the listener's stream writer keeps it as the stream holds it, through the client's own JetStream context, whose every wrapper forwards the writer's capability.
+
 - A task subagent has an exact private agent subject on its parent's consumer, not a separate login.
   For a direct send, the listener checks the parent's credential and the child's exact registered subject.
   A child subject confers no subscription to siblings or to a parent that did not register it.
@@ -148,7 +151,9 @@ The three share one module, which pins their dependency versions, and one image;
 - `listenerwire/native` holds the wire contracts of native delivery (subjects, the context id, records, digests, frames and receipt answers) and imports the standard library alone.
   `presence` writes and reads presence records, and `positions` writes session positions, by a publish to the key's subject on a NATS connection and a read of its acknowledgement (`internal/kvpublish`), so a native session's account, which has no JetStream, writes through the same call.
 
-- Bazel's Go analysis checks Dispatch’s imports of Envoy internals and selections of raw bus handles in each production package. An existing exception names the exact import or member and its issue in a `//envoyboundary:allow` directive above that file’s `package` declaration. It does not exempt other imports or members in the file.
+- Bazel's Go analysis checks Dispatch’s imports of Envoy internals and selections of raw bus handles in each production package.
+  An existing exception names the exact import or member and its issue in a `//envoyboundary:allow` directive above that file’s `package` declaration.
+  It does not exempt other imports or members in the file.
   Module notes separately govern imports between Dispatch packages; `cmd/dispatch-modules/baseline.txt` records existing exceptions to that order.
   Run `go run ./cmd/dispatch-modules write` after a change that can change its outputs: it writes the markers under `internal/dispatch/tables/lint-packages/` and sorts the baseline.
   Where the change from the run's base, other than a move, changes one of the inputs that `.github/scripts/dispatch-modules-mode.sh` lists, CI runs `check --exact`, which fails where the markers or the baseline differ from write's.
