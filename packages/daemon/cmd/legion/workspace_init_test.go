@@ -81,8 +81,9 @@ PATH="${PATH#*:}" WINIT_GIT_STARTER=jj exec "$WINIT_REAL_JJ" ${pin:+"$pin"} "$@"
 // WINIT_FETCH_SLEEP seconds when that is set. With WINIT_FETCH_FAILURES set (failFetches), a fetch
 // then counts itself in that directory's `attempts`, and an attempt whose number names a file there
 // fails as git does: it writes the file to stderr with @TOKEN@ replaced by the token it was handed,
-// and exits with the status the directory's `status` file holds. Every other invocation is the real
-// git's. With WINIT_GIT_CONFIG_LOG set, every invocation first appends one line to that file, in
+// and exits with the status the directory's `status` file holds. Every other invocation, a fetch
+// from a git cache among them, is the real git's. With WINIT_GIT_CONFIG_LOG set, every invocation
+// first appends one line to that file, in
 // one write: who started it (WINIT_GIT_STARTER, "jj" for fakeJJ's children, else workspace-init),
 // GIT_CONFIG_COUNT, each GIT_CONFIG_KEY_<i>=GIT_CONFIG_VALUE_<i> pair in order, and its argv,
 // separated by tabs (gitConfigCalls). jj's own git children reach this git too: the runner hands jj
@@ -101,7 +102,11 @@ fi
 while [ "$1" = "-c" ]; do
 	shift 2
 done
-if [ "$2" = fetch ]; then
+github=
+for arg in "$@"; do
+	[ "$arg" != https://github.com/acme/widgets ] || github=1
+done
+if [ "$2" = fetch ] && [ -n "$github" ]; then
 	printf '%s %s\n' "$LEGION_PROVISIONING_TOKEN_FILE" "$(cat "$LEGION_PROVISIONING_TOKEN_FILE")" >> "$WINIT_CREDENTIAL_LOG"
 	if [ -n "$WINIT_FETCH_SLEEP" ]; then
 		sleep "$WINIT_FETCH_SLEEP"
@@ -495,9 +500,8 @@ func (v *issueVolume) runContext(ctx context.Context, args []string, stdout, std
 	return runIn(ctx, append([]string{"legion", "workspace-init"}, args...), stdout, stderr, v.process())
 }
 
-// answered is run waited for with the test binary's deadline as its only bound (testwait.Receive):
-// a run whose stand-in never answers fails the case by name, where the call alone would hang the
-// package to its -timeout.
+// answered is run waited for with testwait.Receive: a run whose stand-in never answers fails the
+// case by name, where the call alone would hang the package to its -timeout.
 func (v *issueVolume) answered(t *testing.T, what string, args []string) (code int, stdout, stderr string) {
 	t.Helper()
 	type answer struct {
@@ -766,6 +770,124 @@ func TestWorkspaceInitRefusesBeforeTouchingTheVolume(t *testing.T) {
 			says: func(*issueVolume) string { return "git is not on PATH" },
 		},
 		{
+			name: "--virtual with a LEGION_REPOSITORY_CACHE_URL",
+			args: func(v *issueVolume) []string { return append(v.args("LEGION-42"), "--virtual") },
+			env:  func(t *testing.T, v *issueVolume) { v.env[cacheURLEnv] = "http://10.0.0.5:8418" },
+			code: 3,
+			says: func(*issueVolume) string {
+				return "LEGION_REPOSITORY_CACHE_URL is set: a virtual workspace reads the git cache (LEGION_GIT_CACHE_URL), and no repository cache"
+			},
+		},
+		{
+			name: "--virtual with no LEGION_GIT_CACHE_URL",
+			args: func(v *issueVolume) []string { return append(v.args("LEGION-42"), "--virtual") },
+			code: 3,
+			says: func(*issueVolume) string {
+				return "LEGION_GIT_CACHE_URL is not set: a virtual workspace reads the git cache"
+			},
+		},
+		{
+			name: "--virtual with an http git cache address",
+			args: func(v *issueVolume) []string { return append(v.args("LEGION-42"), "--virtual") },
+			env: func(t *testing.T, v *issueVolume) {
+				v.env[workspace.GitCacheURLVariable] = "http://git-cache.example/acme/widgets"
+			},
+			code: 3,
+			says: func(*issueVolume) string {
+				return `LEGION_GIT_CACHE_URL "http://git-cache.example/acme/widgets" is not the address of acme/widgets on a git cache: https://HOST[/PATH]/acme/widgets`
+			},
+		},
+		{
+			name: "--virtual with a git cache address of another repository",
+			args: func(v *issueVolume) []string { return append(v.args("LEGION-42"), "--virtual") },
+			env: func(t *testing.T, v *issueVolume) {
+				v.env[workspace.GitCacheURLVariable] = "https://git-cache.example/acme/gadgets"
+			},
+			code: 3,
+			says: func(*issueVolume) string {
+				return `LEGION_GIT_CACHE_URL "https://git-cache.example/acme/gadgets" is not the address of acme/widgets on a git cache`
+			},
+		},
+		{
+			name: "--virtual with a git cache address ending in /",
+			args: func(v *issueVolume) []string { return append(v.args("LEGION-42"), "--virtual") },
+			env: func(t *testing.T, v *issueVolume) {
+				v.env[workspace.GitCacheURLVariable] = "https://git-cache.example/acme/widgets/"
+			},
+			code: 3,
+			says: func(*issueVolume) string {
+				return `LEGION_GIT_CACHE_URL "https://git-cache.example/acme/widgets/" is not the address of acme/widgets on a git cache`
+			},
+		},
+		{
+			name: "--virtual with a git cache address in another case",
+			args: func(v *issueVolume) []string { return append(v.args("LEGION-42"), "--virtual") },
+			env: func(t *testing.T, v *issueVolume) {
+				v.env[workspace.GitCacheURLVariable] = "https://git-cache.example/Acme/Widgets"
+			},
+			code: 3,
+			says: func(*issueVolume) string {
+				return `LEGION_GIT_CACHE_URL "https://git-cache.example/Acme/Widgets" is not the address of acme/widgets on a git cache`
+			},
+		},
+		{
+			// The refusal quotes the address with its query withheld (redact.URLCredentials): the
+			// quote closes right after the path, so a shown ?token=planted fails the row.
+			name: "--virtual with a git cache address that carries a query",
+			args: func(v *issueVolume) []string { return append(v.args("LEGION-42"), "--virtual") },
+			env: func(t *testing.T, v *issueVolume) {
+				v.env[workspace.GitCacheURLVariable] = "https://git-cache.example/acme/widgets?token=planted"
+			},
+			code: 3,
+			says: func(*issueVolume) string {
+				return `LEGION_GIT_CACHE_URL "https://git-cache.example/acme/widgets" is not the address of acme/widgets on a git cache`
+			},
+		},
+		{
+			// config.GitCacheAddress, the rule the loader holds the virtual block's git_cache to.
+			name: "--virtual with a git cache address whose path holds an escape",
+			args: func(v *issueVolume) []string { return append(v.args("LEGION-42"), "--virtual") },
+			env: func(t *testing.T, v *issueVolume) {
+				v.env[workspace.GitCacheURLVariable] = "https://git-cache.example/%6dirror/acme/widgets"
+			},
+			code: 3,
+			says: func(*issueVolume) string {
+				return `LEGION_GIT_CACHE_URL "https://git-cache.example/%6dirror/acme/widgets" is not the address of acme/widgets on a git cache`
+			},
+		},
+		{
+			name: "--virtual with a git cache address ending in an empty fragment",
+			args: func(v *issueVolume) []string { return append(v.args("LEGION-42"), "--virtual") },
+			env: func(t *testing.T, v *issueVolume) {
+				v.env[workspace.GitCacheURLVariable] = "https://git-cache.example/acme/widgets#"
+			},
+			code: 3,
+			says: func(*issueVolume) string {
+				return `is not the address of acme/widgets on a git cache`
+			},
+		},
+		{
+			name: "--virtual with a git cache and no LEGION_GIT_CACHE_CA_FILE",
+			args: func(v *issueVolume) []string { return append(v.args("LEGION-42"), "--virtual") },
+			env: func(t *testing.T, v *issueVolume) {
+				v.env[workspace.GitCacheURLVariable] = "https://git-cache.example/acme/widgets"
+			},
+			code: 3,
+			says: func(*issueVolume) string {
+				return "LEGION_GIT_CACHE_CA_FILE is not set: a git cache needs the CA its certificate chains to"
+			},
+		},
+		{
+			name: "--virtual with a git cache CA file that holds no CA certificate",
+			args: func(v *issueVolume) []string { return append(v.args("LEGION-42"), "--virtual") },
+			env: func(t *testing.T, v *issueVolume) {
+				v.env[workspace.GitCacheURLVariable] = "https://git-cache.example/acme/widgets"
+				v.env[workspace.GitCacheCAFileVariable] = writeCacheToken(t, "not a certificate\n")
+			},
+			code: 3,
+			says: func(*issueVolume) string { return "the git cache's CA is not one PEM certificate" },
+		},
+		{
 			name: "no jj on PATH",
 			env: func(t *testing.T, v *issueVolume) {
 				git, err := exec.LookPath("git")
@@ -786,6 +908,22 @@ func TestWorkspaceInitRefusesBeforeTouchingTheVolume(t *testing.T) {
 			args: func(v *issueVolume) []string { return append(v.args("LEGION-42"), "--bogus") },
 			code: 2,
 			says: func(*issueVolume) string { return "-bogus" },
+		},
+		{
+			name: "a --listing that is neither whole nor lazy",
+			args: func(v *issueVolume) []string { return append(v.args("LEGION-42"), "--virtual", "--listing", "half") },
+			env: func(t *testing.T, v *issueVolume) {
+				v.env[workspace.GitCacheURLVariable] = "https://git-cache.example/acme/widgets"
+				v.env[workspace.GitCacheCAFileVariable] = writeGitCacheCA(t)
+			},
+			code: 3,
+			says: func(*issueVolume) string { return `--listing must be whole or lazy (got "half")` },
+		},
+		{
+			name: "a --listing without --virtual",
+			args: func(v *issueVolume) []string { return append(v.args("LEGION-42"), "--listing", "lazy") },
+			code: 3,
+			says: func(*issueVolume) string { return "--listing is --virtual's alone" },
 		},
 		{
 			name: "a positional argument",
@@ -924,8 +1062,8 @@ func TestWorkspaceInitProvisionsAtADefaultBranchWithASlash(t *testing.T) {
 // bound each command of the provisioning was given (issueVolume.proc's runner): the checkout's is
 // CheckoutTimeout, and every other command's is the runner's budget or, for a step of the shared
 // clone's own clone, what remains of the shared clone's bound (workspace.CloneBound, read through
-// programbound). The budget is what is left of the test binary's deadline less 30 s, so no command
-// a loaded machine makes slow is stopped by it.
+// programbound). The budget is testwait.Remaining's, so no command a loaded machine makes slow is
+// stopped by it.
 func TestWorkspaceInitGivesTheCheckoutABoundOfItsOwn(t *testing.T) {
 	t.Parallel()
 	v := newIssueVolume(t).withRemote(t, "main")
@@ -933,9 +1071,10 @@ func TestWorkspaceInitGivesTheCheckoutABoundOfItsOwn(t *testing.T) {
 	// a file for it to write there.
 	v.commitAddingAFile(t, v.env["WINIT_REMOTE"], "refs/heads/main", "refs/heads/main", "tree.txt", "tree\n")
 	v.provisionEnv()
-	budget := testwait.Bounded(t, 1<<60, 30*time.Second)
-	if budget == workspace.CheckoutTimeout {
-		// A budget equal to the checkout's bound could not tell the two apart.
+	budget := testwait.Remaining(t)
+	if budget == workspace.CheckoutTimeout || budget == workspace.CommandTimeout {
+		// A budget equal to the checkout's bound, or to the slow-command budget production gives
+		// every other command (workspace.CommandTimeout), could not tell the two apart.
 		budget--
 	}
 	// `provision` runs in this process on the volume's runner, production's wrapped to record each
@@ -947,8 +1086,8 @@ func TestWorkspaceInitGivesTheCheckoutABoundOfItsOwn(t *testing.T) {
 	}
 
 	// The shared clone's steps share one bound, read through programbound when the clone starts:
-	// in this binary what is left of its deadline, so it is read here first, no less than the
-	// clone's own.
+	// in this binary testwait.DefaultSpan, or what is left of its deadline where that comes first,
+	// so it is read here first, no less than the clone's own.
 	cloneBound := programbound.Of(&workspace.CloneBound)
 	started := time.Now()
 	code, stdout, stderr := v.answered(t, "the provisioning of LEGION-42", v.args("LEGION-42"))
@@ -1249,9 +1388,9 @@ func (v *issueVolume) start(t *testing.T, issue string) *initProcess {
 	t.Cleanup(func() {
 		_ = syscall.Kill(-p.cmd.Process.Pid, syscall.SIGKILL)
 		if !p.waited {
-			// The kill closes the process's stdout. The drain waits for that with the test binary's
-			// deadline as its only bound, so a stdout that never closes fails the test by name
-			// rather than hanging it to its -timeout.
+			// The kill closes the process's stdout. The drain waits for that with testwait.Receive,
+			// so a stdout that never closes fails the test by name rather than hanging it to its
+			// -timeout.
 			drained := make(chan struct{})
 			go func() {
 				for range p.lines {
@@ -1265,8 +1404,8 @@ func (v *issueVolume) start(t *testing.T, issue string) *initProcess {
 	return p
 }
 
-// wait is the process's exit status and the rest of its stdout, once it exits, waited for with the
-// test binary's deadline as its only bound (testwait.Receive).
+// wait is the process's exit status and the rest of its stdout, once it exits, waited for with
+// testwait.Receive.
 func (p *initProcess) wait(t *testing.T) (code int, rest []string) {
 	t.Helper()
 	closed := make(chan []string, 1)
@@ -1298,7 +1437,7 @@ func (v *issueVolume) holdsNoToken(t *testing.T, when string) {
 	if held, err := os.ReadFile(v.token); err != nil || strings.TrimSpace(string(held)) != provisionToken {
 		t.Fatalf("%s, the volume's token file %s holds %q (%v), not %q, the token the walk seeks", when, v.token, held, err, provisionToken)
 	}
-	walk := walkUntilComplete(testwait.Bounded(t, 1<<60, 30*time.Second), func() *tokenWalk {
+	walk := walkUntilComplete(testwait.Remaining(t), func() *tokenWalk {
 		w := &tokenWalk{dir: v.root}
 		w.err = filepath.WalkDir(v.root, w.visit)
 		return w
@@ -1349,7 +1488,7 @@ func (w *tokenWalk) failure(when string) string {
 	case w.err != nil:
 		return fmt.Sprintf("%s, walk %s: %v", when, w.dir, w.err)
 	case !w.complete:
-		return fmt.Sprintf("%s, each of %d walks of %s passed over an entry that was gone when it came to read it until the test binary's deadline less 30 s; the last passed over %q, so no walk shows the token is absent", when, w.walks, w.dir, w.gone)
+		return fmt.Sprintf("%s, each of %d walks of %s passed over an entry that was gone when it came to read it until its testwait bound expired; the last passed over %q, so no walk shows the token is absent", when, w.walks, w.dir, w.gone)
 	case w.read == 0:
 		return fmt.Sprintf("%s, the walk of %s read no file, so it shows nothing about the token", when, w.dir)
 	}
@@ -1688,7 +1827,8 @@ func TestWorkspaceInitProvisionStreamsANarrowedRepositoryCache(t *testing.T) {
 
 // A cache wait must not leave the GitHub transfer holding the token that provision read before the
 // wait. The first health answer is intentionally from an earlier cache release, without its narrow
-// capability; it rewrites the mounted token before the next ready answer.
+// capability; it rewrites the mounted token before the next ready answer. The fill's read of the
+// repository's object format, before the wait, presents the token as it stood then.
 func TestWorkspaceInitProvisionRenewsTheTokenAfterWaitingForTheCache(t *testing.T) {
 	t.Parallel()
 	v := newIssueVolume(t).withRemote(t, "main")
@@ -1716,8 +1856,11 @@ func TestWorkspaceInitProvisionRenewsTheTokenAfterWaitingForTheCache(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(string(credential), oldToken) || !strings.Contains(string(credential), newToken) {
-		t.Fatalf("GitHub credentials %q, want only the token minted after the cache wait", credential)
+	// The first line is the read of the object format; every transfer from GitHub after the wait
+	// presents the renewed token alone.
+	lines := strings.Split(strings.TrimSpace(string(credential)), "\n")
+	if len(lines) < 2 || !strings.HasSuffix(lines[0], " "+oldToken) || slices.ContainsFunc(lines[1:], func(line string) bool { return !strings.HasSuffix(line, " "+newToken) }) {
+		t.Fatalf("GitHub credentials %q, want the token read before the cache wait on the format read alone, and only the token minted after the wait from then on", credential)
 	}
 	if strings.Contains(stdout+stderr, oldToken) {
 		t.Fatalf("output exposed the token read before the cache wait: stdout %q stderr %q", stdout, stderr)
@@ -1801,7 +1944,8 @@ func TestWorkspaceInitProvisionSetsTrunkToTheDefaultBranch(t *testing.T) {
 // workspace.CacheWaitTimeout.
 func TestWorkspaceInitProvisionWritesNoURLCredentials(t *testing.T) {
 	t.Parallel()
-	v := newIssueVolume(t)
+	// A remote, whose listing gives the clone its object format before the fill waits on the cache.
+	v := newIssueVolume(t).withRemote(t, "main")
 	// An address nothing listens on, so every ask of the cache fails at its dial.
 	cache := testport.Refused(t)
 	v.provisionEnv()

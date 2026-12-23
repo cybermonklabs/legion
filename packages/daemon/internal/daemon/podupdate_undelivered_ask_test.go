@@ -404,9 +404,9 @@ func TestPodUpdateAsksAClaimWhileAnotherClaimOfItsRoleHasAnAskQueued(t *testing.
 // in all.
 //
 // The negative control is a row that takes the lock with waiting: the run below does not return
-// while the relaunch is held inside its Resume, and the wait for its answer gives up by name at the
-// test binary's deadline (testwait.Receive). On 74ab1cd3, which published with no lock held, the
-// row publishes while the relaunch holds the claim.
+// while the relaunch is held inside its Resume, and the wait for its answer, testwait.Receive,
+// gives up by name. On 74ab1cd3, which published with no lock held, the row publishes while the
+// relaunch holds the claim.
 func TestPodUpdateAskWaitsWhileItsClaimsLockIsHeldAndIsDeliveredOnce(t *testing.T) {
 	t.Parallel()
 	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer))
@@ -478,10 +478,10 @@ func (p stoppingPublisher) Publish(ctx context.Context, topic, message string, p
 	return holder, err
 }
 
-func (p stoppingPublisher) PublishKept(ctx context.Context, topic, message string, payload any, key string) (bool, error) {
-	kept, err := p.outboxNotices.PublishKept(ctx, topic, message, payload, key)
+func (p stoppingPublisher) PublishKept(ctx context.Context, topic, message string, payload any, key string) (bool, string, error) {
+	kept, holder, err := p.outboxNotices.PublishKept(ctx, topic, message, payload, key)
 	p.cancel()
-	return kept, err
+	return kept, holder, err
 }
 
 // A daemon stop that cancels the lane while its row is in a delivered publish still leaves the

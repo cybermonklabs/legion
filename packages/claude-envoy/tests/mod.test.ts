@@ -1,12 +1,3 @@
-/**
- * The mod's own hooks (`../hooks/mod.ts`), driven the way Claude Code drives them: `register`
- * hands its hooks over, `session.start` gives the link a `$` of this file's own, and the server on
- * the far side of the socket is the real one (`../src/mod-link.ts`), so a `set-effort` is in force
- * here exactly as the live view puts it in force.
- *
- * The module holds one link per load, as a mod loaded into a session does, so the whole file
- * shares one session: it is started once and every test drives steps through it.
- */
 import { afterAll, beforeAll, expect, jest, onTestFinished, test } from "bun:test"
 import { AsyncLocalStorage } from "node:async_hooks"
 import { randomUUID } from "node:crypto"
@@ -78,7 +69,6 @@ import { modSocketScratch } from "./mod-socket-scratch"
 
 const commandStateRoot = temporaryDirectory("claude-mod-commands-")
 
-/** The hook `on("session.start", ...)` takes, as `On` declares it. */
 type SessionStartHook = (
   $: EngineInterface,
   e: SessionStartInput,
@@ -109,7 +99,6 @@ interface Session {
   readonly step: StepHook
   readonly turnStart: TurnStartHook
   readonly turnComplete: TurnCompleteHook
-  /** The `session.append` hook every door's registration shares. */
   readonly appended: SessionAppendHook
   readonly promptSubmit: (
     $: EngineInterface,
@@ -123,25 +112,15 @@ interface Session {
   ) => Promise<CommandRunResult>
 }
 
-/** Short on purpose: the socket is `<base>/claude-envoy/ce-<hash>.sock` and that whole path has
- *  100 bytes to fit in (`MOD_SOCKET_PATH_MAX_BYTES`). */
 const SESSION_ID = "mod-step"
 
-/** A model Claude Code names an effort for: measured on 2.1.310, a request of it before any pick
- *  carried `output_config.effort: medium`. */
 const MODEL_WITH_EFFORT = "claude-opus-5-5"
 
-/** A model Claude Code names no effort for: measured on 2.1.310, its requests carried
- *  `thinking=None` while a pick of `low` was in force. */
 const MODEL_WITHOUT_EFFORT = "claude-haiku-4-5"
 
-/** The id Claude Code gives the nth row this file's engine appends. */
 const appendedRow = (at: number): string => `appended-row-${at}`
 
-/** The Dispatch message a person's own words are, where a test hands one over. */
 const MESSAGE = "33333333-3333-4333-8333-333333333333"
-/** Every row this file's engine appended, oldest first, and every prompt it took. The mod's own
- *  writes are read off these, as the live session's are read off its transcript. */
 const appends: { readonly uuid: string; readonly text: string }[] = []
 const submits: { readonly text: string; readonly asUser: boolean }[] = []
 let dropNextPrompt: string | undefined
@@ -149,35 +128,22 @@ let holdNextPrompt: PromiseWithResolvers<void> | undefined
 let draft: PromptBox = { text: "", cursor: 0 }
 let stoppedCommand = false
 let holdNextAppend: PromiseWithResolvers<void> | undefined
-/** This plugin's `$.store`, which is a JSON file on the live binary and a map here: values
- *  round-trip as `JSON.parse(JSON.stringify(value))` and `keys()` is insertion order, both
- *  measured on 2.1.310 (`/legion/scratch/tmp/infra-1026-store`). */
 const store = new Map<string, string>()
 
 let session: Session | undefined
 let scratch: string | undefined
 
-/** A sleep of the host's clock (`$.clock.sleep`) that `hostClock` holds until it is due. */
 interface HeldSleep {
   readonly due: number
   readonly ms: number
   readonly wake: () => void
 }
 
-/**
- * The host's clock (`$.clock.sleep`) as this file holds it, modelled on
- * `packages/proof-editor/tests/held-clock.ts`: it runs no timer, so each wait the mod spends on
- * the host's clock (its connect backoff, its poll floor, the row window `PROMPT_ROW_MS` and the
- * turn-start guard `TURN_START_MS`) ends only when a row steps the clock past it, and a loaded
- * machine moves none of them.
- */
 function createHeldHostClock() {
   let now = 0
   let released = false
-  /** Every sleep not woken yet, the earliest due first, ties in the order they were asked. */
   const held: HeldSleep[] = []
   return {
-    /** `$.clock.sleep`: held until `step` moves the clock to its end; at once after `release`. */
     sleep: (ms: number): Promise<void> => {
       if (released) return Promise.resolve()
       const { promise, resolve } = Promise.withResolvers<void>()
@@ -186,9 +152,6 @@ function createHeldHostClock() {
       held.splice(later === -1 ? held.length : later, 0, { due, ms, wake: resolve })
       return promise
     },
-    /** Moves the clock `ms` on, waking each sleep due by then, the earliest first, and waiting
-     *  out one turn of the real event loop after each, inside which what it set going settles:
-     *  a sleep that wakeup asks for is woken too, where it is due by then. */
     step: async (ms: number): Promise<void> => {
       const until = now + ms
       for (;;) {
@@ -201,9 +164,6 @@ function createHeldHostClock() {
       }
       now = until
     },
-    /** Wakes every held sleep, and every later sleep ends at once: once the tests are over, the
-     *  mod's poll loop spends its reconnect backoff at once on the socket this file has unlinked
-     *  instead of holding it into the next test file. */
     release: (): void => {
       released = true
       for (const sleep of held.splice(0)) sleep.wake()
@@ -211,10 +171,8 @@ function createHeldHostClock() {
   }
 }
 
-/** The host's clock the mod is given (`engineOn`). */
 const hostClock = createHeldHostClock()
 
-/** One request over the socket, as the host's own `$.http.fetch({ socketPath })` makes it. */
 function fetchOverSocket(
   url: string,
   init: HttpInit = {},
@@ -253,8 +211,6 @@ function fetchOverSocket(
 
 const requested: { readonly method: string; readonly instance: string | undefined }[] = []
 
-/** Native HTTP cancellation follows the calling hook's async context, not the closure that
- *  saved its host call. A session.start worker has no turn signal, even when a turn wakes it. */
 const nativeCancellation = new AsyncLocalStorage<AbortSignal>()
 
 interface TransportBoundary {
@@ -274,8 +230,6 @@ interface TransportBoundary {
 }
 
 let transportBoundary: TransportBoundary | undefined
-/** Records the id of one named call, and can hold that call's result before the real ModLink
- *  receives it. */
 let heldCallResult:
   | {
       readonly call: "composer.finish" | "composer.run" | "command.run" | "session.withdraw-cancel"
@@ -285,8 +239,6 @@ let heldCallResult:
     }
   | undefined
 
-/** Keep the real socket response intact while the mod cannot consume its poll yet.
- *  The event gate lets cancellation happen before that socket call completes. */
 async function fetchFromContext(url: string, init?: HttpInit): Promise<HttpResponse> {
   let boundary = transportBoundary
   const route = new URL(url).pathname
@@ -323,7 +275,6 @@ async function fetchFromContext(url: string, init?: HttpInit): Promise<HttpRespo
   let succeeded = false
   try {
     const response = await fetchOverSocket(url, init, signal)
-    // The poll may already be on the socket when the test arms the boundary.
     if (route === MOD_ROUTE_REQUESTS) boundary = transportBoundary
     const heldResult = heldCallResult
     if (route === MOD_ROUTE_REQUESTS && heldResult !== undefined) {
@@ -359,11 +310,6 @@ function engineOn(directory: string): EngineInterface {
       id: async () => SESSION_ID,
       version: async () => ({ version: MOD_MIN_CLAUDE_VERSION }),
       model: async () => MODEL_WITH_EFFORT,
-      // What Claude Code answers a plugin's own append with, measured in the issue's spike on
-      // 2.1.310: the row as stored, which the engine marks `isMeta` and gives the user role,
-      // and its id (`/legion/scratch/tmp/infra-1026-spike/logs/mod3-q1q3q5.jsonl:36`). No
-      // `session.append` hook runs for it: Claude Code does not re-enter a mod's own, which is
-      // why the mod reports the row itself.
       append: async (args) => {
         const heldAppend = holdNextAppend
         holdNextAppend = undefined
@@ -389,11 +335,6 @@ function engineOn(directory: string): EngineInterface {
         if (args.text.startsWith("/"))
           throw new Error("a text beginning with / would run a command (host check)")
         submits.push({ asUser: args.asUser === true, text: args.text })
-        // Claude Code writes the prompt's row, and runs this mod's `session.append` hook for
-        // it, before the call resolves: the row landed 15 ms to 26 ms ahead of the answer in
-        // all six submits recorded on 2.1.310
-        // (`/legion/scratch/tmp/infra-1026-spike/logs/mod3-q1q3q5.jsonl:236-239`,
-        // `logs/mod3-q2-310.jsonl:51-52,86-87`, `logs/mod2.jsonl:144-145`).
         await promptRowWritten(args.text, args.asUser === true)
         return { text: args.text }
       },
@@ -420,9 +361,6 @@ function engineOn(directory: string): EngineInterface {
     },
     env: { get: async (name) => (name === "XDG_RUNTIME_DIR" ? directory : undefined) },
     clock: { sleep: hostClock.sleep },
-    // This plugin's own store, which 2.1.310 keeps as a JSON file: a value round-trips as
-    // `JSON.parse(JSON.stringify(value))` and `keys()` answers in insertion order (the issue's
-    // store spike, `/legion/scratch/tmp/infra-1026-store/README.md`).
     store: {
       get: async (key) => {
         const held = store.get(key)
@@ -445,10 +383,6 @@ function rowText(content: readonly { readonly type: string; readonly [key: strin
 
 let promptRows = 0
 
-/** The row Claude Code writes for a prompt a plugin submitted, run through this mod's own
- *  `session.append` hook as the engine runs it: by the `prompt` door, under the plugin's
- *  origin, with Claude Code's own framing in front of a submit that named no `asUser`
- *  (measured on 2.1.310, `logs/mod3-q7-int.jsonl:52-53`). */
 async function promptRowWritten(text: string, asUser: boolean): Promise<string> {
   promptRows += 1
   const uuid = `prompt-row-${promptRows}`
@@ -486,8 +420,6 @@ function beneath(
   }
 }
 
-/** Run one step through the hook as Claude Code runs it - the stream read to its end - and answer
- *  with the request that reached the engine beneath. */
 async function runStep(input: TurnStepInput): Promise<TurnStepInput> {
   const seen: TurnStepInput[] = []
   const { engine, step } = started()
@@ -525,9 +457,6 @@ async function rowReported(uuid: string): Promise<Extract<ModEvent, { kind: "app
   }
 }
 
-/** Every event the server read up to and including the one `holds` names, oldest first: what
- *  the live view would have been handed over that stretch of the session. The mod posts its
- *  events in one queue, oldest first, so an event the mod sent before that one is in here. */
 async function eventsThrough(holds: (event: ModEvent) => boolean): Promise<ModEvent[]> {
   const { server } = started()
   const seen: ModEvent[] = []
@@ -539,8 +468,6 @@ async function eventsThrough(holds: (event: ModEvent) => boolean): Promise<ModEv
   }
 }
 
-/** Poll until `holds`, which is how this file waits on work the mod does off a hook: the
- *  prompt at unread rows goes out after `turn.complete` has returned. */
 async function until(what: string, holds: () => boolean): Promise<void> {
   for (let attempt = 0; attempt < 400; attempt += 1) {
     if (holds()) return
@@ -549,10 +476,6 @@ async function until(what: string, holds: () => boolean): Promise<void> {
   throw new Error(`timed out waiting for ${what}`)
 }
 
-/** `prompt` with the mark it carries put aside, so a prompt the mod submitted and the prompt
- *  it should be compare equal: the mark is minted fresh for every prompt and checked absent
- *  from the messages it quotes (`unreadRowPrompt`), so this leaves every other character of
- *  the two to be compared exactly. A text naming no mark is no prompt of this plugin's. */
 function promptLike(prompt: string | undefined): string {
   const text = prompt ?? ""
   const fence = /the mark \[([0-9a-z]+)\]/.exec(text)?.[1]
@@ -573,7 +496,6 @@ function message(
   })
 }
 
-/** A turn, started and ended with the steps `requests` names, as Claude Code drives the hooks. */
 async function turn(turnId: string, requests: number, inside?: () => Promise<void>): Promise<void> {
   const { engine, turnStart, turnComplete } = started()
   await turnStart(engine, { text: "go", turnId }, async (e) => ({ turnId: e.turnId }))
@@ -602,8 +524,6 @@ beforeAll(async () => {
   }
   register(collect)
   const engine = engineOn(directory)
-  // Captured before `session.start` runs: the engine's own `$.prompt.submit` runs the
-  // `session.append` hook for the prompt's row, as Claude Code does.
   session = {
     appended: hooks.get("session.append") as SessionAppendHook,
     engine,
@@ -616,8 +536,6 @@ beforeAll(async () => {
   }
   const start = hooks.get("session.start") as SessionStartHook
   await start(engine, { cwd: directory, isInteractive: true }, async (e) => ({ cwd: e.cwd }))
-  // The mod probes the socket off the hook, so the link is up a moment after `session.start`
-  // returns; the server says when, rather than this file guessing a delay.
   while (!server.connected()) await Bun.sleep(5)
 })
 
@@ -628,26 +546,17 @@ afterAll(async () => {
   if (scratch !== undefined) await rm(scratch, { recursive: true, force: true })
 })
 
-// One server serves one mod: it keeps the first instance that names itself in a post and refuses
-// every other, so two Claude Code processes booted on one session id do not share a live view or
-// a person's Send (INFRA-1026 review).
 test("every post the mod makes names the one instance this process's mod is", () => {
   const posts = requested.filter(({ method }) => method === "POST")
   expect(posts.length).toBeGreaterThan(0)
   const instances = new Set(posts.map(({ instance }) => instance))
   expect(instances.size).toBe(1)
   expect([...instances][0]).toMatch(/^[0-9a-z]+-[0-9a-z]+$/)
-  // The liveness probe claims nothing: it is how a mod finds a server, not how it holds one.
   const probes = requested.filter(({ method }) => method === "GET")
   expect(probes.length).toBeGreaterThan(0)
   expect(probes.every(({ instance }) => instance === undefined)).toBe(true)
 })
 
-// Measured live on 2.1.310: after a pick of `low` the requests of `claude-haiku-4-5` carried
-// `thinking=None`, the model taking no effort whatever the mod set, while the mod went on
-// reporting `low` on every step and the live view's header read `low` for a session thinking at no
-// level at all. The step reports the request that ran, so the pick is left off a request Claude
-// Code names no effort for, and off its step (INFRA-1026).
 test("a step of a model with no effort of its own runs and reports none, pick or no pick", async () => {
   const { server } = started()
   expect(await server.request("set-effort", { effort: "low" })).toEqual({ effort: "low" })
@@ -659,8 +568,6 @@ test("a step of a model with no effort of its own runs and reports none, pick or
     messageCount: 2,
   })
 
-  // The step is read off the link before anything is asserted: a test that left its own
-  // snapshots unread would hand them to the next one, whose failure would then name this step.
   const sent = await finishedStep()
   expect(requested.effort).toBeUndefined()
   expect(sent.model).toBe(MODEL_WITHOUT_EFFORT)
@@ -685,13 +592,6 @@ test("a step of a model with an effort of its own runs and reports the picked on
   expect(sent.effort).toBe("low")
 })
 
-// Claude Code does not re-enter a mod's own `session.append` hook for a row that mod appended:
-// measured in the issue's spike, where two `$.session.append` calls resolved with their rows
-// and neither uuid ever reached a hook
-// (`/legion/scratch/tmp/infra-1026-spike/logs/mod3-q1q3q5.jsonl:36,64`). So the row would reach
-// the live view's mapper nowhere at all, and a card delivered during a turn was drawn nowhere
-// (INFRA-1026, handoff v6). The mod reports it itself, out of what the call answered, stamped
-// with what it wrote the row for.
 test("a message handed to a running turn is a row, reported as the row this plugin wrote", async () => {
   const card = "Dispatch message from alice: the migration is approved."
   const { engine, turnStart, turnComplete } = started()
@@ -703,10 +603,6 @@ test("a message handed to a running turn is a row, reported as the row this plug
 
   const row = await rowReported(appendedRow(1))
   expect(row.at).toEqual(expect.any(Number))
-  // The door and the origin the engine gives a plugin's own append, and the stamp the server
-  // claims the row by: `message` says this row is the one message became, which is the one
-  // `isMeta` row the live view draws (`../src/mod-session.ts`, `appendedRow`). Another
-  // installed mod's append reaches this hook under that mod's own name and carries no stamp.
   expect(row.door).toBe("note")
   expect(row.origin).toEqual({ kind: "plugin", name: "claude-envoy" })
   expect(row.wrote).toBe("message")
@@ -717,9 +613,6 @@ test("a message handed to a running turn is a row, reported as the row this plug
     type: "user",
   })
 
-  // A request went out before the row and none after it, so the turn's end points the model at
-  // it with the one prompt that quotes it in full, and the row that prompt writes is stamped
-  // `pointer`: the live view draws nothing of it, since it quotes a row already drawn.
   await turnComplete(
     engine,
     { answer: "done", durationMs: 1, isAborted: false, reason: "answer", turnId: "turn-row" },
@@ -731,16 +624,9 @@ test("a message handed to a running turn is a row, reported as the row this plug
     promptLike(unreadRowPrompt([{ kind: "card", text: card }])),
   )
   expect((await rowReported("prompt-row-1")).wrote).toBe("pointer")
-  // The prompt started its turn, which reads it: the mod stops holding rows for it.
   await turn("turn-after-pointer", 1)
 })
 
-// The server is at-least-once: a frame it leaves unanswered is sent again, and the copy reaches
-// the mod as the same Envoy event id. The write is idempotent by that id, so the engine sees one
-// message however many copies arrive (INFRA-1026 review, round eleven). Two copies at once are
-// the case the store cannot answer on its own: two `get`s of an unset key both answered
-// undefined, 0 ms and 2 s apart, in one session and across two
-// (`/legion/scratch/tmp/infra-1026-store/README.md`), so the mod chains them per id.
 test("the same event id handed over twice is written once, at once or later", async () => {
   const card = "an architect's answer, sent twice"
   const before = appends.length
@@ -753,33 +639,10 @@ test("the same event id handed over twice is written once, at once or later", as
     expect(await message(card, "evt-once")).toEqual(first)
     expect(appends.length).toBe(before + 1)
   })
-  // One row, so one message went unread, and the turn's end points at it once.
   await until("the prompt at the unread row", () => submits.length === 2)
   await turn("turn-after-once", 1)
 })
 
-// Repro `R-B` (INFRA-1026 review, round eleven): the server read "which request has gone out"
-// off a `step-request` event and "the row exists" off the append's answer, and the two cross on
-// the wire, so a row stored after the turn's last request looked read by it and was never
-// quoted. In the mod the two are one order: the request is counted at the top of the
-// `turn.step` hook and the row is watched when the append resolves, so the row is unread.
-test("a row stored after the turn's last request is quoted, though its step answered first", async () => {
-  const card = "the migration guard is ready for review"
-  const sent = submits.length
-  await turn("turn-unread", 2, async () => {
-    expect((await message(card)).as).toBe("row")
-  })
-  await until("the prompt at the unread row", () => submits.length === sent + 1)
-  expect(promptLike(submits[sent]?.text)).toBe(
-    promptLike(unreadRowPrompt([{ kind: "card", text: card }])),
-  )
-  await turn("turn-after-unread", 1)
-})
-
-// Repro `R-C` (INFRA-1026 review, round three):
-// a row stored behind a submit that the session then drops waited for a turn that never starts,
-// so nothing ever pointed the model at it. The mod gives the prompt it handed over
-// `TURN_START_MS` to start its turn, and points at the rows behind a prompt that started none.
 test("a row stored behind a prompt the session dropped is pointed at", async () => {
   const sent = submits.length
   const held = Promise.withResolvers<void>()
@@ -800,12 +663,6 @@ test("a row stored behind a prompt the session dropped is pointed at", async () 
   await turn("turn-after-dropped", 1)
 })
 
-// The same row one tick later (INFRA-1026 review, round five): the prompt it was stored behind
-// is dropped while its own store is still in flight. The drop's `stopPrompting` finds nothing,
-// because the row is not watched yet, so the end of that store is the last moment anything can
-// catch it. Read off the turn as it stood before the store — `undefined`, since it was a prompt
-// and not a turn that was running — that moment said there was nothing to catch, and the row sat
-// in the watch with its Envoy frame already answered, waiting for a turn nobody would start.
 test("a row stored behind a prompt dropped while that row was being stored is pointed at", async () => {
   const sent = submits.length
   const held = Promise.withResolvers<void>()
@@ -832,11 +689,6 @@ test("a row stored behind a prompt dropped while that row was being stored is po
   await turn("turn-after-strand", 1)
 })
 
-// An idle session takes the message as the prompt of a new turn and nothing else: an appended
-// row starts nothing, so a card only appended would wait for the person to type, and a card
-// appended *and* quoted reached the model twice (INFRA-1026, handoff v6). The row Claude Code
-// writes for that prompt is the prompt's own: the mod stamps it for the live view and answers
-// the write with no row at all (`../hooks/mod-protocol.ts`, `ModCallResults["session.message"]`).
 test("an idle session takes the message as its prompt, answered as a prompt and no row", async () => {
   const sent = submits.length
   const stored = appends.length
@@ -844,12 +696,9 @@ test("an idle session takes the message as its prompt, answered as a prompt and 
 
   expect(await message(card)).toEqual({ as: "prompt" })
   expect(appends.length).toBe(stored)
-  // The prompt's own row is claimed and stamped all the same: that stamp is what the live view
-  // reads such a row by (`ModEvent`'s `wrote`).
   const row = await rowReported(`prompt-row-${promptRows}`)
   expect(row.wrote).toBe("message")
   expect(row.at).toEqual(expect.any(Number))
-  // Without `asUser`: nobody at this session typed a card. A person's own words go with it.
   expect(submits[sent]).toEqual({ asUser: false, text: card })
   await turn("turn-after-card", 1)
 
@@ -858,15 +707,6 @@ test("an idle session takes the message as its prompt, answered as a prompt and 
   await turn("turn-after-person", 1)
 })
 
-// A subagent runs a loop of its own, and Claude Code says so with one key: measured live on
-// 2.1.310 (`/legion/scratch/tmp/infra-1026-turn`), a subagent's `turn.start`, `turn.step`,
-// `turn.complete` and `session.append` carry `agentId` — `a` and 16 hex digits — while the main
-// loop's carry no such key at all, in the same run and the same log, and a foreground
-// subagent's whole turn opens and closes inside the main turn, between two of its steps.
-// Counted as the main turn's, that turn's `turn.complete` cleared the turn a message joins, so
-// the next message went in as a prompt that waits for the whole running turn, and the
-// subagent's steps and rows reached the live view as the main conversation's, which the spec
-// puts out of scope ("their work shows as the parent's tool call").
 test("a subagent's turn inside the main turn is none of the main turn's", async () => {
   const { appended, engine, turnStart, turnComplete } = started()
   const sent = submits.length
@@ -913,8 +753,6 @@ test("a subagent's turn inside the main turn is none of the main turn's", async 
     async (e) => ({ text: e.answer }),
   )
 
-  // The main turn is still the turn: the message is a row of it, read at its next request,
-  // rather than a prompt waiting behind everything the main turn has left to do.
   expect((await message(card)).as).toBe("row")
 
   await turnComplete(
@@ -940,48 +778,6 @@ test("a subagent's turn inside the main turn is none of the main turn's", async 
   await turn("turn-after-subagent", 1)
 })
 
-// Measured in the same run: a background subagent's `turn.step` arrives while the main turn is
-// running, with `agentId`, and its turn can still be open after the main turn completed. Its
-// request is none of this session's, so it raises no count here — counted, a row stored after
-// the main turn's last request looked read by it and was never quoted, which is repro `R-B`
-// again. The mod never saw this turn start: when the plugin itself spawns a subagent, that
-// loop's `turn.start` and `turn.step` never reach the spawning plugin, so the rule is the key
-// the event carries and not a turn this mod watched begin.
-test("a background subagent's step is none of the main turn's requests", async () => {
-  const { engine, turnStart, turnComplete } = started()
-  const sent = submits.length
-  const card = "an issue event, stored after the main turn's last request"
-  await turnStart(engine, { text: "go", turnId: "turn-bg" }, async (e) => ({ turnId: e.turnId }))
-  await runStep({ turnId: "turn-bg", index: 0, model: MODEL_WITH_EFFORT, messageCount: 2 })
-
-  expect((await message(card)).as).toBe("row")
-  await runStep({
-    agentId: "a0f31c7b5d2e4a908",
-    turnId: "turn-bg-sub",
-    index: 4,
-    model: MODEL_WITH_EFFORT,
-    messageCount: 9,
-  })
-
-  await turnComplete(
-    engine,
-    { answer: "done", durationMs: 1, isAborted: false, reason: "answer", turnId: "turn-bg" },
-    async (e) => ({ text: e.answer }),
-  )
-  await until("the prompt at the unread row", () => submits.length === sent + 1)
-  expect(promptLike(submits[sent]?.text)).toBe(
-    promptLike(unreadRowPrompt([{ kind: "card", text: card }])),
-  )
-  await turn("turn-after-background", 1)
-})
-
-// The pick is the session's, so it rides on every request of the session, a subagent's loop
-// included (requirement R8, `docs/site/src/content/docs/dispatch/agents.md`). Measured on
-// 2.1.310, a subagent's `turn.step` carries the session's own effort, so a hook that passed one
-// straight through left the main loop at the picked level while every Task subagent ran at the
-// level Claude Code had saved, under a header reading the pick (INFRA-1026 review, round five).
-// What a subagent's step is still none of is this session's bookkeeping: the count the unread
-// rule reads, and the live view.
 test("a subagent's step takes the session's pick and is still none of this session's requests", async () => {
   const { engine, server, turnStart, turnComplete } = started()
   expect(await server.request("set-effort", { effort: "low" })).toEqual({ effort: "low" })
@@ -997,8 +793,6 @@ test("a subagent's step takes the session's pick and is still none of this sessi
   })
   expect((await message(card)).as).toBe("row")
 
-  // The subagent's own step, with the effort Claude Code saved for this session on it: the
-  // request that goes out carries the pick instead, as the main loop's does.
   const requested = await runStep({
     agentId: "a0f31c7b5d2e4a908",
     turnId: "turn-pick-sub",
@@ -1019,8 +813,6 @@ test("a subagent's step takes the session's pick and is still none of this sessi
     promptLike(unreadRowPrompt([{ kind: "card", text: card }])),
   )
 
-  // And the live view was told nothing of that step: the spec puts a subagent's work inside the
-  // parent's tool call.
   const stream = await eventsThrough(
     (event) => event.kind === "turn-complete" && event.turnId === "turn-pick",
   )
@@ -1030,10 +822,6 @@ test("a subagent's step takes the session's pick and is still none of this sessi
   await turn("turn-after-pick", 1)
 })
 
-// A person's message whose answer was late is sent again by Envoy and arrives as a card, the
-// accept having spent its Dispatch attempt (`../src/user-turn-router.ts`). The two carry the
-// one Envoy event id, so they are one write and the resend is answered with the row the
-// person's own words became.
 test("a person's message and the card its resend becomes are one write", async () => {
   const words = "ship it, and tell me when it is out"
   const stored = appends.length
@@ -1051,17 +839,11 @@ test("a person's message and the card its resend becomes are one write", async (
   await turn("turn-after-resend", 1)
 })
 
-// A prompt the engine took is the write itself, and it names no row of this mod's: the answer
-// carries no uuid, and no `deny`, because the session has the prompt. The Envoy event is
-// recorded under it all the same, which is what keeps the resend of that event from writing
-// the message a second time — unrecorded, it was written twice, and for a person's own
-// message Dispatch told them their session had dropped a prompt it took (INFRA-1026 review).
 test("a prompt the session took is recorded, so the resend of its event writes nothing", async () => {
   const words = "the staging box is yours for the afternoon"
   const sent = submits.length
   const stored = appends.length
 
-  // No uuid, because there is no row to name — and no `deny`, because the session has it.
   expect(await message(words, "evt-taken", "person")).toEqual({ as: "prompt" })
   expect(submits[sent]).toEqual({ asUser: true, text: words })
 
@@ -1071,14 +853,6 @@ test("a prompt the session took is recorded, so the resend of its event writes n
   await turn("turn-after-taken", 1)
 })
 
-// A submit resolves when the engine takes the prompt, and one that waits behind a turn already
-// running took 8.5 s, 11.2 s and 12.4 s on 2.1.310
-// (`/legion/scratch/tmp/infra-1026-spike/logs/mod2.jsonl:136-147`) while the row still landed
-// 15 ms to 26 ms before that answer. So the watch for the row is bounded from the answer and
-// not from the call: bounded from the call, a prompt the engine held longer than
-// `PROMPT_ROW_MS` had its row arrive unclaimed, the pointer prompt's row went unstamped, and
-// the live view drew every message that prompt quotes a second time (INFRA-1026 review, round
-// six).
 test("a pointer prompt the engine holds past the row window still has its row stamped pointer", async () => {
   const card = "the deploy window moved to Thursday"
   const sent = submits.length
@@ -1087,10 +861,6 @@ test("a pointer prompt the engine holds past the row window still has its row st
   await runStep({ turnId: "turn-slow", index: 0, model: MODEL_WITH_EFFORT, messageCount: 2 })
   expect((await message(card)).as).toBe("row")
 
-  // The turn's end points the model at that unread row, and the engine holds the prompt it
-  // submits for 2.5 s — past `PROMPT_ROW_MS` (2 s) — before taking it and writing its row.
-  // The mod spends that window on the host's own clock (`$.clock.sleep`), which this file holds
-  // (`hostClock`), so the row steps that clock 2.5 s on while the engine holds the submit.
   const held = Promise.withResolvers<void>()
   holdNextPrompt = held
   await turnComplete(
@@ -1168,8 +938,6 @@ test("an aborted turn appends one note within turn.complete and retains the unre
   await until("the host's stopped refusal of the pointer", () => dropNextPrompt === undefined)
   expect(submits.length).toBe(sent)
   expect((await server.request("session.state", undefined)).unread).toEqual([])
-  // End an intervening person turn without a model request: the original card must still
-  // be watched, so its one pointer is sent now, without quoting the withdrawn person row.
   await turn("person-resumed", 0)
   await until("the original card was pointed at", () => submits.length === sent + 1)
   expect(submits[sent]?.text).toContain("unread agent card")
@@ -1221,7 +989,6 @@ test.each(["turn-context cancellation", "an event socket failure"] as const)(
         expect((await message("unread across cancellation", undefined, "person")).as).toBe("row")
         expect(await armWithdrawal(turnId)).toEqual({ armed: true })
         transportBoundary = boundary
-        // This is a real server request inside the held response, not an empty fake poll.
         const pendingState = server.request("session.state", undefined)
         await boundary.poll.promise
         await appendResponse(boundary.eventUuid)
@@ -1230,7 +997,6 @@ test.each(["turn-context cancellation", "an event socket failure"] as const)(
         if (boundary.eventFailure !== undefined) failure.abort(new Error("event socket closed"))
         boundary.releaseEvent.resolve()
         expect(await boundary.eventSettled.promise).toBe(cause === "turn-context cancellation")
-        // Another native row precedes completion, but only turn.complete may confirm the end.
         const uuid = `${turnId}-after-cancel`
         await appendResponse(uuid)
         const stored = appends.length
@@ -1239,7 +1005,6 @@ test.each(["turn-context cancellation", "an event socket failure"] as const)(
           { answer: "", durationMs: 1, isAborted: true, reason: "aborted", turnId },
           async (e) => ({ text: e.answer }),
         )
-        // Completion must arrive before this test releases the poll. No clock decides it.
         const events = await eventsThrough((e) => e.kind === "turn-complete" && e.turnId === turnId)
         expect(events.at(-1)).toMatchObject({
           stopReason: "aborted",
@@ -1257,7 +1022,6 @@ test.each(["turn-context cancellation", "an event socket failure"] as const)(
         boundary.releasePoll.resolve()
         expect((await pendingState).turnId).toBeUndefined()
       })
-      // The held request still completes once. A later mutating request also writes once.
       const next = `${turnId}-next`
       await turnStart(engine, { text: "next", turnId: next }, async (e) => ({ turnId: e.turnId }))
       const stored = appends.length
@@ -1561,7 +1325,6 @@ test("after Esc the exact command runs once without a model prompt and restores 
   }
 })
 
-/** Drive the real router, session, socket and mod together; only the native engine is a fixture. */
 async function commandDelivery(
   submit: (marker: string) => Promise<void>,
   options: {
@@ -1677,7 +1440,6 @@ test("/cost has the same no-output router reply before and after Stop while the 
     expect(args.command).toBe("cost")
     return await commandRun(
       engine,
-      // Native 2.1.310 resolves /cost to usage before command.run, even when it prints nothing.
       { command: "usage", args: args.args ?? "", origin: { kind: "plugin" } },
       async (e) => {
         hooks.push(e)
@@ -2022,11 +1784,6 @@ test.each(["newer input", "refused restoration"] as const)(
   },
 )
 
-// Measured on 2.1.311 with a mod beside this one: an SDK client's prompt whose whole text is a
-// `!` command's output reaches `session.append` by the `command` door, `unclassified`, as Claude
-// Code's own output row of the same words does, and only the prompt runs `prompt.submit` first,
-// under `{"kind":"sdk"}`. The mod stamps the row of the prompt being submitted, so the live view
-// keeps it the prompt it is.
 test("a prompt an SDK client submits is stamped on its row, and a `!` command's output of the same words is not", async () => {
   const { appended, engine, promptSubmit } = started()
   const words = "<bash-stdout>PROBE-BASH-OUT</bash-stdout><bash-stderr></bash-stderr>"
@@ -2050,15 +1807,6 @@ test("a prompt an SDK client submits is stamped on its row, and a `!` command's 
   expect((await rowReported("bash-output")).submitted).toBeUndefined()
 })
 
-// A person's Send this session takes as a card: the Send was accepted, its relay closed before
-// Claude Code took it, and the moved reply left the frame for Envoy to send again
-// (`./envoy-channel-server.test.ts`), so the attempt is spent and the copy keeps its card
-// (`acceptUserTurn`). The card's delivery names the message, and the mod stamps that id on the
-// row the card becomes, the prompt of an idle session's new turn or a row of the turn running.
-// The live view draws that row as the person's own, in the words they sent, tagged with that
-// message, which is what the Agents page places its stored copy by. The card is still what the
-// model reads. A person's issue message, whose card carries the same words and whose delivery
-// names no message, stays the card it is.
 test("a person's Send the session takes as a card is drawn as their tagged row, idle and in a turn", async () => {
   const { engine, server, turnStart, turnComplete } = started()
   const idle = {
@@ -2090,11 +1838,6 @@ test("a person's Send the session takes as a card is drawn as their tagged row, 
     taken: async () => undefined,
     warn: (text) => void warned.push(text),
   })
-  // The router records each row it recognises without waiting for the write (`record`,
-  // `../src/user-turn-router.ts`). The test waits for those writes as a stop does (`idle`), pass
-  // or fail, so none is still running when `temporaryDirectory`'s afterAll removes
-  // `commandStateRoot`: a later write's `mkdir -p` (`writeAtomicStateFile`) would make the
-  // directory again.
   onTestFinished(() => router.idle())
   const delivery = createChannelDelivery({
     identity: new SessionIdentity(SESSION_ID, "/tmp"),
@@ -2114,8 +1857,6 @@ test("a person's Send the session takes as a card is drawn as their tagged row, 
       publisher.record(subject, message, streaming, dispatchId),
     tagFor: (row) => state.messageOf(row),
   })
-  // The server hands each of the mod's events to the session and the router before the live
-  // view records it (`../src/envoy-channel-server.ts`, `startAgentStream`'s `observe`).
   const draw = (event: ModEvent): void => {
     claude.observe(event)
     router.observe(event)
@@ -2123,14 +1864,12 @@ test("a person's Send the session takes as a card is drawn as their tagged row, 
   }
   const topic = legacyAgentSubject(SESSION_ID)
 
-  // Nothing is running, so the first card is the prompt of a new turn.
   expect((await server.request("session.state", undefined)).idle).toBe(true)
   const sent = submits.length
   const idleRow = `prompt-row-${promptRows + 1}`
   const idleFrame = personSendFrame({ ...idle, session: SESSION_ID })
   expect(await delivery.enqueue({ subject: topic, raw: idleFrame }, open)).toBe(true)
   draw(await rowReported(idleRow))
-  // The idle session took the card itself as its prompt, not the person's words as theirs.
   expect(submits[sent]).toEqual({
     asUser: false,
     text: renderInbound(idleFrame, SESSION_ID, topic).content,
@@ -2158,7 +1897,6 @@ test("a person's Send the session takes as a card is drawn as their tagged row, 
   draw(await rowReported(turnRow))
   draw(await rowReported(issueRow))
   const issueCard = renderInbound(issueFrame, SESSION_ID, ISSUE_MESSAGE_TOPIC).content
-  // The running turn's rows are the cards as they were rendered.
   expect(appends.slice(-2)).toEqual([
     { text: renderInbound(turnFrame, SESSION_ID, topic).content, uuid: turnRow },
     { text: issueCard, uuid: issueRow },

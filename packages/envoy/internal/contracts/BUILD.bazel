@@ -5,12 +5,15 @@ go_library(
     srcs = [
         "ci_lane.go",
         "ci_ok.go",
+        "ci_repair.go",
         "dedupe.go",
         "dispatch_frame.go",
         "dispatch_frame_generated.go",
         "generated.go",
         "github_authority_event.go",
+        "github_body.go",
         "github_ci.go",
+        "github_rate.go",
         "listenerwire.go",
         "message_envelope.go",
         "normalize.go",
@@ -18,12 +21,15 @@ go_library(
         "step_answers.go",
         "step_place.go",
         "subject_project.go",
+        "task_subagent.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/contracts",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/checknames",
         "//packages/envoy/internal/id",
         "//packages/envoy/listenerwire",
+        "//packages/envoy/listenerwire/native",
     ],
 )
 
@@ -33,19 +39,23 @@ go_test(
         "approval_frame_test.go",
         "ci_lane_test.go",
         "ci_observations_test.go",
+        "ci_repair_test.go",
+        "ci_unattributed_test.go",
         "dedupe_test.go",
         "dispatch_frame_test.go",
         "envelope_size_test.go",
         "export_test.go",
         "generated_test.go",
         "github_authority_event_test.go",
+        "github_body_test.go",
         "github_ci_test.go",
+        "github_rate_test.go",
         "github_snippet_event_compatibility_test.go",
         "golden_test.go",
         "message_envelope_test.go",
         "normalize_pushed_at_test.go",
+        "normalize_repository_id_test.go",
         "normalize_test.go",
-        "parallel_rule_test.go",
         "plan_rating_test.go",
         "push_subject_test.go",
         "step_answers_test.go",
@@ -65,6 +75,7 @@ go_test(
     ],
     embed = [":contracts"],
     deps = [
+        "//packages/envoy/checknames",
         "//packages/envoy/internal/bodybudget",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/logtest",
@@ -72,7 +83,7 @@ go_test(
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/internal/webhook",
-        "//packages/envoy/testparallel",
+        "@com_github_nats_io_nats_server_v2//server",
     ],
 )
 
@@ -85,6 +96,13 @@ exports_files(
     visibility = [
         "//packages/daemon/internal/claim:__pkg__",
     ],
+)
+
+# The workflow expression test reads the CI verdict names.
+# keep
+exports_files(
+    ["ci_ok.go"],
+    visibility = ["//.github/scripts:__pkg__"],
 )
 
 # The files the Bun tests of //packages/contracts read by relative path, and gen-go.ts --check

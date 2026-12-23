@@ -37,7 +37,7 @@ func mergeOwnPullRequest(rig *waitRig) {
 // generation, as the completion route applies it (intake.RetroReport).
 func reportRetro(rig *waitRig, retroClaim claim.Token, generation uint64) intake.Result {
 	return rig.fact(intake.RetroReport{Issue: waitRoot, Claim: retroClaim, Generation: generation,
-		PlanRating: record.PlanRating{Rating: 4, Reason: "The plan named each input."}})
+		PlanRating: &record.PlanRating{Rating: 4, Reason: "The plan named each input."}})
 }
 
 // walkedMergeBesideTasks walks the root's one task m, `implementer reviewer`, the task of version 1

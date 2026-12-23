@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // newProjectDocument creates one document that a project holds and no issue does, in a project
@@ -50,7 +51,7 @@ func (d parentDocument) indexWhole(t *testing.T, number int, version typedVersio
 		if err != nil {
 			return graphstore.Uncaused{}, err
 		}
-		_, won, write, err := IndexBlocks(ctx, tx, d.artifact, number, record.at, version.markdown, version.blocks, version.located, version.pointers, text.Origins{}, facts)
+		_, won, write, err := IndexBlocks(ctx, tx, versions.HeadForm, d.artifact, number, record.at, version.markdown, version.blocks, version.located, version.pointers, text.Origins{}, facts)
 		if err == nil && !won {
 			err = fmt.Errorf("version %d of %s lost the revision fence", number, d.refKey)
 		}

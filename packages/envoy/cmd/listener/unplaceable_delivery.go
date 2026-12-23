@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
 )
@@ -289,6 +290,11 @@ const agentWaitUnheldLine = "listener could not hold a message for the agent wai
 // before the read. Leaving the message to those listeners instead would lose its wake wherever
 // none decides it.
 func decideNoRecordAgentMessage(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope, sessionID string) {
+	if envoyReceipt(item) {
+		// A receipt wakes nobody and is handed off to nobody (envoyReceipt).
+		acknowledgeConsumerCopy(cfg, message, item, sessionID, nil)
+		return
+	}
 	if metadata := message.metadata; metadata != nil && readsSessionConsumers(cfg) {
 		took, err := consumerTookCopy(cfg, sessionID, metadata.Sequence.Stream)
 		if err != nil {
@@ -406,7 +412,7 @@ func unreadAgentDelivery(cfg listenerDeliveryHandlerConfig, message deliveryMess
 // attempt entry agentSubjectDelivery recorded goes first, or the redelivery would be skipped as one
 // already on its way, and the message is counted NAKed.
 func sendAgentMessageBack(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope, sessionID string) {
-	cfg.attemptCache.Clear(item.DedupeKey, sessionID)
+	cfg.attemptCache.Clear(bus.MsgIDKey(item), sessionID)
 	cfg.messagesNAKed.Inc()
 	message.finalizeAfter(cfg.agentWait())
 }

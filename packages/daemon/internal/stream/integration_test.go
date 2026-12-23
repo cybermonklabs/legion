@@ -1,10 +1,11 @@
 package stream_test
 
-// The shim–listener integration test: the real `legion worker-shim` binary, built from
-// cmd/legion by this test, dials the real Listener — over a unix socket and over TCP — and
-// bridges a fake Oh My Pi, which is this test binary re-executed. Neither end is a stand-in: the
-// hello, its ack, the spawn that waits for the ack, the prompt and its turn, the shim's dedupe of a
-// repeated delivery, and the reconnect across a daemon restart all run through the code that ships.
+// The shim–listener integration test: the real `legion worker-shim` binary — under Bazel the
+// cmd/legion Bazel built (builtLegionEnv), elsewhere built from cmd/legion by this test — dials the
+// real Listener — over a unix socket and over TCP — and bridges a fake Oh My Pi, which is this test
+// binary re-executed. Neither end is a stand-in: the hello, its ack, the spawn that waits for the
+// ack, the prompt and its turn, the shim's dedupe of a repeated delivery, and the reconnect across a
+// daemon restart all run through the code that ships.
 
 import (
 	"bufio"
@@ -27,11 +28,11 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/testcheckout"
+	"github.com/sjawhar/envoy/testgo"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
-	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/stream"
@@ -56,9 +57,6 @@ const (
 	// takes no clock of its own, so this bound, and every request's, runs on real time: it is the
 	// deployment's value, not a wait of this test's.
 	integrationRPCTimeout = 200 * time.Second
-	// slowCommandTimeout is slow_command_timeout_seconds's default (internal/config), which the
-	// daemon gives a shim's adoption as its own bound (AdoptTimeout). It runs on real time too.
-	slowCommandTimeout = 300 * time.Second
 )
 
 var (
@@ -77,10 +75,10 @@ func TestMain(m *testing.M) {
 	if os.Getenv(fakeOMPEnv) == "1" {
 		os.Exit(fakeOMP())
 	}
-	// The shim this package starts runs the real jj of a real adoption, and inherits this
-	// process's environment: in a Legion issue pod that names the pod's own live workspace, its
-	// git configuration and its credential, so the guard takes them out first, after the branch
-	// above where this binary runs as the shim's child (docs/testing/a-test-that-starts-jj-or-git-inherits-no-pods-environment.md).
+	// The shim this package starts inherits this process's environment: in a Legion issue pod that
+	// names the pod's own live workspace, its git configuration and its credential, so the guard
+	// takes them out first, after the branch above where this binary runs as the shim's child
+	// (docs/testing/a-test-that-starts-jj-or-git-inherits-no-pods-environment.md).
 	if err := fixtureenv.Guard(); err != nil {
 		fmt.Fprintln(os.Stderr, "TestMain:", err)
 		os.Exit(1)
@@ -135,7 +133,7 @@ func TestACopyStartedAsTheFakeOMPRunsAsTheFake(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	pidFile := filepath.Join(dir, "omp.pid")
-	cmd := exec.Command(fakeOMPCopy(t), "-h")
+	cmd := exec.CommandContext(testwait.Context(t), fakeOMPCopy(t), "-h")
 	cmd.Env = append(os.Environ(), fakeOMPEnv+"=1", "FAKE_OMP_STDIN="+filepath.Join(dir, "stdin"), "FAKE_OMP_PID="+pidFile)
 	out, err := cmd.CombinedOutput()
 	published, readErr := os.ReadFile(pidFile)
@@ -159,7 +157,7 @@ func runRemovingTheBuiltLegion(m *testing.M) int {
 			os.RemoveAll(legionDir)
 		}
 	}()
-	return m.Run()
+	return testwait.Run(m)
 }
 
 // fakeOMP speaks the RPC frames the listener sends as Oh My Pi does — the negotiation answered, a
@@ -222,7 +220,14 @@ func fakeOMP() int {
 	return 0
 }
 
-// buildLegion builds cmd/legion once per test binary: the shim under test is the real command. A
+// builtLegionEnv names, under Bazel, the runfile of the cmd/legion Bazel built ($(rlocationpath)
+// of //packages/daemon/cmd/legion, which the target holds in its data): the tests run that binary
+// and build none, so they read no source and run no go. fixtureenv.Guard keeps it, as every
+// LEGION_TEST_* variable.
+const builtLegionEnv = "LEGION_TEST_BUILT_LEGION"
+
+// buildLegion is the real `legion` the tests run, the shim under test being the real command:
+// under Bazel the one builtLegionEnv names, and elsewhere cmd/legion built once per test binary. A
 // copy started as the fake OMP builds nothing (fakeOMPCopyRefusal): it runs no shim, and in a build
 // without TestMain no TestMain would remove what it built.
 func buildLegion(t *testing.T) string {
@@ -230,24 +235,46 @@ func buildLegion(t *testing.T) string {
 	if err := fakeOMPCopyRefusal(); err != nil {
 		t.Fatal(err)
 	}
+	if os.Getenv("TEST_SRCDIR") != "" {
+		runfile := os.Getenv(builtLegionEnv)
+		if runfile == "" {
+			t.Fatalf("%s must name the Bazel-built legion runfile", builtLegionEnv)
+		}
+		return builtLegion(t, runfile)
+	}
 	legionOnce.Do(func() {
 		if legionDir, legionErr = os.MkdirTemp("", "legion-it-bin"); legionErr != nil {
 			return
 		}
-		build := exec.Command("go", "build", "-o", filepath.Join(legionDir, "legion"),
+		// A build of cmd/legion from a cold cache takes minutes.
+		build := exec.CommandContext(testwait.Context(t, testwait.Span(15*time.Minute)), "go", "build", "-o", filepath.Join(legionDir, "legion"),
 			"github.com/sjawhar/legion/daemon/cmd/legion")
 		if build.Dir, legionErr = testcheckout.Find(); legionErr != nil {
 			return
 		}
-		out, err := build.CombinedOutput()
-		if err != nil {
-			legionErr = fmt.Errorf("go build cmd/legion: %v\n%s", err, out)
+		if _, err := testgo.Output(build); err != nil {
+			legionErr = fmt.Errorf("go build cmd/legion: %v", err)
 		}
 	})
 	if legionErr != nil {
 		t.Fatal(legionErr)
 	}
 	return filepath.Join(legionDir, "legion")
+}
+
+// builtLegion is the executable runfile, a path from the runfiles root that TEST_SRCDIR names, as
+// builtLegionEnv gives it. It fails t where that is no executable file, rather than build one.
+func builtLegion(t *testing.T, runfile string) string {
+	t.Helper()
+	binary := filepath.Join(os.Getenv("TEST_SRCDIR"), filepath.FromSlash(runfile))
+	info, err := os.Stat(binary)
+	if err != nil {
+		t.Fatalf("%s names %s: %v", builtLegionEnv, binary, err)
+	}
+	if !info.Mode().IsRegular() || info.Mode()&0o111 == 0 {
+		t.Fatalf("%s names %s, which is no executable file (mode %s)", builtLegionEnv, binary, info.Mode())
+	}
+	return binary
 }
 
 // lockedBuffer collects one process's output or one listener's log while the test reads it.
@@ -418,11 +445,8 @@ type fakeOMPShim struct {
 	process     *exec.Cmd
 }
 
-// startFakeOMPShim starts the real shim against addr. env is appended to the environment the
-// shim inherits and passes on to the process it wraps, which is how a test names the workspace
-// the shim adopts (LEGION_WORKSPACE) and the home its jj reads its configuration from; a test
-// that needs neither passes nil.
-func startFakeOMPShim(t *testing.T, legion, addr string, env []string, flags ...string) *fakeOMPShim {
+// startFakeOMPShim starts the real shim against addr, with flags after its own.
+func startFakeOMPShim(t *testing.T, legion, addr string, flags ...string) *fakeOMPShim {
 	t.Helper()
 	work := t.TempDir()
 	tokenPath := filepath.Join(work, "boot-token")
@@ -438,8 +462,8 @@ func startFakeOMPShim(t *testing.T, legion, addr string, env []string, flags ...
 	}
 	args := append([]string{"worker-shim", "--connect", addr, "--boot-token-file", tokenPath}, flags...)
 	shim.process = exec.Command(legion, append(args, "--", self)...)
-	shim.process.Env = append(append(os.Environ(), fakeOMPEnv+"=1",
-		"FAKE_OMP_STDIN="+shim.stdinRecord, "FAKE_OMP_PID="+shim.pidPath), env...)
+	shim.process.Env = append(os.Environ(), fakeOMPEnv+"=1",
+		"FAKE_OMP_STDIN="+shim.stdinRecord, "FAKE_OMP_PID="+shim.pidPath)
 	shim.process.Stdout = shim.output
 	shim.process.Stderr = shim.output
 	// The fake OMP writes its stderr into the shim's, so a test that fails with the child alive
@@ -525,7 +549,7 @@ func TestTheRealShimReadsItsProjectedTokenAgainForTheRealListener(t *testing.T) 
 		t.Fatal(err)
 	}
 	d := listen(t, "tcp://127.0.0.1:0", (&gate{open: true}).resolve)
-	shim := startFakeOMPShim(t, legion, d.listener.Addr(), nil,
+	shim := startFakeOMPShim(t, legion, d.listener.Addr(),
 		"--agent-secrets-key-dir", keyDir, "--pod-token-file", tokenFile, "--agent-secrets-bin", agentSecrets)
 	hello, ok := d.next(t).(stream.Hello)
 	if !ok || hello.AgentSecrets == nil || *hello.AgentSecrets != (stream.AgentSecretsIdentity{Thumbprint: thumbprint, PodToken: atHello}) {
@@ -550,76 +574,13 @@ func TestTheRealShimReadsItsProjectedTokenAgainForTheRealListener(t *testing.T) 
 	}
 }
 
-// The adoption the daemon sends ahead of every task is the shim's own command, run with the real
-// jj on the workspace its pod gave it, and a working copy jj cannot write is answered `ok:false`
-// rather than by taking the agent down: a stale `.git/index.lock` another role's container left
-// behind wedges every jj in that workspace until the pod is replaced. The daemon side reads that
-// answer as the typed refusal the supervisor charges a prompt budget for, carrying the shim's own
-// words — which name the lock's path and its age — so the claim walks to failed with the reason
-// on its record instead of re-sending for ever (INFRA-1480).
-func TestTheRealShimRefusesAnAdoptionAStaleLockWedges(t *testing.T) {
-	legion := buildLegion(t)
-	jj := fixturegit.CompiledJJ(t)
-	home, workspace := t.TempDir(), t.TempDir()
-	// The init takes no -R and opens no workspace, so with no Dir jj would walk up from the test
-	// process's directory to the closest .jj and write that repository (docs/testing/a-test-that-starts-jj-or-git-names-a-working-directory.md).
-	fixturegit.Isolated(t, home).With("JJ_USER=implementer", "JJ_EMAIL=implementer@example.test").
-		Run(workspace, append([]string{jj}, fixturegit.JJInit(workspace, true)[1:]...)...)
-	// A file the adoption's first jj snapshots, so that jj rewrites the git index it cannot lock.
-	if err := os.WriteFile(filepath.Join(workspace, "README.md"), []byte("smoke\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	lock := filepath.Join(workspace, ".git", "index.lock")
-	if err := os.WriteFile(lock, nil, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	written := time.Now().Add(-31 * time.Minute)
-	if err := os.Chtimes(lock, written, written); err != nil {
-		t.Fatal(err)
-	}
-
-	d := listen(t, "unix://"+testtmp.Socket(t, "worker-stream.sock"), (&gate{open: true}).resolve)
-	shim := startFakeOMPShim(t, legion, d.listener.Addr(),
-		append(fixtureenv.Home(home), "LEGION_WORKSPACE="+workspace))
-	if _, ok := d.next(t).(stream.Hello); !ok {
-		t.Fatal("the shim's first event was not its hello")
-	}
-	testwait.Eventually(t, "the shim to spawn OMP after the ack", shim.childStarted)
-	ctx := testwait.Context(t)
-	conn, err := d.listener.Await(ctx, integrationClaim)
-	if err != nil {
-		t.Fatalf("Await: %v", err)
-	}
-
-	err = conn.AdoptWorkingCopy(ctx, runtime.GitIdentity{
-		Name: "legion-implementer[bot]", Email: "7+legion-implementer[bot]@users.noreply.github.com",
-	}, "", slowCommandTimeout)
-
-	var refused *stream.RefusedError
-	if !errors.As(err, &refused) || !errors.Is(err, runtime.ErrAdoptRefused) {
-		t.Fatalf("AdoptWorkingCopy = %v, want a *stream.RefusedError that is runtime.ErrAdoptRefused", err)
-	}
-	if !strings.Contains(refused.Reason, lock) {
-		t.Fatalf("the refusal's reason %q does not name the lock %s the adoption failed on", refused.Reason, lock)
-	}
-	if errors.Is(err, runtime.ErrPromptRefused) {
-		t.Fatalf("the refused adoption %v reads as a refused prompt", err)
-	}
-	if _, err := os.Lstat(lock); err != nil {
-		t.Fatalf("the lock after the failed adoption: %v, want it left in place", err)
-	}
-	if frames := childFrames(t, shim.stdinRecord); len(frames) != 0 {
-		t.Fatalf("the fake OMP read %q; the adoption is the shim's own command", frames)
-	}
-}
-
 func bridge(t *testing.T, legion, addr string) {
 	g := &gate{}
 	first := listen(t, addr, g.resolve)
 	// The address the shim is told, and the one the restarted daemon binds again: under TCP it is
 	// the port the kernel chose for the first listener.
 	addr = first.listener.Addr()
-	shim := startFakeOMPShim(t, legion, addr, nil)
+	shim := startFakeOMPShim(t, legion, addr)
 
 	// hello → refused while the token resolves to nothing: the shim redials with its hello, and
 	// never spawns OMP without an ack.
@@ -640,14 +601,14 @@ func bridge(t *testing.T, legion, addr string) {
 	}
 
 	// A prompt is acknowledged, and its turn is observed through Events().
-	if _, err := conn.Prompt(ctx, "delivery-1", "the first task"); err != nil {
+	if err := conn.Prompt(ctx, runtime.NewSend("delivery-1"), "the first task"); err != nil {
 		t.Fatalf("Prompt(delivery-1): %v", err)
 	}
 	first.expect(t, stream.TurnStart{Claim: integrationClaim}, stream.TurnEnd{Claim: integrationClaim})
 
 	// The same delivery again: the shim acknowledges it itself and replays the turn it already
 	// saw, naming the delivery; OMP is not prompted a second time.
-	if _, err := conn.Prompt(ctx, "delivery-1", "the first task"); err != nil {
+	if err := conn.Prompt(ctx, runtime.NewSend("delivery-1"), "the first task"); err != nil {
 		t.Fatalf("Prompt(delivery-1) repeated: %v", err)
 	}
 	first.expect(t, stream.TurnStart{Claim: integrationClaim, DeliveryID: "delivery-1"}, stream.TurnEnd{Claim: integrationClaim})
@@ -698,7 +659,7 @@ func bridge(t *testing.T, legion, addr string) {
 	if err != nil {
 		t.Fatalf("Await after the restart: %v", err)
 	}
-	if _, err := conn.Prompt(ctx, "delivery-2", "the second task"); err != nil {
+	if err := conn.Prompt(ctx, runtime.NewSend("delivery-2"), "the second task"); err != nil {
 		t.Fatalf("Prompt(delivery-2): %v", err)
 	}
 	second.expect(t, stream.TurnStart{Claim: integrationClaim}, stream.TurnEnd{Claim: integrationClaim})
@@ -749,7 +710,7 @@ func TestTheRealShimRedialsAHelloTheDaemonCouldNotResolve(t *testing.T) {
 		return integrationClaim, integrationGeneration, false, true, nil
 	})
 
-	shim := startFakeOMPShim(t, legion, d.listener.Addr(), nil)
+	shim := startFakeOMPShim(t, legion, d.listener.Addr())
 
 	d.expect(t, stream.Hello{Claim: integrationClaim, Generation: integrationGeneration})
 	testwait.Eventually(t, "the shim to spawn OMP after the redial's ack", shim.childStarted)

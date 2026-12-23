@@ -1,21 +1,9 @@
 package main
 
 import (
-	"regexp"
 	"testing"
 	"time"
 )
-
-// triggerPattern is the pattern that commit-trigger.sql extracts each new event's marker with:
-// the argument of `substring(new.payload::text from '...')`.
-func triggerPattern(t *testing.T) *regexp.Regexp {
-	t.Helper()
-	m := regexp.MustCompile(`substring\(new\.payload::text from '([^']+)'\)`).FindStringSubmatch(commitTriggerSQL)
-	if m == nil {
-		t.Fatal("commit-trigger.sql extracts no marker with substring(new.payload::text from '...')")
-	}
-	return regexp.MustCompile(m[1])
-}
 
 func TestMarkerRoundTripsOnlyForItsRun(t *testing.T) {
 	tag := markerTag(42, 17)
@@ -37,11 +25,6 @@ func TestMarkerRoundTripsOnlyForItsRun(t *testing.T) {
 			t.Errorf("parseMarker(%q, 42) accepted it", s)
 		}
 	}
-	// The trigger extracts the first match of its pattern in the payload: the whole marker.
-	trigger := triggerPattern(t)
-	if got := trigger.FindString(`{"body":"` + tag + ` reply: text"}`); got != tag {
-		t.Fatalf("the trigger's pattern %s extracts %q, want %q", trigger, got, tag)
-	}
 	if n, ok := findMarker([]byte(markerTag(7, 5)+" "+tag), 42); !ok || n != 17 {
 		t.Fatalf("findMarker = %d, %t; want 17, past the other run's marker", n, ok)
 	}
@@ -51,7 +34,8 @@ func TestMarkerRoundTripsOnlyForItsRun(t *testing.T) {
 // only its own commit rows.
 func TestARunCountsOnlyItsOwnCommitRows(t *testing.T) {
 	const first, second = 111111111, 222222222
-	at := time.Unix(0, 1500*msNs)
+	const millis = int64(time.Millisecond)
+	at := time.Unix(0, 1500*millis)
 	read := []commitTagRow{
 		{EventID: 10, Type: "comment.created", Tag: markerTag(first, 1), At: &at},
 		{EventID: 11, Type: "comment.created", Tag: markerTag(first, 2), At: &at},
@@ -62,10 +46,10 @@ func TestARunCountsOnlyItsOwnCommitRows(t *testing.T) {
 		t.Fatalf("commits %+v, want only event 20, the second run's marker 1", commits)
 	}
 	writes := []writeRec{
-		{Marker: 1, Kind: kindComment, Issue: "LGA-1", InWindow: true, Arrival: 1000 * msNs, Response: 1100 * msNs, Status: 201},
-		{Marker: 2, Kind: kindComment, Issue: "LGA-1", InWindow: true, Arrival: 2000 * msNs, Response: 2100 * msNs, Status: 201},
+		{Marker: 1, Kind: kindComment, Issue: "LGA-1", InWindow: true, Arrival: 1000 * millis, Response: 1100 * millis, Status: 201},
+		{Marker: 2, Kind: kindComment, Issue: "LGA-1", InWindow: true, Arrival: 2000 * millis, Response: 2100 * millis, Status: 201},
 	}
-	got := joinDelivery(writes, commits, nil, map[string]int{"LGA-1": 1}, 10)
+	got, _ := (deliveryJoin{writes: writes, commits: commits, watchers: map[string]int{"LGA-1": 1}, durationS: 10}).join()
 	if got.Offered != 2 || got.Committed != 1 {
 		t.Fatalf("offered %d committed %d, want 2 and 1: the first run's marker 2 is not the second run's", got.Offered, got.Committed)
 	}

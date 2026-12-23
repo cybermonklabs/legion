@@ -25,12 +25,11 @@ import (
 // stands. A registry holding no process, or this build alone, reads one. And the bound is fixed,
 // not this build's own version: a later build at the next schema version, which still holds this
 // guard, reads a process of this release beside it as one build, and a base process as two.
+//
+//nolint:paralleltest // it stages a block in pmdoc's schema manifest for the whole process (pmdoc.UseStagedBlockForTest, in its subtests of a build at the next schema version).
 func TestTheFleetGuardReadsAnotherBuildByTheSchemaVersionTheProcessesRegister(t *testing.T) {
-	// Not parallel: it stages a block in pmdoc's schema manifest for the whole process
-	// (pmdoc.UseStagedBlockForTest, in its subtests of a build at the next schema version).
 	database := storetest.Open(t)
 	ctx := context.Background()
-	// version nil is a row that registers no schema number, which holds the column's default.
 	type process struct {
 		commit  string
 		version *int
@@ -41,9 +40,7 @@ func TestTheFleetGuardReadsAnotherBuildByTheSchemaVersionTheProcessesRegister(t 
 		name      string
 		fleet     []process
 		twoBuilds bool
-		// later runs the guard as a build of the next schema version, one that declares an
-		// element this build's manifest does not (pmdoc.UseStagedBlockForTest).
-		later bool
+		later     bool
 	}{
 		{name: "no process registered"},
 		{name: "this build alone", fleet: []process{{"this-release", &current}}},
@@ -72,13 +69,10 @@ func TestTheFleetGuardReadsAnotherBuildByTheSchemaVersionTheProcessesRegister(t 
 			for _, process := range test.fleet {
 				var err error
 				if process.version == nil {
-					// The fixture leaves the schema numbers at their defaults.
 					_, err = database.Pool.Exec(ctx, `
 						insert into server_processes (instance, commit, heartbeat_at, owner_lock_protocol)
 						values (gen_random_uuid(), $1, now() + interval '1 hour', $2)`, process.commit, store.OwnerLockProtocol)
 				} else {
-					// The base release, this one and the one after register this build's owner
-					// lock protocol.
 					_, err = database.Pool.Exec(ctx, `
 						insert into server_processes (instance, commit, schema_version, schema_creatable, heartbeat_at, owner_lock_protocol)
 						values (gen_random_uuid(), $1, $2, $2, now() + interval '1 hour', $3)`, process.commit, *process.version, store.OwnerLockProtocol)
@@ -120,8 +114,6 @@ func TestSettlementWithholdsOnlyTheAnswerWordsItsRepairsWrite(t *testing.T) {
 	}
 	early := answered("early-ask", "bob", strings.Repeat("e", 1000))
 	late := answered("late-ask", "alice", strings.Repeat("l", 2000))
-	// withLateWords parses markdown and writes into its block late the words late held already,
-	// as the roll window wrote them while the document had room for them.
 	withLateWords := func(markdown string) *pmdoc.Node {
 		t.Helper()
 		tree, err := pmdoc.ParseRendering(markdown)
@@ -205,9 +197,7 @@ func TestAVersionWrittenBeforeTheCatchUpKeepsTheAnswerTheReleaseBeforeWroteIntoT
 	changed := model.AskAnswer{User: "alice", Selected: []string{"No"}, At: time.Date(2026, 11, 20, 8, 30, 0, 0, time.UTC)}
 	for name, test := range map[string]struct {
 		behind func(t *testing.T, service *Service, askID string)
-		// node is the answer the ask's node holds as the window left it, nil for none, which the
-		// write leaves as it is.
-		node *model.AskAnswer
+		node   *model.AskAnswer
 	}{
 		"the release before made it: its row names no node and no tuple states its answer": {behind: func(t *testing.T, service *Service, askID string) {
 			ctx := context.Background()
@@ -246,8 +236,6 @@ func TestAVersionWrittenBeforeTheCatchUpKeepsTheAnswerTheReleaseBeforeWroteIntoT
 			}
 			answered := ask
 			answered.State, answered.Answer = asks.StateAnswered, &answer
-			// The release before's settlement of its answer, onto the live block; then the change of
-			// prose, this build's first write of the document on a fleet of one build.
 			editLiveTree(t, service, artifactID, func(tree *pmdoc.Node) *pmdoc.Node {
 				if !rollWindowAskAttributes(true, answered, "")(firstAsk(tree)) {
 					t.Fatal("the release before's settlement wrote nothing onto the block")

@@ -225,16 +225,10 @@ func TestTheIssuesPhaseIsComputedFromItsStepRuns(t *testing.T) {
 		root := stepRoot(t, pool, phase.Testing)
 		seedAt(t, pool, root, phase.Testing)
 		apply := applyFacts(t, pool, engine)
-		for _, fact := range []struct {
-			id   string
-			fact intake.Fact
-		}{
-			{"tester-failed", intake.ClaimFailed{Issue: root.Key, Role: claim.RoleTester}},
-			{"escalated", intake.RetryOrEscalate{Issue: root.Key, Decision: intake.EscalateDecision}},
-		} {
-			if result := apply(fact.id, fact.fact); result.Refusal != nil {
-				t.Fatalf("%s of %s was refused: %+v", fact.id, root.Key, result.Refusal)
-			}
+		// Seed a failed-claim hold for the owner to escalate.
+		heldByFailure(t, pool, engine, root.Key, claim.RoleTester, "")
+		if result := apply("escalated", intake.RetryOrEscalate{Issue: root.Key, Decision: intake.EscalateDecision}); result.Refusal != nil {
+			t.Fatalf("the escalation of %s was refused: %+v", root.Key, result.Refusal)
 		}
 		if task := soleTask(t, pool, root.Key); task.State != record.TaskHeld || task.HoldReason != record.HoldEscalated {
 			t.Fatalf("the task of %s after the escalation = %+v, want it held, escalated", root.Key, task)
@@ -246,7 +240,7 @@ func TestTheIssuesPhaseIsComputedFromItsStepRuns(t *testing.T) {
 	})
 	t.Run("the observed step role", func(t *testing.T) {
 		t.Parallel()
-		pool, engine := migratedPool(t), withDeployment(stepEngine(nil))
+		pool, engine := migratedPool(t), stepEngine(nil)
 		root := stepRoot(t, pool, phase.Implementing)
 		seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "checker")
 		execSQL(t, pool, `update plan_steps set type = 'testing' where issue = $1 and task = 'a' and role = 'checker'`, root.Key)

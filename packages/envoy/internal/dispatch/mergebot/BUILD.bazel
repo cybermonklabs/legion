@@ -3,10 +3,12 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "mergebot",
     srcs = [
+        "bazel_bep.go",
         "bot.go",
         "bot_view.go",
         "cause.go",
         "cause_projection.go",
+        "consumer.go",
         "departure_evidence.go",
         "group.go",
         "intervals.go",
@@ -20,14 +22,9 @@ go_library(
         "outcome_reads.go",
         "outcome_watch.go",
         "outcomes.go",
-        "person_order.go",
-        "person_order_admission.go",
-        "person_order_decision.go",
-        "person_order_placement.go",
         "queue.go",
         "ready.go",
         "results_reads.go",
-        "retry_provenance.go",
         "size.go",
         "snapshot_checks.go",
         "stacks.go",
@@ -47,24 +44,35 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/dispatch/mergebot",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/checknames",
         "//packages/envoy/cievidence",
         "//packages/envoy/githubrate",
+        "//packages/envoy/internal/bus",
         "//packages/envoy/internal/clock",
+        "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/githubapp",
+        "//packages/envoy/internal/dispatch/mergebot/runner",
         "//packages/envoy/internal/dispatch/mergewindow",
         "//packages/envoy/internal/dispatch/mergewindow/conflicts",
+        "//packages/envoy/internal/metrics",
+        "//packages/envoy/listenerwire",
         "@com_github_google_uuid//:uuid",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
+        "@com_github_nats_io_nats_go//:nats_go",
     ],
 )
 
 go_test(
     name = "mergebot_test",
+    size = "medium",  # keep
     srcs = [
         "added_build_test.go",
         "allocation_isolation_test.go",
         "audit_record_test.go",
         "base_observation_test.go",
         "bot_outcomes_test.go",
+        "bot_view_claims_test.go",
         "bot_view_design_gate_test.go",
         "bot_view_groups_test.go",
         "bot_view_takes_test.go",
@@ -76,6 +84,10 @@ go_test(
         "cause_retry_test.go",
         "cause_test.go",
         "check_producers_test.go",
+        "consumer_export_test.go",
+        "consumer_parking_test.go",
+        "consumer_stream_test.go",
+        "consumer_test.go",
         "database_guard_test.go",
         "departure_attempt_test.go",
         "departure_authority_test.go",
@@ -89,6 +101,7 @@ go_test(
         "group_test.go",
         "inactive_writes_test.go",
         "intervals_test.go",
+        "issue_results_log_test.go",
         "journal_landings_test.go",
         "journal_refusals_test.go",
         "judgement_identity_test.go",
@@ -102,6 +115,7 @@ go_test(
         "landing_workflows_test.go",
         "lease_deadline_test.go",
         "main_test.go",
+        "member_admission_test.go",
         "mode_step_test.go",
         "modes_test.go",
         "multipod_groups_test.go",
@@ -114,11 +128,6 @@ go_test(
         "partial_queue_end_test.go",
         "pass_heartbeat_test.go",
         "pending_evaluations_test.go",
-        "person_order_coverage_test.go",
-        "person_order_group_test.go",
-        "person_order_journal_test.go",
-        "person_order_test.go",
-        "person_order_wait_test.go",
         "print_writes_test.go",
         "queue_test.go",
         "ready_reviews_test.go",
@@ -162,7 +171,6 @@ go_test(
         "staging_recovery_test.go",
         "staging_restart_test.go",
         "staging_resume_test.go",
-        "staging_retry_provenance_test.go",
         "staging_setup_conclusions_test.go",
         "staging_setup_test.go",
         "staging_stage_queue_test.go",
@@ -178,14 +186,19 @@ go_test(
     data = glob(["testdata/**"]),  # keep
     embed = [":mergebot"],
     services = ["postgres"],  # keep
+    shards = 2,  # keep
     # required_checks_test.go reads workflow_paths.py through testcheckout, from the tree of the
     # declared files (source_tree), not the live checkout.
     tools = ["source_tree"],  # keep
     deps = [
+        "//packages/envoy/checknames",
         "//packages/envoy/cievidence",
         "//packages/envoy/githubrate",
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/bus/bustest",
         "//packages/envoy/internal/cistore",
         "//packages/envoy/internal/clock/clocktest",
+        "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/api",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/brokertokens",
@@ -197,20 +210,32 @@ go_test(
         "//packages/envoy/internal/dispatch/githubapp",
         "//packages/envoy/internal/dispatch/mergebot/mergebotgithub",
         "//packages/envoy/internal/dispatch/mergebot/mergebotstore",
+        "//packages/envoy/internal/dispatch/mergebot/runner",
         "//packages/envoy/internal/dispatch/mergewindow",
         "//packages/envoy/internal/dispatch/mergewindow/conflicts",
         "//packages/envoy/internal/dispatch/mergewindow/mergewindowtest",
+        "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/processes",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/dispatch/workflowstore",
         "//packages/envoy/internal/githubtest",
         "//packages/envoy/internal/logtest",
+        "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/ordertest",
         "//packages/envoy/internal/shellword",
+        "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/listenerwire",
+        "//packages/envoy/natsgrant",
         "//packages/envoy/testexec",
+        "//packages/envoy/testnatsstream",
         "@com_github_google_uuid//:uuid",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgxpool",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_server_v2//server",
     ],
 )
 
@@ -221,9 +246,8 @@ exports_files(
     visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
 )
 
-# .github/scripts/workflow-expressions.test.sh holds the bot's verdict names (ready.go) to ci.yaml's
-# job names, and .github/scripts/ci-route.test.sh holds the setup steps to the steps ci.yaml's push
-# run runs.
+# workflow-expressions.test.sh matches the bot's verdict names to both workflow layouts.
+# ci-route.test.sh checks their setup inventories against the steps each staging push runs.
 # keep
 exports_files(
     [

@@ -6,31 +6,74 @@ load("//bazel/go:defs.bzl", "all_files")  # keep
 # into the trees it checks;
 # tests/patched-dependencies.test.ts reads the root manifest and bun.lock;
 # tests/entries.test.ts draws the dashboard's display-tree fixture.
-# One process runs every file, which can take more than Bazel's 300 s default on a test-arm64 leg,
-# so it takes the long budget, 900 s.
+# Give the hard-break grid and the longer Markdown parser, paste and parity cases their own
+# test actions, so Bazel can run them alongside the remaining editor tests.
 # resources:memory: its processes held 1,032 MB at once (run 50601219288's test-arm64 (6), its
 # leg's `ci-leg: machine` line at 08:31:09Z), with a tenth more (INFRA-6469).
+_HARD_BREAK_TESTS = ["tests/hard-break-before-html.test.ts"]
+
+_MARKDOWN_TESTS = [
+    "tests/heavy-bodies.test.ts",
+    "tests/live-headless-parity.test.ts",
+    "tests/nested-directive.test.ts",
+    "tests/parse-order.test.ts",
+    "tests/parser-patches-cost.test.ts",
+    "tests/paste-matrix.test.ts",
+    "tests/task-form-paste.test.ts",
+    "tests/typed-block-parity.test.ts",
+]
+
+_TEST_DATA = glob(
+    ["**"],
+    exclude = ["**/*.test.ts"],
+) + [
+    "//:biome_config",
+    "//:bun.lock",
+    "//:package.json",
+    "//packages/contracts:fixtures/minutes-attribute-values.json",
+    "//packages/contracts:srcs",
+    "//packages/dispatch:web/src/features/refs/__fixtures__/display-trees.json",
+    "//packages/test-fixtures:srcs",
+    # The Go side's tables its tests hold the editor to, read by relative path.
+    "//packages/envoy/going:reads_proof_editor",
+    "//packages/envoy/internal/dispatch/pmdoc:reads_proof_editor",
+    "//packages/envoy/cmd/dispatch:reads_proof_editor",
+]
+
 bun_test(
-    name = "bun_test",
-    timeout = "long",
-    srcs = glob(["**/*.test.ts"]),
-    data = glob(
-        ["**"],
-        exclude = ["**/*.test.ts"],
-    ) + [
-        "//:biome_config",
-        "//:bun.lock",
-        "//:package.json",
-        "//packages/contracts:fixtures/minutes-attribute-values.json",
-        "//packages/contracts:srcs",
-        "//packages/dispatch:web/src/features/refs/__fixtures__/display-trees.json",
-        "//packages/test-fixtures:srcs",
-        # The Go side's tables its tests hold the editor to, read by relative path.
-        "//packages/envoy/going:reads_proof_editor",
-        "//packages/envoy/internal/dispatch/pmdoc:reads_proof_editor",
-        "//packages/envoy/cmd/dispatch:reads_proof_editor",
-    ],
+    name = "bun_test_main",
+    size = "large",  # Keep the existing 900 s timeout.
+    srcs = glob(
+        ["**/*.test.ts"],
+        exclude = _HARD_BREAK_TESTS + _MARKDOWN_TESTS,
+    ),
+    data = _TEST_DATA,
     tags = ["resources:memory:1200"],
+)
+
+bun_test(
+    name = "bun_test_hard_break_before_html",
+    size = "medium",
+    srcs = _HARD_BREAK_TESTS,
+    data = _TEST_DATA,
+    tags = ["resources:memory:1200"],
+)
+
+bun_test(
+    name = "bun_test_markdown",
+    size = "large",  # The CPU-cost rows have their own 300 s ceiling.
+    srcs = _MARKDOWN_TESTS,
+    data = _TEST_DATA,
+    tags = ["resources:memory:1200"],
+)
+
+test_suite(
+    name = "bun_test",
+    tests = [
+        ":bun_test_hard_break_before_html",
+        ":bun_test_main",
+        ":bun_test_markdown",
+    ],
 )
 
 # Job test-arm64: the package's typecheck (`bun run typecheck`: contracts' gen-api.ts, then tsc over

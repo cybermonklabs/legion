@@ -204,11 +204,27 @@ type routeScopeSet []string
 
 // v2PersonScope and v2SettlesScope are the OAuth scope sets /api/v2 row files share: person for
 // routes acting as the caller's person, and person plus approve for routes that settle what a
-// person settles.
+// person settles. settingsScope is the set of a route that writes Dispatch settings alone, which
+// route files of both versions share.
 var (
 	v2PersonScope  = routeScopeSet{model.ScopePerson}
 	v2SettlesScope = routeScopeSet{model.ScopePerson, model.ScopeApprove}
+	settingsScope  = routeScopeSet{model.ScopeSettings}
 )
+
+type scopeRule uint8
+
+const (
+	noScopeRule scopeRule = iota
+	controllerRule
+)
+
+func (rule scopeRule) String() string {
+	if rule == controllerRule {
+		return "controller"
+	}
+	return ""
+}
 
 // routeDecl is one route as the file that declares it states it. Every route of this package is a
 // file of its own, route_<path>+<method>.go (internal/dispatch/routefile says how a pattern is
@@ -225,9 +241,14 @@ var (
 // route_api_v2_<path>+<method>.go holding one declareRow, never as a routeDecl file (but a test
 // hook, which is one) and never as a mux.HandleFunc line (routes()).
 type routeDecl struct {
-	Method      string
-	Pattern     string
-	Auth        routeAuth
+	Method  string
+	Pattern string
+	Auth    routeAuth
+	// Sight is what a caller that does not see a row the route reads or writes reaches
+	// (sightClass): register refuses a table holding a route that states none
+	// (sightClassRefusals), so a route added later reaches no caller until someone has read its
+	// handler and classed it.
+	Sight       sightClass
 	Description string
 	// Handler is the server's method that serves the route, as a method expression:
 	// (*server).getIssue. routes() binds it to the server it builds the table for.
@@ -312,16 +333,23 @@ type routeDecl struct {
 	// call the route at all, or a results token may call it (refuseLimitedToken) - and it only
 	// rewrites the path value, so a short id reaches exactly the scopes the whole id reaches, and
 	// a route that needs none with a whole id needs none with a prefix.
-	OAuthScopes routeScopeSet
+	OAuthScopes      routeScopeSet
+	OAuthAlternative scopeRule
 
 	// Read is the read class of a GET route: what it writes when it serves a request, the note
 	// that says so, and how it answers a read at a past time, its as_of kind (AsOf) with what it
 	// answers at a cut (AtACut) (readEntry, read_classes.go). The limited-token gate
 	// (refuseLimitedToken) admits a read-only credential on a readWritesNothing route or a
-	// caller-introspection route. Every other route and GET /ws/live answer 403 READ_ONLY_TOKEN
-	// before anything else the route does, so a route added later is closed to it until someone
-	// has read the handler and classed it here. On a caller-introspection POST the token can
-	// reach the write layers, where signInRequired returns false.
+	// caller-introspection route. Every other route answers 403 READ_ONLY_TOKEN before anything
+	// else the route does, so a route added later is closed to it until someone has read the
+	// handler and classed it here. On a caller-introspection POST the token can reach the write
+	// layers, where signInRequired returns false. Both sockets beside the table, GET /ws/live and
+	// GET /ws/doc/{room}, refuse a read-only token the broker issued before the upgrade
+	// (refuseLimitedToken): 403 AS_OF_TOKEN_NOT_SERVED for one that carries a cut, 403
+	// READ_ONLY_TOKEN for any other. GET /ws/live answers a read-only personal token 403
+	// READ_ONLY_TOKEN too, while GET /ws/doc/{room} answers one with no sign-in 401
+	// DOC_SOCKET_CREDENTIAL_REFUSED, as it answers every personal token
+	// (refuseDocumentSocketCredential).
 	//
 	// Every GET route states a class and a kind, and no other route states either: a write is not
 	// a read whatever its handler does, and register refuses to mount a table that breaks either
@@ -335,13 +363,13 @@ type routeDecl struct {
 	// ResultsScope is a route a results token may call: a token the secrets broker minted from a
 	// result entry for one CI run, which holds the scope results alone and names a person, one
 	// project and the run (model.Credential.ResultsOnly). Every route that states neither
-	// ResultsScope nor CallerIntrospection, and GET /ws/live beside them, answers such a token
-	// 403 RESULTS_ONLY_TOKEN before anything else the route does (refuseLimitedToken), so a
-	// route added later stays closed to it until its declaration admits it. It is no value of
-	// OAuthScopes: a scope there is one the caller must hold, and no person holds results, so
-	// ResultsScope says what a credential that holds results alone may still call rather than
-	// what a route requires; for the same reason the route index (GET /api/v1), the OpenAPI
-	// document and the reference generated from it do not carry it.
+	// ResultsScope nor CallerIntrospection, and GET /ws/live and GET /ws/doc/{room} beside them,
+	// answers such a token 403 RESULTS_ONLY_TOKEN before anything else the route does
+	// (refuseLimitedToken), so a route added later stays closed to it until its declaration admits
+	// it. It is no value of OAuthScopes: a scope there is one the caller must hold, and no person
+	// holds results, so ResultsScope says what a credential that holds results alone may still call
+	// rather than what a route requires; for the same reason the route index (GET /api/v1), the
+	// OpenAPI document and the reference generated from it do not carry it.
 	ResultsScope bool
 
 	// CreatesCredential marks a route that a box sign-in with approve cannot call
@@ -352,9 +380,9 @@ type routeDecl struct {
 	// for a person's approve grant, binds to its own pod's key and spends through its proxy, never
 	// released (model.Credential.ApproveOnly). It acts as its person with the scopes person and
 	// approve (brokerApproveOnlyScopes). Every route that states neither ApproveOnly nor
-	// CallerIntrospection, and GET /ws/live beside them, answers it 403 APPROVE_ONLY_TOKEN
-	// before anything else the route does (refuseLimitedToken), so a route added later stays
-	// closed to it until its declaration admits it.
+	// CallerIntrospection, and GET /ws/live and GET /ws/doc/{room} beside them, answers it 403
+	// APPROVE_ONLY_TOKEN before anything else the route does (refuseLimitedToken), so a route added
+	// later stays closed to it until its declaration admits it.
 	//
 	// The routes that state it are the routes whose OAuthScopes name approve, the routes that
 	// settle what a person settles, less two: the mint and the change of a personal token, since a
@@ -609,7 +637,7 @@ const searchDeclaresTen = "This route declares all ten members and as_of, and an
 // the parties. It is one definition for the reason searchDescription is: the
 // emitter writes a description into the committed OpenAPI document and every generated client,
 // where a sentence left behind on one row would stand as the other route's contract.
-const commentPartiesDescription = "A party address the body writes names that party, as an entry of mentions does. dispatch://agent/<session id> names a session and dispatch://role/<token> names a role, and the comment is delivered to each in the mode delivery names - btw, aside or steer - and in steer when the request names none. The same address inside a fenced code block, an indented code block or a code span names nobody. A person address, dispatch://person/<login>, names a reader of the record, and nothing is delivered to a person. The array and the body make one party set: over 10 delivering parties in it is 400 MENTION_INPUT. A target of a form no delivery route takes is also 400 MENTION_INPUT, whether the array or the body names it. For example, a session ID that contains a dot or a colon cannot be used as a delivery target."
+const commentPartiesDescription = "A comment delivers dispatch://agent/<session id> and dispatch://role/<token> references outside code to the named sessions and roles. Delivery is btw, aside or steer (the default). An inline [@Name](dispatch://person/<login>) link outside code or a person:<login> target adds the thread to the named person's Inbox if they can read its project and did not write the comment. A person citation without @ does not notify anyone. The response's people field lists the people reached. People do not count toward the limit of 10 session and role targets. A malformed target or an explicit person target whose login has never signed in is refused with 400 MENTION_INPUT."
 
 // unsettledText is what the reads of a document's text say of unsettled (versionOfText).
 // A description is no comment, so the sentence is written once.
@@ -741,6 +769,9 @@ func (s *server) routes() []apiRoute {
 			(!route.columns && computations[route.Successor.Method+" "+route.Successor.Pattern])
 		if !route.decoded() {
 			routes[index].Description += asOfDescription(route.Method+" "+route.Pattern, route.Read)
+		}
+		if route.OAuthAlternative == controllerRule {
+			routes[index].Description += controllerRuleText
 		}
 	}
 	// The approve-only token's admission is compiled here, once, and the routes carry the result

@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -580,6 +581,9 @@ func TestEveryMessageWriteIndexesItsBlocks(t *testing.T) {
 	comment := decodeMentionedComment(t, postMentionedComment(t, handler, issue.Key, map[string]any{
 		"body": "Can this ship?", "mentions": []map[string]any{{"target": "session:planner"}},
 	}))
+	// A session may reply only to a delivery whose attempt names it, and the attempt names it
+	// when the relay sends the intent the write committed (dispatch://INFRA-7343).
+	awaitIntentsSettled(t, database, comment.ID)
 	callback := bearerRequest(t, handler, http.MethodPost, "/api/v1/comments/"+comment.ID+"/reply", map[string]any{
 		"actor": map[string]any{"kind": "session", "id": "planner"}, "attempt": 1, "body": "Callback one.\n\nCallback two cites " + cited + ".",
 	})
@@ -909,7 +913,7 @@ func TestAPinnedCommentBlockReadsItsRevision(t *testing.T) {
 
 // describeItemBlocks reads a blocks route's blocks as one line: each block as
 // <id>:<type>:<from>-<to>:<changed revision>:<text>:<ref>, the changed revision 0 when absent.
-func describeItemBlocks(blocks []model.ItemBlock) string {
+func describeItemBlocks(blocks []displaymodel.ItemBlock) string {
 	parts := make([]string, len(blocks))
 	for index, block := range blocks {
 		changed := 0
@@ -940,7 +944,7 @@ func TestTheBlocksRoutesListAnItemsBlocks(t *testing.T) {
 	t.Parallel()
 	handler, database, direct, reply, _ := directConversationFrom(t, "alice")
 	issue := createInteractionIssue(t, handler, "TEST", "Blocks routes", "before")
-	read := func(step, path string, human bool) (model.ItemBlocks, string) {
+	read := func(step, path string, human bool) (displaymodel.ItemBlocks, string) {
 		t.Helper()
 		var response *httptest.ResponseRecorder
 		if human {
@@ -951,9 +955,9 @@ func TestTheBlocksRoutesListAnItemsBlocks(t *testing.T) {
 		if response.Code != http.StatusOK {
 			t.Fatalf("%s: GET %s: status=%d body=%s", step, path, response.Code, response.Body.String())
 		}
-		return decodeBody[model.ItemBlocks](t, response), response.Body.String()
+		return decodeBody[displaymodel.ItemBlocks](t, response), response.Body.String()
 	}
-	requireRead := func(step string, got model.ItemBlocks, kind, id string, revision *int, indexed bool, blocks string) {
+	requireRead := func(step string, got displaymodel.ItemBlocks, kind, id string, revision *int, indexed bool, blocks string) {
 		t.Helper()
 		if got.Item.Kind != kind || got.Item.ID != id {
 			t.Fatalf("%s: item = %s %s, want %s %s", step, got.Item.Kind, got.Item.ID, kind, id)

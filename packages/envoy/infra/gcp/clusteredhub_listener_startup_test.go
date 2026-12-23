@@ -2,7 +2,6 @@ package gcp_test
 
 import (
 	"errors"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -66,7 +65,7 @@ func TestClusteredNatsHubListenerStartupProbePassesOnlyOnTheSample(t *testing.T)
 				scrapes.Add(1)
 				w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
 				w.WriteHeader(row.status)
-				fmt.Fprint(w, row.body)
+				fakeAnswer(w, row.body)
 			}))
 			defer server.Close()
 			exit, stderr := runStartupScript(t, strings.ReplaceAll(script, listenerLoopback, server.URL))

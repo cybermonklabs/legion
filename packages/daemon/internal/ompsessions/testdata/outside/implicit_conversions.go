@@ -20,7 +20,7 @@ func (c *Conn) Close(ctx context.Context) error { return c.c.Close(ctx) }
 
 func (c *Conn) IsClosed() bool { return c.c.IsClosed() }
 
-func ConnectURL(ctx context.Context, dsn string) (*Conn, error) {
+func connectSessionURL(ctx context.Context, dsn string) (*Conn, error) {
 	conn, err := pgx.Connect(ctx, dsn)
 	if err != nil {
 		return nil, err
@@ -90,7 +90,7 @@ func passedOn(ctx context.Context, p pinned, loose looseTransaction) (pinned, lo
 type looseConnection struct{ c *pgx.Conn }
 
 func returnedConn(raw struct{ c *pgx.Conn }) Conn {
-	return raw // want "raw (a value of Conn's struct type, which becomes a Conn with no conversion, outside ConnectURL)"
+	return raw // want "raw (a value of Conn's struct type, which becomes a Conn with no conversion, outside connectSessionURL)"
 }
 
 func closeConn(ctx context.Context, conn Conn) error {
@@ -98,12 +98,12 @@ func closeConn(ctx context.Context, conn Conn) error {
 }
 
 func handedConn(ctx context.Context, raw struct{ c *pgx.Conn }) error {
-	return closeConn(ctx, raw) // want "raw (a value of Conn's struct type, which becomes a Conn with no conversion, outside ConnectURL)"
+	return closeConn(ctx, raw) // want "raw (a value of Conn's struct type, which becomes a Conn with no conversion, outside connectSessionURL)"
 }
 
 func assignedWholeConn(raw struct{ c *pgx.Conn }) *Conn {
 	conn := new(Conn)
-	*conn = raw // want "raw (a value of Conn's struct type, which becomes a Conn with no conversion, outside ConnectURL)"
+	*conn = raw // want "raw (a value of Conn's struct type, which becomes a Conn with no conversion, outside connectSessionURL)"
 	return conn
 }
 

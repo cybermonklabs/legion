@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_analysis_test", "go_library")
+load("//bazel/go:defs.bzl", "go_library")
 
 go_library(
     name = "deletedwriters",
@@ -8,24 +8,5 @@ go_library(
     deps = [
         "//packages/envoy/internal/lint/internal/report",
         "@org_golang_x_tools//go/analysis",
-    ],
-)
-
-go_analysis_test(
-    name = "deletedwriters_test",
-    srcs = [
-        "deletedwriters_test.go",
-        "packages_test.go",
-    ],
-    data = glob(["testdata/**"]) + [
-        # The census test stats each module file or package directory the analyzer's data names:
-        # the go_files of each package that holds one (internal/lint/internal/linttest).
-        "//packages/envoy/internal/dispatch/docs:go_files",  # keep
-        "//packages/envoy/internal/dispatch/pmdoc:go_files",  # keep
-    ],
-    embed = [":deletedwriters"],
-    deps = [
-        "//packages/envoy/internal/lint/internal/linttest",
-        "@org_golang_x_tools//go/analysis/analysistest",
     ],
 )

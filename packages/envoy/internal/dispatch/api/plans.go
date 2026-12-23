@@ -28,8 +28,12 @@ import (
 // against their set model. Both live in internal/dispatch/workflowstore, the one writer of the
 // nodes and tuples that hold the plans and the step records.
 //
-// The write is the daemon's alone, as a step record's is (403 STEP_WRITER), appends no issue
-// event and reads the issue with no open check. The read writes nothing, reads the project, then
+// The write is the daemon's alone, as a step record's is (403 STEP_WRITER), and reads the issue with
+// no open check. A write that sets a field appends one plan.recorded in the write's own
+// transaction, carrying the plan as the route answers it and the fields that write set
+// (model.PlanRecordedEventPayload); a write that sets none appends none. Like step.recorded
+// (steps.go) it is a row no issue owns, published on the record family alone, so it never moves
+// the issue's last_seq, and it is quiet. The read writes nothing, reads the project, then
 // its finished issues in one statement, which keeps those with a plan or a rating and bounds their
 // number itself when the query asks, and is a read of the read class (routeDecl.Read at /api/v1,
 // routeRow.Read at /api/v2), which a read-only credential may call.
@@ -55,42 +59,46 @@ type planRecordInput struct {
 
 // planTaskInput is one task of a written plan: its id, its steps in order, each a role or
 // `role:key` or such steps joined by `+` (`tester+reviewer`, workflowstore.JoinedSteps), and the
-// tasks of the plan it needs, each by its id, [] for a task that needs none. A
-// write with no needs, a daemon's of the release before, records the task's needs as not recorded,
-// as does a write a Dispatch of the release before took, since it ignores the member.
+// tasks of the plan it needs, each by its id, [] for a task that needs none. A write with no needs,
+// a daemon's of the release before, records the task's needs as not recorded, as does a write a
+// Dispatch of the release before took, since it ignores the member.
 //
 // So needs is an exception to the rule that a member whose loss changes what a request does ships
 // as a new route (docs/site/src/content/docs/dispatch/server/processes.md, "Two builds at once",
-// "Request bodies", names it): a Dispatch of the release before drops it, and a later write at
-// the same version cannot put it
-// back (workflowstore.PutPlan). It ships as a member because the loss changes only what the steps
-// read shows, never what Legion runs: the daemon, the one writer of this route, reads no need back
-// from Dispatch. And the release that adds it deploys Dispatch before the daemon
-// (docs/rollbacks/sections/rolling-back-the-release-that-records-each-tasks-needs.md, "Rolling back the release that records each task's needs"), so a daemon
-// that writes needs reaches a Dispatch that drops them only when that order is not kept, and then
-// each such plan reads its needs as not recorded.
+// "Request bodies", names it): a Dispatch of the release before drops it, and a later write at the
+// same version cannot put it back (workflowstore.PutPlan). It ships as a member because the loss
+// changes only what the steps read shows, never what Legion runs: the daemon, the one writer of
+// this route, reads no need back from Dispatch. And the release that adds it deploys Dispatch
+// before the daemon (docs/rollbacks/sections/rolling-back-the-release-that-records-each-tasks-needs.md,
+// "Rolling back the release that records each task's needs"), so a daemon that writes needs reaches
+// a Dispatch that drops them only when that order is not kept, and then each such plan reads its
+// needs as not recorded.
 //
 // attesters is each step of the plan whose attested inputs hold the task, {task, place}, the
 // attesting task and the step's place in it, [] where the plan requires no attestation of the task.
 // A write with no attesters records them as not recorded, which Dispatch's check of a Legion pull
 // request refuses rather than read as none required, so its loss on a Dispatch of the release
-// before fails closed. A write at the version the plan holds fills them where every task of the
-// plan holds none (workflowstore.PutPlan), so a daemon that writes them for a plan it took before
-// records them without a new version.
+// before fails closed. block_id is the task's block identity, which the attestation read matches
+// each verdict's block IDs against (workflowstore.IssueAttestations); a Dispatch of the release
+// before drops it, under the same deploy order. A write at the version and document the plan holds
+// fills the attesters or block ID of a task that holds none (workflowstore.PutPlan), so a daemon
+// that writes them for a plan it took before records them without a new version.
 //
 // It has the fields of workflowstore.PlanTask and model.PlanTask, so a task converts between the
 // three, and a field added to one of them alone fails the build rather than being dropped on the
 // way.
 type planTaskInput struct {
 	ID        string                `json:"id" required:"true"`
+	BlockID   string                `json:"block_id,omitempty"`
 	Steps     []string              `json:"steps" required:"true"`
 	Needs     *[]string             `json:"needs"`
 	Attesters *[]model.PlanAttester `json:"attesters"`
 }
 
 // putIssuePlan writes the plan of one run of an issue and answers it as it stands after the
-// write. A write of a version above the one the plan holds replaces its source, document, version
-// and tasks, and every other write changes nothing (workflowstore.PutPlan).
+// write. A higher version replaces the plan fact. A write of the same version, source and
+// document can fill missing block IDs or attesters without replacing the other fields of the
+// fact. A write that sets no field, or one sent again, changes nothing (workflowstore.PutPlan).
 func (s *server) putIssuePlan(w http.ResponseWriter, r *http.Request) {
 	var input planRecordInput
 	if err := decodeJSON(r, &input); err != nil {
@@ -144,7 +152,7 @@ func (s *server) putIssuePlanFrom(w http.ResponseWriter, r *http.Request, input 
 			tasks[index] = workflowstore.PlanTask(task)
 		}
 	}
-	written, err := workflowstore.PutPlan(r.Context(), tx, workflowstore.PlanWrite{
+	written, set, err := workflowstore.PutPlan(r.Context(), tx, workflowstore.PlanWrite{
 		ID: r.PathValue("id"), Issue: key, Project: &project, Source: input.Source,
 		Generation: input.Generation, Document: input.document(), Tasks: tasks,
 	}, actor, time.Now())
@@ -159,11 +167,10 @@ func (s *server) putIssuePlanFrom(w http.ResponseWriter, r *http.Request, input 
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if err := tx.Commit(r.Context()); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	WriteJSON(w, http.StatusOK, planRecord(written))
+	record := planRecord(written)
+	s.commitRecordWrite(w, r, tx, actor, set, model.PlanRecordedEventType, func(changed []string) any {
+		return model.PlanRecordedEventPayload{PlanRecord: record, Changed: changed}
+	}, record)
 }
 
 // document is the owner's document input states as the store's one value: each half the body

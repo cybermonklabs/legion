@@ -17,6 +17,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/testwait"
 	"github.com/sjawhar/legion/tools/moves/internal/testrepo"
 )
 
@@ -37,8 +38,6 @@ var (
 	blocksTable string
 )
 
-// splitBin and joinBin are split.go and join.go, each built once with common.go for the package's
-// tests.
 var splitBin, joinBin string
 
 func TestMain(m *testing.M) {
@@ -58,14 +57,12 @@ func TestMain(m *testing.M) {
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 	} else {
-		code = m.Run()
+		code = testwait.Run(m)
 	}
 	_ = os.RemoveAll(dir)
 	os.Exit(code)
 }
 
-// build builds the program source, named name, with common.go in dir as the carry runs a map's
-// programs: from the standard library alone, downloading nothing.
 func build(dir, name string, source []byte) (string, error) {
 	if err := os.WriteFile(filepath.Join(dir, name), source, 0o644); err != nil {
 		return "", err
@@ -173,9 +170,6 @@ func Label(t Task) string {
 }
 `
 
-	// everyTable names every top-level declaration and spec of the fixture, as a map's table
-	// should. It splits the fixture as testdata/table does: a start after one of the same part is
-	// in that one's run.
 	everyTable = `- Version
 model_asks.go Ask
 model_text.go Ask.Trimmed
@@ -189,7 +183,6 @@ model_tasks.go Label
 model_asks.go Close
 `
 
-	// The split of testdata/blocks.go by testdata/blocks.table.
 	blocksSkeleton = `// Package model is the file the block tests of split.go and join.go split: its table,
 // testdata/blocks.table, cuts a var block and a const block between parts, and gives another
 // const block whole to one part.
@@ -282,18 +275,14 @@ const (
 `
 )
 
-// record is one <path> <content> pair of the split protocol.
 type record struct{ path, content string }
 
-// outcome is what a program wrote and how it exited.
 type outcome struct {
 	stdout []byte
 	stderr string
 	code   int
 }
 
-// run runs bin, split.go or join.go, as a map names it, on input, with table as the table in its
-// working directory.
 func run(t *testing.T, bin, table, shared string, input []byte) outcome {
 	t.Helper()
 	dir := t.TempDir()
@@ -312,7 +301,6 @@ func run(t *testing.T, bin, table, shared string, input []byte) outcome {
 	return outcome{stdout: stdout.Bytes(), stderr: stderr.String(), code: cmd.ProcessState.ExitCode()}
 }
 
-// splitOf is the records split.go writes for src, by table.
 func splitOf(t *testing.T, table, shared, src string) []record {
 	t.Helper()
 	o := run(t, splitBin, table, shared, []byte(src))
@@ -338,13 +326,11 @@ func encode(records []record) []byte {
 	return b.Bytes()
 }
 
-// start is an entry's path and the line of the joined file at which it starts.
 type start struct {
 	path string
 	line int
 }
 
-// joinOf is the file join.go writes for records, by table, and the start of each entry.
 func joinOf(t *testing.T, table, shared string, records []record) (string, []start) {
 	t.Helper()
 	o := run(t, joinBin, table, shared, encode(records))
@@ -366,7 +352,6 @@ func joinOf(t *testing.T, table, shared string, records []record) (string, []sta
 	return fields[0], starts
 }
 
-// lineOf is the 1-based line of src that starts with prefix.
 func lineOf(t *testing.T, src, prefix string) int {
 	t.Helper()
 	for i, l := range strings.Split(src, "\n") {
@@ -378,9 +363,6 @@ func lineOf(t *testing.T, src, prefix string) int {
 	return 0
 }
 
-// vet writes files into a module, example.com/m, beside a package lib of it and the module
-// example.org/other it replaces with a directory of its own, and builds and vets every package, so
-// files compile together, with no download.
 func vet(t *testing.T, files map[string]string) {
 	t.Helper()
 	dir := t.TempDir()
@@ -405,8 +387,6 @@ func vet(t *testing.T, files map[string]string) {
 	testrepo.GoBuildVet(t, dir)
 }
 
-// compiles checks that each of records is a whole Go file as go/format writes it, and that they
-// compile together.
 func compiles(t *testing.T, records []record) {
 	t.Helper()
 	files := map[string]string{}
@@ -536,8 +516,6 @@ const (
 	}
 }
 
-// splitsAndJoins checks that split.go writes want for src by tab, each file as go/format writes
-// it, and that join.go joins want back into src, naming starts.
 func splitsAndJoins(t *testing.T, tab, src string, want []record, starts []start) {
 	t.Helper()
 	records := splitOf(t, tab, shared, src)

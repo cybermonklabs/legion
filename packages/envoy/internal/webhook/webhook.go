@@ -66,8 +66,14 @@ func WithSlackRoomWait(wait time.Duration) HandlerOption {
 // loss took its first send's answer, which may have stored that very copy. It reports the
 // envelope's own topic, and any copy it publishes beside it (ghrename.Publisher's copy under a
 // repository's former name). The GitHub route logs one `github published` line for each.
+//
+// MaxPayload is the max payload of the hub it publishes to, and whether it could read one
+// (*bus.Client.MaxPayload): the GitHub route weighs an envelope that carries GitHub's body against
+// it before the publish, and sends the body's marker in its place when the envelope is within
+// contracts.GithubBodyHeadroom of it.
 type Publisher interface {
 	PublishEachWithin(ctx context.Context, item contracts.Envelope, published func(topic string, duplicate, resent bool)) error
+	MaxPayload(ctx context.Context) (int64, bool)
 }
 
 // deliveryFailed answers a delivery whose envelope the listener did not publish, and logs
@@ -93,7 +99,7 @@ type failedOn struct{ delivery, event, topic string }
 // are what the listener's `webhook-refused` and `publish-failure` alarms count, which read the
 // line's first words, so on's fields come after the error, never before.
 // A GitHub delivery that fails again logs this same line behind its own `redelivery <delivery>: `
-// prefix (*failedDeliveries.deliveryFailed), which no alarm counts, so both lines are written here.
+// prefix (*failedDeliveries.logFailure), which no alarm counts, so both lines are written here.
 func failureLine(action, result string, err error, on failedOn) string {
 	line := fmt.Sprintf("%s %s: %v delivery=%q event=%q", action, result, err, on.delivery, on.event)
 	if on.topic != "" {
