@@ -153,6 +153,11 @@ func BenchmarkAgentEdit(b *testing.B) {
 			apart := newAgentEditFixture(b, markedProseMarkdown(b, size.bytes, false))
 			b.Run("warm-marked-beside", func(b *testing.B) { beside.runEdit(b, agentEditRow{room: warmRoom}) })
 			b.Run("warm-marked-apart", func(b *testing.B) { apart.runEdit(b, agentEditRow{room: warmRoom}) })
+			// The same warm edit on a document whose last quarter is asks and checks, the blocks
+			// whose carry units every render records (the census), which the plain prose holds
+			// none of.
+			checks := newAgentEditFixture(b, asksChecksProseMarkdown(b, size.bytes))
+			b.Run("warm-asks-checks", func(b *testing.B) { checks.runEdit(b, agentEditRow{room: warmRoom}) })
 		})
 	}
 }
@@ -178,6 +183,20 @@ func markedProseMarkdown(tb testing.TB, size int, beside bool) string {
 	}
 	end := at + strings.Index(markdown[at:], "\n\n") + len("\n\n")
 	return markdown[:end] + agentEditMarkedBlock + markdown[end:]
+}
+
+// asksChecksProseMarkdown is proseMarkdown of three quarters of size followed by asks and checks,
+// one after the other, until the document holds size bytes.
+func asksChecksProseMarkdown(tb testing.TB, size int) string {
+	tb.Helper()
+	var b strings.Builder
+	b.WriteString(strings.TrimRight(proseMarkdown(tb, size*3/4), "\n"))
+	for block := 0; b.Len() < size; block++ {
+		fmt.Fprintf(&b, "\n\n:::ask{#q%d urgency=\"low\"}\nShip part %d now?\n\n- Yes: Now.\n- No: Later.\n:::", block, block)
+		fmt.Fprintf(&b, "\n\n:::check{#k%d subject=\"code\" program=\"worker\"}\nPart %d passes its check.\n:::", block, block)
+	}
+	b.WriteString("\n")
+	return b.String()
 }
 
 // The block the marked rows add is one the writer rule marks, and the beside row puts it right
