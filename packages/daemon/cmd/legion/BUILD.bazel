@@ -334,6 +334,7 @@ go_test(
         "reopened_report_test.go",
         "review_read_test.go",
         "roleconfig_test.go",
+        "runtime_overlay_test.go",
         "runtime_resolve_test.go",
         "sessions_test.go",
         "signal_while_held_test.go",

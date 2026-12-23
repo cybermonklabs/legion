@@ -7,10 +7,10 @@ import (
 	"io"
 	"os"
 	"os/exec"
-	"strings"
 
 	"github.com/spf13/cobra"
 
+	"github.com/sjawhar/legion/daemon/internal/appauth"
 	legionclaim "github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -62,22 +62,12 @@ func newRuntimeCommand(stdout io.Writer) *cobra.Command {
 					return err
 				}
 				if work.Checkout.Base != nil {
-					git, err := exec.LookPath("git")
+					var closeReader func()
+					preparation.ReadRole, closeReader, err = runtimeDiagnosticRoleReader(cfg, appauth.Options{})
 					if err != nil {
 						return err
 					}
-					gh, err := exec.LookPath("gh")
-					if err != nil {
-						return err
-					}
-					preparation.ReadRole = handle.NewRoleReader(git, cfg.GitOrigin, nil,
-						func(ctx context.Context, _ ghrepo.Repository) (string, error) {
-							token, err := exec.CommandContext(ctx, gh, "auth", "token", "--hostname", "github.com").Output()
-							if err != nil {
-								return "", fmt.Errorf("read the caller's GitHub credential: %w", err)
-							}
-							return strings.TrimSpace(string(token)), nil
-						})
+					defer closeReader()
 				}
 			}
 			if err := preparation.Compose(cmd.Context(), &spec, work); err != nil {
@@ -99,4 +89,23 @@ func newRuntimeCommand(stdout io.Writer) *cobra.Command {
 	resolve.Flags().StringVar(&key, "handle", "", "Dispatch runtime handle")
 	_ = resolve.MarkFlagRequired("handle")
 	return group(&cobra.Command{Use: "runtime", Short: "Inspect workspace runtime work"}, resolve)
+}
+
+func runtimeDiagnosticRoleReader(cfg config.Config, options appauth.Options) (handle.RoleReader, func(), error) {
+	git, err := exec.LookPath("git")
+	if err != nil {
+		return nil, nil, err
+	}
+	apps, err := config.ResolveGitHubApps(cfg.GitHubApps)
+	if err != nil {
+		return nil, nil, fmt.Errorf("configure the GitHub Review App read lease for role overlays: %w", err)
+	}
+	tokens := appauth.New(apps, options)
+	return handle.NewRoleReader(git, cfg.GitOrigin, nil, func(ctx context.Context, repo ghrepo.Repository) (string, error) {
+		lease, err := tokens.ReadToken(ctx, appauth.Review, repo.Owner())
+		if err != nil {
+			return "", fmt.Errorf("get the GitHub Review App read lease for role overlays in %s: %w", repo, err)
+		}
+		return lease.Token, nil
+	}), tokens.Close, nil
 }
