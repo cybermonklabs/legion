@@ -490,10 +490,17 @@ pool_budget="${DISPATCH_TEST_POOL_BUDGET-30}"
 # same DISPATCH_TEST_HOOKS=1. Unset is the server's own five minutes
 # (delivery.ReconcileInterval), which is longer than any row's window, so nothing changes for a
 # caller that does not ask. A caller that sets it (a run proving a row survives a pass landing
-# inside its window) gets passes at that interval instead.
+# inside its window) gets passes at that interval instead. Beside it, and the same way,
+# DISPATCH_TEST_PARENT_PULL_REQUEST_READ_EVERY: how long a pass leaves an open pull request of a
+# fork's parent after its last read before it reads it again, unset the server's own hour
+# (delivery.ParentPullRequestReadEvery), which e2e/acceptance/parent-pull-requests.sh shortens to
+# read such a row within its polls.
 delivery_reconcile_env=()
 if [ -n "${DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL:-}" ]; then
   delivery_reconcile_env=(DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL="$DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL")
+fi
+if [ -n "${DISPATCH_TEST_PARENT_PULL_REQUEST_READ_EVERY:-}" ]; then
+  delivery_reconcile_env+=(DISPATCH_TEST_PARENT_PULL_REQUEST_READ_EVERY="$DISPATCH_TEST_PARENT_PULL_REQUEST_READ_EVERY")
 fi
 
 # How often the CI reconcile pass runs, and whether its loop ticks at startup, read before the sweep
