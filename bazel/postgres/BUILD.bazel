@@ -105,6 +105,7 @@ postgres_server(
 
 postgres_snapshot(
     name = "daemon_snapshot",
+    testonly = True,
     builder = "//packages/daemon/internal/testpg/cmd/buildtemplate",
 )
 

@@ -54,5 +54,6 @@ def postgres_server(name, args = [], scram_iterations = 1, snapshot = None, visi
         hygienic = False,
         shutdown_timeout = "10s",
         so_reuseport_aware = False,
+        testonly = snapshot != None,
         visibility = visibility,
     )
