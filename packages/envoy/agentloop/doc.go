@@ -14,7 +14,8 @@
 // The broker's judge imports it for its configurable protocol (BROKER_JUDGE_MODEL_PROTOCOL).
 // Without the required SDK registered, Run refuses the request before any model call.
 // The error names its protocol and agentloop/protocols. openai-chat and systemone run on neither
-// SDK.
+// SDK. The registry keeps both SDKs out of a binary that links agentloop without running those
+// protocols, such as cmd/dispatch-seed, which links it through the reviewer.
 //
 // Nothing here comes from the environment: neither a base URL nor a key, and none of the
 // organization, the project and the custom headers a vendor client would otherwise read for
@@ -112,12 +113,15 @@
 // run before it marked, which are the two the provider wrote its entries at: the history's
 // last question and the message before it. That is four marks, which is all Anthropic allows,
 // and a run of a conversation a caller grew by an exchange then reads what the run before it
-// wrote. openai-responses takes an explicit prompt cache breakpoint at the end of the history;
-// openai-chat takes none. A caller that wants none of them anywhere sets Request.NoCache,
-// which takes off the marks this package places and nothing else: a provider's own caching is
-// not the field's to turn off, openai-responses keeps the implicit breakpoint it puts after
-// the newest message, and on openai-chat, which this package never marks, the field changes
-// nothing at all.
+// wrote. A caller whose history changes with every run and whose system prompt does not sets
+// Request.CacheSystem, which marks the end of the system prompt instead of the deepest of
+// those boundaries, so every run reads the tools and the prompt back and writes its own
+// history alone. openai-responses takes an explicit prompt cache breakpoint at the end of the
+// history; openai-chat takes none. A caller that wants none of them anywhere sets
+// Request.NoCache, which takes off the marks this package places and nothing else: a
+// provider's own caching is not the field's to turn off, openai-responses keeps the implicit
+// breakpoint it puts after the newest message, and on openai-chat, which this package never
+// marks, the field changes nothing at all.
 //
 // # The structured reply
 //

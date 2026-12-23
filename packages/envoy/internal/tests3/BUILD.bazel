@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+load("//bazel/go:defs.bzl", "go_library")
 
 go_library(
     name = "tests3",
@@ -19,56 +19,12 @@ go_library(
     ],
 )
 
-# The one-collection cases, which start SeaweedFS servers of their own from the pinned weed in
-# runfiles and run each case's script beside them: tests3_containers_test.
-# keep
-ONE_COLLECTION = [
-    "TestOneCollectionFailsWhenTheRuleDoesNotHold",
-    "TestOneCollectionWithCustomPorts",
-]
-
-go_test(
-    name = "tests3_test",
-    srcs = [
-        "one_collection_test.go",
-        "request_test.go",
-    ],
-    # The one-collection cases are tests3_containers_test's.
-    args = [
-        "-test.skip",
-        anchored(ONE_COLLECTION),
-    ],  # keep
-    embed = [":tests3"],
-)
-
-# The one-collection cases: each SeaweedFS server they start is a weed process of
-# //bazel/seaweedfs:weed from the test's runfiles (TESTS3_WEED), listening on the target's own
-# loopback alone, so they run in the sandbox under block-network.
-# keep
-go_test_part(
-    name = "tests3_containers_test",
-    of = "tests3_test",
-    args = [
-        "-test.run",
-        anchored(ONE_COLLECTION),
-    ],
-    data = ["//bazel/seaweedfs:weed"],
-    env = {"TESTS3_WEED": "$(rlocationpath //bazel/seaweedfs:weed)"},
-    tags = ["block-network"],
-)
-
-# The browser targets reuse the same file-store preparation and check as tests3.Start.
 # keep
 exports_files(
     ["one-collection.sh"],
-    visibility = [
-        "//.github/scripts:__pkg__",
-        "//packages/dispatch:__pkg__",
-    ],
+    visibility = ["//packages/dispatch:__pkg__"],
 )
 
-# The SeaweedFS image pin, which .github/scripts/check-ci-images.sh reads as a file of CI's reach,
-# for that check's package mode and its tests (//.github/scripts, families/images.bzl).
 # keep
 exports_files(
     ["seaweedfs.go"],

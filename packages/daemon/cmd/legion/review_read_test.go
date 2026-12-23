@@ -12,13 +12,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// reviewReadName is the file a review read fixture's base and head both hold, each with its own
-// bytes, and the implementer's checkout holds with a third.
 const reviewReadName = "review.txt"
 
-// reviewReadFixture is an issue workspace whose shared clone holds a base and a head commit, with
-// the implementer's checkout at the head and an edit and an untracked file made after it, and the
-// built legion run with a reviewer's launch variables for that head over that base.
 type reviewReadFixture struct {
 	runner     fixturegit.Runner
 	git        string
@@ -66,13 +61,11 @@ func newReviewReadFixture(t *testing.T) reviewReadFixture {
 	runner.Run(ws.Clone, git, "worktree", "add", "--detach", ws.Dir, head)
 	write(ws.Dir, map[string]string{reviewReadName: "unsubmitted\n", "docs/untracked.md": "untracked\n"})
 	return reviewReadFixture{
-		runner: runner.With(withTheDeadline([]string{"LEGION_WORKSPACE=" + ws.Dir, "LEGION_REVIEW_HEAD=" + head, "LEGION_REVIEW_BASE=" + base, "LEGION_REVIEW_GIT=" + git})...),
+		runner: runner.With("LEGION_WORKSPACE="+ws.Dir, "LEGION_REVIEW_HEAD="+head, "LEGION_REVIEW_BASE="+base, "LEGION_REVIEW_GIT="+git),
 		git:    git, ws: ws, legion: buildLegion(t), base: base, head: head,
 	}
 }
 
-// read is the stdout of `legion review-read args…` under the launch variables, failing the test
-// when it fails.
 func (f reviewReadFixture) read(args ...string) string {
 	return f.runner.Out(f.ws.Dir, append([]string{f.legion, "review-read"}, args...)...)
 }
@@ -89,8 +82,6 @@ func TestReviewReadFileUsesTheLaunchHead(t *testing.T) {
 	}
 }
 
-// `file --base` and `ls --base` read the base tip the launch names, `ls` the recorded head, each
-// through the verified reader: never the head's copy of a file, nor the implementer's checkout.
 func TestReviewReadBaseReadsTheLaunchBaseTip(t *testing.T) {
 	t.Parallel()
 	f := newReviewReadFixture(t)
@@ -124,8 +115,6 @@ func TestReviewReadBaseReadsTheLaunchBaseTip(t *testing.T) {
 		t.Errorf("review listing of the head = %q, want its two files and nothing of the checkout's untracked docs/untracked.md", headListing)
 	}
 
-	// A base read rejects an unset or malformed base ID and names its variable. A head read needs
-	// no base.
 	unset := fixturegit.Runner{TB: t, Env: slices.DeleteFunc(slices.Clone(f.runner.Env), func(pair string) bool {
 		return strings.HasPrefix(pair, workspace.ReviewBaseEnv+"=")
 	})}

@@ -1,14 +1,9 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
-load("//bazel/go:srcs.bzl", "go_srcs")  # keep
-
-# The left-setting matrix, which ompsessions_left_settings_test runs and ompsessions_test skips.
-# The owned-server tests start PostgreSQL 16.16, PostgreSQL 18.7 and PgBouncer 1.25.2 from the
-# pinned trees of //bazel/postgres as child processes (searchpath_test.go), with no Docker.
-_LEFT_SETTINGS = ["TestTheClientHoldsUnderEveryLeftSetting"]
 
 go_library(
     name = "ompsessions",
     srcs = [
+        "evidence.go",
         "leftsettings.go",
         "ompsessions.go",
         "open.go",
@@ -19,8 +14,10 @@ go_library(
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "//packages/daemon/internal/fault",
+        "//packages/daemon/internal/platform/pg",
         "//packages/envoy/fileerr",
         "//packages/envoy/pgdsn",
+        "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_google_cloud_go_cloudsqlconn//instance",
@@ -45,19 +42,15 @@ go_test(
         "repair_test.go",
         "scan_test.go",
         "searchpath_test.go",
-        "statements_test.go",
+        "session_fixture_test.go",
         "store_test.go",
         "titles_parts_test.go",
     ],
     args = [
         "-test.skip",
-        anchored(_LEFT_SETTINGS),
+        anchored(["TestTheClientHoldsUnderEveryLeftSetting"]),
     ],  # keep
-    # The pinned servers its owned-server tests start as child processes of their own
-    # (searchpath_test.go): PostgreSQL 16.16 and 18.7, each with initdb and psql beside its postgres,
-    # and PgBouncer 1.25.2 with its lib/.
     data = glob(["testdata/**"]) + [
-        ":ompsessions_go_srcs",  # keep
         "//bazel/postgres",  # keep
         "//bazel/postgres:bin_pgbouncer",  # keep
         "//bazel/postgres:bin_postgres",  # keep
@@ -65,30 +58,18 @@ go_test(
         "//bazel/postgres:pgbouncer",  # keep
         "//bazel/postgres:postgres16",  # keep
     ],
-    deadline = 900,  # keep
     embed = [":ompsessions"],
     env = {
         "LEGION_TEST_PGBOUNCER": "$(rlocationpath //bazel/postgres:bin_pgbouncer)",
         "LEGION_TEST_POSTGRES16": "$(rlocationpath //bazel/postgres:bin_postgres16)",
         "LEGION_TEST_POSTGRES18": "$(rlocationpath //bazel/postgres:bin_postgres)",
     },  # keep
-    # Its tests use a Postgres server of the target's own (services), the declared go (tools) and
-    # the pinned servers above: statements_test.go's type checks run go list -deps -export over this
-    # package and store, in the tree of its declared files (source_tree), where ompsessions_go_srcs
-    # puts their sources; TestEveryPoolPinsItsSearchPath puts the pinned PgBouncer in front of the
-    # target's own server; the owned-server opening tests start their servers on unix sockets in
-    # directories of their own. So it runs in the sandbox under block-network, reaches no server a
-    # job runs, and its passes are cached.
-    services = ["postgres"],
+    services = ["postgres"],  # keep
     tags = ["x86_64"],  # keep
-    tools = [
-        "go",
-        "source_tree",
-    ],  # keep
     deps = [
+        "//packages/daemon/internal/platform/pg",
         "//packages/daemon/internal/testpg/testdb",
         "//packages/daemon/internal/testtmp",
-        "//packages/daemon/internal/testtypes",
         "//packages/daemon/internal/testwait",
         "//packages/envoy/lockwaittest",
         "@com_github_jackc_pgx_v5//:pgx",
@@ -97,33 +78,23 @@ go_test(
     ],
 )
 
-# The session client under PostgreSQL 16's, PostgreSQL 18's and PgBouncer's left settings, with
-# -test.v for its summary line. Its servers are the base's pinned trees (data, env), which it
-# starts on unix sockets in directories of its own, so it runs in the sandbox, reads no job's
-# server, starts no server of ompsessions_test's (services = []), and Bazel reuses its result until
-# an input changes.
 # keep
 go_test_part(
     name = "ompsessions_left_settings_test",
     of = "ompsessions_test",
     args = [
         "-test.run",
-        anchored(_LEFT_SETTINGS),
+        anchored(["TestTheClientHoldsUnderEveryLeftSetting"]),
         "-test.v",
     ],
-    deadline = 900,
+    data = [
+        "//bazel/postgres",
+        "//bazel/postgres:bin_pgbouncer",
+        "//bazel/postgres:bin_postgres",
+        "//bazel/postgres:bin_postgres16",
+        "//bazel/postgres:pgbouncer",
+        "//bazel/postgres:postgres16",
+    ],
     services = [],
     tags = ["x86_64"],
-)
-
-# The sources of this package and of store, and of every package of this repository either
-# imports, which the declared go reads when statements_test.go's type checks run go list -deps
-# -export over them (testtypes.CompiledDependencies).
-# keep
-go_srcs(
-    name = "ompsessions_go_srcs",
-    deps = [
-        ":ompsessions",
-        "//packages/daemon/internal/store",
-    ],
 )

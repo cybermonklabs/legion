@@ -23,7 +23,7 @@ func auditReads(t *testing.T, handle func(http.ResponseWriter, *http.Request) bo
 		}
 	}})
 	_, pem := githubtest.Key(t)
-	client, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.audit", PEM: pem}, base, githubapp.WithHTTPClient(githubtest.HTTPClient(t)))
+	client, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.audit", PEM: pem}, base)
 	if err != nil {
 		t.Fatal(err)
 	}

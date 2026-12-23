@@ -1,12 +1,6 @@
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/tools:defs.bzl", "tool_harness_test")
 
-# The deploy scripts' harnesses, each a harness_test that holds this directory's scripts (:files)
-# and the compose files its lines name. Their names end _test.sh, not .test.sh, so
-# bazel/test-inventory.sh does not count them; they are targets so that a test leg runs them.
-
-# The scripts of this directory, which the harnesses here source and run: every file but the two
-# harnesses (compose-2.12.2_test.sh is the library both source).
 filegroup(
     name = "files",
     srcs = glob(
@@ -19,50 +13,45 @@ filegroup(
     ),
 )
 
-# Job test-x86_64: autodeploy.sh's rollback and credential cases (fakes docker/jj/curl and a libpq
-# client; no Postgres): harness.sh runs each group that --groups prints, over two shards. The
-# declared Compose and Compose 2.12.2 (bazel/tools/defs.bzl), each run straight with no daemon,
-# resolve the compose file, so the cases reach no Docker and their result is cached. They read the
-# en_US.UTF-8 locale that job generates before setup-bazel keys the runner's compiled locale
-# archive (LEGION_PLATFORM, .github/scripts/platform-identity.sh), hence x86_64. A case reads what
-# git ignores in packages/envoy/deploy/compose (autodeploy_test_env.sh): the two .gitignore files
-# whose rules reach that directory are in its data.
 tool_harness_test(
     name = "autodeploy_test",
+    size = "medium",
     src = "autodeploy_test.sh",
     data = [
         ":files",
-        "//:.gitignore",
-        "//packages/envoy:.gitignore",
+        "//bazel/postgres:locale",
+        "//bazel/postgres:locale_ctype",
         "//packages/envoy:deploy_compose",
     ],
     deadline = 900,
+    env = {"AUTODEPLOY_TEST_LOCALE_CTYPE": "$(rlocationpath //bazel/postgres:locale_ctype)"},
     parts = "--groups",
     shard_count = 2,
     tags = ["x86_64"],
+    target_compatible_with = ["@platforms//os:linux"],
     tools = [
-        "docker_compose",
         "docker_compose_2_12_2",
+        "docker_compose_2_40_3",
     ],
 )
 
-# Job test-arm64: up-dispatch.sh's identity check (fakes docker but for the declared Compose and
-# Compose 2.12.2, which resolve the compose file), cached as above.
 tool_harness_test(
     name = "up_dispatch_test",
+    size = "medium",
+    timeout = "short",
     src = "up-dispatch_test.sh",
     data = [
         ":files",
         "//packages/envoy:deploy_compose",
     ],
-    deadline = 900,
+    tags = ["x86_64"],
+    target_compatible_with = ["@platforms//os:linux"],
     tools = [
-        "docker_compose",
         "docker_compose_2_12_2",
+        "docker_compose_2_40_3",
     ],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
 exports_files(
     [
         "autodeploy.sh",
@@ -71,5 +60,10 @@ exports_files(
     visibility = ["//packages/envoy/internal/dispatch/store:__pkg__"],
 )
 
-# This package's all_files, context_files and go_files (bazel/go/defs.bzl).
+# keep
+exports_files(
+    ["compose-2.12.2_test.sh"],
+    visibility = ["//.github/scripts:__pkg__"],
+)
+
 all_files()

@@ -1,5 +1,4 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
-load("//bazel/go:srcs.bzl", "go_srcs")
 
 go_library(
     name = "shim",
@@ -8,20 +7,23 @@ go_library(
         "commands.go",
         "config.go",
         "outbox.go",
+        "session_evidence.go",
         "shim.go",
-        "start_at_branch.go",
         "totals.go",
+        "unpushed.go",
         "workspace_work.go",
     ],
     importpath = "github.com/sjawhar/legion/daemon/internal/shim",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "//packages/daemon/internal/claim",
+        "//packages/daemon/internal/claudelaunch",
         "//packages/daemon/internal/leakguard",
+        "//packages/daemon/internal/ompsessions",
         "//packages/daemon/internal/procgroup",
         "//packages/daemon/internal/programbound",
         "//packages/daemon/internal/redact",
-        "//packages/daemon/internal/runtime",
+        "//packages/daemon/internal/redial",
         "//packages/daemon/internal/shimwire",
         "//packages/daemon/internal/subreaper",
         "//packages/daemon/internal/workspace",
@@ -31,42 +33,36 @@ go_library(
 
 go_test(
     name = "shim_test",
+    size = "medium",  # keep
     srcs = [
-        "adopt_task_test.go",
         "agentpreload_test.go",
         "agentsecrets_test.go",
-        "childstarts_test.go",
         "config_test.go",
         "drain_test.go",
         "outbox_test.go",
         "reap_linux_test.go",
+        "redial_test.go",
+        "session_evidence_test.go",
+        "session_id_test.go",
         "shim_test.go",
-        "socketpath_test.go",
-        "start_at_branch_test.go",
         "stop_test.go",
         "totals_test.go",
         "unpushed_read_test.go",
+        "unpushed_test.go",
         "workspace_work_test.go",
     ],
     data = [
-        # The sources startwalk's child-start walk loads with the declared go: this package and
-        # workspace, and every package of this repository they import (childstarts_test.go).
-        ":shim_walk_go_srcs",  # keep
         "//packages/daemon/internal/workspace:all_files",  # keep
     ],
-    deadline = 900,  # keep
     embed = [":shim"],
-    # Its child-start walk loads this package's source in the tree of its declared files
-    # (source_tree) with the declared go (tools); its adoption tests and its TestMain's guard
-    # (fixtureenv.MustGuard) run the declared jj (tools), and the platform's git, which
-    # LEGION_PLATFORM keys (.github/scripts/platform-identity.sh). No test of this package opens a
-    # database. So it runs in the sandbox under block-network, reads no server a job runs, and its
-    # passes are cached.
-    tags = ["x86_64"],  # keep
+    services = ["postgres"],  # keep
+    tags = [
+        "resources:memory:3300",
+        "x86_64",
+    ],  # keep
     tools = [
-        "go",
+        "git",
         "jj",
-        "source_tree",
     ],  # keep
     deps = [
         "//packages/daemon/internal/clock/clocktest",
@@ -78,26 +74,13 @@ go_test(
         "//packages/daemon/internal/leakguard/leakguardtest",
         "//packages/daemon/internal/procgroup",
         "//packages/daemon/internal/redact",
-        "//packages/daemon/internal/runtime/shellprefix",
         "//packages/daemon/internal/shimwire",
-        "//packages/daemon/internal/startwalk",
-        "//packages/daemon/internal/testbin",
         "//packages/daemon/internal/testlog",
+        "//packages/daemon/internal/testpg/testdb",
         "//packages/daemon/internal/testtmp",
         "//packages/daemon/internal/testwait",
         "//packages/daemon/internal/workspace",
         "//packages/envoy/testexec",
-    ],
-)
-
-# The sources of this package and of workspace, with every package of this repository they import,
-# which the declared go reads when the child-start walk loads them from that tree
-# (startwalk.Walk, over the shim's Run and workspace's WarmCodegraphIndex).
-# keep
-go_srcs(
-    name = "shim_walk_go_srcs",
-    deps = [
-        ":shim",
-        "//packages/daemon/internal/workspace",
+        "@com_github_jackc_pgx_v5//:pgx",
     ],
 )

@@ -3,9 +3,12 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "transform",
     srcs = [
+        "bazelformat.go",
         "goextract.go",
         "goextract_analyze.go",
         "goextract_rewrite.go",
+        "modulemerge.go",
+        "patch.go",
         "rename.go",
         "split.go",
         "transform.go",
@@ -18,13 +21,21 @@ go_library(
         "//tools/moves/internal/manifest",
         "//tools/moves/internal/refuse",
         "//tools/moves/internal/tsbridge",
+        "@com_github_bazelbuild_buildtools//build",
+        "@gazelle//v2/rule",
+        "@org_golang_x_mod//modfile",
+        "@org_golang_x_mod//module",
+        "@org_golang_x_mod//semver",
     ],
 )
 
 go_test(
     name = "transform_test",
+    size = "medium",  # keep
     srcs = [
+        "bazelformat_internal_test.go",
         "goextract_test.go",
+        "modpath_test.go",
         "rename_test.go",
         "root_module_scope_test.go",
         "scoped_symbols_test.go",
@@ -34,22 +45,11 @@ go_test(
         "typescript_test.go",
     ],
     data = glob(["testdata/**"]),
-    deadline = 900,  # keep
+    deadline = 300,  # keep
     embed = [":transform"],
-    # In the sandbox, with no network: its goextract tests run the declared go in temporary modules
-    # (go build and go vet of each tree they extract, go test of each tree whose moved external test
-    # they carry, and go list -export of the standard library), with go's caches under the test's
-    # own directory, and its split tests `go run` the registry's splitters with it. Its TypeScript
-    # tests start a bridge in the declared bun, which loads the TypeScript of the workspace install
-    # bun_checkout publishes into the declared tree (source_tree; testrepo.RequireBun gives it to
-    # tsbridge), not one `bun install` fetches from npm's registry. gitx asks the declared jj
-    # whether each tree it reads is a jj checkout.
-    tools = [
-        "bun",
-        "bun_checkout",
-        "go",
-        "jj",
-        "source_tree",
+    tags = [
+        "no-sandbox",
+        "requires-network",
     ],  # keep
     deps = [
         "//tools/moves/internal/gitx",
@@ -58,10 +58,11 @@ go_test(
         "//tools/moves/internal/splittest",
         "//tools/moves/internal/testrepo",
         "//tools/moves/internal/tsbridge",
+        "@com_github_bazelbuild_buildtools//build",
+        "@org_golang_x_mod//modfile",
     ],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
 # keep
 filegroup(
     name = "files_testdata_specifiers_all",

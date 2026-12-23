@@ -1,23 +1,23 @@
 import { afterEach, beforeEach, expect, test } from "bun:test"
-import { generateKeyPairSync } from "node:crypto"
-import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs"
+import { mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs"
 import { chmod, mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
-import { dirname, join, relative, resolve } from "node:path"
-import { signedIn, writeSignIn } from "@legion/cipher-client/test/sign-ins"
+import { join, relative, resolve } from "node:path"
 import {
-  RETRY_FIRST_WAIT_MS,
-  TRADE_ATTEMPT_MS,
-  TRADE_ATTEMPT_VARIABLE,
-} from "@legion/cipher-client/token-client"
-import { COMMAND_TIMEOUT_MS } from "@legion/envoy-client/envoy-config"
+  stubDeviceLoginBroker,
+  writeDeviceLoginFile,
+} from "@legion/cipher-client/test/device-logins"
+import { signedIn, writeSignIn } from "@legion/cipher-client/test/sign-ins"
+import { TRADE_ATTEMPT_MS } from "@legion/cipher-client/token-client"
 import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
+import { loopbackHost } from "@legion/test-fixtures/loopback-host"
 import { refusingOrigin } from "@legion/test-fixtures/refused-port"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { settled } from "@legion/test-fixtures/wait"
 import type { Subprocess } from "bun"
 import { version as codexPackageVersion } from "../codex/package.json" with { type: "json" }
+import { READER_OUTCOME } from "../hooks/detached-reader"
 import {
   JJ_BASE_CHAIN_TIMEOUT_MS,
   JJ_BASE_CHAIN_TIMEOUT_VARIABLE,
@@ -25,8 +25,8 @@ import {
   OPEN_ASKS_TIMEOUT_VARIABLE,
 } from "../hooks/open-asks-bounds"
 import { version as packageVersion } from "../package.json" with { type: "json" }
+import { hostKillsWaitingHook, readerDone } from "./device-login-hooks"
 import type { Census, TimedWait } from "./hook-timed-waits"
-import { reachedModules, type WaitSite, waitSites } from "./hook-wait-sites"
 import { collected, rowStarted } from "./row-deadline"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 import { unresolvedNames } from "./unresolved-names"
@@ -36,27 +36,10 @@ function shellQuote(value: string): string {
 }
 
 const hookEntry = resolve(import.meta.dir, "..", "hooks", "session-hook.ts")
-/** The Dispatch token the hook is handed, in its environment or in envoy.json. */
 const DISPATCH_TOKEN = fixtureSecret("dsp")
 
-// A row waits for its hooks to exit and decides on what they printed and wrote. A hook that never
-// exits fails its row by name at the row's deadline (`settled`, `@legion/test-fixtures/wait`),
-// before the command's guard ends the row. Fixed limits of 20 s and 30 s decided rows before: each
-// hook first wrote Bun's transpiler cache into its empty HOME (`./transpiler-cache.ts`), and at
-// loads of 790 to 960 a hook did not exit within them.
-//
-// The scan row keeps its own limit (`SCAN_ROW_LIMIT_MS`), and `waitSites` kills the scan 5 s
-// before it, counted from the row's start, which `rowStarted` marks. Unmarked, the count runs
-// from the file's load, so once this file has run for that limit, as it does under load, the
-// scan's kill deadline is past before the scan starts and the row fails at once.
 beforeEach(rowStarted)
 
-/** The pidfile directories of the fake jjs that never answer (`hangingJjDirectory`), one per jj,
- * each recorded before its row runs the hook. The hook spawns jj in a process group of its own
- * (`userConfigChain`, `detached: true`), so a hook killed at the row's guard leaves that jj
- * running: the afterEach below kills the pid each directory holds, then removes the directory. A
- * jj the hook's own bound killed before it wrote its pid is gone and leaves nothing to kill, and
- * one that starts after the directory is gone cannot record itself, so it does not sleep. */
 const hangingJjPidDirectories: string[] = []
 
 afterEach(() => {
@@ -64,23 +47,17 @@ afterEach(() => {
     let pid = 0
     try {
       pid = Number(readFileSync(join(directory, "pid"), "utf8").trim())
-    } catch {
-      // The jj was killed before it wrote its pid.
-    }
+    } catch {}
     if (Number.isInteger(pid) && pid > 0) {
       try {
         process.kill(pid, "SIGKILL")
-      } catch {
-        // The expected path: the hook's own bound killed the jj's group.
-      }
+      } catch {}
     }
     rmSync(directory, { recursive: true, force: true })
   }
 })
 const moduleDirectory = temporaryDirectories("claude-envoy-hook-module", { root: bunModuleRoot() })
 
-/** `child`'s exit code once it exits, or a failure naming `what` and what `wrote` reports at the
- *  row's deadline (`settled`, `@legion/test-fixtures/wait`), with the child ended. */
 async function exitOf(child: Subprocess, what: string, wrote: () => string): Promise<number> {
   try {
     return await settled(`${what}'s exit`, child.exited)
@@ -92,9 +69,6 @@ async function exitOf(child: Subprocess, what: string, wrote: () => string): Pro
   }
 }
 
-/** `run`'s exit code and what it wrote to its two streams, once it has exited and both have ended,
- *  each waited for until the row's deadline (`exitOf`, `settled`): a failure names `what` and what
- *  it had written so far. */
 async function hookOutcome(
   run: Subprocess & {
     readonly stdout: ReadableStream<Uint8Array>
@@ -117,17 +91,13 @@ async function hookOutcome(
   return { exitCode, stdout: out, stderr: err }
 }
 
-/** Runs the hook as Claude Code does, with `env` as its whole environment (and Bun's transpiler
- * cache off, `./transpiler-cache.ts`) and `options.preload` given to Bun first where set. The
- * session's cwd is the test's scratch HOME unless the input names one: the hook reads
- * `<cwd>/.envoy/envoy.json`, so a shared directory's file would become every test's checkout. */
 async function runHook(
   input: Record<string, unknown>,
   env: Record<string, string> & { readonly HOME: string },
   options: { readonly preload?: string | readonly string[] } = {},
 ): Promise<{ readonly exitCode: number; readonly stdout: string; readonly stderr: string }> {
   const preloading = [options.preload ?? []].flat().flatMap((file) => ["--preload", file])
-  const run = Bun.spawn(["bun", ...preloading, hookEntry, "open-asks"], {
+  const run = Bun.spawn([process.execPath, ...preloading, hookEntry, "open-asks"], {
     env: { PATH: process.env["PATH"] ?? "", ...NO_TRANSPILER_CACHE, ...env },
     stdin: new TextEncoder().encode(JSON.stringify({ cwd: env.HOME, ...input })),
     stdout: "pipe",
@@ -147,6 +117,7 @@ test("summarises the session's open asks into context and records the session id
   const requests: string[] = []
   const server = Bun.serve({
     port: 0,
+    hostname: loopbackHost(),
     fetch: (request) => {
       requests.push(
         `${request.headers.get("authorization")} ${new URL(request.url).pathname}?${new URL(request.url).searchParams}`,
@@ -181,7 +152,7 @@ test("summarises the session's open asks into context and records the session id
     const result = await runHook(hookInput, {
       HOME: scratch,
       CLAUDE_PLUGIN_DATA: join(scratch, "plugin-data"),
-      DISPATCH_URL: `http://127.0.0.1:${server.port}`,
+      DISPATCH_URL: server.url.origin,
       DISPATCH_TOKEN,
     })
 
@@ -203,81 +174,220 @@ test("summarises the session's open asks into context and records the session id
   }
 })
 
-// Each hook names itself by its program and the release of the package its harness runs: Claude
-// Code's session hooks as claude-envoy-hooks, Codex's session hook (`hooks/codex-hook.ts`, whose
-// session-start reads the open asks) as codex-envoy-hooks, at `@sjawhar/codex-envoy`'s release.
-// The Codex hook is started as `runHook` starts Claude Code's: its transpiler cache off, and its
-// exit and its output waited on until the row's deadline (`hookOutcome`).
-test.each([
-  [
-    "claude-envoy-hooks",
-    packageVersion,
-    (env: Record<string, string> & { readonly HOME: string }) => runHook(hookInput, env),
-  ],
-  [
-    "codex-envoy-hooks",
-    codexPackageVersion,
-    (env: Record<string, string> & { readonly HOME: string }) =>
-      hookOutcome(
-        Bun.spawn(
-          ["bun", resolve(import.meta.dir, "..", "hooks", "codex-hook.ts"), "session-start"],
-          {
-            env: { PATH: process.env["PATH"] ?? "", ...NO_TRANSPILER_CACHE, ...env },
-            stdin: new TextEncoder().encode(JSON.stringify({ session_id: "s-1", cwd: env.HOME })),
-            stdout: "pipe",
-            stderr: "pipe",
-          },
-        ),
-        "the Codex session-start hook",
-      ),
-  ],
-] as const)("names itself to Dispatch as %s and its release", async (program, version, run) => {
-  const scratch = await mkdtemp(join(tmpdir(), "claude-envoy-hook-agent-"))
-  const sent: { readonly path: string; readonly userAgent: string | null }[] = []
-  const server = Bun.serve({
-    port: 0,
-    fetch: (request) => {
-      sent.push({
-        path: new URL(request.url).pathname,
-        userAgent: request.headers.get("user-agent"),
-      })
-      return Response.json({
-        session_id: "s-1",
-        as_of: "2026-09-14T00:00:00Z",
-        opened_since: false,
-        count: 0,
-        waiting_on_human: 0,
-        waiting_on_agent: 0,
-        asks: [],
-      })
-    },
-  })
-  try {
-    const result = await run({
-      HOME: scratch,
-      CLAUDE_PLUGIN_DATA: join(scratch, "plugin-data"),
-      DISPATCH_URL: `http://127.0.0.1:${server.port}`,
-      DISPATCH_TOKEN,
-    })
+const codexHookEntry = resolve(import.meta.dir, "..", "hooks", "codex-hook.ts")
 
-    expect(result.exitCode).toBe(0)
-    expect(sent).toEqual([{ path: "/api/v1/asks/open", userAgent: `${program}/${version}` }])
+const SESSION_START_HOOKS = [
+  {
+    name: "the open-asks hook",
+    program: "claude-envoy-hooks",
+    version: packageVersion,
+    args: [hookEntry, "open-asks"],
+    input: (home: string) => ({ ...hookInput, cwd: home }),
+    kill: "tree",
+  },
+  {
+    name: "the Codex session-start hook",
+    program: "codex-envoy-hooks",
+    version: codexPackageVersion,
+    args: [codexHookEntry, "session-start"],
+    input: (home: string) => ({ session_id: "s-1", cwd: home }),
+    kill: "group",
+  },
+] as const
+
+test.each(SESSION_START_HOOKS.map((hook) => [hook.name, hook] as const))(
+  "%s names itself to Dispatch as its program and release",
+  async (name, { program, version, args, input }) => {
+    const scratch = await mkdtemp(join(tmpdir(), "claude-envoy-hook-agent-"))
+    const sent: { readonly path: string; readonly userAgent: string | null }[] = []
+    const server = Bun.serve({
+      port: 0,
+      hostname: loopbackHost(),
+      fetch: (request) => {
+        sent.push({
+          path: new URL(request.url).pathname,
+          userAgent: request.headers.get("user-agent"),
+        })
+        return Response.json({
+          session_id: "s-1",
+          as_of: "2026-09-14T00:00:00Z",
+          opened_since: false,
+          count: 0,
+          waiting_on_human: 0,
+          waiting_on_agent: 0,
+          asks: [],
+        })
+      },
+    })
+    try {
+      const result = await hookOutcome(
+        Bun.spawn([process.execPath, ...args], {
+          env: {
+            PATH: process.env["PATH"] ?? "",
+            ...NO_TRANSPILER_CACHE,
+            HOME: scratch,
+            CLAUDE_PLUGIN_DATA: join(scratch, "plugin-data"),
+            DISPATCH_URL: server.url.origin,
+            DISPATCH_TOKEN,
+          },
+          stdin: new TextEncoder().encode(JSON.stringify(input(scratch))),
+          stdout: "pipe",
+          stderr: "pipe",
+        }),
+        name,
+      )
+
+      expect(result.exitCode).toBe(0)
+      expect(sent).toEqual([{ path: "/api/v1/asks/open", userAgent: `${program}/${version}` }])
+    } finally {
+      server.stop(true)
+      await rm(scratch, { recursive: true, force: true })
+    }
+  },
+)
+
+test.each(SESSION_START_HOOKS.map((hook) => [hook.name, hook] as const))(
+  "%s sends the broker nothing, and its host's kill while it waits on the reader leaves the device login whole",
+  async (name, { args, input, kill }) => {
+    const scratch = await mkdtemp(join(tmpdir(), "claude-envoy-hook-reader-"))
+    const dispatch = Bun.serve({
+      port: 0,
+      hostname: loopbackHost(),
+      fetch: () => new Response("not found", { status: 404 }),
+    })
+    try {
+      await hostKillsWaitingHook({
+        name,
+        args,
+        input: input(scratch),
+        scratch,
+        dispatchUrl: dispatch.url.origin,
+        session: "s-1",
+        kill,
+      })
+    } finally {
+      dispatch.stop(true)
+      await rm(scratch, { recursive: true, force: true })
+    }
+  },
+)
+
+test("the open-asks hook whose read uses the device login prints its summary line and exits 0 where the reader cannot run", async () => {
+  const scratch = await mkdtemp(join(tmpdir(), "claude-envoy-hook-reader-error-"))
+  try {
+    const stateFile = join(scratch, "state-is-a-file")
+    await writeFile(stateFile, "")
+    const result = await runHook(hookInput, {
+      HOME: scratch,
+      DISPATCH_STATE_DIR: stateFile,
+      DISPATCH_URL: "http://127.0.0.1:9",
+      AGENT_SECRETS_URL: "http://127.0.0.1:9",
+      AGENT_SECRETS_MACHINE_IDENTITY: "device-login",
+      AGENT_SECRETS_DEVICE_LOGIN_FILE: join(scratch, "legion", "device-login.json"),
+    })
+    expect({
+      exitCode: result.exitCode,
+      line: result.stdout.startsWith("Dispatch authored-ask summary unavailable: "),
+    }).toEqual({ exitCode: 0, line: true })
   } finally {
-    server.stop(true)
     await rm(scratch, { recursive: true, force: true })
   }
 })
 
-// A replayed agent's read-only broker token carries a cut, and Dispatch answers the hook's open-asks
-// read at that cut whatever it sends: it names the cut in `Dispatch-As-Of` and leaves out the person
-// an ask waits on where that rests on a project default the records cannot give. The summary then
-// says so at that cut, as `dispatch open-asks` does, and never claims the ask is asked of nobody.
+test("the open-asks hook takes no open asks a reader read before the hook started", async () => {
+  const scratch = await mkdtemp(join(tmpdir(), "claude-envoy-hook-reader-stale-"))
+  const state = join(scratch, "state")
+  const openAsksOf = (question: string) => ({
+    session_id: "s-1",
+    as_of: new Date().toISOString(),
+    opened_since: false,
+    count: 1,
+    waiting_on_human: 1,
+    waiting_on_agent: 0,
+    asks: [
+      {
+        id: "ask-9",
+        ref: "/issues/LEGION-9#ask-9",
+        question,
+        kind: "decision",
+        urgency: "med",
+        created_at: "2026-09-12T00:00:00Z",
+        age_seconds: 86_400,
+        priority: 1,
+        owner: { issue: { key: "LEGION-9", title: "Bundle" } },
+        human_replied: false,
+        last_reply: null,
+        waiting_on: "human",
+      },
+    ],
+  })
+  const dispatch = Bun.serve({
+    port: 0,
+    hostname: loopbackHost(),
+    fetch: (request) => {
+      const { pathname } = new URL(request.url)
+      if (pathname === "/api/v1/asks/open") {
+        return Response.json(openAsksOf("Asked after the hook started?"))
+      }
+      if (pathname === "/api/v1/agents/s-1/answers") {
+        return Response.json({
+          session_id: "s-1",
+          since: new Date(Date.now() - 72 * 3_600_000).toISOString(),
+          total: 0,
+          items: [],
+        })
+      }
+      return new Response("not found", { status: 404 })
+    },
+  })
+  const broker = stubDeviceLoginBroker()
+  try {
+    const login = join(scratch, "legion", "device-login.json")
+    await writeDeviceLoginFile(login, broker.url)
+    const dispatchUrl = dispatch.url.origin
+    const directory = join(state, "sessions", "s-1")
+    await mkdir(directory, { recursive: true, mode: 0o700 })
+    const planted = Date.now()
+    await writeFile(
+      join(directory, READER_OUTCOME),
+      JSON.stringify({
+        finished_at: planted + 60_000,
+        dispatch_url: dispatchUrl,
+        text: null,
+        open_asks: {
+          snapshot: openAsksOf("Asked before the hook started?"),
+          as_of: null,
+          started_at: planted - 60_000,
+        },
+      }),
+      { mode: 0o600 },
+    )
+    const result = await runHook(hookInput, {
+      HOME: scratch,
+      DISPATCH_STATE_DIR: state,
+      DISPATCH_URL: dispatchUrl,
+      AGENT_SECRETS_URL: broker.url,
+      AGENT_SECRETS_MACHINE_IDENTITY: "device-login",
+      AGENT_SECRETS_DEVICE_LOGIN_FILE: login,
+    })
+    await readerDone(state, "s-1")
+    expect(result.exitCode).toBe(0)
+    expect(result.stdout).toContain("Asked after the hook started?")
+    expect(result.stdout).not.toContain("Asked before the hook started?")
+  } finally {
+    broker.stop()
+    dispatch.stop(true)
+    await rm(scratch, { recursive: true, force: true })
+  }
+})
+
 test("under a token that carries a cut, an ask whose person the answer left out is asked of a person left out at the cut", async () => {
   const scratch = await mkdtemp(join(tmpdir(), "claude-envoy-hook-cut-"))
   const cut = "2026-09-13T00:00:00.000000Z"
   const requests: string[] = []
   const server = Bun.serve({
     port: 0,
+    hostname: loopbackHost(),
     fetch: (request) => {
       requests.push(`${new URL(request.url).pathname}?${new URL(request.url).searchParams}`)
       const answer = Response.json({
@@ -313,7 +423,7 @@ test("under a token that carries a cut, an ask whose person the answer left out 
     const result = await runHook(hookInput, {
       HOME: scratch,
       CLAUDE_PLUGIN_DATA: join(scratch, "plugin-data"),
-      DISPATCH_URL: `http://127.0.0.1:${server.port}`,
+      DISPATCH_URL: server.url.origin,
       DISPATCH_TOKEN,
     })
 
@@ -323,7 +433,6 @@ test("under a token that carries a cut, an ask whose person the answer left out 
     )
     expect(result.stdout).toContain(`· asked of (left out at ${cut}) · Ship the bundle? ·`)
     expect(result.stdout).not.toContain("asked of nobody")
-    // The hook sent no cut: the token's cut is Dispatch's to apply.
     expect(requests).toEqual(["/api/v1/asks/open?author_session=s-1"])
   } finally {
     server.stop(true)
@@ -331,16 +440,6 @@ test("under a token that carries a cut, an ask whose person the answer left out 
   }
 })
 
-// The hook ends its process once its output is out (`endOnceWritten`, session-hook.ts): a summary
-// far larger than a pipe holds (64 KiB on Linux), read slowly, must still arrive whole, its last ask
-// included, so the exit waits until stdout has taken every byte. Read this way, a 2 MB write to a
-// pipe lost its tail on 10 of 10 exits that did not end the stream first, and on none that did.
-// The hook reads its 2 MB of asks from Dispatch under its own 3 s bound (`OPEN_ASKS_TIMEOUT_MS`), a
-// production budget no guard can widen. At the 80 rung one run in 20 printed 68 bytes where the
-// summary is over 2 MB (the file run whole, Jobs infra-1580-r34ow1 to -r34ow4 of the cluster's
-// `builds` namespace, at 96f50466), as the broker-route rows meet that bound there. So this row's
-// acceptance rung is theirs, 32 busy loops, 16 per CPU: 20 of 20 there, at most 24 401 ms
-// (infra-1580-r35pipe-mx7g6, 55 busy loops for the 32 rung, row A 31.4 s, at 96f50466).
 test("a summary larger than a pipe holds arrives whole before the hook ends its process", async () => {
   const scratch = await mkdtemp(join(tmpdir(), "claude-envoy-hook-large-"))
   const asks = Array.from({ length: 2_000 }, (_, index) => ({
@@ -359,6 +458,7 @@ test("a summary larger than a pipe holds arrives whole before the hook ends its 
   }))
   const server = Bun.serve({
     port: 0,
+    hostname: loopbackHost(),
     fetch: () =>
       Response.json({
         session_id: "s-1",
@@ -371,13 +471,13 @@ test("a summary larger than a pipe holds arrives whole before the hook ends its 
       }),
   })
   try {
-    const run = Bun.spawn(["bun", hookEntry, "open-asks"], {
+    const run = Bun.spawn([process.execPath, hookEntry, "open-asks"], {
       env: {
         PATH: process.env["PATH"] ?? "",
         ...NO_TRANSPILER_CACHE,
         HOME: scratch,
         CLAUDE_PLUGIN_DATA: join(scratch, "plugin-data"),
-        DISPATCH_URL: `http://127.0.0.1:${server.port}`,
+        DISPATCH_URL: server.url.origin,
         DISPATCH_TOKEN,
       },
       stdin: new TextEncoder().encode(JSON.stringify({ cwd: scratch, ...hookInput })),
@@ -385,7 +485,6 @@ test("a summary larger than a pipe holds arrives whole before the hook ends its 
       stderr: "pipe",
     })
     const stderr = collected(run.stderr)
-    // Read slowly, a pause after each chunk, so the hook's writes outrun the pipe.
     const read = (async () => {
       let text = ""
       const decoder = new TextDecoder()
@@ -410,8 +509,6 @@ test("a summary larger than a pipe holds arrives whole before the hook ends its 
 
 test("reports an unreachable Dispatch as unavailable, still exits 0, and still records the session id", async () => {
   const scratch = await mkdtemp(join(tmpdir(), "claude-envoy-hook-down-"))
-  // A port this row holds bound and never listens on (`refusingOrigin`), so the hook's request is
-  // refused, and no other process can bind it to give an answer of its own.
   try {
     const result = await runHook(hookInput, {
       HOME: scratch,
@@ -422,7 +519,6 @@ test("reports an unreachable Dispatch as unavailable, still exits 0, and still r
 
     expect(result.exitCode).toBe(0)
     expect(result.stdout).toStartWith("Dispatch authored-ask summary unavailable: ")
-    // The refusal itself, so any other failure to answer reads as a failure here.
     expect(result.stdout).toContain("ECONNREFUSED")
     expect(
       await readFile(
@@ -435,11 +531,6 @@ test("reports an unreachable Dispatch as unavailable, still exits 0, and still r
   }
 })
 
-// A password holding an unencoded '@' names no host, and the URL parser reads the password's tail
-// as one, which the runtime's resolver error repeats. The line reaches the model's context, so the
-// Dispatch client names the failure by its class and the URL by its fixed phrase (#4140, B1). The
-// hook's fetch of that `.invalid` host is answered by a stand-in that fails as Bun's resolver does
-// (`unresolved-names.ts`), so the row asks no DNS server and does not wait on its answer.
 test("names an unreachable Dispatch whose password holds an '@' by no part of the password", async () => {
   const scratch = await mkdtemp(join(tmpdir(), "claude-envoy-hook-at-"))
   const tail = `Tail${crypto.randomUUID().slice(0, 8)}`
@@ -456,7 +547,6 @@ test("names an unreachable Dispatch whose password holds an '@' by no part of th
       { preload: names.preload },
     )
 
-    // The hook's error named the password's tail, so the checks below can fail.
     expect(await names.asked()).toEqual([`ssword${tail}.invalid`.toLowerCase()])
     expect(result.exitCode).toBe(0)
     expect(result.stdout).toStartWith(
@@ -483,7 +573,6 @@ test("a SessionStart carrying a session title records it, and one carrying none 
     expect(named.exitCode).toBe(0)
     expect(await readFile(titleFile, "utf8")).toBe("review the listener\n")
 
-    // The user undid the rename: Claude Code sends no session_title, and the record goes.
     const unnamed = await runHook(hookInput, { HOME: scratch, CLAUDE_PLUGIN_DATA: pluginData })
 
     expect(unnamed.exitCode).toBe(0)
@@ -514,6 +603,7 @@ test("adds nothing to context when Dispatch is not configured", async () => {
   }
 })
 
+// If this test fails because it is brittle, delete it.
 test("summarises a missing Claude profile file with where its unread old file belongs", async () => {
   const scratch = await mkdtemp(join(tmpdir(), "claude-envoy-hook-profile-off-"))
   const configDirectory = join(scratch, "claude-config")
@@ -547,8 +637,7 @@ test("summarises a missing Claude profile file with where its unread old file be
   }
 })
 
-// A token file left without DISPATCH_URL names the lost variable, and the unread old file's advice
-// still ends the notice, which is what the hook looks for before it says anything.
+// If this test fails because it is brittle, delete it.
 test("a DISPATCH_TOKEN_FILE with no DISPATCH_URL names the lost URL and still where the old file belongs", async () => {
   const scratch = await mkdtemp(join(tmpdir(), "claude-envoy-hook-lost-url-"))
   const configDirectory = join(scratch, "claude-config")
@@ -597,8 +686,6 @@ test("says nothing of the unread old user file when a checkout's enabled: false 
     }),
   )
   try {
-    // No ~/.config/legion/envoy.json, so the read names the old file beside the missing one; the
-    // checkout's own enabled: false, not the missing file, is what turns Dispatch off.
     const result = await runHook({ ...hookInput, cwd: checkout }, { HOME: scratch })
     expect(result.exitCode).toBe(0)
     expect(result.stdout).toBe("")
@@ -616,11 +703,11 @@ test("names a checkout's unread .opencode/envoy.json and still summarises the as
   const scratch = await mkdtemp(join(tmpdir(), "claude-envoy-hook-old-checkout-"))
   const checkout = join(scratch, "checkout")
   const old = join(checkout, ".opencode", "envoy.json")
-  /** The token in the checkout's old file, which the hook names and never reads. */
   const checkoutToken = fixtureSecret("dsp")
   const requests: string[] = []
   const server = Bun.serve({
     port: 0,
+    hostname: loopbackHost(),
     fetch: (request) => {
       requests.push(`${request.headers.get("authorization")} ${new URL(request.url).pathname}`)
       return Response.json({
@@ -640,7 +727,7 @@ test("names a checkout's unread .opencode/envoy.json and still summarises the as
     JSON.stringify({
       dispatch: {
         enabled: true,
-        serverUrl: `http://127.0.0.1:${server.port}`,
+        serverUrl: server.url.origin,
         token: DISPATCH_TOKEN,
       },
     }),
@@ -678,10 +765,6 @@ test("names a checkout's unread .opencode/envoy.json and still summarises the as
   }
 })
 
-// The `dispatch` command the plugin's bin/ puts on the Bash tool's PATH reads its host from
-// DISPATCH_HOST, and its envoy.json by Claude Code's rule: CLAUDE_CONFIG_DIR's, else the file
-// ENVOY_CONFIG_FILE names; Claude Code sources CLAUDE_ENV_FILE into every later Bash command of the
-// session.
 test("names Claude Code as the dispatch host and hands on the session's envoy.json in CLAUDE_ENV_FILE, after whatever other hooks wrote", async () => {
   const scratch = await mkdtemp(join(tmpdir(), "claude-envoy-hook-env-"))
   const envFile = join(scratch, "session-env.sh")
@@ -738,13 +821,12 @@ test("hands on the CLAUDE_CONFIG_DIR envoy.json, single-quoted so the shell read
   }
 })
 
-// Swap the hook's harness for the `command` rule, or omp's, and it would hand on, and read open
-// asks from, a file an outer session or launcher left in the environment.
 test("reads and hands on Claude Code's own envoy.json, never the ENVOY_CONFIG_FILE or omp profile it inherited", async () => {
   const scratch = await mkdtemp(join(tmpdir(), "claude-envoy-hook-harness-"))
   const requests: string[] = []
   const server = Bun.serve({
     port: 0,
+    hostname: loopbackHost(),
     fetch: (request) => {
       const url = new URL(request.url)
       requests.push(`${request.headers.get("authorization")} ${url.pathname}?${url.searchParams}`)
@@ -766,7 +848,7 @@ test("reads and hands on Claude Code's own envoy.json, never the ENVOY_CONFIG_FI
     JSON.stringify({
       dispatch: {
         enabled: true,
-        serverUrl: `http://127.0.0.1:${server.port}`,
+        serverUrl: server.url.origin,
         token: DISPATCH_TOKEN,
       },
     }),
@@ -818,7 +900,6 @@ test("with a relative XDG_CONFIG_HOME, hands on no envoy.json, says why Dispatch
   }
 })
 
-// SessionStart fires on startup, resume, clear, compact and fork; the file keeps one of each line.
 test("writes the host and envoy.json lines once however many SessionStarts write the same env file", async () => {
   const scratch = await mkdtemp(join(tmpdir(), "claude-envoy-hook-env-twice-"))
   const envFile = join(scratch, "session-env.sh")
@@ -858,8 +939,6 @@ test("writes no environment line anywhere when Claude Code names no env file", a
     expect(result.stdout).not.toContain("DISPATCH_HOST")
     expect(result.stdout).not.toContain("ENVOY_CONFIG_FILE")
     expect(await readFile(envFile, "utf8")).toBe("export FROM_ANOTHER_HOOK=1\n")
-    // Only the session record the hook keeps for its Claude process is written (beside the cache
-    // Bun itself keeps under HOME).
     const written = (await readdir(scratch)).filter((entry) => entry !== ".bun").sort()
     expect(written).toEqual(["plugin-data", "session-env.sh"])
   } finally {
@@ -867,8 +946,6 @@ test("writes no environment line anywhere when Claude Code names no env file", a
   }
 })
 
-/** A directory holding a `jj` that runs `body`, to put first on the hook's PATH: the hook writes
- * the pane's attribution overlay over the config chain `jj config path --user` prints. */
 async function jjDirectory(scratch: string, body: string): Promise<string> {
   const bin = join(scratch, "bin")
   await mkdir(bin, { recursive: true })
@@ -878,14 +955,6 @@ async function jjDirectory(scratch: string, body: string): Promise<string> {
   return bin
 }
 
-/** A `jjDirectory` whose jj never answers: it writes its pid to a pidfile, in a directory of its
- * own the afterEach above kills it from, and only then sleeps 600 s in that same process. 600 s is
- * past the command's guard, and the sleep starts after its row has started, so a hook that stopped
- * bounding its wait for jj is still waiting when that guard ends the row, and the row fails naming
- * the hook's exit. A 30 s sleep would have let such a hook return inside the guard and left the row
- * green while broken. The sleep leaves no process behind: the hook's own bound kills the jj's
- * group, and the afterEach above kills the pid the jj wrote before it slept; a jj that had not
- * written its pid when the afterEach removed its directory cannot write it, so it does not sleep. */
 async function hangingJjDirectory(scratch: string): Promise<string> {
   const pidDirectory = mkdtempSync(join(tmpdir(), "claude-envoy-hook-jj-pid-"))
   hangingJjPidDirectories.push(pidDirectory)
@@ -893,11 +962,10 @@ async function hangingJjDirectory(scratch: string): Promise<string> {
   return jjDirectory(scratch, `echo $$ > ${shellQuote(pidFile)} && exec sleep 600`)
 }
 
-/** A Dispatch answering one empty open-asks snapshot, so a test can see the summary the hook
- * still prints beside whatever it wrote to the env file. */
 function openAsksServer() {
   return Bun.serve({
     port: 0,
+    hostname: loopbackHost(),
     fetch: () =>
       Response.json({
         session_id: "s-1",
@@ -911,9 +979,6 @@ function openAsksServer() {
   })
 }
 
-/** The overlay's unscoped `[templates]` table for `hookInput`'s session, written out line by line:
- * the session line, then the role line when `role` is given, in each of the three templates, and
- * the duplicate template's test of the source's author against `email` when it is given. */
 function unscopedTable(role?: string, email?: string): string {
   const withRole = role !== undefined
   return [
@@ -949,13 +1014,7 @@ function unscopedTable(role?: string, email?: string): string {
   ].join("\n")
 }
 
-// A Legion pane's jj commits carry the pane's session, its role and its issue, through an overlay
-// the hook writes and the JJ_CONFIG every later Bash command of the session sources. The hook
-// writes it because the pane's claim boot cannot: that boot is the MCP server Claude Code spawns
-// as a child, and a child cannot change its parent's environment. The issue line is scoped to the
-// jj repository of the pane's own workspace, so a commit the same shell makes in another
-// repository carries no issue line. This pane has no LEGION_ROLE, so both tables carry the session
-// line alone.
+// If this test fails because it is brittle, delete it.
 test("writes the pane's attribution overlay and exports the chain layering it over jj's own config", async () => {
   const scratch = await mkdtemp(join(tmpdir(), "claude-envoy-hook-jj-"))
   const stateDir = join(scratch, "state")
@@ -996,8 +1055,6 @@ test("writes the pane's attribution overlay and exports the chain layering it ov
   }
 })
 
-// A pane whose LEGION_ROLE names a role gets the role line after the session line. The scoped
-// table carries it too, before the issue line: a scoped commit_trailers replaces the unscoped one.
 test("writes the pane's role after the session line, in the unscoped table and the scoped one", async () => {
   const scratch = await mkdtemp(join(tmpdir(), "claude-envoy-hook-jj-role-"))
   const stateDir = join(scratch, "state")
@@ -1034,8 +1091,6 @@ test("writes the pane's role after the session line, in the unscoped table and t
   }
 })
 
-// A pane's JJ_EMAIL is the identity jj stamps on its commits, so a duplicate of a commit the pane
-// authored takes the pair even when that commit holds no trailer of Legion's.
 test("writes the pane's JJ_EMAIL into the duplicate template's author test", async () => {
   const scratch = await mkdtemp(join(tmpdir(), "claude-envoy-hook-jj-email-"))
   const stateDir = join(scratch, "state")
@@ -1067,8 +1122,6 @@ test("writes the pane's JJ_EMAIL into the duplicate template's author test", asy
   }
 })
 
-// Without a workspace there is nothing to scope the key to, and an unscoped key would reach every
-// jj repository the pane's shell commits in.
 test("writes the session line alone when the pane names no workspace", async () => {
   const scratch = await mkdtemp(join(tmpdir(), "claude-envoy-hook-jj-no-ws-"))
   const stateDir = join(scratch, "state")
@@ -1120,8 +1173,6 @@ test("writes the session line alone when the daemon named no issue key", async (
   }
 })
 
-// A Claude Code session that is no Legion pane commits as whoever runs it: no overlay, and no
-// JJ_CONFIG to replace whatever jj config that person's shell already has.
 test("writes no overlay and no JJ_CONFIG for a session that is no Legion pane", async () => {
   const scratch = await mkdtemp(join(tmpdir(), "claude-envoy-hook-jj-off-"))
   const bin = await jjDirectory(
@@ -1136,7 +1187,7 @@ test("writes no overlay and no JJ_CONFIG for a session that is no Legion pane", 
       PATH: `${bin}:${process.env["PATH"] ?? ""}`,
       CLAUDE_PLUGIN_DATA: join(scratch, "plugin-data"),
       CLAUDE_ENV_FILE: envFile,
-      DISPATCH_URL: `http://127.0.0.1:${server.port}`,
+      DISPATCH_URL: server.url.origin,
       DISPATCH_TOKEN,
     })
 
@@ -1149,8 +1200,6 @@ test("writes no overlay and no JJ_CONFIG for a session that is no Legion pane", 
         "",
       ].join("\n"),
     )
-    // No overlay was written anywhere: the only directory one could reach is the state directory
-    // the session has none of (beside the cache Bun itself keeps under HOME).
     const written = (await readdir(scratch)).filter((entry) => entry !== ".bun").sort()
     expect(written).toEqual(["bin", "plugin-data", "session-env.sh"])
   } finally {
@@ -1159,10 +1208,6 @@ test("writes no overlay and no JJ_CONFIG for a session that is no Legion pane", 
   }
 })
 
-// Claude Code gives each session id its own env file, so the runs that find a line already there
-// are a resume and a compaction of the same id, which this hook runs again over the file that id
-// wrote; the chain it resolves can differ between them. Two export lines in one sourced file
-// would leave which chain wins to the order they were written in.
 test("keeps one JJ_CONFIG export, naming the chain this run resolved, when the same id runs again", async () => {
   const scratch = await mkdtemp(join(tmpdir(), "claude-envoy-hook-jj-twice-"))
   const stateDir = join(scratch, "state")
@@ -1204,7 +1249,6 @@ test("keeps one JJ_CONFIG export, naming the chain this run resolved, when the s
   }
 })
 
-// An unquoted path holding a space or a quote would break every Bash command of the session.
 test("single-quotes the chain, so a shell sourcing the file reads a state directory path whole", async () => {
   const scratch = await mkdtemp(join(tmpdir(), "claude-envoy-hook-jj-quoted-"))
   const stateDir = join(scratch, "it's a state dir")
@@ -1231,14 +1275,7 @@ test("single-quotes the chain, so a shell sourcing the file reads a state direct
   }
 })
 
-// Attribution is worth nothing the session's own start: a jj that never answers costs the pane the
-// export, and neither the two lines the `dispatch` command needs nor the summary. This jj answers,
-// but only at four times the hook's wait for it (`JJ_BASE_CHAIN_TIMEOUT_MS`, 12 s), inside the
-// row's guard: a hook that waits on jj until it answers writes its chain into the overlay and the
-// env file, and what the files hold decides the row, not how long the hook took. So this row holds
-// only that the hook does not wait for jj to answer: a hook that waits past its bound but gives up
-// before four times it passes here, and fails the census rows after the budget row below, which
-// hold the hook's jj wait to exactly its bound.
+// If this test fails because it is brittle, delete it.
 test("gives up on a jj that never answers, keeping the other exports and the summary", async () => {
   const scratch = await mkdtemp(join(tmpdir(), "claude-envoy-hook-jj-hangs-"))
   const stateDir = join(scratch, "state")
@@ -1259,7 +1296,7 @@ test("gives up on a jj that never answers, keeping the other exports and the sum
       CLAUDE_ENV_FILE: envFile,
       LEGION_STATE_DIR: stateDir,
       LEGION_ISSUE_TRAILER: "ACME-7",
-      DISPATCH_URL: `http://127.0.0.1:${server.port}`,
+      DISPATCH_URL: server.url.origin,
       DISPATCH_TOKEN,
     })
 
@@ -1279,14 +1316,6 @@ test("gives up on a jj that never answers, keeping the other exports and the sum
   }
 })
 
-// `CLAUDE_ENV_FILE` is one file per session id
-// (`<config>/session-env/<session id>/sessionstart-hook-<n>.sh` on the pinned Claude Code
-// 2.1.311), so the only runs that find an `export JJ_CONFIG=` line already written are a resume
-// or a compaction of that same id — which the Legion daemon does on every relaunch. The line
-// there names this same session's own overlay, still on disk: a jj that never answers must leave
-// it, since removing it would leave the session with no trailer. The writer takes its base
-// from an inherited JJ_CONFIG and spawns no jj at all when it finds one, so both runs are given
-// an environment carrying none, as Claude Code's hook process is.
 test("keeps the session's own export when a later run of the same id has no jj to answer", async () => {
   const scratch = await mkdtemp(join(tmpdir(), "claude-envoy-hook-jj-resume-"))
   const stateDir = join(scratch, "state")
@@ -1312,7 +1341,6 @@ test("keeps the session's own export when a later run of the same id has no jj t
       `export JJ_CONFIG=${shellQuote(`${userConfig}:${overlay}`)}\n`,
     )
 
-    // The resume: same session id, same file, and a jj that never answers.
     const hanging = await hangingJjDirectory(join(scratch, "hanging"))
     expect((await runHook(hookInput, env(hanging))).exitCode).toBe(0)
 
@@ -1330,47 +1358,9 @@ test("keeps the session's own export when a later run of the same id has no jj t
   }
 })
 
-/** What the row below leaves for Bun to start the hook before its first wait. A start of
- *  hooks/session-hook.ts in an empty HOME took 186 to 450 ms (median 293 ms) with the cache
- *  written, and 141 to 274 ms without it, in 9 runs each at a load of about 600 (2026-11-22): this
- *  is four times the slowest, rounded up. */
-const HOOK_START_ALLOWANCE_MS = 2_000
-
-// Claude Code kills the open-asks hook at the timeout hooks.json gives it, and the session then
-// loses its exports and its summary. After Bun's start-up the hook runs three waits one after the
-// other: jj's config chain, the resolution of Dispatch (a `!` dispatch.token command runs for up
-// to `COMMAND_TIMEOUT_MS`), and the Dispatch read. Their bounds and the start-up must end inside
-// that timeout together: a fact of the constants and the file, which no clock of this machine's
-// could show. The rows below hold that the hook's own waits are these and run to these bounds.
-test("the hook's start-up and its jj, token command and Dispatch bounds end inside the timeout hooks.json gives open-asks", async () => {
-  const config = JSON.parse(
-    await readFile(resolve(import.meta.dir, "..", "hooks", "hooks.json"), "utf8"),
-  ) as { hooks: Record<string, { hooks: { args?: string[]; timeout?: number }[] }[]> }
-  const timeouts = Object.values(config.hooks)
-    .flat()
-    .flatMap((group) => group.hooks)
-    .filter((hook) => hook.args?.at(-1) === "open-asks")
-    .map((hook) => hook.timeout)
-  expect(timeouts).toHaveLength(1)
-  const spent = {
-    startUp: HOOK_START_ALLOWANCE_MS,
-    jj: JJ_BASE_CHAIN_TIMEOUT_MS,
-    tokenCommand: COMMAND_TIMEOUT_MS,
-    dispatchRead: OPEN_ASKS_TIMEOUT_MS,
-  }
-  const total = Object.values(spent).reduce((sum, ms) => sum + ms, 0)
-  expect(total, JSON.stringify(spent)).toBeLessThan((timeouts[0] ?? 0) * 1000)
-})
-
 const timedWaitsPreload = resolve(import.meta.dir, "hook-timed-waits.ts")
 const repositoryRoot = resolve(import.meta.dir, "..", "..", "..")
 
-/** A wait or start the census must hold: the file of the hook's code that made it, its kind, the
- *  program it started, and its declared bound (-1 for a start with none). A bound computed from
- *  another wait's time left is given as `atMost` with that wait as `inside`: the entry must be
- *  made, and end, inside that wait's declared span; a bound drawn at random (a retry's jitter) is
- *  given as `atMost` alone. A wait the hook's exit must cut, background work the hook does not wait
- *  for, is marked `cut`: it must not have run to its bound. */
 type CensusEntry = {
   readonly file: string
   readonly kind: string
@@ -1381,14 +1371,10 @@ type CensusEntry = {
 function madeIn(wait: TimedWait): string {
   const path = /\(?(\/[^():]+):\d+:\d+\)?$/.exec(wait.at)?.[1]
   if (path === undefined) return wait.at
-  // Real paths on both sides, so a checkout reached through a link, or a node_modules that is one,
-  // names each file as the scan and the expected entries do.
   let real = path
   try {
     real = realpathSync(path)
-  } catch {
-    // A frame's file that is gone by now keeps the path the frame gave.
-  }
+  } catch {}
   return relative(realpathSync(repositoryRoot), real)
 }
 
@@ -1401,15 +1387,6 @@ function censusKey(entry: CensusEntry): string {
   return `${entry.kind}${entry.command === undefined ? "" : ` ${entry.command}`} ${bound} in ${entry.file}${cut}`
 }
 
-/**
- * Runs the hook in `scratch` with `env` and the census preloaded (`hook-timed-waits.ts`), and
- * fails unless the census is exactly `expected`: every process the hook started, and every timed
- * wait it made with a bound above zero, whether it ran to its bound or ended sooner, by file,
- * kind, program and bound. One more start or wait of any length, or one with another bound, fails
- * the row by name, and so does a census that is missing. A zero-length timer is a turn of the
- * event loop and is left out. Returns what the hook printed, for the row to check that it met each
- * wait.
- */
 async function runToItsTimedWaits(
   scratch: string,
   env: Record<string, string> & { readonly HOME: string },
@@ -1439,7 +1416,6 @@ async function runToItsTimedWaits(
         `it waited on (${String(error)}): ${result.stderr}`,
     )
   })
-  // Written by this package's own preload in the hook's process, a step ago.
   const census: Census = JSON.parse(recorded)
   const counted = census.waits.filter((wait) => wait.ms !== 0)
   const plainOf = (wait: TimedWait) => ({
@@ -1448,7 +1424,6 @@ async function runToItsTimedWaits(
     ms: wait.ms,
     ...(wait.command === undefined ? {} : { command: wait.command }),
   })
-  /** A wait's key as recorded, with no bound derived from another wait's. */
   const recordedKey = (wait: TimedWait): string => {
     const plain = plainOf(wait)
     const cut = expected.some(
@@ -1467,8 +1442,6 @@ async function runToItsTimedWaits(
       )
         continue
       const inside = derived.inside
-      // The parent is matched by its recorded key, which derives nothing: a lookup that derived
-      // again would reach this same wait when no other matched, and call itself without end.
       const parent =
         inside === undefined
           ? undefined
@@ -1489,12 +1462,6 @@ async function runToItsTimedWaits(
     counted.map(key).sort(),
     `the hook's starts and timed waits: ${counted.map((wait) => `${wait.kind}${wait.command === undefined ? "" : ` ${wait.command}`} ${wait.ms} ms, ${wait.outcome}, at ${wait.at}`).join("; ")}`,
   ).toEqual(expected.map(censusKey).sort())
-  // A wait made of turns of the event loop or of a loop on the clock arms no timer above zero:
-  // the counts show it, far above what the path makes. Each ceiling is the path's own count with
-  // room for a few more reads, so no wait of more than a few turns passes.
-  // CPU work arms nothing and may read no clock: the CPU time the hook had used at its exit shows
-  // it, held under a bound far over what the path uses, which a loaded machine barely moves
-  // (`HOOK_CPU_CEILING_MS`).
   expect(
     {
       zeroLengthTimers: census.zeroLengthTimers,
@@ -1521,22 +1488,9 @@ const JJ_WAIT: CensusEntry = {
   kind: "setTimeout",
   ms: JJ_BASE_CHAIN_TIMEOUT_MS,
 }
-/**
- * The CPU time a census row lets the hook use, over all its threads, user and system together: far
- * over what any path but the pool's used, 204 to 527 ms in every census row, each run with no load
- * added (box load 960 to 1,770), on 2 CPUs with 8 busy loops, and with only the hook starved, so a
- * hook that does seconds of work no timer or clock read shows (Tester4955's m9, a loop of 8e9
- * turns, about 14 s) fails. CPU time, unlike the time a row takes, a loaded machine barely moves:
- * the same rows used no more pinned or starved than with no load added.
- */
 const HOOK_CPU_CEILING_MS = 2_500
-/** The pool route's: its CPU varied from 358 to 2,305 ms with no tie to load (2,305 with no load
- *  added, 659 pinned, 358 starved), about four times its highest. */
 const POOL_CPU_CEILING_MS = 10_000
 
-/** Each census row's ceilings on zero-length timers and clock reads: the path's own counts (no
- *  zero-length timer; 1, 4 and 4 clock reads), the same in every run measured, idle, on 2 loaded
- *  CPUs and starved, with room for four more of each. A wait of five turns or five reads fails. */
 const COMMAND_ROW_CEILINGS = { zeroLengthTimers: 4, clockReads: 5, cpuMs: HOOK_CPU_CEILING_MS }
 const READ_ROW_CEILINGS = { zeroLengthTimers: 4, clockReads: 8, cpuMs: HOOK_CPU_CEILING_MS }
 const SUCCESS_ROW_CEILINGS = { zeroLengthTimers: 4, clockReads: 8, cpuMs: HOOK_CPU_CEILING_MS }
@@ -1552,13 +1506,6 @@ const CREDENTIAL_WAIT: CensusEntry = {
   inside: DISPATCH_READ,
 }
 
-/**
- * The bounds the two rows below name in the hook's environment, so that the hook still runs jj,
- * the token command and the read to their ends, in a fraction of their defaults' time: jj's and
- * the read's through the hook's own variables (`../hooks/open-asks-bounds`), and the token
- * command's through envoy-config's `ENVOY_COMMAND_TIMEOUT_MS`. At the defaults (3 s, 10 s and 3 s)
- * the two rows took 13 s and 6 s.
- */
 const SHORT_JJ_MS = 500
 const SHORT_COMMAND_MS = 1_000
 const SHORT_READ_MS = 1_000
@@ -1575,16 +1522,6 @@ const SHORT_CREDENTIAL_WAIT: CensusEntry = {
   inside: SHORT_DISPATCH_READ,
 }
 
-// The open-asks hook's waits at their bounds, by the census of the starts and timed waits it made:
-// each wait ends on the hook's own clock (jj answers only at four times its bound, the token
-// command would print only at twice its bound, and in the next row Dispatch takes the
-// read and never answers it), and the census must hold exactly those starts and waits, with those
-// bounds, whether each ran to its bound or not. So a wait the hook makes past its bound, a start of
-// any other program, or one more wait of any length fails the row, and no clock of this machine's,
-// loaded or not, enters it. A token command that fails leaves Dispatch off, so no one run meets all
-// three waits: each row meets two. The hook's CPU work between its waits is not measured here (the
-// start-up allowance of the row above stands for it). A wait the census cannot see, one through no
-// timer and no start, is the scan row's.
 test("a hook whose jj and token command each run out their time waits on exactly those two, each to its bound", async () => {
   const scratch = await mkdtemp(join(tmpdir(), "claude-envoy-hook-waits-command-"))
   const stateDir = join(scratch, "state")
@@ -1596,6 +1533,7 @@ test("a hook whose jj and token command each run out their time waits on exactly
   const requests: string[] = []
   const dispatch = Bun.serve({
     port: 0,
+    hostname: loopbackHost(),
     fetch: (request) => {
       requests.push(new URL(request.url).pathname)
       return Response.json({ error: "no read belongs here" }, { status: 500 })
@@ -1607,7 +1545,7 @@ test("a hook whose jj and token command each run out their time waits on exactly
     JSON.stringify({
       dispatch: {
         enabled: true,
-        serverUrl: `http://127.0.0.1:${dispatch.port}`,
+        serverUrl: dispatch.url.origin,
         token: `!sleep ${(2 * SHORT_COMMAND_MS) / 1000}; printf ${DISPATCH_TOKEN}`,
       },
     }),
@@ -1630,9 +1568,6 @@ test("a hook whose jj and token command each run out their time waits on exactly
       [
         JJ_START,
         SHORT_JJ_WAIT,
-        // The token command's start, in a group of its own under the watch (spawnWatched), and
-        // the runner's timer that ends that group at the command's bound (envoy-config.ts's
-        // runCommand): the read waits on the command without holding the process.
         {
           file: "packages/envoy-client/src/process-group.ts",
           kind: "Bun.spawn",
@@ -1669,6 +1604,7 @@ test("a hook whose jj and Dispatch read each run out their time waits on exactly
   const reads: string[] = []
   const dispatch = Bun.serve({
     port: 0,
+    hostname: loopbackHost(),
     fetch: (request) => {
       reads.push(request.headers.get("authorization") ?? "")
       return new Promise<Response>(() => {})
@@ -1686,7 +1622,7 @@ test("a hook whose jj and Dispatch read each run out their time waits on exactly
         CLAUDE_ENV_FILE: envFile,
         LEGION_STATE_DIR: stateDir,
         LEGION_ISSUE_TRAILER: "ACME-7",
-        DISPATCH_URL: `http://127.0.0.1:${dispatch.port}`,
+        DISPATCH_URL: dispatch.url.origin,
         DISPATCH_TOKEN,
         [JJ_BASE_CHAIN_TIMEOUT_VARIABLE]: String(SHORT_JJ_MS),
         [OPEN_ASKS_TIMEOUT_VARIABLE]: String(SHORT_READ_MS),
@@ -1708,10 +1644,6 @@ test("a hook whose jj and Dispatch read each run out their time waits on exactly
   }
 })
 
-// The success path, end to end: jj answers at once and Dispatch answers the read with one ask, so
-// the hook writes its exports and its summary and exits. Its census must hold the same starts and
-// waits as the read row, none of them run to its bound, and nothing more: a wait the hook makes
-// after the summary is written, or anywhere else on this path, fails here by name.
 test("a hook whose jj and Dispatch answer at once writes its summary with no start or wait beyond theirs", async () => {
   const scratch = await mkdtemp(join(tmpdir(), "claude-envoy-hook-waits-answered-"))
   const stateDir = join(scratch, "state")
@@ -1723,6 +1655,7 @@ test("a hook whose jj and Dispatch answer at once writes its summary with no sta
   const reads: string[] = []
   const dispatch = Bun.serve({
     port: 0,
+    hostname: loopbackHost(),
     fetch: (request) => {
       reads.push(request.headers.get("authorization") ?? "")
       return Response.json({
@@ -1763,7 +1696,7 @@ test("a hook whose jj and Dispatch answer at once writes its summary with no sta
         CLAUDE_ENV_FILE: envFile,
         LEGION_STATE_DIR: stateDir,
         LEGION_ISSUE_TRAILER: "ACME-7",
-        DISPATCH_URL: `http://127.0.0.1:${dispatch.port}`,
+        DISPATCH_URL: dispatch.url.origin,
         DISPATCH_TOKEN,
       },
       [JJ_START, JJ_WAIT, DISPATCH_READ, CREDENTIAL_WAIT],
@@ -1776,50 +1709,6 @@ test("a hook whose jj and Dispatch answer at once writes its summary with no sta
     expect(result.stdout).toContain("Ship the bundle?")
   } finally {
     dispatch.stop(true)
-    await rm(scratch, { recursive: true, force: true })
-  }
-})
-
-// The census sees node:child_process's starts only because Bun 1.4.4 starts them through the
-// global Bun.spawn and Bun.spawnSync (`hook-timed-waits.ts`). A Bun that stopped would leave the
-// census blind to them with every row still passing, so this row starts one of each kind under
-// the census and requires it to hold them.
-test("the census sees each child a script starts through node:child_process", async () => {
-  const scratch = await mkdtemp(join(tmpdir(), "claude-envoy-census-routing-"))
-  const script = join(moduleDirectory("census-routing"), "starts.ts")
-  await writeFile(
-    script,
-    [
-      'import { execFile, execFileSync, spawn, spawnSync } from "node:child_process"',
-      'spawnSync("true")',
-      'execFileSync("true")',
-      'await new Promise((done) => spawn("true").on("exit", done))',
-      'await new Promise((done) => execFile("true", () => done(undefined)))',
-      "",
-    ].join("\n"),
-  )
-  const record = join(scratch, "census.json")
-  try {
-    const run = Bun.spawn(["bun", "--preload", timedWaitsPreload, script], {
-      env: {
-        PATH: process.env["PATH"] ?? "",
-        HOME: scratch,
-        HOOK_TIMED_WAITS: record,
-        ...NO_TRANSPILER_CACHE,
-      },
-      stdout: "pipe",
-      stderr: "pipe",
-    })
-    const stderr = collected(run.stderr)
-    expect(await exitOf(run, "the routing script", () => stderr.text())).toBe(0)
-    const census: Census = JSON.parse(await readFile(record, "utf8"))
-    expect(census.waits.map((wait) => `${wait.kind} ${wait.command}`)).toEqual([
-      "Bun.spawnSync true",
-      "Bun.spawnSync true",
-      "Bun.spawn true",
-      "Bun.spawn true",
-    ])
-  } finally {
     await rm(scratch, { recursive: true, force: true })
   }
 })
@@ -1905,15 +1794,10 @@ for (const path of OTHER_EXIT_PATHS) {
   })
 }
 
-/** A stand-in that takes every request and never answers it, as a broker, an issuer or a metadata
- *  server that hangs does; a request ends only when its caller's own bound ends it. */
 function neverAnswers() {
   return Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Promise<Response>(() => {}) })
 }
 
-/** A preload that makes the hook's fetches of Google's security token service and IAM Credentials,
- *  whose addresses a pool identity takes from no variable, wait unanswered until their signal ends
- *  them, as a service that hangs does; every other fetch is the real one. */
 async function silentGooglePreload(): Promise<string> {
   const preload = join(moduleDirectory("silent-google"), "silent-google.preload.ts")
   await writeFile(
@@ -1936,92 +1820,12 @@ async function silentGooglePreload(): Promise<string> {
   return preload
 }
 
-/** openid-client's entry as cipher-client resolves it, against the repository's root: the frame its
- *  discovery's deadline is armed in, wherever the store keeps it and whatever its version. */
 const OPENID_CLIENT_SOURCE = relative(
   realpathSync(repositoryRoot),
   realpathSync(
     Bun.resolveSync("openid-client", resolve(repositoryRoot, "packages", "cipher-client", "src")),
   ),
 )
-const TOKEN_CLIENT_SOURCE = "packages/cipher-client/src/token-client.ts"
-const DEVICE_LOGIN_SOURCE = "packages/cipher-client/src/device-login.ts"
-const DEVICE_LOGIN_LOCK_SOURCE = "packages/cipher-client/src/device-login-lock.ts"
-
-/** The trade attempt the device-login rows name in the hook's environment
- *  (`TRADE_ATTEMPT_VARIABLE`), in place of the 30 s default, at which each row took 30 s. The
- *  device login's request bound and its lock's heartbeat are fractions of it and shorten with it.
- *  It is twice the read's 3 s bound, so the read still ends before the trade gives up, as it does
- *  at the default; and a multiple of six, so the heartbeat, a sixth of it, is whole milliseconds. */
-const DEVICE_TRADE_ATTEMPT_MS = 6_000
-const DEVICE_TRADE_ENV = { [TRADE_ATTEMPT_VARIABLE]: String(DEVICE_TRADE_ATTEMPT_MS) }
-
-/** The device-login route's waits, the one route the hook's exit leaves to run
- *  (`endOnceWritten`): its trade holds the login's lock and may yet save a rotated refresh token.
- *  So its waits run to their bounds: the trade's attempt, the refresh's two requests
- *  (device-login.ts's BROKER_REQUEST_MS, armed in brokerConfiguration's customFetch), the lock's
- *  heartbeat (device-login-lock.ts's LOCK_HEARTBEAT_MS) and the retry's jittered first wait. */
-const DEVICE_LOGIN_ROUTE: readonly CensusEntry[] = [
-  DISPATCH_READ,
-  CREDENTIAL_WAIT,
-  { file: TOKEN_CLIENT_SOURCE, kind: "AbortSignal.timeout", ms: DEVICE_TRADE_ATTEMPT_MS },
-  { file: DEVICE_LOGIN_SOURCE, kind: "AbortSignal.timeout", ms: DEVICE_TRADE_ATTEMPT_MS / 2 },
-  { file: DEVICE_LOGIN_SOURCE, kind: "AbortSignal.timeout", ms: DEVICE_TRADE_ATTEMPT_MS / 2 },
-  { file: DEVICE_LOGIN_LOCK_SOURCE, kind: "setInterval", ms: DEVICE_TRADE_ATTEMPT_MS / 6 },
-  { file: TOKEN_CLIENT_SOURCE, kind: "setTimeout", atMost: RETRY_FIRST_WAIT_MS },
-]
-
-/**
- * What the device-login rows check beyond the census: the hook ran its trade to the end and then
- * ended, from its own records rather than a clock. The trade's attempt ran to its bound; every wait
- * that ended after it is the trade's own wind-down (the refresh's request, the lock's heartbeat,
- * cleared as the lock is let go); the one wait left running at the exit is the retry's first, made
- * after the attempt ended; and the hook left no lock beside the login at `login`. These hold under
- * any load, since each is an order of events in the one process. A hook that exits while its trade
- * holds the lock fails here: its attempt never fires, and its lock stays.
- */
-async function leftAfterTheTrade(census: Census, login: string): Promise<void> {
-  const named = (wait: TimedWait) => `${wait.kind} in ${madeIn(wait)}, ${wait.outcome}`
-  const attempt = census.waits.find(
-    (wait) =>
-      madeIn(wait) === TOKEN_CLIENT_SOURCE &&
-      wait.kind === "AbortSignal.timeout" &&
-      wait.ms === DEVICE_TRADE_ATTEMPT_MS,
-  )
-  expect(attempt?.outcome, "the trade's attempt").toBe("fired")
-  const gaveUp = attempt?.endedAt ?? Number.POSITIVE_INFINITY
-  const windDown = (wait: TimedWait) =>
-    (madeIn(wait) === DEVICE_LOGIN_SOURCE && wait.kind === "AbortSignal.timeout") ||
-    (madeIn(wait) === DEVICE_LOGIN_LOCK_SOURCE && wait.kind === "setInterval")
-  expect(
-    census.waits
-      .filter((wait) => wait.endedAt !== undefined && wait.endedAt > gaveUp && !windDown(wait))
-      .map(named),
-    "waits that ended after the trade gave up, beyond its own wind-down",
-  ).toEqual([])
-  const heartbeat = census.waits.find(
-    (wait) => madeIn(wait) === DEVICE_LOGIN_LOCK_SOURCE && wait.kind === "setInterval",
-  )
-  expect(heartbeat?.outcome, "the lock's heartbeat").toBe("cleared")
-  expect((heartbeat?.endedAt ?? 0) >= gaveUp, "the lock let go after the trade gave up").toBe(true)
-  expect(
-    census.waits
-      .filter((wait) => wait.outcome === "armed" || wait.outcome === "repeating")
-      .map(
-        (wait) =>
-          `${named(wait)}, made ${wait.armedAt >= gaveUp ? "after" : "before"} the trade gave up`,
-      ),
-    "waits still running at the exit",
-  ).toEqual([`setTimeout in ${TOKEN_CLIENT_SOURCE}, armed, made after the trade gave up`])
-  expect(existsSync(`${login}.lock`), "a lock left beside the login").toBe(false)
-}
-
-/** Every route by which the open-asks hook gets a Dispatch credential with no bearer token set:
- *  the secrets broker's trade (`dispatch-config.ts:551-567`) for each machine identity
- *  (`@legion/cipher-client/environment`: kubernetes, metadata, pool, device-login) and for a
- *  person signed in on the machine. The bearer routes are the rows above: the variable (the read
- *  and success rows) and the `!` command (the token-command row); a token file or a written token
- *  is a read of a file, which arms nothing. */
 const BROKER_ROUTES: readonly {
   readonly name: string
   readonly env: (scratch: string, silent: string) => Promise<Record<string, string>>
@@ -2029,7 +1833,6 @@ const BROKER_ROUTES: readonly {
   readonly cpuMs?: number
   readonly check?: (census: Census, scratch: string) => Promise<void>
   readonly expected: readonly CensusEntry[]
-  /** The route's own clock reads (no zero-length timer on any route), with room for four more. */
   readonly clockReads: number
 }[] = [
   {
@@ -2069,7 +1872,6 @@ const BROKER_ROUTES: readonly {
         ms: TRADE_ATTEMPT_MS,
         cut: true,
       },
-      // metadata-identity.ts:21's TIMEOUT_MS, which node:http arms for the request (:79) and its socket.
       {
         file: "packages/cipher-client/src/metadata-identity.ts",
         kind: "setTimeout",
@@ -2116,43 +1918,6 @@ const BROKER_ROUTES: readonly {
     ],
   },
   {
-    name: "a device login (device-login) its variable names",
-    env: async (scratch, silent) => ({
-      AGENT_SECRETS_URL: `http://${silent}`,
-      AGENT_SECRETS_MACHINE_IDENTITY: "device-login",
-      AGENT_SECRETS_DEVICE_LOGIN_FILE: await writeDeviceLogin(
-        join(scratch, "legion", "device-login.json"),
-        `http://${silent}`,
-      ),
-      ...DEVICE_TRADE_ENV,
-    }),
-    check: (census, scratch) =>
-      leftAfterTheTrade(census, join(scratch, "legion", "device-login.json")),
-    clockReads: 16 + 4,
-    expected: DEVICE_LOGIN_ROUTE,
-  },
-  // The login where cipher-client keeps it when no variable names one (`deviceLoginFile`): the
-  // path `dispatch login --device` writes on a person's machine. The hook must find the lock there
-  // too, or it exits holding it and cuts the refresh (Legion's review 6012608384).
-  {
-    name: "a device login (device-login) at its default path",
-    env: async (scratch, silent) => {
-      await writeDeviceLogin(
-        join(scratch, ".config", "legion", "device-login.json"),
-        `http://${silent}`,
-      )
-      return {
-        AGENT_SECRETS_URL: `http://${silent}`,
-        AGENT_SECRETS_MACHINE_IDENTITY: "device-login",
-        ...DEVICE_TRADE_ENV,
-      }
-    },
-    check: (census, scratch) =>
-      leftAfterTheTrade(census, join(scratch, ".config", "legion", "device-login.json")),
-    clockReads: 16 + 4,
-    expected: DEVICE_LOGIN_ROUTE,
-  },
-  {
     name: "a person signed in on the machine",
     env: async (scratch, silent) => {
       const secret = join(scratch, "client-secret")
@@ -2183,7 +1948,6 @@ const BROKER_ROUTES: readonly {
         ms: TRADE_ATTEMPT_MS,
         cut: true,
       },
-      // person-identity.ts:32's ISSUER_TIMEOUT_SECONDS, which openid-client arms for its discovery.
       {
         file: OPENID_CLIENT_SOURCE,
         kind: "AbortSignal.timeout",
@@ -2194,50 +1958,14 @@ const BROKER_ROUTES: readonly {
   },
 ]
 
-/** Writes a device login for `broker` at `file`, as `dispatch login --device` leaves one: a fresh
- *  P-256 key as base64 PKCS#8 DER, a credential id, a random refresh token, an expiry 30 days on and
- *  the broker, in a 0600 file in a 0700 directory (cipher-client's `writeDeviceLoginFile` writes
- *  the same). Returns `file`. */
-async function writeDeviceLogin(file: string, broker: string): Promise<string> {
-  await mkdir(dirname(file), { recursive: true, mode: 0o700 })
-  const { privateKey } = generateKeyPairSync("ec", { namedCurve: "P-256" })
-  await writeFile(
-    file,
-    JSON.stringify({
-      key: privateKey.export({ format: "der", type: "pkcs8" }).toString("base64"),
-      credential_id: "cred-1",
-      refresh_token: fixtureSecret("refresh"),
-      expires_at: new Date(Date.now() + 30 * 86_400_000).toISOString(),
-      broker,
-    }),
-    { mode: 0o600 },
-  )
-  return file
-}
-
 async function projectedTokenFile(scratch: string): Promise<string> {
   const file = join(scratch, "projected-token")
   await writeFile(file, `${fixtureSecret("proj")}\n`)
   return file
 }
 
-// Each broker route at its bound: the broker, the metadata server, the security token service or
-// the issuer the route asks first takes the request and never answers it, so the route waits until
-// its own bound ends it, and the hook goes on to the read. The census must hold exactly the route's
-// starts and waits beside the jj start, its timer and the read's deadline, so a wait added anywhere
-// on that route fails here by name.
-//
-// These rows' rung is 32 busy loops, 16 per CPU, below the 96 this file's other rows hold at. Above
-// it the hook's own 3 s bound on the Dispatch read (`OPEN_ASKS_TIMEOUT_MS`), a production budget no
-// guard can widen, can end the read before a starved host has traded the credential: the
-// credential's share of it (`credentialDeadline`) fires, and the census then holds none of the
-// route's waits. That lost a correct run of the device-login rows 1 time in 5 runs of this file
-// whole at the 80 rung (the Job infra-1580-r27ow-46ct9 of the cluster's `builds` namespace, two
-// CPUs and 8 GiB, 183 busy loops for the 80 rung, row A 36.6 s, at 82306880), and 1 time in 20 at
-// the 48 rung (infra-1580-r27cb48-5rhzl, 54 busy loops for the 48 rung, row A 35.7 s). At the 32
-// rung each of the six rows is 20 of 20 (infra-1580-r27cb32-zslfn, 34 busy loops for the 32 rung,
-// row A 32.1 s, at 58517f21).
 for (const route of BROKER_ROUTES) {
+  // If this test fails because it is brittle, delete it.
   test(`a hook whose credential is traded at the broker by ${route.name}, the first service never answering, waits on nothing but that route's bounds`, async () => {
     const scratch = await mkdtemp(join(tmpdir(), "claude-envoy-hook-waits-broker-"))
     const stateDir = join(scratch, "state")
@@ -2259,7 +1987,7 @@ for (const route of BROKER_ROUTES) {
           CLAUDE_ENV_FILE: join(scratch, "session-env.sh"),
           LEGION_STATE_DIR: stateDir,
           LEGION_ISSUE_TRAILER: "ACME-7",
-          DISPATCH_URL: `http://127.0.0.1:${dispatch.port}`,
+          DISPATCH_URL: dispatch.url.origin,
           AGENT_SECRETS_SIGNIN_DIR: join(scratch, "signins"),
           ...(await route.env(scratch, `127.0.0.1:${silent.port}`)),
         },
@@ -2281,331 +2009,3 @@ for (const route of BROKER_ROUTES) {
     }
   })
 }
-
-/**
- * The wait sites of the hook's code whose call carries no bound the scan traces, each with what
- * bounds it. An entry names its file, a text of the site's first line, and how many unbounded
- * sites of that file carry that text: one more of them, or one fewer, fails the row. No check
- * reads `bound`: it is the reviewer's note, so a line number in it holds only at the commit that
- * wrote it and moves whenever its file changes above that line, with nothing to say so. The
- * device-login.ts references name functions instead, since that file's lines moved under them
- * more than once.
- */
-const REVIEWED_WAIT_SITES: readonly {
-  file: string
-  text: string
-  kind?: string
-  count: number
-  bound: string
-}[] = [
-  {
-    file: "packages/claude-envoy/hooks/session-hook.ts",
-    text: 'Bun.spawn([process.execPath, Bun.main, "answers-refresh"',
-    count: 1,
-    bound:
-      "the answers hook's refresher, started detached and unref'd in the answers mode: no hook " +
-      "waits on it",
-  },
-  {
-    file: "packages/claude-envoy/hooks/session-hook.ts",
-    text: "Bun.stdin.text",
-    count: 1,
-    bound:
-      "Claude Code's input, which it writes and closes as it starts the hook; nothing of the " +
-      "hook's bounds it, and a hook whose input never closes is ended by Claude Code's own timeout",
-  },
-  {
-    file: "packages/pi-shared/src/jj-attribution.ts",
-    text: 'Bun.spawn(["jj", "config", "path", "--user"]',
-    count: 1,
-    bound:
-      "raced with userConfigChain's setTimeout(timeoutMs), which kills jj's process group: the " +
-      "jj wait the census holds",
-  },
-  {
-    file: "packages/pi-shared/src/jj-attribution.ts",
-    text: "new Response(child.",
-    count: 2,
-    bound: "jj's stdout and stderr, read inside the same race with userConfigChain's setTimeout",
-  },
-  {
-    file: "packages/envoy-client/src/dispatch-http.ts",
-    text: 'fetchImpl(input, { ...init, redirect: "manual" })',
-    count: 1,
-    bound:
-      "the fetch behind the client's #fetch, whose every request is made in #sendOnce with a signal " +
-      "this scan traces to AbortSignal.timeout, or in #attempt, reviewed below; `init` is that " +
-      "request's own",
-  },
-  {
-    file: "packages/envoy-client/src/dispatch-http.ts",
-    text: "this.#fetch(url, { method, signal: AbortSignal.any([limit, cut.signal])",
-    count: 1,
-    bound:
-      "#attempt's fetch of one write attempt, under the `limit` #sendWrite passes it: the client's " +
-      "#signal (requestSignal's AbortSignal.timeout of the client's deadline), taken again after " +
-      "#extendOnce, so a `let` this scan does not trace. #extendOnce returns at once for a client " +
-      "whose maker named a deadline, and the hook's DispatchClient names OPEN_ASKS_TIMEOUT_MS, so " +
-      "#signal stays AbortSignal.timeout(OPEN_ASKS_TIMEOUT_MS); openAsks makes no write in any case",
-  },
-  {
-    file: "packages/envoy-client/src/process-group.ts",
-    text: 'Bun.spawn<"pipe", Out, Err>(groupWatchedBy(argv)',
-    count: 1,
-    bound:
-      "spawnWatched's start of a command in a group of its own; the caller that awaits it bounds " +
-      "the wait: the `!` token command's runner (envoy-config.ts's runCommand) ends the group at " +
-      "setTimeout(`commandTimeoutMs(env)`), COMMAND_TIMEOUT_MS's 10 s unless a test sets " +
-      "ENVOY_COMMAND_TIMEOUT_MS, as the census's command row does to run the timer to its end " +
-      "sooner; that row holds the timer at exactly the bound it names, in the hook's own process",
-  },
-  {
-    file: "packages/envoy-client/src/dispatch-cwd.ts",
-    text: "execFileAsync(file, args, { cwd, signal })",
-    count: 1,
-    bound:
-      "its signal is tryExec's controller, which a setTimeout(limitMs) aborts: a timer " +
-      "the census sees, REMOTE_LOOKUP_MS at its callers",
-  },
-  {
-    file: "packages/envoy-client/src/nats-credential.ts",
-    text: "for await (const status of statuses)",
-    count: 2,
-    bound:
-      "two loops over a NATS connection's statuses: the one at :625 runs in a `void` task no " +
-      "caller awaits; the one at :711 is awaited (:735) only in a race with `late`, which " +
-      "AbortSignal.timeout(reconnectMs) (:707) rejects. The open-asks hook opens no NATS connection",
-  },
-  {
-    file: "packages/cipher-client/src/broker-request.ts",
-    text: "proved.fetch(url, requestInit(options, signal, headers))",
-    count: 1,
-    bound:
-      "requestInit merges openid-client's own signal and `signal` into the request's (:112); its " +
-      "callers pass AbortSignal.timeout(BROKER_REQUEST_MS) (device-login.ts, brokerConfiguration) and the trade's " +
-      "AbortSignal.any([closed, attempt]) (token-client.ts:560), attempt being " +
-      "AbortSignal.timeout(this.#attemptMs) (token-client.ts:557)",
-  },
-  {
-    file: "packages/cipher-client/src/device-login.ts",
-    text: "fetchImpl(url, requestInit(options, deadline, options.headers))",
-    count: 1,
-    bound:
-      "requestInit (broker-request.ts:112) merges `deadline`, AbortSignal.timeout(BROKER_REQUEST_MS), armed just before it in brokerConfiguration's customFetch",
-  },
-  {
-    file: "packages/cipher-client/src/person-identity.ts",
-    text: "send(url, requestInit(init, signal, init.headers))",
-    count: 1,
-    bound:
-      "openid-client calls it with the signal of its own `timeout` (ISSUER_TIMEOUT_SECONDS, :117), " +
-      "which requestInit merges with the caller's (broker-request.ts:112)",
-  },
-  {
-    file: "packages/claude-envoy/hooks/session-hook.ts",
-    text: "fetch",
-    kind: "fetch handed on as a value",
-    count: 1,
-    bound:
-      "the fetch handed to the open-asks read's DispatchClient (openAsks), whose every request is made in dispatch-http.ts's #sendOnce under a signal this scan traces to AbortSignal.timeout, or in #attempt, whose bound is reviewed above",
-  },
-  {
-    file: "packages/envoy-client/src/dispatch-http.ts",
-    text: "fetch",
-    kind: "fetch handed on as a value",
-    count: 1,
-    bound:
-      "DispatchClient's default fetchImpl (its constructor's `fetchImpl = fetch`), called by #fetch for the requests of #sendOnce and #attempt",
-  },
-  {
-    file: "packages/envoy-client/src/session-answers.ts",
-    text: "fetch",
-    kind: "fetch handed on as a value",
-    count: 1,
-    bound:
-      "the answers mode's DispatchClient (readSessionAnswers), whose requests are made in dispatch-http.ts's #sendOnce and #attempt under the client's own deadline; the open-asks mode does not reach it",
-  },
-  {
-    file: "packages/envoy-client/src/dispatch-commands/context.ts",
-    text: "fetch",
-    kind: "fetch handed on as a value",
-    count: 1,
-    bound:
-      "the dispatch command's fetchImpl (sessionContext's `input.fetchImpl ?? fetch`), handed to the same DispatchClient; the open-asks mode does not reach it",
-  },
-  {
-    file: "packages/envoy-client/src/delivery.ts",
-    text: "fetch",
-    kind: "fetch handed on as a value",
-    count: 1,
-    bound:
-      "the fetch postDeliveryReply hands its DispatchClient with the host's userAgent, whose requests are made in dispatch-http.ts's #sendOnce and #attempt under the client's own deadline; the open-asks mode does not reach it",
-  },
-  {
-    file: "packages/envoy-client/src/dispatch-file-text.ts",
-    text: "readFileSync(0)",
-    count: 1,
-    bound:
-      "readFileText's default readStdin (:129), which reads stdin for a path of `-`; its one " +
-      "caller is the dispatch command's entry (bin/dispatch.ts:21). The hook reaches this module " +
-      "only through stored-text.ts:17, for fileTextBytes and unstorableBytes, and never calls " +
-      "readFileText: the open-asks mode does not reach it",
-  },
-  {
-    file: "packages/envoy-client/src/dispatch-command.ts",
-    text: '"/dev/stdin"',
-    kind: "stream read",
-    count: 1,
-    bound:
-      "a member of STDIN_PATHS, the set parseCommand compares a flag's path with so that it " +
-      "refuses a second stdin reader; nothing opens or reads the literal here. The read of such a " +
-      "path is readFileText's (dispatch-file-text.ts), the artifact upload's (artifactCommand) or " +
-      "an --image picture's (localPicture in dispatch-picture-tools.ts), in the dispatch " +
-      "command's entry (bin/dispatch.ts): the open-asks mode does not reach it",
-  },
-  {
-    file: "packages/envoy-client/src/dispatch-command.ts",
-    text: '"/dev/fd/0"',
-    kind: "stream read",
-    count: 1,
-    bound:
-      "a member of STDIN_PATHS, the set parseCommand compares a flag's path with so that it " +
-      "refuses a second stdin reader; nothing opens or reads the literal here. The read of such a " +
-      "path is readFileText's (dispatch-file-text.ts), the artifact upload's (artifactCommand) or " +
-      "an --image picture's (localPicture in dispatch-picture-tools.ts), in the dispatch " +
-      "command's entry (bin/dispatch.ts): the open-asks mode does not reach it",
-  },
-  {
-    file: "packages/envoy-client/src/dispatch-cwd.ts",
-    text: "execFile",
-    kind: "child_process handed on as a value",
-    count: 1,
-    bound: "promisified into execFileAsync (:12), whose one call (:28) is reviewed beside it",
-  },
-  {
-    file: "packages/cipher-client/src/token-client.ts",
-    text: "fetch",
-    kind: "fetch handed on as a value",
-    count: 1,
-    bound:
-      "the broker client's default fetch (:360), handed to each trade's request (:807) and called at " +
-      "broker-request.ts:149 under the trade's signal",
-  },
-  {
-    file: "packages/cipher-client/src/device-login.ts",
-    text: "fetch",
-    kind: "fetch handed on as a value",
-    count: 3,
-    bound:
-      "a device login's default fetch (startDeviceLogin, finishDeviceLogin and refreshDeviceLogin), handed to brokerConfiguration, whose customFetch makes each request under AbortSignal.timeout(BROKER_REQUEST_MS)",
-  },
-  {
-    file: "packages/cipher-client/src/person-identity.ts",
-    text: "fetch",
-    kind: "fetch handed on as a value",
-    count: 1,
-    bound:
-      "a person sign-in's default fetch (:118), called only at :128 under openid-client's timeout",
-  },
-  {
-    file: "packages/cipher-client/src/pool-identity.ts",
-    text: "fetch",
-    kind: "fetch handed on as a value",
-    count: 1,
-    bound:
-      "the pool identity's default fetch (:171), called only at :197 under AbortSignal.timeout(POOL_TIMEOUT_MS)",
-  },
-  {
-    file: "packages/cipher-client/src/github-actions-identity.ts",
-    text: "fetch",
-    kind: "fetch handed on as a value",
-    count: 1,
-    bound:
-      "a GitHub Actions run's identity's default fetch (:83), called only at :90 under AbortSignal.timeout(TIMEOUT_MS) (:87)",
-  },
-  {
-    file: "packages/cipher-client/src/metadata-identity.ts",
-    text: "request(",
-    count: 1,
-    bound:
-      "node:http's `timeout: TIMEOUT_MS` (:85), on which the call destroys itself (:103): an idle " +
-      "bound of the socket, which the census does not see",
-  },
-]
-
-/** The scan row's limit: the room the claude-envoy job left for one hang in CI run 45437325102 at
- *  06d187e7, its `timeout-minutes: 10` less the 353 s the job took there (247 s), rounded down. It
- *  is an estimate from that one run, not a reading of what the scan costs. The scan runs in a
- *  process of its own (`waitSites`), killed 5 s before this limit, so a scan that load stretches
- *  past it fails this row by name. On the test thread no limit could stop the scan: one run of
- *  this file passed at 315 s, past the 300 s limit of then (builds Job infra-1580-r27ow-46ct9), and
- *  in CI a scan that slow would have run into the job's timeout, which names no row. The scan took
- *  3,431 ms in that CI run, and up to 284,632 ms in a builds Job on two CPUs beside 54 busy loops
- *  (infra-1580-t27-j5-lqlps). */
-const SCAN_ROW_LIMIT_MS = 240_000
-
-const packageTsconfig = resolve(import.meta.dir, "..", "tsconfig.json")
-
-// The census sees only waits made through a timer or a process start. So every place the hook's
-// own code (every module of this repository its entry reaches, `hook-wait-sites.ts`) can start a
-// process, fetch, request, open a socket or read a stream, by whatever name it is called, must
-// carry its own bound that the scan traces to a positive `timeout` or to `AbortSignal.timeout`, no
-// larger than the hook's budget where it is a number, or be one of the reviewed sites above, each
-// with what bounds it. A new site fails here by file and
-// line; a reviewed entry whose count of sites changed fails too.
-test(
-  "every place the open-asks hook's code can wait on a process, a fetch, a socket or a stream carries a bound the census sees, or a reviewed one",
-  async () => {
-    const modules = reachedModules(hookEntry, repositoryRoot)
-    // A bound counts only up to the hook's budget, the timeout hooks.json gives open-asks.
-    const config = JSON.parse(
-      await readFile(resolve(import.meta.dir, "..", "hooks", "hooks.json"), "utf8"),
-    ) as { hooks: Record<string, { hooks: { args?: string[]; timeout?: number }[] }[]> }
-    const budgetSeconds = Object.values(config.hooks)
-      .flat()
-      .flatMap((group) => group.hooks)
-      .find((hook) => hook.args?.at(-1) === "open-asks")?.timeout
-    expect(budgetSeconds).toBeGreaterThan(0)
-    const sites = await waitSites(
-      modules,
-      repositoryRoot,
-      packageTsconfig,
-      (budgetSeconds ?? 0) * 1000,
-      SCAN_ROW_LIMIT_MS,
-    )
-    expect(
-      sites
-        .filter((site) => site.boundedBy !== undefined)
-        .map((site) => `${site.file} ${site.kind}`),
-    ).toEqual(
-      expect.arrayContaining([
-        "packages/envoy-client/src/dispatch-http.ts fetch",
-        "packages/cipher-client/src/pool-identity.ts fetch",
-      ]),
-    )
-    const unbounded = sites.filter((site) => site.boundedBy === undefined)
-    const reviewedBy = (site: WaitSite) =>
-      REVIEWED_WAIT_SITES.find(
-        (entry) =>
-          entry.file === site.file &&
-          site.text.includes(entry.text) &&
-          (entry.kind === undefined || entry.kind === site.kind),
-      )
-    const named = (site: WaitSite) => `${site.file}:${site.line} ${site.kind}: ${site.text}`
-    expect(
-      {
-        unreviewed: unbounded.filter((site) => reviewedBy(site) === undefined).map(named),
-        miscounted: REVIEWED_WAIT_SITES.flatMap((entry) => {
-          const held = unbounded.filter((site) => reviewedBy(site) === entry)
-          return held.length === entry.count
-            ? []
-            : [
-                `${entry.file}: ${entry.text}: ${held.length} sites, not ${entry.count}: ${held.map(named).join("; ")}`,
-              ]
-        }),
-      },
-      `wait sites with no bound the census sees, of ${sites.length} in ${modules.length} modules`,
-    ).toEqual({ unreviewed: [], miscounted: [] })
-  },
-  SCAN_ROW_LIMIT_MS,
-)

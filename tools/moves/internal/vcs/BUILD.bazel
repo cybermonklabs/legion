@@ -18,6 +18,7 @@ go_library(
 
 go_test(
     name = "vcs_test",
+    size = "medium",  # keep
     srcs = [
         "conflict_trees_test.go",
         "detect_test.go",
@@ -26,7 +27,7 @@ go_test(
         "jj_test.go",
         "vcs_test.go",
     ],
-    deadline = 900,  # keep
+    deadline = 300,  # keep
     embed = [":vcs"],
     tools = ["jj"],  # keep
     deps = [

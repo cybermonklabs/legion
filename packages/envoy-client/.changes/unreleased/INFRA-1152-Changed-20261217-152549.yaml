@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  `dispatch inbox` reads the person's Inbox with one request, `GET /api/v2/me/inbox?state=unread`,
+  in place of `GET /api/v1/inbox?assignee=me` and `GET /api/v1/me/replies`, and prints the same
+  bands. Within each band the asks are now newest first, the order of the Inbox page, where they
+  were ordered by priority. A failure of that read now fails the command, naming the refusal, where
+  a failed thread read was a warning beside the asks. With `--as-of` it passes the cut to the same read.
+time: 2026-12-17T15:25:49Z
+custom:
+    Issue: INFRA-1152

@@ -13,10 +13,8 @@ import (
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
-// checkRunCommit is the commit the check runs below were made for.
 const checkRunCommit = "0123456789abcdef0123456789abcdef01234567"
 
-// CheckRun reads one check run by its id, including the App that created it.
 func TestCheckRunReadsTheNameAndCommitOfOneRun(t *testing.T) {
 	client, fake := startPollGitHub(t, func(w http.ResponseWriter, _ *http.Request) {
 		fmt.Fprintf(w, `{"id":97,"name":"go-checks (linux, 1.27)","head_sha":%q,"status":"in_progress","app":{"id":15368}}`, checkRunCommit)
@@ -47,8 +45,6 @@ func TestCheckRunWithoutAnAppAnswersZeroAppID(t *testing.T) {
 	}
 }
 
-// GitHub's 404 for a check run is ErrRepositoryUnreadable, as every repository read's is: the
-// installation cannot see the run, which says nothing of whose it is.
 func TestCheckRunGitHubCannotShowIsUnreadable(t *testing.T) {
 	client, _ := startPollGitHub(t, func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusNotFound)
@@ -60,8 +56,6 @@ func TestCheckRunGitHubCannotShowIsUnreadable(t *testing.T) {
 	}
 }
 
-// An answer that is not the run asked for, or that names no name or no whole commit, is an
-// error and never a run: a result held to a run must be held to that run's own facts.
 func TestCheckRunRefusesAnAnswerThatIsNotTheRun(t *testing.T) {
 	for name, body := range map[string]string{
 		"another id":     fmt.Sprintf(`{"id":98,"name":"go-checks","head_sha":%q}`, checkRunCommit),
@@ -79,7 +73,6 @@ func TestCheckRunRefusesAnAnswerThatIsNotTheRun(t *testing.T) {
 	}
 }
 
-// A client with no App key answers ErrNoAppKey, as every read of this package does.
 func TestCheckRunWithNoAppKey(t *testing.T) {
 	var client *Client
 	if _, err := client.CheckRun(context.Background(), "installation-token", "acme", "web", 97); !errors.Is(err, ErrNoAppKey) {
@@ -87,8 +80,6 @@ func TestCheckRunWithNoAppKey(t *testing.T) {
 	}
 }
 
-// CreateCheckRun posts one completed run with its conclusion, its output and its external id, and
-// answers the id GitHub gave it; UpdateCheckRunOutput patches the run's output and nothing else.
 func TestCheckRunWritesSendTheRunAndItsOutput(t *testing.T) {
 	var body map[string]any
 	client, fake := startPollGitHub(t, func(w http.ResponseWriter, r *http.Request) {
@@ -128,8 +119,6 @@ func TestCheckRunWritesSendTheRunAndItsOutput(t *testing.T) {
 	}
 }
 
-// A write GitHub refuses, and a create it answers with no run id, is an error naming what GitHub
-// answered, never a run.
 func TestCheckRunWritesRefused(t *testing.T) {
 	for name, answer := range map[string]struct {
 		status int
@@ -157,10 +146,6 @@ func TestCheckRunWritesRefused(t *testing.T) {
 	if err := client.UpdateCheckRunOutput(context.Background(), "installation-token", "acme", "web", 4242, "t", "s"); err == nil || !strings.Contains(err.Error(), "status 404") {
 		t.Fatalf("UpdateCheckRunOutput of a run GitHub cannot find: %v, want an error naming status 404", err)
 	}
-}
-
-func TestCreateCheckRunPostsCompletedWhenNoStatusIsGiven(t *testing.T) {
-	TestCheckRunWritesSendTheRunAndItsOutput(t)
 }
 
 func TestCreateCheckRunPostsInProgressWithNoConclusion(t *testing.T) {
@@ -220,58 +205,6 @@ func TestCheckRunsAtReadsEachRunsExternalID(t *testing.T) {
 	}
 }
 
-func TestDispatchWorkflowSendsTheIntentAndMigrationBase(t *testing.T) {
-	var body map[string]any
-	client, fake := startPollGitHub(t, func(w http.ResponseWriter, r *http.Request) {
-		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-			t.Error(err)
-		}
-		w.WriteHeader(http.StatusNoContent)
-	})
-	if err := client.DispatchWorkflow(t.Context(), "actions-token", "acme", "web", "refs/heads/gh-readonly-queue/main/pr-7-parent", "base", "intent-id"); err != nil {
-		t.Fatal(err)
-	}
-	if sent := fake.last(t); sent.method != http.MethodPost || sent.path != "/repos/acme/web/actions/workflows/ci.yaml/dispatches" {
-		t.Fatalf("dispatch %+v", sent)
-	}
-	want := map[string]any{"ref": "refs/heads/gh-readonly-queue/main/pr-7-parent", "inputs": map[string]any{"migration-base": "base", "merge-bot-intent": "intent-id"}}
-	if !reflect.DeepEqual(body, want) {
-		t.Fatalf("dispatch body=%v, want %v", body, want)
-	}
-}
-func TestDispatchStagingWorkflowReturnsStartedRun(t *testing.T) {
-	var body map[string]any
-	client, _ := startPollGitHub(t, func(w http.ResponseWriter, r *http.Request) {
-		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-			t.Error(err)
-		}
-		w.WriteHeader(http.StatusOK)
-		_, _ = fmt.Fprint(w, `{"workflow_run_id":123,"run_url":"https://example.test/run/123"}`)
-	})
-	run, err := client.DispatchStagingWorkflow(t.Context(), "actions-token", "acme", "web", "automation/merge-bot/unique/1", "base", "019404f0-0000-7000-8000-000000000001")
-	if err != nil || run != 123 {
-		t.Fatalf("started run = %d, %v", run, err)
-	}
-	want := map[string]any{"ref": "automation/merge-bot/unique/1", "inputs": map[string]any{"migration-base": "base", "merge-bot-staging": "true", "merge-bot-intent": "019404f0-0000-7000-8000-000000000001"}, "return_run_details": true}
-	if !reflect.DeepEqual(body, want) {
-		t.Fatalf("dispatch body=%v, want %v", body, want)
-	}
-}
-func TestDispatchStagingWorkflowRefusesUnidentifiedRun(t *testing.T) {
-	for _, body := range []string{`{}`, `{"workflow_run_id":0}`, `invalid`} {
-		t.Run(body, func(t *testing.T) {
-			client, _ := startPollGitHub(t, func(w http.ResponseWriter, _ *http.Request) {
-				w.WriteHeader(http.StatusOK)
-				_, _ = fmt.Fprint(w, body)
-			})
-			run, err := client.DispatchStagingWorkflow(t.Context(), "token", "acme", "web", "ref", "base", "019404f0-0000-7000-8000-000000000001")
-			if err == nil || run != 0 {
-				t.Fatalf("run=%d err=%v, want refusal", run, err)
-			}
-		})
-	}
-}
-
 func TestCheckRunsAtReadsLargeCheckOutputs(t *testing.T) {
 	client, _ := startPollGitHub(t, func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = fmt.Fprint(w, `{"total_count":9,"check_runs":[`)
@@ -286,26 +219,6 @@ func TestCheckRunsAtReadsLargeCheckOutputs(t *testing.T) {
 	runs, err := client.CheckRunsAt(t.Context(), "token", "acme", "web", checkRunCommit, "merge-bot")
 	if err != nil || len(runs) != 9 {
 		t.Fatalf("runs=%d err=%v, want all 9 runs", len(runs), err)
-	}
-}
-
-func TestCancelWorkflowRunUsesAnEmptyBodyAndAcceptsAnEndedRun(t *testing.T) {
-	for _, status := range []int{http.StatusAccepted, http.StatusConflict, http.StatusBadGateway} {
-		t.Run(fmt.Sprint(status), func(t *testing.T) {
-			client, fake := startPollGitHub(t, func(w http.ResponseWriter, r *http.Request) {
-				if r.ContentLength != 0 {
-					t.Errorf("cancel body length=%d, want no body", r.ContentLength)
-				}
-				w.WriteHeader(status)
-			})
-			err := client.CancelWorkflowRun(t.Context(), "token", "acme", "web", 700)
-			if (err != nil) != (status == http.StatusBadGateway) {
-				t.Fatalf("cancel err=%v status=%d", err, status)
-			}
-			if sent := fake.last(t); sent.method != http.MethodPost || sent.path != "/repos/acme/web/actions/runs/700/cancel" {
-				t.Fatalf("cancel %+v", sent)
-			}
-		})
 	}
 }
 

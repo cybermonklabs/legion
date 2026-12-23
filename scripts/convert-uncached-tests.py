@@ -30,14 +30,16 @@ import subprocess
 import sys
 from dataclasses import dataclass, field
 
-# The tags that take a test out of the sandbox or let it reach the network (services.bzl's
-# SANDBOX_EXITS), and the tag test_tags adds for them or a target gives itself.
+
+
 EXIT_TAGS = ["external", "local", "no-sandbox", "requires-network"]
 
-# bazel/go/services.bzl's JOB_URLS: the URLs of the servers a CI job runs.
+
+
 JOB_URLS = [
     "BROKER_TEST_DATABASE_URL",
     "DISPATCH_TEST_DATABASE_URL",
+    "DISPATCH_TEST_SLOTS_DIR",
     "LEGION_E2E_PG_DSN",
     "LEGION_TEST_NATS_MONITOR_URL",
     "LEGION_TEST_NATS_URL",
@@ -51,11 +53,11 @@ ATTRS = ["tags", "services", "env", "env_inherit", "of"]
 
 @dataclass
 class Category:
-    reach: str  # the census's reached class, "" for a test that reached nothing
-    service: str  # the service it names, "" for none
-    gives: list  # the variables the service gives the test (services.bzl's SERVICES[service].env)
-    kinds: list  # the kinds the category converts, [] for any
-    reason: re.Pattern  # a comment above tags that gives the reason the change removes
+    reach: str
+    service: str
+    gives: list
+    kinds: list
+    reason: re.Pattern
 
 
 CATEGORIES = {
@@ -77,7 +79,7 @@ CATEGORIES = {
     ),
 }
 
-# buildifier's NamePriority (build/tables.go): the order of a call's arguments, others at 0, by name.
+
 NAME_PRIORITY = {
     "name": -99, "gwt_name": -98, "package_name": -97, "visible_node_name": -96, "size": -95,
     "timeout": -94, "testonly": -93, "src": -92, "srcdir": -91, "srcs": -90, "out": -89,
@@ -95,7 +97,7 @@ class Refused(Exception):
     """A call this script cannot convert; the message says why."""
 
 
-# --- buildozer ---------------------------------------------------------------------------------
+
 
 FIELDS = ["label", "kind", "startline", "endline", "checkout"] + ATTRS
 
@@ -124,13 +126,13 @@ class Buildozer:
         labels = sorted({label for label in labels if label})
         if not labels:
             return {}
-        # -k: without it buildozer stops reading a file at its first label no call has.
+
         done = subprocess.run([self.path, "-k", "-output_json", "print " + " ".join(FIELDS), *labels],
                               cwd=self.workspace, capture_output=True, text=True)
         if done.returncode not in (0, 2, 3):
             sys.exit("convert-uncached-tests: buildozer exited %d: %s" % (done.returncode, done.stderr.strip()))
         try:
-            # No call matched prints {} with no records.
+
             records = json.loads(done.stdout).get("records", []) if done.stdout.strip() else []
         except (ValueError, AttributeError) as error:
             sys.exit("convert-uncached-tests: buildozer printed no JSON object (%s): %s" % (error, done.stdout[:300]))
@@ -159,7 +161,7 @@ def env_keys(text):
     return re.findall(r'"([A-Za-z0-9_]+)":', text)
 
 
-# --- the lines of one call ---------------------------------------------------------------------
+
 
 @dataclass
 class Attr:
@@ -219,7 +221,7 @@ class Scanner:
                 depth -= 1
             i += 1
         if self.quote in ('"', "'"):
-            self.quote = None  # a one-quote string ends with its line
+            self.quote = None
         return depth
 
 
@@ -329,7 +331,7 @@ def comment_text(attr):
     return " ".join(line.strip().lstrip("#").strip() for line in attr.comments if line.strip())
 
 
-# --- the conversion ----------------------------------------------------------------------------
+
 
 @dataclass
 class Plan:
@@ -337,7 +339,7 @@ class Plan:
     kind: str = ""
     path: str = ""
     of: str = ""
-    action: str = ""  # converted, inherits, pinned, skipped, refused
+    action: str = ""
     detail: str = ""
     minutes: str = ""
     notes: list = field(default_factory=list)
@@ -402,7 +404,7 @@ def convert(call, attrs, of_attrs, of_converted, category, plan):
     if own_tags is None and is_part:
         if not inherits:
             of_tags = literal_list(of_attrs["tags"], "of's tags") or []
-            # go_test_part never passes daily-compare on.
+
             own = [t for t in of_tags if t not in EXIT_TAGS and t != "daily-compare"]
             insert_attr(call, Attr("tags", [], list_lines(indent, "tags", own)))
             plan.notes.append("tags of its own: its of's less the exits")
@@ -445,13 +447,12 @@ def convert(call, attrs, of_attrs, of_converted, category, plan):
         raise Refused("nothing in its BUILD call makes it external: the macro of %s adds the tag" % plan.kind)
 
 
-# bazel/go/defs.bzl's NO_TEST_SERVICES: a part tagged with it that names no services starts none.
+
 NO_TEST_SERVICES = "no-test-services"
 
 
 def servers(attrs, of_attrs):
-    """The services a target has: its own, and for a part what go_test_part's part_services
-    (bazel/go/defs.bzl) takes from its `of` (of_attrs)."""
+    """The services a target has, including those a part takes from its `of`."""
     own_services = literal_list(attrs["services"], "services")
     if of_attrs is None:
         return own_services or []
@@ -502,7 +503,7 @@ def check(calls, plan, category):
     return problems
 
 
-# --- selection and the run ---------------------------------------------------------------------
+
 
 def select(census, category):
     """The census rows of category: label -> (CI minutes per run, the reason to refuse it or "")."""
@@ -541,7 +542,7 @@ def pin_lines(lines, part, changed, of_before):
     tags = literal_list(part["tags"] if part["tags"] is not None else of_before["tags"], "tags (its own or its of's)") or []
     names = [name for name in changed if part[name] is None]
     if part["services"] is None and NO_TEST_SERVICES in tags:
-        # It starts no server whatever its of starts (bazel/go/defs.bzl's part_services).
+
         names = [name for name in names if name != "services"]
     if not names:
         return None

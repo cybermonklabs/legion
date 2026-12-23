@@ -24,9 +24,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// heldListenerClient connects an owning listener bus client through a ReplyHold on an account of
-// the shared test server so each row can withhold one reply, cut the connection and observe the
-// caller's recovery without touching any other test's stream or buckets.
 func heldListenerClient(t *testing.T) (*bus.Client, *testnats.ReplyHold) {
 	t.Helper()
 	hold := testnats.StartReplyHold(t, testnats.URL(t))
@@ -39,8 +36,6 @@ func heldListenerClient(t *testing.T) (*bus.Client, *testnats.ReplyHold) {
 	return client, hold
 }
 
-// listenerAwaitWithheld waits until hold has withheld the reply of a request on prefix (and, when
-// flush is true, forwarded the PONG of its flush), failing the test if answers receives first.
 func listenerAwaitWithheld(t *testing.T, what string, held *testnats.HeldReplies, flush bool, answers <-chan error) {
 	t.Helper()
 	testwait.Until(t, "the hold to withhold the reply of "+what, func() (struct{}, bool) {
@@ -65,9 +60,6 @@ func listenerAwaitWithheld(t *testing.T, what string, held *testnats.HeldReplies
 	})
 }
 
-// listenerLossAnswered holds replies on prefix, runs call, cuts the connection once the reply is
-// withheld, requires call to answer while nats.go still reads the connection down, then restores
-// the hold and waits for the client to reconnect for what the row verifies next.
 func listenerLossAnswered(t *testing.T, hold *testnats.ReplyHold, client *bus.Client, what, prefix string, flush bool, call func() error) error {
 	t.Helper()
 	held := hold.Hold(prefix)
@@ -87,7 +79,6 @@ func listenerLossAnswered(t *testing.T, hold *testnats.ReplyHold, client *bus.Cl
 	return err
 }
 
-// listenerLostWhileCut is listenerLossAnswered for a caller that must answer the loss itself.
 func listenerLostWhileCut(t *testing.T, hold *testnats.ReplyHold, client *bus.Client, what, prefix string, flush bool, call func() error) {
 	t.Helper()
 	if err := listenerLossAnswered(t, hold, client, what, prefix, flush, call); !errors.Is(err, bus.ErrRequestLostWithConnection) {
@@ -95,13 +86,6 @@ func listenerLostWhileCut(t *testing.T, hold *testnats.ReplyHold, client *bus.Cl
 	}
 }
 
-// Every durable consumer and edge startup call whose reply the drop of its connection lost recovers
-// as its caller requires: awaitDurableBound retries across the outage and succeeds once the
-// connection is back; durableProbe treats the unclassified loss as success while still disconnected
-// so the self-health monitor does not falsely rebuild; listenerDurable and
-// startListenerSubscription's AddConsumer and UpdateConsumer answer the loss so bindListenerDurable
-// logs it and binds on the new connection; and edgeStreamPresent answers the loss while still
-// disconnected and succeeds on a fresh read once reconnected.
 func TestEveryDurableAndEdgeStartCallLostWithItsConnectionRecovers(t *testing.T) {
 	t.Parallel()
 	noop := func(msg *nats.Msg) { _ = msg.Ack() }
@@ -147,7 +131,6 @@ func TestEveryDurableAndEdgeStartCallLostWithItsConnectionRecovers(t *testing.T)
 		}); err != nil {
 			t.Fatalf("durableProbe whose read the drop lost = %v, want nil (unclassified error counts as success)", err)
 		}
-		// Control: once reconnected, deleting the durable makes durableProbe report ErrConsumerNotFound.
 		if err := client.JS().DeleteConsumer(bus.Stream, consumer); err != nil {
 			t.Fatalf("delete the durable for the control read: %v", err)
 		}
@@ -214,7 +197,6 @@ func TestEveryDurableAndEdgeStartCallLostWithItsConnectionRecovers(t *testing.T)
 		t.Parallel()
 		const consumer = "listener-loss-update-consumer"
 		client, hold := heldListenerClient(t)
-		// Pre-create the durable with a drifted AckWait so startListenerSubscription sends UpdateConsumer.
 		drifted := nats.ConsumerConfig{
 			Durable:        consumer,
 			DeliverSubject: client.Connection().NewInbox(),
@@ -252,10 +234,8 @@ func TestEveryDurableAndEdgeStartCallLostWithItsConnectionRecovers(t *testing.T)
 		}
 	})
 
-	t.Run("edgeStreamPresent", func(t *testing.T) {
+	t.Run("streamReader.present", func(t *testing.T) {
 		t.Parallel()
-		// Create the stream through a direct owning client, then connect a non-owning edge client
-		// through the hold so no owning-stream ensure interferes with the STREAM.INFO hold.
 		uri := testnats.URL(t)
 		owner, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1))
 		if err != nil {
@@ -269,21 +249,15 @@ func TestEveryDurableAndEdgeStartCallLostWithItsConnectionRecovers(t *testing.T)
 			t.Fatalf("connect the edge client through the hold: %v", err)
 		}
 		t.Cleanup(client.Close)
-		listenerLostWhileCut(t, hold, client, "edgeStreamPresent", "$JS.API.STREAM.INFO."+bus.Stream, false, func() error {
-			return edgeStreamPresent(client, clock.Real(), edgeStreamRead)
+		listenerLostWhileCut(t, hold, client, "streamReader.present", "$JS.API.STREAM.INFO."+bus.Stream, false, func() error {
+			return edgeReader.present(client, clock.Real(), streamRead)
 		})
-		if err := edgeStreamPresent(client, clock.Real(), edgeStreamRead); err != nil {
-			t.Fatalf("edgeStreamPresent once reconnected = %v, want nil", err)
+		if err := edgeReader.present(client, clock.Real(), streamRead); err != nil {
+			t.Fatalf("streamReader.present once reconnected = %v, want nil", err)
 		}
 	})
 }
 
-// A session connection probe (probeSessionConnection) and the DPoP spent-proof store's create and
-// release (spentProofs.CheckAndSetDPoPProofUsed, proofSpend.release) whose reply the drop of their
-// connection lost each answer while the client is still disconnected: the probe logs a WARN naming
-// the loss and counts the session connected; a lost proof create answers the loss without recording
-// a spend (and a later check sees the landed create as a replay); and a lost proof release under
-// proofReleasingWriter logs a WARN naming the loss and still writes 503.
 func TestEveryProbeAndDPoPCallLostWithItsConnectionAnswersTheLoss(t *testing.T) {
 	t.Parallel()
 
@@ -312,7 +286,6 @@ func TestEveryProbeAndDPoPCallLostWithItsConnectionAnswersTheLoss(t *testing.T) 
 		t.Cleanup(client.Close)
 		logs := &logtest.Buffer{}
 		logger := logging.NewWithWriter("test", logs)
-		// A standing fake clock prevents the 1 s probe timeout from firing: only the drop ends the probe.
 		fake := clocktest.New(time.Now())
 		var connected bool
 		if err := listenerLossAnswered(t, hold, client, "probeSessionConnection", bus.DeliverSubject(sessionID), true, func() error {
@@ -358,8 +331,6 @@ func TestEveryProbeAndDPoPCallLostWithItsConnectionAnswersTheLoss(t *testing.T) 
 		if used || spend.key != "" {
 			t.Fatalf("after a lost create: used=%v spend=%+v, want used=false and empty spend", used, spend)
 		}
-		// Once reconnected, presenting the same proof sees the landed create as a replay, while a
-		// fresh proof succeeds and records its spend.
 		if replay, err := store.CheckAndSetDPoPProofUsed(testwait.Context(t), "jti-loss-1", "", "", "", "https://envoy.example/v1/sessions", time.Time{}); err != nil || !replay {
 			t.Fatalf("presenting the same proof after reconnect = (%v, %v), want (true, nil)", replay, err)
 		}
@@ -405,7 +376,6 @@ func TestEveryProbeAndDPoPCallLostWithItsConnectionAnswersTheLoss(t *testing.T) 
 			!strings.Contains(lines, bus.ErrRequestLostWithConnection.Error()) {
 			t.Fatalf("proofReleasingWriter logged %q, want a WARN naming %q", logs.String(), bus.ErrRequestLostWithConnection)
 		}
-		// Control: once reconnected, spending and releasing a fresh proof succeeds and lets it be presented again.
 		var fresh proofSpend
 		if used, err := store.CheckAndSetDPoPProofUsed(withProofSpend(testwait.Context(t), &fresh), "jti-release-2", "", "", "", "https://envoy.example/v1/sessions", time.Time{}); err != nil || used || fresh.key == "" {
 			t.Fatalf("record the control proof: used=%v err=%v spend=%+v", used, err, fresh)
@@ -419,14 +389,6 @@ func TestEveryProbeAndDPoPCallLostWithItsConnectionAnswersTheLoss(t *testing.T) 
 	})
 }
 
-// A role forward started through startRoleForward whose publish flush (StartRequestStoredTo) or
-// stream acknowledgement (PendingForward.Wait) the drop of its connection lost answers
-// bus.ErrRequestLostWithConnection while the client is still disconnected, and sending the same
-// forward again under the same Nats-Msg-Id once the connection is back recovers the stored copy.
-// The flush row withholds the stream's acknowledgement as well as the flush's PONG, so nothing of
-// the server's answer reaches the client: a forward whose acknowledgement is already in its inbox
-// when its flush is lost answers that acknowledgement instead (bus's
-// TestAConfirmedRequestWhoseAnswerIsInItsInboxAtTheDropAnswersIt).
 func TestARoleForwardLostWithItsConnectionAnswersTheLoss(t *testing.T) {
 	t.Parallel()
 
@@ -442,7 +404,7 @@ func TestARoleForwardLostWithItsConnectionAnswersTheLoss(t *testing.T) {
 		hold.Hold(subject)
 		answers := make(chan error, 1)
 		go func() {
-			wait, err := forward(subject, item, msgID, 10*time.Second, bus.Keep{})
+			wait, err := forward(context.Background(), subject, item, msgID, 10*time.Second, bus.Keep{})
 			if err == nil {
 				_, _ = wait()
 				err = errors.New("startRoleForward returned nil, want StartRequestStoredTo to fail at the drop")
@@ -475,7 +437,7 @@ func TestARoleForwardLostWithItsConnectionAnswersTheLoss(t *testing.T) {
 		testwait.Until(t, "the client to reconnect once the hold was restored", func() (string, bool) {
 			return client.Connection().Status().String(), client.Connection().Status() == nats.CONNECTED
 		})
-		wait, err := forward(subject, item, msgID, 10*time.Second, bus.Keep{})
+		wait, err := forward(context.Background(), subject, item, msgID, 10*time.Second, bus.Keep{})
 		if err != nil {
 			t.Fatalf("startRoleForward once reconnected: %v", err)
 		}
@@ -493,15 +455,14 @@ func TestARoleForwardLostWithItsConnectionAnswersTheLoss(t *testing.T) {
 		forward := startRoleForward(client, clock.Real())
 
 		listenerLostWhileCut(t, hold, client, "startRoleForward's PendingForward.Wait", subject, true, func() error {
-			wait, err := forward(subject, item, msgID, 10*time.Second, bus.Keep{})
+			wait, err := forward(context.Background(), subject, item, msgID, 10*time.Second, bus.Keep{})
 			if err != nil {
 				return err
 			}
 			_, err = wait()
 			return err
 		})
-		// Resending under the same Nats-Msg-Id once reconnected recovers the stored copy as a duplicate.
-		wait, err := forward(subject, item, msgID, 10*time.Second, bus.Keep{})
+		wait, err := forward(context.Background(), subject, item, msgID, 10*time.Second, bus.Keep{})
 		if err != nil {
 			t.Fatalf("startRoleForward resend once reconnected: %v", err)
 		}
@@ -511,19 +472,13 @@ func TestARoleForwardLostWithItsConnectionAnswersTheLoss(t *testing.T) {
 	})
 }
 
-// A tick's read of a copied bucket (checkCopiedBuckets, readBuckets) whose reply the drop of its
-// connection lost answers the loss while the client is still disconnected: the bucket stays as the
-// last read found it, missing here, and the tick warns naming the loss. The next tick, once the
-// connection is back, finds the bucket present. The hold withholds the read's reply, then cuts the
-// connection and refuses every reconnect until the tick has answered, so a read that waited out its
-// own bound answers a deadline, and one that waited for the reconnect never answers.
 func TestACopiedBucketReadLostWithItsConnectionIsReadAgainAtTheNextTick(t *testing.T) {
 	t.Parallel()
 	const bucket = "listener_bucket_read_loss"
 	uri := testnats.URL(t)
 	direct := testnats.Connect(t, uri)
 	t.Cleanup(direct.Close)
-	js, err := direct.JetStream()
+	js, err := direct.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("jetstream: %v", err)
 	}
@@ -575,10 +530,6 @@ func TestACopiedBucketReadLostWithItsConnectionIsReadAgainAtTheNextTick(t *testi
 	}
 }
 
-// freshLossRig is a lone server with the stream and the selection bucket, its sentinel saying the
-// cutover is done; an owning client in the fresh naming mode on the server itself, which sets up
-// each row's consumers and records; and a non-owning listener client in the fresh mode through a
-// hold (testnats.ReplyHold), whose bind of the listener's durable each row loses one reply of.
 type freshLossRig struct {
 	setup   *bus.Client
 	client  *bus.Client
@@ -597,7 +548,7 @@ func newFreshLossRig(t *testing.T) *freshLossRig {
 	t.Cleanup(setup.Close)
 	conn := testnats.Connect(t, uri)
 	t.Cleanup(conn.Close)
-	if _, err := consumernames.CreateSessionBucket(context.Background(), conn, bus.ConnRequester{Conn: conn}, 1, consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: 1}); err != nil {
+	if _, err := consumernames.CreateSessionBucket(testwait.Context(t), conn, bus.ConnRequester{Conn: conn}, 1, consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: 1}); err != nil {
 		t.Fatal(err)
 	}
 	hold := testnats.StartReplyHold(t, uri)
@@ -610,26 +561,22 @@ func newFreshLossRig(t *testing.T) *freshLossRig {
 	return &freshLossRig{setup: setup, client: client, hold: hold, durable: bus.ListenerDurable("fresh-loss-" + id.New()), logs: &logtest.Buffer{}}
 }
 
-// record is the durable's selection record as the bucket holds it.
 func (r *freshLossRig) record(t *testing.T) consumernames.Record {
 	t.Helper()
-	record, _, err := r.setup.SelectionStore().Read(context.Background(), consumernames.DurableKey(r.durable))
+	record, _, err := r.setup.SelectionStore().Read(testwait.Context(t), consumernames.DurableKey(r.durable))
 	if err != nil {
 		t.Fatalf("read the record of %s: %v", r.durable, err)
 	}
 	return record
 }
 
-// seed writes record as the durable's first record, as an operator's tool leaves one.
 func (r *freshLossRig) seed(t *testing.T, record consumernames.Record) {
 	t.Helper()
-	if _, err := r.setup.SelectionStore().Write(context.Background(), consumernames.DurableKey(r.durable), record, 0); err != nil {
+	if _, err := r.setup.SelectionStore().Write(testwait.Context(t), consumernames.DurableKey(r.durable), record, 0); err != nil {
 		t.Fatalf("seed the record of %s: %v", r.durable, err)
 	}
 }
 
-// create makes consumer name on the stream with config, delivering to the setup client's inbox,
-// at deliver policy new.
 func (r *freshLossRig) create(t *testing.T, config nats.ConsumerConfig) {
 	t.Helper()
 	config.DeliverPolicy = nats.DeliverNewPolicy
@@ -638,10 +585,6 @@ func (r *freshLossRig) create(t *testing.T, config nats.ConsumerConfig) {
 	}
 }
 
-// loseThenBind binds the durable while the hold withholds the first reply to a request on prefix,
-// cuts the connection once it is withheld, and requires the bind to log the loss while the
-// connection is still down; it then restores the hold and requires the bind to land once the
-// connection is back, on an attempt after the lost one.
 func (r *freshLossRig) loseThenBind(t *testing.T, prefix string) {
 	t.Helper()
 	held := r.hold.Hold(prefix)
@@ -667,17 +610,6 @@ func (r *freshLossRig) loseThenBind(t *testing.T, prefix string) {
 	}
 }
 
-// Every request of the fresh naming mode's bind of the listener's durable whose reply the drop of
-// its connection lost ends the bind's attempt while the connection is still down, and
-// bindListenerDurable binds on the new connection: the first read of the stream
-// (ensureFreshDurable's First), the record's write (consumernames.KVStore through the client's
-// requester, clientRequester), the create of the candidate (ensureFreshDurable's Create), whose
-// operation the next attempt's Step 0 settles by adopting the consumer the lost create made, the
-// read of the current the record names (durableServer.Info), the delete of the fixed name a
-// convert's replace left open (durableServer.Delete), which the next attempt's Step 0 reads gone,
-// and the read of the stream's identity for an open delete's start (durableNames' StreamID). The
-// hold withholds one reply, cuts the connection and refuses every reconnect until the bind has
-// logged the loss, so a request that waited out its own bound logs a deadline, not the loss.
 func TestEveryFreshModeDurableCallLostWithItsConnectionRecovers(t *testing.T) {
 	t.Parallel()
 	subjects := bus.StreamSubjects()

@@ -72,19 +72,19 @@
 #     the copy and another at the drop, and with fsync on each checkpoint waits for the disk.
 #     daemon-go-race's command at 2b43effb in one 4-CPU pod with this image beside it
 #     (dispatch://INFRA-1075): internal/daemon 586.6 s with them on, 261.7 s and 281.3 s off.
-#   max_connections = 1055. The Dispatch lanes need testlimits.FullSizeServerConnections plus the
-#     superuser reserve (1052 + 3 = 1055 at this writing), which the Go test
-#     TestEveryCIPostgresServiceAllowsAFullSizeServer (internal/dispatch/testlimits) checks. That
-#     sum bounds what eight Dispatch processes may open; they open far fewer: cmd/dispatch with
+#   max_connections = 1255, a ceiling with room above what the Dispatch lanes need:
+#     testlimits.FullSizeServerConnections plus the superuser reserve of 3, which
+#     .github/scripts/pg-connection-ceiling.sh checks against the server in each such job and which
+#     names both numbers once the need crosses the ceiling. The room lets a change that adds a pool
+#     leave this number and each copy of it alone: the need moved from 1000 to 1055 in eight edits
+#     between 2026-11-26 and 2026-12-18, each of which edited every copy. That need bounds what
+#     eight Dispatch processes may open; they open far fewer: cmd/dispatch with
 #     eight at once peaked at 182 and 184 client backends in one pod (and 109 and 133 with four).
 #     The rest is room for a job whose `go test -p` runs several package binaries against one
 #     service at once, each with pools of its own; the largest peaks the samplers read in the merge
 #     groups of 2026-11-25 were 121 client backends (envoy-go-race-api) and 111 (daemon-go-race).
 #     A connection slot costs the server shared memory, not a process: the read-back prints
 #     shared_memory_size so the cost of this number is in every job's log.
-#   superuser_reserved_connections = 3, Postgres's own default, set here so the reserve the test
-#     above subtracts is the one each service starts with and this read-back shows, rather than a
-#     default of the image the test cannot see.
 #   max_prepared_transactions = 10. packages/envoy/internal/dispatch/events'
 #     TestAnObservationFindsAnEventWriterThatPreparesDuringItsRead prepares a transaction, and it
 #     skips on a server that allows none, which is Postgres's default. One test prepares one
@@ -155,7 +155,7 @@ shopt -s inherit_errexit
 
 # The server's command line, setting by setting, as `show` reports each one. A step that names
 # another workflow revision has the server held to that revision's list in its place.
-settings=(fsync=off full_page_writes=off synchronous_commit=off max_connections=1055 superuser_reserved_connections=3 max_prepared_transactions=10 pg_textsearch.compress_segments=off)
+settings=(fsync=off full_page_writes=off synchronous_commit=off max_connections=1255 max_prepared_transactions=10 pg_textsearch.compress_segments=off)
 # The service's --shm-size=1g, as docker inspect reports HostConfig.ShmSize.
 shm_size=1073741824
 
@@ -280,7 +280,11 @@ else
     if ! GIT_NO_LAZY_FETCH=1 git -C "$here" cat-file -e "$sha^{commit}" 2>/dev/null; then
       url=${GITHUB_SERVER_URL:-https://github.com}/$repository
       from=$scratch
+      # No automatic maintenance: a fetch can start it in the background, writing into the
+      # repository after the fetch returns, and a write that overlaps the EXIT trap's removal can
+      # make the removal fail, which then replaces the run's exit code.
       if ! (git init -q "$scratch" && git -C "$scratch" remote add origin "$url" &&
+        git -C "$scratch" config maintenance.auto false &&
         git -C "$scratch" fetch --quiet --depth=1 --no-tags --filter=blob:none origin "$sha"); then
         echo "::error::$label: git could not fetch the workflow revision $at from $url into a" \
           "scratch repository of its own"

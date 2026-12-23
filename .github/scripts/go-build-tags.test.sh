@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Tests for go_build_tags.py's cross-platform tag sets, which each go_vet's tag-set check
-# (bazel/go/vet.bzl) holds its darwin variant to.
+# Tests for go_build_tags.py's cross-platform tag sets, the vet commands of bazel/go/defs.bzl's
+# go_vet_darwin and go_code_rules_vet, and the local code-rule vet's cache key.
 #
-# Each case builds a miniature module under a temporary directory and runs the real helper over it.
+# Each case runs the real helper or vet command over a miniature module.
 #
 # Run from anywhere: .github/scripts/go-build-tags.test.sh
 # CI runs it as //.github/scripts:go_build_tags_test, in a test leg of ci.yaml.
@@ -248,5 +248,205 @@ PY
 )
 check "six required sets need no more listings than the 32 possible tag choices" \
   "$(is "$cost" '6 True')"
+
+# vet_fixture <root>: a module at <root>/deep/module beside the two scripts the vets run, and
+# <root>/<target>.sh for go_vet_darwin and code_rules_vet, which runs the command that macro of
+# bazel/go/defs.bzl gives its test for that directory. The module's cmd/code-rules,
+# which go_code_rules_vet's command builds, stands in for packages/envoy's: it runs cmd/vet.
+vet_fixture() {
+  local root=$1 vet
+  mkdir -p "$root/.github/scripts" "$root/deep/module/cmd/code-rules" "$root/tmp"
+  cp "$script_dir/go_build_tags.py" "$script_dir/go-vet-tool.sh" "$root/.github/scripts/"
+  vet=$(cd "$root" && GOTOOLCHAIN=local go env GOTOOLDIR)/vet
+  cat > "$root/deep/module/cmd/code-rules/main.go" <<GO
+package main
+
+import (
+	"os"
+	"syscall"
+)
+
+func main() {
+	vet := "$vet"
+	panic(syscall.Exec(vet, append([]string{vet}, os.Args[1:]...), os.Environ()))
+}
+GO
+  PYTHONDONTWRITEBYTECODE=1 python3 - "$repo_root/bazel/go/defs.bzl" "$root" <<'PY'
+import ast
+import shlex
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+source = ast.parse(Path(sys.argv[1]).read_text())
+functions = [node for node in source.body if isinstance(node, ast.FunctionDef) and node.name in ("_vet_each_tag_set", "go_vet_darwin", "go_code_rules_vet")]
+tests = []
+scope = {
+    "native": SimpleNamespace(package_name=lambda: "deep/module"),
+    "shell": SimpleNamespace(quote=lambda word: word),
+    "step_test": lambda **test: tests.append(test),
+    "with_tools_test": lambda **test: tests.append(test),
+}
+exec(compile(ast.Module(body=functions, type_ignores=[]), sys.argv[1], "exec"), scope)
+scope["go_vet_darwin"]("go_vet_darwin")
+scope["go_code_rules_vet"]("code_rules_vet", command="checkout")
+for test in tests:
+    # A step_test's command, or the words a with_tools_test's args give bazel/sh/checkout.sh.
+    words = test.get("command") or test["args"][test["args"].index("--") + 1:]
+    words = ["exec", *(word.replace("$$", "$") for word in words)]
+    Path(sys.argv[2], test["name"] + ".sh").write_text(shlex.join(words) + "\n")
+PY
+}
+
+echo "case: each vet command vets the files under a tag and under its negation, past a failing set"
+root=$(fixture vet-negated)
+vet_fixture "$root"
+printf 'module example.com/negated\n\ngo 1.21\n' > "$root/deep/module/go.mod"
+printf '//go:build feature\n\npackage module\n\nvar _ = notDeclared\n' > "$root/deep/module/on.go"
+printf '//go:build !feature\n\npackage module\n\nvar _ = notDefined\n' > "$root/deep/module/off.go"
+for target in go_vet_darwin code_rules_vet; do
+  status=0
+  loop=$(cd "$root/deep/module" && GOWORK=off GOTOOLCHAIN=local GOPROXY=off GOFLAGS='' TEST_TMPDIR="$root/tmp" bash "$root/$target.sh" 2>&1) || status=$?
+  check "$target fails" "$(is "$status" 1)"
+  check "$target vets both tag sets, though the first fails" "$(is "$(grep -c '^Vetting for [a-z0-9]*/[a-z0-9]* with -tags=' <<<"$loop")" 2)"
+  check "$target names the file only the first set compiles" "$(contains "$loop" 'on.go:5:9: undefined: notDeclared')"
+  check "$target names the file only the empty tag set compiles" "$(contains "$loop" 'off.go:5:9: undefined: notDefined')"
+done
+
+# go-vet-tool.sh keeps the tag set out of the cache key of each package's vet (that script says
+# how). -x prints the vet.cfg of each run of the vet tool, which go vet writes only on a miss of
+# that key (cmd/go/internal/work/exec.go, vet) and which names the package's directory; it prints
+# a `cd` only where the directory changes, so a compile before the vet can hide the vet's.
+# Each command gets a different import path so it cannot reuse the other's vet results.
+echo "case: each vet command vets a package that both tag sets build alike once"
+vets() { grep -c -x -F "$(printf '\t"Dir": "%s",' "$1")" <<<"$loop" || true; }
+for target in go_vet_darwin code_rules_vet; do
+  root=$(fixture "vet-shared-$target")
+  vet_fixture "$root"
+  mkdir -p "$root/deep/module/plain"
+  printf 'module example.com/shared/%s/%s\n\ngo 1.21\n' "${work##*/}" "$target" > "$root/deep/module/go.mod"
+  printf '//go:build feature\n\npackage module\n\nvar On = 1\n' > "$root/deep/module/on.go"
+  printf '//go:build !feature\n\npackage module\n\nvar Off = 1\n' > "$root/deep/module/off.go"
+  printf 'package plain\n\nfunc Plain() {}\n' > "$root/deep/module/plain/plain.go"
+  status=0
+  loop=$(cd "$root/deep/module" && GOWORK=off GOTOOLCHAIN=local GOPROXY=off GOFLAGS=-x TEST_TMPDIR="$root/tmp" bash "$root/$target.sh" 2>&1) || status=$?
+  check "$target passes" "$(is "$status" 0)"
+  check "$target vets both tag sets" "$(is "$(grep -c '^Vetting for [a-z0-9]*/[a-z0-9]* with -tags=' <<<"$loop")" 2)"
+  check "$target vets the package whose files the tag chooses under each set" "$(is "$(vets "$root/deep/module")" 2)"
+  check "$target vets the package both sets build alike once" "$(is "$(vets "$root/deep/module/plain")" 1)"
+done
+
+echo "case: local code-rule vet reuses results until an ignored file or the analyzer changes"
+root=$(fixture local-code-rules)
+module="$root/deep/module"
+mkdir -p "$root/.github/scripts" "$module/cmd/code-rules" "$module/scripts" "$module/p"
+cp "$script_dir/go-vet-tool.sh" "$root/.github/scripts/"
+cp "$repo_root/packages/envoy/scripts/code-rules-vet.sh" "$module/scripts/"
+printf 'module example.com/localvet/%s\n\ngo 1.21\n' "${work##*/}" > "$module/go.mod"
+printf 'package p\n' > "$module/p/p.go"
+excluded_go() { printf '//go:build darwin\n\npackage p\n// %s\n' "${1:-}" > "$module/p/p_darwin.go"; }
+excluded_go
+printf '// fixture\n' > "$module/p/g_darwin.s"
+
+# The tool speaks Go's vet protocol and reports only the marker in the fixture package.
+cat > "$module/cmd/code-rules/main.go" <<'GO'
+package main
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
+	"io"
+	"log"
+	"os"
+	"strings"
+)
+
+func must[T any](v T, err error) T {
+	if err != nil {
+		log.Fatal(err)
+	}
+	return v
+}
+
+func main() {
+	switch arg := os.Args[len(os.Args)-1]; arg {
+	case "-flags":
+		fmt.Println("[]")
+	case "-V=full":
+		f := must(os.Open(must(os.Executable())))
+		defer f.Close()
+		h := sha256.New()
+		must(io.Copy(h, f))
+		fmt.Printf("probe version devel buildID=%x\n", h.Sum(nil))
+	default:
+		var cfg struct {
+			ImportPath   string
+			IgnoredFiles []string
+			VetxOutput  string
+		}
+		if err := json.Unmarshal(must(os.ReadFile(arg)), &cfg); err != nil {
+			log.Fatal(err)
+		}
+		if strings.HasPrefix(cfg.ImportPath, "example.com/localvet/") && strings.HasSuffix(cfg.ImportPath, "/p") {
+			for _, file := range cfg.IgnoredFiles {
+				if bytes.Contains(must(os.ReadFile(file)), []byte(marker)) {
+					fmt.Fprintf(os.Stderr, "%s:1:1: probe found %s\n", file, marker)
+					os.Exit(1)
+				}
+			}
+		}
+		if err := os.WriteFile(cfg.VetxOutput, nil, 0600); err != nil {
+			log.Fatal(err)
+		}
+	}
+}
+GO
+printf 'package main\n\nconst marker = "BAD"\n' > "$module/cmd/code-rules/marker.go"
+cache_vet() {
+  status=0
+  loop=$(cd "$module" && GOWORK=off GOTOOLCHAIN=local GOPROXY=off GOOS=linux CGO_ENABLED=0 "$@" 2>&1) || status=$?
+}
+cache_vet env GOFLAGS= go build -o "$root/code-rules" ./cmd/code-rules
+if [[ $status != 0 ]]; then
+  printf '%s\n' "$loop" >&2
+  exit "$status"
+fi
+unsalted=(env -u GO_VET_TOOL_INPUTS GOFLAGS= GO_VET_TOOL="$root/code-rules"
+  go vet "-vettool=$root/.github/scripts/go-vet-tool.sh" ./...)
+local_vet=(env GOFLAGS=-x bash scripts/code-rules-vet.sh)
+cache_vet "${unsalted[@]}"
+check "the unsalted control passes before the edit (exit $status)" "$(is "$status" 0)"
+cache_vet "${local_vet[@]}"
+check "the local vet passes on the clean tree (exit $status)" "$(is "$status" 0)"
+check "the first run vets p" "$(is "$(vets "$module/p")" 1)"
+cache_vet "${local_vet[@]}"
+check "the unchanged run passes (exit $status)" "$(is "$status" 0)"
+check "the unchanged run reuses the vet result for p" "$(is "$(vets "$module/p")" 0)"
+
+excluded_go BAD
+cache_vet "${unsalted[@]}"
+check "the unsalted control still returns the old pass (exit $status)" "$(is "$status" 0)"
+cache_vet "${local_vet[@]}"
+check "changing an ignored Go file fails the local vet (exit $status)" "$(is "$status" 1)"
+check "the finding names the ignored Go file" "$(contains "$loop" 'p_darwin\.go:1:1: probe found BAD')"
+excluded_go
+printf '// BAD\n' > "$module/p/g_darwin.s"
+cache_vet "${local_vet[@]}"
+check "changing an ignored assembly file fails the local vet (exit $status)" "$(is "$status" 1)"
+check "the finding names the ignored assembly file" "$(contains "$loop" 'g_darwin\.s:1:1: probe found BAD')"
+
+printf '// WORSE\n' > "$module/p/g_darwin.s"
+cache_vet "${local_vet[@]}"
+check "the old analyzer passes when the file has only the new marker (exit $status)" "$(is "$status" 0)"
+printf 'package main\n\nconst marker = "WORSE"\n' > "$module/cmd/code-rules/marker.go"
+cache_vet "${local_vet[@]}"
+check "changing only the analyzer fails the local vet (exit $status)" "$(is "$status" 1)"
+check "the changed analyzer reports the new marker" "$(contains "$loop" 'g_darwin\.s:1:1: probe found WORSE')"
+
+printf '{"Replace":{}}\n' > "$module/overlay.json"
+cache_vet env GOFLAGS=-overlay=overlay.json bash scripts/code-rules-vet.sh
+check "the local vet refuses an overlay (exit $status)" "$(is "$status" 2)"
+check "the refusal names the overlay flag" "$(contains "$loop" 'remove -overlay from GOFLAGS')"
 
 summary "go_build_tags.py"

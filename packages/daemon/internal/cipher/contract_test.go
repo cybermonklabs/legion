@@ -1,17 +1,3 @@
-// contract_test.go drives Client against the real broker (packages/envoy's own httptest server,
-// mounted through its ciphertest.NewRig) instead of client_test.go's fakeBroker: this is the
-// byte-compatibility proof for jws.go and the token login, judged by the broker's own
-// record.VerifyRequestObject, its Kubernetes token verifier against the rig's local OIDC issuer, and
-// its proof.Verifier, not by a reimplementation of the wire contract by inspection. It skips without
-// BROKER_TEST_DATABASE_URL (ciphertest.NewRig's own skip), except under Bazel (TEST_SRCDIR) or on
-// GitHub Actions, where its Bazel target's own Postgres service sets it and a skip would hide that it
-// stopped (newBrokerRig).
-//
-// This is the only file in this package that imports anything under github.com/sjawhar/envoy/...:
-// those imports are test-only, never leaking into the agent-secrets client's build. It imports
-// packages/envoy/ciphertest, a thin public facade over the internal rig, and
-// packages/envoy/cipherclient, the broker clients' own trade, because Go's internal-package rule
-// refuses this module an import under github.com/sjawhar/envoy/internal/...
 package cipher
 
 import (
@@ -30,20 +16,14 @@ import (
 	"github.com/sjawhar/envoy/ciphertest"
 )
 
-// newBrokerRig is ciphertest.NewRig, failing rather than skipping under Bazel (TEST_SRCDIR) or on
-// GitHub Actions when BROKER_TEST_DATABASE_URL is unset: this package's Bazel test starts its own
-// Postgres service (services = ["postgres"]), which sets it, and a silent skip would let the
-// contract tests stop running unnoticed.
 func newBrokerRig(t *testing.T) *ciphertest.Rig {
 	t.Helper()
-	if os.Getenv("BROKER_TEST_DATABASE_URL") == "" && (os.Getenv("GITHUB_ACTIONS") == "true" || os.Getenv("TEST_SRCDIR") != "") {
-		t.Fatal("BROKER_TEST_DATABASE_URL is unset under Bazel or on GitHub Actions: this package's Bazel test starts its own Postgres service, which sets it")
+	if os.Getenv("BROKER_TEST_DATABASE_URL") == "" && (os.Getenv("TEST_SRCDIR") != "" || os.Getenv("GITHUB_ACTIONS") == "true") {
+		t.Fatal("BROKER_TEST_DATABASE_URL is unset; the target's PostgreSQL service sets it")
 	}
 	return ciphertest.NewRig(t)
 }
 
-// daemonTokenFile writes a fresh ServiceAccount token for account, living lifetime, where the
-// kubelet would project it, and returns its path.
 func daemonTokenFile(t *testing.T, rig *ciphertest.Rig, account string, lifetime time.Duration) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "token")
@@ -53,7 +33,6 @@ func daemonTokenFile(t *testing.T, rig *ciphertest.Rig, account string, lifetime
 	return path
 }
 
-// count answers one count(*) query against the rig's broker database.
 func count(t *testing.T, rig *ciphertest.Rig, query string) int {
 	t.Helper()
 	var n int
@@ -63,7 +42,6 @@ func count(t *testing.T, rig *ciphertest.Rig, query string) int {
 	return n
 }
 
-// enrollPod enrolls a fresh pod under c, answering its enrollment.
 func enrollPod(t *testing.T, rig *ciphertest.Rig, c *Client, podUID string) Enrollment {
 	t.Helper()
 	e, err := c.Enroll(context.Background(), PodEnrollment{PodUID: podUID, Thumbprint: "tp-" + podUID, PodToken: rig.MintPodToken(t, podUID)})
@@ -73,12 +51,6 @@ func enrollPod(t *testing.T, rig *ciphertest.Rig, c *Client, podUID string) Enro
 	return e
 }
 
-// TestContractARestartedDaemonLogsInWithItsTokenAndAsksNoOne is a daemon's restart against the real
-// broker: the first boot logs in with its ServiceAccount token and enrolls a pod; the restart (a
-// new Client, as a new process, with the kubelet's next token) logs in again and enrolls a pod with
-// no machine login opened at any point, so nothing waits for a person. The broker holds the
-// account's one credential, which the restart's key now signs for: it ends the pod the first boot
-// enrolled, and the first boot's key is refused.
 func TestContractARestartedDaemonLogsInWithItsTokenAndAsksNoOne(t *testing.T) {
 	rig := newBrokerRig(t)
 	ctx, cancel := context.WithCancel(context.Background())
@@ -114,10 +86,6 @@ func TestContractARestartedDaemonLogsInWithItsTokenAndAsksNoOne(t *testing.T) {
 	}
 }
 
-// TestContractARefusedCredentialLogsInAgain: once the broker refuses the daemon's credential (here
-// SQL-expired, as a credential the daemon could not renew in time), the next enrollment answers
-// NO_MACHINE_CREDENTIAL and the login loop logs in again with the token, after which a pod enrolls,
-// with no restart and no person.
 func TestContractARefusedCredentialLogsInAgain(t *testing.T) {
 	rig := newBrokerRig(t)
 	ctx, cancel := context.WithCancel(context.Background())
@@ -141,10 +109,6 @@ func TestContractARefusedCredentialLogsInAgain(t *testing.T) {
 	}
 }
 
-// TestContractARenewalKeepsTheCredentialAndItsPods: a renewal proves the key the credential is
-// already bound to, so the real broker keeps the credential's id and key: a pod enrolled before the
-// renewal is still the daemon's to end after it, a proof signed before the renewal still
-// authenticates, and the broker holds one credential throughout.
 func TestContractARenewalKeepsTheCredentialAndItsPods(t *testing.T) {
 	rig := newBrokerRig(t)
 	ctx := context.Background()
@@ -156,7 +120,6 @@ func TestContractARenewalKeepsTheCredentialAndItsPods(t *testing.T) {
 	before := c.snapshot().cred
 	enrolled := enrollPod(t, rig, c, "pod-uid-1")
 	time.Sleep(10 * time.Millisecond)
-	// The kubelet's next token, which outlives the first, so the renewed credential expires later.
 	c.TokenFile = daemonTokenFile(t, rig, ciphertest.DaemonAccount, time.Hour+30*time.Second)
 	renewed, err := c.Login(ctx)
 	if err != nil {
@@ -175,10 +138,6 @@ func TestContractARenewalKeepsTheCredentialAndItsPods(t *testing.T) {
 	}
 }
 
-// TestContractOnlyTheListedAccountWithALiveTokenLogsIn: a token for an account the broker does not
-// list is refused ACCOUNT_NOT_LISTED and an expired token TOKEN_EXPIRED, each a failed login and no
-// credential; once BROKER_SERVICE_LOGINS drops the daemon's own account, its live credential stops
-// authenticating and its next login is refused.
 func TestContractOnlyTheListedAccountWithALiveTokenLogsIn(t *testing.T) {
 	rig := newBrokerRig(t)
 	ctx := context.Background()
@@ -214,11 +173,6 @@ func TestContractOnlyTheListedAccountWithALiveTokenLogsIn(t *testing.T) {
 	}
 }
 
-// TestContractAPodEnrollmentStatesItsClaim: the real broker reads the claim the daemon sends under
-// the name the daemon sends it, and files the pod under that claim of the account the daemon's
-// own token login proved (claim:<login subject>/<claim>), so the claim's next pod reads the
-// requests this one makes. A field the broker did not declare would be refused, retried without
-// it, and leave the row with no owner.
 func TestContractAPodEnrollmentStatesItsClaim(t *testing.T) {
 	rig := newBrokerRig(t)
 	ctx := context.Background()
@@ -240,7 +194,6 @@ func TestContractAPodEnrollmentStatesItsClaim(t *testing.T) {
 	}
 }
 
-// deref is *s, or "<null>" for nil.
 func deref(s *string) string {
 	if s == nil {
 		return "<null>"
@@ -248,16 +201,6 @@ func deref(s *string) string {
 	return *s
 }
 
-// TestContractARegistrationIsAuthenticatedByTheDaemonsOwnToken drives RegisterPodSession against
-// the real broker's POST /v1/oauth/exchange/pod-sessions. Its class is serviceAuth
-// (routes_table.go), which authenticates the bearer with the token login's own check
-// (server.go's serviceCaller: MachineLogin.VerifyServiceToken(bearer(r))). With the daemon's own
-// ServiceAccount token as that bearer, the write passes the route's authentication, its body
-// decodes and its pod token verifies, and the broker's exchange policy decides it: the rig's pods
-// run as an account its BROKER_EXCHANGE_ACCOUNTS does not list, so the answer is 403
-// POD_ACCOUNT_NOT_LISTED, which no earlier step can give. The control is the same write under
-// the token of an account BROKER_SERVICE_LOGINS does not list, which the route's authentication
-// refuses before the body is read.
 func TestContractARegistrationIsAuthenticatedByTheDaemonsOwnToken(t *testing.T) {
 	rig := newBrokerRig(t)
 	ctx := context.Background()
@@ -279,9 +222,6 @@ func TestContractARegistrationIsAuthenticatedByTheDaemonsOwnToken(t *testing.T) 
 	}
 }
 
-// rolesSubject is one issue pod's exchange token as a role's broker client presents it: under the
-// broker's Kubernetes subject token type (oauthwire.SubjectTokenTypeKubernetes, which this module
-// cannot import).
 type rolesSubject struct{ token string }
 
 func (s rolesSubject) Token(context.Context) (string, string, error) {
@@ -290,12 +230,6 @@ func (s rolesSubject) Token(context.Context) (string, string, error) {
 
 func (rolesSubject) Describe() string { return "the issue pod's exchange token" }
 
-// TestContractASiblingRoleIsRefusedAnotherRolesSession: two roles of one issue pod read the same
-// exchange token, and the daemon registers each role's session for that pod bound to that role's
-// own key. Against the real broker (the exchange's registeredPodSession and the pod-session
-// route), a trade holding the pod's token is refused for role B's session when its DPoP proof is
-// role A's key — invalid_grant, naming the session — and admitted for B's session with B's key
-// and for A's with A's.
 func TestContractASiblingRoleIsRefusedAnotherRolesSession(t *testing.T) {
 	rig := newBrokerRig(t)
 	ctx := context.Background()
@@ -333,7 +267,6 @@ func TestContractASiblingRoleIsRefusedAnotherRolesSession(t *testing.T) {
 	}
 }
 
-// keyThumbprint is key's RFC 7638 thumbprint, as a role's shim hello names it.
 func keyThumbprint(t *testing.T, key *ecdsa.PrivateKey) string {
 	t.Helper()
 	tp, err := thumbprint(&key.PublicKey)
@@ -343,8 +276,6 @@ func keyThumbprint(t *testing.T, key *ecdsa.PrivateKey) string {
 	return tp
 }
 
-// tradeAs is one role's trade at the rig's broker: the pod's exchange token, proved with key, for
-// session.
 func tradeAs(t *testing.T, rig *ciphertest.Rig, exchangeToken string, key *ecdsa.PrivateKey, session string) error {
 	t.Helper()
 	client, err := cipherclient.New(cipherclient.Config{BrokerURL: cipheraddr.New(rig.URL), Key: key, Subject: rolesSubject{token: exchangeToken}, Session: session})
@@ -355,13 +286,6 @@ func tradeAs(t *testing.T, rig *ciphertest.Rig, exchangeToken string, key *ecdsa
 	return err
 }
 
-// TestContractALateOldIncarnationWriteKeepsTheNewKey: a role relaunched in its pod registers its
-// session at the new process's launch generation with the new process's key, and a write of the
-// earlier process that the broker commits after it — the late renewal a stop's bound gave up on —
-// carries the earlier, lower generation. Against the real broker, that late write changes nothing:
-// it is answered with the registration the broker holds, the later generation and key, which the
-// daemon's client refuses as superseded; a trade proved with the new key is admitted, and one
-// proved with the old key is refused, naming the session.
 func TestContractALateOldIncarnationWriteKeepsTheNewKey(t *testing.T) {
 	rig := newBrokerRig(t)
 	ctx := context.Background()

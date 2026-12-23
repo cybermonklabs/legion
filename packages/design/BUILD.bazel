@@ -1,27 +1,175 @@
-load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test")
+load("//bazel/bun:defs.bzl", "bun_build", "bun_script_test", "bun_test")
+load("//bazel/go:defs.bzl", "all_files")  # keep
 
-# Job test-arm64: the package's test script (`bun run test`): the design rules over the files each
-# row writes, compiled against checks/fixtures/app.css with the install's Tailwind.
-bun_test(
-    name = "bun_test",
-    srcs = glob(["**/*.test.ts"]),
-    data = glob(
-        ["**"],
-        exclude = ["**/*.test.ts"],
-    ),
+_UNIT_TESTS = [
+    "**/*.test.ts",
+    "**/*.test.tsx",
+]
+
+# The consumer page's builds that consumer/instruments.test.ts reads (scripts/instrument-builds.ts),
+# made in this action rather than in the test, so the test's time holds no Vite build.
+bun_build(
+    name = "dist",
+    srcs = glob(
+        [
+            "consumer/**",
+            "src/**",
+        ],
+        exclude = _UNIT_TESTS + [
+            "consumer/*.e2e.ts",
+            "consumer/expected-colours.ts",
+            "consumer/rows.ts",
+        ],
+    ) + [
+        "package.json",
+        "scripts/instrument-builds.ts",
+        "tsconfig.json",
+    ],
+    command = [
+        "bun",
+        "scripts/instrument-builds.ts",
+        "dist",
+    ],
+    # The three Vite builds run one after another; the script held 1,026 MiB at its peak.
+    memory = 2300,
+    out_dir = "dist",
 )
 
-# Job test-arm64: the package's typecheck (`bun run typecheck`). bunx runs tsc's node shebang, so
-# it declares node (bazel/tools/defs.bzl): undeclared, node is refused on a cacheable test's PATH
-# (.github/scripts/undeclared-tools.txt).
+# The package's `test` script also builds :dist's fixtures first; here :dist is already built, so
+# the target runs the script's `bun test` alone, keeping those builds off the test's clock.
+bun_test(
+    name = "bun_test",
+    size = "small",
+    srcs = glob(_UNIT_TESTS),
+    bun_args = [
+        "--timeout",
+        "60000",
+    ],
+    data = glob(
+        [
+            "checks/**",
+            "consumer/**",
+            "src/**",
+            "test/**",
+        ],
+        exclude = _UNIT_TESTS + [
+            "consumer/*.e2e.ts",
+            "consumer/expected-colours.ts",
+            "consumer/rows.ts",
+        ],
+    ) + [
+        "bunfig.toml",
+        "package.json",
+        "scripts/instrument-builds.ts",
+        "tsconfig.json",
+        ":dist",
+    ],
+    script = None,
+)
+
 bun_script_test(
     name = "typecheck",
-    data = glob(["**"]),
+    size = "small",
+    data = glob([
+        "checks/**/*.ts",
+        "consumer/**/*.ts",
+        "consumer/**/*.tsx",
+        "scripts/**/*.ts",
+        "src/**/*.ts",
+        "src/**/*.tsx",
+        "test/**/*.ts",
+    ]) + [
+        "package.json",
+        "playwright.config.ts",
+        "tsconfig.json",
+    ],
     tools = ["node"],
 )
 
-# The sources a package that imports @legion/design reads: the checks and the theme, the manifest,
-# whose exports map names them, and its tsconfig.json.
+# The consumer page's production build, which each shard below serves (scripts/consumer-browser.sh),
+# made in this action rather than in a shard's own time.
+bun_build(
+    name = "consumer_page",
+    srcs = glob(
+        [
+            "consumer/**",
+            "src/**",
+        ],
+        exclude = _UNIT_TESTS,
+    ) + [
+        "package.json",
+        "tsconfig.json",
+    ],
+    command = [
+        "bun",
+        "x",
+        "vite",
+        "build",
+        "--config",
+        "consumer/vite.config.ts",
+        "--emptyOutDir",
+        "--outDir",
+        "../consumer_page",
+    ],
+    # The page's one Vite build held 517 MiB at its peak.
+    memory = 2300,
+    out_dir = "consumer_page",
+)
+
+# The consumer page's browser rows, in Playwright's shards (`--shard <n>/_CONSUMER_SHARDS`): each
+# target holds a quarter of the rows, so its 60 s holds its own share of the Chromium and WebKit
+# work rather than the whole of it.
+_CONSUMER_SHARDS = 4
+
+[
+    bun_script_test(
+        name = "consumer_browser_shard_%d" % shard,
+        size = "small",
+        command = [
+            "scripts/consumer-browser.sh",
+            "%d/%d" % (shard, _CONSUMER_SHARDS),
+            "$(rlocationpath @playwright_webkit_linux_amd64//:fonts.conf)",
+        ],
+        data = glob(
+            [
+                "consumer/**",
+                "src/**",
+            ],
+            exclude = _UNIT_TESTS,
+        ) + [
+            "package.json",
+            "playwright.config.ts",
+            "scripts/consumer-browser.sh",
+            "scripts/row-lists.ts",
+            "tsconfig.json",
+            ":consumer_page",
+            "@playwright_webkit_linux_amd64//:browsers",
+            "@playwright_webkit_linux_amd64//:fonts.conf",
+        ],
+        directory = "packages/design",
+        env_inherit = [
+            "LANG",
+            "LC_ALL",
+        ],
+        tags = [
+            "browser",
+            "cpu:16",
+            "e2e-lane:design-consumer",
+            "e2e-shard:%d" % shard,
+            "exclusive-if-local",
+            "x86_64",
+        ],
+        tools = [
+            "node",
+            "playwright_chromium",
+        ],
+    )
+    for shard in range(
+        1,
+        _CONSUMER_SHARDS + 1,
+    )
+]
+
 filegroup(
     name = "srcs",
     srcs = glob(
@@ -31,6 +179,7 @@ filegroup(
         ],
         exclude = [
             "**/*.test.ts",
+            "**/*.test.tsx",
             "checks/fixtures/**",
         ],
     ) + [
@@ -40,15 +189,23 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
-# //:bun_install_inputs holds the manifest of every workspace package.
+filegroup(
+    name = "contrast_inputs",
+    srcs = [
+        "checks/contrast.ts",
+        "package.json",
+    ],
+    visibility = ["//packages/dispatch:__pkg__"],
+)
+
 exports_files(
     ["package.json"],
     visibility = ["//:__pkg__"],
 )
 
-# Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
-filegroup(
-    name = "all_files",
-    srcs = glob(["**"]),
-    visibility = ["//visibility:public"],
+exports_files(
+    ["src/theme.css"],
+    visibility = ["//packages/envoy:__pkg__"],
 )
+
+all_files()

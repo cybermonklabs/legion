@@ -1,9 +1,3 @@
-// packages/envoy/internal/cipher/requests/project_access.go
-// project_access.go is the request machine's half of a private project's secrets: what a
-// credential names, and what Dispatch holds of each project a requested secret is tagged with,
-// resolved on the pool before any transaction begins and handed to policy.Set.Evaluate as plain
-// data. No call to Dispatch is made inside a transaction, under a row lock or under an advisory
-// lock, and none at all for a request, release or airlock connection that holds no tagged secret.
 package requests
 
 import (
@@ -33,10 +27,7 @@ import (
 // route that names a record or grant for a person, meet it too when Dispatch cannot say whether
 // that person may see the row (maySeeRecord, which reads the projects its reason's issue keys
 // name): nothing is decided or written and the request stays pending. An approver's list never
-// fails with it; it leaves that one row out (logRowUnanswered). A request, approval or release of
-// a GitHub profile in the project form meets it when the broker could not read which repositories
-// the issues of the requesting credential's projects resolve to (readProjectRepositories): its
-// reader failed, or the broker holds none.
+// fails with it; it leaves that one row out (logRowUnanswered).
 var ErrProjectAccessUnavailable = errors.New("the broker could not ask Dispatch about the project of a requested secret")
 
 // errProjectNotNamed is stillAllowed's refusal of a granted name whose private project the
@@ -135,14 +126,15 @@ func anyProjectTagged(set *policy.Set, granted []requestedSecret) bool {
 }
 
 // credentialProjects is the person a credential acts for and the projects it names: a person's
-// session names the projects its enrollment recorded, and so does a person's pod while
-// BROKER_POD_OPERATORS still maps its account to its person (personPodGrant, unmappedPersonPod),
-// since it named them when it enrolled as that session does and was checked against that person
-// (enroll.Service.Create); a pod of no person names the one project its operator's entry maps its
-// service account to, checked against that entry's person, and so does a person's pod the setting
-// no longer maps, which acts for no person — but only while that entry names the issuer whose
-// token enrolled the pod (exchange.Set.Listed, oidc.NamesIssuer), since the same account name in
-// another cluster is another ServiceAccount, whose token the exchange refuses too. The enrollment
+// session names the projects its enrollment recorded, and so does a person's pod while it acts for
+// its person (personPodGrant, unmappedPersonPod: BROKER_POD_OPERATORS still maps its account to
+// them, or its role namespace's roster group still admits them), since it named them when it
+// enrolled as that session does and was checked against that person (enroll.Service.Create); a
+// pod of no person names the one project its operator's entry maps its service account to,
+// checked against that entry's person, and so does a person's pod that acts for no person now —
+// but only while that entry names the issuer whose token enrolled the pod (exchange.Set.Listed,
+// oidc.NamesIssuer), since the same account name in another cluster is another ServiceAccount,
+// whose token the exchange refuses too. The enrollment
 // records that issuer's URL, read as its name in BROKER_K8S_OIDC_ISSUER (Issuers, oidc.IssuerName):
 // one recording none was enrolled before enrollments recorded one, under the first issuer, and a
 // URL the setting no longer holds is no issuer's, so such a pod names no project. A machine's own
@@ -212,16 +204,10 @@ func (m *Machine) collectProjectFacts(ctx context.Context, e enrollmentRow, name
 	tagged := taggedProjects(set, names)
 	person, named := m.credentialProjects(e)
 	limited := anyChannelLimited(set, names)
-	// A project-channels name read by a credential that names no project is unlimited, and so is
-	// decided without asking Dispatch anything, as an untagged name is.
 	if len(tagged) == 0 && (!limited || len(named) == 0) {
 		return projectFacts{}, nil
 	}
 	if m.Projects == nil {
-		// A broker with no project-access client loads no dispatch-project secret (the loader
-		// refuses one project-unchecked) and cannot know any project is private, so a
-		// project-channels name is unlimited here, whatever projects the credential names. A
-		// tagged name cannot reach this point, and fails closed if it does.
 		if len(tagged) == 0 {
 			return projectFacts{}, nil
 		}
@@ -244,8 +230,6 @@ func (m *Machine) collectProjectFacts(ctx context.Context, e enrollmentRow, name
 	for _, project := range asking {
 		answer, held := answers[project]
 		facts.asked = projectaccess.Oldest(facts.asked, answer.AskedAt)
-		// Only a project Dispatch answered "public" is public: any other visibility, an empty one
-		// included, is no state, and the facts fail closed as when Dispatch cannot be asked.
 		switch {
 		case !held || answer.Missing:
 			facts.states[project] = policy.ProjectMissing
@@ -257,10 +241,6 @@ func (m *Machine) collectProjectFacts(ctx context.Context, e enrollmentRow, name
 			return projectFacts{}, fmt.Errorf("%w: %w: %q for %s", ErrProjectAccessUnavailable, projectaccess.ErrUnknownVisibility, answer.Visibility, project)
 		}
 	}
-	// A credential that names no person, a job entry's pod or machine among them, sees no private
-	// project, so none of its list joins the facts and Dispatch is asked nothing on its behalf:
-	// whether nobody may see a private project has one answer, and asking it would add a question
-	// and nothing else.
 	if person == "" {
 		return facts, nil
 	}
@@ -268,8 +248,6 @@ func (m *Machine) collectProjectFacts(ctx context.Context, e enrollmentRow, name
 		if facts.states[project] != policy.ProjectPrivate {
 			continue
 		}
-		// A project the person may not see is left out of the facts, which refuses whatever its
-		// answer's age; one they may see is kept, aged from its own question.
 		asked, err := projectaccess.VisibleAsOf(ctx, m.Projects, person, []string{project})
 		switch {
 		case err == nil:
@@ -547,8 +525,6 @@ func (m *Machine) JudgeProject(ctx context.Context, enrollmentID, name, reason s
 	ctx, cancel := m.judgeDispatch(ctx)
 	defer cancel()
 	set := m.Policy.Get()
-	// The secret's projects, the enrollment and the person rule's reads are one decision, held to
-	// atDecision's bound together: a state read first ages while the rest are read.
 	may, err := atDecision(ctx, m.Projects, func(ctx context.Context, _ bool) (bool, time.Time, error) {
 		facts, err := m.collectProjectFacts(ctx, enrollmentRow{}, []string{name}, set)
 		if err != nil || m.Projects == nil {
@@ -837,8 +813,6 @@ func (m *Machine) access(ctx context.Context, project, person string) (projectac
 			memo.entries[question] = entry
 			memo.mu.Unlock()
 			if !memo.start(ctx, m.logger(), m.Projects, question, entry) {
-				// ctx or the list's clock ended before the question took a slot: the read asks
-				// Dispatch nothing, and answers only from the client's cache, or fails at once.
 				entry.settle(m.logger(), func() (projectaccess.Answer, error) { return m.Projects.Access(ended(ctx), project, person) }, func(err error) bool { return err != nil })
 				return entry.answer, entry.err
 			}

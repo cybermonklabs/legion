@@ -105,7 +105,7 @@ func HeadRefs(value string, limit int, ellipsis string, origins text.Origins) st
 		return value
 	}
 	_, mark := text.WithoutLeadingMark(value)
-	return headOf(value[:window], window < len(value), cut, mark, ellipsis, origins) + ellipsis
+	return keptHead(value[:window], window < len(value), cut, mark, ellipsis, origins) + ellipsis
 }
 
 // HeadRefsOfPiece is HeadRefs of piece, a text cut from inside another and read alone - a block's

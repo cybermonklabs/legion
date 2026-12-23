@@ -10,6 +10,8 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/testexec"
+
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 func TestTreeWaits(t *testing.T) {
@@ -74,9 +76,9 @@ esac
 			if row.pr != "" {
 				args = append(args, "--pr", row.pr)
 			}
-			cmd := exec.Command(binary, args...)
+			cmd := exec.CommandContext(testwait.Context(t), binary, args...)
 			cmd.Dir = dir
-			cmd.Env = withTheDeadline([]string{"PATH=" + dir, "HOME=" + dir})
+			cmd.Env = []string{"PATH=" + dir, "HOME=" + dir}
 			out, err := cmd.Output()
 			if err != nil {
 				t.Fatalf("tree-waits: %v\n%s", err, stderrOf(err))
@@ -131,9 +133,9 @@ esac
 			if err := testexec.WriteFile(filepath.Join(dir, "dispatch"), []byte(client), 0o700); err != nil {
 				t.Fatal(err)
 			}
-			cmd := exec.Command(binary, "tree-waits", "EX-1", "EX-2", row.reference, "--compare", "EX-3")
+			cmd := exec.CommandContext(testwait.Context(t), binary, "tree-waits", "EX-1", "EX-2", row.reference, "--compare", "EX-3")
 			cmd.Dir = dir
-			cmd.Env = withTheDeadline([]string{"PATH=" + dir, "HOME=" + dir})
+			cmd.Env = []string{"PATH=" + dir, "HOME=" + dir}
 			out, err := cmd.Output()
 			if row.membership == "" {
 				exit, ok := err.(*exec.ExitError)

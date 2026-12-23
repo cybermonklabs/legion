@@ -1,20 +1,66 @@
-# Bazel's options for this repository, one file a concern under bazel/rc/, imported below in the
-# order Bazel reads their lines. An option line reaches a test only through the test's action (its
-# environment, arguments, inputs or configuration), which Bazel keys, so no hash of these files is
-# in every test's key; a test that reads one holds it as data. An option that changes how a test
-# runs but not its action (a sandbox or strategy option) goes in
-# .github/actions/setup-bazel/sandbox.bazelrc, whose option lines LEGION_TEST_SANDBOX keys. A pull
-# request that changes an option line here or in a file under bazel/rc/ runs every test
-# (.github/scripts/ci-targets/targets.py), so import only files under bazel/rc/.
-#
-# `bazel test <target>` runs a test as a developer runs it, and `bazel test --config=ci <target>`
-# as CI runs it. What a test needs beyond that is an attribute of its target: race = "on" for the
-# race detector, a Go build tag's build (gotags, or go_tagged_test's tagged tests), the deadline
-# of its whole run (deadline) and each variable it reads from the run (env_inherit). So a race or
-# a tagged build CI runs is a target of its own.
+build --symlink_prefix=/
 
-import %workspace%/bazel/rc/common.bazelrc
-import %workspace%/bazel/rc/test.bazelrc
-import %workspace%/bazel/rc/ci.bazelrc
-import %workspace%/bazel/rc/ci-test-env.bazelrc
-import %workspace%/bazel/rc/go.bazelrc
+startup --host_jvm_args=-Xmx1g
+build --nosandbox_default_allow_network
+
+# Linux builds use the C/C++ toolchains registered in MODULE.bazel. Do not probe
+# the host's compiler as a fallback. The other host OSes keep their SDK setup.
+common --enable_platform_specific_config
+build:linux --repo_env=BAZEL_DO_NOT_DETECT_CPP_TOOLCHAIN=1
+# The Zig repository embeds this value in the compiler wrapper. An empty value
+# lets the wrapper choose a cache at runtime instead of baking in a host path.
+build:linux --repo_env=HERMETIC_CC_TOOLCHAIN_CACHE_PREFIX=
+
+build --@rules_itest//:allow_configuring_tmpdir
+
+common --deleted_packages=tools/bazelci/testdata/capture-ext,tools/bazelci/testdata/capture-ws
+
+test --test_env=PATH
+test:ci --test_env=PATH=/__legion_ci__:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+build:ci --incompatible_strict_action_env
+test --test_env=LEGION_GH_PATH
+test --test_env=HOME=
+test --run_under=//bazel/sh:test_path
+test:ci --run_under=//bazel/sh:test_path_ci
+test --test_output=errors
+
+build:ci --verbose_failures
+build:ci --lockfile_mode=error
+build:ci --rewind_lost_inputs
+build:ci --keep_going
+build:ci --local_resources=memory=9600
+test:ci --experimental_ui_max_stdouterr_bytes=-1
+test:ci --test_env=GO_TEST_WRAP_TESTV=1
+test:ci --test_timeout=60,300,900,4200
+test:ci --test_env=CI
+test:ci --test_env=GITHUB_ACTIONS
+test:ci --test_env=LEGION_PLATFORM
+test:ci --test_env=LEGION_SERVICE_IMAGES
+test:ci --test_env=LEGION_SERVICE_SETTINGS
+test:ci --test_env=GOMODCACHE
+test:ci --test_env=GOCACHE
+test:ci --test_env=GOPATH
+test:ci --test_env=GOPROXY
+test:ci --test_env=GOROOT
+test:ci --test_env=LEGION_BASE_REQUIRED=1
+
+build:remote --keep_going
+build:remote --noremote_local_fallback
+build:remote --remote_download_regex=.*testlogs/.*
+build:remote --experimental_remote_merkle_tree_cache
+build:remote --remote_timeout=120s
+build:remote --remote_retries=3
+build:remote --build_event_publish_all_actions
+build:remote --jobs=256
+
+build:race --@rules_go//go/config:race
+
+build:basebuild --@rules_go//go/config:tags=basebuild
+build:e2e --@rules_go//go/config:tags=e2e
+build:memory --@rules_go//go/config:tags=memory
+build:multiprocess --@rules_go//go/config:tags=multiprocess
+build:natslive --@rules_go//go/config:tags=natslive
+build:pulumilive --@rules_go//go/config:tags=pulumilive
+build:serverchange --@rules_go//go/config:tags=serverchange
+build:smoke --@rules_go//go/config:tags=smoke
+build:twobuild --@rules_go//go/config:tags=twobuild
