@@ -32,8 +32,6 @@ _ROOT_FILES = [
     "//:.claude-plugin/marketplace.json",
 ]
 
-_PACKS = ["//:bun_install_inputs"]
-
 _TEST_DATA = _BUILD_DATA + _ROOT_FILES + [
     "//.github/actions/private-names-packed-plugin:all_files",
     "//.github/scripts:reads_claude_envoy",
@@ -183,7 +181,10 @@ bun_test(
     size = "small",
     srcs = _ARTIFACT_TESTS,
     before = _UNPACK_BUILT,
-    data = _TEST_DATA + _PACKS + [":built"],
+    data = _TEST_DATA + [
+        ":built",
+        "//:package.json",
+    ],
     env = _BUILT_ENV,
     script = "test:main",
     store_in_copy = True,
@@ -248,8 +249,9 @@ bun_test(
         "--timeout=150000",
         _BUILD_INPUTS_TEST,
     ],
-    data = _BUILD_DATA + _PACKS + [
+    data = _BUILD_DATA + [
         ":built",
+        "//:package.json",
         "//packages/test-fixtures:srcs",
     ],
     env = _BUILT_ENV,
@@ -264,8 +266,9 @@ bun_script_test(
         "bash",
         "tests/pack-check.sh",
     ],
-    data = _BUILD_SOURCES + _ROOT_FILES + _PACKS + [
+    data = _BUILD_SOURCES + _ROOT_FILES + [
         ":built",
+        "//:bun_workspace_manifests",
         "//.github/actions/private-names-packed-plugin:all_files",
         "//.github/scripts:reads_claude_envoy",
         "//scripts:daemon-contract.sh",
@@ -323,7 +326,6 @@ filegroup(
     srcs = [
         ":channel_server",
         "//:.agents/plugins/marketplace.json",
-        "//:bun_install_inputs",
         "//packages/contracts:daemon_api_fixtures",
         "//packages/envoy-client:dispatch_cli",
         "//scripts:third-party-notices.ts",

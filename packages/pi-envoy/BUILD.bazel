@@ -30,8 +30,6 @@ _PACK_DATA = _SRCS + [
     "//skills:tree",
 ]
 
-_PACKS = ["//:bun_install_inputs"]
-
 _TEST_DATA = _PACK_DATA + [
     "//packages/contracts:reads_pi_envoy",
     "//packages/daemon/internal/prompts:markdown",
@@ -186,7 +184,10 @@ bun_test(
     size = "small",
     srcs = ["scripts/prepack.test.ts"],
     bun_args = _TIMEOUT,
-    data = _TEST_DATA + _PACKS + ["//scripts/e2e/lib:pack-plugin.sh"],
+    data = _TEST_DATA + [
+        "//:bun_workspace_manifests",
+        "//scripts/e2e/lib:pack-plugin.sh",
+    ],
     script = None,
     tools = ["tar"],
 )
@@ -207,7 +208,7 @@ bun_script_test(
         "bash",
         "scripts/pack-check.sh",
     ],
-    data = _PACK_DATA + _PACKS,
+    data = _PACK_DATA + ["//:bun_workspace_manifests"],
     tools = ["tar"],
 )
 
