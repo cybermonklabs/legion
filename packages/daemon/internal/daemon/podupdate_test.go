@@ -1,19 +1,5 @@
 package daemon
 
-// The update-round sweep: a running issue pod whose configuration has drifted is replaced once
-// every worker the round asks has done the steps of its update message (supervise.UpdateTask)
-// and answered, no turn runs and no claim's activity report holds the round (roundEnd.holding),
-// or at the round's bound whatever they said (podupdate_bound_test.go holds the bound). These
-// tests drive the real supervision — real machines over a real Postgres, with the runtime faked —
-// one sweep at a time, as the orphan sweep's tick calls it, and read what the store, the runtime
-// and the outbox then hold. The rig's clock is held, so every test here that moves no clock
-// decides before the round's bound.
-//
-// Each rig seeds one issue's claims in Postgres, restores them as a boot does, and ticks by hand:
-// the sweep reads the claims the store holds, so a tick sees exactly what the previous tick's
-// decisions wrote. The outbox is the daemon's own (workflowRuntime.enqueueOutbox), so a notice or
-// a message the sweep writes is a real row of the real table.
-
 import (
 	"cmp"
 	"context"
@@ -50,68 +36,22 @@ import (
 )
 
 const (
-	podUpdateProject = "legion"
-	podUpdateIssue   = "LEGION-484"
-	// podUpdatePod is the pod every role of the issue runs in, as a sandbox locator records it.
-	podUpdatePod = "9d3f0c7a-2b41-4a39-9f6b-6c1d0a7e5b22"
-	// podUpdateRound is what the sweep names the round of that pod.
-	podUpdateRound = "pod:" + podUpdatePod
-	// podUpdateGrace is the round's bound, as legion.yaml's pod_update_grace_minutes sets it: the
-	// shipped thirty minutes. The rig's clock is held, so a round reaches its bound only where a
-	// test moves the clock there (podUpdateBound).
-	podUpdateGrace = 30 * time.Minute
-	// podUpdateRepo is the repository the issue's record holds and the pod was built from: the
-	// two agree, as they do for every issue no correction has moved, so the sweep reads no
-	// repository reason (groupDrift). A test that moves the record scripts both.
-	podUpdateRepo = "acme/widgets"
-	// podUpdateSilence is the next, as legion.yaml's worker_silence_minutes sets it: how long a
-	// phase worker's last recorded step may be in the past before the silence sweep reads that
-	// worker as one nothing will prompt (config.Config.WorkerSilence). It is the shipped default.
-	podUpdateSilence = 30 * time.Minute
-	// podUpdateDrift is the drift the fake runtime reports for the issue's pod: the ServiceAccount
-	// moved, a kind that breaks a pod, so it opens a round at once (breaking). A pod whose drift
-	// only drains opens no round at all (TestADrainingDriftOpensNoRound), so every test of what a
-	// round does scripts a drift that breaks.
-	podUpdateDrift = "account default, now legion-worker"
-	// podUpdateKeptDrift is a drift of the kind a launch keeps the pod for and starts its role
-	// degraded in: the operator's volume holding that role's overlay moved, so a pod built before
-	// the move cannot carry the file the role's Oh My Pi would be told to read. The launch starts
-	// the role as the pod was built instead (the Sandbox runtime's relaunch), so the role runs
-	// without that overlay — and can still push and answer. The overlays drain, so alone they open
-	// no round; a test scripts this text as a reason of a kind that breaks (drifts), so the round it
-	// opens is one that replaces the pod.
-	podUpdateKeptDrift = "role_config_files.architect /etc/legion-operator-extra/fallback.yml (unset), now volume operator-roles from ConfigMap legion-operator-roles items []"
-	// podUpdateReplacementPod is the pod the issue's roles come back in once something replaced
-	// the pod a round was open over: a different uid, which is the one evidence that the pod went.
+	podUpdateProject        = "legion"
+	podUpdateIssue          = "LEGION-484"
+	podUpdatePod            = "9d3f0c7a-2b41-4a39-9f6b-6c1d0a7e5b22"
+	podUpdateRound          = "pod:" + podUpdatePod
+	podUpdateGrace          = 30 * time.Minute
+	podUpdateRepo           = "acme/widgets"
+	podUpdateSilence        = 30 * time.Minute
+	podUpdateDrift          = "account default, now legion-worker"
+	podUpdateKeptDrift      = "role_config_files.architect /etc/legion-operator-extra/fallback.yml (unset), now volume operator-roles from ConfigMap legion-operator-roles items []"
 	podUpdateReplacementPod = "4c7e1b60-8d92-4f03-a1c5-73b0e2d9f481"
-	// podUpdatePreviousPod is a pod of this issue that is already gone: the one a claim retired
-	// before the live ones still records a round over.
-	podUpdatePreviousPod = "f1a9c3d7-5e84-4b20-9c61-0d8a7f26b4e3"
-	// podUpdateTwoReasons is what a round records when two keys of its pod drifted at once,
-	// which carries ", " inside it.
-	podUpdateTwoReasons = "image legion-worker:v19.50.0, now legion-worker:v19.51.0"
+	podUpdatePreviousPod    = "f1a9c3d7-5e84-4b20-9c61-0d8a7f26b4e3"
+	podUpdateTwoReasons     = "image legion-worker:v19.50.0, now legion-worker:v19.51.0"
 )
 
-// podUpdateStart is where the rig's clock stands when a test begins, and what a round seeded on a
-// claim records as its own clock.
 var podUpdateStart = time.Date(2026, 10, 29, 9, 0, 0, 0, time.UTC)
 
-// podUpdateRole is one role claim a test seeds: the state the store holds it in, whether an agent
-// has run for it (a session), whether it records a process in the issue's pod, and the plugin
-// contract its registration declared. round, reasons, repository and signalled seed an update
-// round the store already holds on the claim, as an earlier tick or an earlier release left it,
-// repository being the one the round's pod was built from (supervise.Claim.UpdateRepository), with
-// the sweep's ask of it already published (supervise.Claim.UpdateTaskedAt) unless unasked says it
-// is not; left is the round the claim left when the daemon started it again in another pod than
-// that round's own, as the launch records it (supervise's leftPodRoundAt); pod names a pod of its
-// own, for a claim that records one the rest of the issue has left behind; suspendedBy is who
-// suspended a claim seeded suspended; serving is the issue generation of the last confirmed task
-// this claim retired, zero for a claim that has retired none, which is what says which run of the
-// issue its worker is on (supervise.Claim.ServingRun, which the silence sweep reads); given is the
-// phase entry the claim was last given work of (supervise.Claim.GivenEntry), which a start weighs
-// against the entry its role's run names (record.RunEntry, workflow.OwedEntry); agent is the role
-// whose own token the claim holds where that is not role, as a claim that took another role since
-// it was made does.
 type podUpdateRole struct {
 	role        claim.Role
 	state       supervise.ClaimState
@@ -131,71 +71,35 @@ type podUpdateRole struct {
 	agent       claim.Role
 }
 
-// readyWorker is the ordinary case: a registered worker of the issue's pod, on this daemon's
-// contract.
 func readyWorker(role claim.Role) podUpdateRole {
 	return podUpdateRole{role: role, state: supervise.StateReady, session: true, inPod: true, contract: api.DaemonAPIVersion()}
 }
 
 type podUpdateRig struct {
-	t       *testing.T
-	ctx     context.Context
-	s       *supervision
-	sup     *supervisor
-	rt      *fake.Runtime
-	pool    *store.Pool
-	records record.Store
-	clock   *heldClock
-	conns   *fake.Conns
-	workers map[claim.Role]*fake.Conn
-	tokens  map[claim.Role]claim.Token
-	// st is the daemon's store over the same Postgres, which the outbox runner a test builds for
-	// the lifecycle lane needs (silence_test.go's drain, outbox.trees), and through which a test
-	// writes what only a session's own route writes (its step, its activity report).
-	st *store.Store
-	// logs is what the sweep itself wrote, which is where a round the store refused to take a
-	// notice for is reported (tellUpdateStalled), and where the workflow engine of the facts this
-	// supervision applies writes its own record (workflow's warnOnCommit). The machines keep
-	// their own quiet logger.
-	logs *syncBuffer
-	// log is that logger, kept so a rig that builds a second engine writes into the same buffer.
-	log *slog.Logger
-	// engine is the workflow engine of the facts this supervision applies (podUpdateWorkflow),
-	// which composes the task the silence repair sends (resumeTaskOf).
-	engine *workflow.Engine
-	// listener is the Envoy listener the rig's role-message lane publishes to (runLane): every
-	// role topic has a live holder until a test names the ones that have none (setAbsent), as the
-	// real listener refuses a topic nobody holds (notify.ErrNoHolder).
-	listener *holderPublisher
-	// lane is the outbox's own executor of the rig's update-ask rows (runLane), over the rig's
-	// supervisor, so an ask reaches a session and marks its claim as the daemon's do
-	// (supervise's Machine.PublishUpdateAsk).
-	lane *outbox
-	// asked is every update-ask row the sweep has written, by id, with its issue, kept once
-	// read: the lane deletes each row it finishes, as the outbox does, and asks reads every row
-	// ever written. second is every issue secondIssue seeded beside the rig's own: a case of two
-	// issues reads each issue's asks (asksOn), and asks answers the rig's own issue's.
-	asked  map[int64]askedRow
-	second map[string]bool
-	// keptSince is when the API server made the issue's Sandbox, where that Sandbox owns the
-	// issue's kept volume, as a pod's launcher session reads it (sandbox's keptVolumeSince), and
-	// the zero time while the issue's pods have volumes of their own. While it is set, the start of
-	// a role into a pod through startInPod, displacedInto, startsFreshInto, retriesInto or wakesInto
-	// asks the store what that pod's launcher asks (launcherStarts); intoPod,
-	// relaunchedUnregistered and runParkedLaunch ask nothing.
+	t         *testing.T
+	ctx       context.Context
+	s         *supervision
+	sup       *supervisor
+	rt        *fake.Runtime
+	pool      *store.Pool
+	records   record.Store
+	clock     *heldClock
+	conns     *fake.Conns
+	workers   map[claim.Role]*fake.Conn
+	tokens    map[claim.Role]claim.Token
+	st        *store.Store
+	logs      *syncBuffer
+	log       *slog.Logger
+	engine    *workflow.Engine
+	listener  *holderPublisher
+	lane      *outbox
+	asked     map[int64]askedRow
+	second    map[string]bool
 	keptSince time.Time
-	// wakePace builds the rig's wake pacing on its clock (podUpdateRigOptions.wakePace), which a
-	// restart builds afresh, as a restarted daemon builds its one pacer anew; nil is the pacing
-	// off.
-	wakePace func(supervise.Clock) supervise.WakePace
-	// pod is what the issue's live pod was built without and the plan-slot drift its runtime
-	// answers (podUpdateRigOptions.pod), which a restart keeps: the pod is the store's and the
-	// cluster's, and the plan the store's, not the daemon's memory, so the second daemon's runtime
-	// answers them too.
-	pod podFacts
+	wakePace  func(supervise.Clock) supervise.WakePace
+	pod       podFacts
 }
 
-// askedRow is one update-ask row the rig has read, decoded, and the issue it was written on.
 type askedRow struct {
 	issue string
 	ask   record.UpdateAsk
@@ -206,29 +110,6 @@ func newPodUpdateRig(t *testing.T, roles ...podUpdateRole) *podUpdateRig {
 	return newPodUpdateRigWith(t, podUpdateRigOptions{}, roles...)
 }
 
-// podUpdateRigOptions is what a rig's machines are built with beyond its claims. The zero value is
-// newPodUpdateRig's.
-//
-// beforeDecision runs on each claim's feed before its machine decides an event the feed took
-// (supervisor.beforeDecision), as overrides.beforeDecision runs in production. It is set before the
-// boot restores the first machine, because the feeds read it with no lock; a later restart carries
-// it to the next daemon's feeds (restart). nil runs nothing.
-//
-// wakePace builds the wake pacing every machine is built with (supervise.Deps.WakePace) on the
-// rig's clock, as run builds the daemon's one pacer on the machines' clock and openSupervision
-// hands it to its machines. A machine takes its deps when the boot restores it, so the pacing is
-// built before that, as beforeDecision is set. nil is the pacing off: every launch runs where it
-// is raised.
-//
-// paused is the project's pause flag every machine reads (supervise.Deps.Paused), as
-// openSupervision hands the daemon's pause service to its machines: the open pause's id, or
-// false while the project runs. It is set before the boot restores the first machine, as the
-// pacing is. nil is a project that is never paused.
-//
-// pauseStopped is the stop transaction a project pause's suspension ends in
-// (supervise.Deps.PauseStopped), as openSupervision hands the daemon's projectPause.stopped to its
-// machines. It is set before the boot restores the first machine, as paused is. nil writes a
-// pause's stop through the plain claim write.
 type podUpdateRigOptions struct {
 	beforeDecision func(claim.Token, supervise.Event)
 	wakePace       func(supervise.Clock) supervise.WakePace
@@ -238,7 +119,6 @@ type podUpdateRigOptions struct {
 	claimStore     func(supervise.Store) supervise.Store
 }
 
-// newPodUpdateRigWith is newPodUpdateRig with the machines built with opts.
 func newPodUpdateRigWith(t *testing.T, opts podUpdateRigOptions, roles ...podUpdateRole) *podUpdateRig {
 	t.Helper()
 	ctx := context.Background()
@@ -299,71 +179,40 @@ func newPodUpdateRigWith(t *testing.T, opts podUpdateRigOptions, roles ...podUpd
 	records := record.NewStore()
 	sup := newSupervisor(ctx, st, podUpdateProject, "LEGION", t.TempDir(), quietLogger())
 	sup.beforeDecision = opts.beforeDecision
-	// The supervision is built before the machines are, because the machines are handed one of
-	// its answers: which claims a launch installs no plugin for, which only the daemon knows, from
-	// its configuration (supervise.Deps.NoPluginInstall). A test that moves a role onto another
-	// backend writes rig.s.cfg, and the closure reads it when a registration asks.
 	logs := &syncBuffer{}
 	log := slog.New(slog.NewJSONHandler(logs, nil))
-	// The workflow's own outbox, record reads and fact handlers, which is everything supervision
-	// is given of the workflow: the rows a sweep writes, the repository an issue's record holds
-	// now, and the facts the silence sweep applies.
 	w := podUpdateWorkflow(pool, records, clock, log)
 	swept := opts.pod.over(rt)
 	s := &supervision{
-		// The rig's claims run in an issue pod, so its configuration is a Kubernetes
-		// deployment's: that is what the Claude Code role's exemption from the stale-plugin
-		// lane is read from, beside the role's backend (noPluginInstall).
 		cfg: config.Config{Project: "LEGION", Runtime: config.Runtime{Name: "kubernetes"},
 			PodUpdateGrace: podUpdateGrace, WorkerSilence: podUpdateSilence},
 		log: log,
-		// The plan carries every answer the workflow lends supervision, the repository an
-		// issue's record holds among them, so a supervision this rig relaunches keeps it: it
-		// copies the plan (podUpdateRig.restart).
 		plan: plan{clock: clock, project: podUpdateProject, pluginRelaunchable: true, orphanSweep: orphanSweepInterval,
 			enqueue: w.enqueueOutbox, recordedRepository: recordedRepositoryOf(w.recordedIssue), stepStands: w.stepStands},
 		runtime: swept, supervisor: sup,
 		applySweepFacts: w.applySweepFacts,
 		refreshGate:     supervise.NewRefreshGate(0),
-		// The daemon's one reader of a role of a plan, over the rig's store, as openSupervision
-		// wires it (daemon.go's supervisionOf.planRole): the walk judges each wait by it.
-		planRole: planRoleOf(st),
+		planRole:        planRoleOf(st),
 	}
-	// The runtime's launches read the update round over a pod they would keep through the
-	// supervision, bound once it exists and before any machine is restored, as the daemon's boot
-	// binds the Sandbox runtime's (plan.launchRounds).
 	rt.RoundPodEnds = s.roundPodEndsAtLaunch
 	var pace supervise.WakePace
 	if opts.wakePace != nil {
 		pace = opts.wakePace(clock)
 	}
 	sup.deps = supervise.Deps{
-		// Every launch is built from the issue's record, as the daemon's own specs builds one:
-		// the repository the record names now and its default branch, which is what a pod is
-		// provisioned from (recordSpecs). The runtime is the one the sweep reads, as the daemon
-		// hands its one runtime to both: a start's fence and the resume's end of a pause's holds
-		// read the roles a pod lacks through it (runtime.IssuePodRoles).
 		Runtime: swept, Conns: conns, Store: st, Specs: recordSpecs{read: w.recordedIssue}, Clock: clock, Log: quietLogger(),
-		StepStands: w.stepStands,
-		// The store's read of a launch's activity report, as openSupervision wires it: what a
-		// relaunch records the background work it ended from (supervise's recordEnd).
-		ClaimActivity:  st.ClaimActivity,
-		Limits:         supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
-		Timeouts:       supervise.Timeouts{Boot: time.Second, RegistrationIntervals: 2, RPC: time.Second, Probe: time.Second, Stop: time.Second, LaunchBackoff: time.Millisecond},
-		PluginContract: api.DaemonAPIVersion(),
-		// This daemon can relaunch a stale process onto a plugin, as the supervision's own plan
-		// says it can: a registration's relaunch and its refusal are decided by this field alone
-		// (staleRegistration), and a rig that left it false would accept every stale registration
-		// whatever the rest of the rule says.
+		StepStands:         w.stepStands,
+		ClaimActivity:      st.ClaimActivity,
+		Limits:             supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
+		Timeouts:           supervise.Timeouts{Boot: time.Second, RegistrationIntervals: 2, RPC: time.Second, Probe: time.Second, Stop: time.Second, LaunchBackoff: time.Millisecond},
+		PluginContract:     api.DaemonAPIVersion(),
 		PluginRelaunchable: true,
 		NoPluginInstall:    func(c supervise.Claim) bool { return noPluginInstall(s.cfg)(c) },
 		RefreshGate:        supervise.NewRefreshGate(0),
 		WakePace:           pace,
 		Paused:             opts.paused,
 		PauseStopped:       opts.pauseStopped,
-		// A firing timer and a prompt's send take a hold mark of their own, as openSupervision
-		// sets for the daemon, so the guard sees the machines as it does in production.
-		Worker: func(ctx context.Context) context.Context { return pg.Worker(ctx, pg.ClassSupervise) },
+		Worker:             func(ctx context.Context) context.Context { return pg.Worker(ctx, pg.ClassSupervise) },
 	}
 	if opts.claimStore != nil {
 		sup.deps.Store = opts.claimStore(st)
@@ -376,12 +225,6 @@ func newPodUpdateRigWith(t *testing.T, opts podUpdateRigOptions, roles ...podUpd
 	if _, err := sup.restore(ctx, stored); err != nil {
 		t.Fatalf("restore the seeded claims: %v", err)
 	}
-	// The rig's own calls — its sweeps, ticks and reads — run on a hold mark of their own, as the
-	// orphan sweep's goroutine does in production (pg.Worker(s.supervisor.ctx, pg.ClassSupervise)),
-	// while the supervisor keeps the unmarked base context production gives it. On an unmarked
-	// context the pool refuses nothing, so a sweep that asked it for a second connection under a
-	// held one would pass every test of this rig (INFRA-3169). That mark is the rig's one
-	// sequential flow's: a goroutine a test starts beside it takes worker() instead.
 	rig := &podUpdateRig{t: t, ctx: pg.Worker(ctx, pg.ClassSupervise), s: s, sup: sup, rt: rt, pool: pool, records: records, clock: clock, conns: conns,
 		workers: map[claim.Role]*fake.Conn{}, tokens: tokens, st: st, logs: logs, log: log, engine: w.engine,
 		listener: &holderPublisher{}, asked: map[int64]askedRow{},
@@ -395,28 +238,14 @@ func newPodUpdateRigWith(t *testing.T, opts podUpdateRigOptions, roles ...podUpd
 		conns.Register(tokens[role.role], conn)
 		rig.workers[role.role] = conn
 	}
-	// The pod every claim records was built from the repository the record holds, which is the
-	// issue that has not been moved: the sweep reads the two as one and adds no reason.
 	for _, token := range tokens {
 		rt.ScriptPodRepository(token, podUpdateRepo)
 	}
-	// A role seeded as having answered its round answered from a turn whose end sent the report
-	// that nothing of its own runs, as signal writes for an answer a test makes. Without it the
-	// round would wait for that role's report until its bound (backgroundClaims). It is written
-	// after the restore, onto the launch the restore left the claim at.
 	for _, role := range roles {
 		if role.round != "" && role.signalled {
 			rig.reportsNothingRunning(role.role)
 		}
 	}
-	// A round seeded on a claim was opened by an earlier daemon over drift that breaks the pod,
-	// and the pod still has it: the runtime answers that drift for the claim's pod and for the
-	// issue's pod read by the issue alone. A round found open at the boot over drift that only
-	// drains ends with no replacement at its first reading (endRoundOverDrainingDrift), so a test
-	// of what such a round does once it goes on starts from drift that breaks; a test of that end
-	// scripts drift that drains over this (driftsBy, ScriptIssuePodDrift). A round the project's
-	// controller asked for (requestedPodUpdateReasons) was opened over no drift, so its pod has
-	// none.
 	for _, role := range roles {
 		if role.round == "" || controllerAskedRound(role.reasons) {
 			continue
@@ -428,24 +257,12 @@ func newPodUpdateRigWith(t *testing.T, opts podUpdateRigOptions, roles ...podUpd
 	return rig
 }
 
-// podUpdateWorkflow is the workflow as these tests give it to supervision: the rig's own pool
-// and records, and one handler, a real engine over those same records. The engine alone is
-// handler enough for the facts this supervision applies, which are the silence sweep's: its
-// handler reads the record and writes its start row and its notice itself. Production runs
-// admission as a second handler, which promotes the waiting line on the facts its pass rule
-// names (admit's Apply, promote); this rig admits nothing and holds no line, so that pass would
-// read an empty waiting line and decide nothing (workflow.(*Engine).workerSilent). The engine
-// runs on the rig's clock, so the record it writes measures a silence from the moment the test
-// moved the clock to, and on the rig's logger, so the line it writes beside the notice is in
-// the buffer the test reads.
 func podUpdateWorkflow(pool *store.Pool, records record.Store, clock *heldClock, log *slog.Logger) *workflowRuntime {
 	engine := workflow.New(records, workflow.Config{Project: podUpdateProject, Repositories: testRepositories,
 		Steps: config.DesignGateRootIssues.Steps(), Clock: clock.Now}, log, workflowtest.Core)
 	return &workflowRuntime{pool: pool, records: records, dispatchProject: "LEGION", log: log, engine: engine, handlers: []intake.Handler{engine}}
 }
 
-// podUpdateLocator is one role process in an issue pod, as the Sandbox runtime records it. The
-// issue names the pod's Sandbox, which every role claim of that issue shares.
 func podUpdateLocator(token claim.Token, issue, pod string) *runtime.Locator {
 	return &runtime.Locator{
 		Runtime: runtime.RuntimeSandbox, Claim: token, Incarnation: runtime.SandboxIncarnation(pod, 1),
@@ -456,16 +273,11 @@ func podUpdateLocator(token claim.Token, issue, pod string) *runtime.Locator {
 	}
 }
 
-// drifts scripts the runtime to report reasons for every claim of the issue that records a
-// process, which is what a pod built from a configuration the runtime has moved past answers. Each
-// text is a reason of a kind that breaks (breaking), so the round opens; driftsBy scripts reasons
-// of any kind.
 func (r *podUpdateRig) drifts(texts ...string) {
 	r.t.Helper()
 	r.driftsBy(breaking(texts...)...)
 }
 
-// driftsBy is drifts with each reason's own kind.
 func (r *podUpdateRig) driftsBy(reasons ...runtime.DriftReason) {
 	r.t.Helper()
 	for _, token := range r.tokens {
@@ -473,11 +285,6 @@ func (r *podUpdateRig) driftsBy(reasons ...runtime.DriftReason) {
 	}
 }
 
-// breaking is each of texts as a reason of a kind that breaks a pod, the ServiceAccount's, which
-// opens a round at once: the drift every test of what a round does is scripted with. A text that
-// already opens on runtime.BreakingDrift, as a round records a breaking reason, is scripted
-// without it, since the round's record writes the mark from the kind (runtime.DriftReasons.String).
-// No texts is no drift.
 func breaking(texts ...string) []runtime.DriftReason {
 	if len(texts) == 0 {
 		return nil
@@ -489,24 +296,14 @@ func breaking(texts ...string) []runtime.DriftReason {
 	return reasons
 }
 
-// recordedReasons is the reasons a round records for texts scripted through drifts (breaking): each one
-// a reason of a kind that breaks, so each starts with the marker runtime.BreakingDrift.
 func recordedReasons(texts ...string) string {
 	return runtime.DriftReasons(breaking(texts...)).String()
 }
 
-// worker is the context of a goroutine a test starts beside the rig's own calls — a machine's
-// Handle, a lane's execute — with a hold mark of its own (pg.Worker), as each of
-// production's goroutines takes. On r.ctx the two would share one mark: the goroutine's
-// transaction would set it, and the pool would refuse the rig's next read a second connection it
-// does not hold (poolguard.ErrNestedAcquire).
 func (r *podUpdateRig) worker() context.Context {
 	return pg.Worker(r.ctx, pg.ClassSupervise)
 }
 
-// tick is one orphan sweep: the claims as the store holds them now, put to the sweep.
-// It reads the list through the rig's own store, so a test that traces the supervisor's store
-// sees the sweep's path and not the list it is handed.
 func (r *podUpdateRig) tick() {
 	r.t.Helper()
 	claims, err := snapshotClaims(r.ctx, r.st, r.sup.project)
@@ -516,7 +313,6 @@ func (r *podUpdateRig) tick() {
 	r.s.reconcilePodUpdates(r.ctx, claims)
 }
 
-// claimOf is the claim as its machine holds it, which is what the next tick reads from the store.
 func (r *podUpdateRig) claimOf(role claim.Role) supervise.Claim {
 	r.t.Helper()
 	m, ok := r.sup.Machine(r.tokens[role])
@@ -526,17 +322,12 @@ func (r *podUpdateRig) claimOf(role claim.Role) supervise.Claim {
 	return m.Claim()
 }
 
-// awaitClaim waits for role's claim to satisfy want, which the sweep's posts reach through each
-// machine's own queue.
 func (r *podUpdateRig) awaitClaim(role claim.Role, what string, want func(supervise.Claim) bool) supervise.Claim {
 	r.t.Helper()
 	testwait.Eventually(r.t, fmt.Sprintf("%s: %s", role, what), func() bool { return want(r.claimOf(role)) })
 	return r.claimOf(role)
 }
 
-// awaitRound waits for the round the sweep opens to be recorded on role's claim. The sweep's ask
-// goes at a later tick, on the reading that finds the round recorded (supervision.askRound), so
-// this waits for no ask; awaitAsked does.
 func (r *podUpdateRig) awaitRound(role claim.Role, round string) supervise.Claim {
 	r.t.Helper()
 	return r.awaitClaim(role, "the update round "+round, func(c supervise.Claim) bool {
@@ -544,7 +335,6 @@ func (r *podUpdateRig) awaitRound(role claim.Role, round string) supervise.Claim
 	})
 }
 
-// awaitAsked is awaitAskedOf on role's claim.
 func (r *podUpdateRig) awaitAsked(role claim.Role, round string) supervise.Claim {
 	r.t.Helper()
 	token, ok := r.tokens[role]
@@ -554,22 +344,12 @@ func (r *podUpdateRig) awaitAsked(role claim.Role, round string) supervise.Claim
 	return r.awaitAskedOf(token, round)
 }
 
-// awaitAskedOf sweeps until the claim of token records round and the mark of an ask of it that
-// reached a session (supervise.Claim.UpdateTaskedAt), running the role-message lane after each
-// sweep: the sweep enqueues the ask, and the lane's row publishes it and marks the claim (runLane,
-// supervise's Machine.PublishUpdateAsk), which nothing else does. A sweep can queue the ask after
-// the lane last ran, as it does for a claim whose machine records its round late, so a wait that
-// swept alone would wait for good for a mark only the lane writes. The token may name a claim
-// of an issue the rig's roles do not name (secondIssue). A role whose topic has no holder is
-// never marked; awaitAskQueued waits for its row instead.
 func (r *podUpdateRig) awaitAskedOf(token claim.Token, round string) supervise.Claim {
 	r.t.Helper()
 	marked := func() bool {
 		c := r.machineClaim(token)
 		return c.UpdateRound == round && c.UpdateTaskedAt != nil
 	}
-	// landing is the first poll, which leaves a decision the last sweep posted the time to land
-	// (awaitSwept).
 	landing := true
 	testwait.Eventually(r.t, fmt.Sprintf("%s: the ask of the update round %s to reach its session", token, round), func() bool {
 		if marked() {
@@ -586,8 +366,6 @@ func (r *podUpdateRig) awaitAskedOf(token claim.Token, round string) supervise.C
 	return r.machineClaim(token)
 }
 
-// awaitAskQueued sweeps until the outbox holds an update-ask row of round for role, and returns
-// it. It runs no lane, so the row is the one the sweep enqueued and nothing has published yet.
 func (r *podUpdateRig) awaitAskQueued(role claim.Role, round string) record.OutboxRow {
 	r.t.Helper()
 	var queued record.OutboxRow
@@ -619,18 +397,10 @@ func (r *podUpdateRig) awaitAskQueued(role claim.Role, round string) record.Outb
 	return queued
 }
 
-// roleTopic is the Envoy topic of role's claim, which the round's ask to that role goes to.
 func (r *podUpdateRig) roleTopic(role claim.Role) string {
 	return notify.RoleTopicPrefix + string(r.tokens[role])
 }
 
-// runLane runs every update-ask row the outbox holds through the rig's lane, oldest first, as
-// the role-message lane runs them, and deletes each row it finishes, as the outbox does
-// (FinishOutbox). Each run starts with every machine of the rig's roles settled (settleAll), as
-// the lane's rows meet them between sweeps; a row that still meets a machine's lock held (a post of
-// the sweep's landing, or a decision of a claim secondIssue seeded) answers a wait and is run
-// again, as the lane runs a waiting row again. Every row here is delivered or finds no holder,
-// which both finish the row, so any other error fails the test.
 func (r *podUpdateRig) runLane() {
 	r.t.Helper()
 	for _, row := range r.rows(record.OutboxKindUpdateAsk) {
@@ -638,8 +408,6 @@ func (r *podUpdateRig) runLane() {
 	}
 }
 
-// runAsk runs one update-ask row through the rig's lane until it finishes, and deletes it then.
-// The rows the outbox holds are read into asks first, so a row this deletes is still counted.
 func (r *podUpdateRig) runAsk(row record.OutboxRow) {
 	r.t.Helper()
 	r.asks()
@@ -659,33 +427,8 @@ func (r *podUpdateRig) runAsk(row record.OutboxRow) {
 	}
 }
 
-// awaitSwept waits for role's claim to satisfy want, sweeping between the polls, and is how
-// every wait for something only a sweep brings about is written: in this rig no sweep happens
-// unless a test calls for one, so a condition the sweep alone decides never arrives while a
-// wait merely polls for it. One tick is not enough on its own, as it is not for the replacement
-// (awaitReplacement): the sweep reads the claims live and through the deciding mask
-// (masked), so a claim whose machine is still settling a decision at that read counts as not
-// having answered, and what the round would have decided is left to the next sweep. Nothing is
-// given up by the sweeps this makes: the rig's clock is held, so no round's bound is crossed by
-// sweeping again, and a claim the sweep has asked is not asked again (supervision.askRound).
-//
-// The first poll sweeps nothing. A decision the last sweep made is posted to each claim's
-// machine and handled there (supervisor.post), so it is in flight rather than undecided, and the
-// poll leaves it the time to land: each sweep this makes reads the claims as the last sweep's
-// decisions left them, as the daemon's sweeps a minute apart do. A round the last sweep ended is
-// read as over while its end is on its way (podUpdateEnded), so a sweep over a half landed end
-// decides nothing of that round again. A wait for what a sweep has already decided is
-// awaitClaim's, as is one for what a posted event or a direct call brings about.
-//
-// A settleAll before each tick was tried here in place of that skipped poll, as the more
-// deterministic shape, and it is not: it makes this rig's own
-// TestPodUpdateTellsItsWorkerNothingHoweverTheRoundEnds time out in every subtest, where the
-// skipped poll passes it 100 times out of 100. settleAll nests its own bounded wait per machine
-// inside this one, and a sweep that reads only fully settled machines does not reach the
-// decision these waits are for.
 func (r *podUpdateRig) awaitSwept(role claim.Role, what string, want func(supervise.Claim) bool) supervise.Claim {
 	r.t.Helper()
-	// landing is the first poll, which leaves a decision the last sweep posted the time to land.
 	landing := true
 	testwait.Eventually(r.t, fmt.Sprintf("%s: %s", role, what), func() bool {
 		if want(r.claimOf(role)) {
@@ -701,27 +444,12 @@ func (r *podUpdateRig) awaitSwept(role claim.Role, what string, want func(superv
 	return r.claimOf(role)
 }
 
-// signal is the worker answering ready_for_update, as api's claims/ready-for-update posts it
-// (answersWithoutReport), and then the activity report the answering turn's end sends. The
-// worker answers from inside the turn the round's ask started, after Oh My Pi acknowledged that
-// ask, so the answer waits for the machine to have handled each acknowledgement it is owed
-// (supervise.PromptAcked). Answered while one is still in flight, the machine decides that
-// acknowledgement after the answer, and a sweep that reads it then masks the answer (masked)
-// and asks the runtime nothing, which CI run 41563218953 is the reproduction of.
-//
-// After the answer, signal writes the activity report that the answering turn's end sends in
-// production: nothing of the worker's own runs (reportsNothingRunning). In production every
-// answer comes from a turn whose end sends such a report, and before its bound a round waits for
-// a claim with a process in its pod that has sent no report since its last turn started
-// (backgroundClaims, dispatch://INFRA-4203 R1). Without the report, every round this rig's
-// answers end early would hold to its bound.
 func (r *podUpdateRig) signal(role claim.Role, head string) {
 	r.t.Helper()
 	r.answersWithoutReport(role, head)
 	r.reportsNothingRunning(role)
 }
 
-// handle drives one event into a claim's machine and waits for it, as the daemon's own sources do.
 func (r *podUpdateRig) handle(role claim.Role, ev supervise.Event) {
 	r.t.Helper()
 	m, ok := r.sup.Machine(r.tokens[role])
@@ -733,10 +461,6 @@ func (r *podUpdateRig) handle(role claim.Role, ev supervise.Event) {
 	}
 }
 
-// endTurn is the worker's turn over as Oh My Pi reports it: the agent_end, and behind it the
-// result of the prompt whose turn it was, which is what retires that task (promptResulted). A
-// turn whose end leaves the prompt outstanding retires nothing, so a test that waits for a task
-// to go ends the turn this way.
 func (r *podUpdateRig) endTurn(role claim.Role, delivery string) {
 	r.t.Helper()
 	token := r.tokens[role]
@@ -744,13 +468,6 @@ func (r *podUpdateRig) endTurn(role claim.Role, delivery string) {
 	r.handle(role, supervise.StreamPromptResult{Claim: token, DeliveryID: delivery, AgentInvoked: true})
 }
 
-// startInPod is the daemon starting a role into pod: with the issue's own pod, the launch keeps
-// the drifted pod a round holds rather than replacing it where it stands, so the process it
-// returns is in that same pod and the role is a worker of the round all the same, running
-// degraded there — the pod carries neither the overlay nor the enrollment a pod created now is
-// built with. With the pod that replaced the issue's own, it is the next role the workflow
-// starts after the pod went, which was never in the round's pod and never in its round. The
-// role registers and readies from whichever it is, as any other worker does.
 func (r *podUpdateRig) startInPod(role claim.Role, pod string) {
 	r.t.Helper()
 	token := r.tokens[role]
@@ -761,9 +478,6 @@ func (r *podUpdateRig) startInPod(role claim.Role, pod string) {
 	conn := fake.NewConn()
 	r.conns.Register(token, conn)
 	r.workers[role] = conn
-	// A claim the boot restored with no process of its own is launch_uncertain until its release
-	// settles it, which is what the daemon's own unfinished-launch path does before it launches
-	// (releaseUnfinishedClaim, launchUnfinished).
 	if r.claimOf(role).State == supervise.StateLaunchUncertain {
 		if _, err := m.ReleaseUncertainLaunch(r.ctx); err != nil {
 			r.t.Fatalf("release the %s's unfinished launch: %v", role, err)
@@ -775,10 +489,6 @@ func (r *podUpdateRig) startInPod(role claim.Role, pod string) {
 	r.registerInto(role, pod)
 }
 
-// launcherStarts is what the launcher of pod asks of the store at a role's start there, before the
-// role runs, where the issue's Sandbox owns a kept volume (keptSince): the record of a role's start
-// in a pod of a kept volume, which records pod with its volume (sandbox's launchers.recordKeptPod,
-// store.StartKeptPod). It asks nothing where the issue's pods have volumes of their own.
 func (r *podUpdateRig) launcherStarts(pod string) {
 	r.t.Helper()
 	if r.keptSince.IsZero() {
@@ -789,12 +499,6 @@ func (r *podUpdateRig) launcherStarts(pod string) {
 	}
 }
 
-// displacedInto is the role's process ending with the pod it ran in and the daemon starting the
-// role again in pod: the runtime's verdict that the process ended with a pod that is gone
-// (runtime.Observation), which relaunches the claim on its own session wherever the runtime
-// builds the pod. It is how a role of a dead pod really comes back in the one that replaced it,
-// and so the one path that writes what that claim left behind in its round
-// (supervise's leftPodRoundAt).
 func (r *podUpdateRig) displacedInto(role claim.Role, pod string) {
 	r.t.Helper()
 	token := r.tokens[role]
@@ -813,8 +517,6 @@ func (r *podUpdateRig) displacedInto(role claim.Role, pod string) {
 	r.registerInto(role, pod)
 }
 
-// registerInto is the walk from a started process to a ready worker, which every launch of a
-// role in these tests takes, and the check that it came up in the pod the caller started it in.
 func (r *podUpdateRig) registerInto(role claim.Role, pod string) {
 	r.t.Helper()
 	token := r.tokens[role]
@@ -832,7 +534,6 @@ func (r *podUpdateRig) registerInto(role claim.Role, pod string) {
 	}
 }
 
-// rows is every outbox row of kind the sweep wrote, oldest first.
 func (r *podUpdateRig) rows(kind record.OutboxKind) []record.OutboxRow {
 	r.t.Helper()
 	query, err := r.pool.Query(r.ctx, "select id, kind, issue, payload from outbox where kind = $1 order by id", string(kind))
@@ -854,7 +555,6 @@ func (r *podUpdateRig) rows(kind record.OutboxKind) []record.OutboxRow {
 	return rows
 }
 
-// notices is every update-stalled controller notice the sweep wrote, oldest first.
 func (r *podUpdateRig) notices() []record.ControllerNotice {
 	r.t.Helper()
 	var notices []record.ControllerNotice
@@ -871,8 +571,6 @@ func (r *podUpdateRig) notices() []record.ControllerNotice {
 	return notices
 }
 
-// messages is the body of every message the sweep wrote on the issue, oldest first, decoded as
-// the outbox decodes its row.
 func (r *podUpdateRig) messages() []string {
 	r.t.Helper()
 	var bodies []string
@@ -890,21 +588,6 @@ func (r *podUpdateRig) replacements() []fake.Call {
 	return r.rt.CallsOf("ReplacePod")
 }
 
-// awaitReplacement sweeps until the pod has been replaced n times, and is how every assertion
-// that a replacement happened reads the count. One tick is not enough on its own:
-// completePodUpdate reads the group live and through the deciding mask (masked), so a claim
-// whose machine is still settling a decision at that read counts as not having answered, the
-// replacement is deferred, and the round is simply decided by the next sweep instead
-// (podupdate.go's completePodUpdate). Nothing is lost by that deferral and the round stays open,
-// so a test that reads the count once, immediately after the tick that follows the last answer,
-// asserts a race rather than the rule: it passes only when no machine happens to be deciding at
-// that moment, which CI run 41340112838 is the reproduction of. Sweeping until the count is
-// reached asks the question the rule answers — the pod is replaced once every worker the round
-// asks has answered — without asking it of one particular sweep. An assertion that a replacement
-// has *not* happened needs no such wait and keeps reading the count once, since no deferral can
-// turn nothing-yet into a replacement. Either failure names the count and what the caller waited
-// for: the wait's, the number of replacements it swept for, and the check below it, the number
-// read against the number wanted.
 func (r *podUpdateRig) awaitReplacement(n int, what string) []fake.Call {
 	r.t.Helper()
 	testwait.Eventually(r.t, fmt.Sprintf("%d replacement(s) of the pod %s", n, what), func() bool {
@@ -998,11 +681,8 @@ func TestPodUpdateWaitsForAClaimThatLeftAnEarlierRound(t *testing.T) {
 	t.Parallel()
 	previous := supervise.PodRound(podUpdatePreviousPod)
 	rig := newPodUpdateRig(t,
-		// The implementer is a worker of this pod's round and has answered it.
 		podUpdateRole{role: claim.RoleImplementer, state: supervise.StateReady, session: true, inPod: true,
 			contract: api.DaemonAPIVersion(), round: podUpdateRound, reasons: podUpdateDrift, signalled: true},
-		// The tester came up in this pod out of the round over the pod before it, which it left
-		// unanswered, and no post of this round has reached it.
 		podUpdateRole{role: claim.RoleTester, state: supervise.StateReady, session: true, inPod: true,
 			contract: api.DaemonAPIVersion(), round: previous, reasons: podUpdateDrift, left: previous},
 	)
@@ -1049,9 +729,6 @@ func TestPodUpdateEndsTheRoundOnceTheRoleStartedIntoTheKeptPodAnswers(t *testing
 		t.Fatalf("the architect, which no launch has started, is in round %q; want none", c.UpdateRound)
 	}
 
-	// The launch keeps the drifted pod and starts the architect in it, degraded: the pod carries
-	// neither the overlay the role's configuration now names nor what a pod created now is built
-	// with, and the role runs there until this round replaces the pod.
 	rig.startInPod(claim.RoleArchitect, podUpdatePod)
 	rig.tick()
 
@@ -1134,8 +811,6 @@ func TestPodUpdateToldOnceAtTheBoundOfARoundAnOperatorsSuspensionHolds(t *testin
 	rig.awaitRound(claim.RoleTester, podUpdateRound)
 	rig.awaitRound(claim.RoleImplementer, podUpdateRound)
 
-	// The tester answers five minutes before the bound. The notice's clock is the bound from the
-	// round's opening, so that answer moves it nowhere.
 	rig.clockAt(podUpdateBound.Add(-5 * time.Minute))
 	rig.signal(claim.RoleTester, "a1b2c3d")
 	rig.tick()
@@ -1314,7 +989,6 @@ func TestPodUpdateReplacesThePodOnReadyForUpdateAnswersWithOneReplacePod(t *test
 	if notDue := rig.notDue(); len(notDue) != 0 {
 		t.Errorf("the replacement was refused inside ReplacePod %d times, want none", len(notDue))
 	}
-	// The replacement reads the workspace once before it is made (R7 of #5285).
 	var asked []string
 	reads := 0
 	for _, call := range rig.rt.Calls()[before:] {
@@ -1322,11 +996,6 @@ func TestPodUpdateReplacesThePodOnReadyForUpdateAnswersWithOneReplacePod(t *test
 		switch call.Method {
 		case "WorkspaceWork":
 			reads++
-		// PodRepository is a sweep read like PodDrift: groupDrift asks the pod which repository
-		// it was built from at every sweep, once per group, to read a corrected repository as
-		// drift (repositoryDrift). Each launch asks it too, of the process it started, to record
-		// the repository that process works (supervise's workingRepository). It decides nothing of
-		// this round, which no correction opened.
 		case "ReplacePod", "PodDrift", "PodRepository", "Probe", "Observe", "ReconcileOrphans":
 		default:
 			t.Errorf("the runtime was called %s for the round, want nothing but the sweep's reads, one read of the workspace and one ReplacePod: %v", call.Method, asked)
@@ -1343,14 +1012,6 @@ func TestPodUpdateReplacesThePodOnReadyForUpdateAnswersWithOneReplacePod(t *test
 	}
 }
 
-// podUpdateAccountDrift is the reason PodDrift gives for a pod running as a ServiceAccount other
-// than the configured one, spelled as drift.go builds it: runtime.BreakingDrift + "account " +
-// <the account the pod runs as> + ", now " + <the configured account> (PodDrift, accountDrift),
-// here a pod left on `default` under a configuration that now names `legion-worker`. The mark
-// says the drift breaks the pod (R7 of #5285, spec v23). This round rig scripts
-// PodDrift, so nothing here reads drift.go: the sandbox package's
-// TestPodDriftNamesTheServiceAccountThePodRunsAs holds that spelling, and this copy of it only
-// makes the round below one opened on the account.
 const podUpdateAccountDrift = runtime.BreakingDrift + "account default, now legion-worker"
 
 // The ServiceAccount a pod runs as reaches its replacement the way every other drift of an issue
@@ -1437,8 +1098,6 @@ func TestPodUpdateWritesOnTheIssueWhenThePodWentWithoutItsRound(t *testing.T) {
 	rig.awaitRound(claim.RoleTester, podUpdateRound)
 	rig.signal(claim.RoleTester, "a1b2c3d")
 
-	// The pod the round was opened over is gone, and each role is back in the pod that replaced
-	// it, which is what the next sweep reads once the displaced path has relaunched them.
 	rig.tickBackIn(podUpdateReplacementPod)
 
 	messages := rig.messages()
@@ -1482,13 +1141,8 @@ func TestAPodGoneFromAKeptVolumeSaysTheWorkStays(t *testing.T) {
 	moved := keptVolumeMovedTo(podUpdateCorrectedRepo)
 	before, after := podUpdateStart.Add(-time.Hour), podUpdateStart.Add(time.Minute)
 	for _, tc := range []struct {
-		name string
-		// created is when the issue's kept Sandbox was made, zero for none.
-		created time.Time
-		// drifted is whether the runtime reads podUpdateDrift on the pod, a drift that breaks it
-		// (drifts), which the round records opening on runtime.BreakingDrift; corrected is whether
-		// Dispatch moved the issue to podUpdateCorrectedRepo, which adds podUpdateRepositoryReason,
-		// a drift that breaks the pod too, after the runtime's reasons (groupDrift).
+		name               string
+		created            time.Time
 		drifted, corrected bool
 		disk               string
 	}{
@@ -1540,14 +1194,8 @@ func TestAPodGoneFromAKeptVolumeSaysTheWorkStays(t *testing.T) {
 	}
 }
 
-// podUpdateOldWorkspace is where the pod of podUpdateRepo kept the issue's workspace: the
-// directory names the repository and the issue's key, lowercased.
 const podUpdateOldWorkspace = "/legion/workspaces/acme/widgets/legion-484"
 
-// podUpdateKeptVolumeStays is what the message on a gone pod says of a kept volume that is still
-// there, on a round of an issue that moved to no other repository, podUpdateDiskLost what it says
-// of a disk that went with the pod, whatever the repository, and podUpdateAtOrigin that message's
-// last sentence on a round of an issue that moved to no other repository, whatever the disk.
 const (
 	podUpdateKeptVolumeStays = "The pod's disk is a kept volume, and the volume is still there. " +
 		"Work that these roles did not push is on that volume. " +
@@ -1557,9 +1205,6 @@ const (
 		"to see the work that it pushed."
 )
 
-// implementerLostWith is the message on the issue whose pod went before its round was over, with
-// the implementer the one role that had not answered: reasons is what the round recorded, disk
-// what the message says of the pod's disk, and pushed its last sentence, where the pushed work is.
 func implementerLostWith(reasons, disk, pushed string) string {
 	return "The pod that ran this issue's roles is gone. " +
 		"The daemon opened an update round over that pod (" + podUpdateRound + "). " +
@@ -1570,18 +1215,11 @@ func implementerLostWith(reasons, disk, pushed string) string {
 		"\n\nThe daemon starts each role again, in the same session, on a new pod. " + pushed
 }
 
-// keptVolumeMovedTo is what that message says of a kept volume that is still there, on a round
-// whose pod was built from podUpdateRepo while the issue's record holds the repository to when
-// the message is written, whatever drift opened the round.
 func keptVolumeMovedTo(to string) string {
 	return "The pod's disk is a kept volume, and the volume is still there. " +
 		keptWorkMovedTo("Work that these roles did not push", to)
 }
 
-// keptWorkMovedTo is what a message of a round on the issue says of the work on such a kept
-// volume, unpushed being the words that message names the work with: the message on a gone pod
-// (keptVolumeMovedTo) and the message of a replacement that passed over a role
-// (TestAReplacementOverAPassedOverRoleNamesThePodsRepositoryWhereTheIssueMoved).
 func keptWorkMovedTo(unpushed, to string) string {
 	return "This issue moved from the repository `" + podUpdateRepo + "` " +
 		"to the repository `" + to + "`. " +
@@ -1595,8 +1233,6 @@ func keptWorkMovedTo(unpushed, to string) string {
 		"Put that work on the issue branch in the new workspace. Then push the issue branch."
 }
 
-// pushedMovedTo is the last sentence of that message on such a round, whatever the disk: the
-// pushed work is on the issue branch of podUpdateRepo, and the new pod's origin is to.
 func pushedMovedTo(to string) string {
 	return "Work that each role pushed before the pod went " +
 		"is on the issue branch of the repository `" + podUpdateRepo + "`. " +
@@ -1605,10 +1241,6 @@ func pushedMovedTo(to string) string {
 		podUpdateRepo + "`."
 }
 
-// tickBackIn is one sweep over claims that record pod rather than the one their round was opened
-// over: the pod went, and the displaced path brought each role back into the pod that replaced
-// it. The claims the store holds still record the old pod, so what the sweep reads is the whole
-// of the difference.
 func (r *podUpdateRig) tickBackIn(pod string) {
 	r.t.Helper()
 	claims, err := r.sup.EveryClaimOfProject(r.ctx)
@@ -1623,8 +1255,6 @@ func (r *podUpdateRig) tickBackIn(pod string) {
 	r.s.reconcilePodUpdates(r.ctx, claims)
 }
 
-// settle waits for every send role's machine started to have had its outcome handled, so a test
-// that reads what the worker was sent reads all of it.
 func (r *podUpdateRig) settle(role claim.Role) {
 	r.t.Helper()
 	m, ok := r.sup.Machine(r.tokens[role])
@@ -1634,10 +1264,6 @@ func (r *podUpdateRig) settle(role claim.Role) {
 	testwait.Returns(r.t, "the "+string(role)+"'s machine's decisions in flight to end", m.Wait)
 }
 
-// podGone scripts the runtime to answer that the pod the claims of the issue record is not there
-// at all (runtime.ErrPodGone), as the Sandbox runtime answers a pod replaced where it stood for
-// a failure of its own: the pod is gone from the cluster while the claims still record it, which
-// is what every sweep between that pod's end and the relaunch of each role reads.
 func (r *podUpdateRig) podGone() {
 	r.t.Helper()
 	for _, token := range r.tokens {
@@ -1670,8 +1296,6 @@ func TestPodUpdateEndsTheRoundAtTheFirstReadOfAGonePod(t *testing.T) {
 	rig.podGone()
 	rig.tick()
 
-	// The message is written inside the sweep, so it is there when the tick returns; the round
-	// ends through each claim's own machine, which is what the wait below is for.
 	messages := rig.messages()
 	if len(messages) != 1 {
 		t.Fatalf("the issue was written on %d times at the sweep that read the pod gone, want once for the pod that went", len(messages))
@@ -1697,9 +1321,6 @@ func TestPodUpdateEndsTheRoundAtTheFirstReadOfAGonePod(t *testing.T) {
 		t.Fatalf("the worker that had answered was sent %+v, want nothing: its pod went, and its launch is what starts it again", sent)
 	}
 
-	// The implementer comes back in the pod that replaced the old one and answers the round its
-	// task named. The round ended with the pod it was opened over, so that answer is refused and
-	// the report the gone read decided stands.
 	back := rig.claimOf(claim.RoleImplementer)
 	m, ok := rig.sup.Machine(back.Token)
 	if !ok {
@@ -1779,8 +1400,6 @@ func TestPodUpdateKeepsARoundWhoseLiveClaimStopsRecordingItsLivePod(t *testing.T
 	rig.signal(claim.RoleImplementer, "a1b2c3d")
 	rig.settleAll()
 
-	// The group this tick carries, read while the worker still records the round's pod. Minutes
-	// later in that same tick its operator suspends it, so the live read finds no pod at all.
 	group := rig.snapshot()
 	rig.suspendByOperator(claim.RoleImplementer)
 
@@ -1814,7 +1433,6 @@ func TestPodUpdateKeepsARoundWhoseLiveClaimStopsRecordingItsLivePod(t *testing.T
 		t.Fatalf("the operator's resume launched the worker into pod %q, want the pod in place of the round's %s, which nothing holds", pod, podUpdatePod)
 	}
 	rig.registerInto(claim.RoleImplementer, pod)
-	// The resumed process sends its first report, that nothing runs, as Oh My Pi does after a launch.
 	rig.reportsNothingRunning(claim.RoleImplementer)
 
 	rig.awaitSwept(claim.RoleImplementer, "its round to end as the launch's replacement",
@@ -1830,17 +1448,11 @@ func TestPodUpdateKeepsARoundWhoseLiveClaimStopsRecordingItsLivePod(t *testing.T
 	}
 }
 
-// suspendByOperator is the operator suspending a claim, settled: the process goes with the
-// suspension (letGo clears the locator), and the machine is deciding nothing by the time it
-// returns, since a sweep's live read counts a claim whose machine is deciding as one that has
-// not answered (masked) and would decide something else entirely.
 func (r *podUpdateRig) suspendByOperator(role claim.Role) {
 	r.t.Helper()
 	r.suspendBy(role, supervise.SuspendedByOperator)
 }
 
-// suspendBy is a suspension by source of role's claim, settled as suspendByOperator's is. One by
-// the daemon lets the process go as the operator's does, and holds no rule (Claim.RuleHolds).
 func (r *podUpdateRig) suspendBy(role claim.Role, source supervise.SuspendSource) {
 	r.t.Helper()
 	r.handle(role, supervise.RequestSuspend{Claim: r.tokens[role], By: source})
@@ -1850,11 +1462,6 @@ func (r *podUpdateRig) suspendBy(role claim.Role, source supervise.SuspendSource
 	r.settleAll()
 }
 
-// resumeInPod is the operator resuming a suspended claim of an open round: the session is
-// relaunched, and a launch into a pod that has merely drifted keeps that pod, so the process
-// comes up in the very pod the round is open over. The claim is a worker of that round again
-// with its answer standing (Claim.LeftPodRound), and it registers and readies there as
-// startInPod's role does.
 func (r *podUpdateRig) resumeInPod(role claim.Role) {
 	r.t.Helper()
 	token := r.tokens[role]
@@ -1925,12 +1532,6 @@ func TestPodUpdateEndsTheRoundWhenTheRuntimeSaysItsUnrecordedPodIsGone(t *testin
 	}
 }
 
-// podGoneAfterTheDriftRead is the runtime with the round's pod going while one sweep runs: the
-// first read of a pod answers what the test scripted, and every read after it answers
-// runtime.ErrPodGone, as a runtime answers a pod replaced where it stood a moment before. The
-// sweep reads the drift of the pod the claims record first and asks about the round's own pod
-// last, so the pod is there when the round is found complete and gone when the round asks what
-// became of it — the window this round can only end in as a gone pod's round.
 type podGoneAfterTheDriftRead struct {
 	runtime.Runtime
 	reads atomic.Int64
@@ -1978,20 +1579,13 @@ func TestPodUpdateTellsItsWorkerNothingHoweverTheRoundEnds(t *testing.T) {
 		},
 		"the pod went once every worker of the round had answered": {
 			roles: []podUpdateRole{readyWorker(claim.RoleImplementer)},
-			// The round ends before any drift is read (reconcileIssuePodUpdate); the pod that
-			// replaced it drifts from nothing, so no later sweep of the wait opens a round over it.
-			end: func(r *podUpdateRig) { r.drifts(); r.tickBackIn(podUpdateReplacementPod) },
+			end:   func(r *podUpdateRig) { r.drifts(); r.tickBackIn(podUpdateReplacementPod) },
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			rig := newPodUpdateRig(t, tc.roles...)
 			rig.drifts(podUpdateDrift)
 			rig.tick()
-			// Every worker of the pod is in the round before the end under test is driven. The
-			// sweep reads the round from the claims the store holds, and a claim whose round is
-			// still being written is no member of it: the pod read gone under such a claim has
-			// lost nobody, so the sweep opens a round over the pod that replaced this one
-			// instead of ending the round over the pod that went.
 			for _, role := range tc.roles {
 				rig.awaitRound(role.role, podUpdateRound)
 			}
@@ -2051,10 +1645,6 @@ func TestPodUpdateResumesAnOpenRoundAfterARestart(t *testing.T) {
 	next.awaitReplacement(1, "by the daemon that resumed the round")
 }
 
-// restart is a second daemon over the same Postgres: new machines, a new runtime, a wake pacer
-// built afresh, and nothing of the first daemon's memory. The new machines' feeds run what the
-// first daemon's ran before each decision (podUpdateRigOptions.beforeDecision), as the test's own
-// seam rather than the daemon's memory.
 func (r *podUpdateRig) restart() *podUpdateRig {
 	r.t.Helper()
 	r.sup.stop()
@@ -2081,8 +1671,6 @@ func (r *podUpdateRig) restart() *podUpdateRig {
 		refreshGate:     supervise.NewRefreshGate(0),
 		planRole:        planRoleOf(st),
 	}
-	// The second daemon binds its own reading of the round over a pod to its runtime before it
-	// restores a machine, as the first did (newPodUpdateRigWith).
 	rt.RoundPodEnds = s.roundPodEndsAtLaunch
 	stored, err := sup.EveryClaimOfProject(r.ctx)
 	if err != nil {
@@ -2091,10 +1679,6 @@ func (r *podUpdateRig) restart() *podUpdateRig {
 	if _, err := sup.restore(r.ctx, stored); err != nil {
 		r.t.Fatalf("restore the stored claims: %v", err)
 	}
-	// A round still open at the restart was opened over drift that breaks the pod, which the pod
-	// still has, as the first daemon's rig scripts it (newPodUpdateRigWith): the new runtime answers
-	// it for the claim's pod and for the issue's pod read by the issue alone, until a test scripts
-	// other drift over it. A round the project's controller asked for was opened over no drift.
 	for _, c := range stored {
 		if c.UpdateRound == "" || c.Issue != podUpdateIssue || controllerAskedRound(c.UpdateReasons) {
 			continue
@@ -2120,7 +1704,6 @@ func (r *podUpdateRig) restart() *podUpdateRig {
 	return next
 }
 
-// promptsOf is every prompt of one delivery the connection received.
 func promptsOf(conn *fake.Conn, deliveryID string) []fake.Prompt {
 	var of []fake.Prompt
 	for _, prompt := range conn.Prompts() {
@@ -2161,8 +1744,6 @@ func TestPodUpdateIgnoresARetiredClaimsLeftoverRound(t *testing.T) {
 		return c.UpdateRound == ""
 	})
 
-	// The leftover round is still on the retired claim, and every later tick reads it the same
-	// way: not at all.
 	for range 3 {
 		rig.clock.advance(podUpdateGrace)
 		rig.tick()
@@ -2339,9 +1920,6 @@ func TestStalePluginLeavesEveryClaimInARoundToThatRound(t *testing.T) {
 	rig := newPodUpdateRig(t,
 		podUpdateRole{role: claim.RoleImplementer, state: supervise.StateReady, session: true, inPod: true,
 			contract: supervise.PodUpdateContract - 1, round: podUpdateRound, reasons: podUpdateDrift},
-		// A claim whose recorded contract is ahead of this daemon's — its pod runs an image the
-		// operator pinned ahead of the daemon — can answer, so its round carries it and the stale
-		// lane leaves it alone.
 		podUpdateRole{role: claim.RoleTester, state: supervise.StateReady, session: true, inPod: true,
 			contract: api.DaemonAPIVersion() + 1, round: podUpdateRound, reasons: podUpdateDrift},
 	)
@@ -2413,25 +1991,13 @@ func TestPodUpdateTellsTheControllerWhenTheReplacementKeepsFailing(t *testing.T)
 // their own.
 func TestPodUpdateNoticeKeepsTheReasonsWhole(t *testing.T) {
 	t.Parallel()
-	// The round records its reasons as this daemon writes them, with the marker of a drift that
-	// breaks (recordedReasons). Text with no marker is a round an older daemon opened, which the
-	// tick would first write again by a post to the implementer's machine (restateRoundReasons).
-	// The replacement's last word in that same tick takes that machine only when it is not
-	// deciding (supervise's HoldForPodReplacement), so whether the round is told at this tick
-	// would turn on whether the machine had taken the post yet.
 	rig := newPodUpdateRig(t, podUpdateRole{
 		role: claim.RoleImplementer, state: supervise.StateReady, session: true, inPod: true,
 		contract: api.DaemonAPIVersion(), round: podUpdateRound,
 		reasons: recordedReasons(podUpdateTwoReasons),
 	})
-	// A round held past its bound is what the notice is for: the runtime refuses its replacement.
 	rig.rt.FailReplacePod(errors.New("the api server refused the suspension"))
 
-	// The first sweep since the boot writes the round's reasons again on the implementer's claim
-	// (restateRoundReasons), a decision of its machine. That sweep runs before the bound and its
-	// decision is settled, so the sweep at the bound finds the machine free: a machine in a
-	// decision refuses the replacement's hold of its process (holdRoundMembers), and the round is
-	// told nothing until the next sweep.
 	rig.tick()
 	rig.awaitPosted(claim.RoleImplementer)
 	rig.clockAt(podUpdateBound)
@@ -2439,8 +2005,6 @@ func TestPodUpdateNoticeKeepsTheReasonsWhole(t *testing.T) {
 
 	rows := rig.rows(record.OutboxKindControllerNotice)
 	if len(rows) != 1 {
-		// The sweep logs each step that tells nobody (the walk's readings, the replacement's last
-		// word, a refused write), and the rig's buffer is the one place that line is.
 		var calls []string
 		for _, call := range rig.rt.Calls() {
 			calls = append(calls, call.Method)
@@ -2461,9 +2025,6 @@ func TestPodUpdateNoticeKeepsTheReasonsWhole(t *testing.T) {
 	}
 }
 
-// wantAnswered holds a notice's waiting list to exactly roles, each marked as having answered the
-// round: a round every claim of which answered and that is still held past its bound — a push
-// check that fails, a replacement the runtime refuses — says so of each claim it lists.
 func wantAnswered(t *testing.T, notice record.ControllerNotice, roles ...claim.Role) {
 	t.Helper()
 	if notice.Update == nil || len(notice.Update.Waiting) != len(roles) {
@@ -2491,14 +2052,12 @@ func TestPodUpdateReadsTheClaimsAgainBeforeItReplacesThePod(t *testing.T) {
 	rig.tick()
 	rig.awaitRound(claim.RoleImplementer, podUpdateRound)
 	rig.awaitRound(claim.RoleTester, podUpdateRound)
-	// The implementer answers from inside a turn, and that turn ends.
 	token := rig.tokens[claim.RoleImplementer]
 	rig.handle(claim.RoleImplementer, supervise.StreamTurnStart{Claim: token})
 	rig.signal(claim.RoleImplementer, "a1b2c3d")
 	rig.handle(claim.RoleImplementer, supervise.StreamTurnEnd{Claim: token})
 	rig.signal(claim.RoleTester, "e4f5a6b")
 
-	// The snapshot this tick began with: every worker has answered, and none is in a turn.
 	snapshot, err := rig.sup.EveryClaimOfProject(rig.ctx)
 	if err != nil {
 		t.Fatalf("read the claims for the sweep: %v", err)
@@ -2509,8 +2068,6 @@ func TestPodUpdateReadsTheClaimsAgainBeforeItReplacesThePod(t *testing.T) {
 				c.Role, c.State, c.UpdateRound, c.UpdateSignalledAt != nil)
 		}
 	}
-	// Minutes later in that same tick, an Envoy notice starts a turn of the implementer's own,
-	// which is in the machine alone. The answer stands through it.
 	rig.handle(claim.RoleImplementer, supervise.StreamTurnStart{Claim: token})
 	if c := rig.claimOf(claim.RoleImplementer); c.State != supervise.StateWorking || c.UpdateSignalledAt == nil {
 		t.Fatalf("the implementer after a turn of its own = %s answered=%t, want it working with its answer standing",
@@ -2603,10 +2160,8 @@ func TestStalePluginLeavesAClaudeWorkerAloneUnderKubernetesAndRelaunchesItUnderT
 	t.Parallel()
 	for _, tc := range []struct {
 		runtimeName string
-		// relaunched is every role the lane started a process for, and left is the role it
-		// posted nothing to, which is still running the process it had.
-		relaunched []claim.Role
-		left       []claim.Role
+		relaunched  []claim.Role
+		left        []claim.Role
 	}{
 		{runtimeName: "kubernetes", relaunched: []claim.Role{claim.RoleTester}, left: []claim.Role{claim.RoleImplementer}},
 		{runtimeName: "tmux", relaunched: []claim.Role{claim.RoleImplementer, claim.RoleTester}},
@@ -2645,9 +2200,6 @@ func TestStalePluginLeavesAClaudeWorkerAloneUnderKubernetesAndRelaunchesItUnderT
 	}
 }
 
-// snapshotWithout is the claims the orphan sweep puts to the round, less one role's: how a test
-// holds a claim out of the group a tick carries, as a claim admitted after that read is held out
-// of it. The store still has it, and everything that reads the store still sees it.
 func (r *podUpdateRig) snapshotWithout(role claim.Role) []supervise.Claim {
 	r.t.Helper()
 	claims, err := r.sup.EveryClaimOfProject(r.ctx)
@@ -2663,8 +2215,6 @@ func (r *podUpdateRig) snapshotWithout(role claim.Role) []supervise.Claim {
 	return kept
 }
 
-// notDue is every time the runtime asked the daemon whether the replacement was still due and was
-// told it was not.
 func (r *podUpdateRig) notDue() []fake.Call { return r.rt.CallsOf("ReplacePodNotDue") }
 
 // The replacement's last word is taken inside ReplacePod, from the issue's claims as the store
@@ -2690,20 +2240,9 @@ func TestPodUpdateAbortsTheReplacementForAClaimTheGroupNeverHeld(t *testing.T) {
 	rig.awaitRound(claim.RoleImplementer, podUpdateRound)
 	rig.signal(claim.RoleImplementer, "a1b2c3d")
 
-	// The group this tick carries: the one worker the issue had when the sweep read its claims,
-	// and it has answered.
 	group := rig.snapshotWithout(claim.RoleTester)
 
-	// The call below is the one sweep the test makes, over a group it built by hand, so nothing
-	// may still be deciding when it reads the claims: a machine mid-decision reads as not having
-	// answered (masked), and the sweep would then decide nothing at all rather than
-	// refuse the replacement — under the race detector, 4 runs in 30 on the base this change sits
-	// on.
 	rig.settleAll()
-	// The next phase's role is started into the kept pod from inside the pod's launch turn,
-	// where the runtime waits: it registers there, holds a session from that moment, and has
-	// answered nothing. One hold only: the sweeps after this one find the runtime as this one
-	// left it.
 	rig.rt.HoldReplacePod(func() {
 		rig.rt.HoldReplacePod(nil)
 		rig.startInPod(claim.RoleTester, podUpdatePod)
@@ -2723,8 +2262,6 @@ func TestPodUpdateAbortsTheReplacementForAClaimTheGroupNeverHeld(t *testing.T) {
 		t.Fatalf("the role started into the kept pod is %s at %+v, want it running there", c.State, c.Locator)
 	}
 
-	// The next sweep reads the claim the group never held, tasks it with the round, and replaces
-	// the pod only once it has answered too.
 	rig.tick()
 	rig.awaitRound(claim.RoleTester, podUpdateRound)
 	if calls := rig.replacements(); len(calls) != 0 {
@@ -2752,17 +2289,12 @@ func TestPodUpdateDoesNotCutATurnThatStartsWhileTheReplacementWaits(t *testing.T
 	rig.tick()
 	rig.awaitRound(claim.RoleImplementer, podUpdateRound)
 	rig.awaitRound(claim.RoleTester, podUpdateRound)
-	// Each worker answers, the implementer from inside a turn that then ends: a turn it starts
-	// after that is one the daemon sent nothing for.
 	token := rig.tokens[claim.RoleImplementer]
 	rig.handle(claim.RoleImplementer, supervise.StreamTurnStart{Claim: token})
 	rig.signal(claim.RoleImplementer, "a1b2c3d")
 	rig.handle(claim.RoleImplementer, supervise.StreamTurnEnd{Claim: token})
 	rig.signal(claim.RoleTester, "e4f5a6b")
 
-	// The runtime holds where it waits for the pod's launch turn, and an Envoy notice starts a
-	// turn of the implementer's own inside that wait. One hold only: the next call finds the pod
-	// as the sweep left it.
 	rig.rt.HoldReplacePod(func() {
 		rig.rt.HoldReplacePod(nil)
 		rig.handle(claim.RoleImplementer, supervise.StreamTurnStart{Claim: token})
@@ -2786,8 +2318,6 @@ func TestPodUpdateDoesNotCutATurnThatStartsWhileTheReplacementWaits(t *testing.T
 			cut.UpdateRound, cut.UpdateSignalledAt != nil)
 	}
 
-	// The round carries on where it stood: the turn ends, and the answer that stood through it
-	// replaces the pod at the next sweep, before the round's bound.
 	rig.handle(claim.RoleImplementer, supervise.StreamTurnEnd{Claim: token})
 	rig.tick()
 
@@ -2816,7 +2346,6 @@ func TestStalePluginLeavesAClaudeWorkerBelowTheContractToItsRound(t *testing.T) 
 		t.Fatalf("read the claims for the sweep: %v", err)
 	}
 
-	// No round is open yet: this is the boot pass, and the sweep that follows it.
 	rig.s.refreshStalePlugins(context.Background(), claims, "boot")
 	rig.s.refreshStalePlugins(context.Background(), claims, "sweep")
 	m, ok := rig.sup.Machine(rig.tokens[claim.RoleImplementer])
@@ -2832,8 +2361,6 @@ func TestStalePluginLeavesAClaudeWorkerBelowTheContractToItsRound(t *testing.T) 
 		t.Fatalf("the boot pass and the sweep started %d processes, want none: no launch of this deployment installs its plugin", len(resumes))
 	}
 
-	// Its process registers again, on the same old contract. The registration stands, and nothing
-	// is charged for it: charging it is what walks the claim to failed, one relaunch at a time.
 	before := rig.claimOf(claim.RoleImplementer)
 	if err := m.Handle(rig.ctx, supervise.RequestRegister{
 		Claim: before.Token, Generation: before.Generation, Session: before.Session, SessionFile: before.SessionFile,
@@ -2853,9 +2380,6 @@ func TestStalePluginLeavesAClaudeWorkerBelowTheContractToItsRound(t *testing.T) 
 		t.Fatalf("the stale registration started %d processes, want none", len(resumes))
 	}
 
-	// The round over the pod is what carries such a claim: it asks it like any other worker, on
-	// its role's own topic, and starts nothing for it. Nobody is told and nothing is written on
-	// the issue.
 	rig.drifts(podUpdateDrift)
 	rig.tick()
 	rig.awaitRound(claim.RoleTester, podUpdateRound)
@@ -2975,13 +2499,8 @@ func TestPodUpdateReadsAClaimMidRelaunchWithoutWaitingAndCountsItUnanswered(t *t
 	rig.awaitRound(claim.RoleImplementer, podUpdateRound)
 	rig.signal(claim.RoleImplementer, "a1b2c3d")
 	rig.signal(claim.RoleTester, "a1b2c3d")
-	// Both machines settle before the hold, so the one claim the read finds deciding is the one
-	// this test holds there: a sweep's own ask send still in flight would mask another claim's
-	// answer and make the assertion below a coin toss.
 	rig.settleAll()
 
-	// The tester's machine is held inside a Resume: it holds its own lock for the whole call, as
-	// a relaunch into a pod being built does.
 	released := make(chan struct{})
 	read := make(chan []supervise.Claim, 1)
 	rig.rt.HoldResume(func() {
@@ -2998,8 +2517,6 @@ func TestPodUpdateReadsAClaimMidRelaunchWithoutWaitingAndCountsItUnanswered(t *t
 		})
 	}()
 
-	// The read is the answer of a call the test started: a read that waited on the decision would
-	// give none, and testwait.Receive gives up by name, letting the held Resume go first.
 	release := sync.OnceFunc(func() { close(released) })
 	defer release()
 	live := testwait.Receive(t, "the live read while a claim's machine is inside a Resume; a read that waits on the decision gives none", read)
@@ -3016,7 +2533,6 @@ func TestPodUpdateReadsAClaimMidRelaunchWithoutWaitingAndCountsItUnanswered(t *t
 	}
 }
 
-// snapshot is the claims the sweep puts to a round, as a tick reads them.
 func (r *podUpdateRig) snapshot() []supervise.Claim {
 	r.t.Helper()
 	claims, err := r.sup.EveryClaimOfProject(r.ctx)
@@ -3032,8 +2548,6 @@ func (r *podUpdateRig) snapshot() []supervise.Claim {
 	return group
 }
 
-// settleAll waits for every machine of the rig to be deciding nothing, which is what a tick
-// between sweeps leaves.
 func (r *podUpdateRig) settleAll() {
 	r.t.Helper()
 	for role, token := range r.tokens {
@@ -3046,15 +2560,6 @@ func (r *podUpdateRig) settleAll() {
 	}
 }
 
-// holdInDecision puts role's machine in a decision and keeps it there until release is called:
-// the decision is the claim's connection closing (supervise.StreamClosed), whose probe of the
-// claim's process waits inside the runtime (fake's HoldProbe). The probe then finds the process
-// alive, so the decision changes nothing of the claim. Until release, the machine is deciding
-// (Machine.Deciding), its published view shows the claim as it was, and an event the sweep posts
-// to it waits on its feed. This is the moment a loaded pod gives by chance, when a machine is
-// slow to decide a post a sweep made, and a later sweep reads the claim. release lets the probe
-// answer and waits for the decision to end. A test that stops before it releases is released at
-// its cleanup, ahead of the supervisor's stop, which waits for the held decision.
 func (r *podUpdateRig) holdInDecision(role claim.Role) (release func()) {
 	r.t.Helper()
 	m, ok := r.sup.Machine(r.tokens[role])
@@ -3064,14 +2569,11 @@ func (r *podUpdateRig) holdInDecision(role claim.Role) (release func()) {
 	return holdMachineInDecision(r.t, r.ctx, r.rt, m, r.tokens[role], "the "+string(role))
 }
 
-// holdInDecision is podUpdateRig.holdInDecision on the machine of issue's role.
 func (r *fleetRig) holdInDecision(issue string, role claim.Role) (release func()) {
 	r.t.Helper()
 	return holdMachineInDecision(r.t, r.ctx, r.rt, r.machineOf(issue, role), r.token(issue, role), issue+"'s "+string(role))
 }
 
-// holdMachineInDecision is the hold of podUpdateRig.holdInDecision on m, the machine of token,
-// over the fake runtime rt; who names the claim in a failure.
 func holdMachineInDecision(t *testing.T, ctx context.Context, rt *fake.Runtime, m *supervise.Machine, token claim.Token, who string) (release func()) {
 	t.Helper()
 	inside, held := make(chan struct{}), make(chan struct{})
@@ -3084,8 +2586,6 @@ func holdMachineInDecision(t *testing.T, ctx context.Context, rt *fake.Runtime, 
 		<-held
 	})
 	decided := make(chan error, 1)
-	// A flag on the test goroutine, not sync.OnceFunc: the wait below fails the test with
-	// t.FailNow where the decision never ends, which a OnceFunc turns into a panic of the binary.
 	released := false
 	release = func() {
 		if released {
@@ -3098,9 +2598,6 @@ func holdMachineInDecision(t *testing.T, ctx context.Context, rt *fake.Runtime, 
 		}
 	}
 	t.Cleanup(release)
-	// The decision runs beside the test, so it takes a hold mark of its own
-	// (pg.Worker): the mark is one flag per context, and a connection the decision
-	// held on ctx's mark would have the pool refuse the test's own read beside it.
 	go func() { decided <- m.Handle(pg.Worker(ctx, pg.ClassSupervise), supervise.StreamClosed{Claim: token}) }()
 	testwait.Receive(t, fmt.Sprintf("%s's probe to wait inside the runtime", who), inside)
 	if m.Deciding() == nil {
@@ -3139,12 +2636,9 @@ func TestPodUpdateNamesOnlyTheRoundsOwnMembersAsHavingLostWork(t *testing.T) {
 	rig.tick()
 	rig.awaitRound(claim.RoleImplementer, podUpdateRound)
 	rig.awaitRound(claim.RoleTester, podUpdateRound)
-	// The tester pushes its work and answers; the implementer never does.
 	rig.signal(claim.RoleTester, "a1b2c3d")
 	rig.settleAll()
 
-	// The pod goes for a failure of its own, and the displaced path brings both workers back in
-	// the pod that replaced it. Each leaves the round where that pod left it.
 	for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleTester} {
 		rig.displacedInto(role, podUpdateReplacementPod)
 	}
@@ -3157,12 +2651,8 @@ func TestPodUpdateNamesOnlyTheRoundsOwnMembersAsHavingLostWork(t *testing.T) {
 			c.UpdateLeftRound, c.UpdateSignalledAt != nil)
 	}
 
-	// An earlier sweep ended the round, and only the tester's machine has handled that end so
-	// far: the implementer's is still to come.
 	rig.handle(claim.RoleTester, supervise.PodUpdateEnded{Claim: rig.tokens[claim.RoleTester], Round: podUpdateRound})
 	rig.awaitClaim(claim.RoleTester, "the end of its round to land", func(c supervise.Claim) bool { return c.UpdateRound == "" })
-	// The workflow starts the next phase's role, which comes up in the pod that replaced the
-	// round's own and has answered nothing.
 	rig.startInPod(claim.RoleReviewer, podUpdateReplacementPod)
 	rig.settleAll()
 
@@ -3201,16 +2691,10 @@ func TestPodUpdateRefusesALateAnswerFromAClaimSuspendedAfterItLeftTheRound(t *te
 	rig.tick()
 	rig.awaitRound(claim.RoleImplementer, podUpdateRound)
 
-	// The pod goes, and the implementer comes back in the pod that replaced it, having answered
-	// nothing.
 	rig.displacedInto(claim.RoleImplementer, podUpdateReplacementPod)
-	// The worker is in a turn of its own in that new pod when its operator suspends it, so the
-	// suspension waits for the turn and takes the process when the turn ends.
 	token := rig.tokens[claim.RoleImplementer]
 	rig.handle(claim.RoleImplementer, supervise.StreamTurnStart{Claim: token})
 	held, _ := rig.sup.Machine(token)
-	// A suspension asked for during a turn answers ErrSuspendHeld: it is a wait, and the end of
-	// the turn is what runs it (holdSuspension).
 	if err := held.Handle(rig.ctx, supervise.RequestSuspend{Claim: token, By: supervise.SuspendedByOperator}); !errors.Is(err, supervise.ErrSuspendHeld) {
 		t.Fatalf("the operator's suspension during the turn returned %v, want it held for that turn", err)
 	}
@@ -3240,9 +2724,6 @@ func TestPodUpdateRefusesALateAnswerFromAClaimSuspendedAfterItLeftTheRound(t *te
 	}
 }
 
-// envoyTurn is a turn the daemon sent nothing for, started in the pod that replaced the round's
-// own: an Envoy notice delivered into the relaunched session, or a person's steer. An answer
-// stands for its round through such a turn, as through every turn (dispatch://INFRA-2981 R9).
 func (r *podUpdateRig) envoyTurn(role claim.Role) {
 	r.t.Helper()
 	r.handle(role, supervise.StreamTurnStart{Claim: r.tokens[role]})
@@ -3276,21 +2757,15 @@ func TestPodUpdateDecidesAGonePodsRoundRatherThanWaitForATurnInThePodThatReplace
 	}
 	rig.settleAll()
 
-	// The pod goes, and the displaced path brings both workers back in the pod that replaced
-	// it; one of them is in a turn of its own there when the sweep runs.
 	for _, role := range roles {
 		rig.displacedInto(role, podUpdateReplacementPod)
 	}
 	rig.envoyTurn(claim.RoleImplementer)
 	rig.settleAll()
-	// Long past the bound the round's own stall is told at, so a sweep that waited for that
-	// turn would tell the controller of a pod that is gone.
 	rig.clock.advance(podUpdateGrace + time.Hour)
 
 	rig.tick()
 
-	// What the sweep itself did, read before the round's end is waited for: a sweep that waited
-	// on the turn instead says so in these three, and leaves the round open behind them.
 	if lines := loggedLines(t, rig.logs.String(), held); len(lines) != 0 {
 		t.Errorf("the sweep waited for the turns still running %d times, and that turn is in the pod that replaced this round's own: %+v",
 			len(lines), lines)
@@ -3388,8 +2863,6 @@ func TestPodUpdateEndsAStaleRoundAfterAFreshSession(t *testing.T) {
 	token := rig.tokens[claim.RoleImplementer]
 	recorded := rig.claimOf(claim.RoleImplementer).Session
 
-	// The fresh session, as its route runs it: the suspension it may not hold, the forget, and
-	// the operator's resume, which spawns a new agent since the claim records no session now.
 	rig.handle(claim.RoleImplementer, supervise.RequestSuspend{Claim: token, Reason: "fresh session",
 		By: supervise.SuspendedByOperator, NeverHold: true})
 	rig.awaitClaim(claim.RoleImplementer, "the fresh session's suspension to let its process go",
@@ -3417,7 +2890,6 @@ func TestPodUpdateEndsAStaleRoundAfterAFreshSession(t *testing.T) {
 	if spawns := rig.rt.CallsOf("Spawn"); len(spawns) != 1 {
 		t.Fatalf("the fresh session spawned %d agents, want the one new agent of its new session", len(spawns))
 	}
-	// The phase's task, which the fresh session's restart of the phase hands the worker.
 	rig.handle(claim.RoleImplementer, supervise.RequestDeliver{Claim: token, ID: held,
 		Task: "Carry the implementation on.", Phase: phase.Implementing, Generation: 1})
 	rig.settle(claim.RoleImplementer)
@@ -3466,8 +2938,6 @@ func TestPodUpdateEndsAPodlessRoundWhoseOwnPodIsGone(t *testing.T) {
 			)
 			rig.drifts(podUpdateDrift)
 
-			// The control: the issue's Sandbox still holds the round's own pod, and the operator's
-			// suspension of the implementer holds it, so the round waits.
 			rig.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
 			rig.tick()
 			rig.settleAll()
@@ -3492,7 +2962,6 @@ func TestPodUpdateEndsAPodlessRoundWhoseOwnPodIsGone(t *testing.T) {
 				t.Fatalf("the runtime was asked to replace the pod by issue %+v under an operator's suspension, want nothing", asked)
 			}
 
-			// The round's own pod goes.
 			rig.rt.ScriptIssuePod(podUpdateIssue, now)
 			rig.tick()
 
@@ -3542,7 +3011,6 @@ func TestPodUpdateKeepsARoundOverTheRecordedPod(t *testing.T) {
 				podUpdateRole{role: claim.RoleTester, state: supervise.StateReady, session: true, inPod: true,
 					contract: api.DaemonAPIVersion(), round: podUpdateRound, reasons: podUpdateDrift},
 			)
-			// The boot's first reading finds the drift the round was opened over.
 			rig.tick()
 			rig.settleAll()
 			rig.drifts(drift...)
@@ -3601,7 +3069,6 @@ func TestPodUpdateTellsTheIssueNothingWhenAnAnsweredWorkerTakesATurnInTheNewPod(
 	for _, role := range roles {
 		rig.displacedInto(role, podUpdateReplacementPod)
 	}
-	// An Envoy notice starts a turn of the implementer's own in the new pod, and that turn ends.
 	token := rig.tokens[claim.RoleImplementer]
 	rig.envoyTurn(claim.RoleImplementer)
 	rig.handle(claim.RoleImplementer, supervise.StreamTurnEnd{Claim: token})
@@ -3698,7 +3165,6 @@ func TestPodUpdateTellsTheIssueOnceOfAWorkerThatAnswersOnlyInTheNewPod(t *testin
 	for _, role := range roles {
 		rig.awaitRound(role, podUpdateRound)
 	}
-	// The tester pushes its work and answers; the implementer never does.
 	rig.signal(claim.RoleTester, "a1b2c3d")
 	rig.settleAll()
 
@@ -3742,8 +3208,6 @@ func TestPodUpdateTellsTheIssueOnceOfAWorkerThatAnswersOnlyInTheNewPod(t *testin
 			func(c supervise.Claim) bool { return c.UpdateRound == "" })
 	}
 
-	// The sweep that follows the round's end finds no round of this pod at all, and writes
-	// nothing more: the issue is told once.
 	rig.tick()
 
 	if after := rig.messages(); len(after) != 1 {

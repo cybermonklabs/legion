@@ -1,16 +1,3 @@
-// Package reread carries one secret's reread from the broker pod that was asked for it to every
-// other pod serving the same database, over Postgres LISTEN/NOTIFY. A reread is how a write to
-// the secret store reaches the broker before its next policy reload: the pod that handles
-// POST /v1/secrets/{name}/reread rereads that one name at once, and until this fan-out existed
-// every other pod went on serving the old tags for up to a reload interval. A retag that narrows
-// who may have a secret is therefore enforced fleet-wide within seconds rather than at each pod's
-// next five-minute reload.
-//
-// The two halves are deliberately apart: Notifier is the sending half, which cmd/cipherd hands the
-// HTTP layer, and Listener is the receiving half, which cmd/cipherd runs for the life of the
-// process. Neither imports internal/cipher/api or internal/cipher/policy; the caller wires a
-// reread function in, so this package can be tested against a real database with no secret store
-// anywhere near it.
 package reread
 
 import (

@@ -1,8 +1,3 @@
-// packages/envoy/internal/cipher/judge/judge_test.go
-// What a run leaves behind: which requests never reach the model and how each ends, what a grant
-// and a deny write, what a model that gives no verdict leaves, what the model is shown, and what
-// the judged row holds. Every run here goes through stand-in HTTP servers and a fake request
-// machine.
 package judge
 
 import (

@@ -607,11 +607,6 @@ func assertRetroOwed(t *testing.T, pool *pgxpool.Pool, key string, run uint64, m
 }
 
 // If this test fails because it is brittle, delete it.
-// The start of the retro after a close carries the agent of the run's last implementation step
-// (retro.go, retroAgentID): the identity a workflow start names its step's worker by. A run with an
-// implementation step of its own, a root run to implementing then a person's done, names it; a
-// parent that never ran a phase of its own names none, which is why the agent is not asserted in
-// the shared assertOneRetroStart. The fault, the control: the enqueue naming no agent.
 func TestTheRetrosStartRowNamesItsStepsAgent(t *testing.T) {
 	t.Parallel()
 	r := newRetroRig(t)
@@ -703,24 +698,6 @@ func closedInItsRetro(t *testing.T, newsQueued bool) {
 	}
 }
 
-// Every way an issue reaches done today, each a row of the inventory of INFRA-5602's plan (R1 and
-// R3 are over the class of closes): a close of a run that started — by the issue's own first phase
-// or by the first phase of an issue beneath it — whose retro never started owes that run its retro,
-// and the close starts it after the fact, as a production check's look starts after a merge. The
-// start is the implementer's (the agent of the retro on main), names the run and no phase, and
-// carries the retro's task; the implementer's claim is spared, with any checking role, so no
-// IssueSuspend takes the pod; the retro's step row starts under that claim, and the run's record
-// opens the retro with its bound, 24 hours after that start. A close of a run that had its retro —
-// one that passed, one that moved the work back, one after an earlier close of the run — owes none,
-// nor does a close of an issue Legion never started; such a close stops the claims as it did
-// before. A merged issue closes on its checks once its production check closed in verifying, so
-// that close spares no checking role and writes the one IssueSuspend; one whose next change ended
-// before its retro owes that change's run its retro there, and the retro's end writes the
-// suspension at the tree's run, which a root's next change leaves. An issue parked in backlog,
-// icebox or triage and then closed gets its retro at the close, never at the park. A retro running
-// at the close keeps its turn and its step row; one whose start is queued and not delivered goes
-// out with no phase on the same step row. The owning architect's done on a child whose work merged
-// is set back, since its checks decide its close (D16), so a person closes such a child here.
 func TestEveryCloseOfAStartedRunWithNoRetroStartsItsRetro(t *testing.T) {
 	t.Parallel()
 	parks := []string{"backlog", "icebox", "triage"}
@@ -1188,12 +1165,6 @@ func TestEveryCloseOfAStartedRunWithNoRetroStartsItsRetro(t *testing.T) {
 	}
 }
 
-// The start of a retro after a close is the row the outbox delivers to the retro's agent, as a
-// production check's look is: a start of the implementer that names the run of the retro and no
-// phase, no entry, no look, no wake and no slot, which the record's own decode takes (the outbox
-// reads every row through it), and whose task opens as the retro's; and the retro's step row has
-// its start, under that claim, written with it. The delivery itself is the outbox's
-// (internal/daemon).
 func TestTheStartOfARetroAfterACloseNamesNoPhaseAndItsRun(t *testing.T) {
 	t.Parallel()
 	r := newRetroRig(t)
@@ -1232,14 +1203,6 @@ func TestTheStartOfARetroAfterACloseNamesNoPhaseAndItsRun(t *testing.T) {
 	}
 }
 
-// The retro after a close is run by the claim of the worker on the implementer's step
-// (taskLastWorker: the claim of its latest run, which the close ended), the claim the close
-// spares and the run's record names (retroAtClose), as the retro's readers read it: here the runs of
-// the implementer's step ran under the planner's claim, an agent that started as the planner, so
-// that claim's is the retro's step start, the run's record, and the claim the retro's start names
-// (record.SuperviseRequest.Claim), since a start naming none reads back as the implementer's own
-// token. The control is the implementer's own claim on those runs, which runs the retro, and whose
-// start names no claim.
 func TestARetroAfterACloseIsRunByTheWorkerOnItsRolesStep(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -1287,13 +1250,6 @@ func TestARetroAfterACloseIsRunByTheWorkerOnItsRolesStep(t *testing.T) {
 	}
 }
 
-// The report of a retro after a close (intake.RetroReport, the completion route's fact) from the
-// claim that serves it ends the retro's step row passed and writes the plan's rating onto that
-// run's record, as a retro's completion does, and writes no status: the issue stays done, as the
-// close left it. The run's record ends passed, by the report. The retro's agent is done with the
-// issue, so its claim is closed; the pod goes with it (an IssueSuspend) where nothing else of the
-// issue holds it, and stays where a production check of the issue is still open, whose close
-// writes the suspension.
 func TestTheReportOfARetroAfterACloseEndsItsRowAndRatesThePlan(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -1356,9 +1312,6 @@ func TestTheReportOfARetroAfterACloseEndsItsRowAndRatesThePlan(t *testing.T) {
 	}
 }
 
-// A closed issue moves nowhere, its retro after the close included: a backward move of it while
-// that retro runs, from the retro's own agent, is refused BACKWARD_REFUSED and writes nothing, and
-// the retro stays open.
 func TestABackwardMoveOfAClosedIssueIsRefusedWhileItsRetroRuns(t *testing.T) {
 	t.Parallel()
 	r := newRetroRig(t)
@@ -1386,11 +1339,6 @@ func TestABackwardMoveOfAClosedIssueIsRefusedWhileItsRetroRuns(t *testing.T) {
 	}
 }
 
-// A retro after a close that nobody reports ends at its bound, 24 hours after its step row's start,
-// and never sooner: the bound's fact before then is a wait until that moment. At the bound its
-// step row ends stopped with no rating, the run's record ends stopped by the bound, the agent's
-// claim is closed and the pod goes with it (an IssueSuspend), since nothing else of the issue is
-// spared. A report that arrives after that is refused and records nothing.
 func TestARetroAfterACloseThatNobodyReportsEndsAtItsBound(t *testing.T) {
 	t.Parallel()
 	r := newRetroRig(t)
@@ -1441,10 +1389,6 @@ func TestARetroAfterACloseThatNobodyReportsEndsAtItsBound(t *testing.T) {
 	}
 }
 
-// A todo on a closed child while its retro after the close is open takes the child into a new run
-// (ReenterChild) and ends that retro: its step row ends stopped with no rating, and the run's
-// record ends stopped by the todo. The new run stands at admitted at the next generation, as any
-// re-entry leaves it.
 func TestATodoOnAClosedIssueEndsItsOpenRetro(t *testing.T) {
 	t.Parallel()
 	r := newRetroRig(t)
@@ -1466,10 +1410,6 @@ func TestATodoOnAClosedIssueEndsItsOpenRetro(t *testing.T) {
 	}
 }
 
-// The root's close lingers its tree and suspends every claim of every member, but not the agent of
-// a member's open retro after its close: that claim keeps its turn and its pod (no IssueSuspend of
-// the member), and every other role of the member is suspended as before. The retro stays open,
-// and its report is taken while the tree lingers.
 func TestARootsCloseSparesAMembersOpenRetro(t *testing.T) {
 	t.Parallel()
 	r := newRetroRig(t)
@@ -1508,10 +1448,6 @@ func TestARootsCloseSparesAMembersOpenRetro(t *testing.T) {
 	}
 }
 
-// A root closed while its own retro runs keeps that retro's turn: the linger suspends the tree but
-// not the implementer working the retro, starts nothing new and ends nothing of the retro's step
-// row, and the run's record opens on that running retro. Its completion is taken although the tree
-// lingers: the step row ends passed with the rating.
 func TestARootClosedInItsRetroKeepsItsTurn(t *testing.T) {
 	t.Parallel()
 	r := newRetroRig(t)
@@ -1547,16 +1483,6 @@ func TestARootClosedInItsRetroKeepsItsTurn(t *testing.T) {
 	}
 }
 
-// s10: an open retro after a close holds no other issue (P8, as the architect ruled in
-// dispatch://INFRA-5602/comment/cb340baf-4cb2-4c11-8ae2-801e623daa5e). The root is closed while a
-// child that never started waits at admitted, and the root's run had no retro, so its close opens
-// the root's own. The linger's end applies at its deadline with that retro open: it hands the
-// waiting child over at once and writes every close row of the tree but the root's, whose retro
-// keeps its agent and its pod. The root's report ends the tree's last open retro, past the linger,
-// and leaves the close of what the end left to the hour after it, for the wake of a finding the
-// retro published (closeTreeAfterRetros): a linger_close row due then. Applied before that hour,
-// the close waits; once it has passed, it writes the root's rows, a tree_close of each of its roles
-// and the removal of its workspace, and none of the child's again.
 func TestALingersEndAtItsDeadlineDefersOnlyTheCloseOfAnOpenRetrosIssue(t *testing.T) {
 	t.Parallel()
 	r := newRetroRig(t)
@@ -1645,12 +1571,6 @@ func TestALingersEndAtItsDeadlineDefersOnlyTheCloseOfAnOpenRetrosIssue(t *testin
 	}
 }
 
-// A root architect woken while a retro after a close of its tree is open (P6) is the daemon's to
-// suspend again once no such retro of the tree is open (P7). The tree here has three: the root's
-// own, since its run started when its children's did, and one of each child. The end of the root's
-// own retro, and of a child's, while another retro of the tree is still open leaves the architect
-// as it is; the end of the last one suspends it and takes the root's pod (an IssueSuspend of the
-// root).
 func TestAWokenRootArchitectIsSuspendedOnceNoRetroOfItsTreeIsOpen(t *testing.T) {
 	t.Parallel()
 	r := newRetroRig(t)
@@ -1850,17 +1770,6 @@ func everyRootClose() map[string]int {
 	return want
 }
 
-// The reviewer's case of P7 (review thread PRRT_kwDORFy7ds69BE_B). For the hour after the end of the
-// last retro after a close of a tree inside its linger, at T, the root's pod is the architect's,
-// whose idle release stops it once its turn ends. After that hour, the idle rule keeps the pod for
-// the linger's close. So a root architect that a retro's wake brought back, and whose turn ended
-// after T+50m, or that a message woke again at T+55m, kept its pod until the linger's end, 72 hours
-// on, and the root's IssueSuspend waited as long. The end now queues a linger_close row due at T
-// plus the hour (suspendArchitectAfterRetros). That row waits while the hour has not passed, and
-// while the architect's claim holds the task of a retro's wake, which its turn holds until it ends.
-// It then suspends the architect and queues the root's IssueSuspend while the linger still runs.
-// It applies under the end's own event, never the linger's, so the linger's end still applies at
-// its deadline after it and closes the tree.
 func TestAWokenRootArchitectIsStoppedOnceTheHourAfterItsTreesLastRetroHasPassed(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -1926,11 +1835,6 @@ func TestAWokenRootArchitectIsStoppedOnceTheHourAfterItsTreesLastRetroHasPassed(
 	}
 }
 
-// The linger can end within the hour after its tree's last retro after a close ended, and the stop
-// that end queued for that hour then comes due past the linger's deadline (suspendAfterRetros is
-// for a tree inside its linger). It is then the close a tree past its linger owes
-// (closeAfterRetros), and while the linger's own end has not applied it changes nothing and spends
-// its own event: that end closes the whole tree, the root with it, when it applies.
 func TestAStopDuePastTheLingersDeadlineLeavesTheTreeToTheLingersEnd(t *testing.T) {
 	t.Parallel()
 	h := newHourAfterRetros(t, true)
@@ -1952,13 +1856,6 @@ func TestAStopDuePastTheLingersDeadlineLeavesTheTreeToTheLingersEnd(t *testing.T
 	}
 }
 
-// The stop at the end of the hour after a lingering tree's last retro after a close
-// (suspendAfterRetros) stops nothing while the tree still holds the root architect. A retro of the
-// tree that opened again before the hour's end decides again when it ends, so the row finishes. A
-// retro wake's start that is still queued, or a retro wake's task that the architect's claim holds,
-// makes the row wait and run again: the claim holds such a task until the turn that took it ends. A
-// claim that runs nothing has nothing to stop, so the row finishes, even though that claim keeps a
-// retro wake's task it never took.
 func TestARootArchitectIsNotStoppedAtTheHoursEndWhileItsTreeStillHoldsIt(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -2069,45 +1966,6 @@ func assertTreeCloses(t *testing.T, pool *pgxpool.Pool, mark int64, closing []st
 	}
 }
 
-// One path for every end of the last retro after a close of a tree (review round 4 of #5630, as
-// dispatch://INFRA-5602/comment/a8d1d1de-5630-4793-b2f3-4b1a6d781bb6 narrows it): the report, the
-// bound, a child's todo and the root's own todo each stop what the tree kept for its retros as the
-// tree's own state says, the tree read from the ended run_retros row whatever has become of the
-// retro's issue (finishRetroAfterClose). The tree is LEGION-208 and its child LEGION-209, closed
-// together so that each holds a retro after its close, and the root architect's claim is the one
-// the root's close suspended. The retro that ends is the tree's last: the child's, once the root's
-// own report has ended the root's where the root closed, except at the root's own todo, which ends
-// the root's once the child's report has ended the child's. The tree runs (only the child closed),
-// lingers, or is past its linger, whose end applied at its deadline with that retro open and
-// retired the root architect. With wake, a finding of the retro wakes the root architect before
-// the end and the wake's start is still queued at it, and the turn the wake brought has ended by
-// the hour after the end.
-//
-// Each row asserts the root architect's stop (architectStop), the root's pod (an IssueSuspend of
-// the root at the end, or none), the tree's close the hour after the end (the close rows of each
-// member closes names, enough for the store to reserve the tree's cleanup, or none), and what the
-// end stops of the retro's own issue (its agent's claim and its pod, at the report or the bound of
-// an issue still closed, never at a todo).
-//
-// Round 3's case (review thread PRRT_kwDORFy7ds69DTRE) is the child's todo past the linger: the
-// child has left the tree, so the close the hour after found no member to close and wrote nothing,
-// and the tree's cleanup, of which the linger's end reserved nothing while the retro was open, was
-// never reserved. That close now writes the root's rows whenever the tree's cleanup is not reserved
-// yet, so past the linger the close after the report and after the bound writes them too, beside
-// the child's.
-//
-// The combinations with no row cannot happen:
-//   - the report or the bound of a retro whose issue has left the tree: only a re-admission moves
-//     an issue out of its tree, and it is a todo, which ends the issue's retro first;
-//   - a child's todo that keeps it in a tree that lingers or is past its linger: that tree is not
-//     live, so the todo does not re-enter the child into it (ReenterChild) but re-admits it into a
-//     tree of its own, as an orphan or a hand-over (admit's readmit);
-//   - the root's own todo leaving its tree: a root's tree is its own key, which its re-admission
-//     keeps;
-//   - the root's own todo in a tree that runs: a root whose retro after its close is open has
-//     closed, and every close of a root lingers its tree (beginLinger);
-//   - a wake in a tree that runs: the architect of a root that runs takes no retro's wake
-//     (RetroWakeStands).
 func TestEveryEndOfATreesLastRetroStopsWhatTheTreeKeptByItsState(t *testing.T) {
 	t.Parallel()
 	const root, child = "LEGION-208", "LEGION-209"
@@ -2254,12 +2112,6 @@ func TestEveryEndOfATreesLastRetroStopsWhatTheTreeKeptByItsState(t *testing.T) {
 	}
 }
 
-// The end of a child's retro after its close, the last open retro of a closed, lingering tree,
-// takes the root's pod and the child's own (suspendRootPod, stopIssueAfterRetro), each by an
-// IssueSuspend at the tree's run, which store.IssueSuspension acts on. The root here had a next
-// change before its close, which raised its own generation to 2 and left its tree's run at 1, so
-// a suspension that named the root's generation as the tree's run would be dropped and the pod
-// would wait for a backstop.
 func TestTheEndOfAChildsRetroSuspendsTheRootsPodAtTheTreesRun(t *testing.T) {
 	t.Parallel()
 	const root, child = "LEGION-208", "LEGION-209"
@@ -2295,11 +2147,6 @@ func TestTheEndOfAChildsRetroSuspendsTheRootsPodAtTheTreesRun(t *testing.T) {
 	}
 }
 
-// A run starts with its issue's own first phase, or with the first phase of an issue beneath it in
-// that run: the record holds a row for the issue that started and for each issue above it, at
-// each one's own run and in their tree, with the moment it started, and none for an issue whose run
-// nothing started (a sibling that waits). A later first phase of an issue whose run already
-// started keeps the first moment.
 func TestARunIsStartedByItsOwnFirstPhaseOrOneBeneathIt(t *testing.T) {
 	t.Parallel()
 	r := newRetroRig(t)
@@ -2328,9 +2175,6 @@ func TestARunIsStartedByItsOwnFirstPhaseOrOneBeneathIt(t *testing.T) {
 	}
 }
 
-// A retro that starts marks its run as having had its retro, at the moment its step row started,
-// in the transaction that writes that start; a later retro of the same run, after the work went
-// back, keeps the first moment, since any retro row of the run counts.
 func TestARetroThatStartsMarksItsRun(t *testing.T) {
 	t.Parallel()
 	r := newRetroRig(t)

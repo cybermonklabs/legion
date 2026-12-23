@@ -97,41 +97,6 @@ export function PrioritiesPage(): ReactNode {
   useKeymapScope("project");
   const titles = usePriorityTitles(priorities.data?.priorities);
   const canWrite = useIsHuman();
-  // The landings the reader's own Adds of the first priority from the empty state still owe, one
-  // share for each press (`owedLandings`). Add priority lands the focus on that state's New
-  // priority (`NewPriority`), and the read that brings the priority takes the state away with
-  // that button as the table takes its place.
-  // Each press takes its own share back once its write ends without landing, as that press's own
-  // promise says (`NewPriority`'s `onAdd`): Dispatch refused it with its verdict, which owes no
-  // landing; or it ended leaving open whether it was made (the reader's Stop trying, a spent key,
-  // or a refusal after an unanswered attempt), which owes the landing through the read that would
-  // draw it, up to the press's bound from that end, and no longer. That promise settles for every
-  // press, the newest or not, so a refusal of a later press leaves the share an earlier press
-  // still owes.
-  // The read that brings a priority ends every share as it takes the empty state away, and lands
-  // on the order panel's New priority action, or More when the bar holds it there, with no
-  // scroll of the engine's own (`landWhole`), only where a share was owed, the empty state's New
-  // priority or its form held the focus as the state went (`NewPriority`'s `onGone`,
-  // `emptyHeldFocus`), and the focus still stands where that going left it: on the body, or on
-  // the button that has left the page (`focusLost`). So a click on a blank spot, or a Tab off the
-  // page, which put the focus on the body before the state goes, a Tab or a Shift+Tab to another
-  // control, which leave it there, and a click or a key that moves it between the commit that
-  // takes the state away and this effect, are followed by no landing; a click or a Tab that keeps
-  // the focus on the empty state's New priority or in its form is followed by the landing still.
-  // Any other going of the empty state ends every share (`onGone`): a tab of the page chosen, Back
-  // or Forward between its tabs, the read's error screen drawn in the page's place, whose Retry
-  // then reads the priority with no share owed, and a reload or Back off the page, which takes
-  // the page away with its plan, so the page drawn again owes none. In development React's
-  // StrictMode runs the empty state's cleanup once more as the state is first drawn (`main.tsx`),
-  // before any press, so that going ends no share.
-  // Each end of every share, by that read or by any other going, is counted (`landingDrops`), so a
-  // press whose write ends without landing after its share was ended takes nothing back: taken
-  // back again, the count went below zero, so the next first Add owed no landing, or another
-  // person's first priority was landed. With no share owed, a read of a priority no Add of this
-  // reader's brought - another person's, one written in another browser tab, a live update -
-  // moves nothing. The plan is the page's own, the one place that draws both the empty state and
-  // the table, as the Board keeps a claim across each draw of a moved card (`IssueBoard`'s
-  // `moveFocus`).
   const owedLandings = useRef(0);
   const landingDrops = useRef(0);
   const emptyHeldFocus = useRef(false);

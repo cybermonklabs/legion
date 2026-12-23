@@ -1,6 +1,3 @@
-// answer_id_test.go drives the answer id from a broker's refusal to this client's error: the id
-// the broker's own record of the refusal names (internal/cipher/answer), which a refused person
-// or agent quotes to whoever runs the broker.
 package main
 
 import (

@@ -85,9 +85,6 @@ func legionCopyEnviron() []string {
 	return environ
 }
 
-// A named deadline takes the span named beside it: a stand-in's request ends at the span from its
-// start where that comes first, and at the deadline less testBoundMargin where that comes first. A
-// deadline named with no span, or with a span that is no positive duration, is an error.
 func TestANamedDeadlineTakesTheSpanNamedBesideIt(t *testing.T) {
 	// Not parallel: it sets testDeadlineEnv and testSpanEnv in the whole process (t.Setenv).
 	t.Setenv(testDeadlineEnv, time.Now().Add(time.Hour).Format(time.RFC3339Nano))

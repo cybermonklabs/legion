@@ -1,9 +1,3 @@
-// request_detail_test.go drives the broker's own sentence about a refusal — the secret that
-// refused the request and the rule that did, which the broker answers as detail on POST
-// /v1/requests and GET /v1/requests/{id} — from the wire to every line of this CLI that says a
-// request was refused: the request form's block, status's human output, and the exec form's
-// denied line on stderr, which is the one an agent reads. A broker that recorded no detail leaves
-// each of those lines exactly as it was.
 package main
 
 import (

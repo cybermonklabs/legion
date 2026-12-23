@@ -1,4 +1,3 @@
-// This test uses package api to exercise the broker's internal route table.
 package api
 
 import (

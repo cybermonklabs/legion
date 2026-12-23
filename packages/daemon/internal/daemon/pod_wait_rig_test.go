@@ -17,15 +17,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// podWaitRigRole is the role the plan of the rig's issue defines after its pod was built: no pod of
-// the rig holds a launcher, a Secret or a volume of it until a pod is built again.
 const podWaitRigRole = claim.Role("checker")
 
-// defineChecker gives issue, as an owner's register_plan does after its pod was built, version 1 of
-// a plan whose one task, `implementer checker`, stands at its implementer's step with the
-// implementer's run open, and whose role block defines checker, of the type testing; then it
-// restarts the daemon. The plan names the agent checker, so a pod built now has its slot and the
-// pod built before lacks it: a start of the checker is a start of a role its pod was built without.
 func (r *idleWakeRig) defineChecker(issue idleRigIssue) {
 	r.t.Helper()
 	if err := store.Transact(context.Background(), r.pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -50,8 +43,6 @@ func (r *idleWakeRig) defineChecker(issue idleRigIssue) {
 	r.awaitListenerReady()
 }
 
-// startChecker queues the start of the checker on the issue, as the workflow queues a start of the
-// role whose step the issue's task stands at.
 func (r *idleWakeRig) startChecker(issue idleRigIssue) {
 	r.t.Helper()
 	enqueueOutbox(r.t, r.pool, r.records, mustOutboxRow(r.t, issue.key, record.SuperviseRequest{
@@ -59,7 +50,6 @@ func (r *idleWakeRig) startChecker(issue idleRigIssue) {
 	}, time.Now().UTC()))
 }
 
-// startWaitsForPod is the roles of the starts the served state names as waiting for the issue's pod.
 func (r *idleWakeRig) startWaitsForPod(issue idleRigIssue) []string {
 	r.t.Helper()
 	var roles []string
@@ -69,14 +59,12 @@ func (r *idleWakeRig) startWaitsForPod(issue idleRigIssue) []string {
 	return roles
 }
 
-// claimOf is whether the operator's listing holds a claim of role on the issue.
 func (r *idleWakeRig) claimOf(issue idleRigIssue, role claim.Role) bool {
 	r.t.Helper()
 	token := r.roleToken(issue, role)
 	return slices.ContainsFunc(r.api.claims(), func(c api.OperatorClaim) bool { return string(c.Token) == string(token) })
 }
 
-// releaseMarked is whether a release of the issue's pod is marked.
 func (r *idleWakeRig) releaseMarked(issue idleRigIssue) bool {
 	r.t.Helper()
 	var marked bool
@@ -86,15 +74,11 @@ func (r *idleWakeRig) releaseMarked(issue idleRigIssue) bool {
 	return marked
 }
 
-// podUID is the uid of the issue's pod as the fake API holds it, "" while it holds no pod of the
-// issue. It reads the pod as main's rigs read a pod's uid (controllerSandboxPodOf).
 func (r *idleWakeRig) podUID(issue idleRigIssue) string {
 	pod, _ := r.kube.controllerSandboxPodOf(issue.pod)
 	return pod.uid
 }
 
-// livePodUID is podUID of a pod that must exist now. A read of no uid fails the test, so a later
-// read is never compared with an empty one.
 func (r *idleWakeRig) livePodUID(issue idleRigIssue) string {
 	r.t.Helper()
 	uid := r.podUID(issue)
@@ -104,9 +88,6 @@ func (r *idleWakeRig) livePodUID(issue idleRigIssue) string {
 	return uid
 }
 
-// launcherConnections is how many times the launcher of the issue's role in the pod uid has been
-// accepted by a daemon: the line the launcher logs once a daemon acknowledges its hello
-// (launcher's serve), which names the pod's Sandbox, the role and the pod.
 func (r *idleWakeRig) launcherConnections(issue idleRigIssue, uid string) int {
 	r.t.Helper()
 	accepted := fmt.Sprintf("(sandbox %s, role %s, pod %s)", issue.pod, issue.role, uid)
@@ -119,8 +100,6 @@ func (r *idleWakeRig) launcherConnections(issue idleRigIssue, uid string) int {
 	return connections
 }
 
-// checkerStartTried is whether the outbox has tried the checker's start at least once: the row is
-// gone (a try that started the role) or it carries a try (a try that waits).
 func (r *idleWakeRig) checkerStartTried(issue idleRigIssue) bool {
 	r.t.Helper()
 	var untried bool
@@ -131,10 +110,6 @@ func (r *idleWakeRig) checkerStartTried(issue idleRigIssue) bool {
 	return !untried
 }
 
-// countPodWaitHeld records every pod-wait-held controller notice the daemon queues from now on, as
-// a row of a table of the test's own written by a trigger on the outbox: the board lane publishes
-// and deletes such a row as it comes due, so the outbox itself cannot be counted. It answers how
-// many it has recorded for the issue.
 func (r *idleWakeRig) countPodWaitHeld(issue idleRigIssue) func() int {
 	r.t.Helper()
 	ctx := context.Background()
@@ -163,27 +138,6 @@ func (r *idleWakeRig) countPodWaitHeld(issue idleRigIssue) func() int {
 	}
 }
 
-// awaitUnownedReleasedThenStarted waits for the issue's pod, its Sandbox and its disk to be gone,
-// or for a pod other than before to stand in its place,
-// while every claim of the issue but role's stays as it was — as awaitUnownedReleased waits, with
-// role's line left out, since the start that waits for the pod makes role's claim the moment the
-// Sandbox has left the store — then for the daemon's line of the teardown of the issue's pod, the
-// one the idle release of a pod no claim holds (releaseUnownedPod) writes (idleRigUnownedTeardown),
-// then for role's claim to register in a new pod of the issue, other than the pod before.
-//
-// The first wait keeps the pod quiet, since the release measures the idle period from the claim
-// rows. It back-dates every claim of the project but role's (quietExcept). The start of role runs
-// in the moment the release takes the pod. A back-date of the new claim made before the wait reads
-// the pod gone would let the idle rule release the new pod as idle at once, so the role would be
-// suspended and never registered in it. A slow poll, as when the package's other tests load the
-// machine, makes that moment wide.
-//
-// A pod other than before says the old pod went, and not what took it: a launch that replaced the
-// pod after the quiet reads the same. The teardown's line is what says that release took it, and
-// it is counted from before the first wait, as releasedWithNoLiveClaim counts it. The line is
-// written only after the runtime has deleted the pod, its Sandbox and its disk (the outbox's
-// releaseIssue), so a poll that read them gone can come before it, and it is waited for rather
-// than read once.
 func (r *idleWakeRig) awaitUnownedReleasedThenStarted(issue idleRigIssue, role claim.Role, before string) {
 	r.t.Helper()
 	token := string(r.roleToken(issue, role))
@@ -209,9 +163,6 @@ func (r *idleWakeRig) awaitUnownedReleasedThenStarted(issue idleRigIssue, role c
 			r.t.Fatalf("the claims of %s read\n  %s\nwant the ones it stood at\n  %s\nthis release stops no role and changes no claim",
 				issue.key, strings.Join(got, "\n  "), strings.Join(held, "\n  "))
 		}
-		// The release takes the pod, its Sandbox and its disk, and the start that waited builds the
-		// next pod at once: a poll that comes after both reads a pod standing, so a pod other than
-		// before stands for the release here, and the wait below holds it to the release's line.
 		pod, sandbox, disk, uid := r.kube.pod(issue.pod), r.kube.sandbox(issue.pod) != nil, r.kube.disk(issue.pod), r.podUID(issue)
 		seen = fmt.Sprintf("pod %t, sandbox %t, disk %t, uid %q", pod, sandbox, disk, uid)
 		return !pod && !sandbox && !disk || uid != "" && uid != before
@@ -226,8 +177,6 @@ func (r *idleWakeRig) awaitUnownedReleasedThenStarted(issue idleRigIssue, role c
 	})
 }
 
-// quietExcept is quiet for every claim of the project but token's: the claim a start makes while
-// the test waits is left with the moment its own rows record.
 func (r *idleWakeRig) quietExcept(token claim.Token) {
 	r.t.Helper()
 	if _, err := r.pool.Exec(context.Background(),
@@ -283,8 +232,6 @@ func TestAPodBuiltBeforeARoleIsKeptUntilMainsRuleOrItsRoundEndsIt(t *testing.T) 
 		uid := rig.livePodUID(issue)
 		rig.defineChecker(issue)
 		rig.startChecker(issue)
-		// The start's first try, whichever way it went, so the ticks below read what it did:
-		// a try that waits leaves the row with its wait, one that starts the role takes it.
 		idleRigEventually(t, "the first try of the checker's start on "+issue.key, func() bool {
 			return rig.checkerStartTried(issue)
 		})

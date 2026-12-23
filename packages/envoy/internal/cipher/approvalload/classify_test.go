@@ -1,8 +1,3 @@
-// packages/envoy/internal/cipher/approvalload/classify_test.go
-// Each wait for a person is put in its repeat class. The rows are built from real grant-log
-// entries (testdata/README.md): each line is a copy of a scrubbed production entry or of a line
-// the dev broker wrote, with the row's own ids, names, deciders, lifetimes, scope and timestamps
-// set on it. Those timestamps are the test's, never production observations.
 package approvalload
 
 import (

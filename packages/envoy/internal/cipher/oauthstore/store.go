@@ -1,22 +1,3 @@
-// Package oauthstore is the Postgres storage behind the broker's OAuth 2.0 provider
-// (authelia.com/provider/oauth2), which runs a machine login as a device authorization grant
-// (RFC 8628) with DPoP-bound (RFC 9449), rotating refresh tokens and an RFC 8693 token exchange
-// minting Dispatch access tokens. It keeps the device codes, the access and refresh token
-// sessions, DPoP proof replay records and nonces, the provider's HMAC secret, which identity
-// holds a session name, and the exchange's replay records, in the tables migrations 0016 and
-// 0018 create, and the tokens a trade narrowed to reading in the table migration 0042 creates.
-//
-// A stored request is the JSON of its oauth2.Request fields plus its client's id; reading it back
-// re-hydrates the client with GetClient and the session into the kind the caller hands it, an
-// *oauth2.DefaultSession or the *ExchangeSession an exchanged token runs on. Every machine
-// login's token row names the launcher credential its session's Extra["credential_id"] carries,
-// so EndCredential ends a revoked credential's tokens in the revoke's own transaction. A token
-// exchanged for a machine access token names the same credential, because the library reads the
-// subject token's session into the session the new token is issued on; one exchanged for a pod's
-// or a workflow run's token follows no login and its row names none.
-//
-// Every method runs in the transaction the context carries (WithTx, or BeginTX), and on the pool
-// when it carries none.
 package oauthstore
 
 import (

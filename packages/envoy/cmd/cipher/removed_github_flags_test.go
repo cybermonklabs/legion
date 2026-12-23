@@ -1,7 +1,3 @@
-// packages/envoy/cmd/cipher/removed_github_flags_test.go
-//
-// The exec form's four GitHub flags of an earlier release: each exits 2, sends nothing, and names
-// what replaces it.
 package main
 
 import (

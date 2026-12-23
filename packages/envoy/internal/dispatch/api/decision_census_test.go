@@ -57,13 +57,6 @@ func requireReadingParent(t *testing.T, database *store.Store, document decision
 	}
 }
 
-// A reading inside an answered ask hangs on the ask's node (its part_of), while its
-// document_blocks row keeps the id of the ask block holding it as its parent_block_id, which is
-// that tuple's projection (refs' reconcileBlockParents). The census reads the two as one link: the
-// block kind and reading_parent each read the ask's node as the ask block of the reading's own
-// document, for a reading in the ask's own document and for one in a copy of the ask on another
-// document of the issue, whose block keeps its source's id. A census that read the part_of as it
-// stands reads every such reading as a row and a node that disagree, and refuses.
 func TestTheCensusReadsAReadingInAnAnsweredAskAsTheAskBlocksChild(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour})
@@ -97,14 +90,6 @@ func TestTheCensusReadsAReadingInAnAnsweredAskAsTheAskBlocksChild(t *testing.T) 
 	}
 }
 
-// An agent whose only acts are writing a decision and a reading is a node of the store all the
-// same: the typed-node pass writes its session's node beside the decision's decided_by, which a
-// block_refs row projects, and the reading's authored_by, which no table projects, and, for a
-// session the server proved a person's, that person's node and the alias_of tying the two
-// (graphstore.AuthorFacts). The session here writes nothing else - no comment, no ask, no follow -
-// and the person it belongs to writes nothing at all, the project and the issue being another
-// person's, so a census whose session and person row sides read only those other tables reads
-// both as a live node no row projects.
 func TestTheCensusHoldsAnAgentWhoseOnlyActsAreADecisionAndAReading(t *testing.T) {
 	t.Parallel()
 	rig := newBrokerTokenRig(t)
@@ -156,13 +141,6 @@ func TestTheCensusHoldsAnAgentWhoseOnlyActsAreADecisionAndAReading(t *testing.T)
 		graphstore.KindSession, graphstore.KindPerson, graphstore.TupleDecidedBy, refs.TupleShaped, "reading_parent")
 }
 
-// A person whose answer was taken off an ask stays a node of the store, as an author does: their
-// node was made by the answer (asks.Settle), and a node is history and never goes. bob, who writes
-// nothing else, answers alice's ask, and the ask is then opened again through the one writer of
-// its answer state (asks.Settle with asks.Reopened, the change an issue's reopen and the decisions
-// step's catch-up make), which takes the answer off the node and the row. No row names bob after
-// the reopen; the store's log still holds his answer, and the census reads zero differences
-// before and after, the person kind counting alice, who asked, and bob both times.
 func TestTheCensusHoldsAPersonWhoseAnswerWasTakenOff(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour})
@@ -230,14 +208,6 @@ func incompressibleText(t *testing.T, n int) string {
 	return string(text)
 }
 
-// An ask one of whose documents is past the store's address bound is left out of the store's
-// relations, and its row names no node, so graph_edges' old arms answer every edge of it
-// (graphstore.AskPlaces.Fit); its writer writes its node, its authored_by and its author's node
-// all the same (graphstore.AskFacts). bob, who writes nothing else, asks on a project document
-// whose ref_key is past the bound: the census counts the ask apart, as an address past the bound,
-// and holds bob to his node through the authored_by the ask's node states, so it reads zero
-// differences where an author arm reading only the rows that name a node would read bob as a
-// live node no row projects.
 func TestTheCensusHoldsTheAuthorOfAnAskPastTheBound(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour})

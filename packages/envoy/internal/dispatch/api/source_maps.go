@@ -13,18 +13,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
-// DashboardAssets is the store of the files each dashboard build published
-// (internal/dispatch/dashboard), as GET /api/v2/source-maps/{file} reads it: one key at a time.
-// routes.BuildAppContext adapts the router's asset store (routes.AssetStore) to it, since this
-// package can import neither routes, which imports it, nor dashboard, which imports routes; so
-// this package names its own interface and its own miss, and the adapter maps the store's miss
-// (routes.ErrAssetNotFound) to ErrDashboardAssetNotFound.
 type DashboardAssets interface {
 	DashboardAsset(ctx context.Context, key string) ([]byte, error)
 }
 
-// ErrDashboardAssetNotFound tells a key no dashboard build stored from a failure of the store that
-// holds them (DashboardAssets).
 var ErrDashboardAssetNotFound = errors.New("no dashboard build stored the asset")
 
 var sourceMapName = regexp.MustCompile(`^[A-Za-z0-9._-]+\.js\.map$`)

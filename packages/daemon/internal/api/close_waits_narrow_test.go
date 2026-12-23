@@ -24,17 +24,6 @@ func closeWaitsState() State {
 	}
 }
 
-// A caller below defectCallsContract knows no close_waits held word, so the value strip serves the
-// held row's reason as at_work (219's withoutUnadmittedHeldWords, whose heldReasonStandIn names the
-// word), the word a merged issue whose close waits carried before defectCallsContract gave the wait
-// a held word of its own. The verifying phase is verifyingContract's, which stands below it: a
-// caller between the two reads the phase as the source holds it, and only one below
-// verifyingContract too is served it as merging (gateBasisContract's withoutUnadmittedPhases,
-// phaseStandIn). That holds for a caller that states a contract below the entry, which is served
-// the nearest recorded contract's shape, and for one that states nothing from a pod whose claims
-// record one, and on the record route as on the state. A caller at the contract reads the new word
-// and the phase, the state as the source holds it, and the source is left as it was for the next
-// caller.
 func TestCloseWaitsNarrowsToMergingAndAtWorkBelowItsContract(t *testing.T) {
 	t.Parallel()
 	state := closeWaitsState()

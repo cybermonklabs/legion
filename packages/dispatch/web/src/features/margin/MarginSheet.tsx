@@ -75,7 +75,6 @@ export interface MarginSheetModel {
     answeredAsksPending: boolean;
     arriving: boolean;
     commentsError: boolean;
-    /** Whether the comments read is out (`CommentsTab`'s Retry of its failure is held then). */
     commentsFetching: boolean;
     commentsPending: boolean;
     decisions: readonly DecisionMarginItem[];
@@ -202,12 +201,6 @@ export function MarginSheet({
     open: reviewOpen,
     restoreFocusTo: restoreReview,
   });
-  // The compose's own close - Close, Escape, Discard - hands the focus to the control that opened
-  // it while that control is on the page, else to the Comments tab. A send that lands hands the
-  // focus on itself (its held Send), and its issue closing ends a compose too, which no press of the
-  // reader's did, so only the reader's own close is noted. The opener is where the focus first came
-  // into the compose from: on a desktop, the document editor, which keeps the focus as the
-  // selection bar's Comment or the editor's chord opens the compose.
   const composeClosed = useRef(false);
   const composeOpener = useFocusOrigin("first");
   const commentsTab = useRef<HTMLButtonElement>(null);
@@ -215,7 +208,6 @@ export function MarginSheet({
     const opener = composeOpener.from.current;
     return opener?.isConnected === true ? opener : commentsTab.current;
   }, composeClosed);
-  // Each compose starts with no opener and no close noted.
   const composeRef = useCallback(
     (element: HTMLElement | null) => {
       if (element !== null) {
@@ -422,10 +414,7 @@ export function MarginSheet({
               )}
             </>
           )}
-          {/* Keyed by its document and its compose: a newer compose on the document is the host's
-              move for the one before it, so it draws a composer of its own, which takes nothing
-              of that compose's draft, and notes the opener it came from, while Send, a kind
-              switch and a re-written mark keep the one the reader is writing in. */}
+          {}
           {composer === undefined ? null : (
             // biome-ignore lint/a11y/noStaticElementInteractions: nothing here is made interactive - the focus handler only notes where the focus first came into the compose from, for the compose's hand-off as it closes (`useFocusHandOff`), so the box needs no role of its own.
             <div

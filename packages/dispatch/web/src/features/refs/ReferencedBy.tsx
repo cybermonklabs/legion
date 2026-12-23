@@ -383,9 +383,6 @@ export function ReferencedBy({
     ) => ReactNode;
   };
   reference: string;
-  /** Notes the reader's press of Retry for its host's focus hand-off (`useFocusHandOff`).
-   *  It is set when the reader presses Retry, and cleared if the read fails and the line stays.
-   *  Details passes it and keeps the list without a failure line if a refresh fails. */
   retried?: RefObject<boolean>;
   retryRef?: Ref<HTMLButtonElement>;
   toggle?: { id: string };
@@ -420,8 +417,6 @@ export function ReferencedBy({
       if (retried !== undefined && answer.isError) retried.current = false;
     });
   };
-  // Keep the failure line and its focused Retry in place even when a repeat of the first
-  // read puts the query back in pending. Outside Details, keep showing refresh errors too.
   const failed = standsFailed(query) || (retried === undefined && query.isError);
 
   return (

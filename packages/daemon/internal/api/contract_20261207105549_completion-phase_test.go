@@ -116,8 +116,6 @@ func (f *completionRecords) RunOfClaim(_ context.Context, _ pgx.Tx, _ string, _ 
 	return f.run, f.run.Ref.Kind() != "", f.reading("run")
 }
 
-// RunOfEntry is the fixture's run where its claim, role and entry are the ones asked: the run a
-// run-bearing fixture's claim serves is the run it runs.
 func (f *completionRecords) RunOfEntry(_ context.Context, _ pgx.Tx, _ string, _ uint64, token claim.Token, role claim.Role, entry int64) (record.Run, bool, error) {
 	found := f.run.Ref.Kind() != "" && f.run.Claim == token && f.run.Role == role && f.run.Entry.Entry == entry
 	if !found {
@@ -217,7 +215,6 @@ type completionRecordSource struct {
 	key    string
 }
 
-// Record answers the base issue view and no placing claim: each request states its contract.
 func (s completionRecordSource) Record(ctx context.Context, tx pgx.Tx, _ string, _ *runtime.CallerPod) (State, []supervise.Claim, error) {
 	issue, err := record.NewStore().Issue(ctx, tx, s.key)
 	if err != nil {
@@ -230,7 +227,6 @@ func (s completionRecordSource) Record(ctx context.Context, tx pgx.Tx, _ string,
 	return state, nil, nil
 }
 
-// Claim is the project's stored claim of token, read through the route's transaction.
 func (s completionRecordSource) Claim(ctx context.Context, tx pgx.Tx, token claim.Token) (supervise.Claim, bool, error) {
 	return s.claims.ClaimOfProjectTx(ctx, tx, testProject, token)
 }
@@ -242,12 +238,6 @@ func completionMetadataHandler(h *harness, key string) http.Handler {
 	}).Handler
 }
 
-// The stored project, issue and role accept a claim, never its token's role suffix, retired
-// claims included. Each accepted claim here runs no run at the issue's generation: an accepted
-// worker's claim reads the descriptor, false, and no completionPhase, since no phase is guessed
-// for it from its role, its task or the issue, and an accepted architect's claim reads the phase
-// its task stands in, the one standing fallback. Unknown, foreign, controller, no-issue and
-// invalid-role claims, and a claim of an issue the store does not hold, add neither field.
 func TestTheClaimedRecordAcceptsOnlyAStoredClaimOfItsIssue(t *testing.T) {
 	t.Parallel()
 	base := supervise.Claim{Token: "legion-legion-legion-208-implementer", Project: "legion", Issue: "LEGION-208", Tree: "LEGION-208", Role: claim.RoleTester}
@@ -310,12 +300,6 @@ func TestTheClaimedRecordAcceptsOnlyAStoredClaimOfItsIssue(t *testing.T) {
 }
 
 // If this test fails because it is brittle, delete it.
-// completionRetroReport is servedRetroRun > 0 for the stored claim and nothing else: its served
-// marker, or the retained turn's generation, entry and agent on a retro that is open, and false
-// once that retro closes without a marker. It needs no phase: the implementer here runs no run
-// at the issue's generation, so no phase is selected for it, and a served retro still reads true.
-// It never moves completionPhase either: the architect, which runs no run, keeps the phase its
-// issue stands in, retro served or not, and a claim of no task of the plan reads none.
 func TestTheRetroDescriptorIsServedRetroRunAloneAndNeedsNoPhase(t *testing.T) {
 	t.Parallel()
 	const token claim.Token = "legion-legion-legion-208-implementer"
@@ -381,9 +365,6 @@ func TestTheRetroDescriptorIsServedRetroRunAloneAndNeedsNoPhase(t *testing.T) {
 	}
 }
 
-// Every read of the claimed record's snapshot is the answer's: a failed read of the source, the
-// claim, the issue, its phases rows, its plan, the claim's run or the retro, and a commit that
-// fails, answer 500 with no metadata and leave no transaction open.
 func TestTheClaimedRecordRefusesAnIncompleteSnapshot(t *testing.T) {
 	t.Parallel()
 	for _, failed := range []string{"source", "claim", "issue", "rows", "plan", "run", "retro", "commit"} {
@@ -416,7 +397,6 @@ func TestTheClaimedRecordRefusesAnIncompleteSnapshot(t *testing.T) {
 	}
 }
 
-// A stored claim and issue the state does not record make no record: the route answers its 404.
 func TestTheClaimedRecordCannotCreateAnIssueMissingFromTheState(t *testing.T) {
 	t.Parallel()
 	c := supervise.Claim{Token: "legion-legion-legion-209-tester", Project: "legion", Issue: "LEGION-209", Role: claim.RoleTester}
@@ -432,13 +412,6 @@ func TestTheClaimedRecordCannotCreateAnIssueMissingFromTheState(t *testing.T) {
 	}
 }
 
-// The claimed record names the phase of the run its stored claim ran, read from the store: the
-// reviewer whose request for changes ended its run of reviewing, step 4 of the default plan, and
-// moved the task back to implementing reads `completionPhase: reviewing`, the phase the completion
-// route reads its late completion against (TestHandoffCompleteHoldsALateCompletionToTheRecordOfThePhaseItLeft),
-// while the record's own phase stays implementing; and the implementer, whose run the seed opened
-// at implementing, reads implementing. Each run is read back first, so the case stands on the
-// runs the store holds and on no phase the test assumes.
 func TestTheClaimedRecordNamesThePhaseOfTheRunItsStoredClaimRan(t *testing.T) {
 	t.Parallel()
 	h := newWorkflowHandoffHarness(t, newHandoffGitHub(t), io.Discard)
@@ -464,17 +437,6 @@ func TestTheClaimedRecordNamesThePhaseOfTheRunItsStoredClaimRan(t *testing.T) {
 	wantCompletionRetroReport(t, current, "false")
 }
 
-// An open run of an earlier generation names no phase at the issue's generation: the issue's
-// tester ran testing, step 3 of the default plan, at generation 1, and the issue was then entered
-// at generation 2 in implementing while the store still holds that run open. The claimed record
-// of the tester's claim names no completionPhase, as for any claim other than an architect's that
-// runs no run at the issue's generation, and the independent descriptor still reads false; the
-// implementer's run of generation 2 beside it reads implementing, and the record's own phase stays
-// implementing. The open runs are read back first through record.Store.OpenRuns, not the resolver
-// under test, so the case stands on the stale run the store holds. Its control:
-// record.Store.RunOfClaim's `generation = $3 and claim = $2` read as
-// `claim = $2 and (run = 'open' or generation = $3)`, under which the tester's record names
-// testing, the phase of its run of generation 1.
 func TestTheClaimedRecordNamesNoPhaseFromAnOpenRunOfAnEarlierGeneration(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-208"

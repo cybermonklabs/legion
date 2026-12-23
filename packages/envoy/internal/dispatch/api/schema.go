@@ -26,18 +26,14 @@ type blockSchemaRead struct {
 
 type installedSchemaElements json.RawMessage
 
-// MarshalJSON writes the member's bytes where they stand.
 func (e installedSchemaElements) MarshalJSON() ([]byte, error) {
 	return json.RawMessage(e).MarshalJSON()
 }
 
-// UnmarshalJSON keeps the bytes as they came.
 func (e *installedSchemaElements) UnmarshalJSON(data []byte) error {
 	return (*json.RawMessage)(e).UnmarshalJSON(data)
 }
 
-// JSONSchemaBytes is the schema the OpenAPI emitter writes for each member: a list of the block
-// schema's elements, each the object packages/contracts/schemas/block-schema.schema.json declares.
 func (installedSchemaElements) JSONSchemaBytes() ([]byte, error) {
 	return json.Marshal(map[string]any{
 		"type":  "array",
@@ -47,9 +43,6 @@ func (installedSchemaElements) JSONSchemaBytes() ([]byte, error) {
 	})
 }
 
-// InlineJSONSchema marks the schema to be written where each member stands rather than declared
-// under a name of its own: the names a client imports for these elements are @legion/contracts'
-// block-schema types.
 func (installedSchemaElements) InlineJSONSchema() {}
 
 type storeTypeRead struct {

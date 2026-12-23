@@ -171,8 +171,6 @@ func startOutcomeSweep(t *testing.T, project string, settle time.Duration) idleS
 	return sweep
 }
 
-// After the hub's initial wake, no event calls for another pass. The loop reports rest,
-// makes no statements, and leaves the suggestion ignored.
 // If this test fails because it is brittle, delete it.
 func TestTheSuggestionSweepMakesNoStatementWithNoEvents(t *testing.T) {
 	t.Parallel()
@@ -187,9 +185,6 @@ func TestTheSuggestionSweepMakesNoStatementWithNoEvents(t *testing.T) {
 	}
 }
 
-// An event the suggestion's actor writes on the suggested issue wakes the idle sweep through its
-// notification on a real pglisten.Hub. Age the rows on the database's clock, prove the horizon
-// through the event, then move the fake to the pass the wake earned.
 func TestAnEventByTheActorOnTheSuggestedIssueWakesTheSweepAndMarksActedOn(t *testing.T) {
 	t.Parallel()
 	settle := suggestionOutcomeSchedule.settle
@@ -205,16 +200,6 @@ func TestAnEventByTheActorOnTheSuggestedIssueWakesTheSweepAndMarksActedOn(t *tes
 	}
 }
 
-// An agent that comments on what it filed and, moments later, updates the suggested issue acted
-// on the suggestion. The comment wakes the sweep at once, but an event is judged by only once it
-// is settle old, by which time the update is written too, so the rules see both and the acted_on
-// rules run before the overridden one: the comment is not judged alone as an override.
-//
-// The settle is pastTheRun, longer than any run of this test binary, so the test and not the
-// machine's speed decides when it has passed. The test moves the fake to the pass the comment
-// earns and checks that the pass read through the comment without judging it alone. It posts the
-// update and ages every event and suggestion together on the database's clock, preserving their
-// order. Only then does it move the fake to the pass the update earns, which judges both writes.
 func TestWritesMomentsApartAreJudgedTogetherAsActedOn(t *testing.T) {
 	t.Parallel()
 	const settle = pastTheRun
@@ -267,17 +252,6 @@ func ageSuggestionLog(t *testing.T, database *store.Store, by time.Duration) {
 	}
 }
 
-// A suggestion younger than settle is not judged, whatever older event a page carries: here
-// another person's message on the suggested issue, written before the suggestion, is settle old at
-// a pass while the suggestion is not. The agent comments on what it filed and, moments later,
-// updates the suggested issue; judged at the older event's turn, the comment alone would read as an
-// override. Judged once it is settle old, the rules see both writes, and it is acted_on.
-//
-// A pass reads every age against now(), its transaction's start. The young pass's transaction
-// starts once the other person's message is settle old and before the suggestion is recorded, so
-// that pass reads the message as settled and the suggestion and the comment after it as younger
-// than settle, however long the writes and the safe horizon between take. It takes no transaction
-// id until the pass locks the cursor, so it holds back neither those writes nor that horizon.
 func TestAYoungSuggestionIsNotJudgedByAnOlderEventOfItsIssues(t *testing.T) {
 	t.Parallel()
 	const settle = 2 * time.Second
@@ -332,12 +306,6 @@ func TestAYoungSuggestionIsNotJudgedByAnOlderEventOfItsIssues(t *testing.T) {
 	}
 }
 
-// A suggestion is recorded in a transaction of its own, after the write that offered it commits
-// (persistSuggestions), and that transaction can stay open across a later write: the row carries
-// a created_at from before an event it never saw - now() is the transaction's start - and becomes
-// visible only after a pass has read that event and moved its cursor past it. The next pass
-// judges it against that event all the same, with no further event written, because a suggestion
-// no pass has swept is judged against all its events rather than only the page's.
 func TestASuggestionCommittedAfterALaterStartedEventIsStillJudged(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -387,9 +355,6 @@ func TestASuggestionCommittedAfterALaterStartedEventIsStillJudged(t *testing.T) 
 	}
 }
 
-// A backlog longer than a page is read page after page within one sweep: the event that resolves
-// the suggestion is on the third page of two events each, and one page alone reports itself full
-// and leaves the suggestion pending.
 func TestASweepReadsEveryPageOfABacklog(t *testing.T) {
 	t.Parallel()
 	ctx := poolguard.WithTransactionTracking(t.Context())
@@ -579,11 +544,6 @@ func measureTouchedPass(t *testing.T, pool *store.Pool, safe int64, source, targ
 	return cost
 }
 
-// A thousand suggestions still pending on an issue nothing writes to cost a later pass nothing: the
-// page that judges a new suggestion and the event that resolves it makes as many statements, and
-// reads as many rows of write_suggestions and of events, with them as with none pending (the same
-// thousand rows, resolved), and reads no table sequentially. The pass of the previous release read
-// every pending row on every pass.
 // If this test fails because it is brittle, delete it.
 func TestOldPendingSuggestionsOnOtherIssuesCostAPassNothing(t *testing.T) {
 	t.Parallel()
@@ -627,15 +587,6 @@ func suggestionOutcomeAt(t *testing.T, srv *server, sourceIssueKey, suggestedID 
 	return at
 }
 
-// An event that can still commit is never passed over. Transaction A appends an event on the
-// suggested issue, the one that resolves the suggestion, and stays open while transaction B
-// appends a later id and commits, so the highest committed id stands above an id that can still
-// commit. A pass run then reads only up to the safe horizon (events.Horizon), which stays below
-// A's id while A is open: it judges nothing, leaves the cursor below that id, and asks for a pass
-// of its own exactly one sweep gap later on its clock rather than spinning on the gap above the horizon.
-// Once A commits, the next pass reads its event and judges the suggestion by it, once. A pass
-// reading `id > cursor` uncapped moves the cursor past A's event on the first pass, and the
-// suggestion is then never judged.
 func TestTheSuggestionSweepTrailsTheSafeHorizon(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -699,12 +650,6 @@ func TestTheSuggestionSweepTrailsTheSafeHorizon(t *testing.T) {
 	}
 }
 
-// The first pass of a just-started process starts at the newest event, not at 0. A fresh
-// events.Horizon has proven nothing, and one snapshot never proves its own A (events.Horizon), so
-// the one observation the first pass takes leaves H at 0. With the cursor still null, a pass that
-// read that 0 as its safe horizon would move the cursor to the highest event id at or below it
-// (startSuggestionCursor), which is 0, and every later pass would then page through the whole
-// event log before reaching anything it has to judge.
 func TestTheFirstPassOfAJustStartedProcessStartsAtTheNewestEvent(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{})

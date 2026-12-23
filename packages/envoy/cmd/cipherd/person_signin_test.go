@@ -1,12 +1,3 @@
-// person_signin_test.go drives the REAL compiled broker's person half of the RFC 8693 token
-// exchange over HTTP, on a real Postgres, against a local OpenID issuer standing in for Google:
-// a person who signed in on a machine with `agent-secrets login` trades their own Google
-// identity token, with that machine's as the actor token, for a Dispatch access token naming
-// both; each way in that must not work is refused with a message of its own; and once the
-// person revokes that sign-in through the route Dispatch relays, that box trades nothing more
-// while the person's other box goes on trading. Nothing here is a unit test — the binary is the
-// one cmd/cipherd builds, the schema is a fresh one on the test server, and every request
-// crosses a socket.
 package main
 
 import (

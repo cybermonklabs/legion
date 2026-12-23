@@ -256,7 +256,6 @@ test.each(HELD_ANSWER_CONTROLS)("%s", async (_title, name) => {
   const reply = Promise.withResolvers<never>();
   void reply.promise.catch(() => undefined);
   const asksBack = name === "Ask back instead";
-  // Ask back is a comment of the ask's issue; Answer and an option's Enter answer the ask.
   const send = asksBack
     ? answerIssueComments().mockImplementation(() => reply.promise)
     : answerAskAnswers().mockImplementation(() => reply.promise);
@@ -272,7 +271,6 @@ test.each(HELD_ANSWER_CONTROLS)("%s", async (_title, name) => {
       await pressHeld(user, option, { name, sent });
       expect(option).toBeChecked();
     } else {
-      // Only an ask with no options names its box for the answer before an option is picked.
       const box = body.getByRole("textbox", { name: "Your answer" });
       await user.type(box, asksBack ? "Can we wait?" : "Wait for the freeze.");
       if (name === "Your answer") {

@@ -1,12 +1,3 @@
-// account_powers_test.go drives the REAL compiled broker with three accounts in
-// BROKER_API_ACCOUNTS — one calling as dispatch, one as listener, one as access-review — over
-// HTTP, on a real Postgres, against a local OpenID issuer standing in for the cluster's. Being
-// listed is not being allowed: the caller's name says which of the broker's sixteen
-// named-caller routes that account reaches, so the introspection-only caller is refused every
-// route Dispatch's server relays a person's decisions through, the review caller reads the
-// grant log and is refused the other fifteen, and the dispatch caller reaches all fifteen of
-// its own and is refused the review's. Nothing here is a unit test — the binary is the one
-// cmd/cipherd builds and every request crosses a socket.
 package main
 
 import (

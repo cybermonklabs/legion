@@ -10,7 +10,7 @@ from targets import JOB_HOST_NEEDS
 
 CI_ONLY = set(JOB_HOST_NEEDS)
 
-# The Job starts the two PostgreSQL sidecars and can supply NATS on its loopback.
+
 POSTGRES_SERVICES = {"//bazel/postgres:server", "//bazel/postgres:server_pg_stat"}
 NATS_SERVICES = {"//bazel/nats:server", "//bazel/nats:server_jetstream", "//bazel/nats:server_jetstream_pool"}
 

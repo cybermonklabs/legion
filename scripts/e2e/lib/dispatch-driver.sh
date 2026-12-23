@@ -26,7 +26,7 @@ dispatch_driver_record() {
 
 dispatch_driver_isolate_work() {
   work=$out/work
-  mkdir -p "$work"/{home,tmp,cache,config,state,data,go-build,go-mod,bun-cache,ms-playwright}
+  mkdir -p "$work"/{home,tmp,cache,config,state,data,bun-cache,ms-playwright}
   local host_bin
   # shellcheck source-path=SCRIPTDIR source=host-tools.sh
   . "$root/scripts/e2e/lib/host-tools.sh"
@@ -35,7 +35,7 @@ dispatch_driver_isolate_work() {
   export PATH="$host_bin:$PATH"
   export HOME="$work/home" TMPDIR="$work/tmp" XDG_CACHE_HOME="$work/cache"
   export XDG_CONFIG_HOME="$work/config" XDG_STATE_HOME="$work/state" XDG_DATA_HOME="$work/data"
-  export GOCACHE="$work/go-build" GOMODCACHE="$work/go-mod" BUN_INSTALL_CACHE_DIR="$work/bun-cache"
+  export GOCACHE="${GOCACHE:-$work/go-build}" GOMODCACHE="${GOMODCACHE:-$work/go-mod}" BUN_INSTALL_CACHE_DIR="$work/bun-cache"
   export PLAYWRIGHT_BROWSERS_PATH="$work/ms-playwright"
   export GOMAXPROCS=${GOMAXPROCS:-6} GOGC=${GOGC:-60} GOFLAGS=${GOFLAGS:--p=6}
   unset DATABASE_URL DISPATCH_TEST_DATABASE_URL PLAYWRIGHT_BASE_URL DISPATCH_E2E_REUSE_SERVERS

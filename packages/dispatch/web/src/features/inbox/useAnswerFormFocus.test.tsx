@@ -11,16 +11,12 @@ import { SendStoppedError } from "../writes/keyed-write";
 import { AskCard } from "./AskCard";
 import { answeredAsk, installAskCardApiMocks, renderCard, thread } from "./ask-card-fixture";
 
-// The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
-// random order, so the file loads the engine before its first row, whichever row that is.
 beforeAll(async () => {
   await warmMarkdownRenderer();
 });
 
 installAskCardApiMocks();
 
-/** An open ask's card outside an Inbox, in the shell's main content, whose thread read answers
- *  what `served` holds when it is made. */
 function drawCard(served: () => AskRead) {
   const open = answeredAsk({ answer: null, state: "open" });
   return renderCard(
@@ -30,12 +26,6 @@ function drawCard(served: () => AskRead) {
   );
 }
 
-// Outside an Inbox the answer form arms no press of its own (`AskBody`), but its Retry does. A
-// Retry the reader stopped, which Dispatch had made, ends leaving open whether it was made, so
-// its press stays the reader's until its bound: a later read of the ask that draws it made takes
-// the form away under that press, from the control the press's hand-off put the focus on as
-// Retry went, and the focus goes to the form's nearest focusable ancestor, as after the reader's
-// own close (`handOffFocus`).
 test("an answer's Retry outside an Inbox that may have been made hands the focus to the form's nearest focusable ancestor once a later read draws it made", async () => {
   const user = userEvent.setup();
   let served = thread(answeredAsk({ answer: null, state: "open" }));
@@ -66,9 +56,6 @@ test("an answer's Retry outside an Inbox that may have been made hands the focus
   }
 });
 
-// Guard: an answer's Retry that Dispatch makes with no answer to give (`409 KEY_COMMITTED`) is
-// counted as the reader's own close once the read its landing starts draws the ask answered
-// (`closedByReader`), which needs no press kept live.
 test("guard: an answer's Retry outside an Inbox that lands with no answer to give hands the focus to the form's nearest focusable ancestor as the ask is read again", async () => {
   const user = userEvent.setup();
   let served = thread(answeredAsk({ answer: null, state: "open" }));
