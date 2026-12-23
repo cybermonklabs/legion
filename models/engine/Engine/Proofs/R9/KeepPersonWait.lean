@@ -13,7 +13,7 @@ answer can change its answer row at this cut. -/
 theorem certifiedKeepPersonWait (r : Runner Original) (input : InputTrace) (boot : Boots r)
     (causal : CausalInputs r input) : KeepPersonWait r (project r input) := by
   intro n key ask waiting unanswered held
-  obtain ⟨payload, found, belongs, _, registered, _, current⟩ := waiting
+  obtain ⟨payload, found, belongs, _, registered, current⟩ := waiting
   have config : (r.state n).native.limits = some input.limits := by
     obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, initial⟩ := causal.1
     exact (r.configurationIsImmutable n).trans initial
