@@ -2,10 +2,12 @@ import { expect, type Page } from "@playwright/test";
 
 import { frameAndTask } from "./focus";
 import { inboxList, inboxRow, listScrollTop } from "./inbox-pane";
+import { SPLIT_WIDTH } from "./reading-pane";
 import { settledValue } from "./settled";
 
 /** Scroll near a loaded row by its independently known logical order, then use its real box.
- *  Navigate the mounted window rather than requiring every loaded row in the DOM. */
+ *  Navigate the mounted window rather than requiring every loaded row in the DOM. From the split
+ *  width the list scrolls in its own box beside the pane; below it the window scrolls. */
 export async function showLoadedRow(
   page: Page,
   loaded: readonly string[],
@@ -15,12 +17,12 @@ export async function showLoadedRow(
   expect(index, `${id} is among the loaded Inbox rows`).toBeGreaterThanOrEqual(0);
   await page.mouse.move(0, 0);
   await inboxList(page).evaluate(
-    (list, { count, index }) => {
+    (list, { count, index, split }) => {
       const offset = (list.scrollHeight * index) / count;
-      if (window.innerWidth >= 1280) list.scrollTop = offset;
+      if (window.innerWidth >= split) list.scrollTop = offset;
       else window.scrollTo(0, window.scrollY + list.getBoundingClientRect().top + offset);
     },
-    { count: loaded.length, index }
+    { count: loaded.length, index, split: SPLIT_WIDTH }
   );
   await inboxRow(page, id).scrollIntoViewIfNeeded();
 }
@@ -43,10 +45,10 @@ export async function loadedDoneIds(
   if (expected !== undefined) expect(total, "the loaded Done count").toBe(expected);
   const seen = new Map<number, string>();
   await page.mouse.move(0, 0);
-  await list.evaluate((box) => {
-    if (window.innerWidth >= 1280) box.scrollTop = 0;
+  await list.evaluate((box, split) => {
+    if (window.innerWidth >= split) box.scrollTop = 0;
     else window.scrollTo(0, window.scrollY + box.getBoundingClientRect().top);
-  });
+  }, SPLIT_WIDTH);
   await frameAndTask(page);
   for (let step = 0; step <= total; step += 1) {
     const sample = await settledValue("Done's drawn window", () =>
@@ -77,16 +79,19 @@ export async function loadedDoneIds(
     const before = await listScrollTop(page);
     // Scroll to the last row already read, including rows the virtualizer mounted past the
     // viewport. This overlaps the window we checked without rereading it every half viewport.
-    await list.evaluate((box, lastReadIndex) => {
-      const lastRead = box.querySelector(`[data-inbox-row][aria-posinset="${lastReadIndex}"]`);
-      const rowTop = lastRead?.getBoundingClientRect().top;
-      if (window.innerWidth >= 1280) {
-        const overlap = rowTop === undefined ? 0 : rowTop - box.getBoundingClientRect().top;
-        box.scrollTop += Math.max(box.clientHeight / 2, overlap);
-      } else {
-        window.scrollBy(0, Math.max(window.innerHeight / 2, rowTop ?? 0));
-      }
-    }, sample.at(-1)?.index);
+    await list.evaluate(
+      (box, { lastReadIndex, split }) => {
+        const lastRead = box.querySelector(`[data-inbox-row][aria-posinset="${lastReadIndex}"]`);
+        const rowTop = lastRead?.getBoundingClientRect().top;
+        if (window.innerWidth >= split) {
+          const overlap = rowTop === undefined ? 0 : rowTop - box.getBoundingClientRect().top;
+          box.scrollTop += Math.max(box.clientHeight / 2, overlap);
+        } else {
+          window.scrollBy(0, Math.max(window.innerHeight / 2, rowTop ?? 0));
+        }
+      },
+      { lastReadIndex: sample.at(-1)?.index, split: SPLIT_WIDTH }
+    );
     await frameAndTask(page);
     expect(
       await listScrollTop(page),

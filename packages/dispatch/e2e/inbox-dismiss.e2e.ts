@@ -27,6 +27,7 @@ import {
 import {
   agentRowId,
   asSession,
+  COMPACT_VIEWPORT_WIDTH,
   expectSidebarInboxCount,
   holdReadMarks,
   replyRowId,
@@ -38,7 +39,6 @@ import {
 } from "./inbox-threads";
 import { distinctKeys, watchWrites } from "./keyed-writes";
 import { commentWithBody } from "./margin-helpers";
-import { READING_PANE_WIDTH } from "./reading-pane";
 import { refusePosts, WRITE_REFUSED } from "./sends";
 import { type BrowserContext, expect, type Page, type Request, test } from "./test";
 import { assertPageFits } from "./unclipped";
@@ -99,15 +99,16 @@ async function seedInbox(): Promise<Seeded> {
 }
 
 /**
- * A page at the width that draws the reading column, with every read mark held. The column is
- * where this file works: the selected row always draws its **Dismiss**, the column's head draws
- * one too, and the selection a dismiss moves on is the column's. The marks are held so a thread
- * the column draws stays unread, which is what makes the Inbox count's drop this file's doing
- * rather than the column's.
+ * A page beside the reading column with the sidebar docked, with every read mark held. The column
+ * is where this file works: the selected row always draws its **Dismiss**, the column's head
+ * draws one too, and the selection a dismiss moves on is the column's. The sidebar carries the
+ * Inbox count this file reads, and it docks from 1280 px; below that it is a drawer. The marks
+ * are held so a thread the column draws stays unread, which is what makes the Inbox count's drop
+ * this file's doing rather than the column's.
  */
 async function inboxPage(context: BrowserContext, address = "/"): Promise<Page> {
   const page = await context.newPage();
-  await page.setViewportSize({ height: 900, width: READING_PANE_WIDTH });
+  await page.setViewportSize({ height: 900, width: COMPACT_VIEWPORT_WIDTH });
   await holdReadMarks(page);
   await page.goto(address);
   return page;
@@ -187,7 +188,7 @@ test("a Reply thread and an Agent thread read in the pane stay in the list after
     // This row is the one place in the file where the read marks are the page's own: reading is
     // what it is about.
     const page = await alice.newPage();
-    await page.setViewportSize({ height: 900, width: READING_PANE_WIDTH });
+    await page.setViewportSize({ height: 900, width: COMPACT_VIEWPORT_WIDTH });
     await page.goto("/");
     const rows = page.locator("[data-inbox-row]");
     const replyRow = page.locator(`[data-inbox-row="${replyRowId(seeded.reply)}"]`);

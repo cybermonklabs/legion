@@ -100,7 +100,7 @@ export function DoneControl({ done, onPress }: { done: boolean; onPress: () => v
   return (
     <button
       aria-pressed={done}
-      className={`${ACT_CONTROL} flex items-center gap-1.5 whitespace-nowrap ${done ? surfaceMutedBg : ""}`}
+      className={`shrink-0 rounded-lg text-sm font-medium ${controlPadding.compact} ${secondaryButtonText} flex items-center gap-2 whitespace-nowrap ${done ? surfaceMutedBg : ""}`}
       data-done-control=""
       onClick={onPress}
       type="button"
