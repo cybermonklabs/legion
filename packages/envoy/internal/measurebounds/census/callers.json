@@ -2284,7 +2284,7 @@
     "Function": "Registry.renewRoleClaim",
     "Helper": "KeyValue.UpdateWithin",
     "Calls": 1,
-    "RecoversIn": "renewRoleClaim; records renewalFailures and returns the failure for a later heartbeat, which comes whatever the renewal answered: the registration logs the failure and answers as it would have (cmd/listener/api.go:4869, :4881-4885), and the client registers again every sessiontiming.Heartbeat (sessiontiming/sessiontiming.go:19, :34) on its own timer, outside packages/envoy (packages/pi-envoy/extensions/envoy.ts:6289; packages/claude-envoy/src/envoy-channel-server.ts:3011-3013)",
+    "RecoversIn": "renewRoleClaim; records renewalFailures and returns the failure for a later heartbeat, which comes whatever the renewal answered: the registration logs the failure and answers as it would have (cmd/listener/api.go:4869, :4881-4885), and the client registers again every sessiontiming.Heartbeat (sessiontiming/sessiontiming.go:19, :34) on its own timer, outside packages/envoy (packages/pi-envoy/extensions/envoy.ts:6557; packages/claude-envoy/src/envoy-channel-server.ts:3044-3046)",
     "Kind": "write",
     "OnLoss": "answers-loss",
     "Holds": "none",
