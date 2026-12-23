@@ -289,6 +289,10 @@ func TestASubOwnerReportsToItsParentOnlyWhileHoldingChildCustody(t *testing.T) {
 	requireWorkEngineStatus(t, first, http.StatusOK)
 	requireWorkWriterRefused(t, post("former-child-owner"))
 	requireSameWorkAnswer(t, first, post("child-owner"))
+	if _, err := rig.database.Pool.Exec(t.Context(), `update issues set claimed_by = '{"kind":"session","id":"former-child-owner"}', claimed_at = now() where key = $1`, child); err != nil {
+		t.Fatal(err)
+	}
+	requireWorkWriterRefused(t, post("child-owner"))
 	parentRead := rig.serve(caller.presenting(t, http.MethodGet, base+parent+"/work-record", "architect", nil))
 	requireWorkEngineStatus(t, parentRead, http.StatusOK)
 	parentRecord := decodeBody[engineevent.EngineWorkRecord](t, parentRead)

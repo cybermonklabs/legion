@@ -247,7 +247,8 @@ func TestAWorkCancellationCommitsOneReasonToTheRunningSession(t *testing.T) {
 func TestAQualifiedRequestCreditsTheOriginalClaimedTask(t *testing.T) {
 	t.Parallel()
 	rig, caller, parent, revision := newWorkLedgerRig(t)
-	source := createChildIssue(t, rig.handler, "WORK", parent, "Original work").Key
+	original := createChildIssue(t, rig.handler, "WORK", parent, "Original work")
+	source := original.Key
 	other := createChildIssue(t, rig.handler, "WORK", parent, "Other team").Key
 	for _, name := range []string{"source", "other"} {
 		token := liveNamedToken(caller.jkt)
@@ -289,6 +290,18 @@ func TestAQualifiedRequestCreditsTheOriginalClaimedTask(t *testing.T) {
 	}
 	requireWorkEngineStatus(t, send(parent, "architect", "plan_select", 0, need()), http.StatusOK)
 	requireWorkEngineStatus(t, send(other, "other", "plan_select", 0, need()), http.StatusConflict)
+	refusedRewrite := send(source, "architect", "plan_select", 1, plan(map[string]any{"task_id": "not-the-original-plan"}))
+	requireWorkEngineStatus(t, refusedRewrite, http.StatusForbidden)
+	if _, err := rig.database.Pool.Exec(t.Context(), `update projects set gated_steps = array['spec'] where key = 'WORK'`); err != nil {
+		t.Fatal(err)
+	}
+	parentRead := dispatchRequest(t, rig.handler, http.MethodGet, "/api/v1/issues/"+parent, nil, "alice")
+	parentSpec := decodeBody[struct {
+		PrimaryArtifactID string `json:"primary_artifact_id"`
+	}](t, parentRead).PrimaryArtifactID
+	reviewDocument(t, rig.handler, parentSpec, "alice", "approved", "")
+	requireWorkWriterRefused(t, send(parent, "architect", "session_request", 1, qualified()))
+	reviewDocument(t, rig.handler, original.PrimaryArtifactID, "alice", "approved", "")
 	started := send(parent, "architect", "session_request", 1, qualified())
 	requireWorkEngineStatus(t, started, http.StatusOK)
 	answer := decodeBody[engineevent.EngineHTTPAnswer](t, started)
@@ -305,6 +318,13 @@ func TestAQualifiedRequestCreditsTheOriginalClaimedTask(t *testing.T) {
 	report := engineevent.EngineWorkReportRequest{RequestID: uuid.NewString(), RunEpoch: 1, ModeEpoch: 1, ExpectedRevision: revision,
 		SessionRequestID: *requestID, SessionAttempt: &attempt, WorkRound: 1, Outcome: "pass",
 		Evidence: engineevent.EngineReportEvidence{PullRequests: []engineevent.EnginePullRequestHead{}}, Attests: []string{}, FailedTasks: []string{}}
+	if _, err := rig.database.Pool.Exec(t.Context(), `delete from work_task_claims where source_issue = $1 and task_id = 'original'`, source); err != nil {
+		t.Fatal(err)
+	}
+	requireWorkWriterRefused(t, rig.serve(caller.presenting(t, http.MethodPost, path+"/work-record/reports", "worker", report)))
+	if _, err := rig.database.Pool.Exec(t.Context(), `insert into work_task_claims (source_issue, task_id, claimant_issue) values ($1, 'original', $2)`, source, parent); err != nil {
+		t.Fatal(err)
+	}
 	requireWorkEngineStatus(t, rig.serve(caller.presenting(t, http.MethodPost, path+"/work-record/reports", "worker", report)), http.StatusOK)
 	read := rig.serve(caller.presenting(t, http.MethodGet, "/api/v2/issues/"+source+"/work-record", "source", nil))
 	requireWorkEngineStatus(t, read, http.StatusOK)

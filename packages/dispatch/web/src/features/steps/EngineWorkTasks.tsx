@@ -16,13 +16,13 @@ type WorkAttempt = {
 
 function attemptsByTask(record: EngineWorkRecord): Map<string, Map<string, WorkAttempt>> {
   const taskOf = new Map(
-    record.session_requests.flatMap((request) =>
+    (record.session_requests ?? []).flatMap((request) =>
       request.task_issue_key == null ? [[request.request_id, request.task_id] as const] : []
     )
   );
-  const reports = new Map(record.reports.map((report) => [report.session_attempt, report]));
+  const reports = new Map((record.reports ?? []).map((report) => [report.session_attempt, report]));
   const tasks = new Map<string, Map<string, WorkAttempt>>();
-  for (const fact of record.session_facts) {
+  for (const fact of record.session_facts ?? []) {
     const task = fact.request_id == null ? undefined : taskOf.get(fact.request_id);
     if (task === undefined) continue;
     const report = reports.get(fact.session_attempt);
@@ -62,14 +62,16 @@ export function EngineWorkTasks({
     );
   }
   const record = work.data;
+  const tasks = record.tasks ?? [];
+  const checks = record.checks ?? [];
   const attempts = attemptsByTask(record);
   return (
     <section aria-label={`${record.issue_key} work record`} className="space-y-3">
-      {record.tasks.length === 0 ? (
+      {tasks.length === 0 ? (
         <p className={pageMutedText}>No recorded tasks.</p>
       ) : (
         <ul aria-label="Work tasks" className="space-y-3">
-          {record.tasks.map((task) => (
+          {tasks.map((task) => (
             <li key={task.task_id} className={`space-y-2 rounded-lg p-3 ${card}`}>
               <div className="flex flex-wrap items-baseline justify-between gap-2">
                 <span className="font-medium">{task.task_id}</span>
@@ -102,11 +104,11 @@ export function EngineWorkTasks({
           ))}
         </ul>
       )}
-      {record.checks.length === 0 ? (
+      {checks.length === 0 ? (
         <p className={pageMutedText}>No verification result recorded</p>
       ) : (
         <ul aria-label="Recorded checks">
-          {record.checks.map((check) => (
+          {checks.map((check) => (
             <li key={check.evidence_id}>
               {check.check_id}: {check.standing}
             </li>

@@ -162,6 +162,11 @@ The child architect reports against that request on the parent issue without sup
 A qualified need can claim an original task from another issue in the same tree.
 To request work on the claimed task, set `task_issue_key` to the source issue and `task_id` to its original task ID.
 Dispatch credits reports to the original task.
+Dispatch checks the source task's own prerequisites and approvals before it starts work.
+
+For a handover of live work, its current architect records `handover_acknowledge` with the receiving `parent_issue`.
+The receiving architect then changes the issue's parent with `dispatch issue-update`.
+Dispatch changes custody without changing the issue's work record or pull request bindings.
 
 `dispatch work close --issue KEY --result verified` closes only on current checks and delivery.
 If Dispatch refuses the close, it lists each unmet condition. A managing parent's architect

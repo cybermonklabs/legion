@@ -84,6 +84,10 @@ func readWorkReportProof(ctx context.Context, tx pgx.Tx, issue engineIssue, in e
 		) f on true
 		where r.issue_key = $1 and r.request_id = $2::text::uuid and r.role <> 'architect'
 		  and coalesce(f.payload->>'session_id', case when r.current_attempt = $3::text::uuid then r.session_id end) = $4
+		  and (r.task_issue_key is null or exists (
+		      select 1 from work_task_claims c
+		      where c.source_issue = r.task_issue_key and c.task_id = r.task_id and c.claimant_issue = r.issue_key
+		  ))
 		for update of r
 	`, issue.Key, in.SessionRequestID, *in.SessionAttempt, session).Scan(&proof.task, &requestState, &runEpoch, &modeEpoch, &current, &ran, &proof.agent)
 	if err != nil {
