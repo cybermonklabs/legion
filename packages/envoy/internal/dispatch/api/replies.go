@@ -579,8 +579,8 @@ func (s *server) readMyReplies(r *http.Request, caller model.Actor, read myRepli
 	// Every state but the Dismissed view counts its rows when the read is paged, since the page it
 	// answers is a cut of a list the caller is told the length of. The Dismissed view is not
 	// counted: it answers a page at a time from a position, and a count of it is a count of every
-	// thread the person has ever dismissed - 110,000 rows at INFRA-450's a14 seed, 8 s of the 9.4 s
-	// that read took. Its total is the page it answers (contracts' MyRepliesResponse), which GET
+	// thread the person has ever dismissed, a list that only grows and whose count would cost more
+	// than the page. Its total is the page it answers (contracts' MyRepliesResponse), which GET
 	// /api/v2/me/threads answers as null (listMyThreadsV2).
 	counted := limit != nil && state != myRepliesStateDismissed
 	var replyRows, agentRows []displaymodel.MyReplyRow
