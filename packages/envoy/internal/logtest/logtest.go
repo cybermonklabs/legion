@@ -122,17 +122,11 @@ func (r *Recorder) WithGroup(name string) slog.Handler {
 	return derived{recorder: r}.then(step{group: name})
 }
 
-// derived is the handler a logger's With or WithGroup makes of a Recorder: it keeps each record in
-// its recorder, with the attributes and groups those calls added.
 type derived struct {
 	recorder *Recorder
-	// steps are the With and WithGroup calls that made the handler, first to last. A handler
-	// derived from this one shares none of the slice's room (then), so goroutines may use both.
-	steps []step
+	steps    []step
 }
 
-// step is one With or WithGroup call: group is WithGroup's name, and attrs, where group is "",
-// With's attributes.
 type step struct {
 	group string
 	attrs []slog.Attr
@@ -176,7 +170,6 @@ func (h derived) WithGroup(name string) slog.Handler {
 	return h.then(step{group: name})
 }
 
-// then is h with next after its steps, in a slice of its own.
 func (h derived) then(next step) derived {
 	return derived{recorder: h.recorder, steps: append(slices.Clip(h.steps), next)}
 }

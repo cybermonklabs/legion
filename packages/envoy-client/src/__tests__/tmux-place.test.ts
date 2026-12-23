@@ -178,6 +178,7 @@ describe("readTmuxPlace", () => {
     }
   });
 
+  // If this test fails because it is brittle, delete it.
   it("reports no place when the call is refused or prints nothing usable", async () => {
     const refused = fakeExec({});
     expect(await readTmuxPlace(ENV, refused.exec)).toEqual({ kind: "refused" });

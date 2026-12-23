@@ -53,7 +53,6 @@ type Values struct {
 	environment   map[string]string
 }
 
-// natsCredential is the settings table's NATS credential rows, the only rows Lookup gives the dial.
 var natsCredential = []string{"NATS_NKEY_SEED", "NATS_NKEY_SEED_FILE", "NATS_SERVICE_TOKEN_FILE", "NATS_SERVICE_GOOGLE_AUDIENCE"}
 
 // Lookup is the NATS dial's environment: the credential rows that are set, and no other setting,
@@ -74,7 +73,6 @@ func RefusesSetting(name string) bool {
 			return false
 		}
 	}
-	// Cloud Run metadata is not part of the receiver settings or the NATS lookup.
 	switch name {
 	case "PORT", "K_SERVICE", "K_CONFIGURATION", "K_REVISION":
 		return false
@@ -86,8 +84,6 @@ func RefusesSetting(name string) bool {
 	if strings.HasPrefix(name, "LC_") || strings.HasPrefix(name, "KUBERNETES_") {
 		return false
 	}
-	// Container runtimes also inject service-discovery variables for unrelated
-	// Services. They are platform input, not settings a program reads.
 	if strings.HasSuffix(name, "_SERVICE_HOST") || strings.HasSuffix(name, "_SERVICE_PORT") || strings.Contains(name, "_PORT_") {
 		return false
 	}

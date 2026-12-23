@@ -5,7 +5,6 @@ import { compareTimestamps } from "./timestamps";
 test("two times in one second order by time, though their strings sort the other way", () => {
   const earlier = "2026-10-02T00:00:00.12Z";
   const later = "2026-10-02T00:00:00.123456Z";
-  // The trap the server's format sets: trailing zeros dropped, so the strings differ in width.
   expect(earlier.localeCompare(later)).toBeGreaterThan(0);
 
   expect(compareTimestamps(earlier, later)).toBeLessThan(0);
@@ -16,7 +15,6 @@ test("two times in one second order by time, though their strings sort the other
 test("times that differ only below a millisecond keep their order", () => {
   const earlier = "2026-10-02T00:00:00.123456Z";
   const later = "2026-10-02T00:00:00.1235Z";
-  // `Date.parse` keeps milliseconds, so it reads both as …00.123.
   expect(Date.parse(earlier)).toBe(Date.parse(later));
 
   expect(compareTimestamps(earlier, later)).toBeLessThan(0);
