@@ -58,7 +58,7 @@ private abbrev grantSlot : Admission.Reservation := ⟨3, ⟨0, 0⟩, ⟨1, 0⟩
 private abbrev rootIssue : Issue := { row := ⟨.in_progress, true, ⟨2, 0⟩⟩ }
 
 private structure QuietFleet (f : TimedFleet.State) : Prop where
-  noTicket : ∀ id, f.starts id = none
+  noPendingTicket : ∀ id ticket, ¬ f.pending id ticket
   release : f.fleet.release = .ready 1
   capacityFull : f.fleet.occupied.length = f.fleet.engine.capacity
   held : f.fleet.occupied = [grantSlot]
@@ -66,7 +66,6 @@ private structure QuietFleet (f : TimedFleet.State) : Prop where
   replied : f.fleet.grantReplies 3 = some (.committed ⟨0, 2⟩)
   issue : f.fleet.engine.world.dispatch.issues 0 = some rootIssue
   noParent : ∀ i, f.fleet.engine.world.dispatch.parents i = none
-  noAttempt : ∀ id, f.fleet.engine.world.daemon.attempts id = none
   noWork : ∀ i req, f.fleet.engine.world.dispatch.work i req = none
   noWorkRequest : ∀ id, f.fleet.workRequests id = none
   noTerminalRequest : ∀ id, f.fleet.finalRequests id = none
@@ -87,9 +86,13 @@ private theorem quietTail (merge : OpaqueMerge.State) (n : Nat) : QuietFleet (ti
     intro i
     change put (fun _ => none) 0 none i = none
     simp [put]
-  have quiet : QuietFleet f' := ⟨facts.noStart, rfl, rfl, rfl, rfl, rfl, rfl, noParents, fun _ => rfl,
-    fun _ _ => rfl, fun _ => rfl, fun _ => rfl, fun _ => rfl, fun _ => rfl, fun _ => rfl, fun _ => rfl,
-    fun _ => rfl, fun _ => rfl, fun _ => rfl, fun _ => rfl⟩
+  have vacantStart (id : Nat) {ticket : StartClock} (pending : f'.starts id = some ticket) : False := by
+    have blank := facts.noStart id
+    change f'.starts id = none at blank
+    cases blank.symm.trans pending
+  have quiet : QuietFleet f' := ⟨fun id _ pending => vacantStart id pending.1, rfl, rfl, rfl, rfl, rfl, rfl, noParents,
+    fun _ _ => rfl, fun _ => rfl, fun _ => rfl, fun _ => rfl, fun _ => rfl, fun _ => rfl,
+    fun _ => rfl, fun _ => rfl, fun _ => rfl, fun _ => rfl, fun _ => rfl⟩
   have same : f' = f := by
     change { f with fleet := alternatingFleet merge } = f
     rw [← facts.sameFleet]
@@ -188,9 +191,9 @@ private theorem noTimedMove {s t : TimedFleet.State} {part : Part} {e : TimedFle
     cases ‹Fleet.Step _ _ _ _›
     cases ‹Engine.V7.Step _ _ (.workerIntent _ _) _›
     exact vacant (quiet.noWork _ _) (by assumption)
-  case send => expose_names; exact vacant (quiet.noTicket id) pending.1
-  case timeout => expose_names; exact vacant (quiet.noTicket id) pending.1
-  case retire => expose_names; exact vacant (quiet.noTicket id) pending.1
+  case send => expose_names; exact quiet.noPendingTicket id _ pending
+  case timeout => expose_names; exact quiet.noPendingTicket id _ pending
+  case retire => expose_names; exact quiet.noPendingTicket id _ pending
   case finishRelease =>
     cases ‹Fleet.Step _ _ _ _›
     cases quiet.release.symm.trans (by assumption : s.fleet.release = .active _)
@@ -204,6 +207,32 @@ theorem alternatingFleetServices (merge : OpaqueMerge.State) (n : Nat) {part lab
   noTimedMove (quietTail merge n) tag (onlyTimedGap (alternatingCutFacts merge n).anyGap actual seen tag)
 
 #print axioms alternatingFleetServices
+
+private theorem quietDelayedTail (merge : OpaqueMerge.State) (n : Nat) :
+    QuietFleet (timed ((backoffTail merge).state n)) := by
+  let f := timed ((backoffTail merge).state n)
+  let base : TimedFleet.State := { f with fleet := delayedFleet merge }
+  have noParents (i : Nat) : base.fleet.engine.world.dispatch.parents i = none := by
+    change put (fun _ => none) 0 none i = none
+    simp [put]
+  have same : base = f := by
+    change { f with fleet := delayedFleet merge } = f
+    rw [← delayedTailFleet merge n]
+  have quiet : QuietFleet base := ⟨(by rw [same]; exact delayedTailHasNoPendingTicket merge n),
+    rfl, rfl, rfl, rfl, rfl, rfl, noParents, fun _ _ => rfl, fun _ => rfl, fun _ => rfl,
+    fun _ => rfl, fun _ => rfl, fun _ => rfl, fun _ => rfl, fun _ => rfl, fun _ => rfl, fun _ => rfl, fun _ => rfl⟩
+  exact same ▸ quiet
+
+private theorem delayedTimedFamily (merge : OpaqueMerge.State) {part : Part} {selects : RuleRunner.Event → Prop}
+    (matched : ∀ label, selects label → ∃ e, timedEvent label = some e ∧ ServiceTag e) :
+    Services (backoffTail merge) part selects := by
+  intro n recurring
+  obtain ⟨m, _, label, _, selected, step, _⟩ := recurring n (Nat.le_refl _)
+  have policy : (backoffTail merge).policy m = Original := by simp [Runner.policy]
+  rw [policy] at step
+  obtain ⟨event, known, tag⟩ := matched label selected
+  exact (noTimedMove (quietDelayedTail merge m) tag
+    (onlyTimedGap (delayedTailHasGap merge m) step known tag)).elim
 
 private theorem alternatingTimedFamily (merge : OpaqueMerge.State) {part : Part} {selects : RuleRunner.Event → Prop}
     (matched : ∀ label, selects label → ∃ e, timedEvent label = some e ∧ ServiceTag e) :

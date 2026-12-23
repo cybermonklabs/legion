@@ -1337,6 +1337,12 @@ theorem alternatingScopedServices (merge : OpaqueMerge.State) {selects}
     obtain ⟨_, _, _, _, _, draining, _⟩ := allowed
     obtain ⟨_, active⟩ := facts.noDraining i
     cases active.symm.trans draining
+  | rejectDecision obligation decision =>
+    obtain ⟨guard, _⟩ := selected
+    obtain ⟨owed, row, known, _⟩ := guard.1
+    change (fleet s).engine.world.dispatch.obligations obligation = some owed at known
+    rw [facts.sameFleet] at known
+    cases known
 
 theorem alternatingReleaseOperator (merge : OpaqueMerge.State) :
     ReleaseOperatorService (alternatingSettledTail merge) := by
@@ -2192,7 +2198,7 @@ private def backoffWindows (merge : OpaqueMerge.State) : Nat → OfflineWindow
   | 0 => backoffOffline merge
   | n+1 => nextOffline (backoffWindows merge n)
 
-private def backoffTail (merge : OpaqueMerge.State) : Runner Original where
+def backoffTail (merge : OpaqueMerge.State) : Runner Original where
   state n := phaseState (backoffWindows merge (n / 5)) (n % 5)
   owner n := phaseOwner (n % 5)
   event n := phaseEvent (backoffWindows merge (n / 5)) (n % 5)
@@ -2289,7 +2295,7 @@ private def backoffPrefix (merge : OpaqueMerge.State) : FairContinuation.Prefix 
 def delayedBackoffAlternation (merge : OpaqueMerge.State) : Runner Original :=
   (backoffPrefix merge).join (backoffTail merge) rfl rfl rfl
 
-private theorem backoffTailFleet (merge : OpaqueMerge.State) (n : Nat) :
+theorem backoffTailFleet (merge : OpaqueMerge.State) (n : Nat) :
     fleet ((backoffTail merge).state n) = fleet (backoffReleased merge) := by
   have window (k : Nat) : fleet (backoffWindows merge k).state = fleet (backoffReleased merge) := by
     induction k with
@@ -2628,6 +2634,35 @@ theorem delayedTailAttemptsAreEnded (merge : OpaqueMerge.State) (n id : Nat) (at
   · subst id
     exact (Option.some.inj (by simpa only [put, ite_true] using known)).symm
   · simp [put, same] at known
+
+def delayedFleet (merge : OpaqueMerge.State) : Fleet.State := fleet (backoffReleased merge)
+
+theorem delayedTailHasGap (merge : OpaqueMerge.State) (n : Nat) :
+    ∃ cursor, ((backoffTail merge).state n).gap = some cursor :=
+  phaseGap (backoffWindows merge (n/5)) (n%5)
+
+theorem delayedTailFleet (merge : OpaqueMerge.State) (n : Nat) :
+    fleet ((backoffTail merge).state n) = delayedFleet merge := backoffTailFleet merge n
+
+theorem delayedPrefixCarriesRelease (merge : OpaqueMerge.State) : (backoffPrefix merge).ReleaseCarry := by
+  intro n within episode active waiting
+  rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | rest
+  all_goals try cases active
+  all_goals try omega
+  all_goals
+    have same : episode = 1 := by
+      have h : Fleet.Release.active 1 = .active episode := active
+      cases h
+      rfl
+    subst episode
+    first
+    | cases waiting
+    | exact Or.inl ⟨13, by decide, by decide, rfl, rfl⟩
+
+#print axioms backoffTailFleet
+#print axioms delayedTailHasGap
+#print axioms delayedTailFleet
+#print axioms delayedPrefixCarriesRelease
 
 theorem delayedTailArchitectService (merge : OpaqueMerge.State) (key : EscalationKey) :
     Services (backoffTail merge) .daemon (fun label => ∃ id, timedEvent label = some (.start key id)) := by
