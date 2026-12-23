@@ -60,6 +60,10 @@ const askTimeout = 3 * time.Second
 // alone would end only as the decision did, and the kept answer could no longer be read.
 const readReserve = 500 * time.Millisecond
 
+// DecisionBudget gives a caller room for the Dispatch ask and, if it cannot
+// answer, for a read of the kept answer.
+const DecisionBudget = askTimeout + readReserve
+
 // errNoTimeToAsk is the cause of a check whose caller had no more time than readReserve left and
 // whose person the client holds no young answer for: it asks Dispatch nothing and answers from the
 // kept row.

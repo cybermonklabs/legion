@@ -20,6 +20,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync"
@@ -34,6 +35,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/wire"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -406,6 +408,148 @@ func TestACarriedCallsCheckPastItsBoundWritesItsError(t *testing.T) {
 		t.Fatalf("the check whose read outlasted its bound cut the call with %+v; want nothing", cut)
 	}
 	wantOneLine(t, lineOf(t, logs, grantReadCallerEnded, grantReadFailed), grantReadFailed, slog.LevelError, context.DeadlineExceeded, "read", "connection")
+}
+
+func TestACarriedCallCutsAHeldPersonBeforeSlowGrantReads(t *testing.T) {
+	t.Parallel()
+	t.Run("held before the wake", heldBeforeGrantReads)
+	t.Run("another call is already reading values", heldDuringAnotherValuesRead)
+}
+
+func heldBeforeGrantReads(t *testing.T) {
+	// The last not-held answer can come from a question asked just before
+	// the refresh's 15-second write bound. Give the watcher one production
+	// interval from that answer's cache expiry to cut the call.
+	refresh := time.Now()
+	asked := refresh.Add(15*time.Second - time.Millisecond)
+	expires := asked.Add(projectaccess.CacheTTL)
+	deadline := expires.Add(watchInterval)
+	clk := clocktest.New(asked)
+	dispatch := projectaccesstest.NewServer(t, nil, map[string]string{holdPerson: projectaccess.MemberFull})
+	askedAgain, releaseAnswer := make(chan struct{}), make(chan struct{})
+	httpClient := &http.Client{Transport: conditionalRoundTrip(func(r *http.Request) (*http.Response, error) {
+		if !clk.Now().Before(expires) {
+			close(askedAgain)
+			select {
+			case <-releaseAnswer:
+			case <-r.Context().Done():
+				return nil, r.Context().Err()
+			}
+		}
+		return http.DefaultTransport.RoundTrip(r)
+	})}
+	client := projectaccess.New(dispatch.URL, dispatch.Account, httpClient)
+	client.UseClock(clk.Now)
+	gate := hold.New(hold.Config{Access: client, Now: clk.Now, Clock: clk})
+	if got := gate.Decide(t.Context(), holdPerson); got.Kind != hold.Served {
+		t.Fatalf("before the hold: verdict = %v, want served", got.Kind)
+	}
+	clk.Set(expires)
+	grants := newStalledGrants(0)
+	s := New(Options{Grants: grants, Hold: gate, Clock: clk})
+	info, chosen := carriedCall(heldConnection())
+	cuts := make(chan *cutCall, 1)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	go s.watchCarried(ctx, info, httptest.NewRequest(http.MethodGet, "https://"+boundHost, nil), chosen, "test", cutMessage, func(cut *cutCall) {
+		cuts <- cut
+	})
+	wake := clk.AwaitArmed(t, "the first watch after the cached answer expires", 1)[0]
+	if wake.After(deadline) {
+		t.Fatalf("the watch first wakes at R+%s, past the cut's deadline", wake.Sub(refresh))
+	}
+	dispatch.SetHeld(holdPerson, true)
+	clk.Set(wake)
+	select {
+	case <-grants.stalled:
+		t.Fatal("the wake started a 25-second grant read before cutting the held call at R+60")
+	case <-askedAgain:
+	case <-testwait.Context(t).Done():
+		t.Fatal("the wake did not ask whether the person was held")
+	}
+	clk.Set(wake.Add(3*time.Second - time.Millisecond))
+	close(releaseAnswer)
+	select {
+	case <-grants.stalled:
+		t.Fatal("the wake started a grant read even though Dispatch answered held")
+	case cut := <-cuts:
+		if cut.status != http.StatusForbidden || cut.code != hold.CodeHeld || clk.Now().After(deadline) {
+			t.Fatalf("cut at R+%s: %+v; want 403 %s by R+60s", clk.Now().Sub(refresh), cut, hold.CodeHeld)
+		}
+	case <-testwait.Context(t).Done():
+		t.Fatal("the held call was not cut after the hold answer")
+	}
+}
+
+type stalledValueGrants struct {
+	*fakeGrants
+	reading chan struct{}
+	watcher chan struct{}
+	checks  atomic.Int32
+	once    sync.Once
+}
+
+func (g *stalledValueGrants) PolicyVersion() string {
+	if g.checks.Add(1) == 2 {
+		close(g.watcher)
+	}
+	return g.fakeGrants.PolicyVersion()
+}
+
+func (g *stalledValueGrants) AirlockValues(ctx context.Context, _ string) (map[string]requests.AirlockSecret, string, error) {
+	g.once.Do(func() { close(g.reading) })
+	<-ctx.Done()
+	return nil, "", ctx.Err()
+}
+
+func heldDuringAnotherValuesRead(t *testing.T) {
+	asked := time.Now()
+	expires := asked.Add(projectaccess.CacheTTL)
+	deadline := expires.Add(watchInterval)
+	clk := clocktest.New(asked)
+	dispatch := projectaccesstest.NewServer(t, nil, map[string]string{holdPerson: projectaccess.MemberFull})
+	client := projectaccess.New(dispatch.URL, dispatch.Account, nil)
+	client.UseClock(clk.Now)
+	gate := hold.New(hold.Config{Access: client, Now: clk.Now, Clock: clk})
+	if got := gate.Decide(t.Context(), holdPerson); got.Kind != hold.Served {
+		t.Fatalf("before the hold: verdict = %v, want served", got.Kind)
+	}
+
+	grants := &stalledValueGrants{fakeGrants: newFakeGrants(), reading: make(chan struct{}), watcher: make(chan struct{})}
+	grant := heldConnection()
+	grants.setConnection(workerPlaceholder, grant)
+	s := New(Options{Grants: grants, Hold: gate, Clock: clk})
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_, _ = s.valuesFor(ctx, grant)
+	}()
+	defer func() { cancel(); <-done }()
+	testwait.Receive(t, "a request's value refresh to stall while it holds the lock", (<-chan struct{})(grants.reading))
+
+	interval := watchInterval - hold.DecisionBudget
+	firstWake := expires.Add(-time.Millisecond)
+	clk.Set(firstWake.Add(-interval))
+	info, chosen := carriedCall(grant)
+	cuts := make(chan *cutCall, 1)
+	go s.watchCarried(ctx, info, httptest.NewRequest(http.MethodGet, "https://"+boundHost, nil), chosen, "test", cutMessage, func(cut *cutCall) {
+		cuts <- cut
+	})
+	clk.AwaitArmedAt(t, "the watch just before the not-held answer expires", firstWake)
+	clk.Set(firstWake)
+	testwait.Receive(t, "the first watch to reach the busy value refresh", (<-chan struct{})(grants.watcher))
+
+	dispatch.SetHeld(holdPerson, true)
+	clk.Set(firstWake.Add(interval))
+	select {
+	case cut := <-cuts:
+		if cut.status != http.StatusForbidden || cut.code != hold.CodeHeld || clk.Now().After(deadline) {
+			t.Fatalf("cut %v at %s after cache expiry; want 403 %s within %s", cut, clk.Now().Sub(expires), hold.CodeHeld, watchInterval)
+		}
+	case <-testwait.Context(t).Done():
+		t.Fatal("another call's value refresh blocked the next hold check past the cut deadline")
+	}
 }
 
 // TestACarriedCallsHoldCheckWhoseCallEndedWritesNoError: the hold check of a carried call

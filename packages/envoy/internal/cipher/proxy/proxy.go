@@ -75,13 +75,11 @@ const (
 	upstreamIdleConns   = 32
 )
 
-// watchInterval is how often a call the proxy is carrying reads its grant again (watchCarried):
-// a WebSocket the proxy joined, a gRPC call whose answers stream, a server-sent event stream, a
-// long poll. No request is read on such a call once it has started, so this is the whole of how
-// long one may carry bytes once its grant has ended, and fifteen seconds is short beside the
-// shortest grant the broker issues. A call that ends within the interval reads nothing more. One
-// that runs longer costs one connection read per interval, the three indexed reads
-// AirlockConnection makes, which a pod holding a handful of long calls pays a few times a
+// watchInterval is how long a carried call can go between checks of its grant and operator.
+// A carried call can be a WebSocket, a gRPC stream, a server-sent event stream, or a long poll.
+// The hold check starts early enough to finish inside this interval (watchCarried).
+// A call that ends before its first wake reads nothing more. Each wake costs one connection read,
+// the three indexed reads AirlockConnection makes, which a pod holding a handful of long calls pays a few times a
 // minute, and beside it a read of the policy version, which is a pointer: the values a pod holds
 // are read again only once that version has moved.
 const watchInterval = 15 * time.Second
@@ -260,12 +258,9 @@ type Server struct {
 	clock  clock.Clock
 	// dpopKey is Options.DPoPKey.
 	dpopKey *ecdsa.PrivateKey
-	// grantReadBound is how long the grant reads and the hold check of one proxied request may
-	// take from the moment its handler starts, those of one check of a carried call from the
-	// check's start, and each of the two reads that come after a request's body or an upstream
-	// call from that read's start (grantReads): wire.ReleaseDeadline, which New sets, since what
-	// the proxy reads is the release that route bounds, and which grantReads reads for zero, so a
-	// Server built without New does not end every read at once. A test sets a shorter one.
+	// grantReadBound is the read budget (grantReads) for a request or a carried call's grant
+	// check. The latter is also bounded by the next wake; its hold check has a separate budget.
+	// A zero bound uses wire.ReleaseDeadline.
 	grantReadBound time.Duration
 
 	// answers is Options.Answers, which record counts each answer a handler of the port writes

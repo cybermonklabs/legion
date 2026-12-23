@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/fold"
 )
 
@@ -182,6 +183,12 @@ func (g *grantValues) drop(name string) {
 // of the database's drops an entry a little early, which costs the grant's next request one more
 // read.
 func (s *Server) valuesFor(ctx context.Context, grant requests.AirlockConnection) (map[string]requests.AirlockSecret, error) {
+	return s.readValues(ctx, grant, true)
+}
+
+var errValuesRefreshInProgress = errors.New("a grant value refresh is already in progress")
+
+func (s *Server) readValues(ctx context.Context, grant requests.AirlockConnection, waitForRefresh bool) (map[string]requests.AirlockSecret, error) {
 	// Read before the map's lock is taken, since a clock that panics would otherwise leave that
 	// lock held, and every later request of every grant behind it.
 	now := s.clock.Now()
@@ -211,7 +218,12 @@ func (s *Server) valuesFor(ctx context.Context, grant requests.AirlockConnection
 		return values, nil
 	}
 
-	held.read.Lock()
+	if waitForRefresh {
+		held.read.Lock()
+	} else if !held.read.TryLock() {
+		// Do not let another call's refresh hold up the next hold check.
+		return nil, errValuesRefreshInProgress
+	}
 	defer held.read.Unlock()
 	values, drops, fresh := held.held(s.clock.Now(), version, s.keepValues)
 	if fresh {
@@ -1158,18 +1170,17 @@ type cutCall struct {
 
 func (c *cutCall) Error() string { return c.why }
 
-// watchCarried ends a carried call once the grant behind it stops carrying it, and it is the
-// whole of what holds such a call to its grant once it has started: no request is read on it
-// again, and the idle limit bounds nothing on a call whose service keeps sending. So the read
-// every request makes for itself runs here instead, on the watch interval of the server's clock,
-// until the call's own context ends, which ServeHTTP's return does. A call shorter than one
-// interval is read no second time. The timer is armed again as soon as the watcher wakes from it,
-// before the read, so the reads keep the interval's pace as a ticker's would, and an interval
-// that ends while a read runs is held in the timer and starts the next read once that one
-// returns. message is the line the end logs and end is how the call is ended: the cancel of its
-// context, or the cut of a joined connection.
+// watchCarried checks the person first, then the grants of a carried call.
+// Once the broker's cached standing expires, a held person must be cut within
+// one watch interval. Wake early enough to finish the hold check inside that
+// interval, and give the grant reads no time past the next wake.
 func (s *Server) watchCarried(ctx context.Context, info connInfo, r *http.Request, chosen pair, id, message string, end func(*cutCall)) {
-	timer := s.clock.NewTimer(s.watch)
+	watchesPerson := s.hold != nil && info.grant.Operator != ""
+	interval := s.watch
+	if watchesPerson && interval > hold.DecisionBudget {
+		interval -= hold.DecisionBudget
+	}
+	timer := s.clock.NewTimer(interval)
 	defer timer.Stop()
 	for {
 		select {
@@ -1177,15 +1188,24 @@ func (s *Server) watchCarried(ctx context.Context, info connInfo, r *http.Reques
 			return
 		case <-timer.C():
 		}
-		timer.Reset(s.watch)
-		why := s.carryRefusal(ctx, info, chosen)
+		next := s.clock.Now().Add(interval)
+		timer.ResetAt(next)
+		var why *cutCall
+		if watchesPerson {
+			reads, cancel := clock.WithShownTimeout(s.clock, ctx, hold.DecisionBudget)
+			why = s.carryHold(reads, info.grant.Operator)
+			cancel()
+		}
+		if why == nil {
+			reads, cancel := s.clock.WithDeadline(ctx, next)
+			why = s.carryRefusal(reads, info, chosen)
+			cancel()
+		}
 		if why == nil {
 			continue
 		}
-		s.log.Info(message, s.callFields(id, info.callFor(chosen), r, why.status, why.why)...)
-		// The end stops the call in both directions, so the ServeHTTP this watcher was
-		// started for returns, and its cancel would stop this goroutine.
 		end(why)
+		s.log.Info(message, s.callFields(id, info.callFor(chosen), r, why.status, why.why)...)
 		return
 	}
 }
@@ -1210,11 +1230,8 @@ func cutJoined(cut *cutConn, c net.Conn) {
 }
 
 // carryRefusal is why the grant behind a carried call no longer carries it, and nil while it
-// does: the grant's own expiry, the connection read's refusals, the person the grant's session
-// acts for held by Dispatch, the name the call was decided for going out of the grant, which is
-// how a name an operator withholds reaches a call that reads no request again, and the slot it
-// was decided for no longer released (slotReleased), the rule a new call of that slot is refused
-// by - a github-app installation gone since the release. A call handled for another live grant of
+// does: the grant's expiry, a refused connection read, a name withheld after the call started,
+// or a slot the grant no longer releases (slotReleased). A call handled for another live grant of
 // the connection's enrollment (connInfo.handledBy) is held to both grants: the connection's own,
 // whose password every request on it is read by, and the one whose value it carries, whose names
 // and values the checks after the reads are about. The second read is the one every other
@@ -1227,38 +1244,21 @@ func cutJoined(cut *cutConn, c net.Conn) {
 // says nothing about the grant, and a database failover must cut no WebSocket and no stream the
 // airlock carries.
 //
-// The hold is read as a request reads it (holdRefusal) but for two things: any answer that holds
-// the person ends the call, a held answer the broker could not keep among them (hold.HeldUnkept),
-// since that answer still says Dispatch holds them; and of the checks that decide nothing, one
-// whose person's last not-held answer has passed its deadline (hold.DeadlinePassed) ends the call
-// too, 503 HOLD_UNCHECKABLE in fixed words, since that deadline is the bound the broker serves the
-// person to and a call opened before it must not outlive it. Every other check that decides
-// nothing - Dispatch refusing the broker's own account, an answer the broker can neither ask for
-// nor read - leaves the call to the reads after it, logged, as a read that failed does.
-// The hold is asked whatever the connection read answers: of the operator that read names, and,
-// when the read fails with no refusal of the grant, of the operator the call was admitted under
-// (connInfo.grant). A read that fails so is the requests package's project check that cannot ask
-// Dispatch, among others, and that is the outage in which only the hold's kept answer and its
-// deadline still say whether the person may be served, so such a read must not skip them.
-//
-// The reads and the hold check of one check run under a bound of their own, taken as the check
-// starts reading (grantReads) from watch, the watch's context, which the call's end cancels: a
-// store that stalls fails that one check with its ERROR line, and the next check reads again.
+// watchCarried checks the hold of the enrollment's operator independently before these reads:
+// the operator is fixed when the enrollment is made, and even a stalled grant read must not
+// delay a hold. These reads have their own bound (grantReads), shortened by the watch's deadline.
 func (s *Server) carryRefusal(watch context.Context, info connInfo, chosen pair) *cutCall {
 	if expires := info.grant.Expires; expires != nil && !s.clock.Now().Before(*expires) {
 		return &cutCall{http.StatusProxyAuthRequired, codeGrantNotLive, "this grant expired while the proxy carried this call"}
+	}
+	if watch.Err() != nil {
+		return nil
 	}
 	ctx, endCheck := s.grantReads(watch)
 	defer endCheck()
 	grant, err := s.grants.AirlockConnection(ctx, info.password)
 	if err != nil {
-		if cut := s.carryRead(ctx, "connection", err); cut != nil {
-			return cut
-		}
-		return s.carryHold(ctx, info.grant.Operator)
-	}
-	if cut := s.carryHold(ctx, grant.Operator); cut != nil {
-		return cut
+		return s.carryRead(ctx, "connection", err)
 	}
 	if info.handledBy != "" {
 		if grant, err = s.grants.AirlockConnection(ctx, info.handledBy); err != nil {
@@ -1268,7 +1268,10 @@ func (s *Server) carryRefusal(watch context.Context, info connInfo, chosen pair)
 	if _, carried := grant.Names[chosen.name]; !carried {
 		return &cutCall{http.StatusForbidden, codeNoBoundName, chosen.name + " is no longer a name of this grant"}
 	}
-	values, err := s.valuesFor(ctx, grant)
+	values, err := s.readValues(ctx, grant, false)
+	if errors.Is(err, errValuesRefreshInProgress) {
+		return nil
+	}
 	if err != nil {
 		return s.carryRead(ctx, "values", err)
 	}
@@ -1282,9 +1285,8 @@ func (s *Server) carryRefusal(watch context.Context, info connInfo, chosen pair)
 	return nil
 }
 
-// carryHold is carryRefusal's hold of operator, the person a carried call's grant acts for, by the
-// gate's Verdict: nil for no person (an unmapped pod's grant, a service's) and while the gate
-// serves them, else the cut a held answer or a passed deadline makes, as carryRefusal says.
+// carryHold checks the person named by the enrollment that opened the carried call. A held
+// answer or a passed deadline cuts the call; other unreadable answers do not.
 func (s *Server) carryHold(ctx context.Context, operator string) *cutCall {
 	if operator == "" {
 		return nil
