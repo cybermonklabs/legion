@@ -1,10 +1,12 @@
 -- replaces: 0138_pending_delivery_indexes.up.sql sha256:49b67704beafe1c4fc706b64d4202850fca403a0c1b3d47f84090ed47dd43e82
 --
--- INFRA-258: the delivery sweep (api/delivery_sweep.go, resumeOwedDeliveries) reads, once a minute
--- under the maintenance loop's lease, every message and comment-mention delivery attempt still
--- pending, oldest first, to resume what a process that died left owed. Pending attempts are the
--- few in flight and those a crash stranded, so a partial index on them keeps that read to their
--- number instead of a scan of every attempt ever made, which is what both tables otherwise hold.
+-- The outbox's adoption reads the delivery attempts still pending in both tables, for those an
+-- older build left with no delivery intent (outbox/intents_adoption.go, readOwedAttempts, oldest
+-- first, and nextAdoptableAttemptSQL). The delivery sweep's settle passes read the pending
+-- comment-mention attempts oldest first, once a minute under the maintenance loop's lease
+-- (api/delivery_sweep.go, settleOwedDeliveries). Pending attempts are the few in flight and those
+-- a crash stranded, so a partial index on them keeps those reads to their number instead of a
+-- scan of every attempt ever made, which is what both tables otherwise hold.
 --
 -- Two indexes, nothing else: no row is refused or rewritten, and the release before this one
 -- neither reads nor depends on them, which is what a rolling update requires of a migration

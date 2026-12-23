@@ -20,8 +20,10 @@
 -- milliseconds (0075's precedent); this one locks comments alone.
 --
 -- Migrations `0095_user_threads` through `0099_user_threads_catch_up` build `user_threads`, the
--- table behind the Inbox's Reply rows. Migrations `20261105093500` through `20261105093503` added
--- its dismissal mark and the two indexes the Inbox list and the Dismissed view read. Each trigger
+-- table behind the Inbox's Reply rows. Migrations `20261105093500` through `20261105093503` add
+-- its dismissal mark and two indexes: `user_threads_inbox`, which the Inbox list reads, and
+-- `user_threads_dismissed`. The Dismissed view reads `user_threads_dismissed_covering`
+-- (`20261221120305`), which has the key and predicate of `user_threads_dismissed`. Each trigger
 -- has its own migration. The trigger's `SHARE ROW EXCLUSIVE` lock makes writes to its table wait;
 -- reads do not.
 --
@@ -29,6 +31,7 @@
 -- `user_threads_login`, `user_threads_record`, `user_threads_comment` and `user_threads_message`.
 --
 -- replaces: 0095_user_threads.up.sql sha256:a704d186a9b6bf1db5f0c0f040c6527bf2d958b2b477cc319850e5422b03861f
+-- replaces: 0095_user_threads.up.sql sha256:66d7a06bef6f88040ab722c3c233ec37297e2481fecd5d78a5f303ac155cdcb0
 -- `0095`–`0097` create functions and triggers and refuse or rewrite
 -- no row, and `0098` and `0099` write only the table `0095` creates.
 create table user_threads (

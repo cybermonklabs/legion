@@ -54,18 +54,17 @@
 -- of request_key_steps (api/status_change_recovery.go). A
 -- write that also delivers to sessions keeps what it made: the message a single-session send or an
 -- issue message made, the broadcast, the comment whose mentions deliver it. A row that holds one of
--- those points is answered from it - the delivery still owed resumed, then what it made read
--- again - however its first request ended, so a send is never made twice and never left unmade
--- when the process died between its commit and this row's answer.
+-- those points is answered from it - what it made, read again - however its first request ended.
+-- That answer sends nothing: the write commits each delivery intent with its rows, and the outbox
+-- relay sends it, so a repeat makes no second send, and a process that dies after the commit
+-- leaves the send to the relay.
 --
 -- At this release created_at bounded a key's life: the suggestion-outcome sweep's pass deleted
 -- every row older than IdempotencyKeyTTL (24 hours), on the created_at index, and a repeat that
 -- found an older row not yet swept treated the key as unused.
 --
--- request_keys_owed_sends holds the keys of the sends still in flight - a recovery point naming a
--- message, and no answer yet - which the delivery sweep reads once a minute for a send whose
--- process died before its first delivery attempt (api/delivery_sweep.go, owedKeyedSend). Without
--- it that read would scan every key of the last day.
+-- request_keys_owed_sends indexes by created_at the keys of the sends still in flight: a recovery
+-- point naming a message, and no answer yet. No query of this build reads it.
 --
 -- A new table: nothing existing is read, locked or rewritten here, and the release before this
 -- one neither reads nor writes it, which is what a rolling update requires of a migration

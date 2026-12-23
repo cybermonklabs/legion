@@ -22,8 +22,8 @@
 -- repair by hand are all held to it, so no row can grant the right to settle a person's decisions
 -- to a credential that does not act as that person. `<@` held the set to the two scopes Dispatch
 -- knew at this migration, so a misspelt one is refused where it is written rather than read as
--- nothing later. Later migrations replace the check, under its name agent_tokens_scopes_check,
--- with a wider list: 20261126005333 added `p0` and 20261211035406 `issue-create`.
+-- nothing later. Later migrations, from 20261126005333 on, replace the check under its name,
+-- agent_tokens_scopes_check, each with a wider list.
 --
 -- Adding a column with a constant default writes the catalog alone (Postgres 11 on), so it holds
 -- agent_tokens' ACCESS EXCLUSIVE lock for milliseconds and rewrites no row; the check is on the

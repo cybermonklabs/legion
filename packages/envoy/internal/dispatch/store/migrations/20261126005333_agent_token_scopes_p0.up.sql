@@ -22,11 +22,11 @@
 -- (`internal/dispatch/store/README.md`).
 --
 -- The column's default stays `array['person','approve']`, and a mint that names no scopes gives
--- every scope its maker holds but `p0` and `issue-create` (api's defaultTokenScopes). No row is
--- backfilled and no row is rewritten,
--- so no stored token gains `p0`; a person gives it to a token in Settings. agent_read_tokens' check
--- does not change: a read-only token holds `read`, and `person` where it reads as its person,
--- never `p0`.
+-- every scope its maker holds but `p0` and the other scopes a mint must name (api's
+-- defaultTokenScopes), which migrations from 20261211035406 on add to the check. No row is
+-- backfilled and no row is rewritten, so no stored token gains `p0`; a person gives it to a token
+-- in Settings. agent_read_tokens' check does not change: a read-only token holds `read`, and
+-- `person` where it reads as its person, never `p0`.
 --
 -- The add records the check in the catalog and scans no stored row (`not valid`), which is the
 -- rule for a constraint a migration adds to a table that already has rows
