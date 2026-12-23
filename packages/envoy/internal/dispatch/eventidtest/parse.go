@@ -1082,8 +1082,7 @@ func (f plpgsqlFunction) integerVariables(vars map[string]bool) {
 	}
 }
 
-// whiteSpace is PostgreSQL's white space, the six bytes its scanner_isspace skips: space, tab,
-// newline, carriage return, form feed and vertical tab.
+// whiteSpace is PostgreSQL's white space: the bytes its scanner_isspace skips.
 const whiteSpace = " \t\n\r\f\v"
 
 // keywordSpelling is typname, a declared type as the tree writes it (its source text up to the

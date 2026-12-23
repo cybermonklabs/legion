@@ -205,11 +205,13 @@ harness_test(
 
 # Job test-x86_64: the reuse test for dev-postgres.sh (a fake docker; refuses a dispatch-pg off the
 # pinned image). Its move replay starts two real clusters on //bazel/postgres's checksum-pinned
-# PostgreSQL 18, which DEV_POSTGRES_SERVER names, so the tree is an input of its key.
+# PostgreSQL 18, which DEV_POSTGRES_SERVER names, so the tree is an input of its key. It runs
+# dev-postgres.runtime.test.sh on a fake docker too, for that harness's cleanup.
 harness_test(
     name = "dev_postgres_test",
     src = "dev-postgres.test.sh",
     data = [
+        "dev-postgres.runtime.test.sh",
         ":files",
         "//bazel/postgres",
         "//bazel/postgres:bin_postgres",

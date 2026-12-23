@@ -48,6 +48,9 @@ temporary_dir="$(mktemp -d)"
 readonly temporary_dir
 readonly container="dispatch-pg-rt-$$-${RANDOM}"
 readonly old_container="${container}-old"
+# A name joins owned only once the command that creates its container has succeeded: cleanup
+# removes every owned name, and a create that failed may have failed on a name another process took
+# after the check below.
 owned=()
 cleanup() {
   if [ "${#owned[@]}" -gt 0 ]; then
@@ -178,8 +181,10 @@ container_state() {
 }
 
 # Creation: the server must load both libraries, allow 10 prepared transactions and prepare one.
-owned+=("$container")
 run_case "$container"
+if [ "$status" -eq 0 ]; then
+  owned+=("$container")
+fi
 require_url 'creation'
 shm_size="$("$real_docker" container inspect -f '{{.HostConfig.ShmSize}}' "$container")"
 [ "$shm_size" = 1073741824 ] ||
@@ -213,10 +218,10 @@ printf 'PASS: reuse prints the URL and keeps the same running container, id and 
 # setting, runs with PostgreSQL's default of no prepared transactions. This shell's PATH has no
 # wrapper, so docker here is the real one.
 # Give it 1 GiB of shared memory so the refusal tests prepared transactions, not /dev/shm.
-owned+=("$old_container")
 docker run -d --name "$old_container" --cpus 2 --memory 2g --shm-size 1g \
   -e POSTGRES_PASSWORD=dispatch -e POSTGRES_DB=dispatch -p 127.0.0.1::5432 "$loaded" \
   -c shared_preload_libraries=pg_stat_statements,pg_textsearch -c pg_textsearch.compress_segments=off >/dev/null
+owned+=("$old_container")
 wait_ready "$old_container"
 max_prepared="$(psql_in "$old_container" 'show max_prepared_transactions')"
 [ "$max_prepared" = 0 ] || fail "the server created without the setting reports max_prepared_transactions as '$max_prepared'; want 0"

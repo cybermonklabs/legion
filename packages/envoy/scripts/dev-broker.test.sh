@@ -94,8 +94,10 @@ cleanup() {
 trap cleanup EXIT
 
 # --- Fake docker: reports dispatch-pg already running on dev-postgres.sh's pinned image with
-# 1 GiB of /dev/shm (or on DEV_BROKER_TEST_PG_IMAGE_ID for the wrong-image case). It reports
-# both preloaded libraries, compression off, and capacity for 10 prepared transactions.
+# 1 GiB of /dev/shm (or on DEV_BROKER_TEST_PG_IMAGE_ID for the wrong-image case). One arbitrary
+# id, image_id, answers for both the container's image and the pin's, so dev-postgres.sh reuses
+# the container. It reports both preloaded libraries, compression off, and capacity for 10
+# prepared transactions.
 # It records each invocation in the instance's own DEV_BROKER_TEST_DOCKER_CALL_FILE, so calls
 # from concurrent instances do not interleave.
 # With DEV_BROKER_TEST_PG_FRESH=<n> there is no dispatch-pg, so dev-postgres.sh runs one, and the
@@ -105,7 +107,7 @@ trap cleanup EXIT
 cat >"${fake_bin_dir}/docker" <<'EOF'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >>"${DEV_BROKER_TEST_DOCKER_CALL_FILE:?}"
-pinned_id="sha256:9521c4ab0b2ae31cd2bcd7463955935f0d0ed836af89895f74ecc708a3314442"
+image_id="sha256:0000000000000000000000000000000000000000000000000000000000000001"
 case "$1 $2" in
   # dev-broker.sh no longer calls `ps`; this answer keeps the stale-image case red on a
   # dev-broker.sh that goes back to finding dispatch-pg with `docker ps` and reusing it unchecked.
@@ -117,13 +119,13 @@ case "$1 $2" in
       exit 1
     fi
     case "$*" in
-      *"{{.Image}}"*) printf '%s\n' "${DEV_BROKER_TEST_PG_IMAGE_ID:-$pinned_id}" ;;
+      *"{{.Image}}"*) printf '%s\n' "${DEV_BROKER_TEST_PG_IMAGE_ID:-$image_id}" ;;
       *"{{.State.Running}}"*) printf 'true\n' ;;
       *"{{.HostConfig.ShmSize}}"*) printf '1073741824\n' ;;
       *"{{.Config.Image}}"*) printf 'postgres:16\n' ;;
     esac
     ;;
-  "image inspect") printf '%s\n' "$pinned_id" ;;
+  "image inspect") printf '%s\n' "$image_id" ;;
   "exec dispatch-pg")
     case "$*" in
       *" psql -h 127.0.0.1 -U postgres -Atc show shared_preload_libraries") printf 'pg_stat_statements,pg_textsearch\n' ;;

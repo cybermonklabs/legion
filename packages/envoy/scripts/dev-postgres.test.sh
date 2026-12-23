@@ -16,6 +16,8 @@
 # listing, dump, dump check, run and restore lines are replayed through bash.
 # Its `quote`, which prints those commands, is held to fixtures/shell-quote.json, the table
 # packages/dispatch's shellQuote test reads too, so the two copies of the rule cannot drift apart.
+# It also runs dev-postgres.runtime.test.sh on a fake docker, to hold that harness's cleanup to the
+# containers docker created for it.
 set -euo pipefail
 
 project_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
@@ -25,8 +27,15 @@ readonly temporary_dir
 trap 'rm -rf "$temporary_dir"' EXIT
 mkdir -p "${temporary_dir}/bin"
 
-readonly pinned="ghcr.io/cybermonklabs/legion/ci@sha256:9521c4ab0b2ae31cd2bcd7463955935f0d0ed836af89895f74ecc708a3314442"
-readonly pinned_id="sha256:9521c4ab0b2ae31cd2bcd7463955935f0d0ed836af89895f74ecc708a3314442"
+# The pin, read without sourcing dev-postgres.sh, which acts on load. The fake docker gives the
+# pinned image the id its digest names.
+pinned="$(sed -n 's/^image="\(.*\)"$/\1/p' "$script")"
+readonly pinned
+readonly pinned_id="${pinned##*@}"
+if [ -z "$pinned" ] || [ "$pinned_id" = "$pinned" ]; then
+  printf 'FAIL: %s pins no image by digest (image="%s")\n' "$script" "$pinned"
+  exit 1
+fi
 # The image an older version of dev-postgres.sh pinned: pgvector on PostgreSQL 16.
 readonly old_pin="pgvector/pgvector@sha256:7b822b0aac60967beb1ea5e576b8602c94c300a157d187f385ae3e0da199b90a"
 readonly old_pin_id="sha256:7b822b0aac60967beb1ea5e576b8602c94c300a157d187f385ae3e0da199b90a"
@@ -639,6 +648,79 @@ EOF
   lost_move empty "a dump that failed, leaving an empty file" none
   lost_move cut "a dump that stopped once its schema was written" 0
 fi
+
+# dev-postgres.runtime.test.sh removes, as it exits, exactly the containers docker created for it:
+# a create that failed, as one does on a name another process took after the harness checked it,
+# leaves that name to whoever holds it. The harness runs here on a fake docker first on PATH, which
+# answers the calls of a whole run (the -old container's server allows no prepared transaction),
+# records every call, and refuses the one create FAKE_TAKEN names: first, the container
+# dev-postgres.sh creates, or old, the one the harness creates itself; none refuses no create.
+readonly runtime="${project_root}/packages/envoy/scripts/dev-postgres.runtime.test.sh"
+readonly runtime_created="${temporary_dir}/runtime-created"
+mkdir -p "${temporary_dir}/bin-runtime"
+cat >"${temporary_dir}/bin-runtime/docker" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"${FAKE_CALLS:?}"
+case "$1" in
+  image) printf 'sha256:fake\n' ;;
+  container)
+    name="${*: -1}"
+    grep -qxF -- "$name" "${FAKE_CREATED:?}" || { echo "Error: No such container: $name" >&2; exit 1; }
+    case "$*" in
+      *"{{.Id}}"*) printf '%s true 2026-12-22T00:00:00Z\n' "$name" ;;
+      *"{{.Image}}"*) printf 'sha256:fake\n' ;;
+      *"{{.State.Running}}"*) printf 'true\n' ;;
+      *"{{.HostConfig.ShmSize}}"*) printf '1073741824\n' ;;
+    esac
+    ;;
+  run)
+    while [ "$#" -gt 0 ] && [ "$1" != --name ]; do shift; done
+    name="${2:?fake docker: a run with no --name}"
+    case "$name" in *-old) create=old ;; *) create=first ;; esac
+    if [ "$create" = "${FAKE_TAKEN:?}" ]; then
+      echo "docker: Error response from daemon: Conflict. The container name \"/$name\" is already in use." >&2
+      exit 125
+    fi
+    printf '%s\n' "$name" >>"$FAKE_CREATED"
+    ;;
+  exec)
+    case "$*" in
+      *" pg_isready "*) ;;
+      *"show max_prepared_transactions") case "$2" in *-old) printf '0\n' ;; *) printf '10\n' ;; esac ;;
+      *"show shared_preload_libraries") printf 'pg_stat_statements,pg_textsearch\n' ;;
+      *"show pg_textsearch.compress_segments") printf 'off\n' ;;
+      *" from pg_prepared_xacts "*) printf '1\n' ;;
+      *"prepare transaction "* | *"rollback prepared "*) ;;
+      *) echo "fake docker: unexpected exec: $*" >&2; exit 2 ;;
+    esac
+    ;;
+  rm) ;;
+  *) echo "fake docker: unexpected command: $*" >&2; exit 2 ;;
+esac
+EOF
+chmod +x "${temporary_dir}/bin-runtime/docker"
+for taken in none first old; do
+  : >"$out"
+  : >"$err"
+  : >"$calls"
+  : >"$runtime_created"
+  status=0
+  env PATH="${temporary_dir}/bin-runtime:${PATH}" FAKE_CALLS="$calls" FAKE_CREATED="$runtime_created" FAKE_TAKEN="$taken" \
+    DEV_POSTGRES_RUNTIME_IMAGE_TAG="pgvector-textsearch-${pinned_id:7:8}" bash "$runtime" >"$out" 2>"$err" || status=$?
+  created="$(sort "$runtime_created")"
+  removed="$(sed -n 's/^rm -f -v //p' "$calls" | tr ' ' '\n' | sort)"
+  if [ "$taken" = none ]; then
+    if [ "$status" -ne 0 ] || [ "$(grep -c . "$runtime_created")" -ne 2 ] || [ "$removed" != "$created" ]; then
+      fail "the runtime harness on a fake docker whose creates all succeed: it passes and removes both containers it created"
+    else
+      printf 'PASS: the runtime harness removes both containers it created\n'
+    fi
+  elif [ "$status" -eq 0 ] || ! grep -qF 'is already in use' "$err" || [ "$removed" != "$created" ]; then
+    fail "the runtime harness whose $taken create fails on a taken name: it fails and removes only the containers it created ($(echo "$created" | tr '\n' ' '))"
+  else
+    printf 'PASS: the runtime harness whose %s create fails on a taken name removes only the containers it created\n' "$taken"
+  fi
+done
 
 if [ "$failures" -ne 0 ]; then
   printf '%d case(s) failed\n' "$failures"

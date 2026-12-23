@@ -2,7 +2,6 @@ package store
 
 import (
 	"fmt"
-	"io/fs"
 	"strings"
 	"testing"
 
@@ -44,35 +43,27 @@ func migrationEventIDOffences(path, sql string) []string {
 	return offences
 }
 
-// TestNoMigrationDrawsAnEventIDOutsideTheInsertDefault refuses, in each embedded migration the
-// store runs, an up file, what events/horizon.go's coverage statement lists for it. pgmigrate keeps
-// a down file only as the text of a rollback an operator runs by hand and applies none, so a down
-// file is review's, as the statement says. A baseline is left out, as the statement says too: the
-// store runs it only where the version table records nothing, and the files it covers, which this
-// guard reads, built what it holds.
-// A migration can define a function, view or trigger that draws an id before an event writer holds
+// TestNoMigrationDrawsAnEventIDOutsideTheInsertDefault refuses, in the SQL of each migration of the
+// set the store runs (pgmigrate.LoadBuilt), what events/horizon.go's coverage statement lists for
+// it. A baseline is left out, as the statement says: the store runs it only where the version table
+// records nothing, and the files it covers, which this guard reads, built what it holds. A
+// migration can define a function, view or trigger that draws an id before an event writer holds
 // RowExclusiveLock on events, so each migration is parsed whole, with the routine bodies and
 // constant query strings eventidtest.Analyze reads.
 func TestNoMigrationDrawsAnEventIDOutsideTheInsertDefault(t *testing.T) {
 	t.Parallel()
+	migrations, err := pgmigrate.LoadBuilt(migrationFiles, "migrations")
+	if err != nil {
+		t.Fatalf("load the set the store runs: %v", err)
+	}
 	var offences []string
 	read := 0
-	if err := fs.WalkDir(migrationFiles, "migrations", func(path string, entry fs.DirEntry, err error) error {
-		if err != nil || entry.IsDir() || !strings.HasSuffix(path, ".up.sql") {
-			return err
-		}
-		data, err := migrationFiles.ReadFile(path)
-		if err != nil {
-			return err
-		}
-		if pgmigrate.IsBaselineText(string(data)) {
-			return nil
+	for _, migration := range migrations {
+		if migration.Baseline != nil {
+			continue
 		}
 		read++
-		offences = append(offences, migrationEventIDOffences(path, string(data))...)
-		return nil
-	}); err != nil {
-		t.Fatal(err)
+		offences = append(offences, migrationEventIDOffences(migration.Name, migration.SQL)...)
 	}
 	if read == 0 {
 		t.Fatal("read no migration: this guard would pass by seeing nothing")
@@ -85,7 +76,7 @@ func TestNoMigrationDrawsAnEventIDOutsideTheInsertDefault(t *testing.T) {
 			"by its literal name, and never %s: this guard reads SQL text under PostgreSQL's default settings.",
 			strings.Join(offences, "\n\t"), textReadingSettingNames())
 	}
-	t.Logf("read %d migration files", read)
+	t.Logf("read %d migrations", read)
 }
 
 // textReadingSettingNames lists eventidtest.TextReadingSettings as a sentence does: "a, b or c".
