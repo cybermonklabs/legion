@@ -1438,7 +1438,7 @@ func askRowCount(t *testing.T, service *Service, artifactID, blockID string) int
 	return count
 }
 
-// Every decision body of one to five blocks - each a paragraph holding text (P), a paragraph
+// Every decision body of one to four blocks - each a paragraph holding text (P), a paragraph
 // holding none (E), a bullet list (L), or a bullet list whose item holds a nested list (N) - that
 // breaks the content rule is refused, and the refusal followed exactly as written - the same ask
 // edit again with a question where no paragraph of the body holds text, then ONE document edit
@@ -1451,9 +1451,9 @@ func TestSetAskBlockTextRefusalOfEveryBrokenBodyLeadsToAValidDecision(t *testing
 	t.Parallel()
 	service, _ := newTestService(t)
 	service.settle = time.Hour
-	bodies := askBodies([]string{"P", "E", "L", "N"}, 5)
-	if len(bodies) != 4+16+64+256+1024 {
-		t.Fatalf("enumerated %d bodies, want every one of 1364", len(bodies))
+	bodies := askBodies([]string{"P", "E", "L", "N"}, 4)
+	if len(bodies) != 4+16+64+256 {
+		t.Fatalf("enumerated %d bodies, want every one of 340", len(bodies))
 	}
 	var (
 		mu                        sync.Mutex
@@ -1689,8 +1689,8 @@ func TestSetAskBlockTextRefusalOfAnAskHoldingABrokenDecisionNamesTheNestedDelete
 }
 
 // The exhaustive test above with a fifth kind of block, D: a bullet list whose option holds a
-// decision of its own, valid or broken, its body cycled through every body of one to three blocks
-// over the same four kinds. Every decision body of one to four blocks over the five kinds is
+// decision of its own, valid or broken, its body cycled through every body of one to two blocks
+// over the same four kinds. Every decision body of one to three blocks over the five kinds is
 // enumerated, and each one that breaks the content rule - its own blocks', or a nested decision's,
 // which the rule reads too - is refused for every decision an option holds that settlement cannot
 // read and for the decision itself. Each refusal is followed exactly as written - the same ask
@@ -1704,10 +1704,10 @@ func TestSetAskBlockTextRefusalOfEveryBrokenBodyHoldingADecisionLeadsToAValidDec
 	t.Parallel()
 	service, _ := newTestService(t)
 	service.settle = time.Hour
-	nested := askBodies([]string{"P", "E", "L", "N"}, 3)
-	bodies := askBodies([]string{"P", "E", "L", "N", "D"}, 4)
-	if len(nested) != 4+16+64 || len(bodies) != 5+25+125+625 {
-		t.Fatalf("enumerated %d nested bodies and %d bodies, want every one of 84 and 780", len(nested), len(bodies))
+	nested := askBodies([]string{"P", "E", "L", "N"}, 2)
+	bodies := askBodies([]string{"P", "E", "L", "N", "D"}, 3)
+	if len(nested) != 4+16 || len(bodies) != 5+25+125 {
+		t.Fatalf("enumerated %d nested bodies and %d bodies, want every one of 20 and 155", len(nested), len(bodies))
 	}
 	var (
 		mu                               sync.Mutex

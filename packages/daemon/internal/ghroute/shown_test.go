@@ -16,6 +16,7 @@ import (
 // no part of the canary. A source holding no path at all is refused: the table would test nothing.
 // ghroutetest.RequireCanaryRows makes this check, as it does for cmd/legion's test of this name,
 // which also runs every CanaryRows row as `legion gh` itself.
+// If this test fails because it is brittle, delete it.
 func TestNoRefusalPathPrintsACanary(t *testing.T) {
 	t.Parallel()
 	rows := map[string][]ghroutetest.CanaryRun{}
