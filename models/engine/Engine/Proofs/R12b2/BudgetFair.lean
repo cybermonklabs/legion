@@ -25,7 +25,7 @@ def view (fault : Bool) (merge : OpaqueMerge.State) (n : Nat) : Cut :=
     native := { s.native with spent := NativeTiming.meters s.fleet s.native.spent now } },
     (budgetReceiptedPrefix fault merge).sender 29⟩
 
-private theorem attempts (fault : Bool) (merge : OpaqueMerge.State) (n id : Nat) :
+theorem attempts (fault : Bool) (merge : OpaqueMerge.State) (n id : Nat) :
     (world (view fault merge n).state).daemon.attempts id =
       if id = 3 then some architect else if id = 7 then some (worker fault) else none := by
   by_cases isArch : id = 3
@@ -156,14 +156,11 @@ private theorem projectFleet (fault : Bool) {s t p event}
   · exact Audit.originalStep actual
   · cases actual <;> first | assumption | contradiction | cases ‹Audit.CloseEvidenceWith .ignoresSpentWorkerBudget _ _›
 
-private theorem noLaunch (fault : Bool) (merge : OpaqueMerge.State) (n : Nat) {event next}
-    (move : RuleRunner.Step (variantRules fault) (view fault merge n).state .daemon (.fleet event) next)
+theorem noTimedLaunch (fault : Bool) (merge : OpaqueMerge.State) (n : Nat) {event t}
+    (actual : TimedFleet.Step (view fault merge n).state.fleet .daemon event t)
     (launch : FleetLaunch event) : False := by
   let s := (view fault merge n).state
-  obtain actual | rfl | ⟨_, rfl⟩ := bareFleetProjection (s := s) rfl rfl
-    (fun edge => Or.inl (projectFleet fault edge)) move
-  · generalize next.fleet = t at actual
-    cases event <;> try exact (show False from launch)
+  · cases event <;> try exact (show False from launch)
     case start k id =>
       cases actual; expose_names
       cases ‹Fleet.Step _ _ _ _›
@@ -195,6 +192,13 @@ private theorem noLaunch (fault : Bool) (merge : OpaqueMerge.State) (n : Nat) {e
       have idSeven : id = 7 := by cases fault <;> cases committed <;> exact attemptId.symm
       rw [idSeven] at fresh
       cases fault <;> cases fresh
+
+private theorem noLaunch (fault : Bool) (merge : OpaqueMerge.State) (n : Nat) {event next}
+    (move : RuleRunner.Step (variantRules fault) (view fault merge n).state .daemon (.fleet event) next)
+    (launch : FleetLaunch event) : False := by
+  obtain actual | rfl | ⟨_, rfl⟩ := bareFleetProjection rfl rfl
+    (fun edge => Or.inl (projectFleet fault edge)) move
+  · exact noTimedLaunch fault merge n actual launch
   · exact launch
   · exact launch
 
@@ -334,6 +338,10 @@ private theorem tables (fault : Bool) (merge : OpaqueMerge.State) (n : Nat) :
     case terminalSettled => intro id r sent; cases fault <;> cases sent
     all_goals cases fault <;> intros <;> rfl
   all_goals cases fault <;> first | (intros; rfl) | (intro h; cases h)
+
+theorem quietFleetFrame (fault : Bool) (merge : OpaqueMerge.State) (n : Nat) :
+    NoQueuedFleetWork (view fault merge n).state.fleet True :=
+  (tables fault merge n).toNoQueuedFleetWork
 
 private theorem noDuty (fault : Bool) (merge : OpaqueMerge.State) (n : Nat) (duty : NativeDuties.Duty) (id : Nat) :
     ¬ DutyOffer (variantRules fault) (view fault merge n) duty id := by

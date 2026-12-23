@@ -10,20 +10,21 @@ private def key : EscalationKey := ⟨0, 0⟩
 private def row : Issue := { row := ⟨.in_progress, true, ⟨2, 0⟩⟩ }
 private def rules (fault : Bool) : Rules := { fleet := budgetVariant fault }
 private def grant : RuleRunner.RequestRef := .grant 3
-private def event (fault : Bool) (n : Nat) : RuleRunner.Event :=
+def event (fault : Bool) (n : Nat) (ordinaryEnd : Bool := false) : RuleRunner.Event :=
   if n < 23 then WorkTail.workEvent .retention false n else
   match n with
   | 23 => .dutyInput (.work 10) 3
-  | 25 => if fault then .fleet .tick else .workerClock (.exhaust 7)
+  | 24 => if ordinaryEnd then .fleet (.base (.engine (.engine (.attemptEnded 7)))) else .fleet .tick
+  | 25 => if fault || ordinaryEnd then .fleet .tick else .workerClock (.exhaust 7)
   | 26 => .sender (.offer grant)
   | 27 => .sender (.arrive grant)
   | 28 => .sender (.receive grant)
   | _ => .fleet .tick
 
-private def owner (n : Nat) : Part :=
+def owner (n : Nat) : Part :=
   if n < 23 then WorkTail.workOwner .retention n else if n = 26 then .dispatch else .daemon
 
-private def senderEvent : Nat → Option RuleRunner.SenderAction
+def senderEvent : Nat → Option RuleRunner.SenderAction
   | 26 => some (.offer grant)
   | 27 => some (.arrive grant)
   | 28 => some (.receive grant)
@@ -65,6 +66,59 @@ private theorem initialTailFrame (fault : Bool) (merge : OpaqueMerge.State) :
   rw [meter]
   exact ⟨rfl, rfl⟩
 
+theorem budgetCausalFit {rs : Rules} (r : Runner rs) (fault ordinaryEnd : Bool)
+    (events : ∀ n, r.event n = event fault n ordinaryEnd) (owners : ∀ n, r.owner n = owner n)
+    (senders : ∀ n, r.senderEvent n = senderEvent n)
+    (cfg : (r.state 0).native.limits = some budgetScript.limits)
+    (architect : StartSent r 5 3 key) (worker : StartSent r 13 7 key)
+    (durable : RuleRunner.DurableReply (r.state 4) grant ≠ none) : CausalInputs r budgetScript := by
+  have nativeFit : NativeInputsFit r budgetScript := by
+    constructor
+    · intro n entry found; rw [events] at found
+      split_budget_sample n <;> cases fault <;> cases ordinaryEnd <;> cases found <;> rfl
+    · intro n entry typed found; rw [events]
+      split_budget_sample n <;> cases fault <;> cases ordinaryEnd <;> cases found <;> first | rfl | cases typed
+  refine ⟨⟨nativeFit, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_,
+    sampleScriptDelivers (fun _ _ _ _ => rfl), sampleScriptListed, sampleScriptOrdered, cfg⟩, ?_, ?_, ?_⟩
+  · intro n id; rw [events]
+    split_budget_sample n <;> cases fault <;> cases ordinaryEnd <;> constructor <;> intro h <;> cases h <;> rfl
+  · intro n stop; rw [events]
+    split_budget_sample n <;> cases fault <;> cases ordinaryEnd <;> constructor <;> intro h <;> cases h
+  · intro n id seen; unfold Seen at seen; rw [events] at seen
+    split_budget_sample n <;> cases fault <;> cases ordinaryEnd <;> cases seen <;>
+      first | exact ⟨6, by decide, rfl⟩ | exact ⟨14, by decide, rfl⟩
+  · intro n id seen; unfold Seen at seen; rw [events] at seen
+    split_budget_sample n <;> cases fault <;> cases ordinaryEnd <;> cases seen
+  · intro n ep seen; unfold Seen at seen; rw [events] at seen
+    split_budget_sample n <;> cases fault <;> cases ordinaryEnd <;> cases seen
+  · intro n ep; rw [events]
+    split_budget_sample n <;> cases fault <;> cases ordinaryEnd <;> constructor <;> intro h <;> cases h
+  · intro n id lost; rw [events] at lost
+    split_budget_sample n <;> cases fault <;> cases ordinaryEnd <;> cases lost
+  · intro n disconnected; rw [events] at disconnected
+    split_budget_sample n <;> cases fault <;> cases ordinaryEnd <;> cases disconnected
+  · intro n e sent who label; rw [senders] at sent; rw [owners] at who; rw [events] at label
+    split_budget_sample n <;> cases fault <;> cases ordinaryEnd <;>
+      try cases sent <;> try cases who <;> cases label <;> rfl
+  · intro n req arrival; rw [senders] at arrival
+    split_budget_sample n <;> cases arrival <;> rfl
+  · intro n req lost; rw [senders] at lost
+    split_budget_sample n <;> cases lost
+  · intro n req silent; rw [senders] at silent
+    split_budget_sample n <;> cases silent
+  · intro n e controller _; rw [owners] at controller
+    split_budget_sample n <;> cases controller
+  · intro n e dispatch seen command; unfold Seen at seen; rw [owners] at dispatch; rw [events] at seen
+    split_budget_sample n <;> cases fault <;> cases ordinaryEnd <;>
+      try cases dispatch <;> cases seen <;> first | rfl | cases command
+  · intro n id inbound; rw [events] at inbound
+    split_budget_sample n <;> cases fault <;> cases ordinaryEnd <;> cases inbound <;>
+      first | exact ⟨5, by decide, _, architect⟩ | exact ⟨13, by decide, _, worker⟩
+  · intro n stop inbound; rw [events] at inbound
+    split_budget_sample n <;> cases fault <;> cases ordinaryEnd <;> cases inbound
+  · intro n req arrived
+    split_budget_sample n <;> cases arrived <;> exact ⟨4, by decide, durable⟩
+
 private theorem budgetFits {rs : Rules} (r : Runner rs) (fault : Bool) (merge : OpaqueMerge.State)
     (states : ∀ n ≤ 29, r.state n = (budgetReceiptedPrefix fault merge).state n)
     (initialSender : r.sender 0 = {})
@@ -84,50 +138,7 @@ private theorem budgetFits {rs : Rules} (r : Runner rs) (fault : Bool) (merge : 
     cases fault <;> exact ⟨rfl, rfl, rfl⟩
   have durable : RuleRunner.DurableReply (r.state 4) grant ≠ none := by
     rw [states 4 (by decide)]; cases fault <;> intro h <;> cases h
-  have nativeFit : NativeInputsFit r budgetScript := by
-    constructor
-    · intro n entry found; rw [events] at found
-      split_budget_sample n <;> cases fault <;> cases found <;> rfl
-    · intro n entry typed found; rw [events]
-      split_budget_sample n <;> cases fault <;> cases found <;> first | rfl | cases typed
-  refine ⟨boot, ⟨⟨nativeFit, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_,
-    sampleScriptDelivers (fun _ _ _ _ => rfl), sampleScriptListed, sampleScriptOrdered, cfg⟩, ?_, ?_, ?_⟩⟩
-  · intro n id; rw [events]
-    split_budget_sample n <;> cases fault <;> constructor <;> intro h <;> cases h <;> rfl
-  · intro n stop; rw [events]
-    split_budget_sample n <;> cases fault <;> constructor <;> intro h <;> cases h
-  · intro n id seen; unfold Seen at seen; rw [events] at seen
-    split_budget_sample n <;> cases fault <;> cases seen <;>
-      first | exact ⟨6, by decide, rfl⟩ | exact ⟨14, by decide, rfl⟩
-  · intro n id seen; unfold Seen at seen; rw [events] at seen
-    split_budget_sample n <;> cases fault <;> cases seen
-  · intro n ep seen; unfold Seen at seen; rw [events] at seen
-    split_budget_sample n <;> cases fault <;> cases seen
-  · intro n ep; rw [events]
-    split_budget_sample n <;> cases fault <;> constructor <;> intro h <;> cases h
-  · intro n id lost; rw [events] at lost
-    split_budget_sample n <;> cases fault <;> cases lost
-  · intro n disconnected; rw [events] at disconnected
-    split_budget_sample n <;> cases fault <;> cases disconnected
-  · intro n e sent who label; rw [senders] at sent; rw [owners] at who; rw [events] at label
-    split_budget_sample n <;> cases fault <;> try cases sent <;> try cases who <;> cases label <;> rfl
-  · intro n req arrival; rw [senders] at arrival
-    split_budget_sample n <;> cases arrival <;> rfl
-  · intro n req lost; rw [senders] at lost
-    split_budget_sample n <;> cases lost
-  · intro n req silent; rw [senders] at silent
-    split_budget_sample n <;> cases silent
-  · intro n e controller _; rw [owners] at controller
-    split_budget_sample n <;> cases controller
-  · intro n e dispatch seen command; unfold Seen at seen; rw [owners] at dispatch; rw [events] at seen
-    split_budget_sample n <;> cases fault <;> try cases dispatch <;> cases seen <;> first | rfl | cases command
-  · intro n id inbound; rw [events] at inbound
-    split_budget_sample n <;> cases fault <;> cases inbound <;>
-      first | exact ⟨5, by decide, _, architect⟩ | exact ⟨13, by decide, _, worker⟩
-  · intro n stop inbound; rw [events] at inbound
-    split_budget_sample n <;> cases fault <;> cases inbound
-  · intro n req arrived
-    split_budget_sample n <;> cases arrived <;> exact ⟨4, by decide, durable⟩
+  exact ⟨boot, budgetCausalFit r fault false events owners senders cfg architect worker durable⟩
 
 private theorem noBudgetOutcomeAt (merge : OpaqueMerge.State) (bad : Runner (rules true))
     (before : ∀ n ≤ 29, bad.state n = (budgetReceiptedPrefix true merge).state n)
@@ -142,22 +153,26 @@ private theorem noBudgetOutcomeAt (merge : OpaqueMerge.State) (bad : Runner (rul
     rw [idx, after]
     exact ⟨rfl, rfl, rfl⟩
 
-/-- Both fair arms see the same budget boundary and handlers. The original
-records the autonomous end; the mutant keeps the exact worker indefinitely. -/
-theorem matchedSpentBudget (merge : OpaqueMerge.State) :
-    ∃ (good : Runner Original) (bad : Runner (rules true)),
-      Boots good ∧ Boots bad ∧ CausalInputs good budgetScript ∧ CausalInputs bad budgetScript ∧
-      Temporal good ∧ Temporal bad ∧ bad.originalUntil = 0 ∧
-      (∀ n ≤ 25, good.state n = bad.state n ∧ good.sender n = bad.sender n) ∧
-      (∀ n < 25, good.owner n = bad.owner n ∧ good.event n = bad.event n ∧ good.senderEvent n = bad.senderEvent n) ∧
-      (world (good.state 25)).daemon.attempts 7 = some ⟨key, .worker, .running⟩ ∧
-      (project good budgetScript).workerBudget 0 ≤ (project good budgetScript).workerSpent 25 7 ∧
-      (project bad budgetScript).workerBudget 0 ≤ (project bad budgetScript).workerSpent 25 7 ∧
-      (project good budgetScript).workerExhausted 25 7 ∧
-      (world (good.state 26)).daemon.attempts 7 = some ⟨key, .worker, .ended⟩ ∧
-      (∀ m ≥ 25, ¬ IssueReplaced bad m key ∧ ¬ (project bad budgetScript).workerExhausted m 7 ∧
-        (world (bad.state m)).daemon.attempts 7 = some ⟨key, .worker, .running⟩) ∧
-      ¬ Deadlines bad (project bad budgetScript) := by
+private structure BudgetPair (merge : OpaqueMerge.State) where
+  good : Runner Original
+  bad : Runner (rules true)
+  bootGood : Boots good
+  bootBad : Boots bad
+  fitGood : CausalInputs good budgetScript
+  fitBad : CausalInputs bad budgetScript
+  fairGood : Temporal good
+  fairBad : Temporal bad
+  fixedFault : bad.originalUntil = 0
+  before : ∀ n ≤ 29, good.state n = (budgetReceiptedPrefix false merge).state n ∧
+    bad.state n = (budgetReceiptedPrefix true merge).state n ∧
+    good.sender n = (budgetReceiptedPrefix false merge).sender n ∧
+    bad.sender n = (budgetReceiptedPrefix true merge).sender n
+  labels : ∀ n, good.event n = event false n ∧ bad.event n = event true n ∧
+    good.owner n = owner n ∧ bad.owner n = owner n ∧ good.senderEvent n = senderEvent n ∧
+    bad.senderEvent n = senderEvent n
+  badTail : ∀ n, bad.state (29 + n) = (view true merge n).state
+
+private theorem budgetPair (merge : OpaqueMerge.State) : Nonempty (BudgetPair merge) := by
   obtain ⟨a, b, fairA, fairB, _, fixed, before, prefixLabels, tail, tailStates⟩ :=
     joinSettledPair (budgetReceiptedPrefix false merge) (budgetReceiptedPrefix true merge)
       (budgetTail false merge) (budgetTail true merge) (initialTailFrame false merge) (initialTailFrame true merge)
@@ -181,11 +196,13 @@ theorem matchedSpentBudget (merge : OpaqueMerge.State) :
   obtain ⟨bootB, fitB⟩ := budgetFits b true merge (fun n le => (before n le).2.1)
     ((before 0 (by decide)).2.2.2.trans rfl) (fun n => (labels n).2.1) (fun n => (labels n).2.2.2.1)
     (fun n => (labels n).2.2.2.2.2)
-  have badForever (m : Nat) (later : 25 ≤ m) :=
-    noBudgetOutcomeAt merge b (fun n le => (before n le).2.1) (fun n => (tailStates n).2) m later
-  have badOutcome (m : Nat) (later : 25 ≤ m) :
-      ¬ IssueReplaced b m key ∧ ¬ (project b budgetScript).workerExhausted m 7 ∧
-      (world (b.state m)).daemon.attempts 7 = some ⟨key, .worker, .running⟩ := by
+  exact ⟨⟨a, b, bootA, bootB, fitA, fitB, fairA, fairB, fixed, before, labels, fun n => (tailStates n).2⟩⟩
+
+private theorem BudgetPair.badOutcome {merge : OpaqueMerge.State} (pair : BudgetPair merge) (m : Nat) (later : 25 ≤ m) :
+      ¬ IssueReplaced pair.bad m key ∧ ¬ (project pair.bad budgetScript).workerExhausted m 7 ∧
+      (world (pair.bad.state m)).daemon.attempts 7 = some ⟨key, .worker, .running⟩ := by
+    have badForever (n : Nat) (late : 25 ≤ n) :=
+      noBudgetOutcomeAt merge pair.bad (fun i le => (pair.before i le).2.1) pair.badTail n late
     have state := badForever m later
     refine ⟨?_, ?_, state.2.1⟩
     · rintro ⟨x, found, closed | ⟨stop, recorded, same⟩ | changed⟩
@@ -195,32 +212,59 @@ theorem matchedSpentBudget (merge : OpaqueMerge.State) :
     · intro ⟨_, _, wrote, _, _⟩
       rw [(badForever (m + 1) (by omega)).2.2] at wrote
       cases wrote
-  have reachedA : (project a budgetScript).workerBudget 0 ≤ (project a budgetScript).workerSpent 25 7 := by
-    change a.limits.workerBudget 0 ≤ (a.state 25).native.spent 7
+
+/-- Both fair arms see the same budget boundary and handlers. The original
+records the autonomous end; the mutant keeps the exact worker indefinitely. -/
+theorem matchedSpentBudget (merge : OpaqueMerge.State) :
+    ∃ (good : Runner Original) (bad : Runner (rules true)),
+      Boots good ∧ Boots bad ∧ CausalInputs good budgetScript ∧ CausalInputs bad budgetScript ∧
+      Temporal good ∧ Temporal bad ∧ bad.originalUntil = 0 ∧
+      (∀ n ≤ 25, good.state n = bad.state n ∧ good.sender n = bad.sender n) ∧
+      (∀ n < 25, good.owner n = bad.owner n ∧ good.event n = bad.event n ∧ good.senderEvent n = bad.senderEvent n) ∧
+      (world (good.state 25)).daemon.attempts 7 = some ⟨key, .worker, .running⟩ ∧
+      (project good budgetScript).workerBudget 0 ≤ (project good budgetScript).workerSpent 25 7 ∧
+      (project bad budgetScript).workerBudget 0 ≤ (project bad budgetScript).workerSpent 25 7 ∧
+      (project good budgetScript).workerExhausted 25 7 ∧
+      (world (good.state 26)).daemon.attempts 7 = some ⟨key, .worker, .ended⟩ ∧
+      (∀ m ≥ 25, ¬ IssueReplaced bad m key ∧ ¬ (project bad budgetScript).workerExhausted m 7 ∧
+        (world (bad.state m)).daemon.attempts 7 = some ⟨key, .worker, .running⟩) ∧
+      ¬ Deadlines bad (project bad budgetScript) := by
+  obtain ⟨pair⟩ := budgetPair merge
+  have reachedA : (project pair.good budgetScript).workerBudget 0 ≤ (project pair.good budgetScript).workerSpent 25 7 := by
+    change pair.good.limits.workerBudget 0 ≤ (pair.good.state 25).native.spent 7
     unfold Runner.limits
-    rw [(before 0 (by decide)).1, (before 25 (by decide)).1]
+    rw [(pair.before 0 (by decide)).1, (pair.before 25 (by decide)).1]
     exact Nat.le_refl 4
-  have reachedB : (project b budgetScript).workerBudget 0 ≤ (project b budgetScript).workerSpent 25 7 := by
-    change b.limits.workerBudget 0 ≤ (b.state 25).native.spent 7
+  have reachedB : (project pair.bad budgetScript).workerBudget 0 ≤ (project pair.bad budgetScript).workerSpent 25 7 := by
+    change pair.bad.limits.workerBudget 0 ≤ (pair.bad.state 25).native.spent 7
     unfold Runner.limits
-    rw [(before 0 (by decide)).2.1, (before 25 (by decide)).2.1]
+    rw [(pair.before 0 (by decide)).2.1, (pair.before 25 (by decide)).2.1]
     exact Nat.le_refl 4
-  refine ⟨a, b, bootA, bootB, fitA, fitB, fairA, fairB, fixed, ?_, ?_, ?_, reachedA, reachedB,
-    projectedAutonomousWorkerExhaustion a budgetScript 25 7 (labels 25).1 (by rw [(before 25 (by decide)).1]; rfl),
-    (by rw [(before 26 (by decide)).1]; rfl), badOutcome, ?_⟩
+  refine ⟨pair.good, pair.bad, pair.bootGood, pair.bootBad, pair.fitGood, pair.fitBad, pair.fairGood, pair.fairBad,
+    pair.fixedFault, ?_, ?_, ?_, reachedA, reachedB,
+    projectedAutonomousWorkerExhaustion pair.good budgetScript 25 7 (pair.labels 25).1
+      (by rw [(pair.before 25 (by decide)).1]; rfl),
+    (by rw [(pair.before 26 (by decide)).1]; rfl), pair.badOutcome, ?_⟩
   · intro n early
-    obtain ⟨sa, sb, ta, tb⟩ := before n (by omega)
-    split_budget_sample n <;> first | omega | exact ⟨sa.trans sb.symm, ta.trans tb.symm⟩
+    obtain ⟨a, b, sa, sb⟩ := pair.before n (by omega)
+    obtain ⟨l, sl⟩ := budgetSharedState false merge early
+    obtain ⟨r, sr⟩ := budgetSharedState true merge early
+    exact ⟨a.trans (l.trans (r.symm.trans b.symm)), sa.trans (sl.trans (sr.symm.trans sb.symm))⟩
   · intro n early
-    obtain ⟨e, f, p, q, g, h⟩ := labels n
+    obtain ⟨e, f, p, q, g, h⟩ := pair.labels n
     refine ⟨p.trans q.symm, ?_, g.trans h.symm⟩
-    split_budget_sample n <;> first | omega | exact e.trans f.symm
-  · rw [(before 25 (by decide)).1]; rfl
+    have same : event false n = event true n := by
+      by_cases common : n < 23
+      · simp only [event, ite_eq_left common]
+      · have last : n = 23 ∨ n = 24 := by omega
+        rcases last with rfl | rfl <;> rfl
+    exact e.trans (same.trans f.symm)
+  · rw [(pair.before 25 (by decide)).1]; rfl
   · intro deadlines
     obtain ⟨m, after, replaced | ⟨ended, _⟩⟩ :=
-      deadlines.2.2.2.2.1 25 7 key (badOutcome 25 (by decide)).2.2 reachedB
-    · exact (badOutcome m after).1 replaced
-    · exact (badOutcome m after).2.1 ended
+      deadlines.2.2.2.2.1 25 7 key (pair.badOutcome 25 (by decide)).2.2 reachedB
+    · exact (pair.badOutcome m after).1 replaced
+    · exact (pair.badOutcome m after).2.1 ended
 
 #print axioms matchedSpentBudget
 

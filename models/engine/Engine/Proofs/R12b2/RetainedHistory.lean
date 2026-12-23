@@ -527,13 +527,16 @@ private theorem takeAtThree (merge : OpaqueMerge.State) :
     ⟨rfl, rfl⟩ ⟨rfl, trivial⟩)) (by intro i h; cases h)
     (s.intakeOfReader (.work 10) 3 key (Or.inl ⟨⟨_, rfl, rfl, rfl, rfl, rfl⟩, Or.inl rfl⟩))
 
+def retentionDeliveredPrefix (merge : OpaqueMerge.State) : Prefix Original 24 :=
+  let p := retentionCutPrefix merge
+  Contracts.Proofs.R12b2.appendNative p .daemon (.dutyInput (.work 10) 3) (takeRetainedDuty (p.state 23))
+    (takeAtThree merge) (Or.inr (Or.inl trivial))
+
 /-- Both arms consume the exact source and deliver it before the budget
 boundary. The earlier retained decision does not prevent budget exhaustion. -/
 def budgetProbePrefix (merge : OpaqueMerge.State) : Prefix Original 25 :=
-  let p := retentionCutPrefix merge
-  let s := takeRetainedDuty (p.state 23)
-  let next := Contracts.Proofs.R12b2.appendNative p .daemon (.dutyInput (.work 10) 3) s
-    (takeAtThree merge) (Or.inr (Or.inl trivial))
+  let next := retentionDeliveredPrefix merge
+  let s := next.state 24
   Contracts.Proofs.R12b2.appendNative next .daemon (.fleet .tick) (afterTick s)
     (tick s rfl rfl rfl rfl) (Or.inr (Or.inl trivial))
 
@@ -593,6 +596,21 @@ def budgetReceiptedPrefix (fault : Bool) (merge : OpaqueMerge.State) :
   WorkStop.appendReceipt (budgetVariant fault) (budgetBranch fault merge) (.grant 3) (.grant (.committed ⟨0, 2⟩))
     (by intro id h; cases h) (by cases fault <;> intro h <;> cases h) (by cases fault <;> rfl)
     (by cases fault <;> rfl) (by cases fault <;> rfl) (by cases fault <;> rfl) (by cases fault <;> rfl)
+
+theorem budgetSharedState (fault : Bool) (merge : OpaqueMerge.State) {n : Nat} (early : n ≤ 25) :
+    (budgetReceiptedPrefix fault merge).state n = (budgetProbePrefix merge).state n ∧
+    (budgetReceiptedPrefix fault merge).sender n = (budgetProbePrefix merge).sender n := by
+  have receipts := WorkStop.appendReceiptFrame (budgetVariant fault) (budgetBranch fault merge) (.grant 3)
+    (.grant (.committed ⟨0, 2⟩)) (by intro id h; cases h) (by cases fault <;> intro h <;> cases h)
+    (by cases fault <;> rfl) (by cases fault <;> rfl) (by cases fault <;> rfl)
+    (by cases fault <;> rfl) (by cases fault <;> rfl) (Nat.le_succ_of_le early)
+  have shared :
+      (budgetBranch fault merge).state n = (budgetProbePrefix merge).state n ∧
+      (budgetBranch fault merge).sender n = (budgetProbePrefix merge).sender n := by
+    cases fault <;> exact ⟨ite_eq_left early, ite_eq_left early⟩
+  exact ⟨receipts.1.trans shared.1, receipts.2.trans shared.2⟩
+
+#print axioms budgetSharedState
 
 #print axioms budgetProbePrefix
 #print axioms atSpentBudget

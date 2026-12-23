@@ -580,6 +580,7 @@ private theorem opaqueSettlementFacts (fault : Bool) (merge : OpaqueMerge.State)
   · cases recover <;> cases fault <;> constructor <;>
       first | exact Contracts.Proofs.R12b2.noCandidateWithoutEligibility (fun _ => rfl)
             | exact Contracts.Proofs.R12b2.noWorkReadyWithoutSources _ (fun _ => rfl) (fun _ => rfl)
+            | (unfold Contracts.Proofs.R12b2.AttemptsEnded; intro _ _ found; cases found)
             | (intros; first | rfl | contradiction)
   all_goals cases recover <;> cases fault <;> first | rfl | (intro _; rfl) | (intro _ _; rfl) | (intro h; cases h)
 
@@ -1295,6 +1296,10 @@ private theorem terminalSettledWork (fault : Bool) (merge : OpaqueMerge.State) (
   refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, terminalSettledChoice fault merge n,
     fun i => (terminalSettledControl fault merge n i).1, ?_⟩
   · constructor
+    case attemptsEnded =>
+      unfold Contracts.Proofs.R12b2.AttemptsEnded
+      intro _ _ found
+      cases fault <;> cases found
     all_goals try (cases fault <;>
       first | exact Contracts.Proofs.R12b2.noCandidateWithoutEligibility (fun _ => rfl)
             | exact Contracts.Proofs.R12b2.noWorkReadyWithoutSources _ (fun _ => rfl) (fun _ => rfl)
