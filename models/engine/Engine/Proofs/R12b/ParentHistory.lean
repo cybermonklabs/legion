@@ -328,12 +328,12 @@ private def bootEvent (n : Nat) : RuleRunner.Event :=
 private theorem keepsBootFleet (v : ParentCapacityControls.Variant) (e : TimedFleet.Event)
     (ordinary : ¬ ParentCapacityControls.removedRule e)
     (notFailure : ¬ ParentCapacityControls.childFailureEnqueue e)
-    (notRearm : match e with | .base (.engine (.rearmDuty _)) => False | _ => True) :
+    (notRearm : ParentCapacityControls.Variant.dropsRefusedParentRearm.keeps e) :
     v.keeps e := by
   cases v
   · exact Or.inl rfl
   · exact Or.inr ordinary
-  · exact Or.inr notRearm
+  · exact notRearm
   · exact Or.inr notFailure
 
 private theorem bootStep (merge : OpaqueMerge.State) (v : ParentCapacityControls.Variant) (n : Nat)
@@ -341,16 +341,16 @@ private theorem bootStep (merge : OpaqueMerge.State) (v : ParentCapacityControls
     RuleRunner.Step (rules v) (bootSample merge n) (bootOwner n) (bootEvent n) (bootSample merge (n + 1)) := by
   rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | later
   · exact liftBootFleet v (RuleRunner.grantLaunchStep merge 0 (by decide))
-      (keepsBootFleet v _ (fun h => h) (fun h => h) trivial)
+      (keepsBootFleet v _ (fun h => h) (fun h => h) (Or.inr trivial))
   · exact liftBootEligibility v (RuleRunner.grantLaunchStep merge 1 (by decide))
   · exact liftBootFleet v (RuleRunner.grantLaunchStep merge 2 (by decide))
-      (keepsBootFleet v _ (fun h => h) (fun h => h) trivial)
+      (keepsBootFleet v _ (fun h => h) (fun h => h) (Or.inr trivial))
   · exact liftBootFleet v (RuleRunner.grantLaunchStep merge 3 (by decide))
-      (keepsBootFleet v _ (fun h => h) (fun h => h) trivial)
+      (keepsBootFleet v _ (fun h => h) (fun h => h) (Or.inr trivial))
   · exact liftBootFleet v (RuleRunner.grantLaunchStep merge 4 (by decide))
-      (keepsBootFleet v _ (fun h => h) (fun h => h) trivial)
+      (keepsBootFleet v _ (fun h => h) (fun h => h) (Or.inr trivial))
   · exact liftBootFleet v (RuleRunner.grantLaunchStep merge 5 (by decide))
-      (keepsBootFleet v _ (fun h => h) (fun h => h) trivial)
+      (keepsBootFleet v _ (fun h => h) (fun h => h) (Or.inr trivial))
   · exact .ingress _ _ rfl
   · exact liftBootReady v (configuredArchitectStarts merge).2
   · exact createChild merge v
@@ -392,7 +392,7 @@ theorem configuredParentCapacityTrigger {rules : Rules} (merge : OpaqueMerge.Sta
   change ∃ t, (fleet (due merge)).engine.eligibleSince duty.child = some t ∧
     t + b.admissionLimit duty.child.issue ≤ (timed (due merge)).now
   rw [admissionLimit]
-  exact ⟨0, rfl, by decide⟩
+  exact ⟨0, rfl, Nat.le_refl 1⟩
 
 #print axioms configuredParentCapacityTrigger
 
