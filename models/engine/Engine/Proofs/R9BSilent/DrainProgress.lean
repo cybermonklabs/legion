@@ -1,0 +1,90 @@
+import Engine.Proofs.R9.DrainEnable
+import Engine.Proofs.R9.CutoverAttachedFrame
+
+namespace Engine.V7.Contracts.Proofs.R9BSilent
+
+open Engine.V6 TimedFleet
+open OpaqueModeDrain (Mode)
+
+private theorem finishTarget {s t : RuleRunner.State} {p issue epoch picked old target}
+    (phase : (s.native.drain.ledger s.fleet issue).phase = .draining old target)
+    (actual : RuleRunner.Step Original s p (.drain (.finishSwitch issue epoch picked)) t) :
+    picked = target := by
+  have move := actual.drainEffect
+  clear actual
+  cases move
+  exact (OpaqueModeDrain.Phase.draining.inj (phase.symm.trans (by assumption))).2.symm
+
+private theorem attachedFinishTarget {s t : RuleRunner.State} {p issue epoch picked old target limits}
+    (phase : (s.native.drain.ledger s.fleet issue).phase = .draining old target)
+    (tracked : s.modeIssue = some issue) (configured : s.native.limits = some limits)
+    (actual : RuleRunner.Step Original s p (.mode (.finishSwitch epoch picked)) t) : picked = target := by
+  have before := actual.attachedControlAgreesAtPhaseEdge configured tracked rfl
+  have opaquePhase := before.1.trans phase
+  cases actual
+  cases ‹OpaqueModeDrain.Step _ _ _ _ _›
+  exact (OpaqueModeDrain.Phase.draining.inj (opaquePhase.symm.trans (by assumption))).2.symm
+
+/-- Recurring real compare-and-set offers service the same active drain.
+The selected route can abort or finish; a finish must use the target of
+that drain, not a target supplied by the fairness premise. -/
+theorem coveredDrainSelectsActualConclusion (r : Runner Original) (boot : Boots r)
+    (issue epoch n : Nat) (old target : Mode) (limits : Limits)
+    (service : DrainConclusionService r)
+    (configured : ∀ k, (r.state k).native.limits = some limits)
+    (persists : (¬ ∃ k ≥ n, ∃ abort, CutoverConclusion r k issue epoch old target abort) →
+      ∀ k ≥ n, ((r.state k).native.drain.ledger (timed (r.state k)) issue).phase = .draining old target)
+    (recurs : (¬ ∃ k ≥ n, ∃ abort, CutoverConclusion r k issue epoch old target abort) →
+      ∀ j ≥ n, ∃ k ≥ j, ∃ abort : Bool, ∃ t,
+      let e := if (r.state 0).modeIssue = some issue then
+        RuleRunner.Event.mode (if abort then .abortSwitch epoch else .finishSwitch epoch target)
+        else RuleRunner.Event.drain (if abort then .abortSwitch issue epoch else .finishSwitch issue epoch target)
+      RuleRunner.Step Original (r.state k) .dispatch e t ∧
+        RuleRunner.NativeUrgency.permits Original (r.state k) e) :
+    ∃ k ≥ n, ∃ abort, CutoverConclusion r k issue epoch old target abort := by
+  classical
+  by_contra missing
+  have phase := persists missing
+  have eligible : ∀ j ≥ n, ∃ k ≥ j, ∃ e t,
+      ((∃ picked, e = .drain (.finishSwitch issue epoch picked)) ∨ e = .drain (.abortSwitch issue epoch) ∨
+        ((r.state 0).modeIssue = some issue ∧ ((∃ picked, e = .mode (.finishSwitch epoch picked)) ∨
+          e = .mode (.abortSwitch epoch)))) ∧
+      RuleRunner.Step (r.policy k) (r.state k) .dispatch e t ∧ RuleRunner.NativeUrgency.permits (r.policy k) (r.state k) e := by
+    intro j after
+    obtain ⟨k, lower, abort, t, step, legal⟩ := recurs missing j after
+    have pinned : r.policy k = Original := by simp [Runner.policy]
+    by_cases attached : (r.state 0).modeIssue = some issue
+    · rw [if_pos attached] at step legal
+      refine ⟨k, lower, _, t, Or.inr (Or.inr ⟨attached, ?_⟩), pinned.symm ▸ step, pinned.symm ▸ legal⟩
+      cases abort
+      · exact Or.inl ⟨target, rfl⟩
+      · exact Or.inr rfl
+    · rw [if_neg attached] at step legal
+      refine ⟨k, lower, _, t, ?_, pinned.symm ▸ step, pinned.symm ▸ legal⟩
+      cases abort
+      · exact Or.inl ⟨target, rfl⟩
+      · exact Or.inr (Or.inl rfl)
+  obtain ⟨k, lower, owner, chosen⟩ := service issue epoch n eligible
+  apply missing
+  have pinned : r.policy k = Original := by simp [Runner.policy]
+  rcases chosen with ⟨picked, finished⟩ | aborted | ⟨tracked, ⟨picked, finished⟩ | aborted⟩
+  · have step := r.nativeStepAt k _ finished (by intro _ impossible; cases impossible)
+    rw [pinned, owner] at step
+    have same := finishTarget (phase k lower) step
+    subst picked
+    exact ⟨k, lower, false, R9.nativeSelectedCutoverRecords r boot k issue epoch old target false owner finished (phase k lower)⟩
+  · exact ⟨k, lower, true, R9.nativeSelectedCutoverRecords r boot k issue epoch old target true owner aborted (phase k lower)⟩
+  · have bound := (R9.modeAttachmentFixed r k).trans tracked
+    have step := r.nativeStepAt k _ finished (by intro _ impossible; cases impossible)
+    rw [pinned, owner] at step
+    have same := attachedFinishTarget (phase k lower) bound (configured k) step
+    subst picked
+    exact ⟨k, lower, false, R9.attachedSelectedCutoverRecords r boot k issue epoch old target false owner
+      bound limits (configured k) finished (phase k lower)⟩
+  · have bound := (R9.modeAttachmentFixed r k).trans tracked
+    exact ⟨k, lower, true, R9.attachedSelectedCutoverRecords r boot k issue epoch old target true owner
+      bound limits (configured k) aborted (phase k lower)⟩
+
+#print axioms coveredDrainSelectsActualConclusion
+
+end Engine.V7.Contracts.Proofs.R9BSilent

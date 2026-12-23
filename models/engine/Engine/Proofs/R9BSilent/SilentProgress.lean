@@ -2,6 +2,7 @@ import Engine.Proofs.R9.SilentReceipt
 import Engine.Proofs.R9.SilentService
 import Engine.Proofs.R9BSilent.WorkDrainResolution
 import Engine.Proofs.FairContinuation.ClockFrame
+import Engine.Proofs.R9BSilent.DrainProgress
 
 namespace Engine.V7.Contracts.Proofs.R9BSilent
 
