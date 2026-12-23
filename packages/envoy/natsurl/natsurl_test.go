@@ -5,10 +5,6 @@ import (
 	"testing"
 )
 
-// Check answers each rule's reason at the position of the URL that breaks it, and lets through
-// what nats.go reads as written. The URLs carry no credential: what a refusal prints is held by
-// the callers' tests (internal/bus credential_printed_test.go, the daemon's natsauth
-// printed_test.go), which put made-up credentials in these places.
 func TestCheck(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
@@ -50,8 +46,6 @@ func TestCheck(t *testing.T) {
 	}
 }
 
-// CheckEntries is Check without the tail rule: a later entry with a user name and another scheme,
-// or none, is dialled; the pool's scheme and the per-URL rules still hold.
 func TestCheckEntries(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
@@ -72,8 +66,6 @@ func TestCheckEntries(t *testing.T) {
 	}
 }
 
-// EntryRefusal refuses a comma, which nats.go reads as a list of servers once its caller joins
-// the entries, before Refusal's rules, and is Refusal otherwise.
 func TestEntryRefusal(t *testing.T) {
 	for _, tc := range []struct{ server, reason string }{
 		{"nats://host:4222", ""},

@@ -1,5 +1,3 @@
-// Package api is the broker's HTTP surface: routes_table.go lists every route with the
-// authentication it needs, and this file authenticates callers and writes responses.
 package api
 
 import (

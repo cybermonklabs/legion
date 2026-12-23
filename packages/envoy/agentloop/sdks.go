@@ -9,11 +9,8 @@ import (
 	"github.com/grafana/ai-sdk/provider"
 )
 
-// FinishToolCalls is Step.Finish of a call whose reply asked for tools.
 const FinishToolCalls = string(provider.FinishReasonToolCalls)
 
-// AnthropicSDK is the part of a run on anthropic-messages and azure-anthropic that reaches
-// Anthropic's SDK. agentloop/anthropicsdk's SDK is one, which agentloop/protocols registers.
 type AnthropicSDK interface {
 	Model(baseURL, modelID string, client *http.Client) provider.LanguageModel
 	AzureModel(baseURL, modelID, deployment string, token func(context.Context) (string, error), client *http.Client) (provider.LanguageModel, error)
@@ -42,8 +39,6 @@ type AnthropicContent = interface {
 	Blocks() []json.RawMessage
 }
 
-// ResponsesSDK is the part of a run on openai-responses that reaches OpenAI's SDK.
-// agentloop/responsessdk's SDK is one, which agentloop/protocols registers.
 type ResponsesSDK interface {
 	Model(baseURL, modelID string, client *http.Client) provider.LanguageModel
 	Options(reasoningEffort string) provider.ProviderOption
@@ -58,12 +53,8 @@ var (
 	responsesUsed atomic.Pointer[ResponsesSDK]
 )
 
-// UseAnthropic registers sdk as the SDK every run on anthropic-messages and azure-anthropic
-// calls. A binary calls it once, at init, before any run: agentloop/protocols does.
 func UseAnthropic(sdk AnthropicSDK) { anthropicUsed.Store(&sdk) }
 
-// UseResponses registers sdk as the SDK every run on openai-responses calls. A binary calls it
-// once, at init, before any run: agentloop/protocols does.
 func UseResponses(sdk ResponsesSDK) { responsesUsed.Store(&sdk) }
 
 func anthropicSDK() AnthropicSDK {

@@ -90,7 +90,7 @@ const {
   ...declineWords
 } = ASK_DECLINE_WORDS;
 const { hand_on_refused, rewrite_refused, ...menuWords } = ASK_MENU_WORDS;
-const { stopped: decisionStopped, ...actWords } = DECISION_ACT_WORDS;
+const { keeping, sending_change, stopped: decisionStopped, ...actWords } = DECISION_ACT_WORDS;
 
 const ASK_BODY_WORDS = freeze({
   approval: approvalWords,
@@ -130,7 +130,13 @@ const DECISION_CARD_WORDS = freeze({
   state: DECISION_STATE_WORDS,
 } as const);
 
-const DECISION_CARD_ANSWERS = freeze({ stopped: decisionStopped } as const);
+/** The decision card's words for a Keep or a Change still out or stopped on its way, which it
+ *  says only after the reader's act. */
+const DECISION_CARD_ANSWERS = freeze({
+  keeping,
+  sending_change,
+  stopped: decisionStopped,
+} as const);
 
 export default {
   add: {

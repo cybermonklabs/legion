@@ -1,7 +1,3 @@
-// request_approver_test.go pins the approver POST /v1/requests and GET /v1/requests/{id} answer:
-// whom the request's credential-request record names to decide it, a person's login or anyone
-// signed in to the broker's approval page, so the asking session can tell whom it waits on. A
-// request no person decides answers null.
 package api_test
 
 import (

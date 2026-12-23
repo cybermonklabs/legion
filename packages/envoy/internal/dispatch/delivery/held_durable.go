@@ -1,3 +1,4 @@
+//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7349
 package delivery
 
 import (
@@ -35,14 +36,6 @@ func intakeHoldName(durable string) string { return "delivery-intake-" + durable
 
 const intakeFallbackRetry = 15 * time.Minute
 
-// PushIntakeHold is the name of the hold (duty_holds) of the delivery intake's durable, under which
-// the one process that delivers from it hands each push of a branch to its importer (PushImports).
-// The intake takes the row before its NATS client has connected (attempt takes the hold before its
-// first call to NATS), renews it every intakeHoldRenew while the database answers, whether NATS
-// answers or not, and releases it when it stops; a dead holder's row lapses intakeHoldTTL after its
-// last renewal. A live row so says that a process runs the intake that would hand a push over, not
-// that pushes are arriving: while that process's NATS is out of reach, a source a recent sync
-// covers waits for the importer's one-hour cover, which bounds the lag.
 func PushIntakeHold() string { return intakeHoldName(bus.DispatchDeliveryDurable) }
 
 type intakeHoldToken struct {
@@ -71,10 +64,6 @@ func parseIntakeHoldToken(token string) intakeHoldToken {
 	return intakeHoldToken{subject: subject, start: sequence}
 }
 
-// DurableLeases is the pool a held durable takes its hold and consumer lease on and renews the hold
-// through: the reservation ReserveDurableLeases makes of store.Pool.Leases, which StartIntakes hands
-// each intake and a held durable outside this package (NewHeldDurable) takes from its own. A
-// *pgxpool.Pool is both.
 type DurableLeases interface {
 	duty.Leases
 	duty.Holds
@@ -164,9 +153,10 @@ func (d *heldDurable) run(ctx context.Context) {
 		arm()
 		d.stop(stopping)
 	}()
-	binds := clock.NewTicker(d.holdClock, cmp.Or(d.bindEvery, durableBindInterval), false)
+	_, renew, poll := d.tuning.holdSchedule()
+	binds := clock.NewTicker(d.holdClock, cmp.Or(d.bindEvery, poll), false)
 	defer binds.Stop()
-	checks := clock.NewTicker(d.holdClock, intakeHoldRenew, false)
+	checks := clock.NewTicker(d.holdClock, renew, false)
 	defer checks.Stop()
 	lapse := d.holdClock.NewTimer(time.Hour)
 	lapse.Stop()
@@ -284,8 +274,9 @@ func (d *heldDurable) takeHold(ctx context.Context) (left time.Duration) {
 		d.throttle.reportStandby(d.tuning.log, d.name, heldElsewhere)
 		return left
 	}
+	ttl, renew, _ := d.tuning.holdSchedule()
 	hold, err := duty.TryHold(bounded, d.leases, holdName, d.holder, duty.HoldOptions{
-		TTL: intakeHoldTTL, Renew: intakeHoldRenew, Margin: intakeHoldMargin, Token: token, CompareToken: true, Logger: d.tuning.log,
+		TTL: ttl, Renew: renew, Margin: intakeHoldMargin, Token: token, CompareToken: true, Logger: d.tuning.log,
 		Clock: d.holdClock,
 	})
 	if err != nil {

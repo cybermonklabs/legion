@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/legion/tools/models/internal/manifest"
 )
 
-// Server is the run's Apalache server as the runner sees it.
 type Server interface {
 	Pid() int
 	Port() int
@@ -26,9 +25,6 @@ type Server interface {
 	Stop() *time.Duration
 }
 
-// StartServer starts command, an Apalache server whose command asks for port (the run asks for 0,
-// the kernel's choice), and returns it once its own process owns LISTEN sockets on exactly one
-// port and accepts a connection there, within ctx.
 type StartServer func(ctx context.Context, command checker.Command, port int) (Server, error)
 
 func startApalache(ctx context.Context, command checker.Command, port int) (Server, error) {
@@ -144,7 +140,6 @@ func (a *apalacheServer) start(ctx context.Context, q *search, deadline time.Tim
 	if err != nil {
 		return err
 	}
-	// Keep the heap the fit rule counts and suppress the statistics collector's DNS lookup.
 	env := maps.Clone(q.env)
 	env["JVM_ARGS"] = strings.TrimSpace(fmt.Sprintf("%s -Xmx%dg -Xss16m %s", env["JVM_ARGS"], manifest.TranspileHeapGiB, statisticsOptInDomain))
 	launcher := filepath.Join(q.env["QUINT_HOME"], "apalache-dist-"+q.apalache, "apalache", "bin", "apalache-mc")

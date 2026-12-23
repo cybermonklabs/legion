@@ -1,4 +1,3 @@
-// Package modelreplay compares Go code with Informal Trace Format (ITF) traces from Quint.
 package modelreplay
 
 import (
@@ -12,8 +11,6 @@ import (
 	"testing"
 )
 
-// Value is a decoded ITF expression: a bool, string, *big.Int, List, Tuple, Set, Map,
-// Record or Variant. Containers keep their element values in the same decoded form.
 type Value = any
 
 type (
@@ -47,7 +44,6 @@ const (
 	picksKey  = "mbt::nondetPicks"
 )
 
-// ReadITF reads one Quint MBT trace. State indices and MBT fields must be present.
 func ReadITF(r io.Reader) (Trace, error) {
 	dec := json.NewDecoder(r)
 	dec.UseNumber()
@@ -225,7 +221,6 @@ func decodeElements(raw []any) ([]Value, error) {
 	return out, nil
 }
 
-// Replay calls step in trace order and stops at the first error.
 func Replay(t testing.TB, trace Trace, step func(State) error) {
 	t.Helper()
 	if len(trace.States) == 0 {

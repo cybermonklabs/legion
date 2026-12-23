@@ -26,9 +26,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
-// setPodUpdatePhase stands the rig's issue at at through the one seed of an issue at a phase
-// (seedIssueAt), so its task and the open run of at's role are where a delivery's check of its
-// step (workflowRuntime.stepStands) reads them.
 func setPodUpdatePhase(t *testing.T, rig *podUpdateRig, at phase.Phase) {
 	t.Helper()
 	if err := store.Transact(rig.ctx, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -94,8 +91,6 @@ func TestAReviewerReceivesItsTaskAndMessageWhilePodReplacementIsPaced(t *testing
 	}
 }
 
-// madePods is the runtime whose issue pods' role-init records its maker as made says, read by the
-// rule the Sandbox runtime reads (podRolesRuntime.PodLacksReviewCommits).
 func madePods(made sandbox.PodContract) podRolesRuntime {
 	return podRolesRuntime{podFacts: podFacts{made: made}}
 }
@@ -203,8 +198,6 @@ func TestACustomReviewPodWaitIsLoggedOnceAcrossOtherRolesDecisions(t *testing.T)
 	}
 }
 
-// reviewStepRunner is runnerIn at the step of role, of the type review: the test issue's plan holds that
-// one step (seedRoleStep), which the issue's seed then places (runnerOn).
 func reviewStepRunner(t *testing.T, role claim.Role, publisher outboxNotices) (*outbox, *supervisor, *store.Pool) {
 	t.Helper()
 	pool, records := isolatedOutboxPool(t), record.NewStore()
@@ -279,7 +272,6 @@ func TestAHeldRowEndsItsOwnHoldWhenItEndsUndelivered(t *testing.T) {
 	landed := record.MergeForwardMessage{Role: "critic", Step: record.MergeForwardLanded, Head: "sha-1", Landed: "sha-2",
 		Base: "main", Phase: phase.Step, PullRequest: 86}
 	row := mustOutboxRow(t, retired.Issue, landed, time.Now())
-	// The row and the claim's task were each held while the claim still ran.
 	running := retired
 	running.State = supervise.StateIdle
 	for _, source := range []string{outboxHoldSource(row.ID), supervise.PendingTaskHold} {
@@ -337,7 +329,6 @@ func TestAConflictNoticeToANumberedAgentOfAReviewRoleWaitsForItsPodAndItsRecorde
 	}
 	numbered := mustClaimToken(t, key, claim.Role(steps[1].Agent))
 	architect := mustClaimToken(t, key, claim.RoleArchitect)
-	// The issue's seed places the plan's task at its first step, the first critic's.
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		version := record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
 			GivenBy: architect, GivenAt: time.Now().UTC()}
@@ -358,7 +349,6 @@ func TestAConflictNoticeToANumberedAgentOfAReviewRoleWaitsForItsPodAndItsRecorde
 		HeadSHA: "sha-2", HeadUpdatedAt: time.Now(), Failing: []string{}, CheckRuns: []record.AttemptRun{}, ConflictingHead: "sha-2",
 		ConflictNotice: &record.ConflictNoticeState{Head: "sha-2", Generation: 1, Phase: phase.Step, Owner: numbered}}
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		// The first critic's step passed: its run ends as the task moves on to critic-2's step.
 		open, err := runner.records.OpenRuns(ctx, tx, []string{key})
 		if err != nil {
 			return err
@@ -409,9 +399,6 @@ func TestAConflictNoticeToANumberedAgentOfAReviewRoleWaitsForItsPodAndItsRecorde
 		Conflict: &record.ConflictDelivery{Generation: 1, Phase: phase.Step, Repo: pr.Repo, Number: pr.Number, Head: pr.HeadSHA}}, time.Now().Add(-time.Minute)))
 	id := noticeRowID(t, pool)
 	at := time.Now()
-	// attempt is one run of the row as a lane runs it, its clock two minutes past the attempt
-	// before, so past that attempt's backoff (record.RetryBackoff, never above 64 s), and it waits
-	// for the machine's decisions it raised.
 	attempt := func() error {
 		t.Helper()
 		at = at.Add(2 * time.Minute)

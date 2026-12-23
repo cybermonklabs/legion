@@ -1,8 +1,3 @@
-// person_pod_machine_logins_test.go drives GET /v1/launcher-credentials, the list that Dispatch's
-// page of machine logins relays, and GET /v1/operator/machines, for a person's pod login on the
-// real broker (ciphertest.NewRig with ciphertest.WithPersonPod). The row of the pod's login names
-// its person in the person field. Every other row writes the field as null. So Dispatch shows the
-// pod's login as the person's own and not as a service's login.
 package api_test
 
 import (

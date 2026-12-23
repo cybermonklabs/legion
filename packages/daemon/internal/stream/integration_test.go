@@ -69,8 +69,7 @@ var (
 // Only TestMain makes the fake of a copy the shim starts: in a build of these tests without it,
 // such a copy runs the tests, each of which starts shims whose copies run them again.
 // fakeOMPCopy refuses to start a shim in such a process (fakeOMPCopyRefusal), and so does
-// buildLegion, before it builds anything; TestACopyStartedAsTheFakeOMPRunsAsTheFake fails in such a
-// build by name.
+// buildLegion, before it builds anything.
 func TestMain(m *testing.M) {
 	if os.Getenv(fakeOMPEnv) == "1" {
 		os.Exit(fakeOMP())

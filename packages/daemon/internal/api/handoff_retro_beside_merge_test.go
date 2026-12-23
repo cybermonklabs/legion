@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// runRetroRow is the run_retros row of key's run, which the test fails without.
 func runRetroRow(t *testing.T, h *harness, key string, run uint64) record.RunRetro {
 	t.Helper()
 	var row *record.RunRetro
@@ -34,12 +33,6 @@ func runRetroRow(t *testing.T, h *harness, key string, run uint64) record.RunRet
 	return *row
 }
 
-// newRetroBesideMergeClaim records LEGION-208 in merging at generation 1, on an owner's plan of one
-// task whose task stands at its merge, with the retro beside the merge open on its run's record,
-// the implementer's: what the pass of the task's last step leaves on a run that walks the retro
-// beside the merge (workflow's giveRetroBesideMerge), which opens the retro on the records the
-// retro after a close opens on (seedRetroAfterClose). It answers the implementer's live claim
-// working that retro's task, a task of no phase carrying the run (worksRetro), and the run.
 func newRetroBesideMergeClaim(t *testing.T, h *harness) (liveClaim, uint64) {
 	t.Helper()
 	implementer, run := seedRetroBesideMergeClaim(t, h)
@@ -47,8 +40,6 @@ func newRetroBesideMergeClaim(t *testing.T, h *harness) (liveClaim, uint64) {
 	return implementer, run
 }
 
-// seedRetroBesideMergeClaim is newRetroBesideMergeClaim's setup before the claim takes the retro's
-// task, so a test can first give it the implementation entry that a task of no phase preserves.
 func seedRetroBesideMergeClaim(t *testing.T, h *harness) (liveClaim, uint64) {
 	t.Helper()
 	const key = "LEGION-208"
@@ -59,7 +50,6 @@ func seedRetroBesideMergeClaim(t *testing.T, h *harness) (liveClaim, uint64) {
 	}); err != nil {
 		t.Fatalf("stand the task of %s at its merge: %v", key, err)
 	}
-	// The issue is seeded over the plan's rows, which say where it stands (recordtest.SeedAt).
 	seedIssueAt(t, h, key, phase.Merging)
 	implementer := newLiveClaim(t, h, key, claim.RoleImplementer)
 	run := seedRetroAfterClose(t, h, key, implementer.token, 0)
@@ -111,7 +101,6 @@ func TestTheReportOfARetroBesideTheMergeIsTaken(t *testing.T) {
 			implementer, run := newRetroBesideMergeClaim(t, h)
 			stands := phase.Merging
 			if tc.held {
-				// Seed a failure hold: a merger's failed claim does not create one.
 				heldByFailure(t, h, key, phase.Merging)
 				if issue := readIssue(t, h, key); issue == nil || issue.Phase != phase.Held || issue.Hold == nil || issue.Hold.From != phase.Merging {
 					t.Fatalf("%s after the seeded hold stands %+v, want held from merging", key, issue)
@@ -173,8 +162,6 @@ func TestTheReportOfARetroBesideTheMergeIsTaken(t *testing.T) {
 	t.Run("a retro beside the merge stopped by the merger's return", func(t *testing.T) {
 		h, _, facts := newEntryHarness(t)
 		implementer, run := newRetroBesideMergeClaim(t, h)
-		// The retro's own step run, of task a at the retro place, which the merger's return ended,
-		// is the run whose task the refusal's log line names (record.RetroTaskOf).
 		if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 			records := record.NewStore()
 			retroRun, err := records.StartRun(ctx, tx, storedTaskID(t, tx, records, key, run, "a"), record.TaskPlace{Kind: record.PlaceRetro},

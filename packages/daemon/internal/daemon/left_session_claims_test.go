@@ -39,31 +39,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// The tests of this file are the release of the Dispatch claim a session holds once the daemon has
-// left that session behind (dispatch://INFRA-3144): the claim write that moves a claim off a
-// session it recorded queues a claim release naming that session (store.ReleaseLeftSessionClaims),
-// a move of an issue out of the workflow releases the claim of any session its own tree recorded,
-// current or left behind, and each release that leaves a claim on purpose says why in the issue's
-// record (`claimLeft`). They run the daemon's own parts over the real store: the supervisor and its
-// machines, the workflow engine and admission, the outbox, the operator's and the controller's API
-// routes, and a Dispatch stand-in that keeps the claims of the board as Dispatch's own handler keeps
-// them.
-
-// leftRoot is the root every tree of these tests runs under, and leftChild a child of its tree.
 const (
-	leftRoot  = "LEGION-310"
-	leftChild = "LEGION-311"
-	// leftOperatorToken is the bearer `legion claims` sends, which the operator routes compare
-	// against, and the one the controller's grant is minted with.
+	leftRoot          = "LEGION-310"
+	leftChild         = "LEGION-311"
 	leftOperatorToken = "operator-token"
-	// leftTask is the phase task a phase worker of the implementing root is given.
-	leftTask = "Continue Workflow. Issue: LEGION-310. Phase: implementing."
+	leftTask          = "Continue Workflow. Issue: LEGION-310. Phase: implementing."
 )
 
-// leftClock is the time the rig's outbox and workflow run on: the wall clock, moved forward by
-// what the test has advanced it and never behind it. Every row the store or the workflow writes is
-// due at once, and a release's backoff, or the hour it is given (claimReleaseWait), lapses only
-// when the test moves the clock.
 type leftClock struct {
 	mu     sync.Mutex
 	offset time.Duration
@@ -81,28 +63,10 @@ func (c *leftClock) advance(d time.Duration) {
 	c.offset += d
 }
 
-// leftRelease is one claim Dispatch released: the issue, the holder the release took the claim
-// from (dispatch.Claim.Holder), and the claim release row that sent the DELETE, by the session its
-// payload names ("" for the row of a move out of the workflow or of the boot).
 type leftRelease struct {
 	issue, holder, row string
 }
 
-// leftDispatch is Dispatch's issue claims as its own handler keeps and judges them
-// (packages/envoy/internal/dispatch/api/issue_claim.go), for the issues these tests drive. Each
-// issue has one holder, a session or a person. Each session is live or gone, as Dispatch's read
-// of the session's registry record judges it (judgeClaim): a session is live until the test says
-// its process has ended. A session's claim, as `dispatch claim` makes it (claimIssue), takes the
-// issue from nobody and from a session that is gone, and is refused by a live session's claim and
-// by a person's (claimBlockedBy). The daemon's release (releaseIssueClaim, under the daemon's own
-// session, which holds no person's scope) clears no claim at all and takes a gone session's claim,
-// and answers 409 ISSUE_CLAIMED (issueClaimedError) for a live session's claim and for a person's.
-// answers are what DELETEs get back before any of that is judged — CLAIM_CONTENDED
-// (answerContendedClaim), or a refusal no retry repairs — and refusedReads what a read of an issue
-// gets back in place of the issue.
-//
-// Every release is recorded with the holder it took and the row that sent it (running), and
-// forbidden fails the test at any DELETE, where it is sent rather than at an assertion after it.
 type leftDispatch struct {
 	*outboxDispatch
 	t            *testing.T
@@ -116,9 +80,7 @@ type leftDispatch struct {
 	forbidden    bool
 	released     []leftRelease
 	deletes      int
-	// running is the session the claim release row running now names for an issue, which the
-	// rig reads from the outbox's lease (leftRig.runningRelease).
-	running func(issue string) string
+	running      func(issue string) string
 }
 
 func newLeftDispatch(t *testing.T) *leftDispatch {
@@ -186,8 +148,6 @@ func (d *leftDispatch) SetStatusMarked(ctx context.Context, issue dispatch.Issue
 	return d.SetStatusAt(ctx, issue, status)
 }
 
-// takes is session claiming issue, as `dispatch claim` run as that session does; a claim Dispatch
-// refuses fails the test.
 func (d *leftDispatch) takes(issue, session string) {
 	d.t.Helper()
 	if !d.claim(issue, dispatch.Claim{Kind: "session", ID: session}) {
@@ -195,7 +155,6 @@ func (d *leftDispatch) takes(issue, session string) {
 	}
 }
 
-// claim is actor claiming issue, and whether Dispatch let it (claimIssue, claimBlockedBy).
 func (d *leftDispatch) claim(issue string, actor dispatch.Claim) bool {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -210,7 +169,6 @@ func (d *leftDispatch) claim(issue string, actor dispatch.Claim) bool {
 	return true
 }
 
-// forces is a person taking issue's claim, whoever holds it: a person may force any claim.
 func (d *leftDispatch) forces(issue, user string) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -218,8 +176,6 @@ func (d *leftDispatch) forces(issue, user string) {
 	delete(d.unread, issue)
 }
 
-// shows sets what Dispatch shows of issue's claim directly: holder, or a claim naming no actor
-// where unread.
 func (d *leftDispatch) shows(issue string, holder *dispatch.Claim, unread bool) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -230,42 +186,36 @@ func (d *leftDispatch) shows(issue string, holder *dispatch.Claim, unread bool) 
 	d.unread[issue] = unread
 }
 
-// ends is session's process ending: Dispatch's registry reads it gone from now on.
 func (d *leftDispatch) ends(session string) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.gone[session] = true
 }
 
-// lives is session registered and heard from: Dispatch's registry reads it live.
 func (d *leftDispatch) lives(session string) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	delete(d.gone, session)
 }
 
-// answer queues what the next DELETEs get back before their holder is judged.
 func (d *leftDispatch) answer(answers ...error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.answers = append(d.answers, answers...)
 }
 
-// refuseReads has every read of issue answered with err.
 func (d *leftDispatch) refuseReads(issue string, err error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.refusedReads[issue] = err
 }
 
-// forbid fails the test at every DELETE from now on.
 func (d *leftDispatch) forbid() {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.forbidden = true
 }
 
-// holder is issue's holder as Dispatch shows it, "" for none.
 func (d *leftDispatch) holder(issue string) string {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -280,7 +230,6 @@ func (d *leftDispatch) holderLocked(issue string) string {
 	return holder.Holder()
 }
 
-// releases is every claim Dispatch released, in order, and deleted how many DELETEs it was sent.
 func (d *leftDispatch) releases() []leftRelease {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -293,8 +242,6 @@ func (d *leftDispatch) deleted() int {
 	return d.deletes
 }
 
-// leftConn is an agent's connection that runs a hook just before the next prompt it is sent, so a
-// test can read the board at the moment a task reaches the agent.
 type leftConn struct {
 	*fake.Conn
 	mu       sync.Mutex
@@ -312,19 +259,12 @@ func (c *leftConn) Prompt(ctx context.Context, send runtime.Send, message string
 	return c.Conn.Prompt(ctx, send, message)
 }
 
-// beforeNextPrompt arms hook for the next prompt alone.
 func (c *leftConn) beforeNextPrompt(hook func()) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.onPrompt = hook
 }
 
-// leftSpecs is the stub spec builder with two differences: a claim it is told runs Claude Code is
-// built on that backend, which is what a launch reads to resume a transcript file alone
-// (supervise's start, SessionLossClaudeNoFile), and a claim it is told runs rebuilt is told that
-// profile (runtime.RoleProfileVariable), which a Claude Code launch compares with its claim's last
-// launch (supervise's start, SessionLossProfileChanged). Every other launch is told none, which
-// runs legacy.
 type leftSpecs struct {
 	mu      sync.Mutex
 	claude  map[claim.Token]bool
@@ -344,12 +284,6 @@ func (s *leftSpecs) SpawnSpec(_ context.Context, c supervise.Claim) (runtime.Spa
 	return spec, nil
 }
 
-// leftRig is the daemon of one project over a database of its own: the real store, with the claim
-// writes of a daemon that has a workflow (PublishRoleHolders and ReleaseLeftSessionClaims), the
-// supervisor writing every claim through it, the workflow engine and admission the facts are
-// applied through, the outbox that runs what they queue, the operator's and the controller's API
-// routes beside the record route a role reads, the fake runtime, and the Dispatch stand-in. The
-// outbox is drained by hand, and its log captured.
 type leftRig struct {
 	t         *testing.T
 	ctx       context.Context
@@ -368,8 +302,6 @@ type leftRig struct {
 	logs      *syncBuffer
 	seq       int64
 	tick      int
-	// ran is the newest start row run of each issue and role, and suspended every suspend row
-	// run.
 	ran       map[string]int64
 	suspended map[int64]bool
 	conns     map[claim.Token]*leftConn
@@ -384,10 +316,6 @@ func newLeftRig(t *testing.T) *leftRig {
 	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Clock: clock.Now}, quietLogger(), workflowtest.Core)
 	admission := admit.New(records, engine, 4, "LEGION", quietLogger())
 	handlers := []intake.Handler{engine, admission}
-	// The daemon's store as a daemon with a workflow runs it (daemon.go): a claim write that
-	// changes a role holder queues its publication, and one that leaves a session behind queues
-	// that session's claim release. The test drains the outbox itself, so the wake that would
-	// start the claim lane at the commit has nothing to wake.
 	st := outboxTreeStore(t, pool, leftRoot)
 	st.PublishRoleHolders(nil)
 	st.ReleaseLeftSessionClaims(func(string) {})
@@ -408,16 +336,12 @@ func newLeftRig(t *testing.T) *leftRig {
 		ran: map[string]int64{}, suspended: map[int64]bool{}, conns: map[claim.Token]*leftConn{}}
 	client.running = r.runningRelease
 	workspaceDir := t.TempDir()
-	// GitHub as the issue branch row of an admission meets it: the branch exists already, so the
-	// starts that wait behind that row come due once it has run.
 	r.runner = &outbox{log: slog.New(slog.NewJSONHandler(logs, nil)), pool: pool, dispatchProject: "LEGION", project: "legion",
 		records: records, supervisor: sup, dispatch: client, notices: &outboxPublisher{}, handlers: handlers,
 		tokens: outboxTokens{}, stateDir: t.TempDir(), now: clock.Now, trees: st, githubAPI: newBranchGitHub(t, rt, branchExists).url,
 		acts: outboxActs{provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
 			return workspace.Workspace{Dir: workspaceDir, Bookmark: "legion/" + leftRoot}, nil
 		}}, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: clock.Now}
-	// The routes as the daemon wires them: the operator's `legion claims`, the controller's agent
-	// door, and the record route a role's read_record reads, over the daemon's own state source.
 	r.api = api.NewServer("127.0.0.1", 8437, api.Options{
 		Supervisor: sup, BootTokens: api.NewBootTokens(st), Project: "legion", DispatchProject: "LEGION",
 		OperatorToken: leftOperatorToken, Controller: st, Trees: st, Releaser: rt, Pool: pool, Record: records,
@@ -431,14 +355,11 @@ func newLeftRig(t *testing.T) *leftRig {
 	return r
 }
 
-// apply is one fact as the daemon applies it: through the engine and admission, in one transaction
-// keyed by its id.
 func (r *leftRig) apply(id string, fact intake.Fact) {
 	r.t.Helper()
 	applyFact(r.t, r.pool, "test", id, fact, r.engine, r.admission)
 }
 
-// admitPass is one admission pass, the controller's tick.
 func (r *leftRig) admitPass() {
 	r.t.Helper()
 	r.tick++
@@ -464,8 +385,6 @@ func (r *leftRig) issue(key string) record.Issue {
 	return *got
 }
 
-// move is a person setting key to status on Dispatch's board, as Dispatch's event of it reaches the
-// engine and admission.
 func (r *leftRig) move(key, status string) {
 	r.t.Helper()
 	recorded := r.issue(key)
@@ -477,8 +396,6 @@ func (r *leftRig) move(key, status string) {
 	r.apply(fmt.Sprintf("move:%s:%s:%d", key, status, fact.Seq), fact)
 }
 
-// token is the claim token of issue's role, with a connection registered for the agent the claim
-// will run.
 func (r *leftRig) token(issue string, role claim.Role) claim.Token {
 	r.t.Helper()
 	token := mustClaimToken(r.t, issue, role)
@@ -499,7 +416,6 @@ func (r *leftRig) machine(token claim.Token) *supervise.Machine {
 	return machine
 }
 
-// must hands token's machine ev and waits for what it set going.
 func (r *leftRig) must(token claim.Token, ev supervise.Event) {
 	r.t.Helper()
 	machine := r.machine(token)
@@ -509,7 +425,6 @@ func (r *leftRig) must(token claim.Token, ev supervise.Event) {
 	testwait.Returns(r.t, string(token)+"'s machine's decisions in flight to end", machine.Wait)
 }
 
-// settle waits for every send a machine of the rig started to have had its outcome handled.
 func (r *leftRig) settle() {
 	for token := range r.conns {
 		if machine, found := r.sup.Machine(token); found {
@@ -518,8 +433,6 @@ func (r *leftRig) settle() {
 	}
 }
 
-// launch creates the claim of issue's role in tree, queued, and spawns its agent, as an operator's
-// or a workflow's first start does.
 func (r *leftRig) launch(issue, tree string, role claim.Role) claim.Token {
 	r.t.Helper()
 	token := r.token(issue, role)
@@ -531,9 +444,6 @@ func (r *leftRig) launch(issue, tree string, role claim.Role) claim.Token {
 	return token
 }
 
-// bringUp is the agent of token's claim coming up on the launch the claim stands at: the shim's
-// hello, the agent's registration on session and its ready. Registered, the session is live in
-// Dispatch's registry.
 func (r *leftRig) bringUp(token claim.Token, session string) {
 	r.t.Helper()
 	machine := r.machine(token)
@@ -554,11 +464,8 @@ func (r *leftRig) bringUp(token claim.Token, session string) {
 	r.dispatch.lives(session)
 }
 
-// leftSessionFile is the transcript an agent of these tests records for session.
 func leftSessionFile(session string) string { return "/tmp/" + session + ".jsonl" }
 
-// takeTask is the agent of token's claim working the task it has been given through its turn and
-// its prompt's result; it does nothing for a claim that holds no task.
 func (r *leftRig) takeTask(token claim.Token) {
 	r.t.Helper()
 	machine := r.machine(token)
@@ -578,9 +485,6 @@ func (r *leftRig) takeTask(token claim.Token) {
 	testwait.Returns(r.t, string(token)+"'s machine's decisions in flight to end", machine.Wait)
 }
 
-// failTask is the provider refusing the task token's claim was given with an error that cannot
-// clear, a plain HTTP 400: the claim fails at once (supervise's classifyProviderError), keeping
-// its session and the task.
 func (r *leftRig) failTask(token claim.Token) {
 	r.t.Helper()
 	machine := r.machine(token)
@@ -604,7 +508,6 @@ func (r *leftRig) failTask(token claim.Token) {
 	}
 }
 
-// outboxRows reads every outbox row query selects (its id, kind, issue and payload, in that order).
 func (r *leftRig) outboxRows(query string, args ...any) []record.OutboxRow {
 	r.t.Helper()
 	rows, err := r.pool.Query(r.ctx, query, args...)
@@ -624,9 +527,6 @@ func (r *leftRig) outboxRows(query string, args ...any) []record.OutboxRow {
 	return read
 }
 
-// runLifecycle runs row as the issue's lifecycle lane runs it: leased, executed, and finished when
-// it acted. A row that waits (wait.ErrWaiting) is left for its backoff, as the lane leaves it, and
-// reported false.
 func (r *leftRig) runLifecycle(row record.OutboxRow) bool {
 	r.t.Helper()
 	row.LeaseToken = leaseOutboxRow(r.t, r.pool, row.ID)
@@ -646,8 +546,6 @@ func (r *leftRig) runLifecycle(row record.OutboxRow) bool {
 	return true
 }
 
-// runStarts runs every start row of issue's role past the last one the rig ran, oldest first. A
-// path that queued none fails the test.
 func (r *leftRig) runStarts(issue string, role claim.Role) {
 	r.t.Helper()
 	key := issue + "/" + string(role)
@@ -664,8 +562,6 @@ func (r *leftRig) runStarts(issue string, role claim.Role) {
 	}
 }
 
-// runSuspends runs every suspend row of issue the rig has not run yet, oldest first: what a move
-// out of the workflow queued for each claim of the issue.
 func (r *leftRig) runSuspends(issue string) {
 	r.t.Helper()
 	for _, row := range r.outboxRows(`select id, kind, issue, payload from outbox
@@ -679,8 +575,6 @@ func (r *leftRig) runSuspends(issue string) {
 	}
 }
 
-// releases runs every claim release row due on the rig's clock, as the issue's claim lane runs
-// them: each leased, run and settled (outbox.runRow).
 func (r *leftRig) releases() {
 	r.t.Helper()
 	due, err := r.runner.listDue(r.ctx, "", []record.OutboxKind{record.OutboxKindClaimRelease}, r.clock.Now().UTC())
@@ -694,16 +588,12 @@ func (r *leftRig) releases() {
 	}
 }
 
-// later moves the rig's clock past the longest backoff a waiting release takes
-// (fault.BackoffMost) and runs every release due then.
 func (r *leftRig) later() {
 	r.t.Helper()
 	r.clock.advance(fault.BackoffMost + time.Second)
 	r.releases()
 }
 
-// drain runs every row of the outbox due on the rig's clock, as the lanes run them, until none is
-// due: a row that waits or fails is left for its backoff.
 func (r *leftRig) drain() {
 	r.t.Helper()
 	for range 10 {
@@ -721,8 +611,6 @@ func (r *leftRig) drain() {
 	}
 }
 
-// runningRelease is the session the claim release row of issue running now names, "" for the row
-// of a move: the one claim release row of the issue under a live lease.
 func (r *leftRig) runningRelease(issue string) string {
 	rows, err := r.pool.Query(context.Background(), `select coalesce(payload->>'session', '') from outbox
 		where kind = $1 and issue = $2 and lease_until is not null`, string(record.OutboxKindClaimRelease), issue)
@@ -738,8 +626,6 @@ func (r *leftRig) runningRelease(issue string) string {
 	return running[0]
 }
 
-// leftQueued is one claim release row the outbox still holds: its issue, the session it names (""
-// for a move's) and how often it has run.
 type leftQueued struct {
 	issue, session string
 	attempts       int
@@ -762,7 +648,6 @@ func (r *leftRig) queuedReleases() []leftQueued {
 	return queued
 }
 
-// queuedFor is the claim release row of the left session, nil where the outbox holds none.
 func (r *leftRig) queuedFor(session string) *leftQueued {
 	r.t.Helper()
 	for _, q := range r.queuedReleases() {
@@ -773,12 +658,6 @@ func (r *leftRig) queuedFor(session string) *leftQueued {
 	return nil
 }
 
-// unqueue takes away the claim release the claim write that left session behind queued, which a
-// daemon of a release before this one never wrote: that session was left behind before this
-// change was deployed (departure D1 of the plan), and its claim is one only a move's release can
-// find. Whether the write queued its row is held where that row is the subject (the second of
-// leftHolders, and TestASessionTheDaemonLeavesBehindHasItsClaimReleased), so a write that queued
-// none leaves nothing to take away here; more than one is no write of this change's.
 func (r *leftRig) unqueue(session string) {
 	r.t.Helper()
 	tag, err := r.pool.Exec(r.ctx, `delete from outbox where kind = $1 and payload->>'session' = $2`,
@@ -791,7 +670,6 @@ func (r *leftRig) unqueue(session string) {
 	}
 }
 
-// call is one HTTP request of the daemon's API, with bearer where it is not "".
 func (r *leftRig) call(method, target string, body any, bearer string) *httptest.ResponseRecorder {
 	r.t.Helper()
 	var reader io.Reader
@@ -812,8 +690,6 @@ func (r *leftRig) call(method, target string, body any, bearer string) *httptest
 	return recorder
 }
 
-// operator is one `legion claims` request on token's claim (the route below
-// /legion/v1/operator/claims/<token>), which must answer want.
 func (r *leftRig) operator(token claim.Token, action string, body any, want ...int) {
 	r.t.Helper()
 	recorder := r.call(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/"+action, body, leftOperatorToken)
@@ -822,9 +698,6 @@ func (r *leftRig) operator(token claim.Token, action string, body any, want ...i
 	}
 }
 
-// controllerFreshSession is the project controller's fresh_session on issue's role (POST
-// /legion/v1/claims/fresh-session), under a controller grant minted with the operator's bearer
-// (POST /legion/v1/grants), as `legion` mints the grant its controller's calls carry.
 func (r *leftRig) controllerFreshSession(issue string, role claim.Role) {
 	r.t.Helper()
 	minted := r.call(http.MethodPost, "/legion/v1/grants", map[string]any{}, leftOperatorToken)
@@ -842,8 +715,6 @@ func (r *leftRig) controllerFreshSession(issue string, role claim.Role) {
 	}
 }
 
-// claimLeft is issue's `claimLeft` as GET /legion/v1/issues/{key}/record serves it, decoded as a
-// role's read_record reads the body: plain JSON. It is nil where the record names none.
 func (r *leftRig) claimLeft(key string) map[string]any {
 	r.t.Helper()
 	recorder := r.call(http.MethodGet, "/legion/v1/issues/"+key+"/record", nil, leftOperatorToken)
@@ -865,8 +736,6 @@ func (r *leftRig) claimLeft(key string) map[string]any {
 	return entry
 }
 
-// recordClaimLeft writes left as issue's entry with the record's own statement, the entry an
-// earlier release wrote.
 func (r *leftRig) recordClaimLeft(issue string, left record.ClaimLeft) {
 	r.t.Helper()
 	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -876,10 +745,6 @@ func (r *leftRig) recordClaimLeft(issue string, left record.ClaimLeft) {
 	}
 }
 
-// wantReleasedBy holds that Dispatch released issue's claim, taking it from holder, by the claim
-// release row that names row ("" for a move's), and that no claim of issue stands. A claim still
-// standing is reported with every line of the executor's that said it could not attribute a
-// holder, the arm that leaves such a claim.
 func (r *leftRig) wantReleasedBy(issue, holder, row string) {
 	r.t.Helper()
 	if got := r.dispatch.holder(issue); got != "" {
@@ -893,8 +758,6 @@ func (r *leftRig) wantReleasedBy(issue, holder, row string) {
 	}
 }
 
-// wantNoUnattributedLine holds that no release left a claim as one the daemon cannot attribute to
-// the issue's tree, the arm the case of dispatch://INFRA-3108 took.
 func (r *leftRig) wantNoUnattributedLine() {
 	r.t.Helper()
 	if lines := loggedLines(r.t, r.logs.String(), claimUnattributedLine); len(lines) != 0 {
@@ -902,9 +765,6 @@ func (r *leftRig) wantNoUnattributedLine() {
 	}
 }
 
-// admitRoot hands leftRoot to Legion as a person does — labelled, handed over and todo — and runs
-// the admission pass that promotes it and the start that pass queues, and brings its architect up
-// on session, which works the tree's first task: the generation-1 tree a test starts from.
 func (r *leftRig) admitRoot(session string) claim.Token {
 	r.t.Helper()
 	r.put(record.Issue{Key: leftRoot, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION",
@@ -920,8 +780,6 @@ func (r *leftRig) admitRoot(session string) claim.Token {
 	return token
 }
 
-// addChild records leftChild in the root's running tree, in planning at generation 1 and holding
-// its slot, and launches the child's own architect (dispatch://INFRA-3915), up on session.
 func (r *leftRig) addChild(session string) claim.Token {
 	r.t.Helper()
 	parent := leftRoot
@@ -934,29 +792,21 @@ func (r *leftRig) addChild(session string) claim.Token {
 	return token
 }
 
-// implementing records leftRoot implementing at generation 1, holding its slot, and launches its
-// implementer, up on session and idle once it has worked the task its phase's start gave it: the
-// phase worker a fresh session, a retry and a forget leave a session of behind.
 func (r *leftRig) implementing(session string) claim.Token {
 	r.t.Helper()
 	r.implementingRecord()
 	token := r.launch(leftRoot, leftRoot, claim.RoleImplementer)
 	r.bringUp(token, session)
-	// The agent's ready queued the start that hands it its phase's task, which it works.
 	r.runStarts(leftRoot, claim.RoleImplementer)
 	r.takeTask(token)
 	return token
 }
 
-// deliver gives token's claim the implementing phase's task, as the outbox's start does.
 func (r *leftRig) deliver(token claim.Token) {
 	r.t.Helper()
 	r.must(token, supervise.RequestDeliver{Claim: token, Task: leftTask, ID: "outbox:7", Phase: phase.Implementing, Generation: 1})
 }
 
-// seedClaim creates c in the supervisor as it stands, its recorded session held for it in
-// claim_sessions as the registration that recorded it would have held it (supervise's
-// holdRecorded): the state a claim reaches that no registration in this rig walks to.
 func (r *leftRig) seedClaim(c supervise.Claim) {
 	r.t.Helper()
 	r.token(c.Issue, c.Role)
@@ -966,8 +816,6 @@ func (r *leftRig) seedClaim(c supervise.Claim) {
 	}
 }
 
-// wantLeftBehind holds that token's claim left session behind: it records another session or
-// none, and session as the one it abandoned.
 func (r *leftRig) wantLeftBehind(token claim.Token, session string) {
 	r.t.Helper()
 	got := r.machine(token).Claim()
@@ -976,8 +824,6 @@ func (r *leftRig) wantLeftBehind(token claim.Token, session string) {
 	}
 }
 
-// leftTree is the issue a move out of the workflow takes out — the tree's root, or a child of its
-// running tree — with that issue's own architect, which records session now.
 type leftTree struct {
 	rig     *leftRig
 	issue   string
@@ -986,16 +832,11 @@ type leftTree struct {
 	made    int
 }
 
-// newSession is a session name of this tree no agent has registered yet.
 func (tr *leftTree) newSession() string {
 	tr.made++
 	return fmt.Sprintf("ses-%s-%d", strings.ToLower(tr.issue), tr.made)
 }
 
-// leftTreeOf builds the tree a move takes issue out of, at generation 1, its architect up. A
-// child's tree is a root whose spec a person approved, so its design gate stands open: the gate
-// is what admission promotes a child set back to todo through, and the start of the child's own
-// architect comes with that promotion (workflow's gateOpened).
 func leftTreeOf(r *leftRig, issue string) *leftTree {
 	r.t.Helper()
 	tr := &leftTree{rig: r, issue: issue}
@@ -1015,8 +856,6 @@ func leftTreeOf(r *leftRig, issue string) *leftTree {
 	return tr
 }
 
-// freshSession is the controller's fresh_session on the issue's architect, and the new agent coming
-// up on a session of its own: the claim leaves the session it recorded behind.
 func (tr *leftTree) freshSession() (left string) {
 	tr.rig.t.Helper()
 	left = tr.session
@@ -1027,8 +866,6 @@ func (tr *leftTree) freshSession() (left string) {
 	return left
 }
 
-// moveOut is a person moving the issue to status, and the suspend of each of its claims that move
-// queued running: the architect's process stops, and its session is gone in Dispatch's registry.
 func (tr *leftTree) moveOut(status string) {
 	tr.rig.t.Helper()
 	tr.rig.move(tr.issue, status)
@@ -1039,9 +876,6 @@ func (tr *leftTree) moveOut(status string) {
 	tr.rig.dispatch.ends(tr.session)
 }
 
-// readmit is a person setting the issue back to todo, the admission pass that re-admits it at the
-// next generation, and the start of its architect that queues, which resumes the session the
-// architect records.
 func (tr *leftTree) readmit() {
 	r := tr.rig
 	r.t.Helper()
@@ -1056,12 +890,8 @@ func (tr *leftTree) readmit() {
 	r.takeTask(tr.token)
 }
 
-// leftHolder is who holds the Dispatch claim of the issue when it moves out of the workflow: a
-// session of its own tree, in one of the three ways a session can be the tree's.
 type leftHolder struct {
-	name string
-	// moveOut takes the issue out of the workflow at status with the claim held this way, runs the
-	// release rows, and answers the session that held the claim.
+	name    string
 	moveOut func(tr *leftTree, status string) string
 }
 
@@ -1074,13 +904,6 @@ var leftHolders = []leftHolder{
 		tr.rig.wantReleasedBy(tr.issue, "session:"+held, "")
 		return held
 	}},
-	// The left session's own row meets a holder Dispatch still reads as live, and waits on its
-	// 409 until its backoff is the longest a release takes; the move's row comes due while it
-	// waits, once Dispatch reads the session gone, and takes the claim through claim_sessions.
-	// What the move's row did is held first, and the premise — the left session's row was queued
-	// and still waiting on its holder when the move's row ran — after it, read from what was
-	// recorded before the move: a claim write that queued no row leaves the move's row alone with
-	// the claim, which is the arm the case is about.
 	{"a session a fresh session left behind in this generation, its own release refused until after the move", func(tr *leftTree, status string) string {
 		r := tr.rig
 		held := tr.session
@@ -1169,31 +992,18 @@ func TestAMoveOutOfTheWorkflowReleasesTheClaimOfItsOwnTreesSessionInEveryGenerat
 	}
 }
 
-// leftArm is one arm of the claim release executor that leaves a claim, set up over the record of
-// the issue the release rows of outbox_claim_release_test.go answer: claimIssue, a child of
-// claimTree the daemon took out of the workflow, the tree's own architect recording
-// claimTreeSession, a claim of another tree recording ses-elsewhere, and the project's controller
-// recording claimControllerSession, each session held for its claim in claim_sessions.
 type leftArm struct {
-	name string
-	// set shows Dispatch's claim, records what the arm reads, and queues the release row; run runs
-	// what the arm needs run, nil for one pass of the claim lane.
-	set func(r *leftRig)
-	run func(r *leftRig)
-	// holder is the `claimLeft.holder` the record names, "" for none; logged the executor's line
-	// the arm writes, "" for none.
+	name           string
+	set            func(r *leftRig)
+	run            func(r *leftRig)
 	holder, logged string
 }
 
-// queueRelease queues a claim release of claimIssue with payload, written now on the rig's clock.
 func (r *leftRig) queueRelease(payload record.ClaimRelease) {
 	r.t.Helper()
 	enqueueOutbox(r.t, r.pool, r.records, mustOutboxRow(r.t, claimIssue, payload, r.clock.Now()))
 }
 
-// seedReleaseTree seeds the records the arms read: claimTree and claimIssue as recorded, and the
-// claims of claimTree, of another tree and of the project's controller, as the rig's supervisor
-// writes them (claims.project `legion`).
 func (r *leftRig) seedReleaseTree(child record.Issue) {
 	r.t.Helper()
 	r.put(claimReleaseRoot())
@@ -1203,8 +1013,6 @@ func (r *leftRig) seedReleaseTree(child record.Issue) {
 	seedControllerClaim(r.t, r.pool, "legion", claimControllerSession)
 }
 
-// leftArms is every value of record.ClaimLeftReasons, each by the arm of the executor the plan's
-// decision table gives it.
 var leftArms = map[record.ClaimLeftReason][]leftArm{
 	record.ClaimLeftUnread: {{name: "Dispatch shows a claim and names no actor for it", set: func(r *leftRig) {
 		r.dispatch.shows(claimIssue, nil, true)
@@ -1348,8 +1156,6 @@ func TestEachClaimAReleaseLeavesIsReadInTheRecordWithItsReason(t *testing.T) {
 	}
 }
 
-// wantLeftAt holds claimLeft's `at` to a moment of the run on the rig's clock, read at second
-// precision around it.
 func wantLeftAt(t *testing.T, left map[string]any, before, after time.Time) {
 	t.Helper()
 	served, _ := left["at"].(string)
@@ -1499,8 +1305,6 @@ func TestAClaimReleaseLeavesTheClaimOfTheSessionThatWorksTheIssueNow(t *testing.
 		r.dispatch.forbid()
 		r.dispatch.takes(leftRoot, tr.session)
 		left := tr.freshSession()
-		// The operator frees the names of every session the architect's claim does not run now,
-		// and the child's own architect then registers the freed session as its own.
 		r.operator(tr.token, "release-names", nil, http.StatusOK)
 		child := r.addChild(left)
 		if got := r.machine(child).Claim().Session; got != left {
@@ -1520,10 +1324,6 @@ func TestAClaimReleaseLeavesTheClaimOfTheSessionThatWorksTheIssueNow(t *testing.
 	})
 }
 
-// leftPath is one path of the plan's "Which paths leave a session behind" that has an issue: leave
-// sets its claim up on a session of its own, has that session claim the claim's issue on Dispatch
-// while the issue runs, takes the path, which leaves the session behind, and answers the claim and
-// the session it left. The session's process is not running once the path has run.
 type leftPath struct {
 	name  string
 	leave func(r *leftRig) (claim.Token, string)
@@ -1566,7 +1366,6 @@ var leftPaths = []leftPath{
 		r.specs.mu.Lock()
 		r.specs.claude[token], r.specs.rebuilt[token] = true, true
 		r.specs.mu.Unlock()
-		// The claim's launch recorded no profile, which reads as legacy, and this launch runs rebuilt.
 		r.seedClaim(supervise.Claim{Token: token, Project: "legion", Tree: leftRoot, Issue: leftRoot, Role: claim.RoleImplementer,
 			State: supervise.StateQueued, Session: "ses-profile", SessionFile: leftSessionFile("ses-profile")})
 		r.dispatch.takes(leftRoot, "ses-profile")
@@ -1610,8 +1409,6 @@ var leftPaths = []leftPath{
 	}},
 }
 
-// implementingRecord records leftRoot implementing at generation 1, holding its slot, with no
-// claim launched: a path that seeds its claim as it stands.
 func (r *leftRig) implementingRecord() {
 	r.t.Helper()
 	r.put(record.Issue{Key: leftRoot, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION",
@@ -1620,16 +1417,11 @@ func (r *leftRig) implementingRecord() {
 	holdSlot(r.t, r.pool, leftRoot)
 }
 
-// leftControllerPath is one path of the plan's list that runs for the project's controller alone,
-// whose claim has no issue: take sets the controller up and takes the path, and answers the session
-// it left behind.
 type leftControllerPath struct {
 	name string
 	take func(r *leftRig) string
 }
 
-// controller creates the daemon's own controller claim c, running a process the fake runtime
-// started where c is not failed, with its machine's session age maxAge.
 func (r *leftRig) controller(c supervise.Claim, maxAge time.Duration) claim.Token {
 	r.t.Helper()
 	token := claim.ControllerToken("legion")
@@ -1649,8 +1441,6 @@ func (r *leftRig) controller(c supervise.Claim, maxAge time.Duration) claim.Toke
 	return token
 }
 
-// controllerDies is the runtime reporting the controller's process gone, which its machine
-// relaunches.
 func (r *leftRig) controllerDies(token claim.Token) {
 	r.t.Helper()
 	c := r.machine(token).Claim()
@@ -1732,9 +1522,7 @@ func TestASessionTheDaemonLeavesBehindHasItsClaimReleased(t *testing.T) {
 	}
 
 	for _, tc := range []struct {
-		name string
-		// holds has another holder take the claim from the left session once it is gone, and
-		// answers that holder.
+		name  string
 		holds func(r *leftRig, token claim.Token) string
 	}{
 		{"a person's claim stays", func(r *leftRig, _ claim.Token) string {

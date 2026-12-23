@@ -1,21 +1,3 @@
-// Command requestseed puts pending secret requests on a running broker for Dispatch's browser
-// suite (packages/dispatch/e2e/broker-approval.e2e.ts), as pods would: a service logs in with
-// its ServiceAccount token, enrolls pods that prove their accounts with projected tokens, and each
-// pod asks for a human-tier secret, through podclient.Pods, the client cmd/cipherd's tests drive
-// the binary with. The tokens come from the dev issuer's POST /_dev/mint (cmd/dev-oidc-issuer), the
-// issuer that broker trusts. It lives under internal/ so no release builds or ships it.
-//
-//	requestseed ask --broker <url> --issuer <url> --state <file> --secret <name> [--count <n>]
-//	requestseed state --broker <url> --state <file>
-//	requestseed withdraw --broker <url> --state <file>
-//
-// ask enrolls n pods (1 unless given), each asking for the secret once, so each request waits on
-// a record of its own; it writes each pod's key and enrollment beside its request into the state
-// file, readable by its owner alone, and prints {"requests": [{request_id, record_id,
-// approve_url}]}. state prints {"requests": [{request_id, state, grant_id}]}, each read by the pod
-// that made it. withdraw cancels each of the file's requests that is still pending, so a row
-// leaves the approver's pending list as it found it. Every exchange with the broker is logged to
-// stderr, without its credentials; any answer outside the protocol ends the command, 1.
 package main
 
 import (

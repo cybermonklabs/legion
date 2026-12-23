@@ -1,14 +1,3 @@
-// packages/envoy/cmd/cipher/secret_gcp_test.go
-//
-// The GCP secret forms run in-process here, against a fake Secret Manager gRPC server
-// (gcptest.FakeSecretManager) standing in for the real API, with the writer's credential sources
-// armed in its options (gcp.Options, through gcptest's helpers) so no form makes a network call
-// for its identity, a stub gcloud alone on PATH (gcptest.UseGcloud) where a form can reach for a
-// gcloud login, and the shared fake broker (secretBroker, secret_test.go) answering GET
-// /v1/settings with the GCP store's shape and the reread.
-// Which source signs a call, and the words of a sign-in's or a store's refusal, are the writer's,
-// and internal/cipher/secretstore/gcp tests them; these test what a form adds: its exit code, the
-// lines it prints, the broker's rereads, the value it reads or refuses to, and --owner me.
 package main
 
 import (

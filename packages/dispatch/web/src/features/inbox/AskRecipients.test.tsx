@@ -1,16 +1,20 @@
-import { expect, spyOn, test } from "bun:test";
-import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { expect, jest, spyOn, test } from "bun:test";
+import { onlineManager, QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
-import { onFakeClock, tick } from "../../__tests__/fake-clock";
+import { type HeldNotifications, holdNotifications } from "../../__tests__/commits";
+import { onFakeClock, realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
-import { heldNotDisabled } from "../../__tests__/held-press";
+import { focusedName, heldNotDisabled } from "../../__tests__/held-press";
 import { capitalClasses } from "../../__tests__/sentence-case";
+import { userOnFakeClock } from "../../__tests__/user";
 import { AGENT_LIST_REFILLING, ApiError, api, REQUEST_DEADLINE_MS } from "../../api/client";
 import { DispatchQueryClient } from "../../api/query-client";
 import type { Agent, AskFollower, Subscriber } from "../../api/types";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
+import { SEND_DEADLINE_MS, SendStoppedError } from "../writes/keyed-write";
 import { AskRecipients, type AskRecipientsProps, reachLabel, reachRows } from "./AskRecipients";
 import { followers, renderRecipients, subscriber } from "./ask-recipients-fixture";
 
@@ -239,6 +243,274 @@ test("AskRecipients adds the issue's subscribers once each, removes one through 
     unsubscribeIssueSession.mockRestore();
   }
 });
+
+test.each([
+  ["Unfollow keeps the focus once its confirm closes while the unfollow runs", "Unfollow"],
+  [
+    "Unsubscribe keeps the focus once its confirm closes while the unsubscription runs",
+    "Unsubscribe",
+  ],
+] as const)("%s", async (_title, action) => {
+  const answer = Promise.withResolvers<void>();
+  let writes = 0;
+  const remove = () => {
+    writes += 1;
+    return answer.promise;
+  };
+  const page = await renderRecipients({
+    props: { followers: [followers[0] as AskFollower] },
+    removeFollower: remove,
+    subscribers: [subscriber("b0b0b0b0b0b0b0b0", "Platform PO")],
+  });
+  const unsubscribe = spyOn(api, "unsubscribeIssueSession").mockImplementation(remove);
+  const stopFocusFixup = emulateChromiumFocusFixup();
+  try {
+    const opener = await screen.findByRole("button", { name: action });
+    act(() => opener.focus());
+    await page.user.keyboard("{Enter}");
+    const dialog = screen.getByRole("dialog", { name: action });
+    const confirm = within(dialog).getByRole("button", { name: "Confirm" });
+    act(() => confirm.focus());
+    await page.user.keyboard("{Enter}");
+    await waitFor(() => {
+      expect(writes).toBe(1);
+      expect(opener.matches(':disabled, [aria-disabled="true"]')).toBe(true);
+    });
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(focusedName(opener, action)).toBe(action);
+    expect(opener).toHaveAttribute("aria-disabled", "true");
+
+    await page.user.keyboard("{Enter}");
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    await page.user.click(opener);
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(writes).toBe(1);
+    expect(opener).toHaveFocus();
+  } finally {
+    stopFocusFixup();
+    await act(async () => answer.resolve());
+    page.unmount();
+    unsubscribe.mockRestore();
+  }
+});
+
+test.each([
+  ["Unfollow hands the focus on once its write lands", "Unfollow"],
+  ["Unsubscribe hands the focus on once its write lands", "Unsubscribe"],
+] as const)("%s", async (_title, action) => {
+  const user = userEvent.setup();
+  const write = Promise.withResolvers<void>();
+  const reread = Promise.withResolvers<[]>();
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  client.setQueryData(["whoami"], { kind: "user", login: "alice" });
+  const threadKey = ["ask-thread", "ask-1"];
+  let removed = false;
+  const read = spyOn(api, "getIssueSubscribers").mockImplementation(async () =>
+    action === "Unsubscribe" && removed ? reread.promise : [subscriber("bob", "Bob")]
+  );
+  const remove = async () => {
+    await write.promise;
+    removed = true;
+  };
+  const unsubscribe = spyOn(api, "unsubscribeIssueSession").mockImplementation(remove);
+  const listAgents = spyOn(api, "listAgents").mockResolvedValue([]);
+  const readFollowers = async () => (removed ? reread.promise : followers.slice(0, 1));
+  function Host() {
+    const thread = useQuery({ queryFn: readFollowers, queryKey: threadKey });
+    return (
+      <main>
+        <AskRecipients
+          askId="ask-1"
+          claimant={null}
+          followers={thread.data ?? []}
+          owner={{ artifact_id: null, issue_key: "CORE-1" }}
+          removeFollower={remove}
+          route={null}
+          routeHolder={null}
+          routeStatus={null}
+        />
+      </main>
+    );
+  }
+  const view = render(
+    <MemoryRouter>
+      <QueryClientProvider client={client}>
+        <Host />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  const stopFixup = emulateChromiumFocusFixup();
+  let notifications: HeldNotifications | undefined;
+  try {
+    const opener = await screen.findByRole("button", { name: action });
+    act(() => opener.focus());
+    await user.keyboard("{Enter}");
+    const confirm = within(screen.getByRole("dialog")).getByRole("button", { name: "Confirm" });
+    act(() => confirm.focus());
+    await user.keyboard("{Enter}");
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(document.activeElement).toBe(opener);
+    await waitFor(() => expect(opener).toHaveAttribute("aria-disabled", "true"));
+    await act(async () => write.resolve());
+    await afterFrameAndTasks();
+    expect(document.activeElement).toBe(opener);
+
+    notifications = holdNotifications();
+    await act(async () => reread.resolve([]));
+    notifications.tell();
+    await afterFrameAndTasks();
+    expect(opener).not.toBeInTheDocument();
+    const stay =
+      action === "Unfollow"
+        ? screen.getByRole("main")
+        : screen.getByRole("button", { name: "Unfollow" });
+    expect(document.activeElement).toBe(stay);
+  } finally {
+    notifications?.tell();
+    await act(async () => {
+      write.resolve();
+      reread.resolve([]);
+    });
+    view.unmount();
+    stopFixup();
+    unsubscribe.mockRestore();
+    listAgents.mockRestore();
+    read.mockRestore();
+  }
+});
+
+test.each([
+  [
+    "Unfollow that may have been made hands the focus on once the read its ending starts takes the follower away",
+    "Unfollow",
+  ],
+  [
+    "Unsubscribe that may have been made hands the focus on once the read its ending starts takes the subscriber away",
+    "Unsubscribe",
+  ],
+] as const)("%s", async (_title, action) => {
+  const user = userEvent.setup();
+  const write = Promise.withResolvers<void>();
+  const reread = Promise.withResolvers<[]>();
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  client.setQueryData(["whoami"], { kind: "user", login: "alice" });
+  const threadKey = ["ask-thread", "ask-1"];
+  let removed = false;
+  const read = spyOn(api, "getIssueSubscribers").mockImplementation(async () =>
+    action === "Unsubscribe" && removed ? reread.promise : [subscriber("bob", "Bob")]
+  );
+  const remove = async () => {
+    try {
+      await write.promise;
+    } finally {
+      removed = true;
+    }
+  };
+  const unsubscribe = spyOn(api, "unsubscribeIssueSession").mockImplementation(remove);
+  const listAgents = spyOn(api, "listAgents").mockResolvedValue([]);
+  const readFollowers = async () =>
+    action === "Unfollow" && removed ? reread.promise : followers.slice(0, 1);
+  function Host() {
+    const thread = useQuery({ queryFn: readFollowers, queryKey: threadKey });
+    return (
+      <main>
+        <AskRecipients
+          askId="ask-1"
+          claimant={null}
+          followers={thread.data ?? []}
+          owner={{ artifact_id: null, issue_key: "CORE-1" }}
+          removeFollower={remove}
+          route={null}
+          routeHolder={null}
+          routeStatus={null}
+        />
+      </main>
+    );
+  }
+  const view = render(
+    <MemoryRouter>
+      <QueryClientProvider client={client}>
+        <Host />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  const stopFixup = emulateChromiumFocusFixup();
+  try {
+    const opener = await screen.findByRole("button", { name: action });
+    act(() => opener.focus());
+    await user.keyboard("{Enter}");
+    const confirm = within(screen.getByRole("dialog")).getByRole("button", { name: "Confirm" });
+    act(() => confirm.focus());
+    jest.useFakeTimers();
+    await userOnFakeClock().keyboard("{Enter}");
+    await tick(1_000);
+    expect(document.activeElement).toBe(opener);
+    await act(async () => write.reject(new SendStoppedError()));
+    await tick(2_000);
+    await act(async () => reread.resolve([]));
+    await tick(2_000);
+    await tick(SEND_DEADLINE_MS + REQUEST_DEADLINE_MS, 5_000);
+    await act(() =>
+      client.invalidateQueries({ queryKey: action === "Unfollow" ? threadKey : ["subscribers"] })
+    );
+    await tick(2_000);
+    expect(opener).not.toBeInTheDocument();
+    const stay =
+      action === "Unfollow"
+        ? screen.getByRole("main")
+        : screen.getByRole("button", { name: "Unfollow" });
+    expect(document.activeElement).toBe(stay);
+  } finally {
+    realClock();
+    write.resolve();
+    reread.resolve([]);
+    view.unmount();
+    stopFixup();
+    unsubscribe.mockRestore();
+    listAgents.mockRestore();
+    read.mockRestore();
+  }
+});
+
+test.each([["Unfollow"], ["Unsubscribe"]] as const)(
+  "%s says it is busy once its confirm closes while its write runs",
+  async (action) => {
+    const answer = Promise.withResolvers<void>();
+    let writes = 0;
+    const remove = () => {
+      writes += 1;
+      return answer.promise;
+    };
+    const page = await renderRecipients({
+      props: { followers: [followers[0] as AskFollower] },
+      removeFollower: remove,
+      subscribers: [subscriber("b0b0b0b0b0b0b0b0", "Platform PO")],
+    });
+    const unsubscribe = spyOn(api, "unsubscribeIssueSession").mockImplementation(remove);
+    try {
+      const opener = await screen.findByRole("button", { name: action });
+      act(() => opener.focus());
+      await page.user.keyboard("{Enter}");
+      const dialog = screen.getByRole("dialog", { name: action });
+      act(() => within(dialog).getByRole("button", { name: "Confirm" }).focus());
+      await page.user.keyboard("{Enter}");
+      await waitFor(() => {
+        expect(writes).toBe(1);
+        expect(opener).toHaveAttribute("aria-disabled", "true");
+      });
+      const said = [
+        opener.textContent,
+        opener.getAttribute("aria-label"),
+        opener.getAttribute("aria-description"),
+      ].join(" ");
+      expect(said).toContain("…");
+    } finally {
+      await act(async () => answer.resolve());
+      page.unmount();
+      unsubscribe.mockRestore();
+    }
+  }
+);
 
 test("an Unfollow confirmed keeps the focus while its write is out, and a press of it then opens nothing", async () => {
   const out = Promise.withResolvers<void>();

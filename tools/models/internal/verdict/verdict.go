@@ -1,4 +1,3 @@
-// Package verdict reads checker output without running checkers or printing reports.
 package verdict
 
 import (
@@ -43,7 +42,6 @@ var (
 	quintTestFailure = regexp.MustCompile(`(?m)^\s*[1-9][0-9]*\) (` + manifest.Ident + `) failed after `)
 )
 
-// Fetched names the tool a Quint command tried to download, or "" when it fetched none.
 func Fetched(out checker.Output) string {
 	if m := fetch.FindStringSubmatch(manifest.NormalizeLines(out.Text) + manifest.NormalizeLines(out.Stderr)); m != nil {
 		return m[1] + m[2]

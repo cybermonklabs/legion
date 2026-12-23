@@ -1,7 +1,3 @@
-// packages/envoy/internal/cipher/api/judge_hold_test.go
-// What the broker's answers say about a request for keys the model judge decides — held for the
-// judge, linking no approval page, refused by the decision routes — and what GET /v1/settings
-// says about which keys those are and on what guidance.
 package api_test
 
 import (

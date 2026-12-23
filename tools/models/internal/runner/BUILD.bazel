@@ -81,6 +81,7 @@ go_test(
     ],  # keep
     deadline = 55,  # keep
     embed = [":runner"],
+    tools = ["go"],  # keep
     deps = [
         "//packages/envoy/testwait",
         "//tools/internal/testcheckout",
@@ -100,15 +101,6 @@ go_srcs(
 )
 
 # keep
-go_srcs(
-    name = "nested_replay_go_srcs",
-    testonly = True,
-    deps = [
-        "//packages/envoy/modelreplay/roleepoch:roleepoch_test",
-    ],
-)
-
-# keep
 go_test_part(
     name = "runner_nested_command_test",
     size = "small",
@@ -120,7 +112,6 @@ go_test_part(
     ],
     data = [
         ":nested_models_go_srcs",
-        ":nested_replay_go_srcs",
         "//:.github/ci-tools.yaml",
         "//packages/daemon/internal/agentsession/driver:all_files",
         "//packages/daemon/internal/agentsession/executor:all_files",
@@ -140,6 +131,7 @@ go_test_part(
         "//packages/envoy/internal/webhook:github.go",
         "//packages/envoy/listenerwire/native:all_files",
         "//packages/envoy/modelreplay/deliverypromise:all_files",
+        "//packages/envoy/modelreplay/roleepoch:formal_model_go_srcs",
         "//packages/envoy/modelreplay/roleepoch:tree",
         "//packages/envoy/scripts:airlock-lean-axioms.sh",
         "//tests/models:nested_manifest_paths",

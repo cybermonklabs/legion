@@ -25,7 +25,7 @@ const (
 	Stands Outcome = "stands"
 	// Left is a branch whose tip is neither the merged head, nor a commit the merged head holds, nor
 	// a commit that holds the base's head: it holds commits after the merge, or someone moved it.
-	// Nothing was written, and the caller tells whoever must merge the base forward.
+	// Nothing was written.
 	Left Outcome = "left"
 )
 

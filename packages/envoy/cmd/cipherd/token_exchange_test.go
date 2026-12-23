@@ -1,11 +1,3 @@
-// token_exchange_test.go drives the REAL compiled broker's RFC 8693 token exchange and its RFC
-// 7662 introspection route over HTTP, on a real Postgres, against a local OpenID issuer standing
-// in for the cluster's: a pod carrying nothing but its projected service-account token and a key
-// of its own is answered a Dispatch access token; a listed service account reads that token back;
-// a role whose token's life has passed renews with the standing token it still holds; and each
-// way in that must not work is refused. Nothing here is a unit test — the binary is the one
-// cmd/cipherd builds, the schema is a fresh one on the test server, and every request crosses a
-// socket.
 package main
 
 import (

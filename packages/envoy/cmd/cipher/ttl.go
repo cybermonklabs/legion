@@ -1,4 +1,3 @@
-// packages/envoy/cmd/cipher/ttl.go
 package main
 
 import (

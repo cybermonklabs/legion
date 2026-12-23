@@ -1,11 +1,5 @@
 //go:build unix
 
-// packages/envoy/cmd/cipher/pod_projects_test.go
-//
-// `enroll --pod` names the pod's Dispatch projects as `register` and `enroll --helper` name a
-// session's: AGENT_SECRETS_PROJECTS, or --projects over it. The broker takes the list only from a
-// pod that acts for a person (a person's pod), checked against that person, and refuses it from
-// any other pod (PROJECTS_NEED_A_PERSON), so the command sends exactly what the session names.
 package main
 
 import (
