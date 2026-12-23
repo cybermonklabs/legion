@@ -341,11 +341,11 @@ func TestEachAnswerIsHeldForTheCauseGitHubNamed(t *testing.T) {
 }
 
 // A REST-only hold (ratelimit.Limit's RESTOnly: a REST call's primary limit that holds past the
-// hold of every transport) is reported for the calls it stops alone: on an installation, its REST
-// calls of each rate resource the REST transport counts a refused call under (restResource), core,
-// search and code_search, each a hold of its own under an id of the scope and the resource; on a
-// user, the user's core calls. An App's own scope holds REST calls alone, so its hold stops every
-// call of that scope.
+// hold of every transport) is reported for the calls it stops alone, each REST rate resource a
+// hold of its own under an id of the scope and the resource: on an installation, its REST calls of
+// each rate resource the REST transport counts a refused call under (restResource), core, search
+// and code_search; on a user and on an App's own scope, their core calls, which are all the REST
+// calls an App's JWT signs.
 func TestARESTOnlyHoldIsReportedForTheCallsItStops(t *testing.T) {
 	_, pemText := githubtest.Key(t)
 	started := time.Now().UTC().Truncate(time.Millisecond)
@@ -369,8 +369,7 @@ func TestARESTOnlyHoldIsReportedForTheCallsItStops(t *testing.T) {
 		want: []githubrate.Hold{resource(UserScope(9), "user", "9", githubrate.Core)},
 	}, {
 		scope: AppScope, key: githubrate.AppKey("4242"),
-		want: []githubrate.Hold{{HoldID: githubrate.HoldID(AppScope, started), ScopeKind: githubrate.ScopeApp, ScopeID: "4242",
-			Stops: githubrate.StopsAll, StartedAt: started, Until: until, Cause: githubrate.CausePrimaryLimit}},
+		want: []githubrate.Hold{resource(AppScope, "app", "4242", githubrate.Core)},
 	}} {
 		holds := githubrate.NewAccumulator()
 		counter := githubrate.NewCounter()
@@ -395,6 +394,32 @@ func TestARESTOnlyHoldIsReportedForTheCallsItStops(t *testing.T) {
 				t.Errorf("the REST-only hold on %s reports %+v (found %t), want %+v", row.scope, hold, ok, want)
 			}
 		}
+	}
+}
+
+// Two holds of one App scope that start in one millisecond have two ids: the REST-only hold of a
+// REST call's primary limit and the hold of every transport that a REST call's secondary limit set
+// beside it. The first stops the App's core calls and names that resource in its id; the second
+// stops every call of the scope.
+func TestTwoHoldsOfOneAppScopeThatStartInOneMillisecondHaveTwoIDs(t *testing.T) {
+	_, pemText := githubtest.Key(t)
+	started := time.Now().UTC().Truncate(time.Millisecond)
+	holds := githubrate.NewAccumulator()
+	counter := githubrate.NewCounter()
+	counter.SetAccumulator(holds, false)
+	client, err := New(&auth.AppConfig{ID: 4242, ClientID: "Iv1.appholds", PEM: pemText}, "", WithRateCounter(counter))
+	if err != nil {
+		t.Fatalf("new client: %v", err)
+	}
+	client.reportHold(ratelimit.Limit{Scope: AppScope, Until: started.Add(time.Hour), StartedAt: started, Cause: githubrate.CausePrimaryLimit, RESTOnly: true}, 0)
+	client.reportHold(ratelimit.Limit{Scope: AppScope, Until: started.Add(time.Minute), StartedAt: started, Cause: githubrate.CauseSecondaryLimit}, 0)
+	_, got := holds.Take(githubrate.AppKey("4242"))
+	ids := map[string]bool{}
+	for _, hold := range got {
+		ids[hold.HoldID] = true
+	}
+	if len(got) != 2 || len(ids) != 2 {
+		t.Fatalf("the App's REST-only hold and its hold of every transport, both started at %s, are reported as %+v; want two holds with two ids", started, got)
 	}
 }
 

@@ -100,8 +100,9 @@ type Hold struct {
 // HoldID is the id of a hold on scope, as the program that holds it names the scope, that started
 // at started: <scope>@<started in Unix milliseconds>. A hold that stops one REST resource names
 // the resource in its scope, <scope>/<resource>, so Dispatch reports an installation's REST-only
-// limit as three holds, of core, search and code_search, each with an id of its own (the event
-// store keeps one row for each hold id). A hold keeps its start while it is extended
+// limit as three holds, of core, search and code_search, and an App's or a user's as one, of core,
+// each with an id of its own (the event store keeps one row for each hold id), which no hold of
+// every call of the same scope shares. A hold keeps its start while it is extended
 // (Accumulator.AddHold; Dispatch's github_rate_limits.started_at), so one continuous hold has one
 // id, and two processes that write one live row name one hold.
 func HoldID(scope string, started time.Time) string {

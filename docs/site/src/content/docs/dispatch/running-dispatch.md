@@ -988,7 +988,7 @@ their cause. A refused call is counted in the messages alone, not on `/metrics`.
 `<scope>@<start in Unix milliseconds>` for a hold that stops every call of its scope or one
 caller's calls, and `<scope>/<resource>@<start in Unix milliseconds>` for a hold that stops one
 REST resource, so an installation's REST-only limit is three holds, of `core`, `search` and
-`code_search`: the start is the hold's row's `started_at` in
+`code_search`, and an App's or a user's one, of `core`: the start is the hold's row's `started_at` in
 `github_rate_limits`, which every write of the same cause keeps while the hold lasts, so two
 servers that write one live hold name one hold. One continuous hold is one `hold_id`: holds of one
 scope that stop the same calls for the same cause and overlap are merged, and a hold extended after

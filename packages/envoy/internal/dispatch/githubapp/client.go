@@ -356,19 +356,20 @@ type Limits interface {
 // row reports nothing. A client with no Counter, or whose Counter takes no Accumulator, reports
 // nothing.
 //
-// A hold that holds an installation's or a user's REST calls alone (ratelimit.Limit's RESTOnly: a
-// REST call's primary limit), which a query on the same token reads past (Limits.SharedWait),
-// stops the REST calls of its scope, not every call: an installation's REST calls of each rate
-// resource the REST transport refuses a call of under it (restResource), and a user's core calls.
-// It is reported as a hold of each resource, under the id of its scope and that resource
-// (<scope>/<resource>@<start>), since the event store keeps one row for each hold id. An App's own
-// scope holds REST calls alone, so its hold stops every call of that scope.
+// A hold that holds a scope's REST calls alone (ratelimit.Limit's RESTOnly: a REST call's primary
+// limit), which a query on the same token reads past (Limits.SharedWait), stops the REST calls of
+// its scope, not every call: an installation's REST calls of each rate resource the REST transport
+// refuses a call of under it (restResource), and the core calls of a user and of an App's own
+// scope, which are all the REST calls an App's JWT signs. It is reported as a hold of each
+// resource, under the id of its scope and that resource (<scope>/<resource>@<start>), since the
+// event store keeps one row for each hold id: so it never shares an id with the hold of every
+// transport on the same row, <scope>@<start>, however close their starts.
 func (c *Client) reportHold(limit ratelimit.Limit, struck int) {
 	held, ok := c.heldScope(limit.Scope)
 	if !ok {
 		return
 	}
-	if !limit.RESTOnly || held.Stops != githubrate.StopsAll || held.Kind == githubrate.ScopeApp {
+	if !limit.RESTOnly || held.Stops != githubrate.StopsAll {
 		c.addHold(limit, held, struck)
 		return
 	}
