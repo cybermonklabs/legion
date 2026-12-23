@@ -184,10 +184,12 @@ private theorem originalStepKeepsWorkers {s t : RuleRunner.State} {p e}
   case workerDueSource => cases ‹WorkerDueSource.Step _ _ _ _ _ _ _›; exact unchangedWork prior rfl
   case replaceSilent => exact unchangedWork (changePhase prior (‹World.currentArchitect _ _ _›).2 .ended) rfl
   case drain =>
-    cases ‹NativeDrain.Step _ _ _ _ _ _› <;> first
+    cases ‹NativeDrain.Step _ _ _ _ _ _› <;> try first
       | exact unchangedWork prior rfl
       | exact originalTimedKeepsWorkers (by assumption) prior
       | exact unchangedWork (changePhase prior (‹TimedFleet.State.pending _ _ _›).2.2 .ended) rfl
+    case cancelWorkerReservation =>
+      cases ‹Option Nat› <;> exact unchangedWork prior rfl
   case dutyInput =>
     cases ‹NativeDuties.DutyIntake _ _ _ _ _ _ _ _ _ _› <;> first
       | exact unchangedWork prior rfl
