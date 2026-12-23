@@ -32,9 +32,11 @@ compare() {
 
 list_checkers '@@SDK_VET@@' "$tmp/cmd-vet"
 list_checkers '@@CODE_RULES@@' "$tmp/cmd-code-rules"
-sort "$tmp/cmd-vet" "$tmp/cmd-code-rules" > "$tmp/cmd-vet+cmd-code-rules"
+printf '%s\n' testmainrun > "$tmp/deadline-rule"
+sort "$tmp/cmd-vet" "$tmp/deadline-rule" > "$tmp/common"
+sort "$tmp/common" "$tmp/cmd-code-rules" > "$tmp/full"
 
 status=0
-compare '@@NOGO_RACE@@' "$tmp/cmd-vet" || status=1
-compare '@@NOGO@@' "$tmp/cmd-vet+cmd-code-rules" || status=1
+compare '@@NOGO_RACE@@' "$tmp/common" || status=1
+compare '@@NOGO@@' "$tmp/full" || status=1
 exit "$status"

@@ -58,16 +58,19 @@ config_setting(
     flag_values = {"@rules_go//go/config:race": "true"},
 )
 
+_COMMON_VET = ["@org_golang_x_tools//go/analysis/passes/" + name for name in VET_ANALYZERS] + [
+    "//packages/envoy/testwait/analyzer",
+]
+
 nogo(
     name = "nogo_full",
     config = ":nogo_settings",
-    deps = ["@org_golang_x_tools//go/analysis/passes/" + name for name in VET_ANALYZERS] +
-           ["//packages/envoy/internal/lint/" + name for name in CODE_RULES],
+    deps = _COMMON_VET + ["//packages/envoy/internal/lint/" + name for name in CODE_RULES],
 )
 
 nogo(
     name = "nogo_race",
-    deps = ["@org_golang_x_tools//go/analysis/passes/" + name for name in VET_ANALYZERS],
+    deps = _COMMON_VET,
 )
 
 nogo_config(

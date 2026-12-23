@@ -403,15 +403,6 @@ go_vet(
     variants = {"host": _VET_TAG_SETS},
 )
 
-# The Go sources read by //packages/envoy/testwait:testwait_test.
-# keep
-tree_files(
-    name = "gofmt_files",
-    srcs = [":tree"],
-    name_suffixes = [".go"],
-    visibility = ["//packages/envoy/testwait:__pkg__"],
-)
-
 # keep
 sh_binary(
     name = "gofmt_command",
