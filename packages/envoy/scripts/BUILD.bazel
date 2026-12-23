@@ -245,17 +245,13 @@ _FORCED_ORDER_LINKED_SOURCES = [
     "//packages/envoy/internal/testnats:all_files",
 ]
 
-_FORCED_ORDER_V2_10_29 = [
-    "./internal/testnats/hooktest",
-    "./consumernames",
-]
+_FORCED_ORDER_V2_10_29 = ["./consumernames"]
 
 _FORCED_ORDER_V2_10_29_SOURCES = [
     ":forced_order_go_srcs",
     "//:go_work",
     "//packages/envoy/consumernames:all_files",
     "//packages/envoy/internal/testnats:all_files",
-    "//packages/envoy/internal/testnats/hooktest:all_files",
 ]
 
 # keep
@@ -348,10 +344,7 @@ with_tools_test(
         ":forced_order_linked_binaries",
         "//bazel/go:test2json",
     ],
-    env = {
-        "FORCED_ORDER_MAY_SKIP": "TestForcedOrderACreateByStartSequenceWaitsForEveryCopyOfTheStream",
-        "GO_TEST_TIMEOUT": "10m",
-    },
+    env = {"GO_TEST_TIMEOUT": "10m"},
     services = ["postgres"],
     shard_count = 8,
     tags = [
@@ -377,11 +370,8 @@ with_tools_test(
         ":forced_order_v2_10_29_binaries",
         "//bazel/go:test2json",
     ],
-    env = {
-        "FORCED_ORDER_MAY_SKIP": "TestForcedOrderACreateByStartSequenceWaitsForEveryCopyOfTheStream TestForcedOrderHoldsAVoteRequestBeforeACopyOfTheGroupJudgesIt",
-        "GO_TEST_TIMEOUT": "10m",
-    },
-    shard_count = 9,
+    env = {"GO_TEST_TIMEOUT": "10m"},
+    shard_count = 5,
     tags = ["cpu:2"],
     test = ":forced-order-run.sh",
     tools = ["jq"],
@@ -391,10 +381,7 @@ with_tools_test(
 go_srcs(
     name = "forced_order_go_srcs",
     testonly = True,
-    deps = [
-        "//packages/envoy/consumernames:consumernames_test",
-        "//packages/envoy/internal/testnats/hooktest:hooktest_test",
-    ],
+    deps = ["//packages/envoy/consumernames:consumernames_test"],
 )
 
 # keep

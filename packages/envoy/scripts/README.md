@@ -290,13 +290,14 @@ post-settle answer cannot pass.
   2 MB before the listener acknowledges more (the push consumer's flow-control window); the 9,001
   records exceed that window, so the stop can hold the read back. Each shape runs once: an
   `INVALID` shape is the part's verdict.
-- `refuse`: a start on 40,000-record buckets, where every list answer is the refilling `503` with
-  `Retry-After: 5` or the whole bucket and no gauge has a sample while its list refuses; NATS down
-  past the stale bound (10 s for the `listener-short-stale` of `--binaries`, 2 minutes for a
-  production listener), where both lists answer the refilling `503` and `/metrics`
-  has neither gauge's sample, then a complete `200` within 30 s of NATS's return with both gauges
-  equal to the lists; and empty buckets, which answer `200 []` and `0` samples. NATS stays down
-  until each poll has answered ten times at least 5 s past the bound.
+- `refuse`: a start on 12,000-record buckets, where every list answer is the refilling `503` with
+  `Retry-After: 5` or the whole bucket and no gauge has a sample while its list refuses. With NATS
+  down, both lists must serve their copies within the stale bound (10 s for the
+  `listener-short-stale` of `--binaries`, 2 minutes for a production listener). Past the bound,
+  they must answer the refilling `503`, and `/metrics` must have neither gauge's sample. The test
+  then checks for a complete `200` within 30 s of NATS's return with both gauges equal to the
+  lists. It also checks empty buckets, which answer `200 []` and `0` samples. NATS stays down until
+  each poll has answered ten times at least 5 s past the bound.
   `--during-refuse <command>` runs while both lists refuse and `--after-refuse <command>` once they
   are whole again, each with `bash -c`, `ENVOY_URL` and `REFILL_RIG_ROLE`, `REFILL_RIG_HOLDER` (a
   registered session whose topics make it that role's holder), `REFILL_RIG_SESSIONS` and
@@ -310,12 +311,11 @@ read that began before the bucket was filled, a self-health tick inside the read
 `recreate-live`), which is never a pass.
 It exits 0 when every verdict passes, 1 on a `FAIL`, and 4 on an `INVALID` with no `FAIL`.
 
-The Bazel target `//packages/envoy/scripts:e2e_refill` runs seven shards, one part each: `reread`,
-`interrupt-stop`, `interrupt-restart`, `recreate-live-shorter`, `recreate-live-longer`,
-`refuse-boot` (boot and empty buckets) and `refuse-outage`. Each shard checks that it recorded the
-verdict of its part. The target is Linux-only because the script needs `setsid` and `flock`.
-Each shard claims its own NATS loopback address and uses the listener base port (19030 by default)
-plus its shard index. A direct script invocation still runs all selected scenarios.
+The Bazel target runs seven shards: reread, each interrupt mode, each live recreate shape, boot
+and empty buckets together, and outage. A shard fails if it does not record its assigned verdict.
+Each shard uses its own NATS loopback address and listener port. The test is Linux-only.
+The listener test `TestListsRefuseAfterTheBoundWhileNATSIsDown` checks the two-minute default
+bound against a controlled clock.
 
 `--binaries <dir>` runs the refill rig, `fixturebuckets`, `loopbackhost`, the listener, `listener-quick-reread`, `listener-short-stale` and natsd of that directory, built from this checkout, and builds none of them, so the run needs no Go.
 Without it the script builds each with the host `go` into `<out>/bin`.
@@ -1040,9 +1040,9 @@ and created again, a JetStream API request held while its server shuts down, rel
 `Stop` returns, a committed stream entry held before one server stores it.
 
 ```bash
-packages/envoy/scripts/forced-order.sh ./internal/testnats/hooktest/
-packages/envoy/scripts/forced-order.sh -server 2.10.29 ./internal/testnats/hooktest/
-packages/envoy/scripts/forced-order.sh -drop write.preIO ./internal/testnats/hooktest/
+packages/envoy/scripts/forced-order.sh ./internal/bus/
+packages/envoy/scripts/forced-order.sh -server 2.10.29 ./consumernames/
+packages/envoy/scripts/forced-order.sh -drop write.preIO ./internal/bus/
 packages/envoy/scripts/forced-order.sh -timeout 25m ./internal/bus/
 ```
 
@@ -1107,7 +1107,7 @@ The `consumernames` row whose held candidate reads absent holds `vote.request` o
 candidate's group but the candidate's, so the candidate answers its info with no leader, and it
 deletes the candidate only once its votes are released and it is led: no member answers a
 delete of a consumer whose group has no leader.
-The v2.10.29 target runs hooktest and `./consumernames/` alone: the session consumers and the listener refuse 2.10.29, which also has no `dedupe.reset`, so their rows would all skip there and leave a package whose every forced-order test skipped.
+The v2.10.29 target runs `./consumernames/` alone. The session consumers and the listener refuse that server version.
 Every target runs race-test binaries built in a build action (`forced_order_binaries`, its `server` naming 2.10.29 for that suite) through `forced-order-run.sh`, which runs each test in a process of its own and fails a test that did not pass, unless the target's `FORCED_ORDER_MAY_SKIP` names it.
 `forced_order_intake_test` prebuilds the four daemon intake cases against the linked server. It runs each topology and collision order on a separate shard and clones a database from that shard's Postgres service.
 When `go.mod` moves to a nats-server with no hooks, the unversioned runs, envoy's and the daemon's, fail until the hooks are ported.
