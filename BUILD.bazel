@@ -18,16 +18,10 @@ load("//bazel/go:defs.bzl", "all_files")  # keep
 # gazelle:exclude .github/scripts
 gazelle(name = "gazelle")
 
-# The Gazelle diff, which `bazel run --config=ci //:gazelle -- -mode=diff` gave before: gazelle
-# 0.54.0's own test rule, which runs the same Gazelle with the same configuration (update, -mode
-# diff) from the workspace's root, the directory of this file, and fails when Gazelle would change a
-# BUILD.bazel. The rule tags it no-sandbox, no-cache and external. Gazelle reads every Go file and
-# BUILD file of the tree, so the whole tree is in its data and a change to any file reaches it; it
-# ran in 4 minutes, within the moderate timeout's 5. It runs in test-arm64.
 # keep
 gazelle_test(
     name = "gazelle_test",
-    timeout = "moderate",
+    size = "small",
     data = [":tree"],
     workspace = "//:BUILD.bazel",
 )
