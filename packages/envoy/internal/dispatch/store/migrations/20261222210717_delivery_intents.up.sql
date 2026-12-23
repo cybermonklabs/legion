@@ -1,9 +1,10 @@
 -- 20261222210717_delivery_intents.up.sql
 --
 -- delivery_intents holds one row per delivery of a post to an addressee, committed in the write's
--- own transaction beside its event and attempt row, and relayed by the outbox after the commit
--- (dispatch://INFRA-7343): comment mentions (at create and on an edit that adds a mention), direct
--- messages to a session or a role, broadcast copies, and Retries of a mention or of a message.
+-- own transaction beside its event and attempt row (or, for a pending attempt an older build left
+-- with none, by the outbox's adoption, outbox/intents_adoption.go), and relayed by the outbox after
+-- the commit: comment mentions (at create and on an edit that adds a mention), direct messages to a
+-- session or a role, broadcast copies, and Retries of a mention or of a message.
 --
 -- post_kind, post_id, target and attempt name the attempt row the intent settles
 -- (comment_deliveries by comment, target and attempt; message_deliveries by message and attempt),

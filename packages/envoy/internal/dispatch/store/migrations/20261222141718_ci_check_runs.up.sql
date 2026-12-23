@@ -20,7 +20,8 @@
 --   head_sha             the run's head commit.
 --   name, app_id, app_slug, check_suite_id, status, conclusion, started_at, completed_at,
 --   html_url             GitHub's fields of the run, as the newest state by cievidence.CompareRun
---                        holds them; '' and 0 where GitHub sent null or the row has not been told.
+--                        holds them; '' and 0 (null for started_at and completed_at) where GitHub
+--                        sent null or the row has not been told.
 --   output_title, output_summary
 --                        the run's output title and summary, cut together to 2,000 characters
 --                        (cievidence.CutOutput).
@@ -42,7 +43,7 @@
 --                        the run's read point: the boundary (the stream's last sequence and epoch
 --                        when the read began) and the read time of the newest read answer that took
 --                        the run's state or found it equal, null until one does. A read with no body
---                        moves read_at alone.
+--                        leaves the read point as it is.
 --   stream_seq, stream_epoch
 --                        the stream position at which the run's state was last observed: the
 --                        position of the newest delivery that gave or confirmed it (a replay keeps
