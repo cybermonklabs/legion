@@ -438,12 +438,11 @@ func TestTheMoveIntoMergingMarksOnlyTheMergerStartAfterTheOwnersSignOff(t *testi
 						} else {
 							move(t, pool, engine, "LEGION-208", later.trigger, record.TaskPlace{}, record.PhaseRow{})
 						}
+						// finishEntry reads the parent at its retro or its merge, which a wait on the
+						// child would fail; the child stays where it works.
 						if child.open {
-							parent := issueOf(t, pool, engine, "LEGION-208")
-							open := issueOf(t, pool, engine, heldParentChild)
-							if parent.Hold != nil || parent.ChildrenWait != nil || open.Phase != phase.Implementing {
-								t.Fatalf("after the last step: %s with hold %+v and child wait %+v, %s in %s; want no hold, no wait and the child still implementing",
-									parent.Phase, parent.Hold, parent.ChildrenWait, heldParentChild, open.Phase)
+							if open := issueOf(t, pool, engine, heldParentChild); open.Phase != phase.Implementing {
+								t.Fatalf("after the last step: %s in %s, want the child still implementing", heldParentChild, open.Phase)
 							}
 						}
 						finishEntry(t, pool, engine, clock, "retro done")
