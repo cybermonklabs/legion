@@ -1002,7 +1002,7 @@ func TestTheChainSkipsAbsenceAndStopsOnABrokenSource(t *testing.T) {
 		return func(t *testing.T, _ *chainRig, broker *chainBroker, metadata *gcptest.MetadataServer, code int, stdout, stderr string) {
 			t.Helper()
 			want := "AGENT_SECRETS_KEY_DIR holds no key.pem, and its launcher's enrollment did not finish (" + why + ")"
-			if code != 1 || stdout != "" || !strings.Contains(stderr, want) || strings.Contains(stderr, "no broker identity for this process") {
+			if code != 1 || stdout != "" || !strings.Contains(stderr, want) || strings.Contains(stderr, "no broker identity for this process") || strings.Contains(stderr, "broker 503") {
 				t.Fatalf("exit %d, stdout %q, stderr %q; want exit 1 naming %q, and no fall through to the next source", code, stdout, stderr, want)
 			}
 			if n, exchanges := metadata.TotalRequests(), broker.exchanged(); n != 0 || len(exchanges) != 0 {
@@ -1089,7 +1089,7 @@ func TestTheChainSkipsAbsenceAndStopsOnABrokenSource(t *testing.T) {
 						launcherFiles(t, r, true, "enrollment.error")
 						return r.withMetadata()
 					},
-					check: unfinished("enrollment.error: broker 503"),
+					check: unfinished("enrollment.error"),
 				},
 				{
 					name: "a key directory with an enrollment and no key.pem",

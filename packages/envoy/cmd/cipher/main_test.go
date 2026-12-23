@@ -1604,9 +1604,9 @@ func TestAnEnrollmentThatFailsDuringTheWaitRefusesWithNoLaterSource(t *testing.T
 		t.Fatal(err)
 	}
 	exit, stderr := c.end(t), c.stderr.String()
-	want := "AGENT_SECRETS_KEY_DIR holds no key.pem, and its launcher's enrollment did not finish (enrollment.error: broker 503 DATABASE: postgres unreachable)"
-	if exit == 0 || !strings.Contains(stderr, want) || strings.Contains(stderr, "no broker identity for this process") || strings.Contains(stderr, keyDir) {
-		t.Fatalf("exit = %d, stderr = %q, want a failure naming %q, no later source and not the key dir's path", exit, stderr, want)
+	want := "AGENT_SECRETS_KEY_DIR holds no key.pem, and its launcher's enrollment did not finish (enrollment.error)"
+	if exit == 0 || !strings.Contains(stderr, want) || strings.Contains(stderr, "no broker identity for this process") || strings.Contains(stderr, keyDir) || strings.Contains(stderr, "postgres unreachable") {
+		t.Fatalf("exit = %d, stderr = %q, want a failure naming %q, no later source, not the key dir's path and not the record's text, which a launcher may write the path into", exit, stderr, want)
 	}
 }
 

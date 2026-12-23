@@ -23,6 +23,7 @@ import {
   KEY_DIR_VAR,
   MACHINE_AUDIENCE_VAR,
   MACHINE_TOKEN_FILE_VAR,
+  type MadeBrokerClient,
   POOL_ACCOUNT_VAR,
   POOL_AUDIENCE_VAR,
   ROLE_KEY_FILE,
@@ -54,7 +55,23 @@ async function writeEnrollment(keyDir: string, id = `${fixtureSecret("enroll")}\
 /** The refusal of a box whose key dir shows a launcher's enrollment that did not finish, where
  *  `holds` says what the directory lacks ("no key.pem and no enrollment", "an empty enrollment"). */
 function notEnrolled(holds: string): string {
-  return `this role's agent-secrets key in the directory ${KEY_DIR_VAR} names is not enrolled: the directory holds ${holds} and no fresh ${PENDING_MARKER}, so this box proves no key of its own in its place and trades nothing until its launcher enrolls it`;
+  return `this role's agent-secrets key in the directory ${KEY_DIR_VAR} names is not enrolled: the directory holds ${holds}, so this box proves no key of its own in its place and trades nothing until its launcher enrolls it`;
+}
+
+/** The refusal of the client `making` makes, or undefined where it made one. A client it made
+ *  trades once first, so a test that counts the broker's trades sees any trade the refusal should
+ *  have stopped. */
+async function tradeOrRefusal(
+  making: Promise<MadeBrokerClient | undefined>
+): Promise<Error | undefined> {
+  try {
+    const made = await making;
+    await made?.client.token();
+    made?.client.close();
+    return undefined;
+  } catch (error) {
+    return error instanceof Error ? error : new Error(String(error));
+  }
 }
 
 /** A box's environment: the machine's metadata identity, its key directory, and nobody signed in. */
@@ -176,27 +193,52 @@ describe("an agent box's machine trade", () => {
     // Control: no marker, and a marker older than its 160 s life, both mean no launcher is
     // setting the box up; neither waits, even with a wait that would outlast the test. With no
     // file of a launcher's, the client proves a key of its own; a stale marker is a launcher that
-    // stopped before it enrolled the box, and the client refuses.
+    // stopped before it enrolled the box, and the client refuses. On the fake clock, a factory that
+    // settles with no timer armed did not wait.
     const stale = makeDirectory();
     await writeFile(join(stale, PENDING_MARKER), "", { mode: 0o600 });
     const old = new Date(Date.now() - 161_000);
     await utimes(join(stale, PENDING_MARKER), old, old);
     const broker = stubBroker(() => ({ body: accepted("box-access-token", 600) }));
+    jest.useFakeTimers();
     try {
-      const started = performance.now();
-      const made = await brokerTokenClient(
-        { ...box(broker.url, makeDirectory()), [ENROLL_WAIT_VAR]: "1h" },
-        "box-session"
-      );
-      if (made === undefined) throw new Error("the factory made no client for a box");
-      made.client.close();
-      const refusal = await refusalOf(async () =>
+      for (const [keyDir, want] of [
+        [makeDirectory(), "made"],
+        [stale, "refused"],
+      ] as const) {
+        let outcome = "waiting";
+        const making = brokerTokenClient(
+          { ...box(broker.url, keyDir), [ENROLL_WAIT_VAR]: "1h" },
+          "box-session"
+        );
+        making.then(
+          (made) => {
+            made?.client.close();
+            outcome = "made";
+          },
+          () => {
+            outcome = "refused";
+          }
+        );
+        await turnsUntil(
+          "the factory to settle or arm a timer for its next look",
+          () => outcome !== "waiting" || jest.getTimerCount() > 0,
+          { state: () => outcome }
+        );
+        expect({ keyDir, outcome, timers: jest.getTimerCount() }).toEqual({
+          keyDir,
+          outcome: want,
+          timers: 0,
+        });
+      }
+      jest.useRealTimers();
+      const refusal = await tradeOrRefusal(
         brokerTokenClient({ ...box(broker.url, stale), [ENROLL_WAIT_VAR]: "1h" }, "box-session")
       );
       expect(refusal?.message).toBe(notEnrolled("no key.pem and no enrollment"));
-      expect(performance.now() - started).toBeLessThan(5_000);
       expect(broker.trades).toHaveLength(0);
     } finally {
+      jest.useRealTimers();
       broker.stop();
     }
   });
@@ -238,7 +280,7 @@ describe("an agent box's machine trade", () => {
       for (const [name, fill, holds] of cases) {
         const keyDir = makeDirectory();
         await fill(keyDir);
-        const refusal = await refusalOf(async () =>
+        const refusal = await tradeOrRefusal(
           brokerTokenClient(box(broker.url, keyDir), "box-session")
         );
         expect({ name, refusal: refusal?.message }).toEqual({ name, refusal: notEnrolled(holds) });
@@ -308,7 +350,7 @@ describe("an agent box's machine trade", () => {
           () => outcome !== "waiting"
         );
         jest.useRealTimers();
-        const refusal = await refusalOf(async () => making);
+        const refusal = await tradeOrRefusal(making);
         expect({ name, refusal: refusal?.message }).toEqual({
           name,
           refusal: notEnrolled("no key.pem and no enrollment"),
@@ -332,7 +374,7 @@ describe("an agent box's machine trade", () => {
       const signedInBox = await boxes(makeDirectory)(broker.url, issuer.url, [
         await signedIn("ada@example.com", { client_id: CLIENT_ID }),
       ]);
-      const refusal = await refusalOf(async () =>
+      const refusal = await tradeOrRefusal(
         brokerTokenClient({ ...signedInBox, [KEY_DIR_VAR]: keyDir }, "box-session")
       );
       expect(refusal?.message).toBe(notEnrolled("no key.pem and no enrollment"));
