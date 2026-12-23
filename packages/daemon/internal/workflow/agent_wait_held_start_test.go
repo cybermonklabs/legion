@@ -205,7 +205,7 @@ func TestADeployConvertsANonRootAgentWaitToAHeldStart(t *testing.T) {
 	ctx := t.Context()
 	pool, st := poolBeforeTheLegacyWaitConversion(t)
 	engine, _ := waitEngine()
-	stepRoot(t, pool, phase.Implementing)
+	root := stepRootIssue(t, pool, "LEGION-208", phase.Implementing, 1)
 	owner := stepChildRecord("LEGION-209", phase.Implementing, nil)
 	seedIssue(t, pool, owner)
 	seedWakeClaimOf(t, pool, owner.Key, claim.RoleArchitect, "session-owner", 0)
@@ -231,6 +231,7 @@ func TestADeployConvertsANonRootAgentWaitToAHeldStart(t *testing.T) {
 	if _, err := st.Migrate(ctx); err != nil {
 		t.Fatalf("deploy over the non-root wait: %v", err)
 	}
+	seedStepRootPullRequest(t, pool, root)
 
 	s := committedCoreState(t, pool, engine, child.Key)
 	if waiting := waitingTasks(s); !slices.Equal(waiting, []string{"y"}) {

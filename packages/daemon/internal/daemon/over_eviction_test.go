@@ -8,6 +8,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -294,9 +295,11 @@ func TestAHeldMessageWaitsForARoleWhoseIssueCameBackBeforeItsMachineRereadsItsMa
 	publisher := &holderPublisher{}
 	publisher.setAbsent(notify.RoleTopicPrefix + string(over.Token))
 	runner := &outbox{supervisor: r.sup, project: "legion", log: quietLogger(), notices: publisher, pool: r.pool, records: record.NewStore()}
+	row := leasedOutboxRow(t, r.pool, runner.records, mustOutboxRow(t, "LEGION-461",
+		record.RoleMessage{Role: string(over.Token), Body: "a message for the tester"}, time.Now()))
 	deliver := func() (bool, error) {
 		ended := false
-		err := runner.deliverHeld(r.ctx, record.OutboxRow{}, heldMessage{token: over.Token, role: claim.RoleTester,
+		err := runner.deliverHeld(r.ctx, row, heldMessage{token: over.Token, role: claim.RoleTester,
 			what: "the held message", message: "a message for the tester", claimEnded: "ended", delivered: "delivered",
 			end: func(_ context.Context, delivered bool, _ uint64) error {
 				ended = !delivered
