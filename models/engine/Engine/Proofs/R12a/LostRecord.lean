@@ -161,7 +161,9 @@ private def owedFrame (bad : Bool) (now : Nat) : QuietTail.Frame :=
     issues := w.dispatch.issues
     unmanaged := by
       intro i x read
-      change put (put (fun _ => none) 0 (some originIssue)) 0 (some approvedIssue) i = some x at read
+      have rows : w.dispatch.issues = put (put (fun _ => none) 0 (some originIssue)) 0 (some approvedIssue) := by
+        cases bad <;> rfl
+      rw [rows] at read
       by_cases here : i = 0
       · subst i
         have same : approvedIssue = x := Option.some.inj read
@@ -169,7 +171,11 @@ private def owedFrame (bad : Bool) (now : Nat) : QuietTail.Frame :=
         rfl
       · simp [put, here] at read
     parents := w.dispatch.parents
-    noParent := by intro i; change put (fun _ => none) 0 (none : Option IssueId) i = none; simp [put]
+    noParent := by
+      intro i
+      have rows : w.dispatch.parents = put (fun _ => none) 0 (none : Option IssueId) := by cases bad <;> rfl
+      rw [rows]
+      simp [put]
     creationOrdinals := w.dispatch.creationOrdinals
     nextCreationOrdinal := w.dispatch.nextCreationOrdinal
     obligations := w.dispatch.obligations
@@ -186,6 +192,9 @@ private def owedFrame (bad : Bool) (now : Nat) : QuietTail.Frame :=
     pendingRecord := if bad then some (pendingKey, .rejected) else none
     outcomesRecorded := by
       intro key result read
+      have outcomes : s.native.finalization.outcomes = put (fun _ => none) pendingKey (some .rejected) := by
+        cases bad <;> rfl
+      rw [outcomes] at read
       by_cases same : key = pendingKey
       · subst key
         change some NativeFinalization.Result.rejected = some result at read
@@ -207,7 +216,7 @@ private def owedFrame (bad : Bool) (now : Nat) : QuietTail.Frame :=
       · cases read }
 
 private def whenReady (now : Nat) : RuleRunner.State := (owedFrame true now).state
-private def badFork (now : Nat) :
+private theorem badFork (now : Nat) :
     RuleRunner.Step lostRecordRules (whenReady now) .dispatch
       (.duties (.finalized pendingKey .rejected 1)) (whenReady now) := by
   let s := whenReady now
@@ -248,7 +257,7 @@ private def owners (bad : Bool) : Nat → Part
 
 private theorem tapeStep (bad : Bool) (n : Nat) :
     RuleRunner.Step (recordProfile bad) (samples bad n) (owners bad n) (labels bad n) (samples bad (n + 1)) := by
-  rcases n with _ | (_ | (_ | (_ | (_ | (_ | (_ | n)))))))
+  rcases n with _ | _ | _ | _ | _ | _ | _ | n
   · exact configuredCreateUnmanaged _
   · exact (trainTapeSteps bad).1
   · exact (trainTapeSteps bad).2.1
@@ -285,7 +294,7 @@ private def run (bad : Bool) : Runner (recordProfile bad) where
   valid n := by
     simp only [Nat.not_lt_zero, ite_false]
     have normal : (samples bad n).native.pendingInput = none := by
-      rcases n with _ | (_ | (_ | (_ | (_ | (_ | (_ | n))))))) <;> cases bad <;> try rfl
+      rcases n with _ | _ | _ | _ | _ | _ | _ | n <;> cases bad <;> try rfl
       split <;> rfl
     exact ⟨tapeStep bad n, rfl, Or.inr (Or.inl (by simp [RuleRunner.Rules.allowsNormal, normal]))⟩
 
@@ -336,7 +345,7 @@ private theorem fits (bad : Bool) : FitsInputs (run bad) input := by
     exact before
   all_goals
     intro n
-    rcases n with _ | (_ | (_ | (_ | (_ | (_ | (_ | n))))))) <;> cases bad <;>
+    rcases n with _ | _ | _ | _ | _ | _ | _ | n <;> cases bad <;>
       simp [run, labels, owners, script, Seen, timedEvent, RuleRunner.Event.capturedFleet, nativeInputAt,
         Input.isNativeIntake, DispatchCommand, pendingKey]
   all_goals first
@@ -345,7 +354,7 @@ private theorem fits (bad : Bool) : FitsInputs (run bad) input := by
 
 private theorem causal (bad : Bool) : CausalInputs (run bad) input := by
   refine ⟨fits bad, ?_, ?_, ?_⟩ <;>
-    intro n <;> rcases n with _ | (_ | (_ | (_ | (_ | (_ | (_ | n))))))) <;>
+    intro n <;> rcases n with _ | _ | _ | _ | _ | _ | _ | n <;>
     cases bad <;> simp [run, labels, script]
   split <;> simp
 
@@ -361,7 +370,7 @@ private theorem clock (bad : Bool) : ClockRuns (run bad) := by
 
 private theorem operator (bad : Bool) : ReleaseOperatorService (run bad) := by
   intro n ep impossible
-  rcases n with _ | (_ | (_ | (_ | (_ | (_ | (_ | n))))))) <;> cases bad <;> try cases impossible
+  rcases n with _ | _ | _ | _ | _ | _ | _ | n <;> cases bad <;> try cases impossible
   change (if n = 0 then recordedState else (owedFrame false (n - 1)).state).fleet.fleet.release = _ at impossible
   split at impossible <;> cases impossible
 
@@ -376,17 +385,17 @@ private theorem badFrames (n : Nat) (late : 7 ≤ n) :
   have atN : n = (n - 7) + 7 := by omega
   let now := ((n - 7) + 1) / 2
   refine ⟨owedFrame true now, ?_, rfl, ?_⟩
-  · rw [atN]
-    have keep : (n - 7 + 7) - 7 = n - 7 := by omega
-    simp only [run, now, keep]
+  · change samples true n = (owedFrame true now).state
+    rw [congrArg (samples true) atN]
     rfl
   · intro key result pending
     change some (pendingKey, NativeFinalization.Result.rejected) = some (key, result) at pending
     cases pending
     refine ⟨(2 * n + 1) + 7, by omega, ?_, ⟨1, ?_⟩⟩
-    · change (if (2 * n + 1 + 1) % 2 = 0 then .dispatch else .daemon) = .dispatch
+    · change (if (2 * n + 1 + 1) % 2 = 0 then Part.dispatch else .daemon) = .dispatch
       rw [if_pos (by omega)]
-    · change (if (2 * n + 1 + 1) % 2 = 0 then .duties (.finalized pendingKey .rejected 1) else .fleet .tick) = _
+    · change (if (2 * n + 1 + 1) % 2 = 0 then RuleRunner.Event.duties (.finalized pendingKey .rejected 1)
+        else .fleet .tick) = _
       rw [if_pos (by omega)]
 
 private theorem temporal (bad : Bool) : Temporal (run bad) := by
@@ -398,7 +407,7 @@ private theorem available (bad : Bool) : TrainAvailable (project (run bad) input
   intro n issue pr rev approval
   obtain ⟨check, selected, _⟩ := approval
   have atFour : n = 4 := by
-    rcases n with _ | (_ | (_ | (_ | (_ | (_ | (_ | n)))))))
+    rcases n with _ | _ | _ | _ | _ | _ | _ | n
     · cases selected
     · cases selected
     · cases selected
@@ -420,7 +429,7 @@ private theorem available (bad : Bool) : TrainAvailable (project (run bad) input
 private theorem neverRecorded (n : Nat) (outcome : TrainResult) :
     ¬ (project (run true) input).finalizedRecorded n 0 7 11 outcome := by
   rintro ⟨_, _, _, impossible⟩
-  rcases n with _ | (_ | (_ | (_ | (_ | (_ | (_ | n))))))) <;> cases impossible
+  rcases n with _ | _ | _ | _ | _ | _ | _ | n <;> cases impossible
 
 theorem lostFinalizationControl : r12_05_lostFinalization lostRecordRules := by
   unfold r12_05_lostFinalization ExactControl
@@ -429,7 +438,7 @@ theorem lostFinalizationControl : r12_05_lostFinalization lostRecordRules := by
   refine ⟨fleetOnlyFault .dropsFinalizationRecord (by decide), originalOpaqueTrain,
     run false, run true, input, input, 4, ⟨0, 7, 11⟩,
     boot false, boot true, causal false, causal true, rfl,
-    ⟨rfl, rfl, fun _ _ => rfl, fun _ _ _ _ _ => Iff.rfl⟩, ?_, ?_, ?_,
+    ⟨rfl, rfl, fun _ _ => rfl, fun _ _ _ _ _ _ => Iff.rfl⟩, ?_, ?_, ?_,
     temporal false, temporal true, ⟨available false, originalApproval⟩, ⟨available true, mutantApproval⟩,
     ⟨6, by decide, .rejected, ⟨1, rfl, rfl, rfl⟩, 7, by decide, rfl, rfl, rfl⟩,
     fun m _ result => Or.inl (neverRecorded m result),

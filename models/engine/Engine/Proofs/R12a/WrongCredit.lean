@@ -67,13 +67,7 @@ private theorem ordinaryEffect (c : WrongCreditCase) :
     NativeDuties.Step (observedState c).native.duties (observedState c).fleet
       (observedState c).native.finalization .dispatch (.finalized (observed c) c.result.native 1)
       (owedState c false).native.duties (owedFleet c) (recordedTrain c) := by
-  let s := observedState c
-  have existsRow : (world s).dispatch.issues (observed c).issue = some selectedRow := by cases c <;> rfl
-  refine .finalized _ _ _ _ _ _ selectedRow (ordinaryRecord c) (recordedTrain c) existsRow
-    (.record _ _ _ _ _ existsRow ?_ ?_) ?_
-  · cases c <;> rfl
-  · rfl
-  · exact ⟨rfl, rfl⟩
+  cases c <;> exact .finalized _ _ _ _ _ _ selectedRow _ _ rfl (.record _ _ _ _ _ rfl rfl rfl) ⟨rfl, rfl⟩
 
 private theorem wrongFault (c : WrongCreditCase) :
     (policy c true).creditsWrongDelivery (observedState c) (observed c) c.result.native := by
@@ -138,7 +132,7 @@ theorem wrongCreditPrefixStep (c : WrongCreditCase) (bad : Bool) (n : Nat) (befo
     · exact (selectedAndObservedSteps c bad).1
     · exact (selectedAndObservedSteps c bad).2
     · exact recordedStep c bad
-    · exact publishStep c bad
+    · cases c <;> cases bad <;> exact publishStep _ _
     · omega
   · exact Or.inr (Or.inl (by rcases n with _ | (_ | (_ | (_ | (_ | n)))) <;> first | trivial | omega))
 
@@ -177,7 +171,12 @@ private def quietFrame (c : WrongCreditCase) (bad : Bool) (now : Nat) : QuietTai
         rw [absent] at known
         cases known
     parents := w.dispatch.parents
-    noParent := by intro i; change put (fun _ => none) 0 (none : Option IssueId) i = none; simp [put]
+    noParent := by
+      intro i
+      have rows : w.dispatch.parents = put (fun _ => none) 0 (none : Option IssueId) := by
+        cases c <;> cases bad <;> rfl
+      rw [rows]
+      simp [put]
     creationOrdinals := w.dispatch.creationOrdinals
     nextCreationOrdinal := w.dispatch.nextCreationOrdinal
     obligations := w.dispatch.obligations
@@ -187,7 +186,7 @@ private def quietFrame (c : WrongCreditCase) (bad : Bool) (now : Nat) : QuietTai
       rcases candidate with ⟨prior, _⟩ | ⟨ready, _, _, _⟩
       · exact prior
       · obtain ⟨_, attempt, absent, _⟩ := ready
-        cases absent⟩
+        cases c <;> cases bad <;> cases absent⟩
     finalization := s.native.finalization
     outcomesRecorded := by
       intro key result recorded
@@ -215,13 +214,13 @@ private theorem step (c : WrongCreditCase) (bad : Bool) (n : Nat) :
     ComposedStep (policy c bad) (state c bad n) {} (owner n) (event c n) none (state c bad (n + 1)) {} := by
   by_cases early : n < 5
   · exact wrongCreditPrefixStep c bad n early
-  · obtain ⟨k, hk⟩ := Nat.exists_eq_add_of_le (Nat.le_of_not_lt early)
-    have atN : n = k + 5 := by omega
-    subst n
-    refine ⟨?_, rfl, Or.inr (Or.inl trivial)⟩
-    rw [exactTailState]
+  · let k := n - 5
+    have atN : n = k + 5 := by dsimp [k]; omega
+    rw [atN]
+    have normal : (state c bad (k + 5)).native.pendingInput = none := by cases c <;> cases bad <;> rfl
+    refine ⟨?_, rfl, Or.inr (Or.inl (by simp [RuleRunner.Rules.allowsNormal, normal]))⟩
     have next : k + 5 + 1 = (k + 1) + 5 := by omega
-    rw [next, exactTailState]
+    rw [next, exactTailState, exactTailState]
     exact (quietFrame c bad k).tick (policy c bad)
 
 private def run (c : WrongCreditCase) (bad : Bool) : Runner (policy c bad) where
@@ -308,7 +307,7 @@ private theorem fits (c : WrongCreditCase) (bad : Bool) : FitsInputs (run c bad)
     rcases n with _ | (_ | (_ | (_ | (_ | _)))) <;> cases c <;>
       simp [run, event, owner, script, Seen, timedEvent, RuleRunner.Event.capturedFleet, nativeInputAt,
         Input.isNativeIntake, DispatchCommand, observed, chosen, WrongCreditCase.wrongRevision,
-        WrongCreditCase.result, TrainResult.native]
+        WrongCreditCase.result, TrainResult.native, TrainResult.ofNative, NativeDuties.Event.timedEvent]
   all_goals rintro e typed rfl; exact typed
 
 private theorem causal (c : WrongCreditCase) (bad : Bool) : CausalInputs (run c bad) (input c) := by
@@ -334,7 +333,9 @@ private theorem wrongCreditControl (c : WrongCreditCase) :
   have good := run c false
   have bad := run c true
   have sharedInput := input c
-  have counted : Credited bad (project bad sharedInput) 3 probe := by cases c <;> exact ⟨⟨_, rfl, rfl⟩, rfl⟩
+  have counted : Credited bad (project bad sharedInput) 3 probe := by
+    change Credited (run c true) (project (run c true) (input c)) 3 probe
+    cases c <;> exact ⟨⟨_, rfl, rfl⟩, rfl⟩
   refine ⟨fleetOnlyFault c.profile.fleet (by cases c <;> decide), originalOpaqueTrain,
     good, bad, sharedInput, sharedInput, 3, probe, boot c false, boot c true, causal c false, causal c true,
     rfl, ?_, ?_, ?_, ?_, temporal c false, temporal c true, ?_, ?_, ?_, counted,
@@ -349,13 +350,13 @@ private theorem wrongCreditControl (c : WrongCreditCase) :
       noDelivery c false⟩ <;> cases c <;> try rfl <;> decide
   · refine ⟨⟨selectedRow, ?_, by intro impossible; cases impossible⟩, ⟨2, by decide, (observed c).revision, ?_, ?_⟩,
       noDelivery c true⟩ <;> cases c <;> try rfl <;> decide
-  · rintro ⟨⟨x, found, protected⟩, _⟩
+  · rintro ⟨⟨x, found, credited⟩, _⟩
     let actual := (world (owedState c false)).dispatch.issues 0 |>.getD selectedRow
     have stored : (world (good.state 4)).dispatch.issues 0 = some actual := by cases c <;> rfl
     change (world (good.state 4)).dispatch.issues 0 = some x at found
     have same := Option.some.inj (stored.symm.trans found)
     subst x
-    cases c <;> cases protected
+    cases c <;> cases credited
   · exact wrongCreditBreaksOpaqueTrain (probe := probe) (prior := selectedRow) (by cases c <;> rfl)
       (by intro impossible; cases impossible) counted (noDelivery c true)
 
