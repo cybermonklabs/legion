@@ -618,10 +618,10 @@ func writeRunFaults(read migrationsRead, writes []ResolutionWrite, named map[str
 // table's among them, an attach, an inherit, a detach and a no inherit; a rename of a column,
 // whose triggers' OF lists keep to it; a rename of a table, whose triggers, rules and children keep
 // to it, or a drop of one, which drops its triggers and rules; a do block or a create of a
-// function, each statement of whose body it reads so (bodyTexts, standardTexts, bodyRuns), each
-// child a routine's body adds kept with the routine (migrationState.routines) until a drop of the
-// routine; and a rename of a routine. It answers the fault of a statement the parser does not
-// read, since the census then cannot tell what it changes, and of a body (bodyRuns).
+// function, each statement of whose body it reads so (bodyTexts, standardTexts, bodyRuns). Every
+// attachment statement in a routine's body is kept with the routine, even if its relationship
+// already exists, until the routine is dropped or replaced; a rename moves its record.
+// It reports statements the parser cannot read, since their effects are unknown, and body faults.
 func (state migrationState) writeRuns(statement string) string {
 	tree, err := pgquery.Parse(statement)
 	if err != nil || len(tree.GetStmts()) != 1 {
@@ -710,11 +710,12 @@ func (state migrationState) writeRuns(statement string) string {
 		if why != "" {
 			return why
 		}
-		before := childLinks(state.children)
+		var attachments []childLink
+		state.attachments = &attachments
 		if fault := state.bodyRuns(texts); fault != "" {
 			return fault
 		}
-		state.keepRoutine(routineKey(lastName(created.GetFuncname()), parameterTypes(created.GetParameters())), before)
+		state.keepRoutine(routineKey(lastName(created.GetFuncname()), parameterTypes(created.GetParameters())), attachments)
 	}
 	return ""
 }
@@ -801,15 +802,21 @@ func (state migrationState) clone(partition, parent string, off bool) {
 	}
 }
 
-// partitions is each table state holds as a partition of table, at any depth.
+// Possible routine effects can make a cycle even when the migrations' executed schema is acyclic.
+// One visited set bounds traversal and excludes the starting table from its own descendants.
 func (state migrationState) partitions(table string) []string {
-	var found []string
-	for _, child := range slices.Sorted(maps.Keys(state.children)) {
-		if inherited := state.children[child]; inherited.partition && slices.Contains(inherited.parents, table) && !slices.Contains(found, child) {
-			found = append(append(found, child), state.partitions(child)...)
+	found := []string{table}
+	visited := map[string]bool{table: true}
+	children := slices.Sorted(maps.Keys(state.children))
+	for at := 0; at < len(found); at++ {
+		for _, child := range children {
+			if inherited := state.children[child]; inherited.partition && slices.Contains(inherited.parents, found[at]) && !visited[child] {
+				visited[child] = true
+				found = append(found, child)
+			}
 		}
 	}
-	return found
+	return found[1:]
 }
 
 // ancestors is each table state holds table as a partition of, at any depth, the nearest first.
@@ -827,6 +834,12 @@ func (state migrationState) ancestors(table string) []string {
 // inherit makes child take the writes of parent, by statement, as a partition where partition is
 // set, which gives it a copy of the parent's row triggers (clone).
 func (state migrationState) inherit(child, parent, statement string, partition bool) {
+	if state.attachments != nil {
+		link := childLink{child: child, parent: parent, partition: partition}
+		if !slices.Contains(*state.attachments, link) {
+			*state.attachments = append(*state.attachments, link)
+		}
+	}
 	inherited := state.children[child]
 	inherited.table, inherited.partition = child, partition
 	if !slices.Contains(inherited.parents, parent) {
