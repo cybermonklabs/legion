@@ -108,7 +108,7 @@ func TestIdentifierWToBListV2Mechanisms(t *testing.T) {
 			"WB-12a", "WB-12b", "WB-12c", "WB-12d", "WB-12e", "WB-13", "WB-14a", "WB-14c", "WB-15", "WB-16", "WB-17", "WB-18", "WB-19",
 			"WB-20", "WB-21", "WB-23", "WB-24", "WB-25", "WB-26", "WB-27", "WB-29", "WB-30", "WB-31", "WB-32", "WB-33", "WB-34", "WB-35", "WB-36", "WB-37", "WB-38", "WB-39", "WB-40", "WB-41", "WB-42", "WB-43", "WB-44", "WB-45",
 			"WB-48", "WB-49", "WB-50", "WB-51", "WB-52", "WB-53", "WB-54", "WB-55", "WB-56", "WB-57", "WB-58", "WB-59", "WB-60", "WB-61",
-			"WB-62", "WB-63", "WB-64", "WB-65", "WB-66", "WB-67", "WB-68", "WB-71", "WB-72", "WB-74"}
+			"WB-62", "WB-63", "WB-64", "WB-65", "WB-66", "WB-67", "WB-68", "WB-71", "WB-72", "WB-74", "WB-75"}
 		var got []string
 		for _, entry := range identifierWToBList {
 			got = append(got, entry.ID)

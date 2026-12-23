@@ -444,3 +444,160 @@ func wtobWB74Observation(c *identifierWToBObservationCase, out *identifierWToBRu
 	}
 	return wtobFxMetricTakeOut(c, out, "WB-74", "the CI intake's gauges", wtobWB74Families, wtobWB74Judge)
 }
+
+// ---- WB-75: B'' records each model call's wait for the pacer and its model time ----
+
+// wtobWB75Members are the members caad4bbb6d (#10285) adds to a model call's record, always present:
+// the summed pacer wait and model time of the call's tries, in whole milliseconds (reviewerCall,
+// api/ask_rewrite.go:529-530; callsOf, :537-552 at 298a7f84). W's call record has neither
+// (api/ask_rewrite.go:337-347 at 6cece6d2).
+var wtobWB75Members = []string{"queued_ms", "elapsed_ms"}
+
+// wtobWB75Timeout bounds one call, its wait for the pacer included (reviewer.DefaultTimeout,
+// reviewer/model.go:21-22 at 298a7f84): the span of a call whose request the case does not keep.
+const wtobWB75Timeout = 120 * time.Second
+
+// wtobWB75Calls takes WB-75's members out of each call of every calls array in B's value r, where
+// W's call at the same place, l, lacks them: each a whole number of milliseconds of 0 or more, no
+// longer than span, the request that made the call.
+func wtobWB75Calls(l, r any, span time.Duration) (any, error) {
+	switch rv := r.(type) {
+	case map[string]any:
+		lv, _ := l.(map[string]any)
+		if lv == nil {
+			return r, nil
+		}
+		o := maps.Clone(rv)
+		for _, k := range slices.Sorted(maps.Keys(rv)) {
+			le, ok := lv[k]
+			if !ok {
+				continue
+			}
+			if k == "calls" {
+				calls, err := wtobWB75Strip(le, rv[k], span)
+				if err != nil {
+					return nil, err
+				}
+				o[k] = calls
+				continue
+			}
+			e, err := wtobWB75Calls(le, rv[k], span)
+			if err != nil {
+				return nil, err
+			}
+			o[k] = e
+		}
+		return o, nil
+	case []any:
+		la, _ := l.([]any)
+		if len(la) != len(rv) {
+			return r, nil
+		}
+		o := make([]any, len(rv))
+		for i := range rv {
+			e, err := wtobWB75Calls(la[i], rv[i], span)
+			if err != nil {
+				return nil, err
+			}
+			o[i] = e
+		}
+		return o, nil
+	}
+	return r, nil
+}
+
+// wtobWB75Strip is wtobWB75Calls on one calls array, call by call.
+func wtobWB75Strip(l, r any, span time.Duration) (any, error) {
+	lCalls, _ := l.([]any)
+	rCalls, _ := r.([]any)
+	if len(lCalls) != len(rCalls) {
+		return r, nil
+	}
+	out := make([]any, len(rCalls))
+	for i := range rCalls {
+		lCall, _ := lCalls[i].(map[string]any)
+		rCall, _ := rCalls[i].(map[string]any)
+		if lCall == nil || rCall == nil {
+			out[i] = rCalls[i]
+			continue
+		}
+		for _, member := range wtobWB75Members {
+			if _, wHas := lCall[member]; wHas {
+				return nil, fmt.Errorf("W's model call holds %s, a member W's call record lacks", member)
+			}
+			v, bHas := rCall[member]
+			if !bHas {
+				return nil, fmt.Errorf("B's model call lacks %s, which every call B records carries", member)
+			}
+			ms, ok := wtobFxInt(v)
+			if !ok || ms < 0 {
+				return nil, fmt.Errorf("B's model call %s is %s, no whole number of milliseconds of 0 or more", member, wtobFxShownJSON(v))
+			}
+			if time.Duration(ms)*time.Millisecond > span {
+				return nil, fmt.Errorf("B's model call %s %d ms is longer than %s, the span of the request that made it", member, ms, span)
+			}
+		}
+		out[i] = wtobWithout(rCall, wtobWB75Members...)
+	}
+	return out, nil
+}
+
+// wtobWB75Span is the span of the request that made the calls of c's case: the definition seed's
+// POST for a reply case's row; the request's own window on B for a define or a rewrite, whose run
+// ends inside it; wtobWB75Timeout for a call of a seeded definition whose seed the case does not keep.
+func wtobWB75Span(c *identifierWToBCase) time.Duration {
+	switch {
+	case c.Fixture.DefinitionSeed != nil:
+		return c.Fixture.DefinitionSeed.Span.End.Sub(c.Fixture.DefinitionSeed.Span.Start)
+	case strings.EqualFold(c.Request.Method, http.MethodPost) && slices.Contains(wtobWB75Writes, strings.Replace(c.Request.Pattern, "/api/v2/", "/api/v1/", 1)):
+		return c.B.Window.End.Sub(c.B.Window.Start)
+	}
+	return wtobWB75Timeout
+}
+
+// wtobWB75Writes are the writes whose own request makes their model calls: a definition
+// (api/definitions.go:284,290 at 298a7f84) and an ask's rewrite run (api/ask_rewrite.go:505).
+var wtobWB75Writes = []string{"/api/v1/definitions", "/api/v1/asks/{id}/rewrites"}
+
+// wtobWB75Timed is whether value holds a call record with one of WB-75's members.
+func wtobWB75Timed(value any) bool {
+	switch v := value.(type) {
+	case map[string]any:
+		if calls, ok := v["calls"].([]any); ok && slices.ContainsFunc(calls, func(call any) bool {
+			m, _ := call.(map[string]any)
+			return slices.ContainsFunc(wtobWB75Members, func(member string) bool { _, has := m[member]; return has })
+		}) {
+			return true
+		}
+		return slices.ContainsFunc(slices.Collect(maps.Values(v)), wtobWB75Timed)
+	case []any:
+		return slices.ContainsFunc(v, wtobWB75Timed)
+	}
+	return false
+}
+
+// wtobWB75Answer permits B's call times in a definition answer's calls and in the calls of a
+// window's definitions and ask_rewrites rows (wtobWB75Calls).
+func wtobWB75Answer(c *identifierWToBCase, out *identifierWToBRules) error {
+	span := wtobWB75Span(c)
+	rule := func(left, right any) (any, any, bool, error) {
+		o, err := wtobWB75Calls(left, right, span)
+		if err != nil {
+			return nil, nil, false, err
+		}
+		return left, o, false, nil
+	}
+	if wtobFxSucceeded(c.B) && len(c.B.Body) > 0 && wtobWB75Timed(identifierDecodedBody(c.B)) {
+		out.Paths = append(out.Paths, wtobFxPath("WB-75", "$", rule))
+	}
+	if _, b, ok := wtobFxObserved(c); ok {
+		for _, table := range []string{"definitions", "ask_rewrites"} {
+			if slices.ContainsFunc(b.Tables[table], func(row r4TableRow) bool { return wtobWB75Timed(row.Columns) }) {
+				out.Paths = append(out.Paths, wtobFxPath("WB-75", "table:"+table+"[*]", rule))
+			}
+		}
+	}
+	return nil
+}
+
+func wtobWB75Observation(*identifierWToBObservationCase, *identifierWToBRules) error { return nil }
