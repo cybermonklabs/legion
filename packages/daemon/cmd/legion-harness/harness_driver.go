@@ -505,15 +505,39 @@ func runHarness(ctx context.Context, hf harnessFlags, df driverFlags, ef executo
 	if err != nil {
 		return err
 	}
-	driverCtx, stopDriver := context.WithCancel(ctx)
-	driven := make(chan error, 1)
-	go func() { driven <- d.Run(driverCtx) }()
-	served := serveGateway(ctx, g, endpoint, stdin, stdout, logger)
-	stopDriver()
-	driverErr := <-driven
-	if err := ex.Err(); err != nil {
-		return lostExecutor(ef.recordDir, err)
+	err = runBeside(ctx, d.Run, func(ctx context.Context) error {
+		return serveGateway(ctx, g, endpoint, stdin, stdout, logger)
+	})
+	if lost := ex.Err(); lost != nil {
+		return lostExecutor(ef.recordDir, lost)
 	}
+	return err
+}
+
+// runBeside drives sessions beside the gateway that serves them, until the gateway ends. A driver
+// that stops while ctx lives ends the gateway too, since nothing would drive the sessions it
+// serves, and its error is the command's: a supervisor then starts the process again.
+func runBeside(ctx context.Context, drive, serve func(context.Context) error) error {
+	serveCtx, stopServing := context.WithCancel(ctx)
+	defer stopServing()
+	driveCtx, stopDriving := context.WithCancel(ctx)
+	defer stopDriving()
+	driven := make(chan error, 1)
+	go func() {
+		err := drive(driveCtx)
+		if driveCtx.Err() != nil {
+			driven <- err
+			return
+		}
+		if err == nil {
+			err = errors.New("it returned")
+		}
+		stopServing()
+		driven <- fmt.Errorf("the driver stopped: %w", err)
+	}()
+	served := serve(serveCtx)
+	stopDriving()
+	driverErr := <-driven
 	if served != nil {
 		return served
 	}
