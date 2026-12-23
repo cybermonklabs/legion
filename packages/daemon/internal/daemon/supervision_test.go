@@ -704,7 +704,7 @@ func TestRunReadoptsEveryClaimWithALiveLocatorOnRestart(t *testing.T) {
 	rebindHeldPorts(t, &cfg)
 	sh.closed()
 
-	second := fake.NewRuntime()
+	second := &takenObservations{Runtime: fake.NewRuntime()}
 	var again built
 	restarted := startDaemon(t, cfg, fakeRuntime(second, &again))
 
@@ -727,11 +727,38 @@ func TestRunReadoptsEveryClaimWithALiveLocatorOnRestart(t *testing.T) {
 	}
 
 	dialShim(t, again.address, launch.BootToken)
-	second.Emit(runtime.Observation{Locator: *before.Locator, Kind: runtime.Alive})
-	time.Sleep(100 * time.Millisecond)
+	alive := runtime.Observation{Locator: *before.Locator, Kind: runtime.Alive}
+	second.Emit(alive, alive)
+	testwait.Eventually(t, "the restarted daemon to take both live observations", func() bool { return second.taken.Load() == 2 })
+	testwait.Receive(t, "the claim's machine to handle the reconnect and the first live observation", again.conns.(*stream.Listener).Drain(token))
 	if c := restarted.claim(token); c.State != string(supervise.StateReady) || c.Generation != 1 {
 		t.Fatalf("after the reconnect and a live sweep the claim is %s at generation %d, want ready at 1", c.State, c.Generation)
 	}
+}
+
+type takenObservations struct {
+	*fake.Runtime
+	taken atomic.Int64
+}
+
+func (r *takenObservations) Observe(ctx context.Context) (<-chan runtime.Observation, error) {
+	observed, err := r.Runtime.Observe(ctx)
+	if err != nil {
+		return nil, err
+	}
+	taken := make(chan runtime.Observation)
+	go func() {
+		defer close(taken)
+		for observation := range observed {
+			select {
+			case taken <- observation:
+				r.taken.Add(1)
+			case <-ctx.Done():
+				return
+			}
+		}
+	}()
+	return taken, nil
 }
 
 // A launch the previous daemon began and never finished has no process to re-adopt; boot launches
@@ -1386,8 +1413,10 @@ func TestEveryStreamEventMapsToItsSuperviseEvent(t *testing.T) {
 				ArgsBytes: 21, ArgsHash: "1eab1ef18bb109ae", ConnSequence: 4}},
 		{stream.ToolStep{Claim: token, Tool: "bash", CallID: "toolu_turn1_0", End: true, ConnSequence: 4},
 			supervise.StreamToolStep{Claim: token, Tool: "bash", CallID: "toolu_turn1_0", End: true, ConnSequence: 4}},
-		{stream.PromptResult{Claim: token, DeliveryID: "d1", AgentInvoked: true, Generation: 3},
-			supervise.StreamPromptResult{Claim: token, DeliveryID: "d1", AgentInvoked: true, Generation: 3}},
+		// The send id names the send a result or a refusal answers, which the worker lane records
+		// it under, and the launch names the process whose connection read the result.
+		{stream.PromptResult{Claim: token, DeliveryID: "d1", SendID: "d1.s1", AgentInvoked: true, Generation: 3},
+			supervise.StreamPromptResult{Claim: token, DeliveryID: "d1", SendID: "d1.s1", AgentInvoked: true, Generation: 3}},
 		{stream.PromptResult{Claim: token, DeliveryID: "d1", Error: "no model", Outcome: runtime.OutcomeNoTurnRun},
 			supervise.StreamPromptResult{Claim: token, DeliveryID: "d1", Error: "no model", Outcome: runtime.OutcomeNoTurnRun}},
 		// Every member of the error object the machine decides on, Oh My Pi's class of the
@@ -1408,10 +1437,12 @@ func TestEveryStreamEventMapsToItsSuperviseEvent(t *testing.T) {
 			Outcome: runtime.OutcomeAgentBusy},
 			supervise.StreamLateRefusal{Claim: token, DeliveryID: "d1", Error: "Agent is already processing. Use steer() or followUp() to queue messages, or wait for completion.",
 				Outcome: runtime.OutcomeAgentBusy}},
-		{stream.LateRefusal{Claim: token, DeliveryID: "d2", Error: "Agent is already processing.", Outcome: runtime.OutcomeAgentBusy,
-			Replayed: true, ConnSequence: 3},
-			supervise.StreamLateRefusal{Claim: token, DeliveryID: "d2", Error: "Agent is already processing.", Outcome: runtime.OutcomeAgentBusy,
-				Replayed: true, ConnSequence: 3}},
+		{stream.LateRefusal{Claim: token, DeliveryID: "d2", SendID: "d2.s1", Error: "Agent is already processing.", Outcome: runtime.OutcomeAgentBusy,
+			Unanswered: true, ConnSequence: 3},
+			supervise.StreamLateRefusal{Claim: token, DeliveryID: "d2", SendID: "d2.s1", Error: "Agent is already processing.", Outcome: runtime.OutcomeAgentBusy,
+				Unanswered: true, ConnSequence: 3}},
+		{stream.LateRefusal{Claim: token, DeliveryID: "d3", SendID: "d3.s1", Error: "refused", Replayed: true, ConnSequence: 4},
+			supervise.StreamLateRefusal{Claim: token, DeliveryID: "d3", SendID: "d3.s1", Error: "refused", Replayed: true, ConnSequence: 4}},
 		{stream.Closed{Claim: token}, supervise.StreamClosed{Claim: token}},
 		{stream.Answered{Claim: token, Provider: "second", Model: "second-model", Generation: 3},
 			supervise.StreamAnswered{Claim: token, Model: "second/second-model", Generation: 3}},

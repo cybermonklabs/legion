@@ -3,13 +3,8 @@ import type { ReactNode } from "react";
 
 import { TruncatedText } from "./TruncatedText";
 
-/** A wrapping line that clips every item that does not fit on its first line. It wraps upward
- *  (`flex-wrap-reverse`, packed at its foot), so a hidden line's box stands above the first line,
- *  inside the strip's own 44 px. A hidden line below the first one would reach past the strip's
- *  foot, where the phone's rows count what holds still. */
 export const stripTextLine = "flex h-[1lh] flex-wrap-reverse content-start overflow-hidden";
 
-/** A sizing copy that supplies width without adding text to the label. */
 export function StripMeasure({ className, text }: { className: string; text: string }): ReactNode {
   return (
     <span
@@ -20,11 +15,6 @@ export function StripMeasure({ className, text }: { className: string; text: str
   );
 }
 
-/** Two invisible measurements set the minimum to the first letter plus an ellipsis and the
- *  maximum to the full text. The real text fills the grid cell without sizing it. A wrapping
- *  row packs this item at its minimum (its flex basis is its min-content, the first letter and
- *  the ellipsis), so it either draws at least a letter and an ellipsis or moves to the clipped
- *  line. Generated text keeps the measurements out of the DOM label. */
 export function StripText({ children }: { children: string }): ReactNode {
   const text = children.trim();
   const first = firstGrapheme(text);

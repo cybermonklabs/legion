@@ -27,10 +27,6 @@ import (
 	"github.com/sjawhar/envoy/testexec"
 )
 
-// TestAnExternalAccountIdentityPrintsItsAudienceAndAccountOnlyWhereTheyAreWhatTheyName: an
-// external_account identity whose audience carries a credential, and whose account is no service
-// account's, names neither in Describe, nor in the error of a mint the security token service or
-// IAM Credentials refuses. Control: a plain audience and a service account's email print whole.
 func TestAnExternalAccountIdentityPrintsItsAudienceAndAccountOnlyWhereTheyAreWhatTheyName(t *testing.T) {
 	t.Parallel()
 	const secret = "hunter2pw-externalaccount-3f81a0"
@@ -104,12 +100,6 @@ func TestAnExternalAccountIdentityPrintsItsAudienceAndAccountOnlyWhereTheyAreWha
 	}
 }
 
-// TestAnExternalAccountMintsFailureSaysWhatFailed: an external_account credential whose exchange
-// fails says which step failed in words of this client's own: a subject token file its
-// credential_source names that cannot be read, or an X.509 credential's trust chain, certificate
-// configuration, certificate or private key, prints the file call's reason, never its path; a
-// refusal of the token service names that service and the registered code its answer carried,
-// never the rest of the body. Control: the registered code prints, so the check sees the answer.
 func TestAnExternalAccountMintsFailureSaysWhatFailed(t *testing.T) {
 	t.Parallel()
 	const secret = "hunter2pw-externalmint-62c0"
@@ -118,9 +108,6 @@ func TestAnExternalAccountMintsFailureSaysWhatFailed(t *testing.T) {
 		w.WriteHeader(http.StatusBadRequest)
 		_, _ = w.Write([]byte(`{"error":"invalid_grant","error_description":"echo: ` + secret + `"}`))
 	})
-	// x509Missing is the credential_source of an X.509 credential whose files are in a directory
-	// named secret, less the one missing names; chain names a trust chain file, which is never
-	// written, where it is set.
 	x509Missing := func(t *testing.T, missing func(x509Files) string, chain string) map[string]any {
 		t.Helper()
 		dir := filepath.Join(t.TempDir(), secret)
@@ -139,8 +126,6 @@ func TestAnExternalAccountMintsFailureSaysWhatFailed(t *testing.T) {
 		}
 		return map[string]any{"certificate": certificate}
 	}
-	// x509Configured is the credential_source of an X.509 credential whose files are in a
-	// directory named secret, and whose certificate configuration holds config.
 	x509Configured := func(t *testing.T, config string) map[string]any {
 		t.Helper()
 		source := x509Missing(t, nil, "")
@@ -150,8 +135,6 @@ func TestAnExternalAccountMintsFailureSaysWhatFailed(t *testing.T) {
 		}
 		return source
 	}
-	// x509Edited is the credential_source of an X.509 credential whose files are in a directory
-	// named secret, after edit changed them; it names the trust chain file edit answers, if any.
 	x509Edited := func(t *testing.T, edit func(t *testing.T, f x509Files) (chain string)) map[string]any {
 		t.Helper()
 		dir := filepath.Join(t.TempDir(), secret)
@@ -165,8 +148,6 @@ func TestAnExternalAccountMintsFailureSaysWhatFailed(t *testing.T) {
 		}
 		return map[string]any{"certificate": certificate}
 	}
-	// write puts content in the file at path; chainOf writes a trust chain of content beside the
-	// certificate f names, and answers its path.
 	write := func(t *testing.T, path, content string) {
 		t.Helper()
 		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
@@ -227,8 +208,6 @@ func TestAnExternalAccountMintsFailureSaysWhatFailed(t *testing.T) {
 		{"a private key that is not there", func(t *testing.T) map[string]any {
 			return x509Missing(t, func(f x509Files) string { return f.key }, "")
 		}, "read the private key its certificate configuration names: open: no such file or directory"},
-		// Google's library fails on each of these before it sends the exchange, or in its TLS
-		// handshake, so each is named, never as "the request failed": a call that got no answer.
 		{"a certificate that does not parse", func(t *testing.T) map[string]any {
 			return x509Edited(t, func(t *testing.T, f x509Files) string { write(t, f.cert, "not a certificate "+secret); return "" })
 		}, "the certificate its certificate configuration names is not a PEM certificate"},
@@ -253,9 +232,6 @@ func TestAnExternalAccountMintsFailureSaysWhatFailed(t *testing.T) {
 		{"control: the token service refuses the exchange", func(t *testing.T) map[string]any {
 			return map[string]any{"file": subjectTokenFile(t, "the.workload.credential")}
 		}, "the token service the credential names: the server answered HTTP 400 invalid_grant"},
-		// Google's library makes an X.509 certificate's exchange on its own client, which no
-		// refusal recorder wraps, and quotes the answer in its error's text; this row fails when a
-		// release of the library words that text differently (libraryAnswer).
 		{"control: the token service refuses an X.509 certificate's exchange", func(t *testing.T) map[string]any {
 			return x509Missing(t, nil, "")
 		}, "the token service the credential names: the server answered HTTP 400 invalid_grant"},
@@ -277,11 +253,6 @@ func TestAnExternalAccountMintsFailureSaysWhatFailed(t *testing.T) {
 	}
 }
 
-// TestARefusalAtIAMCredentialsImpersonationNamesIt: the exchange's federated token of a credential
-// with a subject token file is spent at its service_account_impersonation_url, IAM Credentials'
-// generateAccessToken, and a refusal there names IAM Credentials, its status and its registered
-// code, and never the rest of its body, as it did before Google's library read the file.
-//
 //nolint:paralleltest // t.Setenv through externalAccountFile
 func TestARefusalAtIAMCredentialsImpersonationNamesIt(t *testing.T) {
 	const secret = "hunter2pw-impersonation-4be7"
@@ -308,13 +279,6 @@ func TestARefusalAtIAMCredentialsImpersonationNamesIt(t *testing.T) {
 	}
 }
 
-// TestOnlyTheLibrarysOwnQuoteIsReadAsAnAnswer: an X.509 certificate's exchange goes out on Google's
-// library's own client, which no refusal recorder wraps, so a refusal is read from the library's
-// error, and only where that error is, from its first word to its last, the library's quote of the
-// security token service's answer (libraryAnswer), over as many lines as the body runs. An error
-// worded otherwise, or one that quotes those words further in, prints as a request that failed and
-// never as an answer nobody recorded. A credential that names no token_url is exchanged at the
-// library's default, Google's security token service, and its refusal names that service.
 func TestOnlyTheLibrarysOwnQuoteIsReadAsAnAnswer(t *testing.T) {
 	t.Parallel()
 	const mtls = "https://sts.mtls.googleapis.com/v1/token"
@@ -342,8 +306,6 @@ func TestOnlyTheLibrarysOwnQuoteIsReadAsAnAnswer(t *testing.T) {
 	}
 }
 
-// externalAccountJSON is an external_account credential whose security token service is sts and
-// whose subject token comes from source, with no service account to act as.
 func externalAccountJSON(t *testing.T, sts string, source map[string]any) []byte {
 	t.Helper()
 	data, err := json.Marshal(map[string]any{
@@ -359,8 +321,6 @@ func externalAccountJSON(t *testing.T, sts string, source map[string]any) []byte
 	return data
 }
 
-// subjectTokenFile is a file, in a directory of its own, holding token: the subject token of a
-// credential_source of the file kind.
 func subjectTokenFile(t *testing.T, token string) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "subject")
@@ -370,13 +330,6 @@ func subjectTokenFile(t *testing.T, token string) string {
 	return path
 }
 
-// TestAnEnterpriseCertificateProxyConfigurationRunsNothing: a certificate configuration that Google's
-// library reads as an enterprise certificate proxy's, with a signer to run (`libs.ecp`), is refused
-// before the library reads it: the library would start that program with no setting that allows it,
-// as an executable credential_source needs, and no time limit, and leave it running. So is one that
-// names a workload certificate and key and then a null workload, in either case of its key, which
-// the library reads as no workload: it repeats a key. Control: for each, the library alone, given
-// the same credential, starts the signer.
 func TestAnEnterpriseCertificateProxyConfigurationRunsNothing(t *testing.T) {
 	t.Parallel()
 	const repeats = "the certificate configuration its credential_source names repeats a key"
@@ -424,8 +377,6 @@ func TestAnEnterpriseCertificateProxyConfigurationRunsNothing(t *testing.T) {
 	}
 }
 
-// captureStderr is what fn wrote to os.Stderr. A file has no buffer for a long log to fill, as a
-// pipe does; os.Stderr is restored however fn ends.
 func captureStderr(t *testing.T, fn func()) string {
 	t.Helper()
 	captured, err := os.CreateTemp(t.TempDir(), "stderr")
@@ -446,13 +397,6 @@ func captureStderr(t *testing.T, fn func()) string {
 	return string(printed)
 }
 
-// TestAnExternalAccountMintPrintsNothingWhenGoogleLibrariesLog: GOOGLE_SDK_GO_LOGGING_LEVEL makes
-// Google's Go libraries log each request and answer with its body to stderr, which a session's
-// transcript keeps: the exchange's request carries the subject token and its answer the
-// federated access token, and the impersonation URL's request carries the federated access token
-// and its answer the account's. A mint prints none of them, whatever that variable says. Control:
-// the library's own mint of the same credential, with its default logger, prints each, so the
-// probe sees the library's log at this variable.
 func TestAnExternalAccountMintPrintsNothingWhenGoogleLibrariesLog(t *testing.T) {
 	// Not parallel: t.Setenv of GOOGLE_SDK_GO_LOGGING_LEVEL, and captureStderr swaps os.Stderr
 	const subjectToken = "subject-token-externallog-5d1e"

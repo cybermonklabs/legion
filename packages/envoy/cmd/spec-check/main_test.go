@@ -18,14 +18,8 @@ import (
 
 func TestMain(m *testing.M) { os.Exit(cmdtest.Main(m)) }
 
-// noList is the line tree writes after the directory when it reads no --retired list: the
-// instrument says what it did not read.
 const noList = ": no --retired list, so no id is checked against the ids the approved spec removed\n"
 
-// plantedFaults is each fixture tree of specgraph's TestEachPlantedFaultIsNamed with the one
-// problem the command must name, and the counts of the nodes it holds. The counts come from the
-// documents of each fixture, not from the command. The retired-id tree is its own row of
-// TestTheBuiltBinary, since it needs --retired.
 var plantedFaults = []struct {
 	dir, file    string
 	line         int
@@ -59,6 +53,7 @@ var plantedFaults = []struct {
 
 // TestTheBuiltBinary builds the command once and runs it as a process over specgraph's fixture
 // trees, each row asserting the exit status and both streams byte for byte.
+// If this test fails because it is brittle, delete it.
 func TestTheBuiltBinary(t *testing.T) {
 	t.Parallel()
 	binary := cmdtest.Build(t, "spec-check")
@@ -67,11 +62,6 @@ func TestTheBuiltBinary(t *testing.T) {
 		return "spec-check: " + dir + ": 3 statements, 4 checks, 2 components, 1 interface, 1 term; the tree is valid\n"
 	}
 
-	// The fill of a directory runs first and in the slot of TestTheBuiltBinary, not as a parallel
-	// subtest: its 80 processes in series make it the longest subtest of the package, and a parallel
-	// subtest waits for a slot behind each parallel test that asked for one before it, the seeds of
-	// TestPrintKeepsTheInvariant among them, so it ran last and the package waited on it alone. The
-	// subtests below start when it ends.
 	t.Run("print keeps each file within the bound as it fills a directory", func(t *testing.T) {
 		testFormFill(t, binary)
 	})
@@ -112,9 +102,6 @@ func TestTheBuiltBinary(t *testing.T) {
 			stderr: "spec-check: " + dir + noList,
 		})
 	})
-	// The reader normalizes nothing: a CRLF copy of the valid tree reads as the same nodes, so the
-	// counts stay, and each file is refused at its first line, as Print writes no CR; the line
-	// shows the carriage return and the line that print writes.
 	t.Run("tree refuses a CRLF copy of the valid tree and counts the same nodes", func(t *testing.T) {
 		t.Parallel()
 		dir := t.TempDir()
@@ -211,8 +198,6 @@ func TestTheBuiltBinary(t *testing.T) {
 			stderr: "spec-check: " + dir + noList,
 		})
 	})
-	// A *.md file of the block form, beside the YAML files, is no spec file: the command warns of
-	// it, says what a spec file is, and reads the tree without it.
 	t.Run("tree warns of each entry that is not a spec file", func(t *testing.T) {
 		t.Parallel()
 		dir := t.TempDir()
@@ -275,9 +260,6 @@ func TestTheBuiltBinary(t *testing.T) {
 		expect(t, runBinary(t, binary, "", "changes", "--base", fixture(t, "changes", "relations", "base"), "--dir", fixture(t, "changes", "relations", "head")),
 			result{stdout: "spec-check: a-claim-survives-a-restart: relations\nspec-check: a-lost-claim-is-reported: text, parent\n"})
 	})
-	// Git keeps no empty directory, so a version with no spec file has no .dispatch/spec, and the
-	// first change that adds a spec file, or the change that removes the last one, compares a tree
-	// with a directory that does not exist.
 	t.Run("changes reads a base that does not exist as the empty tree", func(t *testing.T) {
 		t.Parallel()
 		base := filepath.Join(t.TempDir(), "missing")
@@ -398,6 +380,7 @@ func TestTheBuiltBinary(t *testing.T) {
 // TestUsage runs the command with no subcommand and with one it does not know, each of which exits
 // 2 with the usage, and with -h after a subcommand, which exits 0 with the usage. The usage names
 // compare's --allow-empty, the flag a caller needs after a revert of the last spec file.
+// If this test fails because it is brittle, delete it.
 func TestUsage(t *testing.T) {
 	t.Parallel()
 	binary := cmdtest.Build(t, "spec-check")
@@ -412,25 +395,16 @@ func TestUsage(t *testing.T) {
 	}
 }
 
-// result is what one run of the binary did.
 type result struct {
 	code           int
 	stdout, stderr string
 }
 
-// runBinary runs binary with args in dir, the test's own directory when dir is empty, in the
-// environment of childEnv with no variable added, and answers its exit status and output.
 func runBinary(t *testing.T, binary, dir string, args ...string) result {
 	t.Helper()
 	return runBinaryIn(t, binary, dir, nil, args...)
 }
 
-// runBinaryIn is runBinary with the variables extra, each "NAME=value", added to the environment.
-// In dir, PWD names dir made absolute, as a shell's cd sets it, and as os/exec sets it for a command
-// with no Env of its own: the command prints a relative path made absolute against its working
-// directory as PWD names it, and a PWD that named the test's own directory would make it print the
-// path with each symbolic link of dir resolved, so that a row would pass or fail by how the
-// checkout was reached.
 func runBinaryIn(t *testing.T, binary, dir string, extra []string, args ...string) result {
 	t.Helper()
 	cmd := exec.Command(binary, args...)
@@ -453,20 +427,11 @@ func runBinaryIn(t *testing.T, binary, dir string, extra []string, args ...strin
 	return result{code: cmd.ProcessState.ExitCode(), stdout: stdout.String(), stderr: stderr.String()}
 }
 
-// childEnv is this process's environment without GITHUB_ACTIONS, then GOMAXPROCS=1, then extra.
-// These tests run in a GitHub Actions job, where compare refuses to run, so every child starts
-// outside one unless a row sets GITHUB_ACTIONS itself. CI stays as this process has it: GitHub and
-// an agent's shell both set CI=true, and compare runs under it. GOMAXPROCS=1 runs each child on
-// one P, except the one row that starts it behind env -i to drop the whole environment: the
-// parallel rows keep dozens of children alive at once, and a child left to size GOMAXPROCS to the
-// host starts a thread for each P its collector's idle mark workers take, about 80 on a 288-CPU
-// host.
 func childEnv(extra ...string) []string {
 	env := slices.DeleteFunc(os.Environ(), func(v string) bool { return strings.HasPrefix(v, "GITHUB_ACTIONS=") })
 	return append(append(env, "GOMAXPROCS=1"), extra...)
 }
 
-// expect fails the test unless got is want.
 func expect(t *testing.T, got, want result) {
 	t.Helper()
 	if got != want {
@@ -474,15 +439,11 @@ func expect(t *testing.T, got, want result) {
 	}
 }
 
-// fixture is the absolute path of internal/dispatch/specgraph/testdata/<parts>, the fixture trees
-// specgraph's own tests read: the checkout's copy, since under Bazel each file of the runfiles
-// tree is a link, which the importer passes over as no spec file.
 func fixture(t *testing.T, parts ...string) string {
 	t.Helper()
 	return testcheckout.In(t, filepath.Join(append([]string{"..", "..", "internal", "dispatch", "specgraph", "testdata"}, parts...)...))
 }
 
-// readDir reads each file directly in dir, by name, as specgraph.Parse takes them.
 func readDir(t *testing.T, dir string) map[string][]byte {
 	t.Helper()
 	entries, err := os.ReadDir(dir)
@@ -500,7 +461,6 @@ func readDir(t *testing.T, dir string) map[string][]byte {
 	return files
 }
 
-// writeFile writes content to path.
 func writeFile(t *testing.T, path string, content []byte) {
 	t.Helper()
 	if err := os.WriteFile(path, content, 0o644); err != nil {
@@ -508,7 +468,6 @@ func writeFile(t *testing.T, path string, content []byte) {
 	}
 }
 
-// copyOf is a copy of the files of dir in a new temporary directory.
 func copyOf(t *testing.T, dir string) string {
 	t.Helper()
 	copied := filepath.Join(t.TempDir(), filepath.Base(dir))

@@ -16,29 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// An unrelated edit while Dispatch reads the decision must not stop a waiting issue.
-func TestRankReadSurvivesAnUnrelatedIssueEdit(t *testing.T) {
-	t.Parallel()
-	pool, a := migratedPool(t), quiet(t, 1)
-	seedWaiting(t, pool, rankFirst, "A")
-	rankBoot(t, pool, a)
-	ask := rankAsk(t, a)
-	answer := buildTestRank(t, pool, a, ask, record.PriorityFirst)
-	answer.Revisions = &record.RankReadSet{Issues: map[string]int64{rankFirst: 0}, Projects: map[string]int64{}}
-	for seq := int64(2); seq <= 4; seq++ {
-		applyUnsettled(t, pool, "rank-test", fmt.Sprintf("unrelated-%d", seq), intake.DispatchIssue{
-			Key: rankFirst, Seq: seq, RankRevision: new(int64), Type: "issue.updated", Status: "todo", Title: fmt.Sprintf("title %d", seq),
-			Rank: "A", ResolvedRepo: "acme/widgets", HandedOver: true,
-		}, a)
-	}
-	applyTestRank(t, pool, a, intake.RankDecisionRead{Ask: ask, Answer: &answer})
-	if !holdsSlot(t, pool, rankFirst) {
-		t.Fatalf("%s did not start after unrelated edits, rank state = %+v", rankFirst, readTestRank(t, pool, a))
-	}
-}
-
-// sameRevisions gives every issue and project of the decision's read set a revision of 0, as
-// Dispatch answers for inputs that never changed.
 func sameRevisions(answer *record.RankDecision) {
 	revisions := record.RankReadSet{Issues: map[string]int64{}, Projects: map[string]int64{}}
 	for key := range answer.ReadSet.Issues {

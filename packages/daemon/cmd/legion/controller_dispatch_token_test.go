@@ -22,14 +22,8 @@ import (
 	"github.com/sjawhar/envoy/tlstimeout/tlstimeouttest"
 )
 
-// controllerBrokerToken is the access token the stub broker mints: a value no file and no
-// environment value of the controller's may hold, since the session trades for its own.
 const controllerBrokerToken = "broker-access-token-9f3a"
 
-// stubBroker is the secrets broker's token endpoint and nothing else: it answers every trade
-// with controllerBrokerToken, or, when refusal is set, with that OAuth refusal and a 400. It
-// keeps the form each trade posted, which is where the session name and the launcher-credential
-// parameter are read from.
 type stubBroker struct {
 	url    string
 	trades atomic.Int64
@@ -37,15 +31,10 @@ type stubBroker struct {
 	forms  []url.Values
 }
 
-// newStubBroker serves POST /v1/oauth/token, answering refusal's words when it is not empty.
 func newStubBroker(t *testing.T, refusal string) *stubBroker {
 	return newStubBrokerFixingASession(t, refusal, "")
 }
 
-// newStubBrokerFixingASession is newStubBroker for a broker whose entry for this machine fixes
-// the session fixed: a trade naming any other name is refused exactly as the exchange's
-// ResolveSession refuses it (ErrSessionMismatch, invalid_request, naming the session the entry's
-// tokens carry), and a trade naming that one is taken.
 func newStubBrokerFixingASession(t *testing.T, refusal, fixed string) *stubBroker {
 	t.Helper()
 	broker := &stubBroker{}
@@ -79,7 +68,6 @@ func newStubBrokerFixingASession(t *testing.T, refusal, fixed string) *stubBroke
 	return broker
 }
 
-// tradedSessions is the session name each trade asked under, in order.
 func (b *stubBroker) tradedSessions() []string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -90,8 +78,6 @@ func (b *stubBroker) tradedSessions() []string {
 	return asked
 }
 
-// tradedLauncherCredential is what each trade said about the launcher credential its identity
-// holds, in order: "false" declines it, and "" is a trade that asked by sending nothing.
 func (b *stubBroker) tradedLauncherCredential() []string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -102,9 +88,6 @@ func (b *stubBroker) tradedLauncherCredential() []string {
 	return asked
 }
 
-// provesAnIdentity has the operator's machine prove a Kubernetes identity of its own at broker,
-// as a pod running `legion controller start` does. What the controller does with that identity
-// is its configuration's word: `dispatch_token_broker` (controllerOptions.dispatchBroker).
 func (c *operatorMachine) provesAnIdentity(broker *stubBroker) {
 	c.t.Helper()
 	projected := filepath.Join(c.dir, "projected-token")
@@ -130,8 +113,6 @@ func TestAControllerOnTheBrokerRouteIsHandedNoBearerPointer(t *testing.T) {
 	c := newControllerStart(t, d, controllerOptions{dispatchBroker: true})
 	broker := newStubBroker(t, "")
 	c.provesAnIdentity(broker)
-	// The operator's own shell carries a Dispatch bearer and a pointer of its own; both would
-	// be resolved before the broker route and presented in its place.
 	t.Setenv("DISPATCH_TOKEN", "a-person-s-dispatch-token")
 	t.Setenv("DISPATCH_TOKEN_FILE", filepath.Join(c.dir, "dispatch-token"))
 
@@ -148,10 +129,6 @@ func TestAControllerOnTheBrokerRouteIsHandedNoBearerPointer(t *testing.T) {
 		if got := env["DISPATCH_URL"]; got != "https://dispatch.test" {
 			t.Errorf("DISPATCH_URL = %q, want the configured Dispatch", got)
 		}
-		// What the client trades with, which it reads from this environment itself. The session
-		// name among them is the operator's own, for the `agent-secrets` the controller's bash
-		// runs: the controller's session acts as a session, so its Dispatch credential is traded
-		// under its own session id and under no variable (cipherclient.TradeSession).
 		for name, want := range map[string]string{
 			"AGENT_SECRETS_URL":                broker.url,
 			"AGENT_SECRETS_MACHINE_IDENTITY":   "kubernetes",
@@ -169,8 +146,6 @@ func TestAControllerOnTheBrokerRouteIsHandedNoBearerPointer(t *testing.T) {
 		}
 	}
 
-	// Nothing of the start's own trade is written down: no token file for the session to point
-	// at, and no renewal log, since the session renews its own credential.
 	if _, err := os.Stat(filepath.Join(c.defaultDir, "secrets", "dispatch-token")); !os.IsNotExist(err) {
 		t.Errorf("a Dispatch token file exists (%v); the session's credential is never written down", err)
 	}
@@ -195,17 +170,10 @@ func TestAControllerOnTheBrokerRouteIsHandedNoBearerPointer(t *testing.T) {
 	if trades := broker.trades.Load(); trades != 1 {
 		t.Errorf("the start made %d trades, want the one that proves this machine can hold a credential", trades)
 	}
-	// The check trades under a session name of its own, never the operator's variable: Oh My Pi
-	// mints the controller's session id at session start, so a check that traded under a name no
-	// session will use would pass for an entry that fixes that name while refusing the session.
 	asked := broker.tradedSessions()
 	if len(asked) != 1 || !strings.HasPrefix(asked[0], "legion-controller-start-") || asked[0] == "legion-demo-controller" {
 		t.Errorf("the check traded under %q, want one name of its own beginning legion-controller-start-", asked)
 	}
-	// And it declines the launcher credential its identity holds: this check enrols no session
-	// and reads no secret, and its key dies with the call, so a credential minted for it would
-	// put a machine login and a token_login audit row on the operator's list at every start,
-	// keyed by a thumbprint nothing holds afterwards.
 	if declined := broker.tradedLauncherCredential(); len(declined) != 1 || declined[0] != "false" {
 		t.Errorf("the check's trade sent launcher_credential %q, want one trade sending \"false\"", declined)
 	}
@@ -245,8 +213,6 @@ func TestAnOperatorsWrittenTokenDoesNotShadowTheControllersBrokerRoute(t *testin
 	d := newControllerDaemon(t)
 	c := newControllerStart(t, d, controllerOptions{dispatchBroker: true})
 	c.provesAnIdentity(newStubBroker(t, ""))
-	// `~/.config/legion/envoy.json`, as a person who runs `dispatch` on this box has it: the
-	// chosen file of every session started in this HOME, the controller's included.
 	configDir := filepath.Join(c.home, ".config", "legion")
 	if err := os.MkdirAll(configDir, 0o700); err != nil {
 		t.Fatal(err)
@@ -261,7 +227,6 @@ func TestAnOperatorsWrittenTokenDoesNotShadowTheControllersBrokerRoute(t *testin
 		t.Fatalf("legion controller start = %d, stderr %q", code, errb)
 	}
 	for _, env := range []map[string]string{c.env(), c.probeEnv()} {
-		// The premise: that file is the controller's to read, since this is the operator's HOME.
 		if got := env["HOME"]; got != c.home {
 			t.Errorf("HOME = %q, want the operator's %q", got, c.home)
 		}
@@ -308,24 +273,16 @@ func TestControllerStartPrintsNoPartOfTheBrokerURLCredential(t *testing.T) {
 	}
 	withQuery := func(base string) string { return base + "/?sig=" + query + "#" + fragment }
 	for _, row := range []struct {
-		name string
-		// address is AGENT_SECRETS_URL, given the stub broker's own URL.
-		address func(stub string) string
-		// refusal is the stub broker's refusal, "" for one that mints.
-		refusal string
-		// code is the start's exit code; named is the text that names the broker before it.
-		code  int
-		named string
-		// trades is how many trades must reach the stub broker.
-		trades int64
-		// wordsPrint is whether the broker's own refusal words may reach stderr, which they
-		// may only beside an address the redactor prints whole.
+		name       string
+		address    func(stub string) string
+		refusal    string
+		code       int
+		named      string
+		trades     int64
 		wordsPrint bool
 	}{
 		{"a user name and password, the broker mints", withUser, "", 0, "is this machine's own: ", 1, false},
 		{"a query and a fragment, the broker mints", withQuery, "", 0, "is this machine's own: ", 1, false},
-		// The broker's own words print beside a clean address and not beside one carrying a
-		// credential: whoever answers for the broker can repeat that credential back in them.
 		{"all four, the broker refuses", func(stub string) string { return withQuery(withUser(stub)) },
 			"the fleet is listed with no session of its own", 1, "cannot be minted at ", 1, false},
 		{"none, the broker refuses", func(stub string) string { return stub },
@@ -374,16 +331,16 @@ func TestControllerStartPrintsNoPartOfTheBrokerURLCredential(t *testing.T) {
 
 // TestControllerStartsBrokerTradeRecordsATLSHandshakeTimeout: `legion controller start`'s trade. A
 // broker that takes the connection and never answers TLS ends the start's one trade in net/http's
-// own TLS handshake timeout, after http.DefaultTransport's 10 s and inside the trade's wait
-// (controllerDispatchTradeWait: testwait.DefaultSpan, or what is left of this binary's deadline
-// where that comes first, through programbound, else its 60 s), and the start is refused naming the
-// broker. The record under the trade's client (daemon.RecordBrokerTLSTimeouts) writes one line on
-// the start's stderr naming legion, the host and port alone and the handshake timeout as its event,
-// with neither the subject token the trade carried nor its path. The record keeps its stamps in a
-// directory of the test's own and gives each probe a second, as tlsRecordEnv has a run of `legion`
-// do, and runs no curl (TestMain).
+// own TLS handshake timeout, http.DefaultTransport's, cut here from its 10 s to 100 ms, inside the
+// trade's wait (controllerDispatchTradeWait: testwait.DefaultSpan, or what is left of this binary's
+// deadline where that comes first, through programbound, else its 60 s), and the start is refused
+// naming the broker. The record under the trade's client (daemon.RecordBrokerTLSTimeouts) writes
+// one line on the start's stderr naming legion, the host and port alone and the handshake timeout
+// as its event, with neither the subject token the trade carried nor its path. The record keeps its
+// stamps in a directory of the test's own and gives each probe a second, as tlsRecordEnv has a run
+// of `legion` do, and runs no curl (TestMain).
 func TestControllerStartsBrokerTradeRecordsATLSHandshakeTimeout(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process, the package variables tlsTimeoutStampDir and tlsTimeoutBound, and the transport of every client cipherclient makes in the process (cipherclient.SetTransport, through daemon.RecordBrokerTLSTimeouts in controllerDispatchBroker).
+	// Not parallel: it sets environment variables of the whole process, the package variables tlsTimeoutStampDir and tlsTimeoutBound, the TLS handshake timeout of http.DefaultTransport, and the transport of every client cipherclient makes in the process (cipherclient.SetTransport, through daemon.RecordBrokerTLSTimeouts in controllerDispatchBroker).
 	host := tlstimeouttest.Silent(t)
 	broker := "https://" + host
 	const subjectToken = "projected.service.account.token"
@@ -399,6 +356,9 @@ func TestControllerStartsBrokerTradeRecordsATLSHandshakeTimeout(t *testing.T) {
 	tlsTimeoutStampDir, tlsTimeoutBound = filepath.Join(t.TempDir(), "stamps"), time.Second
 	t.Cleanup(func() { tlsTimeoutStampDir, tlsTimeoutBound = stamps, bound })
 	t.Cleanup(func() { cipherclient.SetTransport(nil) })
+	handshake := defaultTransport.TLSHandshakeTimeout
+	defaultTransport.TLSHandshakeTimeout = 100 * time.Millisecond
+	t.Cleanup(func() { defaultTransport.TLSHandshakeTimeout = handshake })
 
 	var stderr bytes.Buffer
 	err := controllerDispatchBroker(context.Background(), &stderr)

@@ -71,7 +71,6 @@ type moduleMergeFixture struct {
 
 func newModuleMergeFixture(t *testing.T) moduleMergeFixture {
 	t.Helper()
-	// Build before replacing the caller's populated module cache with the fixture's empty one.
 	bin := testrepo.LegionCarry(t, ".")
 	testrepo.Isolate(t)
 	proxy := moduleMergeProxy(t)
@@ -88,15 +87,12 @@ func newModuleMergeFixture(t *testing.T) moduleMergeFixture {
 	} {
 		t.Setenv(name, value)
 	}
-	// Even an explicitly selected, unrelated workspace must not affect the scratch module.
 	decoy := t.TempDir()
 	testrepo.Write(t, decoy, map[string]string{
 		"go.mod":  "module example.com/decoy\n\ngo 1.27.3\n",
 		"go.work": "go 1.27.3\n\nuse .\n",
 	})
 	t.Setenv("GOWORK", filepath.Join(decoy, "go.work"))
-	// Downloaded module directories are read-only. Let Go remove this test's cache before
-	// TempDir's ordinary RemoveAll cleanup runs.
 	t.Cleanup(func() { moduleMergeGo(t, decoy, "clean", "-modcache") })
 	download := moduleMergeGo(t, decoy, "mod", "download", "-json", "example.com/unused@v1.0.0")
 	var sums struct{ Sum, GoModSum string }
@@ -213,8 +209,6 @@ func TestModuleMergeRaisedRequirement(t *testing.T) {
 		t.Fatalf("map ignore missing: %+v", root.Ignore)
 	}
 	t.Run("map settles folded replacement conflict", func(t *testing.T) {
-		// The folded modules replace one module with two different modules; only the map's
-		// target declares package mapreplaced, so the offline build proves which one won.
 		for _, tc := range []struct{ name, folded, replace, wantOld string }{
 			{"module", "example.com/map-replaced", "example.com/map-replaced=example.com/mapfork@v1.0.0", "example.com/map-replaced"},
 			{"every version", "example.com/map-replaced v1.0.0", "example.com/map-replaced=example.com/mapfork@v1.0.0", "example.com/map-replaced"},
@@ -260,10 +254,6 @@ func requireModuleVersion(t *testing.T, f *modfile.File, path, version string) {
 func TestModuleMergeTidy(t *testing.T) {
 	f := newModuleMergeFixture(t)
 	f.mapCommit(t)
-	// Where GOFLAGS is empty, go reads it from the go env file, so a -modfile there would take
-	// the fold's go mod edit and go mod tidy elsewhere unless the fold reads no such file. The
-	// redirect target exists and parses, so a fold that read the file would rewrite it rather
-	// than stop at a missing file.
 	goEnv := filepath.Join(t.TempDir(), "env")
 	redirect := filepath.Join(t.TempDir(), "redirect.mod")
 	const redirected = "module example.com/redirect\n\ngo 1.27.3\n"
@@ -356,9 +346,6 @@ func TestModuleMergeImports(t *testing.T) {
 		t.Fatalf("unselected text changed: %s", got)
 	}
 	t.Run("module path with no dot", func(t *testing.T) {
-		// A module path with no dot in its first element is also a word: a target name, a label's
-		// package element, a file name and prose can equal it. Only an importpath value names the
-		// module there; each %[1]s marks one, and every other census stays as it is.
 		const build = `go_library(
     name = "census",
     srcs = ["census.go"],
@@ -468,8 +455,6 @@ func moduleMergeGo(t *testing.T, dir string, args ...string) string {
 	return string(out)
 }
 
-// moduleMergeProxy packages checked-in source fixtures with x/mod/zip. It has no fallback
-// proxy and the test uses an empty module cache, so every dependency comes from these files.
 func moduleMergeProxy(t *testing.T) string {
 	t.Helper()
 	data, err := os.ReadFile("testdata/modulemerge/proxy.json")

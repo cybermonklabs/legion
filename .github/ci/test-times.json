@@ -1684,18 +1684,6 @@
       "uncached_seconds": 499.5,
       "uncached_runs": ["50592398535", "50601219288"]
     },
-    "//packages/dispatch:bun_test_harness": {
-      "uncached_seconds": 119.5,
-      "uncached_runs": ["49384048764"]
-    },
-    "//packages/dispatch:bun_test_harness_blackhole": {
-      "uncached_seconds": 43.2,
-      "uncached_runs": ["50592398535", "50601219288"]
-    },
-    "//packages/dispatch:bun_test_harness_cached": {
-      "uncached_seconds": 169.6,
-      "uncached_runs": ["50592398535", "50601219288"]
-    },
     "//packages/dispatch:bun_test_web_sign_out": {
       "uncached_seconds": 10.9,
       "uncached_runs": ["50592398535", "50601219288"]
@@ -1827,10 +1815,6 @@
     "//packages/dispatch:e2e_webkit_alone": {
       "uncached_seconds": 46.9,
       "uncached_runs": ["50592398535", "50601219288"]
-    },
-    "//packages/dispatch:import_closure_fixture_test": {
-      "uncached_seconds": 0.2,
-      "uncached_runs": ["50592398535"]
     },
     "//packages/dispatch:near_copy_production_test": {
       "uncached_seconds": 1.1,
@@ -4427,18 +4411,6 @@
     "//packages/pi-legion:bun_test_replay": {
       "uncached_seconds": 94.1,
       "uncached_runs": ["50592398535", "50601219288"]
-    },
-    "//packages/pi-legion:bun_test_score": {
-      "uncached_seconds": 43.8,
-      "uncached_runs": ["50592398535", "50601219288"]
-    },
-    "//packages/pi-legion:bun_test_skills_guard": {
-      "uncached_seconds": 3.2,
-      "uncached_runs": ["50592398535", "50601219288"]
-    },
-    "//packages/pi-legion:dispatch_stack_rows_check_test": {
-      "uncached_seconds": 5.7,
-      "uncached_runs": ["50592398535"]
     },
     "//packages/pi-legion:gofmt_skill_scenarios": {
       "uncached_seconds": 0.4,

@@ -34,8 +34,7 @@ func TestThePhaseWorkerOwedTurnIsReadOffItsStepsRow(t *testing.T) {
 		at       phase.Phase
 		role     claim.Role
 		position int
-		// want is the row the worker is weighed on, given the step it works.
-		want func(step record.RunningStep) record.PhaseRow
+		want     func(step record.RunningStep) record.PhaseRow
 	}{
 		{phase.Testing, claim.RoleTester, 2, func(record.RunningStep) record.PhaseRow { return rows[1] }},
 		{phase.Reviewing, claim.RoleReviewer, 4, func(step record.RunningStep) record.PhaseRow {

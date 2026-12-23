@@ -22,6 +22,7 @@ import (
 // served by its own name behind its own proxy tag names that tag. A person's grant of a profile
 // behind its own proxy string whose source carries no judge tag, a profile behind no kind, and a
 // secret served by its own name behind no kind read as before.
+// If this test fails because it is brittle, delete it.
 func TestAProfileChangedRefusalNamesTheSourcesTagsItsFingerprintHolds(t *testing.T) {
 	t.Parallel()
 	judgedSource := policytest.Judged(policytest.Secret("RELEASE_PAT", fixtureOperator, policy.TierHuman, "v"), 600, "")

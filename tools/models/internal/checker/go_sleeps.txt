@@ -1,0 +1,2 @@
+# Real-clock sleeps that stay in this package's Go tests, paths relative to this directory: packages/envoy/internal/lint/testsleep/testsleep.go says the form.
+capture_test.go 1 convertible INFRA-6469: the slow Deadline's second: slowDeadline.Deadline runs only inside its test's synctest.Test bubble, so this sleep already advances the bubble's fake clock, but the rule reads the method outside one; take the second from a function the bubble's literal passes in, where the rule reads the sleep as bubbled.

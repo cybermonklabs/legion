@@ -9,20 +9,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// roundAt is a pod round of the fixture's pod, the round every claim of that pod shares.
 var roundAt = supervise.PodRound(statePodUID)
 
-// askedAt and answeredAt are the two clocks an update round writes on a claim: when the sweep
-// published the round's ask on the role's Envoy topic (supervise.Claim.UpdateTaskedAt) and when
-// its worker answered.
 var (
 	askedAt    = time.Date(2026, 9, 22, 9, 16, 0, 0, time.UTC)
 	answeredAt = time.Date(2026, 9, 22, 9, 17, 0, 0, time.UTC)
 )
 
-// inRound is a claim the round above stands over, as the supervisor stores it, with the update
-// columns the case sets. The claim holds a process in the round's own pod, as a member of that
-// round does. UpdateStateOf reads the update columns alone, so the locator decides no row here.
 func inRound(token claim.Token, set func(c *supervise.Claim)) supervise.Claim {
 	c := supervise.Claim{
 		Token: token, Project: testProject, Tree: "LEGION-208", Issue: "LEGION-208",
@@ -46,6 +39,7 @@ func inRound(token claim.Token, set func(c *supervise.Claim)) supervise.Claim {
 // order of the questions is what the last row holds: an answer stands whatever the ask clock
 // holds.
 func TestUpdateStateOfAnswersOneOfTheFourStates(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		set  func(c *supervise.Claim)
@@ -62,14 +56,9 @@ func TestUpdateStateOfAnswersOneOfTheFourStates(t *testing.T) {
 			c.UpdateTaskedAt, c.UpdateSignalledAt = &askedAt, &answeredAt
 			c.UpdateHead = "4c1b8e2a6f9d3047b5e1c8a2f6d940b3e7c5a128"
 		}, want: UpdateStateAnswered},
-		// A planner step that runs before the branch's first push answers with no head at all,
-		// which is the reading `updateHead` alone cannot tell from a claim nobody ever asked.
 		{name: "the worker answered and reported no head", set: func(c *supervise.Claim) {
 			c.UpdateTaskedAt, c.UpdateSignalledAt = &askedAt, &answeredAt
 		}, want: UpdateStateAnswered},
-		// A worker can answer before the round's ask reaches a session of its role, so the answer
-		// stands with the ask clock still empty (supervise's
-		// TestPodUpdateARoundDoesNotTakeTheAnswerOfTheRoundItReplaced).
 		{name: "the worker answered before the round published its ask", set: func(c *supervise.Claim) {
 			c.UpdateSignalledAt = &answeredAt
 		}, want: UpdateStateAnswered},

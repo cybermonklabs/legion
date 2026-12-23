@@ -424,8 +424,10 @@ var (
 	// IssueCreateScopeRequired refuses an issue create, in either API version, while
 	// DISPATCH_ISSUE_CREATE_SCOPE is on, to a credential that holds neither the person scope nor
 	// issue-create, or that holds issue-create without person and names a project other than the
-	// create's, whatever actor the body names (refuseIssueCreateWithoutScope); its challenge
-	// names issue-create.
+	// create's, whatever actor the body names, and the opening of a project's outage issue that
+	// DISPATCH_ISSUE_CREATE_OUTAGE_PROJECTS does not grant (refuseIssueCreateWithoutScope); its
+	// challenge names issue-create. Nothing is written, so the request key is released
+	// (storedAnswer).
 	IssueCreateScopeRequired = both("ISSUE_CREATE_SCOPE_REQUIRED", http.StatusForbidden)
 	JSONContentType          = both("JSON_CONTENT_TYPE", http.StatusUnsupportedMediaType)
 	LabelsInput              = both("LABELS_INPUT", http.StatusBadRequest)
@@ -1072,14 +1074,6 @@ var (
 	ServiceLogsInWithToken   = v2Only("SERVICE_LOGS_IN_WITH_TOKEN", http.StatusBadRequest)
 	SigninIDInput            = v2Only("SIGNIN_ID_INPUT", http.StatusBadRequest)
 	StateInput               = v2Only("STATE_INPUT", http.StatusBadRequest)
-
-	// The broker's refusals of Dispatch's own call, which it answers on any of those routes
-	// before the route runs (accountAuth in its route table), each under the broker's name: those
-	// of Dispatch's own ServiceAccount token, RATE_LIMITED, which spends the bucket of the
-	// address Dispatch calls from before any token is verified, and ISSUER_UNAVAILABLE, its 503
-	// when it could not check that token at all. The broker refused Dispatch, not the caller, so
-	// none is answered at the 401, 403 or 429 the broker wrote, which would tell the caller its own
-	// credential failed or that it sent too many.
 
 	// AccountLacksPower is the broker's 403 to Dispatch's account, listed in its
 	// BROKER_API_ACCOUNTS without the power the route needs. It is answered 502: the broker

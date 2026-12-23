@@ -359,6 +359,18 @@ func TestRepositoryCIWaitsSplitIntoTheirCriticalPaths(t *testing.T) {
 	}
 }
 
+func TestRepositoryCIReads(t *testing.T) {
+	store := sharedStore.Start(t, telemetrytest.EnvOptions())
+	store.MigrateSchema(t)
+	store.GrantReaders(t)
+	holdTimelineRefreshes(t, store)
+	runStoreCases(t, store,
+		storeCase{"TestRepositoryCIHeadsKeepTheirPushRunsAndStartWhateverTheWindow", repositoryCIHeads},
+		storeCase{"TestRepositoryCIPricesListCountsCeilingsAndCompleteness", repositoryCIPrices},
+		storeCase{"TestTheRequestOfARunOutlivesItsCompletedDelivery", repositoryCIRunRequest},
+	)
+}
+
 // A head's runs and their triggers whatever the window. In acme/edits, an edit received 100 ms
 // after the push of head 5555 leaves the push's CI run push-triggered, so the head keeps its 599 s
 // wait. In acme/later, head 6666's first run is on 2026-12-10 and a label starts another on
@@ -367,9 +379,7 @@ func TestRepositoryCIWaitsSplitIntoTheirCriticalPaths(t *testing.T) {
 // received last deciding a run's trigger, the push's CI run reads edit-triggered and head 5555
 // drops out; and with a head's history read from its latest run in place of its first, the query of
 // 2026-12-12 takes head 6666 with its start that day.
-func TestRepositoryCIHeadsKeepTheirPushRunsAndStartWhateverTheWindow(t *testing.T) {
-	store := migratedStore(t)
-	store.StopReader(t)
+func repositoryCIHeads(t *testing.T, store *telemetrytest.Store) {
 	loadRepositoryCIFixture(t, store)
 	query := func(sql string) string { return repositoryCIQuery(t, store, sql) }
 	const edits = "SELECT head_sha, wait_seconds, runs, edit_runs, edit_run_seconds FROM events.repository_ci_waits(repository = 'acme/edits', since = '2026-12-10 00:00:00', until = '2026-12-11 00:00:00', required = ['ci-ok', 'pr-title'])"
@@ -424,9 +434,7 @@ func TestRepositoryCIHeadsKeepTheirPushRunsAndStartWhateverTheWindow(t *testing.
 // not counted; and with the hours of the run attempts alone, the orphan job's and the marker's
 // hours are gone; and with jobs that name no pull request left out of a job's pull-request
 // percentile, acme/forks' merge-group build is not over 10 minutes.
-func TestRepositoryCIPricesListCountsCeilingsAndCompleteness(t *testing.T) {
-	store := migratedStore(t)
-	store.StopReader(t)
+func repositoryCIPrices(t *testing.T, store *telemetrytest.Store) {
 	loadRepositoryCIFixture(t, store)
 	query := func(sql string) string { return repositoryCIQuery(t, store, sql) }
 	const later12 = "repository = 'acme/later', since = '2026-12-12 00:00:00', until = '2026-12-13 00:00:00'"
@@ -613,9 +621,7 @@ func ciRunDelivery(t *testing.T, action, updated, delivery string) telemetrytest
 // the requested delivery again, updated at 09:00:05 as a later copy says, leave
 // events.ci_run_requests the request at 09:00:00 once both tables are merged. Control: events.ci_runs, merged, holds the completed row alone, with no trace of the
 // request's time.
-func TestTheRequestOfARunOutlivesItsCompletedDelivery(t *testing.T) {
-	store := migratedStore(t)
-	store.StopReader(t)
+func repositoryCIRunRequest(t *testing.T, store *telemetrytest.Store) {
 	insertBusIn(t, store, ciRunDelivery(t, "requested", "2026-12-10T09:00:00Z", "00000000-0000-4000-8000-000000000621"),
 		ciRunDelivery(t, "completed", "2026-12-10T09:07:00Z", "00000000-0000-4000-8000-000000000622"))
 	insertBusIn(t, store, ciRunDelivery(t, "requested", "2026-12-10T09:00:05Z", "00000000-0000-4000-8000-000000000623"))

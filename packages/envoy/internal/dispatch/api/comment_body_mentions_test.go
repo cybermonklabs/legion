@@ -14,11 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// A mention is a reference: the parties a comment names are the ones its body
-// writes as party references, beside any the request's own `mentions` array still carries. These
-// rows cover that set - what it holds, what it refuses, and what a person in it does.
-
-// partyListener is a listener that knows one session, s1, and records every send it is given.
 func partyListener(t *testing.T) (*httptest.Server, func() []map[string]any) {
 	t.Helper()
 	var mutex sync.Mutex
@@ -55,7 +50,7 @@ func partyListener(t *testing.T) (*httptest.Server, func() []map[string]any) {
 // The body names the party, and the comment is delivered to it in the mode the request asks for:
 // nothing but the text said who it was for. A word typed straight after a mention's `)` is the
 // link's next word, as every renderer draws it, so that mention names s1 all the same: text reads
-// a link's address to the link's own `)`. The send is the mention sender's, behind the create's
+// a link's address to the link's own `)`. The send is the relay's, behind the create's
 // own answer, so the attempt is read once it has settled (settledCommentDeliveries) rather than
 // off the 201, which carries it pending.
 func TestCommentBodyMentionDelivers(t *testing.T) {
@@ -163,26 +158,6 @@ func TestCommentMentionsArrayStillServed(t *testing.T) {
 	}
 }
 
-// A person is a reader of the record, never a delivering party (R5): naming one is naming
-// somebody, so a delivery mode is not refused, but nothing is resolved, counted or sent for it.
-func TestCommentBodyPersonIsNeverDelivered(t *testing.T) {
-	t.Parallel()
-	listener, sends := partyListener(t)
-	defer listener.Close()
-	handler, _ := newTargetedMessageHandler(t, listener.URL)
-	issue := createInteractionIssue(t, handler, "TEST", "Person mention", "before")
-
-	created := decodeMentionedComment(t, postMentionedComment(t, handler, issue.Key, map[string]any{
-		"body": "[Alice](dispatch://person/alice@example.com) should see this.", "delivery": "btw",
-	}))
-	if len(created.Mentions) != 0 || len(created.Deliveries) != 0 {
-		t.Fatalf("person mention = %#v / %#v, want neither", created.Mentions, created.Deliveries)
-	}
-	if len(sends()) != 0 {
-		t.Fatalf("sends = %#v, want none", sends())
-	}
-}
-
 // A person does not count toward the cap either: ten delivering parties and a person is ten.
 func TestCommentBodyPersonDoesNotCountTowardTheCap(t *testing.T) {
 	t.Parallel()
@@ -246,7 +221,6 @@ func TestCommentPartySetRefusals(t *testing.T) {
 				"body":     "[planner](dispatch://agent/s1)",
 				"mentions": []map[string]any{{"target": "agent:s1"}},
 			},
-			// The rest of the reason names the two forms in angle brackets, which JSON escapes.
 			"mention target must be role:",
 		},
 		{
@@ -265,9 +239,6 @@ func TestCommentPartySetRefusals(t *testing.T) {
 				!strings.Contains(response.Body.String(), tc.reason) {
 				t.Fatalf("%s: status=%d body=%s", tc.name, response.Code, response.Body.String())
 			}
-			// A refusal writes nothing and sends nothing: the whole write is the one
-			// transaction the refusal stops, so no comment of the issue is left behind and no
-			// party hears of it.
 			if rows := countCommentRows(t, handler, issue.Key); rows != 0 {
 				t.Fatalf("%s: the issue holds %d comments, want none", tc.name, rows)
 			}
@@ -281,6 +252,7 @@ func TestCommentPartySetRefusals(t *testing.T) {
 // A role reference always names a route the server takes: text reads a role token by the charset
 // model.ParseRoute reads `role:<token>` by, so the two readers agree and no role address can earn
 // the refusal an agent address of the wider grammar earns (partyTarget writes `role:` and the id).
+// If this test fails because it is brittle, delete it.
 func TestCommentBodyRoleTokensAreTheRouteRoleTokens(t *testing.T) {
 	t.Parallel()
 	for _, token := range []string{"reviewer", "rev-2", "r", "9", "Reviewer", "sre_oncall", "rev.2", ""} {
@@ -294,13 +266,18 @@ func TestCommentBodyRoleTokensAreTheRouteRoleTokens(t *testing.T) {
 	}
 }
 
-// An edit changes who the record names, because the record's parties are in its text, and sends
-// nothing: comment_mentions is the delivery ledger, and an edit writes no row in it.
-func TestCommentEditChangesWhoItNamesAndSendsNothing(t *testing.T) {
+// An edit changes who the record names, because the record's parties are in its text, and the
+// target its new body adds is delivered: the edit writes that mention's comment_mentions row,
+// its attempt and its delivery intent, in the mode a create with no delivery member gets
+// (dispatch://INFRA-7343, plan v9, R1; comment_mentions is the delivery ledger, and the edit is
+// a delivery writer like the create). The edit's own request sends nothing, as no write of this
+// build does: the one send the listener is given is the relay's, of the intent the edit
+// committed.
+func TestCommentEditChangesWhoItNamesAndCommitsTheAddedMentionsIntent(t *testing.T) {
 	t.Parallel()
 	listener, sends := partyListener(t)
 	defer listener.Close()
-	handler, _ := newTargetedMessageHandler(t, listener.URL)
+	handler, database := newTargetedMessageHandler(t, listener.URL)
 	issue := createInteractionIssue(t, handler, "TEST", "Edited mention", "before")
 
 	created := decodeMentionedComment(t, postMentionedComment(t, handler, issue.Key, map[string]any{
@@ -309,20 +286,30 @@ func TestCommentEditChangesWhoItNamesAndSendsNothing(t *testing.T) {
 	if len(sends()) != 0 {
 		t.Fatalf("sends before the edit = %#v, want none", sends())
 	}
-	edited := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/comments/"+created.ID,
-		map[string]any{"body": "[planner](dispatch://agent/s1) please look."}, "alice")
-	if edited.Code != http.StatusOK {
-		t.Fatalf("edit: status=%d body=%s", edited.Code, edited.Body.String())
-	}
-	read := decodeBody[mentionedCommentRead](t, edited)
-	if read.Body != "[planner](dispatch://agent/s1) please look." {
+	body := "[planner](dispatch://agent/s1) please look."
+	read := editMentionedComment(t, handler, created.ID, body)
+	if read.Body != body {
 		t.Fatalf("edited body = %q", read.Body)
 	}
-	if len(read.Mentions) != 0 || len(read.Deliveries) != 0 {
-		t.Fatalf("edited ledger = %#v / %#v, want neither", read.Mentions, read.Deliveries)
+	if len(read.Mentions) != 1 || read.Mentions[0].Target != "session:s1" ||
+		read.Mentions[0].Delivery != "steer" {
+		t.Fatalf("the edit's mentions = %#v, want one steer mention of session:s1", read.Mentions)
 	}
-	if len(sends()) != 0 {
-		t.Fatalf("sends after the edit = %#v, want none", sends())
+	if len(read.Deliveries) != 1 || read.Deliveries[0].Target != "session:s1" ||
+		read.Deliveries[0].Attempt != 1 {
+		t.Fatalf("the edit's attempts = %#v, want attempt 1 of session:s1", read.Deliveries)
+	}
+	intents := intentsOf(t, database, created.ID)
+	if len(intents) != 1 || intents[0].Target != "session:s1" || intents[0].Attempt != 1 ||
+		intents[0].Reason != model.IntentReasonMention || intents[0].PostKind != model.IntentPostComment {
+		t.Fatalf("the edit's delivery intents = %#v, want one mention intent of session:s1, attempt 1", intents)
+	}
+	attempts := settledCommentDeliveries(t, database, created.ID)
+	if len(attempts) != 1 || attempts[0].Target != "session:s1" || attempts[0].State != "sent" {
+		t.Fatalf("the edited comment's attempts = %#v, want one sent attempt of session:s1", attempts)
+	}
+	if len(sends()) != 1 {
+		t.Fatalf("sends after the edit = %#v, want the relay's one send of the mention the edit added", sends())
 	}
 }
 

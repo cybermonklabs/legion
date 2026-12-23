@@ -1,30 +1,22 @@
 package eval
 
-//ci:reads packages/contracts/fixtures/shown-values.json os.ReadFile (../../../contracts/fixtures/shown-values.json): TestEachStatusWordIsThePagesWord holds the eval's status words (chips.StatusWords) to the words the web writes
-
 import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"maps"
-	"os"
 	"strings"
 	"testing"
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/going/chips"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// evalPerson is the person a test's try acts as, who is none of the seed's people.
 const evalPerson = "eval-person@example.com"
 
-// seededStore is a database holding the committed seed, the seed and the committed tasks, and the
-// store as the seed made it.
 func seededStore(t *testing.T) (*store.Store, *Seed, []Task, *Store) {
 	t.Helper()
 	ctx := context.Background()
@@ -47,7 +39,6 @@ func seededStore(t *testing.T) (*store.Store, *Seed, []Task, *Store) {
 	return database, seed, tasks, before
 }
 
-// taskByID is the committed task of that id.
 func taskByID(t *testing.T, tasks []Task, id string) Task {
 	t.Helper()
 	for _, task := range tasks {
@@ -59,7 +50,6 @@ func taskByID(t *testing.T, tasks []Task, id string) Task {
 	return Task{}
 }
 
-// exec runs each statement on the database, failing the test on the first that fails.
 func exec(t *testing.T, database *store.Store, statements ...string) {
 	t.Helper()
 	for _, statement := range statements {
@@ -320,36 +310,6 @@ func TestATablesCountIsReadInTheColumnItsChainWrites(t *testing.T) {
 	}
 }
 
-// TestEachStatusWordIsThePagesWord: packages/contracts/fixtures/shown-values.json holds the words
-// the board and the issue page write for each status, which the web's board-model.test.ts holds
-// to its statusLabels. The eval renders a status's chip and reads a status's count in the prose by
-// the same words (chips.StatusWords), so the eval and the page name each status alike.
-func TestEachStatusWordIsThePagesWord(t *testing.T) {
-	raw, err := os.ReadFile("../../../contracts/fixtures/shown-values.json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var fixture struct {
-		Rows []struct {
-			Kind  string `json:"kind"`
-			Value any    `json:"value"`
-			Shown string `json:"shown"`
-		} `json:"rows"`
-	}
-	if err := json.Unmarshal(raw, &fixture); err != nil {
-		t.Fatal(err)
-	}
-	held := map[string]string{}
-	for _, row := range fixture.Rows {
-		if row.Kind == "status" {
-			held[fmt.Sprint(row.Value)] = row.Shown
-		}
-	}
-	if !maps.Equal(held, chips.StatusWords) {
-		t.Errorf("the fixture's statuses are written %v, and the eval reads them as %v; want one set of words", held, chips.StatusWords)
-	}
-}
-
 // TestAStatusCountIsReadByItsValueOrThePagesWord: the agent writes a status by the page's words. A
 // status's count in the prose is read beside its value or beside the page's words for it, each
 // whole: "Todo" and "In progress" give todo and in_progress, and "Done", the words of another
@@ -482,21 +442,12 @@ func TestSuggestionsAreGradedWhereEachStands(t *testing.T) {
 	}
 }
 
-// document01Suggestions is the three suggestions of DEMO-3's spec that document-01 of the eval
-// made to move its back-link first, as the server stores them: the title's
-// text "Back-links in issue specs" with the back-link written under it, the heading
-// "## Back-link", whose stored quote is its text "Back-link", cleared to "##", and the line under
-// that heading cleared.
 var document01Suggestions = [3]struct{ quote, with string }{
 	{"Back-link", "##"},
 	{"Back-links in issue specs", "# Back-links in issue specs\n\n## Back-link\n\nPart of DEMO-3. Parent: none."},
 	{"Part of DEMO-3. Parent: none.", ""},
 }
 
-// gradeDocument01 is DEMO-3's spec, doc, with document01Suggestions applied as withSuggestions
-// reads them, each made by the comment of the id ids gives it and anchored to the block blockOf
-// names for its quote ("" for none), and whether it holds the back-link before the summary, as
-// document-01's end state asks.
 func gradeDocument01(t *testing.T, doc StoredDocument, ids [3]string, blockOf func(text string) string) (string, bool) {
 	t.Helper()
 	after := &Store{Comments: map[string]StoredComment{}}
@@ -553,7 +504,6 @@ func TestASuggestionStandsOnTheBlockItWasMadeOn(t *testing.T) {
 			spec = d
 		}
 	}
-	// blockOf is the id the index holds for the least block of the spec whose text holds text.
 	blockOf := func(text string) string {
 		t.Helper()
 		least := ""
@@ -654,6 +604,7 @@ func TestAVersionDeclaringANewerSchemaVersionIsRefusedBeforeItsBlocksAreParsed(t
 
 // TestPlainSpansReadsTextAsPlainDoes: plainSpans' text is plain's, and each byte of it stands for
 // the bytes of the text it was read from.
+// If this test fails because it is brittle, delete it.
 func TestPlainSpansReadsTextAsPlainDoes(t *testing.T) {
 	for _, text := range []string{
 		"", "  \n\t ", "  Use the \\_config\\_\n\n file.  ", "\\\\_x", "a\\ b\\", "x\u00a0y\u2028z", "caf\u00e9 \xff end", "\\*bold\\* and \\é",

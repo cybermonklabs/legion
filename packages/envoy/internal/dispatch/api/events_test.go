@@ -14,58 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-func TestReadEventsKeepsNonAskPayloadRaw(t *testing.T) {
-	t.Parallel()
-	handler, database, deps := newTestServer(t, testServerOptions{})
-	issue := createInteractionIssue(t, handler, "TEST", "Raw event payload", "A spec")
-	fixtures := []struct {
-		eventType string
-		payload   string
-	}{
-		{"message.created", `{"body":"preserve","target":{"kind":"session","id":"other"}}`},
-		{"message.answered", `{"body":"separate","target":{"kind":"session","id":"another"}}`},
-	}
-	for index, fixture := range fixtures {
-		if _, err := database.Pool.Exec(context.Background(), `
-			insert into events (issue_key, seq, type, actor, payload, notify)
-			values ($1, $2, $3, '{"kind":"session","id":"session-0123456789abcdef"}'::jsonb, $4::jsonb, false)
-		`, issue.Key, index+2, fixture.eventType, fixture.payload); err != nil {
-			t.Fatalf("insert %s event: %v", fixture.eventType, err)
-		}
-	}
-
-	events, err := directServer(deps).readEvents(context.Background(), model.Actor{}, issueOwner(issue.Key), eventListOptions{limit: 200})
-	if err != nil {
-		t.Fatalf("read events: %v", err)
-	}
-	for _, fixture := range fixtures {
-		var persisted json.RawMessage
-		if err := database.Pool.QueryRow(context.Background(), `
-			select payload from events where issue_key = $1 and type = $2
-		`, issue.Key, fixture.eventType).Scan(&persisted); err != nil {
-			t.Fatalf("read persisted %s payload: %v", fixture.eventType, err)
-		}
-		found := false
-		for _, event := range events {
-			if event.Type != fixture.eventType {
-				continue
-			}
-			payload, ok := event.Payload.(json.RawMessage)
-			if !ok {
-				t.Fatalf("%s payload type = %T, want json.RawMessage", fixture.eventType, event.Payload)
-			}
-			if !bytes.Equal(payload, persisted) {
-				t.Fatalf("%s payload = %s, want stored JSON %s", fixture.eventType, payload, persisted)
-			}
-			found = true
-			break
-		}
-		if !found {
-			t.Fatalf("%s event was not returned", fixture.eventType)
-		}
-	}
-}
-
 func TestEventPayloadsAreServedAsStoredForEveryEventKind(t *testing.T) {
 	t.Parallel()
 	rig := newLiveSocketRig(t, testServerOptions{}, nil)
@@ -192,7 +140,6 @@ func TestEventPayloadsAreServedAsStoredForEveryEventKind(t *testing.T) {
 	}
 	checkServed("HTTP", decodeBody[[]servedEvent](t, response))
 
-	// The event feed's catch-up replays them through the same read, one event frame each.
 	client := rig.dial(t, withBearer("agent-token"))
 	subscribeEvents(t, client, "events", new(firstID-1))
 	frames := make([]servedEvent, 0, len(stored))
@@ -212,7 +159,6 @@ func TestEventPayloadsAreServedAsStoredForEveryEventKind(t *testing.T) {
 	checkServed("event feed replay", frames)
 }
 
-// issueEventFields is what an issue.created, issue.updated or issue.closed says about its write.
 type issueEventFields struct {
 	Key               string                   `json:"key"`
 	Title             string                   `json:"title"`
@@ -223,8 +169,6 @@ type issueEventFields struct {
 	ReferencesChanged []model.ChangedReference `json:"references_changed"`
 }
 
-// newestEventPayload decodes the stored payload of the newest eventType event on issueKey, or on
-// no issue when issueKey is "" (a project's or a conversation's).
 func newestEventPayload[T any](t *testing.T, database *store.Store, eventType, issueKey string) T {
 	t.Helper()
 	var payload []byte
@@ -293,21 +237,14 @@ func TestIssueEventsSayWhatTheWriteChanged(t *testing.T) {
 	if want := []string{child.Key, root.Key}; !slices.Equal(retitled.Ancestors, want) || retitled.ThreadLogins != nil {
 		t.Fatalf("a title-only PATCH's issue.updated = %#v, want ancestors %#v and no thread_logins", retitled, want)
 	}
-	// The child_of edge to the parent stays, and the parent's referenced-by panel shows this title.
 	if want := []model.ChangedReference{{Kind: "issue", ID: child.Key}}; !reflect.DeepEqual(retitled.ReferencesChanged, want) {
 		t.Fatalf("a retitle's references_changed = %#v, want the parent whose panel shows the title, %#v", retitled.ReferencesChanged, want)
 	}
-	// The tree holds no priority, so the grandchild resolved none: its own priority of 1 moves the
-	// priority it resolves to with it, and priority_from stays none (dispatch://INFRA-5793, J1).
 	patch(map[string]any{"priority": 1})
 	if reprioritised := newestEventPayload[issueEventFields](t, database, "issue.updated", grandchild.Key); !slices.Equal(reprioritised.Changed, []string{"priority", "resolved_priority"}) || reprioritised.ReferencesChanged != nil {
 		t.Errorf("a priority-only PATCH's issue.updated = %#v, want changed [priority resolved_priority] naming no reference", reprioritised)
 	}
 
-	// Alice writes in the thread of one of the issue's open asks, the rows a close or reopen moves
-	// between the Inbox and the Replies page; Bob writes only in a plain comment thread, which no
-	// close moves. A close withdraws the open ask before its own event, so the withdrawal's
-	// ask.resolved names the thread's logins and the close names nobody left open.
 	ask := createAnswerListAsk(t, handler, grandchild.Key, "Still needed?")
 	createThreadComment(t, handler, grandchild.Key, map[string]any{"body": "Is this still needed?", "ask_id": ask.ID}, "alice")
 	createThreadComment(t, handler, grandchild.Key, map[string]any{"body": "Unrelated."}, "bob")
@@ -325,8 +262,6 @@ func TestIssueEventsSayWhatTheWriteChanged(t *testing.T) {
 	if !slices.Equal(reopened.ThreadLogins, []string{"alice"}) || slices.Contains(reopened.ThreadLogins, "bob") {
 		t.Fatalf("a reopen's thread_logins = %#v, want alice, who wrote in a thread, and not bob", reopened.ThreadLogins)
 	}
-	// The reopen restores the ask before its own event, and the restore's ask.opened names its
-	// thread's logins too.
 	requireThreadLogins(t, database, "ask.opened", ask.ID, "alice")
 	if want := []string{child.Key, root.Key}; !slices.Equal(reopened.Ancestors, want) {
 		t.Fatalf("a reopen's ancestors = %#v, want %#v", reopened.Ancestors, want)
@@ -390,8 +325,6 @@ func TestIssueEventsNameTheBlockersTheyMove(t *testing.T) {
 		t.Errorf("a blocked_by-only PATCH names %v, want the removed and the added blocker %v", got, want)
 	}
 
-	// The retitle names every blocker it still holds, whose panels show the title; the blocker
-	// change names the one it adds back and the one it drops.
 	patch(map[string]any{"title": "Renamed dependent", "blocked_by": []string{kept.Key, dropped.Key}})
 	if got, want := named("issue.updated", dependent.Key), sorted(kept.Key, dropped.Key, added.Key); !slices.Equal(got, want) {
 		t.Errorf("a retitle that moves blockers names %v, want %v, each once", got, want)

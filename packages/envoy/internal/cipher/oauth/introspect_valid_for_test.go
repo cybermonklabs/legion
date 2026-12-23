@@ -79,6 +79,7 @@ func TestEveryLiveIntrospectionStatesItsValidity(t *testing.T) {
 // TestIntrospectionBoundsValidityByStoredExpiry checks the full provider path against the stored
 // expiry, not the token's configured lifetime. Exact fractional arithmetic is tested with a fixed
 // now in TestALiveAnswerHoldsUntilItsSoonestBoundRoundedDown.
+// If this test fails because it is brittle, delete it.
 func TestIntrospectionBoundsValidityByStoredExpiry(t *testing.T) {
 	t.Parallel()
 	f := newExchangeFixture(t, func(*oauth.Config) {})

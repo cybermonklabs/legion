@@ -1,10 +1,3 @@
-// The constants of this contract that a reader may need without the tool schemas live beside
-// this module, in `dispatch-tools-constants.ts`, and are re-exported here whole: a reader that
-// needs one of them must not be given the tool schemas below with it, which is what any import of
-// this module costs. The constants this module keeps,
-// `DISPATCH_ITEM_BLOCKS` and `SEARCH_KIND_DEPTH` among them, have no reader that does not take
-// the schemas anyway. This module and the package index answer every name of
-// `dispatch-tools-constants.ts` beside the tool schemas.
 export * from "./dispatch-tools-constants";
 
 import type { NodeStateInput, PointerInput } from "./dispatch-api.generated";
@@ -18,6 +11,7 @@ import {
   PROJECT_NAME_MAX,
   SEARCH_BROADENED_NOTICE,
 } from "./dispatch-api-constants";
+import { DISPATCH_SETTINGS, type DispatchSetting } from "./dispatch-api-core";
 import { SPEC_CHECK_OBSERVED_MAX, SPEC_CHECK_RESULT_BOUND_MS } from "./dispatch-api-limits";
 import { askFollowerWrites, issueFieldWrites } from "./dispatch-route-tools/writes-fields";
 import {
@@ -50,21 +44,14 @@ export interface DispatchToolSpec {
   readonly arguments: <E extends SchemaNode<E>>(z: SchemaApi<E>) => ToolArgumentsShape;
   readonly validation?: {
     readonly check: (value: unknown) => boolean;
-    /** The whole rule, as the tool's reference states it. */
     readonly message: string;
     readonly refusal?: (value: unknown) => string;
   };
-  /** Tool has no extensible arguments; reject unknown keys in every host. */
   readonly strict?: boolean;
-  /** A schema-valid call shown after this tool rejects malformed arguments. */
   readonly example: Readonly<Record<string, unknown>>;
-  /** What the command's `--dry-run` flag does, as its help says, for a command whose dry run asks
-   *  Dispatch something past the argument check every dry run runs. A command without one says
-   *  that its dry run checks the arguments, prints them and sends nothing. */
   readonly dryRunHelp?: string;
 }
 
-/** Builds a host-owned schema and applies any tool-level cross-field validation. */
 export function dispatchToolSchema<E extends SchemaNode<E>>(
   spec: DispatchToolSpec,
   z: SchemaApi<E>,
@@ -152,16 +139,9 @@ const RELEASE_ASK_OPTIONS = [
   },
 ];
 
-/** Who an ask is for, written once for the tool descriptions and Dispatch skill.
- *  An agent may name a recipient at creation through the API, but cannot hand an existing ask on. */
 export const ASK_IS_FOR_A_PERSON =
   "An ask is a question for a person, never a request to another agent. Ask an agent by envoy_send or a comment on the issue.";
 
-/** Whom an open ask waits on, and who may move it: the companion of ASK_IS_FOR_A_PERSON, carried
- *  by the same texts. The person it waits on is the server's `waiting_on_person`, which every ask
- *  read carries, resolved in three steps (`askedOfPersonExpression` in
- *  `packages/envoy/internal/dispatch/api/ask_rows.go`). Every project names a default assignee,
- *  so the third step always names a person and no ask reaches nobody. */
 export const ASK_WAITS_ON_THE_ASSIGNEE =
   "An ask waits on its asked-of person, else the issue's assignee, else the project's default assignee; no agent hands one on.";
 
@@ -169,7 +149,6 @@ const HUMAN_AGREED_TO_DOCUMENT = "the human has agreed to every point in the doc
 
 const DOCUMENT_OWNER_RULE =
   "Exactly one of issue and project is required; with project, artifact names the document.";
-/** The owner rule of a document tool that always names its document, by artifact or ref. */
 const NAMED_DOCUMENT_OWNER_RULE =
   "Exactly one of issue and project is required; artifact or ref must name the document.";
 
@@ -208,14 +187,6 @@ function brokenParts(parts: ReadonlyArray<readonly [boolean, string]>): string |
   return broken.length === 0 ? undefined : broken.join(" ");
 }
 
-/**
- * `refusal` without the owner rule that opens it: `refusal` unchanged when no owner rule opens it,
- * undefined when it is that rule alone, and otherwise the parts after the rule. `brokenParts` joins
- * the parts a call broke with one space, and every refusal names its owner part first, so cutting
- * the rule and the space after it keeps every other part: a host that has already said the call
- * names no owner, in words of its own, still names the rest of what the call broke
- * (`checkDispatchCall` in packages/envoy-client/src/dispatch-commands/check.ts).
- */
 export function withoutOwnerRule(refusal: string): string | undefined {
   const rule = DISPATCH_OWNER_RULES.find(
     (owner) => refusal === owner || refusal.startsWith(`${owner} `)
@@ -232,18 +203,8 @@ const DOCUMENT_IS_MARKDOWN =
 
 const ARTIFACT_CONTENT_NAME_RULE = `${CONTENT_IS_MARKDOWN}, so a document's name has the extension .md or .markdown or none, under content and under neither flag alike; upload any other file (.jsonl, .tsv, .json, .txt) with ${PATH_KEEPS_BYTES}.`;
 
-/**
- * The order in which `dispatch artifact` refuses a Markdown document's text before it asks
- * Dispatch anything, read from content-file, from stdin or from a Markdown path file: the order its
- * upload refuses a Markdown file in, the size first, then the first NUL character or byte that is
- * not UTF-8. The description and the dry run's help each say in their own words when the command
- * refuses such a text, and then this one clause, so the two state one order.
- */
 const ARTIFACT_DOCUMENT_BYTES_ORDER = `in the order its upload refuses a Markdown file in: past ${MARKDOWN_DOCUMENT_MAX_BYTES / (1 << 20)} MiB with CAP_EXCEEDED, and otherwise at the first NUL character or byte that is not UTF-8, with NUL_CHARACTER or INVALID_UTF8, Dispatch's own refusal of it, naming the field (content, or file for path), the character and where it stands.`;
 
-/** The guard dispatch_doc_edit takes: exactly one of a document token and a set of block
- *  tokens. An upload takes the document token alone and has a shape of its own
- *  (uploadPreconditionArgument). */
 function preconditionArgument<E extends SchemaNode<E>>(z: SchemaApi<E>): E {
   return z
     .object({
@@ -270,12 +231,6 @@ function preconditionArgument<E extends SchemaNode<E>>(z: SchemaApi<E>): E {
     .optional();
 }
 
-/**
- * The `as_of` argument of the seven read tools (dispatch://INFRA-4620, R3), which derives
- * `--as-of`, `--as-of-file` and their help. `parts` says what the tool leaves out at a past time.
- * `json` is set for a tool that also takes `json`, whose output with it is the JSON alone: the
- * `Left out at` line then goes to standard error.
- */
 function asOfArgument<E extends SchemaNode<E>>(
   z: SchemaApi<E>,
   parts: string,
@@ -295,11 +250,6 @@ function asOfArgument<E extends SchemaNode<E>>(
     .optional();
 }
 
-/** The guard dispatch_artifact takes. An upload rewrites the whole document or file, so only the
- *  token of the version it replaces says what it replaces: the server refuses a blocks guard on
- *  an upload (400 INVALID_PRECONDITION), and a writer is offered no shape it would refuse. A
- *  file's or a picture's version has a token too, which dispatch doc-read prints in the same
- *  line, so the one shape serves both. */
 function uploadPreconditionArgument<E extends SchemaNode<E>>(z: SchemaApi<E>): E {
   return z
     .object({
@@ -317,7 +267,6 @@ function uploadPreconditionArgument<E extends SchemaNode<E>>(z: SchemaApi<E>): E
 
 const artifactOwner = documentOwnerValidation(false);
 
-/** What dispatch_spec_form says of root beside any argument of a read of one document. */
 const SPEC_FORM_ROOT_RULE =
   "root walks every issue under that root: name no issue, project, artifact, version, ref or terms with it.";
 
@@ -335,15 +284,6 @@ const SPEC_FORM_DOCUMENT_ARGUMENTS = [
 
 const specFormDocumentOwner = documentOwnerValidation(true);
 
-/**
- * The refusal of the part of dispatch_spec_form's rule that `value` breaks, or undefined when it
- * keeps the rule. It reads one document, or the spec and the Verification document of one issue,
- * under the document-owner rule, and a version only of a document that artifact names. The check
- * of a call reads the arguments after a ref has named its owner and its document, so a ref of a
- * document gives artifact, and a ref of an issue gives none. With root, it walks the issues under
- * that root, which names them all, so no argument of a read of one document (terms among them)
- * goes beside it. The schema hands each callback the parsed arguments object.
- */
 function specFormRefusal(value: unknown): string | undefined {
   const input = value as Readonly<Record<string, unknown>> & {
     readonly root?: unknown;
@@ -361,7 +301,6 @@ function specFormRefusal(value: unknown): string | undefined {
   ]);
 }
 
-/** The whole rule of dispatch_spec_form's arguments. */
 const SPEC_FORM_RULE = `${specFormDocumentOwner.message} ${SPEC_FORM_VERSION_RULE} ${SPEC_FORM_ROOT_RULE}`;
 
 const specFormValidation: NonNullable<DispatchToolSpec["validation"]> = {
@@ -370,13 +309,6 @@ const specFormValidation: NonNullable<DispatchToolSpec["validation"]> = {
   refusal: (value) => specFormRefusal(value) ?? SPEC_FORM_RULE,
 };
 
-/** The refusal of the parts of dispatch_artifact's rule `value` breaks, or undefined when it keeps
- *  the rule. It names every part the call broke, the owner and the source before the name, joined
- *  in one refusal, so its caller fixes them all and calls once. A call without path writes a
- *  document, whose text is always Markdown, so it goes only under a name that says Markdown or
- *  says nothing: a .jsonl stored that way reads back with its lines joined. The name alone makes
- *  an empty document and is held to the same rule, since what the writer types into it
- *  afterwards is Markdown too. */
 function artifactProblem(value: unknown): string | undefined {
   const input = value as {
     readonly name?: unknown;
@@ -410,8 +342,6 @@ function preconditionKept(value: unknown): boolean {
   return (typeof precondition.document === "string") !== Array.isArray(precondition.blocks);
 }
 
-/** The keys a replace operation takes. Every other key an operation may carry is another
- *  operation's, so a replace that carries one sends text that replace never writes. */
 const REPLACE_OP_KEYS: Readonly<Record<string, true>> = {
   op: true,
   find: true,
@@ -469,8 +399,6 @@ const COMMENT_TURN_RULE =
 
 const COMMENT_MENTION_LIMIT_RULE = `mentions allow at most ${MAX_COMMENT_MENTIONS} targets`;
 
-/** Match the role and session routes in model.ParseRoute and the canonical person login in
- *  packages/envoy/internal/dispatch/text/refs.go (personLoginPattern). */
 const MENTION_TARGET_PATTERNS = [
   /^role:[a-z0-9-]+$/,
   /^session:[A-Za-z0-9_-]+$/,
@@ -479,12 +407,8 @@ const MENTION_TARGET_PATTERNS = [
 const COMMENT_MENTION_TARGET_RULE =
   "mention target must be role:<name>, session:<id>, or person:<login>";
 
-/** The refusal of a target named twice in one comment's mentions, as Dispatch states it
- *  (`validateCommentMentions`). */
 const COMMENT_MENTION_REPEAT_RULE = "mentions must not repeat a target";
 
-/** As in commentPartiesOf and validateCommentMentions, check each target's form before checking
- *  for duplicates. The whole array must be unique, but only roles and sessions count as deliveries. */
 function mentionProblem(mentions: unknown): string | undefined {
   if (!Array.isArray(mentions)) return undefined;
   const seen = new Set<string>();
@@ -538,10 +462,6 @@ const ISSUE_UPDATE_REMOVE_LINK_RULE =
   "remove_external_link goes without external_links, reason and status done";
 const ISSUE_UPDATE_REMOVE_LINK_REFUSAL = `${ISSUE_UPDATE_REMOVE_LINK_RULE}: the removal writes the links of the command's own read less one URL, fenced on that read's sequence, so it names no links to add or clear, and a close posts its reason first, which moves that sequence. Send those in a call of their own.`;
 
-/** The options of dispatch_issue_update that say what happens to the open issues under the issue
- *  when its status changes. A call that sets one to true sends the status change route
- *  (`POST /api/v1/issues/{key}/status-change`) in place of the PATCH, and that route takes the
- *  status and expected_sequence and no other field of the PATCH. */
 export const ISSUE_STATUS_OPTIONS = ["include_children", "unlink_children"] as const;
 
 export function issueStatusOptionsOf(
@@ -550,8 +470,6 @@ export function issueStatusOptionsOf(
   return ISSUE_STATUS_OPTIONS.filter((option) => input[option] === true);
 }
 
-/** The fields of dispatch_issue_update the status change route does not take, so no option goes
- *  with one of them. */
 export const ISSUE_UPDATE_PATCH_FIELDS = [
   "title",
   "labels",
@@ -575,8 +493,6 @@ const ISSUE_UPDATE_OPTIONS_RULE =
   "include_children and unlink_children go with status, with reason when the status is done, with expected_sequence when it is not, and with no other field. include_children does not go with unlink_children.";
 const ISSUE_UPDATE_RULE = `${ISSUE_UPDATE_FIELDS_RULE} ${ISSUE_UPDATE_DONE_RULE}; ${ISSUE_UPDATE_REASON_RULE}; ${ISSUE_UPDATE_FENCE_RULE}; ${ISSUE_UPDATE_LABELS_RULE}. ${ISSUE_UPDATE_REMOVE_LINK_RULE}. ${ISSUE_UPDATE_OPTIONS_RULE}`;
 
-/** The refusal of the parts of the options' rule `input` breaks, or undefined when it keeps it or
- *  sets no option to true. An option set to false asks for nothing, so the rule does not read it. */
 function issueStatusOptionsProblem(input: Readonly<Record<string, unknown>>): string | undefined {
   const options = issueStatusOptionsOf(input);
   const optionInput = input as {
@@ -603,9 +519,6 @@ function issueStatusOptionsProblem(input: Readonly<Record<string, unknown>>): st
   ]);
 }
 
-/** The refusal of the reason's part of dispatch_issue_update's rule `input` breaks, or undefined
- *  when it keeps it: reason is the close's note, so status done requires it and every other call
- *  goes without it. */
 function issueReasonProblem(input: {
   readonly status?: unknown;
   readonly reason?: unknown;
@@ -621,19 +534,6 @@ function issueReasonProblem(input: {
   return `${ISSUE_UPDATE_REASON_RULE}: it is the note posted on the issue as it closes, and ${status} closes nothing. Drop reason, or set status done to close the issue.`;
 }
 
-/** The refusal of the parts of dispatch_issue_update's rule `value` breaks, or undefined when it
- *  keeps the rule: reason is the close's note, so it goes with status done and with nothing else;
- *  expected_sequence goes without reason and without status done, since a close posts its reason
- *  as a message, which moves the sequence, before the close is sent; labels replaces every label
- *  and labels_add adds to them, so a call names one of the two, as the route refuses both;
- *  remove_external_link computes the remaining links from a fenced read, so it goes without
- *  external_links and without a close that changes the sequence first; an option of the status
- *  change goes with status, with reason when the status is done and with expected_sequence when
- *  it is not, and with no other field; and the update names at least one field to change.
- *  It names every broken rule in one refusal, so its caller fixes them all and calls once.
- *  The field part is read only when the call keeps those rules: a call refused for its reason
- *  is never told it names no field. `check` and `refusal` both read this one function, so the
- *  refusal never names a part the call kept. */
 function issueUpdateProblem(value: unknown): string | undefined {
   const input = value as {
     readonly status?: unknown;
@@ -702,11 +602,6 @@ function issueUpdateProblem(value: unknown): string | undefined {
 const MESSAGE_OWNER_RULE =
   "issue is required unless in_reply_to names a message delivered to this session, which is the one message with no issue.";
 
-/**
- * dispatch_message: `issue` is required for every message except the one kind that cannot have
- * one - the answer to a human's direct message to this session, which Dispatch keeps in an
- * issue-less conversation and threads by `in_reply_to` alone.
- */
 const messageValidation: NonNullable<DispatchToolSpec["validation"]> = {
   check: (value) => {
     const input = value as { readonly issue?: unknown; readonly in_reply_to?: unknown };
@@ -715,13 +610,6 @@ const messageValidation: NonNullable<DispatchToolSpec["validation"]> = {
   message: MESSAGE_OWNER_RULE,
 };
 
-/**
- * dispatch_read: an issue, a project (alone, its documents; with artifact, one of them), or a ref,
- * exactly as every owned read - or a `message` alone, which addresses a conversation by any
- * message in it. A human's direct message to this session and the replies to it belong to no
- * issue or document, so the id is all there is. `history` reads one post's replaced bodies, and
- * a post is named by `ref` alone.
- */
 const readOwner = documentOwnerValidation(false);
 const READ_OWNER_RULE =
   "Exactly one of issue and project is required; project alone lists its documents, and with artifact names one.";
@@ -730,10 +618,6 @@ const READ_MESSAGE_RULE =
 const READ_HISTORY_RULE =
   "history reads each body an edit or the delete of one post replaced, so it needs a ref naming one comment or one issue message: message stands alone and names a whole conversation, which keeps no history of its own.";
 
-/**
- * Every owner rule a tool's validation refuses a call with: a document tool's two, dispatch_read's
- * and dispatch_message's, which `withoutOwnerRule` cuts off the front of a refusal.
- */
 const DISPATCH_OWNER_RULES: readonly string[] = [
   DOCUMENT_OWNER_RULE,
   NAMED_DOCUMENT_OWNER_RULE,
@@ -775,7 +659,6 @@ const readValidation: NonNullable<DispatchToolSpec["validation"]> = {
     readProblem(value) ?? `${READ_OWNER_RULE} ${READ_MESSAGE_RULE} ${READ_HISTORY_RULE}`,
 };
 
-/** The rule of a `components` argument's parts, which the server holds every issue write to. */
 const COMPONENTS_RULE = "components mode explicit names ids, and mode none names a reason.";
 
 function componentsArgument<E extends SchemaNode<E>>(z: SchemaApi<E>): E {
@@ -807,7 +690,6 @@ function componentsArgument<E extends SchemaNode<E>>(z: SchemaApi<E>): E {
           readonly reason?: unknown;
         };
         if (input.mode === "explicit") return Array.isArray(input.ids) && input.ids.length > 0;
-        // The route trims the reason as Go's strings.TrimSpace does, which is not trim.
         if (input.mode === "none")
           return typeof input.reason === "string" && !goBlankPattern.test(input.reason);
         return true;
@@ -821,10 +703,6 @@ function componentsArgument<E extends SchemaNode<E>>(z: SchemaApi<E>): E {
 
 const SPEC_WRITING_POINTER = "Write a spec as skill://dispatch-writing-specs says.";
 
-/** The CI-check and repository-applicability rules, shared by the three tools that write a
- *  document. The server holds every document write to them (`docs.CICheckRuleIn`,
- *  `docs.refuseCICheckText` and `docs`' `ciRepoRule`), for each check block the write adds or
- *  whose ci_check, ci_repo, run, when or negative_control it changes. */
 const CI_CHECK_RULE =
   "A check block whose ci_check names the CI check run that proves it names neither merge-bot nor " +
   "merge-window, whose runs prove no check, carries no run, keeps when before_merge, names its " +
@@ -849,13 +727,10 @@ const CHECK_BRANCHES_RULE =
   "If a write adds or changes branches, Dispatch refuses an empty list or any invalid entry with 400 INVALID_CHECK_BRANCHES.";
 const CHECK_WRITE_RULES = `${CI_CHECK_RULE} ${CHECK_BRANCHES_RULE} `;
 
-/** How a plan defines a role that its tasks' steps name, written into PLAN_TASK_WRITE_RULES. */
 const PLAN_ROLE_WRITE_RULE =
   'A plan_role block defines a role: write :::plan_role{#<name> type="<type>" model="<model>"}, then the role\'s prompt in markdown, then :::. ' +
   "Its id is the role's name, type and model are the role's type and model, and its body is the role's prompt; a plan_task's steps may name it. ";
 
-/** The rules a plan_task block's values and the plan_role blocks its steps name keep, written once
- *  for the three tools that write a document. */
 const PLAN_TASK_WRITE_RULES =
   "A plan_task's size is the task's estimate, a whole number of minutes from 1 to 10000, written as the count (size=\"90\"); " +
   "a write refuses any other form, such as a unit (90m, 1h30m), a fraction, a sign or a zero. " +
@@ -865,18 +740,10 @@ const PLAN_TASK_WRITE_RULES =
   "Dispatch reads attests and pull_request from block schema 20 and workspace from 22; it refuses to introduce pull_request before schema 23, and attests and workspace before schema 24. " +
   PLAN_ROLE_WRITE_RULE;
 
-/** Which check CI proves, written once for the two tools that record and read results, each
- *  ending it with its own punctuation. */
 const CHECK_PROVED_BY_CI =
   "A check whose ci_check names a CI check run other than merge-bot or merge-window, and that holds " +
   "no recorded result, is proved by CI";
 
-/**
- * The `images` argument of the three tools that write text a person reads: local picture files,
- * each uploaded to `owner` and shown inline in the text as one appended
- * `![<file name>](dispatch://<owner>/artifact/<slug>@v<N>)` line. The lines count toward the
- * bound Dispatch holds the text to, which Dispatch names when it refuses a longer text.
- */
 function imagesArgument<E extends SchemaNode<E>>(z: SchemaApi<E>, owner: string): E {
   return z
     .array(z.string({ min: 1 }), { min: 1 })
@@ -886,16 +753,8 @@ function imagesArgument<E extends SchemaNode<E>>(z: SchemaApi<E>, owner: string)
     .optional();
 }
 
-/**
- * Most blocks one body may hold: a body splits into paragraphs, lists, quotes, tables and code
- * blocks, and the Dispatch server refuses one holding more. Generated into Go as
- * `contracts.DispatchItemBlocks`, which the server enforces and names in its refusal, and which
- * it publishes through `GET /api/v1/limits`, the route `dispatch limits` prints.
- */
 export const DISPATCH_ITEM_BLOCKS = 32768;
 
-/** What a tool that writes a body says about the two bounds the server holds it to and about the
- *  ask block it refuses in one, written once so every such tool says it the same way. */
 const BODY_BLOCK_RULE =
   `Each block (a paragraph, list, quote, table or code block) holds at most ${DISPATCH_BLOCK_UNITS} ` +
   `characters and a body at most ${DISPATCH_ITEM_BLOCKS} blocks; Dispatch refuses a longer one and ` +
@@ -904,17 +763,11 @@ const BODY_BLOCK_RULE =
   "message: ask the question in the issue's own document, as an ask block there, or open an " +
   "ask with `dispatch ask`.";
 
-/** How dispatch_resolve_comment, dispatch_reopen_comment, dispatch_accept_suggestion,
- *  dispatch_reject_suggestion, dispatch_edit_comment, dispatch_delete_comment, dispatch_follow,
- *  dispatch_unfollow and dispatch_followers each name the comment they act on, written once so the
- *  nine say it the same way. */
 const COMMENT_ARGUMENT =
   "Comment id (uuid), or a dispatch://KEY/comment/<id> or " +
   "dispatch://PROJECT/artifact/<slug>/comment/<id> reference; a reference accepts an " +
   "8+ character id prefix that is unique on its owner.";
 
-/** Who may decide a suggestion and what refuses the decision, which dispatch_accept_suggestion
- *  and dispatch_reject_suggestion each say, written once so the two say it the same way. */
 const SUGGESTION_DECISION_RULE =
   "Any session or human may decide any suggestion on an open issue or project document, once: " +
   "a suggestion already accepted or rejected is refused 409 ALREADY_ACTIONED, a comment that is " +
@@ -925,8 +778,6 @@ const SUGGESTION_DECISION_RULE =
 const FOLLOW_TARGET_RULE =
   "Name exactly one of ask and comment: ask for an ask, comment for a comment thread.";
 
-/** The `comment` argument of a tool that names a comment thread by any comment of it:
- *  dispatch_follow, dispatch_unfollow and dispatch_followers. */
 function threadCommentArgument<E extends SchemaNode<E>>(z: SchemaApi<E>): E {
   return z
     .string()
@@ -948,8 +799,6 @@ function followTargetArguments<E extends SchemaNode<E>>(z: SchemaApi<E>): ToolAr
   };
 }
 
-/** The validation of a tool that takes exactly one of the arguments `first` and `second`, `rule`
- *  saying which and what each is for. */
 function oneOfTwoValidation(
   first: string,
   second: string,
@@ -971,14 +820,10 @@ const FOLLOWERS_TARGET_RULE =
 
 const followersTargetValidation = oneOfTwoValidation("comment", "issue", FOLLOWERS_TARGET_RULE);
 
-/** How dispatch_edit_message and dispatch_delete_message each name the message they act on. Both
- *  act on an issue message alone, which is the one kind a dispatch:// reference addresses. */
 const MESSAGE_ARGUMENT =
   "Message id (uuid), or a dispatch://KEY/message/<id> reference; a reference accepts an " +
   "8+ character id prefix that is unique on its owner.";
 
-/** What dispatch_ask and dispatch_edit_ask say about the bound on a question. It carries no
- *  number: the server owns the bound and `dispatch limits` prints it. */
 const ASK_BOUND_RULE =
   "Dispatch bounds an ask's question and its options together, refuses a longer one and names " +
   "the bound, and `dispatch limits` prints it. An ask is short and asks one thing; its reasoning " +
@@ -989,34 +834,17 @@ const CLI_ASK_QUESTION_BOUND =
   `The dispatch ask command accepts at most ${DISPATCH_ASK_QUESTION_MAX_UNITS} UTF-16 units ` +
   "in the submitted question, not counting options or references and images the command appends.";
 
-/**
- * Longest phase handoff body the Dispatch server accepts on
- * `POST /api/v1/issues/{key}/handoffs/{phase}`, in UTF-8 bytes: the text of one JSON object,
- * stored as sent with each CR LF and lone CR of its whitespace written as a line feed, and read
- * back byte for byte as stored. Generated into Go as
- * `contracts.DispatchHandoffBodyMax`, which the server enforces as `413 CAP_EXCEEDED` naming it.
- */
 export const DISPATCH_HANDOFF_BODY_MAX = 262144;
 
-/** The most models a step record's `answers` names, each with its count of calls. Generated into
- *  Go as `contracts.StepAnswersMax`: Dispatch refuses a step write that names more, and the
- *  Legion daemon writes no more. Its shim counts up to four times as many for one launch. */
 export const STEP_ANSWERS_MAX = 16;
 
-/** A handoff's phase, the `{phase}` segment of the handoff routes: a lowercase slug. Legion writes
- *  `plan`, `implement`, `test` and `review`. Generated into Go as `contracts.HandoffPhasePattern`,
- *  which the server compiles; the `handoffs.phase` check constraint holds the same rule. */
 export const HANDOFF_PHASE_PATTERN = /^[a-z][a-z0-9-]{0,31}$/;
 
-/** HANDOFF_PHASE_PATTERN's rule in words. Every refusal of a phase that is not a handoff phase
- *  gives it, the tool's and the server's alike: generated into Go as `contracts.HandoffPhaseRule`. */
 export const HANDOFF_PHASE_RULE_WORDS =
   "a lowercase letter, then up to 31 lowercase letters, digits or hyphens, such as implement";
 
 const HANDOFF_PHASE_RULE = `phase is not a handoff phase: ${HANDOFF_PHASE_RULE_WORDS}`;
 
-/** Whether `text` is one JSON object, the shape a handoff body is: Dispatch's handoff write and
- *  the Legion daemon's completion `report` refuse any other text. */
 export function isJsonObjectText(text: string): boolean {
   try {
     const parsed: unknown = JSON.parse(text);
@@ -1026,10 +854,6 @@ export function isJsonObjectText(text: string): boolean {
   }
 }
 
-/** The refusal of the first rule a handoff call breaks, or undefined when it keeps them: the
- *  phase slug, then (on a write) the body's being one JSON object. No length is among them: the
- *  server owns every bound and names what passed it, so a body over
- *  `DISPATCH_HANDOFF_BODY_MAX` bytes is refused there, with `413 CAP_EXCEEDED`, and not here. */
 function handoffProblem(value: unknown): string | undefined {
   const { phase, body } = value as { readonly phase?: unknown; readonly body?: unknown };
   if (typeof phase === "string" && !HANDOFF_PHASE_PATTERN.test(phase)) return HANDOFF_PHASE_RULE;
@@ -1048,10 +872,6 @@ const handoffValidation: NonNullable<DispatchToolSpec["validation"]> = {
   refusal: (value) => handoffProblem(value) ?? HANDOFF_RULE,
 };
 
-/** What a request for changes must carry. Dispatch requires it too (`recordArtifactReview` in
- *  packages/envoy/internal/dispatch/api/reviews.go, which both review routes share, answers 400
- *  REASON_REQUIRED without one), and `dispatch review` refuses such a call before it sends
- *  anything. */
 const REVIEW_REASON_RULE =
   "verdict changes_requested requires reason, a non-empty note saying what must change before the document can be approved.";
 
@@ -1066,10 +886,6 @@ const reviewValidation: NonNullable<DispatchToolSpec["validation"]> = {
   message: REVIEW_REASON_RULE,
 };
 
-/** What an answer must carry. Dispatch requires it too (`answerTransition` in
- *  packages/envoy/internal/dispatch/api/ask_transitions.go answers 400 INVALID_ANSWER for an
- *  answer of a question with no option and no text that is not blank), and `dispatch answer`
- *  refuses such a call before it sends anything. */
 const ANSWER_RULE =
   "An answer gives at least one option or a text: options, the labels of the options it chooses, or text, its own words.";
 
@@ -1084,16 +900,8 @@ const answerValidation: NonNullable<DispatchToolSpec["validation"]> = {
   message: ANSWER_RULE,
 };
 
-/** The four arguments a record of a result must carry. They are named here rather than taken as
- *  the head of the list below, because reading them by position makes a field inserted in the
- *  wrong place change what a record requires, with nothing to say so. */
 const RESULT_REQUIRED_FIELDS = ["issue", "check", "verdict", "commit"] as const;
 
-/** Every argument a record of a result carries, the required ones above first. A retraction
- *  takes none of them: it names the stored result and says why that result is wrong, and
- *  nothing of a fresh run belongs in it. `role` is taken for one release and never sent:
- *  Dispatch records the role that the recording session holds on the issue, and the role prompts
- *  and skills already deployed tell agents to pass `--role`. */
 const RESULT_RECORD_FIELDS = [
   ...RESULT_REQUIRED_FIELDS,
   "role",
@@ -1107,34 +915,24 @@ const RESULT_RECORD_FIELDS = [
   "screenshots",
 ] as const;
 
-/** The arguments a CI job's record of a check of the spec files carries beside project. */
 const RESULT_PROJECT_FIELDS: readonly string[] = ["check", "verdict", "commit", "observed"];
 
-/** The three of them the record cannot do without. */
 const RESULT_PROJECT_REQUIRED = ["check", "verdict", "commit"] as const;
 
-/** What retract does, written once: the tool's description gives it, and so does the refusal of
- *  a call that mixes a retraction with a record. */
 const RESULT_RETRACT_RULE =
   "Pass retract with the id of a result recorded before, and reason with why that result is " +
   "wrong, to retract it.";
 
-/** What a CI job's record of a check of the spec files takes, written once: the refusal of a
- *  call that breaks it gives it whole. */
 const RESULT_PROJECT_RULE =
   "With project, the call records a CI job's result of a check of the spec files. It takes " +
   "project, check, verdict, commit and observed, and no other argument.";
 
-/** The arguments the project form refuses: a role's record and a retraction. Dispatch reads who
- *  ran the check and how from the job's token, from GitHub and from the spec files, so none of
- *  them belongs in a CI job's record. */
 const RESULT_NOT_PROJECT_FIELDS = [
   ...RESULT_RECORD_FIELDS.filter((field) => !RESULT_PROJECT_FIELDS.includes(field)),
   "retract",
   "reason",
 ] as const;
 
-/** The whole rule a call of this tool keeps: one shape records a result, the other retracts one. */
 const RESULT_SHAPE_RULE =
   `${RESULT_RETRACT_RULE} A call with retract takes reason and no other argument. A call ` +
   "without retract records a result, and it takes issue, check, verdict and commit. " +
@@ -1154,7 +952,6 @@ function deployRepoProblem(value: unknown): string | undefined {
 
 const MERGE_BOT_DAY = /^\d{4}-\d{2}-\d{2}$/;
 
-/** What is wrong with `dispatch merge-bot-shadow`'s repo and day, or undefined where both hold. */
 function mergeBotDayProblem(value: unknown): string | undefined {
   const repo = deployRepoProblem(value);
   if (repo !== undefined) return repo;
@@ -1191,17 +988,11 @@ function deployProblem(value: unknown): string | undefined {
   return undefined;
 }
 
-/** The refusal of the first rule a result call breaks, or undefined when it keeps them. The two
- *  shapes are one command because a retraction answers for one recorded result: the reader of
- *  `dispatch results` sees the result and its retraction together. A CI job's record is the
- *  third shape, named by project. */
 function resultProblem(value: unknown): string | undefined {
   const input = value as Record<string, unknown> & {
     readonly retract?: unknown;
     readonly reason?: unknown;
   };
-  // Destructured, not read as `input.project`: claude-envoy compiles this file under
-  // noPropertyAccessFromIndexSignature, and Biome asks for no `input["project"]`.
   const { project, verdict } = input;
   if (project !== undefined) {
     const others = RESULT_NOT_PROJECT_FIELDS.filter((field) => input[field] !== undefined);
@@ -1244,8 +1035,6 @@ const RESULTS_OWNER_RULE =
   "Dispatch's own reads of CI-results runs stored for checks of the spec files at commit, or " +
   "with reads the reads Dispatch recorded of the project's CI-results runs at commit.";
 
-/** The refusal of the first rule a `dispatch_results` call breaks, or undefined when it keeps
- *  them: one owner, and each form's own arguments alone. */
 function resultsProblem(value: unknown): string | undefined {
   const input = value as Record<string, unknown>;
   const { issue, project, commit } = input;
@@ -1271,46 +1060,17 @@ function resultsProblem(value: unknown): string | undefined {
     : `With issue, the read takes at, brief, as_of and json alone, and this call also carries ${projectOnly.join(", ")}.`;
 }
 
-/** What a refusal over `SEARCH_QUERY_MAX` tells the caller to send instead; generated into Go
- *  as `contracts.SearchQueryHint`, so the tool and the server word it once. */
 export const SEARCH_QUERY_HINT = "search with a short phrase of a few words, not a passage";
 
-/**
- * How many of its best matches each kind of content (issues, documents, asks, comments and
- * messages) lists before `GET /api/v1/search` merges the kinds into one order. A kind's later
- * matches count in the answer's `total` and no offset returns them. Generated into Go as
- * `contracts.SearchKindDepth`, where the server cuts each kind's list.
- */
 export const SEARCH_KIND_DEPTH = 100;
 
-/**
- * How many items a search of the present (`GET /api/v1/search`) counts at most. It counts the items
- * that match the query under every narrowing of the search and the reader's visibility: those that
- * hold a word the query ranks by and meet the conditions it writes, or, where it ranks by no word
- * (`the -ferry`), those that meet its conditions; a query with neither counts none. Past this many
- * `total_capped` is true. `total` is that count, at most this cap, and the reachable hits it leaves
- * out (an issue named by key, a meaning hit), so it may exceed the cap; `dispatch search` shows a
- * capped total with a `+`, as `1034+`. A count reads each match's row, and a reader past this many
- * needs a narrower query, not a larger number. Generated into Go as `contracts.SearchTotalCap`,
- * where the server stops its count.
- */
 export const SEARCH_TOTAL_CAP = 1000;
 
-/** PROJECT_KEY_PATTERN's rule in words. Every refusal of a key that is not a project key gives
- *  it, the tool's and the server's alike: generated into Go as `contracts.ProjectKeyRule`. */
 export const PROJECT_KEY_RULE =
   "an uppercase letter, then 1 to 9 uppercase letters or digits, such as CORE";
 
-/** How many finished issues `dispatch plans` lists when it is given no `since`: the newest of
- *  those with a plan or a rating. An owner reads the earlier plans to learn from plans, and a busy
- *  project closes hundreds of issues a day that Legion never ran, so the read with no window lists
- *  only these; an explicit `since` lists every finished issue of its window. */
 export const DISPATCH_PLANS_DEFAULT_COUNT = 20;
 
-/** The refusal of a `project` argument that is not a project key, for the tools that hold their
- *  key to the rule before it is sent: `dispatch_related`, `dispatch_delivery_rank`,
- *  `dispatch_project_update` and `dispatch_plans`, which send it in the request path, and
- *  `dispatch_search` past an empty one. A missing project is each schema's own refusal. */
 const projectKeyValidation: NonNullable<DispatchToolSpec["validation"]> = {
   check: (value) => {
     const { project } = value as { readonly project?: unknown };
@@ -1323,40 +1083,10 @@ const DELIVERY_RANK_INPUT_RULE =
   "With project (a valid project key), body requires returned and starting and forbids issues; " +
   "without project, body requires issues and forbids returned, starting, holding and waiting.";
 
-/** A GitHub repository as `owner/name`, as the three source commands send it in a request path:
- *  `dispatch architecture-sync --repo` in
- *  `/api/v1/projects/{key}/architecture-sources/{owner}/{repo}/sync`,
- *  `dispatch architecture-source --repo` in
- *  `/api/v1/projects/{key}/architecture-sources/{owner}/{repo}`, and
- *  `dispatch spec-source --repo` in `/api/v1/projects/{key}/spec-sources/{owner}/{repo}`. A name
- *  of `.` or `..` would resolve away as a path segment, so it is refused here rather than sent;
- *  the server holds the rest of GitHub's rule (`parseSourceRepo`) for both kinds of source. The
- *  owner takes an underscore, since a managed user's login ends in `_<shortcode>`
- *  (`mona-cat_octo`): the server takes a source in such an account, and a refusal here would put
- *  it out of reach of the commands, an architecture source saved and never synced. */
 const SOURCE_REPO_PATTERN = /^[A-Za-z0-9_-]+\/(?!\.\.?$)[A-Za-z0-9._-]+$/;
-
-const sourceActionValidation: NonNullable<DispatchToolSpec["validation"]> = {
-  check: (value) => {
-    const { action, repo, branch } = value as {
-      readonly action?: unknown;
-      readonly repo?: unknown;
-      readonly branch?: unknown;
-    };
-    if (action === "list") return repo === undefined && branch === undefined;
-    if (typeof repo !== "string" || !SOURCE_REPO_PATTERN.test(repo)) return false;
-    return action === "add"
-      ? typeof branch === "string" && branch.trim() !== ""
-      : branch === undefined;
-  },
-  message:
-    "add names repo as owner/name and a branch; remove names repo alone; list names neither.",
-};
 
 export const API_ROUTE_PATTERN = /^\/api\/v1(?=[/?]|$)/;
 
-/** The characters a URL parser percent-encodes in a path and no rule above refuses: Bun's `URL`
- *  writes each as its `%XX`, so a route holding one would be sent as another spelling of it. */
 const API_ROUTE_REWRITTEN = /["<>^`{}]/;
 
 export const DISPATCH_API_METHODS = ["POST", "PUT", "PATCH", "DELETE"] as const;
@@ -1371,16 +1101,6 @@ const API_BODY_RULE =
 
 const API_CALL_RULE = `${API_PATH_RULE}; ${API_BODY_RULE}`;
 
-/**
- * Why `path` is no route `dispatch api` may send, naming the path, or undefined for one it may.
- * Beginning `/api/v1` keeps the request on the client's own server and under the API. The rest
- * keeps it there once a URL parser has read it: the parser drops a tab or a newline, reads `\` as
- * `/` and resolves a `.` or `..` segment, spelled plainly or percent-encoded (`%2e`), and each of
- * those could move the request outside `/api/v1`; it also percent-encodes `"`, `<`, `>`, `^`,
- * `` ` ``, `{` and `}` in a path, so a route holding one is refused rather than sent spelled as
- * the caller did not write it. The rule leaves the query alone, and the URL parser writes it
- * (percent-encoding `"`, `'`, `<` and `>`).
- */
 function apiPathProblem(value: unknown): string | undefined {
   const { path } = value as { readonly path?: unknown };
   if (typeof path !== "string") return undefined;
@@ -1408,13 +1128,6 @@ function apiCallProblem(value: unknown): string | undefined {
   return body !== undefined && method === undefined ? API_BODY_RULE : undefined;
 }
 
-/**
- * Whether an issue's route reaches a running session (`model.RouteLive` and siblings).
- * `holder_unresponsive` is a route whose session - the routed session, or the role's holder -
- * has missed its heartbeats without ending: the route still reaches it, since the listener
- * stores its messages, so it is told apart from `no_holder` rather than folded into it
- * (dispatch://INFRA-392).
- */
 export const ISSUE_ROUTE_STATUSES = [
   "live",
   "holder_unresponsive",
@@ -1438,7 +1151,6 @@ const RELATED_CHECK_RESULT =
   "which items it found and how it searched, that it searched and found nothing, or that no " +
   "check was made, why, and the dispatch search to run instead.";
 
-/** The document-block refusal shared by reasoning tools and unpinned document-block reads. */
 const BLOCK_INDEX_OWED_RULE =
   "Document visibility and issue-scope checks run first. " +
   "A block address in a visible document whose newest markdown version is not indexed returns " +
@@ -1449,14 +1161,6 @@ const BLOCK_INDEX_OWED_RULE =
   "its Retry-After, as a new call: a write sent again under the same Idempotency-Key gets this " +
   "refusal back";
 
-/** The node a reasoning tool names under an issue, written once for the tools that name one: the
- *  node a lens looks at and the node a pointer goes out of. Dispatch finds it under the issue
- *  (`FindNodeUnderIssue` in packages/envoy/internal/dispatch/api/node_address.go) and answers one
- *  it does not hold there, or one the caller may not see, as a node that does not exist. A block
- *  of a visible document of the issue whose block index is owed is 409 BLOCK_INDEX_OWED instead,
- *  but for a decision or a reading the caller may see, which resolves through its node
- *  (`owedBlock`). The text names that refusal alone: each tool's description states its rule once
- *  (`BLOCK_INDEX_OWED_RULE`). */
 const NODE_UNDER_ISSUE =
   "the dispatch:// address of a node of the issue you may see: the issue itself " +
   "(dispatch://KEY-1), a document (dispatch://KEY-1/spec) or one of its blocks " +
@@ -1466,21 +1170,15 @@ const NODE_UNDER_ISSUE =
   "other node is 404 NOT_FOUND, but a block of a visible document of the issue whose block " +
   "index is owed is 409 BLOCK_INDEX_OWED";
 
-/** How a lens names its kind, written once for dispatch_lens's description and its argument. */
 const LENS_KIND_RULE =
   "kind is the id of a lens_kind of the catalogue, such as pre-mortem, trade-off, inversion or " +
   "botec (GET /api/v1/schema/blocks lists every kind under lens_kinds); an id the catalogue " +
   "does not hold is refused with 400 INVALID_POINTER";
 
-/** What every write of a reasoning node (a lens, a finding, a risk, a constraint, a pointer)
- *  sends and stores: Dispatch writes these at no event (`writeReasoningNodes` in
- *  packages/envoy/internal/dispatch/api/reasoning_write.go). */
 const REASONING_WRITE_RULE =
   "The write appends no event and notifies nobody: a reader finds what it wrote by reading it. " +
   "A refused write stores nothing.";
 
-/** The pointer tuples dispatch_pointer writes out of a node, each held to its type rule by
- *  graphstore's pointerRules. */
 export const POINTER_KINDS = [
   "has_kind",
   "triggered_by",
@@ -1488,14 +1186,12 @@ export const POINTER_KINDS = [
   "prevented_by",
 ] as const satisfies readonly PointerInput["kind"][];
 
-/** What dispatch_pointer does with one pointer tuple. */
 export const POINTER_ACTIONS = [
   "append",
   "retract",
   "retarget",
 ] as const satisfies readonly PointerInput["action"][];
 
-/** The node states dispatch_state writes; settled is dispatch_settle's alone. */
 export const WRITABLE_NODE_STATES = [
   "proposed",
   "overtaken",
@@ -1503,7 +1199,6 @@ export const WRITABLE_NODE_STATES = [
   "gone",
 ] as const satisfies readonly NodeStateInput["state"][];
 
-/** The `visibility` argument of the tools that write a reasoning node, `what` naming the node. */
 function reasoningVisibility<E extends SchemaNode<E>>(z: SchemaApi<E>, what: string): E {
   return z
     .enum(NODE_VISIBILITIES)
@@ -1513,10 +1208,78 @@ function reasoningVisibility<E extends SchemaNode<E>>(z: SchemaApi<E>, what: str
     .optional();
 }
 
-/** dispatch_pointer's one cross-field rule: a retarget names the far end it moves from, and
- *  nothing else does. Dispatch holds the same rule (`writePointer`, 400 POINTER_INPUT). */
 const POINTER_FROM_RULE =
   "from goes with action retarget, and a retarget names it: the far end the node's pointer is at now.";
+
+function configProblem(value: unknown): string | undefined {
+  const input = value as {
+    action?: unknown;
+    setting?: unknown;
+    value?: unknown;
+    project?: unknown;
+  };
+  const { action, setting, project } = input;
+  if (!projectKeyValidation.check(value)) return projectKeyValidation.message;
+  if (action === "list")
+    return setting === undefined && input.value === undefined
+      ? undefined
+      : "list takes no setting or value.";
+  if (typeof setting !== "string" || setting === "") return "A setting is required.";
+  const [name, ...source] = setting.split("/");
+  if (!name || !Object.hasOwn(DISPATCH_SETTINGS, name)) return `Unknown setting ${setting}.`;
+  const entry: DispatchSetting = DISPATCH_SETTINGS[name as keyof typeof DISPATCH_SETTINGS];
+  if (entry.scope === "project" && project === undefined)
+    return "A project setting requires --project.";
+  if (entry.scope === "deployment" && project !== undefined)
+    return `${name} is a deployment setting and takes no project.`;
+  if (action === "get")
+    return input.value === undefined && source.length === 0
+      ? undefined
+      : "get takes only a setting.";
+  if (action !== "set" && action !== "unset") return "Choose list, get, set or unset.";
+  if ((action === "set") !== (typeof input.value === "string"))
+    return "set requires a value; unset takes none.";
+  if (entry.shape === "readonly") return entry.readOnlyReason;
+  if (action === "unset" && entry.shape !== "source" && entry.unset === "unsupported")
+    return `${name} cannot be changed that way.`;
+  if (entry.shape === "source") {
+    if (!SOURCE_REPO_PATTERN.test(source.join("/")))
+      return `Use ${name}/owner/name to name a source.`;
+    if (action === "set" && typeof input.value === "string" && input.value.trim() === "")
+      return "A source branch must not be blank.";
+  } else if (source.length !== 0) return `Unexpected path after ${name}.`;
+  if (
+    action === "set" &&
+    entry.shape === "boolean" &&
+    input.value !== "true" &&
+    input.value !== "false"
+  )
+    return "Expected true or false.";
+  if (action === "set" && entry.shape === "object") {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(input.value as string);
+    } catch {
+      return "Expected valid JSON.";
+    }
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed))
+      return "Expected a JSON object.";
+    const fields: readonly string[] = entry.fields;
+    const strays = Object.keys(parsed).filter(
+      (key) => !fields.includes(key) && !entry.readOnlyFields.includes(key)
+    );
+    if (strays.length > 0)
+      return `${strays.map((key) => JSON.stringify(key)).join(", ")} ${strays.length === 1 ? "is no field" : "are no fields"} of ${name}, which takes ${fields.join(", ")}.`;
+    if (
+      entry.requiredStringFields !== undefined &&
+      entry.requiredStringFields.some(
+        (field) => typeof (parsed as Record<string, unknown>)[field] !== "string"
+      )
+    )
+      return `Expected a JSON object with string ${entry.requiredStringFields.join(" and ")}.`;
+  }
+  return undefined;
+}
 
 export const dispatchToolSpecs = [
   ...issueFieldWrites({
@@ -2204,9 +1967,6 @@ export const dispatchToolSpecs = [
       ref: z.string().describe("Optional dispatch:// issue or document reference.").optional(),
       ops: z
         .array(
-          // Strict: every key but `op` is optional, so a misspelled one (`replace` for `with`)
-          // would otherwise be stripped and the operation would run without it - a `replace`
-          // left with no `with` deletes the text it was meant to rewrite.
           z.object(
             {
               op: z.enum(DOC_EDIT_OPS).describe("Edit operation."),
@@ -3225,8 +2985,6 @@ export const dispatchToolSpecs = [
         "It searches the text that each item had at that time, by statements of its own. Its keyword legs match what Postgres's websearch_to_tsquery matches, so a keyword hit holds every plain word of the query. The answer counts every match, with no cap and no +. Comments and documents match by words alone, without own-window meaning scores or block_id. Issues, asks and messages still match by words and meaning. Dispatch refuses a time that its keyword table does not reach yet (409 AS_OF_SEARCH_NOT_FILLED), and names the time that it reaches."
       ),
     }),
-    // An empty project searches every project, as the server reads it; any other value is held
-    // to the project-key rule.
     validation: {
       check: (value) => {
         const { project } = value as { readonly project?: unknown };
@@ -3282,6 +3040,40 @@ export const dispatchToolSpecs = [
         .optional(),
     }),
     validation: projectKeyValidation,
+  },
+  {
+    name: "dispatch_config",
+    example: { action: "get", setting: "legion-daemon", project: "CORE" },
+    description:
+      "Read or change Dispatch settings. Use dispatch config list, get, set or unset. " +
+      "The CLI takes action, setting and value as positional arguments in that order, followed by --project for project settings; it does not take --action, --setting or --value. " +
+      "Use architecture-sources/owner/name or spec-sources/owner/name to set or unset one source. " +
+      "Every set and unset needs the settings scope. Where the project's daemon runs under dispatch_token_broker " +
+      "with controller_p0 on (Dispatch binds a controller for P0 and settings only from that daemon's publication), the project's registered " +
+      "Legion controller, on a broker credential that proves its session, sets and unsets its own project's default-assignee, " +
+      "proven-sessions, architecture-sources and spec-sources without it, and no other setting, no deployment setting included. " +
+      "Adding an architecture source imports nothing until the scheduled import or dispatch architecture-sync; " +
+      "removing it also removes the components it projected. " +
+      "Structured values are JSON objects with the setting's fields; server-owned read-only fields may be sent back and are dropped. Any other key, including actor, is refused, since this session is always the writer. " +
+      "Delivery JSON replaces the whole record, so read the current value first; omitted optional fields are cleared. " +
+      "gated-steps is read-only: the daemon publishes its configured steps at every boot. " +
+      "new-issue takes a JSON object with string label and session; unset restores the environment defaults. " +
+      "Enable proven-sessions only after the project's daemon " +
+      "and pods use their own tokens: enabling it earlier blocks role-holder publications using " +
+      "the shared token, stops an architect on that token from filing a child with no priority " +
+      "under a P0 parent, and records results made with that token without a role.",
+    arguments: (z) => ({
+      action: z.enum(["list", "get", "set", "unset"]).describe("Action to take."),
+      setting: z.string().describe("Setting name.").optional(),
+      value: z.string().describe("Value to set; structured values are JSON.").optional(),
+      project: z.string().describe("Project key for project settings.").optional(),
+    }),
+    validation: {
+      check: (value) => configProblem(value) === undefined,
+      message: "Give a supported action, setting and value.",
+      refusal: (value) => configProblem(value) ?? "Give a supported action, setting and value.",
+    },
+    strict: true,
   },
   {
     name: "dispatch_next_issue",
@@ -3517,36 +3309,6 @@ export const dispatchToolSpecs = [
     strict: true,
   },
   {
-    name: "dispatch_project_update",
-    example: { project: "CORE", proven_sessions: "on" },
-    description:
-      "Turn a project's proven-sessions setting on or off. With it on, a role-holder publication " +
-      "passes only on a credential that " +
-      "proves legion-daemon:<project>, or legion-daemon:<P> of another project's daemon on a " +
-      "broker token that names P. A result recorded on an issue of the project then stores the " +
-      "role its session holds only on a credential that proves that session, and no role on any " +
-      "other. on sends PUT /api/v1/projects/{key}/proven-sessions, which " +
-      "any credential that may write the project's issues may send. off sends DELETE on the same " +
-      "path, which needs the person scope: a credential without it is refused with 403 " +
-      "OAUTH_SCOPE_REQUIRED, and the shared token and a pod's token hold none. A token scoped to " +
-      "another project turns the setting on, as the shared token does, and off only with the " +
-      "person scope. A token scoped to one project gets 403 PROJECT_SCOPE for a project that " +
-      "does not exist and for a private project that it does not name. Only the project's " +
-      "roll-out issue turns it on, once the project's daemon and pods write with their own " +
-      "tokens. Turned on before that, it stops every role-holder publication on the shared " +
-      "token, and stores every result recorded on the shared token " +
-      "with no role, until a person turns it off. The answer names the " +
-      "project and the setting as Dispatch stored it.",
-    arguments: (z) => ({
-      project: z.string().describe("Project key whose setting to change, such as CORE."),
-      proven_sessions: z
-        .enum(["on", "off"])
-        .describe("on turns the setting on; off turns it off and needs the person scope."),
-    }),
-    validation: projectKeyValidation,
-    strict: true,
-  },
-  {
     name: "dispatch_priorities",
     example: {},
     description:
@@ -3587,7 +3349,7 @@ export const dispatchToolSpecs = [
       "was saved again on another branch and has not imported from it yet, or that it never " +
       "imported), and a credential or branch problem is that source's failed line, or with repo " +
       "the error 409 SOURCE_ACCESS. Sources are saved in Settings or with " +
-      "dispatch architecture-source --action add " +
+      "dispatch config set architecture-sources/<owner>/<repo> <branch> --project <KEY> " +
       "(PUT /api/v1/projects/{key}/architecture-sources/{owner}/{repo}); " +
       "404 SOURCE_NOT_FOUND when the project has none, or none for that repository.",
     arguments: (z) => ({
@@ -3610,68 +3372,28 @@ export const dispatchToolSpecs = [
   },
   {
     name: "dispatch_architecture_source",
-    example: { action: "add", project: "CORE", repo: "acme/infra", branch: "main" },
+    example: { action: "list", project: "CORE" },
     description:
-      "Add, list or remove the architecture sources of a project: the repositories whose " +
-      ".dispatch/architecture/ files make its component model, one source per repository, each " +
-      "read from a branch. action add names repo a source read from branch, or moves it to that " +
-      "branch, once Dispatch proves its GitHub App can read repo and branch is the name of one of " +
-      "its branches; otherwise add is 409 SOURCE_ACCESS (a SHA, HEAD or a refs/ path included) " +
-      "and nothing is written. A source saved again keeps its components until its next import. " +
-      "add imports nothing: the server's five-minute schedule or dispatch architecture-sync does. " +
-      "list prints each source as owner/repo@branch with its last imported commit, its component " +
-      "count and its last error. remove takes repo off the list with the components it " +
-      "projected; every other source's components stay. 404 SOURCE_NOT_FOUND when remove names " +
-      "no source of the project.",
+      "List a project's architecture sources, repositories whose .dispatch/architecture/ files " +
+      "make its component model. Each line names the branch, last imported commit, component " +
+      "count and last error. Use dispatch config set or unset architecture-sources/<owner>/<repo> " +
+      "to change sources.",
     arguments: (z) => ({
-      action: z.enum(["add", "list", "remove"]).describe("add, list or remove."),
-      project: z
-        .string()
-        .describe("Project key whose architecture sources to change or list, such as CORE."),
-      repo: z
-        .string()
-        .describe(
-          "The repository, owner/name, that add names or remove takes off; list takes none."
-        )
-        .optional(),
-      branch: z
-        .string()
-        .describe(
-          "The branch whose .dispatch/architecture/ files the source imports; add needs it."
-        )
-        .optional(),
+      action: z.enum(["list"]).describe("list the sources."),
+      project: z.string().describe("Project key whose architecture sources to list, such as CORE."),
     }),
-    validation: sourceActionValidation,
     strict: true,
   },
   {
     name: "dispatch_spec_source",
-    example: { action: "add", project: "CORE", repo: "acme/app", branch: "main" },
+    example: { action: "list", project: "CORE" },
     description:
-      "Name, list or remove the spec sources of a project: the repositories whose approved spec it holds. " +
-      "action add names repo a spec source read from branch, or moves it to that branch; list prints each " +
-      "source; remove takes repo off the list. add is 409 SOURCE_ACCESS when the GitHub App cannot read " +
-      "repo or branch is not the name of one of its branches (a SHA, HEAD or a refs/ path included). " +
-      "remove, and an add that moves a source to another branch, need the person scope: a credential " +
-      "without it, such as the shared token, is refused with 403 OAUTH_SCOPE_REQUIRED. 404 " +
-      "SOURCE_NOT_FOUND when remove names no source of the project.",
+      "List the repositories whose approved spec a project holds. Use dispatch config set or " +
+      "unset spec-sources/<owner>/<repo> to change sources.",
     arguments: (z) => ({
-      action: z.enum(["add", "list", "remove"]).describe("add, list or remove."),
-      project: z
-        .string()
-        .describe("Project key whose spec sources to change or list, such as CORE."),
-      repo: z
-        .string()
-        .describe(
-          "The repository, owner/name, that add names or remove takes off; list takes none."
-        )
-        .optional(),
-      branch: z
-        .string()
-        .describe("The branch whose files The Spec of the repository is read from; add needs it.")
-        .optional(),
+      action: z.enum(["list"]).describe("list the sources."),
+      project: z.string().describe("Project key whose spec sources to list, such as CORE."),
     }),
-    validation: sourceActionValidation,
     strict: true,
   },
   {

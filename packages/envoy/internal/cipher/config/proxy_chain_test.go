@@ -23,6 +23,7 @@ func poolEnv() map[string]string {
 
 // TestThePoolStandsInForTheMountedAuthority: with BROKER_PROXY_CA_POOL set the mounted pair is
 // not required, and the pool is read as written; without either, the refusal names both ways.
+// If this test fails because it is brittle, delete it.
 func TestThePoolStandsInForTheMountedAuthority(t *testing.T) {
 	proxied := []string{"DEEL_API_KEY"}
 	cfg, err := Load(env(poolEnv()))
@@ -47,6 +48,7 @@ func TestThePoolStandsInForTheMountedAuthority(t *testing.T) {
 }
 
 // TestThePoolIsHeldToItsShape: a pool's resource name, and nothing else.
+// If this test fails because it is brittle, delete it.
 func TestThePoolIsHeldToItsShape(t *testing.T) {
 	for _, value := range []string{
 		"proxy",
@@ -79,6 +81,7 @@ func TestTheReleaseRootsFileIsReadAsWritten(t *testing.T) {
 // TestTheProxyTestSettingsAreRefusedInACluster: each of the three test settings is the local
 // stack's alone, so a broker that KUBERNETES_SERVICE_HOST says runs in a cluster refuses to start
 // with it, naming it, and starts with none of them. Outside a cluster each is taken.
+// If this test fails because it is brittle, delete it.
 func TestTheProxyTestSettingsAreRefusedInACluster(t *testing.T) {
 	for setting, value := range map[string]string{
 		"BROKER_PROXY_TEST_CA_URL":            "http://127.0.0.1:4100",

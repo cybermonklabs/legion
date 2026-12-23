@@ -113,14 +113,11 @@ func (c *githubConditionalCache) remove(element *list.Element) {
 	if len(bucket) == 0 {
 		delete(c.entries, entry.key)
 	} else {
-		// Deleted variants must not leave a large, mostly empty backing array.
 		if len(bucket) < cap(bucket)/2 {
 			bucket = append([]*list.Element(nil), bucket...)
 		}
 		c.entries[entry.key] = bucket
 	}
-	// Go maps do not shrink on deletion. Keep their high-water allocation tied
-	// to live keys so a fixed per-entry index allowance remains a bound.
 	if len(c.entries) == 0 {
 		c.entries, c.indexKeys = nil, 0
 	} else if len(c.entries) < c.indexKeys/2 {
@@ -215,7 +212,6 @@ func (c *githubConditionalCache) newBody(entry *githubEntry, capacity int) ([]by
 }
 
 func (c *githubConditionalCache) growBody(entry *githubEntry, buffer []byte, capacity int) ([]byte, bool) {
-	// The old and new allocations coexist during the copy.
 	charge := githubAllocationCharge(capacity)
 	if !c.reserve(charge) {
 		return nil, false
@@ -285,7 +281,6 @@ func (c *githubConditionalCache) insert(candidate *githubEntry, body []byte, now
 	if c.entries == nil {
 		c.entries = make(map[githubDigest][]*list.Element)
 	}
-	// Stamp under the index lock so storage order is also expiry order.
 	candidate.body, candidate.stored = body, now.Now()
 	element := c.lru.PushFront(candidate)
 	c.entries[candidate.key] = append(c.entries[candidate.key], element)
@@ -298,7 +293,6 @@ func (c *githubConditionalCache) replace(validated, updated *githubEntry) {
 	defer c.mu.Unlock()
 	element := c.find(validated)
 	if element == nil {
-		// Reservation may have evicted this snapshot, or another call replaced it.
 		c.releaseLocked(updated)
 		return
 	}
@@ -309,7 +303,6 @@ func (c *githubConditionalCache) replace(validated, updated *githubEntry) {
 	element.Value = updated
 	c.releaseLocked(validated)
 	c.lru.MoveToFront(element)
-	// The expiry node still points to this access node, in its original position.
 	c.removeOverlaps(updated, element)
 }
 
@@ -376,7 +369,6 @@ type githubConditionalTransport struct {
 }
 
 func (t *githubConditionalTransport) RoundTrip(r *http.Request) (*http.Response, error) {
-	// Presence, not just a nonempty value, makes a validator the caller's own.
 	_, ownETag := r.Header["If-None-Match"]
 	_, ownModified := r.Header["If-Modified-Since"]
 	if ownETag || ownModified || r.URL.Path == "/rate_limit" {
@@ -407,12 +399,10 @@ func (t *githubConditionalTransport) RoundTrip(r *http.Request) (*http.Response,
 	}
 	if entry != nil {
 		if answer.StatusCode == http.StatusNotModified {
-			// replay consumes get's snapshot reference, including on cache replacement.
 			return t.replay(answer, entry, request, credentials, noStore), nil
 		}
 		t.result.cache = "changed"
 		t.cache.drop(entry)
-		// Admission accounts for the snapshot through the end of this round trip.
 		defer t.cache.release(entry)
 	}
 	if noStore || answer.StatusCode != http.StatusOK || answer.ContentLength > githubBodyLimit {
@@ -452,10 +442,8 @@ func (t *githubConditionalTransport) replay(answer *http.Response, entry *github
 	for name, values := range update {
 		header[name] = values
 	}
-	// A no-store answer reaches the caller without changing the stored metadata.
 	if !noStore {
 		updated, storable := t.cache.prepare(entry.key, request, header, credentials)
-		// Unchanged encoding was checked when this immutable body was stored.
 		if updated != nil && updated.gzip != entry.gzip &&
 			!t.cache.safeToStore(entry.body, updated.gzip, credentials) {
 			t.cache.release(updated)
@@ -542,7 +530,6 @@ func (b *githubStoreBody) Read(p []byte) (int, error) {
 		if b.result.cache == "none" {
 			b.result.cache = "stored"
 		}
-		// insert transfers the candidate reference to the cache's indices.
 		b.entry, b.buffer, b.credentials = nil, nil, nil
 	}
 	return n, err

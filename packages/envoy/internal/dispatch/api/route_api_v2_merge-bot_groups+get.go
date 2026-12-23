@@ -18,9 +18,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"A repo that is not owner/name returns 400 INVALID_REPOSITORY. A day that is not a date returns 400 INVALID_QUERY. " +
 			"A Dispatch with no merge bot records returns 404 FEATURE_OFF. " +
 			"This route reads stored groups and makes no GitHub request.",
-		Handler: s.getMergeBotGroups,
-		Query:   mergeBotDayQuery{},
-		// FEATURE_OFF's 404 on a Dispatch with no merge bot records, in writeError's plain body.
+		Handler:  s.getMergeBotGroups,
+		Query:    mergeBotDayQuery{},
 		Shape:    routeShape{Status: http.StatusOK, Response: mergeBotGroupsV2{}, Also: []routeAnswer{{Status: http.StatusNotFound}}},
 		Refusals: mergeBotDayRefusals,
 	}

@@ -1,0 +1,12 @@
+{
+  "route": "stored",
+  "subject": "notifications.envoy.refused_message_end.ses_refused",
+  "body": {
+    "session_id": "ses_refused",
+    "stream_id": "ENVOY_NOTIFICATIONS",
+    "stream_seq": 42,
+    "end": "done",
+    "classes": ["timeout", "budget"],
+    "project": "REF"
+  }
+}
