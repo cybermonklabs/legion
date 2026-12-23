@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/reviewround"
-	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 // reviewerRow is LEGION-208's reviewer row as the record holds it.
@@ -498,14 +497,11 @@ func TestALaterRoundNamesTheHeadTheReviewsFooterNamesAndNotItsCommitID(t *testin
 	}
 }
 
-// Every way back into reviewing that keeps the generation tells the reviewer the commit its last
-// deciding review read: a transition's start whichever move came before it (enter stores that
-// task, so a claim behind its entry is sent the same text), the retry of a held phase, each start
-// of a worker level with its entry that builds the phase's resume task — a ready worker's
-// catch-up, the boot's resume, the silence repair, and the owed entry of a row that names no
-// task — and the promotion a carried hand-over makes, which keeps its rows (admit's readmit
-// returns before the clear for an orphan) and so keeps the commit.
-func TestTheReviewedCommitSurvivesEachWayBackIntoReviewing(t *testing.T) {
+// A move back that keeps the generation tells the reviewer, on its way back into reviewing, the
+// commit its last deciding review read: the architect's move back after an approval, and the
+// reviewer's own move back from a round that decided nothing, whose next round still names round
+// 1's commit. The other ways back into reviewing are TestEachTaskOfTheReviewerInReviewingEndsNamingItsRowsCommit's.
+func TestTheReviewedCommitSurvivesAMoveBackIntoReviewing(t *testing.T) {
 	t.Parallel()
 	t.Run("the architect's move back after an approval", func(t *testing.T) {
 		pool, engine, apply := reviewRoundOne(t)
@@ -538,76 +534,6 @@ func TestTheReviewedCommitSurvivesEachWayBackIntoReviewing(t *testing.T) {
 		readsReviewingTask(t, "round 3", task, 3)
 		if !strings.Contains(task, reviewedPartOf(headOne)) {
 			t.Fatalf("round 3's task = %q, want it to name %s: round 2 decided nothing, so round 1's review is the last", task, headOne)
-		}
-	})
-	t.Run("the retry of a held reviewing phase", func(t *testing.T) {
-		pool, _, apply := reviewRoundTwo(t)
-		entry := reviewerEntry(t, pool)
-		held := issueRecord(t, pool, "LEGION-208")
-		held.Hold = &record.Hold{From: phase.Reviewing}
-		seedAt(t, pool, *held, phase.Held)
-		outboxRan(t, pool)
-		apply("retry", intake.RetryOrEscalate{Issue: "LEGION-208", Decision: intake.RetryDecision, Reason: "the claim failed"})
-		task := onlyReviewerStart(t, pool).Task
-		if want := reviewedPartOf(headOne); !strings.Contains(task, " Phase: reviewing.") || !strings.HasSuffix(task, want) ||
-			reviewerEntry(t, pool).Entry.Entry != entry.Entry.Entry {
-			t.Fatalf("the retry's task = %q, want the reviewing task ending with %q without raising the entry", task, want)
-		}
-	})
-	t.Run("a ready worker's catch-up", func(t *testing.T) {
-		pool, engine, _ := reviewRoundTwo(t)
-		entry := reviewerEntry(t, pool)
-		outboxRan(t, pool)
-		token := seedPhaseWorker(t, pool, "LEGION-208", claim.RoleReviewer, "")
-		if _, err := pool.Exec(context.Background(), "update claims set given_entry = $1 where token = $2", entry.Entry.Entry, string(token)); err != nil {
-			t.Fatalf("give the reviewer's claim its entry: %v", err)
-		}
-		if _, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "supervise", "supervise:reviewer:2:ready",
-			intake.ClaimReady{Issue: "LEGION-208", Role: claim.RoleReviewer, Launch: 2}, engine, admissionStub{}); err != nil {
-			t.Fatalf("apply the ready: %v", err)
-		}
-		if task, want := onlyReviewerStart(t, pool).Task, reviewedPartOf(headOne); !strings.HasSuffix(task, want) {
-			t.Fatalf("the catch-up's task = %q, want it to end with %q", task, want)
-		}
-	})
-	t.Run("the boot's resume", func(t *testing.T) {
-		pool, engine, _ := reviewRoundTwo(t)
-		bootResumesTheReviewer(t, pool, engine)
-		if task, want := onlyReviewerStart(t, pool).Task, reviewedPartOf(headOne); !strings.HasSuffix(task, want) {
-			t.Fatalf("the resume's task = %q, want it to end with %q", task, want)
-		}
-	})
-	t.Run("the silence repair", func(t *testing.T) {
-		pool, engine, _ := reviewRoundTwo(t)
-		entry, issue := reviewerEntry(t, pool), issueRecord(t, pool, "LEGION-208")
-		outboxRan(t, pool)
-		applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-			return engine.repairSilenceOn(ctx, tx, *issue, record.RoleRun{Claim: &record.RoleClaim{GivenEntry: entry.Entry.Entry}}, entry,
-				intake.WorkerSilent{Issue: "LEGION-208", Role: claim.RoleReviewer, Generation: 1, LastStep: reviewTestedAt, Bound: time.Hour},
-				reviewTestedAt.Add(2*time.Hour))
-		})
-		if task, want := onlyReviewerStart(t, pool).Task, reviewedPartOf(headOne); !strings.HasSuffix(task, want) {
-			t.Fatalf("the silence repair's task = %q, want it to end with %q", task, want)
-		}
-	})
-	t.Run("a carried hand-over's promotion", func(t *testing.T) {
-		pool, engine, _ := reviewRoundTwo(t)
-		before := reviewerEntry(t, pool)
-		// The carried orphan's re-admission raises its generation and keeps its phase and its rows.
-		// This stands in for admission's re-admission, which this package cannot drive: the new
-		// generation stands at reviewing (seedAt). Admit's
-		// TestAHandedOverChildCarriesItsPhaseGateAndPullRequest drives the real hand-over, its
-		// reviewing case holding a reviewed commit. Round 2's start reached the reviewer before the
-		// hand-over (deliveredToCore): seedAt ends its run behind the workflow core, which would
-		// otherwise still owe that start and make nothing of the promotion's.
-		deliveredToCore(t, pool, engine, "LEGION-208")
-		carried := issueRecord(t, pool, "LEGION-208")
-		carried.Generation++
-		seedAt(t, pool, *carried, phase.Reviewing)
-		promotesTheReviewer(t, pool, engine, engine.now())
-		after := reviewerEntry(t, pool)
-		if want := reviewedPartOf(headOne); after.Entry.Entry != before.Entry.Entry+1 || !strings.HasSuffix(after.Entry.Task, want) {
-			t.Fatalf("the promoted reviewer is on entry %d with the task %q, want entry %d ending with %q", after.Entry.Entry, after.Entry.Task, before.Entry.Entry+1, want)
 		}
 	})
 }

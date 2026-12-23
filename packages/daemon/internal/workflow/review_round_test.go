@@ -41,14 +41,13 @@ func deliveredTask(t *testing.T, pool *pgxpool.Pool, path string) string {
 // none.` for a row that holds none. One function gives the reviewer's task that sentence
 // (namingTheReviewRound), and the one place every task for a worker is queued through (queuedRow)
 // calls it, so each way the daemon gives the reviewer a task reaches it, whichever composed the
-// task: the cases here are each way there is today, a wake of each kind among them, each run for a
-// row that holds a commit and for one that holds none wherever production reaches both. A start
-// that raises the entry stores the text it sends on its run (enter), so the run's stored task and
-// the delivered one are one text, and the delivery of an owed entry sends that text again with the
-// sentence once.
+// task: the cases here are each way there is today but a wake, each run for a row that holds a
+// commit and for one that holds none wherever production reaches both. A start that raises the
+// entry stores the text it sends on its run (enter), so the run's stored task and the delivered one
+// are one text, and the delivery of an owed entry sends that text again with the sentence once.
 //
-// A task of any other of Legion's roles names no commit
-// (TestEachWakeOfTheReviewerInReviewingEndsNamingItsRowsCommit). A review step of a role of the
+// Each kind of wake, and a task of any other of Legion's roles, which names no commit, are
+// TestEachWakeOfTheReviewerInReviewingEndsNamingItsRowsCommit's. A review step of a role of the
 // deployment or of the plan names its commit alone (namingTheReviewRound).
 func TestEachTaskOfTheReviewerInReviewingEndsNamingItsRowsCommit(t *testing.T) {
 	t.Parallel()
@@ -172,11 +171,6 @@ func TestEachTaskOfTheReviewerInReviewingEndsNamingItsRowsCommit(t *testing.T) {
 				return pool, ""
 			},
 		},
-		{name: "a wake on a CI settlement", rows: both, walk: wakesTheReviewerInRoundTwoNaming(pods.WakeChecks)},
-		{name: "a wake on a role message", rows: both, walk: wakesTheReviewerInRoundTwoNaming(pods.WakeRoleMessage)},
-		{name: "a wake on an agent message", rows: both, walk: wakesTheReviewerInRoundTwoNaming(pods.WakeAgentMessage)},
-		{name: "a wake on the backstop", rows: both, walk: wakesTheReviewerInRoundTwoNaming(pods.WakeBackstop)},
-		{name: "a wake of any other kind", rows: both, walk: wakesTheReviewerInRoundTwoNaming(aKindStillToCome)},
 		{
 			name: "the resume of an entry whose stored task is empty", rows: []string{withNone},
 			walk: func(t *testing.T, _ bool) (*pgxpool.Pool, string) {
@@ -227,36 +221,23 @@ func commitNamed(row record.PhaseRow) string {
 	return row.ReviewedHead
 }
 
-// reviewRoundTwoNaming is LEGION-208 in its second review round, after the reviewer requested
-// changes at headOne in its first, its reviewer's row holding headOne, or no commit where noCommit
-// says so: a round whose deciding review recorded none, as a person's review or the reviewer's own
-// with no entry leaves it, stands in for that by taking the commit and the reviewer's history of
-// it (record.PhaseRow.Reviews) off the row before round 2 enters.
+// reviewRoundTwoNaming is LEGION-208 in its second review round, its reviewer's row holding headOne
+// after the reviewer requested changes at headOne in its first (reviewRoundTwo), or, where noCommit
+// says so, no commit: a person's request for changes decides round 1, which records no commit the
+// reviewer read (TestAPersonsReviewDoesNotMoveTheReviewersCommit).
 func reviewRoundTwoNaming(t *testing.T, noCommit bool) (*pgxpool.Pool, *Engine, func(string, intake.Fact) intake.Result) {
 	t.Helper()
 	if !noCommit {
 		return reviewRoundTwo(t)
 	}
 	pool, engine, apply := reviewRoundOne(t)
-	apply("request-changes", reviewAt(t, pool, 1, "changes_requested", headOne, reviewTestedAt))
-	if _, err := pool.Exec(context.Background(), "update phases set reviewed_head = '', reviewed_heads = '{}'::jsonb where issue = 'LEGION-208' and role = 'reviewer'"); err != nil {
-		t.Fatalf("take the commit off the reviewer's row: %v", err)
-	}
+	apply("person-requests-changes", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 1, State: "changes_requested", CommitID: headOne,
+		Author: "a-writer", AuthorCanWrite: true, Body: "rename it", SubmittedAt: reviewTestedAt})
 	backToReviewing(t, pool, engine, 2)
 	if got := issuePhase(t, pool); got != phase.Reviewing {
 		t.Fatalf("after the tester passed round 2 the issue is in %s, want reviewing", got)
 	}
 	return pool, engine, apply
-}
-
-// wakesTheReviewerInRoundTwoNaming is wakesTheReviewerInRoundTwo on reviewRoundTwoNaming's round.
-func wakesTheReviewerInRoundTwoNaming(kind string) func(t *testing.T, noCommit bool) (*pgxpool.Pool, string) {
-	return func(t *testing.T, noCommit bool) (*pgxpool.Pool, string) {
-		pool, engine, _ := reviewRoundTwoNaming(t, noCommit)
-		outboxRan(t, pool)
-		releasesTheReviewer(t, pool, engine)
-		return pool, wakes(t, pool, engine, claim.RoleReviewer, "ses-reviewer", headOne, kind)
-	}
 }
 
 // The stored task of an entry (enter) is the text the reviewer was sent, word for word, and the
