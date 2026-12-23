@@ -65,7 +65,7 @@ func TestAWaitingProductionCheckerReceivesMessagesAndReleasesItsPod(t *testing.T
 	}
 	clock := &checkerWaitClock{}
 	var board *scratchDispatch
-	rig := newIdleWakeRigWith(t, idleRigOptions{Clock: clock, Parents: parents, BeforeBoot: func(r *idleWakeRig) {
+	rig := newIdleWakeRigWith(t, idleRigOptions{Clock: clock, Parents: parents, parallelStarts: true, BeforeBoot: func(r *idleWakeRig) {
 		r.cfg.Projects[r.cfg.Project] = config.Project{ProductionCheck: claim.RoleImplementer}
 		r.cfg.ProductionCheckBound = 2 * time.Hour
 		board = startScratchDispatchOn(t, scratchDispatchOptions{natsURL: r.natsURL, env: []string{"ENVOY_URL=" + r.listener.url}})
