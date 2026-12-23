@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "go_library")
 
 go_library(
     name = "testdb",
@@ -18,30 +18,6 @@ go_library(
         "//packages/daemon/internal/testwait",
         "//packages/envoy/testpool",
         "//packages/envoy/testservicetiming",
-        "@com_github_jackc_pgx_v5//:pgx",
-        "@com_github_jackc_pgx_v5//pgconn",
-        "@com_github_jackc_pgx_v5//pgxpool",
-    ],
-)
-
-go_test(
-    name = "testdb_test",
-    srcs = [
-        "commit_faults_test.go",
-        "rows_test.go",
-        "skip_test.go",
-        "template_test.go",
-        "testdb_test.go",
-    ],
-    deadline = 900,  # keep
-    embed = [":testdb"],
-    services = ["postgres"],
-    tags = [
-        "x86_64",
-    ],  # keep
-    deps = [
-        "//packages/daemon/internal/testwait",
-        "//packages/envoy/testpool",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgxpool",

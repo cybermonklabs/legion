@@ -15,25 +15,18 @@ import (
 	gh "github.com/sjawhar/legion/tools/bazelci/github"
 )
 
-// A collection is what the daily reading analyzes: collection.json, and for each of its intervals
-// [until-24h, until) the directory intervals/<stamp>/ with interval.json, rows.jsonl and the
-// interval's catalog.json, every source the reading found for it.
 const (
-	intervalSchema = 1
-	intervalFile   = "interval.json"
-	intervalsDir   = "intervals"
-	collectionFile = "collection.json"
-	catalogFile    = "catalog.json"
-	stampLayout    = "2006-01-02T15Z"
-	// discoverySource is the unread entry of an interval whose discovery stopped: the catalog does
-	// not hold every source of it.
+	intervalSchema  = 1
+	intervalFile    = "interval.json"
+	intervalsDir    = "intervals"
+	collectionFile  = "collection.json"
+	catalogFile     = "catalog.json"
+	stampLayout     = "2006-01-02T15Z"
 	discoverySource = "discovery"
 )
 
 func stamp(until time.Time) string { return until.UTC().Format(stampLayout) }
 
-// A catalog source is a ci-results report or a leg artifact published in the interval, as a name
-// listing found it, or a run one of them names, whose jobs say which legs it owes.
 const (
 	kindReport = "report"
 	kindLeg    = "leg"
@@ -41,19 +34,15 @@ const (
 )
 
 type catalogSource struct {
-	ID      string `json:"id"`
-	Kind    string `json:"kind"`
-	Run     int64  `json:"run"`
-	Attempt int    `json:"attempt,omitempty"`
-	// Artifact is the report or leg artifact as GitHub listed it, less its run's branch name; a run
-	// source has none.
+	ID       string               `json:"id"`
+	Kind     string               `json:"kind"`
+	Run      int64                `json:"run"`
+	Attempt  int                  `json:"attempt,omitempty"`
 	Artifact *artifactObservation `json:"artifact,omitempty"`
 }
 
 func sourceID(kind string, id int64) string { return kind + ":" + strconv.FormatInt(id, 10) }
 
-// catalog is an interval's catalog.json. Discovery says every listing that finds the interval's
-// sources was read whole.
 type catalog struct {
 	Schema     int             `json:"schema"`
 	Repository string          `json:"repository"`
@@ -63,7 +52,6 @@ type catalog struct {
 	Sources    []catalogSource `json:"sources"`
 }
 
-// add adds the source unless the catalog holds its id.
 func (c *catalog) add(s catalogSource) bool {
 	if slices.ContainsFunc(c.Sources, func(o catalogSource) bool { return o.ID == s.ID }) {
 		return false
@@ -72,8 +60,6 @@ func (c *catalog) add(s catalogSource) bool {
 	return true
 }
 
-// resolvedRun is a run source the reading resolved, and how. Excluded says the reading reads none of
-// its results (a fork, or an event outside its population), so none of its sources is read.
 type resolvedRun struct {
 	Run      int64  `json:"run"`
 	Attempt  int    `json:"attempt"`
@@ -81,24 +67,17 @@ type resolvedRun struct {
 	Outcome  string `json:"outcome"`
 }
 
-// heldSource is a leg artifact that a report the interval read holds, as GitHub's API names it,
-// with the job that uploaded it. A held leg the run still lists with that id and digest is read
-// through the report, not from its original.
 type heldSource struct {
 	Report   int64            `json:"report"`
 	Artifact artifactIdentity `json:"artifact"`
 	Job      int64            `json:"job"`
 }
 
-// supersededReport is a report set aside for its run's original legs, and why.
 type supersededReport struct {
 	Artifact artifactIdentity `json:"artifact"`
 	Reason   string           `json:"reason"`
 }
 
-// intervalRecord is an interval's interval.json: the sources read, held, resolved or superseded,
-// and those left unread. BeforeProducer says the interval ended before producerStart: it has no
-// catalog. ListingDisorderSeconds is the largest disorder its name listings saw (github.NamedListing).
 type intervalRecord struct {
 	Schema                 int                `json:"schema"`
 	Repository             string             `json:"repository"`
@@ -114,8 +93,7 @@ type intervalRecord struct {
 	ListingDisorderSeconds int64              `json:"listing_disorder_seconds"`
 	BeforeProducer         bool               `json:"before_producer"`
 	Complete               bool               `json:"complete"`
-	// Origin is the reading run whose output first held the interval.
-	Origin int64 `json:"origin,omitempty"`
+	Origin                 int64              `json:"origin,omitempty"`
 }
 
 func newInterval(repository string, from, until time.Time) loadedInterval {
@@ -132,8 +110,6 @@ func beforeProducer(repository string, from, until time.Time) loadedInterval {
 	return iv
 }
 
-// loadedInterval is an interval's record, rows and catalog, with the SHA-256 of its catalog.json
-// as read.
 type loadedInterval struct {
 	Record        intervalRecord
 	Rows          []sourceRow
@@ -141,9 +117,6 @@ type loadedInterval struct {
 	catalogDigest string
 }
 
-// processed are the ids of the catalog sources the interval read, held, superseded or resolved: a
-// leg a report it read holds with the leg's listed id and digest, and every source of a run it
-// excluded, are among them.
 func (iv loadedInterval) processed() map[string]bool {
 	done := map[string]bool{}
 	for _, a := range iv.Record.Reports {
@@ -170,20 +143,16 @@ func (iv loadedInterval) processed() map[string]bool {
 	return done
 }
 
-// readHeld says the held leg's report is one the interval read; faults names any other.
 func (iv *loadedInterval) readHeld(h heldSource) bool {
 	return slices.ContainsFunc(iv.Record.Reports, func(r artifactIdentity) bool { return r.ID == h.Report })
 }
 
-// holds says a report the interval read holds the leg, with its id and digest.
 func (iv *loadedInterval) holds(a gh.Artifact) bool {
 	return slices.ContainsFunc(iv.Record.Held, func(h heldSource) bool {
 		return h.Artifact.ID == a.ID && h.Artifact.Digest == a.Digest && iv.readHeld(h)
 	})
 }
 
-// complete says the interval's discovery was whole and it left no source and no invocation unread.
-// Final says only that a later reading cannot read a source: it is still evidence the reading lacks.
 func (iv loadedInterval) complete() bool {
 	if iv.Record.BeforeProducer {
 		return true
@@ -191,11 +160,6 @@ func (iv loadedInterval) complete() bool {
 	return iv.Catalog != nil && iv.Catalog.Discovery && len(iv.Record.Unread) == 0
 }
 
-// faults names what makes the interval no whole reading of its catalog: a catalog whose bytes are
-// not the ones interval.json names or that is of another interval, a source both read and unread,
-// a catalog source neither read nor unread, a read or unread source the catalog does not hold, a
-// held leg of no report it read or held with two digests, a row of no source read, or a
-// completeness it does not have.
 func (iv loadedInterval) faults() []string {
 	name := "the interval ending " + stamp(iv.Record.Until)
 	var faults []string
@@ -287,7 +251,6 @@ func digestOf(data []byte) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// writeInterval writes the interval into dir, its record naming its catalog's SHA-256.
 func writeInterval(dir string, iv *loadedInterval) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
@@ -309,8 +272,6 @@ func writeInterval(dir string, iv *loadedInterval) error {
 	return writeRows(filepath.Join(dir, rowsFile), iv.Rows)
 }
 
-// loadInterval reads an interval directory, refusing a record or catalog of another schema or with
-// a field this reader does not know.
 func loadInterval(dir string) (loadedInterval, error) {
 	data, err := os.ReadFile(filepath.Join(dir, intervalFile))
 	if err != nil {
@@ -341,10 +302,6 @@ func loadInterval(dir string) (loadedInterval, error) {
 	return iv, nil
 }
 
-// collectionRecord is collection.json. Since and Until are the new interval's; CatalogSHA256 is
-// its catalog's. Own are the intervals this collection read any source of; the others it took
-// whole from earlier readings or found before the producer. Run and Attempt are the reading's.
-// FirstRate is its token's hourly limit and what remained of it, from GitHub's first answer.
 type collectionRecord struct {
 	Schema        int              `json:"schema"`
 	Repository    string           `json:"repository"`
@@ -362,8 +319,6 @@ type collectionRecord struct {
 	Problems      []string         `json:"problems"`
 }
 
-// collection is a loaded collection: the commits GitHub's commits API lists on main in the seven
-// days before the cutoff, and whether it is a diagnosis of named runs.
 type collection struct {
 	Repository string
 	Until      time.Time
@@ -373,7 +328,6 @@ type collection struct {
 	Readings   []gh.RateReading
 }
 
-// writeCollection writes the intervals and then collection.json, naming the new interval's catalog.
 func writeCollection(out string, rec *collectionRecord, intervals []loadedInterval) error {
 	if err := os.MkdirAll(out, 0o755); err != nil {
 		return err
@@ -389,7 +343,6 @@ func writeCollection(out string, rec *collectionRecord, intervals []loadedInterv
 	return writeJSONFile(filepath.Join(out, collectionFile), rec)
 }
 
-// loadCollection reads a collection directory.
 func loadCollection(dir string) (collection, collectionRecord, error) {
 	data, err := os.ReadFile(filepath.Join(dir, collectionFile))
 	if err != nil {
@@ -420,9 +373,6 @@ func loadCollection(dir string) (collection, collectionRecord, error) {
 	return c, rec, nil
 }
 
-// collectionFaults names what makes the collection no reading of its new interval: a cutoff that
-// its new interval, its catalog or its window do not share, a catalog SHA-256 its new interval's
-// catalog does not have, a new interval it did not read itself, and each interval's faults.
 func collectionFaults(c collection, rec collectionRecord) []string {
 	var faults []string
 	if !rec.Since.Equal(rec.Until.Add(-24 * time.Hour)) {

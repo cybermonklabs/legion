@@ -64,6 +64,17 @@ var legionBuild struct {
 
 func buildLegion(t *testing.T) string {
 	t.Helper()
+	if os.Getenv("LEGION_TEST_BUILD_BAZEL") != "" {
+		root, path := os.Getenv("TEST_SRCDIR"), os.Getenv("LEGION_TEST_BUILD_LEGION")
+		if root == "" || path == "" {
+			t.Fatal("the Bazel Legion fixture requires TEST_SRCDIR and LEGION_TEST_BUILD_LEGION")
+		}
+		binary, err := testbuild.Runfile(root, path)
+		if err != nil {
+			t.Fatalf("resolve the Bazel Legion fixture: %v", err)
+		}
+		return binary
+	}
 	built := false
 	legionBuild.once.Do(func() {
 		built = true
@@ -87,49 +98,10 @@ func buildLegion(t *testing.T) string {
 	return legionBuild.binary
 }
 
-// goProxyEnv names the variable under which daemon_test declares the module tree of the workspace
-// (@go_module_proxy, bazel/go/module_proxy.bzl), relative to TEST_SRCDIR.
-const goProxyEnv = "LEGION_TEST_GO_PROXY"
-
-// moduleSource is the module source of a `go build` of legion under Bazel: the declared tree
-// (goProxyEnv) behind the module cache, and nothing past it, whatever proxy, private paths or
-// checksum database the job's environment names. The job's cache (a CI leg's restored GOMODCACHE)
-// still serves each module it holds; a module it lacks, such as one a change adds that main's cache
-// fill has not downloaded yet, comes from the tree, since the sandbox reaches no network. The tree
-// holds only bytes the checked-in sums pin, so no checksum database is asked. Outside Bazel
-// (goProxyEnv unset) it is nil, and go reads the environment's own module source.
-func moduleSource() ([]string, error) {
-	relative := os.Getenv(goProxyEnv)
-	if relative == "" {
-		return nil, nil
-	}
-	root := os.Getenv("TEST_SRCDIR")
-	if root == "" {
-		return nil, fmt.Errorf("%s names %s, but TEST_SRCDIR is unset", goProxyEnv, relative)
-	}
-	tree := filepath.Join(root, filepath.FromSlash(relative))
-	info, err := os.Stat(tree)
-	if err != nil {
-		return nil, fmt.Errorf("the module tree %s names: %w", goProxyEnv, err)
-	}
-	if !info.IsDir() {
-		return nil, fmt.Errorf("the module tree %s names, %s, is not a directory", goProxyEnv, tree)
-	}
-	return []string{"GOPROXY=file://" + filepath.ToSlash(tree) + ",off", "GOSUMDB=off", "GONOSUMDB=", "GONOPROXY=", "GOPRIVATE=", "GOINSECURE="}, nil
-}
-
-// compileLegion builds this checkout's ./cmd/legion into binary and answers how long the build
-// ran. It builds from the checkout's daemon module (testcheckout), not from the test's working
-// directory: under Bazel that directory is in the runfiles tree, where go finds no module that
-// holds ./cmd/legion. It builds with the caches of the process's own homes (goHomes), whatever
-// homes the test that called buildLegion has set since, and the module source moduleSource names,
-// and links leakguardtest.NoNetworkLinked, so no guard of the legion it builds reads GitHub.
+// compileLegion builds this checkout's CLI for plain Go test runs. Bazel tests
+// use the declared binary instead. Both link the no-network fixture settings.
 func compileLegion(binary string) (time.Duration, error) {
 	pkg, err := testcheckout.Find()
-	if err != nil {
-		return 0, err
-	}
-	source, err := moduleSource()
 	if err != nil {
 		return 0, err
 	}
@@ -141,7 +113,7 @@ func compileLegion(binary string) (time.Duration, error) {
 		key, _, _ := strings.Cut(entry, "=")
 		return slices.Contains(goHomeKeys, key)
 	})
-	build.Env = slices.Concat(environ, goHomes, source, []string{"GOFLAGS="})
+	build.Env = slices.Concat(environ, goHomes, []string{"GOFLAGS="})
 	if out, err := build.CombinedOutput(); err != nil {
 		return 0, fmt.Errorf("build legion from %s: %v\n%s", module, err, out)
 	}

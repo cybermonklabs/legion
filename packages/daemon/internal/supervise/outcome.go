@@ -31,9 +31,10 @@ import (
 // the default.
 //
 // What charges nothing is an event that says nothing against the agent: an agent in a turn of its
-// own is working, not refusing the work; a prompt that never reached the agent (the transport) was
-// no answer of the agent's; and a provider error is
-// the provider's, which a claim counts in a run of its own (Claim.ProviderErrorRun) rather than in
+// own is working, not refusing the work; a prompt that never reached the agent (the transport, or
+// the prompt the daemon's store could not record on the worker lane) was no answer of the agent's;
+// and a provider error is the provider's, which a claim counts in a run of its own
+// (Claim.ProviderErrorRun) rather than in
 // a budget that would fail every claim at once in an outage. The end of a process that never
 // registered as the session its claim records with no file says nothing against the agent either
 // where that process is one an earlier release started (runtime.OutcomeEarlierReleaseProcessEnded)
@@ -52,6 +53,8 @@ func Charges(o runtime.Outcome) bool {
 		return false
 	case runtime.OutcomePromptRefused:
 		return true
+	case runtime.OutcomeWorkerEventUnavailable:
+		return false
 	case runtime.OutcomeTransportLost:
 		return false
 	case runtime.OutcomeNoTurnStarted:
@@ -104,16 +107,20 @@ func failureCause(o runtime.Outcome) FailureCause {
 
 // sendOutcome is the outcome of a send that failed (refused): the member the error carries, where
 // the package that read the far side's answer minted one (runtime.RefusalOutcome: internal/stream's
-// refusal of a prompt); else, for an error that is no answer about the prompt at all — the
-// transport, or a refusal of the negotiation ahead of it, which mints nothing — the transport. A
-// prompt refusal that carries no member is OutcomeUnrecognised: nothing here reads the refusal's
-// words, and whether the agent was busy is the next rule's (agentRefusalOutcome).
+// refusal of a prompt); else the runtime's own sentinel for the daemon's store of the prompt on the
+// worker lane; else, for an error that is no answer about the prompt at all — the transport, or a
+// refusal of the negotiation ahead of it, which mints nothing — the transport. A prompt refusal
+// that carries no member is OutcomeUnrecognised: nothing here reads the refusal's words, and
+// whether the agent was busy is the next rule's (agentRefusalOutcome).
 func sendOutcome(err error) runtime.Outcome {
 	if minted := runtime.RefusalOutcome(err); minted != runtime.OutcomeUnrecognised {
 		return minted
 	}
-	if errors.Is(err, runtime.ErrPromptRefused) {
+	switch {
+	case errors.Is(err, runtime.ErrPromptRefused):
 		return runtime.OutcomeUnrecognised
+	case errors.Is(err, runtime.ErrWorkerEventUnavailable):
+		return runtime.OutcomeWorkerEventUnavailable
 	}
 	return runtime.OutcomeTransportLost
 }
@@ -137,10 +144,11 @@ func agentAnswered(o runtime.Outcome) bool {
 // (promptResulted) — and each charges the outcome it returns through the one policy (Charges).
 // The same answers naming a prompt whose wait for its turn already ran out read it too
 // (waitedOutAnswer, from lateRefused's refusedElsewhere and from promptResulted): they charge
-// nothing, and a busy outcome records the turn there as it does on the pending prompt. So does a
-// replayed refusal of the pending prompt while the wait for its turn is armed (refusedElsewhere),
-// whose busy outcome is kept for that wait's end, which then charges nothing (answeredBusy,
-// noTurn).
+// nothing, and a busy outcome records the turn there as it does on the pending prompt. So does an
+// unawaited refusal of the pending delivery that answers an earlier send (answersAnEarlierSend, in
+// refusedElsewhere) while the wait for its turn is armed, whose busy outcome is kept for that
+// wait's end, which then charges nothing (answeredBusy, noTurn); a refusal of the held send is the
+// agent's refusal of the task's prompt (lateRefused) instead.
 //
 // The answer is the agent's refusal when o is a refusal with no code (OutcomeUnrecognised), one
 // with a code other than the busy one (OutcomePromptRefused), or a result that ran no turn
@@ -154,8 +162,8 @@ func agentAnswered(o runtime.Outcome) bool {
 // budget of the turn doing the work. Neither fact is the agent's words, and the code is read by
 // the stream alone, which mints OutcomeAgentBusy from code session_busy; so a busy outcome comes
 // back as it is, unasked, and so does every outcome that is no answer of the agent's (a lost
-// transport). A refusal that neither fact nor its code
-// makes busy comes back as the stream minted it, and is charged.
+// transport, a prompt the daemon's store could not record on the worker lane). A refusal that
+// neither fact nor its code makes busy comes back as the stream minted it, and is charged.
 //
 // The facts are what keep a pod on the earlier worker image from being charged for being busy:
 // its Oh My Pi gives its busy refusal no code, and a pod moves onto this image only at its update
