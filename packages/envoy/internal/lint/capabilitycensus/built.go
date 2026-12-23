@@ -448,17 +448,18 @@ func (c *checker) staleSiteCode(sites map[string]map[string]SiteStop) []finding 
 }
 
 // codesOf is the hash of the code of each function the census names name, once each, as a site
-// stop (SiteStop.Code) and an UnreadWrites pin hold it: a literal's own code (literalCode), and a
+// stop (SiteStop.Code), a same-read stop (SameReadStop.Code), an entry of Census.Callbacks
+// (Callback.Code) and an UnreadWrites pin hold it: a literal's own code (literalCode), and a
 // declared function's as a stop's code pin reads it (builtCode.functionCode).
 func (c *checker) codesOf(name string) []string {
 	var hashes []string
 	for _, n := range c.named[name] {
 		hash := c.literalCode(n)
-		if hash == "" {
+		if declared := textName(n); hash == "" && declared != "" {
 			if c.code == nil {
 				c.code = newBuiltCode(c.prog)
 			}
-			hash = c.code.functionCode(textName(n))
+			hash = c.code.functionCode(declared)
 		}
 		if hash != "" && !slices.Contains(hashes, hash) {
 			hashes = append(hashes, hash)
@@ -499,14 +500,15 @@ func (c *checker) literalStops(table Census) []finding {
 	unpinned(slices.Sorted(maps.Keys(table.Built)), "built-statement stop")
 	for _, name := range slices.Sorted(maps.Keys(table.SameRead)) {
 		_, literal := literalIn(name)
-		now := c.literalCodes(name)
 		for _, hash := range slices.Sorted(maps.Keys(table.SameRead[name])) {
 			pin := table.SameRead[name][hash].Code
 			switch {
 			case !literal && pin != "":
 				fault(name, "its same-read stop of the statement "+hash+" pins the code "+pin+", which only a stop keyed by a function literal pins: take the pin off")
-			case literal && len(c.named[name]) > 0 && (pin == "" || !slices.Contains(now, pin)):
-				fault(name, "its same-read stop of the statement "+hash+literalPinFault(pin, now, "SameReadStop.Code"))
+			case literal && len(c.named[name]) > 0:
+				if now := c.codesOf(name); pin == "" || !slices.Contains(now, pin) {
+					fault(name, "its same-read stop of the statement "+hash+literalPinFault(pin, now, "SameReadStop.Code"))
+				}
 			}
 		}
 	}
@@ -516,7 +518,7 @@ func (c *checker) literalStops(table Census) []finding {
 			if _, literal := literalIn(name); !literal || len(c.named[name]) == 0 {
 				continue
 			}
-			if now, pin := c.literalCodes(name), entry.Code[name]; pin == "" || !slices.Contains(now, pin) {
+			if now, pin := c.codesOf(name), entry.Code[name]; pin == "" || !slices.Contains(now, pin) {
 				faults = append(faults, c.findingAt(c.named[name][0], checkUnread, "the entry of Census.Callbacks of "+outside+literalPinFault(pin, now, "Callback.Code")))
 			}
 		}
@@ -544,17 +546,6 @@ func literalPinFault(pin string, now []string, field string) string {
 	return " names a function literal by its place and" + pinned + ", and the literal there now hashes to " + strings.Join(now, ", ") + ": a literal an " +
 		"edit moves to that place would take the entry's reason, so read the literal there again and pin its hash (" + field + ", capabilitycensus.Stops) " +
 		"where the entry's reason holds for it, or take the entry off"
-}
-
-// literalCodes is the hash of the code of each function literal the census names name.
-func (c *checker) literalCodes(name string) []string {
-	var hashes []string
-	for _, n := range c.named[name] {
-		if hash := c.literalCode(n); hash != "" {
-			hashes = append(hashes, hash)
-		}
-	}
-	return hashes
 }
 
 // literalCode is the hash of n's code where n is a function literal (program.LiteralCode), which an

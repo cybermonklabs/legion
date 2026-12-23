@@ -286,6 +286,9 @@ func (s *server) judgeSteps(ctx context.Context, q queryer, step ruleStep) (*rul
 	if err := readStepsSprawledSeeded(ctx, q, step.key == ""); err != nil {
 		return nil, err
 	}
+	if err := readStepsSprawledDigested(ctx, q, step.key == ""); err != nil {
+		return nil, err
+	}
 	if err := readStepsAtQuotedNow(ctx, q); err != nil {
 		return nil, err
 	}

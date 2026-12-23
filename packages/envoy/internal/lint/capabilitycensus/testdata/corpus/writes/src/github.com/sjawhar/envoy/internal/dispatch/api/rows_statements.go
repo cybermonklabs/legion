@@ -598,6 +598,23 @@ func sprawledSeededStatement(table string, wide bool) string {
 		sprawledColumn(wide, ", h") + sprawledColumn(wide, ", i") + sprawledColumn(wide, ", j") + sprawledColumn(wide, ", k") + " from " + table
 }
 
+// A statement built at run time, under its entry of Census.BuiltReads, whose code can build more
+// texts than the census reads, and whose call of md5 the code splits across three string literals,
+// its name across the first two: the report names md5 whole.
+// corpus: writes/built-read-past-the-cap-call-name-across-three-literals
+func readStepsSprawledDigested(ctx context.Context, q queryer, wide bool) error {
+	_, err := q.Exec(ctx, sprawledDigestStatement(heldStepsTable, wide))
+	return err
+}
+
+// sprawledDigestStatement is a read of an md5 digest of each key of table, with eleven more
+// columns where wide.
+func sprawledDigestStatement(table string, wide bool) string {
+	return "select m" + "d" + "5(key)" + sprawledColumn(wide, ", a") + sprawledColumn(wide, ", b") + sprawledColumn(wide, ", c") +
+		sprawledColumn(wide, ", d") + sprawledColumn(wide, ", e") + sprawledColumn(wide, ", f") + sprawledColumn(wide, ", g") +
+		sprawledColumn(wide, ", h") + sprawledColumn(wide, ", i") + sprawledColumn(wide, ", j") + sprawledColumn(wide, ", k") + " from " + table
+}
+
 // A call of a function whose quoted name is NOW, which Postgres reads as no built-in now.
 // corpus: writes/quoted-uppercase-now
 func readStepsAtQuotedNow(ctx context.Context, q queryer) error {
