@@ -9,8 +9,7 @@
 //
 // Nothing here reads the database or opens a listener, as WriteRouteIndex needs neither: the table
 // with its test hooks in and reflection over the Go types its routes name are the whole input.
-// `envoy-dispatch openapi` writes both ignored aggregates and their committed
-// per-path/component entries; --check holds those entries to the emitter.
+// `envoy-dispatch openapi --version 1|2 --out FILE` writes one whole document.
 package api
 
 import (
@@ -34,14 +33,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// OpenAPIDocumentPath and OpenAPIV2DocumentPath are the ignored aggregate outputs,
-// from the repository root. Their committed entries live in the directories
-// with the same names without .json.
-const (
-	OpenAPIDocumentPath   = "packages/contracts/schemas/dispatch-openapi.json"
-	OpenAPIV2DocumentPath = "packages/contracts/schemas/dispatch-openapi-v2.json"
-)
-
 // openAPISchemaPrefix is where a schema is referenced from, which is also what decides the name
 // its TypeScript export carries.
 const openAPISchemaPrefix = "#/components/schemas/"
@@ -53,11 +44,9 @@ const openAPISessionParameter = "the session the caller's credential acts for, w
 	"credential proved none; a credential that proved a session is refused a parameter naming " +
 	"another (403 ACTOR_SESSION_MISMATCH)"
 
-// OpenAPIFile is one document `envoy-dispatch openapi` writes: its version,
-// aggregate output path, and bytes.
+// OpenAPIFile is one document `envoy-dispatch openapi` writes: its version and bytes.
 type OpenAPIFile struct {
 	Version int
-	Path    string
 	Bytes   []byte
 }
 
@@ -78,15 +67,13 @@ func RenderOpenAPI() ([]OpenAPIFile, error) {
 		if err != nil {
 			return nil, err
 		}
-		files = append(files, OpenAPIFile{Version: int(version), Path: openAPIDocumentPathOf(version), Bytes: rendered})
+		files = append(files, OpenAPIFile{Version: int(version), Bytes: rendered})
 	}
 	return files, nil
 }
 
-// encodeOpenAPISpec writes spec as a committed document is written: two-space indent, HTML left
-// unescaped by the encoder, and a final newline. The committed entries assemble to these bytes and
-// the served document shares them, so a server with the test hooks answers the document its
-// committed v2 entries assemble to, byte for byte.
+// encodeOpenAPISpec writes a document with two-space indent and a final newline.
+// The served document uses the same encoding.
 func encodeOpenAPISpec(version apiVersion, spec *openapi31.Spec) ([]byte, error) {
 	var rendered bytes.Buffer
 	encoder := json.NewEncoder(&rendered)
@@ -99,14 +86,6 @@ func encodeOpenAPISpec(version apiVersion, spec *openapi31.Spec) ([]byte, error)
 		return nil, fmt.Errorf("write the /api/v%d document: %w", version, err)
 	}
 	return rendered.Bytes(), nil
-}
-
-// openAPIDocumentPathOf is where the document of version is committed.
-func openAPIDocumentPathOf(version apiVersion) string {
-	if version == apiV2 {
-		return OpenAPIV2DocumentPath
-	}
-	return OpenAPIDocumentPath
 }
 
 // openAPIEmitter reflects the Go types of the shapes and collects what it learns: the schemas the

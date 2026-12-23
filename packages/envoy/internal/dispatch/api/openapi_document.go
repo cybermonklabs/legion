@@ -85,8 +85,8 @@ func renderV2OpenAPIDocument(routes []apiRoute) ([]byte, error) {
 	return encodeOpenAPISpec(apiV2, spec)
 }
 
-// openAPIDocumentFor builds the document of version from routes: the table for a committed file
-// or a server's mounts for the served one. It marks the test hooks among them x-test-hook.
+// openAPIDocumentFor builds the document of version from routes: the table for the generated
+// document or a server's mounts for the served one. It marks the test hooks among them x-test-hook.
 func openAPIDocumentFor(version apiVersion, routes []apiRoute) (*openAPIEmitter, *openapi31.Spec, error) {
 	emitter, bothDirections := newOpenAPIEmitter(version, routes)
 	for _, body := range bothDirections {
@@ -100,15 +100,15 @@ func openAPIDocumentFor(version apiVersion, routes []apiRoute) (*openAPIEmitter,
 	spec := emitter.reflector.SpecEns()
 	spec.Openapi = "3.1.0"
 	spec.Info.WithTitle("Dispatch HTTP API")
+	const buildNotice = "Edit those, never this document: the build writes it, and git does not track it."
 	switch version {
 	case apiV2:
 		spec.Info.WithVersion("2")
 		spec.Info.WithDescription(
 			"Generated from the /api/v2 rows of Dispatch's route declarations (one file per route in " +
 				"internal/dispatch/api) and the query, body and answer types each row " +
-				"declares, by `envoy-dispatch openapi`. Edit those, never this document: it is " +
-				"committed so a client's types can be rendered from it, and `envoy-dispatch openapi " +
-				"--check` refuses a tree where it is stale. Each operation of a /api/v2 row lists " +
+				"declares, by `envoy-dispatch openapi`. " + buildNotice +
+				" Each operation of a /api/v2 row lists " +
 				"the refusal codes it can answer with their statuses (x-refusal-codes): its row's own and " +
 				"those of the layers the server runs it behind, but the router's origin, host and forwarded-address " +
 				"guards in front of every route (ORIGIN_REFUSED, HOST_MISMATCH, FORWARDED_FOR_INVALID), the test hooks " +
@@ -124,9 +124,7 @@ func openAPIDocumentFor(version apiVersion, routes []apiRoute) (*openAPIEmitter,
 		spec.Info.WithDescription(
 			"Generated from Dispatch's route declarations (one file per route in " +
 				"internal/dispatch/api) and the Go types they name (routes_shapes.go) by " +
-				"`envoy-dispatch openapi`. Edit those, never " +
-				"this document: it is committed so a client's types can be rendered from it, and " +
-				"`envoy-dispatch openapi --check` refuses a tree where it is stale.")
+				"`envoy-dispatch openapi`. " + buildNotice)
 	}
 
 	if err := emitter.resolveRawFields(routes); err != nil {

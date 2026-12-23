@@ -20,34 +20,35 @@ _GO_READS = [
 # These outputs are regenerated from declared sources, not read from the checkout.
 _GENERATED = [
     "dist/**",
-    "schemas/dispatch-openapi.json",
-    "schemas/dispatch-openapi-v2.json",
+    "generated/**",
     "src/dispatch-api.generated.ts",
     "src/dispatch-api-v2.generated.ts",
 ]
 
-# Job test-arm64: the package's test script (`bun run test`). Two cases of
-# scripts/adopt-api-layout.test.ts run the host's jj (on PATH), and refuse on GitHub Actions without
-# one. Four tests of src/ import schemas/dispatch-openapi.json, which the root postinstall
-# assembles; the install of bazel/bun/repositories.bzl runs no postinstall (--ignore-scripts), so
-# the copy holds it, built once from the committed entries (API_GENERATED).
+# The test command reads both documents and the TypeScript from the shared overlay instead of
+# regenerating them. The flags match the package's test script.
 bun_test(
     name = "bun_test",
     srcs = glob(["**/*.test.ts"]),
+    bun_args = [
+        "--timeout",
+        "20000",
+        "--preload",
+        "@legion/test-fixtures/row-deadline",
+    ],
     data = glob(
         ["**"],
         exclude = ["**/*.test.ts"] + _GENERATED,
     ) + _GO_READS + [
-        # scripts/openapi-files.test.ts runs the root manifest's postinstall.
-        "//:package.json",
         "//packages/test-fixtures:srcs",
         # src/dispatch-tools.test.ts checks that the skill dispatch_issue's spec names exists.
         "//skills:tree",
     ],
     overlay = API_GENERATED,
+    script = None,
 )
 
-# What the typecheck reads: every file but the generated ones, which gen-api.ts writes again, and
+# The typecheck's source inputs, without its generated overlay, including
 # @legion/test-fixtures, which src/'s tests import. The control test of issue-create-clients.sh's
 # signin-scopes reads them too (//scripts:control_issue_create_clients_signin_scopes).
 filegroup(
@@ -63,6 +64,7 @@ filegroup(
 bun_script_test(
     name = "typecheck",
     data = [":typecheck_files"],
+    overlay = API_GENERATED,
 )
 
 # Job test-arm64: exercise the developer's `bun run build` command.
@@ -73,6 +75,7 @@ bun_script_test(
         exclude = _GENERATED,
     ),
     deadline = 900,
+    overlay = API_GENERATED,
 )
 
 # Node consumes the default exports from this directory. Naming the output dist
@@ -81,6 +84,7 @@ bun_build(
     name = "dist",
     srcs = [":srcs"],
     out_dir = "dist",
+    overlay = API_GENERATED,
     script = "build",
     visibility = ["//packages/dispatch:__pkg__"],
 )
@@ -98,50 +102,51 @@ bun_script_test(
     tags = ["x86_64"],
 )
 
-# The entries and the scripts every typecheck that runs gen-api.ts reads: it assembles the
-# Dispatch API's documents (schemas/dispatch-openapi*.json) from the committed entries and renders
-# their types (src/dispatch-api*.generated.ts), all of which git ignores, in the copy.
+# Build each whole document with the pinned public CLI as an execution-platform tool.
+# Do not use the web-embedding binary: the web build consumes these documents.
+_DISPATCH = "//packages/envoy/cmd/dispatch:dispatch"
+
+genrule(
+    name = "dispatch_openapi_document",
+    outs = ["generated/dispatch-api-v1/openapi.json"],
+    cmd = "\"$(execpath %s)\" openapi --version 1 --out \"$@\"" % _DISPATCH,
+    tools = [_DISPATCH],
+    visibility = ["//visibility:public"],
+)
+
+genrule(
+    name = "dispatch_openapi_v2_document",
+    outs = ["generated/dispatch-api-v2/openapi.json"],
+    cmd = "\"$(execpath %s)\" openapi --version 2 --out \"$@\"" % _DISPATCH,
+    tools = [_DISPATCH],
+    visibility = ["//visibility:public"],
+)
+
 filegroup(
     name = "api_documents",
-    srcs = glob([
-        "schemas/dispatch-openapi/**",
-        "schemas/dispatch-openapi-v2/**",
-    ]) + [
-        "scripts/gen-api.ts",
-        "scripts/openapi-files.ts",
+    srcs = [
+        ":dispatch_openapi_document",
+        ":dispatch_openapi_v2_document",
     ],
     visibility = ["//visibility:public"],
 )
 
-# The Dispatch API's documents (schemas/dispatch-openapi*.json) and their rendered types
-# (src/dispatch-api*.generated.ts), which git ignores, built once from the committed entries by
-# gen-api.ts under the output directory at their paths from the root. A target that reads them
-# takes this directory as its overlay (bazel/bun/defs.bzl's API_GENERATED), copied onto its copy,
-# in place of running gen-api.ts there. Bun reads the package's tsconfig.json when it loads the
-# generator (its paths would change what an import resolves to); the manifest is the install's.
+# The two documents and the TypeScript rendered from them, at their paths from the workspace root.
+# A Bun target can copy them into its workspace with the API_GENERATED overlay.
 bun_output(
     name = "api_generated",
     srcs = [
+        "scripts/gen-api.ts",
         "tsconfig.json",
-        ":api_documents",
     ],
     command = [
+        "env",
+        "DISPATCH_OPENAPI_PREBUILT=1",
         "bun",
         "packages/contracts/scripts/gen-api.ts",
     ],
+    generated_srcs = [":api_documents"],
     visibility = ["//visibility:public"],
-)
-
-# The Dispatch API's document (schemas/dispatch-openapi.json) alone, out of :api_generated, at its
-# path from the root. A target whose overlay is another directory takes it as data: the full browser
-# shards of //packages/dispatch, whose overlay is their group's import closure, and whose
-# e2e/visual-guard.ts reads it by path.
-genrule(
-    name = "dispatch_openapi_document",
-    srcs = [":api_generated"],
-    outs = ["schemas/dispatch-openapi.json"],
-    cmd = "cp $(execpath :api_generated)/packages/contracts/schemas/dispatch-openapi.json $@",
-    visibility = ["//packages/dispatch:__pkg__"],
 )
 
 # The daemon API's fixtures: the responses the plugins' tests read, and released-contracts.json
@@ -170,8 +175,7 @@ filegroup(
     srcs = glob(["fixtures/live/**"]) + [
         # e2e/priorities.e2e.ts reads it when the harness lane's Playwright listing loads it.
         "fixtures/priority-ids.json",
-        # The entries gen-api.ts assembles schemas/dispatch-openapi.json from, which
-        # e2e/__tests__/stub-recordings.test.ts and e2e/visual-guard.ts read.
+        # The harness's contract build and OpenAPI readers take the generated documents.
         ":api_documents",
     ],
     visibility = ["//packages/dispatch:__pkg__"],
@@ -220,8 +224,7 @@ filegroup(
         "fixtures/relay-too-large-notice.json",
         "fixtures/session-grant.json",
         "testdata/approval-readers.json",
-        # The entries gen-api.ts assembles both schemas/dispatch-openapi*.json documents from,
-        # which test/route-answers.ts reads.
+        # test/route-answers.ts reads both documents.
         ":api_documents",
     ],
     visibility = ["//packages/envoy-client:__pkg__"],
@@ -236,8 +239,7 @@ filegroup(
         "fixtures/dispatch-targeted-delivery.json",
         "fixtures/envelope-without-role.json",
         "fixtures/session-grant.json",
-        # The entries gen-api.ts assembles schemas/dispatch-openapi.json from, which
-        # @legion/envoy-client/test/route-answers reads.
+        # @legion/envoy-client/test/route-answers reads both documents.
         ":api_documents",
     ],
     visibility = ["//packages/pi-envoy:__pkg__"],
@@ -253,8 +255,7 @@ filegroup(
     visibility = ["//packages/pi-legion:__pkg__"],
 )
 
-# The sources a package that imports @legion/contracts reads: its modules, its manifest, whose
-# exports map names them, and its bunfig.toml and tsconfig.json.
+# The package's sources and build inputs, without the generated overlay.
 filegroup(
     name = "srcs",
     srcs = glob(
@@ -263,6 +264,7 @@ filegroup(
     ) + [
         "bunfig.toml",
         "package.json",
+        "scripts/gen-api.ts",
         "tsconfig.json",
     ],
     visibility = ["//visibility:public"],
@@ -859,19 +861,6 @@ filegroup(
     name = "files_fixtures_live_any",
     srcs = glob(["fixtures/live/*"]),
     visibility = [
-        "//packages/envoy/internal/dispatch/api:__pkg__",
-    ],
-)
-
-# Files the tests of other packages read, each named in the data of that test, among them the
-# OpenAPI check's (//packages/envoy/cmd/dispatch:openapi_check), which reads the committed entries
-# of both documents.
-# keep
-filegroup(
-    name = "files_schemas_dispatch_openapiany_all",
-    srcs = glob(["schemas/dispatch-openapi*/**"]),
-    visibility = [
-        "//packages/envoy/cmd/dispatch:__pkg__",
         "//packages/envoy/internal/dispatch/api:__pkg__",
     ],
 )

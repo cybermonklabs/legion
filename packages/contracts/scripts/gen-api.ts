@@ -1,19 +1,7 @@
-import { mkdirSync } from "node:fs";
+import { copyFileSync, mkdirSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 
 import openapiTS, { astToString, type OpenAPI3 } from "openapi-typescript";
-import { assembleOpenAPI } from "./openapi-files";
-
-// The Go route table emits one committed file per path and component under
-// schemas/dispatch-openapi/ and dispatch-openapi-v2/. This script assembles both
-// uncommitted JSON documents before rendering their uncommitted TypeScript modules.
-// A default developer root install runs this script as its postinstall; CI installs
-// pass --ignore-scripts and run explicit producers before readers. Every consuming
-// package's typecheck runs it too. No Go toolchain is needed: the Go drift check holds
-// the entries to the route table. Direct tsc/editor runs read the last render, so run
-// bun run gen:api here after a pull or branch switch. On a failed developer postinstall
-// the root recipe removes both TypeScript modules; a failed explicit producer stops
-// its reader rather than letting it consume types from an earlier successful render.
 
 // A schema name reaches the file as an exported alias, so it has to be spellable as one.
 const IDENTIFIER = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
@@ -60,12 +48,14 @@ const OWNED_BY_THE_SPLIT: Record<string, true> = {
 // renders `SplitOwnedSchemaName`.
 const MODULES = [
   {
-    document: "schemas/dispatch-openapi.json",
+    version: "1",
+    document: "generated/dispatch-api-v1/openapi.json",
     output: "src/dispatch-api.generated.ts",
     split: true,
   },
   {
-    document: "schemas/dispatch-openapi-v2.json",
+    version: "2",
+    document: "generated/dispatch-api-v2/openapi.json",
     output: "src/dispatch-api-v2.generated.ts",
     split: false,
   },
@@ -116,35 +106,68 @@ ${renderAliases(document, module.split)}
 ${owned}`;
 }
 
-// A module that already holds its render is left alone, so an install that changed nothing
-// leaves the file's time where it was and a type checker watching it has nothing to redo.
-// The image input checker builds into scratch and receives the actual schema entries read.
-export async function buildApi(outputDir: string): Promise<string[]> {
-  const reads: string[] = [];
-  for (const module of MODULES) {
-    const input = resolve(import.meta.dir, "..", module.document);
-    const aggregate = resolve(outputDir, module.document);
-    mkdirSync(dirname(aggregate), { recursive: true });
-    const document = (await assembleOpenAPI(
-      input,
-      (file) => reads.push(file),
-      aggregate
-    )) as OpenAPI3;
+/** Emits both documents from this checkout, or reads both declared inputs, before rendering types. */
+export async function buildApi(contractsDir: string, outputDir: string, prebuilt: boolean) {
+  if (!prebuilt) {
+    for (const { version, document } of MODULES) {
+      const output = resolve(outputDir, document);
+      mkdirSync(dirname(output), { recursive: true });
+      const go = Bun.spawnSync(
+        ["go", "run", "./cmd/dispatch", "openapi", "--version", version, "--out", output],
+        {
+          cwd: resolve(contractsDir, "../envoy"),
+          stdout: "inherit",
+          stderr: "inherit",
+        }
+      );
+      if (go.exitCode !== 0) {
+        throw new Error(`Dispatch OpenAPI v${version} emitter failed (exit ${go.exitCode})`);
+      }
+    }
+  }
+
+  // Read both prerequisites before writing types, so an absent document never leaves a partial
+  // render that another consumer could mistake for a successful run.
+  const documents = await Promise.all(
+    MODULES.map(async (module) => {
+      const input = resolve(prebuilt ? contractsDir : outputDir, module.document);
+      let document: OpenAPI3;
+      try {
+        document = (await Bun.file(input).json()) as OpenAPI3;
+      } catch (cause) {
+        throw new Error(`Cannot read Dispatch OpenAPI v${module.version} document: ${input}`, {
+          cause,
+        });
+      }
+      return { module, input, document };
+    })
+  );
+
+  for (const { module, input, document } of documents) {
+    if (prebuilt && contractsDir !== outputDir) {
+      const output = resolve(outputDir, module.document);
+      mkdirSync(dirname(output), { recursive: true });
+      copyFileSync(input, output);
+    }
     const source = await renderModuleSource(document, module);
     const output = resolve(outputDir, module.output);
     const outputFile = Bun.file(output);
+    // Leave the modification time alone when the render is already up to date.
     if (!(await outputFile.exists()) || (await outputFile.text()) !== source) {
       mkdirSync(dirname(output), { recursive: true });
       await Bun.write(output, source);
     }
   }
-  return reads;
 }
 
-// `bun gen-api.ts [<root>]`: with a root, the outputs go under <root>/packages/contracts, at their
-// paths from the repository's root, which is how //packages/contracts:api_generated builds them
-// once for every target that reads them (bazel/bun/defs.bzl's API_GENERATED).
+// `bun gen-api.ts [<root>]`: an optional root stages the documents and modules under
+// <root>/packages/contracts, as //packages/contracts:api_generated does for its overlay.
 if (import.meta.main) {
+  const contractsDir = resolve(import.meta.dir, "..");
   const root = process.argv[2];
-  await buildApi(root ? resolve(root, "packages/contracts") : resolve(import.meta.dir, ".."));
+  await buildApi(
+    contractsDir,
+    root ? resolve(root, "packages/contracts") : contractsDir,
+    process.env.DISPATCH_OPENAPI_PREBUILT === "1"
+  );
 }

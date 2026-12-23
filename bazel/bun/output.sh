@@ -4,13 +4,14 @@
 # it, and gives the command the target's output directory as its last argument.
 #
 # Usage (the rule writes it):
-#   output.sh <bun> <bun-checkout.sh> <install.tar> <files> <output> <command>...
+#   output.sh <bun> <bun-checkout.sh> <install.tar> <files> <output> <generated> <command>...
 # <bun> is the pinned Bun; <bun-checkout.sh> and <install.tar> the declared install's publisher
 # and archive (@bun_checkout//:install, with its install.sha256, members.txt and workspaces.txt);
 # <files> a file listing every declared input, one path from the execution root a line; <output>
-# the declared directory, from the execution root. The command runs from the copy's root, with
-# PATH, HOME and TMPDIR as build.sh gives a package script, and each program BUN_OUTPUT_TOOLS names
-# (the rule's tools, paths from the execution root, space-separated) first on PATH under its own
+# the declared directory, from the execution root. <generated> is a list of generated files,
+# with execroot path and workspace path separated by a tab, or empty. The command runs from the
+# copy's root, with PATH, HOME and TMPDIR as build.sh gives a package script, and each program
+# BUN_OUTPUT_TOOLS names (paths from the execution root, space-separated) first on PATH under its own
 # name. The output directory lies outside the copy, which the plugin packs
 # (scripts/e2e/lib/pack-plugin.sh) and claude-envoy's build (scripts/build.ts --out) each require
 # of the directory they write.
@@ -21,7 +22,8 @@ publisher=$2
 install=$3
 files=$4
 output=$PWD/$5
-shift 5
+generated=$6
+shift 6
 
 work=$(mktemp -d "$PWD/bun-output.XXXXXX")
 # A package can ship a directory without its write bit, which rm needs to empty it.
@@ -29,6 +31,12 @@ trap 'chmod -R u+w -- "$work" 2>/dev/null; rm -rf -- "$work"' EXIT
 ws=$work/ws
 mkdir -p "$ws" "$work/home" "$work/tmp" "$work/bin" "$output"
 tar -c -h -T "$files" -f - | tar -x -C "$ws" -f -
+if [[ -n "$generated" ]]; then
+  while IFS=$'\t' read -r input relative; do
+    mkdir -p -- "$(dirname -- "$ws/$relative")"
+    cp -L -- "$input" "$ws/$relative"
+  done < "$generated"
+fi
 
 bash "$publisher" publish "$install" "$ws"
 
