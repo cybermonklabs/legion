@@ -527,7 +527,7 @@ test("an inline link keeps its line and grows its hit box without covering its n
       let previous = upper.getBoundingClientRect().y;
       for (let sample = 0; sample < 400; sample += 1) {
         const tick = Promise.withResolvers<void>();
-        setTimeout(tick.resolve, 50);
+        requestAnimationFrame(() => tick.resolve());
         await tick.promise;
         const y = upper.getBoundingClientRect().y;
         stable = y === previous ? stable + 1 : 0;

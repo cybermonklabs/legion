@@ -1,6 +1,7 @@
 import type { Locator, Page, Request, Response, Route } from "@playwright/test";
 
 import type { KeptWrite } from "../web/src/features/writes/write-storage";
+import { untilEarlierTrafficReported } from "./traffic";
 
 declare global {
   interface Window {
@@ -100,7 +101,7 @@ export function replayed(page: Page, method: string, path: string): Promise<Resp
   );
 }
 
-const REAL_STEP_MS = 100;
+const IN_FLIGHT_STEP_MS = 100;
 
 export async function runClockUntil<T>(
   page: Page,
@@ -124,10 +125,8 @@ export async function runClockUntil<T>(
   const quiet = landed.catch(() => undefined);
   try {
     while (waiting) {
-      await page.clock.runFor(out.size === 0 ? stepMs : Math.min(stepMs, REAL_STEP_MS));
-      const margin = Promise.withResolvers<void>();
-      setTimeout(margin.resolve, REAL_STEP_MS);
-      await Promise.race([quiet, margin.promise]);
+      await page.clock.runFor(out.size === 0 ? stepMs : Math.min(stepMs, IN_FLIGHT_STEP_MS));
+      if (waiting) await Promise.race([quiet, untilEarlierTrafficReported(page)]);
     }
   } finally {
     page.off("request", went);

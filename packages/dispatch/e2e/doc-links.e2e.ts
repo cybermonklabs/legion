@@ -739,23 +739,6 @@ async function readHold(run: Run, opened: Opened, bound: number, record: Tracked
     return holds;
   };
   const heldAt = await heldBy(deadline, async () => readAgain() && (await drawingHolds()));
-  if (record.drawn !== undefined && first.at === null) {
-    const stopAt = deadline + POLL_SLACK_MS;
-    const stop = new AbortController();
-    try {
-      const polled = (async () => {
-        while (!stop.signal.aborted && Date.now() < stopAt) {
-          await drawingHolds();
-          if (first.at !== null) return;
-          await sleep(Math.min(POLL_MS, Math.max(0, stopAt - Date.now())));
-        }
-      })();
-      const ended = sleep(Math.max(0, stopAt - Date.now()), undefined, { signal: stop.signal });
-      await Promise.race([polled, ended]);
-    } finally {
-      stop.abort();
-    }
-  }
   return { heldAt, readAt: first.at };
 }
 

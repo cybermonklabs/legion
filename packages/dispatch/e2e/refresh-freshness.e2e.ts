@@ -1,6 +1,5 @@
 /** @stack real writes after load must reach the open page within 2 s */
-import { setTimeout as sleep } from "node:timers/promises";
-
+import { BATCH_WINDOW_MS } from "../web/src/api/event-feed";
 import { MIN_REFETCH_INTERVAL_MS } from "../web/src/api/query-refresh";
 import {
   createArtifactComment,
@@ -20,6 +19,13 @@ import { seedFakeGithub } from "./fake-github-helpers";
 import { inboxRow } from "./inbox-pane";
 import { issueReferenceName } from "./reference-surfaces";
 import { type APIResponse, expect, type Page, type Route, test } from "./test";
+import {
+  appliedLiveEvent,
+  expectQueriesSettled,
+  untilEarlierTrafficReported,
+  watchApiRequests,
+  watchAppliedLiveEvents,
+} from "./traffic";
 import { asUser } from "./users";
 
 const bob = { actor: { id: "bob", kind: "session" as const }, as: "agent" as const };
@@ -306,6 +312,8 @@ test("budget: a document in another project citing 25 documents reads no issue d
   try {
     const page = await alice.newPage();
     await page.clock.install();
+    await watchAppliedLiveEvents(page);
+    const traffic = watchApiRequests(page);
     const gets: string[] = [];
     page.on("request", (request) => {
       const url = new URL(request.url());
@@ -314,31 +322,24 @@ test("budget: a document in another project citing 25 documents reads no issue d
       }
     });
     await openLive(page, `/issues/${issue.key}/conversation`);
-    await expect(page.getByTestId("issue-header").getByRole("heading", { level: 1 })).toHaveText(
-      issue.title
-    );
-    await expect
-      .poll(
-        async () => {
-          const before = gets.length;
-          // The sample's own width: each attempt counts the reads that arrive in 100 ms of real
-          // time, and the poll ends on the first window that holds none, which is what "the
-          // opening reads have stopped" means here.
-          await sleep(100);
-          return gets.length - before;
-        },
-        { intervals: [50, 50, 100, 200, 500] }
-      )
-      .toBe(0);
+    const loaded = () =>
+      expect(page.getByTestId("issue-header").getByRole("heading", { level: 1 })).toHaveText(
+        issue.title
+      );
+    await expectQueriesSettled(page, traffic, loaded);
     expect(gets, "the page's opening reads").toContain("/api/v1/me/asks/waiting-count");
     gets.length = 0;
 
-    await createProjectDocument("OTHER", { content: `Index: ${index}\n`, name: "Index" }, bob);
-    await page.clock.fastForward(MIN_REFETCH_INTERVAL_MS + 100);
-    // The margin that paragraph names: a read either timer owed leaves the page inside the jump
-    // above, and this window in Node is for it to reach Playwright's counter, which the page's
-    // own clock cannot do. A read that is never made marks nothing else to wait on.
-    await sleep(200);
+    await Promise.all([
+      appliedLiveEvent(
+        page,
+        (event) => event.type === "artifact.created" && event.project === "OTHER"
+      ),
+      createProjectDocument("OTHER", { content: `Index: ${index}\n`, name: "Index" }, bob),
+    ]);
+    await page.clock.runFor(BATCH_WINDOW_MS + MIN_REFETCH_INTERVAL_MS);
+    await untilEarlierTrafficReported(page);
+    await expectQueriesSettled(page, traffic, loaded);
     console.log(`REFETCH-INDEX [${testInfo.project.name}] GETs: ${gets.join(", ")}`);
     const unrelated = gets.filter(
       (path) =>

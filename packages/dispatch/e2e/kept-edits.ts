@@ -1,5 +1,3 @@
-import { setTimeout as sleep } from "node:timers/promises";
-
 import {
   type BrowserContext,
   expect,
@@ -16,6 +14,7 @@ import {
   holdFirstRequest,
   typeAtEnd,
 } from "./editor";
+import { nextFrames } from "./frames";
 import { sql } from "./psql";
 
 export interface StoredEditRow {
@@ -247,7 +246,8 @@ export async function missingCount(
   return (await missingRows(page, id, rows)).length;
 }
 
-const ROWS_WATCH_MS = 3000;
+const ROWS_WATCH_MS = 3_000;
+const keptEditClocks = new WeakSet<BrowserContext>();
 
 export async function rowsStay(
   page: Page,
@@ -255,10 +255,15 @@ export async function rowsStay(
   rows: readonly StoredEditRow[],
   why: string
 ): Promise<void> {
-  for (const deadline = Date.now() + ROWS_WATCH_MS; Date.now() < deadline; ) {
-    expect(await missingRows(page, id, rows), why).toEqual([]);
-    await sleep(100);
+  const context = page.context();
+  if (!keptEditClocks.has(context)) {
+    await page.clock.install();
+    keptEditClocks.add(context);
   }
+  expect(await missingRows(page, id, rows), why).toEqual([]);
+  await page.clock.runFor(ROWS_WATCH_MS);
+  await nextFrames(page);
+  expect(await missingRows(page, id, rows), why).toEqual([]);
 }
 
 export interface SavedEditDocument {

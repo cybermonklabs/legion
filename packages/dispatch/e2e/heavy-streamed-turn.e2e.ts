@@ -2,6 +2,7 @@
 import { markdownWorkerThreshold } from "../web/src/features/refs/markdown-worker-threshold";
 import { type FakeSession, setLiveSessions } from "./agents";
 import { publishAgentStreamFrame } from "./api";
+import { nextFrames } from "./frames";
 import { expectSettled, looseTextLength, markdownBody } from "./heavy-bodies-page";
 import { expect, type Page, test } from "./test";
 import { asUser } from "./users";
@@ -30,7 +31,6 @@ function probed(variable: string, shipped: number): number {
 
 const streamedParagraphs = probed("DISPATCH_STREAM_PROBE_PARAGRAPHS", 4_000);
 const streamedFrames = 60;
-const streamedFrameGapMs = probed("DISPATCH_STREAM_PROBE_FRAME_MS", 80);
 const wholeTurnParagraphs = streamedParagraphs + streamedFrames + 1;
 
 const looseTextIsAFrame = 100;
@@ -130,12 +130,6 @@ async function recordTheStreamedTurn(page: Page): Promise<void> {
   });
 }
 
-function sleepUntil(at: number): Promise<void> {
-  const { promise, resolve } = Promise.withResolvers<void>();
-  setTimeout(resolve, Math.max(0, at - Date.now()));
-  return promise;
-}
-
 const reachThePaintMs = 15_000;
 
 async function aPaintOfTheTurnIsPartWayThrough(page: Page, waitMs: number): Promise<string> {
@@ -176,7 +170,10 @@ test("a reader who opens the live view while a long turn streams is never shown 
   try {
     const page = await alice.newPage();
     await recordTheStreamedTurn(page);
-    await page.goto(`/agents/${session}/live`);
+    const [socket] = await Promise.all([
+      page.waitForEvent("websocket", (socket) => new URL(socket.url()).pathname === "/ws/live"),
+      page.goto(`/agents/${session}/live`),
+    ]);
     const turns = page.getByTestId("agent-message-assistant");
     await expect(turns).toHaveCount(1);
     const turn = turns.last();
@@ -189,14 +186,25 @@ test("a reader who opens the live view while a long turn streams is never shown 
     });
 
     const publishedAt: number[] = [];
-    const firstFrameAt = Date.now();
     for (let frame = 0; frame < streamedFrames; frame += 1) {
-      await sleepUntil(firstFrameAt + frame * streamedFrameGapMs);
-      await publishAgentStreamFrame(
-        session,
-        turnFrame(frame + 2, streamedParagraphs + frame + 1, true)
-      );
-      publishedAt.push(Date.now());
+      const seq = frame + 2;
+      const received = socket.waitForEvent("framereceived", ({ payload }) => {
+        const answer = JSON.parse(String(payload)) as {
+          data?: { seq?: number };
+          event?: string;
+          type?: string;
+        };
+        return answer.type === "agent" && answer.event === "frame" && answer.data?.seq === seq;
+      });
+      await Promise.all([
+        received,
+        publishAgentStreamFrame(session, turnFrame(seq, streamedParagraphs + frame + 1, true)).then(
+          () => {
+            publishedAt.push(Date.now());
+          }
+        ),
+      ]);
+      await nextFrames(page);
     }
     await page.evaluate(() => window.__heavyStreamTurnEnded?.());
     await publishAgentStreamFrame(
@@ -243,14 +251,14 @@ test("a reader who opens the live view while a long turn streams is never shown 
       partBuilt.length,
       `no paint of this turn ran across tasks, so this row measured none of the window it is ` +
         `about: no batch landed in a body already holding blocks in ${samples.length} recorded ` +
-        `samples, at ${streamedParagraphs} paragraphs and ${streamedFrameGapMs} ms a frame`
+        `samples, from a turn seeded with ${streamedParagraphs} paragraphs`
     ).toBeGreaterThan(0);
     expect(
       framesInside.length,
       `no frame was published while a paint was part-way through, so this row measured none of ` +
         `the window it is about: none of ${partBuilt.length} part-built samples in ` +
-        `${samples.length} recorded ones followed a frame published into its own paint, at ` +
-        `${streamedParagraphs} paragraphs and ${streamedFrameGapMs} ms a frame`
+        `${samples.length} recorded ones followed a frame published into its own paint ` +
+        `while the relay sent ${streamedFrames} frames`
     ).toBeGreaterThan(0);
   } finally {
     await alice.close();

@@ -686,6 +686,14 @@ test("a retried upload survives a reload with its file @webkit @firefox", async 
     page.on("dialog", (dialog) => void dialog.accept());
     await page.addInitScript(() => {
       let held = 0;
+      const arrived = Promise.withResolvers<void>();
+      const released = Promise.withResolvers<void>();
+      Object.assign(window, {
+        releaseKeptFilesOpen: async () => {
+          await arrived.promise;
+          released.resolve();
+        },
+      });
       Object.defineProperty(window, "keptFilesOpensHeld", { get: () => held });
       const open = IDBFactory.prototype.open;
       IDBFactory.prototype.open = function delayed(name: string, version?: number) {
@@ -700,17 +708,23 @@ test("a retried upload survives a reload with its file @webkit @firefox", async 
           },
         });
         request.addEventListener("success", (event) => {
-          setTimeout(() => {
-            if (onsuccess === null) return;
+          if (onsuccess === null) return;
+          arrived.resolve();
+          void released.promise.then(() => {
             held += 1;
-            onsuccess.call(request, event);
-          }, 1_000);
+            onsuccess?.call(request, event);
+          });
         });
         return request;
       };
     });
     const opensHeld = async (): Promise<number> =>
       await page.evaluate(() => Number(Reflect.get(window, "keptFilesOpensHeld") ?? -1));
+    const releaseOpen = () =>
+      page.evaluate(async () => {
+        const release = Reflect.get(window, "releaseKeptFilesOpen") as () => Promise<void>;
+        await release();
+      });
     const keys: (string | undefined)[] = [];
     page.on("request", (request) => {
       if (request.method() === "POST" && new URL(request.url()).pathname === path) {
@@ -737,12 +751,14 @@ test("a retried upload survives a reload with its file @webkit @firefox", async 
       name: "once.bin",
     });
     await page.getByRole("button", { exact: true, name: "Upload" }).click();
+    await releaseOpen();
     const indicator = pendingWrites(page);
     await expect(indicator.getByRole("status")).toHaveText("Saving 1 change…");
     await expect.poll(() => keys.length, { intervals: [50] }).toBe(1);
 
     answers = "refuse";
     await page.reload();
+    await releaseOpen();
     await expect(indicator).toContainText("Not saved: Upload of once.bin");
     await expect.poll(() => keys.length).toBe(2);
     const refused = keys[1];
@@ -756,6 +772,7 @@ test("a retried upload survives a reload with its file @webkit @firefox", async 
 
     answers = "through";
     await page.reload();
+    await releaseOpen();
     await openArtifacts();
     await expect(page.getByTestId("artifact-once-bin")).toContainText("1 version", {
       timeout: 10_000,

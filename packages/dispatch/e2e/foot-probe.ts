@@ -791,7 +791,9 @@ export async function sampleFootRest({
       )
       .join(",");
     seen.add([insets, document.documentElement.scrollHeight, Math.round(scrollY), marks].join("|"));
-    await new Promise((resolve) => setTimeout(resolve, 100));
+    const frame = Promise.withResolvers<void>();
+    requestAnimationFrame(() => frame.resolve());
+    await frame.promise;
   }
   return [...seen];
 }

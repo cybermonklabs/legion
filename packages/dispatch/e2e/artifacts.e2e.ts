@@ -2,7 +2,6 @@
 import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
-import { setTimeout as sleep } from "node:timers/promises";
 
 import { RECONNECT_SPREAD_MS } from "../web/src/api/live-socket";
 import { QUERY_RETRY_DELAY_MS } from "../web/src/api/query-client";
@@ -41,6 +40,7 @@ import {
   type TestInfo,
   test,
 } from "./test";
+import { expectQueriesSettled, watchApiRequests } from "./traffic";
 import { assertPageFits } from "./unclipped";
 
 async function diagramFile(testInfo: TestInfo): Promise<string> {
@@ -973,6 +973,7 @@ test("an edit typed while the socket was down survives a text refetch the server
   await typeAtEnd(page, "offline edit");
   let refused = 0;
   const textRoute = `**/api/v1/artifacts/${upload.artifact.id}/text`;
+  const traffic = watchApiRequests(page);
   await page.route(textRoute, async (route) => {
     refused += 1;
     await route.fulfill({
@@ -997,8 +998,7 @@ test("an edit typed while the socket was down survives a text refetch the server
       { intervals: [50, 50, 100, 200, 500] }
     )
     .toBeGreaterThanOrEqual(3);
-  await sleep(250);
-  await expect(documentEditor(page)).toBeVisible();
+  await expectQueriesSettled(page, traffic, () => expect(documentEditor(page)).toBeVisible());
   await expect(documentEditor(page)).toContainText("offline edit");
   await expect(page.getByRole("button", { name: "Rebuild from the latest version" })).toHaveCount(
     0

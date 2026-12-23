@@ -200,10 +200,10 @@ export async function queuedKeys(page: Page, field: Locator) {
         return entry;
       });
     },
-    type: (key: string): Promise<unknown>[] => {
+    type: (key: string, at = Date.now()): Promise<unknown>[] => {
       const code = `Key${key.toUpperCase()}`;
       const windowsVirtualKeyCode = key.toUpperCase().charCodeAt(0);
-      const timestamp = Date.now() / 1000;
+      const timestamp = at / 1000;
       return [
         cdp.send("Input.dispatchKeyEvent", {
           code,
@@ -226,9 +226,23 @@ export async function queuedKeys(page: Page, field: Locator) {
   };
 }
 
-export function busyPage(page: Page, ms: number): Promise<void> {
-  return page.evaluate((busy) => {
+export async function beginBusyPage(
+  page: Page,
+  ms: number
+): Promise<{ readonly ended: Promise<void> }> {
+  const began = Promise.withResolvers<void>();
+  await page.exposeFunction("__dispatchBusyPageStarted", () => began.resolve());
+  const ended = page.evaluate((busy) => {
     const start = performance.now();
+    const report = Reflect.get(window, "__dispatchBusyPageStarted") as () => Promise<void>;
+    void report();
     while (performance.now() - start < busy) {}
   }, ms);
+  await Promise.race([
+    began.promise,
+    ended.then(() => {
+      throw new Error("the busy page task completed before its start reached the input driver");
+    }),
+  ]);
+  return { ended };
 }

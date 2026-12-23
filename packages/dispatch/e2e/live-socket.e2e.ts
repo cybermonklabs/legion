@@ -1,5 +1,5 @@
 /** @stack real the `/ws/live` socket's own behaviour */
-import { createHash, randomUUID } from "node:crypto";
+import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
@@ -52,7 +52,7 @@ import { refuseLabelSave } from "./refused-label-write";
 import { restoreRetiredBuilds, retireTheServedBuild } from "./seed";
 import { navigateInApp } from "./sends";
 import { expect, type Page, type Request, test, type WebSocketRoute } from "./test";
-import { loadsDocument } from "./traffic";
+import { loadsDocument, untilEarlierTrafficReported } from "./traffic";
 import { asUser } from "./users";
 
 const agent: FakeSession = {
@@ -142,15 +142,6 @@ async function waitForReads(traffic: ApiTraffic, timeout?: number): Promise<void
       ...(timeout === undefined ? {} : { timeout }),
     })
     .toEqual([]);
-}
-
-async function untilEarlierTrafficReported(page: Page): Promise<void> {
-  const path = `/live-socket-fence/${randomUUID()}`;
-  const reported = page.waitForRequest((request) => new URL(request.url()).pathname === path);
-  await page.evaluate(async (url) => {
-    await fetch(url, { cache: "no-store" });
-  }, path);
-  await reported;
 }
 
 const READS_DUE_MS = BATCH_WINDOW_MS + MIN_REFETCH_INTERVAL_MS;

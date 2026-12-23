@@ -1,9 +1,8 @@
 /** @stack real the edit lands and is re-read; each draws the diagram inside the live document
  *  editor */
-import { setTimeout as sleep } from "node:timers/promises";
-
 import { createComment, createIssue, createProject, editComment, getArtifactText } from "./api";
 import { blockId, documentEditor, openSpec, placeCaret } from "./editor";
+import { nextFrames } from "./frames";
 import {
   expectHeldAndResponsive,
   failMermaidWorkersOnCall,
@@ -14,6 +13,7 @@ import {
   withoutScrollAnchoring,
 } from "./mermaid-helpers";
 import { type BrowserContext, expect, type Locator, type Page, test } from "./test";
+import { untilEarlierTrafficReported } from "./traffic";
 import { asUser } from "./users";
 
 declare global {
@@ -94,8 +94,6 @@ function watchSourceAsCode(page: Page): (source: string) => Promise<void> {
       .toHaveLength(1);
   };
 }
-
-const REQUEST_MARGIN_MS = 250;
 
 async function recordGoogleFonts(context: BrowserContext): Promise<string[]> {
   const requested: string[] = [];
@@ -190,7 +188,8 @@ async function expectNothingHostile(
   await expect(diagram).toBeVisible();
   await expect(diagram).toContainText("Hostile label");
   expect(await hostileLeftovers(preview)).toEqual([]);
-  await sleep(REQUEST_MARGIN_MS);
+  await nextFrames(page);
+  await untilEarlierTrafficReported(page);
   expect(await page.evaluate(() => window.__hostile)).toEqual([]);
   expect(requested).toEqual([]);
 }
@@ -359,7 +358,11 @@ test("a document's mermaid diagram draws, styles nothing outside it, and fetches
     expect(ownStyles).toContainEqual(expect.stringContaining("--_text"));
     expect(ownStyles?.filter((style) => style?.includes("@import"))).toEqual([]);
 
-    await sleep(REQUEST_MARGIN_MS);
+    await page.evaluate(async () => {
+      await document.fonts.ready;
+    });
+    await nextFrames(page);
+    await untilEarlierTrafficReported(page);
     expect(googleFonts).toEqual([]);
   } finally {
     await alice.close();
@@ -495,6 +498,7 @@ test("a reader who scrolls after a block link lands is not pulled back once the 
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
+    await page.clock.install();
     await holdMermaidWorkers(page);
     await page.goto(`/issues/${issue.key}/spec#b-${target}`);
     const editor = documentEditor(page);
@@ -514,7 +518,8 @@ test("a reader who scrolls after a block link lands is not pulled back once the 
     await page.evaluate(() => window.__releaseMermaid?.());
     await expect(diagram).toBeVisible();
     await settledScrollTop(page);
-    await sleep(PULL_BACK_MARGIN_MS);
+    await page.clock.runFor(PULL_BACK_MARGIN_MS);
+    await nextFrames(page);
     expect(await page.evaluate(() => document.scrollingElement?.scrollTop)).toBe(scrolled);
     await expect(paragraph).not.toBeInViewport();
   } finally {

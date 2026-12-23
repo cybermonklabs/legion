@@ -43,6 +43,7 @@ import {
 import { measureBrowserLoad } from "./browser-consumption";
 import { expectBuildlessPageRefused } from "./cross-build-live";
 import { seedDeliveryFixture } from "./delivery-seed";
+import { documentFrame } from "./document-frames";
 import { connectedDot, documentEditor, documentTransport, typeAtEnd } from "./editor";
 import { expectTimeout } from "./expect-timeout";
 import {
@@ -117,6 +118,7 @@ import {
   test,
   type WebSocket,
 } from "./test";
+import { untilEarlierTrafficReported } from "./traffic";
 import { type Dist, pairVerdict, readDist } from "./two-builds-pair";
 import { signIn } from "./users";
 import { decodeFrame, frameBytes } from "./witness/doc-wire";
@@ -582,7 +584,6 @@ async function storedClients(artifactId: string): Promise<Set<number>> {
   return clients;
 }
 
-// SLOW(>=2s): the lock is held for more than five seconds by design.
 // If this test fails because it is brittle, delete it.
 test(`a page of ${builds.b} syncs writable on the server of ${builds.a} while a writer holds the document's lock, and its saved rows are applied`, async ({
   browser,
@@ -625,13 +626,19 @@ test(`a page of ${builds.b} syncs writable on the server of ${builds.a} while a 
     const page = await tab.newPage();
     await page.goto(`/projects/XBL/issues`);
     await seedRows(page, [hidden, visible]);
-    const docSockets: { opened: number; closed?: number }[] = [];
+    const docSockets: ("open" | "closed")[] = [];
+    const firstScope = Promise.withResolvers<string | undefined>();
     page.on("websocket", (socket) => {
       if (!new URL(socket.url()).pathname.startsWith("/ws/doc/")) return;
-      const record: { opened: number; closed?: number } = { opened: Date.now() };
-      docSockets.push(record);
+      const index = docSockets.push("open") - 1;
+      if (index === 0) {
+        socket.on("framereceived", ({ payload }) => {
+          const frame = documentFrame(payload, "server", 0, index);
+          if (frame.auth?.kind === 2) firstScope.resolve(frame.auth.scope);
+        });
+      }
       socket.on("close", () => {
-        record.closed = Date.now();
+        docSockets[index] = "closed";
       });
     });
 
@@ -654,17 +661,15 @@ test(`a page of ${builds.b} syncs writable on the server of ${builds.a} while a 
           "read-only editors"
         )
         .toBe(0);
-      const opened = docSockets[0]?.opened ?? Date.now();
-      // Past five seconds from the socket's opening, the lock still held: a token answer that waited for the lock closes the tab's one socket at five seconds, so six show it stayed open and opened no other.
-      await page.waitForTimeout(Math.max(0, opened + 6_000 - Date.now()));
+      expect(
+        await firstScope.promise,
+        "the first socket's token is answered while the document lock is held"
+      ).toBe("read-write");
       expect(held.events.at(-1)?.what, "the document's lock, held through the checks").toBe(
         "acquired"
       );
       expect
-        .soft(
-          docSockets.map((socket) => (socket.closed === undefined ? "open" : "closed")),
-          "the tab's document sockets, past five seconds of the held lock"
-        )
+        .soft(docSockets, "the tab's only socket after its token is answered")
         .toEqual(["open"]);
     } finally {
       await held.commit();
@@ -885,6 +890,7 @@ test("a tab of a retired build keeps its refused write and its drafts through th
   let retired = false;
   try {
     const page = await context.newPage();
+    await page.clock.install();
     page.on("dialog", (dialog) => void dialog.accept());
     const entry = page.locator('head > script[type="module"][src^="/assets/"]');
     const sockets = watchLiveSockets(page);
@@ -972,8 +978,9 @@ test("a tab of a retired build keeps its refused write and its drafts through th
       .poll(() => closes, "the rotation's close, then the close of a retired build's page")
       .toEqual([1012, 4001, 4002]);
     expect((await liveSocketsProxied()).map((socket) => socket.upstream)).toEqual(["b", "a", "a"]);
-    // Longer than the first reconnect's 2 s spread, in which a page that missed the code reopens.
-    await page.waitForTimeout(3_000);
+    // Advance past the two-second reconnect spread, then let Playwright report browser I/O.
+    await page.clock.runFor(3_000);
+    await untilEarlierTrafficReported(page);
     expect(closes, "the page opened no live socket after the retired build's close").toHaveLength(
       3
     );

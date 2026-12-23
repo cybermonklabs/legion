@@ -2,8 +2,8 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { setTimeout as sleep } from "node:timers/promises";
 import type { Version } from "@legion/contracts";
+import { MessageType } from "@legion/proof-editor/sync-wire";
 
 import {
   createComment,
@@ -18,6 +18,7 @@ import {
   patchIssue,
 } from "./api";
 import { runDispatch } from "./dispatch-cli";
+import { documentFrame } from "./document-frames";
 import {
   connectedDot,
   countDocumentSockets,
@@ -32,6 +33,7 @@ import {
   selectEditorText,
   typeAtEnd,
 } from "./editor";
+import { nextFrames } from "./frames";
 import { engineParagraphs } from "./read-back";
 import { type BrowserContext, expect, test } from "./test";
 import { assertPageFits } from "./unclipped";
@@ -532,13 +534,14 @@ test("a dropped document transport reconnects the mounted editor and leaves one 
 const DOCUMENT_RECEIVE_TIMEOUT_MS = 30_000;
 const PAST_THE_RECEIVE_TIMEOUT_MS = DOCUMENT_RECEIVE_TIMEOUT_MS + 12_000;
 const PROVIDER_TIMER_STEP_MS = DOCUMENT_RECEIVE_TIMEOUT_MS / 10;
-const PROVIDER_ECHO_MS = 100;
+// Yjs renews awareness at half its 30 s timeout, checked every 3 s.
+const AWARENESS_RENEWAL_STEP_MS = DOCUMENT_RECEIVE_TIMEOUT_MS / 2 + PROVIDER_TIMER_STEP_MS;
 
 for (const row of [
   { key: "IDLE", reader: "an editor", readOnly: false },
   { key: "VIEW", reader: "a read-only viewer", readOnly: true },
 ]) {
-  // SLOW(>=2s): fourteen clock steps through the provider's half-minute receive timeout, each
+  // Drive browser time, but let each real awareness exchange reach the browser before running it on.
   test(`an idle document provider stays on one connection past its receive timeout, as ${row.reader}`, async ({
     browser,
   }) => {
@@ -557,6 +560,10 @@ for (const row of [
       const page = await alice.newPage();
       await page.clock.install();
       const sockets = countDocumentSockets(page, issue.primary_artifact_id);
+      const opened = page.waitForEvent(
+        "websocket",
+        (socket) => new URL(socket.url()).pathname === `/ws/doc/${issue.primary_artifact_id}`
+      );
       await page.goto(`/issues/${issue.key}/spec`);
       await expect(documentEditor(page)).toContainText("It stays connected.");
       if (row.readOnly) {
@@ -568,9 +575,18 @@ for (const row of [
       await expect.poll(sockets).toBe(1);
 
       const started = await page.evaluate(() => Date.now());
-      for (let spent = 0; spent < PAST_THE_RECEIVE_TIMEOUT_MS; spent += PROVIDER_TIMER_STEP_MS) {
-        await page.clock.runFor(PROVIDER_TIMER_STEP_MS);
-        await sleep(PROVIDER_ECHO_MS);
+      const socket = await opened;
+      const isAwareness = ({ payload }: { payload: string | Buffer }) =>
+        documentFrame(payload, "server", 0, 0).type === MessageType.Awareness;
+      for (let spent = 0; spent < PAST_THE_RECEIVE_TIMEOUT_MS; spent += AWARENESS_RENEWAL_STEP_MS) {
+        const step = Math.min(AWARENESS_RENEWAL_STEP_MS, PAST_THE_RECEIVE_TIMEOUT_MS - spent);
+        if (step === AWARENESS_RENEWAL_STEP_MS) {
+          const echo = socket.waitForEvent("framereceived", isAwareness);
+          await Promise.all([echo, page.clock.runFor(step)]);
+          await nextFrames(page);
+        } else {
+          await page.clock.runFor(step);
+        }
       }
       const spentOnThePage = (await page.evaluate(() => Date.now())) - started;
       expect(spentOnThePage).toBeGreaterThanOrEqual(PAST_THE_RECEIVE_TIMEOUT_MS);

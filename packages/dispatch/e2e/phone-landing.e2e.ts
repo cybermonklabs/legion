@@ -142,9 +142,6 @@ async function openWithReadLast(
       requestAnimationFrame(() => frame.resolve());
       await frame.promise;
     }
-    const margin = Promise.withResolvers<void>();
-    setTimeout(margin.resolve, 300);
-    await margin.promise;
   });
   expect(held, `${label}: the tab made exactly one ${last} read while it was held`).toHaveLength(1);
   await held[0]?.continue();

@@ -6,7 +6,6 @@
  *  `DISPATCH_E2E_GITHUB_EVENTS=1` run publishes on the stack's own JetStream to both processes,
  *  which reach Postgres through the notification relay (e2e/pg-notify-relay.ts) */
 import { randomBytes, randomUUID } from "node:crypto";
-import { setTimeout as sleep } from "node:timers/promises";
 import type { BrowserContext, Locator, Page, Route } from "@playwright/test";
 
 import {
@@ -22,6 +21,7 @@ import {
 } from "./fake-github-helpers";
 import {
   ageGithubState,
+  type GithubAging,
   githubAccount,
   githubAction,
   githubAuthority,
@@ -505,16 +505,27 @@ async function validityAcrossHits(
   context: BrowserContext,
   source: Source,
   version: 1 | 2,
-  apart: number
+  authority: Extract<GithubAging, { kind: "visibility" | "proof" }>
 ) {
   const query = { blob: blobOf(source.commit, source.paths[0]), from: 10, to: 12 };
-  const first = await readThroughBoth(context, source.repo, query, version);
-  await sleep(apart);
-  const second = await readThroughBoth(context, source.repo, query, version);
-  return {
-    first: first.map((read) => read.validityMs ?? -1),
-    second: second.map((read) => read.validityMs ?? -1),
-  };
+  await ageGithubState(authority);
+  const before = await githubAuthority(authority);
+  const first = (await readThroughBoth(context, source.repo, query, version)).map(
+    (read) => read.validityMs ?? -1
+  );
+  expect(await githubAuthority(authority), "the first hits did not renew authority").toBe(before);
+
+  // Both callers start one minute before expiry. Give the record half of the shortest
+  // validity just observed without sleeping on either server's clock.
+  const remaining = Math.floor(Math.min(...first) / 2);
+  expect(remaining, "room to age the cached authority before it expires").toBeGreaterThan(0);
+  await ageGithubState({ ...authority, ageMs: authority.ageMs + minutes(1) - remaining });
+  const aged = await githubAuthority(authority);
+  const second = (await readThroughBoth(context, source.repo, query, version)).map(
+    (read) => read.validityMs ?? -1
+  );
+  expect(await githubAuthority(authority), "the second hits did not renew authority").toBe(aged);
+  return { first, second };
 }
 
 // SLOW(>=2s): ages four PUBLIC decisions to each side of their twenty-four hours.
@@ -541,14 +552,12 @@ test("visibility expires at twenty-four hours with and without event coverage", 
   for (const { coverage, source, version } of cases) {
     await expectBoth(page.context(), source, version, "lines", `the warm ${coverage} read`);
     await patchFakeGithubRepo(source.repo, { visibility: "PRIVATE" });
-    await ageGithubState({
+    const before = await previewCounter(source.repo);
+    const hits = await validityAcrossHits(page.context(), source, version, {
       ageMs: hours(24) - minutes(1),
       kind: "visibility",
       repository: source.repo,
     });
-    const decided = await githubAuthority({ kind: "visibility", repository: source.repo });
-    const before = await previewCounter(source.repo);
-    const hits = await validityAcrossHits(page.context(), source, version, 1_500);
     for (const validity of [...hits.first, ...hits.second]) {
       expect(
         validity,
@@ -559,10 +568,6 @@ test("visibility expires at twenty-four hours with and without event coverage", 
     expect(Math.max(...hits.second), "validity after a second hit, which counts down").toBeLessThan(
       Math.min(...hits.first)
     );
-    expect(
-      await githubAuthority({ kind: "visibility", repository: source.repo }),
-      "the decision's time after two hits"
-    ).toBe(decided);
     expect(
       await before.reads(),
       `GitHub requests of the ${coverage} decision before its bound`
@@ -615,29 +620,19 @@ test("private proof expires at one hour or earlier token expiry", async ({ page 
     await expectBoth(page.context(), source, version, "lines", "Alice's warm proof");
     readable = readable.filter((repo) => repo !== source.repo);
     await changeFakeGithubUser(alice.login, withReads(alice, readable));
-    await ageGithubState({
+    const before = await previewCounter(source.repo);
+    const hits = await validityAcrossHits(page.context(), source, version, {
       ageMs: minutes(59),
       githubUserId: alice.id,
       kind: "proof",
       repository: source.repo,
     });
-    const proved = await githubAuthority({
-      githubUserId: alice.id,
-      kind: "proof",
-      repository: source.repo,
-    });
-    const before = await previewCounter(source.repo);
-    const hits = await validityAcrossHits(page.context(), source, version, 1_500);
     expect(
       Math.max(...hits.second),
       "the proof's validity after a second hit, which counts down"
     ).toBeLessThan(Math.min(...hits.first));
     for (const validity of [...hits.first, ...hits.second])
       expect(validity).toBeLessThanOrEqual(minutes(1));
-    expect(
-      await githubAuthority({ githubUserId: alice.id, kind: "proof", repository: source.repo }),
-      "the proof's time after two hits"
-    ).toBe(proved);
     expect(await before.reads(), "GitHub requests of the proof before its hour").toEqual([]);
     await ageGithubState({
       ageMs: minutes(61),

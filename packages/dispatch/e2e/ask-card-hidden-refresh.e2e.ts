@@ -1,6 +1,5 @@
 /** @stack real The event feed's incomplete replay must leave far-away ask threads unread. */
 import { writeFileSync } from "node:fs";
-import { setTimeout as sleep } from "node:timers/promises";
 
 import { BATCH_WINDOW_MS } from "../web/src/api/event-feed";
 import { RECONNECT_SPREAD_MS } from "../web/src/api/live-socket";
@@ -15,9 +14,11 @@ import {
 import { asSession, THREAD_SESSION } from "./inbox-threads";
 import { isLiveSocketUrl } from "./live-socket-watch";
 import { expect, test } from "./test";
+import { expectQueriesSettled, watchApiRequests } from "./traffic";
 import { asUser } from "./users";
 
-// SLOW(>=2s): A five-second observation catches reads owed by cards mounted without intersection reports.
+const SHOW_OBSERVATION_MS = 5_000;
+
 test("showing a conversation loaded hidden reads only nearby ask threads after a feed gap", async ({
   browser,
 }, testInfo) => {
@@ -130,6 +131,7 @@ test("showing a conversation loaded hidden reads only nearby ask threads after a
     const pending = new Set<object>();
     const reads: string[] = [];
     let collecting = false;
+    const traffic = watchApiRequests(page);
     page.on("request", (request) => {
       const path = new URL(request.url()).pathname;
       if (request.method() !== "GET" || !path.startsWith("/api/")) return;
@@ -169,13 +171,20 @@ test("showing a conversation loaded hidden reads only nearby ask threads after a
     await expect.poll(() => starts).toEqual([true, false]);
     await page.clock.runFor(BATCH_WINDOW_MS + 1);
 
+    const shownAt = await page.evaluate(() => Date.now());
     collecting = true;
-    const shownAt = Date.now();
+    const readAfterShow = page.waitForRequest(
+      (request) =>
+        request.method() === "GET" &&
+        /^\/api\/v1\/asks\/[0-9a-f-]{36}$/.test(new URL(request.url()).pathname)
+    );
     await page.evaluate(() => {
       const record = window as unknown as { __show: () => void };
       record.__show();
     });
-    await sleep(Math.max(0, shownAt + 5_000 - Date.now()));
+    await readAfterShow;
+    await page.clock.runFor(SHOW_OBSERVATION_MS);
+    await expectQueriesSettled(page, traffic, () => expect(cards).toHaveCount(askCount));
     collecting = false;
     const geometry = await cards.evaluateAll((elements) =>
       elements.map((element) => {
@@ -196,7 +205,7 @@ test("showing a conversation loaded hidden reads only nearby ask threads after a
       far: geometry.filter((card) => card.far).length,
       askReads: reads.length,
       reads,
-      durationMs: Date.now() - shownAt,
+      durationMs: (await page.evaluate(() => Date.now())) - shownAt,
     };
     writeFileSync(testInfo.outputPath("hidden-refresh.json"), JSON.stringify(evidence, null, 2));
     console.log(`HIDDEN_REFRESH_COUNTS ${JSON.stringify(evidence)}`);

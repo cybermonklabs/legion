@@ -1,6 +1,4 @@
 /** @stack real snooze write; server refusal; server refusals */
-import { setTimeout as sleep } from "node:timers/promises";
-
 import { BATCH_WINDOW_MS } from "../web/src/api/event-feed";
 import { MIN_REFETCH_INTERVAL_MS } from "../web/src/api/query-refresh";
 import { setLiveSessions } from "./agents";
@@ -36,6 +34,7 @@ import {
 } from "./keyed-writes";
 import { hasReadingPane } from "./reading-pane";
 import { expect, type Page, test } from "./test";
+import { appliedLiveEvent, untilEarlierTrafficReported, watchAppliedLiveEvents } from "./traffic";
 import { asUser } from "./users";
 
 function snoozeRequest(page: Page, askId: string) {
@@ -257,7 +256,6 @@ test.describe("inbox selection", () => {
       await context.close();
     }
   });
-  // SLOW(>=2s): a held refusal waits out a live event, a batch window and a refetch interval.
   test("a refusal reaches the reader even when the optimistic snooze empties the view", async ({
     browser,
   }) => {
@@ -266,39 +264,24 @@ test.describe("inbox selection", () => {
     const refusedAsk = await createAsk(issue.key, { question: "First decision" }, session);
     await createAsk(issue.key, { question: "Second decision" }, session);
     const context = await asUser(browser, "alice");
+    const refusal = Promise.withResolvers<void>();
     try {
       const page = await context.newPage();
+      await page.clock.install();
+      await watchAppliedLiveEvents(page);
       const inboxReads: string[] = [];
       page.on("request", (request) => {
         if (request.method() === "GET" && new URL(request.url()).pathname === "/api/v1/inbox") {
           inboxReads.push(request.url());
         }
       });
-      const snoozeEvents: string[] = [];
-      page.on("websocket", (socket) => {
-        if (new URL(socket.url()).pathname !== "/ws/live") return;
-        socket.on("framereceived", ({ payload }) => {
-          const frame = String(payload);
-          if (
-            frame.includes("user_state.updated") &&
-            frame.includes('"login":"alice"') &&
-            frame.includes('"snoozed"')
-          ) {
-            snoozeEvents.push(frame);
-          }
-        });
-      });
       await page.goto("/?section=needs-you");
       const rows = page.locator("[data-inbox-row]");
       await expect(rows).toHaveCount(2);
       await page.locator("body").focus();
 
-      let refuse: (() => void) | undefined;
-      const held = new Promise<void>((resolve) => {
-        refuse = resolve;
-      });
       await page.route(`**/api/v1/me/asks/${refusedAsk.id}/snooze`, async (route) => {
-        await held;
+        await refusal.promise;
         return route.fulfill({
           body: JSON.stringify({ code: "INVALID_SNOOZE", error: "snoozed_until must be a moment" }),
           contentType: "application/json",
@@ -314,27 +297,39 @@ test.describe("inbox selection", () => {
       const bar = page.getByRole("toolbar", { name: "Selected rows" });
       await expect(bar).toContainText("2 selected");
       inboxReads.length = 0;
-      await pickFromList(listTrigger(bar, "Snooze selected asks"), "Tomorrow");
+      const snoozed = appliedLiveEvent(
+        page,
+        (event) =>
+          event.type === "user_state.updated" &&
+          event.login === "alice" &&
+          Array.isArray(event.changed) &&
+          event.changed.includes("snoozed")
+      );
+      await Promise.all([
+        snoozed,
+        pickFromList(listTrigger(bar, "Snooze selected asks"), "Tomorrow"),
+      ]);
 
       await expect(rows).toHaveCount(0);
       await expect(bar).toHaveCount(1);
       await expect(bar).toContainText("Snoozing 2…");
       await expect(bar).not.toContainText("0 selected");
 
-      await expect.poll(() => snoozeEvents.length).toBeGreaterThan(0);
-      await sleep(BATCH_WINDOW_MS + MIN_REFETCH_INTERVAL_MS + 200);
+      await page.clock.runFor(BATCH_WINDOW_MS + MIN_REFETCH_INTERVAL_MS);
+      await untilEarlierTrafficReported(page);
       expect(inboxReads, "reads of the Inbox sent while the pick is out").toEqual([]);
       await expect(rows).toHaveCount(0);
 
       await expect(listTrigger(bar, "Snooze selected asks")).toBeDisabled();
 
-      refuse?.();
+      refusal.resolve();
 
       await expect(bar).toContainText("Could not snooze 1 of 2: snoozed_until must be a moment.");
       await expect(bar).toContainText("1 selected");
       await expect(rows).toHaveCount(1);
       await expect(rows.nth(0)).toHaveAttribute("data-inbox-row", refusedAsk.id);
     } finally {
+      refusal.resolve();
       await context.close();
     }
   });

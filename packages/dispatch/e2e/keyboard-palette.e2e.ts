@@ -1,6 +1,4 @@
 /** @stack real the action is a write; the server's search answer; the server's search hits */
-import { setTimeout as sleep } from "node:timers/promises";
-
 import { issueSearchIn, openAgents, plannerMention, seedAgents, shownAgentRows } from "./agents";
 import { createIssue, createProject, getIssue, patchIssue } from "./api";
 import { listTrigger } from "./filters";
@@ -9,6 +7,7 @@ import { inboxSearchBox } from "./inbox-filter";
 import { modKey, openIssue } from "./keyboard-palette";
 import { searchable, searchPath } from "./search";
 import { devices, expect, test } from "./test";
+import { untilEarlierTrafficReported } from "./traffic";
 import { asUser } from "./users";
 
 test("the palette lists the issue page's actions, guarded like their buttons, and runs one", async ({
@@ -599,7 +598,7 @@ test("a row whose control has gone since the palette opened does nothing", async
 
     await reopen.click();
     await expect(dialog).toHaveCount(0);
-    await sleep(100);
+    await untilEarlierTrafficReported(page);
     expect((await getIssue(issue.key)).status).toBe("in_progress");
     expect(patches).toBe(0);
   } finally {

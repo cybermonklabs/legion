@@ -17,12 +17,7 @@ test.use({ trace: "off" });
 declare global {
   interface Window {
     __conversationLongTasks?: { duration: number; startTime: number }[];
-    __conversationDraw?: {
-      every?: number;
-      inBound?: { at: number; ids: string[] };
-      last?: string[];
-      done?: boolean;
-    };
+    __conversationDraw?: Promise<Drawn>;
   }
 }
 
@@ -126,8 +121,9 @@ function pressConversation(page: Page, expected: readonly string[] = []): Promis
         const at = performance.now();
         if (expected.length > 0) {
           const want = new Set(expected);
-          const record: NonNullable<Window["__conversationDraw"]> = {};
-          window.__conversationDraw = record;
+          const finished = Promise.withResolvers<Drawn>();
+          window.__conversationDraw = finished.promise;
+          let inBound: Drawn["inBound"] | undefined;
           const list = () => document.querySelector('ol[aria-label="Conversation turns"]');
           const turns = () =>
             Array.from(
@@ -140,19 +136,24 @@ function pressConversation(page: Page, expected: readonly string[] = []): Promis
             if (ids.length !== want.size || new Set(ids).size !== want.size) return;
             if (!ids.every((id) => want.has(id))) return;
             const every = performance.now() - at;
-            record.every = every;
-            record.inBound ??= { at: every, ids };
-            record.last = ids;
             observer.disconnect();
+            clearTimeout(boundary);
+            clearTimeout(watchdog);
+            finished.resolve({ every, inBound: inBound ?? { at: every, ids }, last: ids });
           });
           observer.observe(document, { childList: true, subtree: true });
-          setTimeout(() => {
-            record.inBound ??= { at: performance.now() - at, ids: turns() };
+          const boundary = setTimeout(() => {
+            inBound = { at: performance.now() - at, ids: turns() };
           }, bound);
-          setTimeout(() => {
+          const watchdog = setTimeout(() => {
             observer.disconnect();
-            record.last ??= turns();
-            record.done = true;
+            clearTimeout(boundary);
+            const last = turns();
+            finished.resolve({
+              every: undefined,
+              inBound: inBound ?? { at: performance.now() - at, ids: last },
+              last,
+            });
           }, watch);
         }
         pressed.resolve(at);
@@ -207,29 +208,20 @@ interface Drawn {
   readonly last: readonly string[];
 }
 
-async function drawnInPage(page: Page): Promise<Drawn> {
-  const finished = await page.waitForFunction(
-    () => {
-      const record = window.__conversationDraw;
-      return record !== undefined && (record.every !== undefined || record.done === true)
-        ? record
-        : false;
-    },
-    undefined,
-    { polling: 1_000, timeout: DRAW_WATCH_MS + 5_000 }
-  );
-  const record = (await finished.jsonValue()) as NonNullable<Window["__conversationDraw"]>;
-  return {
-    every: record.every,
-    inBound: record.inBound ?? { at: 0, ids: [] },
-    last: record.last ?? [],
-  };
+function drawnInPage(page: Page): Promise<Drawn> {
+  return page.evaluate(() => {
+    if (window.__conversationDraw === undefined) {
+      throw new Error("the page did not start observing the Conversation draw");
+    }
+    return window.__conversationDraw;
+  });
 }
 
 async function longTasksFrom(
   page: Page,
   pressedAt: number
 ): Promise<{ duration: number; startTime: number }[]> {
+  // Keep measuring real long tasks after the last card draws, not only during the first render.
   const tasks = await page.evaluate(async (settle) => {
     const settled = Promise.withResolvers<void>();
     setTimeout(settled.resolve, settle);

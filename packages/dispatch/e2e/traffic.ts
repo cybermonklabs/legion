@@ -1,3 +1,5 @@
+import { randomUUID } from "node:crypto";
+
 import {
   type BrowserContext,
   expect,
@@ -8,6 +10,75 @@ import {
 } from "@playwright/test";
 
 import type { QueryActivity } from "../web/src/api/query-activity";
+
+export async function untilEarlierTrafficReported(page: Page): Promise<void> {
+  const path = `/live-socket-fence/${randomUUID()}`;
+  await Promise.all([
+    page.waitForRequest((request) => new URL(request.url()).pathname === path),
+    page.evaluate(async (url) => {
+      await fetch(url, { cache: "no-store" });
+    }, path),
+  ]);
+}
+
+interface LiveEventReading {
+  readonly type: string;
+  readonly issue_key?: string;
+  readonly project?: string;
+  readonly login?: unknown;
+  readonly changed?: unknown;
+}
+
+const APPLIED_LIVE_EVENT = "dispatch:e2e:applied-live-event ";
+
+export async function watchAppliedLiveEvents(page: Page): Promise<void> {
+  await page.addInitScript((marker) => {
+    const NativeWebSocket = window.WebSocket;
+    window.WebSocket = class extends NativeWebSocket {
+      constructor(url: string | URL, protocols?: string | string[]) {
+        super(url, protocols);
+        if (new URL(this.url).pathname !== "/ws/live") return;
+        this.addEventListener("message", ({ data }) => {
+          if (typeof data !== "string") return;
+          const frame = JSON.parse(data) as {
+            type?: string;
+            event?: LiveEventReading & { payload?: Record<string, unknown> };
+          };
+          if (frame.type !== "event" || frame.event === undefined) return;
+          const { type, issue_key, project, payload } = frame.event;
+          const reading = `${marker}${JSON.stringify({
+            type,
+            issue_key,
+            project,
+            login: payload?.login,
+            changed: payload?.changed,
+          })}`;
+          // A new task runs after the app's WebSocket message handler has queued its refresh.
+          const { port1, port2 } = new MessageChannel();
+          port1.onmessage = () => {
+            console.debug(reading);
+            port1.close();
+            port2.close();
+          };
+          port2.postMessage(null);
+        });
+      }
+    };
+  }, APPLIED_LIVE_EVENT);
+}
+
+export async function appliedLiveEvent(
+  page: Page,
+  matches: (event: LiveEventReading) => boolean
+): Promise<void> {
+  await page.waitForEvent("console", (message) => {
+    const line = message.text();
+    return (
+      line.startsWith(APPLIED_LIVE_EVENT) &&
+      matches(JSON.parse(line.slice(APPLIED_LIVE_EVENT.length)) as LiveEventReading)
+    );
+  });
+}
 
 /** What one page sends: its GETs under `/api/` since the last `reset`, every read of one issue's
  *  detail since the page opened, and whether any request is still in flight. The event feed rides

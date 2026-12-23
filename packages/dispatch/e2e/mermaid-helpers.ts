@@ -169,13 +169,18 @@ export async function expectHeldAndResponsive(page: Page, holds: () => number): 
     .poll(holds, { message: "the Mermaid worker took the diagram's source and holds it" })
     .toBeGreaterThanOrEqual(1);
   for (let sample = 0; sample < 5; sample += 1) {
-    const elapsed = await page.evaluate(
-      () =>
-        new Promise<number>((resolve) => {
-          const start = performance.now();
-          setTimeout(() => resolve(performance.now() - start), 100);
-        })
-    );
+    const elapsed = await page.evaluate(() => {
+      const task = Promise.withResolvers<number>();
+      const start = performance.now();
+      const { port1, port2 } = new MessageChannel();
+      port1.onmessage = () => {
+        task.resolve(performance.now() - start);
+        port1.close();
+        port2.close();
+      };
+      port2.postMessage(null);
+      return task.promise;
+    });
     expect(elapsed).toBeLessThan(1_000);
   }
 }

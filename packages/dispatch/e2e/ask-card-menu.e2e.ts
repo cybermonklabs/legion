@@ -92,7 +92,7 @@ async function clearSelection(page: Page): Promise<void> {
 async function menuOn(page: Page, surface: Surface): Promise<void> {
   await seedProject();
   const seeded = await seedSurface(surface);
-  await setModelRules([rewriteRule(await keptRewrite(seeded.askId), { delayMs: 1_000 })]);
+  await setModelRules([rewriteRule(await keptRewrite(seeded.askId))]);
   const hand = await openSurface(page, surface, seeded);
   const { card } = hand;
   await expectOneSplitButton(card);

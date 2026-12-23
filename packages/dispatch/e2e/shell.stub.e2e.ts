@@ -14,8 +14,6 @@
  *
  *  What stayed in `shell.e2e.ts`, and why, is written there.
  */
-import { setTimeout as sleep } from "node:timers/promises";
-
 import { expect, type Page, type Request } from "@playwright/test";
 
 import { QUERY_RETRY_DELAY_MS } from "../web/src/api/query-client";
@@ -29,7 +27,7 @@ import {
 import { seedFakeGithub } from "./fake-github-helpers";
 import { missEntryChunk, pageAssetPath, tabReloads } from "./shell";
 import { stubbed } from "./stub/stub-test";
-import { expectNothingLater, watchLoad } from "./traffic";
+import { expectNothingLater, untilEarlierTrafficReported, watchLoad } from "./traffic";
 
 declare global {
   interface Window {
@@ -101,7 +99,7 @@ test("a page stops on Couldn't reach Dispatch. while whoami answers EVENT_HEAD_R
   const shown = refused;
   expect(shown).toBeLessThanOrEqual(3);
   await page.clock.fastForward(60_000);
-  await sleep(100);
+  await untilEarlierTrafficReported(page);
   expect(refused).toBe(shown);
 });
 
@@ -143,7 +141,8 @@ test("a page whose entry chunk is missing on every load reloads three times and 
 
   await page.goto("/", { waitUntil: "commit" });
   await expect.poll(() => counts.entryRequests).toBe(4);
-  await sleep(250);
+  await page.waitForLoadState("load");
+  await untilEarlierTrafficReported(page);
   expect(counts).toEqual({ documents: 4, entryRequests: 4 });
   await expect(page.locator("#root")).toBeEmpty();
 });
@@ -193,7 +192,7 @@ test("an entry chunk's reloads and a page chunk's share the tab's three", async 
   await expect(page.getByTestId("error-boundary")).toContainText(
     "Failed to fetch dynamically imported module"
   );
-  await sleep(250);
+  await untilEarlierTrafficReported(page);
   expect(counts).toEqual({ documents: 4, entryRequests: 4 });
 });
 
@@ -242,7 +241,8 @@ test("a page whose entry chunk fails while the browser is offline does not reloa
 
   await page.goto("/", { waitUntil: "commit" });
   await expect.poll(() => counts.entryRequests).toBeGreaterThan(0);
-  await sleep(250);
+  await page.waitForLoadState("load");
+  await untilEarlierTrafficReported(page);
   expect(counts).toEqual({ documents: 1, entryRequests: 1 });
 });
 
@@ -256,18 +256,15 @@ test("a script from another origin that fails under an /assets/ path leaves the 
 
   await page.goto("/");
   await expect(page.getByText(`Signed in as ${scene.person}`)).toBeVisible();
-  await page
-    .evaluate(
-      () =>
-        new Promise<void>((resolve) => {
-          const script = document.createElement("script");
-          script.src = "https://extension.invalid/assets/inject.js";
-          script.addEventListener("error", () => resolve());
-          document.head.append(script);
-        })
-    )
-    .catch(() => undefined);
-  await sleep(250);
+  await page.evaluate(() => {
+    const errored = Promise.withResolvers<void>();
+    const script = document.createElement("script");
+    script.src = "https://extension.invalid/assets/inject.js";
+    script.addEventListener("error", () => errored.resolve(), { once: true });
+    document.head.append(script);
+    return errored.promise;
+  });
+  await untilEarlierTrafficReported(page);
   expect(counts).toEqual({ documents: 1, entryRequests: 1 });
   expect(await tabReloads(page)).toBeNull();
 });

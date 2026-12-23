@@ -1,4 +1,4 @@
-import type { Locator, Page } from "@playwright/test";
+import type { BrowserContext, Locator, Page } from "@playwright/test";
 
 export interface Point {
   x: number;
@@ -45,12 +45,14 @@ export async function pressFinger(page: Page, at: Point): Promise<Finger> {
   };
 }
 
-async function holdFinger(page: Page, holdMs: number): Promise<void> {
-  await page.evaluate((ms) => {
-    const held = Promise.withResolvers<void>();
-    setTimeout(held.resolve, ms);
-    return held.promise;
-  }, holdMs);
+const installedClocks = new WeakSet<BrowserContext>();
+
+async function prepareHold(page: Page, holdMs: number): Promise<void> {
+  const context = page.context();
+  if (holdMs > 0 && !installedClocks.has(context)) {
+    await page.clock.install();
+    installedClocks.add(context);
+  }
 }
 
 export async function touchDrag(
@@ -60,20 +62,24 @@ export async function touchDrag(
   holdMs: number,
   steps = 12
 ): Promise<void> {
+  await prepareHold(page, holdMs);
   const finger = await pressFinger(page, from);
-  if (holdMs > 0) {
-    await holdFinger(page, holdMs);
+  try {
+    if (holdMs > 0) await page.clock.runFor(holdMs);
+    await finger.moveTo(to, steps);
+  } finally {
+    await finger.lift();
   }
-  await finger.moveTo(to, steps);
-  await finger.lift();
 }
 
 export async function touchHold(page: Page, point: Point, holdMs: number): Promise<void> {
+  await prepareHold(page, holdMs);
   const finger = await pressFinger(page, point);
-  if (holdMs > 0) {
-    await holdFinger(page, holdMs);
+  try {
+    if (holdMs > 0) await page.clock.runFor(holdMs);
+  } finally {
+    await finger.lift();
   }
-  await finger.lift();
 }
 
 export async function centerOf(locator: Locator): Promise<Point> {

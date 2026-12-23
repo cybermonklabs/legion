@@ -3,8 +3,6 @@
  *  document has had since, and edits of a document a database holds marked deleted; each kept
  *  stored, never sent, and listed with its text from the document's page, the Inbox and a fresh
  *  tab; and a row shown to the login that typed it whatever the read of its document answers */
-import { setTimeout as sleep } from "node:timers/promises";
-
 import {
   createIssue,
   createIssueArtifact,
@@ -38,8 +36,6 @@ import { asUser } from "./users";
 
 const SHOWS = "Written before the edits.";
 
-const WATCH_MS = 3000;
-
 async function savedEditDocument(name: string): Promise<SavedEditDocument> {
   await createProject({ key: "KEPT", name: "Kept edits" });
   const issue = await createIssue({ project: "KEPT", title: "Kept edits" });
@@ -69,10 +65,8 @@ async function unparked(
 }
 
 async function storedTextStays(id: string, text: string, why: string): Promise<void> {
-  for (const deadline = Date.now() + WATCH_MS; Date.now() < deadline; ) {
-    expect((await getArtifactText(id)).markdown, why).toBe(text);
-    await sleep(250);
-  }
+  await quiesceDocuments();
+  expect((await getArtifactText(id)).markdown, why).toBe(text);
 }
 
 // SLOW(>=2s): two tabs type into a document offline, its history is rebuilt, and a third tab's
@@ -185,10 +179,10 @@ test("edits saved before a delete the document has had since are kept unsent and
     await page.goto(document.path);
     await expect(documentEditor(page)).toContainText(SHOWS);
     await expect(connectedDot(page)).toBeVisible();
-    await rowsStay(page, document.id, before.rows, "the rows saved before the delete");
-    await storedTextStays(document.id, stored, "the stored text, while the page holds the rows");
     const line = page.getByRole("link", { name: "Unsent edits that could not be sent" });
     await expect(line).toBeVisible();
+    await rowsStay(page, document.id, before.rows, "the rows saved before the delete");
+    await storedTextStays(document.id, stored, "the stored text, while the page holds the rows");
 
     await line.click();
     const panel = keptEditsPanel(page);
@@ -220,7 +214,6 @@ test("a document a database holds marked deleted shows no Restore, says this Dis
 
     const page = await alice.newPage();
     await page.goto(document.path);
-    await rowsStay(page, document.id, before.rows, "the rows saved before the mark");
     await expect(page.getByText("This Dispatch does not restore documents yet.")).toBeVisible();
     await expect(page.getByRole("button", { name: "Restore" })).toHaveCount(0);
     await expect(documentEditor(page)).toHaveCount(0);
@@ -231,6 +224,7 @@ test("a document a database holds marked deleted shows no Restore, says this Dis
       })
     ).toBeVisible();
     await expect(keptEditEntry(panel, typed)).toBeVisible();
+    await rowsStay(page, document.id, before.rows, "the rows saved before the mark");
     expect(await missingRows(page, document.id, before.rows), "the rows saved before").toEqual([]);
   } finally {
     await alice.close();

@@ -5,59 +5,94 @@ import { routeFloats, seedRefusedMove, updateBanner } from "./foot-floats";
 import { composerField } from "./issue-page-l";
 import { withIssuePage } from "./issue-page-option";
 import { isLiveSocketUrl } from "./live-socket-watch";
-import { expect, type Locator, type Page } from "./test";
+import { expect, type Locator, type Page, test } from "./test";
 import { at, commentBox, liveComposer, SELECT_ALL, shownNewMarks } from "./undo-reading";
 import { longestPause, RUN_PAUSE, settled, typeWhileLanding } from "./undo-timing";
 import { type LandedRun, type TypedRun, typeThroughList } from "./undo-writing";
 import { SESSION, seedWritingBoxes } from "./writing-boxes";
 
 interface Hold {
-  readonly held: () => number;
   readonly hold: () => void;
+  readonly ready: () => Promise<void>;
   readonly release: () => Promise<void>;
 }
 
-async function holdLiveSocket(page: Page): Promise<Hold> {
+async function holdLiveSocket(page: Page, writtenThrough: () => number): Promise<Hold> {
   const waiting: (() => void)[] = [];
+  const received = new Set<number>();
+  let wanted: { readonly seq: number; readonly reached: () => void } | undefined;
   let holding = false;
   await page.routeWebSocket(isLiveSocketUrl, (route) => {
     const server = route.connectToServer();
     server.onMessage((message) => {
-      if (holding) waiting.push(() => route.send(message));
-      else route.send(message);
+      if (!holding) {
+        route.send(message);
+        return;
+      }
+      waiting.push(() => route.send(message));
+      const frame = JSON.parse(String(message)) as {
+        type?: string;
+        event?: string;
+        data?: { seq?: number };
+      };
+      const seq = frame.data?.seq;
+      if (frame.type !== "agent" || frame.event !== "frame" || seq === undefined) return;
+      received.add(seq);
+      if (wanted?.seq === seq) wanted.reached();
     });
   });
   return {
-    held: () => waiting.length,
     hold: () => {
       holding = true;
     },
+    ready: () => {
+      const seq = writtenThrough();
+      if (received.has(seq)) return Promise.resolve();
+      const { promise, resolve } = Promise.withResolvers<void>();
+      wanted = { seq, reached: resolve };
+      return promise;
+    },
     release: async () => {
       holding = false;
+      wanted = undefined;
+      received.clear();
       for (const send of waiting.splice(0)) send();
     },
   };
 }
 
-export async function holdReads(page: Page): Promise<Hold> {
+export async function holdReads(page: Page, issueKey: string): Promise<Hold> {
   const waiting: (() => Promise<void>)[] = [];
-  let holding = false;
-  await page.route(/\/api\/v1\//, async (route) => {
-    if (!holding || route.request().method() !== "GET") {
+  let held: { promise: Promise<void>; resolve: () => void } | undefined;
+  const summary = `/api/v1/issues/${issueKey}/summary`;
+  const readsSummary = (url: URL) =>
+    url.pathname === summary ||
+    (/^\/api\/v\d+\/reference-reads$/.test(url.pathname) &&
+      url.searchParams.getAll("read").some((read) => new URL(read, url).pathname === summary));
+  await page.route(readsSummary, async (route) => {
+    const armed = held;
+    if (armed === undefined || route.request().method() !== "GET") {
       await route.fallback();
       return;
     }
     const response = await route.fetch();
-    if (holding) waiting.push(() => route.fulfill({ response }));
-    else await route.fulfill({ response });
+    if (held === armed) {
+      waiting.push(() => route.fulfill({ response }));
+      armed.resolve();
+    } else {
+      await route.fulfill({ response });
+    }
   });
   return {
-    held: () => waiting.length,
     hold: () => {
-      holding = true;
+      held = Promise.withResolvers<void>();
+    },
+    ready: () => {
+      if (held === undefined) throw new Error(`no held Summary read for ${issueKey} was armed`);
+      return held.promise;
     },
     release: async () => {
-      holding = false;
+      held = undefined;
       await Promise.all(waiting.splice(0).map((answer) => answer()));
     },
   };
@@ -87,19 +122,24 @@ export async function typeAcrossUpdate(
       await update.reset?.();
     }
     hold.hold();
-    await update.write(attempt);
-    await expect.poll(hold.held, { intervals: [20] }).toBeGreaterThan(0);
-    await page.waitForTimeout(1_000);
-    const run = await typeThroughList(field, [
-      {
-        keys: "abc",
-        until: async () => {
-          await hold.release();
-          await update.landed(attempt);
-        },
-      },
-      { keys: "de" },
-    ]);
+    const run = await test.step("Hold the update through the first three keys", async () => {
+      try {
+        await update.write(attempt);
+        await hold.ready();
+        return await typeThroughList(field, [
+          {
+            keys: "abc",
+            until: async () => {
+              await hold.release();
+              await update.landed(attempt);
+            },
+          },
+          { keys: "de" },
+        ]);
+      } finally {
+        await hold.release();
+      }
+    });
     expect(run.steps).toEqual([at("abc"), at("abcde")]);
     const longest = longestPause(run.inputs, [[0, 1]]);
     tries.push(longest);
@@ -143,7 +183,8 @@ export async function liveTurns(page: Page, said: readonly Said[]): Promise<Live
     { frames, session_id: SESSION.session_id, v: 1 },
     "replay"
   );
-  const hold = await holdLiveSocket(page);
+  let seq = said.length;
+  const hold = await holdLiveSocket(page, () => seq);
   await page.goto(`/agents/${SESSION.session_id}/live`);
   const field = liveComposer(page);
   await expect(field).toBeVisible();
@@ -153,7 +194,6 @@ export async function liveTurns(page: Page, said: readonly Said[]): Promise<Live
   if (answered === undefined) throw new Error("the session's conversation holds no answer");
   await expect(last).toContainText(answered.text);
   await expect(page.getByTestId("agent-stop-unavailable")).toBeVisible();
-  let seq = said.length;
   let answerId = `turn-answer-${seq + 1}`;
   return {
     answer: (text, streaming) => {

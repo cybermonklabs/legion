@@ -37,8 +37,15 @@ export async function forgetModelRequests(): Promise<void> {
   await fixtureWrite("/__fixture/requests", {});
 }
 
-export async function releaseModelCalls(): Promise<number> {
-  const response = await fetch(fixtureURL("/__fixture/release"), { method: "PUT" });
+export async function releaseModelCalls(wait?: {
+  key: string;
+  signal: AbortSignal;
+}): Promise<number> {
+  const query = wait === undefined ? "" : `?${new URLSearchParams({ key: wait.key })}`;
+  const response = await fetch(fixtureURL(`/__fixture/release${query}`), {
+    method: "PUT",
+    signal: wait?.signal,
+  });
   if (!response.ok) {
     throw new Error(`fake model /__fixture/release: ${response.status} ${await response.text()}`);
   }

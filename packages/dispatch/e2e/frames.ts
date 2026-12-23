@@ -82,14 +82,17 @@ function settledScrollProperty(
   return box.evaluate(
     async (node, { property, stillFrames }) => {
       let last = node[property];
-      for (let still = 0, frames = 0; still < stillFrames && frames < stillFrames * 20; frames++) {
+      let still = 0;
+      for (let frames = 0; still < stillFrames && frames < stillFrames * 20; frames++) {
         const drawn = Promise.withResolvers<void>();
         requestAnimationFrame(() => drawn.resolve());
-        setTimeout(drawn.resolve, 100);
         await drawn.promise;
         const current = node[property];
         still = current === last ? still + 1 : 0;
         last = current;
+      }
+      if (still < stillFrames) {
+        throw new Error(`${property} did not settle across ${stillFrames} frames`);
       }
       return last;
     },

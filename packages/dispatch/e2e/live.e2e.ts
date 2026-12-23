@@ -1,6 +1,5 @@
 /** @stack real live delivery of writes made after the page loaded */
-import { setTimeout as sleep } from "node:timers/promises";
-
+import { BATCH_WINDOW_MS } from "../web/src/api/event-feed";
 import { RECONNECT_SPREAD_MS } from "../web/src/api/live-socket";
 import { MIN_REFETCH_INTERVAL_MS } from "../web/src/api/query-refresh";
 import {
@@ -16,9 +15,11 @@ import {
   resolveAsk,
 } from "./api";
 import { seedFakeGithub } from "./fake-github-helpers";
+import { nextFrames } from "./frames";
 import { inboxRow } from "./inbox-pane";
 import { isLiveSocketUrl } from "./live-socket-watch";
 import { expect, type Locator, test, type WebSocket } from "./test";
+import { appliedLiveEvent, untilEarlierTrafficReported, watchAppliedLiveEvents } from "./traffic";
 import { asUser } from "./users";
 
 const bob = { actor: { kind: "session" as const, id: "bob" }, as: "agent" as const };
@@ -157,6 +158,7 @@ test("live: a message on another issue reads neither the Inbox count nor the pin
 
   try {
     await page.clock.install();
+    await watchAppliedLiveEvents(page);
     await page.goto(`/issues/${viewedIssue.key}`);
     await expect(
       page.getByRole("navigation", { name: "Navigation" }).locator('a[href="/projects/CORE"]')
@@ -164,21 +166,21 @@ test("live: a message on another issue reads neither the Inbox count nor the pin
     const viewedHeader = page.getByTestId("issue-header").getByRole("heading", { level: 1 });
     await renameUntilShown(viewedHeader, viewedIssue.key, "Viewed issue", () => viewedReads);
     await page.clock.runFor(MIN_REFETCH_INTERVAL_MS);
-    // The margin that paragraph names: a read the jump above set going leaves the page at once,
-    // and this window in Node is for it to reach Playwright's counter before the counters are
-    // cleared, since the page's own clock cannot carry a request across the wire.
-    await sleep(100);
+    await untilEarlierTrafficReported(page);
     expect(countReads, "waiting-count reads at the page's load").toBeGreaterThan(0);
     countReads = 0;
     pinnedReads = 0;
 
-    await createMessage(otherIssue.key, { body: "Unviewed issue update" }, bob);
+    await Promise.all([
+      appliedLiveEvent(
+        page,
+        (event) => event.type === "message.created" && event.issue_key === otherIssue.key
+      ),
+      createMessage(otherIssue.key, { body: "Unviewed issue update" }, bob),
+    ]);
     await renameUntilShown(viewedHeader, viewedIssue.key, "Viewed issue", () => viewedReads);
-    await page.clock.runFor(MIN_REFETCH_INTERVAL_MS + 100);
-    // The margin that paragraph names: a read either timer owed leaves the page in the jump
-    // above, and this window in Node is for it to reach Playwright's counter, which the page's
-    // own clock cannot move it to. A read that never happens marks nothing else to wait on.
-    await sleep(100);
+    await page.clock.runFor(BATCH_WINDOW_MS + MIN_REFETCH_INTERVAL_MS);
+    await untilEarlierTrafficReported(page);
 
     expect([countReads, pinnedReads]).toEqual([0, 0]);
   } finally {
@@ -339,6 +341,7 @@ test("live: the stream recovers after the connection drops", async ({ browser },
     "websocket",
     (socket) => new URL(socket.url()).pathname === "/ws/live"
   );
+  await page.clock.install();
   await page.goto("/");
   await expect(page.getByText("Nothing needs you")).toBeVisible();
   const socket = await socketOpened;
@@ -358,10 +361,8 @@ test("live: the stream recovers after the connection drops", async ({ browser },
     { options: [{ label: "Yes" }, { label: "No" }], question: "Missed while offline?" },
     bob
   );
-  // Nothing can arrive: the context is offline. The window is the margin a stray delivery would
-  // need, not an outage long enough to be worth waiting out - what the row proves is that the ask
-  // written during the outage arrives on the reconnect below.
-  await sleep(250);
+  await page.clock.runFor(BATCH_WINDOW_MS);
+  await nextFrames(page);
   await expect(page.getByText("Missed while offline?")).toHaveCount(0);
 
   await alice.setOffline(false);
@@ -663,10 +664,7 @@ test("live: an event during a project list's first load fetches it again once th
       0
     );
     await page.clock.runFor(MIN_REFETCH_INTERVAL_MS + 100);
-    // The margin that paragraph names: a third request would leave the page inside the jump
-    // above, and this window in Node is for it to reach Playwright's counter; a request that is
-    // never made marks nothing else the row could wait on.
-    await sleep(100);
+    await untilEarlierTrafficReported(page);
     expect([listRequests, mostInFlight]).toEqual([2, 1]);
   } finally {
     release();

@@ -23,7 +23,13 @@ import { seedFakeGithub } from "./fake-github-helpers";
 import { inboxCountBadge, inboxCountText } from "./inbox-threads";
 import { COMPONENT_MODEL, COMPONENT_REFERENCE, COMPONENT_REPO } from "./reference-surfaces";
 import { type Browser, expect, type Page, type Request, type TestInfo, test } from "./test";
-import { isLiveSocket, loadsDocument } from "./traffic";
+import {
+  appliedLiveEvent,
+  isLiveSocket,
+  loadsDocument,
+  untilEarlierTrafficReported,
+  watchAppliedLiveEvents,
+} from "./traffic";
 import { asUser } from "./users";
 
 const bob = { actor: { id: "bob", kind: "session" as const }, as: "agent" as const };
@@ -120,10 +126,41 @@ async function settled(traffic: Traffic): Promise<void> {
 
 const WRITE_PACING_MS = 150;
 
-async function until(at: number): Promise<void> {
-  const { promise, resolve } = Promise.withResolvers<void>();
-  setTimeout(resolve, Math.max(0, at - Date.now()));
-  await promise;
+async function renameAcrossRefreshWindows(
+  page: Page,
+  issues: readonly { key: string; title: string }[],
+  spacingMs: number,
+  resetReads: () => void,
+  lastWriteIsTimed = false
+): Promise<void> {
+  await page.clock.pauseAt(await page.evaluate(() => Date.now() + 1_000));
+  let paused = true;
+  try {
+    await untilEarlierTrafficReported(page);
+    resetReads();
+    for (const [index, issue] of issues.entries()) {
+      if (index > 0) {
+        await page.clock.runFor(spacingMs);
+        await untilEarlierTrafficReported(page);
+      }
+      if (lastWriteIsTimed && index === issues.length - 1) {
+        await page.clock.resume();
+        paused = false;
+        // The caller starts its real freshness deadline as soon as this write answers.
+        await patchIssue(issue.key, { title: `${issue.title} renamed` }, bob);
+        return;
+      }
+      await Promise.all([
+        appliedLiveEvent(
+          page,
+          (event) => event.type === "issue.updated" && event.issue_key === issue.key
+        ),
+        patchIssue(issue.key, { title: `${issue.title} renamed` }, bob),
+      ]);
+    }
+  } finally {
+    if (paused) await page.clock.resume();
+  }
 }
 
 async function drainRefreshWindow(page: Page, traffic: Traffic): Promise<void> {
@@ -246,6 +283,7 @@ test("budget: 20 title writes to issues the page does not show send at most 5 re
     const page = await alice.newPage();
     const traffic = watchTraffic(page);
     await page.clock.install();
+    await watchAppliedLiveEvents(page);
     await page.goto(`/issues/${source.key}/conversation`);
     const turns = page.getByRole("list", { name: "Conversation turns" });
     await expect(
@@ -267,15 +305,8 @@ test("budget: 20 title writes to issues the page does not show send at most 5 re
       traffic.gets.filter((get) => get.startsWith("/api/v1/agents/known")),
       "batched session reads at the mount"
     ).toHaveLength(1);
-    traffic.reset();
-
-    const written = new Set<string>();
-    const startedAt = Date.now();
-    for (const [index, issue] of unshown.entries()) {
-      await until(startedAt + index * WRITE_PACING_MS);
-      await patchIssue(issue.key, { title: `${issue.title} renamed` }, bob);
-      written.add(issue.key);
-    }
+    await renameAcrossRefreshWindows(page, unshown, WRITE_PACING_MS, traffic.reset);
+    const written = new Set(unshown.map(({ key }) => key));
     await drainRefreshWindow(page, traffic);
     const window = [...traffic.gets];
     await writeFile(testInfo.outputPath("budget-window-gets.txt"), `${window.join("\n")}\n`);
@@ -829,6 +860,7 @@ test("project board: 20 title writes 250 ms apart send at most 7 list reads and 
       }
     });
     await page.clock.install();
+    await watchAppliedLiveEvents(page);
     await page.goto("/projects/CORE");
     await page.getByRole("button", { name: "Board", exact: true }).click();
     const board = page.getByRole("region", { name: "Project board", exact: true });
@@ -859,13 +891,15 @@ test("project board: 20 title writes 250 ms apart send at most 7 list reads and 
       )
       .toBe(true);
     await drainRefreshWindow(page, traffic);
-    listReads = 0;
-
-    const startedAt = Date.now();
-    for (const [index, issue] of issues.entries()) {
-      await until(startedAt + index * 250);
-      await patchIssue(issue.key, { title: `${issue.title} renamed` }, bob);
-    }
+    await renameAcrossRefreshWindows(
+      page,
+      issues,
+      250,
+      () => {
+        listReads = 0;
+      },
+      true
+    );
     await expect(
       board.getByRole("article", { name: `${last.key} ${last.title} renamed`, exact: true })
     ).toBeVisible({ timeout: 2_000 });
@@ -912,6 +946,7 @@ test("project issues table: 20 title writes 250 ms apart send at most 7 project 
       if (/^\/api\/v1\/issues\/CORE-\d+$/.test(url.pathname)) projectReads += 1;
     });
     await page.clock.install();
+    await watchAppliedLiveEvents(page);
     await page.goto("/projects/CORE");
     const table = page.getByRole("table", { name: "Project issues table" });
     await expect(table).toBeVisible();
@@ -939,13 +974,15 @@ test("project issues table: 20 title writes 250 ms apart send at most 7 project 
       )
       .toBe(true);
     await drainRefreshWindow(page, traffic);
-    projectReads = 0;
-
-    const startedAt = Date.now();
-    for (const [index, issue] of [...issues].reverse().entries()) {
-      await until(startedAt + index * 250);
-      await patchIssue(issue.key, { title: `${issue.title} renamed` }, bob);
-    }
+    await renameAcrossRefreshWindows(
+      page,
+      [...issues].reverse(),
+      250,
+      () => {
+        projectReads = 0;
+      },
+      true
+    );
     await expect(
       table.getByRole("row", { name: `${first.key} ${first.title} renamed` })
     ).toBeVisible({ timeout: 2_000 });

@@ -17,7 +17,6 @@
  *  timing and its bounded plays in `undo-timing.ts`; the typing a step at a time in
  *  `undo-writing.ts`; the boxes the rows open in `undo-boxes.ts`; the page updates landed between
  *  two keys in `undo-updates.ts`; and the read rows' scenes in `undo-reads.ts`. */
-import { setTimeout as sleep } from "node:timers/promises";
 import { MARK_ATTRIBUTE } from "../web/src/hooks/useFootInset";
 import {
   answerAsk,
@@ -75,7 +74,7 @@ import {
   typeAcrossRead,
   wideBarRead,
 } from "./undo-reads";
-import { busyPage, hides, queuedKeys, RUN_PAUSE, shows, withinRunPause } from "./undo-timing";
+import { beginBusyPage, hides, queuedKeys, RUN_PAUSE, shows, withinRunPause } from "./undo-timing";
 import {
   acrossFailedPicture,
   acrossNewMarks,
@@ -241,14 +240,15 @@ test("comment: a run typed while the page is busy is one undo step, timed by its
   const { undo } = await chords(page);
   const keys = await queuedKeys(page, field);
   await field.focus();
-  for (const key of "abc") await Promise.all(keys.type(key));
+  const firstKeyAt = Date.now();
+  for (const [index, key] of Array.from("abc").entries()) {
+    await Promise.all(keys.type(key, firstKeyAt + index * 50));
+  }
   await expect(field).toHaveValue("abc");
-  const busy = busyPage(page, 800);
-  await sleep(100);
-  const d = keys.type("d");
-  await sleep(100);
-  const e = keys.type("e");
-  await Promise.all([busy, ...d, ...e]);
+  const busy = await beginBusyPage(page, 800);
+  const d = keys.type("d", firstKeyAt + 200);
+  const e = keys.type("e", firstKeyAt + 300);
+  await Promise.all([busy.ended, ...d, ...e]);
   await expect(field).toHaveValue("abcde");
   const [a, b, c, dKey, eKey] = await keys.read([..."abcde"]);
   expect([dKey.typed - c.typed, eKey.typed - dKey.typed].map((gap) => gap <= RUN_PAUSE)).toEqual([
@@ -276,16 +276,17 @@ test("comment: a pause typed while the page is busy ends the run, timed by its k
   const { undo } = await chords(page);
   const keys = await queuedKeys(page, field);
   await field.focus();
-  for (const key of "ab") await Promise.all(keys.type(key));
+  const firstKeyAt = Date.now();
+  for (const [index, key] of Array.from("ab").entries()) {
+    await Promise.all(keys.type(key, firstKeyAt + index * 50));
+  }
   await expect(field).toHaveValue("ab");
-  const busy = busyPage(page, 1000);
-  await sleep(50);
-  const c = keys.type("c");
-  await sleep(RUN_PAUSE + 100);
-  const d = keys.type("d");
-  await sleep(100);
-  const e = keys.type("e");
-  await Promise.all([busy, ...c, ...d, ...e]);
+  const busy = await beginBusyPage(page, 1_000);
+  const pausedAt = firstKeyAt + 100;
+  const c = keys.type("c", pausedAt);
+  const d = keys.type("d", pausedAt + RUN_PAUSE + 100);
+  const e = keys.type("e", pausedAt + RUN_PAUSE + 200);
+  await Promise.all([busy.ended, ...c, ...d, ...e]);
   await expect(field).toHaveValue("abcde");
   const [cKey, dKey, eKey] = await keys.read(["c", "d", "e"]);
   expect([dKey.typed - cKey.typed > RUN_PAUSE, eKey.typed - dKey.typed <= RUN_PAUSE]).toEqual([
@@ -559,8 +560,8 @@ test("agent live composer: a typed run while the agent's turn starts, streams an
 test("comment: a typed run across a page update that lands between two keys is one undo step @webkit @firefox", async ({
   page,
 }) => {
-  const hold = await holdReads(page);
   const { cited, field, target } = await citingConversation(page);
+  const hold = await holdReads(page, target);
   const move = (attempt: number) =>
     attempt % 2 === 0
       ? ({ shown: "Todo", status: "todo" } as const)

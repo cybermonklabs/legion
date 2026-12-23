@@ -1,8 +1,6 @@
 /** @stack real each send is a write the server delivers through the fake listener, and the
  *  outcomes it draws are the server's own deliveries, its broadcast's exclusions and its
  *  recorder's queued envelope, which only a live server makes */
-import { setTimeout as sleep } from "node:timers/promises";
-
 import type { BroadcastCreated, Comment, Message, MessageRead } from "../web/src/api/types";
 import { KEYED_SEND_ATTEMPT_MS, SEND_DEADLINE_MS } from "../web/src/features/writes/keyed-write";
 import {
@@ -33,9 +31,8 @@ import { holdPosts } from "./sends";
 import { sessionIds } from "./session-ids";
 import { INBOX_TOP, readBar, resetScroll, topOf } from "./table-controls";
 import { expect, type Locator, type Page, type Request, test } from "./test";
+import { untilEarlierTrafficReported } from "./traffic";
 import { asUser } from "./users";
-
-const ABSENCE_MARGIN_MS = 150;
 
 const REGISTRY_MS = 30_000;
 
@@ -726,14 +723,15 @@ test("the compose dialog shows where a message to each agent went", async ({ bro
     await expect(crowdSend).toHaveAttribute("aria-disabled", "true");
     const crowdWrites = watchAgentWrites(page);
     await crowdSend.click({ force: true });
-    await sleep(ABSENCE_MARGIN_MS);
+    await frameAndTask(page);
+    await untilEarlierTrafficReported(page);
     expect(crowdWrites, `the writes a refused Send made:\n${described(crowdWrites)}`).toEqual([]);
   } finally {
     await alice.close();
   }
 });
 
-// SLOW(>=2s): three sends, the first two each held two seconds by the test.
+// The first two sends hold their server answers until the pending controls have been checked.
 test("Send is held until the answer and Done returns the focus", async ({ browser }) => {
   await setLiveSessions([builder, checker]);
   await seedAgentThread({
@@ -755,6 +753,19 @@ test("Send is held until the answer and Done returns the focus", async ({ browse
     await expect(rows).toHaveCount(2);
     const dialog = composeDialog(page);
     const send = dialog.locator('form button[type="submit"]');
+    const holdAnswer = async (path: string) => {
+      const ready = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      const pattern = `**${path}`;
+      await page.route(pattern, async (route) => {
+        if (route.request().method() !== "POST") return route.fallback();
+        const response = await route.fetch();
+        ready.resolve();
+        await release.promise;
+        await route.fulfill({ response });
+      });
+      return { ready: ready.promise, release: release.resolve };
+    };
 
     const writeAndSend = async () => {
       await pickRecipients(page, [builder.title]);
@@ -773,14 +784,11 @@ test("Send is held until the answer and Done returns the focus", async ({ browse
     await page.keyboard.press("n");
     await expect(dialog).toBeVisible();
 
-    await page.route(`**/api/v1/agents/${builder.session_id}/messages`, async (route) => {
-      if (route.request().method() !== "POST") return route.continue();
-      const response = await route.fetch();
-      await sleep(2_000);
-      await route.fulfill({ response });
-    });
+    const direct = await holdAnswer(`/api/v1/agents/${builder.session_id}/messages`);
+    page.once("close", direct.release);
     const answer = answerTo(page, "POST", `/api/v1/agents/${builder.session_id}/messages`);
     await writeAndSend();
+    await direct.ready;
     await expect(send).toHaveAttribute("aria-disabled", "true");
     await frameAndTask(page);
     await expect(send).toHaveAttribute("aria-disabled", "true");
@@ -788,6 +796,8 @@ test("Send is held until the answer and Done returns the focus", async ({ browse
       await holdsFocus(send),
       `while the send is out the focus is on ${await describeFocus(page)}`
     ).toBe(true);
+    direct.release();
+    page.off("close", direct.release);
     await (await answer).finished();
     await frameAndTask(page);
     await expect(dialog).toBeVisible();
@@ -819,14 +829,11 @@ test("Send is held until the answer and Done returns the focus", async ({ browse
       .fill("Freeze at five, please.");
     const mode = listTrigger(dialog, "Delivery mode");
     await expect(mode).toHaveAccessibleName("Delivery mode BTW");
-    await page.route("**/api/v1/broadcasts", async (route) => {
-      if (route.request().method() !== "POST") return route.continue();
-      const response = await route.fetch();
-      await sleep(2_000);
-      await route.fulfill({ response });
-    });
+    const broadcast = await holdAnswer("/api/v1/broadcasts");
+    page.once("close", broadcast.release);
     const broadcastAnswer = answerTo(page, "POST", "/api/v1/broadcasts");
     await dialog.getByRole("button", { name: "Send to 2" }).click();
+    await broadcast.ready;
     await expect(mode).toHaveAttribute("aria-disabled", "true");
     await mode.click({ force: true });
     await page.keyboard.press("ArrowDown");
@@ -837,6 +844,8 @@ test("Send is held until the answer and Done returns the focus", async ({ browse
       "the held Delivery mode list after a click and ArrowDown"
     ).toBe("false");
     await expect(mode).toHaveAccessibleName("Delivery mode BTW");
+    broadcast.release();
+    page.off("close", broadcast.release);
     await (await broadcastAnswer).finished();
     await page.unroute("**/api/v1/broadcasts");
 

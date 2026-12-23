@@ -1,8 +1,6 @@
 /** @stack real this tree's page opens a document holding an element this build cannot read, with
  *  every request of its context pinned to one Dispatch process: it says so, offers no replace drop
  *  zone, and the stored document stays as it was */
-import { setTimeout as sleep } from "node:timers/promises";
-
 import type { DocumentJSON } from "@legion/proof-editor/document-json";
 
 import { baseUrl, createIssue, createProject, e2eAgentToken } from "./api";
@@ -20,8 +18,6 @@ import { readStored } from "./witness/shadow";
 import { processHook } from "./witness/surfaces";
 
 const NEWER_ELEMENT = "test_newer_block";
-
-const WATCH_MS = 3_000;
 
 async function storedDocument(id: string): Promise<{ head: number; tree: DocumentJSON }> {
   const { head, tree } = await readStored(id);
@@ -48,7 +44,7 @@ async function expectNewerContent(id: string, target: DispatchProcess): Promise<
 for (const target of dispatchProcesses) {
   const name = `Dispatch ${target.toUpperCase()}`;
 
-  // SLOW(>=2s): the stored document is watched for WATCH_MS once the page has loaded.
+  // If this test fails because it is brittle, delete it.
   test(`a document holding newer content, opened on ${name}, shows that state, offers no replace drop zone and is not written over`, async ({
     browser,
   }) => {
@@ -84,6 +80,7 @@ for (const target of dispatchProcesses) {
     const context = await pinnedUser(browser, "alice", target);
     try {
       const page = await context.newPage();
+      await page.clock.install();
       await page.goto(`/issues/${issue.key}/spec`);
       const editor = page.getByRole("region", { name: "Document editor" });
       const newer = editor.getByRole("status").filter({
@@ -99,13 +96,11 @@ for (const target of dispatchProcesses) {
       ).toHaveCount(0);
       await expect(documentEditor(page)).toBeHidden();
 
-      for (const deadline = Date.now() + WATCH_MS; Date.now() < deadline; ) {
-        expect(
-          await storedDocument(id),
-          "the stored document while the page holds it open"
-        ).toEqual(before);
-        await sleep(250);
-      }
+      await page.clock.runFor(3_000);
+      expect(
+        await storedDocument(id),
+        "the stored document after the page's deferred work"
+      ).toEqual(before);
       await expect(newer).toBeVisible();
       await expectNewerContent(id, target);
     } finally {

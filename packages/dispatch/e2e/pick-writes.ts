@@ -1,5 +1,3 @@
-import { setTimeout as sleep } from "node:timers/promises";
-
 import { expect, type Locator, type Page, type Request } from "@playwright/test";
 
 import type { IssueField } from "../web/src/features/issue/issue-field-writes";
@@ -8,8 +6,6 @@ import { listTrigger } from "./filters";
 import { drawer, peekTrigger } from "./inbox-drawer";
 import { keptWrites, pendingWrites } from "./keyed-writes";
 import { settledState } from "./settled";
-
-export const PICK_HOLD_MS = 3_000;
 
 export interface HeldPatch {
   readonly arrivedAt: number;
@@ -38,7 +34,7 @@ export async function holdIssuePatches(page: Page, issueKey: string): Promise<He
     const patch: HeldPatch = { arrivedAt: Date.now(), body: request.postDataJSON(), held: true };
     sent.push(patch);
     try {
-      await Promise.all([heldFor(patch.arrivedAt), released.promise]);
+      await released.promise;
       patch.held = false;
       await route.fallback();
       forwarded.push(patch.body);
@@ -50,14 +46,6 @@ export async function holdIssuePatches(page: Page, issueKey: string): Promise<He
     }
   });
   return { forwarded, holding: () => holding, release: () => released.resolve(), sent };
-}
-
-async function heldFor(arrivedAt: number): Promise<void> {
-  for (let left = PICK_HOLD_MS; left > 0; left = PICK_HOLD_MS - (Date.now() - arrivedAt)) {
-    // What is left of the hold by `Date.now()`: the save stays out this long, so the row's
-    // next pick, reload or read happens while it is out.
-    await sleep(left);
-  }
 }
 
 export async function savesEnded(page: Page, held: HeldPatches): Promise<void> {

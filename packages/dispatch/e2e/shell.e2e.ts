@@ -1,11 +1,10 @@
 /** @stack real the server must revoke the session */
-import { setTimeout as sleep } from "node:timers/promises";
-
 import { EVENT_HEAD_RETRY_CEILING_MS } from "../web/src/api/query-client";
 import { baseUrl, createIssue, createProject, sessionCookieName } from "./api";
 import { holdFirstRequest } from "./editor";
 import { failBuildScript, missEntryChunk, recordTabReloads, tabReloads } from "./shell";
 import { expect, test } from "./test";
+import { untilEarlierTrafficReported } from "./traffic";
 import { asUser } from "./users";
 
 interface NavigationEventTrace {
@@ -258,9 +257,16 @@ test("a tab that reloaded three times in the last five minutes does not reload f
     const failed = page.waitForResponse((response) =>
       response.url().endsWith("/assets/index-missing.js")
     );
-    await failBuildScript(page);
+    await page.evaluate(() => {
+      const script = document.createElement("script");
+      script.src = "/assets/index-missing.js";
+      const errored = Promise.withResolvers<void>();
+      script.addEventListener("error", () => errored.resolve(), { once: true });
+      document.head.append(script);
+      return errored.promise;
+    });
     await failed;
-    await sleep(250);
+    await untilEarlierTrafficReported(page);
     expect(counts).toEqual({ documents: 1, entryRequests: 1 });
     expect(await tabReloads(page)).toEqual(spent);
   } finally {
@@ -296,7 +302,8 @@ for (const leaving of ["beforeunload", "pagehide"]) {
       const missed = page.waitForResponse((response) => response.status() === 404);
       released.resolve();
       await missed;
-      await sleep(250);
+      await page.waitForLoadState("load");
+      await untilEarlierTrafficReported(page);
       expect(counts).toEqual({ documents: 1, entryRequests: 1 });
 
       await page.evaluate(() => {
@@ -308,6 +315,7 @@ for (const leaving of ["beforeunload", "pagehide"]) {
       await expect(page.getByText("Signed in as alice")).toBeVisible();
       expect(counts).toEqual({ documents: 2, entryRequests: 2 });
     } finally {
+      released.resolve();
       await context.close();
     }
   });

@@ -39,6 +39,7 @@ import {
   servesType,
 } from "./block-schema";
 import { connectedDot, documentEditor, typeAtEnd } from "./editor";
+import { stackValue } from "./harness-ports";
 import { sql } from "./psql";
 import { resetDatabase } from "./reset";
 import { asUser } from "./users";
@@ -293,8 +294,14 @@ async function seedThePersonPage(): Promise<{
   const deliveredTuples = `select count(*) from graph_tuples
      where kind = 'delivered_to' and to_kind = 'session' and to_id = '${SESSION}'
        and from_id in ('${received.id}', '${unseen.id}')`;
-  for (let waited = 0; waited < 2_000 && (await sql(deliveredTuples)) !== "2"; waited += 200) {
-    await sleep(200);
+  // The no-bus outbox settles mention intents but does not publish their graph projection.
+  const mayProject =
+    process.env.PLAYWRIGHT_BASE_URL !== undefined ||
+    Boolean(stackValue(process.env, "DISPATCH_E2E_NATS_URLS")?.trim());
+  if (mayProject) {
+    for (let waited = 0; waited < 2_000 && (await sql(deliveredTuples)) !== "2"; waited += 200) {
+      await sleep(200);
+    }
   }
   if ((await sql(deliveredTuples)) !== "2") {
     await sql(

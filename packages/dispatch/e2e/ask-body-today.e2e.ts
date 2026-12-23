@@ -13,6 +13,7 @@
 import { readFile, writeFile } from "node:fs/promises";
 import { DECISION_KIND_WORDS } from "../web/src/features/decision-card/decision-card-words";
 import { presetPath } from "../web/src/features/issue-page/issue-address";
+import { DWELL_MS } from "../web/src/features/shell/useDwell";
 import {
   answerAsk,
   createAsk,
@@ -1923,13 +1924,15 @@ test("the first line's shape holds when the Conversation marks the issue read be
   // how far the ask body moved. So `readFirstLine` must make its range before it reads any box: a
   // check that reads a box before it makes its range reads that box from one layout and the rest
   // from another. The row does not catch a check that makes its range first and reads a box in a
-  // later call, since the trap has fired by then. The held write goes on after 10 s, so a check
-  // that waits for the read mark sees it land.
-  await page.route("**/api/v1/me/issues/*/state", async (route) => {
-    const { promise, resolve } = Promise.withResolvers<void>();
-    setTimeout(resolve, 10_000);
-    await promise;
-    await route.continue().catch(() => undefined);
+  // later call, since the trap has fired by then. Release the real mark after the layout check.
+  const statePath = `/api/v1/me/issues/${data.key}/state`;
+  const stateRoute = `**${statePath}`;
+  const { promise: held, resolve: release } = Promise.withResolvers<void>();
+  await page.clock.install();
+  await page.route(stateRoute, async (route) => {
+    if (route.request().method() !== "PUT") return route.fallback();
+    await held;
+    await route.continue();
   });
   await page.addInitScript(() => {
     const create = Document.prototype.createRange;
@@ -1965,35 +1968,48 @@ test("the first line's shape holds when the Conversation marks the issue read be
       return create.call(this);
     };
   });
-  const card = await surface.open(page, data);
-  await expect(card).toBeVisible();
-  const body = card.locator(BODY);
-  await expect(body).toHaveCount(1);
-  await expect(
-    page
-      .getByRole("list", { name: "Conversation turns" })
-      .getByText("New", { exact: true })
-      .first(),
-    "the seed's turns are unread when the Conversation opens"
-  ).toBeVisible();
-  await body.evaluate((element) => element.setAttribute("data-read-mark-probe", ""));
-  await page.evaluate(() => {
-    document.documentElement.dataset.readMarkLands = "armed";
-  });
-  await expectRow(body, surface.question, data.plannerName);
-  // The trap fired and moved the ask: else the row proves nothing about when the check reads.
-  const trap = await page.evaluate(() => ({
-    hidden: Number(document.documentElement.dataset.readMarkHidden ?? "0"),
-    moved: Number(document.documentElement.dataset.readMarkMoved ?? "0"),
-  }));
-  // The trap fires once, so this read of the words' first line sees the layout after it.
-  const { first } = await readFirstLine(
-    body.getByText(surface.question, { exact: true }).first(),
-    []
-  );
-  const lineHeight = first.bottom - first.top;
-  expect(trap.hidden, "the trap hid no New label").toBeGreaterThanOrEqual(1);
-  expect(trap.moved, "the hidden labels moved the ask by less than its first line").toBeGreaterThan(
-    lineHeight
-  );
+  try {
+    const card = await surface.open(page, data);
+    await expect(card).toBeVisible();
+    const body = card.locator(BODY);
+    await expect(body).toHaveCount(1);
+    await expect(
+      page
+        .getByRole("list", { name: "Conversation turns" })
+        .getByText("New", { exact: true })
+        .first(),
+      "the seed's turns are unread when the Conversation opens"
+    ).toBeVisible();
+    await body.evaluate((element) => element.setAttribute("data-read-mark-probe", ""));
+    await page.evaluate(() => {
+      document.documentElement.dataset.readMarkLands = "armed";
+    });
+    await expectRow(body, surface.question, data.plannerName);
+    // The trap fired and moved the ask: else the row proves nothing about when the check reads.
+    const trap = await page.evaluate(() => ({
+      hidden: Number(document.documentElement.dataset.readMarkHidden ?? "0"),
+      moved: Number(document.documentElement.dataset.readMarkMoved ?? "0"),
+    }));
+    // The trap fires once, so this read of the words' first line sees the layout after it.
+    const { first } = await readFirstLine(
+      body.getByText(surface.question, { exact: true }).first(),
+      []
+    );
+    const lineHeight = first.bottom - first.top;
+    expect(trap.hidden, "the trap hid no New label").toBeGreaterThanOrEqual(1);
+    expect(
+      trap.moved,
+      "the hidden labels moved the ask by less than its first line"
+    ).toBeGreaterThan(lineHeight);
+    const marked = page.waitForResponse(
+      (response) =>
+        response.request().method() === "PUT" && new URL(response.url()).pathname === statePath
+    );
+    release();
+    const [answer] = await Promise.all([marked, page.clock.runFor(DWELL_MS)]);
+    expect(answer.ok(), "the held read mark was stored").toBe(true);
+  } finally {
+    release();
+    await page.unroute(stateRoute);
+  }
 });

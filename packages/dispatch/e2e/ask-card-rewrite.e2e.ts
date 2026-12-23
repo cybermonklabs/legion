@@ -2,6 +2,8 @@
  *  events over the live socket; the edit, its event, the read's rewrite and the refused answer
  *  are the server's. */
 
+import { randomUUID } from "node:crypto";
+
 import { setLiveSessions, setSessionState } from "./agents";
 import { editAsk, getArtifactText, getIssueEvents, replyToMessageDelivery } from "./api";
 import {
@@ -35,7 +37,12 @@ import {
   tester,
 } from "./ask-card";
 import type { FakeModelRule } from "./fake-model";
-import { modelRequests, setModelRules } from "./fake-model-helpers";
+import {
+  modelRequests,
+  releaseModelCalls,
+  resetFakeModel,
+  setModelRules,
+} from "./fake-model-helpers";
 import { inboxPane, inboxRow } from "./inbox-pane";
 import { settledValue } from "./settled";
 import { expect, type Page, test } from "./test";
@@ -45,6 +52,11 @@ const REWRITE_TALK = /rewrote|rewritten at|at your request|record alone|agent's 
 
 const ORIGINAL_DESCRIPTION = OPTIONS[0]?.description ?? "";
 const REWRITTEN_DESCRIPTION = "Audit the ledger before it moves.";
+
+// biome-ignore lint/correctness/noEmptyPattern: the hook needs testInfo and no fixture.
+test.afterEach(async ({}, testInfo) => {
+  if (testInfo.status !== testInfo.expectedStatus) await resetFakeModel();
+});
 
 function describedRewrite(askId: string): Promise<string> {
   return keptRewrite(
@@ -68,12 +80,27 @@ async function pressRewrite(page: Page, hand: Hand, askId: string): Promise<void
   expect(answer).toMatchObject({ rewrite: { state: "rewriting" } });
 }
 
+async function armRewrite(rule: FakeModelRule): Promise<string> {
+  const key = randomUUID();
+  await setModelRules([{ ...rule, reply: { ...rule.reply, releaseKey: key } }]);
+  return key;
+}
+
+async function releaseRewrite(key: string): Promise<void> {
+  expect(
+    await releaseModelCalls({ key, signal: AbortSignal.timeout(20_000) }),
+    "one model reply was held"
+  ).toBe(1);
+}
+
 async function rewriteOn(page: Page, surface: Surface): Promise<void> {
   await seedProject();
   const seeded = await seedSurface(surface);
   const before = await askNow(seeded.askId);
   const original = before.question;
-  await setModelRules([rewriteRule(await describedRewrite(seeded.askId), { delayMs: 1_500 })]);
+  const releaseKey = await armRewrite(
+    rewriteRule(await describedRewrite(seeded.askId), { held: true })
+  );
   const hand = await openSurface(page, surface, seeded);
   await expect(hand.question).toContainText(QUESTION);
   const options = hand.card.locator("fieldset");
@@ -97,6 +124,7 @@ async function rewriteOn(page: Page, surface: Surface): Promise<void> {
     original: { body: original },
     state: "rewriting",
   });
+  await releaseRewrite(releaseKey);
   await expect(badge).toHaveText("Rewritten", { timeout: 20_000 });
   await expect(hand.question).toContainText(REWRITTEN);
   await expect(hand.question).not.toContainText(QUESTION);
@@ -152,7 +180,7 @@ async function rewriteOn(page: Page, surface: Surface): Promise<void> {
 }
 
 for (const surface of SURFACES) {
-  // SLOW(>=2s): a seed, a page, and a rewrite the stand-in holds for 1.5 s so the badge and the
+  // Hold the reply until both the card and the record show the rewrite in progress.
   test(`Rewrite on the ${surface} rewrites the question in place under its badge, the original a key away`, async ({
     browser,
   }) => {
@@ -340,13 +368,12 @@ function escapeRegExp(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
-// SLOW(>=2s): the stand-in holds the rewrite for 2.5 s, through which the second press is made.
 test("a second r while a rewrite runs makes no second model call and shows the same result", async ({
   browser,
 }) => {
   await seedProject();
   const seeded = await seedSurface("reading pane");
-  await setModelRules([rewriteRule(await keptRewrite(seeded.askId), { delayMs: 2_500 })]);
+  const releaseKey = await armRewrite(rewriteRule(await keptRewrite(seeded.askId), { held: true }));
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
@@ -355,6 +382,7 @@ test("a second r while a rewrite runs makes no second model call and shows the s
     await expect(badgeOf(hand.frame)).toHaveText("Rewriting…");
     await hand.grab();
     await page.keyboard.press("r");
+    await releaseRewrite(releaseKey);
     await expect(badgeOf(hand.frame)).toHaveText("Rewritten", { timeout: 20_000 });
     await expect(hand.question).toContainText(REWRITTEN);
     expect(await callsOf(REWRITE_PROMPT)).toBe(1);
@@ -363,13 +391,12 @@ test("a second r while a rewrite runs makes no second model call and shows the s
   }
 });
 
-// SLOW(>=2s): the stand-in holds the rewrite for 3 s, inside which the agent edits its question.
 test("an agent's edit while the rewrite runs keeps the agent's wording, and the badge says the rewrite was not applied", async ({
   browser,
 }) => {
   await seedProject();
   const seeded = await seedSurface("reading pane");
-  await setModelRules([rewriteRule(await keptRewrite(seeded.askId), { delayMs: 3_000 })]);
+  const releaseKey = await armRewrite(rewriteRule(await keptRewrite(seeded.askId), { held: true }));
   const agentsWording = fixtureQuestion("Should the flip audit run before the main ledger moves?");
   const alice = await asUser(browser, "alice");
   try {
@@ -378,6 +405,7 @@ test("an agent's edit while the rewrite runs keeps the agent's wording, and the 
     await pressRewrite(page, hand, seeded.askId);
     await expect.poll(() => callsOf(REWRITE_PROMPT)).toBe(1);
     await editAsk(seeded.askId, { question: agentsWording }, asTester);
+    await releaseRewrite(releaseKey);
     const badge = badgeOf(hand.frame);
     await expect(badge).toHaveText("Rewrite failed", { timeout: 20_000 });
     await expect(badge).toHaveAttribute(
@@ -397,12 +425,13 @@ test("an answer sent against the old wording is refused, and the card says that 
 }) => {
   await seedProject();
   const seeded = await seedSurface("reading pane");
-  await setModelRules([rewriteRule(await keptRewrite(seeded.askId), { delayMs: 1_500 })]);
+  const releaseKey = await armRewrite(rewriteRule(await keptRewrite(seeded.askId), { held: true }));
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
     const hand = await openSurface(page, "reading pane", seeded);
     await page.route(`**/api/v1/asks/${seeded.askId}/answer`, async (route) => {
+      await releaseRewrite(releaseKey);
       await expect
         .poll(async () => (await askNow(seeded.askId)).rewrite?.state, { timeout: 20_000 })
         .toBe("rewritten");
@@ -570,7 +599,6 @@ test("an answer typed to the first rewrite is refused once the refine lands, and
   }
 });
 
-// SLOW(>=2s): the stand-in holds the rewrite for 1.5 s.
 test("rewrite asks no unresponsive session and finishes at the model's speed", async ({
   browser,
 }) => {
@@ -578,7 +606,7 @@ test("rewrite asks no unresponsive session and finishes at the model's speed", a
   const seeded = await seedSurface("reading pane");
   await setLiveSessions([TESTER]);
   await setSessionState(TESTER.session_id, "unresponsive");
-  await setModelRules([rewriteRule(await keptRewrite(seeded.askId), { delayMs: 1_500 })]);
+  await setModelRules([rewriteRule(await keptRewrite(seeded.askId))]);
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
@@ -599,7 +627,13 @@ test("rewrite asks no unresponsive session and finishes at the model's speed", a
   }
 });
 
-const PIECE_MS = 400;
+function heldDraftRule(text: string): FakeModelRule {
+  const lineEnd = text.indexOf("\\n");
+  if (lineEnd < 0) throw new Error("the model draft has no first line to hold");
+  const rule = rewriteRule(text);
+  return { ...rule, reply: { ...rule.reply, heldAfter: lineEnd + 2 } };
+}
+
 function drawnFirstLine(drawn: string): string {
   return drawn.split("\n")[0] ?? "";
 }
@@ -628,14 +662,13 @@ async function firstDraft(
   return seen;
 }
 
-// SLOW(>=2s): the stand-in writes the rewrite in pieces 400 ms apart, which the card draws as
 test("rewrite shows the model's words as it writes them, and the record keeps the agent's until it applies", async ({
   browser,
 }) => {
   await seedProject();
   const seeded = await seedSurface("reading pane");
   const original = (await askNow(seeded.askId)).question;
-  await setModelRules([rewriteRule(await keptRewrite(seeded.askId), { chunkMs: PIECE_MS })]);
+  const releaseKey = await armRewrite(heldDraftRule(await keptRewrite(seeded.askId)));
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
@@ -647,6 +680,7 @@ test("rewrite shows the model's words as it writes them, and the record keeps th
     expect(first.question).toBe(original);
     expect(FIRST_LINE).toContain(drawnFirstLine(first.drawn));
     expect(drawnFirstLine(first.drawn)).not.toBe("");
+    await releaseRewrite(releaseKey);
     await expect(badgeOf(hand.frame)).toHaveText("Rewritten", { timeout: 20_000 });
     await expect(hand.question).toContainText(REWRITTEN);
     expect((await askNow(seeded.askId)).question).toContain(REWRITTEN);
@@ -655,21 +689,19 @@ test("rewrite shows the model's words as it writes them, and the record keeps th
   }
 });
 
-// SLOW(>=2s): the stand-in writes a rewrite in pieces, which Dispatch then refuses for the line
 test("streamed rewrite that is refused goes back to the agent's wording", async ({ browser }) => {
   await seedProject();
   const seeded = await seedSurface("reading pane");
   const ask = await askNow(seeded.askId);
   const original = ask.question;
-  await setModelRules([
-    rewriteRule(
+  const releaseKey = await armRewrite(
+    heldDraftRule(
       rewriteText(
         original.replace(`\n${REF_LINE}`, "").replace(QUESTION, REWRITTEN),
         ask.options ?? []
-      ),
-      { chunkMs: PIECE_MS }
-    ),
-  ]);
+      )
+    )
+  );
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
@@ -680,6 +712,7 @@ test("streamed rewrite that is refused goes back to the agent's wording", async 
     expect(first.state, `the card drew ${JSON.stringify(first.drawn)}`).toBe("rewriting");
     expect(FIRST_LINE).toContain(drawnFirstLine(first.drawn));
     expect(drawnFirstLine(first.drawn)).not.toBe("");
+    await releaseRewrite(releaseKey);
     await expect(badgeOf(hand.frame)).toHaveText("Rewrite failed", { timeout: 20_000 });
     expect(await questionText(hand)).toBe(before);
     expect((await askNow(seeded.askId)).question).toBe(original);
@@ -694,7 +727,7 @@ test("rewrite draft that loses its stream shows the final rewrite from the ask's
 }) => {
   await seedProject();
   const seeded = await seedSurface("reading pane");
-  await setModelRules([rewriteRule(await keptRewrite(seeded.askId), { chunkMs: PIECE_MS })]);
+  const releaseKey = await armRewrite(heldDraftRule(await keptRewrite(seeded.askId)));
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
@@ -709,9 +742,16 @@ test("rewrite draft that loses its stream shows the final rewrite from the ask's
     });
     const hand = await openSurface(page, "reading pane", seeded);
     const before = await questionText(hand);
+    const denied = page.waitForResponse(
+      (response) =>
+        new URL(response.url()).pathname === `/api/v1/asks/${seeded.askId}/rewrites/stream` &&
+        response.status() === 404
+    );
     await pressRewrite(page, hand, seeded.askId);
+    await denied;
     await expect(badgeOf(hand.frame)).toHaveText("Rewriting…");
     expect(await questionText(hand)).toBe(before);
+    await releaseRewrite(releaseKey);
     await expect(badgeOf(hand.frame)).toHaveText("Rewritten", { timeout: 20_000 });
     await expect(hand.question).toContainText(REWRITTEN);
     expect(refused).toBeGreaterThan(0);
@@ -727,7 +767,7 @@ test("a decision block shows the draft in its card and keeps the document's text
   await seedProject();
   const seeded = await seedSurface("decision block");
   const before = await getArtifactText(seeded.artifactId);
-  await setModelRules([rewriteRule(await keptRewrite(seeded.askId), { chunkMs: PIECE_MS })]);
+  const releaseKey = await armRewrite(heldDraftRule(await keptRewrite(seeded.askId)));
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
@@ -738,6 +778,7 @@ test("a decision block shows the draft in its card and keeps the document's text
     await expect(hand.frame).toHaveAttribute("data-ask-original", "");
     await expect(hand.question).toBeHidden();
     expect((await getArtifactText(seeded.artifactId)).markdown).toContain(QUESTION);
+    await releaseRewrite(releaseKey);
 
     await expect(badgeOf(hand.frame)).toHaveText("Rewritten", { timeout: 20_000 });
     await expect(hand.frame).not.toHaveAttribute("data-ask-original", "");

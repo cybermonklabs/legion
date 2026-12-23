@@ -1,10 +1,9 @@
 /** @stack real the server removes an untouched document while an editor holds it open, and stores
  *  nowhere what that editor sends after the removal: the page keeps it in the browser and lists it
  *  for the person to copy or discard */
-import { setTimeout as sleep } from "node:timers/promises";
-
 import { expect, test } from "@playwright/test";
 
+import { RECONNECT_SPREAD_MS } from "../web/src/api/live-socket";
 import { createIssue, createIssueArtifact, createProject } from "./api";
 import { connectedDot, documentEditor, documentTransport } from "./editor";
 import {
@@ -16,6 +15,7 @@ import {
 } from "./kept-edits";
 import { sql } from "./psql";
 import { resetDatabase } from "./reset";
+import { expectQueriesSettled, watchApiRequests } from "./traffic";
 import { signIn } from "./users";
 
 test.beforeEach(async ({ context }) => {
@@ -44,6 +44,8 @@ test("keystrokes an open editor sends after its document's removal are stored no
   const spare = await createIssueArtifact(issue.key, { content: "", name: "Spare notes" });
   const { id, slug } = spare.artifact;
   const transport = await documentTransport(page);
+  const traffic = watchApiRequests(page);
+  await page.clock.install();
   await page.goto(`/issues/${issue.key}/artifacts/${slug}`);
   const editor = documentEditor(page);
   await expect(editor).toHaveAttribute("contenteditable", "true");
@@ -67,15 +69,12 @@ test("keystrokes an open editor sends after its document's removal are stored no
   expect(removed.status(), await removed.text()).toBe(204);
   await transport.release();
 
-  await expect(
-    removedDocument(page)
-      .or(page.getByText(`No artifact ${slug} on ${issue.key}.`))
-      .first()
-  ).toBeVisible();
-  for (const deadline = Date.now() + WATCH_MS; Date.now() < deadline; ) {
-    expect(await storedOf(id), "rows of the removed document the database holds").toBe("0");
-    await sleep(250);
-  }
+  const gone = removedDocument(page)
+    .or(page.getByText(`No artifact ${slug} on ${issue.key}.`))
+    .first();
+  await page.clock.runFor(Math.max(WATCH_MS, RECONNECT_SPREAD_MS));
+  await expectQueriesSettled(page, traffic, () => expect(gone).toBeVisible());
+  expect(await storedOf(id), "rows of the removed document the database holds").toBe("0");
   expect(await missingRows(page, id, rows), "the keystrokes the page saved").toEqual([]);
 
   const panel = await openKeptEditsFromInbox(page, id);

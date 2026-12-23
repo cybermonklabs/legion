@@ -5345,9 +5345,10 @@ test("a j while the selection bar's landing is owed leaves the focus on a contro
   const pointerTravels = (on: boolean) =>
     page.evaluate((go) => {
       const w = window as unknown as { __travelTimer?: number };
-      window.clearInterval(w.__travelTimer);
+      window.cancelAnimationFrame(w.__travelTimer ?? 0);
       if (!go) return;
-      w.__travelTimer = window.setInterval(() => {
+      const move = () => {
+        w.__travelTimer = requestAnimationFrame(move);
         const root =
           document.querySelector('[data-testid="inbox-list"]')?.firstElementChild ?? null;
         const target = root?.querySelector("ul") ?? root;
@@ -5361,7 +5362,8 @@ test("a j while the selection bar's landing is owed leaves the focus on a contro
             pointerType: "mouse",
           })
         );
-      }, 40);
+      };
+      w.__travelTimer = requestAnimationFrame(move);
     }, on);
   const wrong: string[] = [];
   for (const size of [
@@ -5486,8 +5488,9 @@ test("after the Inbox bar's Snooze lands with the pointer travelling over the li
   );
   await list.evaluate((box) => {
     const w = window as unknown as { __travelTimer?: number };
-    window.clearInterval(w.__travelTimer);
-    w.__travelTimer = window.setInterval(() => {
+    window.cancelAnimationFrame(w.__travelTimer ?? 0);
+    const move = () => {
+      w.__travelTimer = requestAnimationFrame(move);
       const root = box.firstElementChild;
       const target = root?.querySelector("ul") ?? root;
       if (target === null || target === undefined) return;
@@ -5500,7 +5503,8 @@ test("after the Inbox bar's Snooze lands with the pointer travelling over the li
           pointerType: "mouse",
         })
       );
-    }, 40);
+    };
+    w.__travelTimer = requestAnimationFrame(move);
   });
   await list.evaluate(
     (box, rows) => {
@@ -5550,7 +5554,7 @@ test("after the Inbox bar's Snooze lands with the pointer travelling over the li
   await expect(bar).toHaveCount(0, { timeout: 15_000 });
   await list.evaluate(() => {
     const w = window as unknown as { __travelTimer?: number };
-    window.clearInterval(w.__travelTimer);
+    window.cancelAnimationFrame(w.__travelTimer ?? 0);
   });
   await expect(inboxRow(page, upper)).toHaveCount(0, { timeout: 15_000 });
   await expect(inboxRow(page, lower)).toHaveCount(0, { timeout: 15_000 });

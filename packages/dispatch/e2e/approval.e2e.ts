@@ -1,7 +1,5 @@
 /** @stack real approval currency and staleness are the server's computation over versions, with
  *  writes and reloads */
-import { setTimeout as sleep } from "node:timers/promises";
-
 import type { WriteAdvice } from "@legion/contracts";
 import { DISPATCH_EVENT_BODY_MAX } from "@legion/contracts/dispatch-tools";
 import type { Artifact } from "../web/src/api/types";
@@ -697,9 +695,18 @@ test("an approval ask's Inbox card shows a question carrying a long summary whol
   }
 });
 
-const SETTLED_MS = 1_000;
+function waitForSettlement(artifactId: string): Promise<void> {
+  return expect
+    .poll(
+      () =>
+        sql(
+          `select count(*) from doc_settlements_pending where artifact_id = ${sqlLiteral(artifactId)}::uuid`
+        ),
+      { message: "the document has no stored settlement work left" }
+    )
+    .toBe("0");
+}
 
-// SLOW(>=2s): Two users, two pages, and a settle window that must be outlasted to prove no
 test("reading an approved spec and moving the caret through its numbered list leaves its approval current", async ({
   browser,
 }) => {
@@ -735,7 +742,8 @@ test("reading an approved spec and moving the caret through its numbered list le
       await reader.keyboard.press(key);
     }
     await expect.poll(async () => (await getArtifactText(artifactID)).token).not.toBe(opened);
-    await sleep(SETTLED_MS);
+    await reader.close();
+    await waitForSettlement(artifactID);
     const artifact = await getArtifact(artifactID, { login: "alice" });
     expect(artifact.versions).toHaveLength(1);
     expect(artifact.approval).toMatchObject({ latest_version: 1, state: "approved", version: 1 });
@@ -772,7 +780,7 @@ test("an agent's comment on part of an identifier in an approved spec leaves its
       { anchor: { artifact: "spec", quote: "id column" }, body: "Is this indexed?" },
       session
     );
-    await sleep(SETTLED_MS);
+    await waitForSettlement(artifactID);
     const artifact = await getArtifact(artifactID, { login: "alice" });
     expect(artifact.versions).toHaveLength(1);
     expect(artifact.approval).toMatchObject({ latest_version: 1, state: "approved", version: 1 });
@@ -814,7 +822,7 @@ test("rejecting a suggestion on part of an identifier in an approved spec leaves
     const approved = (await getArtifact(artifactID, { login: "alice" })).approval;
 
     await rejectSuggestion(suggestion.id, { login: "bob" });
-    await sleep(SETTLED_MS);
+    await waitForSettlement(artifactID);
     expect((await getArtifact(artifactID, { login: "alice" })).approval).toMatchObject({
       latest_version: approved?.version,
       state: "approved",

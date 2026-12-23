@@ -1,5 +1,4 @@
 /** @stack real the server's similar-issue search answers the typed title */
-import { setTimeout as sleep } from "node:timers/promises";
 
 import { RELATED_DEBOUNCE_MS } from "../web/src/features/issue/related-timing";
 import { createIssue, createProject } from "./api";
@@ -208,13 +207,13 @@ test("an answer that arrives after the title changed is not shown for the new ti
 }) => {
   const seeded = await seedProject();
   const context = await asUser(browser, "alice");
+  const { promise: held, resolve: release } = Promise.withResolvers<void>();
   try {
     const page = await context.newPage();
     await page.clock.install();
     await page.goto("/");
     await expect(page.getByRole("heading", { name: "Inbox" })).toBeVisible();
 
-    const { promise: held, resolve: release } = Promise.withResolvers<void>();
     const { promise: firstAsked, resolve: asked } = Promise.withResolvers<string>();
     await page.route(relatedRoute, async (route) => {
       const title = new URL(route.request().url()).searchParams.get("title") ?? "";
@@ -235,8 +234,12 @@ test("an answer that arrives after the title changed is not shown for the new ti
     const answered = checkFor(page, "Astrolabe");
     release();
     await answered;
+    await expect
+      .poll(() => page.evaluate(() => window.__dispatchQueryActivity?.().fetching), {
+        message: "the old response has left the query's fetching state",
+      })
+      .toBe(0);
     await page.clock.runFor(1);
-    await sleep(250);
 
     await expect(related.getByText("Checking for related items…")).toBeVisible();
     await expect(related.getByRole("link", { name: new RegExp(seeded.astrolabe) })).toHaveCount(0);
@@ -258,6 +261,7 @@ test("an answer that arrives after the title changed is not shown for the new ti
     await expect(related.getByRole("link", { name: new RegExp(seeded.astrolabe) })).toHaveCount(0);
     await expect(related).toHaveAttribute("aria-busy", "false");
   } finally {
+    release();
     await context.close();
   }
 });

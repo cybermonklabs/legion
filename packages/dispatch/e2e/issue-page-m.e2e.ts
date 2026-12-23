@@ -4261,14 +4261,13 @@ test("/activity read cold opens Details with the history's heading at the top of
 }) => {
   await phase(browser, seedAgentsThread, async (page, seeded) => {
     await page.setViewportSize({ height: 520, width: 1280 });
-    await page.route(new RegExp(`/api/v1/issues/${seeded.key}/events`), async (route) => {
-      const held = Promise.withResolvers<void>();
-      setTimeout(held.resolve, 1_500);
-      await held.promise;
-      await route.continue();
-    });
+    const { held } = await holdFirstRequest(
+      page,
+      new RegExp(`/api/v1/issues/${seeded.key}/events(?:\\?|$)`)
+    );
     await gotoIssue(page, `/issues/${seeded.key}/activity`);
     await expect(marginShell(page), "/activity did not open Details").toBeVisible();
+    await (await held).continue();
     await newestHistoryEntry(page);
     await expect(historyEntries(page).first(), "the history drew no entry").toBeAttached();
     await nextFrames(page);
@@ -4292,12 +4291,10 @@ test("t v from a load with Details shut opens Details with the history's heading
 }) => {
   await phase(browser, seedAgentsThread, async (page, seeded) => {
     await page.setViewportSize({ height: 520, width: 1280 });
-    await page.route(new RegExp(`/api/v1/issues/${seeded.key}/events`), async (route) => {
-      const held = Promise.withResolvers<void>();
-      setTimeout(held.resolve, 1_500);
-      await held.promise;
-      await route.continue();
-    });
+    const { held } = await holdFirstRequest(
+      page,
+      new RegExp(`/api/v1/issues/${seeded.key}/events(?:\\?|$)`)
+    );
     await gotoIssue(page, `/issues/${seeded.key}/conversation`);
     await expect(tree(page)).toBeVisible();
     await expect(marginShell(page)).toBeHidden();
@@ -4309,6 +4306,7 @@ test("t v from a load with Details shut opens Details with the history's heading
       new RegExp(`/issues/${seeded.key}/activity$`)
     );
     await expect(marginShell(page), "t v did not open Details").toBeVisible();
+    await (await held).continue();
     await newestHistoryEntry(page);
     await expect(historyEntries(page).first(), "the history drew no entry").toBeAttached();
     await nextFrames(page);

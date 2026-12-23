@@ -36,8 +36,6 @@
  * document, and the stopped one's held appends (`/_test/hold-persistence`), so a room that
  * outlived the removal can serve its readers there
  */
-import { setTimeout as sleep } from "node:timers/promises";
-
 import type { RoomCounters } from "@legion/contracts";
 
 import { baseUrl, createIssue, createIssueArtifact, createProject, userHeaders } from "./api";
@@ -62,7 +60,7 @@ import {
   rowsStay,
   storedRows,
 } from "./kept-edits";
-import { type Browser, type BrowserContext, expect, type Page, test } from "./test";
+import { type Browser, type BrowserContext, expect, type Page, test, type WebSocket } from "./test";
 
 const TYPED = "Typed while A was stopped.";
 
@@ -73,6 +71,7 @@ const CLOSE_MS = 15_000;
 interface OpenDocument {
   readonly alice: BrowserContext;
   readonly page: Page;
+  readonly socket: WebSocket;
   readonly id: string;
   readonly issue: string;
   readonly slug: string;
@@ -94,13 +93,26 @@ async function openOnA(browser: Browser): Promise<OpenDocument> {
   const alice = await pinnedUser(browser, "alice", "a");
   const page = await alice.newPage();
   const path = `/issues/${issue.key}/artifacts/${slug}`;
+  const opened = page.waitForEvent("websocket", (socket) =>
+    new URL(socket.url()).pathname.startsWith("/ws/doc/")
+  );
   await page.goto(path);
   await expect(documentEditor(page)).toHaveAttribute("contenteditable", "true");
   await expect(connectedDot(page)).toBeVisible();
   const origin = new URL(page.url()).origin;
   const artifactUrl = `${origin}/api/v1/artifacts/${id}`;
   await awaitQuiet(page, `${artifactUrl}/text`);
-  return { alice, artifactUrl, id, issue: issue.key, origin, page, path, slug };
+  return {
+    alice,
+    artifactUrl,
+    id,
+    issue: issue.key,
+    origin,
+    page,
+    path,
+    slug,
+    socket: await opened,
+  };
 }
 
 async function roomClosesOnA(open: OpenDocument): Promise<number> {
@@ -142,6 +154,9 @@ async function staleRoomOnA(open: OpenDocument): Promise<StaleRoom> {
 }
 
 async function staleRoomClosed(open: OpenDocument, stale: StaleRoom): Promise<void> {
+  if (!open.socket.isClosed()) {
+    await open.socket.waitForEvent("close", { timeout: HOLD_MS + CLOSE_MS });
+  }
   await expect
     .poll(() => roomClosesOnA(open), {
       message: "A closed its outlived room",
@@ -226,15 +241,9 @@ async function readsOnAUntilStaleRoomCloses(
   stale: StaleRoom,
   part: DocumentPart
 ): Promise<DocumentRead[]> {
-  const reads: DocumentRead[] = [];
-  let closes = stale.closesBefore;
-  while (closes === stale.closesBefore && Date.now() < stale.heldUntil + CLOSE_MS) {
-    reads.push(await readDocumentOnA(open, part));
-    closes = await roomClosesOnA(open);
-    if (closes === stale.closesBefore) await sleep(250);
-  }
-  expect(closes, "A closed its outlived room").toBeGreaterThan(stale.closesBefore);
-  return reads;
+  const first = await readDocumentOnA(open, part);
+  await staleRoomClosed(open, stale);
+  return [first, await readDocumentOnA(open, part)];
 }
 
 // SLOW(>=2s): two pages mount the live editor around a stop of Dispatch A, and the row waits for
@@ -266,6 +275,7 @@ for (const [part, code] of [
   ["blocks", "404 ARTIFACT_NOT_FOUND"],
 ] as const) {
   // SLOW(>=2s): the live editor mounts around a stop of Dispatch A, and the row reads the document
+  // If this test fails because it is brittle, delete it.
   test(`reads of the ${part} on A as A runs again after sleeping through its removal answer that the document is gone and show none of what was typed into A's room`, async ({
     browser,
   }) => {

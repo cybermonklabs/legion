@@ -1,7 +1,5 @@
 /** @stack real drag writes a rank, read back after a reload; rank writes; the server's rank
  *  rejection is the assertion */
-import { setTimeout as sleep } from "node:timers/promises";
-
 import { selectedCardBorder } from "../web/src/theme/classes";
 import { createIssue, createProject, getIssue, listIssues, patchIssue, putIssueState } from "./api";
 import { mouseDrag, viewAtRest } from "./board-drag";
@@ -697,7 +695,7 @@ test("on the phone a finger drives the board: hold lifts, tap opens, swipes scro
     await expect(priority).toHaveAttribute("aria-expanded", "false");
     await touchHold(page, await centerOf(priority), 300);
     await expect(alphaCard).not.toHaveClass(/opacity-50/);
-    await sleep(100);
+    await nextFrames(page);
     expect(patches).toEqual([]);
     expect(new URL(page.url()).pathname).toBe("/projects/CORE/issues");
     if ((await expandedState("the priority list", priority)) === "open") {
@@ -715,7 +713,7 @@ test("on the phone a finger drives the board: hold lifts, tap opens, swipes scro
     await touchHold(page, await centerOf(link), 250);
     await lifted();
     await expect(alphaCard).not.toHaveClass(/opacity-50/);
-    await sleep(100);
+    await nextFrames(page);
     expect(new URL(page.url()).pathname).toBe("/projects/CORE/issues");
     expect(patches).toEqual([]);
 

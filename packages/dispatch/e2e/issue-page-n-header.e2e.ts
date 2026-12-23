@@ -5,6 +5,7 @@
 import { assigneeControlName } from "../web/src/features/issue/AssigneeControl";
 import { PULL_REQUEST_STATE_WORDS } from "../web/src/features/issue-page/page-words";
 import { getIssue, getMyState, patchIssue, requestApproval } from "./api";
+import { nextFrames } from "./frames";
 import { filterRow, gotoIssue, phase } from "./issue-page";
 import { DESKTOP, expectOpeningLanded, focusThePage } from "./issue-page-g";
 import { withIssuePage } from "./issue-page-option";
@@ -81,7 +82,14 @@ test("the header fits its labels within 50 ms of a load @phone", async ({ browse
       const traffic = watchApiRequests(page);
       await gotoIssue(page, `/issues/${copy.key}/conversation`);
       await expectQueriesSettled(page, traffic, () => expectHeaderDrawn(page));
-      await page.waitForTimeout(1_000);
+      const labels = page.getByTestId("issue-header-labels");
+      await expect(labels).toBeVisible();
+      await page.evaluate(async () => {
+        await document.fonts.ready;
+      });
+      await nextFrames(page);
+      await expect(labels).toBeVisible();
+      await nextFrames(page);
       measures = await page.evaluate(
         (name) =>
           performance.getEntriesByName(name, "measure").map((entry) => ({

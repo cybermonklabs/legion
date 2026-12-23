@@ -1,6 +1,4 @@
 /** @stack real `sql` writes delivered as live frames */
-import { setTimeout as sleep } from "node:timers/promises";
-
 import { RECONNECT_SPREAD_MS } from "../web/src/api/live-socket";
 import { seedDeliveryFixture, seededRunSha, shipAsALinearHistory } from "./delivery-seed";
 import { seedDeliveryReconcileGithub } from "./fake-github-helpers";
@@ -8,7 +6,14 @@ import { expectStillOnBody, nextFrames, scrollOffsets, settledScrollTop } from "
 import { onBody } from "./keyboard-issue";
 import { isLiveSocketUrl } from "./live-socket-watch";
 import { sql } from "./psql";
-import { expect, type Page, type TestInfo, test, type WebSocketRoute } from "./test";
+import {
+  expect,
+  type Page,
+  type TestInfo,
+  test,
+  type WebSocket,
+  type WebSocketRoute,
+} from "./test";
 import { asUser } from "./users";
 
 interface LiveRecord {
@@ -21,7 +26,7 @@ interface LiveFrame extends LiveRecord {
 
 interface LiveSocket {
   readonly frames: LiveFrame[];
-  readonly opened: Promise<void>;
+  readonly opened: Promise<WebSocket>;
 }
 
 const deliveryGet = /\/api\/v1\/delivery\/(timeline|measures|pipeline)(?:\?|$)/;
@@ -92,14 +97,14 @@ function deliveryPRIDs(body: unknown): string[] {
 }
 
 function watchDeliverySocket(page: Page): LiveSocket {
-  const opened = Promise.withResolvers<void>();
+  const opened = Promise.withResolvers<WebSocket>();
   const frames: LiveFrame[] = [];
   let connected = false;
   page.on("websocket", (socket) => {
     if (new URL(socket.url()).pathname !== "/ws/live") return;
     if (!connected) {
       connected = true;
-      opened.resolve();
+      opened.resolve(socket);
     }
     socket.on("framereceived", (event) => {
       const payload = typeof event.payload === "string" ? event.payload : event.payload.toString();
@@ -191,8 +196,15 @@ async function insertMarkerDelta(
   number: number,
   title: string
 ): Promise<LiveFrame> {
-  await insertMergedPR(number, title);
-  return waitForFrame(live.frames, (frame) => deltaIncludesPR(frame, `acme/widgets#${number}`));
+  const id = `acme/widgets#${number}`;
+  const socket = await live.opened;
+  const received = socket.waitForEvent("framereceived", ({ payload }) =>
+    deltaIncludesPR(parseLiveFrame(String(payload)), id)
+  );
+  await Promise.all([received, insertMergedPR(number, title)]);
+  const marker = live.frames.find((frame) => deltaIncludesPR(frame, id));
+  if (marker === undefined) throw new Error(`the live frame ledger missed marker ${id}`);
+  return marker;
 }
 
 async function deliveryRequest(page: Page, path: string): Promise<unknown> {
@@ -279,14 +291,15 @@ test("a reconcile-style re-write sends no frame", async ({ browser }) => {
     const live = await openLiveDelivery(page);
     const snapshot = await waitForFrame(live.frames, (frame) => frame.type === "snapshot");
     const sub = snapshotSubscription(snapshot);
-    // The snapshot's own trailing frames land first; a short margin of real time keeps them out
-    // of the window this row reads.
-    await sleep(100);
+    const ready = await insertMarkerDelta(live, 696, "feat: the marker before the re-write");
+    expect(ready.sub).toBe(sub);
     const before = live.frames.length;
     await sql(
       `UPDATE delivery_pull_requests SET updated_at = now() WHERE repo = 'acme/widgets' AND number = 1`
     );
     const marker = await insertMarkerDelta(live, 697, "feat: the marker after the re-write");
+    expect(marker.sub).toBe(sub);
+    expect(deltaIncludesPR(marker, "acme/widgets#1")).toBe(false);
     const data = live.frames
       .slice(before, live.frames.indexOf(marker))
       .filter(

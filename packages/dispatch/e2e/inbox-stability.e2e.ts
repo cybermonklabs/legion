@@ -356,11 +356,10 @@ declare global {
 }
 
 const TRAVEL_STEP_PX = 4;
-const TRAVEL_EVERY_MS = 16;
 
 async function startTravelling(page: Page, x: number, from: number, to: number): Promise<void> {
   await page.evaluate(
-    ({ every, from, step, to, x }) => {
+    ({ from, step, to, x }) => {
       const root = document.querySelector('[data-testid="inbox-list"]')?.firstElementChild;
       if (!(root instanceof HTMLElement)) throw new Error("the Inbox list has no motion-hold root");
       let y = from;
@@ -374,7 +373,7 @@ async function startTravelling(page: Page, x: number, from: number, to: number):
           aim = next;
         },
         stop: () => {
-          window.clearInterval(timer);
+          window.cancelAnimationFrame(frame);
           root.removeEventListener("pointermove", count);
         },
       };
@@ -382,7 +381,7 @@ async function startTravelling(page: Page, x: number, from: number, to: number):
         if (!event.isTrusted) travel.arrived += 1;
       };
       root.addEventListener("pointermove", count);
-      const timer = window.setInterval(() => {
+      const move = () => {
         const left = aim - y;
         if (Math.abs(left) <= step) {
           y = aim;
@@ -403,10 +402,12 @@ async function startTravelling(page: Page, x: number, from: number, to: number):
           })
         );
         travel.dispatched += 1;
-      }, every);
+        frame = requestAnimationFrame(move);
+      };
+      let frame = requestAnimationFrame(move);
       window.__travellingPointer = travel;
     },
-    { every: TRAVEL_EVERY_MS, from, step: TRAVEL_STEP_PX, to, x }
+    { from, step: TRAVEL_STEP_PX, to, x }
   );
 }
 
