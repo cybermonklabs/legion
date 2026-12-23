@@ -35,7 +35,15 @@ theorem architectStartCannotWriteInDrain (r : Runner Original) {limits : Limits}
   have queue : NativeDrain.captureQueue (r.state n).native.drain (timed (r.state n))
       (timed (r.state (n + 1))) event ticket.key.issue (.start, id) =
       some ⟨id, .start, NativeDrain.issueMode row, row.modeEpoch⟩ := by
-    rcases label with rfl | rfl <;> simp [NativeDrain.captureQueue, NativeDrain.world, stored, written.1, written.2.1]
+    have fresh := written.1
+    have actual := written.2.1
+    change (NativeDrain.world (timed (r.state n))).dispatch.issues ticket.key.issue = some row at stored
+    rcases label with rfl | rfl <;>
+      change (if decide (id = id ∧ ticket.key.issue = ticket.key.issue ∧ (timed (r.state n)).starts id = none) &&
+        ((timed (r.state (n + 1))).starts id).any (fun x => decide (x.key = ticket.key)) then
+        ((NativeDrain.world (timed (r.state n))).dispatch.issues ticket.key.issue).map
+          (fun x => (⟨id, .start, NativeDrain.issueMode x, x.modeEpoch⟩ : OpaqueModeDrain.Effect)) else none) = _
+    all_goals simp [stored, fresh, actual]
   have c : (r.state n).native.limits.isSome = true := by simp [configured]
   obtain ⟨_, _, _, _, allowed⟩ := (move.captureEdge c captured).1.2.1 _ _ _ queue
   have active := (show ((r.state n).native.drain.ledger (timed (r.state n)) ticket.key.issue).activeAt _ _ from
