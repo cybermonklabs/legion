@@ -8,26 +8,24 @@ private def droppedRules : Rules := { parent := .dropsOverdueChildDuty }
 
 private def enqueue (key : ParentDutyKey) : TimedFleet.Event := .base (.engine (.enqueue key))
 
-private def stepped (s : RuleRunner.State) (key : ParentDutyKey) (t : TimedFleet.State) : RuleRunner.State :=
+def parentEnqueueState (s : RuleRunner.State) (key : ParentDutyKey) (t : TimedFleet.State) : RuleRunner.State :=
   { s with
     fleet := t
     native := s.native.captureFleet s.fleet (enqueue key) t }
 
 /-- The exact native envelope establishes eligibility before the original
 opens the request. The mutant takes that same edge without opening it. -/
-theorem nativeParentEnqueueFork {s : RuleRunner.State} {t : TimedFleet.State}
+theorem nativeParentEnqueueExact {s : RuleRunner.State} {t : TimedFleet.State}
     (key : ParentDutyKey) (cause : key.cause = .childOverdue)
     (ungapped : s.gap = none) (unattached : s.modeIssue = none)
     (unbuffered : s.native.pendingInput = none) (limits : NativeTiming.Limits)
     (configured : s.native.limits = some limits)
-    (missing : (fleet s).engine.pending key = none)
     (actual : TimedFleet.Step s.fleet .daemon (enqueue key) t)
     (envelope : NativeTiming.parentEnvelope s.fleet t key limits)
     (drain : Original.permitsDrainFleet s (enqueue key) t) :
-    ∃ good bad,
-      RuleRunner.Step Original s .daemon (.fleet (enqueue key)) good ∧
-      RuleRunner.Step droppedRules s .daemon (.fleet (enqueue key)) bad ∧
-      (fleet good).engine.pending key ≠ none ∧ (fleet bad).engine.pending key = none := by
+    RuleRunner.Step Original s .daemon (.fleet (enqueue key)) (parentEnqueueState s key t) ∧
+    RuleRunner.Step droppedRules s .daemon (.fleet (enqueue key)) (parentEnqueueState s key s.fleet) ∧
+    t.fleet.engine.pending key ≠ none := by
   have mode (f : TimedFleet.State) : s.keepsMode f := by
     intro _ h
     rw [unattached] at h
@@ -57,9 +55,27 @@ theorem nativeParentEnqueueFork {s : RuleRunner.State} {t : TimedFleet.State}
     cases ‹V7.Step _ _ _ _› <;>
       (change put _ key (some (_ : ParentDuty)) key = none at absent
        simp [put] at absent)
-  exact ⟨stepped s key t, stepped s key s.fleet,
-    .parent s kept (mode _) ungapped trivial enabled drain,
-    .parent s dropped (mode _) ungapped trivial skipped noQueue, opened, missing⟩
+  exact ⟨.parent s kept (mode _) ungapped trivial enabled drain,
+    .parent s dropped (mode _) ungapped trivial skipped noQueue, opened⟩
+
+theorem nativeParentEnqueueFork {s : RuleRunner.State} {t : TimedFleet.State}
+    (key : ParentDutyKey) (cause : key.cause = .childOverdue)
+    (ungapped : s.gap = none) (unattached : s.modeIssue = none)
+    (unbuffered : s.native.pendingInput = none) (limits : NativeTiming.Limits)
+    (configured : s.native.limits = some limits)
+    (missing : (fleet s).engine.pending key = none)
+    (actual : TimedFleet.Step s.fleet .daemon (enqueue key) t)
+    (envelope : NativeTiming.parentEnvelope s.fleet t key limits)
+    (drain : Original.permitsDrainFleet s (enqueue key) t) :
+    ∃ good bad,
+      RuleRunner.Step Original s .daemon (.fleet (enqueue key)) good ∧
+      RuleRunner.Step droppedRules s .daemon (.fleet (enqueue key)) bad ∧
+      (fleet good).engine.pending key ≠ none ∧ (fleet bad).engine.pending key = none := by
+  obtain ⟨good, bad, pending⟩ := nativeParentEnqueueExact key cause ungapped unattached unbuffered
+    limits configured actual envelope drain
+  exact ⟨_, _, good, bad, pending, missing⟩
+
+#print axioms nativeParentEnqueueExact
 
 /-- A continually current overdue key with no committed duty refutes the
 actual parent reconciliation conjunct without using any R9B assumption. -/

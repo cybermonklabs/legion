@@ -211,11 +211,12 @@ theorem configuredOneSlotParentWait (merge : OpaqueMerge.State) (v : ParentCapac
 
 /-- Exact native fork from the authored one-slot wait rather than from an
 initialized overdue child record. -/
-theorem configuredOneSlotParentFork (merge : OpaqueMerge.State) :
-    ∃ good bad,
-      RuleRunner.Step Original (due merge) .daemon (.fleet enqueueLabel) good ∧
-      RuleRunner.Step (rules .dropsOverdueChildDuty) (due merge) .daemon (.fleet enqueueLabel) bad ∧
-      (fleet good).engine.pending duty ≠ none ∧ (fleet bad).engine.pending duty = none := by
+private theorem configuredOneSlotParentEdges (merge : OpaqueMerge.State) :
+    RuleRunner.Step Original (due merge) .daemon (.fleet enqueueLabel)
+      (parentEnqueueState (due merge) duty (queued merge)) ∧
+    RuleRunner.Step (rules .dropsOverdueChildDuty) (due merge) .daemon (.fleet enqueueLabel)
+      (parentEnqueueState (due merge) duty (due merge).fleet) ∧
+    (queued merge).fleet.engine.pending duty ≠ none := by
   have dueNow := (configuredOneSlotParentWait merge .original).2.2.2.2.2.1
   obtain ⟨_, _, _, _, _, _, _, _, unheld⟩ := dueNow.1
   have actual : TimedFleet.Step (due merge).fleet .daemon enqueueLabel (queued merge) :=
@@ -230,7 +231,42 @@ theorem configuredOneSlotParentFork (merge : OpaqueMerge.State) :
     refine ⟨fun i x found => ⟨x, found, rfl, rfl⟩, ?_, ?_⟩
     · rintro i ⟨kind, id⟩ effect captured; cases kind <;> cases captured
     · rintro i ⟨kind, id⟩ fired; cases kind <;> cases fired
-  exact nativeParentEnqueueFork duty rfl rfl rfl rfl {} rfl rfl actual envelope drain
+  exact nativeParentEnqueueExact duty rfl rfl rfl rfl {} rfl actual envelope drain
+
+theorem configuredOneSlotParentFork (merge : OpaqueMerge.State) :
+    ∃ good bad,
+      RuleRunner.Step Original (due merge) .daemon (.fleet enqueueLabel) good ∧
+      RuleRunner.Step (rules .dropsOverdueChildDuty) (due merge) .daemon (.fleet enqueueLabel) bad ∧
+      (fleet good).engine.pending duty ≠ none ∧ (fleet bad).engine.pending duty = none := by
+  obtain ⟨good, bad, pending⟩ := configuredOneSlotParentEdges merge
+  exact ⟨_, _, good, bad, pending, rfl⟩
+
+private def commitLabel : TimedFleet.Event := .base (.engine (.commit duty))
+
+private def owedState (merge : OpaqueMerge.State) : RuleRunner.State :=
+  let s := parentEnqueueState (due merge) duty (queued merge)
+  capture s commitLabel { s.fleet with fleet := { (fleet s) with engine := {
+    (fleet s).engine with owed := put (fleet s).engine.owed duty (some ⟨1, 2⟩) } } }
+
+theorem configuredOneSlotParentRecordsDuty (merge : OpaqueMerge.State) :
+    ∃ pending owed,
+      RuleRunner.Step Original (due merge) .daemon (.fleet enqueueLabel) pending ∧
+      RuleRunner.Step Original pending .dispatch (.fleet commitLabel) owed ∧
+      (fleet owed).engine.owed duty = some ⟨1, 2⟩ := by
+  let s := parentEnqueueState (due merge) duty (queued merge)
+  let t := (owedState merge).fleet
+  have current : duty.current (world s) :=
+    (configuredOneSlotParentWait merge .original).2.2.2.2.2.1.1
+  have commit : TimedFleet.Step s.fleet .dispatch commitLabel t :=
+    .base _ _ _ _ (.engine _ _ _ _ (.commitDuty _ duty ⟨1, 2⟩ rfl current rfl rfl) trivial trivial) trivial trivial
+  have drain : Original.permitsDrainFleet s commitLabel t := by
+    refine ⟨fun _ row found => ⟨row, found, rfl, rfl⟩, ?_, ?_⟩
+    · rintro _ ⟨kind, _⟩ _ wrote; cases kind <;> cases wrote
+    · rintro _ ⟨kind, _⟩ wrote; cases kind <;> cases wrote
+  exact ⟨s, owedState merge, (configuredOneSlotParentEdges merge).1,
+    liftNative .original commit rfl rfl (Or.inl rfl) trivial ⟨trivial, trivial⟩ drain, rfl⟩
+
+#print axioms configuredOneSlotParentRecordsDuty
 
 private theorem liftBootFleet (v : ParentCapacityControls.Variant) {s t : RuleRunner.State} {p e}
     (move : RuleRunner.Step Original s p (.fleet e) t) (kept : v.keeps e) :
