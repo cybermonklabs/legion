@@ -17,6 +17,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/catchup"
 	"github.com/sjawhar/envoy/internal/catchup/catchuptest"
 	"github.com/sjawhar/envoy/internal/id"
@@ -97,11 +98,9 @@ type rigConfig struct {
 	sessions []string
 	// store, when not nil, changes each store's declaration before it is made.
 	store func(store *topology.Store)
-	// storeRoom is the room, in bytes, the cluster's stores need free under /dev/shm
-	// (testnats.CatchupClusterConfig.StoreRoom), for a test whose writes need more than most. A
-	// test's room is 1.5 times the largest size of its stores, sampled each second with the test
-	// alone, rounded up to 8 MiB; the margin covers growth between samples and the Raft logs, which
-	// nats-server compacts only at 8 MiB a group or on a timer.
+	// storeRoom is the room, in bytes, the cluster's stores need free under /dev/shm, as the
+	// sampling measured it for the test (testnats.CatchupClusterConfig.StoreRoom); 0 for a test it
+	// did not measure, which states the largest measured room.
 	storeRoom uint64
 }
 
@@ -158,14 +157,22 @@ func newRig(t *testing.T, config rigConfig) *rig {
 	return r
 }
 
-// replica is one catch-up replica a rig started. Its answering and storage connections reach the
-// cluster through a proxy of their own, and its pinned connection through a second one
-// (Hooks.PinnedURLs); each proxy records every publish its connections send.
+// replica is one catch-up replica a rig started. Its storage connection reaches the cluster through
+// a proxy of its own, its answering connection through a second proxy in front of that one
+// (Hooks.AnswerURLs), and its pinned connection through a third (Hooks.PinnedURLs). proxy records
+// every publish of the storage and answering connections, and pinned every one of the pinned
+// connection; a cut of proxy cuts the answering connection too, and a cut of answer that one
+// alone.
 type replica struct {
 	name    string
 	proxy   *testnats.Proxy
 	pinned  *testnats.Proxy
+	answer  *testnats.Proxy
 	service *catchup.Service
+	// slotRun is the run of the replica's slot clock where the rig gave it one, its config naming
+	// none: the clock stands still but where cover steps it, so the replica covers no rate slot,
+	// and gets no stored read, until a test covers it.
+	slotRun *catchuptest.RunClock
 
 	mu sync.Mutex
 	// published is every subject the replica published on through proxy so far, and
@@ -176,6 +183,10 @@ type replica struct {
 // replicaConfig is what a replica runs with beyond the cluster's environment.
 type replicaConfig struct {
 	hooks catchup.Hooks
+	// slots are the replica's rate slots' hooks, its slot clock among them.
+	slots catchup.SlotHooks
+	// step is the replica's reader of Dispatch's native removal step, catchuptest.StepOn when nil.
+	step catchup.DispatchStep
 	// now is the replica's clock, time.Now when nil.
 	now func() time.Time
 	// histories is the replica's reader of the sessions' verified transition histories, a fresh
@@ -193,14 +204,49 @@ type replicaConfig struct {
 	// responseThreshold is the replica's R where its cluster's export shortens R below what New
 	// allows; zero keeps the settings'.
 	responseThreshold time.Duration
+	// hubGate makes the replica's hub gate, bus.NewHubGate when nil.
+	hubGate bus.HubGateMaker
+	// passEvery is how often the replica's own collection starts a pass, collectionEvery when zero.
+	passEvery time.Duration
+	// announce, when not nil, is called with the replica's proxies before it starts, so a test
+	// sets the build each of its connections first reads (testnats.Proxy.AnnounceBuild).
+	announce func(p *replica)
 }
 
-// start starts a replica named name whose connections reach member through proxies of their own.
+// start starts a replica named name whose connections reach member through proxies of their own,
+// and returns once it serves its endpoints and every member holds the interest of each.
 func (r *rig) start(name string, member int, config replicaConfig) *replica {
+	r.t.Helper()
+	p := r.made(name, member, config)
+	catchuptest.StartService(r.t, r.cluster, p.service)
+	return p
+}
+
+// launch starts a replica as start does, and returns once its Start returns, whether it then
+// serves or not.
+func (r *rig) launch(name string, member int, config replicaConfig) *replica {
+	r.t.Helper()
+	p := r.made(name, member, config)
+	if err := p.service.Start(testnats.Context(r.t)); err != nil {
+		r.t.Fatalf("start the replica %s: %v", name, err)
+	}
+	return p
+}
+
+// made is a replica named name, not yet started, whose connections reach member through proxies
+// of their own.
+func (r *rig) made(name string, member int, config replicaConfig) *replica {
 	r.t.Helper()
 	proxy := testnats.StartProxy(r.t, r.cluster.Servers[member].URL(), testnats.ProxyRecordSubjects())
 	pinned := testnats.StartProxy(r.t, r.cluster.Servers[member].URL(), testnats.ProxyRecordSubjects())
+	answer := testnats.StartProxy(r.t, proxy.URL())
 	config.hooks.PinnedURLs = []string{pinned.URL()}
+	config.hooks.AnswerURLs = []string{answer.URL()}
+	var slotRun *catchuptest.RunClock
+	if config.slots.Clock == nil {
+		slotRun = catchuptest.NewRunClock()
+		config.slots.Clock = slotRun.Clock(1)
+	}
 	env := append([]string{catchup.NATSURLsSetting + "=" + proxy.URL()}, config.env...)
 	service := catchuptest.NewWith(r.t, r.cluster, func(c *catchup.Config) {
 		c.Now = config.now
@@ -215,28 +261,51 @@ func (r *rig) start(name string, member int, config replicaConfig) *replica {
 			c.ProfileHistory = config.histories
 		}
 		c.SweepWatermarks = config.sweepWatermarks
+		if config.hubGate != nil {
+			c.HubGate = config.hubGate
+		}
 		catchup.SetHooks(c, config.hooks)
+		catchup.SetSlotHooks(c, config.slots)
+		if config.step != nil {
+			c.Step = config.step
+		}
 	}, env...)
 	if config.responseThreshold != 0 {
 		catchup.SetResponseThresholdForTest(service, config.responseThreshold)
 	}
-	catchuptest.StartService(r.t, r.cluster, service)
-	p := &replica{name: name, proxy: proxy, pinned: pinned, service: service}
+	if config.passEvery != 0 {
+		catchup.SetPassEveryForTest(service, config.passEvery)
+	}
+	p := &replica{name: name, proxy: proxy, pinned: pinned, answer: answer, service: service, slotRun: slotRun}
+	if config.announce != nil {
+		config.announce(p)
+	}
 	r.replicas.mu.Lock()
 	r.replicas.all = append(r.replicas.all, p)
 	r.replicas.mu.Unlock()
 	return p
 }
 
-// proxies is both proxies of every replica the rig started.
+// proxies is every proxy of every replica the rig started.
 func (r *rig) proxies() []*testnats.Proxy {
 	r.replicas.mu.Lock()
 	defer r.replicas.mu.Unlock()
 	var proxies []*testnats.Proxy
 	for _, p := range r.replicas.all {
-		proxies = append(proxies, p.proxy, p.pinned)
+		proxies = append(proxies, p.proxy, p.pinned, p.answer)
 	}
 	return proxies
+}
+
+// cover steps p's slot clock, the one the rig gave it, until p covers its share of the rate slots,
+// and returns once every member holds the interest of each stored-read subject, so a stored read
+// through any member reaches a replica that covers a slot (catchuptest.Cover).
+func (r *rig) cover(p *replica) {
+	r.t.Helper()
+	if p.slotRun == nil {
+		r.t.Fatalf("replica %s runs its rate slots on a clock of its test's, which the test steps", p.name)
+	}
+	catchuptest.Cover(r.t, r.cluster, p.service, p.slotRun)
 }
 
 // on is r for the subtest t: its waits fail t, and its writer is a connection of t's own.
@@ -514,6 +583,8 @@ type client struct {
 	// one it reports true for, as a delivery that never reached the library. It is asked once of
 	// each delivery catchUpBy reads, in order.
 	lose func(delivery) bool
+	// js reads the catch-up queue, in the store account (awaitDequeued).
+	js jetstream.JetStream
 }
 
 // delivery is one message a client received: a frame on its live subject, or an answer on the
@@ -549,7 +620,7 @@ func (r *rig) clientOf(member int, sid, ctx string) *client {
 	if err != nil {
 		r.t.Fatalf("the reply prefix: %v", err)
 	}
-	c := &client{t: r.t, conn: conn, sid: sid, ctx: ctx, live: live, catchups: prefix + ".catchup", log: &recorder[delivery]{}}
+	c := &client{t: r.t, conn: conn, sid: sid, ctx: ctx, live: live, catchups: prefix + ".catchup", log: &recorder[delivery]{}, js: r.js}
 	deliveries := make(chan *natsgo.Msg, 8192)
 	for _, subject := range []string{live, c.catchups + ".>"} {
 		if _, err := conn.ChanSubscribe(subject, deliveries); err != nil {

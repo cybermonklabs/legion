@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -249,18 +251,32 @@ type inheritance struct {
 	visibilities visibilities
 }
 
+// predecessor is one gone or unresponsive predecessor of an inherited read's walk: its chain row,
+// its progress key, the floors of its own contexts, and the predecessor check of the records of
+// its mailboxes the walk reads from its progress on.
 type predecessor struct {
 	row      ChainRow
 	progress progressKey
 	floors   *mergedView
+	links    *mailboxChain
 }
 
+// predecessorOf is the walk of row's predecessor from the successor's stored progress through it.
+// Its predecessor check counts no gap as told: the inherited read counts each gap it tells the
+// successor, on a copy's frame or as an item, and none it judges is not the successor's.
 func (s *Service) predecessorOf(ctx context.Context, in *inheritance, row ChainRow) (*predecessor, error) {
 	progress, err := s.readProgress(ctx, in.conn, in.sid, in.cid, row.Predecessor, in.identity)
 	if err != nil {
 		return nil, err
 	}
-	return &predecessor{row: row, progress: progress, floors: &mergedView{sid: row.Predecessor, identity: in.identity, floors: map[string]uint64{}, conn: in.conn}}, nil
+	links := newMailboxChain(in.identity, progress.value.Progress, false)
+	links.tellsLater = true
+	return &predecessor{
+		row:      row,
+		progress: progress,
+		floors:   &mergedView{sid: row.Predecessor, identity: in.identity, floors: map[string]uint64{}, conn: in.conn},
+		links:    links,
+	}, nil
 }
 
 func (s *Service) inheritable(ctx context.Context, in *inheritance, pred string, floors *mergedView, frame native.Frame) (bool, error) {
@@ -281,28 +297,118 @@ func (s *Service) inheritable(ctx context.Context, in *inheritance, pred string,
 	return s.permitted(ctx, in.conn, &in.visibilities, in.scope, item.OriginProject, item.OriginSubject)
 }
 
-func (s *Service) nextCopy(ctx context.Context, in *inheritance, p *predecessor, from uint64) (bus.SubjectMessage, bool, bool, error) {
-	if from > in.tail {
-		return bus.SubjectMessage{}, false, false, nil
-	}
-	msg, err := in.conn.NextBySubject(ctx, native.MailboxStream, native.SessionMailboxPrefix+p.row.Predecessor+".*", from)
-	if errors.Is(err, bus.ErrNoMessage) || err == nil && msg.Sequence > in.tail {
-		return bus.SubjectMessage{}, false, false, nil
-	}
-	if err != nil {
-		return bus.SubjectMessage{}, false, false, fmt.Errorf("read the mailboxes of %s from %d: %w", p.row.Predecessor, from, err)
-	}
-	if p.row.State == PredecessorLive || msg.Sequence <= p.progress.value.Progress || !msg.Time.Before(p.row.EffectiveEnd) {
-		return msg, true, false, nil
-	}
-	frame, err := storedFrame(msg, in.identity, in.requestID)
-	if err != nil {
-		return msg, true, false, nil
-	}
-	eligible, err := s.inheritable(ctx, in, p.row.Predecessor, p.floors, frame)
-	return msg, true, eligible, err
+// inheritedRecord is a record of a predecessor's mailboxes that an inherited read delivers:
+// whether the successor inherits it, the frame builder's refusal of a record in the range the
+// successor inherits from, nil for one the builder frames, and whether the predecessor check told a
+// retention gap before it that is the successor's (successorsGap).
+type inheritedRecord struct {
+	msg      bus.SubjectMessage
+	eligible bool
+	refused  error
+	gap      bool
 }
 
+// nextCopies reads the next record of p's mailboxes from from at the leader on in.conn, checks the
+// predecessor it names (chainStep), and answers each record that delivers at or below the captured
+// tail, those a re-read healed first, with whether the successor inherits it (inheritedCopy), up
+// to one the frame builder refuses; none where no record remains through the tail.
+func (s *Service) nextCopies(ctx context.Context, in *inheritance, p *predecessor, from uint64) ([]inheritedRecord, error) {
+	if from > in.tail {
+		return nil, nil
+	}
+	msg, err := in.conn.NextBySubject(ctx, native.MailboxStream, native.SessionMailboxPrefix+p.row.Predecessor+".*", from)
+	if errors.Is(err, bus.ErrNoMessage) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read the mailboxes of %s from %d: %w", p.row.Predecessor, from, err)
+	}
+	step, err := s.chainStep(ctx, in.conn, p.links, msg)
+	if err != nil {
+		return nil, err
+	}
+	var records []inheritedRecord
+	for _, record := range step.deliveries(msg) {
+		if record.msg.Sequence > in.tail {
+			break
+		}
+		eligible, refused, err := s.inheritedCopy(ctx, in, p, record.msg)
+		if err != nil {
+			return nil, err
+		}
+		gap := false
+		if record.gap {
+			if gap, err = s.successorsGap(ctx, p, record.msg, record.missing); err != nil {
+				return nil, err
+			}
+		}
+		records = append(records, inheritedRecord{msg: record.msg, eligible: eligible, refused: refused, gap: gap})
+		if refused != nil {
+			break
+		}
+	}
+	return records, nil
+}
+
+// inheritedCopy reports whether the successor inherits msg, a record of p's mailboxes: a copy of a
+// gone or unresponsive predecessor above its progress and before its effective end that the
+// successor's scope takes (inheritable). A record in that range, and above the floor of the
+// context its stored subject names (aboveFloor), that the frame builder refuses (storedFrame) is
+// neither inherited nor passed over: refused is the builder's refusal, and the read ends before
+// it. One at or below that floor, which the predecessor's context handled, is passed with no count.
+func (s *Service) inheritedCopy(ctx context.Context, in *inheritance, p *predecessor, msg bus.SubjectMessage) (eligible bool, refused error, err error) {
+	if p.row.State == PredecessorLive || msg.Sequence <= p.progress.value.Progress || !msg.Time.Before(p.row.EffectiveEnd) {
+		return false, nil, nil
+	}
+	frame, refused := storedFrame(msg, in.identity, in.requestID)
+	if refused != nil {
+		above, err := s.aboveFloor(ctx, p, msg.Subject, msg.Sequence)
+		if err != nil || !above {
+			return false, nil, err
+		}
+		return false, refused, nil
+	}
+	eligible, err = s.inheritable(ctx, in, p.row.Predecessor, p.floors, frame)
+	return eligible, nil, err
+}
+
+// aboveFloor reports whether seq is above the floor of the context that subject, a mailbox subject
+// of p's, names. A subject whose context no position key can name is above every floor, so a
+// damaged record still stops the read.
+func (s *Service) aboveFloor(ctx context.Context, p *predecessor, subject string, seq uint64) (bool, error) {
+	owner, ok := strings.CutPrefix(subject, native.SessionMailboxPrefix+p.row.Predecessor+".")
+	if _, err := native.NativePositionKey(p.row.Predecessor, owner); !ok || err != nil {
+		return true, nil
+	}
+	floor, err := s.floor(ctx, p.floors, owner)
+	return seq > floor, err
+}
+
+// successorsGap reports whether a retention gap that the predecessor check told before msg, a
+// record of p's mailboxes, for its missing predecessor missing, is the successor's: the missing copy
+// is above the successor's stored progress through p, never the last copy the read sent, and above
+// the floor of the context msg's subject names, and its time is 0, which tells none, or before the
+// link's effective end plus J and S, since fan-out names a time at most J after the copy's stored
+// time, on a clock at most S from the server's. The gap is judged by the copy that is missing,
+// never by msg, which may be stored past the end or above the floor, and so for a gap on a copy for
+// the successor as for an item in the place of one that is not.
+func (s *Service) successorsGap(ctx context.Context, p *predecessor, msg bus.SubjectMessage, missing mailboxLink) (bool, error) {
+	if missing.seq <= p.progress.value.Progress {
+		return false, nil
+	}
+	if missing.unixMs != 0 && !time.UnixMilli(missing.unixMs).Before(p.row.EffectiveEnd.Add(contracts.PublishAckWindow+s.clockSkew)) {
+		return false, nil
+	}
+	return s.aboveFloor(ctx, p, msg.Subject, missing.seq)
+}
+
+// predecessorMail reports whether a predecessor of chain holds a record the successor inherits
+// after its progress, at or below the captured tail. A record in that range that the frame builder
+// refuses (inheritedCopy) counts as such mail, so the inherited read is asked for and stops at it,
+// which counts and alerts, and so does a copy not for the successor before which the predecessor
+// check told a retention gap, so the inherited read tells the gap with an item in its place, until
+// the successor's progress names that copy. A gap told before a marker counts once the next copy
+// of the marker's mailbox is stored, never while the marker is that mailbox's last record.
 func (s *Service) predecessorMail(ctx context.Context, in *inheritance, chain []ChainRow) (bool, error) {
 	for _, row := range chain {
 		if row.State == PredecessorLive {
@@ -312,18 +418,38 @@ func (s *Service) predecessorMail(ctx context.Context, in *inheritance, chain []
 		if err != nil {
 			return false, err
 		}
+		owed := map[string]bool{}
 		for from := p.progress.value.Progress + 1; ; {
-			msg, held, eligible, err := s.nextCopy(ctx, in, p, from)
-			if err != nil || eligible {
-				return eligible, err
+			records, err := s.nextCopies(ctx, in, p, from)
+			if err != nil {
+				return false, err
 			}
-			if !held {
+			if len(records) == 0 {
 				break
 			}
-			from = msg.Sequence + 1
+			for _, record := range records {
+				if record.eligible || record.refused != nil {
+					return true, nil
+				}
+				if record.gap || owed[record.msg.Subject] {
+					if copyRecord(in, record.msg) {
+						return true, nil
+					}
+					owed[record.msg.Subject] = true
+				}
+			}
+			from = records[len(records)-1].msg.Sequence + 1
 		}
 	}
 	return false, nil
+}
+
+// copyRecord reports whether msg, a record of a predecessor's mailboxes, frames as a data copy, in
+// whose place a retention gap item can stand; a marker or a record the frame builder refuses does
+// not.
+func copyRecord(in *inheritance, msg bus.SubjectMessage) bool {
+	frame, err := storedFrame(msg, in.identity, in.requestID)
+	return err == nil && frame.Item.Type == native.ItemTypeCopy
 }
 
 func (s *Service) applyProgress(ctx context.Context, sid, cid string, report native.ProgressReport) error {

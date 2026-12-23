@@ -7703,6 +7703,185 @@
       }
     }
   ],
+  "retention_gap_item_builds": [
+    {
+      "name": "the retention gap item that stands in the place of a predecessor's copy not for the successor",
+      "input": {
+        "kind": "catchup",
+        "read_stream_id": "0123456789abcdef0123456789abcdef",
+        "request_id": "5f0c9a7e3b2d4c1f8e6a0b9d7c5e3f21",
+        "stored": {
+          "subject": "notifications.envoy.mailbox.session.ses_p.9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e",
+          "sequence": "42",
+          "stored_at_ns": "1765492620123456789",
+          "headers": [
+            ["Nats-TTL", "72h"],
+            [
+              "Nats-Msg-Id",
+              "envoy-fanout:7ed724dd6d991acd16de7f6d6b685e549314a0212cc59f8d69506fc98758a967"
+            ],
+            [
+              "Envoy-Publication-Digest",
+              "3ccff9d6d7701045749915dd42fdefa3001e8a941677629419c11759ce124467"
+            ],
+            ["Envoy-Origin-Subject", "notifications.agent.INFRA.ses_other"],
+            ["Envoy-Origin-Project", "INFRA"],
+            ["Envoy-Mailbox-Stream-Id", "mbx-2026a"],
+            ["Envoy-Source-Stream-Id", "src-1"],
+            ["Envoy-Source-Seq", "41"],
+            [
+              "Envoy-Session-Contexts",
+              "9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e"
+            ],
+            ["Envoy-Mailbox-Predecessor", "40 1765492619000"]
+          ]
+        },
+        "last_sequence": "39",
+        "retention_gap_item": true
+      },
+      "headers": [
+        ["Nats-Stream", "ENVOY_MAILBOXES"],
+        [
+          "Nats-Subject",
+          "notifications.envoy.mailbox.session.ses_p.9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e"
+        ],
+        ["Nats-Sequence", "42"],
+        ["Nats-Time-Stamp", "2025-12-11T22:37:00.123456789Z"],
+        ["Nats-Last-Sequence", "39"],
+        ["Envoy-Mailbox-Stream-Id", "0123456789abcdef0123456789abcdef"],
+        ["Envoy-Frame", "catchup"],
+        ["Envoy-Frame-Request", "5f0c9a7e3b2d4c1f8e6a0b9d7c5e3f21"],
+        ["Envoy-Marker", "gap"],
+        ["Envoy-Gap-Kind", "retention"]
+      ]
+    },
+    {
+      "name": "a retention gap item in the place of a stored registration marker",
+      "input": {
+        "kind": "catchup",
+        "read_stream_id": "0123456789abcdef0123456789abcdef",
+        "request_id": "5f0c9a7e3b2d4c1f8e6a0b9d7c5e3f21",
+        "stored": {
+          "subject": "notifications.envoy.mailbox.session.ses_p.9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e",
+          "sequence": "43",
+          "stored_at_ns": "1765492620123456789",
+          "headers": [
+            ["Nats-TTL", "72h"],
+            ["Envoy-Mailbox-Stream-Id", "mbx-2026a"],
+            ["Envoy-Marker", "registration"],
+            ["Envoy-Source-Stream-Id", "src-1"],
+            ["Envoy-Source-Seq", "40"]
+          ]
+        },
+        "last_sequence": "42",
+        "retention_gap_item": true
+      },
+      "refused": {
+        "reason": "forbidden_header",
+        "header": "Envoy-Marker"
+      }
+    },
+    {
+      "name": "a retention gap item in a role catch-up frame, in the place of a role copy",
+      "input": {
+        "kind": "catchup",
+        "read_stream_id": "0123456789abcdef0123456789abcdef",
+        "request_id": "5f0c9a7e3b2d4c1f8e6a0b9d7c5e3f21",
+        "stored": {
+          "subject": "notifications.envoy.mailbox.role.INFRA.legion-infra-architect",
+          "sequence": "31",
+          "stored_at_ns": "1765492620123456789",
+          "headers": [
+            ["Nats-TTL", "never"],
+            [
+              "Envoy-Publication-Digest",
+              "d29d6e23df5d2890ecc69499512c6a7556bf62c9afc5ad324fe6f4c546d5885a"
+            ],
+            ["Envoy-Origin-Subject", "notifications.role.INFRA.legion-infra-architect"],
+            ["Envoy-Origin-Project", "INFRA"],
+            ["Envoy-Mailbox-Stream-Id", "mbx-2026a"],
+            ["Envoy-Role-Predecessor", "28"]
+          ]
+        },
+        "last_sequence": "27",
+        "retention_gap_item": true
+      },
+      "refused": {
+        "reason": "invalid_header",
+        "header": "Nats-Subject"
+      }
+    },
+    {
+      "name": "a retention gap item that also carries the read's retention gap",
+      "input": {
+        "kind": "catchup",
+        "read_stream_id": "0123456789abcdef0123456789abcdef",
+        "request_id": "5f0c9a7e3b2d4c1f8e6a0b9d7c5e3f21",
+        "stored": {
+          "subject": "notifications.envoy.mailbox.session.ses_p.9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e",
+          "sequence": "42",
+          "stored_at_ns": "1765492620123456789",
+          "headers": [
+            [
+              "Envoy-Publication-Digest",
+              "3ccff9d6d7701045749915dd42fdefa3001e8a941677629419c11759ce124467"
+            ],
+            ["Envoy-Origin-Subject", "notifications.agent.INFRA.ses_other"],
+            ["Envoy-Origin-Project", "INFRA"],
+            ["Envoy-Mailbox-Stream-Id", "mbx-2026a"],
+            ["Envoy-Source-Stream-Id", "src-1"],
+            ["Envoy-Source-Seq", "41"],
+            [
+              "Envoy-Session-Contexts",
+              "9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e"
+            ]
+          ]
+        },
+        "last_sequence": "39",
+        "retention_gap": true,
+        "retention_gap_item": true
+      },
+      "refused": {
+        "reason": "duplicate_header",
+        "header": "Envoy-Gap-Kind"
+      }
+    },
+    {
+      "name": "a retention gap item that also stands as a withheld gap",
+      "input": {
+        "kind": "catchup",
+        "read_stream_id": "0123456789abcdef0123456789abcdef",
+        "request_id": "5f0c9a7e3b2d4c1f8e6a0b9d7c5e3f21",
+        "stored": {
+          "subject": "notifications.envoy.mailbox.session.ses_p.9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e",
+          "sequence": "42",
+          "stored_at_ns": "1765492620123456789",
+          "headers": [
+            [
+              "Envoy-Publication-Digest",
+              "3ccff9d6d7701045749915dd42fdefa3001e8a941677629419c11759ce124467"
+            ],
+            ["Envoy-Origin-Subject", "notifications.agent.INFRA.ses_other"],
+            ["Envoy-Origin-Project", "INFRA"],
+            ["Envoy-Mailbox-Stream-Id", "mbx-2026a"],
+            ["Envoy-Source-Stream-Id", "src-1"],
+            ["Envoy-Source-Seq", "41"],
+            [
+              "Envoy-Session-Contexts",
+              "9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e"
+            ]
+          ]
+        },
+        "last_sequence": "39",
+        "withheld": true,
+        "retention_gap_item": true
+      },
+      "refused": {
+        "reason": "duplicate_header",
+        "header": "Envoy-Gap-Kind"
+      }
+    }
+  ],
   "mailbox_predecessors": [
     {
       "name": "a sequence and a write time",

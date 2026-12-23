@@ -437,7 +437,7 @@ func belowProtocolFacts(below []processes.Process) TurnOnPending {
 // judges the facts (ReadTurnOnFacts), outside any transaction, and where one does not hold writes
 // nothing and answers each. Where all hold, it writes in one transaction bounded at
 // turnOnWriteBound, whose statements each wait at most 500 ms for a lock: it takes the registry's
-// lock (processes.TakeRegistryLock) and then the step's gate, the order in which an older build's
+// lock (processes.LockRegistry) and then the step's gate, the order in which an older build's
 // registration takes them (its insert, then the trigger of migration
 // 20261221105739_native_removal_protocol), reads the live processes below the step's protocol again
 // in a statement of its own, and inserts the record (WriteTurnOnRecord) only where it finds none,
@@ -511,7 +511,7 @@ func (l *Latch) writeTurnOnRecord(ctx context.Context) (TurnOnPending, error) {
 	return nil, tx.Commit(ctx)
 }
 
-// takeTurnOnLocks takes, in tx, the registry's lock (processes.TakeRegistryLock) and then the
+// takeTurnOnLocks takes, in tx, the registry's lock (processes.LockRegistry) and then the
 // step's gate, the order in which an older build's registration takes them (its insert, then the
 // trigger of migration 20261221105739_native_removal_protocol), with each statement of tx waiting at
 // most 500 ms for a lock: the record's write and the turn-off command each hold the registry's
@@ -520,7 +520,7 @@ func takeTurnOnLocks(ctx context.Context, tx pgx.Tx) error {
 	if _, err := tx.Exec(ctx, `select pg_catalog.set_config('lock_timeout', '500ms', true), pg_catalog.set_config('statement_timeout', '500ms', true)`); err != nil {
 		return err
 	}
-	if err := processes.TakeRegistryLock(ctx, tx); err != nil {
+	if err := processes.LockRegistry(ctx, tx); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock($1, $2)`, store.NativeRemovalGateNamespace, store.NativeRemovalGateKey); err != nil {

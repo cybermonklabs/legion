@@ -4,14 +4,12 @@ body: |-
   stream's identity, last sequence, stored bytes (`Bytes`), configuration metadata (`Metadata`) and
   sources (`StreamSource`, with `APIPrefix`, the external API prefix a source reaches the stream's
   account through) from the same first leader answer, with no extra request, and `ConsumerState`
-  reads a durable's settings and progress. `StoreMessage`, `PublishIfLastSubjectSequence` and
-  `PublishIfLastSubjectAndStreamSequence` store a message, the last two conditional on the last
-  sequence of its subject and of the stream, and return `ErrNoStreamResponder` beside
-  `nats.ErrNoResponders` when no stream captures the subject: nothing was stored, and the error is
-  not `ErrUnacknowledged` or the room API's `ErrNoResponders`. `LastBySubject`, `NextBySubject` and
-  `MessageAt` read a stream's messages from its leader, and `UpdateKey`, `PutKey`,
-  `UpdateKeyAtStreamSequence` and `CreateKeyAtStreamSequence` write a bucket's keys, the last two on
-  an append conditional on the bucket stream's last sequence too. `Consume` pulls a durable and
+  reads a durable's settings and progress. `StoreMessage` and `PublishIfLastSubjectSequence` store
+  a message, the second conditional on the last sequence of its subject, and return
+  `ErrNoStreamResponder` beside `nats.ErrNoResponders` when no stream captures the subject: nothing
+  was stored, and the error is not `ErrUnacknowledged` or the room API's `ErrNoResponders`.
+  `LastBySubject`, `NextBySubject` and `MessageAt` read a stream's messages from its leader, and
+  `UpdateKey` and `PutKey` write a bucket's keys. `Consume` pulls a durable and
   settles each delivery by its handler's outcome (`Done`, `Retry`, `Poison`).
   `AddService` adds a NATS Services service, and `Service.AddEndpoint` confirms its subscription
   with a bounded flush on the connection that created the service before returning nil. Stop

@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -10,6 +11,23 @@ import (
 )
 
 var _ = declareSettingReaderCases(map[string]func(t *testing.T){
+	"DISPATCH_MIGRATE_STEP": func(t *testing.T) {
+		for _, row := range []struct {
+			env  map[string]string
+			want bool
+		}{
+			{nil, false},
+			{map[string]string{"DISPATCH_MIGRATE_STEP": "off"}, false},
+			{map[string]string{"DISPATCH_MIGRATE_STEP": "on"}, true},
+		} {
+			if got := resolveWith(t, row.env).MigrateStep; got != row.want {
+				t.Errorf("%v: MigrateStep = %t, want %t", row.env, got, row.want)
+			}
+		}
+	},
+	"DISPATCH_PUSH_VAPID_KEY": func(t *testing.T) {
+		requireUnreadRenderedSetting(t, "DISPATCH_PUSH_VAPID_KEY", true, "push-vapid-key-that-must-not-print")
+	},
 	"DATABASE_URL": func(t *testing.T) {
 		if boot := resolveWith(t, map[string]string{"DATABASE_URL": " postgres://from-the-table "}); boot.DatabaseURL != "postgres://from-the-table" {
 			t.Errorf("DatabaseURL = %q", boot.DatabaseURL)
@@ -25,17 +43,12 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		if boot := resolveWith(t, map[string]string{"DISPATCH_FILE_STORE_BUCKET": " example-files-bucket "}); boot.FileStoreBucket != "example-files-bucket" {
 			t.Errorf("FileStoreBucket = %q, want the trimmed bucket name", boot.FileStoreBucket)
 		}
-		// Unset, the store is a nil interface: every upload keeps its bytes in Postgres.
 		if store, err := openFileStore(context.Background(), resolveWith(t, map[string]string{"DISPATCH_FILE_STORE_BUCKET": ""})); err != nil || store != nil {
 			t.Errorf("openFileStore with no bucket = %v, %v, want nil, nil", store, err)
 		}
-		// gs:// is read by files.Open, the one place the server and backfill-files choose their
-		// store: a value that names no Cloud Storage bucket refuses the boot, with no store.
 		if store, err := openFileStore(context.Background(), resolveWith(t, map[string]string{"DISPATCH_FILE_STORE_BUCKET": "gs://Example_Files"})); err == nil || store != nil || !strings.Contains(err.Error(), "not a Cloud Storage bucket name") {
 			t.Errorf("openFileStore with gs://Example_Files = %v, %v, want nil and a refusal of the bucket name", store, err)
 		}
-		// backfill-files reads it too, trimmed, and refuses to run without it before it opens the
-		// database.
 		var stdout, stderr bytes.Buffer
 		if code := runSubcommand(context.Background(), []string{"backfill-files"}, envGetter(map[string]string{"DISPATCH_FILE_STORE_BUCKET": " "}), &stdout, &stderr); code != 1 || !strings.Contains(stdout.String()+stderr.String(), "DISPATCH_FILE_STORE_BUCKET") {
 			t.Errorf("backfill-files with no bucket: exit %d, output %q, want a refusal naming DISPATCH_FILE_STORE_BUCKET", code, stdout.String()+stderr.String())
@@ -56,8 +69,6 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		if boot := resolveWith(t, map[string]string{largeFileStorageVariable: strings.Repeat("é", largeFileStorageMaxBytes/2)}); len(boot.LargeFileStorage) != largeFileStorageMaxBytes {
 			t.Errorf("LargeFileStorage of exactly %d bytes = %d bytes, want it kept", largeFileStorageMaxBytes, len(boot.LargeFileStorage))
 		}
-		// Each refusal names the setting and never its value: a value here is a place an operator
-		// chose, and the boot's refusal reaches the logs.
 		const mark = "gs://value-marker/"
 		for value, naming := range map[string]string{
 			mark + strings.Repeat("a", largeFileStorageMaxBytes): largeFileStorageVariable + " holds 218 bytes",
@@ -74,3 +85,32 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		}
 	},
 })
+
+func requireUnreadRenderedSetting(t *testing.T, name string, secret bool, first string, more ...string) {
+	t.Helper()
+	without := resolveWith(t, nil)
+	for _, value := range append([]string{first}, more...) {
+		if with := resolveWith(t, map[string]string{name: value}); !reflect.DeepEqual(with, without) {
+			t.Errorf("%s=%s changed the boot configuration:\n%+v\nwant\n%+v", name, value, with, without)
+		}
+	}
+	hooks := []string{""}
+	if secret {
+		hooks = append(hooks, "1")
+	}
+	for _, hook := range hooks {
+		env := map[string]string{name: first}
+		if hook != "" {
+			env["DISPATCH_TEST_HOOKS"] = hook
+		}
+		out, errOut := requireConfigCheck(t, env, 0, "config check: OK")
+		env["DISPATCH_PARENT_STATUS_RULE_PROJECTS"] = "invalid-secret"
+		migrated := releaseResult(t, env, 1, "DISPATCH_PARENT_STATUS_RULE_PROJECTS: invalid", "migrate")
+		if strings.Contains(migrated, name) {
+			t.Errorf("migrate refused %s:\n%s", name, migrated)
+		}
+		if secret && strings.Contains(out+errOut+migrated, first) {
+			t.Errorf("config check or migrate printed the value of %s (DISPATCH_TEST_HOOKS=%q):\n%s%s%s", name, hook, out, errOut, migrated)
+		}
+	}
+}

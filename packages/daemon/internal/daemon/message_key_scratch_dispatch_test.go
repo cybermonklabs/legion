@@ -28,8 +28,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// messageKeyTransport hides the message event until a retry reaches Dispatch. It drops the first
-// committed post's reply when drop is set, while retaining the real server's replay header.
 type messageKeyTransport struct {
 	base            http.RoundTripper
 	mu              sync.Mutex
@@ -144,7 +142,6 @@ func TestALostMessageReplyPostsOnce(t *testing.T) {
 	if got := outboxRows(t, pool); got != 1 {
 		t.Fatalf("after lost reply: %d rows, want one", got)
 	}
-	// The real server committed before the proxy hid its event from the retry.
 	bodies, err := dispatch.New(base, api.DaemonAPIVersion(), dispatch.BearerTransport(token, nil)).MessageBodiesSince(context.Background(), issue, now.Add(-time.Second))
 	if err != nil || len(bodies) != 1 || !strings.Contains(bodies[0], record.MessageMarker(id)) {
 		t.Fatalf("direct read after dropped reply: %q, %v", bodies, err)
@@ -163,8 +160,6 @@ func TestALostMessageReplyPostsOnce(t *testing.T) {
 	transport.check(t, fmt.Sprintf("legion-LEGION-outbox-%d", id))
 }
 
-// A real Dispatch has claimed the request key but its first message insert is held by a table
-// lock. The outbox must retry that in-flight answer, then replay the same committed request.
 func TestAKeyInFlightAnswerIsTriedAgainWithTheSameKey(t *testing.T) {
 	t.Parallel()
 	d := startScratchDispatchOn(t, scratchDispatchOptions{})
@@ -249,7 +244,7 @@ func TestAKeyInFlightAnswerIsTriedAgainWithTheSameKey(t *testing.T) {
 	if err := tx.Commit(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if err := <-done; err != nil {
+	if err := testwait.Receive(t, "the first request's answer", done); err != nil {
 		t.Fatal(err)
 	}
 	now = now.Add(time.Hour)

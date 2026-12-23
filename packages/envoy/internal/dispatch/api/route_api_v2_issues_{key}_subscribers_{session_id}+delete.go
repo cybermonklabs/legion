@@ -7,6 +7,7 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodDelete, Pattern: "/issues/{key}/subscribers/{session_id}", Auth: authAny, Versions: onlyV2,
+		Sight: sightPath,
 		Description: "Unsubscribe a session from an issue's topics: a session removes its own subscription with no " +
 			"scope, a bearer that proves no session naming itself in actor, and removing another session's needs the " +
 			"person scope, 403 OAUTH_SCOPE_REQUIRED. Where the native removal step is on, a credential that proves no " +
@@ -25,10 +26,10 @@ var _ = declareRow(func(s *server) routeRow {
 			"answered not_native. 204. 409 NOT_REMOVABLE where only a broader topic matches, " +
 			"404 SUBSCRIBER_NOT_FOUND for a session that is not subscribed, 502 ENVOY_UNSUBSCRIBE_FAILED where the " +
 			"listener or, with the step on, catch-up refuses the removal, 503 " +
-			"ENVOY_UNAVAILABLE, 404 ISSUE_NOT_FOUND for an issue that does not exist or, to a caller that removes " +
-			"without the person scope, is of a project the caller does not see, answered before any refusal the " +
-			"handler makes and before the Envoy listener is asked. A person at a browser and a credential holding the " +
-			"person scope remove a subscription whatever projects their credential lists.",
+			"ENVOY_UNAVAILABLE. An issue that does not exist or whose project the caller cannot see answers 404 " +
+			"ISSUE_NOT_FOUND, before the Envoy listener is asked. For a project-scoped broker token, the project " +
+			"check instead returns 403 PROJECT_SCOPE for a missing issue or a project the token cannot access. " +
+			"The person scope permits removing another session's subscription; it does not grant access to the issue.",
 		Handler:  s.unsubscribeIssueSessionV2,
 		Replay:   s.replayRemoval,
 		Resource: "subscribers", Kind: kindItem, Key: "{session_id}",

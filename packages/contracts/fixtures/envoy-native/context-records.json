@@ -306,6 +306,10 @@
     {
       "name": "a session id holding a dot",
       "sid": "ses.a"
+    },
+    {
+      "name": "a session id holding a wildcard",
+      "sid": "ses*a"
     }
   ],
   "topic_refused": [

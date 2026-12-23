@@ -42,6 +42,10 @@ import {
   CATCHUP_SENDER_BURST_MAX,
   CATCHUP_SERVED_MARKER_MAX_BYTES,
   CATCHUP_SESSION_EXPORTS,
+  CATCHUP_SLOT_ENTRY_MAX_BYTES,
+  CATCHUP_SLOT_LATCH_MAX_BYTES,
+  CATCHUP_SLOT_RECORD_MAX_BYTES,
+  CATCHUP_SLOTS_MAX,
   CATCHUP_TAIL_REGISTRATION_MAX_BYTES,
   CATCHUP_VERBS,
   catchupBudgetKeyDigest,
@@ -71,6 +75,8 @@ import {
   type CatchupPassRecord,
   type CatchupRefusal,
   type CatchupRepositoryAuthorityRecord,
+  type CatchupSlot,
+  type CatchupSlotRecord,
   CatchupUnknownFormError,
   decodeCatchup,
   decodeCatchupAuthorityParts,
@@ -195,6 +201,7 @@ for (const type of CATCHUP_WIRE_TYPES) {
     expect(file.valid.length).toBeGreaterThan(0);
     expect(file.refused.length).toBeGreaterThan(0);
     for (const row of file.valid) {
+      expect(() => decodeCatchup(type as CatchupWireTypeName, row.value), row.name).not.toThrow();
       const decoded = decodeCatchup(type as CatchupWireTypeName, row.value);
       const encoded = encodeCatchup(type as CatchupWireTypeName, decoded);
       expect({ name: row.name, encoded }).toEqual({
@@ -827,9 +834,9 @@ test("the longest served marker encodes in CATCHUP_SERVED_MARKER_MAX_BYTES, and 
 
 /** A row of a closing record's committed vectors, whose case names its part in the test below:
  *  the longest legal value, that value written with white space to one byte past
- *  CATCHUP_CLOSING_RECORD_MAX_BYTES, and a confirmation record of a form other than 2 alone
- *  (unknown_form) or beside a field of the wrong type (unknown_form_wrong_type), or of form 2
- *  beside one (wrong_type). */
+ *  CATCHUP_CLOSING_RECORD_MAX_BYTES, and a confirmation record of a form other than 3, form 2 and
+ *  form 4 among them, alone (unknown_form) or beside a field of the wrong type
+ *  (unknown_form_wrong_type), or of form 3 beside one (wrong_type). */
 interface ClosingRow extends VectorRow {
   case?: string;
 }
@@ -838,8 +845,8 @@ interface ClosingRow extends VectorRow {
 // too: the longest legal confirmation record and witness, each field at its longest, are the files'
 // longest rows and encode at 322 and 183 bytes, within CATCHUP_CLOSING_RECORD_MAX_BYTES, 512; that
 // longest written with white space to one byte past the bound is refused; and a confirmation
-// record's decoder reads its form first, so a form other than 2 is CatchupUnknownFormError whatever
-// else the record breaks, and every other refusal, a form-2 record with a field of the wrong type
+// record's decoder reads its form first, so a form other than 3 is CatchupUnknownFormError whatever
+// else the record breaks, and every other refusal, a form-3 record with a field of the wrong type
 // among them, is not. L, CATCHUP_SENDING_LIFE_MS, is ten minutes.
 test("the closing records encode within their stated bytes, and a confirmation's form is read first", () => {
   expect(CATCHUP_CLOSING_RECORD_MAX_BYTES).toBe(512);
@@ -1423,6 +1430,61 @@ test("the largest budget record encodes within v51's sizes, and one past a bound
   expect(() => decodeCatchup("CatchupBudgetRecord", padded(room + 1))).toThrow();
 });
 
+// R2 states the slot record's largest legal case at a context cap of 64: 64 entries of at most 160
+// bytes each with the 63 commas between them and a latch of at most 96 bytes, 16 + 64 × 160 + 63 +
+// 1 + 9 + 96 + 1 = 10,426 bytes. With the real encoder the longest entry and the longest latch stay
+// within their bounds, 64 longest entries with the longest latch encode in at most 10,426 bytes,
+// and a record of 65 entries is refused by the encoder and, written out, by the decoder.
+test("the slot record's largest case encodes in at most 10,426 bytes, and 65 entries are refused", () => {
+  const slots = 64;
+  const stated = 10426;
+  expect({ max: CATCHUP_SLOTS_MAX, bytes: CATCHUP_SLOT_RECORD_MAX_BYTES }).toEqual({
+    max: slots,
+    bytes: stated,
+  });
+  expect(
+    '{"v":1,"slots":['.length +
+      slots * CATCHUP_SLOT_ENTRY_MAX_BYTES +
+      slots -
+      1 +
+      "]".length +
+      ',"latch":'.length +
+      CATCHUP_SLOT_LATCH_MAX_BYTES +
+      "}".length
+  ).toBe(stated);
+  const entry = (n: number): CatchupSlot => ({
+    ctx: n.toString(16).padStart(64, "0"),
+    change: "f".repeat(32),
+  });
+  const latch = { transfer: "f".repeat(32), place: JSON_SEQUENCE_MAX };
+  const empty: CatchupSlotRecord = { slots: [] };
+  const emptyBytes = encodeCatchup("CatchupSlotRecord", empty).length;
+  expect(
+    encodeCatchup("CatchupSlotRecord", { slots: [entry(0)] }).length - emptyBytes
+  ).toBeLessThanOrEqual(CATCHUP_SLOT_ENTRY_MAX_BYTES);
+  expect(
+    encodeCatchup("CatchupSlotRecord", { ...empty, latch }).length - emptyBytes - ',"latch":'.length
+  ).toBeLessThanOrEqual(CATCHUP_SLOT_LATCH_MAX_BYTES);
+  const entries = Array.from({ length: slots }, (_, n) => entry(n));
+  const largest = encodeCatchup("CatchupSlotRecord", { slots: entries, latch });
+  expect(largest.length).toBeLessThanOrEqual(stated);
+  expect(decodeCatchup("CatchupSlotRecord", largest)).toEqual({ slots: entries, latch });
+  const padded = (spaces: number) => largest.replace(',"slots"', `,${" ".repeat(spaces)}"slots"`);
+  const room = stated - largest.length;
+  expect(decodeCatchup("CatchupSlotRecord", padded(room))).toEqual({ slots: entries, latch });
+  expect(() => decodeCatchup("CatchupSlotRecord", padded(room + 1))).toThrow();
+  expect(() =>
+    encodeCatchup("CatchupSlotRecord", { slots: [...entries, entry(slots)], latch })
+  ).toThrow();
+  const extra = entry(slots);
+  const written = largest.replace(
+    '],"latch"',
+    `,{"ctx":"${extra.ctx}","change":"${extra.change}"}],"latch"`
+  );
+  expect(written.length).toBeLessThanOrEqual(stated);
+  expect(() => decodeCatchup("CatchupSlotRecord", written)).toThrow();
+});
+
 /** The text Go's json.Marshal writes for value: JSON.stringify's, but with each of `<`, `>`, `&`,
  *  U+2028 and U+2029 written as a six-byte `\u` escape. */
 function goJSON(value: unknown): string {
@@ -1681,5 +1743,57 @@ test("every committed authority chain message names its row's sequence, and each
       names: BigInt(want.names),
     });
     if (!link.validation) expect(link.record).toEqual(decodeCatchup(type, body));
+  }
+});
+
+interface CopyPassPair {
+  name: string;
+  copy: { seq: number; body: string };
+  pass: { seq: number; body: string };
+}
+
+// Fan-out stores each pass first as its leading copy on ENVOY_CONTROL's pass subject, then as the
+// pass record in ENVOY_NOTIFICATIONS, and the two carry the same decided fields byte for byte and
+// differ only in predecessor_seq, each naming the message before it on its own stream's pass
+// subject. Each committed pair's two bodies hold the same fields with the same values but
+// predecessor_seq, which differs, and decodeCatchupChained reads each at its own sequence as a
+// record equal to the other's but for predecessor_seq. listenerwire/catchup_live_test.go runs the
+// same pairs.
+test("a leading copy and its pass record decode to the same decided fields", () => {
+  const file = JSON.parse(
+    readFileSync(
+      path.join(
+        import.meta.dir,
+        "../../envoy/listenerwire/testdata/catchup/CatchupAuthorityChain.json"
+      ),
+      "utf8"
+    )
+  ) as { pairs?: CopyPassPair[] };
+  const pairs = file.pairs ?? [];
+  expect(pairs.length).toBeGreaterThan(0);
+  for (const { name, copy, pass } of pairs) {
+    const [copyFields, passFields] = [copy, pass].map(
+      (message) => JSON.parse(message.body) as Record<string, unknown>
+    );
+    const fieldNames = Object.keys(copyFields ?? {}).sort();
+    expect({ name, fields: Object.keys(passFields ?? {}).sort() }).toEqual({
+      name,
+      fields: fieldNames,
+    });
+    for (const field of fieldNames) {
+      const same = JSON.stringify(copyFields?.[field]) === JSON.stringify(passFields?.[field]);
+      expect({ name, field, same }).toEqual({ name, field, same: field !== "predecessor_seq" });
+    }
+    const [copyLink, passLink] = [copy, pass].map((message) =>
+      decodeCatchupChained("CatchupPassRecord", BigInt(message.seq), [], message.body)
+    );
+    if (copyLink?.validation !== false || passLink?.validation !== false) {
+      throw new Error(`${name}: a message of the pair reads as a validation record`);
+    }
+    expect(copyLink.record.predecessor_seq).not.toBe(passLink.record.predecessor_seq);
+    expect({ name, decided: { ...copyLink.record, predecessor_seq: 0 } }).toEqual({
+      name,
+      decided: { ...passLink.record, predecessor_seq: 0 },
+    });
   }
 });

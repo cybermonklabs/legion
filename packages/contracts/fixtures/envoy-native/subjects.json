@@ -11,8 +11,8 @@
     "notifications.envoy.fanout.owner.>",
     "notifications.envoy.deadletter.>",
     "notifications.envoy.agentinput.cut",
-    "notifications.envoy.catchup.visibility",
-    "notifications.envoy.catchup.witness",
+    "notifications.envoy.control.catchup.visibility",
+    "notifications.envoy.control.catchup.witness",
     "notifications.envoy.retire.>"
   ],
   "builders": [
@@ -134,6 +134,31 @@
       "want": "$KV.envoy_transfers.ses_a"
     },
     {
+      "fn": "mergeStateSubject",
+      "args": ["acme", "widget", "7", "ses_a"],
+      "want": "notifications.github._._.merge_state.ses_a.acme.widget.7"
+    },
+    {
+      "fn": "mergeStateSubject",
+      "args": ["Acme", "site.io", "120", "ses_a"],
+      "want": "notifications.github._._.merge_state.ses_a.Acme.site_io.120"
+    },
+    {
+      "fn": "mergeStateSubject",
+      "args": ["acme", "widget", "7", "ci"],
+      "want": "notifications.github._._.merge_state.ci.acme.widget.7"
+    },
+    {
+      "fn": "mergeStateSubject",
+      "args": ["acme", "widget", "7", "stream"],
+      "want": "notifications.github._._.merge_state.stream.acme.widget.7"
+    },
+    {
+      "fn": "mergeStateSubject",
+      "args": ["acme", "widget", "7", "pr"],
+      "want": "notifications.github._._.merge_state.pr.acme.widget.7"
+    },
+    {
       "fn": "presenceKeySubject",
       "args": ["ses_a", "6f1c0d8a2b3e4f5061728394a5b6c7d8"],
       "want": "$KV.envoy_presence.ses_a.NmYxYzBkOGEyYjNlNGY1MDYxNzI4Mzk0YTViNmM3ZDg"
@@ -196,12 +221,12 @@
     {
       "fn": "catchupVisibilitySubject",
       "args": [],
-      "want": "notifications.envoy.catchup.visibility"
+      "want": "notifications.envoy.control.catchup.visibility"
     },
     {
       "fn": "catchupWitnessSubject",
       "args": [],
-      "want": "notifications.envoy.catchup.witness"
+      "want": "notifications.envoy.control.catchup.witness"
     },
     {
       "fn": "sessionServiceSubject",
@@ -230,6 +255,21 @@
         "ses_b"
       ],
       "want": "$KV.envoy_session_positions.p.ebf4e69fcaf331e2d8d2b41f6b21dce8c76d5aa954075c3a21b1bf6688009711"
+    },
+    {
+      "fn": "brokerWakeSubject",
+      "args": ["ses_a"],
+      "want": "notifications.envoy.brokerwake.ses_a"
+    },
+    {
+      "fn": "noticeSubject",
+      "args": ["INFRA", "ses_a"],
+      "want": "notifications.envoy.notice.INFRA.ses_a"
+    },
+    {
+      "fn": "noticeSubject",
+      "args": ["_", "ses_a"],
+      "want": "notifications.envoy.notice._.ses_a"
     }
   ],
   "refused": [
@@ -337,6 +377,34 @@
       "args": ["INFRA.ses_a"]
     },
     {
+      "fn": "mergeStateSubject",
+      "args": ["acme", "widget", "0", "ses_a"]
+    },
+    {
+      "fn": "mergeStateSubject",
+      "args": ["acme", "widget", "07", "ses_a"]
+    },
+    {
+      "fn": "mergeStateSubject",
+      "args": ["acme", "widget", "1.5", "ses_a"]
+    },
+    {
+      "fn": "mergeStateSubject",
+      "args": ["acme", "widget", "", "ses_a"]
+    },
+    {
+      "fn": "mergeStateSubject",
+      "args": ["", "widget", "7", "ses_a"]
+    },
+    {
+      "fn": "mergeStateSubject",
+      "args": ["acme", "wid gets\u0001", "7", "ses_a"]
+    },
+    {
+      "fn": "mergeStateSubject",
+      "args": ["acme", "widget", "7", "ses.a"]
+    },
+    {
       "fn": "presenceKeySubject",
       "args": ["ses.a", "6f1c0d8a2b3e4f5061728394a5b6c7d8"]
     },
@@ -395,6 +463,26 @@
     {
       "fn": "predecessorProgressKeySubject",
       "args": ["ses_a", "C20B9F433FBD8005EC339BDE4E04DE0363A672A4750190B6C8E6BE7C6EBFBACE", "ses_b"]
+    },
+    {
+      "fn": "brokerWakeSubject",
+      "args": ["ses.a"]
+    },
+    {
+      "fn": "brokerWakeSubject",
+      "args": [""]
+    },
+    {
+      "fn": "noticeSubject",
+      "args": ["infra", "ses_a"]
+    },
+    {
+      "fn": "noticeSubject",
+      "args": ["*", "ses_a"]
+    },
+    {
+      "fn": "noticeSubject",
+      "args": ["INFRA", "ses.a"]
     }
   ],
   "sessionIds": [
@@ -635,6 +723,11 @@
         "want": "$KV.envoy_transfers.{sid}"
       },
       {
+        "fn": "mergeStateSubject",
+        "args": ["acme", "widget", "7", "{sid}"],
+        "want": "notifications.github._._.merge_state.{sid}.acme.widget.7"
+      },
+      {
         "fn": "presenceKeySubject",
         "args": ["{sid}", "6f1c0d8a2b3e4f5061728394a5b6c7d86f1c0d8a2b3e4f5061728394a5b6c7d8"],
         "want": "$KV.envoy_presence.{sid}.NmYxYzBkOGEyYjNlNGY1MDYxNzI4Mzk0YTViNmM3ZDg2ZjFjMGQ4YTJiM2U0ZjUwNjE3MjgzOTRhNWI2YzdkOA"
@@ -678,6 +771,16 @@
         "args": ["_", "{sid}"],
         "want": "notifications.agent._.{sid}",
         "refuses": false
+      },
+      {
+        "fn": "brokerWakeSubject",
+        "args": ["{sid}"],
+        "want": "notifications.envoy.brokerwake.{sid}"
+      },
+      {
+        "fn": "noticeSubject",
+        "args": ["INFRA", "{sid}"],
+        "want": "notifications.envoy.notice.INFRA.{sid}"
       }
     ],
     "legacy": [

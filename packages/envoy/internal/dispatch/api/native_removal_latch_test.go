@@ -553,7 +553,7 @@ func TestTheTurnOnRecordDecidesEachRemoval(t *testing.T) {
 
 	// A row below the step's protocol, written as an older build registers, has a heartbeat about
 	// 10 seconds old. A transaction of the test renews it as Registration.renew does: it takes the
-	// registry's lock (processes.TakeRegistryLock), reads the row as live, and holds before its
+	// registry's lock (processes.LockRegistry), reads the row as live, and holds before its
 	// update. Only once the row's heartbeat is more than processes.LiveWindow old does the record's
 	// write start; the renewal goes on only once the write waits on the registry's lock or has
 	// committed. Its plain update stamps a heartbeat from its own transaction's start, so the row
@@ -582,7 +582,7 @@ func TestTheTurnOnRecordDecidesEachRemoval(t *testing.T) {
 			t.Fatalf("begin the renewal: %v", err)
 		}
 		testcleanup.Add(t, func() { _ = renewal.Rollback(context.Background()) })
-		if err := processes.TakeRegistryLock(ctx, renewal); err != nil {
+		if err := processes.LockRegistry(ctx, renewal); err != nil {
 			t.Fatalf("the renewal: %v", err)
 		}
 		var live bool

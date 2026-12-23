@@ -96,6 +96,8 @@ env:
     --patch-path skills/legion-fast-feedback/ --patch-path skills/legion-plan-review/
     --patch-path skills/legion-stalled-work/
     --patch-path skills/legion-retro/
+    --patch-path skills/legion-goal-check/
+    --patch-path skills/sdd/
     --patch-path scripts/third-party-notices.ts --patch-path scripts/bundled-dependencies.ts
     --patch-path scripts/pi-plugin-prepack.sh --patch-path patches/
     -- packages/pi-legion/ packages/pi-shared/ packages/envoy-client/ packages/contracts/
@@ -103,6 +105,8 @@ env:
     skills/legion-fast-feedback/ skills/legion-plan-review/
     skills/legion-stalled-work/
     skills/legion-retro/
+    skills/legion-goal-check/
+    skills/sdd/
     scripts/third-party-notices.ts scripts/bundled-dependencies.ts scripts/pi-plugin-prepack.sh
     patches/
   CLAUDE_ENVOY_VERSION_ARGS: >-
@@ -116,14 +120,16 @@ env:
     scripts/third-party-notices.ts patches/
   LEGION_VERSION_ARGS: >-
     --patch-path packages/daemon/internal/prompts/roles/
+    --patch-path skills/sdd/ --patch-path packages/pi-shared/src/role-skills.json
     --patch-path scripts/go-third-party-notices.sh --patch-path scripts/assemble-third-party-notices.sh
     --patch-path tools/pinned/go-licenses/go.mod --patch-path tools/pinned/go-licenses/go.sum
     --patch-path .github/go-release-targets.json
-    -- packages/daemon/ packages/daemon/internal/prompts/roles/
-    packages/envoy/awsbody/ packages/envoy/cicase/ packages/envoy/cievidence/ packages/envoy/commitid/
+    -- packages/daemon/ packages/daemon/internal/prompts/roles/ skills/sdd/ packages/pi-shared/src/role-skills.json
+    packages/envoy/awsbody/ packages/envoy/checknames/ packages/envoy/cicase/ packages/envoy/cievidence/ packages/envoy/commitid/
     packages/envoy/cipheraddr/ packages/envoy/cipherappops/ packages/envoy/cipherclient/ packages/envoy/consumernames/
     packages/envoy/consumernames/pgstore/
-    packages/envoy/dispatchbody/ packages/envoy/fileerr/ packages/envoy/githubrate/ packages/envoy/httpoutage/
+    packages/envoy/dispatchbody/ packages/envoy/fileerr/ packages/envoy/githubrate/ packages/envoy/githubrateevents/ packages/envoy/httpoutage/
+    packages/envoy/githubrate/quotametrics/
     packages/envoy/internal/cipher/githubname/ packages/envoy/internal/cipher/oauthwire/
     packages/envoy/internal/cipher/proof/ packages/envoy/internal/cipher/record/ packages/envoy/internal/cipher/wire/
     packages/envoy/internal/cipherclient/
@@ -131,7 +137,7 @@ env:
     packages/envoy/internal/dispatch/bytelru/ packages/envoy/internal/dispatch/itemblocks/
     packages/envoy/internal/dispatch/memorybudget/ packages/envoy/internal/dispatch/model/ packages/envoy/internal/dispatch/pmdoc/
     packages/envoy/internal/dispatch/text/ packages/envoy/internal/dispatch/text/nuljson/ packages/envoy/internal/dpopproof/ packages/envoy/internal/fold/
-    packages/envoy/internal/googleidentity/ packages/envoy/internal/id/
+    packages/envoy/internal/googleidentity/ packages/envoy/internal/id/ packages/envoy/internal/metrics/
     packages/envoy/internal/nettimeout/ packages/envoy/internal/oauthrefusal/ packages/envoy/internal/oidc/ packages/envoy/internal/redact/
     packages/envoy/internal/redirects/ packages/envoy/internal/serverwait/
     packages/envoy/internal/weborigin/ packages/envoy/listenerwire/ packages/envoy/listenerwire/native/
@@ -182,17 +188,28 @@ jobs:
       packages: write
     with:
       release_sha: ${{ needs.tree_tested.outputs.release_sha }}
+    # A release Environment secret the call does not pass reads as empty in the publisher's jobs.
+    # why: .github/ci-notes/release.md#why-the-jobs-that-read-a-secret-run-on-the-release-environment
+    secrets:
+      DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}
+      PRIVATE_NAME_TERMS: ${{ secrets.PRIVATE_NAME_TERMS }}
 
   infra:
     needs: tree_tested
     if: always() && needs.tree_tested.result == 'success' && needs.tree_tested.outputs.release_sha != ''
     uses: ./.github/workflows/release-envoy-infra.yaml
+    # packages: write is for release-envoy-infra.yaml's nats_hub_publish, which pushes the nats-hub
+    # image to ghcr.io; a called workflow's job holds no scope its caller does not grant.
     permissions:
       attestations: write
       contents: write
       id-token: write
+      packages: write
     with:
       release_sha: ${{ needs.tree_tested.outputs.release_sha }}
+    # why: .github/ci-notes/release.md#why-the-jobs-that-read-a-secret-run-on-the-release-environment
+    secrets:
+      DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}
 
 
   legion_build:

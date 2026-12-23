@@ -1,9 +1,5 @@
 //go:build natslive
 
-// The native subject vectors, packages/contracts/fixtures/envoy-native/subjects.json, which the
-// TypeScript builders run too (src/envoy-native-subjects.test.ts). The file sits behind the
-// natslive tag because the contracts' checks name the envoy-go natslive run as their proof.
-
 package native_test
 
 import (
@@ -25,9 +21,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-// readVectors reads packages/contracts/fixtures/envoy-native/<name>.json into v: the vectors the
-// TypeScript twins run too (src/envoy-native-*.test.ts), so a case added for either language is run
-// by both and the two cannot drift apart.
 func readVectors(t *testing.T, name string, v any) {
 	t.Helper()
 	raw, err := os.ReadFile(filepath.Join("..", "..", "..", "contracts", "fixtures", "envoy-native", name+".json"))
@@ -39,8 +32,6 @@ func readVectors(t *testing.T, name string, v any) {
 	}
 }
 
-// atLeast fails t when a section holds fewer rows than it held when this was written: a read that
-// finds a handful of them, or none, passes while covering nothing.
 func atLeast(t *testing.T, section string, got, want int) {
 	t.Helper()
 	if got < want {
@@ -54,8 +45,6 @@ type builderVector struct {
 	Want string `json:"want"`
 }
 
-// text is args[i] as a string, an error when the vector holds another type, which the Go builder's
-// own type then refuses.
 func text(args []any, i int) (string, error) {
 	if s, ok := args[i].(string); ok {
 		return s, nil
@@ -63,7 +52,6 @@ func text(args []any, i int) (string, error) {
 	return "", fmt.Errorf("argument %d is %v, not a string", i, args[i])
 }
 
-// partition is args[0] as a partition, an error when the vector holds anything but a whole number.
 func partition(args []any) (uint64, error) {
 	n, ok := args[0].(float64)
 	if !ok || n < 0 || n != float64(uint64(n)) {
@@ -72,7 +60,6 @@ func partition(args []any) (uint64, error) {
 	return uint64(n), nil
 }
 
-// oneText calls build with a vector's one string argument.
 func oneText(build func(string) (string, error)) func([]any) (string, error) {
 	return func(args []any) (string, error) {
 		value, err := text(args, 0)
@@ -83,8 +70,6 @@ func oneText(build func(string) (string, error)) func([]any) (string, error) {
 	}
 }
 
-// twoTexts calls build with a vector's two string arguments: a context's session and id, a role's
-// project and name, a repository's owner and name.
 func twoTexts(build func(first, second string) (string, error)) func([]any) (string, error) {
 	return func(args []any) (string, error) {
 		first, err := text(args, 0)
@@ -99,8 +84,6 @@ func twoTexts(build func(first, second string) (string, error)) func([]any) (str
 	}
 }
 
-// threeTexts calls build with a vector's three string arguments: a verb, a session and a context; a
-// successor's session and context and its predecessor; or an agent input's token, session and kind.
 func threeTexts(build func(first, second, third string) (string, error)) func([]any) (string, error) {
 	return func(args []any) (string, error) {
 		first, err := text(args, 0)
@@ -108,6 +91,18 @@ func threeTexts(build func(first, second, third string) (string, error)) func([]
 			return "", err
 		}
 		return twoTexts(func(second, third string) (string, error) { return build(first, second, third) })(args[1:])
+	}
+}
+
+// fourTexts calls build with a vector's four string arguments: a pull request's owner, name and
+// number and the session its merge-state copy names.
+func fourTexts(build func(first, second, third, fourth string) (string, error)) func([]any) (string, error) {
+	return func(args []any) (string, error) {
+		first, err := text(args, 0)
+		if err != nil {
+			return "", err
+		}
+		return threeTexts(func(second, third, fourth string) (string, error) { return build(first, second, third, fourth) })(args[1:])
 	}
 }
 
@@ -131,6 +126,7 @@ var subjectBuilders = map[string]func(args []any) (string, error){
 		return native.MailboxFenceSubject(p), err
 	},
 	"transferKeySubject":             oneText(native.TransferKeySubject),
+	"mergeStateSubject":              fourTexts(native.MergeStateSubject),
 	"presenceKeySubject":             twoTexts(native.PresenceKeySubject),
 	"legacyPositionKeySubject":       oneText(native.LegacyPositionKeySubject),
 	"nativePositionKeySubject":       twoTexts(native.NativePositionKeySubject),
@@ -145,18 +141,21 @@ var subjectBuilders = map[string]func(args []any) (string, error){
 	"agentInputCutSubject":           func([]any) (string, error) { return native.AgentInputCutSubject, nil },
 	"catchupVisibilitySubject":       func([]any) (string, error) { return native.CatchupVisibilitySubject, nil },
 	"catchupWitnessSubject":          func([]any) (string, error) { return native.CatchupWitnessSubject, nil },
+	"brokerWakeSubject":              oneText(native.BrokerWakeSubject),
+	"noticeSubject":                  twoTexts(native.NoticeSubject),
 }
 
-// sessionIDBuilders are the builders that take a session id, each in the session_id_bound
-// section: a builder added here without a case there, or a case of a builder gone, fails.
 var sessionIDBuilders = []string{
 	"agentInputSubject",
 	"agentSubject",
+	"brokerWakeSubject",
 	"contextSubject",
 	"deadLetterSubject",
 	"legacyPositionKeySubject",
+	"mergeStateSubject",
 	"nativePositionDirectGetSubject",
 	"nativePositionKeySubject",
+	"noticeSubject",
 	"predecessorProgressKeySubject",
 	"presenceKeySubject",
 	"roleCatchupSubject",
@@ -167,8 +166,6 @@ var sessionIDBuilders = []string{
 	"transferKeySubject",
 }
 
-// boundCase is a builder of the session_id_bound section, whose arguments hold {sid}, a session id
-// of the section's fill repeated, and whose want, where it has one, holds it the same way.
 type boundCase struct {
 	Fn      string   `json:"fn"`
 	Args    []string `json:"args"`
@@ -176,9 +173,6 @@ type boundCase struct {
 	Refuses *bool    `json:"refuses"`
 }
 
-// sessionIDBound is the session_id_bound section of the shared vectors: the two session-id bounds,
-// the inputs from which both languages derive the native one, and a case of each builder that
-// takes a session id.
 type sessionIDBound struct {
 	NativeMaxBytes          int         `json:"native_max_bytes"`
 	LegacyMaxBytes          int         `json:"legacy_max_bytes"`
@@ -191,7 +185,6 @@ type sessionIDBound struct {
 	Legacy                  []boundCase `json:"legacy"`
 }
 
-// at is the case's subject for a session id of bytes bytes of fill.
 func (c boundCase) at(fill string, bytes int) (string, error) {
 	sid := strings.Repeat(fill, bytes)
 	args := make([]any, len(c.Args))
@@ -205,17 +198,6 @@ func (c boundCase) at(fill string, bytes int) (string, error) {
 	return build(args)
 }
 
-// Every native subject is the one its vector names, each argument a vector refuses is refused,
-// every native family and the transfer key subject answer no project while a presence or position
-// key subject names no row of SubjectProject, a role mailbox holds its project as a token of its
-// own, and a session id is one the vectors take on the native path and on the legacy path. The
-// session-id bounds and the inputs of the native one are the shared ones (the native libraries'
-// reply suffix of 66 bytes and nats-server's control line of 4,096 among them), and every builder
-// that takes a session id has a case of the session_id_bound section, which
-// TestNativeSessionIDBoundFitsEveryLine derives the native bound from. Each native builder takes a
-// 254-byte session id and one at the bound, to its want and to at most SubjectMaxBytes, the
-// presence key of the longest instance id among them, and refuses one a byte longer; the legacy
-// key takes LegacySessionIDMaxBytes and refuses a byte more.
 func TestNativeSubjectVectors(t *testing.T) {
 	t.Parallel()
 	var vectors struct {
@@ -249,12 +231,15 @@ func TestNativeSubjectVectors(t *testing.T) {
 		}
 		project, repo, ok := contracts.SubjectProject(row.Want)
 		switch {
+		case row.Fn == "noticeSubject":
+			if project != row.Args[0] || !ok {
+				t.Errorf("SubjectProject(%q) = %q, %t; want the project %v it was built under", row.Want, project, ok, row.Args[0])
+			}
 		case strings.HasPrefix(row.Want, "notifications.envoy."), strings.HasPrefix(row.Want, "$KV."+native.TransfersBucket+"."):
 			if project != contracts.NoProject || !ok {
 				t.Errorf("SubjectProject(%q) = %q, %t; want no project", row.Want, project, ok)
 			}
 		case strings.HasPrefix(row.Want, "$KV."+native.PresenceBucket+"."), strings.HasPrefix(row.Want, "$KV."+native.PositionsBucket+"."):
-			// Only the transfer keys have a row; a row for these buckets fails here.
 			if project != "" || repo != "" || ok {
 				t.Errorf("SubjectProject(%q) = %q, %q, %t; want no row", row.Want, project, repo, ok)
 			}
@@ -334,19 +319,10 @@ func TestNativeSubjectVectors(t *testing.T) {
 	}
 }
 
-// buildersOf is the rows of vectors whose builder is fn.
 func buildersOf(vectors []builderVector, fn string) []builderVector {
 	return slices.DeleteFunc(slices.Clone(vectors), func(row builderVector) bool { return row.Fn != fn })
 }
 
-// Every role dead-letter subject of the shared vectors holds r, its project and its role after
-// DeadLetterPrefix, three tokens, and every session dead-letter subject holds its session and
-// context, two, a session id r's included, so notifications.envoy.deadletter.r.*.* and
-// notifications.envoy.deadletter.*.* match no common subject. Each subject is built here from its
-// vector's arguments, so a builder that drops the r token fails here and not only at its vector.
-// Both forms answer no project through the dead-letter family's one row of contracts.SubjectProject.
-// The vectors also hold a role whose subject is SubjectMaxBytes and refuse that role a byte longer,
-// so the refusal is the whole-subject bound's.
 func TestRoleDeadLetterSubjectsAreDisjointFromSessionSubjects(t *testing.T) {
 	t.Parallel()
 	var vectors struct {
@@ -406,22 +382,16 @@ func TestRoleDeadLetterSubjectsAreDisjointFromSessionSubjects(t *testing.T) {
 	}
 }
 
-// The catch-up visibility subject is one literal subject with no token after it, a family of its
-// own that contracts.SubjectProject names as it is and reads as no project.
 func TestCatchupVisibilitySubjectVectors(t *testing.T) {
 	t.Parallel()
-	literalFamilyVectors(t, "catchupVisibilitySubject", "notifications.envoy.catchup.visibility", native.CatchupVisibilitySubject)
+	literalFamilyVectors(t, "catchupVisibilitySubject", "notifications.envoy.control.catchup.visibility", native.CatchupVisibilitySubject)
 }
 
-// The authority index subject is one literal subject with no token after it, a family of its own
-// that contracts.SubjectProject names as it is and reads as no project, as the pass subject is.
 func TestAuthorityIndexSubjectVectors(t *testing.T) {
 	t.Parallel()
 	literalFamilyVectors(t, "authorityIndexSubject", "notifications.envoy.authority.index", native.AuthorityIndexSubject)
 }
 
-// literalFamilyVectors holds the one shared vector of builder fn to want, the subject constant to
-// it, and the subject to a native family of its own with a SubjectProject row answering no project.
 func literalFamilyVectors(t *testing.T, fn, want, constant string) {
 	t.Helper()
 	var vectors struct {
@@ -447,29 +417,18 @@ func literalFamilyVectors(t *testing.T, fn, want, constant string) {
 	}
 }
 
-// sentLine is one subject or one whole protocol line a session's client sends, and its limit.
 type sentLine struct {
 	name  string
 	text  string
 	limit int
 }
 
-// clientLine is one whole protocol line a client sends: its verb, each argument after a space, and
-// the closing CRLF.
 func clientLine(verb string, args ...string) string {
 	return verb + " " + strings.Join(args, " ") + "\r\n"
 }
 
-// boundContext is the context id of the reply prefixes the bound's lines carry.
 const boundContext = "c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace"
 
-// sentAt is what a session's client sends for a session id of bytes bytes of the fill: each
-// session subject the bound's native cases build, the reply subject (the session's reply prefix and
-// suffix) and each PUB, HPUB and SUB line that carries them, each size field size and the
-// subscription id subscriptionID. Past NativeSessionIDMaxBytes the builders refuse the session id,
-// so each subject is the one at the bound with the longer session id put in by string. A builder
-// that refuses a session id at or below the bound is an entry no limit admits, as in the
-// TypeScript twin.
 func sentAt(t *testing.T, bound sessionIDBound, bytes int, suffix, size, subscriptionID string) []sentLine {
 	t.Helper()
 	at := min(bytes, native.NativeSessionIDMaxBytes)
@@ -491,7 +450,6 @@ func sentAt(t *testing.T, bound sessionIDBound, bytes int, suffix, size, subscri
 		name := row.Fn + "(" + strings.Join(row.Args, ", ") + ")"
 		built, err := row.at(bound.Fill, at)
 		if err != nil {
-			// A builder that refuses a session id at or below the bound is an entry no limit admits.
 			sent = append(sent, sentLine{fmt.Sprintf("%s refused at %d bytes (%v)", name, at, err), "x", 0})
 			continue
 		}
@@ -506,19 +464,6 @@ func sentAt(t *testing.T, bound sessionIDBound, bytes int, suffix, size, subscri
 	return append(sent, sentLine{"SUB of the reply subject", clientLine("SUB", reply, subscriptionID), limit})
 }
 
-// The native session-id bound fits every subject and every line a session's client sends, and is
-// the largest that does. Each line is measured whole: its verb, its spaces and its closing CRLF, a
-// few bytes more than the argument nats-server measures against its max_control_line. The inputs
-// are built as their sources build them: the native libraries' reply suffix (a dot and a 128-bit
-// hexadecimal inbox id, then a dot and a request id of the same form), within which nats.go's own
-// request reply falls; nats-server's largest size field, 999,999,999 (parseSize reads at most nine
-// digits); and nats.go's largest subscription id, the largest int64. The bound is derived from the
-// two limits with the builders: each subject's, reply subject's and line's length at a one-byte
-// and a two-byte session id gives what each byte of the id adds, and so the longest id for which it
-// fits its limit. The least is NativeSessionIDMaxBytes, below 3,926 and at least 254. At it every
-// subject and whole line fits, a presence put's request on the presence key of the longest
-// instance id among them; one byte past it every native builder refuses the session id, and the
-// same subjects and lines built by string break a limit, so the bound is the largest that fits.
 func TestNativeSessionIDBoundFitsEveryLine(t *testing.T) {
 	t.Parallel()
 	var vectors struct {
@@ -596,10 +541,6 @@ func TestNativeSessionIDBoundFitsEveryLine(t *testing.T) {
 	}
 }
 
-// A project's wake lane goes through LegionProjectToken: INFRA wakes on
-// notifications.legion.infra.wake and cybermonklabs/legion on
-// notifications.legion.cybermonklabslegion.wake, and a private project keeps its private.<P>.
-// prefix before that subject.
 func TestLegionWakeSubjectVectors(t *testing.T) {
 	t.Parallel()
 	var vectors struct {

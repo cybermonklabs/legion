@@ -1,8 +1,5 @@
 load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
 
-# This test is compiled only by required_check_carriers_test.
-# gazelle:exclude required_check_carriers_test.go
-
 go_library(
     name = "merge-bot-check_lib",
     srcs = [
@@ -36,12 +33,13 @@ go_library(
     importpath = "github.com/sjawhar/envoy/cmd/merge-bot-check",
     visibility = ["//visibility:private"],
     deps = [
+        "//packages/envoy/checknames",
         "//packages/envoy/cievidence",
-        "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/delivery",
         "//packages/envoy/internal/dispatch/deliveryrank",
         "//packages/envoy/internal/dispatch/mergebot",
         "//packages/envoy/internal/dispatch/mergebot/mergebotgithub",
+        "//packages/envoy/internal/dispatch/mergebot/runner",
         "//packages/envoy/internal/dispatch/mergewindow",
         "@in_gopkg_yaml_v3//:yaml_v3",
     ],
@@ -55,9 +53,11 @@ go_binary(
 
 go_test(
     name = "merge-bot-check_test",
+    size = "small",
     srcs = [
         "dispatch_test.go",
         "evidence_test.go",
+        "failed_targets_script_test.go",
         "failed_targets_symlink_test.go",
         "failed_targets_test.go",
         "github_stack_codeowners_test.go",
@@ -67,6 +67,7 @@ go_test(
         "goal_history_test.go",
         "goal_journal_test.go",
         "goal_live_test.go",
+        "goal_main_bep_test.go",
         "goal_rules_test.go",
         "goal_runs_test.go",
         "goal_test.go",
@@ -83,39 +84,24 @@ go_test(
         "verdict_time_test.go",
         "writer_test.go",
     ],
-    data = glob(["testdata/**"]) + ["job-minutes.sh"],
+    data = glob(["testdata/**"]) + [
+        "job-minutes.sh",
+        "//.github/scripts:base-tool.sh",
+        "//.github/scripts:leg-failed-targets.sh",
+    ],
     embed = [":merge-bot-check_lib"],
     deps = [
+        "//packages/envoy/checknames",
         "//packages/envoy/internal/dispatch/mergebot",
         "//packages/envoy/internal/dispatch/mergebot/mergebotgithub",
+        "//packages/envoy/internal/dispatch/mergebot/runner",
+        "//packages/envoy/internal/dispatch/mergewindow",
         "//packages/envoy/testexec",
     ],
 )
 
-# The one carrier of each required check, over every workflow file, in a test of its own so that a
-# change to a workflow reruns it alone of this package's tests.
-# keep
-go_test(
-    name = "required_check_carriers_test",
-    srcs = ["required_check_carriers_test.go"],
-    data = ["//:github_workflows"],
-    embed = [":merge-bot-check_lib"],
-    deps = [
-        "//packages/envoy/internal/dispatch/mergebot",
-        "@in_gopkg_yaml_v3//:yaml_v3",
-    ],
-)
-
-# Shared by the whole-process staging proof.
 # keep
 exports_files(
     ["testdata/staging/synthetic-pass.json"],
     visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
-)
-
-# .github/scripts/workflow-expressions.test.sh holds its stagingVerdicts to ci.yaml's job names.
-# keep
-exports_files(
-    ["staging.go"],
-    visibility = ["//.github/scripts:__pkg__"],
 )

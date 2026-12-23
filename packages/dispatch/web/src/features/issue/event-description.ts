@@ -21,11 +21,6 @@ import { WHOLE_TEXT } from "../refs/task-comments";
 import { textSourceOf } from "../refs/text-references";
 import { inheritedPriorityWords, issuePriority } from "./issue-priority";
 
-/** The line of an `issue.updated` whose `changed` names only `resolved_priority` and
- *  `priority_from`: Dispatch appends one on each issue whose inherited priority another write
- *  moved, with the priority it works at now and the issue that comes from - "Priority now P0,
- *  from ACME-1", or "Priority now none" - since "Issue updated" would say nothing of what
- *  changed. Undefined for every other `issue.updated`. */
 function inheritedPriorityLine(payload: IssueEventPayload): string | undefined {
   const changed = payload.changed ?? [];
   const inheritedOnly = changed.every(
@@ -39,20 +34,11 @@ function inheritedPriorityLine(payload: IssueEventPayload): string | undefined {
     : `Priority now ${inheritedPriorityWords(level, from)}`;
 }
 
-/** An event's line in the Pinned tab, as `SentencePart`s: an agent it names keeps its identity
- *  until `EventBody` draws it through `AgentName`, and a text of the record it quotes stays a
- *  part the one reader draws (`SentenceParts`). */
 export function eventDescription(event: DispatchEvent): SentencePart[] {
   const description = describe(event);
   return typeof description === "string" ? [description] : description;
 }
 
-/**
- * The line a deleted post's event shows in place of its body. The read of the event takes
- * `body` out of the payload and stamps `deleted_at` and `deleted_by` in its place
- * (`api/events.go`), so there is no text here to print and the mark is what a reader meets.
- * `undefined` for a post nobody deleted, which prints its body as it always has.
- */
 function deletedPost(payload: DeletablePost, kind: string): AgentPart[] | undefined {
   const deleted = postDeletion(payload);
   if (deleted === null) {
@@ -61,18 +47,13 @@ function deletedPost(payload: DeletablePost, kind: string): AgentPart[] | undefi
   return deleted.by === null ? [`${kind} deleted`] : [`${kind} deleted by `, { actor: deleted.by }];
 }
 
-/** A `block.invalid`'s line, in the Pinned tab and the Activity tab alike: a check block whose
- *  `ci_check` settlement refused, or an ask block it marked malformed. */
 export function blockInvalidDescription(payload: BlockInvalidEventPayload): string {
   if (payload.block_type === "check") {
-    // The reason is the server's own words for why it refused the check.
     return `refused check ${payload.block_id}: ${payload.reason}`;
   }
-  // The reason is the server's own words for what is malformed in the block.
   return `marked decision ${payload.block_id} malformed: ${payload.reason}`;
 }
 
-/** A `check.state_changed` reason's words: why a check's state at the head is not yes. */
 const CHECK_STATE_REASON_WORDS: Readonly<
   Record<Exclude<CheckStateChangedEventPayload["reason"], "">, string>
 > = {
@@ -82,8 +63,6 @@ const CHECK_STATE_REASON_WORDS: Readonly<
   read_failed: "a read did not answer",
 };
 
-/** A `check.state_changed` CI case's words: where the CI job of a check CI proves stands at the
- *  head. */
 const CHECK_CI_CASE_WORDS: Readonly<
   Record<Exclude<CheckStateChangedEventPayload["ci_case"], "">, string>
 > = {
@@ -105,11 +84,6 @@ const CHECK_CI_CASE_WORDS: Readonly<
   not_started: "the read of CI had not started",
 };
 
-/** A `check.state_changed`'s words, in the Pinned tab and the Activity tab alike: the state of
- *  one check at one head, with the reason a state other than yes gives and the CI case of a check
- *  CI proves, or, in the set form, which names no check, the checks the head has. The head is
- *  named with the pull requests whose head it is, each as `repo#number`. A check with no state
- *  reads as one. */
 export function checkStateSentence(payload: CheckStateChangedEventPayload): string {
   const head =
     payload.pull_requests.length === 0
@@ -129,7 +103,6 @@ export function checkStateSentence(payload: CheckStateChangedEventPayload): stri
   return `check ${payload.check} reads ${payload.state}${reason} at ${head}`;
 }
 
-/** Why Dispatch closed the pull request, in the pinned event and the Activity tab. */
 export function pullRequestCloseLine(
   { repo, number, url, rule, since }: IssuePullRequestClosedEventPayload,
   verb: "Closed" | "closed"
@@ -139,7 +112,6 @@ export function pullRequestCloseLine(
     rule === "idle"
       ? "nobody changed it for 7 days"
       : `its issue had been ${rule === "done" ? "done" : "in backlog"} since ${since}`;
-  // Only a GitHub pull request URL can become a Markdown link destination.
   if (!/^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/[1-9]\d*$/u.test(url)) {
     return [`${verb} pull request ${pullRequest}: ${reason}`];
   }
@@ -151,23 +123,10 @@ export function pullRequestCloseLine(
   ];
 }
 
-/** Who recorded a `result.recorded` whose role is empty, in the issue log and the Activity tab
- *  alike: a person, or a session, with no role of the issue it recorded on. "With no role" is true
- *  whether the session holds no role there or its credential did not prove it on a project that
- *  records proven sessions, and for a person. */
 export function noRoleRecorder(actorKind: string, issue: string): string {
   return `${actorKind === "user" ? "a person" : "a session"} with no role of ${issue}`;
 }
 
-/**
- * A delivery receipt's line, a message's and a comment mention's alike. A queued attempt reads as
- * queued, a queued repeat included: the listener holds it for a session that is not running. Any
- * other duplicate attempt reached the listener and the stream stored nothing new; its state is
- * still `sent`, so reporting the state alone would read as a fresh delivery. A failure carrying
- * the delete's words is the receipt the post's delete appended for a send it ended, which says
- * nothing of whether that send reached the session, so it says the delete ended the send, as the
- * Activity tab's line does (`activityDescription`), and never that the send failed.
- */
 function deliveryReceipt(
   kind: "Comment" | "Message",
   receipt: CommentDeliveryEventPayload | MessageDeliveryEventPayload
@@ -183,10 +142,6 @@ function deliveryReceipt(
 }
 
 function describe(event: DispatchEvent): string | SentencePart[] {
-  // The issue's events are read as this build's union with no check of the type (`getIssueEvents`
-  // in `api/client.ts`), so an event of a type a later build of Dispatch added reaches here too. It
-  // reads as its type, as the server wrote it; the switch below answers every type this build
-  // knows, and `never` holds it to the union.
   const type: string = event.type;
   if (!isEventType(type)) {
     return `Event recorded: ${type}`;
@@ -196,12 +151,8 @@ function describe(event: DispatchEvent): string | SentencePart[] {
       return `Project created: ${event.payload.name}`;
     case "project.updated":
       return `Project updated: ${event.payload.name}`;
-    // No build writes this event now: a project's default repository is on the project. An event
-    // retained from an earlier build keeps its wording.
     case "settings.repo_project.updated":
       return `${event.payload.deleted ? "Repository mapping removed" : "Repository mapping updated"}: ${event.payload.mapping.repo}`;
-    // No write clears a default now: a project always names somebody. An event retained from
-    // before that rule can record a clear, and keeps its wording.
     case "settings.project_default_assignee.updated":
       return event.payload.assignee === null
         ? `Default assignee cleared: ${event.payload.project}`
@@ -210,8 +161,6 @@ function describe(event: DispatchEvent): string | SentencePart[] {
       return `${event.payload.deleted ? "Architecture source removed" : "Architecture source updated"}: ${event.payload.source.repo}`;
     case "settings.spec_source.updated":
       return `${event.payload.deleted ? "Spec source removed" : "Spec source updated"}: ${event.payload.source.repo}`;
-    // An event retained from before a project had several sources names no repository and
-    // keeps its original wording.
     case "architecture.synced": {
       const count = `${event.payload.components} component${event.payload.components === 1 ? "" : "s"} at ${event.payload.commit.slice(0, 12)}`;
       return event.payload.repo === undefined
@@ -251,8 +200,6 @@ function describe(event: DispatchEvent): string | SentencePart[] {
       ];
     case "ask.rewriting":
     case "ask.rewrite_failed":
-      // The question as the agent wrote it, which the rewrite keeps as its original: a text of
-      // the record, drawn by the one reader of an event's line (`SentenceParts`).
       return [
         event.type === "ask.rewriting" ? "Ask rewrite started: " : "Ask rewrite failed: ",
         eventProse(
@@ -267,9 +214,6 @@ function describe(event: DispatchEvent): string | SentencePart[] {
     case "ask.handed_back":
       return ["Ask handed back: ", askQuestionProse(event)];
     case "ask.asked_of":
-      // Who the ask waits on now. The payload names no login where it was handed to the
-      // assignee of its own issue: an ask with no `asked_of` waits on that assignee, or on its
-      // project's default assignee while the issue holds nobody.
       return [
         `Ask handed to ${event.payload.asked_of ?? "the issue's assignee"}: `,
         askQuestionProse(event),
@@ -288,7 +232,6 @@ function describe(event: DispatchEvent): string | SentencePart[] {
       return deletedPost(event.payload, "Message") ?? "Message deleted";
     case "message.created":
     case "message.answered":
-      // The body is absent only on a deleted post, which deletedPost answers first.
       return (
         deletedPost(event.payload, "Message") ?? [
           eventProse(
@@ -313,7 +256,6 @@ function describe(event: DispatchEvent): string | SentencePart[] {
         : "Ask re-anchored after an edit";
     case "comment.created":
     case "comment.answered":
-      // The body is absent only on a deleted post, which deletedPost answers first.
       return (
         deletedPost(event.payload, "Comment") ?? [
           eventProse(
@@ -413,7 +355,6 @@ function describe(event: DispatchEvent): string | SentencePart[] {
     case "block.invalid":
       return blockInvalidDescription(event.payload);
     case "result.recorded": {
-      // That line names the recording issue, so it adds no " on".
       const { issue, role } = event.payload;
       const outcome = `Check ${event.payload.check_block_id} ${event.payload.verdict === "pass" ? "passed" : "failed"} at ${event.payload.commit_sha}`;
       if (role !== "") {
@@ -422,8 +363,6 @@ function describe(event: DispatchEvent): string | SentencePart[] {
       return `${outcome}, recorded by ${noRoleRecorder(event.actor.kind, issue)}`;
     }
     case "result.retracted":
-      // The reason is shown as the characters it is, as the result it withdraws is: the reading
-      // list's `check-retraction-reason` (`DISPATCH_READING_SURFACES`).
       return `Check ${event.payload.check_block_id}'s result at ${event.payload.commit_sha} was retracted: ${event.payload.reason}`;
     case "check.state_changed": {
       const sentence = checkStateSentence(event.payload);
@@ -431,24 +370,16 @@ function describe(event: DispatchEvent): string | SentencePart[] {
     }
     case "issue.pull_request_attribution_changed": {
       const { repo, number, from, to, source, reason } = event.payload;
-      // The reason is drawn as characters: the reading list's
-      // `attribution-move-reason` (`DISPATCH_READING_SURFACES`).
       return `Pull request ${repo}#${number} moved from ${from ?? "no issue"} to ${to ?? "no issue"}, decided by ${source}${reason ? `: ${reason}` : ""}`;
     }
     case "issue.pull_request_closed":
       return pullRequestCloseLine(event.payload, "Closed");
-    // Dispatch's outbox writes it, as a system actor, when an event's copy for a role reached no
-    // session: each keep of the copy ended its hour untaken, or Envoy no longer held the copy to
-    // keep it again.
     case "role.undelivered": {
       const kept = `Not delivered to role ${event.payload.role}: event ${event.payload.event_id} (${event.payload.event_type}) was kept ${event.payload.keeps} time${event.payload.keeps === 1 ? "" : "s"}`;
       return event.payload.reason === "expired"
         ? `${kept} for an hour and no session took it`
         : `${kept} and Envoy no longer held it to keep again`;
     }
-    // A record of a run is a row of the event log no issue owns, so no issue's events list holds
-    // one and no line of the log reads it. The case answers `never`, in the words a type this build
-    // does not know reads in.
     case "step.recorded":
     case "plan.recorded":
       return `Event recorded: ${event.type}`;

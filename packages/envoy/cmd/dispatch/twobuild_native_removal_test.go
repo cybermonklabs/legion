@@ -206,7 +206,7 @@ func TestTheStepMigrationsLetTheLastReleaseHeartbeatAndDeregister(t *testing.T) 
 	t.Parallel()
 	earlier := openPreStepBuild(t)
 	database := storetest.OpenFrom(t, "native removal step migrations after "+earlier.commit, func(url string) error {
-		migrateInOrder(t, url, earlier.executable())
+		migrateInOrder(t, url, laneStep{earlier.executable(), "boot"})
 		return migrateAllButTheStep(t, url)
 	})
 	if stepColumnExists(t, database) {

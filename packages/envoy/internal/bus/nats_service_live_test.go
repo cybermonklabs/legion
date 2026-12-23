@@ -14,7 +14,9 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -215,4 +217,80 @@ func TestAServiceEndpointWaitsForItsOriginalConnectionsFlush(t *testing.T) {
 		!strings.Contains(err.Error(), "endpoint held on svc.held") {
 		t.Fatalf("AddEndpoint while its original connection is held = %v, want the endpoint's flush deadline, not confirmation of the replacement connection", err)
 	}
+}
+
+// A service's ID is the instance id NATS Services' discovery names it by: the id its answer to
+// $SRV.PING.<name> carries, and its $SRV.INFO answer's. Two services of one name have two ids.
+func TestAServiceReportsItsInstanceID(t *testing.T) {
+	t.Parallel()
+	uri := testnats.URL(t)
+	first := addService(t, serverClient(t, uri), ServiceConfig{Name: "catchup", Version: "1.0.0"})
+	second := addService(t, serverClient(t, uri), ServiceConfig{Name: "catchup", Version: "1.0.0"})
+	if first.ID() == "" || first.ID() == second.ID() {
+		t.Fatalf("the two services' ids are %q and %q, want two ids that differ", first.ID(), second.ID())
+	}
+	conn := testnats.Connect(t, uri)
+	t.Cleanup(conn.Close)
+	ctx := testwait.Context(t)
+	for _, discovery := range []string{"$SRV.PING.catchup.", "$SRV.INFO.catchup."} {
+		answer, err := conn.RequestWithContext(ctx, discovery+first.ID(), nil)
+		if err != nil {
+			t.Fatalf("request %s%s: %v", discovery, first.ID(), err)
+		}
+		var named struct {
+			ID string `json:"id"`
+		}
+		if err := json.Unmarshal(answer.Data, &named); err != nil {
+			t.Fatalf("decode the answer %s: %v", answer.Data, err)
+		}
+		if named.ID != first.ID() {
+			t.Errorf("%s%s answered the id %q, want %q", discovery, first.ID(), named.ID, first.ID())
+		}
+	}
+}
+
+// PingService answers the instance id of each service of its name that answers its ping within the
+// wait, each once and in sorted order: two services of the name are listed, a service of another
+// name is not, and an instance that answers only after the wait has passed is left out.
+func TestPingServiceAnswersEveryInstanceThatAnswersInTime(t *testing.T) {
+	t.Parallel()
+	uri := testnats.URL(t)
+	var want []string
+	for range 2 {
+		want = append(want, addService(t, serverClient(t, uri), ServiceConfig{Name: "catchup", Version: "1.0.0"}).ID())
+	}
+	slices.Sort(want)
+	addService(t, serverClient(t, uri), ServiceConfig{Name: "other", Version: "1.0.0"})
+	late := testnats.Connect(t, uri)
+	t.Cleanup(late.Close)
+	pinged := make(chan struct{})
+	asked := make(chan struct{})
+	lateAnswer, err := json.Marshal(micro.Ping{ServiceIdentity: micro.ServiceIdentity{Name: "catchup", ID: "late-instance", Version: "1.0.0"}, Type: micro.PingResponseType})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var once sync.Once
+	if _, err := late.Subscribe("$SRV.PING.catchup", func(msg *nats.Msg) {
+		once.Do(func() { close(asked) })
+		go func() {
+			<-pinged
+			_ = msg.Respond(lateAnswer)
+		}()
+	}); err != nil {
+		t.Fatalf("subscribe the late instance: %v", err)
+	}
+	if err := late.FlushWithContext(testnats.Context(t)); err != nil {
+		t.Fatalf("flush the late instance's subscription: %v", err)
+	}
+
+	client := serverClient(t, uri)
+	ids, err := client.PingService(testwait.Context(t), "catchup", 500*time.Millisecond)
+	close(pinged)
+	if err != nil {
+		t.Fatalf("PingService: %v", err)
+	}
+	if !slices.Equal(ids, want) {
+		t.Fatalf("PingService answered %v, want the two instances of catchup %v, without the late one", ids, want)
+	}
+	testwait.Receive(t, "the late instance's ping, which it answers once PingService has returned", asked)
 }

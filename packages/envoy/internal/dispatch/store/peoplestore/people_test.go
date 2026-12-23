@@ -287,7 +287,7 @@ func TestRetirePlainRefreshTokensRevokesEachThenForgetsIt(t *testing.T) {
 	}
 
 	logs := captureLogs(t)
-	retired, failed, err := people.RetirePlainRefreshTokens(ctx)
+	retired, failed, err := people.RetirePlainRefreshTokens(ctx, nil)
 	if err != nil || retired != 2 || failed != 0 {
 		t.Fatalf("RetirePlainRefreshTokens = %d retired, %d failed, %v; want 2, 0", retired, failed, err)
 	}
@@ -310,7 +310,7 @@ func TestRetirePlainRefreshTokensRevokesEachThenForgetsIt(t *testing.T) {
 		t.Errorf("the log carries a token:\n%s", logs.String())
 	}
 
-	if retired, failed, err := people.RetirePlainRefreshTokens(ctx); err != nil || retired != 0 || failed != 0 {
+	if retired, failed, err := people.RetirePlainRefreshTokens(ctx, nil); err != nil || retired != 0 || failed != 0 {
 		t.Errorf("a second boot = %d retired, %d failed, %v; want nothing to do", retired, failed, err)
 	}
 	if got := pool.RevocationRequests(); len(got) != 2 {
@@ -333,7 +333,7 @@ func TestRetirePlainRefreshTokensLeavesATokenThePoolDidNotRevoke(t *testing.T) {
 	pool.FailRevocation(http.StatusServiceUnavailable, "")
 
 	logs := captureLogs(t)
-	if retired, failed, err := people.RetirePlainRefreshTokens(ctx); err != nil || retired != 0 || failed != 1 {
+	if retired, failed, err := people.RetirePlainRefreshTokens(ctx, nil); err != nil || retired != 0 || failed != 1 {
 		t.Fatalf("a boot the pool refuses = %d retired, %d failed, %v; want 0, 1", retired, failed, err)
 	}
 	if kept := storedRefreshToken(t, database, email); kept == nil || *kept != "plain-token" {
@@ -348,7 +348,7 @@ func TestRetirePlainRefreshTokensLeavesATokenThePoolDidNotRevoke(t *testing.T) {
 	}
 
 	pool.FailRevocation(0, "")
-	if retired, failed, err := people.RetirePlainRefreshTokens(ctx); err != nil || retired != 1 || failed != 0 {
+	if retired, failed, err := people.RetirePlainRefreshTokens(ctx, nil); err != nil || retired != 1 || failed != 0 {
 		t.Fatalf("the next boot = %d retired, %d failed, %v; want 1, 0", retired, failed, err)
 	}
 	if kept := storedRefreshToken(t, database, email); kept != nil {
@@ -367,7 +367,7 @@ func TestRetirePlainRefreshTokensRetiresATokenStoredAfterTheLastBoot(t *testing.
 	people := NewPgPeopleStore(database.Pool, testSigningKey(), flow)
 	boot := func() (retired, failed int) {
 		t.Helper()
-		retired, failed, err := people.RetirePlainRefreshTokens(ctx)
+		retired, failed, err := people.RetirePlainRefreshTokens(ctx, nil)
 		if err != nil {
 			t.Fatalf("RetirePlainRefreshTokens: %v", err)
 		}

@@ -21,21 +21,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
-// The owner migration can leave a plan of several tasks with one provable owner of an existing
-// child wait and unrelated tasks still running. No register_plan now reaches that state from a
-// running plan of one task. These tests seed the migrated plan through seedTasks, then use the
-// stored task identity to seed its owned wait through cwOwnedWait and check its derived standing.
-
-// cwOwnedTask is the task text the seeded wait holds for its owner: the task its held start gives
-// the owner's worker, which no other task's text or block names.
 const cwOwnedTask = "Continue the owner's held work. Issue: LEGION-208."
 
-// cwOwnedReason is the reason the seeded wait keeps.
 const cwOwnedReason = "the owner's own transition held its start, while these Dispatch children of LEGION-208 were open: LEGION-209 (todo)"
 
-// cwOwnedWait seeds key's wait on its open child cwChild, holding the start of start for owner, a
-// task of the plan the test wrote standing at that start's place, with the issue's status status,
-// and seeds the issue at at, where its tasks then put it (seedAt), and answers the wait as written.
 func cwOwnedWait(t *testing.T, pool *pgxpool.Pool, key, owner string, start, at phase.Phase, status string) record.ChildrenWait {
 	t.Helper()
 	var issue record.Issue
@@ -64,15 +53,10 @@ func cwOwnedWait(t *testing.T, pool *pgxpool.Pool, key, owner string, start, at 
 	return *wait
 }
 
-// sameOwnedWait says whether a and b are one wait: its owner, its start, its task, its reason and
-// its moment.
 func sameOwnedWait(a, b *record.ChildrenWait) bool {
 	return a != nil && b != nil && a.Owner == b.Owner && a.Start == b.Start && a.Task == b.Task && a.Reason == b.Reason && a.Since.Equal(b.Since)
 }
 
-// returnRefused runs ReturnFromChildren on key in a fact's transaction, settled as a fact's
-// application settles it (Engine.SettleFact: the starts it hands the workflow core are decided
-// there), and answers its error, which the transaction rolls back with everything it wrote.
 func returnRefused(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) error {
 	t.Helper()
 	return store.TransactScoped(engine.OpenFact(t.Context()), testpg.ForProject(pool), "the test's fact", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
@@ -87,19 +71,6 @@ func returnRefused(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string)
 	})
 }
 
-// The return out of a wait on open children sends its owner, alone, the start the wait holds, on
-// the owner's own canonical place, role, claim and task text (ReturnFromChildren, ownerStart).
-// The parent runs task a, `implementer:a tester`, at its tester's step 2 on agents impl-a and
-// tester-a, and task b, `implementer:b reviewer`, the owner, stands at its step 1, where the wait
-// holds its start of implementing before b ever ran: owner-before-run. c needs both. a sorts
-// before b, as scopesOn reads them. While the child is open b starts nothing, a's tester works on,
-// and the parent stands in testing, where a's work puts it. Once the child is done, b's implementer
-// starts once, at b's step 1, on b's claim impl-b, with the task the wait holds, and a is given no
-// start.
-//
-// The faults it catches: a return that reads the first task's place, its role or claim, or its
-// text in place of the owner's, and an owner a stored run or a made-up run must name before its
-// first run.
 func TestEachTaskOfAParentGetsTheStartItsChildrenHeld(t *testing.T) {
 	t.Parallel()
 	t.Run("owner-before-run", func(t *testing.T) {
@@ -162,11 +133,6 @@ func TestEachTaskOfAParentGetsTheStartItsChildrenHeld(t *testing.T) {
 	})
 }
 
-// ownerAndSibling seeds a parent running task a, `implementer:a`, at its step 1 on agent impl-a,
-// task b, `implementer:b`, the owner of the wait on its open child, at its step 1 on agent impl-b,
-// holding its start of implementing, the very phase a works at, and c, which needs both: an
-// unrelated task at the same phase as the wait's start, on a distinct agent. The parent stands in
-// implementing, where a's work puts it.
 func ownerAndSibling(t *testing.T, pool *pgxpool.Pool) (record.Issue, record.ChildrenWait) {
 	t.Helper()
 	root := stepRoot(t, pool, phase.Implementing)
@@ -179,22 +145,6 @@ func ownerAndSibling(t *testing.T, pool *pgxpool.Pool) (record.Issue, record.Chi
 	return root, cwOwnedWait(t, pool, root.Key, "b", phase.Implementing, phase.Implementing, "in_progress")
 }
 
-// The return out of awaiting_children starts no task but the wait's owner: a's implementer, at
-// work at the same phase as the start the wait holds, is given no start beyond the ones it had,
-// and b's implementer starts once (ReturnFromChildren, ownerStart). Its subcases:
-//
-//   - owner-disposition-and-reuse: a later version that removes the running owner is refused
-//     (plan.RunningChange) and changes nothing; the architect's stop_task of the owner while a runs
-//     ends the wait in the stop's transaction and starts nothing in its place; and a later version
-//     that gives task b again, by the same name, starts b at its first step as any changed stopped
-//     task starts, while the child is still open, holding no wait, so the return starts nothing
-//     more: a removed owner's wait reaches neither another task nor a same-name task.
-//   - missing-owner: the owner's row is gone from the plan, which no write of the daemon does: the
-//     return refuses, naming the issue and the owner, writes nothing, and starts nobody, neither the
-//     owner nor the task a fallback would choose.
-//
-// The fault the main case catches is a return that starts every running task at the wait's phase:
-// a's implementer starts again.
 func TestTheReturnFromChildrenStartsNoTaskThatHoldsNoStart(t *testing.T) {
 	t.Parallel()
 	t.Run("the owner alone", func(t *testing.T) {
@@ -316,18 +266,6 @@ func TestTheReturnFromChildrenStartsNoTaskThatHoldsNoStart(t *testing.T) {
 	})
 }
 
-// The return out of awaiting_children writes Dispatch the status of where the parent's tasks put
-// it once the owner is back, once (ReturnFromChildren over tasksStanding), and never the status of
-// the phase the owner goes back to where another task puts the parent elsewhere. Task b, the
-// owner, holds its start of reviewing at its reviewer's step 2:
-//
-//   - a waits for b: the parent stands in awaiting_children, showing in_progress, and the return
-//     puts it in reviewing, b's phase: one status write, needs_review;
-//   - a runs at its tester's step: the parent stands in testing, where a's work puts it, showing
-//     testing, and stays there after the return: no status write.
-//
-// The fault it catches is a return that writes the status of the owner's phase and then the status
-// of the phase its tasks put the parent in: the second case writes two.
 func TestTheReturnFromChildrenWritesTheStatusOfWhereItsTasksStandOnce(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -369,25 +307,6 @@ func TestTheReturnFromChildrenWritesTheStatusOfWhereItsTasksStandOnce(t *testing
 	}
 }
 
-// A parent whose wait holds the start of one task stands where its other tasks' work puts it, and
-// keeps the wait whole (derivedStanding). The wait's owner b holds its start of reviewing at its
-// reviewer's step, and a, which needs nothing, waits at no act: the parent stands in
-// awaiting_children. A later version that changes a's text starts a at its first step, which no
-// open child holds, since the plan holds several tasks: a's implementer starts, the parent stands
-// in implementing, earlier than b's reviewing, and the wait keeps its owner, start, task, reason and
-// moment, and b's reviewer starts nothing while the child is open. Once the child is done, b's
-// reviewer starts once, a's implementer is not started again, and the parent stays in implementing,
-// so the return queues no status.
-//
-// The unrelated-work-finishes-before-return case takes a through its implementation and tester's
-// pass, using a's own open pull request. b's wait stays whole and its reviewer starts nothing
-// while the child is open. With a done and c still waiting, the parent is back in awaiting_children,
-// showing in_progress. The return starts b's reviewer once on b's own reviewing step, leaves a
-// done and c waiting, and puts the parent in reviewing: one status write, needs_review.
-//
-// The faults it catches: a wait cleared or rewritten when unrelated work changes the issue's
-// phase, a held start of b sent or a's start held, and the compound fault where the return also
-// reads a's place instead of b's, which fails b's release here rather than a check of the issues table.
 func TestAParentOfTwoTasksAtTwoPhasesWaitsHoldingTheStartOfOne(t *testing.T) {
 	t.Parallel()
 	t.Run("unrelated work stays implementing", func(t *testing.T) {
@@ -493,8 +412,6 @@ func TestAParentOfTwoTasksAtTwoPhasesWaitsHoldingTheStartOfOne(t *testing.T) {
 		if starts := startsOfTask(t, pool, root.Key, claim.RoleReviewer, "b"); len(starts) != 0 {
 			t.Fatalf("b's reviewer's starts after a's tester passed = %+v, want none: the child is still open", starts)
 		}
-		// a is done: the return starts none of its steps again, so its starts stay as a's last move
-		// left them.
 		implementerStarts := startsOfTask(t, pool, root.Key, claim.RoleImplementer, "a")
 		testerStarts := startsOfTask(t, pool, root.Key, claim.RoleTester, "a")
 		statuses := len(queuedStatuses(t, pool))
@@ -524,8 +441,6 @@ func TestAParentOfTwoTasksAtTwoPhasesWaitsHoldingTheStartOfOne(t *testing.T) {
 	})
 }
 
-// ownedStandings seeds key's plan rows of tasks and answers its plan and the stored identity of
-// each task, by id.
 func ownedStandings(t *testing.T, pool *pgxpool.Pool, key string, tasks ...planTask) *record.StoredPlan {
 	t.Helper()
 	stepRootOf(t, pool, key, phase.Implementing)
@@ -538,8 +453,6 @@ func ownedStandings(t *testing.T, pool *pgxpool.Pool, key string, tasks ...planT
 	return stored
 }
 
-// ownedIssue is key at generation 1 holding a wait on its children of task owner of stored at
-// start.
 func ownedIssue(t *testing.T, key string, stored *record.StoredPlan, owner string, start phase.Phase) record.Issue {
 	t.Helper()
 	row, ok := stored.TaskOf(owner)
@@ -550,14 +463,6 @@ func ownedIssue(t *testing.T, key string, stored *record.StoredPlan, owner strin
 		ChildrenWait: &record.ChildrenWait{Owner: row.ID, Start: start, Task: "Review b.", Reason: cwOwnedReason, Since: cwAt, Children: []string{cwChild}}}
 }
 
-// The wait holds its owner's task alone: each other running task stands where its own row puts it,
-// at the wait's phase on another agent too, and the issue stands where those tasks' work puts it,
-// in awaiting_children only once none of them runs (TaskScope.standing, derivedStanding). Task z,
-// needing a and b and not started, is the plan's one task that no task needs, as intake requires
-// (record.HoldPlanSinks); it stands at admitted.
-//
-// The fault it catches is a wait projected onto every task at its start's phase:
-// the unrelated reviewer a stands in awaiting_children.
 func TestEachTaskOfAWaitingParentStandsAtTheStartItHolds(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -594,11 +499,6 @@ func TestEachTaskOfAWaitingParentStandsAtTheStartItHolds(t *testing.T) {
 	}
 }
 
-// The standing of a parent whose wait holds its owner's start is where its other running tasks'
-// work puts it, and awaiting_children where none runs; a wait whose owner stands elsewhere than its
-// start stands no task in it (derivedStanding). It is a pure table of the derived phase: it reads
-// no write of the wait. The plan of several tasks ends with z, needing a and b and not started, its
-// one task that no task needs, as intake requires (record.HoldPlanSinks).
 func TestAWaitOnChildrenStandsOverTheStartOfAnyRunningTask(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -635,29 +535,10 @@ func TestAWaitOnChildrenStandsOverTheStartOfAnyRunningTask(t *testing.T) {
 	}
 }
 
-// sinkOf is task z, `implementer:z`, waiting and needing needs: the one task that no task needs of a
-// plan whose other tasks it needs, as intake requires (record.HoldPlanSinks).
 func sinkOf(needs ...string) planTask {
 	return planTask{id: "z", steps: []string{"implementer:z"}, agents: []claim.Agent{"impl-z"}, needs: needs, state: record.TaskWaiting}
 }
 
-// A task that comes due while its parent's owner waits on an open Dispatch child inherits nothing
-// of the wait: a plan of several tasks has its starts held by no unbound child
-// (unboundChildrenHold), so the task's first step joins and starts while the child is open, its
-// scope stands where its own row puts it, and the return starts the owner alone and that task no
-// second time. The wait's owner a, `implementer:a reviewer`, holds its start of reviewing at its
-// step 2, and z, which needs it, waits. Then:
-//
-//   - a later version adds f, `implementer:f`, which needs nothing;
-//   - a later version adds f, `reviewer:f`, whose first step is at the wait's own phase;
-//   - c, which runs at its one step and does not merge, passes it, and d, which needs c, comes due.
-//
-// And where no wait stands at all, an open child still binds no task of a plan of two: c,
-// `implementer:c`, which does not merge, passes its one step, and d, `implementer:d`, which needs c,
-// comes due and starts once while the child is open, and the issue holds no wait.
-//
-// The fault it catches is a blanket gate of an unbound child over a plan of several tasks:
-// the new task stands at its first step and starts nothing while the child is open.
 func TestTheFirstStepOfAnUnrelatedTaskDoesNotInheritAParentsChildWait(t *testing.T) {
 	t.Parallel()
 	a := planTask{id: "a", steps: []string{"implementer:a", "reviewer"}, agents: []claim.Agent{"impl-a", "reviewer"},
@@ -769,17 +650,6 @@ func TestTheFirstStepOfAnUnrelatedTaskDoesNotInheritAParentsChildWait(t *testing
 	})
 }
 
-// Each existing move that opens a generation of an issue clears its wait on its open children with
-// the wait's owner, so no task of the new generation, of the owner's name or another, takes it:
-// the adoption of a todo member, which writes a fresh record (enterChild), the adoption of a member
-// parked at done (moveIntoTree), a child's re-entry (ReenterChild) and a next change
-// (StartNextChange). A write that raises the generation and keeps the wait is refused by the store
-// before it writes (record.Store.PutStanding). Each case seeds a parent waiting, its one task a the
-// owner, holding implementing; the re-admissions, ordinary and of a carried orphan, are admission's
-// (admit's readmit) and are held there.
-//
-// The fault it catches is a move that keeps the old wait and owner, or names a task of the new
-// generation as its owner.
 func TestEveryGenerationAdvanceClearsTheChildWaitOwner(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -866,7 +736,6 @@ func TestEveryGenerationAdvanceClearsTheChildWaitOwner(t *testing.T) {
 	}
 }
 
-// mustBegin is a read-only transaction on pool that the test's cleanup rolls back.
 func mustBegin(t *testing.T, pool *pgxpool.Pool) pgx.Tx {
 	t.Helper()
 	tx, err := pool.Begin(t.Context())

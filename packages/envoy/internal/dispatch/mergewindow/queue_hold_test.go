@@ -44,16 +44,17 @@ func TestWindowHoldsBehindAConflictingQueueEntry(t *testing.T) {
 		}
 	})
 	t.Run("link advice is omitted for a queued holder", func(t *testing.T) {
+		// window is a public repository's, so #2's rank reads as no public Dispatch issue (rankText).
 		s := window(pull(1, issueAt("ACME", 20)), pull(2, noIssue, queued))
 		verdicts := mergewindow.Evaluate(s, answer(s, conflicting...)).Heads
 		requireKind(t, verdicts, 1, mergewindow.Held, "Held by #2", 2)
 		requireKind(t, verdicts, 2, mergewindow.Queued, queuedTitle(2))
 		held, _ := verdictOf(t, verdicts, 1)
 		holder, _ := verdictOf(t, verdicts, 2)
-		if !strings.Contains(held.Summary, "#2 (no Dispatch issue; queued)") || strings.Contains(held.Summary, "--external-link") {
+		if !strings.Contains(held.Summary, "#2 (no public Dispatch issue; queued)") || strings.Contains(held.Summary, "--external-link") {
 			t.Errorf("the held check should name #2 without link guidance:\n%s", held.Summary)
 		}
-		if !strings.Contains(holder.Summary, "#2 (no Dispatch issue; queued)") || strings.Contains(holder.Summary, "--external-link") {
+		if !strings.Contains(holder.Summary, "#2 (no public Dispatch issue; queued)") || strings.Contains(holder.Summary, "--external-link") {
 			t.Errorf("the queued pull request's check should omit link guidance:\n%s", holder.Summary)
 		}
 	})

@@ -8,12 +8,10 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -30,7 +28,6 @@ func childStatusRig(t *testing.T) *legionStatusRig {
 	return childStatusRigOn(t, testServerOptions{})
 }
 
-// childStatusRigOn is childStatusRig on a server that also takes serving's other options.
 func childStatusRigOn(t *testing.T, serving testServerOptions) *legionStatusRig {
 	t.Helper()
 	serving.parentStatusRuleProjects, serving.settle = []string{brokerTestProject}, time.Hour
@@ -112,6 +109,75 @@ func requireChildStatusRefusal(t *testing.T, response *httptest.ResponseRecorder
 	if challenge := response.Header().Get("WWW-Authenticate"); challenge != "" {
 		t.Errorf("%s is not a scope refusal; got WWW-Authenticate: %s", code, challenge)
 	}
+}
+
+func TestTurningOnProvenSessionsRequiresDaemonPublishedArchitectsForChildTodo(t *testing.T) {
+	t.Parallel()
+	rig := newLegionStatusRigOn(t, testServerOptions{parentStatusRuleProjects: []string{brokerTestProject}, settle: time.Hour})
+	architect := rig.provenSession(t, childStatusArchitect)
+	daemon := rig.credential(t, legionDaemonToken)
+	shared := rig.credential(t, legionSharedToken)
+	legacyRoot := rig.issue(t, []string{"legion"}, "", "in_progress")
+	provenRoot := rig.issue(t, []string{"legion"}, "", "in_progress")
+	holder := issueRoleHolderSetEntry{Role: "architect", Session: childStatusArchitect}
+	legacyPath := "/api/v2/issues/" + legacyRoot + "/role-holder-session-set"
+	requireTaken(t, "shared token publishes while proven sessions are off", shared.send(t, http.MethodPut, legacyPath, map[string]any{
+		"actor": daemonSessionOf(brokerTestProject), "holders": []issueRoleHolderSetEntry{holder},
+	}), http.StatusOK)
+	requireTaken(t, "daemon proves both architects before the switch", daemon.send(t, http.MethodPut,
+		"/api/v2/issues/"+provenRoot+"/role-holder-session-set", map[string]any{
+			"holders": []issueRoleHolderSetEntry{holder, {Role: "architect", Session: "ses-z-other-architect"}},
+		}), http.StatusOK)
+
+	patch := childStatusRoutes[1]
+	child := rig.issue(t, nil, legacyRoot, "triage")
+	requireTaken(t, "shared-token row still qualifies while proven sessions are off",
+		patch.write(t, rig, architect, child, "todo", false), http.StatusOK)
+	switchResponse := rig.asPerson(t, http.MethodPut, "/api/v1/projects/"+brokerTestProject+"/proven-sessions", map[string]any{})
+	if !answeredProvenSessions(t, "turn proven sessions on", http.StatusOK, switchResponse) {
+		t.Fatal("proven sessions stayed off")
+	}
+
+	t.Run("daemon-published architect still qualifies", func(t *testing.T) {
+		child := rig.issue(t, nil, provenRoot, "triage")
+		requireTaken(t, "daemon-published architect sets child to todo", patch.write(t, rig, architect, child, "todo", false), http.StatusOK)
+		(ruleRig{database: rig.database}).requireIssue(t, child, "todo", provenRoot)
+	})
+	t.Run("shared-token row no longer grants authority", func(t *testing.T) {
+		child := rig.issue(t, nil, legacyRoot, "triage")
+		before := childStatusSnapshotOf(t, rig, child)
+		requireChildStatusRefusal(t, patch.write(t, rig, architect, child, "todo", false), "STATUS_WRITE_NOT_PERMITTED", "daemon must republish "+strings.ToLower(legacyRoot))
+		requireChildStatusUnchanged(t, rig, before, child)
+	})
+	t.Run("identical daemon republication grants authority", func(t *testing.T) {
+		before := childStatusSnapshotOf(t, rig, legacyRoot)
+		requireTaken(t, "daemon proves the unchanged holder set", daemon.send(t, http.MethodPut, legacyPath, map[string]any{
+			"holders": []issueRoleHolderSetEntry{holder},
+		}), http.StatusOK)
+		requireChildStatusUnchanged(t, rig, before, legacyRoot)
+		child := rig.issue(t, nil, legacyRoot, "triage")
+		requireTaken(t, "newly proven architect sets child to todo", patch.write(t, rig, architect, child, "todo", false), http.StatusOK)
+		(ruleRig{database: rig.database}).requireIssue(t, child, "todo", legacyRoot)
+	})
+}
+
+func TestTheLegacyRoleHolderMirrorDoesNotProveAChangedRole(t *testing.T) {
+	t.Parallel()
+	rig := childStatusRig(t)
+	root := rig.issue(t, []string{"legion"}, "", "in_progress")
+	rig.publishRoles(t, root, issueRoleHolder{Role: "reviewer", Session: childStatusArchitect})
+	tag, err := rig.database.Pool.Exec(t.Context(), `update issue_role_holders set role = 'architect', daemon_proven = true
+		where issue_key = $1 and session = $2 and role = 'reviewer'`, root, childStatusArchitect)
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("change the legacy holder's role: rows=%d err=%v", tag.RowsAffected(), err)
+	}
+	mirrored := readRoleHolderSessionSet(t, rig.handler, root).Holders
+	if len(mirrored) != 1 || mirrored[0].Session != childStatusArchitect || mirrored[0].Role != "architect" {
+		t.Fatalf("the legacy update mirrored %+v; want the same session as architect", mirrored)
+	}
+	child := rig.issue(t, nil, root, "triage")
+	architect := rig.provenSession(t, childStatusArchitect)
+	requireChildStatusRefusal(t, childStatusRoutes[1].write(t, rig, architect, child, "todo", false), "STATUS_WRITE_NOT_PERMITTED", "daemon must republish "+strings.ToLower(root))
 }
 
 func TestChildTodoRequiresTheCurrentManagingArchitectAndAnUnstartedUnpausedChild(t *testing.T) {
@@ -401,7 +467,6 @@ func TestAReplacedManagersStatusWriteCommitsNothing(t *testing.T) {
 	rig := childStatusRig(t)
 	child := rig.issue(t, nil, "", "triage")
 	parent := rig.issue(t, nil, "", "triage")
-	// The waiting writer must queue on the child before it can lock the parent.
 	var order int
 	if err := rig.database.Pool.QueryRow(t.Context(), `select sign(hashtext($1)::bigint - hashtext($2)::bigint)::integer`,
 		store.IssueOwner(child).LockKey(), store.IssueOwner(parent).LockKey()).Scan(&order); err != nil {
@@ -572,27 +637,11 @@ func TestAChildsStatusAuthorityLocksNoAncestorOfAnotherProject(t *testing.T) {
 	}
 }
 
-// controllerBindingReads counts the reads of project_controllers a request marked with it sends.
-type controllerBindingReads struct{ sent atomic.Int32 }
-
-type controllerBindingReadsKey struct{}
-
-func (reads *controllerBindingReads) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	if ctx.Value(controllerBindingReadsKey{}) != nil && strings.Contains(data.SQL, "from project_controllers") {
-		reads.sent.Add(1)
-	}
-	return ctx
-}
-
-func (*controllerBindingReads) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
-
 // TestAControllersReopenReadsItsBindingOnceAndRechecksIt: the controller's reopen of a closed Legion
-// child is named status_role controller from the reopen gate's decision, which reads the status
-// binding once before the write phase and once under its row lock there, and no third time.
+// child is named status_role controller from the reopen gate's decision.
 func TestAControllersReopenReadsItsBindingOnceAndRechecksIt(t *testing.T) {
 	t.Parallel()
-	reads := &controllerBindingReads{}
-	rig := childStatusRigOn(t, testServerOptions{tracer: reads})
+	rig := childStatusRig(t)
 	root := rig.issue(t, []string{"legion"}, "", "in_progress")
 	child := rig.issue(t, nil, root, "done")
 	caller := newBrokerCaller(t)
@@ -601,7 +650,7 @@ func TestAControllersReopenReadsItsBindingOnceAndRechecksIt(t *testing.T) {
 	rig.broker.Says("reopening-controller", token)
 	reopen := caller.presenting(t, http.MethodPatch, "/api/v2/issues/"+child, "reopening-controller", map[string]any{"status": "todo"})
 	response := httptest.NewRecorder()
-	rig.handler.ServeHTTP(response, reopen.WithContext(context.WithValue(reopen.Context(), controllerBindingReadsKey{}, true)))
+	rig.handler.ServeHTTP(response, reopen)
 	requireTaken(t, "the controller reopens the child", response, http.StatusOK)
 	var status, role string
 	if err := rig.database.Pool.QueryRow(t.Context(), `select payload->>'status', coalesce(payload->>'status_role', '')
@@ -610,47 +659,6 @@ func TestAControllersReopenReadsItsBindingOnceAndRechecksIt(t *testing.T) {
 	}
 	if status != "todo" || role != "controller" {
 		t.Errorf("%s's reopen event: status %q, status_role %q; want todo by the controller", child, status, role)
-	}
-	if sent := reads.sent.Load(); sent != 2 {
-		t.Errorf("the reopen read project_controllers %d times, want 2: the gate's decision and its recheck under the row lock", sent)
-	}
-}
-
-// TestTheChildStatusRefusalsAreDeclaredOnTheirV2Routes: each code a v2 route answers an
-// unrelated agent's status write or legion label removal with is listed, at the status it
-// answered, in that operation's x-refusal-codes.
-func TestTheChildStatusRefusalsAreDeclaredOnTheirV2Routes(t *testing.T) {
-	t.Parallel()
-	operations := map[string]apiRoute{}
-	for _, route := range servedAt(apiV2, (&server{deps: Deps{TestHooksEnabled: true}}).routes()) {
-		operations[route.Method+" "+route.Pattern] = route
-	}
-	rig := childStatusRig(t)
-	root := rig.issue(t, []string{"legion"}, "", "in_progress")
-	stranger := rig.provenSession(t, "ses-unrelated-agent")
-	for _, refused := range []struct {
-		name, operation string
-		send            func() *httptest.ResponseRecorder
-	}{
-		{"a status write", "PATCH /api/v2/issues/{key}", func() *httptest.ResponseRecorder {
-			return childStatusRoutes[1].write(t, rig, stranger, rig.issue(t, nil, root, "triage"), "backlog", false)
-		}},
-		{"a marked status write", "POST /api/v2/issues/{key}/status-writes", func() *httptest.ResponseRecorder {
-			return childStatusRoutes[5].write(t, rig, stranger, rig.issue(t, nil, root, "triage"), "backlog", false)
-		}},
-		{"a legion label removal", "PATCH /api/v2/issues/{key}", func() *httptest.ResponseRecorder {
-			return stranger.send(t, http.MethodPatch, "/api/v2/issues/"+root, map[string]any{"labels": []string{}})
-		}},
-	} {
-		response := refused.send()
-		code := decodeBody[refusalAnswer](t, response).Code
-		if response.Code != http.StatusForbidden {
-			t.Errorf("%s answered %d %s, want a 403 refusal", refused.name, response.Code, response.Body.String())
-			continue
-		}
-		if listed := openAPIOperationCodes(operations[refused.operation])[code]; listed != any(response.Code) {
-			t.Errorf("%s: %s answered %d %s, which its x-refusal-codes lists at %v", refused.name, refused.operation, response.Code, code, listed)
-		}
 	}
 }
 

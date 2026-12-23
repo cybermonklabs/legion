@@ -167,7 +167,7 @@ func registerThisBuild(t *testing.T, database *store.Store) *processes.Registrat
 	registration, err := processes.Register(t.Context(), database.Pool, processes.Instance{
 		Commit: turnOnRecordCommit, SigningKeys: []string{"this-build-key"},
 		SchemaVersion: pmdoc.SchemaVersion(), SchemaCreatable: pmdoc.SchemaCreatable(),
-	})
+	}, nil)
 	if err != nil {
 		t.Fatalf("register a process of this build: %v, want it admitted", err)
 	}

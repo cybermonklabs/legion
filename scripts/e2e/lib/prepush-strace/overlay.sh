@@ -1,15 +1,4 @@
 #!/usr/bin/env bash
-# The control-only `go test -overlay` of the leak guard's push tests
-# (scripts/e2e/docs/prepush-strace-helpers.md):
-#   bash overlay.sh REPOSITORY HELPER OUTPUT
-# writes OUTPUT/prepush_kit_test.go, REPOSITORY's packages/daemon/internal/leakguard/prepush_kit_test.go
-# with one line changed, OUTPUT/original.go.txt, the file it was made from, and OUTPUT/overlay.json,
-# which puts the copy in the original's place. The changed line is prepushCheck, the shared leak
-# check both pushes of a case run: it runs HELPER, the disposable helper, before the `cat` that
-# appends git's update lines, and ends the check with the helper's status where the helper fails,
-# so a helper that failed fails the push rather than passing unseen. Every other line is the
-# checkout's own, so the case and its assertions are unchanged. HELPER is written into the check's
-# shell and into a Go string unquoted, so its path may hold only letters, digits and . _ / -.
 set -euo pipefail
 
 refuse() {

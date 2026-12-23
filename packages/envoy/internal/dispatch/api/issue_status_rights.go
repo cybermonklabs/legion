@@ -62,10 +62,6 @@ func legionLabelRefusal(key string) error {
 	return errorf(apicode.LegionLabelNotPermitted, "%s keeps its legion label: only a person or its project controller can remove it.", key)
 }
 
-// statusAuthorization is what authorizeChildStatus decided for one status move. marked is a
-// protected move Dispatch authorized. controller names the writer as the project's status
-// controller (status_role) and grants nothing alone; controllerGranted is a move that only the
-// controller's binding allowed, which the write refuses when that binding moves before it commits.
 type statusAuthorization struct {
 	marked, controller, controllerGranted bool
 }
@@ -76,25 +72,30 @@ var childStatusScopeSQL = `with recursive ` + issueChainSQL(`
 `) + `, root as (
 	select max(c.depth) as depth from chain c, unnest(c.labels) as label where ` + legion.LabelSQL + `
 )
-select root.depth is not null, exists (
-	select from chain c join issue_role_session_holders h on h.issue_key = c.key
+select root.depth is not null, coalesce(holder.eligible, false), holder.unproven_issue
+from root
+cross join lateral (
+	select bool_or(` + roleHolderEligibleSQL + `) as eligible,
+		(array_agg(c.key order by c.depth) filter (where not ` + roleHolderEligibleSQL + `))[1] as unproven_issue
+	from chain c join issue_role_session_holders h on h.issue_key = c.key
+	join projects p on p.key = c.project_key
 	where c.depth between 1 and root.depth and h.session = $4 and h.role = $5
-) from root`
+) holder`
 
 type childStatusScope struct {
-	managed, architect bool
+	managed, architect     bool
+	unprovenArchitectIssue *string
 }
 
 func readChildStatusScope(ctx context.Context, q queryer, key string, parent *string, labels *[]string, session string) (childStatusScope, error) {
 	var scope childStatusScope
-	if err := q.QueryRow(ctx, childStatusScopeSQL, key, parent, labels, session, specWriterArchitectRole).Scan(&scope.managed, &scope.architect); err != nil {
+	if err := q.QueryRow(ctx, childStatusScopeSQL, key, parent, labels, session, specWriterArchitectRole).
+		Scan(&scope.managed, &scope.architect, &scope.unprovenArchitectIssue); err != nil {
 		return childStatusScope{}, fmt.Errorf("read the Legion status authority on %s: %w", key, err)
 	}
 	return scope, nil
 }
 
-// The cascade preflights without locks on the controller row. The issue write keeps the issue
-// and ancestor locks throughout, and rechecks the controller binding when the write phase starts.
 func (s *server) authorizeChildStatus(ctx context.Context, q queryer, writer issueWriter, step issueWriteStep, labels *[]string, attribute bool) (statusAuthorization, error) {
 	if !step.changesStatus() || !s.deps.ParentStatusRule.holds(step.project) {
 		return statusAuthorization{}, nil
@@ -106,9 +107,9 @@ func (s *server) authorizeChildStatus(ctx context.Context, q queryer, writer iss
 		parent = step.parentAfter
 	}
 	var before, after childStatusScope
+	var session string
 	var err error
 	if step.parentBefore != nil || parent != nil || status == "backlog" {
-		var session string
 		if writer.credential != nil && (writer.callerProject == "" || writer.callerProject == step.project) {
 			session = writer.credential.Session
 		}
@@ -126,11 +127,8 @@ func (s *server) authorizeChildStatus(ctx context.Context, q queryer, writer iss
 	}
 	child := (step.parentBefore != nil && before.managed) || (parent != nil && after.managed)
 	protected := child || (status == "backlog" && (before.managed || after.managed))
-	// A reopen of a closed child is the parent-status rule's reopen gate's to judge: its writer is
-	// named as the controller from that gate's own check (decidePatchReopen), not read here again.
 	reopensClosedChild := step.parentBefore != nil && step.statusBefore == "done"
 	if !protected {
-		// A controller's unprotected transition still names the owner of the requested work.
 		if attribute && !reopensClosedChild {
 			authorization.controller, err = readStatusController(ctx, q, writer, step.project)
 		}
@@ -162,6 +160,14 @@ func (s *server) authorizeChildStatus(ctx context.Context, q queryer, writer iss
 		return statusAuthorization{}, statusWriteRefusal(fmt.Sprintf("%s stays %s: only a person or the project's controller can move it to %s.", step.key, step.statusBefore, status))
 	}
 	if !before.architect || !after.architect {
+		if (before.architect || before.unprovenArchitectIssue != nil) && (after.architect || after.unprovenArchitectIssue != nil) {
+			issue := before.unprovenArchitectIssue
+			if before.architect {
+				issue = after.unprovenArchitectIssue
+			}
+			return statusAuthorization{}, statusWriteRefusal(fmt.Sprintf("%s stays %s: %s", step.key, step.statusBefore,
+				unprovenRoleHolderNotice(*issue, specWriterArchitectRole, session)))
+		}
 		return statusAuthorization{}, statusWriteRefusal(fmt.Sprintf("%s stays %s: setting a child to todo needs the current managing architect's proven session, a person or the project's controller.", step.key, step.statusBefore))
 	}
 	switch {
@@ -193,9 +199,6 @@ func childTriageHold(ctx context.Context, q queryer, key, project string) (strin
 	}
 }
 
-// A close settles documents in transactions of their own before taking issue locks. A caller
-// that already lacks permission must not cause that settlement. The write still rechecks under
-// its locks; this read grants nothing.
 func (s *server) refuseUnauthorizedCloseBeforeSettlement(ctx context.Context, call issueWriteCall, parentProvided bool, parent *string, replacement *[]string, added []string) error {
 	if personOrStatusRepair(call.writer) || (!s.deps.ParentStatusRule.On() && replacement == nil) {
 		return nil

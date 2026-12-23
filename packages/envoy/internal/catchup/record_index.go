@@ -28,6 +28,9 @@ type recordIndex struct {
 	subjects map[string]*subjectRecords
 }
 
+// subjectRecords is one head subject's part of the index: the sequences of each change's records,
+// through scanned, and last, the last record the scan read where held, whose revision the next
+// record's back-pointer must name.
 type subjectRecords struct {
 	mu      sync.Mutex
 	used    uint64
@@ -35,6 +38,8 @@ type subjectRecords struct {
 	scanned uint64
 	floor   uint64
 	changes map[string][]uint64
+	last    headRecord
+	held    bool
 }
 
 func newRecordIndex() *recordIndex {
@@ -101,11 +106,15 @@ func (x *recordIndex) drop(subject string, records *subjectRecords) {
 
 // prepare drops what the stream no longer holds: every record below first, and the whole subject
 // when the stream's last sequence is below the last record read, as after a restore to an earlier
-// sequence under the same identity.
+// sequence under the same identity. A last record read below first is dropped too, so the next
+// record read, whose head before it may have aged out with it, is checked against none.
 func (r *subjectRecords) prepare(first, last uint64) {
 	if r.scanned > last {
-		r.scanned, r.floor = 0, 0
+		r.scanned, r.floor, r.held = 0, 0, false
 		r.changes = map[string][]uint64{}
+	}
+	if r.held && r.last.seq < first {
+		r.held = false
 	}
 	if first <= r.floor {
 		return
@@ -134,9 +143,20 @@ func (r *subjectRecords) count() int {
 	return n
 }
 
+// add indexes record under the change it names, and keeps it as the last record read.
+func (r *subjectRecords) add(record headRecord) {
+	if record.change() != "" {
+		r.changes[record.change()] = append(r.changes[record.change()], record.seq)
+	}
+	r.last, r.held = record, true
+}
+
 // indexRecords adds the records of subject stored after the last one this replica read. A record
 // that does not decode stops the read there, so the records before it can still be found. The last
-// message bounds an empty answer; a miss cannot hide an unindexed record at or below that bound.
+// message bounds an empty answer; a miss cannot hide an unindexed record at or below that bound. A
+// record whose back-pointer does not name the record read before it (checkBackPointer) makes the
+// subject read again (readPassedOver), and a read again that finds no record it passed over stops
+// the read there.
 func (s *Service) indexRecords(ctx context.Context, conn *bus.Client, h head, subject string, records *subjectRecords, apiPrefix string) error {
 	last, err := conn.LastBySubject(ctx, bus.Stream, subject)
 	if err != nil && !errors.Is(err, bus.ErrNoMessage) {
@@ -158,8 +178,17 @@ func (s *Service) indexRecords(ctx context.Context, conn *bus.Client, h head, su
 		if err != nil {
 			return err
 		}
-		if ok && r.change() != "" {
-			records.changes[r.change()] = append(records.changes[r.change()], msg.Sequence)
+		if ok && records.held && !checkBackPointer(records.last, r) {
+			passed, err := s.readPassedOver(ctx, conn, subject, apiPrefix, records.last, r)
+			if err != nil {
+				return err
+			}
+			for _, record := range passed {
+				records.add(record)
+			}
+		}
+		if ok {
+			records.add(r)
 		}
 		records.scanned = msg.Sequence
 	}
