@@ -636,37 +636,37 @@ test("posts every Stage 3 workflow request through its matching route", async ()
     [
       "freshSession",
       "/legion/v1/claims/fresh-session",
-      { grantId: "grant-208", issue: "LEGION-209", role: "implementer" },
+      { grantId: "grant-208", claim: "legion-legion-legion-209-implementer" },
       "fresh-session.json",
     ],
     [
       "compact",
       "/legion/v1/claims/compact",
-      { grantId: "grant-208", issue: "LEGION-209", role: "implementer" },
+      { grantId: "grant-208", claim: "legion-legion-legion-209-implementer" },
       "compact.json",
     ],
     [
       "stopAgent",
       "/legion/v1/agents/stop",
-      { grantId: "grant-208", issue: "LEGION-209", role: "implementer" },
+      { grantId: "grant-208", claim: "legion-legion-legion-209-implementer" },
       "agent-stop.json",
     ],
     [
       "retryAgent",
       "/legion/v1/agents/retry",
-      { grantId: "grant-208", issue: "LEGION-209", role: "implementer" },
+      { grantId: "grant-208", claim: "legion-legion-legion-209-implementer" },
       "agent-retry.json",
     ],
     [
       "suspendAgent",
       "/legion/v1/agents/suspend",
-      { grantId: "grant-208", issue: "LEGION-209", role: "implementer" },
+      { grantId: "grant-208", claim: "legion-legion-legion-209-implementer" },
       "agent-suspend.json",
     ],
     [
       "resumeAgent",
       "/legion/v1/agents/resume",
-      { grantId: "grant-208", issue: "LEGION-209", role: "implementer" },
+      { grantId: "grant-208", claim: "legion-legion-legion-209-implementer" },
       "agent-resume.json",
     ],
     [

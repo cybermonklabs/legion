@@ -7,8 +7,8 @@ import (
 )
 
 const (
-	ReadsProvenCheckTag    = "leak-check-v65"
-	ReadsProvenCheckSHA256 = "c9de67d5912999d7f7aa144a3c56c87761fa28a67d2c9a731d32f1f395da6bb4"
+	ReadsProvenCheckTag    = "leak-check-v69"
+	ReadsProvenCheckSHA256 = "60e49a675a7fdf5760be6c952f32e29f0c3e63c646309a7bea29a248b90c4599"
 )
 
 var readLeaves = map[string]map[string]bool{
@@ -186,6 +186,9 @@ func readGrammar(args []string, options map[string]bool, api bool) bool {
 	for i := 0; i < len(args); i++ {
 		word := args[i]
 		if !strings.HasPrefix(word, "-") {
+			if !api && !readURLOnGitHub(word) {
+				return false
+			}
 			arguments++
 			if api && (arguments > 1 || word == "" || !apiRESTEndpoint(word)) {
 				return false
@@ -204,9 +207,47 @@ func readGrammar(args []string, options map[string]bool, api bool) bool {
 			if api && !apiReadValue(word, args[i]) {
 				return false
 			}
+			if !api && (!readURLOnGitHub(args[i]) ||
+				((word == "-R" || word == "--repo") && !readRepoOnGitHub(args[i]))) {
+				return false
+			}
 		}
 	}
 	return !api || arguments == 1
+}
+
+func readURLOnGitHub(word string) bool {
+	if !strings.Contains(word, "://") {
+		return true
+	}
+	u, err := url.Parse(word)
+	if err != nil {
+		return false
+	}
+	switch strings.ToLower(u.Hostname()) {
+	case "github.com", "www.github.com", "api.github.com", "uploads.github.com":
+		return true
+	default:
+		return false
+	}
+}
+
+func readRepoOnGitHub(value string) bool {
+	if scheme, rest, ok := strings.Cut(value, "://"); ok &&
+		(strings.EqualFold(scheme, "http") || strings.EqualFold(scheme, "https")) {
+		value = rest
+	}
+	host, count := "", 0
+	for part := range strings.SplitSeq(value, "/") {
+		if part == "" {
+			continue
+		}
+		if count == 0 {
+			host = part
+		}
+		count++
+	}
+	return count < 3 || strings.EqualFold(host, "github.com") || strings.EqualFold(host, "www.github.com")
 }
 
 func apiRESTEndpoint(endpoint string) bool {

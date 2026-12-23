@@ -76,15 +76,22 @@ func retroHoldOf(s State, t Task) (retroHold, bool) {
 	if !at {
 		return retroHold{}, false
 	}
-	switch {
-	case len(s.Beneath) > 0:
-		return retroHold{code: signOffChildInWorkflow, names: strings.Join(s.Beneath, ", "), before: before}, true
-	case len(s.Resting) > 0:
-		return retroHold{code: signOffRestingRoot, names: restingNames(s.Resting), before: before}, true
-	case len(s.OpenChildren) > 0:
-		return retroHold{code: signOffChildOpen, names: openChildNames(s.OpenChildren), before: before}, true
+	if code, names, holds := acceptanceHoldOf(s); holds {
+		return retroHold{code: code, names: names, before: before}, true
 	}
 	return retroHold{}, false
+}
+
+func acceptanceHoldOf(s State) (code, names string, holds bool) {
+	switch {
+	case len(s.Beneath) > 0:
+		return signOffChildInWorkflow, strings.Join(s.Beneath, ", "), true
+	case len(s.Resting) > 0:
+		return signOffRestingRoot, restingNames(s.Resting), true
+	case len(s.OpenChildren) > 0:
+		return signOffChildOpen, openChildNames(s.OpenChildren), true
+	}
+	return "", "", false
 }
 
 func heldBefore(t Task) (string, bool) {
@@ -116,7 +123,7 @@ func (st *stepping) holdRetro(ti int, t Task, hold retroHold, ended Notice) {
 
 func (st *stepping) childrenHold(t Task, from Phase) bool {
 	s := st.s
-	merged := s.PullRequest.State == PullRequestMerged && !s.PullRequest.MergedIntoIssueBase
+	merged := s.PullRequest.State == PullRequestMerged
 	return len(s.OpenChildren) > 0 && openChildHolds(from) && openChildHolds(t.Line[t.At-1].Phase) && !merged &&
 		s.ChildrenWait.Start == "" && len(s.Tasks) <= 1
 }

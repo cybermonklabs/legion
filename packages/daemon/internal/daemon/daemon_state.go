@@ -114,6 +114,8 @@ type source struct {
 	settings        api.Settings
 	noPluginInstall func(c supervise.Claim) bool
 	architectStalls architectStallReader
+	flowReasons     func(context.Context, pgx.Tx, time.Time) (map[string][]string, error)
+	flowVersion     func() [2]uint64
 	stateRun        string
 }
 
@@ -258,6 +260,9 @@ func (s *source) State(ctx context.Context, tx pgx.Tx) (api.State, []supervise.C
 	state.Daemon = s.daemonInfo(version, boots, firstBootAt, published)
 	state.Settings = s.settings
 	if state.Admission.P0Bound, err = s.p0BoundView(ctx, tx); err != nil {
+		return api.State{}, nil, err
+	}
+	if state.Admission.Flow, err = s.flowState(ctx, tx, now); err != nil {
 		return api.State{}, nil, err
 	}
 	controller, _, err := s.store.ControllerTx(ctx, tx, s.projectToken)
@@ -459,6 +464,9 @@ func (s *source) ObservedState(ctx context.Context, tx pgx.Tx) (api.State, []sup
 	if observed.Admission.P0Bound, err = s.p0BoundView(ctx, tx); err != nil {
 		return api.State{}, nil, err
 	}
+	if observed.Admission.Flow, err = s.flowState(ctx, tx, now); err != nil {
+		return api.State{}, nil, err
+	}
 	return observed, claims, nil
 }
 
@@ -495,4 +503,37 @@ func dispatchTokensOf(cfg config.Config, rt runtime.Runtime) func() sandbox.Disp
 		return counter.DispatchTokens
 	}
 	return nil
+}
+
+func (s *source) flowState(ctx context.Context, tx pgx.Tx, at time.Time) (*api.FlowAdmission, error) {
+	var reasons map[string][]string
+	var err error
+	if s.flowReasons != nil {
+		reasons, err = s.flowReasons(ctx, tx, at)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if reasons == nil {
+		w := workflowRuntime{pool: s.store.Pool(), dispatchProject: s.project}
+		reasons, err = w.flowReadingReasons(ctx, tx, at)
+		if err != nil {
+			return nil, err
+		}
+	}
+	runs, readings, err := s.records.FlowReadingsTx(ctx, tx, s.project, at, reasons)
+	if err != nil {
+		return nil, err
+	}
+	if runs == nil {
+		runs = []record.FlowRun{}
+	}
+	return &api.FlowAdmission{Repositories: readings, Runs: runs}, nil
+}
+
+func (s *source) StateSnapshotVersion() [2]uint64 {
+	if s.flowVersion == nil {
+		return [2]uint64{}
+	}
+	return s.flowVersion()
 }
