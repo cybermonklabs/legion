@@ -258,10 +258,18 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
+# The runner image's complete context, hashed by ci_images.recipe_sha256.
+# keep
+filegroup(
+    name = "github_runner_image",
+    srcs = glob([".github/runner-image/**"]),
+    visibility = ["//visibility:public"],
+)
+
 # No test builds the images of .github/ci-images.yaml's `built:` rows
-# (.github/docker/browser.Dockerfile, .github/pgvector-textsearch/pgvector-textsearch.Dockerfile
-# and .github/tar-build/tar-build.Dockerfile). .github/workflows/ci-image-build.yaml, which
-# .github/workflows/image-publish.yaml calls, builds each one and pushes it.
+# (.github/docker/browser.Dockerfile, .github/pgvector-textsearch/pgvector-textsearch.Dockerfile,
+# .github/runner-image/runner.Dockerfile and .github/tar-build/tar-build.Dockerfile).
+# .github/workflows/image-publish.yaml calls .github/workflows/ci-image-build.yaml to build and push them.
 # //.github/scripts:check_ci_images_package (rule 10 of .github/scripts/check-ci-images.sh) refuses
 # a tree whose recipe hash differs from the label of the image at its row's digest, so a recipe
 # change lands with the row of an image built from it; each job pins a digest of the package, the

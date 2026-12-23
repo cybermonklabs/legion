@@ -7,6 +7,9 @@ build --nosandbox_default_allow_network
 # the host's compiler as a fallback. The other host OSes keep their SDK setup.
 common --enable_platform_specific_config
 build:linux --repo_env=BAZEL_DO_NOT_DETECT_CPP_TOOLCHAIN=1
+# The Zig repository embeds this value in the compiler wrapper. An empty value
+# lets the wrapper choose a cache at runtime instead of baking in a host path.
+build:linux --repo_env=HERMETIC_CC_TOOLCHAIN_CACHE_PREFIX=
 
 build --@rules_itest//:allow_configuring_tmpdir
 

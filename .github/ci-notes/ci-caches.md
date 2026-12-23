@@ -895,10 +895,10 @@ from the Zig toolchain pinned in `MODULE.bazel`. Bazel does not configure a
 host C/C++ compiler on Linux. Cache entries are still specific to the target
 architecture.
 
-The `runner` row of [the CI image manifest](../ci-images.yaml) pins the
-published `linux/amd64` and `linux/arm64` image. It contains Bazelisk, the
-verified Bazel binary, Git, Go, Bun, and the Zig archive Bazel needs for that
-architecture. It does not replace a service or browser image.
+The row built from `.github/runner-image/runner.Dockerfile` in [the CI image manifest](../ci-images.yaml)
+pins the published `linux/amd64` and `linux/arm64` image. It contains Bazelisk,
+the verified Bazel binary, Git, Go, Bun, and the Zig archive for that architecture.
+No CI job uses this image yet.
 
 From a checkout readable by UID 1001, run:
 
