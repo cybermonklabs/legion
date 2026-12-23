@@ -1,10 +1,5 @@
-// parent_status_tree_cases_test.go holds the table cases of the issue tree's proved model
-// (packages/daemon/internal/core/lean/Cores/Tree/Cases.lean) that Dispatch's writes and its
-// start-up repair answer. Project 1 of the model is ruleProject, which
-// DISPATCH_PARENT_STATUS_RULE_PROJECTS lists, and project 2 is ruleUnlistedProject; issue n of the
-// model is the issue numbered n of its project. A row of the model that Dispatch cannot express
-// is named where it is left out: a create of a closed issue (a create files the issue in triage),
-// and a move of a closed issue, which Dispatch refuses before the rule (409 ISSUE_CLOSED).
+// These cases exercise Dispatch's parent-status rule on writes and on start-up repair.
+// DISPATCH_PARENT_STATUS_RULE_PROJECTS lists ruleProject but not ruleUnlistedProject.
 package api
 
 import (
@@ -22,12 +17,12 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
-// treeRow is an issue of the model's states as the cases load it: its key, status and parent.
+// treeRow is an issue as the fixtures load it: its key, status and parent.
 type treeRow struct {
 	key, status, parent string
 }
 
-// treeToday is the model's `today`: 1 done; 2 todo under 1; 3 backlog; 4 in_progress under 3; 5
+// treeToday is the tree before repair: 1 done; 2 todo under 1; 3 backlog; 4 in_progress under 3; 5
 // done (p2); 6 todo under 5 (p2); 8 done; 9 done under 8 (p2); 10 todo under 9; 11 done under 12;
 // 12 done; 13 done; 14 done under 13 (p2); 15 done under 14; 20 todo (p2); 21 todo under 20 (p2).
 var treeToday = []treeRow{
@@ -49,7 +44,7 @@ var treeToday = []treeRow{
 	{"OTHR-21", "todo", "OTHR-20"},
 }
 
-// treeGood is the model's `good = repair today`: 1 and 8 in_progress, every other row as today.
+// treeGood is the expected tree after repair: 1 and 8 in_progress, every other row unchanged.
 var treeGood = treeWith(treeToday, map[string]string{"ACME-1": "in_progress", "ACME-8": "in_progress"})
 
 // treeWith is rows with each status of moved written over its issue's.
@@ -120,10 +115,10 @@ func treeRowKeys(rows []treeRow) []string {
 	return keys
 }
 
-// TestTheTreeModelsRepairCases: the model's rows for the start-up repair. Over today, a start
-// that lists project 1 moves 1 and 8 to in_progress (8 over open 10 through the unlisted closed
-// 9) and changes no link: the state is good. A start over good changes nothing. A start that
-// lists both projects also moves 5 and 9, and 14 stays done, since nothing below it is open.
+// With only ruleProject listed, repair moves issues 1 and 8 to in_progress without changing any
+// parent links. Issue 8 has open descendant 10 through the unlisted, closed issue 9. Repeating
+// repair changes nothing. With both projects listed, repair also moves 5 and 9, but leaves 14
+// done because nothing below it is open.
 func TestTheTreeModelsRepairCases(t *testing.T) {
 	t.Parallel()
 	t.Run("today, listing project 1, repairs to good", func(t *testing.T) {
@@ -156,8 +151,7 @@ func requireRepairAtBoot(t *testing.T, rig ruleRig, projects ...string) {
 	}
 }
 
-// TestTheTreeModelsWriteCases: the model's rows for Dispatch's writes over good, each on a
-// database of its own, with project 1 listed. Each row names its event and what it expects.
+// Each write runs against its own database seeded with treeGood, with only ruleProject listed.
 func TestTheTreeModelsWriteCases(t *testing.T) {
 	t.Parallel()
 	status := func(key, to string) ruleWrite { return patchOf(key, map[string]any{"status": to}) }
@@ -252,12 +246,8 @@ func TestTheTreeModelsWriteCases(t *testing.T) {
 	}
 }
 
-// TestNoLinkNamesAMissingIssue: the model refuses a link to an issue that does not exist, and a
-// create of an issue whose key a link already names, and Dispatch's schema makes both impossible:
-// issues.parent_key is a foreign key to issues.key, so a link to a missing issue is refused by the
-// database itself (23503), whoever writes it, and a create takes the next number of its project,
-// past every key the project holds, so no link can name it beforehand. Both rows are the model's
-// `dangling` case.
+// The foreign key from issues.parent_key to issues.key rejects a link to a missing issue (23503).
+// Creation takes the next number of its project, so no link can name the new issue beforehand.
 func TestNoLinkNamesAMissingIssue(t *testing.T) {
 	t.Parallel()
 	rig := treeRig(t, treeGood)
