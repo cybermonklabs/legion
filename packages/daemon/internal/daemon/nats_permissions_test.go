@@ -58,13 +58,16 @@ func withoutEarlierDelete(lines []string) []string {
 // NATS server grant, while this test drives the daemon's real connection, durable consumers,
 // acknowledgements, and exceptions subscription through it. The one call the grant refuses is
 // each start's delete of the consumer earlier releases made (earlierDeleteGrantSubject): the
-// daemon logs it at warn and starts. Both rows open a database of their own (grantWorkflow's
-// isolatedOutboxPool) on the Postgres server daemon_nats_grant_servers_test starts, and under
-// Bazel fail without it rather than skip (testdb.RequireUnderBazel).
+// daemon logs it at warn and starts. Each row starts a NATS server of its own
+// (startDaemonGrantServer) and opens a database of its own (grantWorkflow's isolatedOutboxPool)
+// on the Postgres server daemon_nats_grant_servers_test starts, so the rows run at once
+// (subtestsAtOnce), and each row's waits end at its own work rather than after the other rows'
+// timers; under Bazel they fail without that Postgres rather than skip (testdb.RequireUnderBazel).
 func TestDaemonPermissionsOnRealServers(t *testing.T) {
 	t.Parallel()
 	testdb.RequireUnderBazel(t)
-	t.Run("the daemon restarts, reads its consumers' lag, acknowledges Dispatch, GitHub and the listener's wake, and receives exceptions", func(t *testing.T) {
+	run, wait := subtestsAtOnce(t)
+	run("the daemon restarts, reads its consumers' lag, acknowledges Dispatch, GitHub and the listener's wake, and receives exceptions", func(t *testing.T) {
 		grant := natsgrant.Daemon()
 		daemonSeed, admin, js, server, uri := startDaemonGrantServer(t, testnats.Release, grant)
 		defer admin.Close()
@@ -151,7 +154,7 @@ func TestDaemonPermissionsOnRealServers(t *testing.T) {
 		t.Log("restarted daemon created the three consumers, read their lag, NAKed then acknowledged every event kind, and received the role-lane exception with no permission refused but its earlier consumer's delete, which it logged and started past")
 	})
 
-	t.Run("without the dispatch consumer-create permission, the daemon and server report it", func(t *testing.T) {
+	run("without the dispatch consumer-create permission, the daemon and server report it", func(t *testing.T) {
 		const removed = "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.>"
 		grant := natsgrant.Daemon()
 		held := len(grant.Publish)
@@ -166,19 +169,19 @@ func TestDaemonPermissionsOnRealServers(t *testing.T) {
 
 		logs := &syncBuffer{}
 		cfg := daemonGrantConfig(uri)
-		attempt, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-		defer cancel()
 		w := grantWorkflow(t, logs)
-		if err := w.connect(attempt, cfg, natsConnection{seed: daemonSeed}); err == nil {
+		denied := "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS." + dispatchGrantConsumer
+		daemonLine, err := connectRefused(t, logs, denied, func(attempt context.Context) error {
+			return w.connect(attempt, cfg, natsConnection{seed: daemonSeed})
+		})
+		if err == nil {
 			t.Fatal("the daemon connected without the dispatch consumer-create permission")
 		}
+		if daemonLine == "" {
+			t.Fatalf("the daemon logged no refusal of %s; its connect failed: %v", denied, err)
+		}
 
-		denied := "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS." + dispatchGrantConsumer
-		var daemonLine, serverLine string
-		testwait.Eventually(t, "the daemon log naming the refused JetStream API publish", func() bool {
-			daemonLine = matchingLogLine(logs.String(), "NATS refused the daemon a permission", denied)
-			return daemonLine != ""
-		})
+		var serverLine string
 		var serverLogErr error
 		testwait.Eventually(t, "the server log naming the refused JetStream API publish", func() bool {
 			var serverLog string
@@ -193,7 +196,7 @@ func TestDaemonPermissionsOnRealServers(t *testing.T) {
 		t.Logf("observed server refusal: %s", serverLine)
 	})
 
-	t.Run("on fresh names the same grant creates, makes again, reads and acknowledges the daemon's fresh consumers, and the daemon deletes none of them", func(t *testing.T) {
+	run("on fresh names the same grant creates, makes again, reads and acknowledges the daemon's fresh consumers, and the daemon deletes none of them", func(t *testing.T) {
 		grant := natsgrant.Daemon()
 		daemonSeed, admin, js, server, uri := startDaemonGrantServer(t, testnats.Release, grant)
 		defer admin.Close()
@@ -266,7 +269,7 @@ func TestDaemonPermissionsOnRealServers(t *testing.T) {
 		t.Logf("two boots on fresh names created %v and made %s again as %s under the daemon grant, with no refusal but the earlier consumer's delete", currents, gone, currents[1])
 	})
 
-	t.Run("on fresh names without the consumer-create permission, the daemon and server report the generation's create", func(t *testing.T) {
+	run("on fresh names without the consumer-create permission, the daemon and server report the generation's create", func(t *testing.T) {
 		const removed = "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.>"
 		grant := natsgrant.Daemon()
 		held := len(grant.Publish)
@@ -282,18 +285,18 @@ func TestDaemonPermissionsOnRealServers(t *testing.T) {
 		logs := &syncBuffer{}
 		w := grantWorkflow(t, logs)
 		writeConvertedSentinel(t, w, cfg.Project)
-		attempt, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-		defer cancel()
-		if err := w.connect(attempt, cfg, natsConnection{seed: daemonSeed}); err == nil {
+		denied := "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS." + dispatchGrantConsumer + "~"
+		daemonLine, err := connectRefused(t, logs, denied, func(attempt context.Context) error {
+			return w.connect(attempt, cfg, natsConnection{seed: daemonSeed})
+		})
+		if err == nil {
 			w.closeNATS()
 			t.Fatal("the daemon connected on fresh names without the consumer-create permission")
 		}
-		denied := "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS." + dispatchGrantConsumer + "~"
-		var daemonLine, serverLine string
-		testwait.Eventually(t, "the daemon log naming the refused create of a fresh name", func() bool {
-			daemonLine = matchingLogLine(logs.String(), "NATS refused the daemon a permission", denied)
-			return daemonLine != ""
-		})
+		if daemonLine == "" {
+			t.Fatalf("the daemon logged no refusal of %s; its connect failed: %v", denied, err)
+		}
+		var serverLine string
 		testwait.Eventually(t, "the server log naming the refused create of a fresh name", func() bool {
 			serverLog, err := server.Logs()
 			serverLine = matchingLogLine(serverLog, "Publish Violation", denied)
@@ -302,6 +305,7 @@ func TestDaemonPermissionsOnRealServers(t *testing.T) {
 		t.Logf("observed daemon refusal: %s", daemonLine)
 		t.Logf("observed server refusal: %s", serverLine)
 	})
+	wait()
 }
 
 // Every NATS connection a fresh daemon opens goes through its one dial (workflowRuntime.dial), and
@@ -486,6 +490,48 @@ func connectDaemonGrant(t *testing.T, uri, seed string, logs *syncBuffer) *workf
 		t.Fatalf("connect the daemon: %v", err)
 	}
 	return w
+}
+
+// connectRefused runs connect, a daemon's connect whose NATS user lacks the grant of the publish
+// denied, under a stand-in for its attempt's deadline (testwait.StandInDeadline), and answers the
+// line the daemon logs for NATS's refusal of denied, or "" where it logged none, and connect's
+// error. NATS answers a publish it refuses with an asynchronous -ERR alone, so the refused request
+// ends only at a deadline: the attempt's, and on fresh names also consumernames' own create bound
+// of 30 s. The stand-in passes once the daemon logs the refusal or connect returns, whichever
+// comes first; a fixed deadline would hold the row past the refusal, or end connect before it
+// sends the request on a slow machine.
+func connectRefused(t *testing.T, logs *syncBuffer, denied string, connect func(context.Context) error) (string, error) {
+	t.Helper()
+	attempt, pass, cancel := testwait.StandInDeadline(testwait.Context(t))
+	var err error
+	returned := make(chan struct{})
+	t.Cleanup(func() {
+		cancel()
+		testwait.Receive(t, "the refused connect to return during cleanup", returned)
+	})
+	go func() {
+		defer close(returned)
+		err = connect(attempt)
+	}()
+	refusal := func() string { return matchingLogLine(logs.String(), "NATS refused the daemon a permission", denied) }
+	var line string
+	testwait.Eventually(t, "the daemon log naming NATS's refusal of "+denied+", or the connect's return", func() bool {
+		if line = refusal(); line != "" {
+			return true
+		}
+		select {
+		case <-returned:
+			return true
+		default:
+			return false
+		}
+	})
+	pass(nil)
+	testwait.Receive(t, "the refused connect to return once its attempt's deadline passed", returned)
+	if line == "" {
+		line = refusal()
+	}
+	return line, err
 }
 
 func runDaemonGrantConsumers(t *testing.T, w *workflowRuntime, handlers ...intake.Handler) func() {
