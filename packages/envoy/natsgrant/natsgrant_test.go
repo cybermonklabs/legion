@@ -27,6 +27,97 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
+func TestTheDaemonConsumesEngineEvents(t *testing.T) {
+	t.Parallel()
+	const (
+		engine        = "notifications.dispatch.engine.>"
+		projectEngine = "notifications.dispatch.engine.INFRA.project.rank.committed"
+		issueEngine   = "notifications.dispatch.engine.INFRA.INFRA-12.issue.status_changed"
+		foreignEngine = "notifications.dispatch.engine.OTHER.OTHER-1.issue.status_changed"
+		oldIssue      = "notifications.dispatch.issue.INFRA.INFRA-12.issue.updated"
+		wake          = "notifications.legion.wake"
+		role          = "notifications.envoy.exceptions.notifications.role.INFRA.architect"
+	)
+	grant := natsgrant.Daemon()
+	seed, public := testnats.User(t)
+	controlSeed, controlPublic := testnats.User(t)
+	user := func(key string, subscribe []string) testnats.GrantedUser {
+		return testnats.GrantedUser{Public: key, Grant: testnats.Grant{
+			Publish:   testnats.GrantRules{Allow: grant.Publish, Deny: grant.PublishDeny},
+			Subscribe: testnats.GrantRules{Allow: subscribe, Deny: grant.SubscribeDeny},
+		}}
+	}
+	withoutEngine := slices.DeleteFunc(slices.Clone(grant.Subscribe), func(s string) bool { return s == engine })
+	hub := testnats.StartGranted(t, user(public, grant.Subscribe), user(controlPublic, withoutEngine))
+	ctx := testnats.Context(t)
+	connect := func(seed string) *natsgo.Conn {
+		conn, err := testnats.AwaitConnectSeed(t, hub.URL(), seed)
+		require.NoError(t, err)
+		t.Cleanup(conn.Close)
+		return conn
+	}
+	subscribe := func(conn *natsgo.Conn, subject string) *natsgo.Subscription {
+		sub, err := conn.SubscribeSync(subject)
+		require.NoError(t, err)
+		require.NoError(t, conn.FlushWithContext(ctx))
+		return sub
+	}
+	control := connect(controlSeed)
+	subscribe(control, engine)
+	require.ErrorContains(t, control.LastError(), `Subscription to "`+engine+`"`)
+
+	writer := testnats.Connect(t, hub.AdminURL)
+	js, err := writer.JetStream(testnats.MaxWait(t))
+	require.NoError(t, err)
+	_, err = js.AddStream(&natsgo.StreamConfig{Name: bus.Stream, Subjects: []string{"notifications.>"}}, natsgo.Context(ctx))
+	require.NoError(t, err)
+	daemon := connect(seed)
+	events := subscribe(daemon, engine)
+	exceptions := subscribe(daemon, role)
+	require.NoError(t, daemon.LastError())
+	var oldSequence uint64
+	for _, subject := range []string{foreignEngine, projectEngine, issueEngine, oldIssue, wake, role} {
+		ack, err := js.Publish(subject, []byte(subject), natsgo.Context(ctx))
+		require.NoError(t, err)
+		if subject == oldIssue {
+			oldSequence = ack.Sequence
+		}
+	}
+	for _, subject := range []string{foreignEngine, projectEngine, issueEngine} {
+		msg, err := events.NextMsgWithContext(ctx)
+		require.NoError(t, err)
+		require.Equal(t, subject, msg.Subject)
+	}
+	msg, err := exceptions.NextMsgWithContext(ctx)
+	require.NoError(t, err)
+	require.Equal(t, role, msg.Subject)
+
+	read, err := daemon.JetStream(testnats.MaxWait(t))
+	require.NoError(t, err)
+	for _, row := range []struct {
+		durable string
+		filter  string
+		want    []string
+	}{
+		{"legion-go-INFRA-engine", "notifications.dispatch.engine.INFRA.>", []string{projectEngine, issueEngine}},
+		{"legion-go-INFRA-dispatch", "notifications.dispatch.issue.>", []string{oldIssue}},
+		{"legion-go-INFRA-wake", wake, []string{wake}},
+	} {
+		sub, err := read.PullSubscribe(row.filter, row.durable, natsgo.BindStream(bus.Stream), natsgo.Context(ctx))
+		require.NoError(t, err)
+		for _, subject := range row.want {
+			messages, err := sub.Fetch(1, natsgo.Context(ctx))
+			require.NoError(t, err)
+			require.Len(t, messages, 1)
+			require.Equal(t, subject, messages[0].Subject)
+			require.NoError(t, messages[0].AckSync(natsgo.Context(ctx)))
+		}
+	}
+	stored, err := read.GetMsg(bus.Stream, oldSequence, natsgo.Context(ctx))
+	require.NoError(t, err)
+	require.Equal(t, oldIssue, stored.Subject)
+}
+
 // set is one grant as the fixtures write it.
 type set struct {
 	Publish   []string `json:"publish"`
@@ -166,6 +257,7 @@ func TestEachGrantMatchesTheSetItReplaces(t *testing.T) {
 		}
 	}
 	requireSet(t, base.SessionPattern, natsgrant.SessionPattern(), "SessionPattern()")
+	base.Daemon.Subscribe = append(base.Daemon.Subscribe, "notifications.dispatch.engine.>")
 	requireSet(t, base.Daemon, natsgrant.Daemon(), "Daemon()")
 	require.NotEmpty(t, base.DispatchDurables)
 	require.Equal(t, append(slices.Clone(base.DispatchDurables), "legion-state-events"), natsgrant.DispatchDurables())

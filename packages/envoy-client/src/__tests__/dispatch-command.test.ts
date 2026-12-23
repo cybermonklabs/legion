@@ -212,6 +212,17 @@ describe("the dispatch command surface", () => {
     }
   });
 
+  test("dispatch project-update accepts a default mode without a proven-sessions setting", () => {
+    expect(
+      parseCommand(["project-update", "--project", "CORE", "--default-mode", "a2"], noFiles)
+    ).toEqual({
+      kind: "call",
+      tool: "dispatch_project_update",
+      args: { project: "CORE", default_mode: "a2" },
+      dryRun: false,
+    });
+  });
+
   // --labels-add, repeated, is the call's labels_add, which adds labels and keeps the issue's
   // others; --label stays labels, the whole set. A command line whose --labels-add were dropped
   // would send an update naming no field.
@@ -1446,6 +1457,20 @@ function run(tool: string, args: Record<string, unknown>, answer: () => Response
 // DELETE of `/api/v1/projects/{key}/proven-sessions`, and prints the setting as Dispatch answered
 // it; `dispatch projects` marks each project that has it on.
 describe("dispatch project-update and the proven-sessions line of dispatch projects", () => {
+  test("default mode sends PATCH and prints the stored mode", async () => {
+    const { result, requests } = run(
+      "dispatch_project_update",
+      { project: "CORE", default_mode: "a2" },
+      () => Response.json({ ...projectBody(false), default_mode: "a2" })
+    );
+
+    expect((await result).details).toEqual({ project: "CORE", default_mode: "a2" });
+    expect(requests.map((call) => `${call.method} ${call.url.pathname}`)).toEqual([
+      "PATCH /api/v2/projects/CORE",
+    ]);
+    expect(JSON.parse(requests[0]?.body ?? "")).toMatchObject({ default_mode: "a2" });
+  });
+
   test("on sends PUT /api/v1/projects/CORE/proven-sessions as the session, and prints the answered setting", async () => {
     const { result, requests } = run(
       "dispatch_project_update",
