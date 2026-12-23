@@ -407,6 +407,30 @@ async function expectOneRowAndBarOnEachPage(
   }
 }
 
+async function expectStubInboxProjectRemoved(page: Page, surface: Surface): Promise<void> {
+  const trigger = control(surface.row, CONTROL.panelTrigger);
+  await expect(trigger).toHaveAccessibleName("Filter · 1");
+  const panel = await openFilterPanel(page, surface.root);
+  await expect(panel.getByText("1 filter applied", { exact: true })).toBeVisible();
+  const project = panel.getByRole("button", { exact: true, name: "Filter by project" });
+  await project.click();
+  const options = page.getByRole("listbox", { exact: true, name: "Project options" });
+  const core = options.getByRole("option", { name: /^CORE(?:,|$)/u });
+  await expect(options.getByRole("option", { selected: true })).toHaveCount(1);
+  await expect(core).toBeVisible();
+  await expect(core).toHaveAttribute("aria-selected", "true");
+  await core.click();
+  await expect(options.getByRole("option", { name: /^CORE(?:,|$)/u, selected: true })).toHaveCount(
+    0
+  );
+  await expect(options.getByRole("option", { selected: true })).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await expect(options).toBeHidden();
+  await expect(project).toBeFocused();
+  await expect(trigger).toHaveAccessibleName("Filter");
+  await closeControlPanel(surface.root);
+}
+
 // SLOW(>=2s): eight pages, each opened, narrowed and - where it allows one - selected.
 test("each page draws every shared control its design gives it, and no other", async ({
   page,
@@ -429,14 +453,16 @@ test("each page draws every shared control its design gives it, and no other", a
       const width = await surface.row.evaluate((node) => node.getBoundingClientRect().width);
       const narrow = width < NARROW_BELOW;
       const viewInMore = INBOXES.includes(name) && narrow;
-      const chipsInPanel = narrow && SURFACE_CONTROLS[name].includes(CONTROL.panelTrigger);
+      const compactInbox = INBOXES.includes(name);
+      const chipsInPanel =
+        !compactInbox && narrow && SURFACE_CONTROLS[name].includes(CONTROL.panelTrigger);
       const notHere = narrow ? CONTROL.barAction : CONTROL.moreMenu;
       const expected = [...SURFACE_CONTROLS[name]]
         .filter(
           (wanted) => (name !== "Artifacts tab" && name !== "priorities page") || wanted !== notHere
         )
         .filter((wanted) => !viewInMore || wanted !== CONTROL.displayMenu)
-        .filter((wanted) => !chipsInPanel || wanted !== CONTROL.chip)
+        .filter((wanted) => !(chipsInPanel || compactInbox) || wanted !== CONTROL.chip)
         .sort();
       return { chipsInPanel, expected, viewInMore, width };
     };
@@ -464,7 +490,9 @@ test("each page draws every shared control its design gives it, and no other", a
       ).not.toHaveCount(0);
     }
     await surface.narrow();
-    if ((await readLayout()).chipsInPanel) {
+    if (INBOXES.includes(name)) {
+      await expectStubInboxProjectRemoved(page, surface);
+    } else if ((await readLayout()).chipsInPanel) {
       const panel = await openFilterPanel(page, surface.root);
       await expect(
         control(panel, CONTROL.chip),
@@ -493,7 +521,7 @@ test("each page draws every shared control its design gives it, and no other", a
 
 // R8 draws Filter in the bar's own look. Compare the whole trigger between the Inbox and the
 // Board, and compare the Board and List on the properties their two sizes share.
-test("one search box and chip across the Inbox and the Board, one bar trigger across the Board and the List, and the List's compact row behaving alike", async ({
+test("Inbox and Board share search and Filter style; Inbox, Board and List can remove a narrowing", async ({
   page,
   scene,
 }) => {
@@ -519,26 +547,32 @@ test("one search box and chip across the Inbox and the Board, one bar trigger ac
           radius: style.borderTopLeftRadius,
         };
       });
-  const look = async (name: "Inbox" | "project Board" | "project List") => {
+  const look = async (name: "project Board" | "project List") => {
     const surface = await openSurface(page, name, scene);
     await surface.narrow();
     const row = controlRow(surface.root);
     return {
-      chip: await drawnStyle(row, CONTROL.chip),
-      // The Inbox's search box stands in its header line, the Board's in its control row (R8).
-      search: await drawnStyle(
-        name === "Inbox" ? surface.root.locator(HEADER_LINE) : row,
-        CONTROL.searchBox
-      ),
+      search: await drawnStyle(row, CONTROL.searchBox),
       trigger: await drawnStyle(row, CONTROL.panelTrigger),
     };
   };
   await page.setViewportSize({ height: 900, width: 1440 });
-  const inbox = await look("Inbox");
+  const inboxSurface = await openSurface(page, "Inbox", scene);
+  await inboxSurface.narrow();
+  const inbox = {
+    search: await drawnStyle(inboxSurface.root.locator(HEADER_LINE), CONTROL.searchBox),
+    trigger: await drawnStyle(inboxSurface.row, CONTROL.panelTrigger),
+  };
+  await expectStubInboxProjectRemoved(page, inboxSurface);
   const board = await look("project Board");
   expect(board.search, "the Board's search box is not the Inbox's").toEqual(inbox.search);
   expect(board.trigger, "the Board's panel trigger is not the Inbox's").toEqual(inbox.trigger);
-  expect(board.chip, "the Board's chip is not the Inbox's").toEqual(inbox.chip);
+  const boardBar = controlRow(page.getByTestId("main-content"));
+  const boardChip = control(boardBar, CONTROL.chip);
+  await expect(boardChip.first()).toHaveAttribute("aria-label", REMOVE_CHIP);
+  const boardChips = await boardChip.count();
+  await boardChip.first().click();
+  await expect(boardChip).toHaveCount(boardChips - 1);
 
   // The List's bar draws the toolbar size, so it is read for behaviour and for the shape of each
   // accessible name rather than for size, and its trigger for all but its height.
@@ -706,7 +740,7 @@ test("k-one-row: each page on the bar's slots draws one bar of one line above it
 
 // SLOW(>=2s): eight pages, each read at rest and under one, two, three or six narrowings, and the
 // priorities page's three issue-list bars read at rest and with their chips.
-test("k-bar: each page on the bar's slots draws its design's controls and no other, quiet at rest, with its trigger's count, its chips and its panel's list @phone", async ({
+test("k-bar: each page draws its controls quiet at rest, and Filter counts and lists the chosen values @phone", async ({
   page,
   scene,
 }, testInfo) => {
