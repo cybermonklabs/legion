@@ -28,10 +28,11 @@ import (
 // transaction of each state event the boot applies raises the cursor to that event
 // (checkStatesCursor), and after each page the cursor is raised to the page's last sequence, past
 // the events of other types; neither raise passes just below the first state event whose fact
-// failed to apply, so the next boot reads that event again. Every issue starts at 0, the default
-// of the migration that adds the cursor, so the first catch-up of each issue after the release
-// reads its log from the start, and an issue the workflow records only later is read from the
-// start at the boot after that.
+// failed to apply, or whose state word this release does not know
+// (intake.ErrUnknownCheckStateWord), so the next boot reads that event again. Every issue starts
+// at 0, the default of the migration that adds the cursor, so the first catch-up of each issue
+// after the release reads its log from the start, and an issue the workflow records only later is
+// read from the start at the boot after that.
 //
 // Only the logs that ran past their cursor are read. Every event Dispatch appends to an issue's
 // log raises the issue's last_seq in the append's own transaction, so the boot's listing
@@ -53,26 +54,35 @@ type checkStatesIssue struct {
 }
 
 // checkStatesProgress is how far one boot's catch-up of check states read one issue's log: after,
-// the sequence of the last event it handled (applied, passed over or failed), or the last
+// the sequence of the last event it handled (applied, passed over or held below), or the last
 // sequence of the last page it read, which the next page is read after; failed, the lowest
-// sequence of a state event whose fact failed to apply, 0 for none; saved, the cursor the store
-// holds as this boot read it or last wrote it; and done, whether it finished the issue, caught up
-// or passed over. The boot keeps it across the retries of its attempt
+// sequence of a state event the next boot reads again, one whose fact failed to apply or whose
+// state word this release does not know, 0 for none; saved, the cursor the store holds as this
+// boot read it or last wrote it; and done, whether it finished the issue, caught up or passed
+// over. The boot keeps it across the retries of its attempt
 // (workflowRuntime.checkStatesRead), so a retry reads on after the last event an attempt handled,
-// even where a failed event holds the cursor below it, and writes the page cursor an attempt lost
-// after it handled events that write nothing, even where the retry's page is empty.
+// even where an event the next boot reads again holds the cursor below it, and writes the page
+// cursor an attempt lost after it handled events that write nothing, even where the retry's page
+// is empty.
 type checkStatesProgress struct {
 	after, failed, saved int64
 	done                 bool
 }
 
-// cursor is the issue's cursor that p leaves: just below failed, so the next boot reads the failed
-// event again, or after where no event failed.
+// cursor is the issue's cursor that p leaves: just below failed, so the next boot reads that event
+// again, or after where no event failed.
 func (p checkStatesProgress) cursor() int64 {
 	if p.failed > 0 {
 		return p.failed - 1
 	}
 	return p.after
+}
+
+// holdBelow keeps the cursor p leaves below seq, a state event the next boot reads again.
+func (p *checkStatesProgress) holdBelow(seq int64) {
+	if p.failed == 0 || seq < p.failed {
+		p.failed = seq
+	}
 }
 
 // catchUpCheckStates catches up the check states of every issue of the project that the workflow
@@ -197,18 +207,22 @@ func (w *workflowRuntime) catchUpIssueStates(ctx context.Context, key string, pr
 // that ends inside the page leaves its retry to read on after the last event it handled. The
 // transaction of each state event raises the cursor to that event, and after the page the cursor
 // is raised to the page's last sequence, each raise no higher than just below the lowest sequence
-// of a state event whose fact failed to apply (checkStatesProgress.cursor). It says whether the log
+// of a state event the next boot reads again (checkStatesProgress.cursor). It says whether the log
 // may hold more events after the page.
 //
 // It treats each event as the live Dispatch consumer does. An event of any other type is passed
 // over before it is decoded: the issue's other events are the live consumer's and the asks'
-// catch-up's. A state event the decoder refuses is logged and passed over for good, since the live
-// consumer terminates it as poison. A state event whose fact fails to apply — the handler's error,
-// or the database's — is logged, and the rest of the log is still applied, but the cursor stays
-// just below it, so the next boot reads it again. The live consumer retries such an event until it
-// applies or the intake gives it up at its bound and keeps it for a replay, and an outage can
-// outlast the notification stream's retention, so the event log can be the only place the event
-// is still held. Only the attempt's own end (ctx) stops it.
+// catch-up's. A state event the decoder refuses as unreadable is logged and passed over for good,
+// since the live consumer terminates it as poison and no release can read it. A state event whose
+// state word this release does not know (intake.ErrUnknownCheckStateWord) is logged, and the rest
+// of the log is still applied, but the cursor stays just below it: the live consumer terminates it
+// too, and its serial stays unheld, so the log is the one place a release that reads the word finds
+// it, and the testing move's fence waits for that serial (record.Store.StatesFenceReached). A state
+// event whose fact fails to apply — the handler's error, or the database's — is logged and held
+// below the same way. The live consumer retries such an event until it applies or the intake gives
+// it up at its bound and keeps it for a replay, and an outage can outlast the notification stream's
+// retention, so the event log can be the only place the event is still held. Only the attempt's own
+// end (ctx) stops it.
 func (w *workflowRuntime) catchUpStatesPage(ctx context.Context, key string, progress *checkStatesProgress) (bool, error) {
 	page, err := w.dispatch.EventsPage(ctx, key, progress.after)
 	if err != nil {
@@ -248,10 +262,16 @@ func (w *workflowRuntime) catchUpStatesPage(ctx context.Context, key string, pro
 
 // catchUpStateEvent applies the check.state_changed event at seq of key's log as catchUpStatesPage
 // says, raising key's cursor in the event's own transaction no higher than progress lets it. It
-// answers the cursor that transaction left, 0 where the event was passed over or its fact failed,
-// and returns only the attempt's own end (ctx); a failed application lowers progress.failed to seq.
+// answers the cursor that transaction left, 0 where the event was passed over or held below, and
+// returns only the attempt's own end (ctx); an event whose state word this release does not know,
+// or whose application failed, lowers progress.failed to seq.
 func (w *workflowRuntime) catchUpStateEvent(ctx context.Context, key string, seq int64, event json.RawMessage, progress *checkStatesProgress) (int64, error) {
 	fact, unread, err := intake.DecodeDispatchEvent(w.dispatchProject, key, event)
+	if errors.Is(err, intake.ErrUnknownCheckStateWord) {
+		w.log.Warn("boot catch-up read a state event whose state word this release does not know, and reads it again at the next boot", "issue", key, "seq", seq, "error", err)
+		progress.holdBelow(seq)
+		return 0, nil
+	}
 	if err != nil {
 		w.log.Warn("boot catch-up passed over a state event it could not read", "issue", key, "seq", seq, "error", err)
 		return 0, nil
@@ -265,9 +285,7 @@ func (w *workflowRuntime) catchUpStateEvent(ctx context.Context, key string, seq
 			return 0, err
 		}
 		w.log.Error("boot catch-up failed to apply a state event, and reads it again at the next boot", "issue", key, "seq", seq, "error", err)
-		if progress.failed == 0 || seq < progress.failed {
-			progress.failed = seq
-		}
+		progress.holdBelow(seq)
 		return 0, nil
 	}
 	return raised.cursor(), nil
