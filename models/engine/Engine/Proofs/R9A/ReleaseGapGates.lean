@@ -45,6 +45,51 @@ private theorem sendWrites {s t : TimedFleet.State} {id : SessionId} {ticket : S
   cases ‹Engine.V7.Step _ _ (.engine (.sendStart id)) _›
   exact worldSend (by assumption) pending.2.2
 
+private theorem intentNeedsLive {s t : RuleRunner.State} {e : TimedFleet.Event}
+    {key : EscalationKey} {id : SessionId} {limits : Limits} {row : Issue} {ticket : StartClock}
+    (event : e = .start key id ∨ e = .worker key id)
+    (configured : s.native.limits = some limits) (found : (NativeDrain.world s.fleet).dispatch.issues key.issue = some row)
+    (missing : s.fleet.starts id = none) (wrote : t.fleet.starts id = some ticket) (keyed : ticket.key = key)
+    (drain : Original.permitsDrainGap s (.fleet e) t.fleet) :
+    (s.native.drain.ledger s.fleet key.issue).process ≠ .crashed := by
+  have queued : NativeDrain.captureQueue s.native.drain s.fleet t.fleet e key.issue (.start, id) =
+      some ⟨id, .start, NativeDrain.issueMode row, row.modeEpoch⟩ := by
+    rcases event with rfl | rfl <;>
+      change (if decide (id = id ∧ key.issue = key.issue ∧ s.fleet.starts id = none) &&
+          (t.fleet.starts id).any (fun start => decide (start.key = key)) then
+        ((NativeDrain.world s.fleet).dispatch.issues key.issue).map
+          (fun x => (⟨id, .start, NativeDrain.issueMode x, x.modeEpoch⟩ : OpaqueModeDrain.Effect)) else none) = _
+    all_goals simp [missing, wrote, found, keyed]
+  have captures : s.native.drain.permitsFleet s.fleet e t.fleet .original := by
+    simpa only [RuleRunner.Rules.permitsDrainGap, RuleRunner.Rules.permitsDrainFleet, configured] using drain
+  obtain ⟨_, _, _, _, active⟩ := captures.2.1 _ _ _ queued
+  exact active.1
+
+private theorem architectWrites {s t : TimedFleet.State} {key id}
+    (move : TimedFleet.Step s .daemon (.start key id) t) :
+    s.starts id = none ∧ t.starts id = some ⟨key, .architect, s.now + s.startLimit⟩ := by
+  cases move
+  exact ⟨by assumption, by simp [put]⟩
+
+/-- The ordinary architect allocation touches this issue's actual drain
+and the current Envoy view. Neither service implies the other. -/
+theorem trackedArchitectUsesJointWindow {s t : RuleRunner.State} {cursor : GapControls.Cursor}
+    {key : EscalationKey} {id : SessionId} {limits : Limits}
+    (tracked : s.gap = some cursor) (configured : s.native.limits = some limits)
+    (move : RuleRunner.Step Original s .daemon (.gap (.fleet (.start key id))) t) :
+    cursor.connected = true ∧ (s.native.drain.ledger s.fleet key.issue).process ≠ .crashed ∧
+      ∃ row, (NativeDrain.world s.fleet).dispatch.issues key.issue = some row := by
+  obtain ⟨online, launch, native, drain⟩ := trackedDaemonCore tracked move
+  have allowed : Original.allowsNormal s.native ∧ Original.permitsCompetingStart s ∧
+      Original.permitsEpoch s.fleet key ∧
+      (RuleRunner.nativeDeciderOwns s.native.drain s.fleet key ∨ Original.authorsForeignStart = true) := by
+    simpa only [RuleRunner.Rules.permitsNativeGap, RuleRunner.Rules.permitsNativeFleet, configured] using native
+  obtain owned | fault := allowed.2.2.2
+  · obtain ⟨row, found, _⟩ := owned
+    obtain ⟨missing, wrote⟩ := architectWrites launch
+    exact ⟨online, intentNeedsLive (Or.inl rfl) configured found missing wrote rfl drain, row, found⟩
+  · cases fault
+
 /-- A real tracked worker authoring edge needs both a connected current view
 and a live drain for the exact worker issue. Neither alone is sufficient. -/
 theorem trackedWorkerUsesJointWindow {s t : RuleRunner.State} {cursor : GapControls.Cursor}
@@ -61,17 +106,7 @@ theorem trackedWorkerUsesJointWindow {s t : RuleRunner.State} {cursor : GapContr
   obtain owned | fault := allowed.2.2.2.1
   · obtain ⟨row, found, _⟩ := owned
     obtain ⟨missing, wrote⟩ := workerWrites worker
-    have queued : NativeDrain.captureQueue s.native.drain s.fleet t.fleet (.worker key id) key.issue (.start, id) =
-        some ⟨id, .start, NativeDrain.issueMode row, row.modeEpoch⟩ := by
-      change (if decide (id = id ∧ key.issue = key.issue ∧ s.fleet.starts id = none) &&
-          (t.fleet.starts id).any (fun start => decide (start.key = key)) then
-        ((NativeDrain.world s.fleet).dispatch.issues key.issue).map
-          (fun x => (⟨id, .start, NativeDrain.issueMode x, x.modeEpoch⟩ : OpaqueModeDrain.Effect)) else none) = _
-      simp [missing, wrote, found]
-    have captures : s.native.drain.permitsFleet s.fleet (.worker key id) t.fleet .original := by
-      simpa only [RuleRunner.Rules.permitsDrainGap, RuleRunner.Rules.permitsDrainFleet, configured] using drain
-    obtain ⟨_, _, _, _, active⟩ := captures.2.1 _ _ _ queued
-    exact ⟨online, active.1⟩
+    exact ⟨online, intentNeedsLive (Or.inr rfl) configured found missing wrote rfl drain⟩
   · cases fault
 
 private theorem crashedRequiresControl (s : RuleRunner.State) (issue : IssueId)
@@ -111,6 +146,7 @@ theorem trackedSendUsesJointWindow {s t : RuleRunner.State} {cursor : GapControl
     · cases fault.1
 
 #print axioms trackedWorkerUsesJointWindow
+#print axioms trackedArchitectUsesJointWindow
 #print axioms trackedSendUsesJointWindow
 
 end Engine.V7.Contracts.Proofs.R9A

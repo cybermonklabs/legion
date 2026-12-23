@@ -1,6 +1,8 @@
 import Engine.Contracts
 import Engine.NativeDrainControls
 import Engine.Proofs.FairContinuation.All
+import Engine.Proofs.R9A.ReleaseGapGates
+import Engine.Proofs.R9A.AuthoredStart
 
 namespace Engine.V7.Contracts.Proofs.R9A
 
@@ -1121,6 +1123,181 @@ theorem alternatingRecoveryService (merge : OpaqueMerge.State) :
       rw [show (5 * n + 4) / 5 = n by omega, show (5 * n + 4) % 5 = 4 by omega]
       rfl
 
+private structure QuietFiles where
+  request : Option RequestTransport.Cursor
+  starts : Table SessionId StartClock
+  saved : Table SessionId RuleRunner.SavedReady
+  duties : NativeDuties.State
+  finalization : NativeFinalization.State
+  choice : NativeChoice.State
+
+private def quietFiles (s : RuleRunner.State) : QuietFiles :=
+  ⟨s.request, s.fleet.starts, s.native.savedReady, s.native.duties, s.native.finalization, s.native.choice⟩
+
+private theorem quietGapFiles (s : RuleRunner.State) (e : GapControls.Event) (g : GapControls.State)
+    (direct : e = .disconnect ∨ ∃ mark, e = .reconnect mark) (starts : g.fleet.starts = s.fleet.starts) :
+    quietFiles (gapState s e g) = quietFiles s := by
+  rcases direct with rfl | ⟨_, rfl⟩ <;> cases cfg : s.native.limits <;>
+    simp [quietFiles, gapState, RuleRunner.NativeState.captureGap, RuleRunner.NativeState.afterFleet, cfg, starts]
+
+private theorem quietTickFiles (s : RuleRunner.State) (c : GapControls.Cursor) :
+    quietFiles (tickedState s c) = quietFiles s := by
+  cases cfg : s.native.limits <;>
+    simp [quietFiles, tickedState, trackedFleet, RuleRunner.NativeState.captureFleet,
+      RuleRunner.NativeState.afterFleet, NativeChoice.observesFleet, NativeDuties.State.captureFleet, cfg]
+
+private theorem phaseFiles (w : OfflineWindow) (phase : Nat) : quietFiles (phaseState w phase) = quietFiles w.state := by
+  have online : quietFiles (onlineState w) = quietFiles w.state :=
+    quietGapFiles (crashState w) (.reconnect (downCursor w).published) _ (Or.inr ⟨_, rfl⟩) rfl
+  have ticked : quietFiles (tickState w) = quietFiles w.state :=
+    (quietTickFiles _ _).trans online
+  rcases phase with _ | _ | _ | _ | rest
+  · rfl
+  · rfl
+  · exact online
+  · exact ticked
+  · exact (quietGapFiles (tickState w) .disconnect _ (Or.inl rfl) rfl).trans ticked
+
+private theorem windowFiles (merge : OpaqueMerge.State) (n : Nat) :
+    quietFiles (windows merge n).state = quietFiles (released merge) := by
+  induction n with
+  | zero => exact quietGapFiles (released merge) .disconnect _ (Or.inl rfl) rfl
+  | succ n earlier => exact (phaseFiles (windows merge n) 4).trans earlier
+
+private theorem phaseGap (w : OfflineWindow) (phase : Nat) : ∃ cursor, (phaseState w phase).gap = some cursor := by
+  rcases phase with _ | _ | _ | _ | rest
+  · exact ⟨_, w.tracks⟩
+  · exact ⟨_, crashTracked w⟩
+  · exact ⟨_, rfl⟩
+  · exact ⟨_, rfl⟩
+  · exact ⟨_, rfl⟩
+
+private theorem phaseAlwaysActive (w : OfflineWindow) (phase : Nat) (i : IssueId) :
+    ∃ owner, ((phaseState w phase).native.drain.ledger (phaseState w phase).fleet i).phase = .active owner := by
+  by_cases rootIssue : i = 0
+  · subst i
+    exact ⟨.a2, (phaseMode w phase).1⟩
+  · have missing : (phaseState w phase).native.drain.control i = none := by
+      rcases phase with _ | _ | _ | _ | rest
+      · exact w.others i rootIssue
+      · exact otherControlUnchanged _ w rfl i rootIssue
+      · exact otherControlUnchanged _ w (onlineControl w) i rootIssue
+      · exact otherControlUnchanged _ w ((tickControl w).trans (onlineControl w)) i rootIssue
+      · exact otherControlUnchanged _ w ((lostControl w).trans ((tickControl w).trans (onlineControl w))) i rootIssue
+    unfold NativeDrain.State.ledger
+    rw [missing]
+    cases (NativeDrain.world (phaseState w phase).fleet).dispatch.issues i <;> exact ⟨_, rfl⟩
+
+private theorem releasedHasNoCandidate (merge : OpaqueMerge.State) (key : EscalationKey) (since : Nat) :
+    ¬ (released merge).native.choice.candidate key since := by
+  intro candidate
+  rcases candidate with ⟨earlier, _⟩ | ⟨⟨_, _, _, impossible⟩, _, _, _⟩
+  · rcases earlier with ⟨earlier, _⟩ | ⟨⟨_, _, _, impossible⟩, _, _, _⟩
+    · rcases earlier with ⟨earlier, _⟩ | ⟨⟨_, _, _, impossible⟩, _, _, _⟩
+      · rcases earlier with ⟨earlier, _⟩ | ⟨⟨_, _, _, impossible⟩, _, _, _⟩
+        · exact earlier
+        · cases impossible
+      · cases impossible
+    · cases impossible
+  · cases impossible
+
+def alternatingFleet (merge : OpaqueMerge.State) : Fleet.State := fleet (released merge)
+
+/-- The tail changes time, cursor and the process bit of issue 0. It does not
+create any unrelated transport, ticket or executable obligation. -/
+structure AlternatingCutFacts (merge : OpaqueMerge.State) (s : RuleRunner.State) : Prop where
+  sameFleet : fleet s = alternatingFleet merge
+  noCursorRequest : s.request = none
+  noStart : ∀ id, s.fleet.starts id = none
+  noReady : ∀ id, s.native.savedReady id = none
+  nativeDuties : s.native.duties = {}
+  noTrain : s.native.finalization = {}
+  noChoice : ∀ key since, ¬ s.native.choice.candidate key since
+  noAttached : s.modeIssue = none
+  anyGap : ∃ cursor, s.gap = some cursor
+  limits : ∃ limits, s.native.limits = some limits
+  noDraining : ∀ i, ∃ owner, (s.native.drain.ledger s.fleet i).phase = .active owner
+  disjointRecovery : ¬ jointlyUp s
+
+theorem alternatingCutFacts (merge : OpaqueMerge.State) (n : Nat) :
+    AlternatingCutFacts merge ((alternatingSettledTail merge).state n) := by
+  let w := windows merge (n / 5)
+  let phase := n % 5
+  let s := phaseState w phase
+  have files := (phaseFiles w phase).trans (windowFiles merge (n / 5))
+  have attached : s.modeIssue = none := by rcases phase with _ | _ | _ | _ | rest <;> exact w.unattached
+  have cfg : s.native.limits.isSome = true := by
+    rcases phase with _ | _ | _ | _ | rest
+    · exact w.configured
+    · exact w.configured
+    · change (onlineState w).native.limits.isSome = true
+      rw [onlineLimits]
+      exact w.configured
+    · change (onlineState w).native.limits.isSome = true
+      rw [onlineLimits]
+      exact w.configured
+    · change (nextOffline w).state.native.limits.isSome = true
+      exact (nextOffline w).configured
+  have limits : ∃ limits, s.native.limits = some limits := by
+    cases found : s.native.limits with
+    | none => rw [found] at cfg; cases cfg
+    | some lim => exact ⟨lim, rfl⟩
+  refine ⟨alternatingOwnerlessTransport merge n, congrArg QuietFiles.request files,
+    fun id => congrArg (fun f : QuietFiles => f.starts id) files,
+    fun id => congrArg (fun f : QuietFiles => f.saved id) files,
+    congrArg QuietFiles.duties files, congrArg QuietFiles.finalization files, ?_,
+    attached, phaseGap w phase, limits, phaseAlwaysActive w phase, phaseNoOverlap w phase⟩
+  intro key since candidate
+  exact releasedHasNoCandidate merge key since ((congrArg (fun f : QuietFiles => f.choice.candidate key since) files).mp candidate)
+
+private theorem noTrackedStartInCycle (merge : OpaqueMerge.State) (n : Nat) (key : EscalationKey)
+    (id : SessionId) (same : key.issue = 0) (t : RuleRunner.State) :
+    ¬ RuleRunner.Step Original ((alternatingSettledTail merge).state n) .daemon (.gap (.fleet (.start key id))) t := by
+  intro move
+  let s := (alternatingSettledTail merge).state n
+  have facts := alternatingCutFacts merge n
+  obtain ⟨cursor, tracks⟩ := facts.anyGap
+  obtain ⟨limits, configured⟩ := facts.limits
+  obtain ⟨online, live, _⟩ := trackedArchitectUsesJointWindow tracks configured move
+  have allOnline : ∀ c, s.gap = some c → c.connected = true := by
+    intro other attached
+    have sameCursor := Option.some.inj (tracks.symm.trans attached)
+    subst other
+    exact online
+  exact facts.disjointRecovery ⟨allOnline, by rw [← same]; exact live⟩
+
+/-- No architect start can be selected anywhere in the actual alternating
+tail, although its architect is runnable and neither service is lost forever. -/
+theorem alternatingArchitectService (merge : OpaqueMerge.State) (key : EscalationKey) :
+    Services (alternatingSettledTail merge) .daemon (fun label => ∃ id, timedEvent label = some (.start key id)) := by
+  intro n recurring
+  obtain ⟨m, _, event, next, ⟨id, seen⟩, action, _⟩ := recurring n (Nat.le_refl _)
+  have policy : (alternatingSettledTail merge).policy m = Original := by simp [Runner.policy]
+  rw [policy] at action
+  let s := (alternatingSettledTail merge).state m
+  have facts := alternatingCutFacts merge m
+  obtain ⟨cursor, tracks⟩ := facts.anyGap
+  have onlyRoute : event = .gap (.fleet (.start key id)) := by
+    rcases architectStartRoute seen with rfl | gap
+    · cases action <;>
+        (have absent : s.gap = none := by assumption
+         have impossible : none = some cursor := absent.symm.trans tracks
+         cases impossible)
+    · exact gap
+  subst event
+  obtain ⟨limits, configured⟩ := facts.limits
+  obtain ⟨_, _, row, found⟩ := trackedArchitectUsesJointWindow tracks configured action
+  have onlyRoot : key.issue = 0 := by
+    change (fleet s).engine.world.dispatch.issues key.issue = some row at found
+    rw [facts.sameFleet] at found
+    by_cases exact : key.issue = 0
+    · assumption
+    · change put (fun _ => none) 0 _ key.issue = some row at found
+      simp [put, exact] at found
+  exact (noTrackedStartInCycle merge m key id onlyRoot next action).elim
+
+#print axioms alternatingArchitectService
+#print axioms alternatingCutFacts
 #print axioms alternatingSenderServices
 #print axioms alternatingDutyServices
 #print axioms alternatingRecoveryService

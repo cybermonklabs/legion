@@ -54,6 +54,13 @@ private theorem authoringRoute {e : RuleRunner.Event} {label key id role}
   case eligibility =>
     cases launch <;> simp [timedEvent, RuleRunner.Event.capturedFleet, RuleRunner.EligibilityVerdict.event] at seen
 
+theorem architectStartRoute {e : RuleRunner.Event} {key : EscalationKey} {id : SessionId}
+    (seen : timedEvent e = some (.start key id)) :
+    e = .fleet (.start key id) ∨ e = .gap (.fleet (.start key id)) :=
+  authoringRoute seen (.architect key id)
+
+#print axioms architectStartRoute
+
 private theorem ownsPlain {s t : RuleRunner.State} {p label key id role limits}
     (configured : s.native.limits = some limits) (launch : StartEvent label key id role)
     (step : RuleRunner.Step Original s p (.fleet label) t) : OwnsLaunch s key id role := by
