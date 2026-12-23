@@ -79,22 +79,26 @@ func (e windowEndedBeforePublish) Unwrap() []error {
 // answering failure behind it tells the caller a message failed that its subscribers receive - and
 // a core subject has no duplicate window, so the caller's retry delivers it twice. The deadline is
 // also read off the clock, since it can pass before ctx's timer marks ctx done; a ctx with no
-// deadline has the zero one, already spent, though every caller bounds its own. ctx is read twice
-// (windowSpent): before the read of conn's state, and again once that read has answered, since
-// the read is given ConnLockWait whatever ctx does and ctx can end in it. The check after publish
-// stays for a window that runs out during publish itself; that publish is not known to have left
-// this process, the same ambiguity a flush that runs out of the window has, and is answered the
-// same way. A cancel that lands after the second check goes unseen: the publish is made.
+// deadline has the zero one, already spent, though every caller bounds its own. That clock is the
+// client's window clock (WithWindowClock), the wall clock where it sets none (windowNow), and so
+// is the clock the flush's share of the deadline is read off: a test whose ctx ends at a fake's
+// move, and reports a deadline on that fake, has its window spent exactly where it moves the fake.
+// ctx is read twice (windowSpent): before the read of conn's state, and again once that read has
+// answered, since the read is given ConnLockWait whatever ctx does and ctx can end in it. The
+// check after publish stays for a window that runs out during publish itself; that publish is not
+// known to have left this process, the same ambiguity a flush that runs out of the window has, and
+// is answered the same way. A cancel that lands after the second check goes unseen: the publish is
+// made.
 func (c *Client) publishConfirmed(ctx context.Context, conn *nats.Conn, msg *nats.Msg, publish func(*nats.Msg) error) error {
 	deadline, _ := ctx.Deadline()
-	if err := windowSpent(ctx, deadline); err != nil {
+	if err := windowSpent(ctx, deadline, c.windowNow()); err != nil {
 		return windowEndedBeforePublish{fmt.Errorf("%w: %w", errWindowElapsed(msg.Subject), err)}
 	}
 	before, answered := observeWithin(ctx, conn)
 	if !answered {
 		return windowEndedBeforePublish{reconnectWaitEnded(ctx)}
 	}
-	if err := windowSpent(ctx, deadline); err != nil {
+	if err := windowSpent(ctx, deadline, c.windowNow()); err != nil {
 		return windowEndedBeforePublish{fmt.Errorf("%w: %w", errWindowElapsed(msg.Subject), err)}
 	}
 	if err := publish(msg); err != nil {
@@ -103,7 +107,7 @@ func (c *Client) publishConfirmed(ctx context.Context, conn *nats.Conn, msg *nat
 		}
 		return c.refused(err, msg)
 	}
-	return c.confirmFlushed(ctx, conn, msg.Subject, before, deadline)
+	return c.confirmFlushedAt(ctx, conn, msg.Subject, before, deadline, c.windowNow())
 }
 
 // publishConfirmedOn is publishConfirmed for a request's publish on the connection watch follows,
@@ -173,23 +177,39 @@ func (c *Client) publishConfirmedOn(ctx, requestCtx context.Context, watch connW
 	return fmt.Errorf("bus: request to %q: %w", msg.Subject, c.lostOrClosed(err, !flushed))
 }
 
-// windowSpent is ctx's error, or context.DeadlineExceeded once deadline has passed by the clock
-// while ctx's timer has not yet marked ctx done, and nil while the window is open.
-func windowSpent(ctx context.Context, deadline time.Time) error {
+// windowSpent is ctx's error, or context.DeadlineExceeded once deadline has passed by now while
+// ctx's timer has not yet marked ctx done, and nil while the window is open.
+func windowSpent(ctx context.Context, deadline, now time.Time) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if !time.Now().Before(deadline) {
+	if !now.Before(deadline) {
 		return context.DeadlineExceeded
 	}
 	return nil
+}
+
+// windowNow is the moment on c's window clock (WithWindowClock), against which a confirmed publish
+// reads its window's deadline (publishConfirmed), and on the wall clock for a client that sets none
+// and for a nil c, a connection no client owns.
+func (c *Client) windowNow() time.Time {
+	if c == nil || c.windowClock == nil {
+		return time.Now()
+	}
+	return c.windowClock.Now()
 }
 
 // confirmFlushed computes the remaining time from a wall deadline. The deadline may come from a
 // context (including one shown by WithShownDeadline) or from the request itself. The flush uses
 // the window clock for that remaining duration if the client has one.
 func (c *Client) confirmFlushed(ctx context.Context, conn *nats.Conn, subject string, before connState, deadline time.Time) error {
-	remaining := time.Until(deadline)
+	return c.confirmFlushedAt(ctx, conn, subject, before, deadline, time.Now())
+}
+
+// confirmFlushedAt is confirmFlushed with the remaining time read at now, a moment on the clock
+// deadline is on: publishConfirmed reads both off the window clock.
+func (c *Client) confirmFlushedAt(ctx context.Context, conn *nats.Conn, subject string, before connState, deadline, now time.Time) error {
+	remaining := deadline.Sub(now)
 	if remaining <= 0 {
 		return errWindowElapsed(subject)
 	}

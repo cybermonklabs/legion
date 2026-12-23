@@ -133,10 +133,12 @@ func TestAPublishWithAnEndedContextSendsNothing(t *testing.T) {
 // on a healthy connection without consulting it), so it is pinned on its own, both causes driven
 // directly: publish must not be called at all. The text is pinned because a deployed filter may
 // match it. The control is the same call with a deadline ahead, which publishes, flushes and
-// confirms.
+// confirms. The client's window clock (WithWindowClock), which publishConfirmed reads a deadline
+// against, is a fake that only the row moves.
 func TestAPublishConfirmedWithASpentDeadlinePublishesNothing(t *testing.T) {
 	t.Parallel()
-	client, err := ConnectOwningStream([]string{testnats.URL(t)}, answered(t)...)
+	windows := clocktest.New(time.Now())
+	client, err := ConnectOwningStream([]string{testnats.URL(t)}, answered(t, WithWindowClock(windows))...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -172,16 +174,19 @@ func TestAPublishConfirmedWithASpentDeadlinePublishesNothing(t *testing.T) {
 	}
 
 	// A window that ends after the publish was made is not one that ended before it: the publish
-	// stand-in makes its publish only once the deadline has passed (it waits on the context's end, no
-	// span), so the publish happens and the flush that follows finds the window spent. The error is
-	// the spent window's, and not ErrWindowEndedBeforePublish, which would tell the listener the
-	// forward never left this process.
-	// A window, not a wait: the window must end while the publish is being made, and 100 ms is how
-	// long it lasts.
-	short, cancelShort := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	// stand-in moves the window clock to the window's deadline and makes its publish once the
+	// window's context has ended, so the publish happens and the flush that follows finds the
+	// window spent. The error is the spent window's, and not ErrWindowEndedBeforePublish, which
+	// would tell the listener the forward never left this process. The window's context ends at
+	// that move of the fake and reports its deadline on it (deadlineOn), so the window ends while the
+	// publish is being made however late the machine runs publishConfirmed.
+	end := windows.Now().Add(time.Millisecond)
+	ending, cancelShort := windows.WithDeadline(context.Background(), end)
 	defer cancelShort()
+	short := deadlineOn{Context: ending, at: end}
 	late := 0
 	lateErr := client.publishConfirmed(short, conn, &nats.Msg{Subject: subject, Data: []byte("{}")}, func(msg *nats.Msg) error {
+		windows.Set(end)
 		<-short.Done()
 		late++
 		return conn.PublishMsg(msg)
@@ -203,6 +208,16 @@ func TestAPublishConfirmedWithASpentDeadlinePublishesNothing(t *testing.T) {
 		t.Fatalf("publishConfirmed with a deadline ahead called publish %d times, want 1", published)
 	}
 }
+
+// deadlineOn is a context a clocktest.Fake made, which ends at the fake's move past at and keeps
+// that deadline to itself, as one that reports at as its deadline, as a context of the real clock
+// reports its own.
+type deadlineOn struct {
+	context.Context
+	at time.Time
+}
+
+func (d deadlineOn) Deadline() (time.Time, bool) { return d.at, true }
 
 // A core publish whose read of the connection's state has not answered when its ctx ends sends
 // nothing. So its error is ErrWindowEndedBeforePublish, and it is still ErrReconnecting. The read
