@@ -41,6 +41,9 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
 - Each logical role-message send keeps an absolute floor, `outbox.retry_after_at`, apart from `next_at`, its next local evaluation: a server's wait only moves the floor later, so a smaller wait, a restart or an expedite never sends before a wait a server set, while an obsolete or expired message can still end before its floor.
   The floor's roll forward and its way back are `docs/rollbacks/20261209093533_outbox_retry_after.md`, and no floor-unaware sender runs beside it.
 
+- A notice's logical end deletes none of its rows: it writes the notice's ended marker and makes its other rows due, and each row then ends through its own lease-checked finish, which runs that row's own duties (the role notice the listener took for it, the settlement of what it claims, an owner-step's end).
+  Each run of a notice row reads the marker before it publishes (`stillOwed`, `beforeRoleSend`).
+
 - The rules that decide what an event does to the record are pure functions (`internal/classify`).
 
 - One state machine per role claim (`internal/supervise`) is the only place process facts, agent facts, timers and API requests meet.
