@@ -45,6 +45,7 @@ go_test(
     ],
     data = [
         "//packages/pi-legion:tree",  # keep
+        "interactive.md",  # keep
     ],
     embed = [":prompts"],
     tags = ["x86_64"],

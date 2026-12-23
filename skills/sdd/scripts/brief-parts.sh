@@ -115,8 +115,13 @@ join() {
 }
 
 brief=$(join | for_approve)
-mechanics_url=$raw/mechanics/interactive.md
-mechanics=$(fetch_part "$mechanics_url" | for_approve)
+mechanics_url=${raw%/roles}/interactive.md
+mechanics=$(fetch_part "$mechanics_url" layout-probe) || {
+  [ "$?" -eq 44 ] || exit 1
+  mechanics_url=$raw/mechanics/interactive.md
+  mechanics=$(fetch_part "$mechanics_url")
+}
+mechanics=$(for_approve <<<"$mechanics")
 [[ $mechanics =~ [^[:space:]] ]] || die "$mechanics_url has no text for approve"
 echo "brief parts from $repo at $sha" >&2
 printf '%s\n\n%s\n' "$brief" "$mechanics"

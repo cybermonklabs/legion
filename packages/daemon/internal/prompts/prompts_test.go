@@ -37,6 +37,19 @@ func everyComposition() []composition {
 	}
 }
 
+func TestStandaloneInteractivePromptIsNotEmbedded(t *testing.T) {
+	t.Parallel()
+	body, err := os.ReadFile("interactive.md")
+	if err != nil || len(body) == 0 {
+		t.Fatalf("read the standalone interactive prompt: %d bytes, %v", len(body), err)
+	}
+	for _, name := range []string{"interactive.md", "roles/interactive.md"} {
+		if _, err := roleParts.ReadFile(name); !os.IsNotExist(err) {
+			t.Errorf("standalone interactive prompt at %q is in the daemon embed: %v", name, err)
+		}
+	}
+}
+
 func TestNewRewritesAPartTheRunningDaemonDidNotWrite(t *testing.T) {
 	stateDir := t.TempDir()
 	if _, err := New(stateDir); err != nil {
