@@ -1389,7 +1389,11 @@ func (a cshapedAttribution) writeReads(w io.Writer) error {
 	return bw.Flush()
 }
 
-func runCshapedAttribution(args []string) error {
+func runCshapedAttribution(args []string) error { return cshapedAttributionMain(args, os.Stdout) }
+
+// cshapedAttributionMain judges the attribution Job and writes the per-read table and the JSON
+// before it prints anything, so a failed write never leaves a printed decision without them.
+func cshapedAttributionMain(args []string, stdout io.Writer) error {
 	fs := flag.NewFlagSet("cshaped-attribution", flag.ExitOnError)
 	planPath := fs.String("plan", "", "the attribution plan (required)")
 	readsPath := fs.String("reads", "", "the read records (required)")
@@ -1459,7 +1463,7 @@ func runCshapedAttribution(args []string) error {
 	if err != nil {
 		return err
 	}
-	a.print(os.Stdout)
+	var written []string
 	if *readsTable != "" {
 		f, err := os.Create(*readsTable)
 		if err != nil {
@@ -1472,14 +1476,20 @@ func runCshapedAttribution(args []string) error {
 		if err != nil {
 			return fmt.Errorf("%s: %w", *readsTable, err)
 		}
+		written = append(written, "reads_table="+*readsTable)
 	}
 	if *out != "" {
 		data, err := json.MarshalIndent(a, "", " ")
 		if err != nil {
 			return err
 		}
-		return os.WriteFile(*out, append(data, '\n'), 0o644)
+		if err := os.WriteFile(*out, append(data, '\n'), 0o644); err != nil {
+			return err
+		}
+		written = append(written, "json="+*out)
 	}
+	fmt.Fprintf(stdout, "ATTRIBUTION-WRITTEN %s\n", cmp.Or(strings.Join(written, " "), "none"))
+	a.print(stdout)
 	return nil
 }
 

@@ -140,13 +140,14 @@ the seed: BB, the base over `base_a` against the base over `live_b`; H1, the hea
 against the base over `live_b`; H2, the head over `head_b` against the base over `base_a`. Only a
 pair's two servers run during it, the head's with its worker off. Before each pair, after its
 reset, both instances take a CHECKPOINT and the pair's servers start after a quiet 10 s window: from
-a snapshot of every table's `autovacuum_count` and `autoanalyze_count` on both instances, no
-autovacuum worker at any check, a second apart, and no count moved by its end, so a worker that
-starts and ends between two checks is seen too. A pair that waits more than 1,800 s starts anyway
-and is lost (`BOUNDARY` lines, with the workers seen and the counts that moved, `quiet=no`; the
-judge reads them from `attribution-boundaries.log` and drops that block in every set). A boundary
-that ends after its pair's first read was due moves the rest of the schedule later (`SCHEDULE`
-lines), so each pair's reads stay a minute apart.
+a snapshot of every table's `autovacuum_count` and `autoanalyze_count` in every database of both
+instances (`AUTOVACUUM-COUNTS` lines name them), no autovacuum worker at any check, a second apart,
+no count moved by its end, so a worker that starts and ends between two checks is seen too, and no
+worker at one more check after that snapshot (`AUTOVACUUM-END-CHECK` lines). A pair that waits more
+than 1,800 s starts anyway and is lost (`BOUNDARY` lines, with the workers seen and the counts that
+moved, `quiet=no`; the judge reads them from `attribution-boundaries.log` and drops that block in
+every set). A boundary that ends after its pair's first read was due moves the rest of the schedule
+later (`SCHEDULE` lines), so each pair's reads stay a minute apart.
 
 After the warm-ups, every statement on the four databases is logged with its duration
 (`log_min_duration_statement = 0`, `STATEMENT-LOG` lines); the harness's own sessions opt out
@@ -166,14 +167,16 @@ transactions begun through either protocol (`ATTRIBUTION-*` lines). `ATTRIBUTION
 side, the reads whose executes met `db_calls` and the steps of no listed text on a read's own
 connection inside its window, a figure that gates nothing. A Job that the noise test or an early end
 sends to a new Job gives no result: its offset lines, its cost line and its decision line say so
-and give no verdict and no estimate. The judge also writes a per-read table (`-reads-table`,
+and give no verdict and no estimate. The judge writes a per-read table (`-reads-table`,
 `attribution-reads.tsv`: each read's set, side, assignment, block, `request_started_at`,
-`elapsed_ms`, window, matched steps, matched executes and `db_calls`, and judged time). On exit,
-before the evidence archive with both statement logs, the Job uploads a small archive on its own
+`elapsed_ms`, window, matched steps, matched executes and `db_calls`, and judged time) and its JSON
+before it prints anything (`ATTRIBUTION-WRITTEN`, then the rest). On exit, before the evidence
+archive with both statement logs, the Job uploads a small archive on its own
 (`attribution-small.tar.gz`, its `EVIDENCE-SMALL` line naming the object, generation and sha256):
 that table, the judge's output (`attribution.out`), the plan printout (`plan-printout.txt`) and the
-pg_stat_statements snapshots (`trace-*.txt`). `loadgen cshaped-statement-list` writes the list from
-the read's statements and names the record's trace lines that hold each.
+pg_stat_statements snapshots (`trace-*.txt`); the exit trap runs without `-e` and `-u`, so nothing
+in it stops the evidence archive. `loadgen cshaped-statement-list` writes the list from the read's
+statements and names the record's trace lines that hold each.
 
 `prepare-attribution.sh <harness commit> <out dir> [smoke]` writes the Job, the record's timed Job
 with preferences for the record's machine type and pool, or with `smoke` the run before it, one

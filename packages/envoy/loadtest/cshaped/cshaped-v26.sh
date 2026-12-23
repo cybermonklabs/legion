@@ -101,9 +101,11 @@ live_small_evidence() {
   say "EVIDENCE-SMALL gs://$COPY_BUCKET/$object generation=$(jq -r .generation <<< "$answer") sha256=$(sha256sum "$archive" | cut -d' ' -f1) bytes=$(stat -c %s "$archive") files=${files[*]}"
 }
 # live_attribution_evidence_trap: on any exit, the small archive first, then the evidence archive
-# (evidence.sh's preserve_shaped_evidence, which reads the script's exit status).
+# (evidence.sh's preserve_shaped_evidence, which reads the script's exit status). The trap clears -e
+# and -u first: under -e a failing step, or the exit status it restores, would end it, and under -u
+# an unset name would, before the evidence archive is uploaded.
 live_attribution_evidence_trap() {
-  trap 'small_status=$?; live_small_evidence; (exit "$small_status"); preserve_shaped_evidence' EXIT
+  trap 'small_status=$?; set +eu; live_small_evidence; (exit "$small_status"); preserve_shaped_evidence' EXIT
 }
 [ "$ATTRIBUTION_BLOCKS" = 0 ] || live_attribution_evidence_trap
 # HEAD_SIDE_BASE=1 in a BB pair: the base runs the plan's head side, over P1's base database.
@@ -477,23 +479,27 @@ live_av_workers() {
   echo $p1 $p2
 }
 
-# live_av_counts: every table's autovacuum and autoanalyze counts on both instances, in every
+# live_av_counts <pair>: every table's autovacuum and autoanalyze counts on both instances, in every
 # database that takes connections, one line a table that has either ("P1:<database>:<table>
 # <autovacuums> <autoanalyzes>"), sorted. A worker that starts and ends between two worker checks
-# moves one.
+# moves one. Its AUTOVACUUM-COUNTS line, on stderr since stdout is the snapshot, names the databases.
 live_av_counts() {
-  local inst admin port dbs db out=''
+  local inst admin port dbs db out='' listed=''
   for inst in P1 P2; do
     admin=postgres
     [ "$inst" = P1 ] || admin=admin_b
     port=$(pg_port "$admin")
     dbs=$(psql -X -q -tA -h 127.0.0.1 -p "$port" -U postgres -d "$admin" -c 'select datname from pg_catalog.pg_database where datallowconn order by datname') || return 1
+    listed+=" $inst:"
     for db in $dbs; do
       out+=$(psql -X -q -tA -h 127.0.0.1 -p "$port" -U postgres -d "$db" -c "select '$inst:$db:' || schemaname || '.' || relname || ' ' || autovacuum_count || ' ' || autoanalyze_count
         from pg_catalog.pg_stat_all_tables where autovacuum_count + autoanalyze_count > 0") || return 1
       out+=$'\n'
+      listed+="$db,"
     done
+    listed=${listed%,}
   done
+  say "AUTOVACUUM-COUNTS pair=$1 databases=[${listed# }]" >&2
   sed '/^$/d' <<< "$out" | sort
 }
 
@@ -508,15 +514,17 @@ live_av_moved() {
 # live_boundary <pair>: the attribution Job's boundary before a pair, after its reset. Both instances
 # take a CHECKPOINT; the pair's servers then start after a quiet 10 s window: from a snapshot of
 # every table's autovacuum counts, no autovacuum worker on either instance at any check, a second
-# apart, and no count moved by the window's end. A worker seen starts a new window; a count moved
-# starts one from that snapshot. After more than 1,800 s of waiting the pair starts anyway and is
-# lost: its BOUNDARY line, which /work/attribution-boundaries.log keeps for the judge, says quiet=no.
-# The line names the workers seen and the counts that moved over the wait. Where a worker ran, both
-# take one more CHECKPOINT, so that worker's writes are flushed before the pair too.
+# apart, no count moved by the window's end, and no worker at one more check after that snapshot
+# (AUTOVACUUM-END-CHECK line), which sees a worker that started during it. A worker seen starts a
+# new window; a count moved starts one from that snapshot. After more than 1,800 s of waiting the
+# pair starts anyway and is lost: its BOUNDARY line, which /work/attribution-boundaries.log keeps
+# for the judge, says quiet=no. The line names the workers seen and the counts that moved over the
+# wait. Where a worker ran, both take one more CHECKPOINT, so that worker's writes are flushed
+# before the pair too.
 live_boundary() {
   local seen='' workers t0 from first counts0 counts moved quiet=yes line
   q postgres checkpoint > /dev/null && q admin_b checkpoint > /dev/null || fail "the checkpoint before pair $1"
-  first=$(live_av_counts) || fail "read the autovacuum counts before pair $1"
+  first=$(live_av_counts "$1") || fail "read the autovacuum counts before pair $1"
   now_ms
   t0=$NOW_MS from=$NOW_MS counts0=$first
   while :; do
@@ -526,18 +534,25 @@ live_boundary() {
       seen="$seen $workers"
       from=''
     elif [ -z "$from" ]; then
-      counts0=$(live_av_counts) || fail "read the autovacuum counts before pair $1"
+      counts0=$(live_av_counts "$1") || fail "read the autovacuum counts before pair $1"
       now_ms
       from=$NOW_MS
     elif [ $((NOW_MS - from)) -ge 10000 ]; then
-      counts=$(live_av_counts) || fail "read the autovacuum counts before pair $1"
+      counts=$(live_av_counts "$1") || fail "read the autovacuum counts before pair $1"
       now_ms
-      [ "$counts" != "$counts0" ] || break
-      counts0=$counts from=$NOW_MS
+      if [ "$counts" = "$counts0" ]; then
+        workers=$(live_av_workers) || fail "read the autovacuum workers before pair $1: $workers"
+        say "AUTOVACUUM-END-CHECK pair=$1 workers=[$workers]"
+        [ -n "$workers" ] || break
+        seen="$seen $workers"
+        from=''
+      else
+        counts0=$counts from=$NOW_MS
+      fi
     fi
     if [ $((NOW_MS - t0)) -gt 1800000 ]; then
       quiet=no
-      counts0=$(live_av_counts) || fail "read the autovacuum counts before pair $1"
+      counts0=$(live_av_counts "$1") || fail "read the autovacuum counts before pair $1"
       break
     fi
     sleep 1
