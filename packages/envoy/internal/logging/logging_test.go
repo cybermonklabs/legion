@@ -5,106 +5,69 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
-	"os"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
-// stderrOf is what log wrote on os.Stderr, read back from a pipe that stands in for os.Stderr while
-// log runs. New takes os.Stderr as it is called, so log calls New.
-func stderrOf(t *testing.T, log func()) string {
+func loggerEntry(t *testing.T, output *bytes.Buffer) map[string]any {
 	t.Helper()
-	r, w, err := os.Pipe()
-	if err != nil {
-		t.Fatalf("open a pipe to capture stderr: %v", err)
+	raw := output.Bytes()
+	if len(raw) == 0 || bytes.IndexByte(raw, '\n') != len(raw)-1 {
+		t.Fatalf("log output = %q; want one newline-terminated JSON entry", raw)
 	}
-	stderr := os.Stderr
-	os.Stderr = w
-	log()
-	os.Stderr = stderr
-	if err := w.Close(); err != nil {
-		t.Fatalf("close the pipe that captured stderr: %v", err)
+	var entry map[string]any
+	if err := json.Unmarshal(raw, &entry); err != nil {
+		t.Fatalf("log output = %q; decode: %v", raw, err)
 	}
-	var captured bytes.Buffer
-	if _, err := captured.ReadFrom(r); err != nil {
-		t.Fatalf("read the captured stderr: %v", err)
-	}
-	if err := r.Close(); err != nil {
-		t.Fatalf("close the pipe's read end: %v", err)
-	}
-	return captured.String()
+	return entry
 }
 
 func TestLoggerOutputsValidJSON(t *testing.T) {
-	output := stderrOf(t, func() {
-		New("test-machine").Info("test message", slog.String("key", "value"))
-	})
-
-	var logEntry map[string]interface{}
-	if err := json.Unmarshal([]byte(output), &logEntry); err != nil {
-		t.Fatalf("log output is not valid JSON: %v\nOutput: %s", err, output)
-	}
-	if logEntry["machine_id"] != "test-machine" {
-		t.Errorf("expected machine_id=test-machine, got %v", logEntry["machine_id"])
-	}
-	if logEntry["level"] != "INFO" {
-		t.Errorf("expected level=INFO, got %v", logEntry["level"])
-	}
-	if logEntry["msg"] != "test message" {
-		t.Errorf("expected msg=test message, got %v", logEntry["msg"])
-	}
-	if logEntry["key"] != "value" {
-		t.Errorf("expected key=value, got %v", logEntry["key"])
-	}
-
-	ts, ok := logEntry["ts"].(string)
-	if !ok {
-		t.Fatalf("ts field is not a string: %v", logEntry["ts"])
-	}
-	if _, err := time.Parse(time.RFC3339Nano, ts); err != nil {
-		t.Errorf("ts is not valid ISO 8601: %v", err)
+	t.Parallel()
+	for _, tc := range []struct {
+		level string
+		write func(*Logger, string, ...slog.Attr)
+	}{
+		{"INFO", (*Logger).Info},
+		{"WARN", (*Logger).Warn},
+		{"ERROR", (*Logger).Error},
+	} {
+		t.Run(tc.level, func(t *testing.T) {
+			var output bytes.Buffer
+			tc.write(NewWithWriter("test-machine", &output), "test message", slog.String("key", "value"))
+			entry := loggerEntry(t, &output)
+			for key, want := range map[string]string{
+				"machine_id": "test-machine", "level": tc.level, "msg": "test message", "key": "value",
+			} {
+				if entry[key] != want {
+					t.Errorf("%s = %v; want %q", key, entry[key], want)
+				}
+			}
+			ts, ok := entry["ts"].(string)
+			if !ok {
+				t.Fatalf("ts = %v; want a timestamp string", entry["ts"])
+			}
+			if _, err := time.Parse(time.RFC3339Nano, ts); err != nil {
+				t.Errorf("ts = %q; want RFC 3339: %v", ts, err)
+			}
+		})
 	}
 }
 
 func TestDeliveryLogIncludesDeliveryFields(t *testing.T) {
-	output := stderrOf(t, func() {
-		New("test-machine").DeliveryLog(slog.LevelInfo, "delivery test", "session-123", "topic.test", "event-456", "delivered")
-	})
-
-	var logEntry map[string]interface{}
-	if err := json.Unmarshal([]byte(output), &logEntry); err != nil {
-		t.Fatalf("log output is not valid JSON: %v\nOutput: %s", err, output)
-	}
-	if logEntry["session_id"] != "session-123" {
-		t.Errorf("expected session_id=session-123, got %v", logEntry["session_id"])
-	}
-	if logEntry["topic"] != "topic.test" {
-		t.Errorf("expected topic=topic.test, got %v", logEntry["topic"])
-	}
-	if logEntry["event_id"] != "event-456" {
-		t.Errorf("expected event_id=event-456, got %v", logEntry["event_id"])
-	}
-	if logEntry["delivery_status"] != "delivered" {
-		t.Errorf("expected delivery_status=delivered, got %v", logEntry["delivery_status"])
-	}
-	if logEntry["machine_id"] != "test-machine" {
-		t.Errorf("expected machine_id=test-machine, got %v", logEntry["machine_id"])
-	}
-}
-
-func TestLoggerErrorLevel(t *testing.T) {
-	output := stderrOf(t, func() {
-		New("test-machine").Error("error message", slog.String("error", "test error"))
-	})
-
-	var logEntry map[string]interface{}
-	if err := json.Unmarshal([]byte(output), &logEntry); err != nil {
-		t.Fatalf("log output is not valid JSON: %v\nOutput: %s", err, output)
-	}
-	if logEntry["level"] != "ERROR" {
-		t.Errorf("expected level=ERROR, got %v", logEntry["level"])
+	t.Parallel()
+	var output bytes.Buffer
+	NewWithWriter("test-machine", &output).DeliveryLog(slog.LevelInfo, "delivery test", "session-123", "topic.test", "event-456", "delivered")
+	entry := loggerEntry(t, &output)
+	for key, want := range map[string]string{
+		"machine_id": "test-machine", "session_id": "session-123", "topic": "topic.test",
+		"event_id": "event-456", "delivery_status": "delivered",
+	} {
+		if entry[key] != want {
+			t.Errorf("%s = %v; want %q", key, entry[key], want)
+		}
 	}
 }
 
