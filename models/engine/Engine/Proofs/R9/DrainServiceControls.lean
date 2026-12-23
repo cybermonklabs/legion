@@ -58,7 +58,8 @@ private theorem tickStep (s : RuleRunner.State) (free : s.gap = none)
         cases kind <;> cases captured
       · rintro i ⟨kind, id⟩ captured
         cases kind <;> cases captured
-  exact ⟨.fleet s (.native (.tick _)) stable.keepsModeAtOfKeepsMode free trivial (Or.inl rfl) native drain, rfl,
+  exact ⟨.fleet s (.native (.tick _)) (RuleRunner.State.keepsModeAtOfKeepsMode stable)
+    free trivial (Or.inl rfl) native drain, rfl,
     Or.inr (Or.inl (by simp [RuleRunner.Rules.allowsNormal, quiet]))⟩
 
 private def snapshots (s : RuleRunner.State) : Nat → RuleRunner.State

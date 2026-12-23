@@ -66,7 +66,8 @@ private theorem liftWaitEdge {s : RuleRunner.State} {p e} {f : TimedFleet.State}
         cases kind <;> cases tag <;> cases captured
       · rintro i ⟨tag, id⟩ written
         cases kind <;> cases tag <;> cases written
-  exact ⟨.fleet s (.native move) keep.keepsModeAtOfKeepsMode free (by cases kind <;> trivial) (Or.inl rfl) native drain, rfl,
+  exact ⟨.fleet s (.native move) (RuleRunner.State.keepsModeAtOfKeepsMode keep)
+    free (by cases kind <;> trivial) (Or.inl rfl) native drain, rfl,
     Or.inr (Or.inl (by simp [RuleRunner.Rules.allowsNormal, unbuffered]))⟩
 
 private theorem coreMove {f : TimedFleet.State} {p e w}
