@@ -112,16 +112,16 @@ theorem sentPendingSettles (r : Runner Original) (input : InputTrace) (boot : Bo
   · exact sentPendingExitSettles r input boot causal cfg n id ticket pending sent leaves
   · have forever : ∀ m ≥ n, (timed (r.state m)).pending id ticket :=
       fun m later => Classical.byContradiction fun no => leaves ⟨m, later, no⟩
-    have protected := eternallyPendingNeedsRecurringProtection r boot service cfg n id ticket sent forever
+    have recurring := eternallyPendingNeedsRecurringProtection r boot service cfg n id ticket sent forever
     obtain ⟨due, after, elapsed⟩ := service.2.2.2.1 n ticket.dueAt
-    obtain ⟨begin, later, frame, saved, valid⟩ := protected due after
+    obtain ⟨begin, later, frame, saved, valid⟩ := recurring due after
     have bound := Nat.le_trans after later
     have exactTicket := Option.some.inj (valid.1.1.symm.trans (forever begin bound).1)
     subst ticket
     have firstTime := Nat.le_trans elapsed (clockNeverBack r due begin later)
     have stays := protectedAfterDeadlineStaysValid r boot cfg begin id frame firstTime saved valid
       (fun m after => forever m (Nat.le_trans bound after))
-      (fun k later => protected k (Nat.le_trans bound later))
+      (fun k later => recurring k (Nat.le_trans bound later))
     obtain ⟨m, later, settled⟩ := persistentProtectedFrameSettles r input boot service cfg begin id frame stays
     exact ⟨m, Nat.le_trans bound later, settled⟩
 
