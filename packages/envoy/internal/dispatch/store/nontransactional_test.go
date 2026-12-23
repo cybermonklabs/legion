@@ -535,7 +535,7 @@ func TestACancelledMigrationEndsTheKeyWithItsSessionAndLogsNoError(t *testing.T)
 	set := fstest.MapFS{"migrations/0001_slow.up.sql": {Data: []byte("create table slow (id integer); select pg_sleep(30);")}}
 	migrated := make(chan error, 1)
 	go func() { migrated <- store.migrate(ctx, set) }()
-	waitForRunningStatement(t, store, "pg_sleep(30)")
+	waitForSleepingBackend(t, store)
 	cancel()
 	if err := testwait.Receive(t, "the cancelled migration to return", migrated); !errors.Is(err, context.Canceled) {
 		t.Fatalf("migrate = %v, want the cancellation", err)
@@ -608,7 +608,7 @@ func waitForGoneBackend(t *testing.T, store *Store, pid int32, stayed string) {
 }
 
 // waitForPollingBackend waits for the backend lockMigrations is polling the key on and returns
-// its pid. It reads that backend's last statement rather than a running one (waitForRunningStatement),
+// its pid. It reads that backend's last statement rather than its wait (waitForSleepingBackend),
 // because a poll refused the key is idle between two tries and that is most of the time it
 // waits. Its one bound is the test binary's deadline less testwait's margin (testwait.Until).
 //
@@ -761,21 +761,23 @@ func TestABootCancelledWaitingForTheKeyClosesItsConnectionOutOfThePool(t *testin
 	}
 }
 
-// waitForRunningStatement waits for a backend of this database other than the caller's to be
-// running a statement that holds substring, which is how a test reaches into a migration while
-// it is still open. Its one bound is the test binary's deadline less testwait's margin
-// (testwait.Until).
-func waitForRunningStatement(t *testing.T, store *Store, substring string) {
+// waitForSleepingBackend waits for a backend of this database other than the caller's to be in a
+// pg_sleep, which is how a test reaches into a migration while it is still open. It reads the
+// backend's wait event, not its query: pg_stat_activity keeps only the first
+// track_activity_query_size bytes of the text the runner applies, and the settings check the runner
+// writes before each statement after the first can push a later statement past them. Its one bound
+// is the test binary's deadline less testwait's margin (testwait.Until).
+func waitForSleepingBackend(t *testing.T, store *Store) {
 	t.Helper()
 	ctx := context.Background()
-	testwait.Until(t, fmt.Sprintf("a backend of this database to run %s", substring), func() (int, bool) {
-		var running int
+	testwait.Until(t, "a backend of this database to be in a pg_sleep", func() (int, bool) {
+		var sleeping int
 		if err := store.Pool.QueryRow(ctx, `select count(*) from pg_stat_activity
 			where datname = current_database() and pid <> pg_backend_pid()
-			and state = 'active' and query like '%' || $1 || '%'`, substring).Scan(&running); err != nil {
-			t.Fatalf("look for a backend running %s: %v", substring, err)
+			and state = 'active' and wait_event = 'PgSleep'`).Scan(&sleeping); err != nil {
+			t.Fatalf("look for a backend in a pg_sleep: %v", err)
 		}
-		return running, running > 0
+		return sleeping, sleeping > 0
 	})
 }
 
