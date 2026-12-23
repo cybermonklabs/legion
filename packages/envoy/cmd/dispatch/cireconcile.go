@@ -110,7 +110,7 @@ func ciReconciler(natsClient *bus.Client, database *store.Store, app *auth.AppCo
 	}
 	// cistore's writer logs its KV calls through this logger; the pass's own lines go to the
 	// server's default logger, as every other loop's do.
-	logger := logging.New("ci-reconcile")
+	logger := ciReconcileLogger()
 	open := func() (cireconcile.Writer, error) {
 		if !natsClient.Connected() {
 			return nil, errors.New("NATS is not connected, so the CI record writer cannot be bound yet")
@@ -175,7 +175,14 @@ const ciVerifyWatchEnd = 5 * time.Second
 // which the first verify pass that lists them makes and which follows the bucket from then on. Its
 // watcher logs as the reconcile's writers do.
 func newCIVerifyWatch() *cistore.VerifyWatch {
-	return cistore.NewVerifyWatch(logging.New("ci-reconcile"))
+	return cistore.NewVerifyWatch(ciReconcileLogger())
+}
+
+// ciReconcileLogger is the logger the CI reconcile's record writers and its verify watch log
+// through, which cistore takes as a *logging.Logger: built over the default logger's handler, so
+// its lines are the process's one form with machine_id ci-reconcile beside each.
+func ciReconcileLogger() *logging.Logger {
+	return logging.NewWithHandler("ci-reconcile", slog.Default().Handler())
 }
 
 // endCIVerifyWatch waits for the watch's consumer delete before the publisher closes.

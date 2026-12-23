@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/redeliver"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/logging"
 )
 
 // redeliveryPace spaces redelivery requests a second apart, as GitHub's REST best practices ask of
@@ -207,7 +208,7 @@ func redeliverWebhooks(ctx context.Context, args []string, env settingValues, ou
 		fmt.Fprintln(out, "redeliver-webhooks: no GitHub App private key (DISPATCH_APP_PEM_B64) to sign with")
 		return 1
 	}
-	sweeper.Logger = slog.New(slog.NewTextHandler(out, nil))
+	sweeper.Logger = slog.New(logging.NewCloudHandler(out))
 	report, err := sweeper.Sweep(ctx, redeliver.Options{Since: time.Now().Add(-*since), DryRun: *dryRun})
 	writeRedeliveryReport(out, report)
 	if err != nil {
