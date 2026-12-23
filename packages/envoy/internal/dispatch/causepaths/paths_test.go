@@ -117,6 +117,16 @@ func TestTheEmbeddingQueuesRenewalIsItsCensusPath(t *testing.T) {
 	}
 }
 
+// The card harness's corpus load sends each statement of its plan from runLoadStatement, inside the
+// one transaction loadCardCorpus opens: its census path, load-card-corpus, not the census's other.
+func TestTheCardCorpusLoadIsItsCensusPath(t *testing.T) {
+	t.Parallel()
+	const load = "main.runLoadStatement load_card_corpus.go:215 < main.runLoadPlan < main.loadCardCorpus < main.runSubcommand"
+	if got := Classify(load); got.ID != "load-card-corpus" || got.Role != Census || got.Frame != "main.runLoadPlan" {
+		t.Errorf("a statement of the corpus load classifies as %+v, want the census path load-card-corpus by its frame runLoadPlan", got)
+	}
+}
+
 // A frame is read as runtime.Frame names a function: a method of a pointer or of a value, a
 // closure of either however deep, a method value, and type arguments.
 func TestFramesReadMethodsClosuresAndTypeArguments(t *testing.T) {

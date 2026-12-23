@@ -1032,6 +1032,14 @@
       "frames": []
     },
     {
+      "id": "load-card-corpus",
+      "title": "the card harness's corpus load (envoy-dispatch load-card-corpus, main.loadCardCorpus): a whole corpus plan in one transaction, which only scripts/card-questions.sh runs, on the measured build's own database that no Dispatch serves, so the 5 s rule does not hold it",
+      "role": "census",
+      "kinds": [],
+      "statements": [],
+      "frames": ["main.loadCardCorpus", "main.runLoadPlan"]
+    },
+    {
       "id": "other",
       "title": "every other transaction of the server",
       "role": "census",
