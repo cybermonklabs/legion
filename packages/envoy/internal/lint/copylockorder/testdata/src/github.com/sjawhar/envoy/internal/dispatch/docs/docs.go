@@ -108,6 +108,8 @@ func (s *Service) restoreDecidedWording() error {
 	return markSettlementPending()
 }
 
+func (s *Service) restoreDecidedWordingAgain() error { return s.restoreDecidedWording() }
+
 // settleAgain claims a room, settles it and restores its wordings, then takes the copy lock: each
 // of the three has committed what it took.
 func (s *Service) settleAgain() error {
