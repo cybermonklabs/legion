@@ -234,11 +234,14 @@ func (e *extraction) blocks(nodes []*pmdoc.Node, container string) {
 		case "heading":
 			e.heading(node, nodes[index+1:])
 		case "requirement":
-			body, held, notes := e.text(e.paragraphs(node)...)
+			readings, typed := e.paragraphs(node.Children)
+			body, held, notes := e.text(readings...)
 			e.add(node.ID(), KindStatement, body, held, notes)
+			e.blocks(typed, node.Type)
 		case "check":
 			id := node.ID()
-			body, held, notes := e.text(e.paragraphs(node)...)
+			readings, typed := e.paragraphs(node.Children)
+			body, held, notes := e.text(readings...)
 			e.add(id, KindClaim, body, held, notes)
 			check := pmdoc.CheckOf(node)
 			if run, _ := check.Run(); run != "" {
@@ -247,6 +250,7 @@ func (e *extraction) blocks(nodes []*pmdoc.Node, container string) {
 			if example, _ := check.NegativeControl(); example != "" {
 				e.add(id, KindFailingExample, example, Held{}, nil)
 			}
+			e.blocks(typed, node.Type)
 		case "paragraph":
 			e.paragraph(node)
 		case "list_item":
@@ -420,12 +424,24 @@ func (e *extraction) table(node *pmdoc.Node) {
 	}
 }
 
-func (e *extraction) paragraphs(node *pmdoc.Node) []reading {
-	var readings []reading
-	for _, child := range node.Children {
-		readings = append(readings, e.read(child.Children))
+// paragraphs reads the blocks of words among nodes and their descendants in document order: each
+// paragraph and heading, also of a list item at any depth and of a quote, one reading each. Code
+// is no word, as blocks reads none. A typed block among them is a text of its own and no word of
+// the block that holds it, so it is in typed, in document order, for blocks to read.
+func (e *extraction) paragraphs(nodes []*pmdoc.Node) (readings []reading, typed []*pmdoc.Node) {
+	for _, node := range nodes {
+		switch {
+		case node.Type == "paragraph" || node.Type == "heading":
+			readings = append(readings, e.read(node.Children))
+		case pmdoc.IsTypedBlock(node.Type):
+			typed = append(typed, node)
+		case node.Type == "code_block" || node.Type == "frontmatter" || node.Type == "hr" || node.Type == "html":
+		default:
+			inner, innerTyped := e.paragraphs(node.Children)
+			readings, typed = append(readings, inner...), append(typed, innerTyped...)
+		}
 	}
-	return readings
+	return readings, typed
 }
 
 func strongLead(nodes []*pmdoc.Node) (lead, rest []*pmdoc.Node) {
