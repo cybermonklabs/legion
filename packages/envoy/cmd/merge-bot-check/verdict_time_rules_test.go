@@ -38,8 +38,9 @@ func contexts(required requiredSet) []string {
 }
 
 // TestHoldsLeavesOutExactlyTheMergeOutputChecks holds the check to the journal's rule: Dispatch's
-// journal records a required run unless mergewindow.IsMergeOutputCheck names it, so a name added
-// to that set leaves the check's facts of a verdict too.
+// journal records a required run unless mergewindow.IsMergeOutputRun names it, which under rules
+// that pin no App is mergewindow.IsMergeOutputCheck, so a name added to that set leaves the
+// check's facts of a verdict too.
 func TestHoldsLeavesOutExactlyTheMergeOutputChecks(t *testing.T) {
 	names := []string{"ci-ok", "merge-windows", checknames.DispatchVerificationCheck, checknames.LegionVerificationCheck,
 		checknames.LegionVerdictCheck, checknames.MergeOrderCheck, checknames.MergeWindowCheck, checknames.MergeBotCheck}

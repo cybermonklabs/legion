@@ -241,11 +241,22 @@ func requiredChecks(rules []branchRule) requiredSet {
 	return required
 }
 
-// holds is whether run is of a required check that is a fact of a verdict. The merge window's and
-// the merge bot's own checks are not: Dispatch's journal leaves them out by
-// mergewindow.IsMergeOutputCheck, and holds asks the same predicate.
+// holds is whether run is of a required check that is a fact of a verdict. The merge window's
+// checks and the merge bot's own merge-bot are not: Dispatch's journal leaves them out by
+// mergewindow.IsMergeOutputRun under the Apps the rules take each check from alone, and holds
+// asks the same predicate under the same pins, so merge-bot from an App other than the bot's own
+// that the rules take it from holds.
 func (required requiredSet) holds(run verdictCheckRun) bool {
-	return !mergewindow.IsMergeOutputCheck(run.Name) && slices.ContainsFunc(required, func(check requiredCheck) bool {
-		return check.Context == run.Name && (check.IntegrationID == nil || *check.IntegrationID == run.App.ID)
-	})
+	var pins []int64
+	in := false
+	for _, check := range required {
+		if check.Context != run.Name {
+			continue
+		}
+		if check.IntegrationID != nil {
+			pins = append(pins, *check.IntegrationID)
+		}
+		in = in || check.IntegrationID == nil || *check.IntegrationID == run.App.ID
+	}
+	return in && !mergewindow.IsMergeOutputRun(run.Name, run.App.ID, pins)
 }

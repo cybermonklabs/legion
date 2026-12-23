@@ -277,10 +277,11 @@ func windowMainPush(ctx context.Context, pool *store.Pool, e windowEnvelope) ([]
 }
 
 // windowCheckRunEvents journals concluded runs in the settlement's per-App view (windowAppRuns).
-// It takes required checks that are not merge outputs (mergewindow.IsMergeOutputCheck), at the
-// current head of an open pull request. Each row uses the run's completed_at from the CI record
-// (windowRunsCompleted). If the record is absent or unreadable, the row uses its write time, and a
-// read failure is returned beside the rows.
+// It takes required checks that are not merge outputs under the rules' App pins
+// (mergewindow.IsMergeOutputRun), at the current head of an open pull request: merge-bot counts
+// only from an App other than the bot's own that the rules take it from. Each row uses the run's
+// completed_at from the CI record (windowRunsCompleted). If the record is absent or unreadable,
+// the row uses its write time, and a read failure is returned beside the rows.
 func windowCheckRunEvents(ctx context.Context, pool *store.Pool, ci CIRecords, e windowEnvelope) ([]windowEvent, error) {
 	number, err := e.number()
 	if err != nil {
@@ -292,12 +293,13 @@ func windowCheckRunEvents(ctx context.Context, pool *store.Pool, ci CIRecords, e
 	}
 	head := e.p["sha"]
 	var required []string
+	var apps map[string][]int64
 	err = pool.QueryRow(ctx, `
-		select w.required_checks from merge_window_repositories w
+		select w.required_checks, w.required_check_apps from merge_window_repositories w
 		join pull_request_window_facts f on f.repo = w.repo
 		where w.repo = $1 and f.number = $2 and f.head_sha = $3
 			and exists (select from pull_request_heads h where lower(h.repo) = lower(f.repo) and h.number = f.number and h.state = 'open')`,
-		e.repo, number, head).Scan(&required)
+		e.repo, number, head).Scan(&required, &apps)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -306,7 +308,7 @@ func windowCheckRunEvents(ctx context.Context, pool *store.Pool, ci CIRecords, e
 	}
 	var runs []uint64
 	for _, run := range windowAppRuns(settlement) {
-		if run.Conclusion != "" && slices.Contains(required, run.Name) && !mergewindow.IsMergeOutputCheck(run.Name) {
+		if run.Conclusion != "" && slices.Contains(required, run.Name) && !mergewindow.IsMergeOutputRun(run.Name, int64(run.AppID), apps[run.Name]) {
 			runs = append(runs, run.ID)
 		}
 	}
