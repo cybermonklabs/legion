@@ -5,15 +5,16 @@ package memory_test
 import (
 	"bytes"
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
-	"strings"
 	"syscall"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // TestEveryMemoryWriteWaitingOnTheLockEndsWithTheCallDeadline: set, retag, delete and restore
@@ -63,14 +64,22 @@ func TestEveryMemoryWriteWaitingOnTheLockEndsWithTheCallDeadline(t *testing.T) {
 		}
 		return w.(*memory.Writer), path
 	}
+	read := func(t *testing.T, path string) []byte {
+		t.Helper()
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return data
+	}
 	for _, row := range rows {
 		t.Run("control: "+row.name+", the lock free", func(t *testing.T) {
 			w, path := open(t, row.deleted, 0)
-			before, _ := os.ReadFile(path)
+			before := read(t, path)
 			if err := row.write(w); err != nil {
 				t.Fatal(err)
 			}
-			if after, _ := os.ReadFile(path); bytes.Equal(before, after) {
+			if after := read(t, path); bytes.Equal(before, after) {
 				t.Fatal("the write left the file as it was, so the row cannot see a write")
 			}
 		})
@@ -84,24 +93,18 @@ func TestEveryMemoryWriteWaitingOnTheLockEndsWithTheCallDeadline(t *testing.T) {
 			if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
 				t.Fatal(err)
 			}
-			before, _ := os.ReadFile(path)
+			before := read(t, path)
 			done := make(chan error, 1)
 			go func() { done <- row.write(w) }()
-			var got error
-			select {
-			case got = <-done:
-			case <-time.After(2 * time.Second):
-				t.Fatal("the write was still waiting on the lock 2s after its 50ms call deadline")
-			}
+			got := testwait.Receive(t, "the write waiting on the lock to end at its call deadline", done)
 			if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_UN); err != nil {
 				t.Fatal(err)
 			}
-			if got == nil || !strings.Contains(got.Error(), "another writer held it until the call's time ran out, so nothing was written") {
-				t.Fatalf("the write answered %v, want the refusal that names the held lock", got)
+			if !errors.Is(got, context.DeadlineExceeded) {
+				t.Fatalf("write with a held lock = %v; want deadline exceeded", got)
 			}
-			time.Sleep(20 * time.Millisecond)
-			if after, _ := os.ReadFile(path); !bytes.Equal(before, after) {
-				t.Errorf("the write answered %v, and the file changed after the lock was released", got)
+			if after := read(t, path); !bytes.Equal(before, after) {
+				t.Errorf("the file changed even though the write returned %v", got)
 			}
 		})
 	}

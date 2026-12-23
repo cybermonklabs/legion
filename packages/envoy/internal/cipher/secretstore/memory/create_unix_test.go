@@ -4,6 +4,7 @@ package memory_test
 
 import (
 	"context"
+	"errors"
 	"os"
 	"syscall"
 	"testing"
@@ -11,12 +12,13 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestACreateWaitingOnTheLockEndsWithItsDeadline(t *testing.T) {
 	t.Run("control: the lock free", func(t *testing.T) {
 		w, _ := openCreateWriter(t, memory.Options{})
-		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 		defer cancel()
 		if err := w.PrepareCreate("test/control", map[string]string{"tier": "agent"}).Store(ctx, "control-value"); err != nil {
 			t.Fatal(err)
@@ -36,24 +38,19 @@ func TestACreateWaitingOnTheLockEndsWithItsDeadline(t *testing.T) {
 			t.Fatal(err)
 		}
 		c := w.PrepareCreate("test/expired", nil)
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
+		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Millisecond)
 		defer cancel()
 		done := make(chan error, 1)
 		go func() { done <- c.Store(ctx, "expired-value") }()
-		var got error
-		select {
-		case got = <-done:
-		case <-time.After(2 * time.Second):
-			t.Fatal("the create was still waiting on the lock 2s after its 30ms deadline")
-		}
+		got := testwait.Receive(t, "the create waiting on the lock to end at its deadline", done)
 		if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_UN); err != nil {
 			t.Fatal(err)
 		}
-		if got == nil {
-			t.Fatal("the create whose deadline passed while it waited answered no error")
+		if !errors.Is(got, context.DeadlineExceeded) {
+			t.Fatalf("create with a held lock = %v; want deadline exceeded", got)
 		}
-		if _, err := w.Describe(context.Background(), "test/expired", secretstore.ReadOptions{}); err == nil {
-			t.Errorf("the create answered %v, and the store holds its secret", got)
+		if _, err := w.Describe(t.Context(), "test/expired", secretstore.ReadOptions{}); !errors.Is(err, secretstore.ErrNotFound) {
+			t.Errorf("lookup after the refused create = %v; want not found", err)
 		}
 		if unsettled := c.Unsettled(); unsettled != "" {
 			t.Errorf("Unsettled = %q after a create that wrote nothing, want nothing", unsettled)

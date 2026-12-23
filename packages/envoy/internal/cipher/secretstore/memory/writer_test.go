@@ -2,16 +2,14 @@ package memory_test
 
 import (
 	"context"
-	"encoding/json"
-	"fmt"
+	"io"
 	"os"
 	"path/filepath"
-	"sync"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func openWriter(t *testing.T, opts memory.Options) (*memory.Writer, string) {
@@ -29,78 +27,50 @@ func openWriter(t *testing.T, opts memory.Options) (*memory.Writer, string) {
 }
 
 func TestAWriteNeverExposesAPartialFile(t *testing.T) {
-	w, path := openWriter(t, memory.Options{})
-	ctx := context.Background()
-	var written sync.Map
-	done := make(chan struct{})
-	var problems []string
-	var mu sync.Mutex
-	go func() {
-		defer close(done)
-		for i := range 50 {
-			id := fmt.Sprintf("%skey-%02d", prefix, i)
-			c := w.PrepareCreate(id, map[string]string{"owner": "shared", "tier": "agent"})
-			if _, err := c.Begin(ctx); err != nil {
-				mu.Lock()
-				problems = append(problems, err.Error())
-				mu.Unlock()
-				return
-			}
-			if err := c.Store(ctx, "v"); err != nil {
-				mu.Lock()
-				problems = append(problems, err.Error())
-				mu.Unlock()
-				return
-			}
-			written.Store(id, true)
-		}
-	}()
-	reads := 0
-	for {
-		select {
-		case <-done:
-			mu.Lock()
-			defer mu.Unlock()
-			if len(problems) > 0 {
-				t.Fatalf("a write failed: %v", problems)
-			}
-			if reads == 0 {
-				t.Fatal("UNKNOWN: the reader read nothing beside the writes")
-			}
-			return
-		default:
-		}
-		var before []string
-		written.Range(func(k, _ any) bool { before = append(before, k.(string)); return true })
-		data, err := os.ReadFile(path)
+	replaced, release := make(chan struct{}), make(chan struct{})
+	w, path := openWriter(t, memory.Options{AfterReplace: func() {
+		close(replaced)
+		<-release
+	}})
+	const initial = `{"secrets":[{"name":"example/agent-secrets/changed","value":"old"},{"name":"example/agent-secrets/kept","value":"kept"}]}`
+	writeFile(t, path, initial)
+	old, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer old.Close()
+
+	done := make(chan error, 1)
+	go func() { done <- w.Set(t.Context(), prefix+"changed", "new") }()
+	func() {
+		defer close(release)
+		testwait.Receive(t, "the new file to replace the old one", replaced)
+		data, err := io.ReadAll(old)
 		if err != nil {
 			t.Fatal(err)
 		}
-		var f struct {
-			Secrets []memory.Secret `json:"secrets"`
+		if string(data) != initial {
+			t.Error("an open reader of the old file did not keep its original complete contents")
 		}
-		if err := json.Unmarshal(data, &f); err != nil {
-			t.Fatalf("a read beside the writes found a partial file (%d bytes): %v", len(data), err)
+		fresh, err := memory.Open(path)
+		if err != nil {
+			t.Fatal(err)
 		}
-		names := map[string]bool{}
-		for _, s := range f.Secrets {
-			names[s.Name] = true
-		}
-		for _, id := range before {
-			if !names[id] {
-				t.Fatalf("a read lost %s, which a write finished before it began", id)
+		for _, key := range []struct{ name, want string }{{"changed", "new"}, {"kept", "kept"}} {
+			if got, ok := fresh.Get(prefix + key.name); !ok || got.Value != key.want {
+				t.Errorf("a new reader did not get the complete value for %s", key.name)
 			}
 		}
-		reads++
+	}()
+	if err := testwait.Receive(t, "the writer to report its result", done); err != nil {
+		t.Fatal(err)
 	}
 }
 
-// TestADeleteAnswersTheSharedRecoveryWindow: a memory delete answers the end of its recovery
-// window secretstore.RecoveryWindowDays from the delete, the window every store's delete
-// schedules, so a local run's `delete` prints the date a deployment's would.
+// A memory delete reports the end of the 30-day recovery window.
 func TestADeleteAnswersTheSharedRecoveryWindow(t *testing.T) {
 	t.Parallel()
-	w, _ := openWriter(t, memory.Options{})
+	w, path := openWriter(t, memory.Options{})
 	ctx := context.Background()
 	id := prefix + "deleted-key"
 	c := w.PrepareCreate(id, map[string]string{"owner": "ada@example.com", "tier": "agent"})
@@ -110,12 +80,19 @@ func TestADeleteAnswersTheSharedRecoveryWindow(t *testing.T) {
 	if err := c.Store(ctx, "v1"); err != nil {
 		t.Fatal(err)
 	}
-	before := time.Now().UTC()
 	purge, err := w.Delete(ctx, id)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if lo, hi := before.AddDate(0, 0, secretstore.RecoveryWindowDays), time.Now().UTC().AddDate(0, 0, secretstore.RecoveryWindowDays); purge.Before(lo) || purge.After(hi) {
-		t.Fatalf("Delete answered %v; want %d days after the delete, between %v and %v", purge, secretstore.RecoveryWindowDays, lo, hi)
+	fresh, err := memory.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	deleted, ok := fresh.Get(id)
+	if !ok || deleted.DeletedAt == nil || deleted.DeletedAt.IsZero() {
+		t.Fatal("the file did not record the deletion")
+	}
+	if want := deleted.DeletedAt.AddDate(0, 0, 30); !purge.Equal(want) {
+		t.Errorf("Delete returned %v; want %v (30 days after stored deletion)", purge, want)
 	}
 }

@@ -42,5 +42,6 @@ go_test(
     deps = [
         ":memory",
         "//packages/envoy/internal/cipher/secretstore",
+        "//packages/envoy/internal/testwait",
     ],
 )

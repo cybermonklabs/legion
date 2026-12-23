@@ -10,7 +10,6 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
@@ -66,16 +65,14 @@ func TestMemoryWriteFailureAfterReplacement(t *testing.T) {
 	}
 	faults := []struct {
 		name string
-		// cause is how the failing call's error begins.
-		cause string
 		// aside is what AfterReplace moves out of the way, and where to.
 		aside func(path string) (from, to string)
 	}{
-		{"the directory's sync", "sync the directory of ", func(path string) (string, string) {
+		{"the directory's sync", func(path string) (string, string) {
 			dir := filepath.Dir(path)
 			return dir, dir + ".aside"
 		}},
-		{"the read back", "read ", func(path string) (string, string) {
+		{"the read back", func(path string) (string, string) {
 			return path, path + ".aside"
 		}},
 	}
@@ -115,8 +112,10 @@ func TestMemoryWriteFailureAfterReplacement(t *testing.T) {
 				if w.DefiniteRefusal(err) {
 					t.Errorf("DefiniteRefusal reads %v as a refusal; the file was replaced", err)
 				}
-				if !strings.HasPrefix(unknown.Err.Error(), fault.cause) || !errors.Is(unknown.Err, fs.ErrNotExist) {
-					t.Errorf("the open outcome holds %v; want the failure of %s beginning %q, on a path not there", unknown.Err, fault.name, fault.cause)
+				var pathErr *fs.PathError
+				failedPath, _ := fault.aside(path)
+				if !errors.As(unknown.Err, &pathErr) || pathErr.Op != "open" || pathErr.Path != failedPath || !errors.Is(pathErr, fs.ErrNotExist) {
+					t.Errorf("the open outcome holds %v; want an open of the missing %s", unknown.Err, failedPath)
 				}
 				fresh, err := memory.Open(path)
 				if err != nil {

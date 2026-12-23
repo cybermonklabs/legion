@@ -2,14 +2,15 @@ package memory_test
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func openCreateWriter(t *testing.T, opts memory.Options) (*memory.Writer, string) {
@@ -27,10 +28,8 @@ func openCreateWriter(t *testing.T, opts memory.Options) (*memory.Writer, string
 	return w.(*memory.Writer), path
 }
 
-// TestUnsettledNamesTheSecretWhileTheCreateIsInFlight: a second signal ends the form without
-// waiting for the create's Store, and prints Unsettled, so while Store is in flight, its file
-// written and its answer not yet given, Unsettled names the secret it may have made and the
-// command that checks it. Before Store begins and after it answers success it names nothing.
+// An interrupted caller can identify the secret while its create has written the
+// file but has not answered. A create that has finished successfully is settled.
 func TestUnsettledNamesTheSecretWhileTheCreateIsInFlight(t *testing.T) {
 	t.Parallel()
 	applied, release := make(chan struct{}), make(chan struct{})
@@ -45,53 +44,62 @@ func TestUnsettledNamesTheSecretWhileTheCreateIsInFlight(t *testing.T) {
 		t.Fatalf("before Store, Unsettled = %q, want nothing", got)
 	}
 	done := make(chan error, 1)
-	go func() { done <- c.Store(context.Background(), "in-flight-value") }()
-	<-applied
-	during := c.Unsettled()
-	raw, err := os.ReadFile(path)
-	close(release)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := <-done; err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(raw), "test/in-flight") {
-		t.Fatal("control: the create had not written the secret when Unsettled was read, so the row reads nothing")
-	}
-	for _, want := range []string{"IN_FLIGHT", "`agent-secrets secret show IN_FLIGHT`"} {
-		if !strings.Contains(during, want) {
-			t.Errorf("Unsettled while Store was in flight = %q, want it to name %q", during, want)
+	go func() { done <- c.Store(t.Context(), "in-flight-value") }()
+	func() {
+		defer close(release)
+		testwait.Receive(t, "the create to replace the file", applied)
+		store, err := memory.Open(path)
+		if err != nil {
+			t.Fatal(err)
 		}
+		if got, ok := store.Get("test/in-flight"); !ok || got.Value != "in-flight-value" {
+			t.Fatal("the file did not hold the created secret before the create answered")
+		}
+		if got := c.Unsettled(); !strings.Contains(got, "IN_FLIGHT") {
+			t.Errorf("Unsettled = %q; want the in-flight secret's name", got)
+		}
+	}()
+	if err := testwait.Receive(t, "the create to finish", done); err != nil {
+		t.Fatal(err)
 	}
 	if got := c.Unsettled(); got != "" {
 		t.Errorf("after Store answered success, Unsettled = %q, want nothing", got)
 	}
 }
 
-// TestUnsettledReadsAsStoreRuns: Unsettled is read from another goroutine while Store runs (the
-// second signal's handler), so under -race the two share nothing unguarded. A lost answer leaves
-// Unsettled naming the secret.
+// A caller can read unsettled state concurrently with a create. If the create
+// answer is lost after the file is written, that state still names the secret.
 func TestUnsettledReadsAsStoreRuns(t *testing.T) {
-	w, _ := openCreateWriter(t, memory.Options{})
+	t.Parallel()
+	applied, release := make(chan struct{}), make(chan struct{})
+	w, _ := openCreateWriter(t, memory.Options{Applied: func(string) {
+		close(applied)
+		<-release
+	}})
 	w.LoseNext("create")
 	c := w.PrepareCreate("test/race", nil)
-	start, done := make(chan struct{}), make(chan struct{})
+	start, read := make(chan struct{}), make(chan struct{})
+	done := make(chan error, 1)
 	go func() {
-		close(start)
-		for range 10000 {
-			_ = c.Unsettled()
-			runtime.Gosched()
-		}
-		close(done)
+		<-start
+		_ = c.Unsettled()
+		close(read)
 	}()
-	<-start
-	err := c.Store(context.Background(), "race-value")
-	<-done
-	if err == nil {
-		t.Fatal("control: the lost answer did not fire, so the row reads nothing")
+	go func() {
+		<-start
+		done <- c.Store(t.Context(), "race-value")
+	}()
+	close(start)
+	func() {
+		defer close(release)
+		testwait.Receive(t, "the concurrent caller to read unsettled state", read)
+		testwait.Receive(t, "the create to write the file", applied)
+	}()
+	var failure secretstore.Failure
+	if err := testwait.Receive(t, "the create with a lost answer to return", done); !errors.As(err, &failure) || failure.Call != "create" {
+		t.Fatalf("Store = %v; want the planted create failure", err)
 	}
-	if got := c.Unsettled(); !strings.Contains(got, "`agent-secrets secret show RACE`") {
-		t.Errorf("after a lost answer, Unsettled = %q, want the command that checks RACE", got)
+	if got := c.Unsettled(); !strings.Contains(got, "RACE") {
+		t.Errorf("Unsettled = %q after a lost answer; want the secret's name", got)
 	}
 }

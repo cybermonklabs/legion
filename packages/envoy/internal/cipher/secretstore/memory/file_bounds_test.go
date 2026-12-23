@@ -3,6 +3,7 @@
 package memory_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"os"
@@ -13,45 +14,60 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestTheMemoryFileIsReadOnlyAsARegularFileOfBoundedSize(t *testing.T) {
 	open := func(path string) error {
-		_, err := memory.Backend{}.OpenWriter(context.Background(), secretstore.Settings{
+		writer, err := memory.Backend{}.OpenWriter(t.Context(), secretstore.Settings{
 			Store: memory.Name, Prefix: "test/", Fields: map[string]string{"memory_secrets_file": path},
 			Words: func(s string) string { return s },
 		}, secretstore.WriterOptions{})
+		if writer != nil {
+			_ = writer.Close()
+		}
 		return err
 	}
 	dir := t.TempDir()
 	regular := filepath.Join(dir, "secrets.json")
-	if err := os.WriteFile(regular, []byte(`{"secrets": []}`), 0o600); err != nil {
+	const limit = 16 << 20
+	data := bytes.Repeat([]byte{' '}, limit+1)
+	copy(data, `{"secrets":[]}`)
+	if err := os.WriteFile(regular, data[:limit], 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if err := open(regular); err != nil {
-		t.Fatalf("control: a regular file within the bound: %v", err)
+		t.Fatalf("valid JSON at 16 MiB: %v", err)
 	}
-	huge := filepath.Join(dir, "huge.json")
-	f, err := os.Create(huge)
-	if err != nil {
+	if err := os.WriteFile(regular, data, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.Truncate(16<<20 + 1); err != nil {
-		t.Fatal(err)
+	if err := open(regular); err == nil {
+		t.Error("OpenWriter accepted valid JSON one byte over 16 MiB")
 	}
-	f.Close()
+	if err := open(dir); err == nil || !strings.Contains(err.Error(), "not a regular file") {
+		t.Errorf("OpenWriter of a directory = %v; want a non-regular file refusal", err)
+	}
 	fifo := filepath.Join(dir, "fifo.json")
 	if err := syscall.Mkfifo(fifo, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	for _, row := range []struct{ name, path, want string }{
-		{"a directory", dir, "not a regular file"},
-		{"a FIFO", fifo, "not a regular file"},
-		{"a file past 16 MiB", huge, "larger than 16 MiB"},
-	} {
-		if err := open(row.path); err == nil || !strings.Contains(err.Error(), row.want) {
-			t.Errorf("%s: OpenWriter = %v, want a refusal naming %q", row.name, err, row.want)
+	done := make(chan error, 1)
+	go func() { done <- open(fifo) }()
+	returned := false
+	t.Cleanup(func() {
+		// Release an open that would otherwise wait for a writer if the
+		// nonblocking flag was omitted.
+		if !returned {
+			if file, err := os.OpenFile(fifo, os.O_RDWR|syscall.O_NONBLOCK, 0); err == nil {
+				_ = file.Close()
+			}
 		}
+	})
+	err := testwait.Receive(t, "opening a FIFO with no writer to return", done)
+	returned = true
+	if err == nil || !strings.Contains(err.Error(), "not a regular file") {
+		t.Errorf("OpenWriter of a FIFO = %v; want a non-regular file refusal", err)
 	}
 }
 
