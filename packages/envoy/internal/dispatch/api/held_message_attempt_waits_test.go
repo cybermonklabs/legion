@@ -15,12 +15,12 @@ import (
 var messageRelayWriters = []relayWriter{
 	claimWriter,
 	{
-		name: "prepareMessageIntentSend",
-		ready: func(t *testing.T, served *server, rig relayRig) func() bool {
+		name: "prepareMessageIntentSend", prefix: RelayPrepareApplicationName,
+		ready: func(t *testing.T, served *server, rig relayRig) func(context.Context) bool {
 			attempt, claim := rig.claimed(t, served)
 			relay := attempt.(*messageRelay)
-			return func() bool {
-				_, held, err := served.prepareMessageIntentSend(context.Background(), rig.intent, relay.message,
+			return func(ctx context.Context) bool {
+				_, held, err := served.prepareMessageIntentSend(ctx, rig.intent, relay.message,
 					resolvedToS1(rig.intent), claim, relay.urgency, relay.connectedOnly)
 				if err != nil {
 					t.Errorf("prepare the send: %v", err)
@@ -31,13 +31,13 @@ var messageRelayWriters = []relayWriter{
 		wrote: requireSession("s1"),
 	},
 	{
-		name: "renewMessageIntentClaim",
-		ready: func(t *testing.T, served *server, rig relayRig) func() bool {
+		name: "renewMessageIntentClaim", prefix: RelayPrepareApplicationName,
+		ready: func(t *testing.T, served *server, rig relayRig) func(context.Context) bool {
 			attempt, claim := rig.claimed(t, served)
 			relay := attempt.(*messageRelay)
 			pending := pendingMessageDelivery{attemptClaim: claim, resolved: resolvedToS1(rig.intent)}
-			return func() bool {
-				_, held, err := served.renewMessageIntentClaim(context.Background(), relay.message, pending, rig.intent.ID)
+			return func(ctx context.Context) bool {
+				_, held, err := served.renewMessageIntentClaim(ctx, relay.message, pending, rig.intent.ID)
 				if err != nil {
 					t.Errorf("re-check the claim: %v", err)
 				}
@@ -47,8 +47,8 @@ var messageRelayWriters = []relayWriter{
 		wrote: requireClaimRenewed,
 	},
 	{
-		name: "unpinStoppedMessageIntent",
-		ready: func(t *testing.T, served *server, rig relayRig) func() bool {
+		name: "unpinStoppedMessageIntent", prefix: RelayUndoApplicationName,
+		ready: func(t *testing.T, served *server, rig relayRig) func(context.Context) bool {
 			attempt, claim := rig.claimed(t, served)
 			relay := attempt.(*messageRelay)
 			pending, held, err := served.prepareMessageIntentSend(context.Background(), rig.intent, relay.message,
@@ -56,8 +56,8 @@ var messageRelayWriters = []relayWriter{
 			if err != nil || !held {
 				t.Fatalf("prepare the send the undo takes back: held %t, %v", held, err)
 			}
-			return func() bool {
-				err := served.unpinStoppedMessageIntent(context.Background(), rig.intent, relay.message, "", pending)
+			return func(ctx context.Context) bool {
+				err := served.unpinStoppedMessageIntent(ctx, rig.intent, relay.message, "", pending)
 				if err != nil {
 					t.Errorf("take the pinned session back: %v", err)
 				}
@@ -122,7 +122,7 @@ func TestTheMessageRelaysTransactionsWaitForTheirAttemptsWritersOutsideThem(t *t
 				write := row.ready(t, call, rig)
 				before := claimBefore(t, rig)
 				lock := held.lock(t, rig).Writing("message_deliveries")
-				wrote, samples := storetest.HoldPastTries(t, rig.database, pid, lock, write)
+				wrote, samples := storetest.HoldPastTries(t, rig.database, pid, lock, func() bool { return write(context.Background()) })
 				samples.RequireOutside(t, lock.Statement)
 				if !wrote {
 					t.Fatal("the relay's transaction answered that it wrote nothing once the lock was let go")
