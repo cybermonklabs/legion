@@ -13,25 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/redact"
 )
 
-// newRoot is `legion`'s command line: every command with its flags, the ones only a program runs
-// hidden from help, each writing to stdout and stderr. cobra prints help on stdout and nothing
-// else: every error is run's to print, so a command that fails prints one line in one shape.
-//
-// What a command writes to stderr itself passes the URL rule (redact.Writer), so every URL in it
-// keeps no userinfo, and no query but a `file:` URL's: no command can print a credential a URL
-// carries, such as a remote's URL `git remote -v` lists, a flag's value or an error quoting
-// either. Standard output stays as written, since it carries what a caller parses (`legion gh`'s
-// answer, `legion git-credential`'s token to git). Two commands get stderr as it is as well,
-// because they hand it to a child process as that child's own stream, which the rule must not
-// touch: the launcher hands its streams to each role's shim (launcher.RoleInitConfig.Stderr), and
-// `legion claude-bridge` hands its stderr to Claude Code. Each of the two passes its own lines
-// through the rule itself (the launcher's roleLog and its subcommands' writers, and the bridge's
-// log and redact.PrintRefusal).
-// Other streams that go to a child untouched: `legion gh`, `legion git` and `legion jj` give the
-// real command they run this process's own os.Stdout and os.Stderr (what `legion jj`'s push step
-// reads of a jj it runs first, and prints again, passes the rule); and `legion worker-shim` gives
-// Oh My Pi its os.Stderr (internal/shim) and agent-secrets the same os.Stderr for both of its
-// streams. `legion workspace-init` reads ws instead of this process (runIn).
 func newRoot(stdout, stderr io.Writer, ws workspaceProcess) *cobra.Command {
 	own := redact.Writer(stderr)
 	root := clicmd.Group(&cobra.Command{
@@ -81,10 +62,6 @@ func newRoot(stdout, stderr io.Writer, ws workspaceProcess) *cobra.Command {
 	addDaemonForwards(root)
 	root.SetOut(stdout)
 	root.SetErr(own)
-	// cobra's completion command runs nothing of its own, so a word naming none of its shells
-	// would print its help and exit 0: it is a group like every other. Execute adds no second one.
-	// Each shell's own NoArgs returns a plain error, which exits 1: a word after a shell is a
-	// usage error, as after any command that takes none.
 	root.InitDefaultCompletionCmd()
 	for _, command := range root.Commands() {
 		if command.Name() == "completion" {
@@ -98,9 +75,6 @@ func newRoot(stdout, stderr io.Writer, ws workspaceProcess) *cobra.Command {
 	return root
 }
 
-// newHelpCommand is `legion help [command]`, cobra's own but for a topic it cannot find: cobra
-// resolves every word under a command with an Args of its own to that command, so `help nope`
-// printed the root's help and exited 0. Here a word that names no command is a usage error.
 func newHelpCommand() *cobra.Command {
 	return &cobra.Command{
 		Use:   "help [command]",
@@ -133,22 +107,10 @@ func newHelpCommand() *cobra.Command {
 	}
 }
 
-// run is `legion` on argv, its exit status what the command answered. A usage error, cobra's or a
-// command's own, exits 2 and names the command and the help that says how to call it; an old form
-// of a command that moved exits 2 and names the new one (movedForm) before cobra reads anything.
-// A build whose contract registry cannot be built runs no command at all, and is refused before
-// the command tree is made, since some flags' defaults read this build's contract: its stamp does
-// not name exactly the entries it registers, so its contract numbers would name other entries
-// than every other build's, and it exits 1 naming each difference (api.ContractRegistryError).
-// What run prints itself goes to the root's stderr, through the URL rule as every command's does
-// (newRoot), and so does that refusal.
 func run(ctx context.Context, argv []string, stdout, stderr io.Writer) int {
 	return runIn(ctx, argv, stdout, stderr, processWorkspace())
 }
 
-// runIn is run whose `legion workspace-init` reads ws (its environment, clock and runner) instead
-// of this process's own: what a test runs the command with inside its test process, so the run
-// changes nothing the process's other tests share.
 func runIn(ctx context.Context, argv []string, stdout, stderr io.Writer, ws workspaceProcess) int {
 	args := argv[1:]
 	if err := api.ContractRegistryError(); err != nil {
@@ -163,11 +125,6 @@ func runIn(ctx context.Context, argv []string, stdout, stderr io.Writer, ws work
 	return clicmd.Execute(ctx, root, args)
 }
 
-// movedForm answers the refusal of args when they are one of the three forms the command tree
-// moved, and false for anything else. Each is read as the form was before it moved, so the call
-// that used to run is the one refused: `start` given --check-config (Go's flag package also read
-// it with one dash), `config-reference` in any form, and `status` whose first two words are not
-// flags, which is how the old `legion status` told an issue's status from a team's.
 func movedForm(args []string) (string, bool) {
 	if len(args) == 0 {
 		return "", false
@@ -192,8 +149,6 @@ func movedForm(args []string) (string, bool) {
 	return "", false
 }
 
-// passThrough is a hidden command that hands every word after its name to its body unread, as git
-// or gh would be handed them: a wrapper of another program, whose flags are that program's.
 func passThrough(name, short string, do func(ctx context.Context, args []string, stdout, stderr io.Writer) int, stdout, stderr io.Writer) *cobra.Command {
 	return &cobra.Command{
 		Use:                name + " [argument]...",
@@ -206,10 +161,6 @@ func passThrough(name, short string, do func(ctx context.Context, args []string,
 	}
 }
 
-// afterDash is the command a wrapper runs: every word after the `--` that ends the wrapper's own
-// flags. A word before it is no flag of the wrapper's and no part of the command, and is refused,
-// as is a word with no `--` at all; no `--` and no word is no command (nil), which the wrapper
-// refuses in its own words.
 func afterDash(cmd *cobra.Command, args []string) ([]string, error) {
 	dash := cmd.ArgsLenAtDash()
 	switch {

@@ -12,9 +12,6 @@ import (
 	"github.com/sjawhar/envoy/testexec"
 )
 
-// thisTestIn links this test binary into dir under name, or copies it where a link cannot be made,
-// so a child run of it finds its siblings in a directory the test can write: Bazel runs the test
-// binary from a read-only directory.
 func thisTestIn(t *testing.T, dir, name string) string {
 	t.Helper()
 	self, err := os.Executable()

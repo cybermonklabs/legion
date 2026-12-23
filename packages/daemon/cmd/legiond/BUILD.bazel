@@ -4,7 +4,6 @@ go_library(
     name = "legiond_lib",
     srcs = ["main.go"],
     importpath = "github.com/sjawhar/legion/daemon/cmd/legiond",
-    # .github/scripts embeds it in the release-flagged legiond its notices check cross-builds.
     visibility = ["//.github/scripts:__pkg__"],  # keep
     deps = ["//packages/daemon/internal/app"],
 )
@@ -15,7 +14,6 @@ go_binary(
     visibility = ["//visibility:public"],
 )
 
-# The config-check test compares a linked plugin pair with one set in legion.yaml.
 # keep
 go_binary(
     name = "legiond_plugin_fixture",
@@ -61,7 +59,6 @@ go_test(
         "LEGIOND_TEST_RELEASE": "$(rlocationpath :legiond_release_fixture)",
     },
     services = ["postgres"],
-    # The closure check runs go list for the release platforms.
     tags = [
         "no-sandbox",
         "requires-network",

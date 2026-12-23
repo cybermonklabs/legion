@@ -55,7 +55,6 @@ type Operator struct {
 	Base   string
 	Bearer string
 
-	// OnSuccess reads response headers after a complete 2xx answer. It is optional.
 	OnSuccess func(http.Header)
 }
 

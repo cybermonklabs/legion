@@ -107,11 +107,11 @@ history.
 ## The Go legion's version arguments and the command that prints its envoy packages
 
 The Go `legion`. The binary embeds its prompts (`internal/prompts/roles`), so a docs:
-commit there still releases. The notices scripts and the target list are runtime inputs of the
-release archives and worker image, so any change to one needs a new tag rather than a CI-only
-rebuild. The envoy packages of `LEGION_VERSION_ARGS` are the union of the packages
+commit there still releases. A change to the `sdd` skill or the Legion role skill table also cuts a worker release, because deployment pins consume the worker digest from a `legion-v*` release.
+The notices scripts and the target list are runtime inputs of the release archives and worker image, so any change to one needs a new tag rather than a CI-only rebuild.
+The Envoy packages of `LEGION_VERSION_ARGS` are the union of the packages
 `go list -deps ./cmd/legion ./cmd/legiond` reaches through the module's `replace` on ../envoy,
-public and internal, so a change to any of them changes a binary and must release one, and the envoy module's own go.mod and go.sum decide
+public and internal, so a change to any of them changes a binary and must release one, and the Envoy module's own go.mod and go.sum decide
 which versions of their dependencies it links. The build runs in the workspace the root go.work
 binds (`go env GOWORK` in packages/daemon names it, and release.yaml sets no GOWORK), so its go,
 godebug, use and replace lines set what the binary builds with: one `godebug` line added to it

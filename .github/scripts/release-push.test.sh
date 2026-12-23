@@ -3596,12 +3596,6 @@ for target_list in go-release-targets agent-secrets-client-targets envoy-infra-t
 done
 
 # notices_run <name> [<variable>=<value>...]: the script over the records in $nf/built named by
-# the array records, writing into $nf/<name>, with the stubs' calls in $calls, the packages each
-# notices file was written for in $packages, its standard output in $out, its standard error in
-# $err and its status in $rc. Each run's environment holds CGO_ENABLED=1 and plan9/386, which no
-# target names, so a logged 0 and target are set inside, by the loop's export.
-# LEGION_RELEASE_LDFLAGS and LEGIOND_RELEASE_LDFLAGS are the -X lists the release links legion and
-# legiond with, as the target sets them, unless the run gives its own.
 release_ldflags='-X main.revision=0000000000000000000000000000000000000000 -X main.release=v0.0.0 -X main.piLegionVersion=0.0.0 -X main.piEnvoyVersion=0.0.0 -X github.com/sjawhar/legion/daemon/internal/api.contractOrder=v1:'
 app=github.com/sjawhar/legion/daemon/internal/app
 daemon_ldflags="-X $app.revision=0000000000000000000000000000000000000000 -X $app.release=v0.0.0 -X $app.piLegionVersion=0.0.0 -X $app.piEnvoyVersion=0.0.0 -X github.com/sjawhar/legion/daemon/internal/api.contractOrder=v1:"
@@ -3634,8 +3628,6 @@ notices_run() {
 written() { find "$nd" -type f | wc -l | tr -d ' '; }
 
 echo "Case: go-release-notices.sh holds release-build-legion.sh's link and linkd commands to the built legion's and legiond's, then writes each target's notices"
-# Bazel built the binaries before the test, so the script runs no go build: it runs link and linkd
-# mode with a recording go of its own, which the logging go on PATH never sees.
 printf '{"legion":["linux/amd64","darwin/arm64"],"envoy":[]}\n' > "$nf/.github/go-release-targets.json"
 records=("${legion_records[@]}")
 notices_run notices-legion

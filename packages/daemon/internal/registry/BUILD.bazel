@@ -33,7 +33,6 @@ go_test(
         "procstart_test.go",
         "registry_test.go",
     ],
-    deadline = 900,  # keep
     embed = [":registry"],
     tags = ["x86_64"],
     deps = [

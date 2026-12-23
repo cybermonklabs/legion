@@ -6,7 +6,6 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// Darwin's SZOMB process state marks an exited process.
 const processZombie = 5
 
 func readKernelProcessStart(pid int) (string, bool, error) {

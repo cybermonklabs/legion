@@ -31,7 +31,7 @@ func TestMain(m *testing.M) {
 
 func run(ctx context.Context, argv []string, stdout, stderr io.Writer) int {
 	root := clicmd.Root(argv[0], os.Stdin, stdout, stderr)
-	root.AddCommand(Commands(stdout, stderr)...)
+	root.AddCommand(Commands(stdout, stderr, "")...)
 	return clicmd.Execute(ctx, root, argv[1:])
 }
 

@@ -12,8 +12,6 @@ import (
 	"github.com/spf13/cobra"
 )
 
-// forwarded is each command legion runs by executing legiond, by its words, with the help line
-// legion lists for it.
 var forwarded = []struct {
 	words []string
 	short string
@@ -25,7 +23,6 @@ var forwarded = []struct {
 	{[]string{"merge-history-report"}, clicmd.MergeHistoryReportShort},
 }
 
-// forwardAtStartup names the daemon commands that can exec before installing signal handlers.
 func forwardAtStartup(args []string) string {
 	for _, forward := range forwarded {
 		if len(args) < len(forward.words) || !slices.Equal(args[:len(forward.words)], forward.words) {

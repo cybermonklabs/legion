@@ -68,7 +68,6 @@ func buildLegion(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
 	if root := os.Getenv("TEST_SRCDIR"); root != "" {
-		// The CLI resolves the daemon beside its own executable, not beside a runfiles symlink.
 		for _, fixture := range [][2]string{{"legion", "LEGIOND_TEST_CLI"}, {"legiond", "LEGIOND_TEST_DAEMON"}} {
 			src, err := os.Open(bazelFixture(t, root, fixture[1]))
 			if err != nil {
@@ -100,7 +99,6 @@ func TestLegionStopStopsLegiond(t *testing.T) {
 	daemonLifecycle(t, false)
 }
 
-// daemonLifecycle shares the bounded first boot; the tests exercise distinct transitions after it.
 func daemonLifecycle(t *testing.T, checkSecond bool) {
 	t.Helper()
 	// Not parallel: the registry home is process-wide.
@@ -111,8 +109,6 @@ func daemonLifecycle(t *testing.T, checkSecond bool) {
 	plantBrokenSidecars(t, legions)
 	_, natsURL := testnats.StartInProcess(t)
 	dir := testtmp.Dir(t, control.SocketName)
-	// A tmux boot refuses a PATH its launcher directory does not lead (tmux.CheckLauncherFirst), and
-	// every legion and legiond this test starts inherits this process's PATH.
 	t.Setenv("PATH", workerbin.LauncherDir(dir)+string(filepath.ListSeparator)+os.Getenv("PATH"))
 	home := t.TempDir()
 	profile := filepath.Dir(testbin.WriteOMPProfile(t, home, "", ""))
@@ -132,7 +128,6 @@ func daemonLifecycle(t *testing.T, checkSecond bool) {
 		}
 	}
 	omp := filepath.Join(home, "omp")
-	// The boot gate reads --help for the session flags every pane's resume carries.
 	script := "#!/bin/sh\nif [ \"$1\" = --help ]; then\n" +
 		"echo '      --resume-in-cwd                   Keep the launch directory with a named --resume or --restore without moving the session file'\n" +
 		"echo '      --session-id=<value>              Resume the session with this id (a lowercase UUID), or start a new session under it'\n" +

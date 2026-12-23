@@ -103,8 +103,6 @@ for target in linux/amd64 darwin/arm64; do
 done
 
 echo "case: each release archive carries legion and legiond, for every target the repository's .github/go-release-targets.json lists"
-# The repository's own list, not the fixture's: a list that names no legiond for its legion targets
-# leaves the release with archives that hold no daemon, and this case is what fails then.
 targets_file="$script_dir/../go-release-targets.json"
 check "the repository's target list is readable at $targets_file" "$([ -r "$targets_file" ] && echo true || echo false)"
 root=$(fixture archives)

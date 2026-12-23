@@ -8,17 +8,6 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// GateDocuments returns the issue's step-to-document pairs in DesignSteps' order, not the order a
-// tree is gated in (TreeSteps), so two reads of the same gates compare pair by pair. An empty set
-// clears the documents Dispatch holds. Retired decisions rows are excluded by the store's gate
-// reads.
-//
-// Each pair says whether it holds the issue's tree (DesignGateDocument.Holds): whether the steps
-// that tree is gated on (TreeSteps over steps, the deployment's list, and gates, the issue's own
-// rows) name its step. The rule is the daemon's alone, so Dispatch is told the answer rather than
-// left to work it out from the project's list, which does not name a criteria row a root
-// registered beside a deployment that gates spec and not criteria. A caller gives the deployment's
-// steps, never a tree's, since this applies TreeSteps itself.
 func GateDocuments(steps []DesignStep, gates map[DesignStep]DesignGate) []DesignGateDocument {
 	gated := TreeSteps(steps, gates)
 	documents := make([]DesignGateDocument, 0, len(gates))
@@ -33,13 +22,6 @@ func GateDocuments(steps []DesignStep, gates map[DesignStep]DesignGate) []Design
 	return documents
 }
 
-// PublishChangedGates publishes changed documents and gate state in the gate write's transaction.
-// A tree's members read the root's gate, so an opening or closing is published to each member.
-//
-// The enqueue goes through the store the caller holds, which is what tells the issue's board lane
-// on commit that a publication is due (the daemon's projectRecords), and it is here rather than
-// inside Postgres.PutGate because PutGate is also what every test seed writes a gate with: an
-// enqueue there would queue a publication under each of them.
 func PublishChangedGates(ctx context.Context, store Store, tx pgx.Tx, steps []DesignStep, issue string,
 	before map[DesignStep]DesignGate, now time.Time) error {
 	after, err := store.GatesOf(ctx, tx, issue)
@@ -95,7 +77,6 @@ func PublishChangedGates(ctx context.Context, store Store, tx pgx.Tx, steps []De
 	return nil
 }
 
-// QueueGatePublication publishes the issue's documents and its tree's evaluated gate.
 func QueueGatePublication(ctx context.Context, store Store, tx pgx.Tx, steps []DesignStep, issue Issue, now time.Time) error {
 	gates, err := store.GatesOf(ctx, tx, issue.Key)
 	if err != nil {

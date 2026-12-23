@@ -44,10 +44,6 @@ _ENVOY_INFRA_TARGETS = [
     "darwin/arm64",
 ]
 
-# The -X lists that release-build-legion.sh's link and linkd modes link legion and legiond with
-# (release_ldflags and daemon_ldflags with their placeholder values), each in its order.
-# go-release-notices.sh holds each mode's go command to its list (LEGION_RELEASE_LDFLAGS and
-# LEGIOND_RELEASE_LDFLAGS below), so an -X the release gains fails the check until it is linked here.
 _LEGION_RELEASE_X_DEFS = {
     "main.revision": "0000000000000000000000000000000000000000",
     "main.release": "v0.0.0",
@@ -65,9 +61,6 @@ _LEGIOND_RELEASE_X_DEFS = {
 }
 
 # Each command the releases cross-compile and no other target compiles for every release target:
-# legion and legiond (release.yaml), the darwin agent-secrets client (release-envoy-listener.yaml)
-# and every command of packages/envoy/infra/cmd (release-envoy-infra.yaml), as (command, binary,
-# target).
 # Each is built for the target's rules_go platform, which has cgo off, as each of those release
 # builds sets CGO_ENABLED=0. These are Bazel actions, cached as any other, so a change compiles
 # again only the packages it touches, for each platform. A test's host go has no build cache that
@@ -93,6 +86,7 @@ _RELEASE_BINARIES = [
 
 def release_targets():
     """Declares the targets."""
+
     # Job test-arm64: the release scripts, with the declared changie the fold-notes cases render
     # with and the declared PyYAML that release-push.test.sh's read of a workflow job's `if:`
     # imports, in the sandbox: no case reaches the network, so the result is reused until an input
@@ -119,6 +113,7 @@ def release_targets():
         tools = [
             "changie",
             "pyyaml",
+            "tar",
         ],
     )
 
@@ -233,10 +228,6 @@ def release_targets():
     )
 
     # Job test-arm64: the legion release path check and the legion build it asks, its second
-    # harness. Its build cases run the host go's go build for every release target over a scratch
-    # module of its own, which writes the job's build cache (GOCACHE): the sandbox mounts that
-    # read-only, so no-sandbox, as check_legion_release_paths_test above. One case reads the
-    # repository's own target list.
     harness_test(
         name = "release_build_legion_test",
         src = "release-build-legion.test.sh",
@@ -293,8 +284,6 @@ def release_targets():
         ],
     )
 
-    # legion and legiond, each linked with its release -X list, so a variable the linker refuses to
-    # set fails its link.
     go_binary(
         name = "legion_release",
         embed = ["//packages/daemon/cmd/legion:legion_lib"],

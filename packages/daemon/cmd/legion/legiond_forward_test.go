@@ -34,7 +34,6 @@ func legionForForwardTest(t *testing.T) string {
 			t.Fatal(err)
 		}
 	}
-	// The prebuilt CLI reads its deadline beside its executable, even with a stand-in daemon.
 	if err := os.Symlink(binary+".deadline", copy+".deadline"); err != nil {
 		t.Fatal(err)
 	}
@@ -194,8 +193,6 @@ func TestForwardDoesNotLoseSIGTERMBeforeExec(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, args := range [][]string{{"start"}, {"config", "check"}} {
-		// Cover the startup window of this machine, rather than assuming the Go binary starts
-		// equally quickly on a workstation and in the build pool.
 		calCtx, calCancel := context.WithTimeout(context.Background(), 10*time.Second)
 		cal := exec.CommandContext(calCtx, binary, args...)
 		stdout, err := cal.StdoutPipe()

@@ -1,23 +1,3 @@
-// Package changelocktakers holds the census of the change log's lock takers, changeLockGoTakers
-// of internal/dispatch/delivery/change_outbox_test.go, to the code: its keys are exactly the
-// takers of the lock among the top-level functions of the non-test files of package
-// internal/dispatch/delivery, each written "<file>:<function> -> <name>" for a function whose
-// body names queueLockChanges or lockChangesStatement (changes.go).
-//
-// The change log's lock, pg_advisory_xact_lock(6900, 0), orders each writer of a delivery change
-// against the drain and every reader's cursor, and the lock order tests drive each taker the
-// census names with the test it names beside it, so a taker the census leaves out takes the lock
-// in an order no test holds. The rule reports:
-//
-//   - each taker the census does not name, at its function's declaration;
-//   - each key of the census that no taker has, at the key;
-//   - a test pass whose files declare no census, a census that is no composite literal, and a key
-//     the rule cannot read as a string constant.
-//
-// A file is named by its base name, a method by its own name alone, and a function names one of
-// the two where an identifier of its body, a function literal's among them, has that name. The
-// census is a test file's, so the rule is judged in the pass of package delivery whose files hold
-// its test files; the package's plain pass reports nothing.
 package changelocktakers
 
 import (
@@ -34,9 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/internal/report"
 )
 
-// Analyzer reports each function of package delivery whose body names queueLockChanges or
-// lockChangesStatement and that changeLockGoTakers does not name, and each name of that census
-// that no such function has.
 var Analyzer = &analysis.Analyzer{
 	Name: "changelocktakers",
 	Doc:  "reports a top-level function of a non-test file of internal/dispatch/delivery whose body names queueLockChanges or lockChangesStatement and that changeLockGoTakers (change_outbox_test.go) does not name as <file>:<function> -> <name>, and a name of that census no such function has",

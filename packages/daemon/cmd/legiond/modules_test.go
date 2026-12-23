@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/testcheckout"
 )
 
-// legiondModules is the non-workspace module closure of the daemon on both release operating systems.
 const legiondModules = `
 cel.dev/expr
 cloud.google.com/go

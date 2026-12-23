@@ -143,8 +143,6 @@ if [ -n "${TEST_SRCDIR:-}" ]; then
   daemon="$TEST_SRCDIR/${LEGION_STAGE1_DAEMON_BIN:?the stage 1 target must declare the legiond binary}"
   [ -x "$binary" ] || fail "the declared legion binary is not executable: $binary"
   [ -x "$daemon" ] || fail "the declared legiond binary is not executable: $daemon"
-  # Copy the pair: resolving a runfiles symlink would otherwise look for the sibling in the
-  # Bazel output directory of the binary that was invoked.
   cp -L -- "$binary" "$work/legion"
   cp -L -- "$daemon" "$work/legiond"
   [ -x "${LEGION_TEST_TMUX:?the stage 1 target must declare tmux}" ] ||
@@ -273,8 +271,7 @@ postgres_dsn: '$daemon_dsn'
 state_dir: $work/state
 operator_token_file: $work/operator-token
 admission_p0_bound: 3
-# The wake pacing off (INFRA-976): this proof's waits are bounded, and at the default of 8 wakes a
-# minute every wake after the first would spend those waits queueing for its turn.
+# Keep wake pacing off so a start does not wait for a pacing turn.
 worker_wakes_per_minute: 0
 envoy_url: http://legion:fixture-envoy-password@127.0.0.1:9020
 projects:
@@ -304,6 +301,10 @@ if "${pane_home[@]}" "$work/legion" start --config "$work/bad.yaml" 2>"$work/ref
 fi
 grep -qF "$pg_address" "$work/refusal.log" || {
   echo "the refusal does not name the host that refused the password"
+  exit 1
+}
+grep -qF '(SQLSTATE 28P01)' "$work/refusal.log" || {
+  echo "the refusal does not report invalid_password (SQLSTATE 28P01)"
   exit 1
 }
 grep -q 'hunter2' "$work/refusal.log" && {

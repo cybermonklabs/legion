@@ -32,10 +32,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// pauseOperatorToken is the operator bearer of the pause commands' test daemon.
 const pauseOperatorToken = "operator-bearer-for-pause-tests"
 
-// pauseCommandClock is the test daemon's pause clock, moved by the test alone.
 type pauseCommandClock struct {
 	mu sync.Mutex
 	at time.Time
@@ -53,9 +51,6 @@ func (c *pauseCommandClock) advance(d time.Duration) {
 	c.at = c.at.Add(d)
 }
 
-// pauseState is the state route's source for the pause commands' test daemon: the daemon's own
-// read of the project's pause on the state's snapshot (api.PauseStateTx, which the daemon's
-// source.State calls), and the project's claims, under the rest of a state that holds nothing.
 type pauseState struct {
 	store *store.Store
 	now   func() time.Time
@@ -74,26 +69,18 @@ func (s pauseState) State(ctx context.Context, tx pgx.Tx) (api.State, []supervis
 	return state, claims, err
 }
 
-// Record is the state's record of one issue, answered as State answers the whole state.
 func (s pauseState) Record(ctx context.Context, tx pgx.Tx, _ string, _ *runtime.CallerPod) (api.State, []supervise.Claim, error) {
 	return s.State(ctx, tx)
 }
 
-// ObservedState answers the empty state for the observed view: the pause commands read the whole
-// state.
 func (pauseState) ObservedState(context.Context, pgx.Tx) (api.State, []supervise.Claim, error) {
 	return api.State{}, nil, nil
 }
 
-// Claim is the project's stored claim of token, read through tx from the store State reads the
-// project's claims from.
 func (s pauseState) Claim(ctx context.Context, tx pgx.Tx, token legionclaim.Token) (supervise.Claim, bool, error) {
 	return s.store.ClaimOfProjectTx(ctx, tx, "legion", token)
 }
 
-// pauseCommandDaemon is a daemon of project LEGION as `legion project` and `legion state` reach it:
-// the real api.NewServer with the real pause service (internal/pause) over a database of the
-// test's own, on a loopback port.
 type pauseCommandDaemon struct {
 	t         *testing.T
 	store     *store.Store
@@ -108,10 +95,7 @@ func newPauseCommandDaemon(t *testing.T) *pauseCommandDaemon {
 	st := testpg.CloneStore(t, "legion_cmd_pause")
 	clock := &pauseCommandClock{at: time.Date(2026, 11, 16, 9, 0, 0, 0, time.UTC)}
 	quiet := slog.New(slog.NewTextHandler(io.Discard, nil))
-	// A configuration that can hold a pause: runtime: kubernetes with the idle release on and a
-	// wake pacing of 8 a minute (pause.Unavailable).
-	capable := config.Config{Runtime: config.Runtime{Name: "kubernetes", Kubernetes: &config.Kubernetes{IdleRelease: config.DefaultIdleRelease()}},
-		WorkerWakesPerMinute: 8}
+	capable := config.Config{Runtime: config.Runtime{Name: "kubernetes", Kubernetes: &config.Kubernetes{IdleRelease: config.DefaultIdleRelease()}}}
 	svc, err := pause.New(pause.Options{Store: st, Records: record.NewStore(), Project: "LEGION", Config: capable, Log: quiet, Now: clock.now})
 	if err != nil {
 		t.Fatalf("build the pause service: %v", err)
@@ -125,8 +109,6 @@ func newPauseCommandDaemon(t *testing.T) *pauseCommandDaemon {
 		tokenFile: writeFile(t, "operator-token", pauseOperatorToken+"\n")}
 }
 
-// legion runs `legion <args>` against the daemon's port, and holds its output to the one rule every
-// run keeps: the operator token is in neither stream, whatever happened.
 func (d *pauseCommandDaemon) legion(args ...string) (int, string, string) {
 	d.t.Helper()
 	var out, errb bytes.Buffer
@@ -139,7 +121,6 @@ func (d *pauseCommandDaemon) legion(args ...string) (int, string, string) {
 	return code, out.String(), errb.String()
 }
 
-// succeed runs `legion <args>` and requires exit 0 with nothing on stderr.
 func (d *pauseCommandDaemon) succeed(args ...string) string {
 	d.t.Helper()
 	code, out, errb := d.legion(args...)
@@ -149,7 +130,6 @@ func (d *pauseCommandDaemon) succeed(args ...string) string {
 	return out
 }
 
-// pauses is how many pauses the store holds.
 func (d *pauseCommandDaemon) pauses() int {
 	d.t.Helper()
 	var n int
@@ -159,7 +139,6 @@ func (d *pauseCommandDaemon) pauses() int {
 	return n
 }
 
-// stateLines is every line `legion state` printed that begins with prefix.
 func stateLines(out, prefix string) []string {
 	var lines []string
 	for _, line := range strings.Split(out, "\n") {
@@ -170,18 +149,10 @@ func stateLines(out, prefix string) []string {
 	return lines
 }
 
-// TestPauseCommands is the CLI half of check k5 of dispatch://INFRA-3759: `legion project pause
-// --reason <text>` and `legion project resume` pause and resume the project with the operator's
-// token and record the operator; `legion state` prints one line with the pause's since, by, reason
-// and the roles it waits on while the project is paused, and one line with the last pause and who
-// ended it while it runs; and `legion config check` names each setting under which a daemon cannot
-// hold a pause.
-//
 //nolint:paralleltest // legiontest.LegionState changes the process environment.
 func TestPauseCommands(t *testing.T) {
 	t.Run("pause, state, resume, state", func(t *testing.T) {
 		d := newPauseCommandDaemon(t)
-		// A live role of the project, whose stop the pause asks and waits on.
 		if err := d.store.PutClaim(context.Background(), supervise.Claim{Token: "legion-legion-legion-208-implementer",
 			Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208", Role: legionclaim.RoleImplementer, Generation: 1,
 			State: supervise.StateIdle}); err != nil {
@@ -190,8 +161,6 @@ func TestPauseCommands(t *testing.T) {
 		reach := []string{"--operator-token-file", d.tokenFile}
 		const reason = "the model provider is refusing every turn"
 
-		// No --reason is a usage error that reaches nothing, a blank one the daemon's refusal, and
-		// a wrong bearer the operator routes' 403: none of them pauses anything.
 		if code, _, errb := d.legion(append([]string{"project", "pause"}, reach...)...); code != 2 || !strings.Contains(errb, "--reason is required") {
 			t.Fatalf("legion project pause with no --reason = %d, stderr %q; want 2 naming --reason", code, errb)
 		}
@@ -255,7 +224,6 @@ func TestPauseCommands(t *testing.T) {
 			t.Fatalf("legion state after the resume printed %q, want no paused line", still)
 		}
 
-		// --json prints the daemon's answer as it served it.
 		var again api.ProjectPauseResponse
 		if err := decodeAnswer([]byte(d.succeed(append([]string{"project", "pause", "--reason", "a second outage", "--json"}, reach...)...)), &again); err != nil ||
 			again.Pause.ID == open.ID || again.Pause.By.Kind != string(store.PauseByOperator) {
@@ -296,8 +264,6 @@ func TestPauseCommands(t *testing.T) {
 		}
 	})
 
-	// `legion config check` names the gap under each setting that turns the pause off, and says
-	// nothing of the pause for a file that can hold one; the exit stays 0 either way.
 	t.Run("config check names the setting that turns the pause off", func(t *testing.T) {
 		legiontest.LegionState(t)
 		tmux, _ := workflowConfig(t, 13370, "")
@@ -307,8 +273,8 @@ func TestPauseCommands(t *testing.T) {
 			{"runtime: tmux", tmux, tmuxPauseUnavailable},
 			{"idle_minutes: 0", legiontest.KubernetesCheckConfig(t, "    idle_release: {idle_minutes: 0}\n"),
 				"pause unavailable: runtime.kubernetes.idle_release.idle_minutes: 0\n"},
-			{"worker_wakes_per_minute: 0", legiontest.KubernetesCheckConfig(t, "worker_wakes_per_minute: 0\n"), "pause unavailable: worker_wakes_per_minute: 0\n"},
-			{"a file that can hold a pause", legiontest.KubernetesCheckConfig(t, ""), ""},
+			{"wake pacing explicitly off", legiontest.KubernetesCheckConfig(t, "worker_wakes_per_minute: 0\n"), ""},
+			{"wake rate omitted", legiontest.KubernetesCheckConfig(t, ""), ""},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				var out, errb bytes.Buffer
@@ -326,12 +292,6 @@ func TestPauseCommands(t *testing.T) {
 	})
 }
 
-// scriptedRelease is the daemon's project release as `legion project release` reaches it: the
-// start answers the first of views, and each read after it the next one, the last for ever, so a
-// test scripts a release that runs and then finishes. A dry run answers dry, unless ran says a
-// release already ran in this process, which every start then answers, as the daemon's does. The
-// real release is internal/daemon's, whose own tests run it; this is what the command prints and
-// how it exits.
 type scriptedRelease struct {
 	mu         sync.Mutex
 	noPod      bool
@@ -394,8 +354,6 @@ func (*scriptedRelease) Answer(context.Context, legionclaim.Token, string, uint6
 	return errors.New("the scripted release takes no answer")
 }
 
-// releaseDaemon is the operator surface with release as its project release, and the release's
-// poll shortened so a release that finishes is read without waiting five seconds a read.
 func releaseDaemon(t *testing.T, release *scriptedRelease) *operatorDaemon {
 	t.Helper()
 	poll := projectReleasePoll
@@ -404,8 +362,6 @@ func releaseDaemon(t *testing.T, release *scriptedRelease) *operatorDaemon {
 	return newOperatorDaemon(t, func(o *api.Options) { o.ProjectRelease = release })
 }
 
-// projectRelease runs `legion project release <args>` and holds it to the rule every operator
-// command keeps: the operator token is in neither stream.
 func (d *operatorDaemon) projectRelease(args ...string) (int, string, string) {
 	d.t.Helper()
 	var out, errb bytes.Buffer
@@ -466,7 +422,6 @@ func TestProjectReleaseRefusesToRunWithoutTheOperatorTokenFile(t *testing.T) {
 }
 
 func TestProjectReleaseFindsTheDaemonAsLegionStateDoes(t *testing.T) {
-	// Not parallel: it sets LEGION_DAEMON_URL (t.Setenv) and the package variable projectReleasePoll (releaseDaemon).
 	for name, reach := range map[string]func(t *testing.T, d *operatorDaemon) []string{
 		"--port": func(_ *testing.T, d *operatorDaemon) []string { return d.reach() },
 		"LEGION_DAEMON_URL": func(t *testing.T, d *operatorDaemon) []string {
@@ -494,7 +449,6 @@ func TestProjectReleaseFindsTheDaemonAsLegionStateDoes(t *testing.T) {
 }
 
 func TestProjectReleasePrintsOneLinePerSandboxAndPerStoppedClaim(t *testing.T) {
-	// Not parallel: it sets the package variable projectReleasePoll (releaseDaemon).
 	d := releaseDaemon(t, finishingRelease([]api.ReleasedSandbox{releasedCleanPod, releasedCache},
 		[]api.ReleasedClaim{releasedArchitect, releasedImplementer}))
 	code, out, errb := d.projectRelease(d.reach()...)
@@ -517,7 +471,6 @@ func TestProjectReleasePrintsOneLinePerSandboxAndPerStoppedClaim(t *testing.T) {
 }
 
 func TestProjectReleasePrintsOneJSONObject(t *testing.T) {
-	// Not parallel: it sets the package variable projectReleasePoll (releaseDaemon).
 	release := finishingRelease([]api.ReleasedSandbox{releasedCleanPod}, []api.ReleasedClaim{releasedArchitect})
 	d := releaseDaemon(t, release)
 	code, out, errb := d.projectRelease(append(d.reach(), "--json")...)
@@ -538,7 +491,6 @@ func TestProjectReleasePrintsOneJSONObject(t *testing.T) {
 }
 
 func TestProjectReleaseExitsOneForALeftPod(t *testing.T) {
-	// Not parallel: it sets the package variable projectReleasePoll (releaseDaemon).
 	left := api.ReleasedSandbox{Name: "legion-legion-legion-209", Kind: "issue", Issue: "LEGION-209", Outcome: api.ReleaseLeft,
 		Reason: "an operator suspended its implementer"}
 	held := api.ReleasedClaim{Token: "legion-legion-legion-209-implementer", Issue: "LEGION-209", Role: legionclaim.RoleImplementer,
@@ -558,7 +510,6 @@ func TestProjectReleaseExitsOneForALeftPod(t *testing.T) {
 }
 
 func TestProjectReleaseExitsZeroWithWorkLostAndNamesTheWorkspace(t *testing.T) {
-	// Not parallel: it sets the package variable projectReleasePoll (releaseDaemon).
 	commits, changed := 2, true
 	answered := time.Date(2026, 11, 15, 9, 4, 0, 0, time.UTC)
 	lost := api.ReleasedSandbox{Name: "legion-legion-legion-209", Kind: "issue", Issue: "LEGION-209", Outcome: api.ReleaseDeletedLost,
@@ -577,7 +528,6 @@ func TestProjectReleaseExitsZeroWithWorkLostAndNamesTheWorkspace(t *testing.T) {
 }
 
 func TestProjectReleaseNamesTheReadAPodsCountIsFrom(t *testing.T) {
-	// Not parallel: it sets the package variable projectReleasePoll (releaseDaemon).
 	commits, unchanged := 3, false
 	kept := api.ReleasedSandbox{Name: "legion-legion-legion-209", Kind: "issue", Issue: "LEGION-209", Outcome: api.ReleaseDeletedReadRefused,
 		Commits: &commits, WorkingCopyChanged: &unchanged, Reason: "no role process other than the reviewer's ran at the last read",
@@ -595,7 +545,6 @@ func TestProjectReleaseNamesTheReadAPodsCountIsFrom(t *testing.T) {
 }
 
 func TestProjectReleaseExitsOneWhenTheWaitEndsFirst(t *testing.T) {
-	// Not parallel: it sets the package variable projectReleasePoll (releaseDaemon).
 	d := releaseDaemon(t, &scriptedRelease{views: []api.ProjectReleaseResponse{waitingRelease()}})
 	began := time.Now()
 	code, out, errb := d.projectRelease(append(d.reach(), "--wait", "300ms")...)
@@ -610,13 +559,7 @@ func TestProjectReleaseExitsOneWhenTheWaitEndsFirst(t *testing.T) {
 	}
 }
 
-// A read of the release that --wait cuts leaves the release the daemon already answered as it
-// stands: the command prints that release and exits 1 saying the release goes on, as it does when
-// the wait ends between two reads. Each read here takes longer than the whole wait, so the wait
-// ends inside the first read on every run; TestProjectReleaseExitsOneWhenTheWaitEndsFirst meets
-// the same cut only when a read happens to start just before its wait ends.
 func TestProjectReleasePrintsTheReleaseItHoldsWhenTheWaitCutsARead(t *testing.T) {
-	// Not parallel: it sets the package variable projectReleasePoll (releaseDaemon).
 	d := releaseDaemon(t, &scriptedRelease{views: []api.ProjectReleaseResponse{waitingRelease()}, readTakes: 3 * time.Second})
 	code, out, errb := d.projectRelease(append(d.reach(), "--wait", "300ms")...)
 	if code != 1 || !strings.Contains(errb, releaseGoesOn) {
@@ -628,7 +571,6 @@ func TestProjectReleasePrintsTheReleaseItHoldsWhenTheWaitCutsARead(t *testing.T)
 }
 
 func TestProjectReleaseDryRunTheWaitEndsSaysNothingStarted(t *testing.T) {
-	// Not parallel: it sets the package variable projectReleasePoll (releaseDaemon).
 	d := releaseDaemon(t, &scriptedRelease{startTakes: 3 * time.Second})
 	code, _, errb := d.projectRelease(append(d.reach(), "--dry-run", "--wait", "300ms")...)
 	if code != 1 || !strings.Contains(errb, releaseDryRunStartsNothing) || strings.Contains(errb, releaseMayNotHaveStarted) {
@@ -637,7 +579,6 @@ func TestProjectReleaseDryRunTheWaitEndsSaysNothingStarted(t *testing.T) {
 }
 
 func TestProjectReleaseTheWaitEndsBeforeTheStartIsAnsweredSaysItMayNotHaveStarted(t *testing.T) {
-	// Not parallel: it sets the package variable projectReleasePoll (releaseDaemon).
 	d := releaseDaemon(t, &scriptedRelease{views: []api.ProjectReleaseResponse{waitingRelease()}, startTakes: 3 * time.Second})
 	code, out, errb := d.projectRelease(append(d.reach(), "--wait", "300ms")...)
 	if code != 1 || !strings.Contains(errb, releaseMayNotHaveStarted) || strings.Contains(errb, "goes on in the daemon") {
@@ -722,7 +663,6 @@ func TestProjectReleaseExitsOneWhenAPauseHoldsTheProject(t *testing.T) {
 }
 
 func TestProjectReleaseDryRunAnsweredWithAReleaseReadsThatRelease(t *testing.T) {
-	// Not parallel: it sets the package variable projectReleasePoll (releaseDaemon).
 	left := api.ReleasedSandbox{Name: "legion-legion-legion-209", Kind: "issue", Issue: "LEGION-209", Outcome: api.ReleaseLeft,
 		Reason: "an operator suspended its implementer"}
 	release := finishingRelease([]api.ReleasedSandbox{left, releasedCleanPod}, []api.ReleasedClaim{releasedArchitect})
@@ -753,7 +693,6 @@ func TestProjectReleaseDryRunAnsweredWithAReleaseReadsThatRelease(t *testing.T) 
 }
 
 func TestProjectReleaseDryRunAnsweredWithAReleaseSaysThatReleaseGoesOn(t *testing.T) {
-	// Not parallel: it sets the package variable projectReleasePoll (releaseDaemon).
 	d := releaseDaemon(t, &scriptedRelease{ran: true, views: []api.ProjectReleaseResponse{waitingRelease()}, readTakes: 3 * time.Second})
 	code, _, errb := d.projectRelease(append(d.reach(), "--dry-run", "--wait", "300ms")...)
 	if code != 1 || !strings.Contains(errb, releaseGoesOn) || strings.Contains(errb, releaseDryRunStartsNothing) {
@@ -784,9 +723,6 @@ func TestProjectReleaseRefusesTheOperatorsStartsThroughTheCommands(t *testing.T)
 	}
 }
 
-// The pause lines of `legion state` and of the pause commands' answers show a pause's reason and
-// the controller's session as terminalText: the controller or the operator wrote them, so an ESC
-// or a BEL in them can neither set the window title nor ring.
 func TestThePauseLinesShowAReasonAsTerminalText(t *testing.T) {
 	t.Parallel()
 	since := time.Date(2026, 11, 16, 9, 0, 0, 0, time.UTC)

@@ -107,7 +107,6 @@ two_tree_build() {
   go -C "$source/packages/daemon" build -buildvcs=false \
     -ldflags "-X main.revision=$commit -X github.com/sjawhar/legion/daemon/internal/api.contractOrder=$stamp" \
     -o "$dest/legion" ./cmd/legion || return 1
-  # `legion start` and `legion config check` exec the legiond beside legion, in a tree that has one.
   if [ -d "$source/packages/daemon/cmd/legiond" ]; then
     go -C "$source/packages/daemon" build -buildvcs=false \
       -ldflags "-X github.com/sjawhar/legion/daemon/internal/app.revision=$commit -X github.com/sjawhar/legion/daemon/internal/api.contractOrder=$stamp" \

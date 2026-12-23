@@ -484,7 +484,8 @@ write_role_apps() {
 }
 
 write_legion_config() {
-  local -a pane_env=()
+  # Resolve toolchain defaults before the daemon and its panes switch to their scratch HOME.
+  local -a pane_env=("RUSTUP_HOME=${RUSTUP_HOME:-$HOME/.rustup}" "CARGO_HOME=${CARGO_HOME:-$HOME/.cargo}")
   [ -z "$model_base_url" ] || pane_env+=("ANTHROPIC_BASE_URL=$model_base_url")
   {
     scratch_legion_config
@@ -510,9 +511,10 @@ start_daemon() {
 
 
 fresh_project_key() {
-  local key
-  key=$(head -c 96 /dev/urandom | LC_ALL=C tr -dc 'A-Z0-9')
-  [ "${#key}" -ge 8 ] || fail "/dev/urandom gave too few characters for a project key"
+  local key=''
+  while [ "${#key}" -lt 8 ]; do
+    key+=$(head -c 96 /dev/urandom | LC_ALL=C tr -dc 'A-Z0-9') || fail "could not sample a project key from /dev/urandom"
+  done
   printf 'SN%s\n' "${key:0:8}"
 }
 
@@ -735,7 +737,7 @@ if [ -z "$kit" ]; then
   kit=$work/kit
   mkdir -p "$kit"
   (cd "$source_root/packages/daemon" && go build -o "$kit/legion" ./cmd/legion)
-  # `legion start` execs its sibling when the source tree provides one.
+
   if [ -d "$source_root/packages/daemon/cmd/legiond" ]; then
     (cd "$source_root/packages/daemon" && go build -o "$kit/legiond" ./cmd/legiond)
   fi

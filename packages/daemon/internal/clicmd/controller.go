@@ -47,10 +47,6 @@ func MachineBrokerTrade(getenv func(string) string, session, uses, whose string)
 	if identity == nil {
 		return BrokerTrade{}, fmt.Errorf("dispatch_token_broker is set, so %s, and %s names none", uses, cipherclient.IdentityVar)
 	}
-	// The address may carry a user name, a password, a query or a fragment, and the caller names it
-	// in its refusal and on stderr, so it is held as a cipheraddr.Address from the moment it is read:
-	// each of those prints it through the Address, and only the token client reads its raw value, to
-	// build its request.
 	broker := cipheraddr.New(getenv(cipherclient.BrokerURLVar))
 	if broker.Empty() {
 		return BrokerTrade{}, fmt.Errorf("%s names the identity this machine proves, so %s must name the secrets broker it proves it to",

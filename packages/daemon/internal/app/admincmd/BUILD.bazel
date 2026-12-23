@@ -38,7 +38,6 @@ go_library(
         "//packages/daemon/internal/runtime/shellprefix",
         "//packages/daemon/internal/runtime/workerbin",
         "//packages/daemon/internal/store",
-        "//packages/daemon/internal/workflow",
         "//packages/envoy/programfile",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
@@ -47,7 +46,6 @@ go_library(
     ],
 )
 
-# Both cases wait for net/http's real TLS timer and must run serially.
 # keep
 TLS_TIMEOUT_TESTS = [
     "TestControllerStartsBrokerTradeRecordsATLSHandshakeTimeout",
@@ -73,6 +71,10 @@ go_test(
     ],  # keep
     embed = [":admincmd"],
     services = ["postgres"],
+    tools = [
+        "git",
+        "jj",
+    ],  # keep
     deps = [
         "//packages/daemon/internal/api",
         "//packages/daemon/internal/app/legiontest",
@@ -120,4 +122,8 @@ go_test_part(
         anchored(TLS_TIMEOUT_TESTS),
     ],
     services = [],
+    tools = [
+        "git",
+        "jj",
+    ],
 )

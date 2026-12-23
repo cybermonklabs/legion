@@ -661,7 +661,7 @@ proof_rig() {
   (cd "$release/packages/daemon" && env -u GOWORK go build -o "$work/legion" ./cmd/legion) >>"$evidence/logs/build.log" 2>&1 ||
     fail "the release's legion did not build; see $evidence/logs/build.log"
   local -a legion_bins=("$work/legion")
-  # `legion start` execs the legiond beside it. Older releases run the daemon in legion itself.
+
   if [ -d "$release/packages/daemon/cmd/legiond" ]; then
     (cd "$release/packages/daemon" && env -u GOWORK go build -o "$work/legiond" ./cmd/legiond) >>"$evidence/logs/build.log" 2>&1 ||
       fail "the release's legiond did not build; see $evidence/logs/build.log"

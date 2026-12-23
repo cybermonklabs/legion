@@ -10,7 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 )
 
-// Capture the production resolver before TestMain supplies the in-process fixture.
 var productionControllerLegionExecutable = controllerLegionExecutable
 
 func TestControllerFindsTheSiblingLegion(t *testing.T) {
@@ -33,8 +32,6 @@ func TestControllerFindsTheSiblingLegion(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The binaries sit in a directory reached through a symlink, as one under a symlinked TMPDIR
-	// is: the resolver answers the path with the links resolved.
 	target := t.TempDir()
 	dir := filepath.Join(t.TempDir(), "link")
 	if err := os.Symlink(target, dir); err != nil {

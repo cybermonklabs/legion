@@ -47,8 +47,6 @@ const (
 	ControllerOperatorToken = "op-tok-7f3a"
 )
 
-// memoryController is the project's controller record held in memory: what the daemon's store
-// holds, with every capability hash it was handed kept in order.
 type memoryController struct {
 	mu     sync.Mutex
 	record controller.Record
@@ -89,14 +87,6 @@ func (m *memoryController) RegisterController(_ context.Context, _ string, gener
 	return true, nil
 }
 
-// statusWrites is Dispatch as the issue status route reaches it: every status it was asked to
-// set, as `<issue>=<status>`, and in sequences the sequence of the reading each of those writes
-// was fenced on, in the same order. Each issue stands at a last_seq (StandsAt; the issues these
-// tests write start where statusWritesAtTheirReadings places them), the sequence a read answers,
-// and a write fenced on any other sequence is refused ISSUE_CHANGED and keeps none of it, as
-// Dispatch does. An issue placed nowhere is one Dispatch does not have. Any other Dispatch call is
-// a test failure: a read-back fails t (IssueEvent), and every other call panics on the embedded
-// nil Client.
 type statusWrites struct {
 	dispatch.Client
 	mu        sync.Mutex
@@ -110,8 +100,6 @@ func (s *statusWrites) IssueEvent(_ context.Context, key string, id int64) (json
 	return dispatchtest.NoStoredEvents(s.t, "statusWrites", key, id)
 }
 
-// statusWritesAtTheirReadings is the Dispatch every controller daemon of these tests starts with:
-// LEGSMOKE-3 at last_seq 5 and DEMO-1 at last_seq 3, the sequences the operator read each at.
 func statusWritesAtTheirReadings(t testing.TB) *statusWrites {
 	return &statusWrites{t: t, lastSeq: map[string]int64{"LEGSMOKE-3": 5, "DEMO-1": 3}}
 }
@@ -188,19 +176,13 @@ func NewControllerDaemonWithTokens(t *testing.T, tokens appauth.Source) *Control
 // controller GitHub credential tests.
 // Installed owners come from the token source, independently of the served repositories.
 type ControllerDaemonOptions struct {
-	Steps        []record.DesignStep
-	Tokens       appauth.Source
-	Repos        []ghrepo.Repository
-	Renames      ghrepo.Renames
-	Repositories []string
-	// RawStateBody, set, replaces GET /legion/v1/state's whole response body verbatim (for a
-	// malformed or structurally invalid body a real projection never produces: `{}`, `null`, a
-	// missing repositories field, or an invalid live entry).
-	RawStateBody string
-	// StateStatus, set, replaces GET /legion/v1/state's HTTP status (for a transient failure, e.g.
-	// 503), leaving RawStateBody (or the real handler's own body) as the body.
-	StateStatus int
-	// ControllerRepository reads the controller's repository role file and skills.
+	Steps                []record.DesignStep
+	Tokens               appauth.Source
+	Repos                []ghrepo.Repository
+	Renames              ghrepo.Renames
+	Repositories         []string
+	RawStateBody         string
+	StateStatus          int
 	ControllerRepository func(ctx context.Context) (api.ControllerRepository, error)
 }
 
@@ -213,9 +195,6 @@ func ServesOneOf(repos []ghrepo.Repository) func(ghrepo.Repository) bool {
 	}
 }
 
-// fakeTx is the no-op pgx.Tx the controller test daemon's state route opens: fixedStateSource
-// never reads from it, so the only calls it sees are the route's own — the bound it puts on its
-// statements, and its Commit and deferred Rollback.
 type fakeTx struct{}
 
 func (fakeTx) Begin(context.Context) (pgx.Tx, error) { return fakeTx{}, nil }
@@ -254,22 +233,12 @@ func (fakeTx) QueryRow(context.Context, string, ...any) pgx.Row { return nil }
 
 func (fakeTx) Conn() *pgx.Conn { return nil }
 
-// fixedStateTransactions always opens the same no-op tx.
 type fixedStateTransactions struct{}
 
 func (fixedStateTransactions) BeginTx(context.Context, pgx.TxOptions) (pgx.Tx, error) {
 	return fakeTx{}, nil
 }
 
-// fixedStateSource is the controller test daemon's api.StateSource: a state holding only the
-// repositories the live records name, each with both role Apps installed, as `GET
-// /legion/v1/state` serves them for the read `legion controller start` makes before the mint
-// (checkControllerRepositories), in the order given, as the daemon serves them sorted. A nil
-// repositories (the zero value, most tests' default) stands in for a normally configured daemon
-// and answers one fixed repository; a non-nil empty slice is the explicit "no record is live" case
-// a test must ask for by name. The controller's addressing names none of them: it names the owners
-// of its gh bundle, which these repositories do not decide. It answers no claims: this daemon
-// knows no caller's pod, so the route reads none.
 type fixedStateSource struct{ repositories []string }
 
 func (f fixedStateSource) State(context.Context, pgx.Tx) (api.State, []supervise.Claim, error) {

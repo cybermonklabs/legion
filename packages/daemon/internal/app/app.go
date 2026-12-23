@@ -53,6 +53,6 @@ func Main(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		}
 	}
 	root.AddCommand(startCmd, configCmd, versionCmd)
-	root.AddCommand(admincmd.Commands(stdout, stderr)...)
+	root.AddCommand(admincmd.Commands(stdout, stderr, revision)...)
 	return clicmd.Execute(ctx, root, args)
 }

@@ -21,9 +21,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/statelock"
 )
 
-// dispatchRelease is the build the daemon names itself by to Dispatch (`legion-daemon/<release>`,
-// daemon.Run): `release`, which `legion version` prints as its version, else `revision`, which it
-// prints after `commit`, else none, which the daemon's Dispatch client sends as `(devel)`.
 func dispatchRelease() string {
 	if release != "" {
 		return release
@@ -31,24 +28,16 @@ func dispatchRelease() string {
 	return revision
 }
 
-// start runs a daemon in this process until its context is done.
-//
-// Every error start writes to stderr passes the URL rule the log's handler applies to every
-// record (redact.PrintRefusal).
 func start(ctx context.Context, configPath string, stderr io.Writer) int {
 	log := slog.New(slog.NewJSONHandler(stderr, redact.HandlerOptions(nil)))
 	slog.SetDefault(log)
 
-	// The inherited socket is adopted first, before the configuration's key commands run, so none
-	// of them inherits its descriptor: from here on only the close-on-exec copy serving it is open.
 	inherited, socket, err := adoptListenFD()
 	if err != nil {
 		redact.PrintRefusal(stderr, "legion start", err)
 		return 1
 	}
 	if inherited != nil {
-		// daemon.Run closes it once it stops serving; this close is for a refusal before then, and
-		// is a harmless second close after.
 		defer func() { _ = inherited.Close() }()
 	}
 	cfg, err := config.Load(configPath, nil)
@@ -56,19 +45,9 @@ func start(ctx context.Context, configPath string, stderr io.Writer) int {
 		redact.PrintRefusal(stderr, "legion start", err)
 		return 1
 	}
-	// Each warning the loader has (config.Config.Warnings) is logged once, here and nowhere
-	// further down: daemon.Run logs none of them, so a boot that goes on to serve writes each
-	// line once and not twice. They come before any other work this boot does with the
-	// configuration — before the team is claimed, which another legion's entry refuses — so a
-	// start that never reaches a boot has logged them too, and the lines are the first a reader of
-	// the log meets
-	// (docs/solutions/envoy/a-setting-another-repositorys-deployment-sets-is-removed-in-two-releases-pr2674.md).
-	// The boot goes on: a key another deployment still sets is ignored, never refused.
 	for _, warning := range cfg.Warnings {
 		log.Warn(warning)
 	}
-	// legion.yaml always resolves both bind and port, and both must name the inherited socket: the
-	// registry entry, the default daemon_url and `legion state --port` all dial them.
 	if inherited != nil {
 		bind := listenfd.Setting{Name: "bind", Value: cfg.Bind, Set: true}
 		port := listenfd.Setting{Name: "port", Value: strconv.Itoa(cfg.Port), Set: true}
@@ -169,17 +148,8 @@ func start(ctx context.Context, configPath string, stderr io.Writer) int {
 	return 0
 }
 
-// listenFDVariable names the listening TCP socket `legion start` serves its API on in place of
-// binding legion.yaml's bind and port: a test harness opens it on port 0 and holds it until the
-// daemon serves, so no other program takes the port in between. `legion config check`
-// binds nothing and never reads it.
 const listenFDVariable = "LEGION_LISTEN_FD"
 
-// adoptListenFD is the listener serving the socket LEGION_LISTEN_FD names, with what Inspect found
-// of it, or nil when the variable is unset. Adopt closes the inherited descriptor whether it serves
-// or not; a descriptor Inspect refuses is left as it was, for the refused start's exit to close.
-// The variable is unset once the socket is adopted: its descriptor number no longer names it, and
-// every process the daemon starts, its panes among them, inherits the daemon's environment.
 func adoptListenFD() (net.Listener, listenfd.Socket, error) {
 	value, set := os.LookupEnv(listenFDVariable)
 	if !set {

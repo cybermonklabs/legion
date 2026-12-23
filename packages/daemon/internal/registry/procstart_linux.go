@@ -27,7 +27,7 @@ func readKernelProcessStart(pid int) (string, bool, error) {
 		switch index {
 		case 0:
 			state = field
-		case 19: // The start time is field 22; this tail begins at field 3.
+		case 19:
 			start := string(field)
 			if _, err := strconv.ParseUint(start, 10, 64); err != nil {
 				return "", false, fmt.Errorf("process %d start time: %w", pid, err)

@@ -11,9 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
 )
 
-// A tmux daemon's boot writes the panes' launcher directory for the legion the caller gives it.
-// The test harness supplies its own executable by default. Every script the directory holds
-// must exec that one legion, including bin/legion and bin/gh.
 func TestTheTmuxBootWritesThePaneLauncherForTheLegionItIsGiven(t *testing.T) {
 	t.Parallel()
 	self, err := os.Executable()

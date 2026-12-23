@@ -96,10 +96,6 @@ if [ -n "$missing$unlisted" ]; then
   exit 1
 fi
 
-# The go command release-build-legion.sh's link and linkd modes run for each legion target, read by
-# running the mode with a go of this script's own first on PATH, which records its environment and
-# words, one a line, and builds nothing. Each must be the build of the binary Bazel linked for that
-# target.
 [ -n "${LEGION_RELEASE_LDFLAGS:-}" ] ||
   fail "LEGION_RELEASE_LDFLAGS is unset or empty: set it to the -X list legion's release binaries are linked with"
 [ -n "${LEGIOND_RELEASE_LDFLAGS:-}" ] ||

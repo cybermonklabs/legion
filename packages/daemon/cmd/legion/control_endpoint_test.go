@@ -319,7 +319,6 @@ func TestRestartWithoutLegiondLeavesDaemonRunning(t *testing.T) {
 	// Not parallel: the registry home is process-wide.
 	path := legiontest.LegionState(t)
 	dir := testtmp.Dir(t, control.SocketName)
-	// Built before the deadline below starts: under load the build alone can outlast it.
 	binary := legionForForwardTest(t)
 	child := exec.Command(os.Args[0], "-test.run=^TestControlEndpointChild$")
 	child.Env = append(unshardedTestChildEnv(child), "CONTROL_ENDPOINT_TEST_CHILD="+dir)
