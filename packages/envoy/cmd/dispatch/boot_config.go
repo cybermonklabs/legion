@@ -105,6 +105,7 @@ type bootConfig struct {
 	ShutdownProbe              time.Duration
 	SearchFillReleaseTimeout   time.Duration
 	RateReadingBeforeReset     time.Duration
+	GitHubRatePublishPeriod    time.Duration
 	OIDCDiscoveryRetry         time.Duration
 	ListenerRosterUncached     bool
 	EmbedderOff                bool
