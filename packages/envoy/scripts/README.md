@@ -223,9 +223,11 @@ The listener's watcher reads its bucket's stream every 2 s, so it finds a recrea
 and starts the read of the new bucket at once. The `reread` and `interrupt` scenarios observe that
 read of a whole bucket, so the rig stops the listener (`SIGSTOP`) while it deletes, creates and
 fills the bucket, and continues it once the bucket is full. The listener logs readiness before
-arming its self-health monitor's 30 s ticker and logs the monitor start afterwards. Those lines
+arming its self-health monitor's ticker and logs the monitor start afterwards. Those lines
 bound its scheduled tick times: the rig begins a phase only when at least 15 s (`reread`) or
-20 s (`interrupt`) remain before the earliest possible next scheduled tick. A phase whose
+20 s (`interrupt`) remain before the earliest possible next scheduled tick. The listeners of
+`--binaries` tick once an hour, so no tick falls inside a part; a production `--listener-bin` ticks
+every 30 s, and the rig places each phase between its ticks. A phase whose
 observation reaches that time, or logs a self-health failure or rebuild, is `INVALID` unless the
 judge found a failure. A healthy tick's work can run late and is not itself logged. The polls stop
 after each list has answered ten times past the judge's settle window following the read; a missing
@@ -286,18 +288,15 @@ post-settle answer cannot pass.
   `same` records. `refillrig recreate -fill-log` records when each record of the fill was acknowledged, so a
   read that begins before the fill is done is judged against what the bucket held. NATS can send
   2 MB before the listener acknowledges more (the push consumer's flow-control window); the 9,001
-  records exceed that window, so the stop can hold the read back. A shape that is `INVALID` runs
-  again on a fresh NATS and listener, up to three attempts in all, with a later attempt's evidence
-  in `recreate-live/<shape>-attempt-<n>`. A missed window is never a
-  pass, so another attempt changes no judgement. A `PASS` or `FAIL` on a later attempt says so and
-  quotes the `INVALID` reason of each earlier attempt. Three `INVALID` attempts give `INVALID`, with
-  all three reasons.
+  records exceed that window, so the stop can hold the read back. Each shape runs once: an
+  `INVALID` shape is the part's verdict.
 - `refuse`: a start on 12,000-record buckets, where every list answer is the refilling `503` with
   `Retry-After: 5` or the whole bucket and no gauge has a sample while its list refuses. With NATS
-  down, both lists must serve their copies within the stale bound. Past the bound, they must
-  answer the refilling `503`, and `/metrics` must have neither gauge's sample. The test then checks
-  for a complete `200` within 30 s of NATS's return with both gauges equal to the lists.
-  It also checks empty buckets, which answer `200 []` and `0` samples. NATS stays down until
+  down, both lists must serve their copies within the stale bound (10 s for the
+  `listener-short-stale` of `--binaries`, 2 minutes for a production listener). Past the bound,
+  they must answer the refilling `503`, and `/metrics` must have neither gauge's sample. The test
+  then checks for a complete `200` within 30 s of NATS's return with both gauges equal to the
+  lists. It also checks empty buckets, which answer `200 []` and `0` samples. NATS stays down until
   each poll has answered ten times at least 5 s past the bound.
   `--during-refuse <command>` runs while both lists refuse and `--after-refuse <command>` once they
   are whole again, each with `bash -c`, `ENVOY_URL` and `REFILL_RIG_ROLE`, `REFILL_RIG_HOLDER` (a
@@ -310,19 +309,15 @@ Each scenario prints `verdict <scenario> PASS <what it saw>`, `FAIL <reason>`, o
 a hold of a `reread` read that reached its limit, a scan that finished before the interruption, a
 read that began before the bucket was filled, a self-health tick inside the read of
 `recreate-live`), which is never a pass.
-`recreate-live` runs an `INVALID` shape again, up to three attempts (above).
 It exits 0 when every verdict passes, 1 on a `FAIL`, and 4 on an `INVALID` with no `FAIL`.
 
 The Bazel target runs seven shards: reread, each interrupt mode, each live recreate shape, boot
 and empty buckets together, and outage. A shard fails if it does not record its assigned verdict.
 Each shard uses its own NATS loopback address and listener port. The test is Linux-only.
+The listener test `TestListsRefuseAfterTheBoundWhileNATSIsDown` checks the two-minute default
+bound against a controlled clock.
 
-The outage shard gives both buckets a 72 s maximum record age. The listener uses half that age
-as its stale bound, so the same queries exercise the 36 s bound on real NATS and the real listener.
-A direct run uses the default two-minute bound. The listener test
-`TestListsRefuseAfterTheBoundWhileNATSIsDown` checks that default against a controlled clock.
-
-`--binaries <dir>` runs the refill rig, `fixturebuckets`, `loopbackhost`, the listener, `listener-quick-reread` and natsd of that directory, built from this checkout, and builds none of them, so the run needs no Go.
+`--binaries <dir>` runs the refill rig, `fixturebuckets`, `loopbackhost`, the listener, `listener-quick-reread`, `listener-short-stale` and natsd of that directory, built from this checkout, and builds none of them, so the run needs no Go.
 Without it the script builds each with the host `go` into `<out>/bin`.
 With it, the script refuses, before it creates or removes anything, an `--out` that shares a tree with that directory: the same directory, one inside the other, or either reached through a link to the other.
 `e2e-refill.test.sh` (`e2e_refill_test`) checks each of those refusals, and that disjoint directories pass, with stand-in programs and no NATS or listener.
@@ -1113,9 +1108,9 @@ candidate's group but the candidate's, so the candidate answers its info with no
 deletes the candidate only once its votes are released and it is led: no member answers a
 delete of a consumer whose group has no leader.
 The v2.10.29 target runs `./consumernames/` alone. The session consumers and the listener refuse that server version.
+Every target runs race-test binaries built in a build action (`forced_order_binaries`, its `server` naming 2.10.29 for that suite) through `forced-order-run.sh`, which runs each test in a process of its own and fails a test that did not pass, unless the target's `FORCED_ORDER_MAY_SKIP` names it.
 `forced_order_intake_test` prebuilds the four daemon intake cases against the linked server. It runs each topology and collision order on a separate shard and clones a database from that shard's Postgres service.
 When `go.mod` moves to a nats-server with no hooks, the unversioned runs, envoy's and the daemon's, fail until the hooks are ported.
-All forced-order tests keep the 10-minute Go timeout and the 900-second Bazel deadline. Compilation is outside the test deadline for the linked and intake targets.
 `.github/ci-notes/forced-order.md` explains the execution inputs, service and budget.
 
 The log shows Go's verbose output. Only `go test -json` stdout goes into the events file.
