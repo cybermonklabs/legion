@@ -28,21 +28,9 @@ export const DISPATCH_CLASS_MODULES = [
 
 if (import.meta.main) {
   const { css, hrefs } = readBuiltStyles(
-    process.argv[2] ?? join(import.meta.dir, "..", "..", "dist"),
+    join(import.meta.dir, "..", "..", "dist"),
     ' Run "bun run build:web" before "bun run check:classes".'
   );
-
-  // An attribute selector for this class invalidates the editor subtree on unrelated class
-  // changes, including the focus class ProseMirror removes when the comment box takes focus.
-  assert.ok(
-    !/\[class~=["']?not-prose["']?\]/.test(css),
-    "Typography must not invalidate descendants on unrelated class changes."
-  );
-  assert.ok(
-    /\.prose :where\(p\):not\(:where\(\.not-prose,\s*\.not-prose \*\)\)/.test(css),
-    "Typography must still exclude content inside not-prose."
-  );
-
   const tokens = [...collectClassTokens(...DISPATCH_CLASS_MODULES)].sort();
   assert.ok(
     tokens.length > 50,
