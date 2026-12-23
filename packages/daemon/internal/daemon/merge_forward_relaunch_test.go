@@ -47,7 +47,7 @@ const owedAskHead = "sha-1"
 // outbox, as a delivered row does.
 func newOwedAskRig(t *testing.T) *freshSessionRig {
 	t.Helper()
-	rig := newFreshSessionRig(t)
+	rig := newFreshSessionRig(t, nil)
 	rig.issue.Phase, rig.issue.Status = phase.Testing, "testing"
 	asked := &record.MergeForward{Head: owedAskHead, Base: "main", Role: claim.RoleImplementer, Phase: phase.Testing,
 		Why: record.ConflictCheckNotGreen, AskedAt: time.Now(), SentLaunch: rig.machine.Claim().Generation}

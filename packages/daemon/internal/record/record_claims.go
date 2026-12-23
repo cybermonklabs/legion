@@ -254,13 +254,8 @@ type RoleClaim struct {
 	ActivityBackground      bool
 	ActivityBackgroundSince time.Time
 	ActivityNextReminderAt  time.Time
-	// RetiredAtWriteMark is the number outbox_write_mark_seq handed the write that recorded this
-	// claim's retirement (store's putClaim, whose doc holds what that sequence orders and what it
-	// does not), and 0 for a claim that has never retired and for one an earlier release retired,
-	// which recorded the moment nowhere. What it is for: its one reader weighs the write mark of a
-	// start row the issue owes against it, to tell a row the workflow wrote after the stop from one
-	// already written when the stop was recorded (admit's stopOutlivedStart). It says nothing about
-	// a claim that is not retired now, which is the only state that reader looks at.
+	// RetiredAtWriteMark is the retiring request's place in outbox_write_mark_seq. It is
+	// compared with queued starts only while the claim is retired. Zero fences no start.
 	RetiredAtWriteMark int64
 	// Role is the claim's own role (claims.role, supervise.Claim.Role), the role whose entries
 	// GivenEntry and Handshake are. A RoleRun read for a step of another role, which a claim whose

@@ -170,9 +170,8 @@ func (s *Postgres) RoleRuns(ctx context.Context, tx pgx.Tx, keys []RoleRunKey) (
 // Nothing of the ordering RoleRuns sets out is given up, and admit's caller leans on it: these
 // claims must be read after the owed rows they are judged against, so that a stop made between
 // the two reads is in the claim read here and the rule acts on this pass rather than the next.
-// The mark it weighs each owed row against is RoleClaim.RetiredAtWriteMark, taken in store's
-// putClaim, whose doc holds what the sequence behind it orders. That is where the call sits —
-// the pass reads its owed rows into record.LineFacts first, and weighs them here after.
+// The mark is the retiring request's position in the sequence shared with queued starts.
+// The pass reads its owed rows into record.LineFacts first, and weighs them here after.
 func (s *Postgres) RoleClaims(ctx context.Context, tx pgx.Tx, tokens []claim.Token) (map[claim.Token]*RoleClaim, error) {
 	held := make(map[claim.Token]*RoleClaim, len(tokens))
 	if len(tokens) == 0 {

@@ -82,6 +82,7 @@ type memoryClaims struct {
 	// Holds holds each session name for the first claim that records it, as the store's
 	// claim_sessions table does (supervise.Store.HoldSessions).
 	supervisetest.Holds
+	retirementMark int64
 }
 
 func (s *memoryClaims) Machine(token legionclaim.Token) (*supervise.Machine, bool) {
@@ -208,6 +209,13 @@ func (s *memoryClaims) AdmitClaim(ctx context.Context, c supervise.Claim) (super
 }
 
 func (s *memoryClaims) CheckLaunch(context.Context, supervise.Claim) error { return nil }
+
+func (s *memoryClaims) NextRetirementMark(context.Context) (int64, error) {
+	s.rowsMu.Lock()
+	defer s.rowsMu.Unlock()
+	s.retirementMark++
+	return s.retirementMark, nil
+}
 
 func (s *memoryClaims) HoldPodReplacement(_ context.Context, token legionclaim.Token, round string, opened time.Time, hold supervise.PodReplacementHold) (bool, error) {
 	s.rowsMu.Lock()

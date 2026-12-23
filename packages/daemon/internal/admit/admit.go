@@ -5806,52 +5806,11 @@ func (a *Admission) finishFencedStarts(ctx context.Context, tx pgx.Tx, issues []
 	return finished, nil
 }
 
-// stopOutlivedStart says whether owed is a start the stop of its worker outlived, and so a row
-// that would only ever start a stopped worker. Its three terms together say the stop is the whole
-// of this row's story, and held, the claim as record.Store.RoleClaims reads it (nil for a role
-// the store holds no claim of), carries all three: its state, the write mark its retirement took,
-// and the task it holds. That read runs after the owed rows the fences kept, so a stop made
-// between the two reads is in the claim read here.
-//
-// That second term compares write marks and not row ids, and both sides take their numbers from
-// one sequence (store's putClaim, whose doc holds what that sequence orders and what it does
-// not): a row's write mark is the write that last set its payload, and the claim's is the write
-// that recorded its retirement. A creation time cannot stand in for it, because
-// record.Store.EnqueueStart writes the start an issue already owes as a row of its own carrying
-// the earlier row's creation time — so a start written after a stop can carry a creation time
-// from before it, which is exactly what `legion claims stop` and then `legion claims retry`,
-// with no admission pass between them, writes.
+// A start written after the request that retired the worker is the way back into the
+// workflow. Compare write marks, not creation times: a new start can inherit the time
+// of the row it replaces (record.Store.EnqueueStart).
 func stopOutlivedStart(held *record.RoleClaim, owed record.OwedStart) bool {
-	// The retired state says the worker was ended.
-	if held == nil || held.State != supervise.StateRetired {
-		return false
-	}
-	// A row at or below the mark took its number before the retirement took its own (store's
-	// putClaim says what that order does and does not show of two writes in flight together),
-	// so the stop is the whole of its story: whatever it was written for, the worker it would
-	// reach is gone, and its only effect when a slot came would be to start a stopped worker.
-	//
-	// A row above the mark took its number after it, so it is the workflow's own next start of
-	// this worker — a re-admitted tree's promotion, the held phase's retry — and the row is the
-	// whole of that start. Ending it would end the way back: the issue would leave the waiting
-	// line, since the line's first part is the issues that owe a start (record.Waiting), and
-	// nothing would start that phase again, the slot repair being no backstop, as it skips a
-	// retired claim on purpose (resumeSlottedWorkers).
-	//
-	// A claim an earlier release retired carries 0, below every write mark, so none of its owed
-	// rows is ended and its stop reads as that release read it. What the rule still does not
-	// reach is an owed row a lane has already leased, which is not in this read at all
-	// (record.Store.OwedStarts).
-	if owed.WriteMark > held.RetiredAtWriteMark {
-		return false
-	}
-	// A task the claim still works would say the claim kept the work of this very row — the row
-	// gave it that task on the run above and the stop came before the claim was done with it — so
-	// the row is not simply a start the stop outlived.
-	if p := held.Pending; p != nil && p.StillWorked(owed.Generation, owed.Phase, held.State) {
-		return false
-	}
-	return true
+	return held != nil && held.State == supervise.StateRetired && owed.WriteMark <= held.RetiredAtWriteMark
 }
 
 // reenterStrandedChildren re-enters, at the first run of candidate's tree, every tree member

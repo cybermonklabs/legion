@@ -594,24 +594,26 @@ func (c Claim) RunsNothing() bool { return slices.Contains(runsNothing, c.State)
 // let go, so a project's pause has nothing of it to stop.
 func (c Claim) Gone() bool { return IsGone(c.State) }
 
-// Retree re-points a claim to tree, the tree its issue belongs to now: a child of a closed tree
-// re-admitted as a root of its own keeps its roles' claims, which still name the tree it left. The
-// claim drops its old tree's epoch, so its next start binds the new tree's lifecycle and launches
-// in the new tree's resources, and keeps its session: the session is the issue's, on the host under
+// PrepareStart checks for a stop that overtook the start. With a tree, it also re-points the
+// claim if its issue was re-admitted into a new tree. A move drops the old epoch so the next launch
+// binds the new tree's lifecycle while keeping its session: the session is the issue's, on the host under
 // tmux, and under a sandbox in the runtime's session database (runtime.kubernetes.session_store
 // postgres), which every tree's pods read, so it resumes in the new tree while the old tree
 // lingers, whatever the old tree's cleanup takes. Only a claim that runs nothing is re-pointed; one
 // whose process still runs in the old tree is a wait (wait.ErrWaiting): the new tree's start
 // suspends it first, keeping its session, and waits for that suspension to land (the daemon's
 // outbox, stopElsewhere).
-func (m *Machine) Retree(ctx context.Context, tree string) error {
+func (m *Machine) PrepareStart(ctx context.Context, tree string, checkRetirement func(context.Context) error) error {
 	m.mu.Lock()
 	defer m.unlock()
-	m.section = "Retree"
+	m.section = "PrepareStart"
 	if err := m.rereadWait(); err != nil {
 		return err
 	}
-	if m.claim.Tree == tree {
+	if err := m.repairAndCheckRetirement(ctx, checkRetirement); err != nil {
+		return err
+	}
+	if tree == "" || m.claim.Tree == tree {
 		return nil
 	}
 	if !m.claim.RunsNothing() {

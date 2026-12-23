@@ -2463,6 +2463,7 @@ type supervisedSandboxStore struct {
 	// Holds holds each session name for the first claim that records it, as the store's
 	// claim_sessions table does (supervise.Store.HoldSessions).
 	supervisetest.Holds
+	retirementMark int64
 }
 
 func (s *supervisedSandboxStore) AdmitClaim(_ context.Context, c supervise.Claim) (supervise.Claim, error) {
@@ -2471,6 +2472,11 @@ func (s *supervisedSandboxStore) AdmitClaim(_ context.Context, c supervise.Claim
 }
 
 func (*supervisedSandboxStore) CheckLaunch(context.Context, supervise.Claim) error { return nil }
+
+func (s *supervisedSandboxStore) NextRetirementMark(context.Context) (int64, error) {
+	s.retirementMark++
+	return s.retirementMark, nil
+}
 
 func (s *supervisedSandboxStore) HoldPodReplacement(_ context.Context, token claim.Token, round string, opened time.Time, hold supervise.PodReplacementHold) (bool, error) {
 	c := &s.claim

@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/wait"
 	"github.com/sjawhar/legion/daemon/internal/wakepace"
 )
 
@@ -831,6 +832,11 @@ type RequestStop struct {
 	Claim claim.Token
 	By    SuspendSource
 	Asked bool
+
+	// The pre-lock stop may already have tried to reserve its order. Zero after a failed
+	// attempt lets the retirement write take its own mark when the store can write it.
+	retirementMark int64
+	markAttempted  bool
 }
 
 // RequestTreeClose is the workflow closing a tree: every claim of a tree whose linger expired,
@@ -843,6 +849,7 @@ type RequestTreeClose struct {
 	// under the machine's lock, so a claim that a start or a spawn launched after the closer read
 	// it is left alone. With it false the close retires the claim whatever its state.
 	IfUnstarted bool
+	WriteMark   int64
 }
 
 // RequestSpawnRetire is the operator spawn's retire of a claim it stored but did not launch,
@@ -857,7 +864,10 @@ type RequestSpawnRetire struct{ Claim claim.Token }
 // agent leaves behind (revive). That start asks for no new session itself. Like the tree's close
 // it is the workflow's own decision and is not put to
 // TreeClosable.
-type RequestIssueClose struct{ Claim claim.Token }
+type RequestIssueClose struct {
+	Claim     claim.Token
+	WriteMark int64
+}
 
 // RequestOperatorClose is the operator closing a tree through the API, through its root claim; the
 // tree's other claims are stopped, not closed (api.closeTree). It is put to TreeClosable: an
@@ -897,6 +907,9 @@ type RequestRetry struct {
 	OneAttemptLeft bool
 	// Start is the work a workflow start retries the claim for, judged as RequestSpawn's is.
 	Start StartWork
+	// CheckRetirement fences an outbox start against a stop that overtook it. It runs
+	// under the claim lock after repair, since the retirement may not have been written yet.
+	CheckRetirement func(context.Context) error
 }
 
 // RequestAskedRetry is a caller relaunching an agent through the API: the retry RequestRetry
@@ -4238,6 +4251,9 @@ func retry(m *Machine, ctx context.Context, ev Event) error {
 	var start StartWork
 	if r, ok := ev.(RequestRetry); ok {
 		start = r.Start
+		if err := m.checkStartRetirement(ctx, r.CheckRetirement); err != nil {
+			return err
+		}
 	}
 	if err := m.startHolds(ctx, start); err != nil {
 		return err
@@ -4294,6 +4310,10 @@ func retry(m *Machine, ctx context.Context, ev Event) error {
 	})
 }
 
+// ErrRetryWaitsForRetirement leaves the outbox start pending so its next retry can
+// repair the write and compare the start with the recorded retirement.
+var ErrRetryWaitsForRetirement = wait.Routine(wait.New("the claim's retirement has not been recorded yet"))
+
 // askedRetry is the retry the operator or the controller asks for an agent that runs nothing
 // (RequestAskedRetry): retry, for an architect — its tree's root, which no phase start relaunches
 // (admission starts it with its tree, and a person's answer resumes it: workflow's StartArchitect
@@ -4335,7 +4355,8 @@ func askedRetry(m *Machine, ctx context.Context, ev Event) error {
 // The controller's stop of an agent the operator's suspension holds is refused before any of that
 // (RequestStop.By, askedBy, Claim.HeldAgainst).
 func stop(m *Machine, ctx context.Context, ev Event) error {
-	by := ev.(RequestStop).By
+	request := ev.(RequestStop)
+	by := request.By
 	if err := askedBy(m, "stop", by); err != nil {
 		return err
 	}
@@ -4343,7 +4364,11 @@ func stop(m *Machine, ctx context.Context, ev Event) error {
 		return &RefusedError{State: m.claim.State, Request: "stop", Err: err}
 	}
 	if !m.claim.treeRoot() {
-		return m.end(ctx, endStopped)
+		mark := request.retirementMark
+		if !request.markAttempted {
+			mark = m.reserveStopMark(ctx, request.Claim)
+		}
+		return m.end(ctx, endStopped, mark)
 	}
 	closable, err := m.treeClosable(ctx)
 	if err != nil {
@@ -4352,16 +4377,29 @@ func stop(m *Machine, ctx context.Context, ev Event) error {
 	return &RefusedError{State: m.claim.State, Request: "stop", Err: rootStopRefusal(m.claim.State, closable)}
 }
 
+func (m *Machine) reserveStopMark(ctx context.Context, token claim.Token) int64 {
+	ordering, cancel := m.bounded(ctx)
+	mark, err := m.deps.Store.NextRetirementMark(ordering)
+	cancel()
+	if err != nil {
+		m.log.WarnContext(ctx, "supervise: could not reserve the stop's order; retirement will take its order when written",
+			"claim", token, "error", err)
+		return 0
+	}
+	return mark
+}
+
 // treeClose is the workflow's close of the tree, which ends the root claim too. It is the
 // workflow's own decision: it stops every claim of a tree whose linger expired, and the issue
 // record it still holds for that tree is exactly what TreeClosable refuses on, so it is not asked.
 func treeClose(m *Machine, ctx context.Context, ev Event) error {
-	if ev.(RequestTreeClose).IfUnstarted && !m.claim.Unstarted() {
+	close := ev.(RequestTreeClose)
+	if close.IfUnstarted && !m.claim.Unstarted() {
 		m.log.Info("supervise: the close of a claim no start had run against is left: a start has run against it since",
 			"claim", m.claim.Token, "state", m.claim.State)
 		return nil
 	}
-	return m.end(ctx, noEnd)
+	return m.end(ctx, noEnd, close.WriteMark)
 }
 
 // spawnRetire refuses a queued claim that already has a process locator.
@@ -4370,7 +4408,7 @@ func spawnRetire(m *Machine, ctx context.Context, ev Event) error {
 		name, _ := requestName(ev)
 		return &RefusedError{State: m.claim.State, Request: name, Reason: "the claim already has a locator"}
 	}
-	return m.end(ctx, noEnd)
+	return m.end(ctx, noEnd, 0)
 }
 
 // issueClose is the workflow's close of a child issue as done: it releases the claim through the
@@ -4398,8 +4436,8 @@ func spawnRetire(m *Machine, ctx context.Context, ev Event) error {
 // Clearing the path here instead would reach that same fresh agent silently, which is the one
 // outcome R8 forbids. Nothing of the workspace is recovered either way: a later start of the
 // issue runs on a pod and a disk of its own, resuming the agent's session on it.
-func issueClose(m *Machine, ctx context.Context, _ Event) error {
-	return m.end(ctx, noEnd)
+func issueClose(m *Machine, ctx context.Context, ev Event) error {
+	return m.end(ctx, noEnd, ev.(RequestIssueClose).WriteMark)
 }
 
 // forgetSession drops the named session record from a processless claim: the operator's
@@ -4480,7 +4518,7 @@ func operatorClose(m *Machine, ctx context.Context, _ Event) error {
 	if err := m.closeRefusal(ctx); err != nil {
 		return err
 	}
-	return m.end(ctx, noEnd)
+	return m.end(ctx, noEnd, 0)
 }
 
 // operatorCloseRetired answers a close of a claim that has already retired. The outcome the
@@ -4529,11 +4567,11 @@ func (m *Machine) treeClosable(ctx context.Context) (bool, error) {
 // registration, the tree's cleanup reservation and the process it could not release stand as they
 // were, across a restart too, and the stop or the close can be asked again. What the retirement
 // ends outside the machine follows its record (retire, releaseMade).
-func (m *Machine) end(ctx context.Context, cause string) error {
+func (m *Machine) end(ctx context.Context, cause string, mark int64) error {
 	if err := m.release(ctx); err != nil {
 		return err
 	}
-	return m.retire(ctx, cause, releaseMade)
+	return m.retire(ctx, cause, releaseMade, mark)
 }
 
 // rootStopRefusal is ErrRootStop with what stops the root's process in state instead: a suspension,
@@ -4620,7 +4658,7 @@ func exit(m *Machine, ctx context.Context, ev Event) error {
 	if m.claim.treeRoot() {
 		return m.suspended(ctx, SuspendedByExit, nil, stopOwed)
 	}
-	return m.retire(ctx, noEnd, releaseOwed)
+	return m.retire(ctx, noEnd, releaseOwed, 0)
 }
 
 // openPodUpdate records this claim's update round (PodUpdateOpen). The daemon's sweep posts the

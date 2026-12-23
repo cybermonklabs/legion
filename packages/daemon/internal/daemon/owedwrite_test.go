@@ -115,6 +115,10 @@ func (s *switchStore) PutClaim(ctx context.Context, c supervise.Claim) error {
 	return s.now().PutClaim(ctx, c)
 }
 
+func (s *switchStore) NextRetirementMark(ctx context.Context) (int64, error) {
+	return s.now().NextRetirementMark(ctx)
+}
+
 func (s *switchStore) PutDelivery(ctx context.Context, token claim.Token, d supervise.Delivery) error {
 	return s.now().PutDelivery(ctx, token, d)
 }

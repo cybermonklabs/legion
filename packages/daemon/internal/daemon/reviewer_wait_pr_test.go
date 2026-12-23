@@ -132,7 +132,7 @@ func waitingReviewer(t *testing.T, sup *supervisor, pool *store.Pool) (*supervis
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := machine.StartedBy(ctx, row, nil); err != nil {
+	if err := machine.StartedBy(ctx, row, nil, nil); err != nil {
 		t.Fatalf("record the first-message start against the reviewer's claim: %v", err)
 	}
 	if err := machine.Handle(ctx, supervise.RequestSpawn{Claim: token, Start: supervise.StartWork{Generation: 1}}); !errors.Is(err, supervise.ErrLaunchWaits) {
@@ -569,7 +569,7 @@ func TestAReviewerOfAnIssueWithOnlyLinkedPullRequestsFailsAsOnMain(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := machine.StartedBy(ctx, step, nil); err != nil {
+	if err := machine.StartedBy(ctx, step, nil, nil); err != nil {
 		t.Fatalf("record the step's start against the reviewer's claim: %v", err)
 	}
 	launched := machine.Handle(ctx, supervise.RequestSpawn{Claim: token, Start: supervise.StartWork{Phase: phase.Reviewing, Generation: 1}})
@@ -618,7 +618,7 @@ func TestAClaimedReviewerWhoseStepHasComeFailsAsOnMain(t *testing.T) {
 	noReviewPullRequest(t, pool)
 	step := queueReviewerStart(t, pool, reviewerStep(1))
 	machine := releasedClaim(t, sup, claim.RoleReviewer)
-	if err := machine.StartedBy(ctx, step, nil); err != nil {
+	if err := machine.StartedBy(ctx, step, nil, nil); err != nil {
 		t.Fatalf("record the step's start against the reviewer's claim: %v", err)
 	}
 	launched := machine.Handle(ctx, supervise.RequestRuleResume{Claim: machine.Claim().Token, Reason: "start row of LEGION-208 (phase \"reviewing\")",
