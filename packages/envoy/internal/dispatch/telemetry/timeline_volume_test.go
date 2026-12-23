@@ -43,6 +43,10 @@ import (
 //   - A project: each window view over TL's 30 days answers within the reader's limits, under 10 s
 //     (INFRA-979 R6's bound for a project's measures), and reads under a tenth of the bytes of the
 //     same figures from the live views (the control: the read the stored rows replace).
+//   - Trees and first starts: once a refresh stores them, a 32-link tree reads right, and each reader
+//     login reads one issue's tree and first start in under 100 ms and one project's (P1, 1,251
+//     issues, made public for legion_reader) in under 1 s, the median of three reads (the store's
+//     bar, INFRA-979).
 func TestTheTimelineReadsOneIssueInUnderASecond(t *testing.T) {
 	options := telemetrytest.EnvOptions()
 	options.ClickHouseMemory = volumeClickHouseMemory
@@ -85,9 +89,29 @@ FROM numbers(33)`); err != nil {
 		if rows != "1251" {
 			t.Fatalf("issue_roots(%s) returned %s rows, want 1251", issues, rows)
 		}
-		for _, pattern := range []string{"TL-1", issues} {
-			read := timedRead(t, store, telemetrytest.DispatchReader, rootsQuery("issue_roots", pattern, at))
-			t.Logf("events.issue_roots(%s): median %d ms, %d rows and %d bytes read", pattern, read.median, read.rows, read.bytes)
+		// The store's bar (INFRA-979): one issue in under 100 ms and one project in under 1 s, as each
+		// reader login reads them, the median of three reads, for the trees and the first starts. P1
+		// is made public so legion_reader's views read its 1,251 issues.
+		dispatchRow(t, store, liveEvents, 9899999, "project.created", "P1", "", "2026-12-15 09:00:00", `{"visibility":"public"}`)
+		for _, bar := range []struct {
+			login       telemetry.Login
+			query       string
+			boundMillis int
+		}{
+			{telemetrytest.DispatchReader, rootsQuery("issue_roots", "P1-1000", at), 100},
+			{telemetrytest.DispatchReader, rootsQuery("issue_roots", issues, at), 1000},
+			{telemetrytest.Reader, rootsQuery("issue_roots_public", "P1-1000", at), 100},
+			{telemetrytest.Reader, rootsQuery("issue_roots_public", issues, at), 1000},
+			{telemetrytest.DispatchReader, "SELECT * FROM events.first_starts WHERE project = 'P1' AND issue_key = 'P1-1000'", 100},
+			{telemetrytest.DispatchReader, "SELECT * FROM events.first_starts WHERE project = 'P1'", 1000},
+			{telemetrytest.Reader, "SELECT * FROM events.first_starts_public WHERE project = 'P1' AND issue_key = 'P1-1000'", 100},
+			{telemetrytest.Reader, "SELECT * FROM events.first_starts_public WHERE project = 'P1'", 1000},
+		} {
+			read := timedRead(t, store, bar.login, bar.query)
+			t.Logf("%s as %s: median %d ms, %d rows and %d bytes read", bar.query, bar.login.User, read.median, read.rows, read.bytes)
+			if read.median >= bar.boundMillis {
+				t.Errorf("%s as %s: median %d ms, want under %d ms", bar.query, bar.login.User, read.median, bar.boundMillis)
+			}
 		}
 	})
 	t.Logf("the server's memory before the fill's refreshes: %s", storeMemory(t, store))

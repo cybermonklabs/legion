@@ -12,10 +12,11 @@
 -- the issue's parent, root and depth and the issues its walk visits, as the live walk gives them for
 -- any `at` in the interval. An issue's parent changes only at the time of one of its own whole facts,
 -- and its walk changes only where an issue on the walk changes its parent or gets its first whole
--- fact. So the intervals cover every `at`: a read at `at` reads the row whose interval holds `at`,
--- and no `at` needs the live path. Each issue's first start is stored in a row of its own. The
--- refresh computes both with the live views' rules from events.issue_facts FINAL, so Decision 3 (the
--- later write of an event id wins) holds as it does in the live views.
+-- fact. The last interval of an issue has no end (to_at is NULL). So the intervals cover every `at`,
+-- the largest DateTime64(3) too: a read at `at` reads the row whose interval holds `at`, and no
+-- `at` needs the live path. Each issue's first start is stored in a row of its own. The refresh
+-- computes both with the live views' rules from events.issue_facts FINAL, so Decision 3 (the later
+-- write of an event id wins) holds as it does in the live views.
 --
 -- How fresh. A refresh reads the facts that its replica holds when it starts. So a stored answer is
 -- the live view's answer over the facts as they were at the newest whole snapshot. A fact written
@@ -37,17 +38,28 @@
 -- A part holds one hour of snapshots, and a merge drops it when all its rows are more than an hour
 -- old (ttl_only_drop_parts). So when a refresh fails, the views read the last whole snapshot for an
 -- hour or more. When no whole snapshot is left, a read fails with an error that says so, rather than
--- give an empty answer (each view's one-row branch that checks the snapshot and holds no row). This
--- migration stores the first snapshot itself, so a read after the migration always has one.
+-- give an empty answer: the subquery that finds the newest snapshot fails, and ClickHouse runs it
+-- while it analyses the read, before any filter. This migration stores the first snapshot itself,
+-- so a read after the migration always has one.
 --
--- Each view reads with ClickHouse's query condition cache off (use_query_condition_cache = 0 in its
--- SETTINGS). The cache keeps, for each part, the granules that a condition matched, and it keys the
--- condition by the text of the subquery that finds the newest snapshot, not by its value. So a read
--- that sees a new snapshot's part while the subquery still finds the previous snapshot puts that part
--- in the cache as matching nothing, and the next read, which finds the new snapshot, skips its rows
--- (an empty answer, seen once on the local measurement store). The reader roles already read with
--- the cache off (20261222131609_reader_query_condition_cache); the views' own setting also covers a
--- login of no reader role, such as one that reads them through a view of another store.
+-- The query condition cache. ClickHouse 26.8.34.13 keeps, for each part a read reads, the granules
+-- in which a condition matched no row, under the table, the part's name and a hash of the read's
+-- condition (src/Processors/QueryPlan/Optimizations/updateQueryConditionCache.cpp,
+-- MergeTreeDataSelectExecutor::filterPartsByQueryConditionCache). On 26.8 the step it tags can be a
+-- filter above the read that the read's condition does not hold (fixed by ClickHouse#121946 in
+-- 26.12.3.7), so a cached granule can be skipped by a later read that would have found a row in it,
+-- and the reader roles read with the cache off (20261222131609_reader_query_condition_cache). Not
+-- every reader of these views holds a reader role, and a readonly login cannot turn the cache off,
+-- so each read of events.tree_fact_rows below also requires snapshot_at > now64(3) - 1 day, which
+-- holds for every snapshot a read could pick (a snapshot is dropped about an hour after it is
+-- stored) and makes the read's condition non-deterministic. ClickHouse then neither tags a step nor
+-- records the read's index analysis in the cache (updateQueryConditionCache.cpp and
+-- ReadFromMergeTree.cpp, each through isDeterministicAllowingTopKFilter, which refuses a constant
+-- folded from now64), and a lookup finds no entry, since the condition's hash holds the value of
+-- each of its constants (ActionsDAG::Node::updateHash), now64's among them. So no reader's roles or
+-- settings matter. The snapshot and the public projects are also named by scalar subqueries of a
+-- String or a DateTime64, which ClickHouse puts in the condition by value, not by the subquery's
+-- text as it does an array or a tuple (src/Analyzer/Resolve/evaluateScalarSubqueryIfNeeded.cpp).
 --
 -- Each statement can run again over what it made: CREATE ... IF NOT EXISTS, the INSERT of the first
 -- snapshot (a second run stores one snapshot more), CREATE OR REPLACE VIEW and a GRANT.
@@ -65,7 +77,7 @@ CREATE TABLE IF NOT EXISTS events.tree_fact_rows (
     project LowCardinality(String),
     issue_key String,
     from_at DateTime64(3, 'UTC'),
-    to_at DateTime64(3, 'UTC'),
+    to_at Nullable(DateTime64(3, 'UTC')),
     parent String,
     root String,
     depth UInt8,
@@ -86,7 +98,7 @@ SETTINGS index_granularity = 256, ttl_only_drop_parts = 1, merge_with_ttl_timeou
 -- below reads it as a constant). For each issued_at time of an issue's whole facts, the issue's
 -- parent from that time on is the parent of the last of those facts in the order (issued_at,
 -- event_id). So the issue's segments start at the times at which this parent changes, and the last
--- segment is open to 2299. The walk then extends the segments of each issue one link at a time (a
+-- segment has no end (NULL). The walk then extends the segments of each issue one link at a time (a
 -- recursive query). A piece of time whose walk ends at an issue with a parent is cut where the
 -- parent's own segments change, and each part takes the parent's parent as its next link. A part
 -- stops where its next link is empty, is already on the walk or is past 32 links, or where that
@@ -98,7 +110,6 @@ CREATE MATERIALIZED VIEW IF NOT EXISTS events.tree_fact_rows_refresh
 REFRESH EVERY 1 MINUTE APPEND TO events.tree_fact_rows
 DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
 WITH RECURSIVE
-    toDateTime64('2299-12-31 23:59:59.999', 3, 'UTC') AS open_end,
     toDateTime64(0, 3, 'UTC') AS no_time,
     (SELECT groupArray((issue_key, project, segments, started, first))
      FROM (
@@ -106,7 +117,7 @@ WITH RECURSIVE
             arraySort(fact -> (fact.1, fact.2), groupArrayIf((issued_at, event_id, parent), whole AND project = splitByChar('-', issue_key)[1])) AS facts,
             arrayFilter((fact, i) -> i = length(facts) OR fact.1 != facts[i + 1].1, facts, arrayEnumerate(facts)) AS lasts,
             arrayFilter((fact, i) -> i = 1 OR fact.3 != lasts[i - 1].3, lasts, arrayEnumerate(lasts)) AS changes,
-            arrayMap((fact, i) -> (fact.1, if(i = length(changes), open_end, changes[i + 1].1), fact.3), changes, arrayEnumerate(changes)) AS segments,
+            arrayMap((fact, i) -> (fact.1, if(i = length(changes), NULL, changes[i + 1].1), fact.3), changes, arrayEnumerate(changes)) AS segments,
             countIf(status = 'in_progress') > 0 AS started,
             argMinIf((issued_at, actor_kind, actor_id), (issued_at, event_id), status = 'in_progress') AS first
         FROM events.issue_facts FINAL
@@ -114,36 +125,43 @@ WITH RECURSIVE
         HAVING notEmpty(segments) OR started
      )) AS issues,
     arrayFilter(issue -> notEmpty(issue.3), issues) AS tree,
+    arrayMap(issue -> issue.1, tree) AS tree_keys,
     pieces AS (
         SELECT issue.1 AS issue_key, issue.2 AS project, segment.1 AS from_at, segment.2 AS to_at, segment.3 AS parent,
             [issue.1] AS path, segment.3 AS next
         FROM (SELECT arrayJoin(tree) AS issue)
         ARRAY JOIN issue.3 AS segment
         UNION ALL
-        SELECT p.issue_key, p.project, greatest(p.from_at, n.from_at), least(p.to_at, n.to_at), p.parent, arrayPushBack(p.path, p.next), n.parent
+        SELECT p.issue_key, p.project, greatest(p.from_at, n.from_at),
+            if(p.to_at IS NULL, n.to_at, if(n.to_at IS NULL, p.to_at, least(p.to_at, n.to_at))),
+            p.parent, arrayPushBack(p.path, p.next), n.parent
         FROM pieces AS p
         INNER JOIN (
             SELECT issue.1 AS issue_key, segment.1 AS from_at, segment.2 AS to_at, segment.3 AS parent
             FROM (SELECT arrayJoin(tree) AS issue)
             ARRAY JOIN issue.3 AS segment
         ) AS n ON n.issue_key = p.next
-        WHERE n.from_at < p.to_at AND n.to_at > p.from_at AND NOT has(p.path, p.next) AND length(p.path) < 33
+        WHERE (p.to_at IS NULL OR n.from_at < p.to_at) AND (n.to_at IS NULL OR n.to_at > p.from_at)
+            AND NOT has(p.path, p.next) AND length(p.path) < 33
     )
 SELECT now64(3, 'UTC') AS snapshot_at, queryID() AS snapshot_id, if(header = 1, count() OVER (), 0) AS snapshot_rows,
     project, issue_key, from_at, to_at, parent, root, depth, ancestors, started, start_at, start_actor_kind, start_actor_id
 FROM (
-    SELECT 1 AS header, '' AS project, '' AS issue_key, no_time AS from_at, no_time AS to_at, '' AS parent, '' AS root, toUInt8(0) AS depth,
-        CAST([], 'Array(String)') AS ancestors, false AS started, no_time AS start_at, '' AS start_actor_kind, '' AS start_actor_id
+    SELECT 1 AS header, '' AS project, '' AS issue_key, no_time AS from_at, CAST(no_time, 'Nullable(DateTime64(3, \'UTC\'))') AS to_at,
+        '' AS parent, '' AS root, toUInt8(0) AS depth, CAST([], 'Array(String)') AS ancestors, false AS started, no_time AS start_at,
+        '' AS start_actor_kind, '' AS start_actor_id
     UNION ALL
     SELECT 0, project, issue_key, from_at, until, parent, path[-1], toUInt8(length(path) - 1), arrayPopFront(path), false, no_time, '', ''
     FROM (
         SELECT project, issue_key, from_at, parent, path,
-            if(next != '' AND NOT has(path, next) AND length(path) < 33,
-                least(to_at, greatest(from_at, transform(next, arrayMap(issue -> issue.1, tree), arrayMap(issue -> issue.3[1].1, tree), open_end))),
-                to_at) AS until
+            if(next != '' AND NOT has(path, next) AND length(path) < 33
+                    AND transform(next, tree_keys, arrayMap(key -> toUInt8(1), tree_keys), toUInt8(0)) = 1,
+                if(to_at IS NULL, greatest(from_at, first_next), least(to_at, greatest(from_at, first_next))),
+                to_at) AS until,
+            transform(next, tree_keys, arrayMap(issue -> issue.3[1].1, tree), no_time) AS first_next
         FROM pieces
     )
-    WHERE until > from_at
+    WHERE until IS NULL OR until > from_at
     UNION ALL
     SELECT 0, issue.2, issue.1, no_time, no_time, '', '', toUInt8(0), [], true, issue.5.1, toString(issue.5.2), issue.5.3
     FROM (SELECT arrayJoin(issues) AS issue)
@@ -157,7 +175,6 @@ SETTINGS max_threads = 2;
 INSERT INTO events.tree_fact_rows (snapshot_at, snapshot_id, snapshot_rows, project, issue_key, from_at, to_at, parent, root, depth, ancestors,
     started, start_at, start_actor_kind, start_actor_id)
 WITH RECURSIVE
-    toDateTime64('2299-12-31 23:59:59.999', 3, 'UTC') AS open_end,
     toDateTime64(0, 3, 'UTC') AS no_time,
     (SELECT groupArray((issue_key, project, segments, started, first))
      FROM (
@@ -165,7 +182,7 @@ WITH RECURSIVE
             arraySort(fact -> (fact.1, fact.2), groupArrayIf((issued_at, event_id, parent), whole AND project = splitByChar('-', issue_key)[1])) AS facts,
             arrayFilter((fact, i) -> i = length(facts) OR fact.1 != facts[i + 1].1, facts, arrayEnumerate(facts)) AS lasts,
             arrayFilter((fact, i) -> i = 1 OR fact.3 != lasts[i - 1].3, lasts, arrayEnumerate(lasts)) AS changes,
-            arrayMap((fact, i) -> (fact.1, if(i = length(changes), open_end, changes[i + 1].1), fact.3), changes, arrayEnumerate(changes)) AS segments,
+            arrayMap((fact, i) -> (fact.1, if(i = length(changes), NULL, changes[i + 1].1), fact.3), changes, arrayEnumerate(changes)) AS segments,
             countIf(status = 'in_progress') > 0 AS started,
             argMinIf((issued_at, actor_kind, actor_id), (issued_at, event_id), status = 'in_progress') AS first
         FROM events.issue_facts FINAL
@@ -173,36 +190,43 @@ WITH RECURSIVE
         HAVING notEmpty(segments) OR started
      )) AS issues,
     arrayFilter(issue -> notEmpty(issue.3), issues) AS tree,
+    arrayMap(issue -> issue.1, tree) AS tree_keys,
     pieces AS (
         SELECT issue.1 AS issue_key, issue.2 AS project, segment.1 AS from_at, segment.2 AS to_at, segment.3 AS parent,
             [issue.1] AS path, segment.3 AS next
         FROM (SELECT arrayJoin(tree) AS issue)
         ARRAY JOIN issue.3 AS segment
         UNION ALL
-        SELECT p.issue_key, p.project, greatest(p.from_at, n.from_at), least(p.to_at, n.to_at), p.parent, arrayPushBack(p.path, p.next), n.parent
+        SELECT p.issue_key, p.project, greatest(p.from_at, n.from_at),
+            if(p.to_at IS NULL, n.to_at, if(n.to_at IS NULL, p.to_at, least(p.to_at, n.to_at))),
+            p.parent, arrayPushBack(p.path, p.next), n.parent
         FROM pieces AS p
         INNER JOIN (
             SELECT issue.1 AS issue_key, segment.1 AS from_at, segment.2 AS to_at, segment.3 AS parent
             FROM (SELECT arrayJoin(tree) AS issue)
             ARRAY JOIN issue.3 AS segment
         ) AS n ON n.issue_key = p.next
-        WHERE n.from_at < p.to_at AND n.to_at > p.from_at AND NOT has(p.path, p.next) AND length(p.path) < 33
+        WHERE (p.to_at IS NULL OR n.from_at < p.to_at) AND (n.to_at IS NULL OR n.to_at > p.from_at)
+            AND NOT has(p.path, p.next) AND length(p.path) < 33
     )
 SELECT now64(3, 'UTC') AS snapshot_at, queryID() AS snapshot_id, if(header = 1, count() OVER (), 0) AS snapshot_rows,
     project, issue_key, from_at, to_at, parent, root, depth, ancestors, started, start_at, start_actor_kind, start_actor_id
 FROM (
-    SELECT 1 AS header, '' AS project, '' AS issue_key, no_time AS from_at, no_time AS to_at, '' AS parent, '' AS root, toUInt8(0) AS depth,
-        CAST([], 'Array(String)') AS ancestors, false AS started, no_time AS start_at, '' AS start_actor_kind, '' AS start_actor_id
+    SELECT 1 AS header, '' AS project, '' AS issue_key, no_time AS from_at, CAST(no_time, 'Nullable(DateTime64(3, \'UTC\'))') AS to_at,
+        '' AS parent, '' AS root, toUInt8(0) AS depth, CAST([], 'Array(String)') AS ancestors, false AS started, no_time AS start_at,
+        '' AS start_actor_kind, '' AS start_actor_id
     UNION ALL
     SELECT 0, project, issue_key, from_at, until, parent, path[-1], toUInt8(length(path) - 1), arrayPopFront(path), false, no_time, '', ''
     FROM (
         SELECT project, issue_key, from_at, parent, path,
-            if(next != '' AND NOT has(path, next) AND length(path) < 33,
-                least(to_at, greatest(from_at, transform(next, arrayMap(issue -> issue.1, tree), arrayMap(issue -> issue.3[1].1, tree), open_end))),
-                to_at) AS until
+            if(next != '' AND NOT has(path, next) AND length(path) < 33
+                    AND transform(next, tree_keys, arrayMap(key -> toUInt8(1), tree_keys), toUInt8(0)) = 1,
+                if(to_at IS NULL, greatest(from_at, first_next), least(to_at, greatest(from_at, first_next))),
+                to_at) AS until,
+            transform(next, tree_keys, arrayMap(issue -> issue.3[1].1, tree), no_time) AS first_next
         FROM pieces
     )
-    WHERE until > from_at
+    WHERE until IS NULL OR until > from_at
     UNION ALL
     SELECT 0, issue.2, issue.1, no_time, no_time, '', '', toUInt8(0), [], true, issue.5.1, toString(issue.5.2), issue.5.3
     FROM (SELECT arrayJoin(issues) AS issue)
@@ -211,19 +235,32 @@ FROM (
 SETTINGS max_threads = 2;
 
 -- The tree at `at` from the newest whole snapshot: the row of each matched issue whose interval holds
--- `at`, read by the table's key. The public scope cuts the same walk at its first issue of a project
--- not marked public, as the live public walk stops there, since the live public graph has no such
--- issue and no link to one: the issue before the cut is the root, and the links before it are the
--- depth. A parent in such a project shows empty, and an issue of such a project has no row.
+-- `at` (an interval with no end holds every `at` from its start), read by the table's key. The
+-- public scope cuts the same walk at its first issue of a project not marked public, as the live
+-- public walk stops there, since the live public graph has no such issue and no link to one: the
+-- issue before the cut is the root, and the links before it are the depth. A parent in such a project
+-- shows empty, and an issue of such a project has no row.
+--
+-- newest_id and newest_at name the snapshot, and public_list the public projects, each a scalar
+-- subquery of a String or a DateTime64, never an array or a tuple (the header says why), and every
+-- read of events.tree_fact_rows requires a snapshot of the last day, which keeps it out of the
+-- query condition cache. newest_id fails the read when no whole snapshot of the last day is left,
+-- while ClickHouse analyses the query, so no filter of a reader can skip the check.
 CREATE OR REPLACE VIEW events.issue_root_paths
 DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
 WITH
     {scope:String} = 'public' AS public_only,
     {issues:String} AS pattern,
     {at:DateTime64(3, 'UTC')} AS read_at,
-    (SELECT max((snapshot_at, snapshot_id)) FROM (SELECT snapshot_at, snapshot_id FROM events.tree_fact_rows
-        GROUP BY snapshot_at, snapshot_id HAVING count() = max(snapshot_rows))) AS newest,
-    (SELECT groupArray(project_key) FROM events.public_projects WHERE public_only) AS public_keys
+    (SELECT if(throwIf(count() = 0, 'events.tree_fact_rows holds no whole snapshot: see events.tree_fact_rows_refresh in system.view_refreshes') = 0,
+            toString(argMax(snapshot_id, (snapshot_at, snapshot_id))), '')
+     FROM (SELECT snapshot_at, snapshot_id FROM events.tree_fact_rows WHERE snapshot_at > now64(3, 'UTC') - INTERVAL 1 DAY
+         GROUP BY snapshot_at, snapshot_id HAVING count() = max(snapshot_rows))) AS newest_id,
+    (SELECT max(snapshot_at) FROM (SELECT snapshot_at, snapshot_id FROM events.tree_fact_rows WHERE snapshot_at > now64(3, 'UTC') - INTERVAL 1 DAY
+         GROUP BY snapshot_at, snapshot_id)
+     WHERE snapshot_id = newest_id) AS newest_at,
+    (SELECT arrayStringConcat(groupArray(project_key), ',') FROM events.public_projects WHERE public_only) AS public_list,
+    splitByChar(',', public_list) AS public_keys
 SELECT project, issue_key, shown_parent AS parent, shown_root AS root, shown_depth AS depth
 FROM (
     SELECT project, issue_key,
@@ -232,37 +269,29 @@ FROM (
         if(cut > 0, arrayConcat([issue_key], ancestors)[cut], root) AS shown_root,
         if(cut > 0, toUInt8(cut - 1), depth) AS shown_depth
     FROM events.tree_fact_rows
-    WHERE snapshot_at = newest.1 AND snapshot_id = newest.2 AND snapshot_rows = 0
+    WHERE snapshot_at = newest_at AND snapshot_id = newest_id AND snapshot_rows = 0 AND snapshot_at > now64(3, 'UTC') - INTERVAL 1 DAY
         AND project = splitByChar('-', pattern)[1] AND issue_key LIKE pattern
-        AND from_at <= read_at AND read_at < to_at
+        AND from_at <= read_at AND (to_at IS NULL OR read_at < to_at)
         AND (NOT public_only OR has(public_keys, toString(project)))
-    UNION ALL
-    SELECT CAST('' AS LowCardinality(String)), '', '', 0, '', toUInt8(0)
-    FROM (SELECT throwIf(ifNull(newest.2, '') = '', 'events.tree_fact_rows holds no whole snapshot: see events.tree_fact_rows_refresh in system.view_refreshes') AS missing)
-    WHERE missing != 0
 )
 WHERE throwIf(position(pattern, '-') = 0, 'issues is a LIKE pattern of issue keys, such as ACME-%') = 0
-ORDER BY issue_key
-SETTINGS use_query_condition_cache = 0;
+ORDER BY issue_key;
 
--- Each issue's first start from the newest whole snapshot. A reader filters by project and
--- issue_key, and the filter reaches the table's key.
+-- Each issue's first start from the newest whole snapshot, found as events.issue_root_paths finds it.
+-- A reader filters by project and issue_key, and the filter reaches the table's key.
 CREATE OR REPLACE VIEW events.first_starts
 DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
 WITH
-    (SELECT max((snapshot_at, snapshot_id)) FROM (SELECT snapshot_at, snapshot_id FROM events.tree_fact_rows
-        GROUP BY snapshot_at, snapshot_id HAVING count() = max(snapshot_rows))) AS newest
-SELECT project, issue_key, at, actor_kind, actor_id
-FROM (
-    SELECT project, issue_key, start_at AS at, start_actor_kind AS actor_kind, start_actor_id AS actor_id
-    FROM events.tree_fact_rows
-    WHERE snapshot_at = newest.1 AND snapshot_id = newest.2 AND snapshot_rows = 0 AND started
-    UNION ALL
-    SELECT CAST('' AS LowCardinality(String)), '', toDateTime64(0, 3, 'UTC'), CAST('' AS LowCardinality(String)), ''
-    FROM (SELECT throwIf(ifNull(newest.2, '') = '', 'events.tree_fact_rows holds no whole snapshot: see events.tree_fact_rows_refresh in system.view_refreshes') AS missing)
-    WHERE missing != 0
-)
-SETTINGS use_query_condition_cache = 0;
+    (SELECT if(throwIf(count() = 0, 'events.tree_fact_rows holds no whole snapshot: see events.tree_fact_rows_refresh in system.view_refreshes') = 0,
+            toString(argMax(snapshot_id, (snapshot_at, snapshot_id))), '')
+     FROM (SELECT snapshot_at, snapshot_id FROM events.tree_fact_rows WHERE snapshot_at > now64(3, 'UTC') - INTERVAL 1 DAY
+         GROUP BY snapshot_at, snapshot_id HAVING count() = max(snapshot_rows))) AS newest_id,
+    (SELECT max(snapshot_at) FROM (SELECT snapshot_at, snapshot_id FROM events.tree_fact_rows WHERE snapshot_at > now64(3, 'UTC') - INTERVAL 1 DAY
+         GROUP BY snapshot_at, snapshot_id)
+     WHERE snapshot_id = newest_id) AS newest_at
+SELECT project, issue_key, start_at AS at, start_actor_kind AS actor_kind, start_actor_id AS actor_id
+FROM events.tree_fact_rows
+WHERE snapshot_at = newest_at AND snapshot_id = newest_id AND snapshot_rows = 0 AND started AND snapshot_at > now64(3, 'UTC') - INTERVAL 1 DAY;
 
 -- legion_dispatch_reader reads the stored rows, as it reads events.issue_facts; legion_reader reads
 -- the trees and first starts through their _public views alone, whose grants

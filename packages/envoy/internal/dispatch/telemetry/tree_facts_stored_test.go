@@ -1,10 +1,13 @@
 package telemetry_test
 
 import (
+	"context"
 	"fmt"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
@@ -86,8 +89,8 @@ func TestTheTreeFactsMigrationStoresItsFirstSnapshotWithTheRefreshQuery(t *testi
 // control database from that migration's text, over the same facts once a refresh has stored them:
 // events.issue_root_paths in both scopes, through events.issue_roots and events.issue_roots_public
 // too, every column and its type, for each project of the fixture and one issue at a time, at every
-// time a fact of the fixture changes the trees, a millisecond before it, and before, between and
-// after them all; and events.first_starts. The fixture holds an issue whose parent moves to a
+// time a fact of the fixture changes the trees, a millisecond before it, before, between and after
+// them all, and at the first and the last instant a DateTime64(3) holds; and events.first_starts. The fixture holds an issue whose parent moves to a
 // private project, which itself moves under a public one; a history-only issue; an event whose
 // history copy names another issue; an event id written in the history load and the live table with
 // different parents, and one written twice in the live table (the later write wins: Decision 3); a
@@ -96,7 +99,8 @@ func TestTheTreeFactsMigrationStoresItsFirstSnapshotWithTheRefreshQuery(t *testi
 // load, from two disagreeing copies of one event, and of no tree. One issue's read reads the stored
 // table: a planted whole snapshot changes its answer, and a planted partial snapshot does not. A
 // fact written after the newest snapshot reaches the stored views at the next refresh. With no whole
-// snapshot left, a read fails and says so.
+// snapshot left, every read fails and says so, one that filters by project and issue too, through
+// either login and either public view.
 func TestTheStoredTreeFactsEqualTheLiveViews(t *testing.T) {
 	store := migratedStore(t)
 	holdTreeFactsRefresh(t, store)
@@ -197,7 +201,8 @@ VALUES (%d, 'issue.updated', 'FS', '%s', '', 'session', '%s', '%s', '%s', '', 'F
 	paths := func(database, issues, at, scope string) string {
 		return fmt.Sprintf("SELECT * FROM %s.issue_root_paths(issues = '%s', at = '%s', scope = '%s') ORDER BY issue_key", database, issues, at, scope)
 	}
-	ats := []string{"2026-12-01 00:00:00", "2026-12-23 00:00:00", "2027-03-01 00:00:00"}
+	// The first and the last time a DateTime64(3) holds are each an `at` too.
+	ats := []string{"1900-01-01 00:00:00.000", "2026-12-01 00:00:00", "2026-12-23 00:00:00", "2027-03-01 00:00:00", "2299-12-31 23:59:59.999"}
 	for _, at := range []string{t0, t1, t2, t3, t4, future, "2026-12-16 07:00:00.250", "2026-12-16 08:00:00.250", "2026-12-16 09:00:00.250"} {
 		ats = append(ats, at, read(t, telemetrytest.Admin, fmt.Sprintf("SELECT toDateTime64('%s', 3, 'UTC') - INTERVAL 1 MILLISECOND", at)))
 	}
@@ -288,7 +293,7 @@ VALUES (%d, 'issue.updated', 'FS', '%s', '', 'session', '%s', '%s', '%s', '', 'F
 		// Both rows of a planted snapshot carry one snapshot_at, read from the server once.
 		const planted = `INSERT INTO events.tree_fact_rows (snapshot_at, snapshot_id, snapshot_rows, project, issue_key, from_at, to_at, parent, root, depth, ancestors)
 VALUES ('%[4]s', '%[1]s', %[2]d, '', '', 0, 0, '', '', 0, []),
-    ('%[4]s', '%[1]s', 0, 'ST', 'ST-3', '2026-01-01 00:00:00', '2299-12-31 23:59:59.999', 'ST-2', '%[3]s', 7, ['ST-2', '%[3]s'])`
+    ('%[4]s', '%[1]s', 0, 'ST', 'ST-3', '2026-01-01 00:00:00', NULL, 'ST-2', '%[3]s', 7, ['ST-2', '%[3]s'])`
 		now := func() string { return read(t, telemetrytest.Admin, "SELECT now64(3, 'UTC')") }
 		exec(t, fmt.Sprintf(planted, "planted-whole", 2, "PLANTED-1", now()))
 		query := rootsQuery("issue_roots", "ST-3", t4)
@@ -323,15 +328,165 @@ VALUES ('%[4]s', '%[1]s', %[2]d, '', '', 0, 0, '', '', 0, []),
 	})
 	t.Run("NoSnapshot", func(t *testing.T) {
 		exec(t, "TRUNCATE TABLE events.tree_fact_rows")
-		for _, query := range []string{rootsQuery("issue_roots", "ST-%", t4), "SELECT * FROM events.first_starts"} {
-			_, err := store.Client(telemetrytest.DispatchReader).Query(t.Context(), query)
+		// Each read fails, whatever it filters: a project and an issue, through either login and
+		// either public view.
+		for _, read := range []struct {
+			login telemetry.Login
+			query string
+		}{
+			{telemetrytest.DispatchReader, rootsQuery("issue_roots", "ST-%", t4)},
+			{telemetrytest.DispatchReader, rootsQuery("issue_roots", "ST-2", t4)},
+			{telemetrytest.DispatchReader, "SELECT * FROM events.first_starts"},
+			{telemetrytest.DispatchReader, "SELECT * FROM events.first_starts WHERE project = 'ST' AND issue_key = 'ST-2'"},
+			{telemetrytest.Reader, rootsQuery("issue_roots_public", "ST-2", t4)},
+			{telemetrytest.Reader, "SELECT * FROM events.first_starts_public WHERE project = 'ST' AND issue_key = 'ST-2'"},
+		} {
+			_, err := store.Client(read.login).Query(t.Context(), read.query)
 			if !telemetry.IsCode(err, throwIfValueIsNonZero) || !strings.Contains(err.Error(), "holds no whole snapshot") {
-				t.Errorf("with no stored snapshot, %s = %v, want the error that names the missing snapshot", query, err)
+				t.Errorf("with no stored snapshot, %s as %s = %v, want the error that names the missing snapshot", read.query, read.login.User, err)
 			}
 		}
 		refreshTreeFacts(t, store)
 		if got := read(t, telemetrytest.DispatchReader, "SELECT count() FROM ("+rootsQuery("issue_roots", "ST-%", t4)+")"); got == "0" {
 			t.Error("after a refresh, events.issue_roots gives no row of ST")
+		}
+	})
+}
+
+// A reader the store's roles do not cover reads the stored views right with ClickHouse's query
+// condition cache on: a login of readonly = 1, as a team's dashboard login is, with direct grants on
+// the two public views and no Legion role, reads (1) a snapshot that replaced one it read before, from
+// the same merged part of events.tree_fact_rows whose granule the earlier read found no matching row
+// in, and (2) a project made public after a read that found its rows private, from the same snapshot,
+// through events.issue_roots_public and events.first_starts_public; and (3) a tree changed by a fact,
+// after a refresh, as the live view gives it; and (4) no read of the views takes a granule from the
+// cache: a read repeated three times finds no entry (QueryConditionCacheHits 0), since each read
+// of events.tree_fact_rows requires a snapshot of the last day by now64, a condition ClickHouse
+// does not keep. Controls: the login reads with the cache on and readonly = 1, the read before each
+// change looked the cache up (its QueryConditionCacheMisses), and the admin login's read of the same
+// rows by a condition with no now64, repeated, finds its entry.
+func TestTheStoredTreeFactsReadRightWithTheQueryConditionCacheOn(t *testing.T) {
+	store := migratedStore(t)
+	holdTreeFactsRefresh(t, store)
+	admin := store.Client(telemetrytest.Admin)
+	exec := func(t *testing.T, sql string) {
+		t.Helper()
+		if err := admin.Exec(t.Context(), sql); err != nil {
+			t.Fatalf("%s: %v", sql, err)
+		}
+	}
+	probe := telemetry.Login{User: "tree_cache_probe", Password: "probe"}
+	t.Cleanup(func() {
+		if err := admin.Exec(context.Background(), "DROP USER IF EXISTS "+probe.User); err != nil {
+			t.Errorf("drop %s: %v", probe.User, err)
+		}
+	})
+	exec(t, "CREATE USER "+probe.User+" IDENTIFIED WITH sha256_password BY '"+probe.Password+"' SETTINGS readonly = 1")
+	exec(t, "GRANT SELECT ON events.issue_roots_public, SELECT ON events.first_starts_public TO "+probe.User)
+	read := func(t *testing.T, login telemetry.Login, query string) string {
+		t.Helper()
+		return store.Query(t, login, query)
+	}
+	if got := read(t, probe, "SELECT getSetting('readonly'), getSetting('use_query_condition_cache')"); got != "1\ttrue" {
+		t.Fatalf("control: %s reads with readonly and use_query_condition_cache %q, want 1 and true", probe.User, got)
+	}
+	// marked is query with a comment of its own, which a readonly login can send where it may set no
+	// log_comment; cacheUsed is whether the read of that comment looked the query condition cache up.
+	marked := func(query string) (string, string) {
+		comment := "tree-cache-" + uuid.NewString()
+		return query + " /* " + comment + " */", comment
+	}
+	cacheUsed := func(t *testing.T, comment string) bool {
+		t.Helper()
+		exec(t, "SYSTEM FLUSH LOGS")
+		return read(t, telemetrytest.Admin, "SELECT ProfileEvents['QueryConditionCacheMisses'] + ProfileEvents['QueryConditionCacheHits'] > 0 "+
+			"FROM system.query_log WHERE position(query, '"+comment+"') > 0 AND type = 'QueryFinish' AND user = '"+probe.User+"'") == "1"
+	}
+	const t0, t1, at = "2026-12-15 09:00:00", "2026-12-16 09:00:00", "2026-12-20 00:00:00"
+	whole := func(parent, status string) string {
+		return fmt.Sprintf(`{"parent":"%s","status":"%s","labels":[]}`, parent, status)
+	}
+	dispatchRow(t, store, liveEvents, 9800001, "project.created", "PB", "", t0, `{"visibility":"public"}`)
+	dispatchRow(t, store, liveEvents, 9800002, "project.created", "PR", "", t0, `{"visibility":"private"}`)
+	dispatchRow(t, store, liveEvents, 9800010, "issue.created", "PB", "PB-1", t0, whole("", "todo"))
+	dispatchRow(t, store, liveEvents, 9800011, "issue.created", "PR", "PR-1", t0, whole("", "in_progress"))
+	refreshTreeFacts(t, store)
+
+	t.Run("NewSnapshot", func(t *testing.T) {
+		// A second snapshot's rows, PB-2 among them, without its header yet, merged into one part with
+		// the first snapshot's, whose granule the next read reads and finds no PB-2 in.
+		at2 := read(t, telemetrytest.Admin, "SELECT now64(3, 'UTC')")
+		exec(t, fmt.Sprintf(`INSERT INTO events.tree_fact_rows (snapshot_at, snapshot_id, snapshot_rows, project, issue_key, from_at, to_at, parent, root, depth, ancestors)
+VALUES ('%[1]s', 'second', 0, 'PB', 'PB-1', '%[2]s', NULL, '', 'PB-1', 0, []), ('%[1]s', 'second', 0, 'PB', 'PB-2', '%[2]s', NULL, 'PB-1', 'PB-1', 1, ['PB-1'])`, at2, t0))
+		exec(t, "OPTIMIZE TABLE events.tree_fact_rows FINAL")
+		query := rootsQuery("issue_roots_public", "PB-2", at)
+		first, comment := marked(query)
+		if got := read(t, probe, first); got != "" {
+			t.Fatalf("before the second snapshot is whole, %s: got %q, want no row", query, got)
+		}
+		if !cacheUsed(t, comment) {
+			t.Errorf("control: %s's read of %s did not look the query condition cache up", probe.User, query)
+		}
+		// The header makes the second snapshot whole: two rows and itself.
+		exec(t, fmt.Sprintf(`INSERT INTO events.tree_fact_rows (snapshot_at, snapshot_id, snapshot_rows, project, issue_key, from_at, to_at)
+VALUES ('%s', 'second', 3, '', '', 0, 0)`, at2))
+		if got, want := read(t, probe, query), "PB\tPB-2\tPB-1\tPB-1\t1"; got != want {
+			t.Errorf("once the second snapshot is whole, %s: got %q, want %q, its row", query, got, want)
+		}
+	})
+	t.Run("MadePublic", func(t *testing.T) {
+		refreshTreeFacts(t, store)
+		roots := rootsQuery("issue_roots_public", "PR-%", at)
+		const starts = "SELECT issue_key FROM events.first_starts_public WHERE project = 'PR'"
+		for _, query := range []string{roots, starts} {
+			first, comment := marked(query)
+			if got := read(t, probe, first); got != "" {
+				t.Fatalf("while PR is private, %s: got %q, want no row", query, got)
+			}
+			if !cacheUsed(t, comment) {
+				t.Errorf("control: %s's read of %s did not look the query condition cache up", probe.User, query)
+			}
+		}
+		dispatchRow(t, store, liveEvents, 9800003, "project.access_changed", "PR", "", t1, `{"visibility":"public"}`)
+		if got, want := read(t, probe, roots), "PR\tPR-1\t\tPR-1\t0"; got != want {
+			t.Errorf("once PR is public, %s: got %q, want %q", roots, got, want)
+		}
+		if got, want := read(t, probe, starts), "PR-1"; got != want {
+			t.Errorf("once PR is public, %s: got %q, want %q", starts, got, want)
+		}
+	})
+	t.Run("NoReuse", func(t *testing.T) {
+		// hits is the QueryConditionCacheHits of each finished read whose text holds comment.
+		hits := func(t *testing.T, comment string) string {
+			t.Helper()
+			exec(t, "SYSTEM FLUSH LOGS")
+			return read(t, telemetrytest.Admin, "SELECT groupArray(ProfileEvents['QueryConditionCacheHits']) FROM (SELECT * FROM system.query_log "+
+				"WHERE position(query, '"+comment+"') > 0 AND type = 'QueryFinish' AND query NOT LIKE '%system.query_log%' ORDER BY event_time_microseconds)")
+		}
+		for _, query := range []string{rootsQuery("issue_roots_public", "PB-%", at), "SELECT * FROM events.first_starts_public WHERE project = 'PR'"} {
+			marked, comment := marked(query)
+			for range 3 {
+				read(t, probe, marked)
+			}
+			if got := hits(t, comment); got != "[0,0,0]" {
+				t.Errorf("%s read three times as %s took granules from the query condition cache %s times, want [0,0,0]", query, probe.User, got)
+			}
+		}
+		control, comment := marked("SELECT * FROM events.tree_fact_rows WHERE snapshot_rows = 0 AND project = 'PB' AND issue_key = 'PB-1'")
+		for range 3 {
+			read(t, telemetrytest.Admin, control)
+		}
+		if got := hits(t, comment); got == "[0,0,0]" {
+			t.Errorf("control: a read of the same rows by a condition with no now64, read three times, took granules from the cache %s times, want some", got)
+		}
+	})
+	t.Run("NextRefresh", func(t *testing.T) {
+		query := rootsQuery("issue_roots_public", "PB-%", at)
+		before := read(t, probe, query)
+		dispatchRow(t, store, liveEvents, 9800012, "issue.created", "PB", "PB-3", t1, whole("PB-1", "todo"))
+		refreshTreeFacts(t, store)
+		if got, want := read(t, probe, query), before+"\nPB\tPB-3\tPB-1\tPB-1\t1"; got != want {
+			t.Errorf("after a refresh that stores PB-3, %s: got %q, want %q", query, got, want)
 		}
 	})
 }
