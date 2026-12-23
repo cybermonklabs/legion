@@ -832,5 +832,88 @@ theorem carriedDutyEnablesDuringReverseDrain (merge : OpaqueMerge.State) :
 
 #print axioms carriedDutyEnablesDuringReverseDrain
 
+private theorem noPendingGrantAtExactReaderSlot (f : TimedFleet.State)
+    (occupied : f.fleet.occupied = [⟨3, key, ⟨1, 0⟩, .needsGrant⟩])
+    (committed : f.fleet.grantReplies 3 = some (.committed ⟨0, 2⟩)) :
+    ∀ id, ¬ NativeDrain.HeldPendingGrant f 0 id := by
+  rintro id ⟨res, held, same, _, _, _, pending, _⟩
+  rw [occupied] at held
+  obtain rfl := List.mem_singleton.mp held
+  change 3 = id at same
+  subst id
+  rw [committed] at pending
+  cases pending
+
+private def reverseEnabled (merge : OpaqueMerge.State) := answered (reverseFenced merge) 5 8
+
+private def reverseAborted (merge : OpaqueMerge.State) : RuleRunner.State :=
+  let s := reverseEnabled merge
+  let old := {row with stepless := false, modeEpoch := 2}
+  let f := NativeDrain.reflect s.fleet 0 old .a1 3
+  {s with fleet := f, native := {s.native with
+    drain := (s.native.drain.handoverGrants s.fleet 0 .a1 3).setControl 0 {phase := .active .a1, epoch := 3}
+    dutyDrain := Original.afterNativeDutyDrain s 0 f (.abortSwitch 0 2)}}
+
+private theorem reverseAbortEdge (merge : OpaqueMerge.State) :
+    RuleRunner.Step Original (reverseEnabled merge) .dispatch (.drain (.abortSwitch 0 2)) (reverseAborted merge) := by
+  let s := reverseEnabled merge
+  let prior := typedSettled merge
+  have noHeld := noPendingGrantAtExactReaderSlot s.fleet rfl rfl
+  have atPrevious := noPendingGrantAtExactReaderSlot prior.fleet rfl rfl
+  have unchanged := NativeDrain.State.handoverGrantsNoneHeld prior.native.drain prior.fleet 0 .a1 1 atPrevious
+  have sameRows : s.native.drain.rows 0 = prior.native.drain.rows 0 := by
+    change (prior.native.drain.handoverGrants prior.fleet 0 .a1 1).rows 0 = _
+    rw [unchanged]
+  have allOrdinary : (s.native.drain.ledger s.fleet 0).covered := by
+    intro addr effect seen
+    change (s.native.drain.rows 0).effects addr = some effect at seen
+    change ∃ d, (s.native.drain.rows 0).dispositions addr = some d
+    rw [sameRows] at seen ⊢
+    exact ordinaryCoverage merge addr effect seen
+  have noWorker : s.native.drain.workerCovered s.fleet 0 := by
+    intro worker held
+    change worker ∈ ([] : List NativeDrain.CommittedWorker) at held
+    cases held
+  have typed : s.native.dutyDrain.covered s.fleet 0 .a1 1 := by
+    intro duty entry found
+    cases duty <;> cases found
+  exact .drain _ rfl (.abortSwitch _ _ 0 {row with stepless := false, modeEpoch := 2} .a1 .a2 2
+    rfl (by intro h; cases h) rfl rfl rfl
+    (NativeDrain.State.coveredAtSwitchOfNoneHeld _ _ _ 3 allOrdinary noHeld noWorker)) (by intro _ h; cases h)
+    (Or.inr (Or.inr (by intro h; cases h))) (Or.inr (Or.inr typed))
+
+/-- A covered reverse abort installs A1 again, preserves the duty's
+original source and reservation, and installs no native successor. -/
+theorem reverseAbortKeepsCarriedDutyLegacy (merge : OpaqueMerge.State) :
+    ∃ ready aborted,
+      RuleRunner.Path Original (RuleRunner.grantLaunchState merge 0) ready ∧
+      IssueDrainPhase ready 0 .a1 .a2 ∧ DutyExecutable ready key (.work 7) ∧
+      RuleRunner.Step Original ready .dispatch (.drain (.abortSwitch 0 2)) aborted ∧
+      (aborted.native.drain.ledger aborted.fleet 0).phase = .active .a1 ∧
+      (aborted.native.drain.ledger aborted.fleet 0).epoch = 3 ∧
+      NativeDutyDrain.source aborted.fleet (.work 7) = some deliveredDebt ∧
+      aborted.native.dutyDrain.successors (0, 1, .work 7) = none ∧
+      (fleet aborted).occupied = (fleet ready).occupied ∧ (world aborted).currentArchitect key 3 := by
+  have append {a b c : RuleRunner.State} (left : RuleRunner.Path Original a b) (right : RuleRunner.Path Original b c) :
+      RuleRunner.Path Original a c := by
+    induction right with
+    | initial => exact left
+    | next _ edge ih => exact ih.next edge
+  obtain ⟨boot, waits⟩ := divergentPrefix merge
+  have source := (append boot waits).next (answerEdge _ 6 7 rfl rfl rfl ⟨rfl, rfl⟩)
+  have ordinary := append (source.next (fenceEdge merge)) (completesOrdinary merge)
+  have legacyPath := (append ordinary (completesProposals merge)).next (finishes merge)
+  have during := (legacyPath.next (reverseFenceEdge merge)).next (answerEdge _ 5 8 rfl rfl rfl ⟨rfl, rfl⟩)
+  refine ⟨reverseEnabled merge, reverseAborted merge, during, rfl, ?_, reverseAbortEdge merge,
+    rfl, rfl, rfl, rfl, rfl, ⟨rfl, rfl⟩⟩
+  refine ⟨⟨_, rfl, rfl, rfl⟩, ⟨{row with stepless := false, modeEpoch := 2}, rfl, rfl, Or.inl rfl⟩,
+    ⟨_, List.mem_cons_self .., rfl, Or.inr ⟨_, rfl⟩⟩, ?_, Or.inl ⟨3, rfl, rfl⟩⟩
+  rintro ⟨askId, _, registered, _, _, unanswered⟩
+  have same : 5 = askId := Option.some.inj registered
+  subst askId
+  cases unanswered
+
+#print axioms reverseAbortKeepsCarriedDutyLegacy
+
 end
 end Engine.V7.Contracts.Proofs.R9ADelivery

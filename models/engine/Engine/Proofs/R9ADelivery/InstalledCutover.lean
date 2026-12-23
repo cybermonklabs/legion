@@ -248,7 +248,7 @@ theorem runningLegacyArchHasLastNativeHandoff (r : Runner Original) (b : Boundar
     cases installed with
     | a1 => rfl
     | a2 => exact (noNative (settled + 1) (by omega) (by omega) cert.installed.1).elim
-  subst installed
+  rw [a1] at decider
   have finish : abort = false := by
     cases abort
     · rfl

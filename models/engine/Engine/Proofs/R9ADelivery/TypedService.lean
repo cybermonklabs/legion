@@ -141,7 +141,7 @@ theorem exactFrozenOpenDutyGetsRecord (r : Runner Original) (boot : Boots r) (di
       (captured m later)
   · refine ⟨n, Nat.le_refl _, fun m later => ?_⟩
     obtain ⟨current, opened⟩ := stillOpen m later
-    exact openDutyCanCarryOriginalSource r boot stored sameKey (prior.trans later) current opened
+    exact openDutyCanCarryOriginalSource r boot stored sameKey (Nat.le_trans prior later) current opened
 
 #print axioms openDutyCanCarryOriginalSource
 #print axioms exactFrozenOpenDutyGetsRecord

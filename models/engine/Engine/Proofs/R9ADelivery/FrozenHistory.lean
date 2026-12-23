@@ -103,4 +103,32 @@ theorem a2DrainHasNoLegacyWorkerCut (r : Runner Original) (boot : Boots r) {limi
 #print axioms a2DrainHasNoLegacyWorkerCut
 #print axioms a2FenceSnapshotAtDrainCut
 
+/-- A fresh source first written inside this drain cannot join the old
+cut or acquire a proposal there. -/
+theorem lateSourceHasNoFrozenSnapshotOrProposal (r : Runner Original) (boot : Boots r) {limits : Limits}
+    (configured : (r.state 0).native.limits = some limits) {fence source last issue old : Nat}
+    (fenced : IssueFenceAt r issue old fence .a2 .a1) (afterFence : fence < source)
+    (duty : DutyId) (missing : NativeDutyDrain.source (timed (r.state source)) duty.native = none)
+    (draining : ∀ k, fence < k → k < last → IssueDrainPhase (r.state k) issue .a2 .a1) :
+    ∀ k, fence < k → k ≤ last →
+      (r.state k).native.dutyDrain.snapshots (issue, old, duty.native) = none ∧
+      (r.state k).native.dutyDrain.proposals (issue, old, duty.native) = none := by
+  have absent := absentDutySourceWasAbsent r boot duty (Nat.le_of_lt afterFence) missing
+  have noEligible : NativeDutyDrain.eligible (timed (r.state fence)) issue duty.native = none := by
+    cases h : NativeDutyDrain.eligible (timed (r.state fence)) issue duty.native with
+    | none => rfl
+    | some debt => cases absent.symm.trans (NativeDutyDrain.eligibleSource h).1
+  intro k later before
+  have noSnapshot := (a2FenceSnapshotAtDrainCut r boot configured fenced later
+    (fun j lo hi => draining j lo (Nat.lt_of_lt_of_le hi before)) duty.native).trans noEligible
+  refine ⟨noSnapshot, ?_⟩
+  cases h : (r.state k).native.dutyDrain.proposals (issue, old, duty.native) with
+  | none => rfl
+  | some record =>
+    obtain ⟨_, present⟩ := R9BSilent.typedProposalHasSnapshot r boot limits
+      (fun j => (r.configurationIsImmutable j).trans configured) k issue old duty.native record h
+    exact (Option.noConfusion (noSnapshot.symm.trans present))
+
+#print axioms lateSourceHasNoFrozenSnapshotOrProposal
+
 end Engine.V7.Contracts.Proofs.R9ADelivery
