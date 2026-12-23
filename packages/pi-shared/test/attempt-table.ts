@@ -496,8 +496,7 @@ const sourceRows = [
       },
       {
         file: claudeStopTests,
-        title:
-          `a Stop whose save of its cover fails answers once a later save lands, and the covered Send is handed over no more after a session restart, its cannot-tell reply at its bound (\${receiptBridge ? "beside a bridge that takes receipts" : "where records are kept"})`,
+        title: `a Stop whose save of its cover fails answers once a later save lands, and the covered Send is handed over no more after a session restart, its cannot-tell reply at its bound (\${receiptBridge ? "beside a bridge that takes receipts" : "where records are kept"})`,
       },
       {
         file: claudeStopTests,
