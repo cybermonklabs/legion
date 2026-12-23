@@ -132,6 +132,7 @@ func madeLines() []string {
 		"made consumer envoy-intake-github on stream ENVOY_INTAKE_DELIVERIES",
 		"made consumer envoy-intake-slack on stream ENVOY_INTAKE_DELIVERIES",
 		"made stream OBJ_envoy_intake_bodies",
+		"made stream KV_actorcheck_replay",
 	}
 }
 
@@ -196,6 +197,7 @@ func TestTopologyCheckSendsNoWrite(t *testing.T) {
 		"consumer envoy-intake-github on stream ENVOY_INTAKE_DELIVERIES is missing",
 		"consumer envoy-intake-slack on stream ENVOY_INTAKE_DELIVERIES is missing",
 		"stream OBJ_envoy_intake_bodies is missing",
+		"stream KV_actorcheck_replay is missing",
 	}, lines(stdout.String()))
 	require.Empty(t, stderr.String())
 	require.Empty(t, watch.take(t), "check must not send a create, update or delete")

@@ -133,6 +133,8 @@ func serviceGrant(entry config.NATSService) natsgrant.Permissions {
 		return withPublish(natsgrant.WebhookListener(entry.MachineID), natsgrant.PrivateProjectsRead())
 	case config.NATSIntakeReceiver:
 		return natsgrant.IntakeReceiver()
+	case config.NATSActorcheck:
+		return natsgrant.Actorcheck()
 	case config.NATSEdgeListener:
 		grant, _ := natsgrant.Edge(entry.MachineID, entry.Projects)
 		return grant

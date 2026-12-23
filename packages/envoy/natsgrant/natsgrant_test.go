@@ -541,6 +541,8 @@ func TestTheTopologyGrantChangesOnlyTheDeclaredStreams(t *testing.T) {
 	require.Equal(t, topologyPublish(t), grant.Publish, "Topology() publish")
 	require.Contains(t, grant.Publish, "$JS.API.STREAM.UPDATE.KV_envoy_listener", "the walk of the table reached no bucket")
 	require.Contains(t, grant.Publish, "$JS.API.CONSUMER.CREATE.ENVOY_CI_EVENTS.clickhouse-ci.>", "the walk of the table reached no consumer")
+	require.Contains(t, grant.Publish, "$JS.API.STREAM.CREATE.KV_actorcheck_replay")
+	require.Contains(t, grant.Publish, "$JS.API.STREAM.UPDATE.KV_actorcheck_replay")
 	require.Contains(t, grant.Publish, "$JS.API.STREAM.CREATE.OBJ_envoy_intake_bodies")
 	require.Contains(t, grant.Publish, "$JS.API.CONSUMER.CREATE.ENVOY_INTAKE_DELIVERIES.envoy-intake-github.>")
 	require.Contains(t, grant.Publish, "$JS.API.CONSUMER.CREATE.ENVOY_INTAKE_DELIVERIES.envoy-intake-slack.>")
@@ -625,6 +627,7 @@ func TestEveryReplyPrefixIsUnderTheReplyRoot(t *testing.T) {
 		{"topology", natsgrant.Topology(), natsgrant.TopologyInbox, nil},
 		{"operator", natsgrant.Operator(natsgrant.OperatorPhaseReleased), natsgrant.OperatorInbox, nil},
 		{"intake receiver", natsgrant.IntakeReceiver(), bus.IntakeReceiverInbox, nil},
+		{"actorcheck", natsgrant.Actorcheck(), natsgrant.ActorcheckInbox, nil},
 		{"consumer-age", natsgrant.ConsumerAge(), natsgrant.ConsumerAgeInbox, nil},
 		{"consumer-drill", natsgrant.ConsumerDrill(), natsgrant.ConsumerDrillInbox, nil},
 		{"capture-read", natsgrant.CaptureRead(), natsgrant.CaptureReadInbox, nil},
@@ -657,6 +660,36 @@ func TestEveryReplyPrefixIsUnderTheReplyRoot(t *testing.T) {
 	t.Run("control: the edge's grant without its listing names the edge's prefix", func(t *testing.T) {
 		require.Equal(t, []string{"_INBOX_envoy_edge_m.>"}, outsideTheRoot(edge(t, "m", "PRIV"), nil))
 	})
+}
+
+func TestActorcheckGrantOnlyReachesItsReplayBucket(t *testing.T) {
+	forbidden := []string{
+		"$JS.API.STREAM.INFO.KV_actorcheck_replay_other",
+		"$JS.API.STREAM.MSG.GET.KV_actorcheck_replay",
+		"$JS.API.DIRECT.GET.KV_actorcheck_replay.$KV.actorcheck_replay.proof",
+		"$KV.actorcheck_replay_other.proof",
+		"$KV.actorcheck_replay.proof.extra",
+	}
+	t.Run("control: wider permissions reach the forbidden subjects", func(t *testing.T) {
+		widened := natsgrant.Permissions{Publish: []string{"$JS.API.>", "$KV.>"}, Subscribe: []string{"_INBOX_envoy.>"}}
+		for _, subject := range forbidden {
+			require.True(t, admits(widened.Publish, subject), "control cannot reach %s", subject)
+		}
+		require.True(t, subscribes(t, widened, "_INBOX_envoy._other.reply"))
+		require.False(t, admits(widened.Publish, "notifications.example.probe"))
+	})
+	grant, found := grantTable(t)["Actorcheck()"]
+	require.True(t, found, "grant census does not include actorcheck")
+	require.Equal(t, natsgrant.Permissions{
+		Publish:   []string{"$JS.API.STREAM.INFO.KV_actorcheck_replay", "$KV.actorcheck_replay.*"},
+		Subscribe: []string{"_INBOX_envoy._actorcheck.>"},
+	}, grant)
+	require.True(t, admits(grant.Publish, "$KV.actorcheck_replay.proof"))
+	require.True(t, subscribes(t, grant, "_INBOX_envoy._actorcheck.client.*"))
+	for _, subject := range forbidden {
+		require.False(t, admits(grant.Publish, subject), "actorcheck can reach %s", subject)
+	}
+	require.False(t, subscribes(t, grant, "_INBOX_envoy._other.reply"))
 }
 
 func outsideTheRoot(grant natsgrant.Permissions, transitional []string) []string {

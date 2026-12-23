@@ -3,7 +3,9 @@ package topology_test
 import (
 	"bytes"
 	"fmt"
+	"reflect"
 	"testing"
+	"time"
 
 	"github.com/nats-io/nats.go"
 
@@ -85,4 +87,33 @@ func rowNamed(t *testing.T, name string) topology.Store {
 	}
 	t.Fatalf("the topology has no store %s", name)
 	return topology.Store{}
+}
+
+func TestActorcheckReplayStreamRetainsProofsUntilExpiry(t *testing.T) {
+	t.Parallel()
+	config := rowNamed(t, "KV_actorcheck_replay").Config()
+	for _, row := range []struct {
+		field     string
+		got, want any
+	}{
+		{"subjects", config.Subjects, []string{"$KV.actorcheck_replay.>"}},
+		{"retention", config.Retention, nats.LimitsPolicy},
+		{"storage", config.Storage, nats.FileStorage},
+		{"replicas", config.Replicas, 3},
+		{"age", config.MaxAge, 4 * time.Minute},
+		{"history", config.MaxMsgsPerSubject, int64(1)},
+		{"message limit", config.MaxMsgs, int64(-1)},
+		{"byte limit", config.MaxBytes, int64(-1)},
+		{"discard", config.Discard, nats.DiscardNew},
+		{"discard per subject", config.DiscardNewPerSubject, true},
+		{"delete", config.DenyDelete, true},
+		{"purge", config.DenyPurge, true},
+		{"rollup", config.AllowRollup, false},
+		{"message TTL", config.AllowMsgTTL, false},
+		{"deletion marker TTL", config.SubjectDeleteMarkerTTL, time.Duration(0)},
+	} {
+		if !reflect.DeepEqual(row.got, row.want) {
+			t.Errorf("replay stream %s = %v, want %v", row.field, row.got, row.want)
+		}
+	}
 }

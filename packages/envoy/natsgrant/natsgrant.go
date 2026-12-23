@@ -1312,6 +1312,21 @@ func CaptureRead() Permissions {
 	}
 }
 
+// ActorcheckInbox is the verifier's reply prefix (nats.CustomInboxPrefix).
+const ActorcheckInbox = ReplyRoot + "._actorcheck"
+
+// Actorcheck opens the replay store by stream name and claims a proof by writing its key.
+// The verifier sets the expected per-subject sequence to zero, so it never reads a stored key.
+func Actorcheck() Permissions {
+	return Permissions{
+		Publish: []string{
+			jsAPI + "STREAM.INFO.KV_" + topology.ActorcheckReplayBucket,
+			"$KV." + topology.ActorcheckReplayBucket + ".*",
+		},
+		Subscribe: []string{ActorcheckInbox + ".>"},
+	}
+}
+
 // TopologyInbox is the topology service's inbox prefix (nats.CustomInboxPrefix), the one
 // subscribe of its grant (Topology), which envoy-infra topology apply and check connect with. It
 // sits under ReplyRoot.

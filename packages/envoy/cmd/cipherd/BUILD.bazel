@@ -151,6 +151,13 @@ _CIPHERD_BINARIES = [
     },
     {
         "binaries": [{
+            "flags": [],
+            "path": "$(rlocationpath //packages/envoy/cmd/actorcheck)",
+        }],
+        "command": "actorcheck",
+    },
+    {
+        "binaries": [{
             "flags": [
                 "-tags",
                 "cipher_test_time_unit",
@@ -167,6 +174,7 @@ go_test(
     srcs = [
         "account_powers_test.go",
         "activation_test.go",
+        "actorcheck_live_test.go",
         "airlock_cache_live_test.go",
         "airlock_cluster_ranges_test.go",
         "airlock_mint_live_test.go",
@@ -276,6 +284,7 @@ go_test(
         ":cipherd_test_time_unit",  # keep
         ":cipherd_test_uppercase_off",  # keep
         "//packages/envoy:docker/rds-global-bundle.pem",  # keep
+        "//packages/envoy/cmd/actorcheck",  # keep
         "//packages/envoy/cmd/cipher",  # keep
         "//packages/envoy/cmd/cipher:cipher_test_time_unit",  # keep
         "//packages/envoy/internal/cipher/store:files_migrations_any",  # keep
@@ -368,66 +377,77 @@ go_test(
             "//packages/envoy/internal/bus/signedrecord",
             "//packages/envoy/internal/testnats",
             "//packages/envoy/natscred",
+            "//packages/envoy/topology",
             "@com_github_nats_io_nats_go//:nats_go",
         ],
         "@rules_go//go/platform:android": [
             "//packages/envoy/internal/bus/signedrecord",
             "//packages/envoy/internal/testnats",
             "//packages/envoy/natscred",
+            "//packages/envoy/topology",
             "@com_github_nats_io_nats_go//:nats_go",
         ],
         "@rules_go//go/platform:darwin": [
             "//packages/envoy/internal/bus/signedrecord",
             "//packages/envoy/internal/testnats",
             "//packages/envoy/natscred",
+            "//packages/envoy/topology",
             "@com_github_nats_io_nats_go//:nats_go",
         ],
         "@rules_go//go/platform:dragonfly": [
             "//packages/envoy/internal/bus/signedrecord",
             "//packages/envoy/internal/testnats",
             "//packages/envoy/natscred",
+            "//packages/envoy/topology",
             "@com_github_nats_io_nats_go//:nats_go",
         ],
         "@rules_go//go/platform:freebsd": [
             "//packages/envoy/internal/bus/signedrecord",
             "//packages/envoy/internal/testnats",
             "//packages/envoy/natscred",
+            "//packages/envoy/topology",
             "@com_github_nats_io_nats_go//:nats_go",
         ],
         "@rules_go//go/platform:illumos": [
             "//packages/envoy/internal/bus/signedrecord",
             "//packages/envoy/internal/testnats",
             "//packages/envoy/natscred",
+            "//packages/envoy/topology",
             "@com_github_nats_io_nats_go//:nats_go",
         ],
         "@rules_go//go/platform:ios": [
             "//packages/envoy/internal/bus/signedrecord",
             "//packages/envoy/internal/testnats",
             "//packages/envoy/natscred",
+            "//packages/envoy/topology",
             "@com_github_nats_io_nats_go//:nats_go",
         ],
         "@rules_go//go/platform:linux": [
             "//packages/envoy/internal/bus/signedrecord",
             "//packages/envoy/internal/testnats",
             "//packages/envoy/natscred",
+            "//packages/envoy/topology",
             "@com_github_nats_io_nats_go//:nats_go",
         ],
         "@rules_go//go/platform:netbsd": [
             "//packages/envoy/internal/bus/signedrecord",
             "//packages/envoy/internal/testnats",
             "//packages/envoy/natscred",
+            "//packages/envoy/topology",
             "@com_github_nats_io_nats_go//:nats_go",
         ],
         "@rules_go//go/platform:openbsd": [
             "//packages/envoy/internal/bus/signedrecord",
             "//packages/envoy/internal/testnats",
             "//packages/envoy/natscred",
+            "//packages/envoy/topology",
             "@com_github_nats_io_nats_go//:nats_go",
         ],
         "@rules_go//go/platform:solaris": [
             "//packages/envoy/internal/bus/signedrecord",
             "//packages/envoy/internal/testnats",
             "//packages/envoy/natscred",
+            "//packages/envoy/topology",
             "@com_github_nats_io_nats_go//:nats_go",
         ],
         "//conditions:default": [],

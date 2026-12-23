@@ -19,6 +19,10 @@ The three share one module, which pins their dependency versions, and one image;
 
 - The secrets broker (`cmd/cipherd`) is a product of its own; `agent-secrets` (`cmd/cipher`) is its client.
 
+- [`actorcheck`](cmd/actorcheck/README.md) verifies actor session credentials for the model gateway and spend relay.
+  The issuing deployment's broker decides whether the binding is live.
+  The verifier's spent-proof bucket keeps that proof from being accepted again by a different replica.
+
 - `event-jobs code-survival` runs apart from the servers, reads GitHub pull request facts through the event store's scoped views and writes counts from a replay of the default branch, not its patches.
 
 - `event-jobs git-facts`, in the same binary, also runs apart from the servers: it fetches each listed repository's default branch and pull request heads into a clone that its runs keep, and writes the merge, conflict, review-fix and approval facts that only git answers.

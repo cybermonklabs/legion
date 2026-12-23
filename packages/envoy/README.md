@@ -13,6 +13,7 @@ The module `github.com/sjawhar/envoy/infra` in `packages/envoy/infra` holds the 
 | `envoy-listener` | `cmd/listener` | the Envoy image, and the `legion-envoy-<arch>` archives of each `legion-envoy-v` release |
 | `envoy-dispatch` | `cmd/dispatch` | the Envoy image |
 | `envoy-broker` | `cmd/cipherd` | the Envoy image |
+| `actorcheck` | [`cmd/actorcheck`](cmd/actorcheck/README.md) | the Envoy image |
 | `agent-secrets` | `cmd/cipher` | the Envoy image, and the `agent-secrets` archives of each `legion-envoy-v` release |
 | `agent-secrets-helper` | `cmd/cipher-helper` | the Linux `agent-secrets` archives of each `legion-envoy-v` release |
 | `event-jobs` | `cmd/event-jobs` | the Envoy image |

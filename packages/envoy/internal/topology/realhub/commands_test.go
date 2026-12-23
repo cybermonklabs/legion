@@ -27,6 +27,7 @@ var madeLines = []string{
 	"made consumer envoy-intake-github on stream ENVOY_INTAKE_DELIVERIES",
 	"made consumer envoy-intake-slack on stream ENVOY_INTAKE_DELIVERIES",
 	"made stream OBJ_envoy_intake_bodies",
+	"made stream KV_actorcheck_replay",
 }
 
 //nolint:paralleltest // the ordered cases share cluster state.
@@ -200,6 +201,21 @@ func stepDeclaredSettings(t *testing.T, h *hub) {
 			require.Zero(t, got.MaxAge)
 			require.EqualValues(t, 3181<<20, got.MaxBytes)
 		}},
+		{"KV_actorcheck_replay", func(t *testing.T, got nats.StreamConfig) {
+			require.Equal(t, []string{"$KV.actorcheck_replay.>"}, got.Subjects)
+			require.Equal(t, nats.LimitsPolicy, got.Retention)
+			require.Equal(t, 4*time.Minute, got.MaxAge)
+			require.EqualValues(t, 1, got.MaxMsgsPerSubject)
+			require.EqualValues(t, -1, got.MaxMsgs)
+			require.EqualValues(t, -1, got.MaxBytes)
+			require.Equal(t, nats.DiscardNew, got.Discard)
+			require.True(t, got.DiscardNewPerSubject)
+			require.True(t, got.DenyDelete)
+			require.True(t, got.DenyPurge)
+			require.False(t, got.AllowRollup)
+			require.False(t, got.AllowMsgTTL)
+			require.Zero(t, got.SubjectDeleteMarkerTTL)
+		}},
 	}
 	var names []string
 	for _, stream := range streams {
@@ -229,6 +245,24 @@ func stepDeclaredSettings(t *testing.T, h *hub) {
 			require.ElementsMatch(t, durables[stream.name], probe.consumerNames(t, stream.name), "the consumers the hub holds")
 		})
 	}
+	t.Run("replay stream keeps the first proof", func(t *testing.T) {
+		const stream = "KV_actorcheck_replay"
+		const key = "$KV.actorcheck_replay.proof"
+		js, err := admin.conn.JetStream(testnats.MaxWait(t))
+		require.NoError(t, err)
+		first := []byte("first proof")
+		_, err = js.Publish(key, first, nats.ExpectStream(stream), nats.ExpectLastSequencePerSubject(0))
+		require.NoError(t, err)
+		_, err = js.Publish(key, []byte("overwrite"))
+		require.ErrorContains(t, err, "maximum messages per subject exceeded")
+		rollup := nats.NewMsg("$KV.actorcheck_replay.other-proof")
+		rollup.Header.Set(nats.MsgRollup, nats.MsgRollupAll)
+		_, err = js.PublishMsg(rollup)
+		require.ErrorContains(t, err, "rollup not permitted")
+		stored, err := js.GetLastMsg(stream, key)
+		require.NoError(t, err)
+		require.Equal(t, first, stored.Data)
+	})
 	var consumer nats.ConsumerInfo
 	reader.api(t, jsAPI+"CONSUMER.INFO.ENVOY_CI_EVENTS.clickhouse-ci", nil, &consumer)
 	require.Equal(t, "clickhouse-ci", consumer.Config.Durable, "durable name")

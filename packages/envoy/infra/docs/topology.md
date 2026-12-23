@@ -6,6 +6,9 @@
 existing stores with their declared settings.
 The table contains the key-value buckets `envoy_listener`, `legion_tasks` and `envoy_private_projects`, `ENVOY_MEASURE`, and `ENVOY_CI_EVENTS` with `clickhouse-ci`.
 It also contains `ENVOY_INTAKE_DELIVERIES` with `envoy-intake-github` and `envoy-intake-slack`, and the object store `envoy_intake_bodies`.
+The `KV_actorcheck_replay` stream stores spent proofs for four minutes.
+Pass `--store KV_actorcheck_replay` to `topology apply` to provision only that stream before starting `actorcheck`.
+The apply-only flag requires an exact declared stream name.
 Apply these intake rows before starting the [webhook intake receiver](../../cmd/intake-receiver/README.md).
 `apply` and `check` read only the stores the table declares. They do not report, change, or
 delete undeclared streams such as `ENVOY_CI_REVISIONS`. The CI evidence lane uses

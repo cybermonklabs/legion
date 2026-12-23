@@ -6,6 +6,7 @@ go_library(
     name = "ciphertoken",
     srcs = [
         "accounttoken.go",
+        "actor.go",
         "brokertoken.go",
         "cache.go",
         "connection.go",

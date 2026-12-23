@@ -22,7 +22,7 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
-const usageText = `usage: envoy-infra topology apply --servers <urls> (--token-file <path> | --seed-file <path> | --google-audience <audience>) [--admit-wait <duration>] [--placement-wait <duration>]
+const usageText = `usage: envoy-infra topology apply --servers <urls> (--token-file <path> | --seed-file <path> | --google-audience <audience>) [--store <stream>] [--admit-wait <duration>] [--placement-wait <duration>]
        envoy-infra topology check --servers <urls> (--token-file <path> | --seed-file <path>) [--admit-wait <duration>]
        envoy-infra topology list --json
   apply makes missing stores and their declared consumers, and updates toward the declared
@@ -45,6 +45,7 @@ const usageText = `usage: envoy-infra topology apply --servers <urls> (--token-f
     more for Raft; an unbounded bucket adds nothing), and each store's name, kind, owner, byte and
     message limits, age, copies and durables.
   --servers is the hub's NATS URLs, comma-separated.
+  --store applies only the named declared stream and its consumers. It is a flag of apply alone.
   --token-file holds the topology service's token for the auth service. --seed-file instead
     holds a static topology user's nkey seed. apply also takes --google-audience for a Google
     service identity token from the metadata server. Choose exactly one credential.
@@ -91,8 +92,10 @@ func commandWithClock(ctx context.Context, args []string, stdout, stderr io.Writ
 	tokenFile := flags.String("token-file", "", "the topology service's token file")
 	seedFile := flags.String("seed-file", "", "the static topology user's nkey seed file")
 	var googleAudience string
+	var selected string
 	if word == "apply" {
 		flags.StringVar(&googleAudience, "google-audience", "", "the topology service's Google identity token audience")
+		flags.StringVar(&selected, "store", "", "apply only the declared stream with this exact name")
 	}
 	admitWait := flags.Duration("admit-wait", 0, "the bound on waiting for authorization")
 	placementWait := flags.Duration("placement-wait", 0, "the bound on applying again on a peer offline or a hub with no leader")
@@ -110,6 +113,16 @@ func commandWithClock(ctx context.Context, args []string, stdout, stderr io.Writ
 	}
 	if flags.NArg() > 0 {
 		return usage("it takes no words after its flags")
+	}
+	stores := topology.Declared()
+	selectedOne := false
+	flags.Visit(func(f *flag.Flag) { selectedOne = selectedOne || f.Name == "store" })
+	if selectedOne {
+		at := slices.IndexFunc(stores, func(s topology.Store) bool { return s.Name() == selected })
+		if at < 0 {
+			return usage("--store must name one declared stream")
+		}
+		stores = stores[at : at+1]
 	}
 	googleAudience = strings.TrimSpace(googleAudience)
 	credentials := 0
@@ -160,7 +173,7 @@ func commandWithClock(ctx context.Context, args []string, stdout, stderr io.Writ
 	defer conn.Close()
 	if word == "apply" {
 		changes, err := applyWhileMomentary(work, c, stderr, *placementWait, func(ctx context.Context) ([]reconcile.Change, error) {
-			return reconcile.Apply(ctx, conn, topology.Declared())
+			return reconcile.Apply(ctx, conn, stores)
 		})
 		var printErr error
 		for _, change := range changes {
@@ -175,7 +188,7 @@ func commandWithClock(ctx context.Context, args []string, stdout, stderr io.Writ
 		}
 		return 0
 	}
-	differences, err := reconcile.Check(work, conn, topology.Declared())
+	differences, err := reconcile.Check(work, conn, stores)
 	var printErr error
 	for _, difference := range differences {
 		if _, printErr = fmt.Fprintln(stdout, difference.String()); printErr != nil {

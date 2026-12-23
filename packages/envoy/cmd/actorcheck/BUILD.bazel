@@ -1,0 +1,52 @@
+load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
+
+go_library(
+    name = "actorcheck_lib",
+    srcs = [
+        "check.go",
+        "config.go",
+        "main.go",
+        "replay.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/cmd/actorcheck",
+    visibility = ["//visibility:private"],
+    deps = [
+        "//packages/envoy/internal/ciphertoken",
+        "//packages/envoy/internal/oidc",
+        "//packages/envoy/internal/redirects",
+        "//packages/envoy/natscred",
+        "//packages/envoy/natsgrant",
+        "//packages/envoy/topology",
+        "@com_authelia_provider_oauth2//handler/rfc9449",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
+    ],
+)
+
+go_binary(
+    name = "actorcheck",
+    embed = [":actorcheck_lib"],
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "actorcheck_test",
+    srcs = [
+        "check_test.go",
+        "google_test.go",
+        "replay_test.go",
+        "serve_test.go",
+    ],
+    embed = [":actorcheck_lib"],
+    deps = [
+        "//packages/envoy/internal/cipher/proof",
+        "//packages/envoy/internal/ciphertoken",
+        "//packages/envoy/internal/dpopproof",
+        "//packages/envoy/internal/oidc",
+        "//packages/envoy/internal/oidc/oidctest",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/topology",
+        "@com_authelia_provider_oauth2//storage",
+        "@com_github_nats_io_nats_go//jetstream",
+    ],
+)

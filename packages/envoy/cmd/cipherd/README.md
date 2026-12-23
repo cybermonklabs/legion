@@ -51,6 +51,10 @@ This kind takes no machine ID, requires the all-projects scope `*`, and receives
 Its replies use `_INBOX_envoy._intake_receiver`, outside other serving grants' inbox families.
 The receiver's own settings and credential choices are in `packages/envoy/cmd/intake-receiver/README.md`.
 
+[`actorcheck`](../actorcheck/README.md) uses a Kubernetes service account and a projected NATS token.
+List the verifier as `actorcheck/-/*=system:serviceaccount:<namespace>:<name>` in `BROKER_NATS_SERVICES`, with the cluster issuer suffix if the broker uses named issuers.
+The grant can inspect and add spent-proof keys to `actorcheck_replay` and receive its own replies. It cannot change the bucket's configuration or reach another store.
+
 **Introspection and strict readers**
 
 Deploy a broker that writes `valid_for` before deploying strict Dispatch and listener readers.

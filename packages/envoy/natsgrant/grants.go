@@ -17,6 +17,7 @@ func Grants(sessionID string, machineIDs, projects []string) (map[string]Permiss
 		"Daemon()":            Daemon(),
 		"Measure()":           Measure(),
 		"IntakeReceiver()":    IntakeReceiver(),
+		"Actorcheck()":        Actorcheck(),
 		"JSRead()":            JSRead(),
 		"StepDown()":          StepDown(),
 		"OSSVFind()":          OSSVFind(),

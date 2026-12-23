@@ -949,6 +949,12 @@ func TestApplyUpdatesTowardTheDeclaredValues(t *testing.T) {
 			h.cluster.CreateStream(t, made)
 			return 0
 		}, []changeKey{{measure, "", "subjects"}}},
+		{"replay overwrites are not refused", func(t *testing.T) topology.Store { return rowNamed(t, "KV_actorcheck_replay") }, false, func(t *testing.T, h *hub) uint64 {
+			made := rowNamed(t, "KV_actorcheck_replay").Config()
+			made.DiscardNewPerSubject = false
+			h.cluster.CreateStream(t, made)
+			return 0
+		}, []changeKey{{"KV_actorcheck_replay", "", "discard_new_per_subject"}}},
 		{"an existing durable's ack wait", eventsRow, true, func(t *testing.T, h *hub) uint64 {
 			h.durableMade(t, func(c *nats.ConsumerConfig) { c.AckWait = 2 * time.Minute })
 			return 0
@@ -1000,6 +1006,26 @@ func TestApplyUpdatesTowardTheDeclaredValues(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestApplyRefusesReplayDiscardNewPerSubjectWithoutAPerSubjectLimit(t *testing.T) {
+	t.Parallel()
+	store := rowNamed(t, "KV_actorcheck_replay")
+	deployed := store.Config()
+	deployed.MaxMsgsPerSubject = -1
+	deployed.DiscardNewPerSubject = false
+	h := startHub(t)
+	h.cluster.CreateStream(t, deployed)
+	h.settle(t, []topology.Store{store})
+	watch := h.watchWrites(t)
+	changes, err := h.apply(t, []topology.Store{store})
+	if err == nil || !strings.Contains(err.Error(), "max_msgs_per_subject") || !strings.Contains(err.Error(), "discard_new_per_subject") {
+		t.Fatalf("Apply returned %v, want refusals of the lower per-subject limit and its discard policy", err)
+	}
+	if len(changes) != 0 {
+		t.Fatalf("Apply returned changes %v along with its refusal", changes)
+	}
+	watch.requireNone(t, "an apply that would enable per-subject discard without a limit")
 }
 
 func (h *hub) modernAdmin(t *testing.T) jetstream.JetStream {

@@ -1,5 +1,6 @@
 {
   "kinds": {
+    "actorcheck": false,
     "capture-read": false,
     "consumer-age": false,
     "consumer-drill": false,

@@ -23,6 +23,7 @@ go_test(
     name = "topology_test",
     size = "small",  # keep
     srcs = [
+        "command_store_test.go",
         "command_test.go",
         "export_test.go",
         "list_test.go",

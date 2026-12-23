@@ -726,7 +726,7 @@ client on the server gets, other listeners' durable push deliveries included. Se
 ## Broker service identities
 
 The auth service handles `operator`, `probe`, `jsread`, `stepdown`, `ossv-find`,
-`ossv-find-consumers`, `topology`, `consumer-age`, `consumer-drill`, `capture-read` and
+`ossv-find-consumers`, `topology`, `consumer-age`, `consumer-drill`, `capture-read`, `actorcheck` and
 `proof-frontier` entries of `BROKER_NATS_SERVICES`; on a hub with the auth callout, none of those
 entries configures a static user. List `operator` and
 `probe` at most once each, as `operator/-/*=<account>` and `probe/-/*=<account>`. List
@@ -748,6 +748,11 @@ request can read message bodies from any project on that stream, and a create re
 the drill consumer push copies to a subject of its choosing. Any subscriber to that subject can
 receive those copies, and a stream that captures the subject can store them while a client
 subscribes. Use a separate account only for the drill and remove its entry afterwards.
+
+List `actorcheck/-/*=system:serviceaccount:<namespace>:<name>` for the verifier.
+Its grant publishes to `$JS.API.STREAM.INFO.KV_actorcheck_replay` and `$KV.actorcheck_replay.*` and subscribes to `_INBOX_envoy._actorcheck.>` for replies.
+It cannot provision a bucket.
+Apply the topology with the separate provisioning identity.
 
 A verification workload uses `capture-read/-/*=system:serviceaccount:<namespace>:<name>`, with the CONNECT user
 `capture-read`, its projected token as the password, and `_INBOX_envoy._capture_read` as the inbox

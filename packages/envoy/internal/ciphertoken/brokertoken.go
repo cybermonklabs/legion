@@ -29,6 +29,7 @@ var (
 	ErrNotPresented      = errors.New("brokertoken: the request presents no access token under the DPoP scheme")
 	ErrNotActive         = errors.New("brokertoken: the broker answered that the token is not live")
 	ErrProofInvalid      = errors.New("brokertoken: the DPoP proof did not verify")
+	ErrProofReplayed     = errors.New("brokertoken: the DPoP proof was already used")
 	ErrKeyMismatch       = errors.New("brokertoken: the DPoP proof's key is not the key the token is bound to")
 	ErrBrokerUnreachable = errors.New("brokertoken: the broker could not be reached")
 

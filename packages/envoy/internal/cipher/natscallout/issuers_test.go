@@ -92,6 +92,27 @@ func TestAnEdgeListenersTokenIsTakenFromTheIssuersItsEntryNames(t *testing.T) {
 	requireNotListed(t, err, "service not listed: "+edgeAccount)
 }
 
+func TestActorcheckCalloutRequiresTheListedAccountAndIssuer(t *testing.T) {
+	t.Parallel()
+	const account = "system:serviceaccount:example-ns:actorcheck"
+	const neighbor = "system:serviceaccount:other-ns:actorcheck"
+	services, err := config.ParseNATSServices("actorcheck/-/*="+account+"=second", namedIssuers(t))
+	require.NoError(t, err)
+	now := time.Now()
+	deps := Deps{ServiceToken: serviceTokens(map[string]platformToken{
+		"wrong-issuer":  {account: account, issuer: "first", issued: now, expiry: now.Add(time.Hour)},
+		"wrong-account": {account: neighbor, issuer: "second", issued: now, expiry: now.Add(time.Hour)},
+		"listed":        {account: account, issuer: "second", issued: now, expiry: now.Add(time.Hour)},
+	})}
+	_, err = Decide(t.Context(), deps, services, serviceRequest("wrong-issuer"))
+	requireNotListed(t, err, "service not listed: "+account)
+	_, err = Decide(t.Context(), deps, services, serviceRequest("wrong-account"))
+	requireNotListed(t, err, "service not listed: "+neighbor)
+	decision, err := Decide(t.Context(), deps, services, serviceRequest("listed"))
+	require.NoError(t, err)
+	require.Equal(t, "actorcheck/"+account, decision.Name)
+}
+
 func TestTheNatsCalloutRefusesAnUnnamedIssuer(t *testing.T) {
 	t.Parallel()
 	const both = "system:serviceaccount:example-ns:example-legion"

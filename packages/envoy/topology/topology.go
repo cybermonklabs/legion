@@ -24,6 +24,8 @@ const (
 	ListenerStateBucket = "envoy_listener"
 	// PrivateProjectsBucket holds the private-project keys written by Dispatch.
 	PrivateProjectsBucket = "envoy_private_projects"
+	// ActorcheckReplayBucket holds proofs already used at this hub.
+	ActorcheckReplayBucket = "actorcheck_replay"
 	// MeasureStream is the measurement job's stream, on subjects of its own that no grant
 	// publishes on.
 	MeasureStream = "ENVOY_MEASURE"
@@ -232,6 +234,29 @@ func Declared() []Store {
 		},
 		intake[0],
 		intake[1],
+		{
+			// Use the stream form because the usual key-value configuration allows rollup headers.
+			// A publisher must not be able to remove an acknowledged proof before it expires.
+			Stream: &nats.StreamConfig{
+				Name:                 "KV_" + ActorcheckReplayBucket,
+				Subjects:             []string{"$KV." + ActorcheckReplayBucket + ".>"},
+				Retention:            nats.LimitsPolicy,
+				Storage:              nats.FileStorage,
+				Replicas:             3,
+				MaxAge:               4 * time.Minute,
+				MaxMsgs:              -1,
+				MaxBytes:             -1,
+				MaxMsgSize:           -1,
+				MaxMsgsPerSubject:    1,
+				Discard:              nats.DiscardNew,
+				DiscardNewPerSubject: true,
+				DenyDelete:           true,
+				DenyPurge:            true,
+				Duplicates:           2 * time.Minute,
+			},
+			Owner:  "dispatch://INFRA-9380",
+			Source: "dispatch://INFRA-9380/artifact/plan-md#b-s1-actorcheck",
+		},
 	}
 }
 

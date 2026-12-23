@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  The Envoy image includes `actorcheck`. The model gateway and spend relay can use it to verify
+  an actor session's Cipher credential and proof against the original HTTP request. Production
+  can delegate checks for a configured staging origin to staging's verifier with its own Google
+  workload credential.
+time: 2026-12-23T14:40:44Z
+custom:
+  Issue: INFRA-9380

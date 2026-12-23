@@ -265,7 +265,7 @@ func TestParseNATSServicesRefusesAJSReadEntryWithAMachineIDOrExchangeProjects(t 
 		require.ErrorContains(t, err, why, "ParseNATSServices(%q)", raw)
 	}
 	_, err := ParseNATSServices("relay/-/*="+account, noIssuers)
-	require.ErrorContains(t, err, "the kind one of dispatch, listener, webhook-listener, intake-receiver, edge-listener, daemon, measure, jsread, proof-frontier, stepdown, ossv-find, ossv-find-consumers, topology, consumer-age, consumer-drill, capture-read, operator or probe")
+	require.ErrorContains(t, err, "the kind one of dispatch, listener, webhook-listener, intake-receiver, actorcheck, edge-listener, daemon, measure, jsread, proof-frontier, stepdown, ossv-find, ossv-find-consumers, topology, consumer-age, consumer-drill, capture-read, operator or probe")
 }
 
 // If this test fails because it is brittle, delete it.
@@ -337,6 +337,39 @@ func TestParseNATSServicesRefusesInvalidCaptureReadEntries(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := ParseNATSServices(tc.raw, noIssuers)
 			require.ErrorContains(t, err, tc.why)
+		})
+	}
+}
+
+func TestParseNATSServicesReadsActorcheck(t *testing.T) {
+	t.Parallel()
+	const account = "system:serviceaccount:example-ns:actorcheck"
+	const raw = "actorcheck/-/*=" + account + "=second"
+	services, err := ParseNATSServices(raw, issuersOf(t, twoIssuers))
+	require.NoError(t, err)
+	require.Equal(t, []NATSService{{
+		Kind:        "actorcheck",
+		Account:     inCluster(account),
+		Issuers:     []string{"second"},
+		AllProjects: true,
+		Text:        raw,
+	}}, services)
+	require.Equal(t, natscred.ServiceUser, services[0].User())
+}
+
+func TestParseNATSServicesRefusesInvalidActorcheckEntries(t *testing.T) {
+	t.Parallel()
+	const account = "system:serviceaccount:example-ns:actorcheck"
+	for _, tc := range []struct{ name, raw, why string }{
+		{"machine ID", "actorcheck/host-a/*=" + account, "names a machine id"},
+		{"exchange scope", "actorcheck/-/-=" + account, "write *"},
+		{"project scope", "actorcheck/-/PRIV=" + account, "scope * or - where allowed"},
+		{"Google account", "actorcheck/-/*=google:" + measureAccount, "must name a Kubernetes ServiceAccount"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := ParseNATSServices(tc.raw, noIssuers)
+			require.ErrorContains(t, err, tc.why)
+			require.ErrorContains(t, err, tc.raw)
 		})
 	}
 }

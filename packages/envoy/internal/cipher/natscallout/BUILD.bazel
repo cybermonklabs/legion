@@ -46,6 +46,7 @@ go_test(
     size = "small",
     srcs = [
         "account_test.go",
+        "actorcheck_test.go",
         "admitted_grants_test.go",
         "answerkeys_test.go",
         "callout_test.go",

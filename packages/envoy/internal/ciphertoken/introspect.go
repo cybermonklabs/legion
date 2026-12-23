@@ -205,7 +205,7 @@ func (v *Verifier) introspect(ctx context.Context, token string) (Introspection,
 		return Introspection{}, 0, fmt.Errorf("%w: %w", ErrBrokerUnreachable, redact.Error(err, v.brokerURL))
 	}
 	defer response.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(response.Body, maxIntrospectionBytes))
+	body, err := io.ReadAll(io.LimitReader(response.Body, maxIntrospectionBytes+1))
 	if err != nil {
 		return Introspection{}, 0, fmt.Errorf("%w: read the broker's answer: %w", ErrBrokerUnreachable, err)
 	}
@@ -218,13 +218,21 @@ func (v *Verifier) introspect(ctx context.Context, token string) (Introspection,
 		}
 		return Introspection{}, 0, unreachable
 	}
+	if len(body) > maxIntrospectionBytes {
+		return Introspection{}, 0, fmt.Errorf("%w: its answer exceeds the size limit", ErrBrokerUnreachable)
+	}
 	var answer struct {
 		Introspection
+		Active        *bool           `json:"active"`
 		LegacyProject json.RawMessage `json:"project"`
 	}
 	if err := json.Unmarshal(body, &answer); err != nil {
 		return Introspection{}, 0, fmt.Errorf("%w: decode the broker's answer: %w", ErrBrokerUnreachable, err)
 	}
+	if answer.Active == nil {
+		return Introspection{}, 0, fmt.Errorf("%w: its answer does not name whether the token is active", ErrBrokerUnreachable)
+	}
+	answer.Introspection.Active = *answer.Active
 	if answer.LegacyProject != nil {
 		return Introspection{}, 0, ErrNotASession
 	}
