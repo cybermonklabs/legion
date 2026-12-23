@@ -46,7 +46,9 @@ theorem wakeRetryGrantSettled (merge : OpaqueMerge.State) (bad : Bool) :
 theorem wakeRetryPreFork (merge : OpaqueMerge.State) (n : Nat) (early : n ≤ 14) :
     (wakeRetryPrefix merge false).state n = (wakeRetryPrefix merge true).state n := by
   have beforeGrant : n < 15 := by omega
-  simpa only [wakeRetryPrefix, afterGrantState, beforeGrant, ite_true] using (answeredPrefixMatched merge).1 n early
+  change afterGrantState merge false n = afterGrantState merge true n
+  simp only [afterGrantState, beforeGrant, ite_true]
+  exact (answeredPrefixMatched merge).1 n early
 
 #print axioms wakeRetryPreFork
 

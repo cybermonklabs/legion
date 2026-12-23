@@ -154,6 +154,7 @@ private theorem noAudit {c : UnansweredChoice} {m : OpaqueMerge.State} {n : Nat}
       have absent := ‹¬ LiveOrReplacing _ _›
       rw [atKey] at absent
       exact absent (completedReplacementLive m)
+    all_goals cases ‹UnansweredChoice.forcesReplacement.profile.rules.fleet = _›
   case dropsSlot =>
     cases move <;> first | exact noTimed (by assumption) needed | contradiction
 

@@ -37,7 +37,7 @@ private theorem queuePermit (s : RuleRunner.State) (id : SessionId)
       by_cases atRoot : i = 0
       · subst i
         simp [queuedFleet, put, fresh, root, NativeDrain.issueMode, row] at captured
-        subst effect
+        cases captured.2
         exact ⟨rfl, stampFresh, row, root, active⟩
       · simp [Ne.symm atRoot] at captured
     · simp [same] at captured
@@ -73,7 +73,7 @@ private theorem queueEdge (s : RuleRunner.State) (bad : Bool) (id : SessionId)
     rw [Rules.permitsDrainFleet, configured, show (policy bad).mode = .original by cases bad <;> rfl]
     exact queuePermit s id root fresh stampFresh stamp
   have permit : (policy bad).permitsNativeFleet s (.start key id) t := by
-    rw [Rules.permitsNativeFleet, configured]
+    simp only [Rules.permitsNativeFleet, configured]
     have owns : nativeDeciderOwns s.native.drain s.fleet key :=
       ⟨row, root, rfl, rfl, stamp.2.1, stamp.2.2.1⟩
     cases bad <;> exact ⟨normal _ empty, trivial, Rules.permitsEpochZero _ _ key rfl, Or.inl owns, unclaimed⟩
@@ -109,7 +109,8 @@ private theorem wakeEdge (s : RuleRunner.State)
   let cleared := { w with daemon := { w.daemon with personWaits := put w.daemon.personWaits 0 none } }
   let f := s.fleet.fleet
   let after := { f with engine := { f.engine with world := cleared } }
-  have actual : TimedFleet.Step s.fleet .daemon wakeLabel (s.fleet.afterBase (.engine (.engine (.wakePersonWait 0))) after :=
+  have actual : TimedFleet.Step s.fleet .daemon wakeLabel
+      (s.fleet.afterBase (.engine (.engine (.wakePersonWait 0))) after) :=
     .base _ _ _ _ (.engine _ _ _ _ (.engine _ _ _ _ (.wakePersonWait _ 0 3 stored recorded) rfl)
       trivial trivial) trivial ready
   have capture : (policy true).permitsDrainFleet s wakeLabel s.fleet := by
@@ -120,7 +121,7 @@ private theorem wakeEdge (s : RuleRunner.State)
     · rintro _ ⟨kind, _⟩ absent
       cases kind <;> cases absent
   have native : (policy true).permitsNativeFleet s wakeLabel s.fleet := by
-    rw [Rules.permitsNativeFleet, configured]
+    simp only [Rules.permitsNativeFleet, configured, wakeLabel]
     exact ⟨normal true empty, wakePermit⟩
   exact ⟨.fleet s (.dropsWake _ _ 0 rfl actual) (fun _ attached => by rw [unattached] at attached; cases attached)
     untracked trivial (Or.inl rfl) native capture, rfl, priority true empty _⟩
@@ -162,7 +163,7 @@ private theorem restAttempts (merge : OpaqueMerge.State) (bad : Bool) (n : Nat) 
   | zero =>
     by_cases old : id = 3
     · subst id; cases bad <;> rfl
-    · have absent : ¬ (3 ≤ id ∧ id < retryId 0) := by unfold retryId; omega
+    · have absent : ¬ (3 ≤ id ∧ id < retryId 0) := by change ¬ (3 ≤ id ∧ id < 4); omega
       rw [ite_eq_right absent]
       cases bad <;> change put (put (put (fun _ => none) 3 _) 3 _) 3 _ id = none
       all_goals simp [put, old]
@@ -171,9 +172,14 @@ private theorem restAttempts (merge : OpaqueMerge.State) (bad : Bool) (n : Nat) 
     rw [nextAttempts]
     by_cases new : id = retryId n
     · subst id
-      have inRange : 3 ≤ retryId n ∧ retryId n < retryId (n + 1) := by unfold retryId; omega
+      have inRange : 3 ≤ retryId n ∧ retryId n < retryId (n + 1) := by
+        change 3 ≤ 4 + n ∧ 4 + n < 4 + (n + 1)
+        omega
       simp [put, inRange]
-    · have same : (3 ≤ id ∧ id < retryId (n + 1)) ↔ (3 ≤ id ∧ id < retryId n) := by unfold retryId at *; omega
+    · have same : (3 ≤ id ∧ id < retryId (n + 1)) ↔ (3 ≤ id ∧ id < retryId n) := by
+        change id ≠ 4 + n at new
+        change (3 ≤ id ∧ id < 4 + (n + 1)) ↔ (3 ≤ id ∧ id < 4 + n)
+        omega
       simp only [put, new, ite_false, same, prior]
 
 private theorem restNoLive (merge : OpaqueMerge.State) (bad : Bool) (n : Nat) :
@@ -220,16 +226,24 @@ private theorem expiryKeepsDuties (s : RuleRunner.State) (id : SessionId) :
     change put s.fleet.starts id (some (ticket s)) id = _
     simp [put]
   simp [expired, NativeDuties.State.captureFailedWorker, NativeDuties.failedWorker, found, ticket]
+  rfl
 
 set_option linter.unusedSimpArgs false in
-private theorem nextNative (s : RuleRunner.State) (bad : Bool) (id : SessionId) :
+private theorem nextNative (s : RuleRunner.State) (bad : Bool) (id : SessionId)
+    (cfg : s.native.limits = some {}) (quiet : s.native.pendingRelease = none) :
     fixedNative (finishRound bad s id) = fixedNative s := by
+  let prepared : RuleRunner.State := { s with native := { s.native with limits := some {}, pendingRelease := none } }
+  have same : prepared = s := by
+    unfold prepared
+    rw [← cfg, ← quiet]
+    cases s
+    rfl
+  rw [← same]
   cases bad <;>
-    cases configured : s.native.limits <;>
-    simp [fixedNative, finishRound, gapWait, advance, StopContinuation.clockSample, repeatedWake, wakeLabel,
+    simp [prepared, fixedNative, finishRound, gapWait, advance, StopContinuation.clockSample, repeatedWake, wakeLabel,
       expired, queued, queuedFleet, NativeState.captureFleet, NativeState.afterFleet,
       NativeDrain.State.afterFleet, NativeDuties.State.captureFleet, NativeDuties.State.captureFailedWorker,
-      NativeDuties.failedWorker, NativeState.captureWorkerEnd, configured, put, ticket]
+      NativeDuties.failedWorker, NativeState.captureWorkerEnd, put, ticket] <;> rfl
 
 private theorem restWorld (merge : OpaqueMerge.State) (bad : Bool) (n : Nat) :
     fixedWorld (rest merge bad n) = fixedWorld ((wakeRetryPrefix merge bad).state 18) := by
@@ -241,7 +255,14 @@ private theorem restNative (merge : OpaqueMerge.State) (bad : Bool) (n : Nat) :
     fixedNative (rest merge bad n) = fixedNative ((wakeRetryPrefix merge bad).state 18) := by
   induction n with
   | zero => rfl
-  | succ n prior => exact (nextNative _ _ _).trans prior
+  | succ n prior =>
+    have cfg : (rest merge bad n).native.limits = some {} := by
+      have same := congrArg NativeState.limits prior
+      cases bad <;> exact same
+    have quiet : (rest merge bad n).native.pendingRelease = none := by
+      have same := congrArg NativeState.pendingRelease prior
+      cases bad <;> exact same
+    exact (nextNative _ _ _ cfg quiet).trans prior
 
 private theorem nextClock (s : RuleRunner.State) (bad : Bool) (id : SessionId) :
     (finishRound bad s id).fleet.now = s.fleet.now + 2 := by cases bad <;> rfl
@@ -264,8 +285,9 @@ private theorem backoffReady (merge : OpaqueMerge.State) (bad : Bool) (n : Nat) 
     have retry :
         (finishRound bad s (retryId n)).fleet.fleet.engine.retries key =
           some (((s.fleet.fleet.engine.retries key).getD {}).failed (s.fleet.now + 1) s.fleet.backoffCap) := by
-      cases bad <;> change put _ key (some _) key = _ <;> simp [put]
-    change (((finishRound bad s (retryId n)).fleet.fleet.engine.retries key).getD {}).nextAt ≤ _
+      cases bad <;> change put s.fleet.fleet.engine.retries key (some _) key = _ <;> simp [put]
+    change (((finishRound bad s (retryId n)).fleet.fleet.engine.retries key).getD {}).nextAt ≤
+      (finishRound bad s (retryId n)).fleet.now
     rw [retry, nextClock]
     have one : s.fleet.backoffCap = 1 := by
       dsimp only [s]
@@ -285,12 +307,13 @@ private theorem futureStarts (merge : OpaqueMerge.State) (bad : Bool) (n id : Na
     (rest merge bad n).fleet.starts id = none := by
   induction n with
   | zero =>
-    have different : id ≠ 3 := by unfold retryId at future; omega
+    have different : id ≠ 3 := by change 4 ≤ id at future; omega
     cases bad <;> change put (fun _ => none) 3 _ id = none
     all_goals simp [put, different]
   | succ n prior =>
-    have different : id ≠ retryId n := by unfold retryId at *; omega
-    have later : retryId n ≤ id := by unfold retryId at *; omega
+    change 4 + (n + 1) ≤ id at future
+    have different : id ≠ retryId n := by change id ≠ 4 + n; omega
+    have later : retryId n ≤ id := by change 4 + n ≤ id; omega
     cases bad <;>
       change put (rest merge _ n).fleet.starts (retryId n) _ id = none
     all_goals simpa only [put, ite_eq_right different] using prior later
@@ -299,12 +322,13 @@ private theorem futureResults (merge : OpaqueMerge.State) (bad : Bool) (n id : N
     (rest merge bad n).fleet.results id = none := by
   induction n with
   | zero =>
-    have different : id ≠ 3 := by unfold retryId at future; omega
+    have different : id ≠ 3 := by change 4 ≤ id at future; omega
     cases bad <;> change put (fun _ => none) 3 _ id = none
     all_goals simp [put, different]
   | succ n prior =>
-    have different : id ≠ retryId n := by unfold retryId at *; omega
-    have later : retryId n ≤ id := by unfold retryId at *; omega
+    change 4 + (n + 1) ≤ id at future
+    have different : id ≠ retryId n := by change id ≠ 4 + n; omega
+    have later : retryId n ≤ id := by change 4 + n ≤ id; omega
     cases bad <;>
       change put (rest merge _ n).fleet.results (retryId n) _ id = none
     all_goals simpa only [put, ite_eq_right different] using prior later
@@ -314,7 +338,10 @@ private theorem nextStamp (s : RuleRunner.State) (bad : Bool) (id other : Sessio
     ((finishRound bad s id).native.drain.rows 0).effects (.start, other) =
       (s.native.drain.rows 0).effects (.start, other) := by
   have left : NativeDrain.captureQueue s.native.drain s.fleet (queuedFleet s id) (.start key id)
-      0 (.start, other) = none := by simp [NativeDrain.captureQueue, different]
+      0 (.start, other) = none := by
+    change (if decide (id = other ∧ 0 = (0 : IssueId) ∧ s.fleet.starts other = none) &&
+      ((queuedFleet s id).starts other).any (fun t => decide (t.key = key)) then _ else none) = none
+    simp [different]
   have quiet (f : TimedFleet.State) :
       ∀ a, NativeDrain.captureQueue (queued s id).native.drain f f wakeLabel 0 a = none ∧
         NativeDrain.captureCommit f f wakeLabel 0 a = false := by
@@ -333,19 +360,23 @@ private theorem nextStamp (s : RuleRunner.State) (bad : Bool) (id other : Sessio
       apply NativeDrain.afterFleet_other
       exact quiet post.fleet
     change ((repeatedWake post).native.drain.rows 0).effects (.start, other) = _
-    simpa [repeatedWake, NativeState.captureFleet, postConfig, unchanged] using launch
+    change ((if post.native.limits.isSome then post.native.drain.afterFleet post.fleet wakeLabel post.fleet
+      else post.native.drain).rows 0).effects (.start, other) = _
+    simp only [postConfig, Option.isSome_some, ite_true, unchanged]
+    exact launch
 
 private theorem futureStamp (merge : OpaqueMerge.State) (bad : Bool) (n id : Nat) (future : retryId n ≤ id) :
     ((rest merge bad n).native.drain.rows 0).effects (.start, id) = none := by
   induction n with
   | zero =>
-    have different : id ≠ 3 := by unfold retryId at future; omega
+    have different : id ≠ 3 := by change 4 ≤ id at future; omega
     cases bad <;>
       simpa [rest, wakeRetryPrefix, Nat.reduceLT, answeredPrefix, NativeDrain.State.afterFleet, put, different,
         NativeDrain.captureQueue, NativeDrain.captureCommit] using (show (none : Option OpaqueModeDrain.Effect) = none from rfl)
   | succ n prior =>
-    have different : retryId n ≠ id := by unfold retryId at *; omega
-    have later : retryId n ≤ id := by unfold retryId at *; omega
+    change 4 + (n + 1) ≤ id at future
+    have different : retryId n ≠ id := by change 4 + n ≠ id; omega
+    have later : retryId n ≤ id := by change 4 + n ≤ id; omega
     have configured : (rest merge bad n).native.limits = some {} := by
       have := congrArg RuleRunner.NativeState.limits (restNative merge bad n)
       cases bad <;> exact this
@@ -429,6 +460,7 @@ private theorem restActive (merge : OpaqueMerge.State) (bad : Bool) (n : Nat) (i
     have same := congrArg (fun a : RuleRunner.NativeState => a.drain.control 0) (restNative merge bad n)
     cases bad <;> exact same
   have root := restRoot merge bad n
+  change (NativeDrain.world s.fleet).dispatch.issues 0 = some row at root
   change (s.native.drain.ledger s.fleet 0).activeAt row _
   simp [NativeDrain.State.ledger, blank, root, NativeDrain.Ledger.activeAt, NativeDrain.issueMode, row]
 
@@ -510,16 +542,20 @@ private theorem queuedIssued (s : RuleRunner.State) (id q : Nat) (configured : s
     (queued s id).native.releaseDebt.issued q ↔
       s.native.releaseDebt.issued q ∨ q = id ∧ ∃ gap, s.fleet.fleet.release = .ready gap ∧
         s.native.releaseDebt.architect gap key := by
-  change (match s.native.limits with
-    | some _ => s.native.releaseDebt.issued q ∨ q = id ∧ ∃ gap,
-        s.fleet.fleet.release = .ready gap ∧ s.native.releaseDebt.architect gap key
-    | none => s.native.releaseDebt.issued q) ↔ _
-  rw [configured]
+  let prepared : RuleRunner.State := { s with native := { s.native with limits := some {} } }
+  have same : prepared = s := by
+    unfold prepared
+    rw [← configured]
+    cases s
+    rfl
+  rw [← same]
+  rfl
 
 private theorem restNoIssued (merge : OpaqueMerge.State) (bad : Bool) (n q : Nat) :
     ¬ (rest merge bad n).native.releaseDebt.issued q := by
   induction n with
-  | zero => intro impossible; cases bad <;> cases impossible
+  | zero =>
+    cases bad <;> rintro (impossible | ⟨_, _, _, impossible⟩) <;> cases impossible
   | succ n previous =>
     intro issued
     have inside : (queued (rest merge bad n) (retryId n)).native.releaseDebt.issued q := by
@@ -541,7 +577,16 @@ private theorem restOutside (merge : OpaqueMerge.State) (bad : Bool) (n : Nat) :
   have cfg := restConfigured merge bad n
   constructor
   · change ((queued s (retryId n)).native.releasePending (retryId n)) = none
-    simpa [queued, NativeState.captureFleet, NativeState.afterFleet, cfg] using pending
+    let prepared : RuleRunner.State := { s with native := { s.native with limits := some {} } }
+    have same : prepared = s := by
+      unfold prepared
+      rw [← cfg]
+      cases s
+      rfl
+    rw [← same]
+    change prepared.native.releasePending (retryId n) = none
+    rw [same]
+    exact pending
   · change ¬ ((queued s (retryId n)).native.releaseDebt.issued (retryId n))
     intro issued
     rcases (queuedIssued s _ _ cfg).1 issued with old | ⟨_, gap, _, owed⟩
@@ -573,11 +618,12 @@ private theorem restExpiry (merge : OpaqueMerge.State) (bad : Bool) (n : Nat) :
       simp [put, pendingArchitect, ticket]
   · change s.fleet.sent id = none
     rw [restUnsent]
-    have notInitial : id ≠ 3 := by dsimp [id, retryId]; omega
+    have notInitial : id ≠ 3 := by change 4 + n ≠ 3; omega
     cases bad <;> change put (fun _ => none) 3 _ id = none
     all_goals simp [put, notInitial]
   · change s.fleet.now + s.fleet.startLimit ≤ s.fleet.now + 1
     rw [restTicketLimit]
+    exact Nat.le_refl _
 
 private theorem afterExpiryNoWorker (merge : OpaqueMerge.State) (bad : Bool) (n id : Nat) (a : Attempt)
     (found : (world (afterExpiry (rest merge bad n) (retryId n))).daemon.attempts id = some a) : a.role ≠ .worker := by
@@ -627,9 +673,15 @@ private theorem restWake (merge : OpaqueMerge.State) (n : Nat) :
     congrArg (fun w : World => w.dispatch.personAsks 3) initial
   have root : (world after).dispatch.issues 0 = some row := restRoot merge true n
   have native : nativeDeciderOwns after.native.drain after.fleet key := by
-    have stamp := restActive merge true n (retryId n)
-    have blank : after.native.drain.control 0 = none :=
-      congrArg (fun a : RuleRunner.NativeState => a.drain.control 0) (restNative merge true n)
+    have cfg := restConfigured merge true n
+    have frame := congrArg (fun a : NativeState => a.drain.control 0) (restNative merge true n)
+    have blank : after.native.drain.control 0 = none := by
+      change (if s.native.limits.isSome then
+            s.native.drain.afterFleet s.fleet (.start key (retryId n)) (queuedFleet s (retryId n))
+          else s.native.drain).control 0 = none
+      simp only [cfg, Option.isSome_some, ite_true, NativeDrain.State.afterFleet]
+      exact frame
+    change (NativeDrain.world after.fleet).dispatch.issues 0 = some row at root
     refine ⟨row, root, rfl, rfl, ?_, ?_⟩
     all_goals simp [NativeDrain.State.ledger, blank, root, NativeDrain.issueMode, row]
   have localMode := restLocal merge true n
@@ -664,7 +716,11 @@ private theorem dueRound (merge : OpaqueMerge.State) (bad : Bool) (n phase : Nat
   · exact restTick merge bad n
   · exact restExpiry merge bad n
   · exact restBackoffTick merge bad n
-  · cases bad <;> simp only [width, ite_true, ite_false] at early <;> omega
+  · cases bad
+    · change phase + 1 + 1 + 1 + 1 + 1 < 4 at early
+      omega
+    · change phase + 1 + 1 + 1 + 1 + 1 < 5 at early
+      omega
 
 private theorem endRound (merge : OpaqueMerge.State) (bad : Bool) (n : Nat) :
     let s := rest merge bad n
@@ -717,7 +773,7 @@ theorem wakeTailWire (merge : OpaqueMerge.State) (bad : Bool) (script : Nat → 
   change FiniteInputs.WirePoint script atSample .daemon (roundEvent (retryId round) phase) none person
   rcases phase with _ | _ | _ | _ | _
   all_goals constructor <;> simp [roundEvent, wakeLabel, silent, nativeInputAt,
-    timedEvent, NativeDuties.Event.timedEvent, RuleRunner.Event.capturedFleet]
+    timedEvent, RuleRunner.Event.capturedFleet]
 
 #print axioms wakeTailWire
 
