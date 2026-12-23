@@ -1,9 +1,3 @@
-// search_as_of_reads_test.go holds what each meaning arm of a search at a past time reads: the
-// shared buffers each arm's plan hit and read, against the windows its corpus sets for its test to
-// check, the blocks its walk may read and what the arm may read beyond its walk for each window its
-// test checks, on a corpus the test makes up with the synthetic corpus's builder
-// (as_of_meaning_cost_test.go, newCutReadsCorpus). search_as_of_oracle_test.go holds each arm's
-// walk at a cut to main's on the same corpus, by the rules of search_as_of_walk_rules_test.go.
 package api
 
 import (
@@ -58,30 +52,6 @@ var cutReadsChecked = map[string]int{"issue": 100, "ask": 1000, "message": 1000}
 
 const cutReadsWindowStream = 3 << 32
 
-// TestASearchAtACutReadsNoMoreBlocksPerArmThanThePresent holds each meaning arm of a search at a
-// past time to checking as many windows as its corpus sets (cutReadsChecked), to a walk of at most
-// cutReadsWalk blocks, and to reading at most cutReadsPerWindow blocks beyond its walk for each
-// window its test checks (that map says why the bound is the arm's own reads, and why the windows
-// checked and the walk have bounds of their own). The corpus is newCutReadsCorpus's at
-// cutReadsCounts: the synthetic corpus's (newAsOfSyntheticCorpus), its present tables derived from
-// its event log and its keyword table filled as TestAsOfMeaningCostOnASyntheticCorpus builds it,
-// with every window embedded before the cut, an hour after the corpus's newest event, so no item
-// changed after the cut. Each window's vector is at a cosine of 0.3 to 0.95 with the query's
-// (loadCutReadsWindows), so every window passes searchMeaningFloor and each arm joins its item for
-// each window it keeps.
-//
-// It sends a search, of a word no text holds and narrowed to the project with the more issues,
-// through the server at the cut alone, with the embeddings project_key fill recorded done, and
-// records the meaning statement it sent, bound to the cut as the store sends it
-// (cutReadsMeaningStatement): searchAsOfMeaningScopedQuery, the statement the read path picks at
-// a cut for one project once the fill is done. It then runs that statement as EXPLAIN (ANALYZE,
-// BUFFERS, TIMING OFF, FORMAT JSON) with the arguments it was sent with, under the meaning scan's
-// settings (cutReadsArmBlocks), once to warm the buffers and then to count them, and reads each
-// meaning arm of the kinds union (meaningArms) for the shared buffers its subtree and its walk hit
-// and read and the windows its test checked. A block a node reads twice counts twice, and a hit
-// counts as a read does, so the count is the plan's work and not the cache's state. Last it plants
-// a second read of the hidden nodes in the ask and message arms' walks, and fails unless the walk's
-// bound finds it (cutReadsWalkControl).
 func TestASearchAtACutReadsNoMoreBlocksPerArmThanThePresent(t *testing.T) {
 	t.Parallel()
 	built := newCutReadsCorpus(t, cutReadsCounts, false)
@@ -165,41 +135,6 @@ var cutReadsSharedIssuesCounts = func() asOfSyntheticCounts {
 	return counts
 }()
 
-// TestASearchAtACutReadsEachChangedIssueOnceForAllItsWindows holds the ask and message arms of a
-// search at a past time, where every issue changed after the cut, to reading each issue as it stood
-// at the cut once, and not once for each window of it the arm checks or for each post the arm's
-// item map tests: each arm runs its issue read at most once for each issue of the project searched,
-// and at least once. It also holds their item maps (searchAsOfPostWindows) to testing the posts of
-// the project searched alone, and to reading no row as it stood at the cut, an issue's or a post's
-// (cutReadsMapProblems), with two controls of their own: one plants maps that test every post of
-// every project (cutReadsMapControl), and one plants the status filter in the ask arm's map
-// (cutReadsMapReadControl).
-//
-// It holds two searches more to the same reads, each narrowed by a filter whose test reads a row
-// at the cut (cutReadsFilters): one by the status most of the project's issues hold, which each arm
-// reads of a window's issue at the cut (searchAsOfIssueStatus), and one by an updated_since that
-// some posts pass and some fail, which the post arms read of a post at the cut through its shadow
-// (searchAsOfEditedAt). A filter is a test of each window the walk tests: an arm of the search
-// narrowed by the status reads an issue as it stood at the cut at most once more for each window it
-// checks, and an item map that tested a filter would read the filter's state once for each post of
-// its scope, which the map's check finds. Each filtered search must answer results, as the search
-// with no filter must (cutReadsMeaningStatement). Each search is one row of the test's table,
-// which holds what the test expects of that search and the control it plants.
-//
-// On production most of these arms' windows belong to an issue whose updated_at is after the cut,
-// so asof.IssueUnchangedAfter fails for it and each read of such an issue at the cut goes to the
-// issues shadow, about 22 to 28 blocks; and the ask and message arms test every post of their
-// scope in their map, before their walk, of which production holds 10,388 asks and 29,642 messages
-// (asOfProductionCounts). The corpus is buildCutReadsCorpus's, as
-// TestASearchAtACutReadsNoMoreBlocksPerArmThanThePresent's is, with few issues
-// (cutReadsSharedIssuesCounts), and every issue's updated_at set after the cut, which sends each
-// issue's read to the shadow (the shadow reads the events, none of which is after the cut, so the
-// issue at the cut is its present row's and every answer is as before). The issue read is the
-// scans of the issues table in the arm's plan other than its present rows' (present_issue;
-// cutReadsArmBlocks). The corpus's two projects each hold asks and messages, which the test
-// requires, so that a map of every project's posts reads more posts than the project searched
-// holds; and every ask is of an issue, which the test requires too, since the ask map reads the
-// project of an ask of no issue at the cut, from its document (searchAsOfAskDocumentProject).
 // If this test fails because it is brittle, delete it.
 func TestASearchAtACutReadsEachChangedIssueOnceForAllItsWindows(t *testing.T) {
 	t.Parallel()

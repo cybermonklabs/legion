@@ -123,12 +123,6 @@ var legionHidden = [][]string{
 }
 
 // If this test fails because it is brittle, delete it.
-// The built `legion` keeps the rules every command line on cobra keeps (clitest's package
-// documentation): help on every command, a usage error that exits 2 and asks the daemon nothing,
-// flags read after a positional, and completion scripts each shell reads. Every address legion
-// calls points at the recorder, so a typo that reached the daemon would be counted. A command
-// only a program runs is offered nowhere: neither its group's help nor its group's completion
-// lists it, which clitest reads for visible groups alone.
 func TestLegionConformance(t *testing.T) {
 	t.Parallel()
 	legion := buildLegion(t)
@@ -176,11 +170,6 @@ func TestLegionConformance(t *testing.T) {
 	})
 }
 
-// cobra's own two commands refuse a word they do not know as every other group does, exit 2:
-// left as cobra makes them, `legion completion xyz` prints completion's help and exits 0 (the
-// command is not runnable), and `legion help nope` prints the root's help and exits 0 (a root
-// with an Args of its own resolves any word to itself). A word after a shell is a usage error
-// too, where cobra's NoArgs would exit 1. The forms they serve still exit 0.
 func TestCobraBuiltinsRefuseAWordTheyDoNotKnow(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -209,10 +198,6 @@ func TestCobraBuiltinsRefuseAWordTheyDoNotKnow(t *testing.T) {
 }
 
 // If this test fails because it is brittle, delete it.
-// A pass-through command hands every word after its name to the program it wraps, unread: a flag
-// of git's or gh's is git's or gh's, and cobra parsing it would refuse it or take it away. Each
-// case runs the built legion as its runtime's wrapper runs it and reads what the stand-in for the
-// real program received.
 func TestPassThroughCommandsParseNoFlags(t *testing.T) {
 	t.Parallel()
 	legion := buildLegion(t)

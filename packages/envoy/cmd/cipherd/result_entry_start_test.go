@@ -1,8 +1,3 @@
-// result_entry_start_test.go drives the REAL compiled broker's start check of the results profile
-// DISPATCH_RESULTS_TOKEN (config.ResultsEntryRules, beside config.ProxyMintedRules, the check of
-// every dpop block) on a broker with no result entries of its own: such a broker still serves
-// every result grant of the database it shares, so it is held to the same profile as one with
-// result entries. The helpers are result_write_test.go's and main_test.go's.
 package main
 
 import (

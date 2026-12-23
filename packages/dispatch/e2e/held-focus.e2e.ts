@@ -1,8 +1,4 @@
 /**
- * The rows drive controls through real Dispatch reads and writes while the harness holds
- * their responses. The deployment rule for Dispatch page changes requires driving each
- * control in Chromium against the real server, not testing against recorded answers.
- *
  * @stack real each row holds a real Dispatch write and the read after it while it reads where
  * the focus is, which a recorded answer cannot hold
  */
@@ -119,10 +115,6 @@ async function checkPress(
   }
 }
 
-/** `checkPress` for a pick from a list of the shared kind (`MultiSelect`): ArrowDown opens the
- *  list on its text box, the typed word leaves one option, and Enter in the text box picks it and
- *  puts the focus back on the trigger, which must keep it, held, while the write is out. A second
- *  ArrowDown on the held trigger opens no list and sends nothing. */
 async function checkListPick(
   trigger: Locator,
   word: string,
@@ -529,8 +521,6 @@ for (const label of ["Move them with it", "Unlink them"] as const) {
   });
 }
 
-// Ask back instead asks for no options: only an ask with no options offers that choice for
-// question-shaped words, since one with options asks back while nothing is picked.
 async function seedAsk(
   options: readonly { label: string }[] = [{ label: "Ship" }, { label: "Hold" }]
 ) {
@@ -600,7 +590,6 @@ for (const label of ["Decline", "decline note box"] as const) {
     const { ask } = await seedAsk();
     await page.goto("/");
     const card = await askCard(page, ask.id);
-    // The card's menu holds Decline to answer, which opens its dialog.
     await button(card, "More actions").press("Enter");
     await page.getByRole("menuitem", { name: "Decline to answer" }).press("Enter");
     const dialog = page.getByRole("dialog", { name: "Decline to answer" });
@@ -651,7 +640,6 @@ test("Thread card Mark read keeps keyboard focus during its write", async ({ pag
     { body: "One hour.", reply_to: head.id },
     asSession()
   );
-  // The already-read thread cannot send an automatic dwell mark to the held route.
   await markThreadRead(head.id, reply.created_at);
   await page.goto("/settings");
   await openInboxDrawer(page);
@@ -686,7 +674,6 @@ test("Un-snooze keeps keyboard focus during its write", async ({ page }) => {
 // SLOW(>=2s): Seed the unassigned question and open it in the Everyone view.
 test("Assign to me keeps keyboard focus during assignment", async ({ page }) => {
   const { ask, issue } = await seedAsk();
-  // The API gives every project a default assignee. An empty hand-on is the unassigned state.
   await sql(`UPDATE asks SET asked_of = '' WHERE id = ${sqlLiteral(ask.id)}`);
   await page.goto("/?assignee=everyone");
   await checkPress(
@@ -730,7 +717,6 @@ for (const label of ["Unfollow", "Unsubscribe"] as const) {
     }
     await page.goto("/");
     const card = await askCard(page, ask.id);
-    // The Reaches list is in the popover the chevron beside the asker's name opens.
     const recipients = await openAskRecipients(card);
     await expect(recipients, `${label}: the recipient and asker are listed`).toContainText(
       "Reaches 2"
@@ -840,8 +826,6 @@ for (const label of ["Keep", "Send change", "Kept Send change"] as const) {
     const artifact = issue.primary_artifact_id;
     if (!artifact) throw new Error(`${label}: issue needs a primary artifact`);
     const id = await blockId(artifact, "Store each notice.");
-    // A decision is a `decision` block of the spec that shapes one of its statements, and an
-    // agent's waits for the reader's review (`writeDecision`, `e2e/dashboard-seed.ts`).
     await editArtifact(
       artifact,
       {
@@ -887,9 +871,6 @@ for (const label of ["Keep", "Send change", "Kept Send change"] as const) {
           issueURL(issue.key, "/comments")
         );
       } else {
-        // Let the page keep its real request, but lose every attempt at the connection. Once
-        // its own clock passes the resume window, a reload offers the kept note's Send rather
-        // than automatically making the old write again.
         await page.clock.install();
         const comments = issueURL(issue.key, "/comments");
         let attempts = 0;
@@ -946,7 +927,6 @@ for (const label of ["Keep", "Send change", "Kept Send change"] as const) {
   });
 }
 
-/** A real decision tied to a statement, as the new page's review list requires. */
 async function issuePageChange(page: Page) {
   const id = "r-store";
   const issue = await seedIssue(
@@ -1069,7 +1049,6 @@ test("Issue-page Kept Retry hands focus to its decision row", async ({ page }) =
       await route.continue({ url: `http://127.0.0.1:${port}/auth/logout` });
     });
     await signingOut.goto("/");
-    // Observe the real channel; the app's listener, installed at load, receives this hold first.
     const heldForSignOut = page.evaluate(async () => {
       const held = Promise.withResolvers<void>();
       const channel = new BroadcastChannel("dispatch-sign-in");
@@ -1122,8 +1101,6 @@ test("Issue-page Kept Retry hands focus to its decision row", async ({ page }) =
 
     const write = await holdRequests(page, "POST", issueURL(issue.key, "/comments"));
     try {
-      // Closing a route-paused logout would send it to Dispatch. This one went to the silent
-      // socket instead, as in keyed-writes.e2e.ts, so closing its tab cannot sign alice out.
       await signingOut.close();
       await page.bringToFront();
       const original = await captureControl(keptRetry, "Issue-page Kept Retry");
@@ -1175,13 +1152,9 @@ test("Dismissed Show more keeps keyboard focus while loading the next page", asy
     issueKey: issue.key,
     prefix: "Mirror",
   });
-  // Set only the dismissal mark. The real Inbox still reads and pages through these threads.
   await sql(
     `UPDATE user_threads SET dismissed_at = now() WHERE issue_key = ${sqlLiteral(issue.key)}`
   );
-  // The window reads the next page itself once it draws its last row (`onNearEnd`), so a read
-  // that starts before the press must fail this row rather than stand in for the press. The page
-  // notes each key and click on Show more, and every cursor read is held from the first load.
   await page.addInitScript(() => {
     const note = (kind: string, event: Event) => {
       const target = event.target;
@@ -1214,7 +1187,6 @@ test("Dismissed Show more keeps keyboard focus while loading the next page", asy
     const more = page.locator('[data-inbox-show-more="done"]');
     await expect(more, `${label}: the first page can load more`).toHaveText("Show more");
     const control = await captureControl(more, label);
-    // A focus that scrolls the button into view draws the last row, and that starts the read.
     await control.evaluate((node) => {
       if (!(node instanceof HTMLElement)) throw new Error("Show more is not an HTML control");
       node.focus({ preventScroll: true });

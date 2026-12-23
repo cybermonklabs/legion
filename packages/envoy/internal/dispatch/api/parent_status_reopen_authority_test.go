@@ -100,11 +100,6 @@ func requireReopenedRuleParent(t *testing.T, rig ruleRig, parent string) {
 	}
 }
 
-// An agent's reopen of a closed child in a listed tree is refused through every door, and so is a
-// person's pod's: its token holds the person scope, but its agent acts for its person and is not
-// that person (model.Credential.IsPerson). The person's own credentials, a person-scoped broker
-// token, the pod's token's twin but for PersonPod, and a personal token holding person, reopen the
-// child in every tree.
 func TestAnAgentsReopenOfAClosedChildIsRefused(t *testing.T) {
 	t.Parallel()
 	rig := newBrokerTokenRigOn(t, testServerOptions{parentStatusRuleProjects: []string{ruleProject}, documentClock: clocktest.Held()})

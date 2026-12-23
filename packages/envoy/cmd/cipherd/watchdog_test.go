@@ -1,8 +1,3 @@
-// packages/envoy/cmd/cipherd/watchdog_test.go
-//
-// The watchdog at the top of main decides who a second signal belongs to - the drain, or an exit
-// that skips it - and secondSignalFindsServing is that whole decision, extracted so these rows
-// drive it rather than a replica of it.
 package main
 
 import (

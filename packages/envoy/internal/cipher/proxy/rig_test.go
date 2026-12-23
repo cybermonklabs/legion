@@ -1,14 +1,3 @@
-// packages/envoy/internal/cipher/proxy/rig_test.go
-//
-// The world a row runs in, and nothing that asserts anything about it: the proxy on a loopback
-// listener, the fake GrantSource behind it, the stand-in service behind the bound host, the two
-// tunnelled services, the certificate authority the rows sign with, and the log they read back.
-// proxy_test.go, aws_test.go, azure_test.go, upgrade_test.go and h2_test.go each build one with
-// newRig, and ca_test.go takes the authority helpers alone. Why the rig is built out of real
-// listeners and real TLS rather than mocks is in proxy_test.go's own comment.
-//
-// TestMain runs the whole suite twice: once with every rig's client speaking HTTP/1.1 to a bound
-// host, and once speaking HTTP/2 alone, as a gRPC client does (rig.protocol).
 package proxy
 
 import (

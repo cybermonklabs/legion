@@ -1,8 +1,3 @@
-// packages/envoy/internal/cipher/proxy/field_cut_test.go
-//
-// The cut of each field the caller wrote, on every line of the airlock: every line the proxy
-// writes fits one Cloud Logging entry whatever the caller sends, driven on the real proxy of the
-// rig, field by field.
 package proxy
 
 import (

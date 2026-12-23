@@ -87,8 +87,6 @@ export function rowProject(row: InboxListRow): string | null {
   return thread.kind === "agent" ? null : (thread.project ?? null);
 }
 
-/** The issue the row belongs to, or undefined for a row of none: an ask's own, a thread's (an
- *  Agent row has none), and for an answered ask that of the issue its answers name. */
 export function rowIssueKey(row: InboxListRow): string | undefined {
   if (row.kind === "ask") return askIssueKey(row.ask) ?? undefined;
   if (row.kind === "answered") return row.answered.entries[0].owner.issue?.key;

@@ -69,12 +69,8 @@ export function PeoplePicker({
     const back = opener.current;
     const panel = from.closest<HTMLElement>('[role="dialog"]');
     back?.focus();
-    // The pick's press moves to the control the focus went back to, as a dialog's close moves it
-    // (`useDialog`), so a write that takes that control away hands the focus on from it.
     if (back !== null && panel !== null && document.activeElement === back) {
       armHeldControl(back, panel);
-      // Where no press of the picker was armed, the pick is the opener's own press, as a list's
-      // pick is its trigger's (`armPickFrom`).
       if (!pressIsArmedOwn(back)) armHeldControl(back);
     }
     onClose();

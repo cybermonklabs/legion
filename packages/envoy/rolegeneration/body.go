@@ -11,26 +11,15 @@ import (
 	"unicode/utf8"
 )
 
-// MaxGeneration is the highest generation the object may hold, 2^53-1: the largest integer that a
-// JSON reader keeping numbers as IEEE 754 doubles, as TypeScript does, reads exactly, so every
-// reader of the body sees the same generation.
 const MaxGeneration int64 = 1<<53 - 1
 
-// State says whether the role service serves the body's generation yet.
 type State string
 
 const (
-	// Moving is the state an advance writes: a recovery started the generation, and the role
-	// service has not finished its move to it, so no replica serves it yet.
-	Moving State = "moving"
-	// Serving is the state the role service writes once its move to the generation is done.
+	Moving  State = "moving"
 	Serving State = "serving"
 )
 
-// Body is the object's JSON body. Generation is the holder generation, 1 to MaxGeneration.
-// RecoveryID names the recovery that wrote the generation, which makes an advance idempotent.
-// From is the generation a move copied from, nil while no move set it and 0 when the move had no
-// source. Stamp is the stamp the role service wrote when its move ended, nil until then.
 type Body struct {
 	Generation int64
 	RecoveryID string
@@ -57,13 +46,6 @@ const (
 
 var bodyKeys = [...]string{keyGeneration, keyRecoveryID, keyState, keyFrom, keyStamp}
 
-// Decode reads a stored body strictly, refusing with an error that wraps ErrUnreadable anything
-// but valid UTF-8 of at most MaxBodyBytes holding one JSON object with exactly the five keys, each
-// once, then nothing but whitespace: generation an integer literal (digits alone, no sign,
-// fraction or exponent) from 1 to MaxGeneration, recovery_id a non-empty string, state "moving" or
-// "serving", from null or an integer literal from 0 to MaxGeneration, and stamp null or a string.
-// It reads token by token, keeping each value raw, so it sees a key given twice, which
-// encoding/json's Unmarshal would let the last one win.
 func Decode(raw []byte) (Body, error) {
 	if len(raw) > MaxBodyBytes {
 		return Body{}, unreadable("the body is over %d bytes", MaxBodyBytes)
@@ -151,9 +133,6 @@ func Decode(raw []byte) (Body, error) {
 	return b, nil
 }
 
-// Encode writes the body as compact JSON with its five keys in the order generation,
-// recovery_id, state, from, stamp, a nil From or Stamp as null. It refuses, wrapping
-// ErrWriteRefused, a body that Decode would refuse, so nothing it writes is a body a reader refuses.
 func (b Body) Encode() ([]byte, error) {
 	if err := b.check(); err != nil {
 		return nil, err

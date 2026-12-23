@@ -3072,12 +3072,6 @@ test("IssuePage keeps version controls in the active Spec tab row", async () => 
   }
 });
 
-// The Spec tab's Name version is held, not disabled, while the version its dialog names is
-// saving. The dialog gives the focus back to it as the dialog closes, in the commit before the
-// page learns that the save has ended, and a disabled Name version took no focus there, so it
-// fell to the page's body. Whether the save is answered or the reader cancels the dialog while it
-// is out, the focus is on Name version once the dialog has gone; it is named Naming version…
-// while its save is out (`SpecToolbar`).
 test.each(["answered", "cancelled while it is out"] as const)(
   "the Spec tab's Name version takes the focus back from its dialog, the save %s",
   async (how) => {

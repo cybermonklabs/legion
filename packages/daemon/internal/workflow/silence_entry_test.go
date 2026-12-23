@@ -9,15 +9,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 )
 
-// A silent phase worker whose claim stands behind the phase entry its run holds is sent the
-// work of that entry at that entry (repairSilence, OwedEntry, sendOwedEntry), as the ready of
-// such a claim is (TestTheReadyOfAWorkerBehindItsEntrySendsThatEntrysWork, readyWorkerTask) and
-// the boot's resume of one is (TestTheBootsResumeOfAWorkerBehindItsEntrySendsThatEntrysWork):
-// the phase's resume task says to carry the existing phase work on, and the work of an entry
-// this claim was never given is work it does not have, so the resume would spend the turn on the
-// wrong prompt and the completion it answered with would be refused as behind that entry. A
-// silent claim level with its run's entry is sent the phase's resume task, with that entry as its
-// fence and a resend mark. Its delivery carries entry zero. Neither start raises an entry.
 func TestASilentWorkerIsSentTheWorkOfTheEntryItIsBehind(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

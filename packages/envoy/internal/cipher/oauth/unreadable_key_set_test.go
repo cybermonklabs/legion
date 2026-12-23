@@ -1,6 +1,3 @@
-// unreadable_key_set_test.go drives the token exchange while an issuer's key set cannot be read:
-// the library reached no verdict on the subject or actor token, so the trade is answered 503
-// temporarily_unavailable with Retry-After, never refused as the token's own invalid_request.
 package oauth_test
 
 import (

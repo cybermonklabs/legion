@@ -59,9 +59,6 @@ func accessLines(t *testing.T, logged *logBuffer) []string {
 	return accesslogtest.Lines(logged.String())
 }
 
-// A person's read writes one line naming the route, the person, the Host it was sent to as the
-// client wrote it and the answer, and no request after it writes a second line for the same
-// request.
 // If this test fails because it is brittle, delete it.
 func TestAPersonsRequestWritesOneAccessLogLineNamingThem(t *testing.T) {
 	t.Parallel()
@@ -92,8 +89,6 @@ func TestAPersonsRequestWritesOneAccessLogLineNamingThem(t *testing.T) {
 	}
 }
 
-// A bearer's write is named by the session it acts as, never by the token it sent, and the line
-// holds neither the token nor the body the caller wrote.
 func TestABearersRequestIsNamedByItsSessionAndCarriesNoToken(t *testing.T) {
 	t.Parallel()
 	logged, logger := serverLog()
@@ -129,8 +124,6 @@ func TestABearersRequestIsNamedByItsSessionAndCarriesNoToken(t *testing.T) {
 	}
 }
 
-// A request no credential authenticates is logged with its refusal, its Host and no caller, so a
-// flood of refused requests is visible too, at the address it was sent to.
 func TestARefusedRequestIsLoggedWithNoCaller(t *testing.T) {
 	t.Parallel()
 	logged, logger := serverLog()
@@ -541,13 +534,6 @@ func requireLineCarriesNoSeededText(t *testing.T, database *store.Store, line st
 	}
 }
 
-// The dismiss route names on its line how many threads it dismissed (inbox_dismissed): 1 for the
-// seed's Agent row alone, still in the Inbox, for which the request inserts a mark, 2 for two
-// named Reply threads, 0 for the same two again, which are already dismissed, 0 for a restore of
-// both, which dismisses none, and 3 for the list's filters through a mark over three threads. A
-// dismissal refused for naming both threads and filters (400) and one nobody signed in sent (401)
-// name none of the Inbox fields. No line carries a thread id, a mark sent or a text the seed wrote.
-//
 //nolint:paralleltest // it swaps the default logger (captureLog, logtest.SetDefault).
 func TestTheDismissRouteNamesHowManyThreadsItDismissed(t *testing.T) {
 	seed := seedInboxRead(t)
@@ -601,12 +587,6 @@ func TestTheDismissRouteNamesHowManyThreadsItDismissed(t *testing.T) {
 	}
 }
 
-// A marks request names on its line how many threads its dismiss pass dismissed
-// (inbox_dismissed): PATCH /api/v2/me/marks naming two threads it dismisses 2, one it dismisses
-// and one it restores 1, only one it restores 0, and only a read mark no field; PATCH
-// /api/v2/me/marks/{kind}/{id} dismissing its one thread 1; and the filter form dismissing two
-// threads 2. No line carries a thread id, a mark sent or a text the seed wrote.
-//
 //nolint:paralleltest // it swaps the default logger (captureLog, logtest.SetDefault).
 func TestTheMarksRoutesNameHowManyThreadsTheyDismissed(t *testing.T) {
 	seed := seedInboxRead(t)
@@ -681,20 +661,6 @@ func TestTheMarksRoutesNameHowManyThreadsTheyDismissed(t *testing.T) {
 	}
 }
 
-// Each own write that dismisses its writer's thread names the count on its own line
-// (inbox_dismissed): every write of ownDismissInventory that a drive reaches, a write that
-// dismisses naming inbox_dismissed=1, an own close that dismissed none (closesNone) naming
-// inbox_dismissed=0, and every other write, each comment and message among them, naming no such
-// field. Beside them, a reply under an Agent row whose root holds no unread reply and one under a
-// root that holds two each keep the row in the Inbox, read, and name no field; so does a person's
-// reply in a thread nobody else wrote in, which is in no Inbox; and a reply in a Reply thread and
-// one under an Agent row the person had already dismissed name none either and leave the thread
-// dismissed: a person's own write never brings it back. An answer to an ask whose thread the
-// person had already dismissed moves the mark to the answer and names 0: its thread was not in
-// the Inbox. The write's line is the drive's last line of a request that is no read: a drive's
-// seeding writes come before its write, and its Inbox reads are reads. No line carries an id or a
-// text the test seeded.
-//
 //nolint:paralleltest // it swaps the default logger (captureLog, logtest.SetDefault).
 func TestEachOwnWriteThatDismissesNamesItsCountOnItsLine(t *testing.T) {
 	f := newOwnDismissFixture(t)
@@ -823,14 +789,6 @@ func TestEachOwnWriteThatDismissesNamesItsCountOnItsLine(t *testing.T) {
 	}
 }
 
-// The replies read names on its line the state it read and its page: inbox_state=unread
-// inbox_page=first with no state; inbox and first for state=inbox; inbox and next for
-// state=inbox&offset=1; dismissed and first for state=dismissed; dismissed and next for
-// state=dismissed from the first page's next_cursor; and dismissed and first for an empty
-// cursor=. A state the route refuses (400), a read nobody signed in sent (401) and a read by a
-// person-scope agent token (200, caller_kind=token) name none of the Inbox fields. No line
-// carries the cursor, its thread id or a text the seed wrote.
-//
 //nolint:paralleltest // it swaps the default logger (captureLog, logtest.SetDefault).
 func TestTheRepliesReadNamesItsStateAndPage(t *testing.T) {
 	handler, database := newTestHandlerWithStore(t)
@@ -907,16 +865,6 @@ func TestTheRepliesReadNamesItsStateAndPage(t *testing.T) {
 	}
 }
 
-// Both Inbox reads name on their lines how many of the rows they answered carry an approval gate
-// (inbox_gated) and how many are comments quoting document text (inbox_quoted). GET /api/v1/inbox
-// over three open asks - one on an issue, one on another issue anchored to its spec's text, one on
-// a project document - names inbox_gated=2 and inbox_quoted=0, since it answers asks alone; GET
-// /api/v1/me/replies?state=inbox over three threads bob replied to alice in - a plain comment
-// thread on the first issue, a comment anchored to the second issue's spec, a comment thread on
-// the project document - names inbox_gated=2 and inbox_quoted=1. Each count is held against the
-// rows the route answered, and an empty Inbox names 0 for both on each route. No line carries an
-// id or a text the test seeded.
-//
 //nolint:paralleltest // it swaps the default logger (captureLog, logtest.SetDefault).
 func TestTheInboxReadsNameTheirGatedAndQuotedRows(t *testing.T) {
 	handler, database := newTestHandlerWithStore(t)
@@ -1023,11 +971,6 @@ func TestTheInboxReadsNameTheirGatedAndQuotedRows(t *testing.T) {
 	})
 }
 
-// A marks request that asks to dismiss and dismisses no thread names inbox_dismissed=0 on its
-// line, as a dismiss that dismisses none does. PATCH /api/v2/me/marks naming the Agent row the
-// person had already dismissed, and the single-item route that dismisses that row again, each
-// answer 200 and change nothing, and each line names inbox_dismissed=0, not no field.
-//
 //nolint:paralleltest // it swaps the default logger (captureLog, logtest.SetDefault).
 func TestAMarksRequestThatAsksToDismissAndDismissesNoneNamesZero(t *testing.T) {
 	seed := seedInboxRead(t)
@@ -1065,17 +1008,6 @@ func TestAMarksRequestThatAsksToDismissAndDismissesNoneNamesZero(t *testing.T) {
 	}
 }
 
-// An own answer that waited for a restore of its thread names the dismissal it then wrote: its line
-// names inbox_dismissed=1, and the thread is dismissed at the answer's moment. Alice has dismissed
-// the thread of an ask on an issue, and a restore of it, through POST /api/v1/me/inbox/dismiss and
-// through the filter form of PATCH /api/v2/me/marks, is held before its commit: the test holds the
-// owner lock of the issue's project, which the restore takes for the thread's event only once it
-// has cleared the thread's mark (commitInboxMarks). Her answer then waits before its dismissal
-// statement, on the issue's owner lock, which the restore holds shared; the wait is read off the
-// answer's own backend (oneConnectionHandler). Once the restore commits, the answer dismisses the
-// thread the restore put back, and the restore's own line names inbox_dismissed=0. No line carries
-// an id or a text the test seeded.
-//
 //nolint:paralleltest // it swaps the default logger (captureLog, logtest.SetDefault).
 func TestAnOwnAnswerThatWaitedForARestoreNamesTheDismissalItWrote(t *testing.T) {
 	const project = "RSTR"
@@ -1145,19 +1077,6 @@ func TestAnOwnAnswerThatWaitedForARestoreNamesTheDismissalItWrote(t *testing.T) 
 	}
 }
 
-// A Dismiss that waited for the person's own reply under its Agent row names its dismissal, and the
-// reply names nothing: the reply marks the row's replies read and leaves the row in the Inbox. The
-// test holds the session reply alice answers `for update`: her reply takes the thread's root `for
-// update`, for its read marks, and then waits at its insert, whose foreign key takes that parent. A
-// Dismiss of the root, through POST /api/v1/me/inbox/dismiss and through the filter form of PATCH
-// /api/v2/me/marks, then waits at the root on the reply's transaction id
-// (inboxDismissLockAgentRoots). Each wait is read off the request's own backend
-// (oneConnectionHandler, heldDismissalHandler). Once the test lets go, the reply commits and its
-// line names no Inbox field, and the Dismiss passes its check and takes the row out of the Inbox
-// at its own moment, later than the reply's: it answers that it changed the thread, and its line
-// names inbox_dismissed=1. The filter form's dismissed_through is read once the reply has queued,
-// so it is later than the reply's moment. No line carries an id or a text the test seeded.
-//
 //nolint:paralleltest // it swaps the default logger (captureLog, logtest.SetDefault).
 func TestADismissThatWaitedForAnOwnReplyNamesItsDismissal(t *testing.T) {
 	for _, row := range []struct {
@@ -1226,15 +1145,6 @@ func TestADismissThatWaitedForAnOwnReplyNamesItsDismissal(t *testing.T) {
 	}
 }
 
-// A Dismiss of an Agent row that waited at the row's root for another Dismiss of it names no
-// dismissal on its line, though it answers that it changed the row: the first Dismiss took the row
-// out of the Inbox, and the second only moved the row's mark to its own later moment
-// (inboxDismissMarkAgentThreads). The first Dismiss names a Reply thread beside the Agent row and
-// is held at that thread's row (holdGateThread) once it holds the Agent row's root; the second,
-// naming the Agent row alone, waits at that root. Once the test lets go, the first names
-// inbox_dismissed=2 and the second inbox_dismissed=0. No line carries an id or a text the test
-// seeded.
-//
 //nolint:paralleltest // it swaps the default logger (captureLog, logtest.SetDefault).
 func TestADismissThatWaitedForAnotherDismissOfItsRowNamesNoDismissal(t *testing.T) {
 	seed := seedHeldInboxRead(t)
@@ -1296,13 +1206,6 @@ func heldDismissalHandler(t *testing.T, deps Deps) (http.Handler, uint32) {
 	return mux, pid
 }
 
-// A socket that outlives its request resolves its caller again at every credential check, and that
-// resolution names no one on the line: a shared-token bearer's re-resolution would otherwise
-// replace the session the socket was admitted as with a nameless shared token. The socket stays
-// open until ten of those resolutions have returned, so the line is written after them. The
-// checks are the server's own, at the production interval (CredentialCheck), on the server's
-// clock: a fake the handler moves through ten of them (driveHeartbeats), each only once the socket
-// has armed it.
 func TestASocketsHeartbeatLeavesTheSessionItWasAdmittedAs(t *testing.T) {
 	t.Parallel()
 	fake := clocktest.New(time.Now())
@@ -1343,11 +1246,6 @@ func TestASocketsHeartbeatLeavesTheSessionItWasAdmittedAs(t *testing.T) {
 	}
 }
 
-// A list read with a routed issue reads the listener's session list, and its line says how long
-// that took as roster_wait_ms. The stored copy is stale at every read (a TTL of zero), so the read
-// waits on a fetch from a listener that answers 40 ms late, and its roster_wait_ms is at least
-// that. A list with no routed issue reads no roster, and its line carries 0 there. Both lines
-// count the statements their reads ran.
 // If this test fails because it is brittle, delete it.
 func TestAListReadsLineNamesItsWaitForTheListenersSessions(t *testing.T) {
 	t.Parallel()
@@ -1456,16 +1354,6 @@ func unkeyedHashes(t *testing.T, query url.Values) []string {
 	}
 }
 
-// A search's request line names the keyed hash of its request as search_key, 16 hex characters,
-// and the statement it chose as search_shape, in each shape a search takes: keywords alone,
-// keywords because no embedder answered, each of the three meaning statements, and none for a
-// query of stop words alone, which runs no statement. A keyword fallback is recorded separately
-// from the original meaning shape.
-// The line holds no query text and no hash of it a reader could make without the key
-// (R5b): not the SHA-256 of q, not the SHA-256 of the normalized request, and not its HMAC under
-// the empty key. The fixture is TestEverySearchStatementRunsInsideItsBoundedTransaction's, which
-// reaches each shape.
-//
 //nolint:paralleltest // it swaps the default logger (captureLog, logtest.SetDefault).
 func TestASearchsRequestLineNamesItsKeyAndShape(t *testing.T) {
 	const degradedQuery = "lighthouse keeper"
@@ -1612,19 +1500,6 @@ func awaitTextVersionsPast(t *testing.T, database *store.Store, cut asof.Cut) {
 	})
 }
 
-// A search at a cut names its key and its shape on its request line as a search of the present
-// does (TestASearchsRequestLineNamesItsKeyAndShape): keyword and keyword-degraded for the keyword
-// statement at the cut, meaning-as-of for the meaning statement a search at a cut runs while the
-// embeddings project_key fill is not done, whatever project or filter it names, meaning-as-of-scoped
-// for the one a search of one project runs once the fill is recorded done, whatever filter it
-// names (meaningStatementAtACut), and none for a query of stop words alone. The line holds no
-// query text and no hash of it a reader could make without the key, the cut among the request's
-// members (unkeyedHashes). Each search is answered at the cut (sendSearch reads Dispatch-As-Of).
-//
-// Each search statement runs under Postgres's own statement_timeout (searchStatementBound, 15 s),
-// a timer of another process that no test clock reaches; it bounds statements over the row's few
-// rows and decides no verdict. The query's embedding runs under searchEmbedTimeout on the server's
-// clock (embedQuery), which this row holds, so the bound never ends it.
 func TestASearchAtACutNamesItsKeyAndShape(t *testing.T) {
 	t.Parallel()
 	const degradedQuery = "lighthouse keeper"
@@ -1683,21 +1558,6 @@ func TestASearchAtACutNamesItsKeyAndShape(t *testing.T) {
 	}
 }
 
-// Each member of the normalized request moves the key: a search that differs from another in
-// one of them alone is named by another search_key, one row for each member, and the same search
-// sent again is named by the same key, so the difference is the member's and not a key drawn
-// afresh. as_of has two rows, a cut and an earlier one, so a search at a cut is named apart from
-// the same search of the present and from the same search at another cut. Two spellings the
-// handler reads as one request - a q with blanks around it, an updated_since or an as_of in
-// another zone at the same instant, or equivalent kind sets - are named by one key, and so is
-// one as_of sent twice.
-//
-// A search at a cut is answered only once the keyword table's fill has reached the cut
-// (store.TextVersionsAt), so the test takes its two cuts, the later the first the database's clock
-// reads past the earlier, and fills the table past the later before it searches. Each search
-// statement runs under Postgres's own statement_timeout (searchStatementBound, 15 s), a timer of
-// another process that no test clock reaches; it bounds statements over the row's few rows and
-// decides no verdict.
 func TestEachSearchParameterMovesTheKey(t *testing.T) {
 	t.Parallel()
 	logged, logger := serverLog()
@@ -1777,10 +1637,6 @@ func TestEachSearchParameterMovesTheKey(t *testing.T) {
 	}
 }
 
-// The key is made when a server is registered and never written: two servers registered in one
-// test answer the same search under two keys, and no line either server wrote, from its
-// registration to its answer, holds either key in hex.
-//
 //nolint:paralleltest // it swaps the default logger (captureLog, logtest.SetDefault).
 func TestTwoServersKeyTheSameSearchDifferently(t *testing.T) {
 	logged := captureLog(t)
@@ -1803,10 +1659,6 @@ func TestTwoServersKeyTheSameSearchDifferently(t *testing.T) {
 	}
 }
 
-// The answerer's own search (goingSearch) runs on a context of the going request's, which still
-// carries that request's line, and names no search on it: it holds no key, so it notes no
-// shape either, and the going line carries neither field. The search finds the issue, so a
-// statement ran and would have been noted.
 func TestTheAnswerersSearchNamesNoSearchOnItsRequestLine(t *testing.T) {
 	t.Parallel()
 	const goingRoute = "/api/v1/going/requests"
@@ -1838,9 +1690,6 @@ func TestTheAnswerersSearchNamesNoSearchOnItsRequestLine(t *testing.T) {
 	}
 }
 
-// A read served at the token's cut logs cut=token. A read served at the query's as_of logs
-// cut=as_of. The token's cut wins over as_of.
-// A read served without a cut, including either identity read, logs no cut. The 403 from
 // refuseLimitedToken and the two 400s from asOfGate also log no cut.
 func TestARequestLineNamesWhereItsCutCameFrom(t *testing.T) {
 	t.Parallel()

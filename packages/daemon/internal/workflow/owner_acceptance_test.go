@@ -76,12 +76,6 @@ func acceptingRoot(t *testing.T, pool *pgxpool.Pool) record.Issue {
 	return root
 }
 
-// The move into accepting of an issue on the default steps queues one owner-step to the issue's
-// own architect, beside the reviewer's phase-finished, which goes as before: the owner-step names
-// the run of step 5 the move started and holds the task of the acceptance, the text a start of
-// the step's agent is given, here with the move's reason. It starts no claim.
-//
-// The control: before the owner-step, the move queued the phase-finished alone.
 func TestTheOwnersAcceptanceIsToldOnceAsAnOwnerStep(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -107,14 +101,6 @@ func TestTheOwnersAcceptanceIsToldOnceAsAnOwnerStep(t *testing.T) {
 	}
 }
 
-// An issue on the default steps stands at acceptance:owner, its phase-finished and owner-step
-// reached no turn, and its architect is silent past worker_silence_minutes: the periodic pass
-// (ownerSilent) tells the acceptance once, with the resume task of the step, and starts no claim.
-// The same silence again is a duplicate, and a second pass while that notice waits tells nothing.
-// A run that started within the bound is not told either: its start told it.
-//
-// The control: workerSilent with its architect branch deleted (silence.go), so it reads an
-// architect's silence as a phase worker's, tells nothing in each case.
 func TestTheDefaultAcceptanceNoTurnHeardIsToldAgain(t *testing.T) {
 	t.Parallel()
 	t.Run("the periodic pass tells the acceptance once", func(t *testing.T) {
@@ -176,13 +162,6 @@ func (s finishingStore) OwnerStepPending(ctx context.Context, tx pgx.Tx, issue s
 	return s.Store.OwnerStepPending(ctx, tx, issue, step)
 }
 
-// The owner of an acceptance is idle past the bound since its step, and the last owner-step of its
-// run finishes, a minute before the pass, between the pass's read of the run and its read of the
-// queue. The pass reads the run again after the queue, so it sees that end, judges the owner within
-// the bound since it, tells nothing and leaves the fact unspent.
-//
-// The control: an owed read that keeps the run its first read returned tells the owner again at
-// once.
 func TestAFinishBetweenTheOwedReadsTellsTheOwnerNothing(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -201,16 +180,6 @@ func TestAFinishBetweenTheOwedReadsTellsTheOwnerNothing(t *testing.T) {
 	}
 }
 
-// The owner of a root stands at its own acceptance:owner with an open run whose owner-step reached
-// no session of its claim's launch, and a person's decision kept for its tree is handed over
-// (Engine.HandOverKept), as the outbox hands over what a catch-up that reached no architect named.
-// Exactly one catch-up and exactly one owner-step, with the resume task of the acceptance, are
-// queued: Engine.CatchUpTheTreesOwed, which the hand-over writes its catch-up through, tells the
-// owed step after it by the ready's one rule (tellOwedAfterCatchUp), as claimReady does. Where an
-// owner-step of the run is still queued, the hand-over queues the catch-up and no second
-// owner-step.
-//
-// The control: CatchUpTheTreesOwed with its telling deleted queues no owner-step in the first row.
 func TestAHandOverCatchUpTellsTheOwnersUntoldStep(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -271,14 +240,6 @@ func TestAHandOverCatchUpTellsTheOwnersUntoldStep(t *testing.T) {
 	}
 }
 
-// A parent waits in awaiting_children holding the start of its acceptance:owner, and its last
-// child is done, its pull request merged during the wait: the return takes the parent to its
-// acceptance, queues exactly one owner-step with the whole task of the acceptance, the task the
-// wait held, which holdForChildren built for the place of the acceptance, and starts no claim of a
-// step's worker. The awaiting-children notice that the parent waits on its sign_off goes as before.
-//
-// The control: ReturnFromChildren that gives Engine.start its empty task text at an architect's
-// place queues an owner-step that holds no task.
 func TestAParentReturningFromItsChildrenIsToldItsAcceptance(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -360,13 +321,6 @@ func failedOwnerChild(t *testing.T, pool *pgxpool.Pool, session string, planned 
 	execSQL(t, pool, `update claims set session = $1 where issue = 'LEGION-209' and role = 'architect'`, session)
 }
 
-// Each failure of the child's own architect's claim at its acceptance queues, in the fact's one
-// transaction, the plain start of that claim (childArchitectStart) and one worker-died to the
-// architect above, whose reason says the daemon starts it again now. The fourth failure of one run
-// does the same as the first: no count of restarts stops it. A claim whose session no store holds
-// gets the same plain start of the same claim, which the outbox's start runs in a fresh session.
-//
-// The control: a restart bounded at three queues no start at the fourth failure.
 func TestAChildsOwnArchitectThatFailsAtItsAcceptanceIsStartedAgain(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -398,14 +352,6 @@ func TestAChildsOwnArchitectThatFailsAtItsAcceptanceIsStartedAgain(t *testing.T)
 	}
 }
 
-// A root's own architect is the owner of the root's acceptance, as a child's own architect is of
-// the child's, and nothing else starts it while the root waits in accepting. So each failure of its
-// claim while the root stands at its own acceptance:owner queues, in the fact's one transaction,
-// the plain start of that same claim and one worker-died, with its copy to the controller, whose
-// reason says the daemon starts it again now. The fourth failure does the same as the first.
-//
-// The control: claimFailed's tree-architect branch with its restart deleted, so it only queues the
-// worker-died, queues no start.
 func TestARootsOwnArchitectThatFailsAtItsAcceptanceIsStartedAgain(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -450,15 +396,6 @@ func TestARootsOwnArchitectThatFailsAtItsAcceptanceIsStartedAgain(t *testing.T) 
 	}
 }
 
-// The architect above stops a child's own architect that fails at each start of its acceptance.
-// After the fourth failure, its stop_task of the child's task at acceptance:owner is taken and the
-// task is held task-stopped, and the next failure of the owner's claim queues no start and no
-// worker-died. For a child whose experiment's group runs the project's default steps, stop_task
-// answers PLAN_NOT_TAKEN; the child's move to backlog, on a person's word, takes it out of the
-// workflow, and the next failure queues no start.
-//
-// The control: a restart that does not read a stopped task or a child out of the workflow starts
-// the owner again after the stop.
 func TestTheArchitectAboveStopsAnOwnerThatFailsAtEachStart(t *testing.T) {
 	t.Parallel()
 	t.Run("the stop of the child's task", func(t *testing.T) {

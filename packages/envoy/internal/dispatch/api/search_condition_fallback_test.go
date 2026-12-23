@@ -147,19 +147,6 @@ func requireRecordedAsAnswered(t *testing.T, what string, search fallbackSearch)
 	}
 }
 
-// A paragraph that quotes a phrase no item holds, beside words the items hold, is answered by the
-// items that hold its words, ranked as a query of those plain words ranks them: the comment that
-// holds every word but the phrase's first, the one that holds eight of them above the one that
-// holds one, and the comment that holds none of them nowhere. The answer and its record say it was
-// broadened, and the answer still names the phrase it read. A build with no fallback answers
-// nothing: websearch_to_tsquery requires the
-// phrase and every word beside it. The meaning statement reads the same way, and holds its meaning
-// hits to no condition either, since the broadened reading has none: the comment of eight words,
-// which the meaning list holds first and the body list second, then leads, as a hit two lists hold
-// leads one that one list holds (searchBM25FusedSQL), and the comment of every word but the
-// phrase's follows it. An issue that holds none of the query's words but stands near the query in
-// meaning is among the hits too, so a broadened answer says the conditions were dropped, not that
-// each hit holds a word (SEARCH_BROADENED_NOTICE).
 func TestSearchAnswersAParagraphWhosePhraseNoItemHoldsByItsWordsBroadened(t *testing.T) {
 	t.Parallel()
 	q := fallbackParagraph(fallbackAbsentPhrase)
@@ -223,10 +210,6 @@ func TestSearchAnswersAParagraphWhosePhraseNoItemHoldsByItsWordsBroadened(t *tes
 	}
 }
 
-// An exclusion is a condition too: `slipway keeper -tide` requires slipway and keeper without tide,
-// which no item holds together, so the search reads slipway and keeper again with no condition, and
-// the comments that hold either of them come back though each holds tide, broadened. tide ranks
-// nothing, and the comment that holds none of the three is nowhere.
 func TestSearchAnswersAnExclusionNoItemMeetsByItsOtherWordsBroadened(t *testing.T) {
 	t.Parallel()
 	w := newFallbackWorld(t, testServerOptions{})
@@ -252,8 +235,6 @@ func TestSearchAnswersAnExclusionNoItemMeetsByItsOtherWordsBroadened(t *testing.
 	}
 }
 
-// An operator query whose words no item holds is answered with nothing, not broadened: its second
-// read, over its words alone, finds nothing either, so the answer is the condition's, total 0.
 func TestSearchAnswersAnOperatorQueryWhoseWordsNoItemHoldsWithNothingNotBroadened(t *testing.T) {
 	t.Parallel()
 	w := newFallbackWorld(t, testServerOptions{})
@@ -268,11 +249,6 @@ func TestSearchAnswersAnOperatorQueryWhoseWordsNoItemHoldsWithNothingNotBroadene
 	requireRecordedAsAnswered(t, "the OR of words no item holds", search)
 }
 
-// The second read takes half of what the first read left of the search's one bound, not half of the
-// bound: a first read that is slow leaves the second read less, and the count and the page keep the
-// other half of what is left. The server's clock here moves a quarter of the bound ahead as the
-// first read is sent (firstReadAhead), so the second read's timeout is at most half of the three
-// quarters left, and at least that less a few seconds of other work.
 // If this test fails because it is brittle, delete it.
 func TestABroadenedReadTakesHalfOfWhatTheFirstReadLeft(t *testing.T) {
 	t.Parallel()
@@ -293,15 +269,6 @@ func TestABroadenedReadTakesHalfOfWhatTheFirstReadLeft(t *testing.T) {
 	}
 }
 
-// A second read that runs past the bound it is given leaves the search the first read's answer: the
-// read rolls back to the savepoint it opened before the second read and releases it, and answers
-// the first read's empty candidates, not broadened, with no error, so the search answers what it
-// would have answered with no second read rather than 503 SEARCH_TIMEOUT. A tiny bound leaves the
-// second read 1 ms, which it cannot finish in: an issue's long spec holds the paragraph's words, and
-// the second read scores each candidate's whole text. With a bound it can finish in, it answers the
-// items that hold the words, broadened. On both paths the transaction holds no open subtransaction
-// afterwards (Postgres refuses pg_export_snapshot in one), and the count and the page statement run
-// on in it.
 // If this test fails because it is brittle, delete it.
 func TestABroadenedReadPastItsBoundAnswersTheFirstReadsAnswer(t *testing.T) {
 	t.Parallel()
@@ -359,8 +326,6 @@ func TestABroadenedReadPastItsBoundAnswersTheFirstReadsAnswer(t *testing.T) {
 	}
 }
 
-// The same paragraph quoting the phrase an item holds is answered by its condition, as before: the
-// comment that holds the phrase and every word beside it is first, and the answer is not broadened.
 func TestSearchAnswersAParagraphWhosePhraseAnItemHoldsByItsCondition(t *testing.T) {
 	t.Parallel()
 	w := newFallbackWorld(t, testServerOptions{})
@@ -374,9 +339,6 @@ func TestSearchAnswersAParagraphWhosePhraseAnItemHoldsByItsCondition(t *testing.
 	requireRecordedAsAnswered(t, "the phrase that matched", search)
 }
 
-// A query whose condition matches something - an exclusion, an OR, a phrase - and a query that
-// writes no operator, whether its words match or not, answer as they did before the fallback: the
-// rows and their order, the total, the operators it read, not broadened.
 func TestSearchAnswersAQueryWhoseConditionMatchesOrThatWritesNoneAsBefore(t *testing.T) {
 	t.Parallel()
 	w := newFallbackWorld(t, testServerOptions{})
@@ -409,10 +371,6 @@ func TestSearchAnswersAQueryWhoseConditionMatchesOrThatWritesNoneAsBefore(t *tes
 	}
 }
 
-// A search at a past time runs no fallback: its keyword legs read every query as its
-// websearch_to_tsquery reads it, a query of plain words too, which there requires each of its words
-// (search_as_of.go), so a phrase no item held then is no stricter than a word no item held, and the
-// paragraph that quotes one answers nothing, not broadened.
 func TestASearchAtACutAnswersAParagraphWhosePhraseNoItemHeldWithNothing(t *testing.T) {
 	t.Parallel()
 	w := newSearchAtCutWorld(t, "FALLCUT", "Harbour pilot roster", "The roster.")

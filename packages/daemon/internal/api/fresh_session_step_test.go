@@ -59,23 +59,6 @@ func testerStarts(t *testing.T, h *harness) []string {
 	return starts
 }
 
-// Key a's agent, `…-implementer`, works the tester's step of LEGION-209 at entry 2 and is suspended
-// between turns, recording its session, when the controller asks a fresh session of (LEGION-209,
-// tester). The route reads the claim of the agent on that step, leaves its session behind, brings it
-// back and starts the tester's phase again for it (intake.RestartPhase), which queues the start of
-// the entry the tester's row names. A later entry of the step for another agent, `…-reviewer`, at
-// entry 3, that commits after the route's read moves the step from under the request:
-//
-//   - before the request's first act on the claim, the request is refused with nothing of the
-//     claim changed: its session stays recorded and it stays suspended, and no start of the
-//     tester's step is queued;
-//   - after that act and before the phase's restart, the claim is back in a new session, as the
-//     request had run before the move, and the restart is refused, since it names the claim it was
-//     asked for and the step is another's: the step `…-reviewer` has just begun is not started
-//     again with the retry's task, and the answer says the phase was not restarted.
-//
-// The control is the same request with nothing moving: the claim is back in a new session and the
-// tester's step is started again at its own entry, 2.
 func TestAControllersFreshSessionWhoseStepMovesUnderItRestartsNoOtherAgentsStep(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -192,17 +175,6 @@ func TestAControllersFreshSessionWhoseStepMovesUnderItRestartsNoOtherAgentsStep(
 	}
 }
 
-// Key a's agent, `…-implementer`, works the tester's step of LEGION-209, and the tester's own
-// claim of an earlier version of the plan, `…-tester`, is live beside it: two claims of one role.
-// A notice of provider errors names the tester's own claim, and the controller asks a fresh
-// session of that claim by its token (ClaimRequest.Claim, the agent-door-claim entry). The route
-// reaches the claim the body names: the tester's own claim is back in a new session, and key a's
-// agent, the step's worker, is left as it was, suspended on its session. The named claim works no
-// step, so the phase's restart, which names it, is refused (workflow's stepMovedRefusal), no start
-// of the tester's step is queued for it, and the answer says the phase was not restarted. Naming
-// the step's worker restarts the step; leaving both selectors out is ambiguous and changes neither
-// claim. A body naming a claim of another issue or role is refused, as is a body naming key a's
-// agent as an implementer: its token ends in `…-implementer`, but it holds the tester role.
 func TestAControllersFreshSessionReachesTheClaimItNames(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

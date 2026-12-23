@@ -16,9 +16,6 @@ import { usePriorityWrites } from "./priority-writes";
 
 const NEW_PRIORITY_LABEL = "New priority";
 
-/** `false`, once the bound after a write's end that left open whether it was made has passed:
- *  until then the write is the reader's, through the read that would draw it. Called as the write
- *  ends, so the bound (`ACTION_BOUND_MS`, as `openEndingBound` counts it) runs from now. */
 function noLandingPastBound(): Promise<boolean> {
   const { promise, resolve } = Promise.withResolvers<boolean>();
   window.setTimeout(() => resolve(false), ACTION_BOUND_MS);
@@ -111,11 +108,6 @@ export function useNewPriority({
         formRef={formRef}
         keptTitle={keptTitle}
         onAdd={(named) => {
-          // The press's own promise, which TanStack settles for every press: a `mutate`'s own
-          // callbacks run for the newest press alone, and only while this button is drawn. Read
-          // as whether the write is the reader's to land, so a refusal reaches no page as an
-          // unhandled rejection, as `mutate` swallows it; the shell's pending-writes line follows
-          // the write as for a `mutate` (`useKeyedWrite`).
           const landed = add.mutateAsync({ title: named }).then(
             () => true,
             (refusal: unknown) => (endedWithoutVerdict(refusal) ? noLandingPastBound() : false)
@@ -133,14 +125,6 @@ export function NewPriority({
   onAdd,
   onGone,
 }: {
-  /** Called once for each Add that sends a priority, after the focus is back on New priority,
-   *  with whether that press's write is the reader's to land: a promise that resolves `true` once
-   *  Dispatch takes it, and `false` once Dispatch refuses it with its verdict, which owes no
-   *  landing; for a write that ended without Dispatch's verdict (`endedWithoutVerdict`: the
-   *  reader's Stop trying, a spent key, a refusal after an unanswered attempt), which Dispatch may
-   *  hold, it resolves `false` only once the press's bound from that end has passed, so the read
-   *  that would draw it comes first. It never rejects. It settles for every press, the newest or
-   *  not, whether or not this New priority is still drawn. */
   onAdd?: (landed: Promise<boolean>) => void;
   onGone?: (heldFocus: boolean) => void;
 }): ReactNode {

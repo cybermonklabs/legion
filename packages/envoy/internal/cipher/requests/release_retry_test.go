@@ -1,9 +1,3 @@
-// packages/envoy/internal/cipher/requests/release_retry_test.go
-// A retried release is a new release: a session whose answer was lost releases its live grant
-// again, and the broker reads or mints each value again and writes a grant.used row for that
-// release too, answering nothing it kept from the first. A retry whose grant is no longer live at
-// its last live check (auditGrantUsed) answers nothing, writes no row, and gives back what it
-// minted.
 package requests
 
 import (

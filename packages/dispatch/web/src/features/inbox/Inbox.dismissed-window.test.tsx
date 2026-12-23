@@ -203,7 +203,6 @@ describe("the Dismissed window", () => {
       await user.keyboard(key);
       const requested = scroller instanceof HTMLElement ? scroller.scrollTop : scroller.scrollY;
       expect(requested).toBeLessThan(away);
-      // happy-dom does not deliver the scroll event for the key's scroll request.
       await scrollDismissed(scroller, requested);
       expect(shortRow(target)).toHaveFocus();
       expect(selectedIds()).toEqual([]);
@@ -389,7 +388,6 @@ describe("the Dismissed window", () => {
         await waitFor(() => expect(rowIds()).toContain(dismissedId(1)));
         await endWindowScroll();
         if (blurred) {
-          // The first row must need a draw, not only focus on a row left in the old window.
           await scrollDismissed(window, 22 * DISMISSED_STRIDE_PX);
           expect(rowIds()).not.toContain(dismissedId(1));
         }
@@ -451,7 +449,6 @@ describe("the Dismissed window", () => {
       act(() => origin.focus());
       await user.keyboard("j");
       const assigned = box.scrollTop;
-      // happy-dom does not deliver the scroll event until this test sends it.
       expect(assigned).toBeGreaterThan(0);
       expect(rowIds()).not.toContain(target);
       expect(origin).toHaveFocus();
@@ -468,7 +465,6 @@ describe("the Dismissed window", () => {
         await act(() => view.client.refetchQueries({ queryKey }));
         await waitFor(() => expect(origin).toHaveAttribute("aria-setsize", "60"));
       } else {
-        // A live read moves the focused row down, outside the window but still loaded.
         const moved = loaded[drawn.length - 1];
         if (moved === undefined) throw new Error("the origin must be in the loaded rows");
         held = [
@@ -512,10 +508,6 @@ describe("the Dismissed window", () => {
     }
   });
 
-  // The selection bar's hand-off reads every row the Dismissed view holds, the rows its window has
-  // not drawn included, as its selection covers them (`MarkedList`'s `order`), and the window draws
-  // the row marked last where it has not (`drawRow`). So the focus lands on that row's mark, out of
-  // sight or not, where a hand-off that read only the drawn rows would land on another row's mark.
   test("Clear selection, with the row marked last scrolled out of the window, has the window draw that row and lands the focus on its mark", async () => {
     const view = openDismissed(() => [dismissedThreads(60)]);
     const user = userEvent.setup();
@@ -530,9 +522,7 @@ describe("the Dismissed window", () => {
       expect(rowIds()).not.toContain(marked);
 
       await user.click(screen.getByRole("button", { name: "Clear selection" }));
-      // The landing waits for the foot's own pass, then asks the window to draw the row.
       await waitFor(() => expect(box.scrollTop).toBeLessThan(away));
-      // happy-dom does not deliver the scroll event for the window's scroll request.
       await scrollDismissed(box, box.scrollTop);
       await waitFor(() => expect(markOf(marked)).toHaveFocus());
       const mark = markOf(marked).getBoundingClientRect();
@@ -543,11 +533,6 @@ describe("the Dismissed window", () => {
     }
   });
 
-  // A Move to Inbox names its row until the list no longer holds it, drawn or not. Pointer motion
-  // holds the old read after Dispatch takes the row. The selection may already name the next row,
-  // but neither it nor the bar may draw or scroll to that destination before the acted row goes.
-  // Once the pointer rests, the bar draws the named destination and focuses the row, not its mark.
-  // An unticked last mark does not replace the action's destination.
   test("Move to Inbox with an unticked last mark waits for its undrawn row to leave the motion-held list before drawing and focusing the row after it", async () => {
     let held = dismissedThreads(60);
     const view = openDismissed(() => [held]);
@@ -578,8 +563,6 @@ describe("the Dismissed window", () => {
       expect(loaded()).toBe("60");
 
       travel();
-      // A move every 50 ms, well inside the motion hold's settle time however long a render
-      // between two of them takes: the earlier timer runs first once that render ends.
       const travelling = setInterval(travel, 50);
       try {
         const move = screen.getByRole("button", { name: "Move to Inbox selected threads" });
@@ -595,7 +578,6 @@ describe("the Dismissed window", () => {
         });
         await afterFrameAndTasks();
         await afterFrameAndTasks();
-        // Dispatch took the move, and the read the hold keeps still holds the row.
         expect(loaded()).toBe("60");
         expect(stop).toHaveFocus();
         expect(box.scrollTop).toBe(away);
@@ -607,7 +589,6 @@ describe("the Dismissed window", () => {
       rest();
       await waitFor(() => expect(loaded()).toBe("59"));
       await waitFor(() => expect(box.scrollTop).toBeLessThan(away));
-      // happy-dom does not deliver the scroll event for the bar's drawing request.
       await scrollDismissed(box, box.scrollTop);
       const landing = shortRow(destination);
       await waitFor(() => expect(landing).toHaveFocus());
@@ -622,13 +603,6 @@ describe("the Dismissed window", () => {
     }
   });
 
-  // Below 1280 px a held write in the reading view keeps the focus on its control while the write
-  // is out - here a reply's Send, whose composer also keeps Escape from the page while it sends -
-  // and the browser's own Back closes the view with no press in the page. The selection's return
-  // asks the window for the row the view read, which the window has not drawn, and the held
-  // control's watch then asks the Inbox's hand-off about the control it lost, in a microtask after
-  // the commit. That later ask still leaves the loss to the window: a move of the focus then would
-  // cancel the row's request (`useInboxHandOff`).
   test("narrow page: the history's Back from a held Send in the reading view hands the focus to the row it read once the window draws it", async () => {
     const view = openDismissed(() => [dismissedThreads(80)], "narrow page");
     const deep = dismissedId(60);
@@ -660,20 +634,17 @@ describe("the Dismissed window", () => {
       await user.click(send);
       await waitFor(() => expect(createComment).toHaveBeenCalledTimes(1));
       expect(send).toHaveFocus();
-      // The list comes back at the window's top, where the window has not drawn the row.
       await scrollDismissed(window, 0);
       // A click alone, as the browser's Back is to the page: no pointer press, no key, no focus.
       act(() => {
         fireEvent.click(screen.getByRole("button", { name: "History back" }));
       });
       await waitFor(() => expect(screen.queryByTestId("inbox-reading-view")).toBeNull());
-      // The held control's watch reads its loss in a microtask after the commit.
       await act(async () => {
         await Promise.resolve();
       });
       expect(rowIds()).not.toContain(deep);
       expect(document.body).toHaveFocus();
-      // happy-dom does not deliver the scroll event for the window's drawing request.
       await scrollDismissed(window, window.scrollY);
       await afterFrameAndTasks();
       expect(shortRow(deep)).toHaveFocus();
@@ -687,10 +658,6 @@ describe("the Dismissed window", () => {
     }
   });
 
-  // Beside the list, the reader's Move to Inbox of the Dismissed view's last row from the reading
-  // column's head takes the row and the column away and leaves no row and no column stop. The loss
-  // is the reader's, so the focus goes to the list's own stop (`focusEmptyList`), never to the
-  // body.
   test("Move to Inbox of the last row from the reading column's head puts the focus on the list's own stop", async () => {
     const view = openDismissed(() => [dismissedThreads(1)]);
     const answer = Promise.withResolvers<{ dismissed: number }>();

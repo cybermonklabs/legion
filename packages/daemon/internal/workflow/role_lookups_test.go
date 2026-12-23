@@ -31,8 +31,6 @@ func twoImplementers(t *testing.T, pool *pgxpool.Pool) (record.Issue, claim.Toke
 	return root, implA, implB
 }
 
-// A reader that names a role and no task gets no worker where two tasks' runs of that role run on
-// two claims: RoleWorker refuses, naming both, rather than answer the first task's agent.
 func TestRoleWorkerRefusesARoleThatTwoTasksWorkOnTwoClaims(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -49,8 +47,6 @@ func TestRoleWorkerRefusesARoleThatTwoTasksWorkOnTwoClaims(t *testing.T) {
 	}
 }
 
-// A request for every claim of an issue reaches each worker of a role, so where two tasks run the
-// implementer on two claims that no stored claim names yet, both are reached, not only the first.
 func TestEveryClaimReachesEachWorkerOfARoleThatTwoTasksWork(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -69,8 +65,6 @@ func TestEveryClaimReachesEachWorkerOfARoleThatTwoTasksWork(t *testing.T) {
 	}
 }
 
-// The last worker of a role on a task is read from that task's runs: b's implementer is impl-b,
-// though a's open run of the implementer comes first in the store's order.
 func TestTheLastWorkerOfARoleOnATaskIsThatTasksAgent(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -90,9 +84,6 @@ func TestTheLastWorkerOfARoleOnATaskIsThatTasksAgent(t *testing.T) {
 	}
 }
 
-// An architect's request names the run its route read of the task it acts on, and the fact refuses
-// it only where another run of that task stands: a's step start after the route read b's run
-// refuses nothing.
 func TestARequestAboutOneTasksRunIsNotStaleForAnotherTasksStart(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -116,8 +107,6 @@ func TestARequestAboutOneTasksRunIsNotStaleForAnotherTasksStart(t *testing.T) {
 	}
 }
 
-// The carried start of a wait on the children is held on the scope of the wait's owner, the task
-// whose start it held, and named for that task's worker, not the first task's.
 func TestACarriedWaitIsHeldOnItsOwnersScope(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

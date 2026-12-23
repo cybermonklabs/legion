@@ -164,7 +164,6 @@ test("Upload hands the focus on once its write lands", async () => {
   const queryClient = createQueryClient();
   const { view } = renderProofDocument({
     queryClient,
-    // The shell draws the document and its preceding controls inside main.
     wrapPage: (page) => (
       <main>
         <button type="button">Version history</button>
@@ -988,7 +987,6 @@ for (const inside of [false, true]) {
       const queryClient = createQueryClient();
       const { view } = renderProofDocument({
         queryClient,
-        // The shell draws the document and its preceding controls inside main.
         wrapPage: (page) => (
           <main>
             <button type="button">Version history</button>

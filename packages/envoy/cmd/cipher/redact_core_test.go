@@ -1,10 +1,3 @@
-// packages/envoy/cmd/cipher/redact_core_test.go
-//
-// What the machine, enroll and airlock code prints in place of a value a person could have put a
-// secret in: AGENT_SECRETS_APPROVE_URL only as internal/redact's URL prints it, enroll's help
-// without the directory AGENT_SECRETS_KEY_DIR names, and the airlock's refusals without the
-// broker's proxy URL or the WGETRC a command inherits, whose file can hold a password; the
-// airlock's own paths still print. Every secret here is made up.
 package main
 
 import (

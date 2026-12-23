@@ -95,8 +95,6 @@ func (f failedSet) Set(value string) error {
 
 func (f failedSet) IsBoolFlag() bool { return isBoolFlag(f.Value) }
 
-// String is the wrapped value's; the flag package also calls it on a zero failedSet, which wraps
-// none.
 func (f failedSet) String() string {
 	if f.Value == nil {
 		return ""

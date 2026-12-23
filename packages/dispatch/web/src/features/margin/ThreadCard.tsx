@@ -478,11 +478,6 @@ export function ThreadCard({
   const editing = (comment: ThreadComment) =>
     postDeletion(comment) === null &&
     (editingId === comment.id || heldEdits.some((held) => held.request.edit?.id === comment.id));
-  // The editor's own close - Escape, Discard - draws the comment again with its Edit, which takes
-  // the focus. A closed issue, or another comment's edit saving, draws no Edit, and the card itself
-  // takes the focus then, at its own stop. A save that lands hands the focus on itself, and the
-  // comment's deletion in another session takes the editor away too, which no press of the
-  // reader's did, so only the reader's own close is noted.
   const editorClosed = useRef(false);
   const editorLeft = useFocusHandOff((left) => {
     const card = articleRef.current;
@@ -530,10 +525,6 @@ export function ThreadCard({
     expanded || replyMutationKey === undefined ? "" : hashKey(replyMutationKey)
   );
   const decidedWithNoSend = rootDeleted === null && terminalSuggestion && heldReply === undefined;
-  // The reply's own close - Cancel reply, Escape, Discard - closes the card: the focus goes to the
-  // card's expand button. The root's deletion, or a decision on its suggestion, in another session
-  // takes the reply away too, which no press of the reader's did, so only the reader's own close is
-  // noted.
   const replyClosed = useRef(false);
   const expandButton = useRef<HTMLButtonElement>(null);
   const replyLeft = useFocusHandOff(() => expandButton.current, replyClosed);

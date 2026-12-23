@@ -24,8 +24,6 @@ type changedRefusalWriter struct {
 	body   bytes.Buffer
 }
 
-// WriteHeader holds the answer's first final status and drops every status after it, as net/http
-// drops one after the answer's own.
 func (w *changedRefusalWriter) WriteHeader(status int) {
 	switch {
 	case w.status != 0:
@@ -37,8 +35,6 @@ func (w *changedRefusalWriter) WriteHeader(status int) {
 	}
 }
 
-// Write holds body as the answer's; a first Write without WriteHeader holds a 200, as net/http
-// answers it with 200.
 func (w *changedRefusalWriter) Write(body []byte) (int, error) {
 	if w.status == 0 {
 		w.status = http.StatusOK
@@ -46,8 +42,6 @@ func (w *changedRefusalWriter) Write(body []byte) (int, error) {
 	return w.body.Write(body)
 }
 
-// Unwrap gives http.ResponseController the writer this one holds answers for, so the drain sets
-// its read deadline on the connection through this wrapper (readFor, drainingWriter.Unwrap).
 func (w *changedRefusalWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
 func (w *changedRefusalWriter) finish() {

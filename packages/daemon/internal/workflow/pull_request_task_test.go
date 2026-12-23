@@ -14,18 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// A pull request opened on a branch is recorded for the task whose branch it is
-// (record.StoredPlan.TaskOfBranch): each of two tasks that started on a branch of its own keeps its
-// pull request beside the other's, the one task of a plan, which waits with no branch and so takes
-// the issue's branch at its first start, takes the pull request on the issue's branch, and an issue
-// with no plan rows records its pull request under the task "". A reopen of a task's pull request
-// is that task's again and leaves the other task's row as it was. A pull request opened on a
-// branch of a task's shape that no task holds, legion/LEGION-210.wip beside x's, records nothing.
-//
-// The fault it catches is a write keyed by the issue alone (its control: PutPullRequest replaces
-// each row of the issue, so b's #42 takes the place of a's #41), and a pull request recorded on a
-// branch no task holds (its control: pullRequestOpened records a pull request on every branch of
-// the issue's shape, so LEGION-210 holds #45 beside #43).
 func TestAPullRequestOpenedIsRecordedForTheTaskWhoseBranchItIsOn(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()

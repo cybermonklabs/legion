@@ -258,11 +258,6 @@ export const ConversationTab = memo(function ConversationTab({
     onClose: phone.leave,
     open: phoneThread !== undefined,
   });
-  // The thread composer's own close - Cancel reply, Escape, Discard - takes it off the thread
-  // view, which stays on the comment: the focus goes to that comment's Reply there, the control
-  // that opened the composer. A send of the tab's holds that Reply, so the focus goes to Back
-  // then, and to the thread's list while the card's own reply holds Back as well. A send that
-  // lands hands the focus on itself (its held Send), so only the reader's own close is noted.
   const threadComposerClosed = useRef(false);
   const phoneThreadBack = useRef<HTMLButtonElement>(null);
   const phoneThreadList = useRef<HTMLOListElement>(null);
@@ -277,12 +272,6 @@ export const ConversationTab = memo(function ConversationTab({
   }, threadComposerClosed);
   const commentActions = useCommentActionQueue({
     issue: issueKey,
-    // Resolving a comment, or accepting or rejecting its suggestion, is the reader done with its
-    // thread: once the server takes it, the thread closes. A refusal leaves the thread and the
-    // reply the reader was writing as they were, and a thread whose own reply is out stays open,
-    // which closing would unmount.
-    // Accept and Reject are still drawn on the collapsed card until this re-read answers.
-    // Keep the action pending through that read so the pressed button can hand its focus on.
     onSuccess: ({ id, kind }) => {
       const read = queryClient.invalidateQueries({ queryKey: ["comments", issueKey] });
       if (
@@ -692,10 +681,6 @@ export const ConversationTab = memo(function ConversationTab({
                 </ol>
               )}
               {phone.replyTo === null ? null : (
-                // Over a docked draft of its own, the reader's close puts the reply away and leaves
-                // this box mounted, hidden. The ref lets go while the box is hidden, so the give-back
-                // answers that close as it answers a removal: React detaches a ref before it writes
-                // the element's `hidden`, while the focus is still inside the box.
                 <div
                   hidden={!phoneReplyTargetsThread}
                   ref={phoneReplyTargetsThread ? threadComposerLeft : undefined}

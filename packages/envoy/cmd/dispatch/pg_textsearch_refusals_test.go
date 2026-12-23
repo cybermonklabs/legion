@@ -20,9 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// Real boots retain Postgres's pg_textsearch refusal and name the server remedy.
-// One database searches an extension directory without pg_textsearch. The other runs on
-// the pinned Postgres with the extension files present but the library not preloaded.
 func TestABootOnAServerThatCannotLoadPgTextsearchSaysWhatItNeeds(t *testing.T) {
 	t.Parallel()
 	serverURL := os.Getenv(storetest.DatabaseURLEnv)
@@ -82,8 +79,6 @@ func TestABootOnAServerThatCannotLoadPgTextsearchSaysWhatItNeeds(t *testing.T) {
 	}
 }
 
-// Only this connection's extension search path changes. Runfiles and the service's
-// default extension path are left intact, including for tests running on the service.
 func extensionsWithoutTextsearch(t *testing.T, postgres string) string {
 	t.Helper()
 	source := filepath.Join(filepath.Dir(postgres), "..", "share", "extension")
