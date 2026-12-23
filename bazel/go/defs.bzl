@@ -97,7 +97,6 @@ and that reader reads either).
 wrapper.sh runs the inner for a tagged or checked test, and says how.
 """
 
-load("//packages/test-fixtures/sleep-rule:sleep_rule.bzl", "sleep_rule_test")
 load("@bazel_skylib//lib:shell.bzl", "shell")
 load(
     "@rules_go//go:def.bzl",
@@ -112,6 +111,7 @@ load("//bazel/go:srcs.bzl", "go_srcs")
 load("//bazel/sh:defs.bzl", "DOCKER_ENV", "IMAGE_TAG", "deadline_of", "deadline_test", "docker_images_check", "service_deadline_test", "step_test", "test_tags", "without_docker")
 load("//bazel/tools:defs.bzl", "image_attributes", "merge_data", "race_memory_attributes", "tool_attributes", "with_tools_test")
 load("//packages/envoy:source_checks.bzl", "envoy_source_checks")
+load("//packages/test-fixtures/sleep-rule:sleep_rule.bzl", "sleep_rule_test")
 load("//tools:source_checks.bzl", "tools_source_checks")
 
 # The services a go_test may name (bazel/go/services.bzl, which harness_test and deadline_test
@@ -479,6 +479,8 @@ def _go_test_or_wrapper(name, data, tags, deadline, check, tagged, tools, cachea
             args = ["$(rootpath :%s)" % inner, str(shards)],
             data = merge_data([":" + inner], data),
             env = attrs.get("env") or {},
+            # List the same architecture's race binary that the shards run.
+            tags = [tag for tag in tags if tag == "x86_64"],
             target_compatible_with = attrs.get("target_compatible_with"),
         )
 
@@ -591,13 +593,6 @@ def anchored(names):
     """The `-test.run` or `-test.skip` pattern that takes exactly the top-level tests names, as
     `^(A|B)$`; the `$` is written `$$`, since Bazel expands make variables in a test's args."""
     return "^(" + "|".join(names) + ")$$"
-
-# The args of a go_test_part that runs every benchmark of its package once and no test, so a
-# benchmark that fails or does not finish fails CI: BenchmarkKeystrokeOnTheFixtureBesideReads
-# waited out its binary's deadline for five days before INFRA-7430 found it, since CI ran no
-# benchmark. `$$` is `$`, as in anchored. Which packages have such a part:
-# docs/testing/running-tests-with-bazel.md#benchmarks-a-gate-reads.
-BENCH_ONCE = ["-test.run", "^$$", "-test.bench", ".", "-test.benchtime", "1x"]
 
 # Parts inherit user env and build attributes from the inner, and run attributes from the public
 # test. The public test's env also holds generated tool variables: inheriting those would give a
