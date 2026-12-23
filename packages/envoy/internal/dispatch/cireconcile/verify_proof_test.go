@@ -25,10 +25,13 @@ import (
 
 // proofWriter interposes at completed real reads and writes. Every operation still goes through
 // the real CI writer; the callbacks arrange another writer or a cancellation at that boundary.
+// afterLookup runs once a verify pass has looked up the request it answers (VerifyRequest), the
+// last read of the request before the answer's GitHub read.
 type proofWriter struct {
 	Writer
 	afterRuns     func()
 	afterRequests func()
+	afterLookup   func()
 	deleteRequest func(context.Context, contracts.CIHead, uint64) error
 	afterCarriage func(cistore.Carriage)
 	afterClear    func(bool)
@@ -48,6 +51,14 @@ func (w *proofWriter) VerifyRequests(ctx context.Context) ([]contracts.CIVerifyR
 		w.afterRequests()
 	}
 	return requests, err
+}
+
+func (w *proofWriter) VerifyRequest(head contracts.CIHead) (contracts.CIVerifyRequest, bool, error) {
+	request, held, err := w.Writer.VerifyRequest(head)
+	if err == nil && w.afterLookup != nil {
+		w.afterLookup()
+	}
+	return request, held, err
 }
 
 func (w *proofWriter) DoneVerifying(ctx context.Context, head contracts.CIHead, revision uint64) error {
