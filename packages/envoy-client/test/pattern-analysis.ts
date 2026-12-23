@@ -65,7 +65,7 @@ export function analyzerRows(
   withoutVerdict: readonly string[] = []
 ): void {
   const record = PatternRecord.parse(JSON.parse(readFileSync(recordPath, "utf8")));
-  describe("each pattern, as recheck's automaton checker reads it", () => {
+  describe("each pattern, checked with recheck", () => {
     for (const [name, pattern] of Object.entries(patterns)) {
       const recorded = record.patterns[name];
       if (recorded === undefined) {
