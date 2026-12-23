@@ -236,9 +236,7 @@ func testFanoutMailboxMarkersFitTheirStoredRecordCapacity(t *testing.T) {
 			if err != nil {
 				t.Fatalf("encoding the %s marker's header: %v", kind, err)
 			}
-			// A file store's record of a message: 30 bytes of framing, the subject, the header
-			// block's 4-byte length and the block, and no body.
-			stored := uint64(30 + len(mailbox) + 4 + len(block))
+			stored := uint64(topology.StoredRecordBytes(len(mailbox), len(block), 0))
 			for _, cap := range []int{1, 8, native.SessionContextsMaxIDs} {
 				bound, err := capacity.StoredMaxBytes(cap)
 				if err != nil {

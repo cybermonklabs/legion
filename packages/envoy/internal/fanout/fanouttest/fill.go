@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/fanout/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/topology"
 )
 
 // MailboxRoom is the bytes ENVOY_MAILBOXES stores before its byte limit refuses a message, read
@@ -53,9 +54,9 @@ func RefusedWrites(records []slog.Record) int {
 }
 
 // SmallestFiller is the stored size of the smallest filler message on subject, one with no header
-// and no body: nats-server's file store keeps such a message in 30 bytes and its subject.
+// and no body.
 func SmallestFiller(subject string) int64 {
-	return int64(30 + len(subject))
+	return int64(topology.StoredRecordBytes(len(subject), 0, 0))
 }
 
 // FillMailboxesTo stores filler on subject as writer, as other writers' messages fill

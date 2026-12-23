@@ -132,15 +132,6 @@ func (r storedRecord) lines() ([]headerLine, error) {
 	return out, nil
 }
 
-// recordBytes is the bytes nats-server's file store takes for a record of subject, header and
-// data bytes (server/filestore.go fileStoreMsgSizeRaw), as the rows' recordBytes counts them.
-func recordBytes(subject, header, data int) int {
-	if header == 0 {
-		return 22 + subject + data + 8
-	}
-	return 22 + subject + 4 + header + data + 8
-}
-
 // headerBytes is the bytes of a header block of lines, as the rows' fanoutHeaderBytes counts them.
 func headerBytes(lines []headerLine) int {
 	if len(lines) == 0 {
@@ -307,7 +298,7 @@ func rowsAtTheSameValues(kind rowKind, r storedRecord) int {
 		}
 		row = append(row, headerLine{name, value})
 	}
-	return recordBytes(len(r.subject), headerBytes(row), len(r.data))
+	return topology.StoredRecordBytes(len(r.subject), headerBytes(row), len(r.data))
 }
 
 // Each record kind the capacity rows size, written through its write path on the rig, stores a
@@ -517,7 +508,7 @@ func TestEachStoredRecordKindCarriesTheHeaderLinesItsRowCounts(t *testing.T) {
 		for _, l := range lines {
 			names = append(names, l.name)
 		}
-		t.Logf("| %s | %s | %s | %d | %d | %d |", r.kind, r.write, strings.Join(names, ", "), len(r.header), recordBytes(len(r.subject), len(r.header), len(r.data)), rowsAtTheSameValues(kinds[r.kind], r))
+		t.Logf("| %s | %s | %s | %d | %d | %d |", r.kind, r.write, strings.Join(names, ", "), len(r.header), topology.StoredRecordBytes(len(r.subject), len(r.header), len(r.data)), rowsAtTheSameValues(kinds[r.kind], r))
 	}
 	if faults := headerFaults(kinds, records); len(faults) > 0 {
 		t.Errorf("stored header blocks differ from the lines their rows count:\n%s", strings.Join(faults, "\n"))

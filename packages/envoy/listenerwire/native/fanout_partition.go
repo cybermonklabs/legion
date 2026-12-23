@@ -12,10 +12,9 @@ const FanoutPartitionTag = "envoy-fanout-partition-v1"
 // FanoutPartition is the fan-out partition of session sid among partitions: the first eight bytes
 // of SHA-256 over FanoutPartitionTag and sid, framed as every native digest is (each its byte
 // length as an unsigned 64-bit big-endian integer, then its bytes), read big-endian, modulo
-// partitions. Fan-out routes each of a session's copies through that partition's owner, and the
-// role service finds the checkpoint of a notice's partition with it, so
-// testdata/fanout_partition.json holds its vectors for both. A count of 0 is a caller's mistake
-// that no deployment runs, and panics.
+// partitions. Fan-out routes each of a session's copies through that partition's owner, and
+// testdata/fanout_partition.json holds its vectors. A count of 0 is a caller's mistake that no
+// deployment runs, and panics.
 func FanoutPartition(sid string, partitions uint32) uint32 {
 	if partitions == 0 {
 		panic(fmt.Sprintf("native: fan-out runs at least one partition, not %d", partitions))

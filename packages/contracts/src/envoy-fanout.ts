@@ -154,9 +154,9 @@ export const FANOUT_NONCE_MAX_BYTES = 74;
 export const FANOUT_CONTEXT_STATE_MAX_BYTES = 34605;
 
 /**
- * The version of FanoutCheckpoint's codec, which the role service reads beside fan-out: version 1,
- * the first that ships, declares every pair the checkpoint holds, the lowest held source's among
- * them, and each later change of the codec raises it by one. Version 2 adds
+ * The version of FanoutCheckpoint's codec, which fanoutread.CopiedThrough reads beside fan-out:
+ * version 1, the first that ships, declares every pair the checkpoint holds, the lowest held
+ * source's among them, and each later change of the codec raises it by one. Version 2 adds
  * pass_control_stream_id.
  */
 export const FANOUT_CHECKPOINT_CODEC_VERSION = 2;
@@ -367,7 +367,7 @@ export const FANOUT_SHAPES = {
       ["presence_stream_id", "presence_seq"],
       ["positions_stream_id", "positions_seq"],
     ],
-    doc: "The value of envoy_fanout's key checkpoint.<partition>: the last source of the partition every copy of which is stored, the identities it was read and copied under, the coverage position of its copies, the restore it last passed, the agent-input cut mapped to the current source identity, the newest authority pass record the partition applied, its lowest held source, its first unlinked position and first withheld source, and the position of each of its readers of envoy_presence and envoy_session_positions. Each position is a stream identity with a sequence, written in the same batch as the state it covers and compared only under its own identity. The role service reads it, with FanoutPartition, to release a sender notice only once its partition's checkpoint passed it and no held source of the partition is at or below it.",
+    doc: "The value of envoy_fanout's key checkpoint.<partition>: the last source of the partition every copy of which is stored, the identities it was read and copied under, the coverage position of its copies, the restore it last passed, the agent-input cut mapped to the current source identity, the newest authority pass record the partition applied, its lowest held source, its first unlinked position and first withheld source, and the position of each of its readers of envoy_presence and envoy_session_positions. Each position is a stream identity with a sequence, written in the same batch as the state it covers and compared only under its own identity. fanoutread.CopiedThrough reads it, with its lowest held source, to answer whether fan-out has copied every source at or below a sequence.",
     fields: [
       {
         name: "source_stream_id",
@@ -455,7 +455,7 @@ export const FANOUT_SHAPES = {
         go: "LowestHeldStreamID",
         type: { of: "stream_id" },
         optional: true,
-        doc: "The identity of ENVOY_NOTIFICATIONS of the partition's lowest held source: the lowest hold position among the partition's held sessions, by sequence under the partition's current identity of the stream. Absent, with lowest_held_seq, when no source is held. A sender notice whose source identity differs from it counts as at or above the lowest held source, so a restore never makes the role service release a charge early.",
+        doc: "The identity of ENVOY_NOTIFICATIONS of the partition's lowest held source: the lowest hold position among the partition's held sessions, by sequence under the partition's current identity of the stream. Absent, with lowest_held_seq, when no source is held. fanoutread.CopiedThrough answers not yet while the pair names a source at or below the sequence it is asked about, or an identity of the stream other than its current one.",
       },
       {
         name: "lowest_held_seq",

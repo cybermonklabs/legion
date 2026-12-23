@@ -368,8 +368,7 @@ func TestEachFanoutMarkerIDIsAFunctionOfItsKindsInputsAndItsMailbox(t *testing.T
 
 // The partition of each committed session id under each committed count is the one the vectors
 // name: SHA-256 over the partition tag and the id, framed as every native digest is, its first
-// eight bytes big-endian, modulo the count. The role service finds the checkpoint of a notice's
-// partition by this function, so the vectors are its contract too.
+// eight bytes big-endian, modulo the count.
 func TestTheFanoutPartitionMatchesItsVectors(t *testing.T) {
 	t.Parallel()
 	raw, err := os.ReadFile(filepath.Join("testdata", "fanout_partition.json"))
