@@ -3007,7 +3007,7 @@ func (s *Service) runEditBatch(ctx context.Context, artifactID string, txn *crdt
 	if err != nil {
 		return none, none, anchorWatch{}, operationTouch{}, err
 	}
-	if err := measureOwedTotals(sparse, write); err != nil {
+	if err := measureOwedIndexTotals(sparse, write); err != nil {
 		return none, none, anchorWatch{}, operationTouch{}, err
 	}
 	start := sparseBatchTree(sparse)

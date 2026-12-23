@@ -85,10 +85,11 @@ type agentEditRow struct {
 	// settle measures the settlement instead of the edit: the edit is made in the iteration's
 	// setup, outside the timer, and settleForBench runs its settlement to its end.
 	settle bool
-	// owed leaves the document's rendering with no stored totals, so the edit measures every
-	// block once (wholeCauseOwedTotals) as the first agent edit after a version no agent edit
-	// wrote does. Every other row stores them first, outside the timer, as the version an earlier
-	// agent edit of the document stores them (storeVersionTotals).
+	// owed leaves the document's rendering with no stored totals, so the edit owes its version's
+	// block index and measures every block once (measureOwedIndexTotals), as the first agent edit
+	// of a version written before totals were stored does. Every other row stores them first,
+	// outside the timer, as the block-index pass of the version an edit starts from records them
+	// (recordVersionTotals).
 	owed bool
 }
 

@@ -200,16 +200,18 @@ func (s *Service) indexDeferredVersion(ctx context.Context, tx pgx.Tx, artifactI
 // pass's own write where one runs, and queued on their own where none does (queueRemovals).
 //
 // A version write of a document whose latest version still owes its block index to a pass after
-// the commit indexes that version whole (documentIndexOwed):
-// the whole plan over all of its blocks against the stored rows, which is what this write did
-// before this build's per-block index, because an owed document's stored rows are the rows of a
-// version no pass has filled the index for and a plan that derives its blocks from them derives
-// them from stale ones. A document holding more blocks than a write indexes in its own request
-// leaves them to the pass that already owes it, as it does on every other route (the bound
-// above). Either way the work is counted with the cause `owed index`, which is what says why
-// this write read the document whole or handed its blocks on. The state is read here, where
-// every version write passes, and not on the route above: writeVersionTx calls this with its
-// rendering and no bound, so an agent edit would otherwise never meet it.
+// the commit indexes that version whole (documentIndexOwed), and so does an agent edit whose batch
+// met a rendering no version stored the totals of, which are part of the block index
+// (liveWrite.owedIndex, measureOwedIndexTotals): the whole plan over all of its blocks against the
+// stored rows, which is what this write did before this build's per-block index, because an owed
+// document's stored rows are the rows of a version no pass has filled the index for and a plan that
+// derives its blocks from them derives them from stale ones. A document holding more blocks than a
+// write indexes in its own request leaves them to the pass that already owes it, as it does on
+// every other route (the bound above). Either way the work is counted once for the write with the
+// cause `owed index`, which is what says why this write read the document whole or handed its
+// blocks on. The state is read here, where every version write passes, and not on the route above:
+// writeVersionTx calls this with its rendering and no bound, so an agent edit would otherwise never
+// meet it.
 //
 // That trigger's mark is the null version, which the release before this one reads and drains
 // too, so during a roll a pod of that release can index this version first and write its rows
@@ -224,9 +226,12 @@ func (s *Service) indexDocument(ctx context.Context, tx pgx.Tx, artifactID strin
 		if owed, err = documentIndexOwed(ctx, tx, artifactID, s.markingRule); err != nil {
 			return model.ReferenceChanges{}, graphstore.Uncaused{}, err
 		}
-		if owed {
+		write := joinedLiveWrite(ctx, artifactID)
+		counted := write != nil && write.owedIndex
+		if owed && !counted {
 			s.blockWork().wholeDocument(indexWholeSite, wholeCauseOwedIndex)
 		}
+		owed = owed || counted
 		if blocks := len(rendered.offsets); owed && blocks > s.blockIndexBound {
 			s.log().Info("dispatch: a document version left its blocks to the block-index reconciliation: the document already owes one and holds more blocks than a write indexes in its own request",
 				"artifact", artifactID, "version", version, "blocks", blocks, "bound", s.blockIndexBound)

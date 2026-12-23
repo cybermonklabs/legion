@@ -11,24 +11,27 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // The parser totals each version stores (document_version_totals). An agent edit's verdicts over
 // the whole document - the growth weigh, the read-back's padding budget, the stored verdict's
 // guard, the task counts - read the sums of every block's record (pmdoc.DocumentTotals), which no
 // edit may measure, since it reads, writes and checks only the blocks it touches. So each version
-// stores the totals of its rendering, keyed by the SHA-256 of that markdown, and the next edit of
-// that rendering reads them before its batch (loadHeldTotals), measures the blocks it reads into
-// its own copy of the held layout (pmdoc.Layout.MeasureBlock), and takes every other block's
-// share from them; the splice answers the new rendering's totals (the old less the blocks it
-// replaces plus the blocks it renders), which the version it writes stores (storeVersionTotals).
-// A rendering no version stored totals of - one written before the totals were kept, or a room's
-// rendering of browser changes no version has taken yet - is measured once by the edit that
-// meets it (measureOwedTotals), and the version it writes stores what it measured.
-
-// wholeCauseOwedTotals marks the measure of every block an edit makes where no stored version
-// holds the totals of the rendering it starts from (measureOwedTotals).
-const wholeCauseOwedTotals = "owed totals"
+// stores the totals of its rendering, keyed by the SHA-256 of that markdown, and the edit of a
+// rendering takes them: from the room's rendering, which keeps them through each commit's splice
+// (pmdoc.Layout.Splice) once its load found them stored (roomTotalsOf), or read before the
+// edit's batch (loadHeldTotals). It measures the blocks it reads into its own copy of the held
+// layout (pmdoc.Layout.MeasureBlock), and takes every other block's share from them; the splice
+// answers the new rendering's totals (the old less the blocks it replaces plus the blocks it
+// renders), which the version it writes stores (storeVersionTotals).
+//
+// The totals are part of the document's block index: the block-index pass records the totals of
+// every version it indexes (recordVersionTotals), and a rendering no version stored totals of is a
+// version whose block index is owed. The edit that meets one indexes as the path that owes it
+// does: it measures every block once (measureOwedIndexTotals) and indexes its version whole, or
+// leaves the blocks of a document past the write's bound to the reconciliation, counted as one
+// whole path with the cause owed index (indexDocument).
 
 // wholeCauseNoTaskCounts marks the count of a version's task items read off its markdown, where
 // the layout of its rendering holds neither its blocks' records nor totals (writeVersionTx).
@@ -47,15 +50,28 @@ type heldTotals struct {
 // markdownSum is the SHA-256 of markdown, in lowercase hex, the key a version's totals are stored
 // and read under.
 func markdownSum(markdown string) string {
-	sum := sha256.Sum256([]byte(markdown))
+	sum := markdownSHA256(markdown)
 	return hex.EncodeToString(sum[:])
+}
+
+// markdownSHA256 is the SHA-256 of markdown, read into the sum through one buffer on the stack, so
+// a document of any size costs that buffer and no copy of itself.
+func markdownSHA256(markdown string) [sha256.Size]byte {
+	sum := sha256.New()
+	var buffer [4096]byte
+	for at := 0; at < len(markdown); at += len(buffer) {
+		sum.Write(buffer[:copy(buffer[:], markdown[at:])])
+	}
+	var out [sha256.Size]byte
+	sum.Sum(out[:0])
+	return out
 }
 
 // loadHeldTotals reads, before the speculation of write's next batch, the totals a stored version
 // holds of the rendering that batch starts from (liveWrite.spliceInto), where that rendering's
 // layout holds neither its blocks' records nor totals of its own, and keeps them on write. It reads
 // nothing for a write outside a transaction, for a rendering write already holds totals of, and
-// for one no version stored totals of, which the batch then measures once (measureOwedTotals).
+// for one no version stored totals of, whose block index the batch then owes (measureOwedIndexTotals).
 func loadHeldTotals(ctx context.Context, artifactID string, write *liveWrite) error {
 	if write == nil {
 		return nil
@@ -71,25 +87,50 @@ func loadHeldTotals(ctx context.Context, artifactID string, write *liveWrite) er
 	if !joined {
 		return nil
 	}
-	// Totals another build measured count by its own schema and parser, so only this build's are
-	// read (the table's schema_version and renderer_version).
-	var raw []byte
-	err := tx.QueryRow(ctx, `
-		select totals from document_version_totals
-		where artifact_id = $1 and markdown_sha256 = $2 and schema_version = $3 and renderer_version = $4`,
-		artifactID, markdownSum(held.markdown), pmdoc.SchemaVersion(), pmdoc.RendererVersion).Scan(&raw)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil
-	}
-	if err != nil {
-		return fmt.Errorf("read the stored totals of document %s's rendering: %w", artifactID, err)
-	}
-	var totals pmdoc.DocumentTotals
-	if err := json.Unmarshal(raw, &totals); err != nil {
-		return fmt.Errorf("decode the stored totals of document %s's rendering: %w", artifactID, err)
+	totals, stored, err := readStoredTotals(ctx, tx, artifactID, held.markdown)
+	if err != nil || !stored {
+		return err
 	}
 	write.totals = &heldTotals{markdown: held.markdown, totals: totals}
 	return nil
+}
+
+// readStoredTotals is the totals a version of artifactID stored of its rendering markdown, and
+// false where none did. Totals another build measured count by its own schema and parser, so only
+// this build's are read (the table's schema_version and renderer_version).
+func readStoredTotals(ctx context.Context, q store.Queryer, artifactID, markdown string) (pmdoc.DocumentTotals, bool, error) {
+	var raw []byte
+	err := q.QueryRow(ctx, `
+		select totals from document_version_totals
+		where artifact_id = $1 and markdown_sha256 = $2 and schema_version = $3 and renderer_version = $4`,
+		artifactID, markdownSum(markdown), pmdoc.SchemaVersion(), pmdoc.RendererVersion).Scan(&raw)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return pmdoc.DocumentTotals{}, false, nil
+	}
+	if err != nil {
+		return pmdoc.DocumentTotals{}, false, fmt.Errorf("read the stored totals of document %s's rendering: %w", artifactID, err)
+	}
+	var totals pmdoc.DocumentTotals
+	if err := json.Unmarshal(raw, &totals); err != nil {
+		return pmdoc.DocumentTotals{}, false, fmt.Errorf("decode the stored totals of document %s's rendering: %w", artifactID, err)
+	}
+	return totals, true, nil
+}
+
+// roomTotalsOf is rendering, the one a room's load made of the document's stored state, holding
+// the totals a version stored of it (pmdoc.Layout.WithDocumentTotals), which the room keeps
+// through each commit's splice (pmdoc.Layout.Splice): the agent edit that follows browser changes
+// no version holds yet takes them, and measures no block it does not touch. A rendering no version
+// stored totals of, or whose layout holds records or totals of its own, is answered as it stands.
+func roomTotalsOf(ctx context.Context, q store.Queryer, artifactID string, rendering *layoutRendering) (*layoutRendering, error) {
+	if rendering == nil || rendering.layout == nil || rendering.layout.BlocksMeasured() || rendering.layout.HoldsDocumentTotals() {
+		return rendering, nil
+	}
+	totals, stored, err := readStoredTotals(ctx, q, artifactID, rendering.markdown)
+	if err != nil || !stored {
+		return rendering, err
+	}
+	return layoutRenderingWith(rendering.markdown, rendering.offsets, rendering.layout.WithDocumentTotals(totals)), nil
 }
 
 // heldBatchLayout is the layout write's next batch reads its verdicts from, with the markdown of
@@ -113,21 +154,26 @@ func heldBatchLayout(write *liveWrite) (*pmdoc.Layout, string) {
 	return layout, held.markdown
 }
 
-// measureOwedTotals measures, once, the totals of the rendering sparse starts from where its
-// layout holds neither its blocks' records nor totals - no version stored them - into the batch's
-// own copy of that layout, every block measured into it (pmdoc.Layout.WithMeasuredTotals), which
-// the version the edit writes then stores: every block is read (fillAll) and measured, counted as
-// a whole read with the cause owed totals. A document holding content the transaction reader
-// refuses takes the whole path and measures nothing. A measure that fails leaves the layout as it
-// was: every verdict then takes its whole path, as it would for a layout holding nothing.
-func measureOwedTotals(sparse *sparseBatch, write *liveWrite) error {
+// measureOwedIndexTotals measures, once, the totals of the rendering sparse starts from where its
+// layout holds neither its blocks' records nor totals and no version stored them: the version's
+// block index is owed, and the edit pays it as the owed index does (indexDocument). Every block
+// is read (fillAll) and measured into the batch's own copy of the layout
+// (pmdoc.Layout.WithMeasuredTotals), which the version the edit writes then stores, counted as the
+// edit's one whole path with the cause owed index, which its version's index does not count again
+// (liveWrite.owedIndex). A document holding content the transaction reader refuses takes the whole
+// path and measures nothing. A measure that fails leaves the layout as it was: every verdict then
+// takes its whole path, as it would for a layout holding nothing.
+func measureOwedIndexTotals(sparse *sparseBatch, write *liveWrite) error {
 	layout := sparse.layout
 	if layout == nil || layout.BlocksMeasured() || layout.HoldsDocumentTotals() || layout.TransactionReaderRefused() {
 		return nil
 	}
-	done := wholeRenderAt("MeasureTotals", wholeCauseOwedTotals)
-	defer done()
-	countWholeRead("MeasureTotals")
+	if write != nil && !write.owedIndex {
+		write.owedIndex = true
+		done := wholeRenderAt(indexWholeSite, wholeCauseOwedIndex)
+		countWholeRead(indexWholeSite)
+		done()
+	}
 	if err := sparse.fillAll(); err != nil {
 		return err
 	}
@@ -142,9 +188,9 @@ func measureOwedTotals(sparse *sparseBatch, write *liveWrite) error {
 }
 
 // beforeLayoutOf is the layout an operation weighs and judges the document its batch started
-// from by: the copy that batch read its verdicts from (heldBatchLayout, measureOwedTotals), which
-// holds the totals and the blocks it measured, where it records the rendering the operation found
-// as the document before it, held, and held itself otherwise.
+// from by: the copy that batch read its verdicts from (heldBatchLayout, measureOwedIndexTotals),
+// which holds the totals and the blocks it measured, where it records the rendering the operation
+// found as the document before it, held, and held itself otherwise.
 func beforeLayoutOf(write *liveWrite, held *pmdoc.Layout) *pmdoc.Layout {
 	if write == nil || write.batchLayout == nil || held == nil || !write.batchLayout.SameRendering(held) {
 		return held
@@ -173,18 +219,17 @@ func storeVersionTotals(ctx context.Context, tx pgx.Tx, artifactID string, numbe
 }
 
 // recordVersionTotals stores the totals of version number of artifactID, whose rendering is
-// markdown, as the version's index pass records them whoever wrote the version - an agent edit, a
+// markdown, as the version's index records them whoever wrote the version - an agent edit, a
 // browser's settlement, a cold write or a seed - so the next agent edit of that rendering measures
-// none of its blocks (Main's decision on INFRA-7430, dispatch://INFRA-7430/comment/fd6a045d-2de2-452a-b5c6-6ba6a3a18c99).
-// The totals an agent edit's splice carries are stored as they stand (storeVersionTotals).
-// Otherwise every block of tree, the tree markdown was rendered from, is measured
-// (pmdoc.Layout.WithMeasuredTotals) over layout, the layout of that render. Where the caller holds
-// no layout - the index pass of a stored version - tree is rendered here, and the totals are
-// stored under that rendering: a room holds this build's rendering of a version's tree, which is
-// the version's stored text only where this build wrote it, so a version another build or a seed
-// wrote in another spelling is found by the rendering an edit of it holds. Nothing is stored where
-// tree is nil or holds a block the write did not read: the next edit of that rendering then
-// measures it once (measureOwedTotals).
+// none of its blocks. The totals an agent edit's splice carries are stored as they stand
+// (storeVersionTotals). Otherwise every block of tree, the tree markdown was rendered from, is
+// measured (pmdoc.Layout.WithMeasuredTotals) over layout, the layout of that render. Where the
+// caller holds no layout - the block-index pass of a stored version - tree is rendered here, and
+// the totals are stored under that rendering: a room holds this build's rendering of a version's
+// tree, which is the version's stored text only where this build wrote it, so a version another
+// build or a seed wrote in another spelling is found by the rendering an edit of it holds.
+// Nothing is stored where tree is nil or holds a block the write did not read: the version's block
+// index then stays owed to the next edit of that rendering (measureOwedIndexTotals).
 func recordVersionTotals(ctx context.Context, tx pgx.Tx, artifactID string, number int, markdown string, tree *pmdoc.Node, layout *pmdoc.Layout) error {
 	if _, held := layout.DocumentTotals(); held || tree == nil {
 		return storeVersionTotals(ctx, tx, artifactID, number, markdown, layout)

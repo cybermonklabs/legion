@@ -60,10 +60,12 @@ const BlockIndexLease = "block-index"
 // ("document", "comment", "message", "ask") and holding the owner key of a window - the id up
 // to the first #, so an item's carries its "<kind>/" prefix - that kind's next pass starts
 // after.
+// Totals is the document the totals backfill's next batch starts after (backfillVersionTotals).
 type BlockIndexCursors struct {
 	Documents string
 	Windows   map[string]string
 	Retire    map[string]string
+	Totals    string
 }
 
 // BlockIndexTick is what one tick of the block-index reconciliation did (ReconcileBlockIndex).
@@ -83,6 +85,9 @@ type BlockIndexTick struct {
 	// Retired how many whole-text embeddings rows it deleted behind a current window.
 	Windows int
 	Retired int
+	// Totals is how many documents whose versions hold no totals this build measured the tick
+	// measured the totals of (backfillVersionTotals).
+	Totals int
 	// LiveAhead is how many owed documents it skipped because their live text is ahead of their
 	// latest version and differs from it, whatever their issue's status: owed a settlement that
 	// has not run.
@@ -367,6 +372,10 @@ func (s *Service) ReconcileBlockIndex(ctx context.Context, cursors BlockIndexCur
 	if !documentsFull {
 		tick.Cursor.Documents = ""
 	}
+	totalsFull, err := s.backfillVersionTotals(ctx, cursors.Totals, &tick)
+	if err != nil {
+		return tick, err
+	}
 
 	items, err := refs.ListOwed(ctx, s.store.Pool, refs.BlockGrammarOwed, blockIndexItemBatch)
 	if err != nil {
@@ -432,7 +441,7 @@ func (s *Service) ReconcileBlockIndex(ctx context.Context, cursors BlockIndexCur
 	if err := s.retireWholeText(ctx, cursors.Retire, &tick); err != nil {
 		return tick, err
 	}
-	tick.Full = documentsFull || len(items) == blockIndexItemBatch ||
+	tick.Full = documentsFull || totalsFull || len(items) == blockIndexItemBatch ||
 		len(itemBlocks) == blockIndexItemBatch || len(texts) == blockIndexItemBatch ||
 		windowsFull || tick.Retired > 0 || eventsFull
 
@@ -1300,6 +1309,15 @@ func (s *Service) indexOwedDocument(ctx context.Context, document owedDocument, 
 	case err != nil:
 		return false, false, err
 	}
+	// A tree the pass cannot read leaves the version's totals to the next edit of its rendering,
+	// which owes them (measureOwedIndexTotals); the index itself reads only the text.
+	var totalsTree *pmdoc.Node
+	if unreadable == nil && hasState {
+		totalsTree, _ = s.indexedTree(ctx, document.id)
+		if ctx.Err() != nil {
+			return false, false, ctx.Err()
+		}
+	}
 
 	tx, err := s.store.Pool.Begin(ctx)
 	if err != nil {
@@ -1367,7 +1385,7 @@ func (s *Service) indexOwedDocument(ctx context.Context, document owedDocument, 
 			return false, false, err
 		}
 	}
-	published, err := s.indexStoredVersion(queued, tx, owner, document.id, version, versionAt, markdown, blocks, nil)
+	published, err := s.indexStoredVersion(queued, tx, owner, document.id, version, versionAt, markdown, blocks, nil, totalsTree)
 	if err != nil {
 		return false, false, err
 	}
@@ -1385,12 +1403,123 @@ func (s *Service) indexOwedDocument(ctx context.Context, document owedDocument, 
 	return true, false, nil
 }
 
+// indexedTree is the tree of artifactID the server serves, as the owed-document pass reads its
+// text (textWithBlocksAndState): the resident room's, or the stored state's where no room holds
+// it. The pass measures its version's totals over it (recordVersionTotals), which a rendering's
+// text alone cannot give: a list whose spread the tree does not hold reads back holding one.
+func (s *Service) indexedTree(ctx context.Context, artifactID string) (*pmdoc.Node, error) {
+	tree, held, err := s.heldTree(ctx, artifactID)
+	if err != nil || held {
+		return tree, err
+	}
+	return s.storedTree(ctx, artifactID)
+}
+
+// backfillVersionTotals records, for at most blockIndexDocumentBatch documents past after in id
+// order, the totals of the latest version of each document whose block index stands at a version
+// and that holds no totals this build measured: one whose versions were all written before the
+// totals were kept, which no owed index reaches, since the totals are part of the block index
+// (version_totals.go). Every version a build that keeps them writes records its totals
+// (writeVersionTx, indexStoredVersion), so once a batch past the last such document lists fewer
+// than the batch, the process has backfilled every one and the pass reads nothing more. A
+// document whose totals the measure refuses stays without them: its next edit owes its index.
+// It answers whether the batch was full; the next tick starts after the cursor it leaves.
+func (s *Service) backfillVersionTotals(ctx context.Context, after string, tick *BlockIndexTick) (bool, error) {
+	if s.totalsBackfilled.Load() {
+		return false, nil
+	}
+	var cursor any
+	if after != "" {
+		cursor = after
+	}
+	rows, err := s.store.Pool.Query(ctx, `
+		select b.artifact_id::text from document_block_versions b
+		where b.version is not null and ($1::uuid is null or b.artifact_id > $1::uuid)
+		  and not `+refs.DocumentRetired("b.artifact_id")+`
+		  and not exists (
+		      select 1 from document_version_totals t
+		      where t.artifact_id = b.artifact_id and t.schema_version = $3 and t.renderer_version = $4)
+		order by b.artifact_id
+		limit $2
+	`, cursor, blockIndexDocumentBatch, pmdoc.SchemaVersion(), pmdoc.RendererVersion)
+	if err != nil {
+		return false, fmt.Errorf("list the documents with no stored totals: %w", err)
+	}
+	documents, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return false, fmt.Errorf("list the documents with no stored totals: %w", err)
+	}
+	for _, document := range documents {
+		recorded, err := s.recordIndexedTotals(ctx, document)
+		switch {
+		case ctx.Err() != nil:
+			return false, ctx.Err()
+		case err != nil:
+			s.log().Warn("dispatch: block index recorded no totals of a document", "artifact", document, "error", LoggedError(err))
+		case recorded:
+			tick.Totals++
+		}
+		tick.Cursor.Totals = document
+	}
+	full := len(documents) == blockIndexDocumentBatch
+	if !full {
+		tick.Cursor.Totals = ""
+		s.totalsBackfilled.Store(true)
+	}
+	return full, nil
+}
+
+// recordIndexedTotals measures and records the totals of the latest version of artifactID over the
+// tree the server serves (indexedTree), where that tree's rendering holds the version's text by the
+// rule the owed-document pass indexes by (holdsRendering), and reports whether it measured them.
+func (s *Service) recordIndexedTotals(ctx context.Context, artifactID string) (bool, error) {
+	markdown, _, hasState, err := s.textWithBlocksAndState(ctx, artifactID)
+	if err != nil || !hasState {
+		return false, err
+	}
+	tree, err := s.indexedTree(ctx, artifactID)
+	if err != nil || tree == nil {
+		return false, err
+	}
+	tx, err := s.store.Pool.Begin(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback(ctx)
+	var version int
+	var stored string
+	var stamp *int
+	var declared int
+	err = tx.QueryRow(ctx, `
+		select latest.number, `+versions.TextOf("latest")+`, latest.renderer_version,
+		       coalesce(`+versions.SchemaVersionOf("latest")+`, 0)
+		from artifact_versions latest
+		where latest.artifact_id = $1 and `+versions.IsDocument("latest")+`
+		order by latest.number desc limit 1
+	`, artifactID).Scan(&version, &stored, &stamp, &declared)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("read the latest version of %s: %w", artifactID, err)
+	}
+	if !holdsRendering(stored, stamp, declared, markdown) {
+		return false, nil
+	}
+	if err := recordVersionTotals(ctx, tx, artifactID, version, markdown, tree, nil); err != nil {
+		return false, err
+	}
+	return true, tx.Commit(ctx)
+}
+
 // indexStoredVersion indexes version, written at versionAt and stored already, in tx, which holds
 // the document owner's lock, from a read of artifactID that holds that version's text: markdown,
 // its blocks, and tree, the tree markdown was rendered from, nil where the caller holds none
-// (indexRenderedVersion). Its facts keep the event that recorded the version as their cause
-// (versionEventID), or the sentinel where no event recorded it. Each previously unlisted mention
-// takes the references.published event this transaction appends; already published positions stay.
+// (indexRenderedVersion). totalsTree is the tree the version's totals are measured over
+// (recordVersionTotals), nil where the caller read none. Its facts keep the event that recorded
+// the version as their cause (versionEventID), or the sentinel where no event recorded it. Each
+// previously unlisted mention takes the references.published event this transaction appends;
+// already published positions stay.
 //
 // Every write goes through write. A caller that queues its writes (queueWrites) has its index
 // batch run here before the publication read; one joined with its writes run at once (joinAtOnce)
@@ -1402,7 +1531,7 @@ func (s *Service) indexOwedDocument(ctx context.Context, document owedDocument, 
 // Its callers are the block index's pass over an owed document (indexOwedDocument) and the
 // decisions step's restore of a retired decisions document whose settlement writes no version
 // (issueRestore.indexHeldVersion); each makes its own checks first.
-func (s *Service) indexStoredVersion(ctx context.Context, tx pgx.Tx, owner artifactOwner, artifactID string, version int, versionAt time.Time, markdown string, blocks []model.ArtifactBlock, tree *pmdoc.Node) (model.Event, error) {
+func (s *Service) indexStoredVersion(ctx context.Context, tx pgx.Tx, owner artifactOwner, artifactID string, version int, versionAt time.Time, markdown string, blocks []model.ArtifactBlock, tree, totalsTree *pmdoc.Node) (model.Event, error) {
 	eventID, err := versionEventID(ctx, tx, owner, artifactID, version)
 	if err != nil {
 		return model.Event{}, err
@@ -1412,8 +1541,7 @@ func (s *Service) indexStoredVersion(ctx context.Context, tx pgx.Tx, owner artif
 	if err != nil {
 		return model.Event{}, err
 	}
-	// The totals of the version's rendering, which the next agent edit of it reads (version_totals.go).
-	if err := recordVersionTotals(ctx, tx, artifactID, version, markdown, tree, nil); err != nil {
+	if err := recordVersionTotals(ctx, tx, artifactID, version, markdown, totalsTree, nil); err != nil {
 		return model.Event{}, err
 	}
 	// The index's writes precede the read of what they leave unstamped. Sealing the queue also

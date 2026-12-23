@@ -167,9 +167,12 @@ type liveWrite struct {
 	// are the totals of, and nil where none was read or none is stored. batchLayout is the
 	// layout that batch read its verdicts from (heldBatchLayout): the held one, holding totals
 	// and the blocks it measured, which the operation's growth weigh and stored verdict take as
-	// the layout of the document the batch started from (beforeLayoutOf).
+	// the layout of the document the batch started from (beforeLayoutOf). owedIndex says a batch
+	// of the write met a rendering no version stored totals of, whose block index the write's
+	// version then pays as an owed one (measureOwedIndexTotals, indexDocument), counted once.
 	totals      *heldTotals
 	batchLayout *pmdoc.Layout
+	owedIndex   bool
 	// forkRead is what the write's read of the document found of the room at the position it
 	// read (readFork, forkReadMark), zero for a read no room stood behind: a cold write's,
 	// which no room's state went into. It stays as that read left it, since the read point
@@ -1013,14 +1016,7 @@ func (l *Ledger) ReadRendering(artifactID string) (string, [sha256.Size]byte, bo
 		return "", [sha256.Size]byte{}, false
 	}
 	markdown := write.pointRendering.markdown
-	sum := sha256.New()
-	// The text is read into the sum through one buffer on the stack, so a document of any size
-	// costs that buffer and no copy of itself.
-	var buffer [4096]byte
-	for at := 0; at < len(markdown); at += len(buffer) {
-		sum.Write(buffer[:copy(buffer[:], markdown[at:])])
-	}
-	return markdown, [sha256.Size]byte(sum.Sum(nil)), true
+	return markdown, markdownSHA256(markdown), true
 }
 
 // batchResult is what an agent edit's batch already computed of the document it left, for the

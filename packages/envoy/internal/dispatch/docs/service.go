@@ -276,6 +276,9 @@ type Service struct {
 	// less: the number of blocks above which IndexDocumentReferences leaves a version's blocks to
 	// the block-index reconciliation.
 	blockIndexBound int
+	// totalsBackfilled says this process's block-index ticks have recorded the totals of every
+	// document that held none, so the backfill reads nothing more (backfillVersionTotals).
+	totalsBackfilled atomic.Bool
 	// eventHorizon is the event log's safe horizon the block-index tick reads, which
 	// blockIndexHorizon builds under horizonOnce on the first tick that asks for it.
 	horizonOnce  sync.Once
