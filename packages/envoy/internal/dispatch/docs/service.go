@@ -469,6 +469,11 @@ type Service struct {
 	// (takeResidentVersions). Nil outside tests; tests use it to begin a room's load in that
 	// window.
 	afterResidentLookup func(room string)
+	// afterConditionalEditAdmission runs once a conditional edit's admission has committed or
+	// been refused, its transaction ended, and before AcquireConditionalEdit returns to the
+	// request, whose own transaction begins after. Nil outside tests
+	// (AfterConditionalEditAdmissionForTest); tests read the admission's queue rows there.
+	afterConditionalEditAdmission func(artifactID string)
 	// beforeFlushMeasure runs once a flush has copied the room's shadow window and the classes it
 	// is to store under the state's lock and released that lock, and before it measures them on
 	// the shadow (Service.flushThrough, storedClasses). Nil outside tests; tests use it to drop

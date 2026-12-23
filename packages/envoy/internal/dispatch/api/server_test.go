@@ -190,6 +190,9 @@ type testServerOptions struct {
 	testHooks bool
 	// documentTestHooks enables the room hooks in docs, independently of mounting the API hooks.
 	documentTestHooks bool
+	// afterConditionalEditAdmission is the document service's seam between a conditional edit's
+	// admission and the request's own transaction (docs' AfterConditionalEditAdmissionForTest).
+	afterConditionalEditAdmission func(artifactID string)
 	// searchItemsWorkerRuns is Deps.SearchItemsWorkerRuns: true builds a server whose searches do
 	// not drain search_items_queue first, as production's, for a test that holds a search to the
 	// reads alone. False, the default, drains it, so a search reads every write the test made.
@@ -671,6 +674,9 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		TestHooks: options.documentTestHooks,
 		Origins:   origins, Logger: cmp.Or(options.documentLogger, logs), DeferBlockIndexBlocks: options.deferBlockIndexBlocks,
 	})
+	if options.afterConditionalEditAdmission != nil {
+		documentService.AfterConditionalEditAdmissionForTest(options.afterConditionalEditAdmission)
+	}
 	// The shutdown runs through the shared wait, on a context that ends where that wait gives up:
 	// Shutdown's drain budget runs on the service's clock, which a test that passed a fake
 	// (documentClock) does not move at the cleanup, so that give-up is its one bound there.
