@@ -1,0 +1,75 @@
+http_archive = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_archive")
+
+http_archive(
+    name = "gh_session_2106_amd64",
+    build_file_content = 'exports_files(["bin/gh"])',
+    sha256 = "a476449fa9625413c54a3734eded62e9e480e49f421ff08e7f3b3879c059a033",
+    strip_prefix = "gh_2.106.0_linux_amd64",
+    urls = ["https://github.com/cli/cli/releases/download/v2.106.0/gh_2.106.0_linux_amd64.tar.gz"],
+)
+
+http_archive(
+    name = "gh_session_2106_arm64",
+    build_file_content = 'exports_files(["bin/gh"])',
+    sha256 = "5e8a0c51e1a8345f36bd0b8bb88604b6a5388df16f3ab3e3b9b6d794fa223a67",
+    strip_prefix = "gh_2.106.0_linux_arm64",
+    urls = ["https://github.com/cli/cli/releases/download/v2.106.0/gh_2.106.0_linux_arm64.tar.gz"],
+)
+
+http_archive(
+    name = "issue_create_cli",
+    build_file_content = 'exports_files(["bin/dispatch", "dist/dispatch.js"], visibility = ["//visibility:public"])',
+    integrity = "sha512-iDbSXee8QG900/jx+Y40aPp9HnapRW9UbBJ4ueBUjZpjpg11muy//PwT1BmcLP8BjW2R7gMcjWP7cnhaxTa+ng==",
+    strip_prefix = "package",
+    urls = ["https://registry.npmjs.org/@sjawhar/pi-envoy/-/pi-envoy-21.115.0.tgz"],
+)
+
+http_archive(
+    name = "legion_served_36267ca7",
+    build_file_content = """
+filegroup(
+    name = "envoy",
+    srcs = glob(["packages/envoy/**"]),
+    visibility = ["//visibility:public"],
+)
+""",
+    sha256 = "8462a5f26667d5c9db61c1e480a71375d76a580e67a30ddb2eca3b4757bf417c",
+    strip_prefix = "legion-36267ca7f326fe9dc622d65c27a76e24c028df27",
+    urls = ["https://github.com/cybermonklabs/legion/archive/36267ca7f326fe9dc622d65c27a76e24c028df27.tar.gz"],
+)
+
+http_archive(
+    name = "seaweedfs_linux_amd64",
+    build_file_content = 'exports_files(["weed"], visibility = ["//visibility:public"])',
+    sha256 = "a5b73384efb1b3848e8ba464420475b2e0c12c17c32d7939546cd496728849a7",
+    urls = ["https://github.com/seaweedfs/seaweedfs/releases/download/3.97/linux_amd64.tar.gz"],
+)
+
+http_archive(
+    name = "seaweedfs_linux_arm64",
+    build_file_content = 'exports_files(["weed"], visibility = ["//visibility:public"])',
+    sha256 = "e82e23057f9d1a917cb3a41464f6e6b5ca65c7095d11df0b287626b399471931",
+    urls = ["https://github.com/seaweedfs/seaweedfs/releases/download/3.97/linux_arm64.tar.gz"],
+)
+
+http_archive(
+    name = "zig_linux_amd64",
+    build_file_content = 'exports_files(["zig"])\nfilegroup(name = "lib", srcs = glob(["lib/**"]), visibility = ["//visibility:public"])',
+    sha256 = "3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a",
+    strip_prefix = "zig-x86_64-linux-0.17.1",
+    urls = [
+        "https://ziglang.org/download/0.17.1/zig-x86_64-linux-0.17.1.tar.xz",
+        "https://pkg.hexops.org/zig/zig-x86_64-linux-0.17.1.tar.xz",
+    ],
+)
+
+http_archive(
+    name = "zig_linux_arm64",
+    build_file_content = 'exports_files(["zig"])\nfilegroup(name = "lib", srcs = glob(["lib/**"]), visibility = ["//visibility:public"])',
+    sha256 = "a1546d5646eb184437918d6635ca6b762a0e889eac09cef720ee7a1ed3fe7795",
+    strip_prefix = "zig-aarch64-linux-0.17.1",
+    urls = [
+        "https://ziglang.org/download/0.17.1/zig-aarch64-linux-0.17.1.tar.xz",
+        "https://pkg.hexops.org/zig/zig-aarch64-linux-0.17.1.tar.xz",
+    ],
+)

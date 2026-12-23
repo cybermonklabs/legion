@@ -10,6 +10,7 @@ exports_files(
         "go-module-pinned.sh",
         "prepush-strace/source.json",
         "race_memory.py",
+        "tools.MODULE.bazel",
         "with-tools.sh",
         "zig-cc.sh",
     ],
