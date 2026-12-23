@@ -114,7 +114,7 @@ func TestASessionRelayRestartWaitsForTheMainConnectionRatherThanFailingOnIt(t *t
 	// bus.sessionAck). Until the server holds that ack, the reconnect below can lose the reply or the
 	// ack with the connection: the restart then finds the message awaiting an ack and sends it again
 	// from the floor, the at-least-once resend a session dedupes, and this row would read that resend
-	// in place of the message stored during the cut (#10275's run 50266726028).
+	// in place of the message stored during the cut.
 	awaitAcked(t, rig.consumers, sessionID, firstSeq)
 	waitFor(t, "the relay's restart to have let go of its turn", func() bool { return len(rig.relays.restarts) == 0 })
 
@@ -128,18 +128,18 @@ func TestASessionRelayRestartWaitsForTheMainConnectionRatherThanFailingOnIt(t *t
 	// The restart returns for the main connection's loss before entering this wait, holding
 	// neither its turn nor the session's lock.
 	testwait.Receive(t, "the relay to wait after its restart lost the main connection", waiting)
-	// The session-consumer connection is back once it answers. The relay's restart reaches this
-	// wait once the main connection's loss answers, which needs nothing of the session-consumer
-	// connection, so a read here can be made while nats.go still runs the reconnect ForceReconnect
-	// started. The session consumers' client answers a request made while its connection is down
-	// with the loss at once, unsent, rather than waiting for the reconnect (withLossAtOnce,
-	// connForRequest), so such a read is refused with the client's loss. So a read the reconnect cut
-	// off is sent again once the connection is connected (bus.Reconnected), as the listener's own
-	// consumer calls send theirs, within the test's bound.
+	// The relay's restart reaches this wait once the main connection's loss answers, which needs
+	// nothing of the session-consumer connection, so the read here can be made while nats.go still
+	// runs the reconnect ForceReconnect started. The session consumers' client refuses a request made
+	// while its connection is down with the loss at once, unsent (withLossAtOnce, connForRequest), and
+	// such a read is made again once the connection is connected (bus.Reconnected), as the listener's
+	// own consumer calls make theirs. A read that went out is not made again: it went out on the
+	// connection that came back, so its loss would be the bus ending what that connection carries at
+	// the late report of the drop before the reconnect.
 	ctx := testwait.Context(t)
 	_, err = rig.deps.consumers.consumers.Info(ctx, sessionID)
-	for bus.Reconnected(ctx, err) {
-		t.Logf("the premise read was lost with the session-consumer connection's reconnect; sending it again: %v", err)
+	for bus.RequestUnsent(err) && bus.Reconnected(ctx, err) {
+		t.Logf("the premise read was refused unsent while the session-consumer connection reconnected; making it again: %v", err)
 		_, err = rig.deps.consumers.consumers.Info(ctx, sessionID)
 	}
 	if err != nil {
