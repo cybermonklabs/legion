@@ -6,6 +6,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 
@@ -118,6 +119,35 @@ func TestTheFanoutUserMayWriteTheRegistrationConfirmation(t *testing.T) {
 	// nats.go keeps that refusal as the connection's last error.
 	if last := conn.LastError(); last == nil || !strings.Contains(last.Error(), "Publish to \""+topicKey+"\"") {
 		t.Fatalf("the publish on %s as fan-out's storage user: last error %v, want the server's permissions refusal", topicKey, last)
+	}
+}
+
+// The test writer stores a writer's message on the broker's wake lane and on the notice lane in
+// the rig's ENVOY_NOTIFICATIONS, which captures both lanes (NotificationsSubjects) and lets the
+// serving account cross into each.
+func TestAWritersPublishOnEachLaneIsStoredInTheRig(t *testing.T) {
+	rig := fanouttest.StartRig(t, fanouttest.RigConfig{})
+	fanouttest.Stores(t, rig.ConnectOperators(t, 0), fanouttest.Options{})
+	js, err := rig.Connect(t, 0, rig.Writer).JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatalf("open the writer's JetStream: %v", err)
+	}
+	const sid = "ses_lane_writer"
+	wake, err := native.BrokerWakeSubject(sid)
+	if err != nil {
+		t.Fatalf("the broker's wake lane: %v", err)
+	}
+	notice, err := native.NoticeSubject("INFRA", sid)
+	if err != nil {
+		t.Fatalf("the notice lane: %v", err)
+	}
+	for _, lane := range []string{wake, notice} {
+		// A publish the server refuses gets no answer, so the wait for the store's is bounded well
+		// above the milliseconds a stored publish takes on the rig.
+		ack, err := js.Publish(lane, []byte("{}"), natsgo.MsgId("writer-"+lane), natsgo.AckWait(10*time.Second))
+		if err != nil || ack.Stream != bus.Stream {
+			t.Fatalf("store the writer's publish on %s: %+v, %v; want it stored in %s", lane, ack, err, bus.Stream)
+		}
 	}
 }
 
