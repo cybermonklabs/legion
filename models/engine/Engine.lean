@@ -23,5 +23,6 @@ import Engine.Proofs.R9.WorkerRetention
 import Engine.Proofs.R9.NoStrandingLocal
 import Engine.Proofs.R9.WorkingOutcomes
 import Engine.Proofs.R9.WakeSuccessor
+import Engine.Proofs.R9.WorkingChoice
 import Engine.Proofs.R9A.SentPendingProgress
 import Engine.Proofs.FairContinuation.All
