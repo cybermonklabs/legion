@@ -359,7 +359,7 @@ Every pod of a machine id reads and writes the same records, so a pod that takes
   - A role claim's renewal (`renewRoleClaim`, `internal/store/role_renewal.go`) makes one attempt.
     A renewal that a claim landed under is dropped and logged, the registration that sent it still answers `200`, and the next registration renews the claim that stands.
 
-  - A role claim writes at the revision of the entry it read: the claim's own, the delete marker of the release that ended the last claim, or none for a key that never held one (`roleClaimToWrite`, `internal/store/role_claim.go`), never through a create, so an abandoned write that lands late lands over nothing written since its read.
+  - A role claim writes at the revision of the entry the stream leader returned: the claim's own, the delete marker of the release that ended the last claim, or none for a key that never held one (`readRoleRecordFromLeader`, `internal/store/roles.go`). An abandoned write that lands late cannot overwrite a change made since that read.
     A hard claim with no `if_claim_revision` reads again and writes again on a conflict until its request's budget ends, so the last write still wins; one that met a conflict at every try answers `503` with `Retry-After: 1` (`ErrRoleClaimContended`) and writes nothing, its interest topic rolled back unless the claim that stands names its session (`rollBackUnlessHeld`).
     A soft claim, or one that carries `if_claim_revision`, makes one try, and one that a claim landed under is refused with `409` (`ErrRoleHeld`, `ErrRoleClaimRevisionMismatch`);
     `/v1/roles/set` decides a soft claim that named no revision once more first, on the claim that replaced the one it read.

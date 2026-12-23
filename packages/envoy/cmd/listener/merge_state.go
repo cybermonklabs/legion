@@ -135,6 +135,10 @@ type mergeStateReadiness struct {
 	opened   chan struct{}
 }
 
+func newMergeStateReadiness() *mergeStateReadiness {
+	return &mergeStateReadiness{opened: make(chan struct{})}
+}
+
 func (s *mergeStateReadiness) Observe(ctx context.Context, event string, body map[string]any) error {
 	if listener := s.listener.Load(); listener != nil {
 		return listener.Observe(ctx, event, body)

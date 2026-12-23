@@ -61,7 +61,7 @@ func (p gracePod) release(t *testing.T, role, holder string) string {
 
 func (p gracePod) claim(t *testing.T, role, holder string) {
 	t.Helper()
-	if _, err := p.SetRole(holder, "box-a", role, false); err != nil {
+	if _, _, err := p.SetRole(holder, "box-a", role, false); err != nil {
 		t.Fatalf("claim %s for %s: %v", role, holder, err)
 	}
 }

@@ -70,8 +70,8 @@ type mpRoleSet struct {
 // roleSetKeys is the KV key subject of every record a role set of role by sessionID reads or
 // writes, each a key naming the session or the role (roleSetHandler counts the round trips to
 // them): the claimant's registration, which the claim reads where the pod's cache does not hold
-// it, and which the refresh reads from the stream's leader and writes; the role's claim, which the
-// claim reads, reads for its delete marker and writes; and the claimant's interest record, which
+// it, and which the refresh reads from the stream's leader and writes; the role's claim, whose
+// leader read also returns any release marker; and the claimant's interest record, which
 // the claim reads and writes, and reads once more after its tries to confirm the role's topic. The
 // pod's own traffic names none of them: its lease record's reads every half second are on
 // lease.<durable> in the listener state bucket, and its watchers' consumer creates, flow control
@@ -231,16 +231,8 @@ func TestTwoPodsRepeatAtMostOnceWhatAKilledPodDelivered(t *testing.T) {
 // It catches a standby that answers from its cache alone, which has not seen the registration:
 // 404 "no live session" and 404 "session is not registered".
 //
-// The 150 ms is this rig's means to make the standby's cache trail: it delays every byte the server
-// sends the standby, so the standby's cache sees each write long after the test has made its next
-// request. It is no latency the claim is built for. The role set is a hard claim of a role
-// no claim has held, by a claimant the standby's cache does not hold yet: eight NATS round trips up
-// to its claim write, the read of the role's delete marker among them, which must land before the
-// claim's tries end (roleSetHandler counts them and says how slow a link they fit). The row counts
-// those requests through the standby's relay (countedRoleSet) and requires at most eight, a bound
-// no server's speed moves; the link alone would not tell a ninth, which at 150 ms lands at 1.35 s,
-// well before that claim's own tries' end at 2.5 s: the three trips before the store take 0.45 s
-// at 150 ms, which leaves the request's 1 s reserve in force (roleSetHandler).
+// The 150 ms relay delay keeps the standby's copy behind the active pod's write. An eighth
+// request would still fit the claim's deadline, so the row checks the wire count separately.
 func TestTwoPodsSendAndRoleSetThroughThePodWhoseCacheTrails(t *testing.T) {
 	// Not parallel: the role set's round trips over the standby's 150 ms link must land before the
 	// claim's tries end, 2.5 s after it begins.
@@ -260,7 +252,7 @@ func TestTwoPodsSendAndRoleSetThroughThePodWhoseCacheTrails(t *testing.T) {
 	if claim.status != http.StatusOK {
 		t.Fatalf("role set for %s through %s at once after it registered through %s: %d %s %v, want 200", claimant, b.instance, a.instance, claim.status, strings.TrimSpace(claim.body), claim.err)
 	}
-	claim.requireTrips(t, claimant, 8)
+	claim.requireTrips(t, claimant, 7)
 	mpEventually(t, 5*time.Second, a.instance+" to answer "+claimant+" as "+role+"'s holder", func() bool {
 		answer := a.call(http.MethodGet, "/v1/roles/"+role, "")
 		return answer.status == http.StatusOK && strings.Contains(answer.body, `"holder":"`+claimant+`"`)
@@ -268,22 +260,9 @@ func TestTwoPodsSendAndRoleSetThroughThePodWhoseCacheTrails(t *testing.T) {
 	t.Logf("the send answered in %s and the role set in %s", send.took.Round(time.Millisecond), claim.took.Round(time.Millisecond))
 }
 
-// Writes through the pod whose cache trails keep the other pod's newer write: the standby sits
-// behind a 250 ms slow link, so a write through the active pod reaches its cache 250 ms late. The
-// role set here is a hard claim of a role no claim has held, by a claimant the standby's cache
-// holds: seven NATS round trips up to its claim write, two of them before the store
-// (roleSetHandler counts them and says how slow a link they fit). At 250 ms the seventh lands at
-// 1.75 s and the server's time, 0.75 s before the claim's tries end at (7 s + 2 x 0.25 s)/3 =
-// 2.5 s. The row counts those requests through the standby's relay (countedRoleSet) and requires
-// at most seven, because the link alone cannot tell an eighth: with the claimant's read put back
-// before the refresh, eight land at 2 s, 0.58 s before that claim's own tries' end at (7 s + 3 x
-// 0.25 s)/3 = 2.58 s, so it would pass on timing, and the count fails it by one request whatever
-// the server's speed. The row also requires the standby's cache to still hold the older host as
-// the role set begins, so the newer host the role set keeps is one that cache has not seen. A
-// heartbeat on the standby within that window, of a process that does not drive the session,
-// keeps the driving claim written through the active pod; a heartbeat on the standby keeps a topic
-// added through the active pod; and a role set on the standby keeps the newer host recorded
-// through the active pod. It catches a standby that writes its stale copy over each.
+// The 250 ms relay delay keeps the standby's copy behind the active pod's write. Reading the
+// claimant again before refreshing it would still fit the claim's deadline, so the row checks
+// the wire count and verifies that the standby actually held the older host before the claim.
 func TestTwoPodsWritesOnThePodWhoseCacheTrailsKeepTheNewerWrite(t *testing.T) {
 	// Not parallel: the role set's round trips over the standby's 250 ms link must land before the
 	// claim's tries end, 2.5 s after it begins, while the standby's cache still trails the write
@@ -337,7 +316,7 @@ func TestTwoPodsWritesOnThePodWhoseCacheTrailsKeepTheNewerWrite(t *testing.T) {
 		if claim.status != http.StatusOK {
 			t.Fatalf("claim %s for %s through %s: status %d %s %v, want 200", role, sessionID, b.instance, claim.status, strings.TrimSpace(claim.body), claim.err)
 		}
-		claim.requireTrips(t, sessionID, 7)
+		claim.requireTrips(t, sessionID, 6)
 		if stored := publisher.stored(t, bus.SessionBucket, sessionID); stored["host"] != "example-host-b" || stored["self_subscribed"] != true {
 			t.Fatalf("%s's registration after a role set on %s: %v, want host example-host-b, self-subscribed", sessionID, b.instance, stored)
 		}

@@ -246,8 +246,7 @@ func ReadCompared(joined map[string]string, task string) (map[string]string, boo
 
 // ReadAnswered is the joined inputs the engine writes for the answer of task's own-head read: the
 // answer's inputs, with beside them the digest of the inputs the read compared (ReadInputsKey) and
-// those inputs themselves (ReadComparedKey). The Lean copy's answeredTask (Fact.lean) writes the same
-// keys, which leancopy's TestReadAnswerAgreesWithTheCopy checks.
+// those inputs themselves (ReadComparedKey).
 func ReadAnswered(answer map[string]string, task string, compared map[string]string) map[string]string {
 	joined := make(map[string]string, len(answer)+2)
 	maps.Copy(joined, answer)

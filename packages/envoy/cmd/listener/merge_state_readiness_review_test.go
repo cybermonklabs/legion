@@ -74,7 +74,7 @@ func TestRereviewReadinessGapMustRefreshStanding(t *testing.T) {
 			subs := &mergeStateSubscribers{}
 			subs.set(registry)
 			listener := &mergestate.Listener{Bucket: bucket, Subscribers: subs, Publisher: client, Now: func() time.Time { return now }}
-			gate := &mergeStateReadiness{opened: make(chan struct{})}
+			gate := newMergeStateReadiness()
 			open := func() {
 				gate.open(t.Context(), listener, func(context.Context) error { return nil }, slog.Default())
 			}
