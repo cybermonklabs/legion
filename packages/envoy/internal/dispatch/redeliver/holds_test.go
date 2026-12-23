@@ -135,15 +135,12 @@ func TestEachHoldCarriesItsCauseScopeAndWhatItStops(t *testing.T) {
 
 	appKey := githubrate.AppKey(strconv.Itoa(appID))
 	wants := []struct {
-		key, scope string
-		kind       githubrate.ScopeKind
-		id         string
-		stops      githubrate.Stops
-		stopsName  string
-		cause      githubrate.Cause
-		// restResources, where a REST call's primary limit holds the scope's REST calls alone, are
-		// the rate resources the hold stops, each a hold of its own, stops resource, under the id
-		// <scope>/<resource>@<start>.
+		key, scope    string
+		kind          githubrate.ScopeKind
+		id            string
+		stops         githubrate.Stops
+		stopsName     string
+		cause         githubrate.Cause
 		restResources []string
 	}{
 		{"7", githubapp.InstallationScope(7), githubrate.ScopeInstallation, "7", githubrate.StopsResource, "", githubrate.CausePrimaryLimit,
@@ -152,7 +149,6 @@ func TestEachHoldCarriesItsCauseScopeAndWhatItStops(t *testing.T) {
 		{appKey, githubapp.GraphQLScope, githubrate.ScopeApp, strconv.Itoa(appID), githubrate.StopsResource, "graphql", githubrate.CauseSecondaryLimit, nil},
 		{appKey, "redelivery", githubrate.ScopeApp, strconv.Itoa(appID), githubrate.StopsCaller, "webhook_redelivery", githubrate.CauseBudgetFloor, nil},
 	}
-	// Each message is taken once, and each of its holds must be one of the holds of its key's rows.
 	taken, rows := map[string][]githubrate.Hold{}, map[string]int{}
 	for _, want := range wants {
 		if _, ok := taken[want.key]; !ok {
@@ -175,7 +171,6 @@ func TestEachHoldCarriesItsCauseScopeAndWhatItStops(t *testing.T) {
 		if cause == nil || *cause != string(want.cause) || setBy == nil || *setBy != "dispatch-holds/1" {
 			t.Errorf("the row of %s holds cause %s and set_by %s, want %s set by dispatch-holds/1", want.scope, nullable(cause), nullable(setBy), want.cause)
 		}
-		// helds names each hold the row holds: its scope and what it stops.
 		type held struct{ scope, stopsName string }
 		helds := []held{{want.scope, want.stopsName}}
 		if want.restResources != nil {
