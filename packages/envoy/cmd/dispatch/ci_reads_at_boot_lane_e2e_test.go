@@ -84,8 +84,13 @@ func (l *bootReadsLane) deliver(event string, body map[string]any) uint64 {
 // hub cannot take whole, and answers its stream sequence.
 func (l *bootReadsLane) marker(body map[string]any) uint64 {
 	l.t.Helper()
-	_, decoded := l.encode(body)
-	return l.publish(contracts.GithubCICopyMarker(l.input(contracts.GithubStatusKind, decoded), 2_000_000, "past the hub's max payload of 1048576 bytes"))
+	raw, decoded := l.encode(body)
+	input := l.input(contracts.GithubStatusKind, decoded)
+	copied, carried := contracts.GithubCICopy(input, raw)
+	if !carried {
+		l.t.Fatalf("GitHub's lane carries no copy of the status delivery %s", raw)
+	}
+	return l.publish(contracts.GithubCICopyMarker(copied, input, 2_000_000, "past the hub's max payload of 1048576 bytes"))
 }
 
 // input is a delivery of event, body as GitHub sent it decoded, under a delivery id of its own.
@@ -473,10 +478,7 @@ func bootReadsWorker(t *testing.T) string {
 	return worker.URL
 }
 
-// dumpRepairFactsOnFailure logs, once the run has failed, what the repair decides suite's need from:
-// H1's pull request row, suite's workflow runs, its suite row, its runs' placement and read facts
-// and its repair needs, each as its row's JSON, and every CI repair and intake line of the serving
-// process, so a short suite nothing read can be placed on its inputs.
+// dumpRepairFactsOnFailure logs the stored facts that determine the suite's completeness.
 func (s *bootReadsServer) dumpRepairFactsOnFailure(suite int64) {
 	if !s.t.Failed() {
 		return

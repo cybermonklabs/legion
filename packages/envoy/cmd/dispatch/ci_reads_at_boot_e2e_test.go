@@ -2,110 +2,26 @@
 
 package main
 
-// TestTheServerAtBootReadsNoCIOfTwoHeadsNoEventReached is the live proof that a Dispatch server,
-// started with production's GitHub-loop settings, reads no CI of the pull request heads that no
-// event reached, and reads GitHub's CI only for an object its own record owes: the CI repair
-// step's reads, counted under its caller kind ci_repair and sent with its User-Agent
-// envoy-dispatch-ci-repair. Its subtests production and with-approval-check are the main step, and
-// backfill-step is the backfill's step.
+// The production and approval-check cases boot Dispatch against a real database and broker.
+// The intake's first bind must skip R0, which was published before the consumer existed. The
+// lane is activated before the CI facts used in the cases.
 //
-// The main step's server is this checkout's testhooks build (serverTag), dispatchd-test, on a
-// database of its own and a three-member testnats hub that holds every store of the hub's topology,
-// applied by topology.Apply before the server starts (three members, since the table declares three
-// copies of each store), and ENVOY_NOTIFICATIONS as the listener's bus provisions it. The table
-// declares neither that stream nor dispatch-ci, and the test checks dispatch-ci is absent before the
-// first boot: the server's CI intake makes it at its first bind, at the stream's next sequence. So
-// R0, a check run published before that boot, must never reach the record, and every other lane
-// message is published after the test has read dispatch-ci's consumer info on the hub.
-// Its settings are productionGitHubLoopsFile, with approvalCheckFile over it in with-approval-check;
-// NATS on; a throwaway App key; DISPATCH_GITHUB_API_BASE at a githubtest.Counter that keeps each
-// request with its kind and User-Agent; and, beside DISPATCH_TEST_HOOKS=1 and
-// DISPATCH_TEST_CI_OVERDUE_AFTER=2s, only the five test settings of bootReadsTestSettings, each of
-// which shortens a production interval or runs a loop's first pass at start and none of which adds a
-// reader. The harness's pool budget is left out too, so the run needs a Postgres that serves
-// production's pool sizes.
+// R2's conflicting completions remain unresolved, without a GitHub read, while the stream
+// retains them. With Dispatch stopped, ci-purge removes a later copy of R2's completed delivery
+// but leaves the listener's receipt. The next boot sees the same stream epoch and a first retained
+// sequence beyond the checkpoint's next sequence. It reads R2 once and stores the answer. Two
+// lost status copies with no receipts still leave their contexts unread, at H1 and a merge group.
+// The purge's gap row must still be logged and counted.
 //
-// The database holds two open pull requests of cybermonklabs/legion, each with an issue: #101 at H1,
-// whose pull request event came 11 minutes ago, and #102 at H2, with no event time. No CI row and no
-// delivery settings row is stored, so each delivery reconcile pass runs its two repairs and stops at
-// the settings gate. Both rows carry the current attribution rule and a check time, so the head
-// pass reads neither pull request again. The step publishes GitHub's deliveries about H1 on the
-// GitHub lane as the listener publishes them (contracts.GithubCICopy and GithubCICopyMarker), and
-// the CI intake applies them; nothing is published about H2:
+// After the restart, check run R1 still has no completion; suite S lacks a run of its latest
+// attempt; suite N lacks the placements for its latest attempt; and a marker hides an older
+// status. Those retained rows trigger no CI reads. Signed webhooks then complete R1, supply S's
+// missing run and N's placements, and resolve the status. The test reads the results routes and
+// waits for the merge window, which can only read its own named checks, not repair this evidence.
 //
-//   - (viii) first, since the purge it runs removes every message below its sequence from the lane:
-//     a trusted success of ci/gapped at H1, and a trusted success of ci/merge-group at M, a
-//     merge-group head no pull request names, whose merge_group workflow run and whole suite are
-//     stored, applied; the server stopped; a newer failure of each with no marker; `envoy-dispatch
-//     ci-purge --seq <the last one's sequence plus 1>`, which writes the closed gap row before it
-//     purges; the server started again, whose intake counts and logs that row at its bind. Both
-//     contexts then read as incomplete reads to the end of the run, and no repair names either.
-//   - (i) suite A, attempt 1, count 1: R1 created, its completed delivery withheld, so need 1 reads R1.
-//   - (ii) suite U, attempt 1, count 1: R2 completed success, then completed failure with another
-//     completed_at, so need 4 reads R2.
-//   - (iii) S, attempt 2 of a re-run shaped like suite 136214116973 (the recorded suite's first two
-//     attempts): attempt 1's runs, one of a name attempt 2 has no run of; attempt 2's runs but one,
-//     whose name attempt 1 used too; the workflow_job deliveries of attempt 2's runs, the missing
-//     run's included; the suite completed with count 9. Need 6 reads the missing run and need 3 lists
-//     S's newest attempt, page 1.
-//   - (iv) P, the recorded partial re-run 136193127280: attempt 2's runs with their jobs, attempt 1's
-//     runs held; whole, so nothing reads it.
-//   - (v) N, the recorded re-run 136210303757: every run of both attempts and no job, short by the
-//     count of runs placed in attempt 2, so need 3 lists it once.
-//   - (vi) suite W, attempt 1, count 2: R3 and w2 completed once; whole.
-//   - (vii) a success of ci/marked, then the lane's marker in place of a newer failure: the record
-//     reads the context as incomplete, by its marker's gap alone, until the repair's one GraphQL read
-//     of it, Commit.status.context(name:) at H1's full SHA, lands, never the commit's status list or
-//     its combined status; the record then keeps the failure with its createdAt. Then three times a
-//     newer success and a marker after it: the fake answers the second read 502 and the third with
-//     context null, after each of which the record holds the context as an incomplete read, and the
-//     fourth with a success, which the record keeps. The fake holds each answer (markedFlow says how
-//     long), and a held answer comes back inside the repair pass's bound, the delivery reconcile's
-//     5-second interval. The record keeps no creator of a status (INFRA-7179 spec v28,
-//     dispatch://INFRA-7179/comment/c2325802-f354-4d9f-964b-63b6a02d2a9d), so no step reads one.
-//
-// Once the first boot's intake holds a stored position, the step records the lane's activation as
-// the cutover does (`envoy-dispatch ci-lane activate`), and every GitHub time of the run falls more
-// than 5 minutes after the activation's stored time, so the activation rule marks no fact and each
-// incomplete read is its own context's gap, which the run logs by its reason.
-//
-// It waits for each loop's first-pass line in each boot (bootReadsLoops), and for the record to hold
-// R1 completed, R2 resolved, S whole, N whole and ci/marked's last answer, each wait bounded by
-// bootReadsWait. Then it reads both results routes of H1's issue and waits for one more merge window
-// reconcile pass, which comes every delivery.WindowReconcileInterval and has no test setting.
-//
-// The backfill's step runs on a database, a hub and a fake of its own, against the production build
-// with its CI intake on and no GitHub-loop setting but its App, over B1 to B13
-// (bootReadsBackfillHeads), against a limit of 15,000, an allowance of 600, in the order
-// bootReadsBackfillStep gives: heads pushed before the intake's first position, between it and the
-// lane's activation, and after the activation. It records a lane gap and runs `envoy-dispatch
-// ci-backfill --statuses-only --steady-hour cybermonklabs=5400` as the gap's alert tells an operator
-// to, then records a second gap at B7, an open head whose record was whole, and runs the backfill in
-// full; then a second activation, as a roll forward after a listener rollback, and a third, full
-// run. Each run starts more than 10 minutes after the latest activation's stored time. An answer's
-// row takes the read's boundary pair and the answer's id (cievents' laneFacts.observe), so each row
-// a run writes is checked to carry the id of one of that run's own lane messages and that message's
-// boundary and epoch.
-//
-// The negative controls are copies of the head run through this test, each failing by name: the CI
-// reconcile restored (its reads of H1 and H2); a repair that lists H1's check runs or reads every
-// open head; one that reads a run with no Unresolved mark, or lists a whole head or a suite that is
-// not short, P among them; one that repairs a status from the commit's status list or its combined
-// status; an intake that makes dispatch-ci at the stream's first sequence, so R0 reaches the record;
-// a record that keeps the older status until the answer lands, or restores it on a failed or empty
-// answer; a count over every attempt, by distinct names or by the newest run of each name (S reads
-// whole); a count of every held run of a re-run suite with no jobs (N reads whole); a record that
-// drops a status's created_at; one that decides ci/gapped or M's context from the older success
-// after the gap or writes no gap row; and a backfill that writes the record without the lane, reads
-// only heads with no row, skips B3 in its --statuses-only run, ends an incomplete read only on a
-// newer status, reads B4, B5 or B6 in its first two runs, skips B7 in its full run, ends an
-// incomplete read at a head it does not read, takes a status from the combined status, counts B8
-// whole for a delivery the intake applied after the activation, decides by the open heads at the
-// intake's first position or at the activation (B10, B11), counts a fact 5 minutes or less after
-// the activation as made after it (B12), marks nothing at the second activation (the third run
-// skips B4), ends B8's status-list read once it has seen the contexts its record holds, counts B9
-// whole after a read cut at 10 pages or reads an eleventh page, or measures the activation rule
-// from the first activation after the second (B6's third context).
+// The backfill case uses its own database and broker. It runs the paced operator command in
+// statuses-only and full modes across gaps and activation changes. It checks which heads and
+// pages were read and that changed rows come from the command's typed lane answers.
 //
 // From packages/envoy, with DISPATCH_TEST_DATABASE_URL naming a Postgres server:
 //
@@ -113,6 +29,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -161,6 +78,7 @@ var bootReadsActivationReasons = []string{cievents.GapBeforeActivation, cievents
 const bootReadsGapLine = "dispatch ci intake: messages left the stream before Dispatch read them"
 const bootReadsGapCounter = "envoy_dispatch_ci_intake_gap_messages_total"
 const bootReadsWindowPassLine = `msg="dispatch: merge window reconcile pass"`
+const bootReadsDeliveryPassLine = `msg="dispatch delivery: delivery is not configured`
 
 // bootReadsVerification is H1's issue's Verification document: one check CI proves by R2's name, so
 // the results routes read H1's record.
@@ -181,9 +99,8 @@ type bootReadsLoop struct {
 // bootReadsLoops are the loops whose first pass each boot waits for. The architecture import writes
 // no line of a pass, and the merge bot, off for both repositories, runs no loop.
 var bootReadsLoops = []bootReadsLoop{
-	{"the delivery reconcile", `msg="dispatch delivery: delivery is not configured`, false},
+	{"the delivery reconcile", bootReadsDeliveryPassLine, false},
 	{"the CI-results repair", `msg="dispatch: CI-results repair pass"`, false},
-	{"the CI repair step", `msg="dispatch ci repair: pass"`, false},
 	{"the webhook redelivery sweep", `msg="webhook redelivery sweep"`, false},
 	{"the GitHub rate reading", `"msg":"github_rate_reading"`, false},
 	{"the merge-group cancel, which writes its start and no pass", `msg="dispatch: merge group cancel on"`, false},
@@ -191,12 +108,10 @@ var bootReadsLoops = []bootReadsLoop{
 	{"the merge window evaluator", `msg="dispatch: merge window pass"`, true},
 }
 
-// bootReadsTestSettings are the main step's test settings: the hooks, the short repair waits and
-// the five that each shorten a production interval or run a loop's first pass at start.
+// bootReadsTestSettings are the hooks and the five settings that shorten or start a loop.
 func bootReadsTestSettings() map[string]string {
 	settings := map[string]string{}
 	settings["DISPATCH_TEST_HOOKS"] = "1"
-	settings["DISPATCH_TEST_CI_OVERDUE_AFTER"] = "2s"
 	settings["DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL"] = "5s"
 	settings["DISPATCH_TEST_REDELIVERY_INTERVAL"] = "2s"
 	settings["DISPATCH_TEST_RECONCILE_AT_START"] = "1"
@@ -241,11 +156,13 @@ func bootReadsMainStep(t *testing.T, approvalCheck bool, files []string) {
 	if !s.base.After(s.activatedAt.Add(5 * time.Minute)) {
 		t.Fatalf("the run's GitHub times count from %s, not more than 5 minutes after the activation stored at %s", s.base, s.activatedAt)
 	}
+	s.listener = startRulesListenerFrom(t, s.natsURL, "", "boot-reads")
+	s.deliverConflictingR2()
 	s.awaitLoops(first, true)
 	s.gap(first)
 	s.awaitLoops(s.process, false)
 	s.deliverH1()
-	s.awaitRepairs()
+	s.completeRetainedRuns()
 	s.markedFlow()
 	s.readResultsAndWindow()
 	s.assert(approvalCheck)
@@ -263,6 +180,10 @@ type bootReadsServer struct {
 	natsURL string
 	// lane publishes GitHub's deliveries on the lane and reads the lane back.
 	lane *bootReadsLane
+	listener *rulesListener
+	// lostRun is the listener's receipt for R2; its raw copy is removed by the purge.
+	lostRun      contracts.GitHubCIReceipt
+	lostRunEpoch int64
 	// github is the run's GitHub.
 	github *bootReadsGitHub
 	// binary is the server build, dispatchd-test.
@@ -278,13 +199,10 @@ type bootReadsServer struct {
 	activatedAt time.Time
 	// short, partial and unplaced are S, P and N.
 	short, partial, unplaced bootReadsRerun
-	// restartSeq is the sequence of the message the purge removed last: every repair message of
-	// the second boot comes after it.
+	// restartSeq is the last sequence the purge removed.
 	restartSeq uint64
 	// firstMetrics is what the first boot's /metrics served before it stopped.
 	firstMetrics string
-	// gapsBefore is the first boot's count of gap messages.
-	gapsBefore float64
 	// readsBeforeResults and readsAfterWindow are the repair's reads before the results reads and
 	// after the window's pass.
 	readsBeforeResults, readsAfterWindow []string
@@ -311,7 +229,11 @@ func newBootReadsServer(t *testing.T, files []string) *bootReadsServer {
 	for _, change := range changes {
 		t.Logf("the hub's topology: %s", change)
 	}
-	bustest.ProvisionStream(t, []string{s.natsURL}, testnatsstream.Settings{})
+	bustest.ProvisionStream(t, []string{s.natsURL}, testnatsstream.Settings{
+		Environment: func(name string) (string, bool) {
+			return "true", name == bus.NotificationsAllowMsgTTLEnvVar
+		},
+	})
 	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
@@ -380,7 +302,7 @@ func (s *bootReadsServer) start(label string) *dispatchProcess {
 	process := startDispatchProcessWith(s.t, s.databaseURL, dispatchOptions{NATSURL: s.natsURL, SkipProvision: true, Env: s.env,
 		Binary: s.binary, Without: []string{"DISPATCH_TEST_HORIZON_STALL_AFTER", "DISPATCH_TEST_HORIZON_WARN_EVERY", "DISPATCH_TEST_POOL_BUDGET"}})
 	if process.budget > 0 {
-		s.t.Fatalf("this Postgres cannot serve production's pool sizes (the harness's budget is %d), and the run sets no test setting but its own seven: run it on a full-size server", process.budget)
+		s.t.Fatalf("this Postgres cannot serve production's pool sizes (the harness's budget is %d); run it on a full-size server", process.budget)
 	}
 	logOutputOnFailure(s.t, "envoy-dispatch, "+label, process)
 	process.waitHealthy(s.t)
@@ -404,10 +326,8 @@ func (s *bootReadsServer) awaitLoops(process *dispatchProcess, firstBoot bool) {
 	}
 }
 
-// gap stores a trusted success of ci/gapped at H1 and of ci/merge-group at M, M's suite whole,
-// stops the server, publishes a newer failure of each with no marker, purges the lane through them
-// with envoy-dispatch ci-purge, and starts the server again; it returns once the second boot's
-// intake has counted and logged the purge's row.
+// gap purges two pending status copies and R2's pending check run copy, but keeps R2's receipt.
+// It exercises the operator command and the restart's loss detection, alert, and exact read.
 func (s *bootReadsServer) gap(first *dispatchProcess) {
 	t := s.t
 	t.Helper()
@@ -415,25 +335,61 @@ func (s *bootReadsServer) gap(first *dispatchProcess) {
 	s.lane.publishWhole([]map[string]any{run}, suite, workflowRun)
 	s.lane.status(bootReadsStatusBody(bootReadsH1, bootReadsGapped, "success", 9001, s.base, bootReadsTrustedSender()))
 	s.lane.awaitApplied(s.lane.status(bootReadsStatusBody(bootReadsMergeGroupHead, bootReadsMergeGrouped, "success", 9101, s.base, bootReadsTrustedSender())))
+	var checkpoint, epoch int64
+	if err := s.database.Pool.QueryRow(t.Context(), `select last_applied_seq, stream_epoch from ci_event_positions
+		where durable = $1 and worker = 0`, bus.DispatchCIDurable).Scan(&checkpoint, &epoch); err != nil {
+		t.Fatalf("read the durable checkpoint before the purge: %v", err)
+	}
 	s.firstMetrics = bootReadsMetrics(t, first)
 	before, counted := bootReadsSample(s.firstMetrics, bootReadsGapCounter)
 	if counted && before != 0 {
 		t.Fatalf("the first boot counted %v gap messages before any gap", before)
 	}
-	s.gapsBefore = before
 	first.Terminate(t)
 	first.WaitExit(t, "SIGTERM")
 	failure := s.lane.status(bootReadsStatusBody(bootReadsH1, bootReadsGapped, "failure", 9002, s.base.Add(time.Minute), bootReadsTrustedSender()))
 	grouped := s.lane.status(bootReadsStatusBody(bootReadsMergeGroupHead, bootReadsMergeGrouped, "failure", 9102, s.base.Add(time.Minute), bootReadsTrustedSender()))
-	out := s.purge(grouped + 1)
-	t.Logf("envoy-dispatch ci-purge --seq %d:\n%s", grouped+1, out)
-	if want := fmt.Sprintf("ci-purge: purged stream messages before sequence %d", grouped+1); !strings.Contains(out, want) || !strings.Contains(out, "ci-purge: committed the gap") {
+	s.sendRun(bootReadsRunObject(bootReadsH1, bootReadsRunR2, bootReadsSuiteU, bootReadsWorkflowU, bootReadsNameR2,
+		s.base.Add(time.Minute), s.base.Add(3*time.Minute), "success"))
+	msg, err := s.lane.js.GetLastMsg(bus.Stream, contracts.GithubSubject(bootReadsOwner, bootReadsName, "ci.receipt"))
+	if err != nil {
+		t.Fatalf("get the listener's R2 receipt: %v", err)
+	}
+	var envelope contracts.Envelope
+	if err := json.Unmarshal(msg.Data, &envelope); err != nil {
+		t.Fatalf("decode the R2 receipt envelope: %v", err)
+	}
+	receipt, err := contracts.DecodeGitHubCIReceipt(msg.Subject, envelope)
+	if err != nil || receipt.Kind != contracts.GithubCheckRun || receipt.ObjectID != uint64(bootReadsRunR2) ||
+		receipt.Repository.FullName != bootReadsRepo || receipt.HeadSHA != bootReadsH1 || receipt.RawSequence <= grouped {
+		t.Fatalf("the listener's receipt is %+v (%v), want R2's raw copy after sequence %d", receipt, err, grouped)
+	}
+	raw := receipt.RawSequence
+	cutoff := raw + 1
+	out := s.purge(cutoff)
+	t.Logf("envoy-dispatch ci-purge --seq %d:\n%s", cutoff, out)
+	if want := fmt.Sprintf("ci-purge: purged stream messages before sequence %d", cutoff); !strings.Contains(out, want) || !strings.Contains(out, "ci-purge: committed the gap") {
 		t.Fatalf("ci-purge wrote %q, want the gap committed and %q", out, want)
 	}
-	if rows := s.gapRows(); len(rows) != 1 || rows[0].first > failure || rows[0].last < grouped || !rows[0].closed || rows[0].counted {
-		t.Fatalf("ci_event_gaps holds %+v after the purge, want one closed row not yet counted holding sequences %d to %d", rows, failure, grouped)
+	if rows := s.gapRows(); len(rows) != 1 || rows[0].first > failure || rows[0].last != raw || !rows[0].closed || rows[0].counted {
+		t.Fatalf("ci_event_gaps holds %+v after the purge, want one closed row not yet counted holding sequences %d to %d", rows, failure, raw)
 	}
-	s.restartSeq = grouped
+	stream, err := s.lane.js.StreamInfo(bus.Stream)
+	if err != nil {
+		t.Fatalf("read stream after the purge: %v", err)
+	}
+	if epoch == 0 || bus.StreamEpoch(stream.Created) != epoch || checkpoint < 0 || uint64(checkpoint)+1 >= stream.State.FirstSeq ||
+		stream.State.FirstSeq != cutoff || msg.Sequence < stream.State.FirstSeq {
+		t.Fatalf("want same-epoch lost prefix ending at %d with receipt %d retained: checkpoint %d/%d, stream epoch %d %+v",
+			raw, msg.Sequence, epoch, checkpoint, bus.StreamEpoch(stream.Created), stream.State)
+	}
+	if _, err := s.lane.js.GetMsg(bus.Stream, raw); !errors.Is(err, nats.ErrMsgNotFound) {
+		t.Fatalf("read purged raw sequence %d: %v, want message not found", raw, err)
+	}
+	if _, err := s.lane.js.GetMsg(bus.Stream, msg.Sequence); err != nil {
+		t.Fatalf("read retained receipt %d: %v", msg.Sequence, err)
+	}
+	s.restartSeq, s.lostRun, s.lostRunEpoch = raw, receipt, epoch
 	second := s.start("the boot after the purge")
 	// The alert policy dispatch-ci-intake-gap opens on a container log line its filter matches:
 	// textPayload=~"level=ERROR msg=\"<bootReadsGapLine>\"". The post quotes the filter, the captured
@@ -451,6 +407,10 @@ func (s *bootReadsServer) gap(first *dispatchProcess) {
 		return fmt.Sprintf("%s %v (the first boot's %v), rows %+v", bootReadsGapCounter, after, before, rows), after == before+1 && len(rows) == 1 && rows[0].counted
 	})
 	t.Logf("the gap's counter %s is up by 1 from %v and its row %+v is counted", bootReadsGapCounter, before, s.gapRows())
+	s.awaitHead("R2 resolved by the exact read", func(head cievents.Head) (string, bool) {
+		run, held := bootReadsRunIn(head, bootReadsRunR2)
+		return fmt.Sprintf("held %t: %+v", held, run), held && !run.Unresolved && run.Status == "completed" && run.Conclusion == "success"
+	})
 }
 
 // purge runs `envoy-dispatch ci-purge --seq seq` as an operator runs it and answers its output.
@@ -501,18 +461,32 @@ func (s *bootReadsServer) gapRows() []bootReadsGapRow {
 	return gaps
 }
 
-// deliverH1 publishes the lane messages (i) to (vi) about H1 and waits until the intake applied
-// them.
+// deliverConflictingR2 applies two differing completions under a retained checkpoint. It proves
+// that the run stays unresolved through a reconcile pass before R2 is exposed to a real loss.
+func (s *bootReadsServer) deliverConflictingR2() {
+	s.t.Helper()
+	l, base, h := s.lane, s.base, bootReadsH1
+	l.checkRun("completed", bootReadsRunObject(h, bootReadsRunR2, bootReadsSuiteU, bootReadsWorkflowU, bootReadsNameR2, base.Add(time.Minute), base.Add(3*time.Minute), "success"))
+	l.checkRun("completed", bootReadsRunObject(h, bootReadsRunR2, bootReadsSuiteU, bootReadsWorkflowU, bootReadsNameR2, base.Add(time.Minute), base.Add(4*time.Minute), "failure"))
+	l.workflowRun(bootReadsWorkflowRunObject(h, bootReadsWorkflowU, bootReadsSuiteU, 1, "success", base, base.Add(5*time.Minute)))
+	l.awaitApplied(l.checkSuite(bootReadsSuiteObject(h, bootReadsPulls[0].number, bootReadsSuiteU, 1, "success", base, base.Add(5*time.Minute))))
+	s.awaitDeliveryPass()
+	head := s.head(bootReadsH1)
+	if !slices.Contains(bootReadsSuiteGaps(head, bootReadsSuiteU), cievents.Gap{SuiteID: bootReadsSuiteU, Name: bootReadsNameR2, Reason: cievents.GapUnresolved}) {
+		s.t.Fatalf("R2's retained completions did not leave it unresolved: %+v", head.Missing)
+	}
+	if got := s.repairReads(); len(got) != 0 {
+		s.t.Fatalf("retained R2 caused %v automatic CI reads before the purge; want none", got)
+	}
+}
+
+// deliverH1 publishes the retained copies about H1 and waits until the intake has applied them.
 func (s *bootReadsServer) deliverH1() {
 	s.t.Helper()
 	l, base, h := s.lane, s.base, bootReadsH1
 	l.checkRun("created", bootReadsRunObject(h, bootReadsRunR1, bootReadsSuiteA, bootReadsWorkflowA, bootReadsNameR1, base.Add(time.Minute), time.Time{}, ""))
 	l.workflowRun(bootReadsWorkflowRunObject(h, bootReadsWorkflowA, bootReadsSuiteA, 1, "failure", base, base.Add(6*time.Minute)))
 	l.checkSuite(bootReadsSuiteObject(h, bootReadsPulls[0].number, bootReadsSuiteA, 1, "failure", base, base.Add(6*time.Minute)))
-	l.checkRun("completed", bootReadsRunObject(h, bootReadsRunR2, bootReadsSuiteU, bootReadsWorkflowU, bootReadsNameR2, base.Add(time.Minute), base.Add(3*time.Minute), "success"))
-	l.checkRun("completed", bootReadsRunObject(h, bootReadsRunR2, bootReadsSuiteU, bootReadsWorkflowU, bootReadsNameR2, base.Add(time.Minute), base.Add(4*time.Minute), "failure"))
-	l.workflowRun(bootReadsWorkflowRunObject(h, bootReadsWorkflowU, bootReadsSuiteU, 1, "success", base, base.Add(5*time.Minute)))
-	l.checkSuite(bootReadsSuiteObject(h, bootReadsPulls[0].number, bootReadsSuiteU, 1, "success", base, base.Add(5*time.Minute)))
 	for _, rerun := range []bootReadsRerun{s.short, s.partial, s.unplaced} {
 		l.rerun(rerun)
 	}
@@ -523,17 +497,40 @@ func (s *bootReadsServer) deliverH1() {
 	l.awaitApplied(l.last)
 }
 
-// awaitRepairs waits for the record to hold R1 completed, R2 resolved, S whole and N whole.
-func (s *bootReadsServer) awaitRepairs() {
-	s.t.Helper()
+// completeRetainedRuns checks both sides of the missing evidence: no automatic read while only
+// the retained copies are available, then complete stored rows after signed GitHub webhooks.
+func (s *bootReadsServer) completeRetainedRuns() {
+	t := s.t
+	t.Helper()
 	defer s.dumpRepairFactsOnFailure(s.unplaced.suite)
-	s.awaitHead("R1 completed", func(head cievents.Head) (string, bool) {
+	s.awaitDeliveryPass()
+	head := s.head(bootReadsH1)
+	if run, held := bootReadsRunIn(head, bootReadsRunR1); !held || run.Status != "in_progress" {
+		t.Fatalf("retained R1 is held=%t %+v, want in progress before its completion", held, run)
+	}
+	if run, held := bootReadsRunIn(head, s.short.withheld); held {
+		t.Fatalf("S's missing run is held before its completion: %+v", run)
+	}
+	for _, rerun := range []bootReadsRerun{s.short, s.unplaced} {
+		gaps := bootReadsSuiteGaps(head, rerun.suite)
+		if !slices.Contains(gaps, cievents.Gap{SuiteID: rerun.suite, Reason: cievents.GapSuiteShort}) {
+			t.Fatalf("retained suite %s has gaps %+v, want it short before its missing evidence", rerun.name, gaps)
+		}
+	}
+	s.requireOnlyLostRunRead(t)
+	base := s.base
+	s.sendRun(bootReadsRunObject(bootReadsH1, bootReadsRunR1, bootReadsSuiteA, bootReadsWorkflowA, bootReadsNameR1,
+		base.Add(time.Minute), base.Add(6*time.Minute), "failure"))
+	s.sendRun(s.short.run(s.short.withheld))
+	for i, run := range s.unplaced.runs[1] {
+		s.listener.sendGitHubWebhook(t, contracts.GithubWorkflowJob, map[string]any{
+			"action": "completed", "workflow_job": s.unplaced.job(run, s.unplaced.ids[1][i]), "repository": bootReadsRepository(),
+		})
+	}
+	s.listener.awaitCIApplied(t)
+	s.awaitHead("R1 completed by its webhook", func(head cievents.Head) (string, bool) {
 		run, held := bootReadsRunIn(head, bootReadsRunR1)
 		return fmt.Sprintf("held %t: %+v", held, run), held && run.Status == "completed" && run.Conclusion == "failure"
-	})
-	s.awaitHead("R2 resolved", func(head cievents.Head) (string, bool) {
-		run, held := bootReadsRunIn(head, bootReadsRunR2)
-		return fmt.Sprintf("held %t: %+v", held, run), held && !run.Unresolved && run.Status == "completed" && run.Conclusion == "success"
 	})
 	for _, rerun := range []bootReadsRerun{s.short, s.unplaced} {
 		s.awaitHead(rerun.name+" whole", func(head cievents.Head) (string, bool) {
@@ -542,14 +539,35 @@ func (s *bootReadsServer) awaitRepairs() {
 			return fmt.Sprintf("held %t, gaps %+v", held, gaps), held && len(gaps) == 0
 		})
 	}
+	var placed []int64
+	if err := s.database.Pool.QueryRow(t.Context(), `select array_agg(job_id order by job_id) from ci_workflow_jobs
+		where run_id = $1 and run_attempt = 2 and status = 'completed'`, s.unplaced.workflowRun).Scan(&placed); err != nil {
+		t.Fatalf("read N's latest attempt placements: %v", err)
+	}
+	if want := slices.Sorted(slices.Values(s.unplaced.ids[1])); !slices.Equal(placed, want) {
+		t.Fatalf("N's latest attempt has placements %v, want its signed jobs %v", placed, want)
+	}
 }
 
-// markedFlow runs (vii): the success of ci/marked, the marker after it and its read, and three
-// times a newer success, a marker and its read. A need still standing after a failed or empty
-// answer comes due again within DISPATCH_TEST_CI_OVERDUE_AFTER, so the 502 and the null context are
-// each held until the next success and its marker are published, which replaces the need before the
-// answer lands; the first answer and the last are each held until the record was read, so the
-// first's failure is the context's newest when it lands.
+func (s *bootReadsServer) sendRun(run map[string]any) {
+	s.t.Helper()
+	s.listener.sendGitHubWebhook(s.t, contracts.GithubCheckRun, map[string]any{
+		"action": "completed", "check_run": run, "repository": bootReadsRepository(),
+	})
+}
+
+func (s *bootReadsServer) awaitDeliveryPass() {
+	s.t.Helper()
+	passes := strings.Count(s.process.Output.String(), bootReadsDeliveryPassLine)
+	bootReadsAwait(s.t, "a delivery reconcile pass after intake applied the fixture", func() (string, bool) {
+		now := strings.Count(s.process.Output.String(), bootReadsDeliveryPassLine)
+		// The first pass to finish may have started before intake applied the fixture.
+		return fmt.Sprintf("%d passes, %d at the barrier", now, passes), now >= passes+2
+	})
+}
+
+// markedFlow keeps each older status hidden through reconcile passes. Only a whole signed
+// delivery of the context supplies a value; a retained marker does not authorize a read.
 func (s *bootReadsServer) markedFlow() {
 	t := s.t
 	t.Helper()
@@ -558,41 +576,21 @@ func (s *bootReadsServer) markedFlow() {
 	status := func(id int64, state string, minute int) map[string]any {
 		return bootReadsStatusBody(bootReadsH1, bootReadsMarked, state, id, base.Add(time.Duration(minute)*time.Minute), sender)
 	}
-	newer := func(round int) uint64 {
-		s.lane.status(status(9101+2*int64(round), "success", 2*round))
-		return s.lane.marker(status(9102+2*int64(round), "success", 2*round+1))
+	for round, state := range []string{"failure", "success", "success", "success"} {
+		id, minute := 9101+2*int64(round), 2*round
+		s.listener.postGitHubWebhook(t, contracts.GithubStatusKind, status(id, "success", minute))
+		s.awaitMarked("the success before the marker", cievidence.Status{ID: id, State: "success", CreatedAt: base.Add(time.Duration(minute) * time.Minute)})
+		s.lane.awaitApplied(s.lane.marker(status(id+1, state, minute+1)))
+		s.requireIncomplete("immediately after the marker")
+		s.awaitDeliveryPass()
+		s.requireIncomplete("after reconcile without authoritative input")
+		s.requireOnlyLostRunRead(t)
+		if round == 0 || round == 3 {
+			s.listener.postGitHubWebhook(t, contracts.GithubStatusKind, status(id+1, state, minute+1))
+			s.awaitMarked("the signed status after the marker", cievidence.Status{ID: id + 1, State: cievidence.StatusState(state),
+				CreatedAt: base.Add(time.Duration(minute+1) * time.Minute)})
+		}
 	}
-	bot := map[string]any{"__typename": "Bot", "login": "legion-verify", "databaseId": 41898282}
-
-	s.lane.awaitApplied(s.lane.status(status(9101, "success", 0)))
-	s.awaitMarked("the success", cievidence.Status{ID: 9101, State: "success", CreatedAt: base})
-	s.lane.awaitApplied(s.lane.marker(status(9102, "failure", 1)))
-	s.github.awaitStatusRead(1)
-	s.requireIncomplete("from the first marker until the fake answers its read")
-	s.github.answerStatus(http.StatusOK, bootReadsStatusContextAnswer("failure", base.Add(time.Minute), bot))
-	s.awaitMarked("the first answer, a failure", cievidence.Status{State: "failure", CreatedAt: base.Add(time.Minute)})
-
-	s.lane.awaitApplied(newer(1))
-	s.github.awaitStatusRead(2)
-	s.requireIncomplete("from the second marker until the fake answers its read")
-	marker := newer(2)
-	s.github.answerStatus(http.StatusBadGateway, map[string]any{"message": "Server Error"})
-	s.lane.awaitApplied(marker)
-	s.awaitStatusAnswers(2)
-	s.requireIncomplete("after the 502 answer")
-
-	s.github.awaitStatusRead(3)
-	s.requireIncomplete("from the third marker until the fake answers its read")
-	marker = newer(3)
-	s.github.answerStatus(http.StatusOK, bootReadsStatusContextAnswer("", time.Time{}, nil))
-	s.lane.awaitApplied(marker)
-	s.awaitStatusAnswers(3)
-	s.requireIncomplete("after the answer whose context is null")
-
-	s.github.awaitStatusRead(4)
-	s.requireIncomplete("from the fourth marker until the fake answers its read")
-	s.github.answerStatus(http.StatusOK, bootReadsStatusContextAnswer("success", base.Add(7*time.Minute), nil))
-	s.awaitMarked("ci/marked's last answer, a success", cievidence.Status{State: "success", CreatedAt: base.Add(7 * time.Minute)})
 }
 
 // marked is what the record holds of ci/marked: its served status, whether it serves one, and
@@ -630,37 +628,15 @@ func (s *bootReadsServer) requireIncomplete(when string) {
 	s.t.Logf("%s the record holds ci/marked as an incomplete read, by the reasons %v", when, reasons)
 }
 
-// awaitMarked waits for the record to hold want as ci/marked's status, by its id, state and
-// createdAt, not an incomplete read. A want of ID 0 leaves the id unchecked: GraphQL's answer names
-// no status id.
+// awaitMarked waits for the record to serve the signed status with its ID and creation time.
 func (s *bootReadsServer) awaitMarked(what string, want cievidence.Status) {
 	s.t.Helper()
 	bootReadsAwait(s.t, what, func() (string, bool) {
 		status, held, incomplete := s.marked()
-		holds := held && !incomplete && (want.ID == 0 || status.ID == want.ID) && status.State == want.State && status.CreatedAt.Equal(want.CreatedAt)
+		holds := held && !incomplete && status.ID == want.ID && status.State == want.State && status.CreatedAt.Equal(want.CreatedAt)
 		return fmt.Sprintf("ci/marked %+v, held %t, incomplete %t; want %+v", status, held, incomplete, want), holds
 	})
 	s.t.Logf("%s: the record holds ci/marked as %+v", what, want)
-}
-
-// awaitStatusAnswers waits until the lane holds n status answers of the repair and the intake has
-// applied the last.
-func (s *bootReadsServer) awaitStatusAnswers(n int) {
-	s.t.Helper()
-	var last uint64
-	bootReadsAwait(s.t, fmt.Sprintf("the lane to hold %d status answers", n), func() (string, bool) {
-		var answers []bootReadsRepair
-		for _, repair := range s.lane.repairs(s.restartSeq) {
-			if repair.read.Kind == contracts.GithubStatusKind {
-				answers = append(answers, repair)
-			}
-		}
-		if len(answers) > 0 {
-			last = answers[len(answers)-1].seq
-		}
-		return fmt.Sprintf("%d status answers", len(answers)), len(answers) >= n
-	})
-	s.lane.awaitApplied(last)
 }
 
 // readResultsAndWindow writes H1's issue's Verification document, reads both results routes of the
@@ -673,13 +649,13 @@ func (s *bootReadsServer) readResultsAndWindow() {
 	s.process.call(t, http.MethodPost, "/api/v1/issues/"+key+"/artifacts",
 		encodedBody(t, map[string]string{"name": "verification.md", "content": bootReadsVerification}), http.StatusCreated)
 	s.readsBeforeResults = s.repairReads()
-	passes := strings.Count(s.process.Output.String(), bootReadsWindowPassLine)
 	for _, path := range []string{"/api/v1/issues/" + key + "/results", "/api/v2/issues/" + key + "/checks"} {
 		t.Logf("GET %s: %.1500s", path, s.process.call(t, http.MethodGet, path, "", http.StatusOK))
 	}
+	passes := strings.Count(s.process.Output.String(), bootReadsWindowPassLine)
 	bootReadsAwaitFor(t, delivery.WindowReconcileInterval+bootReadsWait, "one more merge window reconcile pass", func() (string, bool) {
 		now := strings.Count(s.process.Output.String(), bootReadsWindowPassLine)
-		return fmt.Sprintf("%d passes, %d before the results reads", now, passes), now > passes
+		return fmt.Sprintf("%d passes, %d after the results reads", now, passes), now > passes
 	})
 	s.readsAfterWindow = s.repairReads()
 }
@@ -691,7 +667,7 @@ func (s *bootReadsServer) assert(approvalCheck bool) {
 	requests := s.github.counter.Requests()
 	t.Logf("the fake's requests by kind and caller: %s", s.github.counter.Summary())
 
-	t.Run("the server runs the hooks, the short repair waits and the five test settings, and no other", func(t *testing.T) {
+	t.Run("the server runs the hooks and the five test settings, and no other", func(t *testing.T) {
 		want := bootReadsTestSettings()
 		var unwanted []string
 		for _, entry := range s.process.Cmd.Env {
@@ -714,7 +690,7 @@ func (s *bootReadsServer) assert(approvalCheck bool) {
 		}
 	})
 
-	t.Run("check-run, check-suite, status and rollup reads are 0 apart from the named reads, each counted and printed", func(t *testing.T) {
+	t.Run("only the lost R2 and the named background readers send CI requests", func(t *testing.T) {
 		counts := map[string]int{}
 		var unnamed []string
 		for _, r := range requests {
@@ -724,7 +700,7 @@ func (s *bootReadsServer) assert(approvalCheck bool) {
 			case r.Kind == githubtest.WorkflowRuns && strings.Contains(r.Path, "/actions/workflows/"):
 				counts["the CI-results repair's listings of workflow runs"]++
 				t.Logf("the CI-results repair's listing: %s", bootReadsTarget(r))
-			case !bootReadsCIKind(r.Kind):
+			case !bootReadsCIKind(r.Kind) && r.Kind != githubtest.WorkflowRuns:
 				continue
 			case s.github.ownCheckRead(r):
 				counts["the merge-window evaluator's reads of Dispatch's own check runs"]++
@@ -744,30 +720,19 @@ func (s *bootReadsServer) assert(approvalCheck bool) {
 		}
 	})
 
-	t.Run("the repair's reads under ci_repair are exactly these nine, each once", func(t *testing.T) {
-		got, want := s.repairReads(), s.wantRepairReads()
-		slices.Sort(got)
-		slices.Sort(want)
-		for _, read := range got {
-			t.Logf("ci_repair: %s", read)
-		}
-		if !slices.Equal(got, want) {
-			t.Errorf("the repair read\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
-		}
-		queries := s.github.statusContextQueries()
-		if len(queries) != 4 || slices.ContainsFunc(queries, func(q bootReadsStatusQuery) bool {
-			return q.oid != bootReadsH1 || q.context != bootReadsMarked || q.userAgent != ciRepairUserAgent
-		}) {
-			t.Errorf("the fake took the GraphQL status-context reads %+v, want four of %s at %s from the repair", queries, bootReadsMarked, bootReadsH1)
+	t.Run("retained rows cause zero repair reads, and lost R2 causes exactly one", func(t *testing.T) {
+		s.requireOnlyLostRunRead(t)
+		if queries := s.github.statusContextQueries(); len(queries) != 0 {
+			t.Errorf("the fake took GraphQL status-context reads %+v, want none", queries)
 		}
 		calls := bootReadsInstallationCalls(gitHubSamples(t, bootReadsMetrics(t, s.process)), cievents.RepairCaller)
 		t.Logf("the second boot's envoy_dispatch_github_requests_total{caller=%q} with an installation's token: %v", cievents.RepairCaller, calls)
-		if calls != float64(len(want)) {
-			t.Errorf("the server counts %v calls under %s, want %d", calls, cievents.RepairCaller, len(want))
+		if calls != 1 {
+			t.Errorf("the server counts %v calls under %s, want 1", calls, cievents.RepairCaller)
 		}
 	})
 
-	t.Run("no read names H2, P, W, R3, R0, M, ci/gapped, ci/merge-group, the commit's status list or its combined status", func(t *testing.T) {
+	t.Run("no read names a retained control, a head with no evidence, or an unreceipted gap", func(t *testing.T) {
 		names := s.forbiddenNames()
 		var offending []string
 		for _, r := range requests {
@@ -792,59 +757,73 @@ func (s *bootReadsServer) assert(approvalCheck bool) {
 				offending = append(offending, target+" reads a status rollup through GraphQL")
 			}
 		}
-		for _, q := range s.github.statusContextQueries() {
-			if q.oid != bootReadsH1 || q.context != bootReadsMarked {
-				offending = append(offending, fmt.Sprintf("a GraphQL read of the status context %q at %s", q.context, q.oid))
-			}
-		}
-		for _, repair := range s.lane.repairs(s.restartSeq) {
-			if repair.read.ObjectName == bootReadsGapped || repair.read.ObjectName == bootReadsMergeGrouped || repair.read.HeadSHA == bootReadsMergeGroupHead {
-				offending = append(offending, fmt.Sprintf("the repair message %d names %s at %s", repair.seq, repair.read.ObjectName, repair.read.HeadSHA))
-			}
-		}
 		if len(offending) > 0 {
-			t.Errorf("%d reads name what no event reached or no marker owes:\n%s", len(offending), strings.Join(offending, "\n"))
+			t.Errorf("%d reads name retained, unobserved or unreceipted CI:\n%s", len(offending), strings.Join(offending, "\n"))
 		}
 	})
 
-	t.Run("the lane holds those repair messages, and the rows they wrote carry their ids", func(t *testing.T) {
+	t.Run("the lane answer covers R2's receipt, and only it, and the record uses that answer", func(t *testing.T) {
 		repairs := s.lane.repairs(s.restartSeq)
-		byRun := map[int64][]string{}
-		var statuses []bootReadsRepair
-		for _, repair := range repairs {
-			t.Logf("repair message %d %s: %s %d %q, need %s, status %d, reason %s", repair.seq, repair.id, repair.read.Kind,
-				repair.read.ObjectID, repair.read.ObjectName, repair.read.Need, repair.read.Status, repair.read.Reason)
-			switch repair.read.Kind {
-			case contracts.GithubCheckRun:
-				byRun[repair.read.ObjectID] = append(byRun[repair.read.ObjectID], repair.id)
-			case contracts.GithubStatusKind:
-				statuses = append(statuses, repair)
-			}
+		if len(repairs) != 1 {
+			t.Fatalf("the lane holds %d repair answers after the purge, want exactly one for R2", len(repairs))
 		}
-		for _, id := range []int64{bootReadsRunR1, bootReadsRunR2, s.short.withheld} {
-			if stored := s.runDelivery(id); !slices.Contains(byRun[id], stored) {
-				t.Errorf("check run %d carries the id %q, none of the repair messages %v the lane holds of it", id, stored, byRun[id])
-			}
+		answer := repairs[0]
+		read := answer.read
+		if read.Kind != contracts.GithubCheckRun || read.ObjectID != bootReadsRunR2 || read.Repo != bootReadsRepo ||
+			read.HeadSHA != bootReadsH1 || read.Status != http.StatusOK ||
+			read.BoundaryEpoch != s.lostRunEpoch || read.Boundary < s.lostRun.RawSequence || read.Boundary >= answer.seq {
+			t.Fatalf("unexpected repair answer at sequence %d: %+v", answer.seq, read)
 		}
-		for _, rerun := range []bootReadsRerun{s.short, s.unplaced} {
-			for _, id := range rerun.ids[1] {
-				if len(byRun[id]) == 0 {
-					t.Errorf("the lane holds no repair message of run %d, which %s's listing names", id, rerun.name)
-				}
-			}
+		rows := bootReadsRows(t, s.database.Pool, bootReadsH1)
+		if stored := rows[fmt.Sprintf("check_run %d", bootReadsRunR2)]; stored.delivery != answer.id {
+			t.Errorf("R2 carries %q, want the exact repair answer's ID %q", stored.delivery, answer.id)
 		}
-		if len(statuses) != 4 {
-			t.Fatalf("the lane holds %d status answers of the repair, want four", len(statuses))
+		var answered int64
+		if err := s.database.Pool.QueryRow(t.Context(), `select answered_through from ci_receipt_debts
+			where stream_epoch = $1 and raw_seq = $2 and delivery_guid = $3`,
+			s.lostRunEpoch, int64(s.lostRun.RawSequence), s.lostRun.DeliveryGUID).Scan(&answered); err != nil {
+			t.Fatalf("read the retained R2 receipt after applying the answer: %v", err)
 		}
-		if stored := s.statusDelivery(bootReadsMarked); stored != statuses[3].id {
-			t.Errorf("ci/marked carries the id %q, want the last status answer's %q", stored, statuses[3].id)
+		if answered != int64(read.Boundary) {
+			t.Errorf("R2's receipt answered through %d, want boundary %d", answered, read.Boundary)
 		}
 	})
 
-	t.Run("the results reads and the window pass leave the ci_repair count at nine", func(t *testing.T) {
-		if len(s.readsBeforeResults) != 9 || len(s.readsAfterWindow) != 9 {
-			t.Errorf("the repair made %d reads before the results reads and %d after the window's pass, want nine each:\n%s",
-				len(s.readsBeforeResults), len(s.readsAfterWindow), strings.Join(s.readsAfterWindow, "\n"))
+	t.Run("R1, S's missing run and ci/marked carry their signed webhook copies", func(t *testing.T) {
+		rows := bootReadsRows(t, s.database.Pool, bootReadsH1)
+		for key, suffix := range map[string]string{
+			fmt.Sprintf("check_run %d", bootReadsRunR1):   "ci.check_run.completed",
+			fmt.Sprintf("check_run %d", s.short.withheld): "ci.check_run.completed",
+			"status " + bootReadsMarked:                  "ci.status.success",
+		} {
+			row := rows[key]
+			if row.seq <= int64(s.restartSeq) || row.epoch != s.lostRunEpoch {
+				t.Fatalf("%s carries %+v, want a retained copy published after the purge", key, row)
+			}
+			msg, err := s.lane.js.GetMsg(bus.Stream, uint64(row.seq))
+			if err != nil {
+				t.Fatalf("get the copy that wrote %s: %v", key, err)
+			}
+			var envelope contracts.Envelope
+			if err := json.Unmarshal(msg.Data, &envelope); err != nil {
+				t.Fatalf("decode the copy that wrote %s: %v", key, err)
+			}
+			if msg.Subject != contracts.GithubSubject(bootReadsOwner, bootReadsName, suffix) ||
+				envelope.SourceEventID != row.delivery || !strings.HasPrefix(row.delivery, "results-rules-") {
+				t.Errorf("%s carries %+v, but message %d is %s (delivery %q), want its signed webhook copy", key, row, row.seq, msg.Subject, envelope.SourceEventID)
+			}
+		}
+	})
+
+	t.Run("the results reads and the window pass cause zero additional CI repair sends", func(t *testing.T) {
+		want := []string{bootReadsLostRunTarget()}
+		if !slices.Equal(s.readsBeforeResults, want) || !slices.Equal(s.readsAfterWindow, want) {
+			t.Errorf("repair requests before the results reads: %v; after the window pass: %v; want only %v at both points",
+				s.readsBeforeResults, s.readsAfterWindow, want)
+		}
+		samples := gitHubSamples(t, bootReadsMetrics(t, s.process))
+		if sends := counted(samples, "envoy_dispatch_github_requests_total", map[string]string{"caller": "results"}); sends != 0 {
+			t.Errorf("the results routes sent %v GitHub requests, want zero", sends)
 		}
 	})
 
@@ -931,17 +910,14 @@ func (s *bootReadsServer) assert(approvalCheck bool) {
 	})
 }
 
-// wantRepairReads are the nine reads the repair owes under ci_repair: R1, R2, S's missing run, page
-// 1 of S's and of N's newest attempt, and the four GraphQL reads of ci/marked.
-func (s *bootReadsServer) wantRepairReads() []string {
-	statusContext := http.MethodPost + " /graphql"
-	return []string{
-		fmt.Sprintf("GET %s/check-runs/%d", bootReadsRepoPath, bootReadsRunR1),
-		fmt.Sprintf("GET %s/check-runs/%d", bootReadsRepoPath, bootReadsRunR2),
-		fmt.Sprintf("GET %s/check-runs/%d", bootReadsRepoPath, s.short.withheld),
-		"GET " + s.short.listingPath(),
-		"GET " + s.unplaced.listingPath(),
-		statusContext, statusContext, statusContext, statusContext,
+func bootReadsLostRunTarget() string {
+	return fmt.Sprintf("GET %s/check-runs/%d", bootReadsRepoPath, bootReadsRunR2)
+}
+
+func (s *bootReadsServer) requireOnlyLostRunRead(t *testing.T) {
+	t.Helper()
+	if got, want := s.repairReads(), []string{bootReadsLostRunTarget()}; !slices.Equal(got, want) {
+		t.Fatalf("automatic CI reads %v, want only %v (zero for retained rows)", got, want)
 	}
 }
 
@@ -957,15 +933,19 @@ func (s *bootReadsServer) repairReads() []string {
 	return reads
 }
 
-// forbiddenNames are the values no read may hold, each with what it names: H2, suite P's and suite
-// W's objects, R3, and R0 with its suite and workflow run.
+// forbiddenNames are the CI objects that cannot authorize automatic reads.
 func (s *bootReadsServer) forbiddenNames() map[string]string {
 	names := map[string]string{bootReadsH2: "H2"}
-	names[strconv.FormatInt(s.partial.suite, 10)] = "suite P"
-	names[strconv.FormatInt(s.partial.workflowRun, 10)] = "suite P's workflow run"
-	for _, ids := range s.partial.ids {
-		for _, id := range ids {
-			names[strconv.FormatInt(id, 10)] = "a run of suite P"
+	names[strconv.FormatInt(bootReadsRunR1, 10)] = "retained R1"
+	names[strconv.FormatInt(bootReadsSuiteA, 10)] = "suite A"
+	names[strconv.FormatInt(bootReadsWorkflowA, 10)] = "suite A's workflow run"
+	for _, rerun := range []bootReadsRerun{s.short, s.partial, s.unplaced} {
+		names[strconv.FormatInt(rerun.suite, 10)] = "suite " + rerun.name
+		names[strconv.FormatInt(rerun.workflowRun, 10)] = "suite " + rerun.name + "'s workflow run"
+		for _, ids := range rerun.ids {
+			for _, id := range ids {
+				names[strconv.FormatInt(id, 10)] = "a run of suite " + rerun.name
+			}
 		}
 	}
 	names[strconv.FormatInt(bootReadsSuiteW, 10)] = "suite W"
@@ -977,27 +957,6 @@ func (s *bootReadsServer) forbiddenNames() map[string]string {
 	names[strconv.FormatInt(bootReadsSuiteZ, 10)] = "R0's suite"
 	names[strconv.FormatInt(bootReadsWorkflowZ, 10)] = "R0's workflow run"
 	return names
-}
-
-// runDelivery is the id check run id's row carries.
-func (s *bootReadsServer) runDelivery(id int64) string {
-	s.t.Helper()
-	var stored string
-	if err := s.database.Pool.QueryRow(context.Background(), `select delivery from ci_check_runs where check_run_id = $1`, id).Scan(&stored); err != nil {
-		s.t.Fatalf("read check run %d's row: %v", id, err)
-	}
-	return stored
-}
-
-// statusDelivery is the id H1's row of context carries.
-func (s *bootReadsServer) statusDelivery(context string) string {
-	s.t.Helper()
-	var stored string
-	if err := s.database.Pool.QueryRow(testwait.Context(s.t), `select delivery from ci_commit_statuses where head_sha = $1 and context = $2`,
-		bootReadsH1, context).Scan(&stored); err != nil {
-		s.t.Fatalf("read H1's row of %s: %v", context, err)
-	}
-	return stored
 }
 
 // head is the record of sha.
