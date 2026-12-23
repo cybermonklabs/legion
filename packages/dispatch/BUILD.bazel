@@ -946,9 +946,10 @@ tool_step_test(
     tools = ["postgresql_server"],
 )
 
-tool_step_test(
+bun_script_test(
     name = "e2e_going_agent",
     timeout = "moderate",
+    before = _HOST_BROWSER_BEFORE,
     command = [_RUN_IDENTITY] + _BUILT + ["e2e/going-card-ci.sh"],
     data = _BUILT_DATA + [
         _RUN_IDENTITY_DATA,
@@ -965,15 +966,13 @@ tool_step_test(
         "LANG",
         "LC_ALL",
     ],
+    overlay = API_GENERATED,
     tags = [
         "cpu:16",
         "exclusive-if-local",
-        "leg-prepare:dispatch-host",
-        "no-sandbox",
-        "requires-network",
         "x86_64",
     ],
-    tools = ["postgresql_server"],
+    tools = _HOST_BROWSER_TOOLS,
 )
 
 # keep in their bazel-bep artifact. Every merge group runs it, as it runs :e2e_multiprocess.
