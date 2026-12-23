@@ -21,27 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// TestEveryWriterOfADeliveryCommitsItsIntentsInItsOwnTransaction is the inventory of the writes
-// that make a delivery (dispatch://INFRA-7343, R1; plan v9, W1 and W3). Its predicate
-// (deliveryWriteRoutes) walks every route the table mounts and selects each write route whose
-// request type declares a member named mentions, target or session_ids, whose path names a
-// session's messages, or whose request is a comment's create or edit (a comment's body names
-// parties, text.ExtractAt), and the four Retry routes by their patterns. Each route it selects is
-// a row of this test or an exemption with its reason, and one that is neither fails by name, as
-// does a row or an exemption of a route it does not select.
-//
-// Each row writes through its route on a server whose beforeDeliveryCommit reads, inside the
-// write's own transaction and before its commit, the delivery intents that transaction holds and
-// the committed ones do not: one per addressee, each with the columns of the plan's W2 and the
-// dedupe id of its D2, its event that write's own event (the post's first event for a Retry), and
-// the claim its attempt row holds. The row is then written again and rolled back at that seam,
-// and none of what the second run held is there after. While each request runs the listener
-// stand-in takes no send and no role lookup, and for every row but the broadcast's, whose reads
-// of its sessions stay before its transaction (the plan's D3), no call at all.
-//
-// Three more rows repeat a keyed write - a comment, a message, a broadcast - under its key: the
-// repeat answers the first run's answer, commits no intent and no attempt, and calls nothing of
-// the listener.
 func TestEveryWriterOfADeliveryCommitsItsIntentsInItsOwnTransaction(t *testing.T) {
 	t.Parallel()
 	rig := newInventoryRig(t)

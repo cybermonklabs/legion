@@ -120,17 +120,6 @@ func seedSearchRecords(t *testing.T, database *store.Store, records ...seededSea
 	return ids
 }
 
-// One route lists the records of a window, page by page from a position, each exactly once: eleven
-// records, seven of them inside [from, to) - the first at from itself, two at one instant, the
-// last a microsecond before to - and four outside it, one a microsecond before from and one at to.
-// Read in pages of two, each page after the last item of the page before, the pages answer the
-// seven in searched_at and id order, none twice, none missing and none outside, each page with the
-// exact total of the window, 7, and each record with the hits alice opened from it, in the order
-// she opened them. A before alone answers the page that ends at it, newest first; an after and a
-// before together the records between them, oldest first; a read naming no limit takes 100. A
-// position that is no time and id, and an after above the newest record, are refused, as is a
-// limit past 500. No window, from alone, and a window of 24 hours and one second are each 400
-// SEARCH_RECORDS_WINDOW_OVER_24_HOURS, at both paths.
 func TestTheSearchRecordsRoutePagesAWindowOnce(t *testing.T) {
 	t.Parallel()
 	handler, database, _, _ := newRegisteredTestServer(t, testServerOptions{})
@@ -271,13 +260,6 @@ func TestTheSearchRecordsRoutePagesAWindowOnce(t *testing.T) {
 	}
 }
 
-// Each filter keeps the records it names and no other, with the exact total of those: a record of
-// each caller kind, source, keyword-only or not, fallback reason and status, and clients of four
-// starts. One row a filter and a value - every fallback reason and none, every status, every
-// source, the caller kinds the records hold, both values of keywords_only, and clients' starts,
-// among them dispatch_ and %, which keep none, since a start is compared as written and neither
-// is a pattern - and one row of four filters at once. Each row's items and total are what the
-// row's own predicate keeps of the seeded records, in their order.
 func TestTheSearchRecordsRouteKeepsWhatEachFilterNames(t *testing.T) {
 	t.Parallel()
 	handler, database, _, _ := newRegisteredTestServer(t, testServerOptions{})
@@ -355,18 +337,6 @@ func TestTheSearchRecordsRouteKeepsWhatEachFilterNames(t *testing.T) {
 	}
 }
 
-// A reader who may see a record reads its words, filters, caller and client, and each result and
-// opened hit only where it may see it, by the node rule of the reference graph and the project rule
-// both: alice's search for marrowquill, which names no project, answers an issue of SEEN, a public
-// project, an issue of HIDDEN, a private project of alice's, a comment alice keeps to herself (a
-// node reserved for its author), and a comment bob deletes once the search has answered; alice
-// opens the two issues. Bob, a full member, so an open reader who sees SEEN and not HIDDEN, reads
-// the record with alice's words, caller and client, the issue of SEEN with its kind, id, address,
-// owner and title, in the results and as an opened hit, and each of the other three by its rank
-// alone, with no kind, id, address or owner. Alice, who owns HIDDEN and wrote the private comment,
-// reads those two with all four, and the deleted comment by its rank alone, as everyone does: it
-// is gone. Carol, a restricted member whom SEEN's access list names, does not read the record at
-// all, since it names no project, and the page's total does not count it.
 func TestAReaderSeesAListedRecordsWordsAndOnlyTheItemsTheyMaySee(t *testing.T) {
 	t.Parallel()
 	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{})
@@ -496,14 +466,6 @@ func TestAReaderSeesAListedRecordsWordsAndOnlyTheItemsTheyMaySee(t *testing.T) {
 	})
 }
 
-// A record is listed, and counted, only to a reader who may see it as it may see every other
-// record. One window holds four records: one whose filters name HIDDEN, a private project of
-// alice's; one that names no project; one of dave, a restricted member on no project, whose filters
-// name SEEN; and one of a session that acted in HIDDEN, whose filters name SEEN. Carol, a
-// restricted member whom SEEN's access list names, so sees SEEN, reads none of the four, and a
-// total of 0. Alice, an open member who owns HIDDEN, reads the first two with their words, and a
-// total that counts every record she reads. An after at the first of the four reads for alice and
-// is refused 400 POSITION_INVALID for carol, since the after check counts only what she may see.
 func TestASearchRecordIsListedOnlyToAReaderWhoMaySeeIt(t *testing.T) {
 	t.Parallel()
 	handler, database, deps, _ := newRegisteredTestServer(t, testServerOptions{})
@@ -570,18 +532,6 @@ func TestASearchRecordIsListedOnlyToAReaderWhoMaySeeIt(t *testing.T) {
 	requireOpenedHitRefused(t, "carol's read after the first record", dispatchRequest(t, handler, http.MethodGet, afterFirst, nil, carol), apicode.PositionInvalid)
 }
 
-// A search's record is held to every project the search named, though it keeps only the first
-// ten of them. Alice searches through GET /api/v2/search-results naming the ten projects ROSTER0
-// to ROSTER9 and then VAULT, a private project of hers; she searches the ten ROSTER projects
-// alone, a record that keeps every project it names; and she searches VAULT alone. Alice is a full
-// member, so she sees each public ROSTER project, and a restricted member who sees one of them may
-// see her as the caller of a search. Erin, an open member who sees every ROSTER project and not
-// VAULT, reads the search of the ten alone and a total of 1. Frank, a restricted member whom each
-// ROSTER project's access list names and VAULT's does not, reads the search of the ten alone and
-// a total of 1 too, so his read holds out the other two for what they named, not for their
-// caller. Neither reads the search of eleven, though each sees the ten projects its record keeps:
-// it named VAULT as the search of VAULT did, whatever its record keeps of its filters. Alice reads
-// all three.
 func TestASearchRecordOfMoreProjectsThanItKeepsIsHeldToEveryProjectItNamed(t *testing.T) {
 	t.Parallel()
 	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{})
@@ -650,13 +600,6 @@ func TestASearchRecordOfMoreProjectsThanItKeepsIsHeldToEveryProjectItNamed(t *te
 	}
 }
 
-// A record's caller is the person its credential acts for, whatever the credential: a search made
-// through a person's own agent token names that person as its caller id, as the request's line
-// does (caller kind token), just as the person's search at a browser does (caller kind user). Dave,
-// a restricted member whom only DAVE's access list names, searches ROSTER both ways; his token lists
-// DAVE, as a restricted member's token lists the projects it works in. Carol, a restricted member
-// whom ROSTER's access list names, shares no project with dave and may not see him, so she reads
-// neither record and a total of 0; alice, an open member, reads both.
 func TestASearchRecordOfAPersonsAgentTokenIsHeldToThePersonRule(t *testing.T) {
 	t.Parallel()
 	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{})
@@ -708,12 +651,6 @@ func TestASearchRecordOfAPersonsAgentTokenIsHeldToThePersonRule(t *testing.T) {
 	}
 }
 
-// A broker-issued token's search names as its caller the person the token acts for, and that
-// person's rule holds it; a broker token that names no person, a fleet's service token, adds no
-// rule. Dave, a restricted member on no project, searches ROSTER through a broker token acting for
-// him, and a fleet searches ROSTER through its service token. Carol, a restricted member whom
-// ROSTER's access list names, may not see dave, so she reads the fleet's search alone and a total
-// of 1; alice, an open member, reads both.
 func TestASearchRecordOfABrokerTokenIsHeldToThePersonRuleOfWhomItActsFor(t *testing.T) {
 	t.Parallel()
 	rig := newBrokerTokenRig(t)
@@ -806,9 +743,6 @@ func requireSearchRecordItem(t *testing.T, what string, item map[string]json.Raw
 	}
 }
 
-// The route reads no record for a request that names no caller: GET /api/v1/search-records and
-// its /api/v2 path, with no credential and with a bearer that is nobody's, are each 401 and
-// answer no record's words.
 func TestTheSearchRecordsRouteRefusesNoCredential(t *testing.T) {
 	t.Parallel()
 	handler, database, _, _ := newRegisteredTestServer(t, testServerOptions{})

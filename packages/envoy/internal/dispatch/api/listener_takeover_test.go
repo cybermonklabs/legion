@@ -262,15 +262,6 @@ func answerWhileCallsAreHeld(
 	return response
 }
 
-// A listener being replaced refuses connections, answers 503, or does not hold a session yet for
-// a few seconds. A send that meets one of those waits out the take-over under the attempt it
-// holds and its own key, and reaches the session once the listener answers. Anything else the
-// listener says - the session does not take this mode, the send itself is refused - is its
-// answer, and the attempt settles failed on that first try. The server runs the window every
-// deployment runs, and the listener client's own five-second window, on a fake clock: the test
-// moves it through each try's backoff and through the window of the call the late answer holds,
-// so every try a case's take-over takes happens with no wall clock spent on it and no answer a
-// loaded machine sends late runs out of a window.
 func TestAListenerTakeOverIsWaitedOutAndARefusalSettlesAtOnce(t *testing.T) {
 	t.Parallel()
 	listener := startTakeOverListener(t)
@@ -370,15 +361,6 @@ func TestAListenerTakeOverIsWaitedOutAndARefusalSettlesAtOnce(t *testing.T) {
 	}
 }
 
-// With no listener configured there is no take-over to wait out: the send settles on its first
-// try, failed with the failure no take-over ends (retryableDeliveryFailure), and the relay never
-// waits out a backoff of the production window the server runs. The relay tries again only after
-// such a backoff, and counts each try on the intent it relays (delivery_intents.attempt_count),
-// so the tries are one: the first, with no retry behind it (dispatch://INFRA-7343). It says
-// nothing of how soon that try runs: the product records the attempt's times but states no bound
-// on how soon an attempt with no listener settles, so a delay before the first try is not this
-// test's to see. The server runs the production window on a fake clock the test never moves, so
-// a try that waited out any part of a take-over would never end at all.
 func TestASendWithNoListenerConfiguredSettlesOnItsFirstTry(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{clock: clocktest.New(time.Now()), takeoverWindow: listenerTakeoverWindow})
@@ -411,14 +393,6 @@ func TestASendWithNoListenerConfiguredSettlesOnItsFirstTry(t *testing.T) {
 	}
 }
 
-// A sender waiting out a take-over renews its claim before each try and settles on the claim it
-// renewed last, so the attempt never reads as abandoned while its sender is still trying: the
-// delivery sweep, run during the wait, sends nothing and opens nothing beside it, and the attempt
-// reaches its session once, under attempt 1, with one receipt. The listener refuses until two
-// tries have found the attempt held and a sweep pass has run, so the try it answers is the fourth
-// and the claim is read at four points across three renewals. The server runs the window every
-// deployment runs, on a fake clock: each try's backoff passes when the test moves that clock, so
-// the tries cost no wall clock and no try a loaded machine makes late falls outside the window.
 // If this test fails because it is brittle, delete it.
 func TestASenderWaitingOutAListenerTakeOverRenewsItsClaimBeforeEachTry(t *testing.T) {
 	t.Parallel()

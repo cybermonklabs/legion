@@ -1,5 +1,3 @@
-// project_scope_test.go drives the real server with an access token the broker scoped to one
-// project, through the same stub broker and the same proof producer broker_token_test.go uses.
 package api
 
 import (
@@ -14,9 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// TestEveryMutatingRouteIsClassed: undecidableWrites, the walk register refuses a route table by,
-// names a mutating row with no class and a row classed as a project's write whose address names
-// no object.
 func TestEveryMutatingRouteIsClassed(t *testing.T) {
 	t.Parallel()
 	served := &server{deps: Deps{TestHooksEnabled: true}}
@@ -41,11 +36,6 @@ func TestEveryMutatingRouteIsClassed(t *testing.T) {
 	})
 }
 
-// The controller rule stands in for the settings scope alone, on a write of the one project a row
-// addresses: register refuses a table where a route, or an authority rule, names it on a GET, on a
-// write of any other class, or beside scopes that are not exactly settings. The table as it
-// stands names it nowhere else, and each misplaced row below is named while the two placed rows
-// are not.
 func TestTheControllerRuleStandsInOnlyForSettingsOnAProjectsWrite(t *testing.T) {
 	t.Parallel()
 	if faults := controllerRuleFaults((&server{deps: Deps{TestHooksEnabled: true}}).routes()); len(faults) > 0 {
@@ -272,12 +262,6 @@ func hyphenatedEveryFour(id string) string {
 	return spelled.String()
 }
 
-// TestAProjectScopedTokenWritesAnotherProjectsObjects: one real token, two projects. A credential
-// that names one project writes another project's objects as a credential that names none does
-// (INFRA-4799), so every addressing kind the check resolves reaches the handler in the other
-// project and gets the handler's own answer, the one the same write gets in the token's own
-// project, and never the project check's refusal. Each id-addressed kind runs under both
-// spellings of its uuid, since the check and the handler have to read a path the same way.
 func TestAProjectScopedTokenWritesAnotherProjectsObjects(t *testing.T) {
 	t.Parallel()
 	rig := newBrokerTokenRig(t)
@@ -307,18 +291,6 @@ func TestAProjectScopedTokenWritesAnotherProjectsObjects(t *testing.T) {
 	}
 }
 
-// TestATargetThatResolvesToNoProjectIsRefusedToAProjectScopedToken: the check fails closed, so
-// a target it cannot resolve to a project is refused to a project-scoped token. No project holds
-// such a target, or nothing does — an id nobody has, and an id that is no uuid in any spelling.
-// A refusal does not repeat the token. It
-// does not close the existence oracle. A write to an object that exists reaches its handler,
-// and this refusal reads differently, so a scoped caller can tell an object that exists from an
-// id nobody holds. Nothing is read out that way, since no GET route is project-scoped. What it
-// learns is which of its own writes addressed something that exists.
-//
-// This replaces the assertion that such a target kept its handler's answer for every caller.
-// It still does for a caller that names no project, which is every credential but a
-// project-scoped broker token, and the second half holds that.
 func TestATargetThatResolvesToNoProjectIsRefusedToAProjectScopedToken(t *testing.T) {
 	t.Parallel()
 	rig := newBrokerTokenRig(t)
@@ -370,9 +342,6 @@ func TestATargetThatResolvesToNoProjectIsRefusedToAProjectScopedToken(t *testing
 	}
 }
 
-// TestADeploymentWriteIsRefusedToAProjectScopedToken: a credential that names one project
-// may not create another. The same write by a person and by a personal token, neither of which names a project,
-// is untouched.
 func TestADeploymentWriteIsRefusedToAProjectScopedToken(t *testing.T) {
 	t.Parallel()
 	rig := newBrokerTokenRig(t)
@@ -397,9 +366,6 @@ func TestADeploymentWriteIsRefusedToAProjectScopedToken(t *testing.T) {
 	}
 }
 
-// TestCredentialsThatNameNoProjectAreUnaffected: the check is a no-op for every credential that
-// exists today. A person and a personal token write both projects, and the deployment-wide
-// create too.
 func TestCredentialsThatNameNoProjectAreUnaffected(t *testing.T) {
 	t.Parallel()
 	rig := newBrokerTokenRig(t)
@@ -442,10 +408,6 @@ func TestCredentialsThatNameNoProjectAreUnaffected(t *testing.T) {
 	}
 }
 
-// TestAProjectScopedTokenCreatesAnIssueInAnotherProject: the one write whose project its address
-// does not name, so its handler reads the project from the body. A credential that names one
-// project creates an issue in another project as a credential that names none does
-// (INFRA-4799), and in its own project as before.
 func TestAProjectScopedTokenCreatesAnIssueInAnotherProject(t *testing.T) {
 	t.Parallel()
 	rig := newBrokerTokenRig(t)
@@ -478,10 +440,6 @@ func TestAProjectScopedTokenCreatesAnIssueInAnotherProject(t *testing.T) {
 	}
 }
 
-// TestAProjectScopedTokenCommentsOnAnotherProjectsIssue: a comment on another project's issue is
-// written as a credential that names no project writes it (INFRA-4799). The answer is the
-// comment on that issue, and a person reading that issue's comments reads it, written by the
-// session the token proved.
 func TestAProjectScopedTokenCommentsOnAnotherProjectsIssue(t *testing.T) {
 	t.Parallel()
 	rig := newBrokerTokenRig(t)

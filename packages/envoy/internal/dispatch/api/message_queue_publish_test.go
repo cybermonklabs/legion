@@ -137,10 +137,6 @@ func sendFindsNoSessionListener(t *testing.T) (*httptest.Server, func() []listen
 	}
 }
 
-// A person's direct message to a session the listener's registry answers 404 for, and its
-// known-session store does not hold either, is queued: Dispatch makes no send, publishes the
-// message on the session's own subject once, and records the attempt queued with that envelope,
-// in its row and in the receipt the conversation renders.
 func TestATargetedMessageToASessionNoStoreHoldsIsQueuedByDispatch(t *testing.T) {
 	t.Parallel()
 	listener := stoppedAndLive(t)
@@ -207,9 +203,6 @@ func requireIntentPendingAndClaimed(t *testing.T, database *store.Store, message
 	}
 }
 
-// A message the exiting process's relay could not queue before the exit deadline is left pending
-// with its delivery intent, and the next process's relay queues it under the same key: one
-// publish, the attempt queued with its envelope, and one receipt.
 func TestASuccessorsRelayQueuesAMessageTheExitingProcessLeftPending(t *testing.T) {
 	t.Parallel()
 	listener := stoppedAndLive(t)
@@ -349,11 +342,6 @@ func TestDispatchQueuedPublishCutoffRecordsTheReceiptOwedByAReply(t *testing.T) 
 	}
 }
 
-// A send the registry let through and the listener answered 404 is the same fact as the registry's
-// own 404, so it is queued too, as the very envelope the listener's route would have stored had
-// it held the record, and a repeat under the same key is the duplicate the stream reports rather
-// than a second copy. A publish that fails queues nothing: the attempt fails with the publish's
-// own error after the listener's, so the person can retry it.
 func TestATargetedMessageWhoseSendFindsNoLiveSessionIsQueuedByDispatch(t *testing.T) {
 	t.Parallel()
 	t.Run("queued as the envelope the send would have stored", func(t *testing.T) {
@@ -423,9 +411,6 @@ func TestATargetedMessageWhoseSendFindsNoLiveSessionIsQueuedByDispatch(t *testin
 	})
 }
 
-// A deployment with no bus to publish on - NATS disabled, no test hooks - records a targeted
-// message to a session no store of the listener's holds failed, as it did before Dispatch queued
-// any, from the registry's 404 and from the send's alike.
 func TestATargetedMessageWithNoPublisherFails(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -460,10 +445,6 @@ func TestATargetedMessageWithNoPublisherFails(t *testing.T) {
 	}
 }
 
-// Dispatch queues a message only on the subject of the session its target names. A listener that
-// answers the read of s1 with another session's record puts that session on the attempt, whether
-// the record reads gone or the send to it then finds none; queued, the message would go onto that
-// other session's subject. So it is not queued, and the attempt settles failed with the answer.
 func TestATargetedMessageWhoseAttemptNamesAnotherSessionIsNotQueued(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -506,12 +487,6 @@ func TestATargetedMessageWhoseAttemptNamesAnotherSessionIsNotQueued(t *testing.T
 	}
 }
 
-// A sender queues a message only while it still holds the attempt. Here the session answers the
-// attempt inside the relay's renew, on the renew's own read of the registry, after the renew
-// began and before it takes the claim again, so the renew finds the attempt no longer its own: it
-// publishes nothing, since the session already has the message, and the attempt reads as the
-// session's answer made it. The server runs production's take-over window, so the relay's second
-// try, after its first backoff, is where the renew begins.
 func TestATargetedMessageAnsweredBetweenItsTriesIsNotQueued(t *testing.T) {
 	t.Parallel()
 	var handler http.Handler
@@ -565,12 +540,6 @@ func TestATargetedMessageAnsweredBetweenItsTriesIsNotQueued(t *testing.T) {
 	}
 }
 
-// A sender re-checks its claim immediately before it queues, as it does before each try. Here the
-// message's author deletes it while its one try waits on the listener, whose send then answers
-// that it holds no live session for s1. The delete settled the attempt meanwhile, so the sender
-// publishes nothing - a copy queued now would hold the deleted body for s1 to read when it
-// registers again - and the attempt reads as the delete left it, with the one receipt the delete
-// appended.
 func TestATargetedMessageDeletedDuringItsLastTryIsNotQueued(t *testing.T) {
 	t.Parallel()
 	landed := make(chan string, 1)
@@ -633,10 +602,6 @@ func TestATargetedMessageDeletedDuringItsLastTryIsNotQueued(t *testing.T) {
 	}
 }
 
-// A message to a role keeps its failure when the role's holder is gone: the role names no session
-// to queue for, and a session that held the role once is not where a role's message goes. That
-// holds when the role read refuses for a holder that is gone, and when it named a holder whose
-// send then found no live session.
 func TestAMessageToARoleWhoseHolderIsGoneStillFails(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -688,9 +653,6 @@ func TestAMessageToARoleWhoseHolderIsGoneStillFails(t *testing.T) {
 	}
 }
 
-// A model or thinking switch asks for a session running now on every send of it, so it is never
-// stored for a session that is not running: one no store of the listener's holds keeps its
-// failure, and Dispatch publishes nothing for it.
 func TestASwitchToASessionNoStoreHoldsIsNotQueued(t *testing.T) {
 	t.Parallel()
 	listener := stoppedAndLive(t)

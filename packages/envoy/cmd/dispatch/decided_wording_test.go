@@ -9,18 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// A database a release before LEGION-651 wrote holds decided asks whose rows a document's
-// rewording reworded after their decision. Dispatch's boot gives each its decided wording back,
-// the previous wording of the first ask.edited after its latest decision, and logs the ask, its
-// document and the restored question, then the count. Of five asks on one spec, it restores only
-// the one answered and then reworded: one answered again after the rewording holds a decision on
-// the new wording, one reworded while open and one reopened before its rewording were decided on
-// nothing they no longer ask, and one reworded and back again already asks its decided wording.
-// The boot marks the restored ask's own spec owed a settlement, whose block still asks the
-// rewording beside the decision until that settlement writes the decided wording back, and a
-// record copy of the spec taken while the reworded ask's row held the rewording, which showed the
-// decision on the reworded question and opens its own ask at that settlement; a document holding
-// the block of an ask the boot left as it was owes none.
 func TestDispatchBootRestoresADecidedAskAnEarlierReleaseReworded(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -44,8 +32,6 @@ func TestDispatchBootRestoresADecidedAskAnEarlierReleaseReworded(t *testing.T) {
 			values ('CORE-1', 'CORE', 1, 'Spec', '{"kind":"session","id":"s"}', 'U')`,
 		`insert into artifacts (id, issue_key, project_key, slug, name, kind, is_primary, created_by)
 			values ('` + spec + `', 'CORE-1', 'CORE', 'spec', 'spec.md', 'doc', true, '{"kind":"session","id":"s"}')`,
-		// The record copy holds the reworded ask's block as its row asked it before the boot; the
-		// notes hold the block of the ask answered again after its rewording.
 		`insert into artifacts (id, issue_key, project_key, slug, name, kind, created_by) values
 			('` + record + `', 'CORE-1', 'CORE', 'record', 'record.md', 'doc', '{"kind":"session","id":"s"}'),
 			('` + notes + `', 'CORE-1', 'CORE', 'notes', 'notes.md', 'doc', '{"kind":"session","id":"s"}')`,
@@ -66,8 +52,6 @@ Ship on Tuesday?
 			t.Fatalf("seed the issue: %v", err)
 		}
 	}
-	// ask stores one block ask of the spec as a release before LEGION-651 left it: its question,
-	// options and urgency as wording says, in state with answer.
 	ask := func(id, wording, urgency, state string, answer any) {
 		t.Helper()
 		if _, err := database.Pool.Exec(ctx, `
@@ -116,7 +100,6 @@ Ship on Tuesday?
 	answered(unchanged)
 	edited(unchanged)
 
-	// The settlements the boot arms wait five minutes, so the debts are still there to read.
 	process := startDispatchProcessWithSettleDelay(t, database.Pool.Config().ConnString(), 5*time.Minute)
 	process.waitHealthy(t)
 	process.WaitForOutput(t, `msg="dispatch: restored decided asks' wordings" restored=1`)

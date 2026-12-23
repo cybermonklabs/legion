@@ -123,11 +123,6 @@ func documentAppendCount(t *testing.T, database *store.Store, artifactID string)
 	return appends
 }
 
-// TestTheTextReadsAnswerTheDocumentsCountOfDeletes: each text route answers delete_count beside
-// the markdown: 0 for a document never deleted - the member is there, not omitted - and, for a
-// document a database holds marked by a build of the marked delete, the count its row of
-// artifact_deletions holds, which is how many times that build deleted it. No route of this build
-// raises it, so a page of this build keeps every edit it saved (pending-edits' count rule).
 func TestTheTextReadsAnswerTheDocumentsCountOfDeletes(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})
@@ -170,12 +165,6 @@ func TestTheTextReadsAnswerTheDocumentsCountOfDeletes(t *testing.T) {
 	requireCount(live, "2")
 }
 
-// TestADeletedDocumentsRefusalNamesWhoAndWhen: the refusal every route gives a document a
-// database holds marked deleted (artifactDeletedError) is answered 410 ARTIFACT_DELETED with the
-// mark beside the code and the message - when, and who - and the message names the document, who
-// deleted it, when, and that this Dispatch restores no document, and names no restore command, which
-// would be refused. It carries Cache-Control: no-store, since a browser keeps a 410 with none as
-// fresh for ever. A live document is refused nothing.
 func TestADeletedDocumentsRefusalNamesWhoAndWhen(t *testing.T) {
 	t.Parallel()
 	at := time.Date(2026, 11, 30, 14, 23, 32, 0, time.UTC)

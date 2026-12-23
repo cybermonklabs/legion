@@ -58,10 +58,6 @@ func liveSocketOfBuild(rig *liveSocketRig, build string) string {
 	return rig.url + "?" + url.Values{contracts.LiveSocketWebBuildParam: {build}}.Encode()
 }
 
-// A page names its build on its live socket's upgrade. Once the fleet has served one build alone
-// for an hour, a page of another build is told that its build is retired: Dispatch accepts the
-// upgrade, so the page reads the close code, and closes the socket at once with
-// contracts.LiveSocketBuildRetiredClose, which the page turns into Reload.
 func TestALiveSocketOfARetiredBuildIsClosedAsRetired(t *testing.T) {
 	t.Parallel()
 	rig := newLiveSocketRig(t, testServerOptions{}, nil)
@@ -77,14 +73,6 @@ func TestALiveSocketOfARetiredBuildIsClosedAsRetired(t *testing.T) {
 	rig.sockets(t, 0)
 }
 
-// Every other served socket is served as before: the live build's own, one that names a value no
-// build's entry chunk spells (Vite's dev server names its build id) or one longer than any entry
-// chunk, a bearer that names none, and any page while two builds are live (a rolling update or a
-// rollback), while the one live build first
-// started less than an hour ago, or within an hour of the fleet last serving another build: the
-// end of a rollout that kept two builds live past an hour, a rollback to a build that first
-// started days ago, and the undo of a rollout stopped halfway, whose process left by deregistering
-// or by dying.
 func TestALiveSocketIsServedUnlessItsBuildIsRetired(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

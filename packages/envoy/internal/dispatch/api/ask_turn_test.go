@@ -88,10 +88,6 @@ func latestCommentCreatedPayload(t *testing.T, handler http.Handler, issueKey st
 	return nil
 }
 
-// An open ask waits on the human until someone replies; a session's plain reply
-// keeps it that way, a session's progress note (turn agent) keeps the turn with
-// the agent, and a human's reply always hands the turn to the agent, whatever
-// turn the request claims.
 func TestAskReplyTurnDecidesWhoTheAskWaitsOn(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -172,8 +168,6 @@ func TestAskReplyTurnDecidesWhoTheAskWaitsOn(t *testing.T) {
 	}
 }
 
-// The inbox groups asks by whose turn it is, not by who replied last: a progress
-// note keeps its ask with the human-replied ones under "waiting on agents".
 func TestInboxGroupsProgressNotedAskWithThoseWaitingOnAgents(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -195,10 +189,6 @@ func TestInboxGroupsProgressNotedAskWithThoseWaitingOnAgents(t *testing.T) {
 	}
 }
 
-// Priority outranks whose turn it is: the inbox orders every row by the owning
-// issue's priority (unset last) and only then puts the human-turn asks before the
-// agent-turn ones, so a P0 ask an agent is still working on sits above a P2 ask
-// nobody has answered.
 func TestInboxOrdersByPriorityBeforeWhoseTurn(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -304,15 +294,6 @@ func oneConnectionHandler(t *testing.T, deps Deps) (http.Handler, uint32) {
 	return mux, pid
 }
 
-// A comment's created_at is when its insert ran (migration 0065's default), after the reply took
-// the owner row, so the thread's newest reply is the one that committed last. Here the agent's
-// reply begins first and waits for the owner row while a human's reply, begun after it, commits;
-// the agent's reply is the newer one, and the ask's turn, its Inbox row and its place in the Inbox
-// follow it. The test holds the owner row and writes the human's reply directly, in a transaction
-// that begins after the agent's: a reply that took the owner row itself would commit at that
-// moment or later, with a created_at no later than its commit. Stamped at its transaction's start,
-// the agent's reply would sort before the human's, and the ask would wait on the agent that had
-// already answered.
 func TestAReplyThatWaitedForTheOwnerRowIsTheNewest(t *testing.T) {
 	t.Parallel()
 	for _, path := range []struct {

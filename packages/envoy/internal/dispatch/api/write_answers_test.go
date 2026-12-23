@@ -110,9 +110,6 @@ func (f writeAnswersFixture) requireMessageAnswerListsTheRead(t *testing.T, writ
 	requireAnswerListsTheRead(t, write, "GET /api/v1/messages/"+id, answer, stored, "deliveries")
 }
 
-// Each write to a comment answers the comment with the mention it carries and the attempt that
-// mention wrote, as a read made right after the write lists them: the author's edit and delete,
-// a thread's resolve and its reopen, and a suggestion's accept and its reject.
 // If this test fails because it is brittle, delete it.
 func TestCommentWriteAnswersListTheMentionsAndDeliveriesAReadLists(t *testing.T) {
 	t.Parallel()
@@ -167,8 +164,6 @@ func TestCommentWriteAnswersListTheMentionsAndDeliveriesAReadLists(t *testing.T)
 	}
 }
 
-// The edit and the delete of an issue message sent to a role answer the message with the attempt
-// that send wrote, as a read made right after each lists it.
 // If this test fails because it is brittle, delete it.
 func TestMessageCorrectionAnswersListTheDeliveriesAReadLists(t *testing.T) {
 	t.Parallel()
@@ -210,13 +205,6 @@ func (f writeAnswersFixture) rowColumns(t *testing.T, rows, columns, id string) 
 	return read
 }
 
-// A write whose answer cannot be read answers an error and leaves the post as it was: the edit
-// and the delete of a comment and of an issue message, and a comment's resolve, reopen, accept
-// and reject. A write that read the attempts its answer lists after its commit answered 500 for
-// a write that had landed, and a retried delete then met 409 POST_DELETED. Each row reads, before
-// and after the write, columns of the post's row that show whether the write landed, and wants
-// them equal: for the edits and the deletes body, edited_at and deleted_at, of which each write
-// moves some.
 func TestAWriteWhoseAnswerCannotBeReadDoesNotLand(t *testing.T) {
 	t.Parallel()
 	f := newWriteAnswersFixture(t)

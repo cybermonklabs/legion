@@ -83,12 +83,6 @@ func endedByTheDelete(t *testing.T, answer *httptest.ResponseRecorder) {
 	}
 }
 
-// The settle beats the sender. A sender claims its attempt and then resolves the mention with
-// nothing held; the comment's delete commits in between and settles that attempt, moving its
-// claim. The record of the resolution is scoped to the claim, so it finds the attempt no longer
-// the sender's, and the sender sends nothing: the listener takes no frame of the Retry, and the
-// attempt reads as the delete left it. A sender that sent on a claim it no longer held put the
-// withdrawn text on the wire after the delete had committed.
 func TestAMentionSendWhoseClaimADeleteSettledSendsNothing(t *testing.T) {
 	t.Parallel()
 	mention := newMentionRetryBehindADelete(t, "A delete inside a send's resolution")
@@ -107,10 +101,6 @@ func TestAMentionSendWhoseClaimADeleteSettledSendsNothing(t *testing.T) {
 	}
 }
 
-// The send first, then the delete: the Retry's frame reached s1 and only its answer was
-// outstanding when the delete settled its attempt. The attempt and its receipt read the delete's
-// words, and they stay true of that attempt, frame and all: the words say the delete ended it and
-// nothing of whether a frame had gone out, which here it had.
 func TestAMentionWhoseFrameLeftBeforeTheDeleteReadsEndedByThePostsDelete(t *testing.T) {
 	t.Parallel()
 	mention := newMentionRetryBehindADelete(t, "A delete after a send left")

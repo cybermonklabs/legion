@@ -11,11 +11,6 @@ const approvalMovedTwoPaths = `(a.kind = 'approval'
 		and (jsonb_path_exists(a.approval, '$.documents[*] ? (@.requested_version < @.version)')
 			or jsonb_path_exists(a.approval, '$ ? (!exists(@.documents) && @.requested_version < @.version)')))`
 
-// The moved-approval rule reads the documents key first and then runs one path query, where the
-// rule before it ran both. It answers as that rule did for every shape an approval column or an
-// older payload can hold: SQL null, JSON null, an array, an object with no documents key (moved
-// and not moved), an object whose documents is null, and documents of which one is moved or none
-// is, and for an ask that is not an approval.
 // If this test fails because it is brittle, delete it.
 func TestTheMovedApprovalRuleAnswersAsTheTwoPathRuleDid(t *testing.T) {
 	t.Parallel()

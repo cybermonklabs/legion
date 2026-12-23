@@ -209,9 +209,6 @@ func TestRouteStatusIsUnknownWhenTheListenerDoesNotAnswer(t *testing.T) {
 	requireReach(t, handler, key, "unknown", "", "unreachable")
 }
 
-// While the listener refuses its list as refilling, the role's holder is still running: the
-// route reads unknown with the reason, never no_holder, and reads live again once the list is
-// back.
 func TestRouteStatusIsUnknownWhileTheListenerRefills(t *testing.T) {
 	t.Parallel()
 	roster := &fakeRoster{}
@@ -411,11 +408,6 @@ func listedRoster(t *testing.T, served *server) routeRoster {
 	return listed
 }
 
-// A session past its live window still holds its role and still receives: what is sent to it is
-// stored and waits. So a route to it reads holder_unresponsive, naming that holder, and neither
-// live (which would promise a session that answers now) nor no_holder (which the owner audit
-// reads as "nobody is working this", and which would have a person hand the work to someone
-// else). Both kinds of route answer the same way, since both reach one session.
 func TestRouteReachNamesAnUnresponsiveHolderRatherThanDroppingIt(t *testing.T) {
 	t.Parallel()
 	served := stateRosterServer(t, []map[string]any{
@@ -445,9 +437,6 @@ func TestRouteReachNamesAnUnresponsiveHolderRatherThanDroppingIt(t *testing.T) {
 	}
 }
 
-// The route_status filter takes the new state by name, so a reader can list exactly the issues
-// whose holder has stopped answering - and no_holder, which is the filter an audit uses to find
-// unworked issues, keeps excluding them.
 func TestRouteStatusFilterTakesHolderUnresponsive(t *testing.T) {
 	t.Parallel()
 	for _, value := range []string{"live", "holder_unresponsive", "no_holder", "unknown", ""} {
@@ -461,10 +450,6 @@ func TestRouteStatusFilterTakesHolderUnresponsive(t *testing.T) {
 	}
 }
 
-// What an issue read says about the session holding its claim. The read's source is this
-// roster, so it answers for a holder the roster lists (live or unresponsive) and reads one it
-// does not list as gone; takeable_at is the instant another agent may take the claim without a
-// person, which is only ever answered for a holder that will come free.
 func TestClaimLivenessDatesWhenAnUnresponsiveHoldersClaimComesFree(t *testing.T) {
 	t.Parallel()
 	const lastSeen = 1700000000000
@@ -514,14 +499,6 @@ func TestClaimLivenessDatesWhenAnUnresponsiveHoldersClaimComesFree(t *testing.T)
 	}
 }
 
-// The route_roster row the release before session states stored carries its sessions with no
-// state at all, and every process reads that one row until an answer replaces it. Left at the
-// zero state each of those sessions would be nobody: every route to one no_holder and every
-// claim it holds gone, so a rolling deploy would report the whole fleet absent. That release
-// asked the listener for the live list alone, so a session on its row is one it read live, and
-// that is how this one reads it. The empty field is the whole difference: a row this release
-// stores names a state on every session it carries - and never gone, which is a session the
-// list does not carry at all - so a state it does name is read as it stands.
 func TestAStoredRowFromBeforeSessionStatesReadsItsSessionsLive(t *testing.T) {
 	t.Parallel()
 	const lastSeen = 1700000000000
@@ -558,11 +535,6 @@ func TestAStoredRowFromBeforeSessionStatesReadsItsSessionsLive(t *testing.T) {
 	}
 }
 
-// A route is judged against the stored listener answer, the route_roster row. When the database
-// cannot read that row, the failure is the database's: a filter for a judged state answers it as
-// one, never as the listener's silence (503 ENVOY_UNAVAILABLE, whose remedy - route_status=unknown
-// - points an operator at the listener). A read that only shows a route still serves the issue,
-// with its route unknown.
 func TestARouteStatusFilterAnswersAFailedRosterReadAsTheDatabases(t *testing.T) {
 	t.Parallel()
 	roster := &fakeRoster{}
@@ -600,11 +572,6 @@ func secondRouteStatusServer(t *testing.T, served *server) (http.Handler, *serve
 	return mux, other
 }
 
-// Two server processes judge a route against one listener answer: the one the first stored
-// serves the second for its TTL, so a route the first reads live is never read as reaching nobody
-// on the second because the second asked the listener a moment later, and the second makes no
-// call of its own. The answered TTL is past the run (pastTheRun), so a slow machine's reads stay
-// inside it.
 func TestTwoServersJudgeARouteAgainstTheOneStoredListenerAnswer(t *testing.T) {
 	t.Parallel()
 	roster := &fakeRoster{}
@@ -630,9 +597,6 @@ func TestTwoServersJudgeARouteAgainstTheOneStoredListenerAnswer(t *testing.T) {
 	}
 }
 
-// A listener failure one server meets is every server's: the stored silence has the second read
-// unknown too, without a call of its own, even though the listener answers again by then. Both
-// TTLs are past the run (pastTheRun), so a slow machine's reads stay inside the silence.
 func TestAListenerFailureOneServerMetReadsUnknownOnTheOther(t *testing.T) {
 	t.Parallel()
 	roster := &fakeRoster{}
@@ -660,13 +624,6 @@ func TestAListenerFailureOneServerMetReadsUnknownOnTheOther(t *testing.T) {
 	}
 }
 
-// A refill one server met is a refill on every server. dispatch://INFRA-261's approved spec
-// (version 14) has every Dispatch view that reads the agent list - the Agents page and route
-// status among them - show a refilling state while the listener refills, and never an agent's
-// absence or an unreachable listener. The second server reads the answer the first stored, so it
-// must show that same refilling state: route status unknown for the refilling reason, and the
-// Agents read the ENVOY_REFILLING answer with the listener's own Retry-After. Both TTLs are past
-// the run (pastTheRun), so a slow machine's reads stay inside them.
 func TestARefillOneServerMetIsARefillOnTheOther(t *testing.T) {
 	t.Parallel()
 	roster := &fakeRoster{}
@@ -682,13 +639,6 @@ func TestARefillOneServerMetIsARefillOnTheOther(t *testing.T) {
 	requireEnvoyRefilling(t, dispatchRequest(t, other, http.MethodGet, "/api/v1/agents", nil, "alice"), "7")
 }
 
-// A listener answer is stored only over an older one, by when its call was sent: a fetch that was
-// sent first and answers last does not replace the answer a later fetch on the other server
-// stored, and the reads waiting on it are served that newer answer. The listener holds its first
-// call and answers it with nobody; every later call lists ses-sre holding sre. Both servers run
-// on a clock that stands still (clocktest.Held), so neither the listener client's window nor the
-// fetch's bound ends the first fetch while the test holds it, and an answer serves past the run
-// (pastTheRun), so the reads below stay inside the newer one however slow the machine.
 func TestAnOlderListenerAnswerNeverReplacesANewerOne(t *testing.T) {
 	t.Parallel()
 	var calls atomic.Int32

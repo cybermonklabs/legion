@@ -212,11 +212,6 @@ func assertAnswered(t *testing.T, name string, response *httptest.ResponseRecord
 	}
 }
 
-// A message to a session whose read answers handoff true, on an issue and on the conversation
-// page, is sent to that session in any mode and recorded sent there, the listener hands each to
-// the session's daemon, nothing is published, and the session's reply, which its daemon posts,
-// answers each. A session whose idle issue pod the daemon released is such a session too: the
-// listener's read says which it hands off, and Dispatch reads nothing else of it.
 func TestAMessageToASessionWhoseReadSaysHandoffIsSentThereAndTakesItsReply(t *testing.T) {
 	t.Parallel()
 	listener := newStoppedAgentListener(t)
@@ -252,9 +247,6 @@ func TestAMessageToASessionWhoseReadSaysHandoffIsSentThereAndTakesItsReply(t *te
 	assertAnswered(t, "the issue-less message", replyAs(t, handler, issueless.ID, stoppedAgent, "Same answer."), issueless.ID)
 }
 
-// A mention of a session whose read answers handoff true is sent to that session and recorded sent
-// there, the listener hands it to the session's daemon, and the session's reply, which its daemon
-// posts, answers it in the mentioning comment's thread.
 func TestAMentionOfASessionWhoseReadSaysHandoffIsSentThereAndTakesItsReply(t *testing.T) {
 	t.Parallel()
 	listener := newStoppedAgentListener(t)
@@ -293,18 +285,6 @@ func TestAMentionOfASessionWhoseReadSaysHandoffIsSentThereAndTakesItsReply(t *te
 	}
 }
 
-// A session read and a role read whose 404s say no Legion daemon takes the send - leaving handoff
-// and answering out, as a listener that predates them, an edge listener and one whose project does
-// not answer do, or writing them false - get main's answer, and nothing is sent: a message to the
-// session, whose answer is no live session, is queued by Dispatch itself on the session's own
-// subject (queueForUnknownSession), a mention of the session fails with that answer, and a role
-// message fails with the listener's no-holder answer. A comment's mention of a Legion role of its
-// own issue is the one delivery published (keptForIssueRole): the listener keeps it for
-// the role's first holder, a project that does not answer gets no hand-off, and the attempt reads
-// queued with the kept copy's envelope. A mention of a role of another issue of the same project,
-// or of another project, fails with the listener's no-holder answer and publishes nothing. A
-// session whose read names no handoff while its project answers - one no daemon answers for - is
-// answered the same way.
 // If this test fails because it is brittle, delete it.
 func TestALookupThatNamesNoDaemonGetsMainsAnswerAndNothingIsSentOrPublished(t *testing.T) {
 	t.Parallel()
@@ -415,14 +395,6 @@ func TestALookupThatNamesNoDaemonGetsMainsAnswerAndNothingIsSentOrPublished(t *t
 	}
 }
 
-// A session whose read said handoff true may still be handed to no daemon by the time it is sent
-// to: the listener refuses the send, or, for a project that said it stopped answering after the
-// read, only stores it for the stopped session. Either is the listener's own answer for the route,
-// no live session: a message to the session, on an issue and on the conversation page, is queued by
-// Dispatch itself on the session's own subject (queueForUnknownSession), and a mention of it fails
-// with that answer and no session. Every try - a delivery tries again inside the take-over window,
-// since no live session is what a take-over answers too - goes to that session, and nothing is
-// published.
 // If this test fails because it is brittle, delete it.
 func TestASessionTheListenerHandsToNoDaemonAtTheSendGetsTheListenersAnswer(t *testing.T) {
 	t.Parallel()

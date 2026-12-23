@@ -19,9 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// Each of the seven fixture texts of v-form, and each of the two texts of a procedure, on each of
-// the six paths to a person's approval, is refused with its node and rule, and leaves nothing
-// written (requireEveryApprovalRouteRefuses).
 func TestEveryApprovalRouteRefusesABreakOfTheForm(t *testing.T) {
 	t.Parallel()
 	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
@@ -104,14 +101,6 @@ func requireEveryApprovalRouteRefuses(t *testing.T, tree specFormTree, fault for
 	}
 }
 
-// The repair pass, which restores the asks of an issue an older release reopened, leaves a broken
-// approval request resolved with the findings, as a reopen does, and a second pass finds nothing
-// left. Each of the seven fixture texts of v-form, and each of the two texts of a procedure, is
-// sent through it one at a time, with the assertions of the six other paths: the reason names the
-// node and the rule, the request is not opened again, no review is written, and the person's
-// Approve of it is refused. The control of v-form, a statement of two sentences of 25 words each,
-// beside a procedure of one instruction in 20 words, is restored open, and the person's Approve of
-// it is taken.
 // If this test fails because it is brittle, delete it.
 func TestTheRepairPassDoesNotOpenABrokenRequestAgain(t *testing.T) {
 	t.Parallel()
@@ -181,9 +170,6 @@ func withdrawnByAnOlderRelease(t *testing.T, f repairFixture, tree specFormTree,
 	return withdrawnRequest{issue: issue.Key, request: request, seq: lastIssueSeq(t, f.database, issue.Key), reopener: reopener}
 }
 
-// A request for changes is never gated: the person sends the refusal's changes_reason to the
-// author, who reads it as the answer to the request, or, with no request open, in the review's
-// reason, on the document's reviews and in the issue's artifact.changes_requested event.
 func TestARequestForChangesIsNotGated(t *testing.T) {
 	t.Parallel()
 	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
@@ -264,7 +250,6 @@ func jsonString(t *testing.T, value string) string {
 const twentyFiveWords = "Dispatch shows the person each question of each issue that the person follows, with the time of the question and the name of its project. " +
 	"Dispatch shows the person each approval request that waits on the person, with the document, its version and the short summary that its agent wrote."
 
-// Every route takes the control of v-form: a statement of two sentences of 25 words each.
 func TestAnApprovalRouteTakesAStatementOfTwoSentencesOfTwentyFiveWords(t *testing.T) {
 	t.Parallel()
 	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
@@ -329,8 +314,6 @@ func ptrText(value *string) string {
 	return *value
 }
 
-// A server whose setting names no root covers nothing: a three-sentence spec is approved, and the
-// read says no root is named.
 func TestNoRootNamedCoversNothing(t *testing.T) {
 	t.Parallel()
 	tree := newSpecFormTree(t, testServerOptions{})
@@ -345,7 +328,6 @@ func TestNoRootNamedCoversNothing(t *testing.T) {
 	}
 }
 
-// A tree with a terms.md of its own is not The Spec: only the setting names a root.
 func TestAnUnrelatedTreeWithTermsMdIsNotRefused(t *testing.T) {
 	t.Parallel()
 	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
@@ -358,7 +340,6 @@ func TestAnUnrelatedTreeWithTermsMdIsNotRefused(t *testing.T) {
 	requireScope(t, specFormReadOf(t, tree.handler, child.PrimaryArtifactID), "outside", nil)
 }
 
-// A covered issue's notes.md is not its spec or its Verification document, so it is not judged.
 func TestACoveredLevelsNotesAreNotRefused(t *testing.T) {
 	t.Parallel()
 	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
@@ -372,7 +353,6 @@ func TestACoveredLevelsNotesAreNotRefused(t *testing.T) {
 	}
 }
 
-// A root's own spec holds the design, which is not written in the form, so it is not judged.
 func TestTheRootsOwnDocumentsAreNotRefused(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{specRoots: "ACME-1"})
@@ -385,8 +365,6 @@ func TestTheRootsOwnDocumentsAreNotRefused(t *testing.T) {
 	requireScope(t, specFormReadOf(t, handler, root.PrimaryArtifactID), "root", new("ACME-1"))
 }
 
-// The nearest named root decides: a named root inside another covers its own subtree, and its own
-// spec is not covered.
 func TestTheNearestNamedRootDecides(t *testing.T) {
 	t.Parallel()
 	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1,ACME-5"})
@@ -404,7 +382,6 @@ func TestTheNearestNamedRootDecides(t *testing.T) {
 	requireFormRequestOpened(t, requestFormApproval(t, tree.handler, inner.PrimaryArtifactID, nil))
 }
 
-// A reparent out of the root takes the issue's documents out of scope, which the read shows.
 func TestAReparentOutOfTheRootShowsOnTheRead(t *testing.T) {
 	t.Parallel()
 	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
@@ -415,8 +392,6 @@ func TestAReparentOutOfTheRootShowsOnTheRead(t *testing.T) {
 	requireFormRequestOpened(t, requestFormApproval(t, tree.handler, issue.PrimaryArtifactID, nil))
 }
 
-// A renewal hands back every document the open request names, at the version an edit moved it to,
-// so the gate judges them all, not only the document the renewal names.
 func TestARenewJudgesTheDocumentsTheHandBackGives(t *testing.T) {
 	t.Parallel()
 	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
@@ -435,8 +410,6 @@ func TestARenewJudgesTheDocumentsTheHandBackGives(t *testing.T) {
 	requireFormRefusal(t, "renew naming the spec alone", requestFormApproval(t, tree.handler, issue.PrimaryArtifactID, nil), specform.ActRequest, claimFinding("sentence-words", formFaults[1].detail), claimFinding("ste100-long-sentence", formFaults[1].steLong))
 }
 
-// The read route answers the findings of any document with no side effect, and says whether the
-// form refuses its approval, which root covers it and the part it plays.
 func TestSpecFormReadNamesEachFinding(t *testing.T) {
 	t.Parallel()
 	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
@@ -482,8 +455,6 @@ func TestSpecFormReadNamesEachFinding(t *testing.T) {
 	}
 }
 
-// The refusal lists 20 findings and counts the rest, with the command that lists them all at the
-// version that the refusal judged: the second version of the spec, whose first version is clean.
 func TestTheRefusalListsTwentyAndCountsTheRest(t *testing.T) {
 	t.Parallel()
 	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
@@ -504,10 +475,6 @@ func TestTheRefusalListsTwentyAndCountsTheRest(t *testing.T) {
 	}
 }
 
-// The head of a refusal counts the texts that break the form, and findings_total counts the
-// findings: a statement with three faults is one text with a line for each fault, in the refusal of
-// the agent's request, in the refusal of the person's approval and in the reason that Request
-// changes sends.
 func TestTheRefusalHeadCountsTheTextsAndTheTotalCountsTheFindings(t *testing.T) {
 	t.Parallel()
 	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
@@ -531,9 +498,6 @@ func TestTheRefusalHeadCountsTheTextsAndTheTotalCountsTheFindings(t *testing.T) 
 	requireFormRefusal(t, "approval", reviewFormDocument(t, tree.handler, issue.PrimaryArtifactID, "approved", ""), specform.ActApproval, want...)
 }
 
-// The gate reads the version the request names, not the live text a browser holds unsettled. The
-// documents settle after an hour, so the browser's text stays live while the test runs, and the
-// document service knows people, so the browser's socket is let in.
 func TestTheGateReadsTheNamedVersion(t *testing.T) {
 	t.Parallel()
 	f := newRepairFixtureFrom(t, time.Hour, "ACME-1")
@@ -548,9 +512,6 @@ func TestTheGateReadsTheNamedVersion(t *testing.T) {
 	requireFormRefusal(t, "request", requestFormApproval(t, tree.handler, broken.PrimaryArtifactID, nil), specform.ActRequest, fault.findings(broken, 1)...)
 }
 
-// A person's name whose part is the name of a component of the approved spec under the root is a
-// noun of the system and one part of a name, which is no name. The control: before that spec is
-// approved, the same words name a person.
 func TestTheGateKnowsTheComponentNamesUnderItsRoot(t *testing.T) {
 	t.Parallel()
 	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
@@ -567,15 +528,6 @@ func TestTheGateKnowsTheComponentNamesUnderItsRoot(t *testing.T) {
 	requireFormRequestOpened(t, requestFormApproval(t, tree.handler, statement.PrimaryArtifactID, nil))
 }
 
-// The judgment of the form reads the issues under its root as everyReader (approvedSpecTexts), the
-// reader that the rule of graph_reader.go names for a read whose answer every reader reads, and no
-// acting person: an issue under the root reserved for its author gives the judgment no approved
-// component name, also in the judgment of that author's own approval, so a person's name whose part
-// is that component's name is still a name there. The store's writers take no issue reserved for
-// its author (graphstore.ErrVisibilityNotAdmitted), so the test seeds the issue's node straight
-// into the store as such a write would store it (reserveIssueForAuthor), as the tests of
-// node_visibility_test.go seed theirs. The control: the same issue, not reserved, gives the name,
-// and the same approval passes.
 func TestTheGateReadsTheIssuesUnderItsRootAsEveryReader(t *testing.T) {
 	t.Parallel()
 	user := formFault{node: "reach-owner", kind: specform.KindStatement, broken: "Each issue reaches Dispatch Admin before its owner starts work.",

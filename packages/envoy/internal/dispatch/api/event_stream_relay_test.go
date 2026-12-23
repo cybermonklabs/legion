@@ -64,11 +64,6 @@ func secondProcess(t *testing.T, database *store.Store) (http.Handler, *eventStr
 	return mux, served.eventRelay
 }
 
-// TestEventCommittedOnAnotherProcessReachesAnOpenEventFeed is what the live feed is for with two
-// envoy-dispatch processes on one Postgres: a page whose socket landed on process B sees an event
-// process A committed, on the subscription it already has. Nothing of A's reaches B but the row
-// itself -- B's relay hears the commit on `listen dispatch_events` (migration 0107) and reads it
-// back out of the log. The broker fan-out the feed used to read would have ended at A.
 func TestEventCommittedOnAnotherProcessReachesAnOpenEventFeed(t *testing.T) {
 	t.Parallel()
 	first, database := newTestHandlerWithStore(t)
@@ -129,15 +124,6 @@ func newRelayClock(t *testing.T, relay *eventStreamRelay) *relayClock {
 	return c
 }
 
-// WithTimeout is the fake's, at the moment d after the present the call reads, counted from before
-// the deadline is armed until the context's cancel returns. A call from internal/pglisten is the
-// listener's: a statement when d is its ping timeout (pglisten.DefaultPingTimeout, which the
-// relay's listener runs), and its wait for a notification otherwise. A call from anywhere else is
-// a wait of the relay's own, which the relay's code arms none of today: a context it came to arm
-// is held as its sleeps are (requireCadenceRelayAtRest), and is never taken for the listener's.
-// The caller is read from the stack (runtime.Caller), since the span alone cannot tell a wait of
-// the relay's from the listener's wait for a notification, whose span is whatever its idle period
-// has left.
 func (c *relayClock) WithTimeout(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {
 	at := c.Now().Add(d)
 	waits := c.own
@@ -156,9 +142,6 @@ func (c *relayClock) WithTimeout(ctx context.Context, d time.Duration) (context.
 	}
 }
 
-// Sleep is the fake's, recorded as a wait of the relay's own from before its deadline is armed
-// until it returns: on this clock only the relay's run sleeps, for its coalescing window or its
-// read's retry.
 func (c *relayClock) Sleep(ctx context.Context, d time.Duration) error {
 	at := c.Now().Add(d)
 	defer c.hold(c.own, at)()
@@ -397,10 +380,6 @@ func relayStartsRead(relay *eventStreamRelay) int {
 	return relay.startsRead
 }
 
-// TestEventStreamRelayReadsNothingWithoutASubscriber: a process nobody streams from holds no
-// LISTEN connection for the event log and reads none of it, before its first stream and after its
-// last one closes. A relay that kept running after its last subscriber left would read the log
-// after every commit until the process exited.
 func TestEventStreamRelayReadsNothingWithoutASubscriber(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{})
@@ -444,10 +423,6 @@ func TestEventStreamRelayReadsNothingWithoutASubscriber(t *testing.T) {
 	idle("after its last subscriber left")
 }
 
-// A relay whose wait has begun refuses every later subscribe with SHUTTING_DOWN, though the
-// server's lifetime has not ended, and starts no generation for it: shutdown waits for the
-// relay's goroutines before the pool closes (server.waitBackground), and a generation started once
-// that wait has returned would read the event log while the pool closes.
 func TestASubscribeAfterTheRelayClosedIsRefusedShuttingDown(t *testing.T) {
 	t.Parallel()
 	_, _, deps := newTestServer(t, testServerOptions{})
@@ -475,8 +450,6 @@ func TestASubscribeAfterTheRelayClosedIsRefusedShuttingDown(t *testing.T) {
 	}
 }
 
-// TestEventStreamRelayReadsEachCommitOnceForEverySubscriber: one commit costs the process one read
-// of the event log, however many streams are open. Every subscriber receives the committed event.
 func TestEventStreamRelayReadsEachCommitOnceForEverySubscriber(t *testing.T) {
 	t.Parallel()
 	const subscribers = 3
@@ -503,9 +476,6 @@ func TestEventStreamRelayReadsEachCommitOnceForEverySubscriber(t *testing.T) {
 	}
 }
 
-// TestEventStreamRelaySubscribeRacingTheLastCancelReceivesTheNextEvent: a subscription made while
-// the last one is being cancelled either joins the running generation before it stops or starts a
-// new one; either way it receives the next commit.
 func TestEventStreamRelaySubscribeRacingTheLastCancelReceivesTheNextEvent(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{})
@@ -526,14 +496,6 @@ func TestEventStreamRelaySubscribeRacingTheLastCancelReceivesTheNextEvent(t *tes
 	}
 }
 
-// TestOutOfOrderCommitsOnAnotherProcessReachAnOpenSubscriptionInIDOrder: process A commits two
-// events out of id order -- tx A appends on issue X (id a) and stays open while tx B appends on
-// issue Y (id b > a) and commits -- and the page's socket is on process B. B's relay hears B's
-// commit and must not publish b while a is open: a relay that read `id > cursor` and moved its
-// cursor to b would never publish a, and the page would miss it for good. B's relay reads only up
-// to its own process's horizon, which A's open transaction holds below a however far the two
-// processes are apart, so the subscription on B is sent nothing past a while A is open, and a and
-// then b once A commits.
 func TestOutOfOrderCommitsOnAnotherProcessReachAnOpenSubscriptionInIDOrder(t *testing.T) {
 	t.Parallel()
 	first, database := newTestHandlerWithStore(t)
@@ -554,13 +516,6 @@ func TestOutOfOrderCommitsOnAnotherProcessReachAnOpenSubscriptionInIDOrder(t *te
 	expectEventsInOrder(t, client, "events", low, high)
 }
 
-// A gap held open above the safe horizon (an id still open below one that committed) has the relay
-// re-read the event log every 10-250 ms until the gap closes, for as long as the transaction
-// holding it stays open. That re-read asks only the horizon, on the horizon's own connections, and
-// reads the shared pool once the horizon has moved past the generation's cursor, so a gap a long
-// transaction holds open takes no connection a request needs. The reset check, a shared-pool
-// query, runs on the reads a notification wakes. Each fallback re-read is armed for its delay: the
-// first delay, then each one doubled, while the horizon stands still.
 func TestARelayGapRereadTakesNoSharedConnectionWhileTheHorizonStandsStill(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{})
@@ -613,11 +568,6 @@ func TestARelayGapRereadTakesNoSharedConnectionWhileTheHorizonStandsStill(t *tes
 	receiveRelayedThroughOn(t, fake, database, subscription, opened, high)
 }
 
-// TestEventStreamRelayCatchesUpWhenItsListenerReconnects covers the window a redial leaves: a
-// notification sent while the relay has no connection reaches nobody, and nothing sends it again.
-// What covers it is the catch-up the listener's onConnected runs after every LISTEN, from the
-// cursor the relay has published through rather than from the log's head -- a cursor reset there
-// would silently swallow exactly the events the window dropped from every open page's feed.
 func TestEventStreamRelayCatchesUpWhenItsListenerReconnects(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{})
@@ -678,17 +628,6 @@ func TestEventStreamRelayCatchesUpWhenItsListenerReconnects(t *testing.T) {
 	receiveRelayedThroughOn(t, fake, database, subscription, committed, next)
 }
 
-// TestEventStreamRelayRecoversWhenTheEventLogIsReset: the browser suite empties the event log
-// between its scenarios (e2e/reset.ts deletes its rows and restarts its ids; this test truncates it
-// with `restart identity`, which does the same), so the new rows' ids restart at 1, below the
-// cursor the relay has published through, and `id > cursor` matches nothing. A relay that only
-// ever published forward would fall silent there for good: every live
-// update of every later scenario would be lost, with no error anywhere. The relay reads the reset
-// through events.EventCursorCheck and ends its generation with every subscription it holds -- the
-// stream's answer to a reader it can no longer serve in order, which ends each open events
-// subscription with an ended frame (behind) and sends its page through a resubscribe
-// (TestTheEventFeedResumesAfterTheEventLogIsResetBeneathTheReader) -- and the next subscription
-// starts a generation on the new log.
 func TestEventStreamRelayRecoversWhenTheEventLogIsReset(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{})
@@ -736,17 +675,6 @@ func requireResetEndsTheSubscriptionAndTheNextReadsTheNewLog(t *testing.T, fake 
 	receiveRelayedThroughOn(t, fake, database, reopened, head, next)
 }
 
-// TestARelayReadOvertakenByAResetPublishesNothingOfTheNewLog: a read's reset check and its page of
-// the log are two statements, so a reset of the log can land between them. e2e/reset.ts resets it
-// by deleting its rows and restarting its ids, and the next scenario's writes refill it; once they
-// pass the old cursor, a page read after the reset holds them. The test makes that window in one
-// step: its read is held at its page, after whatever check it made (a gap re-read makes none),
-// while it truncates the log and refills it above the cursor in one commit, and then reads its
-// page. A page of the new log's rows above the old cursor would be published as the events
-// after the ones the subscription was sent, and would move the cursor onto a row of the new log,
-// after which no reset check sees a reset and the subscription never ends. The subscription open
-// across the reset ends with no frame of the new log, as it does for a reset the check itself sees
-// (TestEventStreamRelayRecoversWhenTheEventLogIsReset).
 func TestARelayReadOvertakenByAResetPublishesNothingOfTheNewLog(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{})
@@ -807,20 +735,6 @@ func TestARelayReadOvertakenByAResetPublishesNothingOfTheNewLog(t *testing.T) {
 		fmt.Sprintf("the reset that overtook the relay's held read, after the events it published through %d", committed))
 }
 
-// TestEventLogResetClearsTheRelaysHorizon: a reset log hands out ids from 1 again, far below the
-// horizon the relay read the old log through (this test truncates the log with `restart identity`;
-// e2e/reset.ts deletes its rows and restarts its ids between browser scenarios). The relay forgets
-// that horizon (Horizon.Reset) and takes its new
-// cursor under one proven afresh, ends every subscription open across the reset as it always has,
-// and serves the new log to the subscriptions made after it.
-//
-// The refill here commits out of id order on process A -- id a still open, id b > a committed --
-// and the page's socket is on process B. Without Horizon.Reset, B's horizon stands at the old log's
-// head, above every new id, so its relay takes the new log's b for its cursor at once while a is
-// open, and a subscription made after that reset is never sent a when it commits, though it is sent
-// the event after it. With the horizon forgotten, the relay's new cursor waits for a to end. A
-// subscription made meanwhile finds the relay still on the old cursor, so it hands over only once
-// the relay has reset, and is sent a, which committed after it subscribed, below that new cursor.
 func TestEventLogResetClearsTheRelaysHorizon(t *testing.T) {
 	t.Parallel()
 	first, database := newTestHandlerWithStore(t)
@@ -892,12 +806,6 @@ func mustEventFrameID(t *testing.T, frame LiveEventFrame) int64 {
 	return event.ID
 }
 
-// TestLiveAskEventFrameCarriesTheReadTimeFields: an ask payload cannot carry opened_event_id or
-// referenced_by_count from the write that appended it, so both are attached at read time
-// (attachAskEventFields). Sourcing the live feed through the same row read as the replay
-// (readEventRows) and the same encoding (encodeLiveEvent) is what makes the frame a page receives
-// live and the frame it receives when it resumes the same bytes; a hand-rolled live read would
-// hand a page an ask without them, and only a resubscribe would repair it.
 func TestLiveAskEventFrameCarriesTheReadTimeFields(t *testing.T) {
 	t.Parallel()
 	rig := newLiveSocketRig(t, testServerOptions{}, nil)
@@ -957,14 +865,6 @@ func newRefusedAcquires(t *testing.T, database *store.Store) *refusedAcquires {
 	return refused
 }
 
-// TestARelayReadThatFailsIsReadAgainAfterItsRetryOnItsClock: a generation's read that fails is read
-// again eventRelayRetry later, and that wait runs on the relay's clock (eventStreamRelay.clock).
-// The relay reads through a pool of its own that refuses every connection while the test says
-// (refusedAcquires), which it says only while the generation waits out the coalescing window of
-// the read its LISTEN woke, so that read is the one that fails. The relay then arms its retry on
-// the fake, begins no other read while the fake stands still, and reads again once the test moves
-// the fake to the retry. The relay's server holds its own clock (Deps.Clock) still, with nothing
-// armed on it, so no move of that clock is what ends the retry.
 func TestARelayReadThatFailsIsReadAgainAfterItsRetryOnItsClock(t *testing.T) {
 	t.Parallel()
 	_, database, deps := newTestServer(t, testServerOptions{})
@@ -1002,15 +902,6 @@ func TestARelayReadThatFailsIsReadAgainAfterItsRetryOnItsClock(t *testing.T) {
 	}
 }
 
-// TestTheEventFeedHeadWaitsOnThePollClockAndGivesUpAtItsBound: a process that has proven no
-// horizon, on a database whose event insert, open since before its every mark, keeps each mark
-// from counting and no horizon is persisted, has no event_head to answer at once
-// (eventFeedHead). It marks again after each wait of its backoff (eventFeedHeadBackoff), 10 ms
-// doubling to 250 ms, on the server's poll clock (Deps.PollClock), a fake the test moves to each
-// wait as it is armed, and answers ErrEventHeadUnproven once eventFeedHeadWait has passed on that
-// clock: 10, 20, 40, 80 and 160 ms, then 250 ms seven times, the last of which ends past the two
-// seconds. So a wrong base, cap or bound fails it. A context that ends during a wait answers its
-// error.
 func TestTheEventFeedHeadWaitsOnThePollClockAndGivesUpAtItsBound(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

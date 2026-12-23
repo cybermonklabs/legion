@@ -10,10 +10,6 @@ const (
 	taskProgressPauseHook  = taskProgressWorkerHook + "/pause"
 )
 
-// The task progress worker's hooks are routes of the test hooks alone: without DISPATCH_TEST_HOOKS
-// none of the three is mounted, at its /api/v1 path or at its /api/v2/_test path, and each answers
-// 404. With them, a caller with no identity is refused 401, and a document service built without
-// its own test hooks refuses each call 404 TEST_HOOKS_OFF.
 func TestTheTaskProgressWorkerHooksAreMountedOnlyUnderTestHooks(t *testing.T) {
 	t.Parallel()
 	unmounted, _, _ := newTestServer(t, testServerOptions{})

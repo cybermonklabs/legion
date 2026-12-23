@@ -22,15 +22,6 @@ func goalJournalRowOf(t *testing.T, r *goalRecord, number int) int {
 	return -1
 }
 
-// On the no-queue route each merge on main binds to a receipt of the bot's journal: a confirmed row
-// whose action is a merge or a found-done merge, whose layer's commit is the squash commit, at the
-// pull request's number and merged head; then that receipt's staging and its exact-tree evidence
-// run. A merge the bot made that no receipt holds, or that two receipts hold, is UNKNOWN naming it;
-// so is a receipt at another head, one whose staging the record does not hold, and a row that is no
-// receipt, one not confirmed or of another action. A found-done receipt is the bot's own merge,
-// whatever merged_by reads. A passing week reads through the journal, and the evidence rule fails a
-// merged commit that adds a failed test, found through the receipt. Each row is week with its base
-// edit, nil for none, and its own edit, replayed.
 func TestGoalLinksEachLandedCommitThroughTheJournal(t *testing.T) {
 	t.Parallel()
 	const staging = "019b0234-1234-7000-8000-000000000001"
@@ -146,11 +137,6 @@ func TestGoalLinksEachLandedCommitThroughTheJournal(t *testing.T) {
 	}
 }
 
-// The report names a group that landed in part as partial, with the staging run it is judged on and
-// its merged members, and names a person's merge that matches no receipt as outside the failed-test
-// rule. A merge the receipts bind is judged whatever merged_by reads. Where the week's failed-test
-// rule is UNKNOWN for want of readable evidence, the waits, the floor, the backlog and the
-// cancellation rule are still computed and reported.
 // If this test fails because it is brittle, delete it.
 func TestGoalReportsPartialGroupsAndOtherIdentities(t *testing.T) {
 	t.Parallel()
@@ -196,9 +182,6 @@ func TestGoalReportsPartialGroupsAndOtherIdentities(t *testing.T) {
 	}
 }
 
-// A merge that matches no receipt and whose merged_by was not read is UNKNOWN: a reading that
-// cannot fail is no pass. So is one whose merged_by.type was not read: only a person's merge, type
-// User, leaves the failed-test rule, and an App's (merge-by-another-app) is UNKNOWN.
 func TestGoalRefusesAMergeItCannotAttribute(t *testing.T) {
 	t.Parallel()
 	r := goalWeekRecord(t)

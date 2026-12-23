@@ -15,11 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// An ask's question and its options' labels and descriptions share one bound, held wherever the
-// ask is written: on create, on an edit that sends options alone and is measured against the
-// question the row already holds, and in a document's ask block, where the refusal comes
-// back as the one every unreadable ask block gets. They are bounded together because an
-// ask.answered event carries them all at once.
 func TestAnAsksWordingIsBoundedWhereverItIsWritten(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -65,10 +60,6 @@ func TestAnAsksWordingIsBoundedWhereverItIsWritten(t *testing.T) {
 	}
 }
 
-// An answer's text, a resolution's reason and a review's reason each ride an event whole, so
-// each takes contracts.DispatchEventBodyMax on its own and is refused naming its own field. A
-// review's reason is held before the open approval request is looked for, so the refusal is the
-// same whether one is open or not, and nothing is written either way.
 func TestAnAnswerAResolutionAndAReviewAreBoundedByTheirField(t *testing.T) {
 	t.Parallel()
 	var documentService *docs.Service

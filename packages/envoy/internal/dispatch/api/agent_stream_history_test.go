@@ -60,9 +60,6 @@ func historyRequest(t *testing.T, handler http.Handler, target string, probeHead
 	return response
 }
 
-// The probe header changes only a probe's answer: a read of any other cursor that carries it
-// reaches the session and answers as it would without it, a missing, timed-out or invalid reply
-// still 409 AGENT_HISTORY_NO_ANSWER.
 func TestAgentStreamHistoryPageReadKeepsItsAnswersUnderTheProbeHeader(t *testing.T) {
 	t.Parallel()
 	const page = `{"v":1,"kind":"history","session_id":"` + plannerSessionID +
@@ -289,10 +286,6 @@ func TestAgentStreamHistoryRejectsInvalidOrOversizeReplies(t *testing.T) {
 	}
 }
 
-// A session caps a text part at 16,000 UTF-16 units (capAgentStreamText), and a cap that falls
-// between the two halves of an emoji keeps the first half alone, which JSON.stringify writes as
-// a lone \ud83d escape. The live socket relays that frame, and the turn shows; the page that
-// carries the same frame must be relayed too, or that page and every older one never load.
 func TestAgentStreamHistoryRelaysAPageWhoseTextWasCutInsideAnEmoji(t *testing.T) {
 	t.Parallel()
 	frame := `{"v":1,"kind":"message","seq":1,"message":{"id":"u1","role":"user","at":1,"streaming":false,` +

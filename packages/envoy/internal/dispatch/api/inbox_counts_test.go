@@ -48,8 +48,6 @@ func (ask inboxCountsTableAsk) project() string {
 	return ""
 }
 
-// TestTheInboxCountRulesMatchTheSharedTable checks both count rules against the cases the browser
-// also reads, including project filtering and the order of each session's issue keys.
 func TestTheInboxCountRulesMatchTheSharedTable(t *testing.T) {
 	t.Parallel()
 	raw, err := os.ReadFile("testdata/inbox-counts.json")
@@ -104,19 +102,6 @@ func makeInboxFixtureProjectPrivate(t *testing.T, database *store.Store, deps De
 	})
 }
 
-// TestTheCountReadsAgreeWithTheInbox checks that count reads agree with the Inbox for two people
-// across public and private projects.
-//
-// Project access is set directly because no route writes a project's owner or visibility.
-// Alice owns the private project; Bob is neither its owner nor a member.
-//
-// For alice and for bob: the waiting count answers {count} alone, asksWaitingOn over their Inbox's
-// rows; each project's count answers the status their read of that project's issues (GET
-// /api/v2/projects/{key}/issues) answers, and where that is 200, asksWaitingOn over their Inbox's
-// rows of that project; the per-session read answers sessionAskCounts over their Inbox's rows; and
-// the unread count of GET /api/v1/me/replies at limit 1, the read the Inbox number adds, is the
-// total its whole read answers. The answered ask, the closed issue's ask and the dismissed thread
-// are in no answer: no Inbox row, no session entry or issue key, and no thread of the replies.
 func TestTheCountReadsAgreeWithTheInbox(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{})
@@ -357,8 +342,6 @@ func TestTheCountReadsAgreeWithTheInbox(t *testing.T) {
 	}
 }
 
-// TestTheInboxKeepsConversationAsksWithoutASessionOwner covers a stored conversation ask
-// when a private project exists but no session ownership or project index has been recorded.
 func TestTheInboxKeepsConversationAsksWithoutASessionOwner(t *testing.T) {
 	t.Parallel()
 	handler, database, deps, server := newRegisteredTestServer(t, testServerOptions{})

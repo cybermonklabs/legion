@@ -66,9 +66,6 @@ func eachOpenAPIVersion(t *testing.T, check func(t *testing.T, version apiVersio
 	}
 }
 
-// The documents are committed artifacts and a generator's input, so two runs on one tree must
-// write the same bytes: a map walked in its own order would make every run a diff, and no reader
-// could tell a real change from the walk.
 func TestOpenAPIDocumentIsTheSameBytesEveryRun(t *testing.T) {
 	t.Parallel()
 	first, err := RenderOpenAPI()
@@ -93,9 +90,6 @@ func TestOpenAPIDocumentIsTheSameBytesEveryRun(t *testing.T) {
 	}
 }
 
-// Every reference resolves to a schema the document declares. An unresolved one is a type a
-// generator renders as `unknown` or refuses outright, and nothing else in the pipeline would say
-// which reference it was.
 // If this test fails because it is brittle, delete it.
 func TestOpenAPIDocumentDeclaresEverySchemaItReferences(t *testing.T) {
 	t.Parallel()
@@ -157,11 +151,6 @@ func walkOpenAPI(node any, path string, visit func(path string, m map[string]any
 	}
 }
 
-// A status that answers a richer refusal (routeShape.Refusals) is answered with writeError's plain
-// body too, by the same handler: an issue PATCH answers 409 ISSUE_CHANGED and ISSUE_CLOSED beside
-// 409 FOREIGN_CHILD_OPEN. The default answer covers only the statuses the document does not name,
-// so such a status must name the plain body itself, beside the rich one, and must not require a
-// body to match exactly one of them, since the rich body carries code and error as well.
 // If this test fails because it is brittle, delete it.
 func TestARefusalStatusAlsoAnswersThePlainErrorBody(t *testing.T) {
 	t.Parallel()
@@ -207,12 +196,6 @@ func TestARefusalStatusAlsoAnswersThePlainErrorBody(t *testing.T) {
 	}
 }
 
-// A route the decoder reads, at /api/v2 and at a both-version row's /api/v1 path alike, answers its
-// refusal of an undeclared query key at 400 (queryKeyUnknownBody), and its handler answers plain
-// refusals at 400 too: the commits row's 400 STEP_INPUT and INVALID_JSON at both of its paths. The
-// default answer covers only the statuses the document does not name, so each operation whose 400
-// names QueryKeyUnknownBody names ErrorBody beside it, in an anyOf, since the rich body carries
-// code and error as well.
 // If this test fails because it is brittle, delete it.
 func TestAnUndeclaredQueryKeyStatusAlsoAnswersThePlainErrorBody(t *testing.T) {
 	t.Parallel()
@@ -269,15 +252,6 @@ func committedOpenAPIOf(t testing.TB, version apiVersion) []byte {
 	return documents[version]
 }
 
-// An `enum` tag states the values a field takes, and for a slice field those are the values of
-// its elements. jsonschema-go puts the tag's enum on the schema of the field it is written on,
-// which for a []string is the array, and a document that said so would promise a client one of
-// those strings where the route takes a list of them: ProjectGatedStepsInput.steps was generated
-// as `"decisions" | "criteria" | "spec" | null` until openAPIEnumOntoItems moved it. So every
-// enum of the document sits where its Go field says, and a reader of the schema can tell which.
-// The whole document is walked rather than the top-level properties of its component schemas,
-// since the emitter moves a query parameter's enum (queryParameters) and a nested object's by
-// the same call, and an enum left on an array there reads the same way to a client.
 // If this test fails because it is brittle, delete it.
 func TestEveryEnumSitsWhereItsGoFieldPutsIt(t *testing.T) {
 	t.Parallel()
@@ -310,14 +284,6 @@ func TestEveryEnumSitsWhereItsGoFieldPutsIt(t *testing.T) {
 	})
 }
 
-// JSON Schema 2020-12 §6.5.3 says the entries of an object's `required` are unique, so a
-// document that lists one twice is invalid however kindly a generator reads it: the one in hand
-// (openapi-typescript 7.13.0) accepts it, and a stricter consumer need not. The emitter would
-// repeat a name wherever a shaped read shadows a field of the row it embeds, since the
-// reflector walks the embedded struct's fields into the object beside the shadowing one and
-// both reach interceptProp under the same json name. The emitted tree is walked whole rather
-// than its component schemas alone: a request body's nested objects are written where they
-// stand and carry a required of their own.
 // If this test fails because it is brittle, delete it.
 func TestNoSchemaRequiresOneNameTwice(t *testing.T) {
 	t.Parallel()
@@ -400,12 +366,6 @@ func openAPIAnyOfRefs(schema map[string]any) []string {
 	return refs
 }
 
-// R1 of dispatch://INFRA-4071/spec: one item has one shape. The 201 answer the /api/v2 document
-// gives POST /api/v2/projects holds exactly the members of an item of GET /api/v2/projects's page,
-// each $ref followed to the schema it names, default_assignee among them, the default the create
-// stored. A create that answers a project under another name of a member (default_repo),
-// or with a member the list's item
-// does not hold, fails here.
 // If this test fails because it is brittle, delete it.
 func TestTheV2CreateOfAProjectAnswersTheItemItsListPages(t *testing.T) {
 	t.Parallel()
@@ -443,10 +403,6 @@ func TestTheV2CreateOfAProjectAnswersTheItemItsListPages(t *testing.T) {
 	}
 }
 
-// TestTheIssueBodiesDescribeTheDueDateAsANullableDay holds both committed OpenAPI documents to
-// describing due_date on the create and PATCH request bodies of v1 and v2 as the openAPIDay
-// fragment beside null (never {}), and on Issue and IssueSummary as a nullable string listed in
-// required.
 // If this test fails because it is brittle, delete it.
 func TestTheIssueBodiesDescribeTheDueDateAsANullableDay(t *testing.T) {
 	t.Parallel()
@@ -539,10 +495,6 @@ type (
 	}
 )
 
-// TestARawFieldRowIsToldToTheStructThatDeclaresItsField holds rawFieldMatch to its three answers
-// for a property its carrier reaches more than once: one struct reached twice takes its row once;
-// a shadow alike its embedded field is refused, naming both structs, where a row names either; and
-// the same shadow takes no row, and is no refusal, where no row names either.
 // If this test fails because it is brittle, delete it.
 func TestARawFieldRowIsToldToTheStructThatDeclaresItsField(t *testing.T) {
 	t.Parallel()
@@ -622,9 +574,6 @@ type (
 	}
 )
 
-// TestALaterRootRefersToWhatAnEarlierRootDeclared: a root the emitter reflects after another
-// that declared a type it reaches refers to that declaration rather than walking the type again
-// (referDeclared), and the emitter then declares what the two roots declare each alone.
 func TestALaterRootRefersToWhatAnEarlierRootDeclared(t *testing.T) {
 	t.Parallel()
 	eachOpenAPIVersion(t, func(t *testing.T, version apiVersion) {

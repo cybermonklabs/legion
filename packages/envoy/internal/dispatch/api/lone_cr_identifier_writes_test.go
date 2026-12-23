@@ -43,8 +43,6 @@ func storedText(t *testing.T, database *store.Store, what, query string, args ..
 	return text
 }
 
-// Labels keep their trim and case-folded keys. URLs keep their stored bytes, but the existing URL
-// parser still refuses an interior CR. A fix_check keeps its exact bytes and set-once rule.
 func TestIssueIdentifierWritesWarnOfALoneCR(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -163,9 +161,6 @@ func TestIssueIdentifierWritesWarnOfALoneCR(t *testing.T) {
 	}
 }
 
-// Uploads, session groups and broadcast recovery points keep their trims, and a broadcast refuses a
-// session id outside a session route's grammar; deploys and markers keep their stored bytes.
-// Delivery settings retain each field's existing trim or lack of one.
 func TestDocumentAndDeliveryIdentifierWritesWarnOfALoneCR(t *testing.T) {
 	t.Parallel()
 	live := true

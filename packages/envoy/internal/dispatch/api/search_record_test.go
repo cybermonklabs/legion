@@ -339,7 +339,6 @@ func (e *scriptedEmbedder) Embed(ctx context.Context, texts []string, inputType 
 	return vectors, nil
 }
 
-// Identity and Limits are fakeEmbedder's.
 func (e *scriptedEmbedder) Identity() string     { return embed.BedrockModel }
 func (e *scriptedEmbedder) Limits() embed.Limits { return new(embed.BedrockClient).Limits() }
 
@@ -371,10 +370,6 @@ var searchEntryPoints = map[string][]string{
 	"goingSearch":  {searchorigin.AnswererSource},
 }
 
-// Each search runSearch handles stores exactly one record, whatever its entry point: a search of
-// each route searchAnswer serves stores one, under that route's source and the id its answer
-// carries, and an answer run's goingSearch stores one for each search the run makes, source
-// answerer - three for a run whose answerer searches three times.
 // If this test fails because it is brittle, delete it.
 func TestEverySearchEntryPointWritesOneRecord(t *testing.T) {
 	t.Parallel()
@@ -449,9 +444,6 @@ func TestEverySearchEntryPointWritesOneRecord(t *testing.T) {
 
 var _ func(*server, context.Context, searchorigin.Origin, searchParameters) (displaymodel.SearchResponse, error) = (*server).runSearch
 
-// The zero origin names no source, and runSearch refuses it before any statement, storing no
-// record: called directly, and through a route whose request carries the zero origin as a run's
-// answerer origin (searchorigin.WithAnswerer), which the route then answers as a failure.
 func TestRunSearchRefusesTheZeroOriginAndStoresNoRecord(t *testing.T) {
 	t.Parallel()
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
@@ -471,34 +463,6 @@ func TestRunSearchRefusesTheZeroOriginAndStoresNoRecord(t *testing.T) {
 	}
 }
 
-// The worst search record fits 9,000 bytes, its index entries left out, as pg_column_size of the
-// whole row counts it. Three rows are measured.
-//
-// The first is the worst a route search stores, through GET /api/v2/search-results: words of
-// 1,000 UTF-16 units, 999 random characters of three UTF-8 bytes each, which do not compress, and
-// one ASCII space between its two words (the words' own comment says why); a User-Agent and a
-// caller id of 300 bytes, each a three-byte character across byte 256; an author of 320
-// three-byte characters, who wrote every hit; 12 distinct project keys of 10 characters, of which
-// the record keeps 10 and the count; a number_project of 10 characters; a status; four kinds, the
-// most a record names, since all five are every kind, which a record leaves out; a window; and 50
-// hits, comments under long titles with long snippets. The client and the caller id are stored
-// cut to 256 bytes, the words are stored whole and marked whole, and the row holds no title and no
-// snippet.
-//
-// The second is the exact worst case, which no route search can both send and find hits for:
-// words of exactly 1,000 random three-byte characters and no space, stored through the record's
-// own insert as runSearch stores a search it took and answered (newSearchTrace, take, settle,
-// storeSearchRecord), with no statement run; an origin of GET /api/v2/search-results whose client
-// is the 300-byte User-Agent and whose caller is a broker token of the 300-byte caller id; the
-// first row's filters, with the longest issue status; an answer of 50 results, each with a kind, a
-// uuid id, a long title and a long snippet; and every other column at the largest value it takes
-// (each step, the longest shape and fallback reason, a vector set, a route's status). Its client
-// and caller id are stored as the access log cuts them, its words whole and marked whole, and its
-// row holds no title and no snippet.
-//
-// The third is an answerer search, whose words no route bounds, of 2,000 such characters, its
-// question's client 300 bytes: its record keeps the first 1,000 UTF-16 units of the words, marks
-// them cut, and its row too fits 9,000 bytes.
 // If this test fails because it is brittle, delete it.
 func TestTheWorstSearchRecordRowFitsNineThousandBytes(t *testing.T) {
 	t.Parallel()
@@ -715,14 +679,6 @@ func TestTheWorstSearchRecordRowFitsNineThousandBytes(t *testing.T) {
 	}
 }
 
-// Each field of a search's record that the search sends is stored as the request sent it: the
-// words, the filters, keyword-only, the page, the source, the caller's kind and id as the access
-// log names them, the client (the User-Agent), and the time, between the request's start and its
-// answer; and the results it answered, each as its kind and id in rank order. One row for each
-// kind of caller - a person at the browser, a personal token, the deployment's shared agent token
-// and a broker token - each with its own User-Agent; a keyword-only search with every filter
-// /api/v1 takes and a full one; one at a cut; and one through GET /api/v2/search-results naming
-// 12 projects, which keeps the first 10 and the count.
 func TestASearchRecordHoldsEveryFieldOfTheSearch(t *testing.T) {
 	t.Parallel()
 	rig := newBrokerTokenRig(t)
@@ -795,11 +751,6 @@ func TestASearchRecordHoldsEveryFieldOfTheSearch(t *testing.T) {
 	}
 }
 
-// A User-Agent is text the caller wrote, and HTTP lets it hold bytes that are not UTF-8, such as
-// Latin-1's é (0xE9). A search sent with one still stores its one record, a route search and an
-// answerer search alike, and the record's client is valid UTF-8 that keeps the valid start of what
-// was sent, so a client the real-caller rule names by its start (realCallerClientPrefixes) still
-// reads as one.
 func TestASearchRecordIsStoredForAUserAgentThatIsNotUTF8(t *testing.T) {
 	t.Parallel()
 	answerer := &scriptedAnswerer{searches: map[string][]string{"when do the herons nest?": {"heron nesting"}}}
@@ -823,15 +774,6 @@ func TestASearchRecordIsStoredForAUserAgentThatIsNotUTF8(t *testing.T) {
 	}
 }
 
-// The words are text a caller wrote too, and may hold what a text column cannot store: q=heron%E9
-// decodes to "heron" and Latin-1's é (0xE9), a byte that is not UTF-8. A route never takes such
-// words: the API's input layer refuses a query parameter holding such a byte, 400 INVALID_UTF8,
-// before the handler runs (storable_text.go), so that search, refused before runSearch took it,
-// stores no record. The answerer's words reach runSearch through no such layer (goingSearch), so
-// its search of such words, a byte that is not UTF-8 or a U+0000, still stores its one record,
-// whatever it answers: words a column stores that keep the valid start of what was searched, and
-// the status of what the search answered, ok where it answered and failed where Postgres refused
-// the statement's parameter, with no HTTP status.
 func TestASearchRecordIsStoredForWordsAColumnCannotStore(t *testing.T) {
 	t.Parallel()
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
@@ -869,9 +811,6 @@ func TestASearchRecordIsStoredForWordsAColumnCannotStore(t *testing.T) {
 	}
 }
 
-// Each search of an answer run is the answerer's: source answerer, with the caller and the client
-// of the request that asked the question, whichever version of the route asked it, each question
-// asked with a User-Agent of its own.
 func TestAnAnswerersSearchRecordsTheClientOfTheQuestion(t *testing.T) {
 	t.Parallel()
 	answerer := &scriptedAnswerer{searches: map[string][]string{
@@ -898,9 +837,6 @@ func TestAnAnswerersSearchRecordsTheClientOfTheQuestion(t *testing.T) {
 	}
 }
 
-// The record holds the results the search answered, each as its kind and id in rank order, and
-// the page's offset, and no other text of a hit: a page read at offset 2 of three hits is stored
-// as those three, page_offset 2, and the row's text holds no title and no snippet of them.
 func TestASearchRecordHoldsTheRankedResultsAndTheOffsetWithNoText(t *testing.T) {
 	t.Parallel()
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
@@ -943,11 +879,6 @@ func TestASearchRecordHoldsTheRankedResultsAndTheOffsetWithNoText(t *testing.T) 
 	}
 }
 
-// A route takes any offset a 64-bit integer holds, and so do the record's page_offset and an
-// opened hit's rank, which is that offset plus the hit's place: alice's search at offset 2^31
-// answers 200 and stores its record with page_offset 2^31. With that record's results set to one
-// real hit (no corpus holds 2^31 hits), her report of that hit at rank 2^31 + 1 is 201 and stores
-// that rank.
 func TestASearchRecordHoldsAnOffsetAndARankPastThe32BitIntegers(t *testing.T) {
 	t.Parallel()
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
@@ -973,12 +904,6 @@ func TestASearchRecordHoldsAnOffsetAndARankPastThe32BitIntegers(t *testing.T) {
 	requireOpenedHits(t, database, "the hit at rank 2^31 + 1", id, storedOpenedHit{Rank: offset + 1, Kind: hits[0].Kind, ItemID: hits[0].ID})
 }
 
-// A search's record names why its meaning half fell back to keywords, with one reason, whatever
-// the search's status: no_embedder where none is configured; embed_failed where the embedder
-// errs; embed_timeout where it answers only after the 3 s bound (searchEmbedTimeout, in real
-// time); embed_cancelled, status canceled, where the test cancels the request while the embedder
-// runs, and where an answer run's deadline passes while it runs; and embed_failed, status failed,
-// where the embedder errs and the keyword statement then fails.
 // If this test fails because it is brittle, delete it.
 func TestASearchRecordNamesWhyItFellBack(t *testing.T) {
 	t.Parallel()
@@ -1084,11 +1009,6 @@ func TestASearchRecordNamesWhyItFellBack(t *testing.T) {
 		alicesRecord(searchorigin.V1Search, brokenAgent, "lighthouse broken"), before, after)
 }
 
-// searchFallbackReason reads the contexts and not the error: for every combination of the
-// search's own context (live, cancelled, past its deadline), embedQuery's bound (live, or ended
-// by its own deadline) and the embedding's answer (none, the embedder's error, a context's error),
-// it names no fallback for an embedding that answered, embed_cancelled once the search's own
-// context has ended, embed_timeout where the bound alone has, and embed_failed otherwise.
 func TestSearchFallbackReasonReadsTheContexts(t *testing.T) {
 	t.Parallel()
 	searches := map[string]func() context.Context{
@@ -1146,25 +1066,6 @@ func TestSearchFallbackReasonReadsTheContexts(t *testing.T) {
 	}
 }
 
-// A search whose meaning statement Postgres ended falls back to one keyword read
-// (runMeaningSearchWithFallback), and its record says so whatever that read finds: the fifth
-// fallback reason, meaning_timeout, the word its answer's degraded uses; no vector set, since no
-// vector answered it; and the steps statement, the meaning statement, timed_out, then
-// keyword_fallback, the keyword read, with that read's own outcome. A read that finds hits answers
-// them, 200 and degraded meaning_timeout, and the record's status is ok; one that finds none
-// answers 503 SEARCH_TIMEOUT, and the record's status is timed_out. Each search runs while
-// embeddings is held (holdMeaningStatements), so its meaning statement waits rather than answers,
-// and once Postgres shows it waiting the test ends it with pg_cancel_backend, which Postgres answers
-// with SQLSTATE 57014, the error of a statement_timeout (searchStatementEnded); the keyword read,
-// which reads no embedding, answers. A server that hedges (Deps.SearchHedgeAfter) starts that read
-// beside the meaning statement (runHedgedMeaningSearch): there the test ends the meaning statement
-// only once that read has answered, and the record lists the same steps.
-//
-// The bound (endSearchStatementsAt) is an hour, so it ends no statement of these searches. A bound
-// short enough to end the held meaning statement also bounds the bm25 read that runs before it in
-// its transaction (readBM25), which a loaded machine can make outlast it, and the record then lists
-// a timed-out bm25_read and no meaning statement. A meaning statement its bound ends is
-// TestASearchWithNoHedgeFallsBackAfterTheBound's.
 func TestASearchWhoseMeaningStatementTimedOutRecordsItsKeywordFallback(t *testing.T) {
 	t.Parallel()
 	for _, server := range []struct {
@@ -1279,11 +1180,6 @@ func requireTheKeywordFallbackRecorded(t *testing.T, hedgeAfter time.Duration) {
 	})
 }
 
-// searchKeywordFallbackOutcome reads the contexts as searchFallbackReason does, beside the error:
-// a keyword read that answered is ok, whatever it found and whenever; one that met the search's own
-// context ended is canceled, the client gone or the answer run's deadline passed, whatever ended
-// the read; one its own bound ended is timed_out, the bound's deadline or the statement_timeout of
-// the same span (SQLSTATE 57014); and any other error is failed.
 func TestTheKeywordFallbacksOutcomeReadsTheContexts(t *testing.T) {
 	t.Parallel()
 	live := context.Background
@@ -1326,10 +1222,6 @@ func TestTheKeywordFallbacksOutcomeReadsTheContexts(t *testing.T) {
 	}
 }
 
-// A search names its vector set, the embedder's identity and the version of the embedded text, on
-// a meaning search alone: a full search that did not fall back names fakeEmbedder's identity and
-// refs.EmbeddedTextVersion, and a keyword-only search, one that fell back and a query of no lexeme
-// name none.
 func TestOnlyAMeaningSearchNamesItsVectorSet(t *testing.T) {
 	t.Parallel()
 	embedder := &scriptedEmbedder{queries: map[string]func(context.Context) ([][]float32, error){
@@ -1369,8 +1261,6 @@ func TestOnlyAMeaningSearchNamesItsVectorSet(t *testing.T) {
 	}
 }
 
-// A failed candidate read is recorded as such, with the path it chose before it failed; the page
-// statement did not run.
 // If this test fails because it is brittle, delete it.
 func TestFailedBM25ReadDoesNotRecordAStatement(t *testing.T) {
 	t.Parallel()
@@ -1386,10 +1276,6 @@ func TestFailedBM25ReadDoesNotRecordAStatement(t *testing.T) {
 	t.Logf("control: failed BM25 read recorded no page statement")
 }
 
-// The statement step keeps the work before and after the candidate read and loses only the read's
-// own time. The times are set on the clocks rather than slept. Negative control: a statement clock
-// restarted at the read's end, as finishBM25 first did, holds none of the work before the read,
-// and the bound below refuses it.
 func TestBM25ReadTimeLeavesTheStatementStep(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1422,11 +1308,6 @@ func TestBM25ReadTimeLeavesTheStatementStep(t *testing.T) {
 	t.Logf("control: a statement clock restarted at the read's end held less than the %v of work before the read", least)
 }
 
-// A search's record lists each step that ran, in order, each with its time and outcome: a full
-// search's embedding is a step, and its time is the record's embed_us; a keyword-only search has
-// no embedding; a search at a cut reads what it leaves out of its asks; and a query of no lexeme
-// runs the key and numnode reads alone, and nothing for display. In each, the steps take no more
-// than total_us.
 func TestASearchRecordListsEachStepThatRan(t *testing.T) {
 	t.Parallel()
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{embedder: &fakeEmbedder{}})
@@ -1495,10 +1376,6 @@ func TestASearchRecordListsEachStepThatRan(t *testing.T) {
 	}
 }
 
-// A search's record names, on its bm25_read step, the path its candidate read took
-// (searchBM25Path): wide for a search of every project, and narrow for one narrowed by an author or
-// by a query's condition (searchBM25PathFor). No other step names a path. The steps are read as
-// the column stores them, JSON, so a step that names no path is one whose stored object has none.
 func TestASearchRecordNamesItsCandidateReadsPath(t *testing.T) {
 	t.Parallel()
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
@@ -1546,15 +1423,6 @@ func TestASearchRecordNamesItsCandidateReadsPath(t *testing.T) {
 	}
 }
 
-// A route search's record names the handler's whole time and the status it wrote, a failure after
-// runSearch answered included: an answered search (ok, 200); one whose ask states could not be
-// read once runSearch answered, through a hook only tests set (failed, 500), whose steps of
-// runSearch and its display all fit in its total time; the same failure landing as its client goes
-// away, which the request's line names 500, since the failure is not the client's cancel, and so
-// does the record (canceled, 500); a statement its bound ended, as endSearchStatementsAt makes it
-// end (timed_out, 503 SEARCH_TIMEOUT); and a search whose client went away while its statement
-// waited (canceled, 499, the access log's status for it). A search that failed after runSearch
-// answered keeps in its record what runSearch answered, though its own answer, a 500, is no page.
 // If this test fails because it is brittle, delete it.
 func TestARouteSearchRecordsTheHandlersTimeAndStatus(t *testing.T) {
 	t.Parallel()
@@ -1683,11 +1551,6 @@ func TestARouteSearchRecordsTheHandlersTimeAndStatus(t *testing.T) {
 	})
 }
 
-// An answerer's search stores its record when runSearch returns, with runSearch's own time and
-// status and no HTTP status: an answered one (ok); one whose statement the 15 s bound ends, as
-// endSearchStatementsAt makes it end (timed_out, the status a route's search records with its 503
-// SEARCH_TIMEOUT); and one whose statement fails (failed). The two whose statement ended or failed
-// answered no hits, and their records hold none.
 func TestAnAnswerersSearchStoresItsRecordWhenRunSearchReturns(t *testing.T) {
 	t.Parallel()
 	answerer := &scriptedAnswerer{searches: map[string][]string{
@@ -1738,11 +1601,6 @@ type searchResultsV2BeforeTheRecord struct {
 	Filters   searchFiltersV2          `json:"filters"`
 }
 
-// A client built before the record reads each route's answer, which now carries search_id beside
-// what it read: the answers of GET /api/v1/search and GET /api/v1/search/results hold to the
-// SearchResponse schema of 5dd96109 (testdata/search-response-before-record.schema.json), which
-// leaves search_id unnamed and open; GET /api/v2/search-results's decodes as 5dd96109's struct did,
-// its hits as the new answer's. Each answer carries the id of the record its search stored.
 // If this test fails because it is brittle, delete it.
 func TestAClientBuiltBeforeTheRecordReadsTheAnswer(t *testing.T) {
 	t.Parallel()
@@ -1793,9 +1651,6 @@ func TestAClientBuiltBeforeTheRecordReadsTheAnswer(t *testing.T) {
 	})
 }
 
-// A failure to store a record fails no search, and the server's metrics count it: with a trigger
-// that refuses every insert into search_records, the search answers 200 and
-// envoy_dispatch_search_record_failures_total reads 1.
 // If this test fails because it is brittle, delete it.
 func TestASearchAnswersWhenItsRecordCannotBeStored(t *testing.T) {
 	t.Parallel()
@@ -1820,9 +1675,6 @@ func TestASearchAnswersWhenItsRecordCannotBeStored(t *testing.T) {
 	}
 }
 
-// The store adds nothing to the caller's wait: while a transaction holds search_records locked,
-// the search answers, its record's insert then waits on the lock, and once the lock is released
-// the record is stored. The order of those events is the proof; no time is read.
 func TestASearchAnswersBeforeItsRecordIsStored(t *testing.T) {
 	t.Parallel()
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
@@ -1838,10 +1690,6 @@ func TestASearchAnswersBeforeItsRecordIsStored(t *testing.T) {
 	oneSearchRecord(t, database, "id = $1::uuid", id)
 }
 
-// A read-only token still searches, and its search stores its record: the search routes are reads
-// (readWritesNothing), and the record's insert is one of the writes a read may make. Each kind of
-// read-only token - a person's read-only personal token, and the broker's token of a read entry -
-// searches 200 and stores one record under its own caller.
 func TestAReadOnlyTokensSearchStoresItsRecord(t *testing.T) {
 	t.Parallel()
 	rig := newBrokerTokenRig(t)

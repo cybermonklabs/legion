@@ -19,12 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// Every route that creates an issue - both API versions, their external-import form and the
-// Legion daemon's outage route - judges the authenticated credential before creating anything.
-// A body's session name grants no scope, and issue-create alone changes neither the actor nor the
-// existing P0 rule. The daemon's broker token holds legion-status and never issue-create: the
-// deployment's outage grant lets it open its own project's outage issue on the outage route alone,
-// and no create on either issue API.
 func TestEveryIssueCreatorRequiresItsAuthorizedScope(t *testing.T) {
 	t.Parallel()
 	for _, setting := range []struct {

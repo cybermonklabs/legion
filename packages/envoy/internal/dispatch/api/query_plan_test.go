@@ -29,8 +29,6 @@ func planWithoutSeqScans(t *testing.T, database *store.Store, statement string, 
 	return explaintest.OnePlan(t, raw)
 }
 
-// Ask reads and transitions must seek events by payload ID. Otherwise their cost
-// grows with the global event history.
 // If this test fails because it is brittle, delete it.
 func TestAskEventQueriesAvoidSequentialEventsScan(t *testing.T) {
 	t.Parallel()
@@ -42,8 +40,6 @@ func TestAskEventQueriesAvoidSequentialEventsScan(t *testing.T) {
 	})
 }
 
-// Owner comment lists and recursive reply traversal are hot interactive paths.
-// They must seek their owner or parent instead of scanning unrelated comments.
 // If this test fails because it is brittle, delete it.
 func TestCommentQueriesAvoidSequentialCommentsScan(t *testing.T) {
 	t.Parallel()

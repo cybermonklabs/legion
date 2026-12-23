@@ -64,9 +64,6 @@ func TestAgentsListsLiveSessionsNewestFirstForHumans(t *testing.T) {
 	}
 }
 
-// GET /api/v1/agents carries the machine label the listener answered for a session, beside its
-// host, which stays where its process runs, and leaves the key out for a session with none, which
-// the Agents page lists under its host.
 func TestAgentsCarryTheListenersMachineLabelWhereItNamesOne(t *testing.T) {
 	t.Parallel()
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -151,9 +148,6 @@ func TestAgentsIncludeGroupedOpenAskCountsAndLastActivity(t *testing.T) {
 	}
 }
 
-// A bearer session needs to see who advertises which delivery modes before it targets a
-// message; the issue-less POST /agents/{session}/messages needs the person scope, which the
-// deployment's shared token does not hold.
 func TestAgentsListsCapabilitiesForBearerCallers(t *testing.T) {
 	t.Parallel()
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -199,10 +193,6 @@ func TestAgentsReportsListenerUnavailable(t *testing.T) {
 	}
 }
 
-// A listener URL holding a made-up token as its user name, with nothing listening: the agents
-// list answers 503 ENVOY_UNAVAILABLE carrying the fetch's error, and that answer, which any API
-// caller reads, holds no part of the token, though net/http's error quotes the request URL with
-// only a password masked. Boot refuses such an ENVOY_URL; the answer names none of it all the same.
 func TestAgentsListenerUnavailableAnswerHoldsNoTokenOfTheListenersURL(t *testing.T) {
 	t.Parallel()
 	const token = "madeUpEnvoyToken0123"
@@ -248,9 +238,6 @@ func sessionsListener(t *testing.T, answer string) (url string, calls *atomic.In
 	return listener.URL, calls
 }
 
-// The agents list and issue reads share the process's one copy of the listener's sessions: an
-// agents list, an issue read and a second agents list inside the TTL make one listener call, and
-// the second list is the first answer even though the listener's own answer has changed since.
 func TestAgentsListsAndIssueReadsWithinTheTTLShareOneListenerCall(t *testing.T) {
 	t.Parallel()
 	roster := &fakeRoster{}
@@ -276,11 +263,6 @@ func TestAgentsListsAndIssueReadsWithinTheTTLShareOneListenerCall(t *testing.T) 
 	}
 }
 
-// A listener that fails answers every agents list 503 ENVOY_UNAVAILABLE with the fetch's own
-// error, and is asked once within the silence window: the second list answers the kept failure
-// without asking again. A list after the window asking the listener again is the cache's own
-// rule (issue_route_status_cache_test.go). The window is pastTheRun, so it never closes during the
-// run however slow the machine's second list is.
 func TestAgentsAnswer503ThroughTheSilenceWindow(t *testing.T) {
 	t.Parallel()
 	roster := &fakeRoster{}
@@ -302,11 +284,6 @@ func TestAgentsAnswer503ThroughTheSilenceWindow(t *testing.T) {
 	}
 }
 
-// Every read the cache serves shares one session list, so agents lists and issue reads running
-// together leave it as the listener sent it: no list sorts it or fills in a host in place (the
-// race detector catches the write itself), and each list still comes out newest first with the
-// machine_id standing in for a missing host. The listener sends the sessions oldest first, so the
-// sorted order is the reverse of the cached one.
 func TestConcurrentAgentsListsAndIssueReadsLeaveTheSharedListAsTheListenerSentIt(t *testing.T) {
 	t.Parallel()
 	listenerURL, calls := sessionsListener(t, `[
@@ -377,8 +354,6 @@ func TestConcurrentAgentsListsAndIssueReadsLeaveTheSharedListAsTheListenerSentIt
 	}
 }
 
-// An agents list whose request ends while it waits on the shared fetch answers 503
-// ENVOY_UNAVAILABLE at once, saying why; the fetch runs on, and the next list is its answer.
 func TestAnAgentsListWhoseRequestEndsWhileItWaitsOnTheFetchAnswers503(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -413,10 +388,6 @@ func TestAnAgentsListWhoseRequestEndsWhileItWaitsOnTheFetchAnswers503(t *testing
 	}
 }
 
-// While the process drains after a shutdown, the shared fetch, which runs on the process's
-// lifetime, cannot answer; an agents list the drain still serves asks a healthy listener on its
-// own request and lists its sessions, whether the cache was cold or already holds the shutdown's
-// failure.
 func TestAnAgentsListDuringAShutdownDrainListsAHealthyListenersSessions(t *testing.T) {
 	t.Parallel()
 	listenerURL, _ := sessionsListener(t, `[{"session_id":"ses-live","title":"worker","last_seen":100}]`)
@@ -456,13 +427,6 @@ func requireEnvoyRefilling(t *testing.T, response *httptest.ResponseRecorder, re
 	}
 }
 
-// A listener refilling its list answered the read, and said the list will be back: the Agents
-// read says so with its own code and the listener's Retry-After (5, the listener's own, when it
-// sent none), never an empty list. Any other 503 is still the listener being unavailable.
-//
-// Each case takes a database of its own, because the listener's answer is stored for every
-// server process to read (route_roster) and the two cases run different listeners: sharing one
-// database would serve the second case the first one's stored silence, with its Retry-After.
 func TestAgentsReportsARefillingListenerAsRefilling(t *testing.T) {
 	t.Parallel()
 	for retryAfter, want := range map[string]string{"7": "7", "": "5"} {

@@ -1,8 +1,3 @@
-// legion_rig_test.go is a server whose broker-token check asks a stub broker, the project
-// brokerTestProject, and one inventory of the credentials that may write in that project
-// (newLegionStatusRig), which the tests of the P0 scope, the resolved priorities, the role
-// holders, the consented tokens, the legion label and the broker tokens send their writes from.
-// The tests need DISPATCH_TEST_DATABASE_URL, as every test of this package that opens a store.
 package api
 
 import (

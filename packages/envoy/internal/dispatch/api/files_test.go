@@ -117,9 +117,6 @@ func TestUploadsGoToTheFileStoreAndAreServedFromIt(t *testing.T) {
 	}
 }
 
-// A file version's bytes never change, so its download says a browser may keep it for a year
-// without asking again, privately since the route is authenticated; a document version is the
-// document's JSON read and says nothing of the kind.
 func TestAFileVersionIsCachedForeverAndADocumentVersionIsNot(t *testing.T) {
 	t.Parallel()
 	handler, _, _ := newTestServer(t, testServerOptions{files: filestest.NewMemory()})
@@ -242,17 +239,6 @@ func TestAClearedRowIsAnsweredByWhatTheStoreSays(t *testing.T) {
 	}
 }
 
-// While a live server process stores no file in a bucket - one started without
-// DISPATCH_FILE_STORE_BUCKET, or one of a build that predates the fleet columns, which registers
-// no file_store - an upload to a process with a bucket keeps its bytes in its row as well as in the
-// bucket, so the bucketless process serves it. A live process with a bucket, or a bucketless one
-// whose row has lapsed, leaves the bytes in the bucket alone. The fixture for a build that
-// predates the fleet columns leaves the schema numbers and file_store at their defaults, but
-// registers the current owner lock protocol like the other fixtures. Each live row stages its
-// heartbeat pastTheRun ahead of the database's now(), so processes.Bucketless reads it live at the
-// upload however long the row takes to reach it, where a heartbeat of now() is live for
-// processes.LiveWindow alone; the lapsed row's heartbeat lies an hour behind now(), past
-// LiveWindow at its insert and only further past it at the upload.
 func TestAnUploadBesideABucketlessProcessKeepsItsBytesInTheRow(t *testing.T) {
 	t.Parallel()
 	thisBuild := []any{store.OwnerLockProtocol}
@@ -379,7 +365,6 @@ func (p uploadLockProbe) heldBy() string {
 	return p.holder.String()
 }
 
-// String is what the shared wait prints of the probe's last reading should it give up.
 func (p uploadLockProbe) String() string {
 	return fmt.Sprintf("took the lock: %t; the first refusal read %s", p.took, p.heldBy())
 }
@@ -415,31 +400,6 @@ func probeIssueOwnerLock(t *testing.T, database *store.Store, issue string) uplo
 	})
 }
 
-// An upload writes its object before its transaction opens, so while the store takes the bytes
-// the issue's owner lock is free: the transaction takes that lock (store.LockOwner), and every
-// other writer of the issue (a comment, an ask, a status change) would queue behind a store
-// write nothing bounds.
-//
-// The settlement of the spec the issue creation seeds is one of those writers - it takes the same
-// row for no key update (docs.lockArtifactOwner) for the ten-odd milliseconds its transaction
-// runs - so this test keeps it out of the window, as the other lock-order tests of an upload do
-// (upload_lock_test.go): under the default delay it fires about twenty milliseconds after the
-// issue is created, which lands inside the park here often enough to fail the nowait below on a
-// loaded machine, naming a lock that is not the upload's.
-//
-// The upload stays in Put until this test releases it, so a lock the upload holds is held for
-// every attempt of the probe below, while the issue's own setup holds that lock only for a
-// moment: the spec document fileIssue wrote settles a settle delay later, and that settlement's
-// transaction takes the issue's owner lock for the event it appends (lockArtifactOwner). The
-// probe therefore retries, and takes the lock once that writer commits.
-//
-// Which of the two it met is measured rather than reasoned: the first refused attempt reads the
-// holder of the lock (readIssueOwnerLockHolder) and logs it, so a run that waited names the
-// writer it waited for, and a holder sitting on the statement an upload's transaction makes
-// under that lock fails the test there (uploadLockProbe.uploadHoldsTheLock), where retrying
-// could only wait for ever. Most runs are refused nothing and log nothing: the settlement
-// usually commits while fileIssue's own request is still answering, before there is an upload to
-// hold anything.
 func TestAnUploadHoldsNoIssueLockWhileTheStoreWrites(t *testing.T) {
 	t.Parallel()
 	held := heldPut{Memory: filestest.NewMemory(), entered: make(chan struct{}), release: make(chan struct{})}
@@ -516,9 +476,6 @@ func (s tampered) Get(ctx context.Context, sha string) (*files.Object, error) {
 	return &files.Object{Body: files.NewVerifyingReader(io.NopCloser(bytes.NewReader(s.bytes)), sha, size), Size: size}, nil
 }
 
-// A version whose object no longer holds the row's bytes is never delivered as a whole file: the
-// response is cut short of its Content-Length, which a client reports. Over a real connection,
-// since the cut is the connection's.
 func TestATamperedObjectIsNotDeliveredWhole(t *testing.T) {
 	t.Parallel()
 	original := bytes.Repeat([]byte("o"), 300_000)

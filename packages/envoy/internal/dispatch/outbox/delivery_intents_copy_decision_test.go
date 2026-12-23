@@ -17,17 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/roles"
 )
 
-// An issue routed to a role no session holds keeps the route's copy of a new comment for that
-// role's next holder (roleForward.keep). For a comment whose mentions are delivery intents
-// (dispatch://INFRA-7343, D4), that keep is decided by the comment's own mentions, as the base's
-// batch decided it (TD10316f's finding 1):
-//   - "the comment mentions the role": the listener kept the mention for the role (attempt
-//     queued), so the role's next holder is handed the comment by that keep, and the route's
-//     copy is skipped. Kept as well, it would reach that holder a second time, under the event's
-//     own key, which no host drops.
-//   - "the comment mentions a session": the relay delivered the mention to s1, so the keep carries
-//     s1's mention key (contracts.Envelope.MentionDedupeKeys), and s1, claiming the role next,
-//     drops the copy.
 func TestAKeptRouteCopyOfACommentWithIntentsFollowsItsMentions(t *testing.T) {
 	t.Parallel()
 	role := legionclaim.RoleToken("t", "T-1", "reviewer")
@@ -80,10 +69,8 @@ func TestAKeptRouteCopyOfACommentWithIntentsFollowsItsMentions(t *testing.T) {
 			event := model.Event{
 				ID: eventID, IssueKey: new("T-1"), Type: "comment.created", Actor: model.Actor{Kind: "user", ID: "alice"},
 				Payload: map[string]any{
-					"id":       comment,
-					"mentions": []any{map[string]any{"target": row.target, "delivery": "steer", "session_id": nil}},
-					// What the writer records for a mention of the route's own target
-					// (api/comment_create.go): the base's batch leaves the route out on it.
+					"id":               comment,
+					"mentions":         []any{map[string]any{"target": row.target, "delivery": "steer", "session_id": nil}},
 					"suppress_route":   row.target == roleTarget,
 					"suppressed_route": roleTarget,
 				},
@@ -143,20 +130,6 @@ func TestAKeptRouteCopyOfACommentWithIntentsFollowsItsMentions(t *testing.T) {
 	}
 }
 
-// A copy of a comment bound for a session that holds none of the comment's role mentions goes out
-// in the batch that relays those mentions, rather than waiting for them (dispatch://INFRA-7343,
-// D4, and the simplify pass's efficiency finding 1). D4 holds a copy back for the mention that
-// is on its way to that very session; a role mention whose attempt names no session yet is on its
-// way to the role's holder alone, which the batch resolves, so every other session's copy has
-// nothing to wait for. Holding them all back costs one extra batch for each comment that mentions
-// a role, and, while the relay's role lookup keeps failing, holds every session's copy of the
-// comment - and the owner's later events to those sessions - for as long as the intent retries
-// (model.IntentMaxRetryAge, a day).
-//
-// The role's lookup at the listener answers 503 here, so the mention's attempt stays pending and
-// named by no session for the whole test, which is the shape the finding is about. The outbox
-// reads the role's claim from the claim store, not the listener (standInRoles), so the batch
-// names the holder while the relay cannot.
 func TestACopyGoesOutWhileARoleMentionTheSessionDoesNotHoldIsStillPending(t *testing.T) {
 	t.Parallel()
 	const role = "d4-reviewer"
@@ -195,7 +168,6 @@ func TestACopyGoesOutWhileARoleMentionTheSessionDoesNotHoldIsStillPending(t *tes
 	}
 }
 
-// commentAttemptSession is the session the comment mention attempt names, nil while it names none.
 func commentAttemptSession(t *testing.T, database *store.Store, comment, target string, attempt int) *string {
 	t.Helper()
 	var session *string
@@ -207,14 +179,6 @@ func commentAttemptSession(t *testing.T, database *store.Store, comment, target 
 	return session
 }
 
-// The copy decision asks the comment's attempts only for a session one of the event's mentions can
-// name (dispatch://INFRA-7343, D4, and the simplify pass's efficiency finding 2). Its read takes
-// the outbox pool's one-statement-at-a-time lock, which holds up every other send of the batch and
-// the statements of the other batches running beside it, so an issue with N followers paid N-1
-// reads that can match no row: an attempt of session:<Y> only ever names Y.
-//
-// The comment mentions one session and is owed to the issue's claimant beside it, so exactly one
-// of the two copies can be decided by a mention at all.
 func TestACopyBoundForASessionNoMentionCanNameAsksTheAttemptsNothing(t *testing.T) {
 	t.Parallel()
 	const mentioned = "s-decide-mentioned"
@@ -242,16 +206,6 @@ func TestACopyBoundForASessionNoMentionCanNameAsksTheAttemptsNothing(t *testing.
 	}
 }
 
-// The relay's settle transaction locks the publisher hold as its last statement before the commit,
-// the order lockPublisherHold documents and inHolderTransaction keeps (the simplify pass's reuse
-// note). A share lock taken before the writes is held while they wait - an attempt row another
-// sender holds, an owner row - and the hold's own renewal, which writes that same row, waits
-// behind it; past the hold's TTL less its margin the process loses the hold it is still working
-// under.
-//
-// The fence the outbox hands the relay reads the attempt row inside the settle's own transaction
-// here, so what it reads says where in that transaction it ran: the settled state once the writes
-// are made, and `pending` where it ran before them.
 func TestTheRelaysSettleFencesItsHoldAfterItsWrites(t *testing.T) {
 	t.Parallel()
 	const session = "s-fence-order"
@@ -297,10 +251,6 @@ func TestTheRelaysSettleFencesItsHoldAfterItsWrites(t *testing.T) {
 	}
 }
 
-// The relay stamps first_tried_at on the try that first reaches the listener and never again: the
-// listener take-over window is counted from it (intentShouldRetry). A reader of delivery_intents
-// that leaves the column out reads every intent as never tried, which is what the rig's own reader
-// did (the simplify pass's reuse finding on the test helpers).
 func TestTheRelayStampsTheIntentsFirstTry(t *testing.T) {
 	t.Parallel()
 	const session = "s-first-tried"

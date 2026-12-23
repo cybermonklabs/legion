@@ -47,12 +47,6 @@ func partyListener(t *testing.T) (*httptest.Server, func() []map[string]any) {
 	}
 }
 
-// The body names the party, and the comment is delivered to it in the mode the request asks for:
-// nothing but the text said who it was for. A word typed straight after a mention's `)` is the
-// link's next word, as every renderer draws it, so that mention names s1 all the same: text reads
-// a link's address to the link's own `)`. The send is the relay's, behind the create's
-// own answer, so the attempt is read once it has settled (settledCommentDeliveries) rather than
-// off the 201, which carries it pending.
 func TestCommentBodyMentionDelivers(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -91,8 +85,6 @@ func TestCommentBodyMentionDelivers(t *testing.T) {
 	}
 }
 
-// A body that names one party twice names one party: the repeat is dropped before any rule reads
-// the set, so the comment is delivered once and nothing is refused.
 func TestCommentBodyMentionRepeatDeliversOnce(t *testing.T) {
 	t.Parallel()
 	listener, sends := partyListener(t)
@@ -114,8 +106,6 @@ func TestCommentBodyMentionRepeatDeliversOnce(t *testing.T) {
 	}
 }
 
-// The request's array and the body name the same party: it is one party, and no "must not repeat
-// a target" refusal, which is about an array that repeats one of its own.
 func TestCommentArrayAndBodyNameOneParty(t *testing.T) {
 	t.Parallel()
 	listener, sends := partyListener(t)
@@ -134,8 +124,6 @@ func TestCommentArrayAndBodyNameOneParty(t *testing.T) {
 	}
 }
 
-// A caller that still sends an array alone is served exactly as before: the field is not going
-// away, and nothing but the dashboard composer ever sent one.
 func TestCommentMentionsArrayStillServed(t *testing.T) {
 	t.Parallel()
 	listener, sends := partyListener(t)
@@ -158,7 +146,6 @@ func TestCommentMentionsArrayStillServed(t *testing.T) {
 	}
 }
 
-// A person does not count toward the cap either: ten delivering parties and a person is ten.
 func TestCommentBodyPersonDoesNotCountTowardTheCap(t *testing.T) {
 	t.Parallel()
 	listener, _ := partyListener(t)
@@ -178,12 +165,6 @@ func TestCommentBodyPersonDoesNotCountTowardTheCap(t *testing.T) {
 	}
 }
 
-// Each refusal keyed on the party set, with the code and the reason it has always answered, and
-// with nothing written and nothing sent. The first of them is the one the dashboard never asks
-// for: the composer's send carries `delivery` only while the draft's own words name a party
-// (`draftParties(body).named` in `attempt`, web/src/features/conversation/send-request.ts), so a
-// typed `/btw` with no mention reaches the server as the reader's own first word, and the
-// server's side of that - `delivery requires mentions` in validateCommentMentions - stands here.
 func TestCommentPartySetRefusals(t *testing.T) {
 	t.Parallel()
 	listener, sends := partyListener(t)
@@ -249,9 +230,6 @@ func TestCommentPartySetRefusals(t *testing.T) {
 	}
 }
 
-// A role reference always names a route the server takes: text reads a role token by the charset
-// model.ParseRoute reads `role:<token>` by, so the two readers agree and no role address can earn
-// the refusal an agent address of the wider grammar earns (partyTarget writes `role:` and the id).
 // If this test fails because it is brittle, delete it.
 func TestCommentBodyRoleTokensAreTheRouteRoleTokens(t *testing.T) {
 	t.Parallel()
@@ -266,13 +244,6 @@ func TestCommentBodyRoleTokensAreTheRouteRoleTokens(t *testing.T) {
 	}
 }
 
-// An edit changes who the record names, because the record's parties are in its text, and the
-// target its new body adds is delivered: the edit writes that mention's comment_mentions row,
-// its attempt and its delivery intent, in the mode a create with no delivery member gets
-// (dispatch://INFRA-7343, plan v9, R1; comment_mentions is the delivery ledger, and the edit is
-// a delivery writer like the create). The edit's own request sends nothing, as no write of this
-// build does: the one send the listener is given is the relay's, of the intent the edit
-// committed.
 func TestCommentEditChangesWhoItNamesAndCommitsTheAddedMentionsIntent(t *testing.T) {
 	t.Parallel()
 	listener, sends := partyListener(t)
@@ -313,10 +284,6 @@ func TestCommentEditChangesWhoItNamesAndCommitsTheAddedMentionsIntent(t *testing
 	}
 }
 
-// A party reference a code context holds names nobody: the body is showing the address rather
-// than naming its party, which is how every renderer of the record draws it. The three contexts
-// are a fenced code block, an indented code block and a code span; nothing is listed, nothing is
-// resolved and nothing is sent for any of them.
 func TestCommentBodyMentionInCodeIsNeverDelivered(t *testing.T) {
 	t.Parallel()
 	listener, sends := partyListener(t)
@@ -348,9 +315,6 @@ func TestCommentBodyMentionInCodeIsNeverDelivered(t *testing.T) {
 	}
 }
 
-// A body whose only party is in code names nobody at all, so a delivery mode beside it is the
-// refusal a body naming nobody has always earned - for a person written there as well, a person
-// in prose being somebody named.
 func TestCommentBodyMentionInCodeNamesNobodyForDelivery(t *testing.T) {
 	t.Parallel()
 	listener, _ := partyListener(t)
@@ -378,8 +342,6 @@ func TestCommentBodyMentionInCodeNamesNobodyForDelivery(t *testing.T) {
 	}
 }
 
-// A party in code does not count toward the cap either: eleven party references with one of them
-// in a code span is ten delivering parties.
 func TestCommentBodyMentionInCodeDoesNotCountTowardTheCap(t *testing.T) {
 	t.Parallel()
 	listener, _ := partyListener(t)
@@ -399,8 +361,6 @@ func TestCommentBodyMentionInCodeDoesNotCountTowardTheCap(t *testing.T) {
 	}
 }
 
-// The same party written in code and outside it is named by the occurrence outside: the code one
-// decides nothing but its own delivery, and the worded link is the ordinary mention it always was.
 func TestCommentBodyMentionOutsideCodeStillDelivers(t *testing.T) {
 	t.Parallel()
 	listener, sends := partyListener(t)
@@ -423,8 +383,6 @@ func TestCommentBodyMentionOutsideCodeStillDelivers(t *testing.T) {
 	}
 }
 
-// A person is named by kind, not by elimination. A non-routable agent address is refused,
-// rather than treated as a person. An address in code names nobody.
 func TestCommentPartiesOfNamesThePersonByKind(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -459,7 +417,6 @@ func TestCommentPartiesOfNamesThePersonByKind(t *testing.T) {
 	}
 }
 
-// Person mentions keep their login in first-mention order without making a session delivery.
 func TestCommentPartiesOfKeepsEachPersonsLoginOnceInOrder(t *testing.T) {
 	t.Parallel()
 	body := "[Bob wrote this](dispatch://person/bob@example.com), [@Bob](dispatch://person/bob@example.com), " +
@@ -476,7 +433,6 @@ func TestCommentPartiesOfKeepsEachPersonsLoginOnceInOrder(t *testing.T) {
 	}
 }
 
-// Person mentions never enter the session delivery machinery, even with a delivery mode.
 func TestCommentBodyNamingTwoPeopleDeliversToNeither(t *testing.T) {
 	t.Parallel()
 	listener, sends := partyListener(t)

@@ -198,10 +198,6 @@ func stoppedAndLive(t *testing.T) *queueingListener {
 	})
 }
 
-// A person's direct message to a stopped but known session reaches the listener, which stores it
-// for that session, and the attempt is recorded queued - never failed "no live session", which
-// would tell the person their message was thrown away. The receipt the conversation renders
-// carries the same word.
 func TestDirectMessageToAStoppedSessionIsQueued(t *testing.T) {
 	t.Parallel()
 	listener := stoppedAndLive(t)
@@ -236,10 +232,6 @@ func TestDirectMessageToAStoppedSessionIsQueued(t *testing.T) {
 	}
 }
 
-// A mention of a stopped but known session is queued for it too, on one send: the mention's own.
-// The create answers with its attempt pending and no session pinned - a write of this build
-// resolves no mention, it commits the mention's delivery intent (dispatch://INFRA-7343) - and the
-// relay pins s1 and settles the attempt behind the answer.
 func TestMentionOfAStoppedSessionIsQueuedOnOneSend(t *testing.T) {
 	t.Parallel()
 	listener := stoppedAndLive(t)
@@ -263,9 +255,6 @@ func TestMentionOfAStoppedSessionIsQueuedOnOneSend(t *testing.T) {
 	}
 }
 
-// A broadcast that names a stopped but known session beside a running one reaches both: the
-// stopped one is a recipient with a message and a queued attempt of its own, and it is in no
-// exclusion list.
 func TestBroadcastQueuesForAStoppedRecipientAndExcludesItFromNothing(t *testing.T) {
 	t.Parallel()
 	listener := stoppedAndLive(t)
@@ -297,8 +286,6 @@ func TestBroadcastQueuesForAStoppedRecipientAndExcludesItFromNothing(t *testing.
 	}
 }
 
-// The send's own answer decides, not the registry read before it: a session whose entry was still
-// in place when Dispatch resolved it, and whose process had gone by the send, is queued too.
 func TestASendAnsweredStoppedIsQueuedThoughTheRegistryReadFoundItLive(t *testing.T) {
 	t.Parallel()
 	listener := stoppedAndLive(t)
@@ -316,10 +303,6 @@ func TestASendAnsweredStoppedIsQueuedThoughTheRegistryReadFoundItLive(t *testing
 	}
 }
 
-// A session Envoy knows nothing about is refused by the text retryableDeliveryFailure and the
-// dashboard both key on, and is excluded from a broadcast with the reason they key on there. With
-// no publisher - NATS disabled and no test hooks - Dispatch cannot queue a targeted message to it
-// either, so the attempt keeps that text.
 func TestASessionTheListenerDoesNotKnowIsStillRefusedByTheSameText(t *testing.T) {
 	t.Parallel()
 	listener := stoppedAndLive(t)
@@ -358,9 +341,6 @@ func TestASessionTheListenerDoesNotKnowIsStillRefusedByTheSameText(t *testing.T)
 	}
 }
 
-// A queued attempt is the session's turn to take: the listener handed it the message, so the
-// accept route must not answer ACCEPT_FAILED, which it answers for an attempt the person was told
-// had failed.
 func TestASessionAcceptsAQueuedAttemptAsItsTurn(t *testing.T) {
 	t.Parallel()
 	listener := stoppedAndLive(t)
@@ -389,8 +369,6 @@ func TestASessionAcceptsAQueuedAttemptAsItsTurn(t *testing.T) {
 	}
 }
 
-// The delivery sweep resumes and settles the attempts a dead sender left pending. A queued
-// attempt is not one of them - the listener took its message - so a pass leaves it as it is.
 func TestTheSweepLeavesAQueuedAttemptAlone(t *testing.T) {
 	t.Parallel()
 	listener := stoppedAndLive(t)
@@ -425,10 +403,6 @@ func TestTheSweepLeavesAQueuedAttemptAlone(t *testing.T) {
 	}
 }
 
-// The live view's model and thinking switch keeps its refusal: it asks the listener for a session
-// that is running now (connected_only), and the 409 it meets settles the attempt failed with the
-// listener's own reason. Nothing is stored for the session, so nothing applies at an unknown
-// later time.
 func TestTheModelSwitchToAStoppedSessionIsRefusedAndQueuesNothing(t *testing.T) {
 	t.Parallel()
 	listener := stoppedAndLive(t)
@@ -466,11 +440,6 @@ func TestTheModelSwitchToAStoppedSessionIsRefusedAndQueuesNothing(t *testing.T) 
 	}
 }
 
-// A refused switch keeps its refusal on every later attempt of it, whichever button the person
-// presses on the agent card: Retry sends it in the mode it was written in, Use BTW instead sends
-// it in another, and both ask the listener for a session that is running now, because the
-// message asked for one. Each attempt is settled failed with the listener's own reason and the
-// listener stores nothing, so no `/model` line waits for the session to run again.
 func TestARetryOfARefusedSwitchIsRefusedAgainAndQueuesNothing(t *testing.T) {
 	t.Parallel()
 	listener := stoppedAndLive(t)
@@ -519,18 +488,6 @@ func TestARetryOfARefusedSwitchIsRefusedAgainAndQueuesNothing(t *testing.T) {
 	}
 }
 
-// TestTheSwitchRuleCaseByCase is plan D9's switch rule, one subtest per row of its table ("The
-// switch rule, case by case", dispatch://INFRA-626/artifact/plan-md), every row sent to s1, a
-// session the listener knows and that is not running. A switch is a person's own Send or Aside
-// (not one an agent wrote for them) on no issue, no broadcast's copy, whose whole body is one
-// /model or /effort line: the one shape a session runs as its own turn (isUserTurnCandidate in
-// packages/pi-shared/src/accept-user-turn.ts, isSessionSwitch here). Every attempt of one, and
-// every send, is refused 409 "the session is stopped" with nothing stored, whatever its request
-// said and whatever its row holds. The same line in any other shape reaches the session as a card
-// and changes no model, so it is stored for the session and recorded queued like any other message
-// (spec R6). The rule is judged at each send, so an attempt's connected_only carries only what its
-// request asked, which only the agents route takes; a request that asks it holds any message to a
-// running session, a switch or not.
 func TestTheSwitchRuleCaseByCase(t *testing.T) {
 	t.Parallel()
 	const line = "/model anthropic/claude-x"
@@ -798,11 +755,6 @@ func (rig switchRuleRig) sweep(t *testing.T) {
 	}
 }
 
-// A /model line an agent sends for its person, with the person's own agent token, is recorded as
-// the person with the agent's act, and the session's accept refuses it (ACCEPT_WRITTEN_BY_AGENT):
-// it reaches the session as a card and is never run as a turn, so it changes no model. It is "a
-// message a session sent", which plan v5's switch table queues for a stopped session (R6), and
-// no switch: the switch rule holds only the shape a session runs as its turn.
 func TestASwitchLineAnAgentSentForItsPersonIsQueuedForAStoppedSession(t *testing.T) {
 	t.Parallel()
 	listener := stoppedAndLive(t)
@@ -827,8 +779,6 @@ func TestASwitchLineAnAgentSentForItsPersonIsQueuedForAStoppedSession(t *testing
 	}
 }
 
-// The claim holder's liveness read stays the registry's own: a stopped session holds no claim, so
-// it must read as no holder at all. A delivery's read of the same session, beside it, finds it.
 func TestTheClaimHoldersLivenessReadNeverAsksForStoppedSessions(t *testing.T) {
 	t.Parallel()
 	listener := stoppedAndLive(t)

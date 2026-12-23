@@ -1,10 +1,3 @@
-// private_project_short_ids_test.go holds the reads that resolve an id a reference or a source
-// writes short - the question map, ?to= and reference-targets - to the rule the prefix lookup holds
-// each candidate to (refs.Viewer.Projects): an item of a project the caller does not read is no
-// candidate, so it never makes a short id ambiguous, no answer lists or names it, and a short id
-// that names nothing else the caller reads is kept, and refused, as it was written. The path
-// layer's case is TestAShortIDOfAPrivateProjectsItemNamesNothingToACallerWhoDoesNotReadIt. The rig
-// is private_project_documents_test.go's.
 package api
 
 import (
@@ -75,15 +68,6 @@ func (item shortIDItem) write(t *testing.T, rig *privateDocumentRig, id, text st
 	}
 }
 
-// TestAShortIDAPrivateItemSharesNamesTheItemTheCallerReads: the question map - GET
-// /api/v1/references/questions and the source filter of GET /api/v2/asks - resolves a source's
-// short id among every item of its kind, and one that an item of the private project shares with an
-// item of the public project names the public item for a caller who does not read the private
-// project: the unlisted person, at a browser and by a personal token, is answered the short id with
-// the status and the body of the public item's whole id. The owner is the control: for them the
-// short id is 409 ID_AMBIGUOUS listing both items. An ask and a comment are written on each
-// project's handbook, whose question map the read answers, and a message on each project's issue,
-// whose text belongs to no document.
 // If this test fails because it is brittle, delete it.
 func TestAShortIDAPrivateItemSharesNamesTheItemTheCallerReads(t *testing.T) {
 	t.Parallel()
@@ -120,14 +104,6 @@ func TestAShortIDAPrivateItemSharesNamesTheItemTheCallerReads(t *testing.T) {
 	}
 }
 
-// TestAShortIDOnlyPrivateItemsCarryIsNotAmbiguousToACallerWhoDoesNotReadThem: a reference whose
-// short id two items of the private project carry in the owner the reference names - an ask, a
-// comment and a message of its issue, and an ask and a comment on its handbook - is answered by GET
-// /api/v1/references?to=, GET /api/v2/references?to= and both reference-targets reads, to the
-// unlisted person at a browser and by a personal token, exactly as a short id nothing carries
-// (answerDifferences), so no answer lists either item or says the id is ambiguous. The owner is the
-// control: ?to= is 409 ID_AMBIGUOUS listing both items, and reference-targets answers the reference
-// ambiguous.
 func TestAShortIDOnlyPrivateItemsCarryIsNotAmbiguousToACallerWhoDoesNotReadThem(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateDocumentRig(t, testServerOptions{})
@@ -167,19 +143,6 @@ func TestAShortIDOnlyPrivateItemsCarryIsNotAmbiguousToACallerWhoDoesNotReadThem(
 	}
 }
 
-// TestAShortIDThatNamesNothingTheCallerReadsKeepsTheIDItWrote: an id written short that names
-// nothing the caller reads is kept as written by every read that resolves one - GET
-// /api/v1/references?to= and GET /api/v2/references?to= (wholeReference), GET
-// /api/v1/references/questions and the source filter of GET /api/v2/asks (questionSourceID),
-// and both reference-targets reads (wholeReferences) - and each answer names the id as written. For
-// an ask, a comment and a message of the private project's issue, and an ask and a comment on its
-// handbook, each named as the item and as a block of it, the unlisted person, at a browser and by
-// a personal token, is answered a short id only the private item carries exactly as a short id
-// nothing carries (answerDifferences), since the prefix lookup leaves that item out for them
-// (refs.Viewer.Projects). A block of the public project's handbook written as a prefix no block
-// carries keeps its block id for every caller. The owner is the control: the short id only the
-// private item carries names that item for them, so no read answers the owner it as the short id
-// nothing carries.
 func TestAShortIDThatNamesNothingTheCallerReadsKeepsTheIDItWrote(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateDocumentRig(t, testServerOptions{})

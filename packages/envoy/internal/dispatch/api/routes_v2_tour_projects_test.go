@@ -384,11 +384,6 @@ func (tour *routeTour) repository(t *testing.T) (project, repo string) {
 	return project, repo
 }
 
-// TestV2NearCopyChecksPageAProjectsRowsWithinTheWindow holds the near-copy
-// list (the plan's departure 2): GET /api/v2/projects/{key}/near-copy-checks answers the envelope
-// of the project's rows alone, oldest first, from inclusive and to exclusive on created_at, paged
-// by limit and offset with the total the window holds, 1,000 the default limit and the largest; a
-// window whose from is not before its to is refused, and /api/v1's after cursor is no key of it.
 func TestV2NearCopyChecksPageAProjectsRowsWithinTheWindow(t *testing.T) {
 	t.Parallel()
 	tour := newRouteTour(t)
@@ -472,11 +467,6 @@ func TestV2NearCopyChecksPageAProjectsRowsWithinTheWindow(t *testing.T) {
 	}
 }
 
-// TestV2ArchitectureSyncAnswersAnAccessFailureOnTheSourcesRow holds the route map's J15: POST
-// /api/v2/projects/{key}/architecture-syncs naming one source whose branch GitHub does
-// not answer imports it and answers 200 with the failure on that row's last_error, where /api/v1's
-// sync of that one source answers 409 SOURCE_ACCESS; a repos list naming a source the project does
-// not have is 404 SOURCE_NOT_FOUND, and the named source beside it is not imported.
 func TestV2ArchitectureSyncAnswersAnAccessFailureOnTheSourcesRow(t *testing.T) {
 	t.Parallel()
 	tour := newRouteTour(t)
@@ -515,11 +505,6 @@ func TestV2ArchitectureSyncAnswersAnAccessFailureOnTheSourcesRow(t *testing.T) {
 	}
 }
 
-// TestV2PrioritiesAtLimitZeroAnswerTheirCountsAlone: GET /api/v2/priorities?limit=0 is /api/v1's
-// summary=true, the navigation rail's read: no priority, the total of the live ones, and the
-// fault counts with no counts by project or priority and no rows, while include=fault_issues at
-// limit 0 adds the rows and the counts by project and by priority, and a page of one answers one
-// priority of the same total.
 func TestV2PrioritiesAtLimitZeroAnswerTheirCountsAlone(t *testing.T) {
 	t.Parallel()
 	tour := newRouteTour(t)

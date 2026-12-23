@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
-// StagingStepForTest exercises one staging step without the outer outcome rate claim.
 func StagingStepForTest(ctx context.Context, b *Bot, repo string) { b.stageStep(ctx, repo) }
 
 func StagingEvaluationForTest(b *Bot, repo string, snapshot mergewindow.Snapshot, evaluation mergewindow.Evaluation) {
@@ -68,7 +67,6 @@ func TestMergeBotStagingTokenRefusalLogsOncePerRepositoryPerHour(t *testing.T) {
 	if got := strings.Count(logs.String(), "Contents: write"); got != 3 {
 		t.Fatalf("expired permission log = %d: %s", got, logs.String())
 	}
-	// Each permission keeps its own hour: a logged Contents refusal does not hide an Actions one.
 	for range 2 {
 		b.logTokenRefusal("acme/widgets", "Actions: write", errors.New("refused"))
 	}
@@ -77,8 +75,6 @@ func TestMergeBotStagingTokenRefusalLogsOncePerRepositoryPerHour(t *testing.T) {
 	}
 }
 
-// A run without ci-ok, or whose ci-ok did not run at the staging head, is incomplete: it cannot
-// reach cause-based landing. The run's own private-names decides nothing either way.
 func TestMergeBotStagingMissingGatesCannotBecomeAnUnrelatedFailureLanding(t *testing.T) {
 	t.Parallel()
 	for _, jobs := range [][]RunJob{
@@ -90,7 +86,6 @@ func TestMergeBotStagingMissingGatesCannotBecomeAnUnrelatedFailureLanding(t *tes
 			t.Fatalf("missing mandatory work can reach cause-based landing: %s", got)
 		}
 	}
-	// The control: ci-ok at the head decides, and a failed private-names beside it does not.
 	if got := judgeRun([]RunJob{{Name: CIOKCheck, HeadSHA: "sha", Status: "completed", Conclusion: "success"},
 		{Name: PrivateNamesCheck, Status: "completed", Conclusion: "failure"}}, "sha"); got != RunGreen {
 		t.Fatalf("a green ci-ok beside a failed private-names = %s, want green", got)

@@ -148,14 +148,6 @@ func abbreviate(answer []byte) string {
 	return string(answer)
 }
 
-// Every write a comment list shows is read by the next build from the kept list: each kind of
-// write raises the mark of the comment it writes (migration 20261213074229), and a write that
-// raised none would leave the kept row stale, so that build would answer other bytes than the
-// whole one. The reply to a block shows the block's text, which a write of the post holding the
-// block changes with no write of the reply, so every build reads that block again. The texts hold
-// characters the list's encoder escapes, which an encoder of the kept rows that wrote them as they
-// are would not. The watermark's table truncated, as a restore truncates it, gives it new storage
-// (commentListStamp), so the next read builds the list whole.
 func TestAKeptCommentListAnswersWhatTheWholeBuildAnswers(t *testing.T) {
 	t.Parallel()
 	world, _ := newAsOfThreadWorld(t, "KEPTL")
@@ -256,11 +248,6 @@ func freezeCommentListRows(t *testing.T, served *server) {
 	})
 }
 
-// VACUUM FREEZE leaves the xmin a read of a row answers as it was: since PostgreSQL 9.4 a frozen
-// row keeps the id of the transaction that wrote it, and a bit of its header says it is frozen,
-// and a plain VACUUM gives a table no new storage. So a list whose marks and watermark were frozen
-// between a read and the next write still finds the mark at the new watermark under the
-// transaction that raised it (commentList.continuedBy), and builds from the kept list.
 func TestAKeptCommentListBuildsFromItsMarksOnceTheirRowsAreFrozen(t *testing.T) {
 	t.Parallel()
 	world, _ := newAsOfThreadWorld(t, "FROZE")
@@ -402,11 +389,6 @@ func requireListAsReadWhole(t *testing.T, world *asOfThreadWorld, list restoredC
 	}
 }
 
-// A database restored under a running server takes a list's history back, and the writes since
-// raise its watermark again, up to the kept one or past it: their marks then sit at or below the
-// kept watermark, where a build from the kept list does not look. The restore gave the list's
-// tables new storage (commentListStamp), so the next read builds the list whole and answers what
-// the database holds, on an issue's list and on a project document's.
 func TestAKeptCommentListAnswersTheRestoredDatabaseOnceWritesCatchUp(t *testing.T) {
 	t.Parallel()
 	for _, document := range []bool{false, true} {
@@ -448,11 +430,6 @@ func TestAKeptCommentListAnswersTheRestoredDatabaseOnceWritesCatchUp(t *testing.
 	}
 }
 
-// The writes after a restore can bring both counters an issue's list validator stands on, its
-// watermark and the issue's last_seq, to the values a kept answer was read at, with other
-// comments. The storage the restore rewrote is hashed beside them (commentListETag), so the
-// validator given before the restore is not answered 304, and the answer kept under it is not
-// written: the read answers what the database holds.
 func TestARestoreThatBringsACommentListsCountersBackAnswersNoValidatorOrAnswerGivenBeforeIt(t *testing.T) {
 	t.Parallel()
 	world, list := newRestoredCommentList(t, "RESTE", false)
@@ -491,10 +468,6 @@ func TestARestoreThatBringsACommentListsCountersBackAnswersNoValidatorOrAnswerGi
 	requireListAsReadWhole(t, world, list, "after the restore")
 }
 
-// The /api/v2 reads of a comment list, a page of an issue's and of a document's, hash the
-// watermark's stamp beside the two counters too (issueCommentsV2ETag, artifactCommentsV2ETag). So
-// a restore whose writes bring both counters back to the values a page was read at is answered
-// the page the database holds, not a 304 and not the page kept under the validator given before it.
 func TestARestoreThatBringsACommentListsCountersBackChangesItsV2Validator(t *testing.T) {
 	t.Parallel()
 	for _, document := range []bool{false, true} {
@@ -578,11 +551,6 @@ func execAs(served *server, role, statement string, args ...any) error {
 	return tx.Commit(ctx)
 }
 
-// A kept list reads only the comments marked past its watermark, so a watermark set back, or a
-// mark deleted, lowered or moved, would hide writes from it (migration 20261213074229's guards).
-// Each such write in plain SQL is refused, in an ordinary session and under
-// session_replication_role = replica alike, since the guards fire in every session, and the
-// triggers' own writes still raise both.
 func TestTheCommentListGuardsRefuseARewindADeleteAndAMove(t *testing.T) {
 	t.Parallel()
 	world, list := newRestoredCommentList(t, "GUARD", false)
@@ -615,13 +583,6 @@ func TestTheCommentListGuardsRefuseARewindADeleteAndAMove(t *testing.T) {
 	}
 }
 
-// A delete under ALTER TABLE ... DISABLE TRIGGER raises no watermark and marks nothing, as a
-// restore that loads with --disable-triggers writes. Disabling the trigger writes its catalogue
-// row again, which the lists' stamp reads (commentListStorageSQL), so a read after it is enabled
-// again as the migration made it builds the list whole and answers without the deleted comment.
-// While the trigger stays disabled, writes move nothing the stamp holds, so no storage stands then
-// (commentListStamp.settle): a second delete in that state still gets the whole list, never a 304
-// to the validator before it.
 func TestAKeptCommentListSeesADeleteUnderADisabledTrigger(t *testing.T) {
 	t.Parallel()
 	for _, enabled := range []bool{false, true} {
@@ -657,13 +618,6 @@ func TestAKeptCommentListSeesADeleteUnderADisabledTrigger(t *testing.T) {
 	}
 }
 
-// A trigger the lists' stamp expects that is missing, or that fires in ordinary sessions only as a
-// data-only restore with --disable-triggers leaves it (ENABLE TRIGGER ALL), leaves the stamp no
-// storage, and writes may then move no watermark (commentListStamp.settle): every read builds the
-// list whole, under a validator no other read is given, and neither the list nor its answer is
-// kept for a read that could not take them. In each state a comment is then deleted and another
-// edited under session_replication_role = replica, which the second state's trigger passes, and
-// the read after them answers the database's rows.
 func TestACommentListWithATriggerMissingOrNotAlwaysOnBuildsEveryReadWhole(t *testing.T) {
 	t.Parallel()
 	for _, state := range []struct{ name, statement string }{
@@ -704,11 +658,6 @@ func TestACommentListWithATriggerMissingOrNotAlwaysOnBuildsEveryReadWhole(t *tes
 	}
 }
 
-// The marking triggers and the guards fire under session_replication_role = replica too, on tables
-// whose storage stays as it was. In the first sequence, three comments are deleted there, then their
-// marks' delete and a rewind of the watermark are refused, and five comments are posted through the
-// server; in the second, a delete and an edit there are the only writes. Each read after them builds
-// from the kept list and answers the rows the database holds.
 func TestAKeptCommentListSeesWritesUnderTheReplicaRole(t *testing.T) {
 	t.Parallel()
 	for _, sequence := range []struct {
@@ -759,10 +708,6 @@ func TestAKeptCommentListSeesWritesUnderTheReplicaRole(t *testing.T) {
 	}
 }
 
-// continuedBy takes a reading as the kept list's history only under the same epoch and storage,
-// at the kept watermark raised by the same transaction, or past it where the raise to the new
-// watermark marked a comment. It refuses a raise that marked nothing, such as a hand-written
-// UPDATE of the watermark.
 func TestACommentListContinuesOnlyThroughARaiseThatMarked(t *testing.T) {
 	t.Parallel()
 	kept := newCommentList(commentListStamp{watermark: 5, raisedBy: 100, epoch: 1, storage: "s"}, time.Time{}, nil, nil)
@@ -788,13 +733,6 @@ func TestACommentListContinuesOnlyThroughARaiseThatMarked(t *testing.T) {
 	}
 }
 
-// A restore can leave a list's watermark below marks that stay, here by emptying
-// comment_watermarks as a data-only restore of that table alone does. A write of the comment
-// marked highest, straight after, must still go through: its raise passes every mark of the list
-// (comment_list_mark), so the guard that keeps a mark from going down never refuses it. The write
-// is made three ways - in SQL, through the API, and as a delivery attempt's mention - each straight
-// after a watermark emptied again, so each meets a watermark below the mark it moves, and the read
-// builds the list whole and answers them.
 func TestACommentWrittenAgainAfterItsWatermarkFellBelowItsMarkGoesThrough(t *testing.T) {
 	t.Parallel()
 	for _, document := range []bool{false, true} {
@@ -853,9 +791,6 @@ func TestACommentWrittenAgainAfterItsWatermarkFellBelowItsMarkGoesThrough(t *tes
 	}
 }
 
-// A data-only restore loads its rows with search_path empty (pg_dump's set_config), so the
-// triggers its writes fire resolve no name that is not qualified. A mention written that way
-// still raises its list and marks its comment.
 func TestTheMarkingTriggersRunWithAnEmptySearchPath(t *testing.T) {
 	t.Parallel()
 	world, list := newRestoredCommentList(t, "EMPTY", false)
@@ -883,8 +818,6 @@ func TestTheMarkingTriggersRunWithAnEmptySearchPath(t *testing.T) {
 	}
 }
 
-// readOwnerCommentsAmong reads the comments whose ids it is given and no other, so an empty or nil
-// set reads none, not the owner's whole list.
 func TestReadOwnerCommentsAmongEmptyIDsReadsNoCommentList(t *testing.T) {
 	t.Parallel()
 	world, list := newRestoredCommentList(t, "AMONG", false)
@@ -925,10 +858,6 @@ func TestACommentListCacheKeyOwnsItsStrings(t *testing.T) {
 	}
 }
 
-// A comment list's compressed answer is its pieces in one deflate stream, and it inflates to the
-// plain answer byte for byte: after the first build, after a row in a full piece is rewritten,
-// and after rows are added at the end. The full pieces the change leaves alone are not
-// compressed again.
 func TestACommentListsCompressedAnswerInflatesToItsPlainAnswer(t *testing.T) {
 	t.Parallel()
 	start := time.Date(2026, time.December, 13, 0, 0, 0, 0, time.UTC)
@@ -994,13 +923,6 @@ func TestACommentListsCompressedAnswerInflatesToItsPlainAnswer(t *testing.T) {
 	}
 }
 
-// A kept comment list is charged what keeping it costs: a cost for its entry, the bytes of its
-// key's strings and the whole arrays its rows and pieces hold, not the part of them its JSON
-// fills. The ?artifact= scope in the key is text a caller chooses, and a scope no comment is
-// anchored in answers the empty list, so a caller asking for one made-up scope after another keeps
-// an empty list under each: each is charged its entry and its key, the oldest leave, and the lists
-// kept stay a bounded number. Charged only the JSON its rows and pieces fill, each empty list would
-// cost nothing and none would leave, until the map of keys filled the process.
 func TestAKeptCommentListIsChargedItsEntryItsKeyAndTheArraysItHolds(t *testing.T) {
 	t.Parallel()
 	const limit = 1 << 20

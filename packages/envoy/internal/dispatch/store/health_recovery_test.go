@@ -132,8 +132,6 @@ func TestATimedOutHealthRoundTripLeavesTheNextProbeAFreeSlot(t *testing.T) {
 	})
 }
 
-// healthProbeCompletionGate holds a failed statement after pgx has ended its round trip but
-// before the pool can return its connection, so Close can race with cleanup registration.
 type healthProbeCompletionGate struct {
 	*storetest.StatementGate
 	ended, resume chan struct{}

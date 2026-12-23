@@ -1,8 +1,3 @@
-// search_as_of_walk_rules_test.go holds the rules of the walk's acceptance by which a search at a
-// past time is held to main's (cutWalkRules, cutStageProblems), over what each side gives a meaning
-// arm, and the controls that plant each rule's fault on a copy of the head's side and require the
-// rule's checker to find it (cutControl). The tests of search_as_of_oracle_test.go run them over
-// each case.
 package api
 
 import (

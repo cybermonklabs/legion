@@ -52,12 +52,6 @@ func requireTelemetryNotConfigured(t *testing.T, what, page string, response *ht
 	return answer
 }
 
-// TestAProjectsTelemetryPagesSayTelemetryNotConfiguredWithoutAReader: on a deployment with no
-// telemetry reader, a project's Delivery and Pipeline reads answer 200, telemetry not_configured
-// with the note a page shows in place of the numbers, and no number, to a person who sees the
-// project, whether its owner or a restricted member listed on it. A restricted member who is not
-// listed on a private project is answered 404 PROJECT_NOT_FOUND, byte for byte the answer for a
-// project that does not exist, while its owner reads it.
 func TestAProjectsTelemetryPagesSayTelemetryNotConfiguredWithoutAReader(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateProjectRig(t, testServerOptions{})
@@ -102,9 +96,6 @@ func TestAProjectsTelemetryPagesSayTelemetryNotConfiguredWithoutAReader(t *testi
 	}
 }
 
-// TestAProjectsTelemetryPagesReadTheirWindows: the Delivery read answers the window it was given,
-// the Pipeline read the seven UTC days ending on at's day, and each refuses a window it cannot
-// read 400 INVALID_QUERY.
 func TestAProjectsTelemetryPagesReadTheirWindows(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateProjectRig(t, testServerOptions{})

@@ -15,24 +15,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// ArtifactColumns is the canonical artifact column list ScanArtifact reads, from the artifacts
-// table named as itself and joined to its deleted mark (ArtifactDeletionJoin). role is read
-// through coalesce because model.Artifact carries it as "" when the document plays no role.
-// deleted_at and deleted_by are a deleted document's mark, its row of artifact_deletions
-// (migration 20261210055750_artifact_deletions), so every read of an artifact row carries it, and
-// a write that reads the row first sees whether its document is deleted. model.Artifact.Retired
-// independently records whether artifact_retirements holds a row for the document.
 const ArtifactColumns = `id::text, issue_key, project_key, session_id, ref_key, slug, name, kind, is_primary, coalesce(role, ''), created_by, created_at, artifact_deletions.deleted_at, artifact_deletions.deleted_by, exists (select 1 from artifact_retirements r where r.artifact_id = artifacts.id)`
 
-// ArtifactDeletionJoin joins the artifacts table, named as itself, to the document's row of
-// artifact_deletions, which ArtifactColumns reads the mark from: a statement that selects
-// ArtifactColumns writes it after `from artifacts`. A document never deleted has no row, and a
-// restored one a row whose mark is null, so either reads live. One probe of the table's primary
-// key gives both columns of the mark.
 const ArtifactDeletionJoin = ` left join artifact_deletions on artifact_deletions.artifact_id = artifacts.id`
 
-// ScanArtifact reads ArtifactColumns; extra receives the columns a row carries after them. A
-// session-owned artifact's project is "".
 func ScanArtifact(row pgx.Row, extra ...any) (model.Artifact, error) {
 	var artifact model.Artifact
 	var project *string
@@ -60,12 +46,6 @@ func ScanArtifact(row pgx.Row, extra ...any) (model.Artifact, error) {
 	return artifact, nil
 }
 
-// NewArtifact is the row a write that creates an artifact inserts: its owner (an issue with its
-// project, a project alone, or an agent's conversation alone), what the owner's artifacts'
-// ref_key holds before `/<slug>` (RefPrefix: the issue's key, the project's, or the
-// conversation's owner key), the slug the write took for it within that owner, its name, its
-// kind (doc, image or file), the role its slug gives it (nil for none) and who created it. The
-// row is never primary: an issue's spec is created with the issue, by the issue's own write.
 type NewArtifact struct {
 	IssueKey  *string
 	Project   *string
@@ -78,13 +58,6 @@ type NewArtifact struct {
 	CreatedBy model.Actor
 }
 
-// LockProjectArtifacts serialises the creation of one project's own documents (not its issues')
-// for the rest of tx, as api's lockAgentArtifacts does a conversation's. A project's upload
-// otherwise locks no row before it looks its artifact up by name or slug and takes a new slug, so
-// two uploads at once - `plan.md` and `plan-md` - could each miss the other and leave two
-// documents that one reference names. The API also takes this lock before rereading the row for
-// a title correction or removal of a project document (beginArtifactWrite). These writes take
-// the project lock before any row lock, room lock or document owner lock.
 func LockProjectArtifacts(ctx context.Context, tx pgx.Tx, project string) error {
 	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock(hashtext('project-artifacts:' || $1))`, project); err != nil {
 		return fmt.Errorf("lock the project's documents: %w", err)
@@ -92,37 +65,6 @@ func LockProjectArtifacts(ctx context.Context, tx pgx.Tx, project string) error 
 	return nil
 }
 
-// QueueNewArtifact queues, on ledger, the insert of row, an artifact the transaction creates, and
-// returns the row as the insert will leave it and the node the store holds at its address, which
-// the caller states under the event that records the creation (graphstore.QueueCaused). Its id,
-// which the document's own writes name before the row is written, is taken here
-// (gen_random_uuid, which assigns no transaction id), in the statement that reads its
-// created_at; its ref_key is the one the 0071 trigger fills in, the owner's RefPrefix and the
-// slug. The caller has taken the slug (no other artifact of the owner holds it) under the lock
-// that serialises the owner's new artifacts, and row.Role is the part the new document plays,
-// which its slug decided: the row the insert leaves carries it, so the reads this transaction
-// makes of the artifact it just created see it as every later reader will.
-//
-// The create's one time is read here, in the read phase, under the owner lock the caller holds: its
-// row's created_at and its node's statements are both dated with it (graphstore.StatementTime),
-// past every statement about the address, so a read as of a time reads them in the order the
-// store appends them. Which row the node's live statement names is read from its cause, the
-// artifact.created the caller appends (graphcensus's ownLiveStatement), not from this time.
-//
-// The node is written in the project of the issue or the project that owns the document, or
-// between the parties of the conversation that does, before the row that names it. A ref_key past
-// the store's address bound is no node of it (graphstore.AddressFits), as every writer of the
-// store leaves such an address out, and the node returned is then the zero Uncaused. No row
-// stands at the address, since the slug is free under the owner lock the caller holds, so a node
-// there that is not gone stands behind no row: a document a build before this one removed,
-// stating nothing, live or at a state a later release marked it with. The write states it gone and
-// then live, both under the caller's event, so the new document's node carries no statement of the
-// removed one's as its own; it states the two itself, so the node write states no state of its
-// own beside them. Such a node is not restated (graphstore.Node's Restates), which would keep the
-// state a later release marked the removed document's node with: its row moves to live with the
-// statements, as the backfill writes a node another row left standing (graphcensus's
-// writeObjectBatch). A caller whose owner records no event (an agent's conversation) leaves the
-// node at the sentinel (graphstore.NoEvent).
 func QueueNewArtifact(ctx context.Context, ledger *Ledger, row NewArtifact) (model.Artifact, graphstore.Uncaused, error) {
 	if ledger == nil || ledger.tx == nil {
 		return model.Artifact{}, graphstore.Uncaused{}, errUnjoined
@@ -190,27 +132,6 @@ func stringOf(value *string) string {
 	return *value
 }
 
-// WrittenText is what WriteDocumentText wrote: the document's markdown as the store renders it,
-// the version that holds it as its insert will leave it, that rendering read back by its own parse
-// (Ledger.ReadBackOf, nil when the write left none), what the version moves in the reference
-// graph, and what its block index stated in the node and tuple store (Blocks). The index runs
-// before the event that records the version exists, and no tuple may be updated afterwards, so
-// the caller appends Blocks under that event, in the same transaction (graphstore.QueueCaused),
-// as every other writer of a version does (VersionResult.Blocks).
-//
-// Node is what CreateDocument's QueueNewArtifact wrote of the new document's node, which its
-// caller appends under the same event as Blocks (graphstore.QueueCaused): the document's
-// creation. WriteDocumentText leaves it zero, since the document it writes has its node already.
-//
-// OwesSettlement is whether the write left the document owing a settlement, which its caller
-// schedules once the transaction has committed (Service.ScheduleSettlement). Every write does but
-// the seed of a document CreateDocument creates whose tree a settlement has nothing to write into
-// (seedOwesSettlement), which records nothing owed (SeedText).
-//
-// Repaired is whether the write replaced a live tree outside the Proof schema, which has no token
-// to name: a repair, which ReplaceText knows under the write's own locks and records on the ledger
-// (Ledger.wroteWholeText). The upload route counts a repair apart from a replacement that names no
-// token. A seed repairs nothing.
 type WrittenText struct {
 	Markdown       string
 	Version        model.Version
@@ -222,26 +143,6 @@ type WrittenText struct {
 	Repaired       bool
 }
 
-// WriteDocumentText writes markdown as the whole text of the document artifactID and queues it as
-// the document's next version (Ledger.QueueVersion, which numbers it), crediting actor alone,
-// with summary naming the version (nil for an unnamed one). created says the transaction created
-// the document, which holds no text yet, so its text is seeded (SeedText); otherwise the text
-// replaces the document's (ReplaceText), which holds the replacement to precondition, the token
-// of the version the caller believes it replaces: nil for a new document, and for a replacement
-// that names no token, which ReplaceText takes unchecked (the upload route counts those,
-// INFRA-4980). It then records the version over the write (Ledger.WroteVersion), which clears the
-// credit of every edit the write read when it changed the document, queues the count of the
-// document's task items after the version's insert, so the count names that version (LEGION-542),
-// and indexes the version's references. ctx is the context Join returned: every read runs in the
-// transaction it joined, and every write is queued on its ledger. It answers whether the write
-// left the document owing a settlement (WrittenText.OwesSettlement): a replacement does, and so
-// does a seed, unless CreateDocument made it and its tree needs no settlement (SeedText). It
-// answers too whether the replacement repaired a tree outside the Proof schema, as ReplaceText
-// noted on the ledger (WrittenText.Repaired), which the upload route counts apart from those.
-//
-// It appends no event, so it states none of Blocks: the caller appends them under the event
-// that records the write (graphstore.QueueCaused). An upload appends its event after any
-// approval moves the replacement makes.
 func WriteDocumentText(ctx context.Context, documents API, artifactID, markdown string, actor model.Actor, summary *string, created bool, precondition *model.EditPrecondition) (WrittenText, error) {
 	ledger := ledgerFrom(ctx)
 	tx, joined := txFromContext(ctx)
@@ -278,22 +179,6 @@ func WriteDocumentText(ctx context.Context, documents API, artifactID, markdown 
 	}, nil
 }
 
-// CreateDocument creates a markdown document with no request behind it: it queues row's insert
-// (whose Kind it sets to doc) and writes markdown as the document's first version, as an upload
-// of a new document does (QueueNewArtifact, then WriteDocumentText). ctx is the context Join
-// returned, and the caller queues the document's `artifact.created` event
-// (ArtifactCreatedEventPayload) after them, appends under it what the document's node write and
-// its block index stated (WrittenText.Node and Blocks, graphstore.QueueCaused), commits through
-// the ledger and then schedules the document's settlement where the answer says the document
-// owes one (WrittenText.OwesSettlement).
-//
-// The document's seed owes a settlement only where its tree needs one (withVersionedSeed,
-// seedOwesSettlement). Its first version is the one written here, at the head the seed leaves, so
-// a settlement of a tree it has nothing to write into would store nothing but the delete of the
-// pending-settlement row the seed left, and would load the document's room to do it, a room that
-// then stays resident until the idle sweep removes it. Such a seed records nothing owed
-// (SeedText). No settlement is scheduled, and neither resumption, a room load nor Shutdown
-// finds one owed.
 func CreateDocument(ctx context.Context, documents API, row NewArtifact, markdown string) (model.Artifact, WrittenText, error) {
 	ledger := ledgerFrom(ctx)
 	if _, joined := txFromContext(ctx); !joined {
@@ -331,10 +216,6 @@ func seedOwesSettlement(tree *pmdoc.Node) bool {
 		})
 }
 
-// ArtifactCreatedEventPayload is the payload of an `artifact.created` event. A version event is
-// built by ArtifactVersionEventPayload wherever it is appended; a document's creation is the one
-// other artifact payload, and it states what the write moved through the same helper, so both
-// shapes spell the reference keys once.
 func ArtifactCreatedEventPayload(artifact model.Artifact, changes model.ReferenceChanges) map[string]any {
 	payload := map[string]any{"artifact": artifact}
 	model.NameReferenceChanges(payload, changes)

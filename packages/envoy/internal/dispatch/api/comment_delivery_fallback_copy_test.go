@@ -22,10 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A listener that answers delivers the mention to the session the comment's route or its author
-// route also reaches, and that session hears the comment once, from the mention: no event of the
-// comment is published to its own topic, the copy the silent listener's failed mention gets
-// (TestASilentListenerStillLeavesTheSessionOneCopyOfTheComment) included.
 func TestALiveListenerLeavesTheMentionedSessionTheMentionsCopyAlone(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -71,14 +67,6 @@ func TestALiveListenerLeavesTheMentionedSessionTheMentionsCopyAlone(t *testing.T
 	}
 }
 
-// A mention whose send fails, to a session no copy of the comment reaches - a reply in a thread a
-// person started, on an issue with no route - adds no copy: the comment's comment.created payload
-// is unchanged, and once the outbox has looked at it again it still reached no topic of s2's.
-//
-// The mention's intent is a destination of that event (D4), so the event waits behind it: it is
-// unpublished while the send is held, and published once the relay has settled the mention
-// failed. The payload the write committed is read from the unpublished row, and the published row
-// is read after.
 func TestAFailedMentionOfASessionNothingSkippedLeavesTheCommentCreatedEventAlone(t *testing.T) {
 	t.Parallel()
 	listener, state := newMentionListener(t)
@@ -137,8 +125,6 @@ func (claimedRole) ReleaseExpiredRoleClaim(context.Context, string, string, time
 	return envoystore.ExpiredRoleClaimSuperseded, nil
 }
 
-// Holder, EntryState and LastSeen are roles.SessionLookup: the holder is always a session that
-// registered just now, so every role route this fixture resolves reaches a live holder.
 func (claimedRole) Holder(context.Context, string) (session.SessionEntry, error) {
 	return session.SessionEntry{SelfSubscribed: true, UpdatedAt: time.Now().UnixMilli()}, nil
 }
@@ -202,9 +188,6 @@ func (p *recordingOutboxPublisher) Request(_ string, item contracts.Envelope, _ 
 
 func (p *recordingOutboxPublisher) Probe(time.Duration) error { return nil }
 
-// PublishStoredAsync records the copy the outbox keeps on a role's kept lane as a published one:
-// the envelope's topic is the role's there too, so a keep shows as that role's topic. These
-// tests' roles are all held (claimedRole), so no copy of theirs is kept.
 func (p *recordingOutboxPublisher) PublishStoredAsync(_ string, item contracts.Envelope, _ string) <-chan error {
 	return p.PublishAsync(item)
 }
@@ -240,10 +223,6 @@ func (p *recordingOutboxPublisher) topicsAbout(t *testing.T, commentID string) [
 	return topics
 }
 
-// A mentioned session whose mention failed was left by the outbox's publish of the comment to the
-// route it read then. Once the issue's route has moved, a person's Retry of that mention that
-// fails too reaches no new destination: the outbox publishes nothing of the comment to the new
-// route, and the comment.created row keeps the publication its first publish recorded.
 func TestAFailedRetryOfAMentionSendsTheCommentToNoNewDestination(t *testing.T) {
 	t.Parallel()
 	listener, state := newMentionListener(t)
@@ -374,20 +353,6 @@ func asAnOlderSendersQueuedAttempts(t *testing.T, database *store.Store, comment
 	}
 }
 
-// A copy the outbox holds back for a mention whose send it waits for is the comment as written,
-// kept to publish should that mention fail. The author's delete of the comment before the
-// fallback pass decides the copy settles it with nothing published: the text it carries is
-// withdrawn, and the session is told of the comment.deleted event instead. The delete also fails
-// the mention it waited on (queueDeletedPostSettlement), which is the very state in which a pass
-// publishes a held copy, so a pass that runs after the delete with the copy due publishes nothing
-// of the comment to s1's own topic.
-//
-// The comment is one an older build's sender holds: this build's writes commit a delivery intent
-// with each attempt, and an event that has intents is held back by no fallback row at all (D4),
-// so the row this rule is about is written for an older build's comment alone
-// (asAnOlderSendersQueuedAttempts, dispatch://INFRA-7343). The server has no relay of its own;
-// the outbox the test runs beside it once that seed is in place publishes the comment.created
-// event and holds s1's copy, the issue being routed to s1.
 func TestADeleteSettlesAHeldCopyOfTheCommentWithNothingPublished(t *testing.T) {
 	t.Parallel()
 	listener, _ := newMentionListener(t)

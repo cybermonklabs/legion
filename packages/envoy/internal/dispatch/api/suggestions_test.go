@@ -70,9 +70,6 @@ func createSuggestionProject(t *testing.T, handler http.Handler, key string) {
 	}
 }
 
-// TestCreateIssueSuggestsSimilarOpenIssue is LEGION-550's first acceptance line: filing an issue
-// whose title and body restate an open issue returns that issue among the three suggestions,
-// with its status and a link.
 func TestCreateIssueSuggestsSimilarOpenIssue(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -122,11 +119,6 @@ func TestCreateIssueSuggestsSimilarOpenIssue(t *testing.T) {
 	}
 }
 
-// TestRelatedCheckReportsNotMadeWhenItsContextIsDone: the write succeeds whatever its check does,
-// and a check that could not search says it was not made and why. The check runs after the
-// write already committed, so this calls it directly with an already-expired context rather than
-// contriving a genuinely slow query. That context is the caller's, not the check's allowance, so
-// the check says the request ended first rather than that the search ran out of time.
 func TestRelatedCheckReportsNotMadeWhenItsContextIsDone(t *testing.T) {
 	t.Parallel()
 	_, _, deps := newTestServer(t, testServerOptions{})
@@ -162,13 +154,6 @@ func TestRelatedCheckReportsNotMadeWhenItsContextIsDone(t *testing.T) {
 	}
 }
 
-// TestSuggestionsOfferNoAnsweredAskBehindTheTopThree writes down what INFRA-2337 gave up on
-// purpose, so a reader of this suite sees the loss rather than guesses at it: a filing is offered
-// the three items most like it and nothing else. The corpus holds an ask with an answer on a done
-// issue, which relatedItemRank puts behind the three open issues, so no related place is left for
-// it. The no-write check below, with those three issues left out, shows the search does find that
-// ask, so this case fails on the bound and not on an empty corpus. The filing's answer then names
-// the ask nowhere. A change that offers it again fails here, and that is what this case is for.
 func TestSuggestionsOfferNoAnsweredAskBehindTheTopThree(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -284,11 +269,6 @@ func suggestionsBehindLock(
 	return testwait.Receive(t, "the related-item check's answer once its allowance ended", answered)
 }
 
-// TestRelatedCheckRespectsDeadlineUnderLock: a reviewer once measured the decision lookup alone
-// blocking ~1.2s behind a table lock when it ran on the request's unbounded context, so the check
-// derives one allowance covering every read it makes. Its term picker reads `asks` (the source's
-// own items), so with `asks` locked the keyword stage waits behind the lock, and the allowance,
-// not the lock's hold time, ends it and reports the check not made for time (sjawhar/legion#2158).
 func TestRelatedCheckRespectsDeadlineUnderLock(t *testing.T) {
 	t.Parallel()
 	handler, _, deps := newTestServer(t, testServerOptions{})
@@ -304,12 +284,6 @@ func TestRelatedCheckRespectsDeadlineUnderLock(t *testing.T) {
 	}
 }
 
-// TestRelatedCheckRespectsDeadlineWhenProjectLookupIsLocked: round 3's fix bounded the search and
-// the decision lookup, but asks.go's own project-key lookup still ran before the call, on the
-// request's unbounded context — a reviewer measured it blocking ~2s behind an ACCESS EXCLUSIVE
-// lock on `issues`. The check resolves the project itself when the caller names none, reading
-// `issues` first under the allowance, so with `issues` locked the allowance ends the lookup while
-// it waits and reports the check not made for time.
 func TestRelatedCheckRespectsDeadlineWhenProjectLookupIsLocked(t *testing.T) {
 	t.Parallel()
 	handler, _, deps := newTestServer(t, testServerOptions{})
@@ -327,12 +301,6 @@ func TestRelatedCheckRespectsDeadlineWhenProjectLookupIsLocked(t *testing.T) {
 
 const spentRelatedAllowance = -time.Nanosecond
 
-// TestCreateAskOnIssueKeepsSuggestionsWhenWriteAdviceFails: an issue-owned ask whose write-advice
-// query itself fails must not drop the check's result that was separately computed and persisted
-// — advice == nil means either "document owner" or "the advice query failed", and both carry the
-// result. Both cases file the same ask over the same corpus with the same write-advice query
-// failing and differ only in the allowance the check runs under (server.relatedAllowance), so
-// each case's outcome is its own choice rather than its machine's speed.
 // If this test fails because it is brittle, delete it.
 func TestCreateAskOnIssueKeepsSuggestionsWhenWriteAdviceFails(t *testing.T) {
 	t.Parallel()
@@ -442,9 +410,6 @@ func relatedIndex(related []testSuggestionItem, issueKey string) int {
 	return -1
 }
 
-// TestCreateIssueSuggestsTheOpenSurvivorAboveAClosedDuplicate is the live run's case: an issue
-// already closed as a duplicate shares the new issue's exact title, so keyword search ranks it
-// above the open issue it was closed into. The open issue is the one to act on, so it comes first.
 func TestCreateIssueSuggestsTheOpenSurvivorAboveAClosedDuplicate(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -472,11 +437,6 @@ func TestCreateIssueSuggestsTheOpenSurvivorAboveAClosedDuplicate(t *testing.T) {
 	}
 }
 
-// TestCreateAskExcludesItsOwnIssue: an ask's own issue, and everything it owns, is never among the
-// ask's suggestions, so a reply on that issue can never be counted as acting on one. Another
-// issue shares one of the question's words with the own issue, so the search runs and matches
-// the own issue and its spec too; only the other may be listed. The term statistics are refreshed
-// once both issues exist, as the periodic refresh would have.
 func TestCreateAskExcludesItsOwnIssue(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -509,8 +469,6 @@ func TestCreateAskExcludesItsOwnIssue(t *testing.T) {
 	}
 }
 
-// TestCreateAskOnProjectDocumentSuggests: an ask on an unlinked project document gets suggestions
-// too, searched within that document's project.
 func TestCreateAskOnProjectDocumentSuggests(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -590,9 +548,6 @@ func readSuggestionOutcome(t *testing.T, srv *server, sourceIssueKey, suggestedI
 	return row
 }
 
-// TestSuggestionOutcomeSweepMarksActedOnWhenSourceCitesTarget covers "closed its own as
-// duplicate of it": a comment on the source issue citing the suggested issue creates a
-// reference-graph edge, which the sweep reads as acted_on.
 func TestSuggestionOutcomeSweepMarksActedOnWhenSourceCitesTarget(t *testing.T) {
 	t.Parallel()
 	handler, _, deps := newTestServer(t, testServerOptions{})
@@ -623,8 +578,6 @@ func TestSuggestionOutcomeSweepMarksActedOnWhenSourceCitesTarget(t *testing.T) {
 	}
 }
 
-// TestSuggestionOutcomeSweepMarksOverriddenWhenSourceContinuesWithoutCitingTarget covers an
-// agent that saw the suggestion and kept working on what it filed instead.
 func TestSuggestionOutcomeSweepMarksOverriddenWhenSourceContinuesWithoutCitingTarget(t *testing.T) {
 	t.Parallel()
 	handler, _, deps := newTestServer(t, testServerOptions{})

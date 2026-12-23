@@ -189,11 +189,6 @@ func wantStatus(t *testing.T, what string, response *httptest.ResponseRecorder, 
 	return response
 }
 
-// Every source names its collaborator through the real write routes: the assignee, a claim, an
-// anchored comment on the issue's spec, a message, an ask and its answer, a document edit, and
-// the role holders the issue's daemon published, the tester held by one session and the reviewer
-// by one session and then by another; a session that holds a role and also posted is one agent
-// carrying both; the daemon's lifecycle writer is nobody.
 func TestIssueCollaboratorsListsEverySourceOncePerPersonAndSession(t *testing.T) {
 	t.Parallel()
 	listener := &collaboratorsListener{}
@@ -314,9 +309,6 @@ func TestIssueCollaboratorsListsEverySourceOncePerPersonAndSession(t *testing.T)
 	}
 }
 
-// Each event type that makes its actor a collaborator gives the reason it means, a person's and a
-// session's alike; an event of any other type makes nobody one, the role holders' change, which
-// the same read reads for its pairs, among them.
 func TestIssueCollaboratorsTakesEachEventTypesReason(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -361,13 +353,6 @@ func TestIssueCollaboratorsTakesEachEventTypesReason(t *testing.T) {
 	}
 }
 
-// One login is one person whatever case and spacing its rows were stored in, its reasons and its
-// newest time gathered from all of them; a session acting for a person's token is an agent, not
-// that person; the daemon's lifecycle writer is left out under any project. A session that takes a
-// role back is that role's current holder while keeping its first start time, a session that
-// moves from one role to another is one row carrying its current role, and two sessions the stored
-// set names for one role are both current holders of it, the one whose claim does not work the
-// role's step among them.
 func TestIssueCollaboratorsFoldsLoginsAndSortsSessions(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{})
@@ -637,10 +622,6 @@ func TestIssueCollaboratorsFoldsLoginsAndSortsSessions(t *testing.T) {
 	})
 }
 
-// The view asks no listener: whether the configured listener errors, never answers, or none is
-// configured, it answers legion_registry ok, the people and the sessions the events name, and the
-// Legion entry of the tester the issue's daemon published, and the listener receives no request
-// from the read.
 func TestIssueCollaboratorsAskNoListener(t *testing.T) {
 	t.Parallel()
 	for name, listener := range map[string]*collaboratorsListener{
@@ -687,7 +668,6 @@ func TestIssueCollaboratorsAskNoListener(t *testing.T) {
 	}
 }
 
-// An issue that does not exist is the ordinary 404, and the listener is asked nothing.
 func TestIssueCollaboratorsOfAnUnknownIssueIs404(t *testing.T) {
 	t.Parallel()
 	listener := &collaboratorsListener{}

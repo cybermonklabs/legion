@@ -857,19 +857,7 @@ func TestAListWithARepeatedIDIsRefused(t *testing.T) {
 	}
 }
 
-// TestTheLiveFixturesAreWhatTheDiffWrites holds packages/contracts/fixtures/live, which the
-// contracts' and the dashboard's Bun tests read, to the frames this package writes: a timeline
-// snapshot, the delta of one deploy, a merge and a pull request leaving the window, the snapshot
-// a page subscribing afterwards gets (applying the delta to the first gives its body, but for the
-// freshness a delta never carries), a freshness verdict, an error, the event feed's start, one of
-// its events and its end, and an agent view's responder verdict, the one agent frame whose data
-// Dispatch writes itself. It writes a `legion` view's snapshot and delta as well
-// (liveLegionBoard): the delta sends the columns, the header and the event store's numbers that
-// moved, each whole. `go test ./internal/dispatch/api -run TestTheLiveFixturesAreWhatTheDiffWrites -update`
-// rewrites them.
-//
 // If this test fails because it is brittle, delete it.
-//
 // If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // it sets pmdoc's block ID generator for the whole process (pmdoc.SetBlockIDGenerator in liveFixtureEventFrame).
@@ -961,14 +949,6 @@ func TestTheLiveFixturesAreWhatTheDiffWrites(t *testing.T) {
 	}
 }
 
-// TestTheClientLiveFixturesAreFramesTheSocketReads holds the page's frames in
-// packages/contracts/fixtures/live, which the contracts' Bun tests hold to LiveSubscribe and
-// LiveUnsubscribe key for key, to what the socket reads: each decodes into the struct the socket
-// decodes it into, and each subscribe's resume decodes as its view's kind's. The decode here
-// refuses a member the struct does not declare, where the socket ignores one
-// (decodeSocketClientFrame, so a newer build's page is served): a key the contract gains that the
-// server does not read fails here, rather than reaching every page as a member the server quietly
-// drops.
 func TestTheClientLiveFixturesAreFramesTheSocketReads(t *testing.T) {
 	t.Parallel()
 	read := func(name string) []byte {

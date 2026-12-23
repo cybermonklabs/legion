@@ -1,6 +1,3 @@
-// id_prefix_test.go drives the prefix layer (resolveIDPrefixes) and the two reads that resolve a
-// prefix of their own, `?to=` and the question map, against ids chosen by raw SQL: no caller may
-// choose an id, and a prefix two items share is the whole point of the refusal under test.
 package api
 
 import (
@@ -186,13 +183,6 @@ var idPrefixKindPrefixes = map[string]struct{ one, two, none string }{
 	"artifact": {one: "f0000001", two: "f0000002", none: "f0000009"},
 }
 
-// TestAnIDPrefixNamesOneItemOnEveryOwnerFreeRoute: for an ask, a comment, a message and a
-// document, the route that takes that kind's id in its path reads the item an eight-character
-// prefix names, refuses one two items carry with 409 ID_AMBIGUOUS listing both, and splits the
-// rest three ways: a seven-character value is no id written short, so it reaches the handler as
-// written and gets today's answer; an eight-character prefix nothing carries gets the route's
-// own 404; and a whole uuid nothing carries gets that same 404, which is the control proving
-// the prefix is answered as an unknown whole id is and not by a 404 this test merely asserts.
 func TestAnIDPrefixNamesOneItemOnEveryOwnerFreeRoute(t *testing.T) {
 	t.Parallel()
 	fixture := newIDPrefixFixture(t)
@@ -264,11 +254,6 @@ func TestAnIDPrefixNamesOneItemOnEveryOwnerFreeRoute(t *testing.T) {
 	}
 }
 
-// TestAnAmbiguousPrefixCutsNoCandidateReferenceInHalf: a candidate's first line is cut at 160 runes
-// where no reference crosses the cut (refs.FirstLine), so a key the bound falls inside is left out
-// whole rather than listed as `CORE-12`, which a reader would follow to another issue. It holds for
-// each kind of first line a candidate carries: a comment's body, a document's name and a block's
-// text.
 func TestAnAmbiguousPrefixCutsNoCandidateReferenceInHalf(t *testing.T) {
 	t.Parallel()
 	fixture := newIDPrefixFixture(t)
@@ -347,12 +332,6 @@ func requireFirstLineTree(t *testing.T, candidate refs.Candidate) {
 	}
 }
 
-// TestAnAmbiguousPrefixListsEachFirstLineTreeOnlyUnderTheHeader: the dashboard draws a
-// candidate's first line through the renderer, so a caller that sends `Dispatch-Trees: 1` is
-// given its tree beside it - the tree pmdoc.DisplayJSON makes of exactly that line - for an
-// ask's question, a comment's body, a message's body and a block's text, and a caller that sends
-// none is given no tree. A document's first line is its file's name, drawn as the characters it
-// is, and carries no tree under the header either.
 func TestAnAmbiguousPrefixListsEachFirstLineTreeOnlyUnderTheHeader(t *testing.T) {
 	t.Parallel()
 	fixture := newIDPrefixFixture(t)
@@ -394,8 +373,6 @@ func TestAnAmbiguousPrefixListsEachFirstLineTreeOnlyUnderTheHeader(t *testing.T)
 	}
 }
 
-// TestAnAskIsAnsweredByAnIDPrefix: a write route resolves its prefix and writes the item it
-// named, so the ask the prefix shortens is the ask that ends up answered.
 func TestAnAskIsAnsweredByAnIDPrefix(t *testing.T) {
 	t.Parallel()
 	fixture := newIDPrefixFixture(t)
@@ -419,11 +396,6 @@ func TestAnAskIsAnsweredByAnIDPrefix(t *testing.T) {
 	}
 }
 
-// TestABlockIDPrefixIsMatchedWithinTheDocumentItsRouteNames: the {block_id} of
-// /api/v1/artifacts/{id}/blocks/{block_id} is resolved among the blocks of the document its
-// {id} names, which is itself resolved from a prefix first — so a block prefix two of that
-// document's blocks carry is 409 ID_AMBIGUOUS, the same prefix under another document names
-// nothing, and a block id that is no id written short is matched exactly, as it always was.
 func TestABlockIDPrefixIsMatchedWithinTheDocumentItsRouteNames(t *testing.T) {
 	t.Parallel()
 	fixture := newIDPrefixFixture(t)
@@ -468,12 +440,6 @@ func TestABlockIDPrefixIsMatchedWithinTheDocumentItsRouteNames(t *testing.T) {
 	}
 }
 
-// TestABlockPrefixUnderAUUIDSpellingTheRouteReadsIsResolvedToo: the {id} of
-// /api/v1/artifacts/{id}/blocks/{block_id} is read with uuid.Parse (parseArtifactID), which
-// reads `urn:uuid:<uuid>` as the document it names, so the document a block prefix is matched
-// within is read the same way: that spelling answers exactly what the plain id answers - the 409
-// of a prefix two of its blocks carry and the route's own 404 for the one block the live
-// document does not hold - and never the 500 of a value Postgres refuses as a uuid.
 func TestABlockPrefixUnderAUUIDSpellingTheRouteReadsIsResolvedToo(t *testing.T) {
 	t.Parallel()
 	fixture := newIDPrefixFixture(t)
@@ -501,11 +467,6 @@ func TestABlockPrefixUnderAUUIDSpellingTheRouteReadsIsResolvedToo(t *testing.T) 
 	}
 }
 
-// TestAWriteRouteThatParsesNoIDActsOnTheResolvedItem: POST /api/v1/messages/{id}/deliveries
-// sends the id it reads out of the path to its query as written and parses none of it
-// (retryMessageDelivery), so the whole id the layer left there is the message whose delivery it
-// retries. The message's id is drawn, and in the test's own database the first eight characters
-// of it name that one message.
 func TestAWriteRouteThatParsesNoIDActsOnTheResolvedItem(t *testing.T) {
 	t.Parallel()
 	handler, database, root, _, _ := directConversationFrom(t, "alice")
@@ -522,11 +483,6 @@ func TestAWriteRouteThatParsesNoIDActsOnTheResolvedItem(t *testing.T) {
 	}
 }
 
-// TestAProjectScopedTokenResolvesAnotherProjectsAskByAPrefix: the project check runs behind the
-// prefix layer, so it judges the item the prefix named, and a credential scoped to one project
-// writes another project's ask as a credential that names no project does (INFRA-4799). It
-// resolves one ask of another project by its whole id and another by its prefix, and each
-// request reaches the handler, which answers 200 with the ask the path named, resolved.
 func TestAProjectScopedTokenResolvesAnotherProjectsAskByAPrefix(t *testing.T) {
 	t.Parallel()
 	rig := newBrokerTokenRig(t)
@@ -554,10 +510,6 @@ func TestAProjectScopedTokenResolvesAnotherProjectsAskByAPrefix(t *testing.T) {
 	}
 }
 
-// TestADirectMessagePrefixKeepsTheConversationGuard: a prefix is looked for among the same
-// messages a whole id is, and the route then applies its own rule to what it found — so a
-// session not in the conversation is refused by the prefix exactly as by the whole id, and a
-// refusal listing such a message carries no line of its text for that caller.
 func TestADirectMessagePrefixKeepsTheConversationGuard(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -608,10 +560,6 @@ func TestADirectMessagePrefixKeepsTheConversationGuard(t *testing.T) {
 	}
 }
 
-// TestAGuardedDirectMessageCandidateCarriesNeitherItsLineNorItsTree: a direct message's first
-// line is withheld from a session that is not in its conversation, and so is the tree of that
-// line, though the caller asked for the trees; a person, who reads any conversation, is given
-// both.
 func TestAGuardedDirectMessageCandidateCarriesNeitherItsLineNorItsTree(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -631,9 +579,6 @@ func TestAGuardedDirectMessageCandidateCarriesNeitherItsLineNorItsTree(t *testin
 	}
 }
 
-// TestAReferenceResolvesAPrefixWithinTheOwnerItNames: `?to=` reads a short id as the one item of
-// the owner the reference names, and the same prefix under another owner names nothing — while a
-// whole id is read whatever owner the reference names, as this route has always read one.
 func TestAReferenceResolvesAPrefixWithinTheOwnerItNames(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -678,11 +623,6 @@ func TestAReferenceResolvesAPrefixWithinTheOwnerItNames(t *testing.T) {
 	}
 }
 
-// TestAReferenceResolvesAPrefixWithinTheProjectDocumentItNames: an ask and a comment written on
-// a project document are owned by that document, and the reference names it
-// (`dispatch://<PROJECT>/artifact/<slug>/ask/<id>`), so `?to=` reads a short id as the one item
-// of that document carrying it. The same prefix on another document of the project, and under
-// the project's issue, names that owner's item or nothing at all.
 func TestAReferenceResolvesAPrefixWithinTheProjectDocumentItNames(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -751,10 +691,6 @@ func TestAReferenceResolvesAPrefixWithinTheProjectDocumentItNames(t *testing.T) 
 	}
 }
 
-// TestTheQuestionMapRouteAnswersEverySourceKind: a `#id` in one source's text resolves against
-// the question map of the document that text belongs to, and the route answers that map for a
-// source of each of the four kinds, by whole id and by prefix; a source whose text belongs to no
-// document is 404.
 func TestTheQuestionMapRouteAnswersEverySourceKind(t *testing.T) {
 	t.Parallel()
 	settle := clocktest.Held()
@@ -834,15 +770,6 @@ func TestTheQuestionMapRouteAnswersEverySourceKind(t *testing.T) {
 	}
 }
 
-// The id the question map takes arrives in the query string, which the prefix layer never
-// touches: that layer rewrites path values alone (resolveIDPrefixes), so the canonical
-// spelling of one written another of uuid.Parse's ways is the read's own to bind
-// (refs.ScopeOf, canonicalUUID), the one place it is canonicalized. Without it,
-// `urn:uuid:<uuid>` reaches a uuid column as written, Postgres refuses it ("invalid input
-// syntax for type uuid", SQLSTATE 22P02) and the read answers 500 where the canonical id
-// answers the document; the braced spelling, which Postgres does read, answers that document
-// under a name in braces rather than the id every other read of it carries. Every spelling of
-// one id answers what the canonical id answers, and one nothing carries this route's own 404.
 func TestTheQuestionMapRouteReadsEveryUuidSpellingAsTheCanonicalID(t *testing.T) {
 	t.Parallel()
 	settle := clocktest.Held()
@@ -912,11 +839,6 @@ func runCreatedSpecSettlement(t *testing.T, settle *clocktest.Fake, database *st
 	awaitSettled(t, database, spec)
 }
 
-// `?to=` and `?from=` carry the other query-string id of these two routes, an item id inside a
-// dispatch:// reference. A spelling other than the canonical one is no 500 there: the graph
-// keys an item node by the id as text (loadAskNodes matches on `id::text`), so nothing binds
-// the value to a uuid column, and a reference naming no node gets the 404 this route answers
-// for one. The canonical id, which the graph does hold, answers its node.
 func TestAReferenceWritingAnIDAnotherWayIsNoFiveHundred(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -994,17 +916,6 @@ func unknownIDRouteRequest(t *testing.T, handler http.Handler, method, path stri
 	return response
 }
 
-// A route's ID names the 404 that route answers for an id of its kind it does not hold - a route
-// file's declaration states it, and a routeRow its IDs column - and the prefix layer answers a
-// prefix that names none with that code, copied there by hand (resolvePathValue). This drives
-// every resolving route of both versions with a whole uuid nothing carries - which the layer
-// leaves as written (mentions.IsIDPrefix), so the answer is the handler's own - and holds what the
-// handler writes to what the table claims, the {block_id} of the block routes with a document
-// that exists and a block id nothing carries. A /api/v1 route is sent a probe of its own; a /api/v2
-// route is sent the request of the route tour's step of it that sends that wildcard missing
-// (tourStep.Missing), its first step where none does, which its decoder reads. A route whose code
-// is wrong fails by its own name. The route that answers no 404 for an id it does not hold
-// (NoNotFound) is held to that: its answer is anything but a 404.
 func TestEveryResolvingIDRouteAnswersTheNotFoundItNames(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithTestHooks(t)

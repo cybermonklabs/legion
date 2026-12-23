@@ -1,11 +1,3 @@
-// results_after_merge_test.go holds GET /api/v1/issues/{key}/results to R36 for a check compared
-// with a branch: a result counts only at a commit that holds the merge of the work on that branch,
-// in the issue's own repository and in each repository where the issue links a merged pull
-// request. The merge on the branch a pull request merged into is its own merge commit, and on the
-// default branch, where it merged into another branch, the merge commit of the pull request that
-// landed that branch there. A merge Dispatch does not hold is read from GitHub once, and one it
-// cannot learn leaves the answer not known. The tests read the route's answer as JSON into the
-// types of results_after_merge_rig_test.go.
 package api
 
 import (
@@ -115,12 +107,6 @@ func TestAfterMergeResultsUseTheRepositoryTokenSourceWithoutAnAppKey(t *testing.
 	}
 }
 
-// TestAnAfterMergeResultCountsOnlyAtACommitThatHoldsTheMerge: v-after-merge, cases 1, 2 and 3. An
-// `after_merge` check counts a result only at a commit of the branch that holds the merge, and the
-// newest that counts decides; a `default_branch` check of an issue with no merged pull request
-// counts any commit of the default branch. Case 1 records at C1 a fail and then a later pass, and
-// at C2, another commit of main that holds the merge, a pass and then a later fail: in either
-// order, a pass and a fail at one commit read as not known.
 func TestAnAfterMergeResultCountsOnlyAtACommitThatHoldsTheMerge(t *testing.T) {
 	t.Parallel()
 	rig := newAfterMergeRig(t)
@@ -172,11 +158,6 @@ func TestAnAfterMergeResultCountsOnlyAtACommitThatHoldsTheMerge(t *testing.T) {
 	wantStands(t, "case 3, a pass at C1", k6.PassStands, "yes", "", []string{atC1}, afterMergeC1)
 }
 
-// TestAnIntegrationBranchReachesTheDefaultBranchThroughItsLanding: #70 merged into the
-// integration branch legion/ACME-0 as M1, and #5, whose head is that branch, merged it into main
-// as M2 from a final head that holds M1. The `after_merge` check compares with legion/ACME-0 at
-// M1 and with main at M2, and a pass at a commit of main that holds M2 counts. Before #5 merges,
-// main has no merge of the work, and the check compares with legion/ACME-0 alone.
 func TestAnIntegrationBranchReachesTheDefaultBranchThroughItsLanding(t *testing.T) {
 	t.Parallel()
 	const (
@@ -212,13 +193,6 @@ func TestAnIntegrationBranchReachesTheDefaultBranchThroughItsLanding(t *testing.
 	wantStands(t, "a pass at a commit of main that holds M2", k5.PassStands, "yes", "", []string{pass}, onMain)
 }
 
-// TestAResultBeforeTheLinkedMergeDoesNotCount: an issue whose only merge is acme/tools#9, a pull
-// request it links, merged into acme/tools' main as toolsMerge. Its `after_merge` check compares
-// with its own main, which holds no merge of the work, and with acme/tools' main at toolsMerge,
-// before any result of acme/tools exists. A result at a commit of acme/tools' main counts only
-// where it holds toolsMerge, and toolsMerge holds itself with no read. An issue with no merge
-// anywhere compares with nothing for not_merged. An issue with a merge of its own and the linked
-// one walks its own results in its own repository alone.
 // If this test fails because it is brittle, delete it.
 func TestAResultBeforeTheLinkedMergeDoesNotCount(t *testing.T) {
 	t.Parallel()
@@ -315,9 +289,6 @@ func TestAResultBeforeTheLinkedMergeDoesNotCount(t *testing.T) {
 	}
 }
 
-// TestAMergeCommitDispatchHasNotStoredIsReadOnce: #70's row holds no merge commit. The first read
-// refreshes the row from GitHub once, which stores the merge commit and the time GitHub gives,
-// and names the merge; a second read asks GitHub nothing.
 func TestAMergeCommitDispatchHasNotStoredIsReadOnce(t *testing.T) {
 	t.Parallel()
 	rig := newAfterMergeRig(t)
@@ -333,10 +304,6 @@ func TestAMergeCommitDispatchHasNotStoredIsReadOnce(t *testing.T) {
 	}
 }
 
-// TestAMergeThatCannotBeLearnedReadsNotKnown: #70's row holds no merge commit, and the refresh
-// cannot give it one: GitHub's read fails, or its answer names none. The branch names no merge, a
-// result at a commit main carries is not known for read_failed, and the check answers not known
-// for not_placed, named by that result.
 func TestAMergeThatCannotBeLearnedReadsNotKnown(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

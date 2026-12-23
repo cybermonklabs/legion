@@ -32,37 +32,20 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The rig the package's external drives run on (importedDrives, askDrives) and the requests and
-// waits they share.
-
-// writersServerURL is the public origin the writers' server serves under.
 const writersServerURL = "https://dispatch.sizing.invalid"
 
-// The sessions the stand-in listener knows, each live: the mention whose send it holds until the
-// test lets it go, the mention whose send it refuses, and the message's target, whose send it
-// takes at once.
 const (
 	heldSession    = "ses_mentioned"
 	refusedSession = "ses_refused"
 	messageSession = "ses_messaged"
 )
 
-// writersRig is the Dispatch API as cmd/dispatch builds it (api.NewDeps, api.Register) over a
-// database of its own and the document service beside it (docs.New), with a stand-in Envoy
-// listener, the outbox's relay of the delivery intents the API's writes commit, and the rows its
-// drives leave for the drives after them. The document service settles nothing on a timer of its
-// own (Settle is an hour): the one settlement a drive runs, it asks for (docs.Service.SettleNow).
 type writersRig struct {
-	database  *store.Store
-	documents *docs.Service
-	handler   http.Handler
-	// arrived is signalled once the held mention's send reaches the listener, and release lets it
-	// answer.
-	arrived chan struct{}
-	release func()
-	// The issue and its spec, the issue's notes document and the slug an anchor names it by, the
-	// comment whose held send the settle settles, the ask the follower follows, the targeted message
-	// the session's reply answers, and the untouched document the removal removes.
+	database                                                          *store.Store
+	documents                                                         *docs.Service
+	handler                                                           http.Handler
+	arrived                                                           chan struct{}
+	release                                                           func()
 	issue, spec, notes, notesSlug, mentioned, ask, message, removable string
 }
 
@@ -136,8 +119,6 @@ func newWritersRig(t *testing.T) *writersRig {
 	if err := people.Record(ctx, "alice"); err != nil {
 		t.Fatalf("record alice: %v", err)
 	}
-	// One identity for the API and the document service, so a person's browser that connects to a
-	// document's room is admitted by the same header the API reads (emptyAskQuestion).
 	caller := identity.HeaderIdentity{People: people}
 	broker := events.NewBroker()
 	rig.documents = docs.New(docs.Deps{Store: rig.database, Events: broker, Identity: caller, Origins: text.NewOrigins(writersServerURL), Settle: time.Hour})
@@ -150,9 +131,6 @@ func newWritersRig(t *testing.T) *writersRig {
 	if err != nil {
 		t.Fatalf("parse the agent token: %v", err)
 	}
-	// Dispatch presents an identity of its own to the listener, as a deployment does: without one
-	// it refuses every send (envoy.ErrNoListenerIdentity), and the drives' mentions and message
-	// are sends. The stand-in listener checks no bearer.
 	accountToken := filepath.Join(t.TempDir(), "envoy-account-token")
 	if err := os.WriteFile(accountToken, []byte("dispatch-test-account-token\n"), 0o600); err != nil {
 		t.Fatalf("write Dispatch's test account token: %v", err)
@@ -164,29 +142,16 @@ func newWritersRig(t *testing.T) *writersRig {
 		ServerURL:             writersServerURL,
 		EnvoyURL:              listener.URL,
 		EnvoyAccountTokenFile: accountToken,
-		// The API's timers and the listener client's window run on a held fake clock whose
-		// timers never fire on their own, so the held send waits on the test for as long as the
-		// test holds it. The refused session's stand-in answers 500, which a sender does not
-		// retry, so no take-over window runs and production's twelve-second window stays.
-		Clock:  clock,
-		Docs:   rig.documents,
-		Events: broker,
+		Clock:                 clock,
+		Docs:                  rig.documents,
+		Events:                broker,
 	})
 	if err != nil {
 		t.Fatalf("build the API's dependencies: %v", err)
 	}
 	mux := http.NewServeMux()
-	// t.Context, the server's lifetime, ends before the cleanups run, so Wait returns once the
-	// deliveries and handlers it started have ended, before the database closes under them; the
-	// held send is let go first, so none of them waits on the test, and the relay stops before
-	// Wait.
 	background := api.Register(mux, t.Context(), deps)
 	t.Cleanup(background.Wait)
-	// The relay of the delivery intents the drives' writes commit (dispatch://INFRA-7343): the
-	// outbox's relay-only loop, the one cmd/dispatch runs where NATS is off, which sends each
-	// intent through the stand-in listener and settles it (api.Background.RelayIntent) and
-	// publishes no event. So the tuples a drive appends are its writes' and their relay's settle,
-	// and no batch of an event's is recorded in another drive's window.
 	relayCtx, stopRelay := context.WithCancel(context.Background())
 	relayed := make(chan struct{})
 	go func() {
@@ -206,16 +171,11 @@ func newWritersRig(t *testing.T) *writersRig {
 	return rig
 }
 
-// request sends one request to the server: as the person login names, or, with no login, under
-// the shared agent bearer, whose body names the session it acts as. It fails the test unless the
-// answer is want, and answers the body.
 func (r *writersRig) request(t *testing.T, method, target string, body any, login string, want int) []byte {
 	t.Helper()
 	return r.requestForRun(t, "", method, target, body, login, want)
 }
 
-// requestForRun is request made for run, which it names in contracts.GoingRunHeader as a write
-// made for that run sends it (api's GoingCaller.Do); with no run it names none.
 func (r *writersRig) requestForRun(t *testing.T, run, method, target string, body any, login string, want int) []byte {
 	t.Helper()
 	encoded, err := json.Marshal(body)
@@ -240,10 +200,6 @@ func (r *writersRig) requestForRun(t *testing.T, run, method, target string, bod
 	return response.Body.Bytes()
 }
 
-// askRun asks a question of the command bar as alice under the issue's project and answers the
-// run's id once the run's one frame has landed: the rig holds no model, so the answer the POST
-// starts stores the no-model error as the run's terminal frame, after the POST has answered. The
-// run is live for contracts.GoingRunWindow from its POST, the window a write made for it has.
 func (r *writersRig) askRun(t *testing.T, words string) string {
 	t.Helper()
 	run := decoded[struct {
@@ -256,9 +212,6 @@ func (r *writersRig) askRun(t *testing.T, words string) string {
 	return run
 }
 
-// uploadBase is the token an upload replacing the document artifact names, the one it carries
-// now, which Dispatch checks under the write's own lock (a replacement that names none is taken
-// unchecked and counted: api/unguarded_replacements.go).
 func (r *writersRig) uploadBase(t *testing.T, artifact string) map[string]string {
 	t.Helper()
 	document := decoded[struct {
@@ -270,7 +223,6 @@ func (r *writersRig) uploadBase(t *testing.T, artifact string) map[string]string
 	return map[string]string{"document": document.Token}
 }
 
-// decoded decodes body into a T, failing the test where it cannot.
 func decoded[T any](t *testing.T, body []byte) T {
 	t.Helper()
 	var value T
@@ -280,11 +232,8 @@ func decoded[T any](t *testing.T, body []byte) T {
 	return value
 }
 
-// sessionActor is a body's actor for the session id.
 func sessionActor(id string) map[string]any { return map[string]any{"kind": "session", "id": id} }
 
-// awaitTrue waits through the shared wait until query, a select of one boolean over args, answers
-// true.
 func (r *writersRig) awaitTrue(t *testing.T, what, query string, args ...any) {
 	t.Helper()
 	testwait.Until(t, what, func() (bool, bool) {
@@ -296,8 +245,6 @@ func (r *writersRig) awaitTrue(t *testing.T, what, query string, args ...any) {
 	})
 }
 
-// sweepUntil runs api.RunMaintenanceSweep, with a pass every 50 ms rather than a deployment's one
-// a minute, until query answers true (awaitTrue), and then stops it and waits until it has stopped.
 func (r *writersRig) sweepUntil(t *testing.T, what, query string, args ...any) {
 	t.Helper()
 	leases := storetest.Leases(t, r.database.Pool)
@@ -314,10 +261,6 @@ func (r *writersRig) sweepUntil(t *testing.T, what, query string, args ...any) {
 	r.awaitTrue(t, what, query, args...)
 }
 
-// settledAttempts waits through the shared wait until no attempt of the comment or message id is
-// pending and one of them is in state. of is "comment" or "message", which names the table its
-// attempts are in (<of>_deliveries) and the column that names id there (<of>_id). The wait's
-// reading is the attempt states, so a give-up prints the ones it read last.
 func (r *writersRig) settledAttempts(t *testing.T, of, id, state string) {
 	t.Helper()
 	query := fmt.Sprintf(`select coalesce(array_agg(state order by attempt), '{}'::text[]) from %s_deliveries where %s_id = $1::uuid`, of, of)

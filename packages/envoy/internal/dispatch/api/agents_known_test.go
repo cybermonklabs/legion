@@ -114,10 +114,6 @@ func askKnownSessions(t *testing.T, handler http.Handler, ids ...string) []known
 	return decodeBody[knownSessions](t, response).Sessions
 }
 
-// One request carries every id a page holds, and the answer lists exactly those Dispatch holds a
-// record of, in the order asked and each once: the registry copy's two sessions with the title
-// it holds (null where it holds none), and each ended session by the one record it left, while an
-// id no agent ever held and a person's login are absent.
 func TestKnownSessionsAnswersTheAskedSessionsWithARecordInTheOrderAsked(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -141,8 +137,6 @@ func TestKnownSessionsAnswersTheAskedSessionsWithARecordInTheOrderAsked(t *testi
 	}
 }
 
-// Each kind of record makes a session known on its own, so an ended session that left only that
-// record is answered, and an id with none is answered an empty list rather than refused.
 func TestKnownSessionsCountsEachKindOfRecordOnItsOwn(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -183,9 +177,6 @@ func TestKnownSessionsCountsEachKindOfRecordOnItsOwn(t *testing.T) {
 	}
 }
 
-// The whole batch is one statement, however many ids it names: the identity is read on the
-// untraced pool, and the sight gate's resolve of the caller's viewer is left out
-// (withoutViewerResolve), so what is counted is the route's own work.
 // If this test fails because it is brittle, delete it.
 func TestKnownSessionsReadsTheWholeBatchInOneStatement(t *testing.T) {
 	t.Parallel()
@@ -219,10 +210,6 @@ func TestKnownSessionsReadsTheWholeBatchInOneStatement(t *testing.T) {
 	}
 }
 
-// id is held to its rule before anything is read, each refusal 400 INVALID_QUERY naming it: a
-// value that is no session id, one byte longer than any reference in text names, no id at all,
-// and one more than the bound. Each bound itself is admitted, and so is the whole API's session
-// parameter.
 func TestKnownSessionsRefusesAQueryOutsideItsRule(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -265,8 +252,6 @@ func TestKnownSessionsRefusesAQueryOutsideItsRule(t *testing.T) {
 	}
 }
 
-// The longest id the route answers for is the longest a dispatch://agent/<session id> reference
-// in text names: at it the text is a reference to that session, and one byte past it is none.
 func TestKnownSessionsLongestIDIsTheLongestAReferenceNames(t *testing.T) {
 	t.Parallel()
 	const server = "https://dispatch.test"
@@ -280,13 +265,6 @@ func TestKnownSessionsLongestIDIsTheLongestAReferenceNames(t *testing.T) {
 	}
 }
 
-// A session's record belongs to no project, so every credential answers the known-sessions read on
-// both versions as the person's browser does: the deployment's shared token, a person's token with
-// and without the person scope, and the broker's tokens for a person, for one project and for a
-// service with no person. A `session` parameter is read by nothing, so the person's broker token
-// naming another session answers the same. A request with no credential is 401, and so is the
-// broker's token for a machine login, which names no session and so authenticates no caller
-// (BROKER_TOKEN_NOT_A_SESSION).
 func TestKnownSessionsAnswersEveryCredential(t *testing.T) {
 	t.Parallel()
 	rig := newBrokerTokenRig(t)

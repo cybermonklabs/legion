@@ -143,28 +143,6 @@ var itemRowLockTable = []itemRowLockCase{
 	},
 }
 
-// TestEveryWriterOnTheLockTableWaitsForTheOwnerLockOfTheRowItWrites holds the owner lock of the
-// row each writer of itemRowLockTable writes, in a transaction of its own, and holds the writer
-// to two things: it waits for that lock, and when it waits it has written nothing. The advisory
-// lock excludes exactly the writers that take it (store.LockOwner), so a writer of an item row
-// that takes no owner lock is the one thing main's `for no key update` of the item row covered
-// and this lock does not.
-//
-// The second half is what tells a writer that locks from one that merely meets the lock on its
-// way out. Every route of this module writes its owner's event, and appending an event takes
-// that owner's lock (events.Broker.Append), so a route whose own read went to the pool still
-// stops at the lock - after its insert or update has run, with a transaction id already open.
-// A writer takes its owner's lock in its read phase, before its first write
-// (storetest.OwnerLockWaiters), so a waiter holding a transaction id wrote the row it writes
-// before it locked it, which is the writer the advisory lock does not exclude.
-//
-// A row with a meanwhile gets a third question. The holder, which is the other writer of this
-// owner, makes that write while the writer under test is queued, and commits it before it lets
-// the lock go; what the writer does next says whether it read the row under the lock or before
-// it. Waiting proves the lock is taken; only this proves the lock is worth taking.
-//
-// The census is the other half of this: it names every writer, and this proves the lock of the
-// writers it lists.
 func TestEveryWriterOnTheLockTableWaitsForTheOwnerLockOfTheRowItWrites(t *testing.T) {
 	t.Parallel()
 	for _, writer := range itemRowLockTable {

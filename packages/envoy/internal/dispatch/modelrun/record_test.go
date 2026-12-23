@@ -12,7 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/modelrun"
 )
 
-// logfmt is the key=value pairs of one line slog's text handler wrote, each value unquoted.
 func logfmt(t *testing.T, line string) map[string]string {
 	t.Helper()
 	pairs := map[string]string{}
@@ -42,13 +41,8 @@ func logfmt(t *testing.T, line string) map[string]string {
 	return pairs
 }
 
-// A finished run logs one line that holds each field of its record, and nothing else beside the
-// handler's own time, level and message: no text of the run can reach the log. Every field is set
-// to a value no other field holds, so a field written under another's key, or left out, shows.
 func TestARecordIsOneLineOfItsFieldsAlone(t *testing.T) {
 	t.Parallel()
-	// Fill every optional field to check the complete log schema in one line, even fields
-	// that no single aid populates together.
 	thinking := 15
 	record := modelrun.Record{
 		Aid: "bar-card", Run: "0b8c6f70-3f0e-4c1a-9a43-5d1e7a2b9c10", Outcome: "answered", Build: "3482759d",
@@ -88,10 +82,6 @@ func TestARecordIsOneLineOfItsFieldsAlone(t *testing.T) {
 	}
 }
 
-// A value nobody measured is absent from the line, not a zero: the command bar's card measures
-// neither its first piece nor its queue time, so its line holds neither key, and a reader such as
-// model-aid-timing.sh reads both as not recorded. A Rewrite measures both, so its line keeps both
-// keys, a measured zero included, as before.
 func TestARecordLeavesOutWhatItsRunDidNotMeasure(t *testing.T) {
 	t.Parallel()
 	started := time.Date(2026, time.December, 19, 9, 0, 0, 0, time.UTC)
@@ -137,9 +127,6 @@ func TestARecordLeavesOutWhatItsRunDidNotMeasure(t *testing.T) {
 	}
 }
 
-// The card's own observations are logged for a card's run alone: a Rewrite or a Define, which
-// makes no seeding search and counts no seed, logs none of their keys, so no zero of theirs reads
-// as a measured one.
 func TestARunOfAnotherAidLogsNoCardObservation(t *testing.T) {
 	t.Parallel()
 	got := loggedFields(t, modelrun.Record{Aid: "rewrite", Run: "r", Outcome: "rewritten", InputTokens: 1})
@@ -151,10 +138,6 @@ func TestARunOfAnotherAidLogsNoCardObservation(t *testing.T) {
 	}
 }
 
-// A count the provider never reported is left out of the line, never written as 0: a run whose
-// provider reported no reasoning logs no thinking_tokens, and a card whose first call reported no
-// usage logs none of its first call's counts, so a reading that needs them reads them as missing.
-// A reported 0 is written.
 func TestACountTheProviderNeverReportedIsLeftOut(t *testing.T) {
 	t.Parallel()
 	got := loggedFields(t, modelrun.Record{Aid: "bar-card", Run: "r", Outcome: "answered", InputTokens: 1,
@@ -174,8 +157,6 @@ func TestACountTheProviderNeverReportedIsLeftOut(t *testing.T) {
 	}
 }
 
-// loggedFields returns the key=value pairs of the one line Log writes, after it checks the
-// handler's level and message and removes those fields and the handler's time.
 func loggedFields(t *testing.T, record modelrun.Record) map[string]string {
 	t.Helper()
 	var written bytes.Buffer

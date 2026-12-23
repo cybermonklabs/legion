@@ -122,14 +122,6 @@ func newCountWorld(t *testing.T) *store.Store {
 	return database
 }
 
-// A search of the present runs its capped count as a statement of its own (countBM25) and binds
-// its answer to the page statement, which answers the same rows, total, reach and cap as the page
-// statement with the count inside it (inStatementCount): for a search of one project, of a capped
-// one, of several projects, capped or not, of every project, capped, of conditions alone and
-// narrowed by an author and a date window with its end, keyword and meaning, and in the count's
-// form over the fused hits while its GIN index is missing, where no count statement runs. The
-// control binds a count one more than the count statement's and must see the page statement's
-// answer change.
 // If this test fails because it is brittle, delete it.
 func TestTheCountStatementAnswersTheTotalsTheInStatementCountDid(t *testing.T) {
 	t.Parallel()
@@ -254,16 +246,6 @@ func searchResultIDs(response displaymodel.SearchResponse) []string {
 	return ids
 }
 
-// A search of the present reads its capped count and its page statement in one snapshot: its
-// transaction is REPEATABLE READ (beginSearchScan), so a write committed in another connection
-// between the count statement and the page statement changes neither the total nor the page, which
-// both answer the snapshot's search, the one answered before the write. The write hides one of
-// SCOPE's comments, a hit of the search, as the page statement starts (pageStatementWrite). The
-// same steps the runner takes (readBM25, countBM25, the page statement) run once more in a
-// transaction of the test's own under REPEATABLE READ, which must agree, and under READ COMMITTED,
-// the control, where the page statement sees the write and the count did not: the total counts the
-// hidden comment and the page and its reach do not hold it. Each run hides another comment, and a
-// search after it no longer finds that comment, so each write committed.
 func TestAWriteBetweenTheCountAndThePageChangesNeither(t *testing.T) {
 	t.Parallel()
 	hook := &pageStatementWrite{}
@@ -362,11 +344,6 @@ func TestAWriteBetweenTheCountAndThePageChangesNeither(t *testing.T) {
 	}
 }
 
-// Every transaction a search of the present opens, keyword or meaning, and a related-item check's,
-// is REPEATABLE READ and read only (beginSearchScan): its statements share one snapshot, and
-// Postgres refuses a write in it (SQLSTATE 25006). A search at a cut is read only as the store
-// opens every transaction at a cut. The control is a transaction the pool opens with no options,
-// which the same reads must see as READ COMMITTED and writable.
 // If this test fails because it is brittle, delete it.
 func TestASearchOfThePresentReadsOneReadOnlySnapshot(t *testing.T) {
 	t.Parallel()

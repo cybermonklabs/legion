@@ -132,9 +132,6 @@ func idOfItem(t *testing.T, item []byte, field string) string {
 	return id
 }
 
-// TestMeInboxAskEntriesEqualTheInboxRead: each ask entry's item equals the item GET
-// /api/v1/inbox?assignee=me answers for that ask, field for field, its thread included, with and
-// without display trees, and the two reads name the same asks.
 func TestMeInboxAskEntriesEqualTheInboxRead(t *testing.T) {
 	t.Parallel()
 	handler := seedMeInbox(t)
@@ -165,9 +162,6 @@ func TestMeInboxAskEntriesEqualTheInboxRead(t *testing.T) {
 	}
 }
 
-// TestMeInboxThreadEntriesEqualTheThreadsRead: each thread entry's item equals the item GET
-// /api/v2/me/threads?kind=reply,agent answers for that thread, under state inbox and unread, with
-// and without display trees, and the two reads name the same threads.
 func TestMeInboxThreadEntriesEqualTheThreadsRead(t *testing.T) {
 	t.Parallel()
 	handler := seedMeInbox(t)
@@ -208,8 +202,6 @@ func TestMeInboxThreadEntriesEqualTheThreadsRead(t *testing.T) {
 	}
 }
 
-// TestMeInboxCarriesTheApprovalGate: the approval request's entry carries its issue's gate, and
-// the counts and order are the read's.
 func TestMeInboxCarriesTheApprovalGate(t *testing.T) {
 	t.Parallel()
 	handler := seedMeInbox(t)
@@ -247,8 +239,6 @@ func TestMeInboxCarriesTheApprovalGate(t *testing.T) {
 	}
 }
 
-// TestMeInboxIsAConditionalRead: a re-read naming the answer's ETag is 304 and carries
-// Dispatch-As-Of; after a write it is 200.
 func TestMeInboxIsAConditionalRead(t *testing.T) {
 	t.Parallel()
 	handler := seedMeInbox(t)
@@ -270,7 +260,6 @@ func TestMeInboxIsAConditionalRead(t *testing.T) {
 	}
 }
 
-// TestMeInboxRefusesUnknownKeys: a key the route does not read, and two owners, are refused.
 func TestMeInboxRefusesUnknownKeys(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -292,9 +281,6 @@ func TestMeInboxRefusesUnknownKeys(t *testing.T) {
 	}
 }
 
-// TestMeInboxWritesWhatWriteJSONWrites holds writeMeInbox to WriteJSON's bytes for an answer of
-// several chunks whose texts need escaping, to a 304 for a re-read naming its tag, and to another
-// tag once one byte of one chunk changes.
 func TestMeInboxWritesWhatWriteJSONWrites(t *testing.T) {
 	t.Parallel()
 	total := 3*meInboxChunkEntries + 5

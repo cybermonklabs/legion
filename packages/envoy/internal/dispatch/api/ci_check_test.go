@@ -95,12 +95,6 @@ func applyOp(t *testing.T, handler http.Handler, artifactID string, op map[strin
 	return editDocument(t, handler, artifactID, map[string]any{"ops": []map[string]any{op}})
 }
 
-// Each rule a check carrying ci_check keeps is refused on every route that writes a document, 400
-// INVALID_CI_CHECK naming the block and the rule, never INVALID_OP on the edit route: an issue
-// whose spec holds it, a new document, a replacement, an inserted block, a retype setting its
-// attributes and a rebuild from markdown. A ci_check naming merge-bot or merge-window is refused
-// the same way. Nothing of a refused write is stored, and a check that keeps every rule is written
-// and reads back with its ci_check.
 func TestEveryDocumentWriteRefusesACICheckThatBreaksARule(t *testing.T) {
 	t.Parallel()
 	handler, _, broken := newBrokenTestServer(t)
@@ -157,9 +151,6 @@ func TestEveryDocumentWriteRefusesACICheckThatBreaksARule(t *testing.T) {
 	}
 }
 
-// A check whose ci_check names ci-ok, the verdict over every job of a run, is refused on every
-// route that writes a document, 400 INVALID_CI_CHECK naming the block and the rule, and nothing of
-// the refused write is stored: the same routes as TestEveryDocumentWriteRefusesACICheckThatBreaksARule.
 func TestEveryDocumentWriteRefusesACICheckNamingCIOK(t *testing.T) {
 	t.Parallel()
 	handler, _, broken := newBrokenTestServer(t)
@@ -199,10 +190,6 @@ func TestEveryDocumentWriteRefusesACICheckNamingCIOK(t *testing.T) {
 	}
 }
 
-// A check holding a recorded result does not become CI's: giving it a ci_check is refused with the
-// fourth rule through a replacement, a retype and a rebuild, and so is a new block written under
-// its id once it is deleted, since the results still stand against that id. A ci_check on a fresh
-// block id of the same document is written.
 func TestACICheckOnACheckHoldingAResultIsRefused(t *testing.T) {
 	t.Parallel()
 	handler, _, broken := newBrokenTestServer(t)
@@ -245,9 +232,6 @@ func TestACICheckOnACheckHoldingAResultIsRefused(t *testing.T) {
 	}), http.StatusBadRequest, "INVALID_CI_CHECK", want)
 }
 
-// A block another writer left breaking a rule - a browser's, which settlement repairs - refuses no
-// write that leaves it as it is: an edit of another block and a replacement that carries it on
-// unchanged are both written. A write that changes it is held to the rules.
 func TestAnEditBesideABrokenCICheckIsNotRefused(t *testing.T) {
 	t.Parallel()
 	documents, handler, _ := browserDocumentService(t)
@@ -273,11 +257,6 @@ func TestAnEditBesideABrokenCICheckIsNotRefused(t *testing.T) {
 	}), http.StatusBadRequest, "INVALID_CI_CHECK", ciCheckRefusal("c1", ciCheckBreaks[0].rule))
 }
 
-// A check carrying neither ci_check nor a run, one whose ci_check is blank, which names no
-// check run, and one whose run and negative control carry spaces around them store and take a
-// result as every check did before ci_check: the spaces the rules trim from what they read stay
-// in what the results read shows (spec R7). None of them carries ci_repo, and the results read
-// serves none for any of them.
 func TestACheckWithNeitherCICheckNorRunStoresAsToday(t *testing.T) {
 	t.Parallel()
 	handler, _, _ := newTestServer(t, testServerOptions{})
@@ -325,12 +304,6 @@ func ciCheckRefusalEvents(t *testing.T, handler http.Handler, issueKey string) [
 	return found
 }
 
-// A browser peer's write is never refused, so the room's settlement refuses it: each check block
-// the peer wrote with a ci_check that breaks a rule - a run, a when of after_merge, no negative
-// control, a result already recorded against it, and a ci_check naming merge-bot or merge-window -
-// reads back without its ci_check, and one block.invalid names the block, the rule and block_type
-// check. A check keeping every rule keeps its ci_check. A second settlement, after the peer edits
-// elsewhere, repairs nothing again.
 func TestSettlementRefusesEachBrokenCICheckABrowserPeerWrites(t *testing.T) {
 	t.Parallel()
 	documents, handler, _ := browserDocumentService(t)
@@ -420,10 +393,6 @@ var ciRepoBreaks = []struct {
 	},
 }
 
-// Each rule of ci_repo is refused on every route that writes a document, as each rule of a check
-// CI proves is (TestEveryDocumentWriteRefusesACICheckThatBreaksARule): 400 INVALID_CI_CHECK
-// naming the block, its ci_repo and the rule. Nothing of a refused write is stored, and a check
-// whose ci_check and ci_repo keep every rule reads back under this build's own manifest.
 func TestEveryDocumentWriteRefusesACIRepoThatBreaksARule(t *testing.T) {
 	t.Parallel()
 	handler, _, broken := newBrokenTestServer(t)
@@ -471,8 +440,6 @@ func TestEveryDocumentWriteRefusesACIRepoThatBreaksARule(t *testing.T) {
 	requireCheckMember(t, checks, "c1", "ci_repo", "")
 }
 
-// This build creates ci_repo in a document that holds none. The repository scope survives edits
-// beside the check and removal of CI derivation, while a malformed repository stays refused.
 func TestThisBuildHoldsTheCIRepoRulesInADocumentThatHoldsOne(t *testing.T) {
 	t.Parallel()
 	handler, _, _ := newTestServer(t, testServerOptions{})
@@ -508,9 +475,6 @@ func TestThisBuildHoldsTheCIRepoRulesInADocumentThatHoldsOne(t *testing.T) {
 	}
 }
 
-// Settlement validates repository scope independently: an ordinary check keeps its valid
-// scope, a malformed repository is removed, and removing broken CI derivation leaves
-// valid scope intact. A second settlement repairs nothing again.
 func TestSettlementRefusesEachBrokenCIRepoABrowserPeerWrites(t *testing.T) {
 	t.Parallel()
 	documents, handler, _ := browserDocumentService(t)

@@ -62,11 +62,6 @@ func lastProjectUpdate(t *testing.T, database *store.Store, project string) map[
 	return members
 }
 
-// A project's default repository is set, read back off the project list, written again with the
-// same value, and cleared. The value is stored in the canonical form an issue's own repository
-// takes. A change appends one project.updated that carries the project row, and a write of the
-// value the row holds appends none. A project with no default carries no default_repo member, in
-// the list and in the event alike.
 // If this test fails because it is brittle, delete it.
 func TestAProjectsDefaultRepositoryIsSetAndCleared(t *testing.T) {
 	t.Parallel()
@@ -122,9 +117,6 @@ func TestAProjectsDefaultRepositoryIsSetAndCleared(t *testing.T) {
 	}
 }
 
-// A body that names no repository, or names something GitHub could hold no repository at, is
-// refused, and the project keeps the default it had. A body without repo is not
-// read as a clear, so a malformed write cannot remove a default. An unknown project is 404.
 func TestADefaultRepositoryThatIsNoRepositoryIsRefused(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -157,10 +149,6 @@ func TestADefaultRepositoryThatIsNoRepositoryIsRefused(t *testing.T) {
 	}
 }
 
-// The default belongs to the deployment and is a setting: a credential that names one project holds
-// no settings scope and is refused it, though the path names that very project, and so is the
-// credential the deployment configured. A person writes it, and so does a token holding the
-// settings scope that names no project, recorded as the session its body names.
 func TestTheDefaultRepositoryIsADeploymentWrite(t *testing.T) {
 	t.Parallel()
 	rig := newBrokerTokenRig(t)
@@ -213,10 +201,6 @@ func TestTheDefaultRepositoryIsADeploymentWrite(t *testing.T) {
 	}
 }
 
-// An issue that names no repository, under no issue that names one, resolves to its project's
-// default; an issue that names its own keeps it; and a child takes the repository of the issue
-// above it before the default. The resolution reads the default as it stands, so a moved default
-// moves every issue that takes it and no other, and a cleared one leaves them with none.
 func TestAnIssueResolvesToItsProjectsDefaultRepository(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -292,10 +276,6 @@ func repoName(repo *string) string {
 	return *repo
 }
 
-// An issue read at a cut resolves its project's default repository without the repository mapping
-// table. With the table dropped, a cut before migration 20261119000230's applied_at answers 200
-// with resolved_repo null because the default is unknown there. A cut at the present time answers
-// 200 with the project's present default.
 func TestAnIssueReadAtACutResolvesNoDefaultWithTheMappingTableDropped(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)

@@ -58,9 +58,6 @@ func fortyKilobyteHandoff() string {
 	return body.String()
 }
 
-// A session's writes to one phase are versions 1 and 2, another phase counts from 1 on its own,
-// and each write answers its metadata with no body, under the session that wrote it, and the
-// write's recipients beside it (write_recipients).
 func TestHandoffWritesNumberVersionsPerIssueAndPhase(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -93,8 +90,6 @@ func TestHandoffWritesNumberVersionsPerIssueAndPhase(t *testing.T) {
 	}
 }
 
-// Writes racing on one issue and phase each take their own version: the issue's row lock orders
-// them, so none collides on the unique version.
 func TestConcurrentHandoffWritesTakeDistinctVersions(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -122,7 +117,6 @@ func TestConcurrentHandoffWritesTakeDistinctVersions(t *testing.T) {
 	}
 }
 
-// A 40 KB body reads back byte for byte, from the phase's latest and by id alike.
 func TestHandoffBodyReadsBackExactlyAsWritten(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -151,8 +145,6 @@ func TestHandoffBodyReadsBackExactlyAsWritten(t *testing.T) {
 	}
 }
 
-// The body cap is contracts.DispatchHandoffBodyMax bytes: a body of exactly that many is
-// recorded, one byte more is 413 CAP_EXCEEDED naming the cap, and so is a request far past it.
 func TestHandoffBodyCapIsEnforcedInBytes(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -177,8 +169,6 @@ func TestHandoffBodyCapIsEnforcedInBytes(t *testing.T) {
 	}
 }
 
-// What is not a handoff write is refused before anything is written: a body that is not one JSON
-// object, a missing body, a phase that is not a slug, a bearer naming no session, and a person.
 func TestHandoffWriteRefusals(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -228,8 +218,6 @@ func TestHandoffWriteRefusals(t *testing.T) {
 	}
 }
 
-// The list is every handoff's metadata, newest first and without bodies; latest answers a phase's
-// newest, and a phase or id with none is 404 HANDOFF_NOT_FOUND.
 func TestHandoffReadsListNewestFirstAndRefuseWhatIsAbsent(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -269,7 +257,6 @@ func TestHandoffReadsListNewestFirstAndRefuseWhatIsAbsent(t *testing.T) {
 	}
 }
 
-// A closed issue refuses a handoff write with 409 ISSUE_CLOSED, and its handoffs still read.
 func TestClosedIssueRefusesHandoffWritesAndKeepsItsReads(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -297,9 +284,6 @@ func TestClosedIssueRefusesHandoffWritesAndKeepsItsReads(t *testing.T) {
 	}
 }
 
-// Each write appends one handoff.recorded on the issue, under the writing session: its payload is
-// exactly {handoff_id, phase, version} for a body that names no wait, never the body, and it
-// notifies no one.
 func TestHandoffWriteAppendsHandoffRecordedWithoutTheBody(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -346,12 +330,6 @@ func TestHandoffWriteAppendsHandoffRecordedWithoutTheBody(t *testing.T) {
 	}
 }
 
-// A handoff whose body lists what it waits for (`waits_for`, a non-empty list of texts) carries
-// that list on its handoff.recorded, in the body's order, and nothing else of the body; a body
-// whose waits_for is empty, null, not a list, a list holding anything but texts, or a member of
-// another name (`Waits_For`) carries none, as agent-infra's issue-stages-fill.py reads none there.
-// A wait whose text holds an escaped U+0000 is taken, as the same escape in any other member is,
-// and rides the event (jsonb, which holds no U+0000) with U+FFFD in its place.
 func TestAHandoffThatWaitsCarriesItsWaitsOnItsEvent(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -416,11 +394,6 @@ func spilledHandoff(note string) string {
 	return `{"note":"` + note + `","proof":"` + strings.Repeat("<", 200_000) + `"}`
 }
 
-// A handoff write is a keyed write: a retry under the same Idempotency-Key, which the `dispatch`
-// command and the dashboard send with every attempt of one intent, is answered the first call's
-// 201 as it stands, marked replayed, and records one version rather than a second. A changed
-// handoff under that key is another request, 422 KEY_REUSED, read under the handoff write's own
-// limit however large it is, and it records nothing.
 func TestARetriedHandoffWriteReplaysItsAnswerAndRecordsOneVersion(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -457,10 +430,6 @@ func TestARetriedHandoffWriteReplaysItsAnswerAndRecordsOneVersion(t *testing.T) 
 	}
 }
 
-// A keyed handoff write past the megabyte the keyed layer holds in memory is spooled to a
-// temporary file and read back whole for its handler, and its retry replays the first answer: the
-// layer reads the handoff write's own limit (routeBody), not the megabyte every other JSON route
-// reads.
 func TestAKeyedHandoffWritePastAMegabyteSpillsAndReplays(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -497,11 +466,6 @@ func TestAKeyedHandoffWritePastAMegabyteSpillsAndReplays(t *testing.T) {
 	}
 }
 
-// An answer a handoff write gets before its body is read waits for that body, read and
-// discarded up to the write's own limit (routeBody): a body past handoffRequestLimit is answered
-// 413 CAP_EXCEEDED in the early answer's place, one byte past the limit read, and a repeat whose
-// key a first write still holds is answered 409 KEY_IN_FLIGHT once a body past a JSON body's
-// megabyte has arrived whole.
 func TestAnEarlyHandoffAnswerDrainsUpToTheHandoffWritesLimit(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -550,14 +514,6 @@ func TestAnEarlyHandoffAnswerDrainsUpToTheHandoffWritesLimit(t *testing.T) {
 	}
 }
 
-// The Legion daemon of an issue's own project writes the handoff a step's completion carries as
-// itself, its broker token proving legion-daemon:<the project>: the record's author is the daemon,
-// proven, and step_session is the session that held the step, stored and read back on both routes.
-// The access-log line names the daemon as the caller. Every other caller naming step_session is
-// refused and records nothing: the daemon of another project (which may write this issue's other
-// records as itself), a token that proves the daemon's session but holds no legion-status, one
-// that holds legion-status but proves another session, and an ordinary session writing its own
-// handoff. A blank step_session names no session and is refused the same way.
 func TestTheIssuesDaemonWritesAStepsHandoffAsItselfNamingTheStepsSession(t *testing.T) {
 	t.Parallel()
 	logged, logger := serverLog()

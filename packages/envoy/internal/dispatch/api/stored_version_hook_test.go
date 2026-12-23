@@ -9,10 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// The stored-version hook is a route of the test hooks alone: without DISPATCH_TEST_HOOKS neither
-// its /api/v1 path nor its /api/v2/_test path is mounted, and each answers 404; with them, a
-// caller with no identity is refused 401. Either way the document keeps the one version it had,
-// and the issue the count that version gave it.
 func TestTheStoredVersionHookIsMountedOnlyUnderTestHooks(t *testing.T) {
 	t.Parallel()
 	for _, hooks := range []bool{false, true} {

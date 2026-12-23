@@ -1,22 +1,3 @@
-// private_project_documents_test.go holds the documents of a private project to the one rule of
-// who reads a project (access.Resolve): every route whose path names a document, by its id, by its
-// issue's or its project's slug, as one of an issue's or a project's documents, or as the target of
-// a mark, answers a caller that does not read the project as it answers a target that does not
-// exist. Every route under /artifacts/{id}, GET and PUT /api/v1/me/documents/{id}/read and the
-// marks of a document at /api/v2/me/marks/document/{id} do so by construction: the request reaches
-// its handler, whose read of the document by that id answers it as an id no document has, so every
-// refusal the handler makes before that read is the missing id's too. A path that names documents
-// by an issue's or a project's key is refused before its handler runs, where a missing key reaches
-// the handler, so it may still tell a hidden key from a missing one by a refusal the handler makes
-// before its read, of the body or the input; row security closes that, as it closes every read of
-// a private project's issue by its key. The reads of the reference graph whose query names a
-// document and a Define of a document answer such a document as a missing one too. The project's
-// owner and a person its access list names read it, a public project's document answers as before,
-// and an agent credential reads what its person sees and its list covers
-// (private_project_document_credentials_test.go): a broker token that lists the private project
-// reads it, one that lists another project does not, and a personal token, which lists none, reads
-// no private project. The document socket's tests, on the rig this file builds, are in
-// private_project_document_socket_test.go.
 package api
 
 import (
@@ -257,21 +238,6 @@ func publicAnswerFault(public, missing *httptest.ResponseRecorder, as *strings.R
 	return strings.Join(answerDifferences(public, missing, as), "; ")
 }
 
-// TestAPrivateProjectsDocumentAnswersAsAMissingOne: each GET of the table that names a document,
-// test hooks out, answers the unlisted person - at a browser and by their personal token -, a
-// request with no credential and each agent credential that does not read the private project
-// (credentialCallers) a read of the private project's document as it answers a read of a document,
-// an issue or a project that does not exist: the status, every header and the body, once the
-// missing target is read as the private one in them (answerDifferences). Each is read plainly and
-// with a query value the route refuses or ignores (include_deleted=x), and a route that names a
-// version by number with version 0 too. A route whose path names the document by its id answers
-// every input exactly as for a missing id, whatever it refuses before it reads the document; one
-// that names it by its issue's or its project's key may answer an input a missing target is refused
-// for before it is read with that route's refusal of a missing target instead (hiddenAnswerFault),
-// a residual row security closes. A request with no credential is answered for the public
-// project's document as for a missing one too. A route whose path names the document by its id is
-// read with the id in each of documentIDSpellings, so no spelling tells a private document from a
-// missing one.
 // If this test fails because it is brittle, delete it.
 func TestAPrivateProjectsDocumentAnswersAsAMissingOne(t *testing.T) {
 	t.Parallel()
@@ -338,26 +304,6 @@ var documentIDSpellings = []struct {
 	{"a urn:uuid: prefix", func(id string) string { return "urn:uuid:" + id }},
 }
 
-// TestAWriteToAPrivateProjectsDocumentAnswersAsAMissingOne: each write of the table that names a
-// document, test hooks out, answers the unlisted person - at a browser and by their personal token
-// -, a request with no credential and each agent credential that does not read the private project
-// (credentialCallers) a write to the private project's document as the same write to a document, an
-// issue or a project that does not exist (answerDifferences), with each of its bodies: the write's
-// probe body, a malformed one its handler or its decoder refuses, where the probe body is one the
-// handler refuses first a body it takes (validBodies), and the body the credential's own write
-// carries where it carries one (documentCaller.body). A route whose path names the
-// document by its id answers each body exactly as for a missing id, whatever it refuses before it
-// reads the document; one that names it by its issue's or its project's key may answer a body a
-// missing target is refused for before it is read with that route's refusal of a missing target
-// instead (hiddenAnswerFault), a residual row security closes. A request with no credential is
-// answered for the public project's document as for a missing one too; it is sent with no
-// Idempotency-Key, which the keyed layer would refuse before anything else for want of a caller.
-// Every other write is sent with an
-// Idempotency-Key, and the hidden write is sent again under its key: the keyed layer stores the
-// refusal, so the replay is the same answer. A route whose path names the document by its id is
-// written with the id in each of documentIDSpellings. A caller whose writes answer a hidden
-// document as a missing one by its id alone (documentCaller.writesByIDAlone) is sent those routes
-// alone.
 // If this test fails because it is brittle, delete it.
 func TestAWriteToAPrivateProjectsDocumentAnswersAsAMissingOne(t *testing.T) {
 	t.Parallel()
@@ -492,12 +438,6 @@ var graphDocumentReads = []string{
 	"/api/v2/asks?source=comment:{comment}",
 }
 
-// TestAGraphReadOfAPrivateProjectsDocumentAnswersAsAMissingOne: each read of the reference graph
-// whose query names a document (graphDocumentReads) answers the unlisted person, at a browser and
-// by a personal token, a private project's document exactly as it answers a document that does not
-// exist (answerDifferences). The owner and the listed person read the private project's document,
-// and the unlisted person reads the public project's, each with an answer that is not a missing
-// document's.
 func TestAGraphReadOfAPrivateProjectsDocumentAnswersAsAMissingOne(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateDocumentRig(t, testServerOptions{})
@@ -548,14 +488,6 @@ func TestAGraphReadOfAPrivateProjectsDocumentAnswersAsAMissingOne(t *testing.T) 
 	}
 }
 
-// TestAQuestionMapTagAnswersAsAMissingDocumentOnceItsReaderLeavesTheProject: a reader's sealed ETag
-// of a document's question map answers 304 while they read the document's project, and once they no
-// longer do the same If-None-Match is answered exactly as the read of a document that does not exist
-// (answerDifferences), with no 304. The listed person is taken off the private project's list,
-// which also moves the project's revision every tag of its documents seals; the unlisted person,
-// a full member who reads the public project, is made a restricted member, which moves no revision,
-// so the owner's tag of the public project's document still answers 304 after it and the refusal
-// is the check of the project's rule alone.
 func TestAQuestionMapTagAnswersAsAMissingDocumentOnceItsReaderLeavesTheProject(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateDocumentRig(t, testServerOptions{})
@@ -605,10 +537,6 @@ func TestAQuestionMapTagAnswersAsAMissingDocumentOnceItsReaderLeavesTheProject(t
 	}
 }
 
-// TestAMarkOfAPrivateProjectsDocumentAnswersAsAMissingDocument: PATCH /api/v2/me/marks, whose body
-// names each mark's target, answers the unlisted person's mark of a private project's document,
-// alone or after a mark it may write, exactly as the mark of a document that does not exist, and
-// writes no mark of it; the owner and the listed person mark it.
 func TestAMarkOfAPrivateProjectsDocumentAnswersAsAMissingDocument(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateDocumentRig(t, testServerOptions{})
@@ -643,10 +571,6 @@ func TestAMarkOfAPrivateProjectsDocumentAnswersAsAMissingDocument(t *testing.T) 
 	}
 }
 
-// TestADefineOfAPrivateProjectsDocumentAnswersAsAMissingDocument: a Define of words in a document,
-// named by its id, answers the unlisted person a private project's document exactly as a document
-// that does not exist, before any model call, at both versions; the owner's Define of it is not
-// refused as one.
 // If this test fails because it is brittle, delete it.
 func TestADefineOfAPrivateProjectsDocumentAnswersAsAMissingDocument(t *testing.T) {
 	t.Parallel()
@@ -672,15 +596,6 @@ func TestADefineOfAPrivateProjectsDocumentAnswersAsAMissingDocument(t *testing.T
 	}
 }
 
-// TestABlockPrefixOfAPrivateProjectsDocumentAnswersAsAMissingDocument: a block written as the
-// prefix of a block id (8 hex digits and more, which the prefix layer looks up among the document's
-// blocks) on a private project's document answers the unlisted person exactly as the same block
-// prefix on a document that does not exist (answerDifferences), at each block read and at the
-// block's keep, sent with no body and with one, and with the document's id in each of
-// documentIDSpellings, so the prefix layer's lookup of the document's blocks tells that
-// person nothing of the document. A body the keep refuses before it reads the document, no body at
-// all, is refused for the hidden document exactly as for the missing one: the keep's handler reads
-// the hidden document as a missing one.
 func TestABlockPrefixOfAPrivateProjectsDocumentAnswersAsAMissingDocument(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateDocumentRig(t, testServerOptions{})

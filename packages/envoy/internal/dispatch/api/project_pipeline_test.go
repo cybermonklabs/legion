@@ -7,10 +7,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 )
 
-// TestThePipelineJobListsPickAndOrderTheServedRows: the slowest jobs are the five served rows
-// with the highest p50_minutes, a row with none left out, and the failing jobs the served rows
-// with a failure, most failures first, ties by repository, workflow and job name; both leave
-// each row as the view served it and the served list in its order.
 func TestThePipelineJobListsPickAndOrderTheServedRows(t *testing.T) {
 	t.Parallel()
 	job := func(name string, p50 *float64, failure uint64) telemetry.CIJob {

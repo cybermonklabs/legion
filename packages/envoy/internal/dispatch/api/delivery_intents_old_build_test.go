@@ -12,25 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestAnOldBuildSendsNoIntentOfANewBuildAgain: while an older build and this one serve one
-// database, nothing of the older build sends a delivery this build committed as an intent, and
-// neither does this build's delivery sweep (dispatch://INFRA-7343, R3; plan v9, Decision 1 and
-// W6). This build writes a mention, a direct message and a broadcast's copy, each committing its
-// intent, and its relay takes each and holds it at the listener stand-in, its attempt aged past
-// the claim lease so that only the claim the relay holds keeps the older build off it. Against
-// each intent, while the relay holds it and again once the relay has settled it, the older
-// build's paths take nothing - those paths are the model package's predicates, which this issue
-// leaves as they were, so reading them here reads what the older build reads:
-//   - the sweep's selection (model.OwedMentionAttemptSQL, owedMessageAttempt) selects nothing;
-//   - the claim of a Retry and of a keyed repeat (model.DeliveryClaimFreeSQL, which
-//     claimCommentDeliveryAttempt, owedCommentMentions and recordPendingMessageDelivery read)
-//     takes nothing;
-//   - the outbox's reading of the mention (mentionDeliveryQuery's columns, model.MentionAbandonedSQL
-//     among them, named as mentionStateOf names them) is never abandoned and reads sent once the
-//     relay settled it, which is a reading its fallback pass publishes no copy beside;
-//
-// and this build's settleOwedDeliveries sends nothing. The stand-in takes one send of each
-// delivery, under the intent's dedupe id. The older binary itself is W7's two-build case.
 func TestAnOldBuildSendsNoIntentOfANewBuildAgain(t *testing.T) {
 	t.Parallel()
 	steer := []string{"steer"}

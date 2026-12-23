@@ -110,9 +110,6 @@ const broadcastSessions = `[
 	{"session_id":"reviewer","title":"Reviewer","capabilities":["aside"],"last_seen":100}
 ]`
 
-// A broadcast is one message per recipient: each live session that advertises the mode gets a
-// targeted message and a delivery attempt of its own, and a selection that mixes capabilities
-// excludes the sessions that cannot take the mode rather than switching them to another one.
 func TestBroadcastSendsOneMessagePerRecipientAndExcludesTheRest(t *testing.T) {
 	t.Parallel()
 	listener, sends := newBroadcastListener(t, broadcastSessions)
@@ -214,10 +211,6 @@ func equalStrings(got, want []string) bool {
 	return true
 }
 
-// LEGION-540. A broadcast's body is the text its author wrote, line breaks and Markdown
-// included, in the broadcast read, in each recipient's stored message and on the listener's
-// wire: a numbered list that reads as one line on the dashboard is the dashboard's rendering,
-// never a body the server collapsed, and every recipient was sent the list.
 func TestBroadcastBodyReachesStorageAndTheWireUnchanged(t *testing.T) {
 	t.Parallel()
 	listener, sends := newBroadcastListener(t, broadcastSessions)
@@ -251,8 +244,6 @@ func TestBroadcastBodyReachesStorageAndTheWireUnchanged(t *testing.T) {
 	}
 }
 
-// Each recipient answers its own delivery, and the broadcast view is where every answer is
-// read back together.
 func TestBroadcastRecipientRepliesAppearInTheBroadcastAndItsSummary(t *testing.T) {
 	t.Parallel()
 	listener, _ := newBroadcastListener(t, broadcastSessions)
@@ -316,10 +307,6 @@ func TestBroadcastRecipientRepliesAppearInTheBroadcastAndItsSummary(t *testing.T
 	}
 }
 
-// Every message read names the broadcast that sent the message, and says null for a message no
-// broadcast sent, so a session reading a direct message back can tell a person's own message to
-// it from one recipient's copy of a broadcast: the thread read a session confirms a delivery
-// with, the Agents page's conversation list, and each reply in a thread.
 func TestMessageReadsNameTheBroadcastThatSentThem(t *testing.T) {
 	t.Parallel()
 	listener, _ := newBroadcastListener(t, broadcastSessions)
@@ -383,8 +370,6 @@ func TestMessageReadsNameTheBroadcastThatSentThem(t *testing.T) {
 	}
 }
 
-// Nothing is written when no selected session can take the mode: the sender is told why
-// rather than left with an empty broadcast to explain.
 func TestBroadcastWithNoReachableRecipientIsRefusedAndWritesNothing(t *testing.T) {
 	t.Parallel()
 	listener, sends := newBroadcastListener(t, broadcastSessions)
@@ -408,10 +393,6 @@ func TestBroadcastWithNoReachableRecipientIsRefusedAndWritesNothing(t *testing.T
 	}
 }
 
-// INFRA-249. The live list is the listener's in-memory cache of the registry, and a session
-// working through a cache refill is missing from it. A send asks about each selected session
-// by id instead, so a selection the list has dropped entirely still reaches every session the
-// store holds a record for, with nothing excluded.
 func TestBroadcastReachesSessionsTheLiveListNoLongerHolds(t *testing.T) {
 	t.Parallel()
 	listener, sends := newBroadcastListener(t, broadcastSessions, func(w http.ResponseWriter, r *http.Request) bool {
@@ -442,12 +423,6 @@ func TestBroadcastReachesSessionsTheLiveListNoLongerHolds(t *testing.T) {
 	}
 }
 
-// INFRA-249. A per-session read the listener did not answer is not an absence: the send is
-// refused and nothing is written, not even the recipients whose reads answered. A broadcast
-// commits under its idempotency key, and a replay of that key is answered "excluded by the
-// original send" for every session the original missed, so a recipient dropped on a transient
-// failure would be unreachable under that key for good - and the key itself must stay free, so
-// the sender's retry is a fresh send rather than a replay of a broadcast that never happened.
 func TestBroadcastWhoseSessionReadDoesNotAnswerWritesNothingAndLeavesItsKeyFree(t *testing.T) {
 	t.Parallel()
 	var refusing atomic.Bool
@@ -502,13 +477,6 @@ func TestBroadcastWhoseSessionReadDoesNotAnswerWritesNothingAndLeavesItsKeyFree(
 	awaitBroadcastDeliveries(t, handler, created.ID)
 }
 
-// INFRA-249. A send answers only once it has decided every selected session. The resolution's
-// budget can end after every read it launched has answered and before it launches the next,
-// and a read that was never made returns no error; taken for an absence, each unread session
-// would be excluded "no live session" and, with one recipient left, committed under the send's
-// idempotency key, where every retry of that key is told the session was excluded by the
-// original send. So a send whose budget ends first is refused, nothing is written, and the key
-// is still free for the same send once the budget allows it.
 func TestBroadcastWhoseBudgetEndsBeforeEverySessionIsReadWritesNothingAndLeavesItsKeyFree(t *testing.T) {
 	t.Parallel()
 	listener, sends := newBroadcastListener(t, broadcastSessions)
@@ -552,9 +520,6 @@ func TestBroadcastWhoseBudgetEndsBeforeEverySessionIsReadWritesNothingAndLeavesI
 	awaitBroadcastDeliveries(t, handler, created.ID)
 }
 
-// Broadcasting needs the person scope, like the one-session route it is built from, and so does
-// reading one back: the deployment's shared token holds no scope and is turned away from all
-// three rows, and the person's own token reads the list her browser reads.
 func TestBroadcastRoutesRefuseACredentialWithoutThePersonScope(t *testing.T) {
 	t.Parallel()
 	listener, _ := newBroadcastListener(t, broadcastSessions)
@@ -656,11 +621,6 @@ func TestBroadcastRejectsMalformedInput(t *testing.T) {
 	}
 }
 
-// A broadcast that selects a session id outside a session route's grammar (model.ParseRoute:
-// letters, digits, '-' and '_') is refused 400 BROADCAST_INPUT naming the id, before anything is
-// written or sent: the listener registers a session under ids such as priv=held, but a message's
-// target `session:priv=held` is no route Dispatch takes, and the write failed on it 500 after
-// reading the selection. The control, sent first: the same selection without that id is sent.
 func TestABroadcastToASessionIDOutsideTheSessionGrammarIsRefusedBeforeAnythingIsWritten(t *testing.T) {
 	t.Parallel()
 	listener, sends := newBroadcastListener(t, `[
@@ -715,11 +675,6 @@ func awaitBroadcastDeliveries(t *testing.T, handler http.Handler, id string) bro
 	})
 }
 
-// LEGION-233 review, P1. The send answers as soon as the messages are committed and delivers
-// behind the request, on the server's lifetime rather than the request's: delivering inside the
-// create request would let a request cut off partway - a closed tab, a deploy's shutdown, the
-// load balancer's idle timeout - strand one attempt pending and leave every later recipient with
-// no attempt at all, with nothing to recover them.
 func TestBroadcastAnswersBeforeDeliveringAndStillReachesEveryRecipient(t *testing.T) {
 	t.Parallel()
 	release, releaseSends := heldUntilReleased(t)
@@ -789,11 +744,6 @@ func TestBroadcastAnswersBeforeDeliveringAndStillReachesEveryRecipient(t *testin
 	}
 }
 
-// LEGION-233 review, second round. A broadcast's worker is queued behind its own attempt, so a
-// human who changes the mode from the agent card in the meantime settles attempt 1 and sends
-// their own frame. The worker is bound to attempt 1, and skips the recipient once that attempt is
-// no longer its to send; a worker that opened an attempt of its own would send a SECOND frame to
-// the same session.
 func TestBroadcastWorkerSkipsARecipientTakenOverFromTheAgentCard(t *testing.T) {
 	t.Parallel()
 	release, releaseRead := heldUntilReleased(t)
@@ -883,8 +833,6 @@ func TestBroadcastWorkerSkipsARecipientTakenOverFromTheAgentCard(t *testing.T) {
 	}
 }
 
-// TestBroadcastRecipientsReadBackInRequestOrder catches a change that falls back to the random
-// message UUID when every recipient message has the transaction's same created_at timestamp.
 func TestBroadcastRecipientsReadBackInRequestOrder(t *testing.T) {
 	t.Parallel()
 	requested := []string{"zeta", "alpha", "mid", "bravo", "echo", "delta", "hotel", "gamma"}
@@ -973,9 +921,6 @@ func broadcastRecipientSessionIDs(response broadcastResponse) []string {
 	return sessionIDs
 }
 
-// A server that predates broadcast positions writes the same row shape, without the new column.
-// The migrated schema must accept it and readers must retain the only fallback order those rows
-// have: their timestamp and UUID.
 func TestBroadcastReadsLegacyUnpositionedRecipientsByCreatedAtAndID(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)

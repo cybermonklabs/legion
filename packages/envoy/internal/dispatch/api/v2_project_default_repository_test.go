@@ -40,12 +40,6 @@ func patchedDefaultRepository(t *testing.T, what string, response *httptest.Resp
 	return string(raw), present
 }
 
-// "owner/name" sets the default, in the canonical form an issue's own repository takes, and the
-// project read and the PATCH's answer carry it as default_repository, never as /api/v1's
-// default_repo; a project with none carries no member. The value the project holds already,
-// in another spelling, changes nothing and appends no event, and a change appends one
-// project.updated. null clears it, and a second null appends nothing. A patch that names other
-// members and not default_repository leaves it as it stands.
 // If this test fails because it is brittle, delete it.
 func TestV2PatchSetsAndClearsAProjectsDefaultRepository(t *testing.T) {
 	t.Parallel()
@@ -103,11 +97,6 @@ func TestV2PatchSetsAndClearsAProjectsDefaultRepository(t *testing.T) {
 	}
 }
 
-// A default_repository that is not a repository GitHub could hold, or no string and no null, is
-// refused 400 INVALID_PROJECT naming default_repository, the code PATCH /api/v2/projects/{key}
-// answers a body naming none of its fields, a blank default_assignee, a bad gated_steps and a bad
-// default_repository with, and the one PUT /api/v1/projects/{key}/default-repository answers for
-// the same values; the project keeps the default it had and no event is appended.
 func TestV2PatchRefusesADefaultRepositoryThatIsNoRepository(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -135,11 +124,6 @@ func TestV2PatchRefusesADefaultRepositoryThatIsNoRepository(t *testing.T) {
 	}
 }
 
-// The default belongs to the deployment and is a setting on /api/v2 as on /api/v1
-// (TestTheDefaultRepositoryIsADeploymentWrite): a credential that may write one project holds no
-// settings scope, so a patch naming default_repository is refused 403 OAUTH_SCOPE_REQUIRED naming
-// settings and the member, though the path names that very project, and nothing is written. A token
-// holding the settings scope that names no project writes it.
 func TestV2PatchRefusesAProjectScopedCredentialTheDefaultRepository(t *testing.T) {
 	t.Parallel()
 	rig := newBrokerTokenRig(t)

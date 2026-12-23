@@ -49,11 +49,6 @@ func requireItemIndexed(t *testing.T, database *store.Store, step, query, itemID
 	}
 }
 
-// The comment delivery's callback writes as it goes and joins no document ledger, so a repair it
-// needs has no write phase to wait for: the index the comment it answers is owed runs at once.
-// The callback names a block of a comment whose block state is owed, which is how rebuild-refs
-// and an older build's write leave it, and it answers as it does for any other comment: the reply
-// carries the block, and the comment is indexed by the same transaction.
 func TestACommentDeliveryReplyNamesABlockOfAnOwedComment(t *testing.T) {
 	t.Parallel()
 	live := true
@@ -91,10 +86,6 @@ func TestACommentDeliveryReplyNamesABlockOfAnOwedComment(t *testing.T) {
 	`, mentioned.ID, body)
 }
 
-// A session's reply to a message delivery writes as it goes and joins no document ledger either,
-// so the index the message it answers is owed runs at once there too. The reply names a block of
-// a message whose block state is owed and is answered as any other reply is: it carries the
-// block, and the message is indexed by the same transaction.
 func TestAMessageDeliveryReplyNamesABlockOfAnOwedMessage(t *testing.T) {
 	t.Parallel()
 	live := true

@@ -12,15 +12,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
 )
 
-// reviewRoundsMigration is the migration that makes events.review_rounds.
 const reviewRoundsMigration = "schema/20261222150032_review_rounds.up.sql"
 
-// reviewBodyCap is the runes of a review's body the GitHub lane keeps (contracts'
-// maxEnvelopeBodyRunes, 48 Ki).
 const reviewBodyCap = 48 << 10
 
-// The heads of the review fixture: the commits GitHub took each review at, and the pull request's
-// head when each was delivered.
 var (
 	headA  = strings.Repeat("a", 40)
 	headB  = strings.Repeat("b", 40)
@@ -28,9 +23,6 @@ var (
 	prHead = strings.Repeat("d", 40)
 )
 
-// reviewOf is GitHub's pull_request_review delivery of acme/widgets#<number> under the delivery id
-// delivery, delivered at when: review id, with action (submitted, edited, dismissed), its state,
-// author, body, the commit GitHub took it at, and its submitted_at.
 func (f *timelineFixture) reviewOf(delivery, when string, number, id int, action, state, author, body, commit, submitted string) {
 	f.t.Helper()
 	f.githubAs("pull_request_review", delivery, when, map[string]any{"action": action,
@@ -40,23 +32,10 @@ func (f *timelineFixture) reviewOf(delivery, when string, number, id int, action
 		"repository":   map[string]any{"full_name": "acme/widgets"}, "sender": map[string]any{"login": author}})
 }
 
-// legionFooter is a Legion reviewer's footer naming its session, phase, head and entry.
 func legionFooter(session, head string, entry int) string {
 	return fmt.Sprintf(`<!-- legion: {"session":%q,"phase":"review","head":%q,"entry":"%d"} -->`, session, head, entry)
 }
 
-// reviewRoundsFixture credits acme/widgets#7 to TL-1, #8 to TL-1 and then to TL-2, and #9 to no
-// issue, and adds GitHub's deliveries of their reviews:
-//
-//   - #7: review 601 (commented, 12:35) with a short body and its Legion footer, edited at 12:40;
-//     review 602 (changes requested, 12:44) whose body is longer than the GitHub lane's cap on a
-//     review's body (reviewBodyCap), so its footer is cut off, dismissed at 13:00; review 600
-//     (approved, 13:30), whose id is the smallest though it came last (a pending review keeps the
-//     id it was made with), by a person.
-//   - None of these is a review GitHub took, so none is a round: a dismissal of review 699, whose
-//     submission the store does not hold, and the reviewer's comment on #7 that says it approves.
-//   - #8: review 604 (approved, 12:50), now TL-2's.
-//   - #9: review 605 (commented, 12:55), credited to no issue.
 func reviewRoundsFixture(t *testing.T) (f *timelineFixture, bodies map[int]string) {
 	f = newTimelineFixture(t)
 	f.event = 80000
@@ -85,10 +64,6 @@ func reviewRoundsFixture(t *testing.T) (f *timelineFixture, bodies map[int]strin
 	return f, bodies
 }
 
-// reviewRoundsStore is store, migrated, holding reviewRoundsFixture, and a second delivery of review
-// 600 (13:31, under another delivery id) sent after it, so the reader inserts it in a block of its
-// own; with no merge of events.pull_request_reviews, the two deliveries stay two rows of the table,
-// and the view alone folds them. Each test starts on a fresh database, so the merges stay stopped.
 func reviewRoundsStore(t *testing.T, store *telemetrytest.Store) (*telemetrytest.Store, map[int]string) {
 	t.Helper()
 	if err := store.Client(telemetrytest.Admin).Exec(t.Context(), "SYSTEM STOP MERGES events.pull_request_reviews"); err != nil {
@@ -106,16 +81,6 @@ const roundsQuery = "SELECT round, repo, number, review_id, reviewer, state, hea
 	"formatDateTime(dismissed_at, '%H:%i'), footer_state, session, phase, footer_head, entry, body_truncated, lengthUTF8(body) " +
 	"FROM events.review_rounds WHERE project = 'TL' AND issue_key = '%s' ORDER BY round"
 
-// Each review GitHub took on a pull request credited to an issue is one of its review rounds, in
-// order of submission, with its reviewer, state, the commit GitHub took it at, its dismissal, and
-// what its Legion footer names where the stored body holds it (reviewRoundsFixture). TL-1 has
-// three rounds: 601 with its footer read, 602 with its footer cut off by the GitHub lane's cap and
-// dismissed, and 600, two deliveries of one review, last though its id is the smallest. TL-2 has
-// 604, from the pull request moved to it; #9's review is no issue's. Nothing GitHub did not take
-// as a review is a round: no dismissal of a review the store holds no submission of, no edit and no
-// comment. Each rule's control is the view made again with it broken, which gives a different
-// answer: the dismissal-only review counted, the two deliveries of 600 counted apart, the rounds
-// ordered by review id, and a cut footer read as none.
 func TestTheReviewRoundsOfAnIssue(t *testing.T) {
 	store, bodies := reviewRoundsStore(t, migratedStore(t))
 	runes := func(id int) int { return utf8.RuneCountInString(bodies[id]) }
@@ -137,7 +102,6 @@ func TestTheReviewRoundsOfAnIssue(t *testing.T) {
 	if got := timelineRows(t, store, "SELECT count() FROM events.review_rounds WHERE review_id IN (605, 699, 9101)"); got != "0" {
 		t.Errorf("events.review_rounds holds %s rows of the uncredited pull request's review, the dismissal-only review or the comment, want none", got)
 	}
-	// The control of the fold: both deliveries of review 600 reached the table as rows of their own.
 	if got := timelineRows(t, store, "SELECT count() FROM events.pull_request_reviews WHERE review_id = 600"); got != "2" {
 		t.Errorf("events.pull_request_reviews holds %s rows of review 600, want its two deliveries' rows unmerged", got)
 	}
@@ -159,14 +123,6 @@ func TestTheReviewRoundsOfAnIssue(t *testing.T) {
 	}
 }
 
-// One issue's review rounds read its own pull requests' reviews from the narrow table: on a store
-// of 200,000 other review deliveries of 20,000 pull requests, the read of TL-1 as
-// legion_dispatch_reader answers within its limits and reads under a tenth of the bytes of the same
-// join over events.github_deliveries (its control), which a view of the raw deliveries would read.
-// ClickHouse filters the table by the join's keys as it reads: it reads the repository column of
-// every row, a byte a review, and the other columns only of the issue's own pull requests.
-// The store runs on 2 GiB (volumeClickHouseMemory): the fill, one insert into
-// events.github_deliveries, went past the 819 MiB cap of a 1 GiB server in CI (run 51155846925).
 func TestOneIssuesReviewRoundsReadItsOwnPullRequests(t *testing.T) {
 	options := telemetrytest.EnvOptions()
 	options.ClickHouseMemory = volumeClickHouseMemory
@@ -194,14 +150,6 @@ FROM numbers(200000)`); err != nil {
 	}
 }
 
-// legion_reader reads the review rounds only through events.review_rounds_public, which keeps a
-// project marked public and keeps out one that is not, and keeps out every review until Dispatch's
-// first snapshot and a review of a repository a private project names after it. In order: before
-// TL is marked public it reads none of TL-1's rounds; once a stream event marks TL public, still
-// none, as no snapshot says which repositories are private; once a snapshot names acme/widgets as
-// public TL's alone, its three (the control, which shows the guard lets them through); and once a
-// newer snapshot names acme/widgets as private PV's too, none again. legion_reader is refused the
-// view and the table themselves.
 func TestLegionReaderReadsTheReviewRoundsOfAPublicProjectAlone(t *testing.T) {
 	store, _ := reviewRoundsStore(t, migratedStore(t))
 	const rounds = "SELECT count() FROM events.review_rounds_public WHERE project = 'TL' AND issue_key = 'TL-1'"
@@ -237,24 +185,10 @@ func TestLegionReaderReadsTheReviewRoundsOfAPublicProjectAlone(t *testing.T) {
 	}
 }
 
-// reviewDeliveriesFill is the agent's one-time fill of events.pull_request_reviews from the stored
-// deliveries (REFERENCE.md, "Each issue's review rounds").
 const reviewDeliveriesFill = "INSERT INTO events.pull_request_reviews (repository, number, review_id, action, fact_key, received_at, payload) " +
 	"SELECT repository, number, toUInt64OrZero(JSONExtractString(payload, 'review_id')) AS review_id, action, fact_key, received_at, payload " +
 	"FROM events.github_deliveries WHERE kind = 'review' AND action IN ('submitted', 'dismissed') AND number != 0 AND review_id != 0"
 
-// A merge keeps each review's earliest delivery, whichever was inserted last. Review 602's dismissal
-// is delivered at 13:00 and again at 14:00 (another delivery id, a later insert), review 600's
-// submission at 13:30 and again at 13:31, and review 607's submission (on #9) at 1970-01-01
-// 00:00:00.001 and then, in a later insert, at 1969-12-31 23:59:59.999, a time before the epoch,
-// whose milliseconds are negative. Before the merge the table holds two rows of each; after
-// OPTIMIZE ... FINAL it holds one, the earliest (13:00, 13:30, 1969-12-31 23:59:59.999), and
-// events.review_rounds still gives 602's dismissal at 13:00. Each control is the table made again
-// with one rule broken and filled by the agent's statement in two inserts. Without its version, the
-// 13:00 dismissal in one insert and the 14:00 one in a later insert, its merge keeps the last
-// inserted row, and the view then gives 14:00. With the version of the unsigned milliseconds,
-// which wraps a negative count, the 1970 delivery in one insert and the 1969 one in a later insert,
-// its merge keeps the 1970 delivery.
 func TestAMergeKeepsTheEarliestDeliveryOfAReview(t *testing.T) {
 	store, _ := reviewRoundsStore(t, migratedStore(t))
 	for _, delivery := range []struct{ id, at string }{
@@ -300,8 +234,6 @@ func TestAMergeKeepsTheEarliestDeliveryOfAReview(t *testing.T) {
 		t.Errorf("events.review_rounds gives TL-1 %s rounds after the merge, want 3", got)
 	}
 
-	// remade makes the table again with old replaced by new, fills it by the agent's statement with
-	// each condition in its own insert, in order, merges it and answers what it keeps.
 	table := reviewStatement(t, "CREATE TABLE IF NOT EXISTS events.pull_request_reviews (")
 	remade := func(old, new string, conditions ...string) string {
 		t.Helper()
@@ -337,7 +269,6 @@ func TestAMergeKeepsTheEarliestDeliveryOfAReview(t *testing.T) {
 	}
 }
 
-// reviewStatement is the review rounds migration's statement that holds start.
 func reviewStatement(t *testing.T, start string) string {
 	t.Helper()
 	text, err := telemetry.SchemaFiles.ReadFile(reviewRoundsMigration)
@@ -355,9 +286,6 @@ func reviewStatement(t *testing.T, start string) string {
 	return statements[index]
 }
 
-// changedReviewView makes the review rounds migration's view again with each old text replaced by
-// its new one, as the schema login; each replacement must change the text, so a control cannot
-// pass because its rule moved. restore makes the view as the migration writes it.
 func changedReviewView(t *testing.T, store *telemetrytest.Store, view string, replacements ...string) (restore func()) {
 	t.Helper()
 	original := reviewStatement(t, "CREATE OR REPLACE VIEW events."+view+"\n")

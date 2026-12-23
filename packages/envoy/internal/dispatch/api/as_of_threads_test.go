@@ -1,12 +1,3 @@
-// as_of_threads_test.go holds the comment, message and ask routes, the inbox, open asks and an
-// agent's answers at a cut to the cases the equality harness
-// (as_of_equality_test.go) does not write: a post deleted after the cut in every thread a route
-// shows, a message edited before and after the cut, a post's history at a cut, an older build's
-// long edit, a delivery attempt no event dates, the inbox's asks at a cut, an answers poll later
-// than the cut, the block a reply names, a post's block that a re-index rewrote with no event, an
-// ask's parts, which every cut leaves out, an anchored block's place, an ask's route reach, an old
-// approval request's documents and its turn after a version moved it, and a direct thread's
-// session rule.
 package api
 
 import (
@@ -214,14 +205,6 @@ func askObjects(doc any) map[string][]postAt {
 	return found
 }
 
-// TestAPostDeletedAfterTheCutReadsAsDeletedInEveryThread: a post its author deletes after the cut
-// reads at the cut as deleted, with no part of its body, in every thread of a post or ask route
-// (decision 14). The comment and message routes, and the threads of the ask routes and of the
-// inbox, leave its body out and name it absent (reason T); an agent's answers give the deleted
-// mark and an empty text; the history routes give the post's present mark and every body empty
-// (decision 17). The posts: a reply in an issue's comment thread, a reply in an open ask's
-// thread, a comment on a project document, and an issue message sent to a live session that a
-// person quoted in a reply, each edited before the cut so its history holds an entry then.
 func TestAPostDeletedAfterTheCutReadsAsDeletedInEveryThread(t *testing.T) {
 	t.Parallel()
 	const project = "ASOD"
@@ -344,10 +327,6 @@ func TestAPostDeletedAfterTheCutReadsAsDeletedInEveryThread(t *testing.T) {
 	}
 }
 
-// TestAnIssueMessageEditedBeforeAndAfterTheCutReadsItsTextThen: an issue message its author edits
-// before the cut, to a body longer than an event carries whole (32,000 UTF-16 units), and again
-// after the cut reads at the cut, on every message route, with the text of the first edit and
-// that edit's time, and its history at the cut holds the one body that edit replaced.
 func TestAnIssueMessageEditedBeforeAndAfterTheCutReadsItsTextThen(t *testing.T) {
 	t.Parallel()
 	world, takeCut := newAsOfThreadWorld(t, "ASOE")
@@ -398,14 +377,6 @@ func TestAnIssueMessageEditedBeforeAndAfterTheCutReadsItsTextThen(t *testing.T) 
 	})
 }
 
-// TestAPostsHistoryAtACutHoldsTheEntriesThen: both history routes answer at a cut the entries the
-// post's edit and delete events at or before the cut wrote, newest first, paged by ?before=
-// within them (decision 17). A comment and an issue message edited before the cut and again after
-// it hold one entry at the cut; a comment deleted after the cut answers its present mark with
-// every body empty; and a comment an older build edited, before post_body_history began (a
-// comment.edited event older than the time schema_migrations records for the history's
-// migration, with no history row), and edited again after the cut holds no entry at the cut, and
-// reads at the cut with the body of the older build's edit.
 func TestAPostsHistoryAtACutHoldsTheEntriesThen(t *testing.T) {
 	t.Parallel()
 	world, takeCut := newAsOfThreadWorld(t, "ASOH")
@@ -484,11 +455,6 @@ func TestAPostsHistoryAtACutHoldsTheEntriesThen(t *testing.T) {
 	})
 }
 
-// TestAnInboxAtACutListsTheAsksOpenThen: the inbox at a cut lists the asks open at the cut
-// (decision 10). An ask answered after the cut is listed, one opened after the cut is not, and
-// the ask's waiting_on follows its thread's newest reply at the cut, a person's (the agent's
-// turn), not the session's reply after the cut. Snoozes keep no history, so the snooze is left
-// out and named absent.
 func TestAnInboxAtACutListsTheAsksOpenThen(t *testing.T) {
 	t.Parallel()
 	world, takeCut := newAsOfThreadWorld(t, "ASOI")
@@ -544,13 +510,6 @@ func TestAnInboxAtACutListsTheAsksOpenThen(t *testing.T) {
 	}
 }
 
-// TestALongCommentEditedAfterTheCutNamesItsBodyAbsent: a comment as an older build wrote it, before
-// post_body_history began: its edit before the cut was longer than an event carries whole, so the
-// comment.edited event carries the body cut at 32,000 UTF-16 units (body_truncated), and its edit
-// after the cut kept no history row. No record holds its body at the cut, so the comment routes
-// leave the body out and name it absent (reason T), and give no part of either body. The comment
-// is a reply in an open ask's thread, so the ask's read, the issue's ask list with its threads and
-// the inbox leave it out of the thread too.
 func TestALongCommentEditedAfterTheCutNamesItsBodyAbsent(t *testing.T) {
 	t.Parallel()
 	world, takeCut := newAsOfThreadWorld(t, "ASOT")
@@ -606,16 +565,6 @@ func TestALongCommentEditedAfterTheCutNamesItsBodyAbsent(t *testing.T) {
 	}
 }
 
-// TestADeliveryWhoseStateNoEventDatesIsNamedAbsent: a delivery attempt that no receipt event and no
-// reply event dates, as attempts written before the receipts read (here stored as sent with an
-// envelope and no event), holds no state the records at the cut give. The comment and message
-// routes leave out every member of it the send writes, and name each absent (reason E): state,
-// reply_id, envelope_id, created_at and the comment's resolve_error or the message's
-// requested_by, with the delivery mode and the session the send resolves. Its place (the comment
-// or message, the target and the attempt) and what an unsettled attempt holds (no error, no
-// duplicate) are given. An attempt its receipt dates is given whole. The comment is a reply in an
-// open ask's thread, so the ask's read, the issue's ask list with its threads and the inbox leave
-// out the same members of it.
 func TestADeliveryWhoseStateNoEventDatesIsNamedAbsent(t *testing.T) {
 	t.Parallel()
 	world, takeCut := newAsOfThreadWorld(t, "ASOS")
@@ -704,11 +653,6 @@ func TestADeliveryWhoseStateNoEventDatesIsNamedAbsent(t *testing.T) {
 	}
 }
 
-// TestAnAnswersPollWithASinceAfterTheCutAnswersNothing: an agent's answers poll whose since is
-// later than the cut answers no items as of the cut (decision 12), since nothing after the cut
-// exists at it: a since between the cut and now, where the present read lists the message sent
-// after the cut, and a since later than now, which the present read refuses as a time in the
-// future. Under a token that carries a cut, pi-envoy's own poll so gets an empty answer, not 400.
 // If this test fails because it is brittle, delete it.
 func TestAnAnswersPollWithASinceAfterTheCutAnswersNothing(t *testing.T) {
 	t.Parallel()
@@ -763,15 +707,6 @@ func TestAnAnswersPollWithASinceAfterTheCutAnswersNothing(t *testing.T) {
 	})
 }
 
-// TestAReplyBlockAtACutIsLeftOut: no record gives at a cut the block a reply names. The block
-// index keeps no record of the blocks of a comment or a message at the cut, and no record gives a
-// part of an ask either (reason P, leaveOutAskParts), whether or not the ask changed after the
-// cut (one ask answered after it, one not). So every route that shows a reply to such a block
-// leaves out the block's text and whether it is removed, and names both absent (reason E), for a
-// comment or a message edited after the cut and for a comment that was not. A read with display
-// trees leaves out the tree of that text too, and names it absent, so no word written after the
-// cut reaches the answer through the tree; a read with none gives no tree and names none. The
-// block's node and id are the reply's own, and are given.
 func TestAReplyBlockAtACutIsLeftOut(t *testing.T) {
 	t.Parallel()
 	world, takeCut := newAsOfThreadWorld(t, "ASOB")
@@ -853,18 +788,6 @@ func TestAReplyBlockAtACutIsLeftOut(t *testing.T) {
 	}
 }
 
-// TestAPostsReplyBlockIsLeftOutAtACutThoughNoEventFollowsIt: the block index keeps no record of
-// the blocks of a comment or a message at a cut, and the block-index reconciliation rewrites them
-// with no event, dating what it writes from the post's own last edit, which is before the cut
-// here (refs.IndexOwedItemBlocks). So a reply to a block of a comment or of a message reads at the
-// cut with no text of the block, no word of whether it is removed and, with display trees, no
-// tree of the text, and the answer names the three absent, though no event of the post follows
-// the cut. Each post here is the post as an older build that cut its excerpts another way leaves
-// it, which the reconciliation re-indexes after the cut: the read at the cut gave the older
-// excerpt, and the present read gives the new one. The block's node, id and reference are the
-// reply's own, and read at the cut as the read at the cut gave them. A reply to a post deleted
-// after the cut reads its block removed with no text, as the post reads deleted at the cut
-// (decision 14), and the answer names none of the three absent.
 func TestAPostsReplyBlockIsLeftOutAtACutThoughNoEventFollowsIt(t *testing.T) {
 	t.Parallel()
 	world, takeCut := newAsOfThreadWorld(t, "ASOX")
@@ -974,16 +897,6 @@ func TestAPostsReplyBlockIsLeftOutAtACutThoughNoEventFollowsIt(t *testing.T) {
 	}
 }
 
-// TestAnAsksPartsAreLeftOutAtEveryCut: an ask's revision and the part ids of its options and of
-// its answer come from the block index now, and no record gives them at a cut. An answer at a cut
-// leaves them out and names them absent (reason P, leaveOutAskParts) for every ask, also for one
-// that did not change after the cut: an ask with options, one with no option, and one answered
-// before the cut. Each route that gives the ask leaves them out (its own read, the issue's ask
-// list, the issue read's open asks and the inbox), and so does each of its events in the issue's
-// event log, whose payloads the read fills with the present parts. So is the text of the block of
-// a reply to one of its parts, whether the block is removed and, with display trees, the text's
-// tree. The present read gives each ask's parts (requireAskPartsNow). No write changed a wording
-// with no event, so each ask's read gives its wording.
 func TestAnAsksPartsAreLeftOutAtEveryCut(t *testing.T) {
 	t.Parallel()
 	world, takeCut := newAsOfThreadWorld(t, "ASOK")
@@ -1079,11 +992,6 @@ func TestAnAsksPartsAreLeftOutAtEveryCut(t *testing.T) {
 	}
 }
 
-// TestAnAnchoredReadAtACutLeavesTheBlocksPlaceOut: the read of one comment and of one ask gives
-// the place of its anchored block in the document (anchor_block), which it reads from the live
-// document. At a cut the read reads no document: a stored version is markdown, which holds the id
-// of a typed block only, so no record gives the place of this paragraph at the cut. The read
-// leaves anchor_block out and names it absent (reason E).
 func TestAnAnchoredReadAtACutLeavesTheBlocksPlaceOut(t *testing.T) {
 	t.Parallel()
 	world, takeCut := newAsOfThreadWorld(t, "ASOA")
@@ -1121,11 +1029,6 @@ func TestAnAnchoredReadAtACutLeavesTheBlocksPlaceOut(t *testing.T) {
 	}
 }
 
-// TestAnAsksRouteReachAtACutIsLeftOutWhole: the reach of an ask's route is read from the route
-// roster now, which keeps no past state. At a cut every read of the ask gives the route, which the
-// issue held then, and leaves out the route's status, its holder and the reason for its status,
-// and names the three absent (reason L): the ask's read, the issue's ask list with its threads and
-// the inbox.
 func TestAnAsksRouteReachAtACutIsLeftOutWhole(t *testing.T) {
 	t.Parallel()
 	world, takeCut := newAsOfThreadWorld(t, "ASOR")
@@ -1169,11 +1072,6 @@ func TestAnAsksRouteReachAtACutIsLeftOutWhole(t *testing.T) {
 	}
 }
 
-// TestAnInboxAtACutNamesAnOldApprovalsDocumentsAbsent: an approval request written before
-// approval requests held their documents (its events carry an approval with no documents, which
-// migration 20261102110100 filled in the row with no event) gives no documents at the cut. The
-// inbox at the cut leaves approval.documents out and names it absent (reason B), as the ask's own
-// read does, rather than give the empty list of documents.
 func TestAnInboxAtACutNamesAnOldApprovalsDocumentsAbsent(t *testing.T) {
 	t.Parallel()
 	world, takeCut := newAsOfThreadWorld(t, "ASOV")
@@ -1224,14 +1122,6 @@ func TestAnInboxAtACutNamesAnOldApprovalsDocumentsAbsent(t *testing.T) {
 	}
 }
 
-// TestAnOldApprovalRequestMovedBeforeTheCutWaitsOnItsAgentThen: an approval request written before
-// approval requests held their documents gives its version pair at the top level of its approval
-// alone (approval.version and approval.requested_version, which migration 20261102110100 copied
-// into its first document with no event). A version moved it past the version its agent handed
-// over before the cut, and its agent handed it back after the cut. At the cut it waited on its
-// agent, as the turn rule reads that pair, so each route that gives the request's turn gives agent
-// as of the cut, where it gives human now: the issue read, for its open ask and for its spec's
-// approval, the issue's asks, the ask's own read, open asks and the inbox.
 func TestAnOldApprovalRequestMovedBeforeTheCutWaitsOnItsAgentThen(t *testing.T) {
 	t.Parallel()
 	world, takeCut := newAsOfThreadWorld(t, "ASOM")
@@ -1316,18 +1206,6 @@ func turnsAre(turns map[string]string, want string) bool {
 	return len(turns) > 0
 }
 
-// TestADirectThreadAtACutIsReadByTheSessionRuleThen: a direct (issue-less) conversation is read by
-// a credential without the person scope as a session that names itself in ?session=, and only
-// where that session is in it: the root targets it, or it wrote a reply (readableMessageThread).
-// At a cut the rule reads the conversation as it stood then. A session whose reply came after
-// the cut is refused 403 THREAD_FORBIDDEN at the cut and reads the thread now; a conversation
-// written after the cut is not found at the cut; the root's own session reads the thread then
-// and now; and a read that names no session is refused 400 SESSION_REQUIRED at the cut too. No
-// session ever leaves a conversation it is in: a root's target does not change, and no route
-// deletes a direct message, so nothing a session could read at the cut is refused it now. No
-// route of this build lets a session other than the root's target reply in a direct
-// conversation, so that reply is stored as the rule reads it, a message of that session in the
-// thread.
 func TestADirectThreadAtACutIsReadByTheSessionRuleThen(t *testing.T) {
 	t.Parallel()
 	handler, database, root, reply, _ := directConversationFrom(t, "alice")

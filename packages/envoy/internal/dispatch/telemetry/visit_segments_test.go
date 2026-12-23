@@ -9,21 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
 )
 
-// visitSegmentsFixture is TL-81, an issue of two stage visits whose times hold each segment, every
-// time set by hand so each number is a hand count:
-//
-//   - the implementer's visit, 10:00 to 12:00 (7,200 s): a job of acme/widgets#81 queued 10:10,
-//     started 10:15 and done 10:40, and a jobless workflow attempt 11:00 to 11:10, so 2,400 s of
-//     CI (300 queue, 1,500 run, 600 unsplit); a stay in the merge queue 10:30 to 10:50, of which
-//     CI takes 10:30 to 10:40; the spec step's design gate closed 11:05 to 11:40, of which CI takes
-//     11:05 to 11:10; the criteria step's gate closed at 11:45 and never opened again by step, which
-//     the issue's stepless designGate change at 11:50 ends; the root waiting on a person's review of
-//     a spec version 11:55 to 11:58. So ci 2,400, merge_queue 600, spec_lock 1,800 + 300 + 180 =
-//     2,280, and other 1,920;
-//   - the reviewer's visit, 12:30 to 13:00 (1,800 s): the pull request back in the queue from 12:40
-//     with no end, so merge_queue 1,200 and other 600.
-//
-// It answers the fixture and the CI lane's rows, which the admin login inserts.
 func visitSegmentsFixture(t *testing.T) (*timelineFixture, []string) {
 	f := newTimelineFixture(t)
 	at := func(hm string) string { return "2026-12-14T" + hm + ":00Z" }
@@ -37,7 +22,6 @@ func visitSegmentsFixture(t *testing.T) (*timelineFixture, []string) {
 	f.state("TL-81", at("11:05"), map[string]any{"field": "designGate", "step": "spec", "old": nil, "new": "closed"})
 	f.state("TL-81", at("11:40"), map[string]any{"field": "designGate", "step": "spec", "old": "closed", "new": "open"})
 	f.state("TL-81", at("11:45"), map[string]any{"field": "designGate", "step": "criteria", "old": nil, "new": "closed"})
-	// The one designGate change of a daemon that keeps no gate by step: it ends every step's gate.
 	f.state("TL-81", at("11:50"), map[string]any{"field": "designGate", "old": nil, "new": "open"})
 	gate := map[string]any{"kind": "gate", "gateVersion": 2, "artifactId": "doc-81", "since": at("11:55")}
 	f.state("TL-81", at("11:55"), change("waitingOn", nil, gate))
@@ -56,17 +40,10 @@ func visitSegmentsFixture(t *testing.T) (*timelineFixture, []string) {
 	}
 }
 
-// visitSegmentsQuery reads TL-81's segments, a line per visit and segment.
 const visitSegmentsQuery = "SELECT stage, visit, segment, seconds, visit_seconds, " +
 	"arrayMap(s -> concat(formatDateTime(s.1, '%H:%i'), '-', formatDateTime(s.2, '%H:%i')), spans) " +
 	"FROM events.stage_visit_segments(project = 'TL', issue_key = 'TL-81') ORDER BY started_at, indexOf(['ci', 'merge_queue', 'spec_lock', 'other'], segment)"
 
-// Each visit's segments add up to the visit, each moment in the first segment that covers it, and
-// the visits' CI seconds are the issue's CI total (events.issue_ci_totals), all of whose CI falls in
-// the first visit. The visits come from the issue's stored row, so the refresh runs once the
-// fixture is in. The controls: the merge queue's stay counted beside CI rather than under it reads
-// 600 s more than the visit; the public view keeps the issue out before any snapshot, while the
-// project is private, and when its pull request's repository is private.
 func TestStageVisitSegmentsAddUpToTheVisit(t *testing.T) {
 	store := migratedStore(t)
 	holdTimelineRefreshes(t, store)
@@ -105,7 +82,6 @@ func TestStageVisitSegmentsAddUpToTheVisit(t *testing.T) {
 		t.Errorf("the visits' CI seconds and the issue's CI time: got %q, want %q", got, want)
 	}
 
-	// The control: the queue's stay inside the first visit, 10:30 to 10:50, counted whole beside CI.
 	const twice = "SELECT sumIf(seconds, segment != 'merge_queue') + (" +
 		"SELECT sum(dateDiff('second', greatest(s.1, toDateTime64('2026-12-14 10:00:00', 3, 'UTC')), least(ifNull(s.2, toDateTime64('2200-01-01 00:00:00', 3, 'UTC')), toDateTime64('2026-12-14 12:00:00', 3, 'UTC')))) " +
 		"FROM events.issue_pull_requests ARRAY JOIN queue_stays AS s WHERE project = 'TL' AND issue_key = 'TL-81' " +
@@ -143,22 +119,11 @@ func TestStageVisitSegmentsAddUpToTheVisit(t *testing.T) {
 	}
 }
 
-// gateChange is one designGate change of the state lane at hm on 2026-12-15; step "" is a stepless
-// change, which a daemon that keeps one gate per issue writes.
 type gateChange struct {
 	hm, step string
 	from, to any
 }
 
-// stepGateFixture is five issues, each one architect's visit 10:00 to 11:00, with these design
-// gate changes, each in a message of its own, in this order:
-//   - TL-82: the spec step closed at 10:10, then a stepless change to null at 10:20;
-//   - TL-83: the spec step closed at 10:10, then a stepless change to open at 10:10, later in the
-//     lane's order at the same instant;
-//   - TL-84: the spec step closed at 10:10, then a stepless change to closed at 10:20, never opened;
-//   - TL-85: a stepless change to closed at 10:10 (the owner's work started before the person's
-//     approval), then to open at 10:40 (the approval);
-//   - TL-86: only a stepless change to open at 10:20 (the approval came first).
 func stepGateFixture(t *testing.T) *timelineFixture {
 	f := newTimelineFixture(t)
 	at := func(hm string) string { return "2026-12-15T" + hm + ":00Z" }
@@ -187,11 +152,6 @@ func stepGateFixture(t *testing.T) *timelineFixture {
 	return f
 }
 
-// A stepless designGate change ends a step's spec lock whatever its value, null among them, and a
-// change later in the lane's order at the same instant ends it there. A stepless change to closed
-// holds the issue's work until its next stepless change to another value, and a stepless open
-// alone holds nothing. So spec_lock reads 600, 0, 600 + 2,400 (the step's gate, then the stepless
-// hold to the visit's end), 1,800 and 0 s of each one-hour visit.
 func TestStageVisitSegmentsSpecLockFollowsTheDesignGateChanges(t *testing.T) {
 	store := migratedStore(t)
 	holdTimelineRefreshes(t, store)
@@ -205,11 +165,6 @@ func TestStageVisitSegmentsSpecLockFollowsTheDesignGateChanges(t *testing.T) {
 	}
 }
 
-// 8,000 jobs, seeded as TestIssueCIWaitUnionsManyJobs seeds them (a one-second queue and a
-// one-second run each, end to end from 10:00 to 14:26:40), inside one visit of 10:00 to 15:00: the
-// segments answer under legion_dispatch_reader's limits, the CI in one span of 16,000 s and the
-// rest of the visit, 2,000 s, in other. The cut grows with the claims, not with claims times cuts:
-// a cut that filtered every claim for every piece needed 1.93 GiB here.
 func TestStageVisitSegmentsReadManyJobsUnderTheReaderLimits(t *testing.T) {
 	store := migratedStore(t)
 	holdTimelineRefreshes(t, store)

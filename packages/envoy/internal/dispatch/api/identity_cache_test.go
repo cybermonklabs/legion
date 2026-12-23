@@ -62,7 +62,6 @@ func (c counted) total() int {
 	return sum
 }
 
-// String names each identity statement that ran, with how many times, and the use writes.
 func (c counted) String() string {
 	parts := []string{}
 	for _, statement := range identityStatements {
@@ -345,19 +344,6 @@ func identityCacheOff(t *testing.T) bool {
 	return off
 }
 
-// Within an entry's 5 seconds, repeated requests and socket checks on one credential run no
-// identity statement: for each credential the cache keeps (cacheRows), 100 requests inside 5
-// seconds on the cache's clock, which moves just short of 5 seconds across them, run its
-// identity statements once, at the first request, and none after it; a token's use is written
-// once. Every answer to a token names the expiry the first did (Dispatch-Token-Expires), so a kept
-// answer is the same credential as a read one. Once the clock is at 5 seconds from the first read,
-// the next request reads once again, and writes no use, which was written under a minute ago. The
-// statements are read off the process's connections (storetest.SentStore), by their text.
-//
-// Its negative control is DISPATCH_IDENTITY_CACHE_TEST=off in the test's environment
-// (identityCacheOff): every process is then built with api.DepsInput.IdentityCacheOff and
-// identities with no cache, each request reads its credential again, and each row fails naming
-// the statements its later requests ran.
 func TestRepeatedRequestsOnOneCredentialRunNoIdentityStatement(t *testing.T) {
 	t.Parallel()
 	off := identityCacheOff(t)
@@ -415,14 +401,6 @@ func TestRepeatedRequestsOnOneCredentialRunNoIdentityStatement(t *testing.T) {
 	}
 }
 
-// Concurrent misses on one credential share one read: for each credential the cache keeps
-// (cacheRows), twenty first requests on a fresh process, released together once each stands at a
-// barrier, run its identity statements once between them and write a token's use once. Each is
-// answered 200, and for a token each names the one expiry (Dispatch-Token-Expires).
-//
-// Its negative control is TestRepeatedRequestsOnOneCredentialRunNoIdentityStatement's
-// (identityCacheOff): each request then reads its credential on its own, as it does on a cache
-// whose concurrent misses are not joined, and each row fails naming the reads the twenty ran.
 func TestConcurrentFirstRequestsOnOneCredentialShareOneRead(t *testing.T) {
 	t.Parallel()
 	off := identityCacheOff(t)
@@ -467,14 +445,6 @@ func TestConcurrentFirstRequestsOnOneCredentialShareOneRead(t *testing.T) {
 	}
 }
 
-// Each process writes a personal token's use at most once a minute, across the entries a busy
-// token's requests refill: a token whose use SQL dates 59 seconds back is read three times, each
-// read past the entry of the one before on the cache's clock, and none of the three writes its
-// use, since the database finds a minute not yet passed at each; one whose use is dated 61
-// seconds back has its use written by the first read alone, and the two refills after it, each a
-// read of last_used_at again, write none. Requests inside an entry write nothing either. The
-// database's clock stands still (standingDatabaseClock), so the second short of the minute stays
-// short of it however long the runner takes.
 func TestATokensUseIsWrittenAtMostOnceAMinuteAcrossRefills(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -614,32 +584,6 @@ func refused(t *testing.T, what string, response *httptest.ResponseRecorder, cod
 	}
 }
 
-// The process that writes a revocation drops its own kept answer for that credential at once. This
-// is the state table of the drops: one row for each writer that ends a credential on the
-// census (credentialWriters in internal/dispatch/identity, endsACredential), run on one process
-// through the routes a person and the sign-in issuer reach. In each row the credential resolves,
-// and a second request runs no identity statement, so the process holds an entry for it on a
-// clock that never moves; the writer then runs on the same process; and the next request on the
-// credential is refused, or acts under the scopes the write left, which only the writer's drop of
-// that entry allows.
-//
-//   - A sign-out (POST /auth/logout: PgSessionStore.RevokeSessions, PgPeopleStore.End).
-//   - A sign-in that Membership ends (DomainRule.End: PgPeopleStore.EndSubject). Another process
-//     signed the person out and in again, and their new sign-in's confirmation has lapsed; the new
-//     cookie, of a newer generation than the old cookie's entry, reads through, and the issuer
-//     refuses its refresh, which ends the sign-in. The old cookie is then refused here, where its
-//     entry would otherwise have served it.
-//   - A sign-in under another Google account (GET /auth/callback: PgPeopleStore.signIn),
-//     which ends every session of the address.
-//   - A retirement of a refresh token an earlier release stored in plain text
-//     (PgPeopleStore.RetirePlainRefreshTokens: PgPeopleStore.retire), as the leased boot repair
-//     runs it on a process that serves, beside a confirmation of that release within the hour.
-//   - A revoke of a personal token that writes, and of a read-only one (DELETE
-//     /api/v1/me/agent-tokens/{id}: revokeAgentTokenOf), each then 401 TOKEN_REVOKED. The path
-//     spells the id in upper case, which the route and Postgres read as the token's id, and the
-//     drop still finds the entry the lower-case id::text keyed.
-//   - A change of a token's scopes (PATCH /api/v1/me/agent-tokens/{id}: updateAgentTokenScopesFrom)
-//     from person and approve to person alone, which the next request acts under.
 func TestARevocationOnTheSameProcessIsRefusedAtTheNextRequest(t *testing.T) {
 	t.Parallel()
 	asPerson := func(cookie *http.Cookie) func(*http.Request) *http.Request {

@@ -30,11 +30,6 @@ const windowClaimedHeads = `select c.repo, c.number, c.head_sha, h.head_ref, c.c
 	join pull_request_heads h on h.repo = c.repo and h.number = c.number
 	order by c.number`
 
-// MergeBotClaimedHeads returns the open heads of issue in repo for the gate of pull request
-// requested: each head explicitly claimed by issue, and each possible one whose claim is unread,
-// since unread is not proof that its check is not due. A body claim does not win where a link
-// names a different issue. An unlinked fork is a head of its own gate alone. Acceptance reads
-// the stored branch; a fork's branch stays hidden from check placement by ApplicabilityBranch.
 func MergeBotClaimedHeads(ctx context.Context, q store.Queryer, repo, issue string, requested int, broadOpen []int) ([]AttributedHead, error) {
 	if broadOpen == nil {
 		broadOpen = []int{}
@@ -61,30 +56,10 @@ type windowStore interface {
 
 var windowSnapshotTx = pgx.TxOptions{AccessMode: pgx.ReadOnly, IsoLevel: pgx.RepeatableRead}
 
-// LoadWindowSnapshot maps the facts read by ReadWindow into the verdict engine's types
-// (WindowSnapshotInput), with the delivery rank of each issue the window ranks a pull request by
-// (windowIssueKey), read by deliveryrank's loader (deliveryrank.LoadEach) over every project: each
-// issue's own board place and the effective rank it inherits through every unfinished blocked_by
-// link that waits on it. It reads each pull request's linking issue (windowLinkedFrom) in the one
-// statement of the head rows, and with a's approval check (WithApprovalCheck), so that in a
-// repository in check mode it holds each pull request with that mode's approval evidence and that
-// evidence (windowCheckEvidence, windowPullRequest). It reads Backlog status independently of
-// rank, and resolves the priority of issues whose rank was read (windowIssueFactsQuery).
-// An issue whose rank the loader cannot read (its closure bound, a cycle) carries why; an issue
-// Dispatch does not hold is left out, and BuildSnapshot names it. It reads in one read-only
-// REPEATABLE READ transaction, so the facts, the queue record and the issue facts are one snapshot of the
-// database: a queue read writes both in one transaction, and one that commits between two of its
-// statements changes neither, rather than leaving facts older than the record, which BuildSnapshot
-// would take for a record a later queue fact contradicts. cmd/dispatch's main loads the evaluator's
-// snapshots through the process's own Attributor.
 func (a *Attributor) LoadWindowSnapshot(ctx context.Context, db windowStore, repo string, now time.Time) (mergewindow.Snapshot, error) {
 	return a.loadWindowSnapshot(ctx, db, repo, now, false)
 }
 
-// LoadEveryWindowSnapshot is LoadWindowSnapshot for a repository whose merge bot is on, which
-// judges every open pull request that is not a draft, approved or not (readWindow's every).
-// The bot and its window use explicit claims for both rank and issue readiness
-// (WindowSnapshotInput).
 func (a *Attributor) LoadEveryWindowSnapshot(ctx context.Context, db windowStore, repo string, now time.Time) (mergewindow.Snapshot, error) {
 	return a.loadWindowSnapshot(ctx, db, repo, now, true)
 }
@@ -159,21 +134,6 @@ func (a *Attributor) loadWindowSnapshot(ctx context.Context, db windowStore, rep
 	return mergewindow.BuildSnapshot(in, now), nil
 }
 
-// WindowSnapshotInput is read, ReadWindow's answer for repo, as the snapshot's rules take it,
-// with no issue ranked yet (SnapshotInput.Issues empty). The issue key (windowIssueKey, or, where
-// the read takes claims alone, the claims resolver's answer), its checked time, whether a link's
-// read of it is owed and the selected in-repository stack layer come from that read; this adapter
-// neither rereads a head's issue link nor chooses a different stack branch. A claim read that
-// found no claim the pull request can take, where its body declares a key, marks the pull request
-// ClaimIssueMissing, whether the key names no issue or one of another repository: the bot leaves
-// both out alike, and no reader of the check can tell them apart. A queue stay comes from the
-// same row as the pull request's queue facts, and the merge queue from the last read of it
-// recorded. The approval check is the read's, and each pull
-// request's approval check is read only where the repository is in check mode for it
-// (mergewindow.ApprovalCheck.CheckMode): in review mode, and with no approval check, no approval
-// check is read, and a pull request holds none and no mark of one unread (windowPullRequest). Each
-// pull request holds what its base requires of its reviews, and its code owners where that is a
-// code owner's review (windowReviewsOf).
 func WindowSnapshotInput(read WindowRead, repo string) mergewindow.SnapshotInput {
 	in := mergewindow.SnapshotInput{Repo: repo, MergeGroups: read.MergeGroups, Queue: read.Queue, QueueReadAt: read.QueueReadAt, ApprovalCheck: read.ApprovalCheck, Issues: map[string]mergewindow.IssueFacts{}}
 	var check mergewindow.ApprovalCheck

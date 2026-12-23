@@ -14,9 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
-// rowsReturned counts the rows each statement on the pool it traces returned. The driver receives
-// a statement's whole result, rows its reader never scans included, so the count is the stored
-// text a read moved, not the text it parsed.
 type rowsReturned struct{ rows atomic.Int64 }
 
 func (r *rowsReturned) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
@@ -27,12 +24,6 @@ func (r *rowsReturned) TraceQueryEnd(_ context.Context, _ *pgx.Conn, data pgx.Tr
 	r.rows.Add(data.CommandTag.RowsAffected())
 }
 
-// A task's identity reads back only through the versions that still hold it. At version 40, a
-// task first written at version 38 reads its first page, versions 32 to 39, rather than all 39
-// earlier versions; a task held since version 2 reads back to version 2 across pages of 8, 16 and
-// the 15 left, every earlier version once. Version 20 is stored as a delta of version 21, as the
-// versions accessor stores an earlier version (versions.TextOf), and the walk reads its text through
-// that delta: a walk that reads the stored markdown alone stops at it, and dates steady from 21.
 func TestATaskIdentityReadsOnlyTheHistoryItWalks(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

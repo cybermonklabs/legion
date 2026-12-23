@@ -386,8 +386,6 @@ func assertRecipientInboxAbsent(t *testing.T, f *recipientFixture, login, root s
 	}
 }
 
-// Each row drives the real v1 or v2 handler and then lets the publisher process the events. Each
-// row builds a fixture of its own, database, server and listener, so the rows run beside each other.
 // If this test fails because it is brittle, delete it.
 func TestWriteAnswersNameEventDestinations(t *testing.T) {
 	t.Parallel()
@@ -942,12 +940,6 @@ func TestWriteRecipientsKeepInboxPeopleAfterANewerReply(t *testing.T) {
 	}
 }
 
-// A role mention and a mention of the session that holds the role are two recipients of the
-// create's answer, each with its first attempt pending and no session named: the request resolves
-// no role holder (dispatch://INFRA-7343's summary, R1 and R2; R5 for the answer), so it cannot
-// know that both name one receiver. At delivery each mention is its own intent under its own key
-// (model.CommentMentionIdempotencyKey names the target), so the session is handed two copies, as
-// the base's sender sent each mention's attempt under that same key.
 func TestWriteRecipientsNameARoleAndItsHoldersSessionMentionedTogetherApart(t *testing.T) {
 	t.Parallel()
 	f := newRecipientFixture(t)

@@ -12,10 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
-// One endpoint's attempts are one count, however their rate-limit headers move: GitHub answers
-// each with what is left of the budget, and a reset can pass between two of them. The count keeps
-// the fields a pass log names (endpoint, repository, installation and answer), and its JSON is the
-// shape the merge window's pass logs carry, so a 304 is a count of its own and nothing else is.
 func TestRequestCounterGroupsChangingRateHeaders(t *testing.T) {
 	t.Parallel()
 	var mu sync.Mutex
@@ -29,7 +25,6 @@ func TestRequestCounterGroupsChangingRateHeaders(t *testing.T) {
 		left := remaining
 		remaining--
 		mu.Unlock()
-		// The third answer comes after a reset, and the fourth names no budget at all.
 		reset := "1765000000"
 		if left <= 4997 {
 			reset = "1765003600"
@@ -57,7 +52,6 @@ func TestRequestCounterGroupsChangingRateHeaders(t *testing.T) {
 	}
 	var counter RequestCounter
 	ctx := counter.Observe(t.Context(), "acme/web")
-	// Every answer the counter was handed, read beside it.
 	count, _ := ctx.Value(requestObserverKey{}).(func(RequestAnswer))
 	var answers []RequestAnswer
 	ctx = WithRequestObserver(ctx, func(answer RequestAnswer) {

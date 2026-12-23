@@ -11,13 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestDispatchBootMovesTheChangesACrashLeftPendingBeforeItServes: two change rows a Legion facts
-// write and a Legion filings write recorded in the change log's outbox, their process killed
-// between its commit and its drain while no other process was alive, are moved into
-// delivery_changes by the next server's boot before it serves an application request. The
-// log holds each change stamped at the drain's own time (migration 20261127133240), with
-// nothing left pending. The drain's notification wakes every hub
-// (TestAChangeACrashLeftPendingWakesASubscribedViewOnceTheBootDrains holds a hub to the wake).
 func TestDispatchBootMovesTheChangesACrashLeftPendingBeforeItServes(t *testing.T) {
 	t.Parallel()
 	for _, mode := range []string{"off", "on"} {

@@ -1,6 +1,3 @@
-// status_change_test.go holds the tests of POST /api/v1/issues/{key}/status-change: the two
-// options and the dry run, who may close the issues under an issue with it, the order of its
-// writes, its answer, its refusals, and its sequence fence (R20).
 package api
 
 import (
@@ -226,15 +223,6 @@ func (rig ruleRig) requireIssue(t *testing.T, key, status, parent string) {
 	}
 }
 
-// TestIncludeChildrenMovesTheOpenIssuesUnderIt: include_children writes the status of the call on
-// each open issue under the issue, at any depth, that is not in that status's group. For done the
-// issues close deepest first, then the issue itself; for backlog an icebox child is kept, as it is
-// not started already; a done child is kept in both. The answer lists each change in the order of
-// the writes, and each issue an option changes has one comment of Dispatch's system actor that
-// names the caller, the issue and the option. The issue the call names then has one comment of
-// that actor too, after them, which names the call and lists each change; it has none when the
-// option moved no issue, and none after a call with no option. With the rule on, the same close
-// with no option is refused before anything is written.
 // If this test fails because it is brittle, delete it.
 func TestIncludeChildrenMovesTheOpenIssuesUnderIt(t *testing.T) {
 	t.Parallel()
@@ -331,12 +319,6 @@ func TestIncludeChildrenMovesTheOpenIssuesUnderIt(t *testing.T) {
 	})
 }
 
-// TestAStatusChangesCommentIsANodeOfTheStore: the comment Dispatch's system actor leaves on an
-// issue an option moves is written as the comment route writes one (queueIssueComment): its row
-// names its node, and the node is the comment's, project-visible and live, made at the row's
-// created_at by the system actor and caused by the comment's own comment.created, under which its
-// two base attributes are stated. It states no authored_by: the system actor is nobody the store
-// names (graphstore.AuthorOf), so the store census reads no author off its row either.
 func TestAStatusChangesCommentIsANodeOfTheStore(t *testing.T) {
 	t.Parallel()
 	rig := newStatusChangeRig(t, true)
@@ -398,16 +380,6 @@ func TestAStatusChangesCommentIsANodeOfTheStore(t *testing.T) {
 	}
 }
 
-// TestAScopedStatusChangeWritesADescendantOfAnotherProject: a child may be an issue of another
-// project, so include_children can move, and unlink_children can unlink, an issue below the
-// caller's own of a project other than the one its credential names. A credential scoped to ALPHA
-// writes each object of another project that a credential naming no project may write, so its
-// status change of its own ALPHA parent writes the BETA child under it: include_children out of
-// work moves the child before the parent, include_children into work moves it after the parent,
-// and unlink_children leaves it with no parent. Each case files a parent and a child of its own,
-// so no case starts from another's write. Each dry run answers the call's changes and writes
-// nothing - no status or parent moved, no event appended and no comment left on either issue -
-// and each call answers the same changes, and a read of the child answers what the call wrote.
 // If this test fails because it is brittle, delete it.
 func TestAScopedStatusChangeWritesADescendantOfAnotherProject(t *testing.T) {
 	t.Parallel()
@@ -664,13 +636,6 @@ func iapServer(t *testing.T, on bool) statusChangeServer {
 	return server
 }
 
-// TestATokenClosesChildrenWithTheirParent: include_children with done closes the open issues
-// under the issue with it from every caller that may write the issue: a sign-in cookie, a trusted
-// identity header, an identity-aware proxy's signed assertion with no Dispatch cookie, and every
-// bearer branch of optionalActor, the shared token, a personal token, one holding the person
-// scope, a service-account token, a broker token acting as its session, and one scoped to its
-// person. Each close records its caller: the person for a caller that the browser identity names,
-// and a session for a token. Both hold with the setting off too.
 // If this test fails because it is brittle, delete it.
 func TestATokenClosesChildrenWithTheirParent(t *testing.T) {
 	t.Parallel()
@@ -705,10 +670,6 @@ func TestATokenClosesChildrenWithTheirParent(t *testing.T) {
 	}
 }
 
-// TestATokenBesideABrowserIdentityIsTheTokens: a request that presents a token beside a browser
-// identity, a personal token beside the trusted identity header or the shared token beside a
-// sign-in cookie, is the token's. Its close with include_children records the session the token
-// acts as, not the person, on the issue and on the child the call closes.
 func TestATokenBesideABrowserIdentityIsTheTokens(t *testing.T) {
 	t.Parallel()
 	tokens := tokenCallersServer(t, true)
@@ -741,15 +702,6 @@ func TestATokenBesideABrowserIdentityIsTheTokens(t *testing.T) {
 	}
 }
 
-// TestAStatusChangesCommentNamesItsCallerAsItsCredentialProvedIt: the comment of an option names
-// its caller from what the request's credential proved. A session that the body names under the
-// deployment's shared token, which proves none, is quoted as code: the id with every backtick,
-// line ending, other control character, format character, variation selector and other
-// default-ignorable character removed, cut to claimedSessionNameMax runes, in one code span, so a
-// Markdown link, a new line and a block line in the id stay inside that span, the comment reads as
-// one paragraph that links nowhere, and no bidirectional control or zero-width character of the id
-// gets into it. An id the cleaning empties is "a session". A personal token names the person it
-// belongs to, whatever session its body names.
 // If this test fails because it is brittle, delete it.
 func TestAStatusChangesCommentNamesItsCallerAsItsCredentialProvedIt(t *testing.T) {
 	t.Parallel()
@@ -831,10 +783,6 @@ func TestAStatusChangesCommentNamesItsCallerAsItsCredentialProvedIt(t *testing.T
 	})
 }
 
-// TestUnlinkChildrenMakesEachARoot: unlink_children removes each open child of the issue from it,
-// a child of every group, so each one becomes a root with its status and the issues under it; a
-// done child stays. Each unlinked child has one comment that names the call, and the issue the
-// call names has one after them, which names the call and lists each unlink.
 func TestUnlinkChildrenMakesEachARoot(t *testing.T) {
 	t.Parallel()
 	rig := newStatusChangeRig(t, true)
@@ -872,16 +820,6 @@ func TestUnlinkChildrenMakesEachARoot(t *testing.T) {
 			removedLine(planned, named), removedLine(running, named)))
 }
 
-// TestIncludeParentIsAcceptedAndIgnored: include_parent, which moved each issue above the named
-// one into work, does nothing any more: the state machine gives the status of a closed ancestor to
-// rule 1's reopen alone. Clients of earlier releases still send it - the web app's move into work
-// of an epic (issues-table-actions.ts's INTO_WORK at legion-envoy-v37.0.0), the dispatch command's
-// --include-parent and the dispatch_issue_update tool's include_parent, at the same tag and in the
-// plugins that bundle them - and the request schemas keep declaring it as the boolean they send.
-// So a status change that sends it, true or false, under its own name or in another letter case,
-// on POST /api/v1/issues/{key}/status-change (its dry run too) or on PATCH /api/v2/issues/{key},
-// is taken as the same call without it: the named issue takes its status, and no issue above it
-// moves.
 func TestIncludeParentIsAcceptedAndIgnored(t *testing.T) {
 	t.Parallel()
 	rig := newStatusChangeRig(t, true)
@@ -990,14 +928,6 @@ func (rig ruleRig) keyedStatusChange(t *testing.T, write ruleWrite, key string) 
 	return keyedRequest(t, rig.handler, write.method, write.path, write.body, "alice", key)
 }
 
-// TestADryRunWritesNothing: a dry run of each option answers each issue the call would change,
-// with the status and the parent the call would leave, the issue's last_seq now and no issue, and
-// writes nothing: no row, no event, no comment, and under a request key no recovery point. Its
-// entries name the issues, statuses and parents of the real call's. The issue the call names is in
-// both when the call writes it the status it has, since its own step writes it then too. Its 200
-// carries Content-Type application/json and the write's recipients (write_recipients.go) as a known
-// empty audience, since the dry run reaches nobody. With the rule off, a dry run of a call the rule
-// would refuse answers 409 PARENT_STATUS_CONFLICT as with it on, and the real call is taken.
 func TestADryRunWritesNothing(t *testing.T) {
 	t.Parallel()
 	rig := newStatusChangeRig(t, true)
@@ -1095,9 +1025,6 @@ func TestADryRunWritesNothing(t *testing.T) {
 	})
 }
 
-// TestTheOptionsRideARouteOfTheirOwn: the PATCH takes none of the options. Its include_children is
-// a member it does not declare, so the close moves no child: with the rule off it closes the
-// parent alone, and with the rule on it is refused for the open child.
 func TestTheOptionsRideARouteOfTheirOwn(t *testing.T) {
 	t.Parallel()
 	for _, on := range []bool{false, true} {
@@ -1123,11 +1050,6 @@ func TestTheOptionsRideARouteOfTheirOwn(t *testing.T) {
 	}
 }
 
-// TestAStatusChangeRefusedMidwayNamesWhatItChanged: a step that another writer's write between two
-// steps made the rule refuse stops the call. Here a writer files an issue under a child after the
-// first child closed, so the second child's close is refused: the call answers that refusal's
-// status, code and body, with changed holding the first child's entry as its write answered it,
-// and no step after it runs. A call refused before its first step answers changed [].
 func TestAStatusChangeRefusedMidwayNamesWhatItChanged(t *testing.T) {
 	t.Parallel()
 	rig := newStatusChangeRig(t, true)
@@ -1176,14 +1098,6 @@ func TestAStatusChangeRefusedMidwayNamesWhatItChanged(t *testing.T) {
 	}))
 }
 
-// TestAStatusChangeRefusedByItsRequestKeyAnswersChanged: every refusal that the route's handler
-// answers carries changed beside its code, [] when no step committed before it (plan v19, "The
-// contract"; the check c-route-fence: "a call refused before its first step answers an empty
-// changed"). The refusals of the call's request key carry it too. A repeat while the first holder
-// runs (409 KEY_IN_FLIGHT, a 409 whose declared body, StatusChangeRefusal, requires changed) names
-// the entries the running call has committed: here its step 0, the named issue's own move into
-// work. The key sent again with another body (422 KEY_REUSED) and a malformed key (400
-// KEY_INVALID), under which nothing ran, answer changed [].
 func TestAStatusChangeRefusedByItsRequestKeyAnswersChanged(t *testing.T) {
 	t.Parallel()
 	rig := newRepeatRig(t)
@@ -1233,14 +1147,6 @@ func TestAStatusChangeRefusedByItsRequestKeyAnswersChanged(t *testing.T) {
 		http.StatusBadRequest, contracts.IdempotencyKeyInvalid)
 }
 
-// TestARefusalBeforeTheKeyedLayerAnswersChanged: a refusal by a layer register puts outside the
-// route's keyed layer carries changed [] too, since the route's declared 403 and 409 bodies
-// (StatusChangeRefusal) require changed, and nothing ran under such a refusal. The layers here are
-// the read-only gate (a read-only token), the sign-in check (a broker token that names a service
-// and no person) and the Dispatch-Login check (a write pressed by another person). Each answers a
-// status change with the status, the code and every other member it answers PATCH
-// /api/v1/issues/{key} with for the same credential, and with changed [] beside them, which the
-// PATCH's answer does not carry, under a Content-Length that counts it. Nothing is written.
 // If this test fails because it is brittle, delete it.
 func TestARefusalBeforeTheKeyedLayerAnswersChanged(t *testing.T) {
 	t.Parallel()
@@ -1302,19 +1208,6 @@ func TestARefusalBeforeTheKeyedLayerAnswersChanged(t *testing.T) {
 	ruleRig{database: rig.database}.requireIssue(t, named, "todo", "")
 }
 
-// TestARepeatOfAStatusChangeAnswersTheIssuesItsStepsRead: every answer that carries a committed
-// step's entry carries that entry's issue as the step read it, not as the issue stands when the
-// answer is written, and the answer's own issue as the uninterrupted call answers it (spec v10: a
-// repeat "answers with the entries that the first run's committed steps read, which its recovery
-// point stores"; c-route-fence: "the entries of the first run's steps being the ones those steps
-// read"; the architect's ruling of 2026-11-21 in round 2 of testing). A client such as the Legion
-// daemon takes every event of an entry's issue after previous_last_seq up to issue.last_seq as the
-// call's own, so an issue read after another writer touched it hands that writer's events to the
-// call. Here another writer labels a step's issue after the step committed and before each answer:
-// a KEY_IN_FLIGHT while the first run holds the key, a replay of the finished call, and the answer
-// of an attempt that resumed a call whose holder died. Each answers the steps' reads: the named
-// issue's own step moves it into work (one event), and each child's step moves it with a comment
-// (two events), and no label the other writer added is in any issue of the answer.
 // If this test fails because it is brittle, delete it.
 func TestARepeatOfAStatusChangeAnswersTheIssuesItsStepsRead(t *testing.T) {
 	t.Parallel()
@@ -1541,16 +1434,6 @@ func requireTheCallWroteItsEntries(t *testing.T, database *store.Store, after in
 
 const reopenNotes = "Notes context\n\n:::ask{#reopen-decision urgency=\"med\" multiple=\"false\"}\nShip the notes?\n\n- Yes: Now.\n- No: Later.\n:::\n"
 
-// TestTheStatusChangeRouteTakesThePatchFence: R20 on the route. A call that sends
-// expected_sequence is fenced as the PATCH is: with the rule on and off, for each option and for
-// its dry run, a stale value is 409 ISSUE_CHANGED with nothing written, decided before
-// ISSUE_CLOSED, and the issue's own last_seq is taken. A call with no expected_sequence is taken,
-// and actor names the write's actor. A fenced call is fenced again at each step, with every event
-// that its earlier steps appended on the issue it names counted as its own: its own step's into
-// work, and the document work of a reopen through the ledger's sink. Each entry holds what its
-// step wrote, and each status and parent write of the call leaves a state that keeps the rule.
-// Through the step hook, another writer's event on the named issue stops the call at the next
-// step, and an issue that another writer moved first is left as that writer left it.
 // If this test fails because it is brittle, delete it.
 func TestTheStatusChangeRouteTakesThePatchFence(t *testing.T) {
 	t.Parallel()
@@ -1775,10 +1658,6 @@ func TestTheStatusChangeRouteTakesThePatchFence(t *testing.T) {
 	})
 }
 
-// TestAStatusChangeChecksItsPlanUnderItsLocks: the route reads its plan again under the owner
-// locks of every issue the plan writes. A writer that holds the owner lock of one step's
-// issue makes a dry run wait for it, which pg_locks shows, and the open child that writer files
-// under that issue before it commits is in the dry run's answer.
 func TestAStatusChangeChecksItsPlanUnderItsLocks(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -2031,13 +1910,6 @@ func movedComment(key, from, to, named string) string {
 	return optionComment(key, fmt.Sprintf("Dispatch moved this issue from `%s` to `%s` with %s, because alice's status change of %s passed `include_children`.", from, to, named, named))
 }
 
-// TestTheCommentOnTheNamedIssueListsWhatOneBlockHoldsAndCountsTheRest: the comment on the issue a
-// call names lists the moves, in their order, while one block holds them, and its last line then
-// counts the moves it leaves out. So the comment of a call whose options changed thousands of
-// issues passes each check that queueIssueComment makes of its body: its line endings are line
-// feeds, it holds text, and itemblocks.Check refuses none of its blocks. The list stops close to
-// the bound, not far before it. The paragraph names the option of each move, of a move the list
-// leaves out too. A call whose moves fit lists each of them and counts none.
 // If this test fails because it is brittle, delete it.
 func TestTheCommentOnTheNamedIssueListsWhatOneBlockHoldsAndCountsTheRest(t *testing.T) {
 	t.Parallel()
@@ -2092,17 +1964,6 @@ func TestTheCommentOnTheNamedIssueListsWhatOneBlockHoldsAndCountsTheRest(t *test
 	}
 }
 
-// TestARepeatOfAStatusChangeFinishesWhatItsFirstRunLeft: a keyed call of the route keeps its
-// progress in its key's recovery point. A repeat whose holder died before the point's mark takes
-// the key over as a new attempt, counts the events the point holds as the call's own in its fence,
-// makes only the steps the point does not hold, and answers as the uninterrupted call would, with
-// the first run's entries before its own; when the point holds the named issue's close, that
-// close's ask sweep runs once, over the asks it withdrew, whatever the answer. A repeat of a call
-// whose point carries the mark, or that answered a success beside its point, is answered from the
-// point with no step and no fence. A stored refusal and a keyed dry run are replayed as they were
-// stored; a holder inside its lease is KEY_IN_FLIGHT
-// (TestAStatusChangeRefusedByItsRequestKeyAnswersChanged). A repeat judged once its body arrived
-// (answerDrainedRepeat) is judged the same way.
 // If this test fails because it is brittle, delete it.
 func TestARepeatOfAStatusChangeFinishesWhatItsFirstRunLeft(t *testing.T) {
 	t.Parallel()
@@ -2697,15 +2558,6 @@ func TestARepeatOfAStatusChangeFinishesWhatItsFirstRunLeft(t *testing.T) {
 
 var statusChangeFixtures = filepath.Join("testdata", "status-change")
 
-// TestStatusChangeAnswersMatchTheirFixtures holds testdata/status-change, the answers of POST
-// /api/v1/issues/{key}/status-change that the CLI's and the web app's tests answer their stubs
-// with, to what the real server answers: a call under a held epic that unlinks a child
-// (changed.json), a dry run (dry-run.json), a refusal by the rule before any step (conflict.json)
-// and after one (conflict-midway.json), and a stale expected_sequence (stale.json). Each file is
-// the answer's status and body, every value that differs between runs written as a placeholder
-// (normalizeAskReplyFixture).
-// `go -C packages/envoy test -count=1 -run '^TestStatusChangeAnswersMatchTheirFixtures$' ./internal/dispatch/api -update`
-// rewrites them.
 func TestStatusChangeAnswersMatchTheirFixtures(t *testing.T) {
 	t.Parallel()
 	const rewrite = "go -C packages/envoy test -count=1 -run '^TestStatusChangeAnswersMatchTheirFixtures$' ./internal/dispatch/api -update"

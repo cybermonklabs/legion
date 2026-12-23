@@ -58,9 +58,6 @@ func named(check, verdict, commit, role string) map[string]any {
 
 const noRoleLine = "recorded with no role of the issue."
 
-// A session that holds a role records with no role named, and the stored role is its own. It
-// names that role, and the result is stored the same, with a notice that a later release refuses
-// a named role and no role_not_taken.
 func TestTheStoredRoleIsTheRoleTheSessionHolds(t *testing.T) {
 	t.Parallel()
 	handler, _, _ := newTestServer(t, testServerOptions{})
@@ -83,11 +80,6 @@ func TestTheStoredRoleIsTheRoleTheSessionHolds(t *testing.T) {
 	}
 }
 
-// A session that holds no role, one that holds another role, and a person each name tester, and
-// none is stored as tester: each gets the role it holds, or none. The answer names the role it
-// did not take, and to a session it stored with no role it says to record again once the daemon's
-// roles arrive. Dispatch counts and logs each write that named a role, by whether it was held.
-// This is not the refusal of a named role, which a later change of dispatch://INFRA-3994 makes.
 func TestANamedRoleThatTheSessionDoesNotHoldIsNotTaken(t *testing.T) {
 	t.Parallel()
 	registry := metrics.New()
@@ -130,12 +122,6 @@ func TestANamedRoleThatTheSessionDoesNotHoldIsNotTaken(t *testing.T) {
 	}
 }
 
-// A session that holds no role records its result with no role: the stored role is the empty
-// string, the answer carries the stored row's role and session (which the command prints) and
-// says that the session is not among the issue's role holders and when to record again, the
-// pull-request body line says the result was recorded with no role of the issue, and the read says
-// that a pass of a session with no role stands, in no_role and not as a role named "". A person's
-// result is stored with no role too, and its answer says nothing of a role.
 func TestASessionWithNoRoleRecordsItsResultWithNoRole(t *testing.T) {
 	t.Parallel()
 	handler, _, _ := newTestServer(t, testServerOptions{})
@@ -161,8 +147,6 @@ func TestASessionWithNoRoleRecordsItsResultWithNoRole(t *testing.T) {
 	}
 }
 
-// The dry run prints the line the record would answer, so it names the role the session holds,
-// not the one the body names.
 // If this test fails because it is brittle, delete it.
 func TestTheDryRunPrintsTheRoleTheSessionHolds(t *testing.T) {
 	t.Parallel()
@@ -184,9 +168,6 @@ func TestTheDryRunPrintsTheRoleTheSessionHolds(t *testing.T) {
 	}
 }
 
-// The role comes from the recording issue, not the check's issue: a child's implementer records
-// its parent's check on the child as implementer, and the parent's tester records on the child,
-// where it holds no role, with no role.
 func TestAChildsSessionRecordsAParentsCheckUnderItsRoleOnTheChild(t *testing.T) {
 	t.Parallel()
 	handler, _, _ := newTestServer(t, testServerOptions{})
@@ -206,8 +187,6 @@ func TestAChildsSessionRecordsAParentsCheckUnderItsRoleOnTheChild(t *testing.T) 
 	}
 }
 
-// A relaunch gives a role a new session: the daemon's next publication names the new one, the
-// old session holds no role from then, and the role it names is not taken.
 func TestARelaunchedRoleSessionTakesTheRoleFromTheOldSession(t *testing.T) {
 	t.Parallel()
 	handler, _, _ := newTestServer(t, testServerOptions{})
@@ -227,8 +206,6 @@ func TestARelaunchedRoleSessionTakesTheRoleFromTheOldSession(t *testing.T) {
 	}
 }
 
-// A role ends with its claim: the daemon publishes the set without the session, and from then the
-// session records with no role.
 func TestAnEndedClaimsSessionRecordsWithNoRole(t *testing.T) {
 	t.Parallel()
 	handler, _, _ := newTestServer(t, testServerOptions{})
@@ -243,9 +220,6 @@ func TestAnEndedClaimsSessionRecordsWithNoRole(t *testing.T) {
 	}
 }
 
-// The gate's answer names a pass of a session with no role in no_role, never as a role named "",
-// at one basis and at each head: a head whose only pass has no role stands, and the whole answer
-// says no_role only where each head holds such a pass.
 func TestAPassOfASessionWithNoRoleStandsAndNamesNoRole(t *testing.T) {
 	t.Parallel()
 	const first, second = "f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1", "f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2"
@@ -287,12 +261,7 @@ func TestAPassOfASessionWithNoRoleStandsAndNamesNoRole(t *testing.T) {
 	}
 }
 
-// On a project whose proven-sessions setting is on, a result takes a session's role only from a
-// credential that proves that session, as the P0 check of a new child takes an architect's
 // (refuseNewChildP0WithoutScope). The shared token, which proves no session, names the tester's
-// session: the record and its dry run take no role, and the answer says why. The
-// tester's own broker token records as tester only once the daemon has proved the tester's
-// holder row. Before the setting is on, the shared-token call records as tester.
 func TestAProvenSessionsProjectTakesARoleOnlyFromACredentialThatProvesTheSession(t *testing.T) {
 	t.Parallel()
 	rig := newLegionStatusRig(t)

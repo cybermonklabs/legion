@@ -10,12 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
-// A verified service-account token is held to the routes of the list that names it whenever any
-// list names an entry, whichever list that is, and is a caller on every route only while no list
-// names any entry, and then only beside one bare issuer URL. The rows run on two lists: the readers
-// list at its route, and a second list at a route of its own, the shape of DISPATCH_ACCESS_ACCOUNTS's
-// row in serviceSubjectLists. The second list's subject, while the readers list is empty, is
-// admitted at its own route alone.
 // If this test fails because it is brittle, delete it.
 func TestAListedSubjectIsHeldToItsOwnListsRoutes(t *testing.T) {
 	t.Parallel()
@@ -77,20 +71,6 @@ var walkAccessAnswerRoutes = []string{
 	"GET /api/v2/access/person",
 }
 
-// While DISPATCH_PROJECT_REPOSITORY_READERS lists a subject, a verified service-account token is
-// accepted only where its settings list it, each entry a subject of its issuer: a reader's on the
-// project repositories route, an access account's (DISPATCH_ACCESS_ACCOUNTS) on the two access
-// answers at both versions, a subject both list on all five, and an unlisted subject's nowhere.
-// Each reads a stored project through the routes it is admitted to, 200, and is 401 UNAUTHORIZED on
-// the others. Sent to every other route the table mounts, test hooks and public routes included,
-// and to the live socket, each token is 401 UNAUTHORIZED, the answer a bearer Dispatch does not
-// know gets, before the route reads anything; the repositories route answers a key no project has
-// 404 PROJECT_NOT_FOUND. In a deployment the reader is cipherd and the access account the secrets
-// broker's, two subjects. Controls: drop the access accounts' row from serviceSubjectLists, and the
-// access account's and the overlapping subject's answer reads are 401; add a route to
-// accessAnswerRoutes, and the walk finds a route it does not list taking the access account's
-// token. With both settings unset, a verified service-account token keeps today's answers, GET
-// /api/v1/whoami naming its service and the live socket admitting it past its credential check.
 func TestAServiceTokenIsAcceptedOnlyWhereItsSettingsListIt(t *testing.T) {
 	t.Parallel()
 	const (

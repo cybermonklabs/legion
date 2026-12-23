@@ -153,13 +153,6 @@ func jobsNamed(t *testing.T, rows string, names ...string) []string {
 	return picked
 }
 
-// TestAProjectsTelemetryPagesServeTheViewsRowsAsTheyAre: with a telemetry reader, a project's
-// Delivery read answers events.project_lead_times' rows and events.project_ci_runs' window rows
-// over its window, and its Pipeline read the seven days' runs and lead times, the five jobs with
-// the highest p50_minutes and the 24 hours' failing jobs, most failures first: each row as the
-// store answered it, every statement of the project alone and of the projects its caller sees. A
-// store that refuses a statement answers 200 with telemetry failed, the refusal in its note, and
-// no row.
 func TestAProjectsTelemetryPagesServeTheViewsRowsAsTheyAre(t *testing.T) {
 	t.Parallel()
 	reader, store := newFakeTelemetryStore(t, fakeTelemetryAnswer)

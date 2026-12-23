@@ -30,17 +30,6 @@ func viewShowingIssues(spec deliveryLiveSpec, issues []string) *deliveryView {
 	return view
 }
 
-// TestAnIssueFactsChangeTouchesTheLegionBoardOfItsProject: a write of one issue's stored Legion
-// facts marks the Legion board of that issue's project and no other view at all. The board's
-// answer reads no stored facts row, so its recompute sends nothing where nothing it shows moved;
-// the mark is how the change log's outbox, which only the facts consumer and the filings write,
-// still wakes a view while that consumer runs (TestTheHubDrainsBeforeItReadsTheLog).
-//
-// No delivery view is woken, whichever issue it names: no timeline, measures or pipeline answer
-// can move when a facts row does. That matters on a burst: a build's whole read of a project
-// rewrites every row whose values or writer moved, and the build a project's record names computes
-// again every row the other build of a roll wrote, and each rewrite logs a change, so one such
-// pass would otherwise force a whole Delivery recompute on every subscribed page.
 func TestAnIssueFactsChangeTouchesTheLegionBoardOfItsProject(t *testing.T) {
 	t.Parallel()
 	now := time.Date(2026, 11, 11, 12, 0, 0, 0, time.UTC)
@@ -93,11 +82,6 @@ func TestAnIssueFilingsChangeRecomputesNoView(t *testing.T) {
 	}
 }
 
-// TestWhatTheLegionViewSendsForEachChange: the board is sent field by field, each whole, and a
-// recompute that moved only the clock sends nothing: the body's computed_at is left out of every
-// delta, and the telemetry block's revision leaves out its window, the seven days up to the read.
-// A card that moves sends the columns, and a number of the event store that moves sends the
-// telemetry block, with the window of the recompute that sent it.
 func TestWhatTheLegionViewSendsForEachChange(t *testing.T) {
 	t.Parallel()
 	at := time.Date(2026, 11, 11, 12, 0, 0, 0, time.UTC)

@@ -183,8 +183,6 @@ func TestPassingLandingVerdictIsRecordedOnlyOnce(t *testing.T) {
 	}
 }
 
-// A pass that ends in land keeps the staging in flight to land only when land started it. One
-// that stage started, or that started before the start mode was recorded, ends with no landing.
 func TestEndStagingKeepsAPassInFlightOnlyForAStagingLandStarted(t *testing.T) {
 	t.Parallel()
 	for _, mode := range []string{mergebot.ModeLand, mergebot.ModeStage, ""} {
@@ -203,10 +201,6 @@ func TestEndStagingKeepsAPassInFlightOnlyForAStagingLandStarted(t *testing.T) {
 	}
 }
 
-// Land's tested-contents deduplication holds only against a staging land started and ended in land:
-// a land staging that passed in drain landed nothing, so land starts the same members at the same
-// base again. Stage still stands on that result, and land still stands on a land staging that
-// ended in land on a result.
 func TestLandStartsAgainWhatPassedInDrain(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -242,9 +236,6 @@ func TestLandStartsAgainWhatPassedInDrain(t *testing.T) {
 	}
 }
 
-// A passed land staging stays in flight (ended_at null) while its landing runs, and its queue
-// entries count as the bot's only while it does, so an unclassified ending from a step that read
-// the staging before its verdict must not end it. An unpassed staging is the control.
 func TestUnclassifiedEndingLeavesAPassedLandingInFlight(t *testing.T) {
 	t.Parallel()
 	for _, ending := range []string{"unknown", "stalled"} {
@@ -386,9 +377,6 @@ func TestStagingRefCleanupUsesItsPendingHistoryIndex(t *testing.T) {
 	}
 }
 
-// A departure that the landing records, of a member that leaves after its staging passed, keeps
-// the log line it carries, as a staging's departure does, and UntoldLeft reads it back for R8's
-// comment. One with no log line keeps the column's empty default.
 func TestRecordLandingDepartureKeepsItsLogLine(t *testing.T) {
 	t.Parallel()
 	s, _, g := stagingFixture(t)

@@ -171,15 +171,6 @@ func requireKeywordBusyRecord(t *testing.T, srv *server, database *store.Store, 
 	}
 }
 
-// With all four meaning slots held, an interactive search waits its server's wait (busySlotWait)
-// in line for one, then searches by keywords alone without calling the embedder, and answers its
-// hits marked degraded embedder_unavailable, on both versions of the route: the value every
-// released client already reads as keyword-only, where a value of its own would be dropped by
-// those clients and warn them of nothing (packages/envoy-client's search-answer.test.ts, "a busy
-// search's answer prints the keyword-only warning that released clients print"). Its record tells
-// it from an embedder failure by its shape, keyword-busy. The keyword-only request takes no slot:
-// its record lists no wait for one. The related-item check's work waits for a slot within its own
-// deadline. Once the slots are given back, a search runs by meaning again and is not marked.
 func TestSearchWithEverySlotHeldAnswersByKeywordsMarkedKeywordOnly(t *testing.T) {
 	t.Parallel()
 	e := newPassingSearchEmbedder()
@@ -249,13 +240,6 @@ func TestSearchWithEverySlotHeldAnswersByKeywordsMarkedKeywordOnly(t *testing.T)
 	requireMeaningSlotsFree(t, srv, "every search had answered")
 }
 
-// With all four meaning slots held, a search whose keyword statement finds nothing answers 503
-// SEARCH_BUSY with Retry-After: 1, not an empty page: its meaning half never ran, so an empty
-// page would read as "nothing matches" when the search does not know. Its record names the
-// keyword-busy shape and the wait that ran out. The refusal keys on that wait and not on the
-// answer's degraded, which a busy search shares with an embedder failure: the same search on a
-// server with no embedder, whose keyword half finds nothing just as well, answers its empty page
-// marked embedder_unavailable.
 func TestSearchWithEverySlotHeldAndNoKeywordHitIsBusyNotEmpty(t *testing.T) {
 	t.Parallel()
 	e := newPassingSearchEmbedder()
@@ -291,11 +275,6 @@ func TestSearchWithEverySlotHeldAndNoKeywordHitIsBusyNotEmpty(t *testing.T) {
 	}
 }
 
-// A search waiting in line for a meaning slot takes one that comes free within its wait, and
-// searches by meaning: its answer is not marked, and its record lists the wait, ok, before the
-// embedding, and names the unscoped meaning shape, searchShapeMeaningEvery, the shape of a search
-// naming no project, filter or cut (meaningStatementFor). Its server waits pastTheRun, so the row
-// does not race the wait to give the slot back.
 func TestSearchWaitingForASlotTakesOneThatComesFree(t *testing.T) {
 	t.Parallel()
 	e := newPassingSearchEmbedder()
@@ -329,10 +308,6 @@ func TestSearchWaitingForASlotTakesOneThatComesFree(t *testing.T) {
 	requireMeaningSlotsFree(t, srv, "the search that took the freed slot had answered and the test gave back its three")
 }
 
-// A search whose client goes away while it waits in line for a slot leaves the line holding
-// nothing, and runs no statement: once the test gives its own slots back, every slot is free. Its
-// server waits pastTheRun, so the search answers before the test binary's deadline only because
-// its client left, and the line it leaves is empty once it has answered.
 func TestSearchWhoseClientLeavesWhileWaitingHoldsNoSlot(t *testing.T) {
 	t.Parallel()
 	e := newPassingSearchEmbedder()
@@ -356,11 +331,6 @@ func TestSearchWhoseClientLeavesWhileWaitingHoldsNoSlot(t *testing.T) {
 	requireMeaningSlotsFree(t, srv, "the search whose client left had answered")
 }
 
-// The related-item check's meaning stage holds a slot for its embedding and gives it back while
-// stage 1 still picks the terms. Once they are picked it waits, through an admission of its own,
-// for a slot while four searches hold them all, and runs its meaning statement once one of the
-// searches gives its slot back. The server's held clock keeps the held searches' embedding
-// allowances from giving their slots back before the test releases them.
 func TestRelatedCheckHoldsNoSlotWhileItsTermsWait(t *testing.T) {
 	t.Parallel()
 	e := newHeldSearchEmbedder()
@@ -417,12 +387,6 @@ func TestRelatedCheckHoldsNoSlotWhileItsTermsWait(t *testing.T) {
 	requireMeaningSlotsFree(t, srv, "every search and the stage had answered")
 }
 
-// One document edit's five new questions share the internal places: three meaning stages run at
-// once, an interactive search still takes the fourth slot, and the other two stages wait for a
-// place, so all five search by meaning. The held clock keeps their allowances live: this test
-// checks place ownership and ordering, not allowance expiration. The checks run on the test's
-// context, which ends before the cleanups join them, so a stage left waiting for a place ends
-// there rather than holding the cleanup past the test binary's deadline.
 func TestDecisionBlockChecksLeaveASlotForSearch(t *testing.T) {
 	t.Parallel()
 	e := newHeldSearchEmbedder()
@@ -532,13 +496,6 @@ func requireMeaningSlotsFree(t *testing.T, srv *server, after string) {
 	}
 }
 
-// One edit's questions take the internal places in the order they ask for them, and a question's
-// cross-project leg asks only once its stage's embedding has answered, so it waits behind the
-// stages of the edit's later questions. Here two places the case holds stand for two earlier
-// questions' stages, the question's stage takes the third, and a later question asks for a place
-// before that stage's embedding answers. The stage answers by meaning and its place goes to the
-// later question, so its leg is still waiting for a slot when its grace ends: the check takes
-// nothing from it. Once the check ends the leg, every slot and place is free.
 func TestRelatedLegQueuedBehindLaterQuestionsSaysItWaitedForASlot(t *testing.T) {
 	t.Parallel()
 	embedding := make(chan struct{})
@@ -585,10 +542,6 @@ func TestRelatedLegQueuedBehindLaterQuestionsSaysItWaitedForASlot(t *testing.T) 
 	requireMeaningSlotsFree(t, srv, "the check had ended the leg and the other questions gave their places back")
 }
 
-// A leg that has its slot and is still reading when its grace ends is told apart from one that
-// waited for a slot. Its read here is held (server.beforeCrossProjectRead) until the check ends
-// the leg's context, as a statement still running is: while it reads it holds a place of its
-// own, the check takes nothing from it, and its place comes back.
 func TestRelatedLegCutInItsReadSaysItsReadDidNotAnswer(t *testing.T) {
 	t.Parallel()
 	e := newHeldSearchEmbedder()

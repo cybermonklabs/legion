@@ -59,9 +59,6 @@ func replyTo(t *testing.T, handler http.Handler, rootID, body string) *httptest.
 	})
 }
 
-// A session that answers a human's direct message and then has more to say posts that follow-up
-// into the same conversation, threaded under its first reply, instead of being refused. A retry
-// of either reply with the same text still posts nothing.
 func TestSessionFollowUpToADirectMessageThreadsUnderItsFirstReply(t *testing.T) {
 	t.Parallel()
 	handler, root, reply, sent := directConversation(t)
@@ -113,10 +110,6 @@ type replyResponse struct {
 	Duplicate bool `json:"duplicate"`
 }
 
-// A follow-up is something the session asks for. Without ?follow_up=true an answered attempt
-// answers with its stored reply and posts nothing, as the host's automatic BTW answer relies on,
-// so a frame handed to the session twice cannot post a second answer. Whenever the route posts
-// nothing and hands back a message the conversation already holds, it says so.
 func TestAnsweredDeliveryPostsAFollowUpOnlyWhenAskedAndSaysWhenItPostedNothing(t *testing.T) {
 	t.Parallel()
 	handler, root, reply, _ := directConversation(t)
@@ -157,8 +150,6 @@ func TestAnsweredDeliveryPostsAFollowUpOnlyWhenAskedAndSaysWhenItPostedNothing(t
 	}
 }
 
-// follow_up is true, false or absent. Anything else is refused rather than read as a retry, so a
-// caller's typo is not answered as "already answered" with nothing posted.
 func TestReplyFollowUpIsTrueFalseOrAbsent(t *testing.T) {
 	t.Parallel()
 	handler, root, reply, _ := directConversation(t)
@@ -179,9 +170,6 @@ func TestReplyFollowUpIsTrueFalseOrAbsent(t *testing.T) {
 	}
 }
 
-// The session that sent a reply to a human's direct message can read that conversation back by
-// any message id in it, the same way a human reads it on the Agents page: the root and every
-// reply, oldest first.
 func TestGetMessageReadsTheConversationAMessageBelongsTo(t *testing.T) {
 	t.Parallel()
 	handler, root, reply, _ := directConversation(t)
@@ -224,11 +212,6 @@ func TestGetMessageReadsTheConversationAMessageBelongsTo(t *testing.T) {
 	}
 }
 
-// A direct message is between a human and one session: a bearer reads an issue-less conversation
-// only as the session its root targets (or one that replied in it), so a session cannot read
-// another session's direct conversation by mistake. The session is the caller's own claim, like
-// `actor`, so this guards against accidents rather than authorizing. An issue thread follows the
-// issue's rule, the same as GET /issues/{key}/messages/{id}.
 func TestBearerReadsADirectConversationOnlyAsItsSessionAndAnIssueThreadAsTheIssueAllows(t *testing.T) {
 	t.Parallel()
 	handler, root, reply, _ := directConversation(t)
@@ -283,9 +266,6 @@ func unreadReplies(t *testing.T, handler http.Handler, login, sessionID string) 
 	return decodeBody[map[string]userAgentState](t, response)[sessionID]
 }
 
-// A session's reply to a human's direct message is unread for that human until they read it or
-// clear the conversation: the count is theirs alone, their own messages never count, marking a
-// conversation read never moves backwards, and a Clear keeps the read mark beside it.
 func TestAgentRepliesToADirectMessageAreUnreadForItsSenderUntilRead(t *testing.T) {
 	t.Parallel()
 	handler, _, reply, _ := directConversation(t)
@@ -352,19 +332,6 @@ func TestAgentRepliesToADirectMessageAreUnreadForItsSenderUntilRead(t *testing.T
 	}
 }
 
-// Three things turn this red and nothing else does: the read-mark write's model.CanonicalLogin
-// (state.go:307), direct_marks' deliberate canonical/raw split, and the arguments the shared read
-// path builds (unreadDirectRepliesArgs). It never calls the conversation window, so it is not
-// window coverage; deleting it as redundant would take all three guards away with every other
-// test still green.
-//
-// It exercises GET /me/agents/state and the read-mark write; it never reads the conversation
-// window.
-//
-// A viewer is one person however their identity source spells their login: the replies to the
-// direct messages they sent count unread under any casing of it, and a read mark written under
-// one casing clears them under another. The Clear is keyed the other way and is
-// TestClearIsKeyedOnTheRawActorID's.
 func TestAViewersRepliesCountAndClearWhateverTheCasingOfTheirLogin(t *testing.T) {
 	t.Parallel()
 	handler, _, _, reply, _ := directConversationFrom(t, "Alice")
@@ -387,11 +354,6 @@ func TestAViewersRepliesCountAndClearWhateverTheCasingOfTheirLogin(t *testing.T)
 	}
 }
 
-// The Clear is the other half of that state. user_agent_state (migration 0033) is keyed on the
-// actor id as written, and every identity now names a person by their lowercase email (the
-// trusted header lowercases, the sign-in pool's username is lowercased, migrate-people rewrites
-// the rows older images wrote under a login's display casing), so a viewer's Clear is one row
-// whatever casing reaches the header.
 func TestClearIsKeyedOnTheCanonicalPerson(t *testing.T) {
 	t.Parallel()
 	handler, _, _, reply, _ := directConversationFrom(t, "Alice")
@@ -413,7 +375,6 @@ func TestClearIsKeyedOnTheCanonicalPerson(t *testing.T) {
 	}
 }
 
-// A session id no route can name is refused as input, never answered 500 after the write.
 func TestAgentStateRefusesASessionIDNoRouteNames(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -427,16 +388,6 @@ func TestAgentStateRefusesASessionIDNoRouteNames(t *testing.T) {
 	}
 }
 
-// A browser clock running fast stamps a read mark or a Clear in the future. The route accepts one
-// up to agentStateCutoffSkew ahead of the server's clock, but stores it as no later than the
-// database's now() (putUserAgentState's least(mark, now())), so a reply that arrives after the
-// write still counts as unread instead of being hidden by a mark the viewer never read past.
-//
-// The server runs on a fake clock that stands still a day (pastTheRun) ahead of the database's,
-// as on a host whose clock runs fast, and the browser is 30 s ahead of that server. The mark lies
-// inside the server's one-minute allowance, so the route must take it, and a day past the
-// database's now(), so the reply counts unread only because the store clamped the mark to that
-// now(). The server's clock does not move, so both hold however slowly the run goes.
 func TestAFastBrowserClockNeitherHidesNorUncountsTheNextReply(t *testing.T) {
 	t.Parallel()
 	for _, field := range []string{"read_through", "cleared_before"} {
@@ -458,8 +409,6 @@ func TestAFastBrowserClockNeitherHidesNorUncountsTheNextReply(t *testing.T) {
 	}
 }
 
-// A read mark or Clear is announced on the live event feed with the login it belongs to, so the
-// viewer's other open tabs and devices refresh their badge instead of waiting for a focus.
 func TestAgentStateWriteAnnouncesItselfToTheViewersOtherDevices(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -499,9 +448,6 @@ func seedConversations(t *testing.T, database *store.Store, count int, issueKey 
 	}
 }
 
-// The unread term of the window has no ceiling, because it is exactly what the count counts: 60
-// unread conversations come back beside the 50 that moved last, and one read mark over the window
-// clears the badge with every reply already shown.
 func TestTheWindowReturnsEveryUnreadConversationBesideTheFiftyMostActive(t *testing.T) {
 	t.Parallel()
 	handler, database, _, _, _ := directConversationFrom(t, "alice")
@@ -548,10 +494,6 @@ func TestTheWindowReturnsEveryUnreadConversationBesideTheFiftyMostActive(t *test
 	}
 }
 
-// The count and the window read one definition of an unread reply (unreadDirectRepliesCTE), so
-// for every session the count equals the number of unread replies the window shows. The login is
-// mixed-case on purpose: with a login whose raw and canonical forms are the same, a call site
-// passing the raw one would pass this test while the window read zero roots.
 func TestTheUnreadCountEqualsWhatTheWindowShowsForEverySession(t *testing.T) {
 	t.Parallel()
 	const login = "Alice"
@@ -629,11 +571,6 @@ func unreadRepliesShownInWindow(t *testing.T, handler http.Handler, sessionID st
 	return shown
 }
 
-// The window's top term is the 50 conversations that moved last, where moving is the newest
-// message anywhere in the conversation, not the root's own age: an old question answered a moment
-// ago is the one the Agents page opens on. Ordering or limiting `messages` before the reply walk
-// would make it "the 50 most recently created" and drop this conversation, which is the same
-// defect the unread union fixes, for a conversation the viewer has already read.
 func TestAnOldConversationAnsweredNowIsInsideTheWindow(t *testing.T) {
 	t.Parallel()
 	handler, database, root, reply, _ := directConversationFrom(t, "alice")
@@ -663,13 +600,6 @@ func TestAnOldConversationAnsweredNowIsInsideTheWindow(t *testing.T) {
 	}
 }
 
-// This test and TestAnOldConversationAnsweredNowIsInsideTheWindow read alike and are not one
-// test: that one fails if the ranking drifts to the root's own created_at, this one if it ranks
-// on direct replies alone. Merging them would drop whichever mutation the survivor does not see.
-//
-// A conversation moves on its newest message wherever it sits: a reply to a reply, deep in the
-// chain, is what brings an old question back to the top. Ranking roots on their own created_at,
-// or on their direct replies alone, would bury it under a newer question nobody has touched.
 func TestAConversationMovesOnActivityDeepInItsChain(t *testing.T) {
 	t.Parallel()
 	handler, database, root, reply, _ := directConversationFrom(t, "alice")
@@ -704,10 +634,6 @@ func TestAConversationMovesOnActivityDeepInItsChain(t *testing.T) {
 	}
 }
 
-// A root the session reaches only through a delivery - targeted at a role rather than at the
-// session - is a conversation the window lists by activity, and never an unread one: it is not a
-// direct message this viewer sent that session. The count and the window agree on that, as they
-// do on everything else.
 func TestADeliveredOnlyConversationIsListedAndCountsNothingUnread(t *testing.T) {
 	t.Parallel()
 	const login = "Alice"
@@ -768,10 +694,6 @@ func assertRootCarriesDelivery(t *testing.T, database *store.Store, rootID, sess
 	}
 }
 
-// The flag a conversation comes back with is the read mark's verdict, not "this session has
-// replied here". It hangs off directConversationFrom, as
-// TestARootInBothCandidateBranchesIsListedOnce does, so a change to that helper fails both at
-// once, which is the point of sharing it.
 func TestTheWindowsUnreadFlagIsReadAgainstTheMarkNotThePresenceOfAReply(t *testing.T) {
 	t.Parallel()
 	handler, _, readRoot, replyToRead, _ := directConversationFrom(t, "alice")
@@ -851,11 +773,6 @@ func windowEntry(t *testing.T, handler http.Handler, login, sessionID, rootID st
 	return agentConversationRead{}
 }
 
-// A reply read by its id (read_replies, what the broadcast page writes for the replies it shows)
-// is read, and nothing else moves: the session's older reply to another message, which the read
-// mark would have covered, and a reply that arrives after, both stay unread, in the count and in
-// the window's flags alike. The login is mixed-case so a write and a read keyed on two spellings
-// of it would show up as a mark that marks nothing.
 func TestRepliesReadByIDMarkOnlyThoseReplies(t *testing.T) {
 	t.Parallel()
 	handler, _, older, reply, _ := directConversationFrom(t, "Alice")
@@ -907,8 +824,6 @@ func TestRepliesReadByIDMarkOnlyThoseReplies(t *testing.T) {
 	}
 }
 
-// read_replies names the session's own messages; anything else is refused before a row is
-// written, so every row the table holds names a message the path's session wrote.
 func TestRepliesReadByIDRefuseAnythingButTheSessionsOwnMessages(t *testing.T) {
 	t.Parallel()
 	handler, root, reply, _ := directConversation(t)
@@ -936,9 +851,6 @@ func TestRepliesReadByIDRefuseAnythingButTheSessionsOwnMessages(t *testing.T) {
 	}
 }
 
-// An id passes as any form uuid.Parse reads, and the write and its check take the canonical form,
-// the one Postgres takes, so a form Postgres refuses (urn:uuid:) never reaches it and is not a 500
-// where the route documents 400 INVALID_STATE for what it refuses.
 func TestRepliesReadByIDTakeEveryFormOfAnIDThatParses(t *testing.T) {
 	t.Parallel()
 	for _, form := range []struct {
@@ -965,10 +877,6 @@ func TestRepliesReadByIDTakeEveryFormOfAnIDThatParses(t *testing.T) {
 	}
 }
 
-// Reading by id replies that are already read changes nothing, so it records nothing: no
-// user_agent_state.updated event, which would refetch the badge in every tab the viewer has open.
-// A broadcast page sends its replies again on each visit while the session has an unread reply
-// elsewhere. A read that adds a reply still announces itself.
 func TestRepliesReadByIDAgainRecordNoEvent(t *testing.T) {
 	t.Parallel()
 	handler, database, _, reply, _ := directConversationFrom(t, "alice")
@@ -1049,12 +957,6 @@ func seedDirectAnswer(t *testing.T, database *store.Store, login, sessionID stri
 	return answer
 }
 
-// A reply at or before the session's read mark is read whatever user_agent_reply_read holds, so
-// the write that moves the mark deletes the rows of that viewer's replies from that session it
-// passes, and only those: a reply read by id that the mark has not reached keeps its row and stays
-// read, and so do the viewer's rows for another session and another viewer's rows for this one,
-// though their replies are older than the mark. The login is mixed-case so a delete keyed on
-// another spelling would leave rows.
 func TestAReadMarkDeletesTheRowsOfRepliesItPasses(t *testing.T) {
 	t.Parallel()
 	handler, database, _, reply, _ := directConversationFrom(t, "Alice")
@@ -1083,9 +985,6 @@ func TestAReadMarkDeletesTheRowsOfRepliesItPasses(t *testing.T) {
 	}
 }
 
-// Reading by id a reply the session's read mark has already passed changes nothing: no row comes
-// back for the mark to delete again, and no event goes out. A broadcast page revisited while the
-// session has an unread reply elsewhere sends such replies again.
 func TestRepliesReadByIDThatAReadMarkPassedRecordNothing(t *testing.T) {
 	t.Parallel()
 	handler, database, _, reply, _ := directConversationFrom(t, "alice")
@@ -1119,10 +1018,6 @@ func TestRepliesReadByIDThatAReadMarkPassedRecordNothing(t *testing.T) {
 	}
 }
 
-// Two writes naming the same new replies in opposite orders both land: each takes its row locks in
-// the ids' own order, so neither waits on the other in a cycle, which Postgres ends by killing one
-// of them (40P01) and the route answers that valid write 500. Every round reads a fresh batch,
-// since only rows not yet written take the locks two inserters contend for.
 func TestOverlappingRepliesReadByIDInOppositeOrdersBothLand(t *testing.T) {
 	t.Parallel()
 	handler, database, root, _, _ := directConversationFrom(t, "alice")
@@ -1163,9 +1058,6 @@ func TestOverlappingRepliesReadByIDInOppositeOrdersBothLand(t *testing.T) {
 	}
 }
 
-// The candidate roots are read as two indexed branches unioned, so a root that is in both - one
-// targeted at the session that also carries a delivery to it - must come back once. `union all`
-// would list it twice.
 func TestARootInBothCandidateBranchesIsListedOnce(t *testing.T) {
 	t.Parallel()
 	handler, database, root, _, _ := directConversationFrom(t, "alice")

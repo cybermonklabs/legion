@@ -14,33 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/pglisten"
 )
 
-// WorkflowSignals is the workflow feed of one process (Deps.Workflow): the issues whose plans or
-// runs a write signalled since the last pass took them, and whether the next pass owes the compare
-// of every stored row's plan_tuples and run_tuples with the counts of its plans' and its runs'
-// tuples now. A plan is an input of a row, since the computation orders an issue's phases by its
-// plans (metrics' Issue.phaseLine), and so is a run of a step of a role the issue's plan defines,
-// which starts that step and can send the issue back (metrics' Issue.Runs). Neither write
-// (workflowstore.PutPlan, workflowstore.PutStep) appends an event, so none of the three cursor
-// feeds names it. Each write signals its issue's key at its commit, a plan's on
-// workflowstore.PlansChannel and a run's on workflowstore.RunsChannel; the process's listener hub
-// hands the key to signalled, which adds it to the set and wakes the loop; and the next pass takes
-// the set (take) and computes each issue as it computes an event's issue, with the issues above
-// and below it (rowsToCompute).
-//
-// Postgres sends a notification only to a connection that listens, so a write that commits while
-// the hub has no connection reaches nobody. A new WorkflowSignals therefore owes the compare,
-// which is the consumer's start, and so does each connection of the hub's listener (connected,
-// pglisten.Hub.OnConnected): the pass then reads, for each project it computes narrowly, the
-// stored rows whose plan_tuples or run_tuples differs from the count now (workflowMoved), and
-// computes each. A plan's or a run's tuples are never deleted or rewritten and every write that
-// moves one appends one (workflowstore.PlanTuplesOf, workflowstore.RunTuplesOf), so each count
-// tells a row that read every plan and run write of its issue from one that missed a write,
-// whichever order two writes committed in, where a cursor over the tuples' sequence would pass a
-// tuple whose writer commits later.
-//
-// signalled and connected run on the hub's goroutine, which must not wait, and take the mutex
-// alone. A nil WorkflowSignals is no workflow feed: it holds no key, owes no compare and never
-// wakes the loop, which is how a rig that calls a pass itself runs it.
 type WorkflowSignals struct {
 	mu      sync.Mutex
 	keys    map[string]bool
@@ -48,11 +21,6 @@ type WorkflowSignals struct {
 	wake    chan struct{}
 }
 
-// ListenForWorkflow registers the workflow feed on hub, the process's listener hub, and answers
-// the WorkflowSignals that Deps.Workflow takes: hub calls signalled with the key of each plan
-// write on workflowstore.PlansChannel and of each run write on workflowstore.RunsChannel, and
-// connected after each LISTEN that succeeds. hub must not be running yet (pglisten.Hub takes no
-// registration once Run starts).
 func ListenForWorkflow(hub *pglisten.Hub) *WorkflowSignals {
 	feed := &WorkflowSignals{keys: map[string]bool{}, compare: true, wake: make(chan struct{}, 1)}
 	hub.Handle(workflowstore.PlansChannel, feed.signalled)
@@ -61,8 +29,6 @@ func ListenForWorkflow(hub *pglisten.Hub) *WorkflowSignals {
 	return feed
 }
 
-// signalled adds the key a plan or run write signalled to the set the next pass takes, and wakes
-// the loop.
 func (w *WorkflowSignals) signalled(key string) {
 	w.mu.Lock()
 	w.keys[key] = true
@@ -70,8 +36,6 @@ func (w *WorkflowSignals) signalled(key string) {
 	w.signal()
 }
 
-// connected owes the next pass the compare, since a plan or run write that committed while the
-// hub had no connection signalled nobody, and wakes the loop.
 func (w *WorkflowSignals) connected() {
 	w.mu.Lock()
 	w.compare = true
@@ -79,7 +43,6 @@ func (w *WorkflowSignals) connected() {
 	w.signal()
 }
 
-// signal wakes the loop without waiting: a wake already buffered says the same.
 func (w *WorkflowSignals) signal() {
 	select {
 	case w.wake <- struct{}{}:
@@ -87,7 +50,6 @@ func (w *WorkflowSignals) signal() {
 	}
 }
 
-// wakes is the loop's wake of the feed, nil for no feed.
 func (w *WorkflowSignals) wakes() <-chan struct{} {
 	if w == nil {
 		return nil
@@ -95,16 +57,11 @@ func (w *WorkflowSignals) wakes() <-chan struct{} {
 	return w.wake
 }
 
-// workflowWork is what one page took of the workflow feed: the issues whose plans or runs a write
-// signalled, and whether the page compares every stored row's plan_tuples and run_tuples with
-// their counts now.
 type workflowWork struct {
 	keys    []string
 	compare bool
 }
 
-// take answers what the feed holds and empties it, so a key a write signals while the page runs
-// waits for the next pass. The page that carries the work no cursor feed names takes it (readPage).
 func (w *WorkflowSignals) take() workflowWork {
 	if w == nil {
 		return workflowWork{}
@@ -117,9 +74,6 @@ func (w *WorkflowSignals) take() workflowWork {
 	return work
 }
 
-// pending is whether the feed holds a key or owes the compare, which the next pass that takes it
-// computes: a pass that would take something is never idle (idlePass). A key a write signals after
-// this answer wakes the loop again (signal), and the pass that wake earns takes it.
 func (w *WorkflowSignals) pending() bool {
 	if w == nil {
 		return false
@@ -129,8 +83,6 @@ func (w *WorkflowSignals) pending() bool {
 	return len(w.keys) > 0 || w.compare
 }
 
-// restore gives the feed back what a page took and wrote nothing for, a page that failed or met a
-// reset of the logs, so the next pass computes those issues and makes that compare.
 func (w *WorkflowSignals) restore(work workflowWork) {
 	if w == nil {
 		return
@@ -143,12 +95,6 @@ func (w *WorkflowSignals) restore(work workflowWork) {
 	w.compare = w.compare || work.compare
 }
 
-// workflowIssues is the issues the workflow feed names to a page, by project, as the touches a
-// feed's row makes: each key the page took with the project its issue belongs to, and, where the
-// page owes the compare, each stored row of every project it computes narrowly whose plan_tuples
-// or run_tuples differs from its count now (workflowMoved). A project the page reads whole
-// computes every row already, both counts included, so it is not compared. A key that names no
-// issue names nothing.
 func workflowIssues(ctx context.Context, q store.Queryer, work workflowWork, projects map[string]projectStanding) ([]touch, error) {
 	touches := []touch{}
 	if len(work.keys) > 0 {
@@ -182,13 +128,6 @@ func workflowIssues(ctx context.Context, q store.Queryer, work workflowWork, pro
 	return touches, nil
 }
 
-// workflowMoved is the issue of every stored row of project whose plan_tuples differs from the
-// count of the tuples of its plans now, or whose run_tuples differs from the count of the tuples
-// of its runs now, in one statement (workflowMovedQuery): the rows a plan or run write left behind
-// whose signal the workflow feed never heard. It reads the project's rows by the primary key and
-// the tuples of each row's plans and runs through the indexes of workflowstore.PlanTuplesOf and
-// workflowstore.RunTuplesOf, and a pass makes it at the consumer's start and after each connection
-// of its listener alone.
 func workflowMoved(ctx context.Context, q store.Queryer, project string) ([]string, error) {
 	rows, err := q.Query(ctx, workflowMovedQuery, project)
 	if err != nil {

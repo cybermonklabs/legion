@@ -125,11 +125,6 @@ func (tour *routeTour) answersWhileTheIssueLockIsHeld(t *testing.T, issueKey str
 		"one that waits on the lock writes, where an equal publication writes nothing", answered)
 }
 
-// TestV2RoleHoldersPublicationOfTheStoredSetWritesNothing: a publication naming the set an issue
-// already holds, in any order, is the no-op PUT. It answers the stored set as it stands, each
-// pair's recorded_at kept, and makes no write: it answers while another transaction holds the
-// issue's owner lock, which a write takes before it reads the set (store.LockOwnerAndRead). A
-// publication that moves one role to another session is a change, and stores it.
 func TestV2RoleHoldersPublicationOfTheStoredSetWritesNothing(t *testing.T) {
 	t.Parallel()
 	tour := newRouteTour(t)
@@ -155,11 +150,6 @@ func TestV2RoleHoldersPublicationOfTheStoredSetWritesNothing(t *testing.T) {
 	}
 }
 
-// TestV2RoleHoldersPublicationOfAStoredSetWithDeploymentRolesWritesNothing: #6139 lets a set name
-// roles the issues' plans define, which the set stores and answers after Legion's roles, by name. A
-// publication naming such a set again, in another order, is the same no-op PUT: it answers while
-// another transaction holds the issue's owner lock, which a write takes before it reads the set
-// (store.LockOwnerAndRead).
 // If this test fails because it is brittle, delete it.
 func TestV2RoleHoldersPublicationOfAStoredSetWithDeploymentRolesWritesNothing(t *testing.T) {
 	t.Parallel()
@@ -194,11 +184,6 @@ func (tour *routeTour) publishRoleHolderSessionSet(t *testing.T, issue tourIssue
 	return decodeBody[issueRoleHolderSet](t, published)
 }
 
-// TestV2RoleHolderSessionSetPublicationOfTheStoredSetWritesNothing: a by-session publication naming
-// the set an issue already holds, in another order, is the no-op PUT. It answers the stored set and
-// makes no write: it answers while another transaction holds the issue's owner lock, which a write
-// takes before it reads the set (store.LockOwnerAndRead). A putChangesNothing that always answered
-// false would take the lock and block.
 func TestV2RoleHolderSessionSetPublicationOfTheStoredSetWritesNothing(t *testing.T) {
 	t.Parallel()
 	tour := newRouteTour(t)

@@ -320,10 +320,6 @@ func TestTheMergeBotLeavesOutAnIssueWhoseAcceptanceHasNotPassed(t *testing.T) {
 	requireAcceptanceReadiness(t, r, head, true)
 }
 
-// On a Legion issue the gate counts the daemon's run of the owner's acceptance alone: the issue's
-// assignee's own acceptance at the plan's acceptance step, passed at the head with a later start
-// than any daemon run, does not ready it; the daemon's pass then does, and a later failed
-// acceptance of the assignee's does not take that away.
 func TestTheMergeBotCountsNoAcceptanceAPersonRecorded(t *testing.T) {
 	t.Parallel()
 	r, h := newAcceptanceGateRig(t, true)
@@ -384,11 +380,6 @@ func TestTheMergeBotCarriesAcceptanceAcrossOnlyAMergeOfTheBase(t *testing.T) {
 	requireAcceptanceReadiness(t, r, head, true)
 }
 
-// TestTheMergeBotCarriesAcceptanceAcrossAMergeOfTheBaseWhateverItRecords carries the owner's
-// acceptance at the accepted head, p11, to a two-parent merge of the base into it whose tree no
-// clean re-merge of its parents writes: one that resolves a conflict at s5, which p11 and the base
-// both edit, one that adds a file neither parent has, and one that drops a non-conflicting
-// addition from the base. The worker lists each as a conflict merge, not forward-merge-only.
 func TestTheMergeBotCarriesAcceptanceAcrossAMergeOfTheBaseWhateverItRecords(t *testing.T) {
 	t.Parallel()
 	s5 := func(line string) string { return "s1\ns2\ns3\ns4\n" + line + "\ns6\ns7\ns8\ns9\n" }
@@ -445,7 +436,6 @@ func TestTheMergeBotDoesNotCarryAcceptanceAcrossAMergeOfAnotherTask(t *testing.T
 	requireAcceptanceReadiness(t, r, accepted, true)
 	work := h.Origin.Clone(t)
 	h.Origin.Git(t, work, "checkout", "--quiet", "--detach", accepted)
-	// p14 is another pull request's head, not a commit of main.
 	h.Origin.Git(t, work, "merge", "--quiet", "--no-ff", "--no-edit", h.Origin.SHA("p14"))
 	head := h.Origin.Git(t, work, "rev-parse", "HEAD")
 	h.Origin.Push(t, work, head)
@@ -453,10 +443,6 @@ func TestTheMergeBotDoesNotCarryAcceptanceAcrossAMergeOfAnotherTask(t *testing.T
 	requireAcceptanceReadiness(t, r, head, false)
 }
 
-// TestTheMergeBotDoesNotCarryAcceptanceAcrossAMergeOfACommitTheHeadHolds makes a two-parent
-// commit of the accepted head, p11, and main's old head, which p11 already holds, with a file of
-// its own, in either parent order. It brings no base commit in, so the owner's acceptance at p11
-// does not carry to it.
 func TestTheMergeBotDoesNotCarryAcceptanceAcrossAMergeOfACommitTheHeadHolds(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -492,10 +478,6 @@ func TestTheMergeBotDoesNotCarryAcceptanceAcrossAMergeOfACommitTheHeadHolds(t *t
 	}
 }
 
-// TestTheMergeBotCarriesAcceptanceAcrossACleanMergeFromAnOlderWorker carries the owner's
-// acceptance at p11 to a clean merge of the base into it through a worker built before
-// base_merges_only was added: the worker in front of the real one keeps the real answer but drops
-// that key, so only forward_merge_only can carry it.
 func TestTheMergeBotCarriesAcceptanceAcrossACleanMergeFromAnOlderWorker(t *testing.T) {
 	t.Parallel()
 	r, h := newAcceptanceGateRig(t, true)

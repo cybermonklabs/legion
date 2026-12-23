@@ -25,18 +25,10 @@ const ciIntakeConnectionName = "dispatch-ci-intake"
 
 const ciIntakeDurable = bus.DispatchCIDurable
 
-// ReserveCIIntakeLeases reserves the two connections of the lease pool the CI intake can be inside
-// at the same moment: its hold's statements on its own goroutine (duty.TryHold, Release) and the
-// hold's renewal goroutine. It takes no consumer lease: it never deletes or updates the durable.
-// The server reserves them whether or not NATS is configured, as it reserves every caller.
 func ReserveCIIntakeLeases(callers *store.LeaseCallers) (DurableLeases, error) {
 	return callers.ForAll(intakeHoldName(ciIntakeDurable), intakeHoldName(ciIntakeDurable)+" renewal")
 }
 
-// StartCIIntake runs the CI intake until ctx ends, on a NATS client of its own that connect opens
-// under ciIntakeConnectionName, applying by the build's registry (cievents.Default) and counting on
-// registry. Its stop, called once ctx has ended, waits for the intake to wait for its held work (up to
-// its stop budget) and release its hold, and closes its client.
 func StartCIIntake(ctx context.Context, connect func(name string) (*bus.Client, error), pool *store.Pool, leases DurableLeases, registry *metrics.Registry) (stop func(), err error) {
 	client, err := connect(ciIntakeConnectionName)
 	if err != nil {
@@ -51,7 +43,6 @@ func StartCIIntake(ctx context.Context, connect func(name string) (*bus.Client, 
 	}), nil
 }
 
-// CIIntake is one process's CI-lane intake.
 type CIIntake struct {
 	tuning   *ciIntakeTuning
 	nats     *bus.Client
@@ -88,10 +79,6 @@ func newCIIntake(tuning *ciIntakeTuning, client *bus.Client, pool *store.Pool, l
 	return intake
 }
 
-// Run binds the durable and delivers from it while this process holds its hold, until ctx ends: it
-// tries every bindEvery, waiting for a durable the hub does not hold yet, and stands by while
-// another process holds the hold. Once ctx ends it waits, up to the stop's budget, for the held
-// work it started, under the hold, before it releases it (awaitHeldWork).
 func (c *CIIntake) Run(ctx context.Context) {
 	for {
 		hold := c.bind(ctx)

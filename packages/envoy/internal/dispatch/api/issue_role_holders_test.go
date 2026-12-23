@@ -78,8 +78,6 @@ func countRoleHolders(t *testing.T, database *store.Store) int {
 	return count
 }
 
-// The daemon publishes the issue's whole set each time. A session that a later set does not name
-// holds no role of the issue, and the empty set leaves no session with a role.
 func TestTheDaemonPublishesTheRoleHoldersOfAnIssue(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})
@@ -101,8 +99,6 @@ func TestTheDaemonPublishesTheRoleHoldersOfAnIssue(t *testing.T) {
 	requireHeldRole(t, database, issue, "ses-b", "")
 }
 
-// Two sessions that change roles in one publication meet neither key of the table: the
-// publication deletes each pair that it does not name before it inserts the new pairs.
 func TestTwoSessionsThatChangeRolesInOnePublication(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})
@@ -114,8 +110,6 @@ func TestTwoSessionsThatChangeRolesInOnePublication(t *testing.T) {
 	requireHeldRole(t, database, issue, "ses-b", "tester")
 }
 
-// The daemon publishes again at each boot and at each start and end of a claim. A pair that did
-// not change keeps the time that Dispatch first recorded it.
 func TestAnUnchangedHolderKeepsItsTime(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})
@@ -172,10 +166,6 @@ func roleHolderEvents(t *testing.T, handler http.Handler, issueKey string) []rol
 	return changes
 }
 
-// Each publication that changes the set appends one issue event, issue.role_holders_changed, that
-// names the set before it and the set it stored, as the daemon's session and at the time of the
-// write, so a reader of the issue's events can tell who held each role at a past time. A
-// publication of the set already stored, as each boot sends, appends none.
 func TestEachChangeOfTheRoleHoldersIsOneIssueEvent(t *testing.T) {
 	t.Parallel()
 	handler, _, _ := newTestServer(t, testServerOptions{})
@@ -215,7 +205,6 @@ func TestEachChangeOfTheRoleHoldersIsOneIssueEvent(t *testing.T) {
 	}
 }
 
-// A refused publication stores nothing and so appends no event.
 func TestARefusedRoleHoldersPublicationAppendsNoEvent(t *testing.T) {
 	t.Parallel()
 	handler, _, _ := newTestServer(t, testServerOptions{})
@@ -232,11 +221,6 @@ func TestARefusedRoleHoldersPublicationAppendsNoEvent(t *testing.T) {
 	}
 }
 
-// Two roles outside Legion's six whose byte order and a libc collation's order disagree (a libc
-// collation ignores the - in design-review, so it sorts designer first, while by bytes design-review
-// sorts first) read back in one order, so a republication of the unchanged set appends no
-// issue.role_holders_changed. The previous set the change check compares is read in byte order
-// (collate "C"), and the stored set this write computes is sorted in Go to that same order.
 func TestAnUnchangedSetOfRolesThatCollateApartAppendsNoEvent(t *testing.T) {
 	t.Parallel()
 	handler, _, _ := newTestServer(t, testServerOptions{})
@@ -249,8 +233,6 @@ func TestAnUnchangedSetOfRolesThatCollateApartAppendsNoEvent(t *testing.T) {
 	}
 }
 
-// recorded_at is keyed by (role, session), so a session that moves to another role takes the time of
-// the move, not the time it first held its old role.
 func TestASessionThatMovesRolesTakesTheTimeOfTheMove(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})
@@ -269,11 +251,6 @@ func TestASessionThatMovesRolesTakesTheTimeOfTheMove(t *testing.T) {
 	}
 }
 
-// Under a credential that proves no session, only the daemon's own session for the issue's project
-// writes the set. A role session, the daemon of another project and a person are each refused, and
-// no row is written. The daemon's publication then stores the set on /api/v1, and the same set
-// again on /api/v2, which changes nothing: neither marks the issue's project in
-// project_role_holder_marks, and no pair it stores has daemon_proven true.
 func TestUnderACredentialThatProvesNoSessionOnlyTheIssuesDaemonNamesTheRoleHolders(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})
@@ -382,15 +359,6 @@ func requireStoredRoleHolderTimes(t *testing.T, stored []storedRoleHolder, want 
 	}
 }
 
-// TestOnlyTheDaemonsSessionPublishesRoleHolders: only the issue's daemon publishes its role
-// holders: the daemon's own broker token, which proves session legion-daemon:<PROJECT> and holds
-// legion-status, and the shared token whose actor names that session. Another project's daemon
-// publishes with its own broker token too (TestAnotherProjectsDaemonPublishesRoleHoldersOnItsOwnBrokerToken).
-// Every other credential of the inventory (newLegionStatusRigOn) is refused 403
-// ROLE_HOLDER_FORBIDDEN, naming the daemon's session and the legion-status scope, or by the check
-// in front of the handler with its own code, and the stored set and its times stay as they were.
-// The daemon's own token publishes the set the shared token published, which keeps every pair and
-// its time. Neither publication marks the project or sets proof on the legacy fold.
 func TestOnlyTheDaemonsSessionPublishesRoleHolders(t *testing.T) {
 	t.Parallel()
 	const sharedAsTheDaemon = "the shared token naming the daemon's session"
@@ -437,12 +405,6 @@ func TestOnlyTheDaemonsSessionPublishesRoleHolders(t *testing.T) {
 	}
 }
 
-// TestAnotherProjectsDaemonPublishesRoleHoldersOnItsOwnBrokerToken: the daemon of project
-// brokerTestProject publishes the role holders of another project's issue with its own broker
-// token, which names its project, proves legion-daemon:<its project> and holds legion-status. A
-// token that holds legion-status and proves a session that is no daemon's, and a token that
-// proves the daemon's session and holds no legion-status, are each refused 403
-// ROLE_HOLDER_FORBIDDEN, and the stored set stays as it was.
 func TestAnotherProjectsDaemonPublishesRoleHoldersOnItsOwnBrokerToken(t *testing.T) {
 	t.Parallel()
 	rig := newBrokerTokenRigOn(t, testServerOptions{})
@@ -486,13 +448,6 @@ func TestAnotherProjectsDaemonPublishesRoleHoldersOnItsOwnBrokerToken(t *testing
 	}
 }
 
-// TestRoleHolderPublicationOnAProvenProjectNeedsTheDaemonsProof: while a project's
-// proven-sessions setting is on, a role-holder publication passes only on a credential that proves
-// the session legion-daemon:<project>. The shared token's publication as the Legion daemon of the
-// project is 403 ROLE_HOLDER_NOT_PROVEN naming the project and the daemon's session, and the stored
-// set stays as it was; the daemon's own broker token, which proves its session, publishes; a broker
-// token that proves a tester's session and names the daemon in its body is 403
-// ACTOR_SESSION_MISMATCH. Once a person turns the setting off, the shared token publishes again.
 func TestRoleHolderPublicationOnAProvenProjectNeedsTheDaemonsProof(t *testing.T) {
 	t.Parallel()
 	rig := newBrokerTokenRig(t)
@@ -550,8 +505,6 @@ func TestRoleHolderPublicationOnAProvenProjectNeedsTheDaemonsProof(t *testing.T)
 	requireHolders("after the shared token's publication with the setting off", published)
 }
 
-// A body that is not the whole set of an issue is refused before the database sees it, and an
-// issue that Dispatch does not know is refused with the code the daemon ends a publication on.
 func TestARoleHoldersPublicationRefusesWhatIsNoSet(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})
@@ -587,7 +540,6 @@ func TestARoleHoldersPublicationRefusesWhatIsNoSet(t *testing.T) {
 	}
 }
 
-// The tester's production check comes after the close, so a closed issue takes its role holders.
 func TestAClosedIssueTakesItsRoleHolders(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})
@@ -598,12 +550,6 @@ func TestAClosedIssueTakesItsRoleHolders(t *testing.T) {
 	requireHeldRole(t, database, issue, "ses-a", "tester")
 }
 
-// A role the issue's plan defines holds a role of an issue as Legion's six do (legionclaim.IsRole):
-// a set naming checker and linter beside the tester is stored whole, and the read the results route
-// makes finds the checker's session. A role is a name of the role grammar, so one of 32 characters
-// is taken too. The set reads back with Legion's six in the order of the default steps, then
-// every other role by name. The controller, a name with a capital and a name of 33 characters are
-// each refused 400 INVALID_ROLE_HOLDER naming the grammar, and the stored set stays as it was.
 func TestARoleTheDeploymentDefinesHoldsARoleOfAnIssue(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})
@@ -649,10 +595,6 @@ func TestARoleTheDeploymentDefinesHoldsARoleOfAnIssue(t *testing.T) {
 	}
 }
 
-// The set reads back in the order of legionclaim.Roles, the order of the default steps (each
-// task names its own), whatever order the publication named them in. The PUT answers in that
-// order too. The publication names reviewer, implementer and tester, whose sort by name
-// (implementer, reviewer, tester) is not their order (implementer, tester, reviewer).
 func TestTheRoleHoldersOfAnIssueReadInWorkflowOrder(t *testing.T) {
 	t.Parallel()
 	handler, _, _ := newTestServer(t, testServerOptions{})
@@ -700,12 +642,6 @@ func sortedPairs(holders []issueRoleHolderRecord) []issueRoleHolder {
 	return pairs
 }
 
-// Two publications of one issue that run at the same time leave one of the two sets, whole, and
-// never a mix of both: the route replaces the issue's whole set. Each publication that answers 200
-// answers the set that it stored, so the one that finished first answers its own set, and the one
-// that finished last leaves its set stored. Eighty rounds, the number the check v-set-whole of
-// dispatch://INFRA-3994 names, the three shapes in turn, because one round can pass by the order
-// the two happen to run in.
 func TestTwoPublicationsOfOneIssueAtOnceLeaveOneWholeSet(t *testing.T) {
 	t.Parallel()
 	handler, _, _ := newTestServer(t, testServerOptions{})
@@ -758,9 +694,6 @@ func TestTwoPublicationsOfOneIssueAtOnceLeaveOneWholeSet(t *testing.T) {
 	}
 }
 
-// A session that Dispatch's own rule does not take as a session id (text.IsSessionID) is refused
-// with 400, and so is one so long that the table's unique index could not hold it: no body gives a
-// 500, which the daemon would retry with no end. The stored set stays as it was.
 func TestASessionThatIsNoSessionIDIsRefused(t *testing.T) {
 	t.Parallel()
 	handler, _, _ := newTestServer(t, testServerOptions{})
@@ -802,10 +735,6 @@ func TestASessionThatIsNoSessionIDIsRefused(t *testing.T) {
 	}
 }
 
-// The table's own check on role holds the role grammar the route takes (legionclaim.IsRole), so a
-// row the route writes is never refused by the table, a 500, and a row written past the route is
-// held to the same rule: a role the issue's plan defines and a name of 32 characters are stored, and
-// the controller, a name with a capital and a name of 33 characters are refused by the check.
 func TestTheRoleHoldersTableChecksTheRoleGrammar(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})

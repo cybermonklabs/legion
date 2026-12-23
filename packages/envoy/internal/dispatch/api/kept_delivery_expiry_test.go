@@ -119,19 +119,6 @@ func keptReceipts(kind, state, failure string) string {
 	return state + "/" + failure
 }
 
-// The outbox settles the attempts of a kept delivery's copy that are queued when the listener's
-// notice that the copy ended is read, and the notice can be read before the relay records the
-// attempt queued: the send's report waits on a transaction of its own, so the attempt is still
-// pending and the notice settles nothing. The outbox records the end of the copy under the post's
-// owner lock, and the relay's settle, which takes the same lock, reads it before it writes queued
-// (settleRelayIntent, keptDeliveryExpired) and settles the attempt and its intent failed instead,
-// with the error that says whether the copy's forward may have reached the role's holder, its
-// envelope cleared and its receipt saying the same, so the attempt ends settled in either order,
-// for a comment and for a message alike, as the base's sender settled it. A notice that names
-// another role's copy, or another copy, is no record of this attempt's, and the attempt is queued
-// as ever. With the check taken away, every row ends queued, and the two rows that expect the
-// attempt failed - the notice that the copy ended, and the notice that its forward may have
-// reached the holder - fail.
 func TestAKeptDeliverysAttemptSettledAfterTheNoticeOfItsCopyWasReadEndsFailed(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{})

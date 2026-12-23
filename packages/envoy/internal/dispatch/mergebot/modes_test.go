@@ -7,10 +7,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 )
 
-// The merge bot's modes as the setting that sets them is read (mergebot.ParseModes), like the
-// window's queue caps: each entry names one of the window's repositories, its name lowercased as
-// the window's list names it, once, with the mode off, print, stage, drain or land; a blank setting names none, and
-// any other entry is refused, naming it. A repository with no entry is off (Modes.Of).
 func TestMergeBotModesParse(t *testing.T) {
 	t.Parallel()
 	repos := []string{"acme/widgets", "acme/gadgets"}

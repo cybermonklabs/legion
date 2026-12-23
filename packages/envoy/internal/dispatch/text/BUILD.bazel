@@ -50,7 +50,6 @@ go_test(
     ],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
 # keep
 exports_files(
     [
@@ -73,8 +72,6 @@ exports_files(
     ],
 )
 
-# The files the Bun tests of //packages/contracts read by relative path, and gen-go.ts --check
-# compares with its renders, named in their data.
 # keep
 filegroup(
     name = "reads_contracts",
@@ -88,7 +85,6 @@ filegroup(
     visibility = ["//packages/contracts:__pkg__"],
 )
 
-# The head table web/src/features/refs/head-refs.test.ts of //packages/dispatch reads.
 # keep
 filegroup(
     name = "reads_dispatch",
@@ -96,9 +92,6 @@ filegroup(
     visibility = ["//packages/dispatch:__pkg__"],
 )
 
-# The reference-form fixtures, the text/testdata of this tree's own build in the layout
-# packages/envoy/scripts/build-dispatch-build.sh gives an earlier build, which the cacheable
-# two-build targets hold (//packages/envoy/cmd/dispatch:dispatch_current_build).
 # keep
 filegroup(
     name = "files_testdata_any",

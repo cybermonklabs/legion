@@ -10,19 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// A pass recorded at a fork's commit, the head of a pull request of the fork's parent, stands at
-// that pull request, which the basis names by its own repository: Dispatch keeps the parent's pull
-// request under the parent (acme-upstream/widgets) and reads its head as the commit of the fork it
-// was learned through (read_via, acme/widgets), the repository the issue resolves to and the one a
-// result recorded with no commit repository is taken to be of: the record stores none for a pass at
-// the fork's commit. The writer and the read-only caller answer alike, whether the row is stored (a)
-// or the read learns it from GitHub's answer for the fork's commit (b), where the writer stores it
-// and the read-only caller lays it on its own read.
-//
-// Mutants: the attributed arm reads the row's own repository (the head is then the parent's, and the
-// record stores the parent as the pass's commit repository); the basis ignores the pull request's
-// own repository (it names none); the read-only caller's answers carry no read_via (its basis is the
-// parent's commit, and the two forms differ).
 func TestAPassAtAParentPullRequestsHeadStands(t *testing.T) {
 	t.Parallel()
 	appKey := fixtureAppPEM(t)
@@ -75,20 +62,6 @@ func TestAPassAtAParentPullRequestsHeadStands(t *testing.T) {
 	})
 }
 
-// A pass the release before recorded at a fork's commit while a release rolled, after the new
-// release's first reconcile pass had moved the parent's pull request to the parent's key, still
-// stands at that pull request once the roll ends. The release before reads the moved row's own
-// repository as the head's (its attributed arm reads h.repo), so its record route stores the
-// parent as the result's commit repository (headRepositoryOther); the commit is the same commit,
-// the head of the parent's pull request, and the basis names that repository. The read takes such
-// a result as a commit of the issue's own repository, the fork the issue holds the parent's pull
-// request through, and asks GitHub nothing for it, the parent's installation least of all.
-//
-// Control: before the row the release before wrote is laid in, the pass recorded by this release
-// (no commit repository) stands at the same basis, so the read can answer "stands".
-//
-// Mutant: the results read takes the stored commit repository as it is (the pass stands at nothing,
-// unknown for repository_unreadable, after an installation lookup of the parent).
 func TestAPassTheReleaseBeforeRecordedAtAParentsHeadDuringTheRollStands(t *testing.T) {
 	t.Parallel()
 	pair := newParityPair(t, fixtureAppPEM(t))
@@ -125,15 +98,6 @@ func layInTheReleaseBeforesCommitRepo(t *testing.T, pair *parityPair) {
 	})
 }
 
-// A pass the release before recorded at a parent's head during a roll names the parent as its
-// commit's repository. Once GitHub moves that pull request's head, the pass stands at no basis, and
-// it reads as the pass this release recorded at the fork's commit reads: at another commit, naming no
-// repository, with no read of the parent, on which the App is installed nowhere.
-//
-// Control: before the row the release before wrote is laid in, this release's pass reads so too.
-//
-// Mutant: the results read takes the stored commit repository as it is (the pass is unknown for
-// repository_unreadable, naming the parent, after an installation lookup of it).
 func TestAPassTheReleaseBeforeRecordedAtAParentsHeadThatMovedIsTheForksCommit(t *testing.T) {
 	t.Parallel()
 	pair := newParityPair(t, fixtureAppPEM(t))

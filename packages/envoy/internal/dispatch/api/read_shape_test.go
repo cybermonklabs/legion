@@ -40,16 +40,7 @@ func lastAccessLine(t *testing.T, logged *logBuffer, route string) string {
 	return line
 }
 
-// The issue read names on its access line the members of exclude= and include= it was read with,
-// sorted, as the route parsed them: the boot read, exclude=artifacts alone, is told apart from the
-// daemon's children read and from every other read of the path, and two spellings of one read name
-// one shape. A read with no query names none. A /api/v2 list names whether issue= and slug= were
-// given and never their values, beside its include= members and its page size, and with no query
-// its page size alone. The /api/v1 issue read names none with no query, and
-// referenced_by_count=none alone when it is read without the issue's own backlink count.
-//
 // If this test fails because it is brittle, delete it.
-//
 // If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // it swaps the default logger (captureLog, logtest.SetDefault).
@@ -107,9 +98,6 @@ func TestTheIssueReadV2NotesItsShape(t *testing.T) {
 	}
 }
 
-// The one Inbox read names its counts form on its access line as read_shape=shape=counts, and its
-// list, the route's default form, names no read_shape; neither line carries an attribute of its
-// own for the form (dispatch://INFRA-1152, the read's production readings compare by read_shape).
 // If this test fails because it is brittle, delete it.
 func TestTheInboxReadNotesItsShape(t *testing.T) {
 	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).

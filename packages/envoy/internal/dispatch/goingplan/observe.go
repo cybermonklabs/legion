@@ -10,15 +10,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
 )
 
-// Response is the status and body returned by the write route. It is not a
-// request to execute a change.
 type Response struct {
 	Status int
 	Body   json.RawMessage
 }
 
-// These projections describe the fields consumed from Dispatch route JSON.
-// The tests encode the server's actual response types rather than these projections.
 type issueSnapshot struct {
 	Key              string          `json:"key"`
 	Project          string          `json:"project"`
@@ -62,9 +58,6 @@ type askFollower struct {
 	SessionID string `json:"session_id"`
 }
 
-// Observe reads the proposed change through the person's lookups when answer is
-// nil. Otherwise it takes the actual after value from the write's response and
-// retains the preflight observation; it never reads another writer's later state.
 func Observe(ctx context.Context, lookups Lookups, row Row, answer *Response) (Observation, error) {
 	tool, args, err := fieldArguments(row)
 	if err != nil {
@@ -121,7 +114,6 @@ func Observe(ctx context.Context, lookups Lookups, row Row, answer *Response) (O
 	return observationAfter(shown, after)
 }
 
-// FilterRelationships limits displayed values, never the arguments used by Translate.
 func (shown *Observation) FilterRelationships(ctx context.Context, visible func(context.Context, []string) (map[string]bool, error)) error {
 	if !slices.ContainsFunc(shown.Fields, func(field string) bool {
 		return field == "issue" || field == "parent" || field == "blocked_by" || field == "priority"
@@ -221,7 +213,7 @@ func observeResponse(lookups Lookups, row Row, class goingtools.WriteClass, args
 	status := http.StatusOK
 	switch {
 	case class == goingtools.CreatePlain:
-		status = http.StatusCreated // An existing issue is not a created dependency.
+		status = http.StatusCreated
 	case row.Tool == "dispatch_unfollow":
 		status = http.StatusNoContent
 	}
@@ -240,8 +232,6 @@ func observeResponse(lookups Lookups, row Row, class goingtools.WriteClass, args
 		}
 		return observationAfter(shown, followingValue(status == http.StatusOK))
 	}
-	// The v2 PATCH and claim answers embed Issue, as does the create's
-	// response. The PATCH has no previous snapshot; Before stays the read.
 	var issue issueSnapshot
 	if err := json.Unmarshal(answer.Body, &issue); err != nil {
 		return Observation{}, fmt.Errorf("decode %s response: %w", row.Tool, err)

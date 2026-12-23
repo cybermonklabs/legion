@@ -28,8 +28,6 @@ func readPostHistory(t *testing.T, handler http.Handler, target string) postHist
 	return decodeBody[postHistoryRead](t, response)
 }
 
-// A post nobody has edited has an empty history, not an error: the read is the record of what
-// replaced a body, and nothing has replaced one.
 func TestPostHistoryOfAPostNobodyEditedIsEmptyAndNotAnError(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -56,9 +54,6 @@ func TestPostHistoryOfAPostNobodyEditedIsEmptyAndNotAnError(t *testing.T) {
 	}
 }
 
-// Two edits leave two rows, newest first, each with the body it replaced, the actor that
-// replaced it and the time; ?before= reads the page after a row, and anything that is not an
-// RFC 3339 time is refused.
 func TestCommentHistoryListsEachReplacedBodyNewestFirst(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -116,9 +111,6 @@ func TestCommentHistoryListsEachReplacedBodyNewestFirst(t *testing.T) {
 	}
 }
 
-// One answer holds the newest contracts.PostHistoryPageLimit rows, the page `dispatch read
-// --history` takes as full (POST_HISTORY_PAGE_LIMIT, the declaration this constant is generated
-// from); the one row past it is the page after, ?before= the oldest row the first page gave.
 func TestPostHistoryAnswersAPageOfThePageLimitAndTheRowsBeforeItAfter(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -149,8 +141,6 @@ func TestPostHistoryAnswersAPageOfThePageLimitAndTheRowsBeforeItAfter(t *testing
 	}
 }
 
-// A history is read by whoever reads the post: any authenticated caller, the author or not. An
-// agent that did not write the comment reads what replaced its bodies, as a person does.
 func TestCommentHistoryIsReadByASessionThatIsNotItsAuthor(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -178,8 +168,6 @@ func TestCommentHistoryIsReadByASessionThatIsNotItsAuthor(t *testing.T) {
 	}
 }
 
-// A delete gives no part of the body on any read of the post, so the history it kept is served
-// as the mark and no text at all.
 func TestDeletedPostHistoryGivesTheMarkAndNoBody(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -225,13 +213,6 @@ const (
 	movePendingMessageAttempt = `update message_deliveries set session_id = coalesce(nullif(session_id, ''), 's1') where message_id = $1`
 )
 
-// A delete settles each send of its post still pending from what its read found of it, and an
-// attempt's own sender moves a pending row holding no owner lock: a comment's pins the session
-// its send resolved to (recordCommentIntentResolution), a message's the session its renewed
-// try goes to (renewMessageIntentClaimTx). The settle therefore holds each row it settles to that
-// read (queueDeletedPostSettlement). A row that stands as the read found it is settled, an
-// unresolved comment attempt's null session and resolve error included. One whose session moved
-// after the read refuses the settle, as one the read never found does, with nothing settled.
 func TestADeletesSettleHoldsEachPendingAttemptToWhatItsReadFound(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -362,14 +343,6 @@ func TestADeletesSettleHoldsEachPendingAttemptToWhatItsReadFound(t *testing.T) {
 	}
 }
 
-// The settle's refusal as the delete route meets it, driven rather than reasoned about: a send of
-// the post is pending, and a transaction of this test's own makes the write that send's own sender
-// makes on its row, holding no owner lock - it pins the session its send resolved to - and holds
-// the row until it commits. The delete reads the attempt as it stood before that write and queues
-// its settle behind it; the write commits, and the settle meets a row its read did not find. The
-// delete answers 409 DELETE_CONTENDED with Retry-After: 1 and writes nothing - the body stands,
-// no deleted_at, no kept body, the attempt still pending - and the same delete sent again reads
-// the attempt as it stands then and answers 200.
 func TestADeleteWhoseSendMovesWhileItIsWrittenAnswersDeleteContended(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)

@@ -111,9 +111,6 @@ func bearerRetryDelivery(t *testing.T, handler http.Handler, messageID, delivery
 	})
 }
 
-// A person's direct message is taken as the session's own turn at most once, and only by the
-// session its attempt went to: the accept records it on the attempt, every read of the thread
-// then says so, and one message.accepted event tells the page, owned by the conversation.
 func TestAcceptRecordsAPersonsFreshAttemptAsTheSessionsTurnOnce(t *testing.T) {
 	t.Parallel()
 	handler, database, root, _, _ := directConversationFrom(t, "alice")
@@ -299,14 +296,6 @@ func TestDirectSendTelemetryOmitsKeyedReplayIDs(t *testing.T) {
 	}
 }
 
-// Every attempt that is not a person's fresh, latest, never-accepted Send or Aside of a message
-// that person wrote, to this session, is refused, naming the check it failed, and nothing is
-// recorded. The bearer's retry and the stale attempt are the two ways a session could otherwise
-// make a person's earlier message a fresh turn in another session: a retry any bearer can
-// request, and a frame forged later naming an attempt a person asked for long ago. The session's
-// own reply a person retried, a person's BTW retry and a failed attempt are each a message pi-envoy
-// never takes as a turn, so the page must never say one reached the conversation. Another
-// person's retry is refused too: only the author's own Send or Aside becomes their turn.
 func TestAcceptRefusesEveryAttemptThatIsNotAPersonsFreshLatestDeliveryToThisSession(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
@@ -452,10 +441,6 @@ func TestAcceptRefusesEveryAttemptThatIsNotAPersonsFreshLatestDeliveryToThisSess
 	}
 }
 
-// A person's own retry of their direct message is still their turn when their name reaches
-// Dispatch cased differently from the first send: an email names one person however it is cased,
-// as model.CanonicalLogin compares it, so the accept's check that the requester is the message's author
-// compares people the same way.
 func TestAcceptTakesTheAuthorsOwnRetryHoweverTheirLoginIsCased(t *testing.T) {
 	t.Parallel()
 	handler, database, root, _, _ := directConversationFrom(t, "Alice")
@@ -475,11 +460,6 @@ func TestAcceptTakesTheAuthorsOwnRetryHoweverTheirLoginIsCased(t *testing.T) {
 	}
 }
 
-// A person's Send to a session Dispatch finds not live is recorded as failed: no frame of it ever
-// left. A frame forged inside the minute naming that attempt must not make it the session's turn,
-// or the person, shown "Failed", may already have sent it another way (Deep's first round-2
-// construction). The deployment has no publisher, so Dispatch cannot queue the message itself for
-// a session the listener holds no record of (message_queue_publish.go), and the attempt fails.
 func TestAcceptRefusesASendDispatchCouldNotDeliver(t *testing.T) {
 	t.Parallel()
 	live := false
@@ -523,12 +503,6 @@ func assertNothingAccepted(t *testing.T, database *store.Store, messageID string
 	}
 }
 
-// Only a person's direct message from the Agents page is ever taken as a session's own turn, so
-// only one can be accepted as that: a message on an issue, a broadcast's copy, a reply in a
-// broadcast's thread, and an attempt for a session the thread's root does not target are each
-// refused, although a person asked for each within the minute and it is the latest attempt,
-// never accepted. Otherwise a bearer could have the page say one of them reached the
-// conversation.
 func TestAcceptRefusesAMessageThatIsNotAPersonsDirectMessageToTheSession(t *testing.T) {
 	t.Parallel()
 	broadcastCopy := func(t *testing.T) (http.Handler, *store.Store, string) {
@@ -603,8 +577,6 @@ func TestAcceptRefusesAMessageThatIsNotAPersonsDirectMessageToTheSession(t *test
 	}
 }
 
-// A replayed frame can reach the session twice at once; both reads pass, both accept, and only
-// one may inject. The two race on the message's row lock and exactly one wins.
 func TestConcurrentAcceptsOfOneAttemptLetExactlyOneWin(t *testing.T) {
 	t.Parallel()
 	handler, database, root, _, _ := directConversationFrom(t, "alice")
@@ -639,12 +611,6 @@ func TestConcurrentAcceptsOfOneAttemptLetExactlyOneWin(t *testing.T) {
 	}
 }
 
-// The accept, a claim of the message's next attempt and the session's reply to the same attempt
-// take the message row and the attempt row in two orders. The accept and the claim take the
-// message row and then the attempt row; the reply takes the attempt row and then, through its
-// insert's foreign key, the message row FOR KEY SHARE. So the accept and the claim take the message
-// row FOR NO KEY UPDATE, which that key share does not wait for: whichever of the two holds the
-// message row while the reply holds the attempt, all three land and none deadlocks.
 func TestAcceptAClaimAndAReplyOfOneAttemptAllLand(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
@@ -704,10 +670,6 @@ func TestAcceptAClaimAndAReplyOfOneAttemptAllLand(t *testing.T) {
 	}
 }
 
-// pi-envoy acknowledges a frame before Dispatch settles the attempt, so its accept can land while
-// the send that carried the frame is still out. The accept takes the pending attempt without
-// touching what the settle is scoped to, so the settle still records the send and appends its
-// receipt, and the accept's own event is appended for real under the conversation's owner.
 func TestAcceptDuringTheSendLeavesTheSettleItsReceipt(t *testing.T) {
 	t.Parallel()
 	var handler http.Handler
@@ -788,11 +750,6 @@ func TestAcceptDuringTheSendLeavesTheSettleItsReceipt(t *testing.T) {
 	}
 }
 
-// Whether a person asked for an attempt is recorded where the attempt is opened, from the actor
-// the send already carries: a direct message, a retry by a person or by a session, a person's
-// reply in a direct thread or in an issue thread it inherits its delivery from, a retry in a new
-// mode that supersedes a stranded attempt, and a broadcast. A resumed attempt keeps the person
-// who first asked for it, whoever resumes it.
 func TestEveryPathThatOpensAnAttemptRecordsWhoAskedForIt(t *testing.T) {
 	t.Parallel()
 	alice := &model.Actor{Kind: "user", ID: "alice"}

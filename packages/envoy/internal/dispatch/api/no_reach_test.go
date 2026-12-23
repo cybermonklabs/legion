@@ -36,10 +36,6 @@ var traversalWords = []string{
 	"node", "nodes", "relation", "relations", "traverse", "via",
 }
 
-// TestTheStoreAddsNoReachAndNoReadChangesShape is this child's negative control. The node and
-// tuple store is a second way to hold what Dispatch already held, so the risk it carries is
-// reach: a new read that answers more than the read it stands beside, or an old read that
-// quietly answers something else. Each sub-test holds one half of that.
 func TestTheStoreAddsNoReachAndNoReadChangesShape(t *testing.T) {
 	t.Parallel()
 	t.Run("the person read admits a person and nobody else", personReadReach)

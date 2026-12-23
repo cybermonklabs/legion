@@ -92,18 +92,6 @@ func (l *keepingListener) copies() []bus.StoredMessage {
 	return append([]bus.StoredMessage{}, l.kept...)
 }
 
-// TestAnUnheldRoleMentionWhoseKeepEndsWithNoHolderSettlesFailed holds the architect's conditions 1
-// and 3 for a comment's mention of a Legion role of the comment's own issue that no session holds
-// and whose project states no answering,
-// through the API's own paths: the comment's creation resolves the mention into the kept form
-// (keptForIssueRole) and publishes it once on the role's topic for its first holder, as Dispatch's
-// delivery of the comment (publishForRole), and the attempt reads queued under the kept copy's
-// envelope, naming no session. When that keep ends with no holder, the listener's expiry notice
-// settles the attempt failed through the kept delivery's expiry settlement
-// (settleKeptDelivery), clearing its envelope and appending the comment.delivery receipt, so the
-// person who wrote the comment sees it failed and can retry it. With the kept form taken away,
-// the attempt fails at once with the listener's no-holder answer and nothing is published; with
-// the settlement taken away, the attempt stays queued.
 func TestAnUnheldRoleMentionWhoseKeepEndsWithNoHolderSettlesFailed(t *testing.T) {
 	t.Parallel()
 	_, url := testnats.Start(t)

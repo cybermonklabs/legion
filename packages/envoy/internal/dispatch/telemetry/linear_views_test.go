@@ -13,26 +13,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
 )
 
-// The views 20261222201500_issue_state_spans_linear makes again, events.issue_state_spans and
-// events.issue_intervals, in memory that grows with an issue's state changes rather than with their
-// square. The reference for each is its quadratic text as the newest migration before it writes it
-// (quadraticMigrations): an applied migration's file does not change
-// (//packages/envoy:edited_migrations), so the test reads that text from the file and makes it
-// beside the store's view (quadraticView).
 var quadraticMigrations = map[string]string{
 	"issue_state_spans": "20261222150106_design_gate_stepless.up.sql",
 	"issue_intervals":   "20261222150341_check_attempts.up.sql",
 }
 
-// The linear views' rows equal the quadratic views' rows, compared as the whole multiset of each
-// issue's rows (EXCEPT ALL both ways), on the timeline fixture (TL-1 to TL-6: TL-2's phases, slot,
-// claims and wait, TL-3's claims after done) and on project MIX: five issues of 600 state events
-// each in an even mix of the six fields, whose changes share commit times in threes (ordered by
-// store, then sequence) and two in each fourth event (ordered by place), and MIX-9, whose changes
-// give each rule an edge (mixFill). Each issue is read alone, as the quadratic views take memory
-// that grows with the square of an issue's changes, beyond the test server's 819 MiB for a
-// project read whole. Each view's controls: the linear view made again with one rule broken gives
-// rows the quadratic view does not.
 func TestTheLinearViewsGiveTheQuadraticViewsRows(t *testing.T) {
 	store := fixtureStore(t)
 	admin := store.Client(telemetrytest.Admin)
@@ -41,13 +26,10 @@ func TestTheLinearViewsGiveTheQuadraticViewsRows(t *testing.T) {
 			t.Fatalf("fill MIX: %v", err)
 		}
 	}
-	// The columns that run to now read NULL, as each side reads now at its own moment.
 	columns := map[string]string{
 		"issue_state_spans": "*",
 		"issue_intervals":   "project, issue_key, issue_type, position, from_at, if(open, NULL, to_at), if(open, NULL, minutes), kind, segment, state, person, detail, ref, open",
 	}
-	// differ answers the linear view's rows of each issue of project, the quadratic view's rows it
-	// lacks and the rows it gives that the quadratic view does not, summed over the issues.
 	differ := func(t *testing.T, view, project string) (rows, missing, extra int) {
 		t.Helper()
 		issues := strings.Fields(store.Query(t, telemetrytest.Admin, "SELECT DISTINCT issue_key FROM events.timeline_changes WHERE project = '"+project+"' ORDER BY issue_key"))
@@ -98,19 +80,6 @@ func TestTheLinearViewsGiveTheQuadraticViewsRows(t *testing.T) {
 	}
 }
 
-// One issue of LINUX-3996's shape, the issue production's refresh failed on (7,825 claim changes
-// over 4 roles, 11 phase changes, 1 slot change, on 2026-12-22), and the refresh over 20 of them
-// (claimsFill: 10,001 claim changes over 4 roles, 10 phase changes and 1 slot change each), on a
-// server of its own sized 4 GiB, so a query's own limit is what stops it:
-//   - one issue's events.issue_state_spans and events.issue_intervals each read under
-//     max_memory_usage = 1,000,000,000, and so does its stored timeline (events.issue_timeline);
-//   - the refresh's own SELECT over the 20 issues reads under 2,000,000,000, its definer's limit in
-//     production (legion_schema's profile), and the refresh itself, its definer held to that limit,
-//     stores a row of each;
-//   - the controls, each logged with its memory: the quadratic issue_state_spans and the quadratic
-//     issue_intervals of one issue each fail under 1,000,000,000, and the refresh's SELECT with
-//     either quadratic view in place fails under 2,000,000,000 with ClickHouse's memory limit
-//     (code 241), as production's refresh did.
 func TestTheRefreshStoresIssuesOfTenThousandClaimChanges(t *testing.T) {
 	options := telemetrytest.EnvOptions()
 	options.ClickHouseMemory = linearViewsClickHouseMemory
@@ -161,7 +130,6 @@ func TestTheRefreshStoresIssuesOfTenThousandClaimChanges(t *testing.T) {
 		t.Errorf("the refresh's SELECT of the 20 issues used %d bytes at its peak, want at most %d (half its definer's limit)", memory, refreshLimit/2)
 	}
 
-	// The refresh itself, its definer held to production's limit.
 	if err := admin.Exec(t.Context(), "ALTER USER "+telemetrytest.Schema.User+" SETTINGS max_memory_usage = "+strconv.Itoa(refreshLimit)); err != nil {
 		t.Fatal(err)
 	}
@@ -178,13 +146,8 @@ func TestTheRefreshStoresIssuesOfTenThousandClaimChanges(t *testing.T) {
 	t.Logf("events.issue_timeline of CLM-1: %d bytes at its peak", memory)
 }
 
-// linearViewsClickHouseMemory is the claims case's ClickHouse container, 4 GiB, its server capped at
-// 80% of it (3.2 GiB): above the refresh's 2,000,000,000-byte limit and the server's own 540 to
-// 760 MiB beside it (volumeClickHouseMemory), so the controls stop at their query's limit.
 const linearViewsClickHouseMemory = 4 << 30
 
-// quadraticView makes the view as quadraticMigrations names it, as events.<view>_quadratic, as the
-// schema login, and answers its name; the test's end drops it.
 func quadraticView(t *testing.T, store *telemetrytest.Store, view string) string {
 	t.Helper()
 	start := "CREATE OR REPLACE VIEW events." + view + "\n"
@@ -194,7 +157,6 @@ func quadraticView(t *testing.T, store *telemetrytest.Store, view string) string
 	if err := schema.Exec(t.Context(), statement); err != nil {
 		t.Fatalf("make %s: %v", name, err)
 	}
-	// t.Context() is canceled before the test's cleanups run, so the drop takes its own context.
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
@@ -205,8 +167,6 @@ func quadraticView(t *testing.T, store *telemetrytest.Store, view string) string
 	return name
 }
 
-// quadraticInPlace makes the store's view as quadraticMigrations names it, as the schema login, so
-// the views that read it read the quadratic one; restore makes it as its newest migration writes it.
 func quadraticInPlace(t *testing.T, store *telemetrytest.Store, view string) (restore func()) {
 	t.Helper()
 	start := "CREATE OR REPLACE VIEW events." + view + "\n"
@@ -222,9 +182,6 @@ func quadraticInPlace(t *testing.T, store *telemetrytest.Store, view string) (re
 	}
 }
 
-// refreshSelect is the SELECT of the refresh of events.issue_timeline_rows as its newest migration
-// writes it: the stale issues from the refresh's mark on, the first 2,000, each with its visits,
-// segments and life from the live views.
 func refreshSelect(t *testing.T) string {
 	t.Helper()
 	statement := timelineStatement(t, "CREATE MATERIALIZED VIEW IF NOT EXISTS events."+timelineRefresh+"\n")
@@ -236,8 +193,6 @@ func refreshSelect(t *testing.T) string {
 	return statement[at+len(as):]
 }
 
-// readUnder runs query as login under max_memory_usage limit, its answer discarded, and answers
-// the memory system.query_log gives it at its end, finished or failed, with the query's error.
 func readUnder(t *testing.T, store *telemetrytest.Store, login telemetry.Login, query string, limit int) (int, error) {
 	t.Helper()
 	comment := "linear-" + uuid.NewString()
@@ -253,18 +208,6 @@ func readUnder(t *testing.T, store *telemetrytest.Store, login telemetry.Login, 
 	return count(t, store, "SELECT max(memory_usage) FROM system.query_log WHERE log_comment = '"+comment+"' AND type != 'QueryStart'"), err
 }
 
-// mixFill fills project MIX beside the timeline fixture: MIX-1 to MIX-5, 600 state events each,
-// one change each and two in each fourth, every change of a field, role, step and value drawn from
-// its event's sequence and place (the six fields evenly, the phase JSON null in one of 11, a slot
-// null in a third of its changes, a claim of no state in a fifth, a design gate naming no step in a
-// third); three events share each commit time, so their store and sequence order them. MIX-9 gives
-// each rule an edge: its first move a stepRole change before any phase; a claim set twice at one
-// instant, so its first value is a span of no length; a step phase whose stepRole changes, then is
-// set to what it was; a phase set to what it was; a stepRole change outside the step phase; a phase
-// made null; a gate, a wait and a slot set and cleared in events of two and three changes; a step's
-// gate that a gate naming no step ends, that gate ended by the next one naming no step, and a step's
-// gate and a stepless gate that the move to done ends. Each issue has its issue.created, so the
-// timeline's views read it.
 var mixFill = []string{
 	`INSERT INTO events.legion_state_events (deployment, project, state_id, run, seq, first_seq, last_seq, at, more, kind, issue_key, event, project_key, written_at)
 SELECT 'mix', 'MIX', if(i % 5 = 4, 'store-b', 'store-a'), 'mix-run', i, i, i,
@@ -304,10 +247,6 @@ FROM (SELECT arrayJoin(arrayZip(range(1, length(edges) + 1), edges)) AS z, z.1 A
 	issuesCreated("MIX", 8200000, []string{"MIX-1", "MIX-2", "MIX-3", "MIX-4", "MIX-5", "MIX-9"}),
 }
 
-// claimsFill fills project CLM with 20 issues of LINUX-3996's shape, CLM-1 to CLM-20: 10,012 state
-// events each, one change each, 20 seconds apart: a slot taken first, a phase change at each
-// 1,001st event (admitted to retro, 10 phase changes), and between them 10,001 claim changes of
-// four roles in turn, each role's state working and idle in turn and none at each 97th.
 var claimsFill = []string{
 	`INSERT INTO events.legion_state_events (deployment, project, state_id, run, seq, first_seq, last_seq, at, more, kind, issue_key, event, project_key, written_at)
 SELECT 'clm', 'CLM', 'clm-store', 'clm-run', seq, seq, seq,
@@ -327,8 +266,6 @@ SETTINGS max_block_size = 16384, max_insert_block_size = 16384, min_insert_block
 	}()),
 }
 
-// issuesCreated is the statement that gives each issue of project its issue.created at
-// 2026-12-01 00:00, in progress, a proof, event ids from first on.
 func issuesCreated(project string, first int, keys []string) string {
 	return `INSERT INTO events.dispatch_events (event_id, type, project, issue_key, artifact_id, actor_kind, actor_id, issued_at, payload, subject, project_key, owner, parties, written_at)
 SELECT ` + strconv.Itoa(first) + ` + n, 'issue.created', '` + project + `', key, '', 'user', 'ann@example.com', toDateTime64('2026-12-01 00:00:00', 3, 'UTC'),

@@ -29,8 +29,6 @@ func writeFixtureModuleNamed(repo string, firstText, exportEmbedded bool) error 
 
 const fixtureModule = "module github.com/sjawhar/envoy\n\ngo 1.27.3\n"
 
-// The fixture's metadata and migration modes share the same loader and recording rule, so an
-// archive built from an older commit reports and writes that commit's values.
 const fixtureStore = `package store
 
 import (

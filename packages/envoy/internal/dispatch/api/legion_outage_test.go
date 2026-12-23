@@ -13,8 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// Only the project's own proven daemon writes its outage, with the project's outage grant on: the
-// grant admits no other caller.
 func TestLegionOutageAcceptsOnlyItsProvenProjectDaemon(t *testing.T) {
 	t.Parallel()
 	rig := newBrokerTokenRigOn(t, testServerOptions{issueCreateScope: true, outageIssueProjects: []string{brokerTestProject}})
@@ -91,11 +89,6 @@ func outageJoin(item, effect int64, subject, lastError string) map[string]any {
 	return map[string]any{"action": "join", "item": item, "effect": effect, "kind": "step", "subject": subject, "episode": effect, "last_error": lastError}
 }
 
-// With enforcement on, a project the outage grant does not name gets no outage issue: the join is
-// refused 403 ISSUE_CREATE_SCOPE_REQUIRED naming issue-create and writes nothing. The refusal
-// releases its key, so the daemon's repeat of the same join under the same key opens the issue once
-// the deployment names the project (the server built again on the same store, as a rollout does).
-// A refusal kept under the key would answer that repeat the 403 again.
 func TestLegionOutageOpensOnceTheDeploymentGrantsItsProject(t *testing.T) {
 	t.Parallel()
 	ungranted := newBrokerTokenRigOn(t, testServerOptions{issueCreateScope: true})
@@ -126,9 +119,6 @@ func TestLegionOutageOpensOnceTheDeploymentGrantsItsProject(t *testing.T) {
 	}
 }
 
-// A join opens one issue, assigned to the project's default and holding the error as a comment;
-// another obligation adds a comment; a repeat of an effect adds nothing; a changed body under the
-// same effect is refused; the end closes the issue through the issue writer once.
 func TestLegionOutageOpensCommentsAndClosesOnce(t *testing.T) {
 	t.Parallel()
 	r := newOutageRig(t)
@@ -181,10 +171,6 @@ func TestLegionOutageOpensCommentsAndClosesOnce(t *testing.T) {
 	}
 }
 
-// A private project's daemon opens the project's outage although the token's person is not on the
-// project's list: the token names the project, so the project check takes the write by its list
-// (R-35), and the issue create the join runs holds the issue's project to the viewer the sight gate
-// made for that write (viewerFrom), which sees the project the token lists, not to the person's own.
 func TestAPrivateProjectsDaemonOpensItsOutageByItsList(t *testing.T) {
 	t.Parallel()
 	r := newOutageRig(t)
@@ -215,13 +201,6 @@ func TestAPrivateProjectsDaemonOpensItsOutageByItsList(t *testing.T) {
 	}
 }
 
-// A join that comes after its item ended is applied, not refused: the daemon queues joins under
-// other issues than the end's, and its board rows of different issues run as they come due, so a
-// join can reach Dispatch after the end. It answers ended, as a repeat of a join the item took
-// before it ended does, records its effect, and posts no comment on the closed issue; the same
-// request sent again under its key replays that answer, and its effect sent with another body is
-// refused KEY_REUSED. The control is that repeat, which answers ended with or without the late
-// join's rule.
 func TestLegionOutageJoinAfterItsItemEndedAnswersEnded(t *testing.T) {
 	t.Parallel()
 	r := newOutageRig(t)
@@ -259,11 +238,6 @@ func TestLegionOutageJoinAfterItsItemEndedAnswersEnded(t *testing.T) {
 	}
 }
 
-// Two concurrent opens of different items in one project leave one open outage issue: the other is
-// refused and writes nothing, to be sent again after the open one ends. A later open of another
-// item while one is open is refused 503 OUTAGE_NOT_READY and writes nothing; the same open, under
-// the same key the daemon's effect gives it, opens the project's next outage issue once the open
-// one has ended, which it can only do because that refusal releases the key (storedStatus).
 func TestLegionOutageKeepsOneOpenOutagePerProject(t *testing.T) {
 	t.Parallel()
 	r := newOutageRig(t)
@@ -314,8 +288,6 @@ func TestLegionOutageKeepsOneOpenOutagePerProject(t *testing.T) {
 	}
 }
 
-// A join whose answer is lost after commit is recovered under its key with the same issue, and
-// opens no second issue.
 func TestLegionOutageRecoversALostAnswer(t *testing.T) {
 	t.Parallel()
 	r := newOutageRig(t)

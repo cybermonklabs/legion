@@ -14,8 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
-// The SQL statement, scanner and display builder all run on the fixture database. The pinned
-// main records are independent byte evidence, not expected headlines made by this implementation.
 // If this test fails because it is brittle, delete it.
 func TestSearchTaskCommentsSurviveBothSourceCuts(t *testing.T) {
 	t.Parallel()

@@ -24,8 +24,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// A meaning transaction must override an inherited generic-plan policy even after a
-// statement is cached, and release the connection with its original policy intact.
 // If this test fails because it is brittle, delete it.
 func TestMeaningScanKeepsCachedStatementsValueAware(t *testing.T) {
 	t.Parallel()
@@ -92,9 +90,6 @@ func TestMeaningScanKeepsCachedStatementsValueAware(t *testing.T) {
 	}
 }
 
-// The same prepared origin read takes its tree policy and cut from its arguments, with no
-// transaction setup. Both search argument builders bind them after the credential and the
-// caller's viewer, which q binds here as a search's own q does.
 // If this test fails because it is brittle, delete it.
 func TestSearchSnippetOriginsAreStatementArguments(t *testing.T) {
 	t.Parallel()
@@ -133,18 +128,6 @@ select origin.text, $3::timestamptz from q cross join r cross join txt cross joi
 	}
 }
 
-// A large project among small ones must retain the message HNSW walk without the
-// artificial planner switches the one-row index-shape test below needs.
-//
-// The twenty thousand windows of another kind make embeddings_cosine, the graph of every kind's
-// vectors, large enough that the planner walks the message kind's own graph: with them it prices
-// the statement walking the shared graph 10% above the statement walking the message kind's
-// (74,124 against 67,270), and with twelve thousand the plan without the access tests walks the
-// shared graph. What the plan reads of those windows is the size of the shared graph, their kind's
-// share of embeddings and the project each is labelled with (embeddings_project_key_label takes it
-// from its owner), so they are the windows of one long comment of the large project, which the
-// planner prices as it prices a comment for each: twenty thousand comments would add as many rows
-// to comments and search_items, which no read of this statement touches.
 // If this test fails because it is brittle, delete it.
 func TestMeaningMessageArmUsesItsKindIndexForALargeProject(t *testing.T) {
 	t.Parallel()
@@ -353,22 +336,6 @@ func fillMeaningVectors(t testing.TB, ctx context.Context, database *store.Store
 	}
 }
 
-// TestSearchMeaningLegsUseTheHNSWIndexNotASequentialScan proves each meaning candidate CTE's own
-// shape - `order by embedding <=> $qvec limit $k` against embeddings alone, with no shared window
-// spanning every kind, filtered to the query embedder's identity - is what lets pgvector's planner
-// pick an Index Scan on each issue, ask and message arm's own HNSW index
-// (searchMeaningArmIndexes). Searches at the present and at a cut leave out the document and
-// comment arms (searchMeaningUnindexedKinds). This explains the actual BM25 meaning statement
-// over every project with the BM25 read's answer bound after its normal parameters.
-// meaningPlanOf also checks that read and the statement's reads of search_items. The scoped
-// shape's plan is TestTheScopedMeaningStatementReadsTheProjectIndex. meaningQueryPlan forces
-// enable_seqscan and enable_sort off: a few rows are cheaper to read whole and sort, confirmed
-// empirically: without enable_sort off, the planner chose exactly that plan, an Index Scan on
-// embeddings_pkey feeding a Sort node, not embeddings_cosine at all), so this proves the query's
-// shape permits an index scan and which index the planner takes among them, which is the claim
-// under test. What a corpus of production's size makes the planner choose is
-// dispatch://INFRA-6601/artifact/infra6601-meaning-plans-out-txt's: there it sorted every issue,
-// ask window and message window exactly while embeddings_cosine was their only HNSW index.
 // If this test fails because it is brittle, delete it.
 func TestSearchMeaningLegsUseTheHNSWIndexNotASequentialScan(t *testing.T) {
 	t.Parallel()
@@ -468,31 +435,6 @@ func planTreeOf(
 	return plan[0].Plan, planJSON
 }
 
-// TestTheCrossProjectQuestionStatementReadsTheHNSWIndex holds relatedOtherProjectsSQL to
-// embeddings_cosine_ask_part, the HNSW index of the ask windows alone, as the test at the top of
-// this file holds search's own ask arm to it. The statement is the cross-project leg of the
-// related-item check (relatedOtherProjects): it reads the ask_part windows of the other projects,
-// ordered by the cosine distance to the check's own vector and cut to searchWindowCandidates.
-// Every test of its filters (`e.model`, `k.kind`, `k.state`, `k.answer` and the project) names a
-// joined table or a column the HNSW index does not hold. The joins and those filters stand inside
-// the ordered, limited candidate select, between the index scan and the limit, as they do in
-// search's own ask arm (meaning_ask_candidates), so what keeps the index is the order alone: the
-// windows are taken from embeddings by the cosine distance, which the ask windows' index serves.
-//
-// Nothing else in the suite would say that this order was lost. The failure is silent by the
-// leg's design: a plan that reads embeddings whole takes far longer than the 300 ms grace of a
-// question's check (crossProjectGrace), the stage then answers with no cross-project item and
-// records no reason, since the leg is offered beside the check's own result and never decides it
-// (TestCrossProjectRelatedQueryFailingKeepsTheOneProjectAnswer). This case catches a statement
-// whose order the index cannot serve; it does not catch a planner that joins before ordering.
-// TestSearchMeaningIssueArmTakesItsIssuesBeforeItsJoin checks that for the issue arm.
-//
-// enable_seqscan and enable_sort are off for this EXPLAIN only, for the reason the test at the
-// top of this file gives: a fixture's handful of rows is read whole and sorted however the
-// statement is written, so without those two the plan says nothing about the statement's shape.
-// So this proves that the statement's shape permits the index scan, which is the claim under
-// test, not what a real corpus's planner would choose. No test measures this statement on a real
-// corpus: search_bench_test.go's TestSearchLatencyOnCorpus times GET /api/v1/search alone.
 // If this test fails because it is brittle, delete it.
 func TestTheCrossProjectQuestionStatementReadsTheHNSWIndex(t *testing.T) {
 	t.Parallel()
@@ -533,35 +475,6 @@ func TestTheCrossProjectQuestionStatementReadsTheHNSWIndex(t *testing.T) {
 		windows, cosine.NodeType, index, cosine.Filter+cosine.IndexCond)
 }
 
-// TestTheScopedMeaningStatementReadsTheProjectIndex is the other half of the pair above, and
-// the reason there are three statements rather than one predicate (meaningProjectScope). A
-// project-scoped search carries `e.project_key = $2` inside every candidate CTE, and for a
-// project holding few of a kind's rows the plan that answers it is an exact read of those rows
-// through embeddings_kind_project (migration 20261110155257) and a sort of them, not a walk of
-// the kind's HNSW index filtered down to them (migration 20261109120000's header holds the
-// measured plans). The unscoped statement's own plan is the test above, which reads each arm's
-// HNSW index (searchMeaningArmIndexes); one "$2 is empty, or it matches" predicate would have to
-// be planned once for all of them and can lose any. The arm this reads is the message arm's walk
-// (meaning_message_walk, searchMeaningCandidates), which carries the predicate on the window row
-// as every arm of the present does; the present's statements hold no comment or document arm
-// (searchMeaningUnindexedKinds).
-//
-// It is also the switch's other side. The statement explained is the one the read path itself
-// picks for this project (meaningStatementFor) over the flag it itself reads
-// (embeddingProjectKeysFilled), so what the plan says is what a scoped search runs: with the
-// fill's row recorded done that is the column's own predicate and this index, and with the
-// same row not done it is the joined statement, whose message walk cuts its candidates by the
-// project of the message's own issue inside the same limit, and tests no project on the window
-// row. A search before the fill finishes is answered by the owner each arm joins
-// (TestAProjectScopedSearchAnswersWhileTheFillIsStillLabelling); this exact read is what
-// finishing the pass buys. Each side is the other's control: the scoped side's read of the
-// window row's project is what the joined side must not hold, and the joined side's read of the
-// issue's project is what the scoped side replaces.
-//
-// The fixture is the shape the measurement was taken on: one small project beside a crowd of
-// another project's windows, analyzed so the planner's statistics hold the difference.
-// enable_seqscan is off, as every plan test of this package reads its plan; enable_sort is left
-// on, because the exact sort is half of the plan under test.
 // If this test fails because it is brittle, delete it.
 func TestTheScopedMeaningStatementReadsTheProjectIndex(t *testing.T) {
 	t.Parallel()
@@ -644,10 +557,6 @@ func meaningStatementAsSearchPicksIt(t *testing.T, database *store.Store, projec
 	return statement
 }
 
-// TestSearchMeaningIssueArmTakesItsIssuesBeforeItsJoin holds the issue arm's HNSW scan to
-// feeding its own LIMIT before any join. A join inside the limit can cause a walk of the whole
-// index and a sort instead. It explains the present's meaning statement (meaningQueryPlan) and
-// the scoped statement a search picks (meaningStatementAsSearchPicksIt).
 // If this test fails because it is brittle, delete it.
 func TestSearchMeaningIssueArmTakesItsIssuesBeforeItsJoin(t *testing.T) {
 	t.Parallel()
@@ -691,9 +600,6 @@ func TestSearchMeaningIssueArmTakesItsIssuesBeforeItsJoin(t *testing.T) {
 	}
 }
 
-// The fixture's few vectors are read whole and sorted unless index scans are forced, so this plan
-// differs from the larger corpus's plan under normal settings below: each must read each arm's
-// embeddings once.
 // If this test fails because it is brittle, delete it.
 func TestASearchAtACutReadsEachArmOnceUnderForcedIndexScans(t *testing.T) {
 	t.Parallel()
@@ -714,8 +620,6 @@ func TestASearchAtACutReadsEachArmOnceUnderForcedIndexScans(t *testing.T) {
 	requireCutWalkPlan(t, database, plan)
 }
 
-// The corpus at this scale once let a joined test read every window again for each item. Send
-// the actual search as well as explaining it: a valid one-read plan must still answer normally.
 // If this test fails because it is brittle, delete it.
 func TestASearchAtACutReadsEachArmOnceAtSmallScale(t *testing.T) {
 	t.Parallel()
@@ -831,28 +735,6 @@ func planString(t *testing.T, planJSON []byte) string {
 
 const issuesSearchIndex = "issues_search"
 
-// The issue arm's vector match is an index condition of its own, which is what lets the planner
-// read issues_search for it. Before INFRA-1042 the arm made one predicate do two jobs -
-// `(i.search @@ q.tsq or i.key = any(q.own_keys))` - and the plan carried that OR whole, as a
-// join filter over a sequential scan of issues or at best as the recheck of a BitmapOr, which
-// re-tested every candidate row's vector on the heap. Split, the match stands alone and the
-// index answers it; the issues the query names by key are a second arm, read through the
-// primary key.
-//
-// A search of the present matches no issue through issues_search: its
-// bm25 read ranks search_items, and its issue arm joins the read's answer to issues, beside the
-// second arm of the issues the query names by key. The arm buildSearchKeywordLegs writes, split as
-// above, is the related-item check's keyword statement's (relatedKeywordQuery). So three things
-// are held. That statement's vector match is read from issues_search under a condition naming
-// nothing but the match. The search of the present reads search_items through its bm25 read's
-// ordered scans and its statement's count alone (requirePresentSearchReads). And in neither plan
-// does a condition test the vector and the key together, which is the shape that cost the arm its
-// index.
-//
-// Sequential scans are off for the plan, as every plan test in this package runs: a fixture of a
-// handful of rows is read fastest whole whatever indexes exist, so this says the arm's shape
-// permits the index scan, which is the claim under test. What a corpus of production's size
-// makes the planner choose is scripts/search-measure's to measure.
 // If this test fails because it is brittle, delete it.
 func TestTheIssueKeywordArmMatchesItsVectorThroughIssuesSearch(t *testing.T) {
 	t.Parallel()
@@ -1119,55 +1001,6 @@ func (tree searchPlanTree) describe(nodes []int) string {
 
 var searchIndexScanTypes = []string{"Index Scan", "Index Only Scan", "Bitmap Index Scan"}
 
-// TestEverySearchStatementReadsEachGrowingTableThroughAnIndex checks the keyword and meaning
-// statements of the present for each kind set, and their preceding BM25 reads. It checks generic
-// and value-aware plans for index conditions on growing tables, except ordered HNSW and BM25
-// scans and bitmap GIN scans. Whole reads of projects and the single-row fill markers
-// session_projects_filled and embeddings_project_key_backfill are also allowed. It checks the
-// count's search_items index and meaning arms.
-//
-// The fixture is newDocumentSearchFixture's two thousand documents, and two thousand each of
-// issues, comments, asks and messages and ten thousand document blocks beside them
-// (growWithTheData): a table of a few rows is cheapest read whole whatever the statement says,
-// whether as the side of a join or as the hash a subplan tests each row against, so a plan of
-// such a fixture says nothing of the statement.
-//
-// The keyword statement is read for a search of every project and of one; each meaning statement
-// for the project form meaningStatementFor picks it for. Its meaning arms are the arms of the
-// kinds CTE that read embeddings (meaningArms), three in set 0, since the present's statements
-// leave the document and comment arms out (searchMeaningUnindexedKinds), and a plan in which the
-// arm of a kind the set ranks and the present reads by meaning is not found fails, since it would
-// say nothing of that arm. The arm of a kind the set leaves out may be in the plan or not - the
-// set drops its rows above the union either way - and is held to the same when it is. The
-// windows of the documents and comments the keyword arms keep (searchOwnWindowLegs) are read
-// outside the kinds CTE, and are held to an index condition as every other read is. Each set's
-// statements are prepared under names of their own, and each failure names the set
-// (`set 5 meaningScoped`). The control is set 0's meaningEvery, which reads own windows, with its
-// issue arm taken out of the union: the check must find the issue arm missing, so it reads the
-// union the statement ranks by and not the own-window reads beside it.
-//
-// A meaning statement tests each meaning candidate against the conditions the query writes, one
-// search_items row by the candidate's kind and id (searchBM25MeaningPage), and only for a query
-// that writes an operator: for documentSearchWord the conditions are empty, and the plan with
-// values folds the test away. Every meaning search runs its plan with values (searchMeaningScan
-// sets force_custom_plan), so each meaning statement this test reads (meaningEvery, meaningScoped
-// and meaningJoined) is also planned with its values bound, as a custom plan, for a query of each
-// operator (searchOperatorQueries), and so is its BM25 read. These plans are read under
-// searchPlanSettings, as the test's other plans are, not under searchMeaningScan's settings, and
-// held to the checks of each read's index (requireKeyed, requireSearchItemsReadThroughTheCount,
-// requireBM25ReadThroughItsIndexes).
-// meaningScoped and meaningJoined search one project and bind the same BM25 read and answer for a
-// query, so a set's read for a project and query is checked and run once. Their control is set
-// 0's meaningEvery for each of searchOperatorQueries, with the test planted on an expression no
-// index holds (searchMeaningConditionTest): for each query the check must find search_items read
-// without its key, so a query that stops writing its operator fails here rather than passing as a
-// plain word does.
-//
-// Each read is planned and checked once. Every statement of a set for one project binds the same
-// BM25 read for documentSearchWord, so that read is checked once for the project, as each operator
-// query's is. The generic plan of a text is one plan whatever values it is executed with, so the
-// keyword text's generic plan is read once for its two project forms, and each form is planned
-// with its own values.
 // If this test fails because it is brittle, delete it.
 func TestEverySearchStatementReadsEachGrowingTableThroughAnIndex(t *testing.T) {
 	t.Parallel()

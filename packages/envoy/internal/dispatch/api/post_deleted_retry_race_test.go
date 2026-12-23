@@ -8,14 +8,6 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// R3 of dispatch://INFRA-1523: a delete is final, and a new delivery of a deleted post is refused
-// 409 POST_DELETED, so no send carries the text the delete withdrew. A person's Retry reads the
-// post before it takes the owner's lock; this row holds that lock while the Retry waits on it,
-// deletes the post as the delete route writes it under the same lock, and lets the Retry through.
-// The Retry must then read the post again under the lock and refuse, opening no attempt: a Retry
-// judged on the post it read before the lock claims an attempt after the delete and sends the
-// withdrawn body. holdWriterBehindOwnerLock is the race of the route table: the writer queues on
-// the owner lock with nothing written, and the holder's meanwhile commits before the writer runs.
 func TestARetryQueuedBehindADeleteOpensNoAttemptOfTheDeletedPost(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

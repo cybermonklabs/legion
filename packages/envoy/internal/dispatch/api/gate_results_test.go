@@ -181,20 +181,6 @@ func gatePullRequest(issue, head string, number int) mergewindow.PullRequest {
 			Project: "GATE", Priority: &priority, BoardRank: "a", Ranked: deliveryrank.Ranked{Own: own, Effective: own}}}
 }
 
-// TestTheGateAnswerAtAHead reads the gate's answer at a pull request's head and the bot's
-// readiness from it (readinessAt). A check that names a branch passes only where a pass of it
-// stands at the head: a pass at an older head, a retracted pass and a pass whose check's words
-// moved leave the pull request out, and a check CI proves passes on its run at the head. While no
-// check of the issue names branches, a check that names no branch and whose answer at the head is
-// no result, with no CI side or a CI run absent there, keeps the pull request out of no group (the
-// owner's interim, dispatch://INFRA-7964/ask/391ff4e2-f5a7-436a-9c24-4e4908ffad5d), and the gate
-// still fails it. A fail of such a check at the head, a pass and a fail of it there, a run of it
-// there that has not finished, a run the window's snapshot cannot decide, a head the gate reads no
-// run at (not_derived_at, after a push past the snapshot; no_head, an issue with no pull request
-// head) and a read of it there that failed still leave the pull request out, as does a fail of
-// another check beside it, and so does no result once a check of the issue names branches: at the
-// issue's own head, after the one pull request on that check's branch merged. The results route at
-// the head answers no pass of each check the gate fails.
 func TestTheGateAnswerAtAHead(t *testing.T) {
 	t.Parallel()
 	ready, resultsNotPassed := mergebot.Readiness{Ready: true}, mergebot.Readiness{Reason: mergebot.LeftOutIssueResultsNotPassed}
@@ -378,12 +364,6 @@ func TestTheGateAnswerAtAHead(t *testing.T) {
 	t.Run("owner acceptance by another project's daemon", testOtherProjectsDaemonAcceptanceAtAHead)
 }
 
-// TestTheGateAnswerAtASHA256Head: the merge bot asks the gate (ResultsAt) at the head GitHub reports
-// for an open pull request, 64 lowercase hex digits in a SHA-256 repository, and the gate answers
-// it as it answers a 40-digit head: a passing check and acceptance at that head make the pull
-// request ready. A head of 63 digits, or an upper-case one, is still refused before any read. It fails
-// where the gate's head check takes 40 digits alone, which refuses the SHA-256 head with
-// INVALID_QUERY, so the bot could never land a pull request of such a repository.
 func TestTheGateAnswerAtASHA256Head(t *testing.T) {
 	t.Parallel()
 	head := strings.Repeat("c7", 32)
@@ -403,7 +383,6 @@ func TestTheGateAnswerAtASHA256Head(t *testing.T) {
 	}
 }
 
-// Branch placement is independent of whether another pull request is open.
 func TestTheGateAtAHeadReadsTheChecksOfItsBranches(t *testing.T) {
 	t.Parallel()
 	const partBranch, wholeBranch = "legion/GATE-1-p1", "legion/GATE-1"
@@ -635,12 +614,6 @@ func TestTheGateDecidesEachApplicableCheckByItsAnswerAtTheHead(t *testing.T) {
 	}
 }
 
-// TestTheGateAtAHeadKeepsEachCheckToItsRepository asks the gate about the issue's pull request 9
-// of acme/gadgets, on the issue's own branch, whose head is headCommit, the head of the issue's
-// pull request 70 in acme/widgets. p1 names 70's branch, so its subject is acme/widgets#70; c1
-// names acme/widgets as its ci_repo, also in the spellings Dispatch reads as acme/widgets (`.git`,
-// capitals, spaces). Neither is a check of the acme/gadgets pull request at the same commit. At
-// acme/widgets' own head each is required, and fails, since neither has a pass.
 func TestTheGateAtAHeadKeepsEachCheckToItsRepository(t *testing.T) {
 	t.Parallel()
 	const partBranch = "legion/GATE-1-p1"
@@ -674,11 +647,6 @@ func TestTheGateAtAHeadKeepsEachCheckToItsRepository(t *testing.T) {
 	}
 }
 
-// TestTheGateRequiresACheckWhoseCIRepoIsNoRepositoryAtEveryHead holds the gate closed for a check
-// whose ci_repo the rule of ci_repo refuses, which only a browser write can leave until settlement
-// removes it: with no pass, it blocks a pull request of every repository, as a check with a blank
-// ci_repo does. A valid ci_repo of another repository is the control: no check of that pull
-// request.
 func TestTheGateRequiresACheckWhoseCIRepoIsNoRepositoryAtEveryHead(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -787,7 +755,6 @@ func TestTheGateTakesAPartFromABranchCheckOfAnyWhen(t *testing.T) {
 	}
 }
 
-// Pull requests at one commit can have different applicable checks.
 func TestTheGateDistinguishesPullRequestsAtTheSameCommit(t *testing.T) {
 	t.Parallel()
 	const partBranch, wholeBranch = "legion/GATE-1-p1", "legion/GATE-1"
@@ -842,7 +809,6 @@ func TestTheGateDistinguishesPullRequestsAtTheSameCommit(t *testing.T) {
 	})
 }
 
-// The stored head of the requested pull request must still be the head the bot asks about.
 func TestTheGateFailsClosedForAnUnknownPullRequestHead(t *testing.T) {
 	t.Parallel()
 	const partBranch, wholeBranch = "legion/GATE-1-p1", "legion/GATE-1"

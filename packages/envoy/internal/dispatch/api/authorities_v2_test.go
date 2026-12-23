@@ -93,11 +93,6 @@ func assertGateRefused(t *testing.T, what string, response *httptest.ResponseRec
 	}
 }
 
-// The authority a value of a request needs is held before the handler runs (R1.8): a state, a
-// body member's presence and a query value, each refused 403 OAUTH_SCOPE_REQUIRED naming the scope
-// for a credential that lacks it, and admitted for one that holds it, and a value that needs
-// nothing admitted for either. A refused write claims no idempotency key, so the person who holds
-// the scope is answered by a run under the same key, not by the stored refusal.
 func TestTheV2AuthorityGateHoldsEachDeclaredValue(t *testing.T) {
 	t.Parallel()
 	_, database, _, served := newRegisteredTestServer(t, testServerOptions{})
@@ -187,12 +182,6 @@ func TestTheV2AuthorityGateHoldsEachDeclaredValue(t *testing.T) {
 	}
 }
 
-// A body that names the sessions its write goes into (sessionAddressing) is held to the session
-// the caller's credential proved (refusesSessionOtherThanProved): a credential that proved one
-// session writes into no other session's rows, and an arm whose id is no session is not held to
-// it. The made-up row, which declares no OAuth scopes, stands for the agent marks of PATCH
-// /api/v2/me/marks/{kind}/{id} and PATCH /api/v2/me/marks, which declare the person scope and
-// which TestV2DeclaredAuthority holds to the same rule.
 func TestTheV2AuthorityGateHoldsANamedSessionToTheCallersOwn(t *testing.T) {
 	t.Parallel()
 	rig := newBrokerTokenRig(t)

@@ -19,7 +19,6 @@ go_library(
     ],
 )
 
-# The tests model_check_states_test runs; model_test skips them.
 CHECK_STATES_TESTS = [
     "TestCheckStateChangedEventPayloadGolden",
     "TestCheckStateChangedEventPayloadWritesEachListAsAList",
@@ -44,8 +43,6 @@ go_test(
         "reference_changes_test.go",
         "units16_cases_test.go",
     ],
-    # It skips model_check_states_test's tests, which that target runs, so a run of the package
-    # runs each once.
     args = [
         "-test.skip",
         anchored(CHECK_STATES_TESTS),
@@ -65,9 +62,6 @@ go_test(
     ],
 )
 
-# The shared answer cases (ask_answer_test.go), which each reader of an answer's line reads too: refs'
-# answer part, outbox's ask.answered summary, api's Replies row (each package's
-# ask_answer_cases_test.go) and the envoy-client's renderer (ask-answer-cases.test.ts).
 exports_files(
     ["testdata/cases/ask-answer-lines.json"],
     visibility = [
@@ -78,9 +72,6 @@ exports_files(
     ],
 )
 
-# The payload tests a check names, under one name at every head, and their one run in a CI run:
-# model_test skips them. Its data is the check.state_changed contract, the two files model_test
-# names, so a change to the contract selects it.
 # keep
 go_test_part(
     name = "model_check_states_test",

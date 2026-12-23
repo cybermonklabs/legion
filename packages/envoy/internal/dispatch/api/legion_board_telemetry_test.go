@@ -15,14 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// TestABoardWithoutTheEventStoreShowsCurrentStateAndSaysTelemetryIsNotConfigured: a deployment
-// with no telemetry reader answers the board from what Dispatch recorded alone. Each card shows its
-// issue's phase, its holder (the slot and the roles in a turn) and when it entered its phase,
-// which is legion_current.changed_at: INFRA-1 moved from planning to implementing at hour 2, and a
-// later row repeating implementing at hour 3 moved its observed_at and not its changed_at, so the
-// card's phase_since is hour 2. Where the numbers would be, the telemetry member says
-// not_configured and "telemetry not configured", every list of it empty and not null, over the
-// seven days up to the read.
 func TestABoardWithoutTheEventStoreShowsCurrentStateAndSaysTelemetryIsNotConfigured(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -79,12 +71,6 @@ func TestABoardWithoutTheEventStoreShowsCurrentStateAndSaysTelemetryIsNotConfigu
 	}
 }
 
-// TestALimitedMemberIsRefusedAHiddenProjectsBoardAtBothDoors: a restricted member named on INFRA
-// alone reads INFRA's board and is answered 404 PROJECT_NOT_FOUND for VAULT's, a private project
-// that names them nowhere, at both versions of the route, as every other read of a hidden project
-// is answered; and a live legion view of VAULT, held to the projects the same resolution reads
-// (subscribeLive's viewerOf), is refused with the same code, while one of INFRA is answered its
-// snapshot. VAULT's owner reads its board.
 func TestALimitedMemberIsRefusedAHiddenProjectsBoardAtBothDoors(t *testing.T) {
 	t.Parallel()
 	rig := newHubRig(t, nil)
@@ -136,13 +122,6 @@ func TestALimitedMemberIsRefusedAHiddenProjectsBoardAtBothDoors(t *testing.T) {
 	}
 }
 
-// TestALegionBoardsSubscriberWhoLosesItsProjectIsSentNothingMoreOfIt: a restricted member named on
-// INFRA and on VAULT, a private project, holds a live view of VAULT's board. Their name is taken
-// off VAULT's access list, which sends the page no frame of its own; the next record of VAULT's
-// daemon moves the board, and its recompute reads the member's projects again before it answers
-// them (recheckLegionSubs), so they are refused PROJECT_NOT_FOUND, as a fresh subscribe is, and
-// sent no frame of the board's new state. Control: drop holdLegionSubsLocked's call from recompute
-// and the member is sent the board's delta in place of the refusal.
 func TestALegionBoardsSubscriberWhoLosesItsProjectIsSentNothingMoreOfIt(t *testing.T) {
 	t.Parallel()
 	rig := newStillHubRig(t, nil)
@@ -192,15 +171,6 @@ func TestALegionBoardsSubscriberWhoLosesItsProjectIsSentNothingMoreOfIt(t *testi
 	conn.empty(t, "the refusal of a subscriber who lost VAULT")
 }
 
-// TestASubscriberWhoJoinsALegionBoardWhileItRecomputesIsAnsweredOnlyOnceItsAccessIsRead: alice's
-// live view of VAULT's board recomputes after a record of VAULT's daemon; the recompute is held at
-// its begin, after it took the subs whose callers' projects it reads. Bob, a restricted member
-// named on VAULT, subscribes to the same view while it is held, and is then taken off VAULT's
-// access list. Released, the recompute answers alice its delta and Bob nothing, since it read
-// nothing of his projects, and marks the view again; the next recompute reads them and refuses him
-// PROJECT_NOT_FOUND, so he is sent no frame of VAULT's board. Control: answer every sub of the view
-// from the recompute (sendLocked in place of sendCheckedLocked) and Bob is sent the board's snapshot
-// before his refusal.
 func TestASubscriberWhoJoinsALegionBoardWhileItRecomputesIsAnsweredOnlyOnceItsAccessIsRead(t *testing.T) {
 	t.Parallel()
 	spec, refusal := parseDeliveryLiveView(legionView("VAULT"))

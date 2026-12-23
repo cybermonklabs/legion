@@ -44,15 +44,6 @@ func answeredUnderTheRoot(t *testing.T, statement string) (specFormTree, string)
 	return tree, document.PrimaryArtifactID
 }
 
-// The person approves a spec and its Verification document outside every root, the agent changes
-// the spec and requests approval of both, and the issue moves under a root, where the
-// Verification document's claim breaks the form. The agent's edit then puts the approved spec
-// text back: the restore carry would approve that version of the spec in her name and answer the
-// request, which names both documents. An approval of that request covers both, so the carry
-// judges both, as her own Approve does: it carries nothing, and the request stays open. The
-// controls: her own Approve of the request is refused for the Verification document, and the same
-// steps with a claim that keeps the form carry the spec's approval and answer the request, as
-// they always did.
 func TestTheCarryJudgesEachDocumentOfTheRequestItWouldAnswer(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
@@ -117,12 +108,6 @@ func requireNoCarryOver(t *testing.T, tree specFormTree, artifactID string, faul
 	}
 }
 
-// Each of the seven fixtures of v-form (formFaults) goes through the answer carry: the person
-// approves, outside every root, a spec that holds a decision block whose option holds the
-// fixture's broken text, the issue moves under a root, and the person answers the block. The
-// version the answer writes breaks the form, so it stays unapproved. The control: a statement of
-// two sentences of 25 words each, which no rule refuses, is carried, so the carry runs in this
-// tree and no fixture passes for want of it.
 // If this test fails because it is brittle, delete it.
 func TestTheAnswerCarryApprovesNoVersionThatBreaksTheFormForEachFixture(t *testing.T) {
 	t.Parallel()
@@ -141,11 +126,6 @@ func TestTheAnswerCarryApprovesNoVersionThatBreaksTheFormForEachFixture(t *testi
 	})
 }
 
-// Each of the seven fixtures of v-form goes through the restore carry: the person approves a spec
-// that holds the fixture's broken text outside every root, the issue moves under a root, and the
-// agent writes the fixture's clean text and then the broken text again. The version that holds the
-// approved text again breaks the form, so it stays unapproved. The control: a statement of two
-// sentences of 25 words each is carried, as above.
 // If this test fails because it is brittle, delete it.
 func TestTheRestoreCarryApprovesNoVersionThatBreaksTheFormForEachFixture(t *testing.T) {
 	t.Parallel()

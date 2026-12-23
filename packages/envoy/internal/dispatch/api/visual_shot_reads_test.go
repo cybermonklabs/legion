@@ -1,13 +1,3 @@
-// visual_shot_reads_test.go holds the server to what the browser suite's visual review relies on:
-// the pages it draws read one corpus every row shares, and the reads write nothing a later row
-// would draw. The rows themselves stop every write their pages send (packages/dispatch/e2e/
-// visual-guard.ts). What a page cannot stop is a write the server makes while it answers, so this
-// test sends each API read, each sign-in read and each live view those pages make
-// (testdata/visual-shot-reads.json, which a visual row fails without), and reads every statement
-// each one ran through read_only_token_test.go's tracer of a request's statements
-// (markedStatements, writesOf). A write to any table its channel does not allow fails the test, by
-// the read or view and the table. It opens and closes a document's room as a page does too, and
-// holds the room to writing nothing.
 package api
 
 import (
@@ -415,22 +405,6 @@ func liveAnswer(t *testing.T, client *socketClient, sub string) {
 	}
 }
 
-// TestTheVisualShotReadsWriteOnlyTheirCaches holds what the server writes while it answers the
-// visual review's pages, on each way they reach it, to the tables shotWriteChannels allows that
-// way. It sends every route the list names (testdata/visual-shot-reads.json) at a corpus of the
-// shape the visual seed writes, as the dashboard sends it - signed in, with Dispatch-Trees: 1, on a
-// server whose listener roster is read uncached as the suite's is - and reads every statement each
-// read runs and every statement the work it detaches runs. It subscribes each live view kind the
-// list names on GET /ws/live, one at a time over the pipeline fixture, and reads every statement
-// the pool runs from the subscribe to the view's first answer. It opens the spec's room as a page
-// does and closes it, once the service owes no settlement, and reads every statement the pool runs
-// meanwhile.
-//
-// Its positive controls: every read answers 200 and the reads store a display tree between them;
-// every live view answers, and the delivery views read the deploy runs; the room's load is seen;
-// and two planted writes are named - a write run inside one listed read, by that read and its
-// table, and a person's edit in the room, by the room and the table it appends to - so a tracer
-// that saw nothing, or a check that names nothing, cannot pass.
 func TestTheVisualShotReadsWriteOnlyTheirCaches(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

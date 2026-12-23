@@ -9,14 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A question map holds its document to the grants of the snapshot it reads the map in, through
-// GET /api/v1/references/questions and the source filter of GET /api/v2/asks alike: the reader
-// loses PRIV between the sight gate's read of what it sees and that snapshot, and a comment on
-// PRIV's handbook, whose map names the handbook's question block, answers the reader exactly what
-// it answers once the reader never read PRIV, the 404 of a source on no document, and nothing of
-// the handbook, its question or its ask. The owner, who still reads PRIV, reads the map through
-// the same request: the control that the map is one the answer would show. The owner's request
-// reads what its caller sees twice, the gate's read and the snapshot's, and no third time.
 func TestAQuestionMapHoldsItsDocumentToTheGrantsOfItsOwnSnapshot(t *testing.T) {
 	t.Parallel()
 	for _, route := range []struct {

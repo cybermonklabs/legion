@@ -19,12 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// rateGitHub is a GitHub App API for the rate reading's own methods: the App (GET /app, answered
-// with app), its installation list (installations, read under the App's JWT and counted), token
-// mints of any installation, and the calls a token makes, each answered with the installation's
-// counter in GitHub's X-RateLimit headers. limitedPath is answered as GitHub answers a spent
-// budget: 403 with no requests remaining; secondaryPath as it answers a secondary limit: 403 with
-// requests remaining and Retry-After 90.
 type rateGitHub struct {
 	mu            sync.Mutex
 	app           string
@@ -36,11 +30,9 @@ type rateGitHub struct {
 	secondaryPath string
 	requests      []string
 	reset         int64
-	// permissions is the JSON object every token mint answers as the token's permissions; empty
-	// answers none (answerPermissions).
-	permissions string
-	granted     string
-	mintStatus  int
+	permissions   string
+	granted       string
+	mintStatus    int
 }
 
 func (g *rateGitHub) serve(w http.ResponseWriter, r *http.Request) {
@@ -119,8 +111,6 @@ func (g *rateGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	_, _ = fmt.Fprint(w, `{"state":"open"}`)
 }
 
-// startRateGitHub starts the fake with one installation, 7, and builds a client against it with
-// options.
 func startRateGitHub(t *testing.T, options ...Option) (*rateGitHub, *Client) {
 	t.Helper()
 	fake := &rateGitHub{app: `{"id":4242,"slug":"example-app"}`, installed: []int64{7}, reset: time.Now().Add(time.Hour).Unix()}
@@ -133,14 +123,12 @@ func startRateGitHub(t *testing.T, options ...Option) (*rateGitHub, *Client) {
 	return fake, client
 }
 
-// sent is the requests the fake was sent, in order.
 func (g *rateGitHub) sent() []string {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return append([]string(nil), g.requests...)
 }
 
-// answerPermissions makes every later token mint answer permissions, a JSON object, as the token's.
 func (g *rateGitHub) answerPermissions(permissions string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -153,12 +141,6 @@ func (g *rateGitHub) answerGrant(granted string) {
 	g.granted = granted
 }
 
-// A client built with a Counter counts each call made with a token it minted under the token's
-// installation, by the counter GitHub's answer names and the caller kind the call's context
-// carries, and one untagged as other. A call under the App's JWT and a call with a token the client
-// did not mint are in neither of the installation's own counts: the Counter counts the first among
-// the App's calls (Counter.AppJWT, the reading's app_jwt_own) and the second under installation
-// none, and tells its recorder of both, as of every call, for the series on /metrics.
 func TestARateCounterCountsAMintedTokensCallsUnderItsInstallationAndKind(t *testing.T) {
 	counter := githubrate.NewCounter()
 	_, client := startRateGitHub(t, WithRateCounter(counter))
@@ -294,9 +276,6 @@ func TestRefusedRESTPermitRecordsNoGitHubRequest(t *testing.T) {
 	}
 }
 
-// A client given a Counter and an HTTP client of its caller's (WithHTTPClient) counts each call
-// sent through that HTTP client, whichever of the two options came first, and leaves the HTTP
-// client as the caller passed it: New wraps the transport of a copy of it.
 func TestARateCounterCountsThroughAGivenHTTPClientInEitherOrder(t *testing.T) {
 	for _, row := range []struct {
 		name    string
@@ -330,8 +309,6 @@ func TestARateCounterCountsThroughAGivenHTTPClientInEitherOrder(t *testing.T) {
 	}
 }
 
-// A client built without a Counter reads as before and counts nothing: its OwnCalls answers four
-// empty maps, never nil, as does a nil client's.
 func TestAClientWithoutARateCounterReadsAndCountsNothing(t *testing.T) {
 	_, client := startRateGitHub(t)
 	ctx := context.Background()
@@ -351,9 +328,6 @@ func TestAClientWithoutARateCounterReadsAndCountsNothing(t *testing.T) {
 	}
 }
 
-// ReadInstallations asks GitHub at each call, so it names an installation added since the call
-// before, and leaves ListInstallations' cache as it was: the list the cache took stays its answer
-// for the cache's ten minutes, read from no request.
 func TestReadInstallationsAsksGitHubEachCallAndLeavesTheCacheAsItWas(t *testing.T) {
 	fake, client := startRateGitHub(t)
 	ctx := context.Background()
@@ -389,10 +363,6 @@ func TestReadInstallationsAsksGitHubEachCallAndLeavesTheCacheAsItWas(t *testing.
 	}
 }
 
-// A listed installation holds every permission GitHub's GET /app/installations named for it, as
-// GitHub named it, those the client reads nothing of among them (Granted), and the ones the client
-// reads as before (Permissions), and the App's id the list names for it. An installation listed
-// with no permissions holds an empty map.
 func TestAListedInstallationHoldsEveryPermissionGitHubNamed(t *testing.T) {
 	base := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/app/installations" {
@@ -430,10 +400,6 @@ func TestAListedInstallationHoldsEveryPermissionGitHubNamed(t *testing.T) {
 	}
 }
 
-// A permission GitHub names with a value that is no string fails no decode of an installation:
-// the list keeps the permissions whose access is a string, and the repository's installation
-// lookup, behind RepositoryToken, DeliveryPermissions, CheckSource and Installed, answers as
-// before.
 func TestAPermissionThatIsNoStringFailsNoDecode(t *testing.T) {
 	permissions := `{"contents":"read","some_future_flag":true,"limits":{"rate":5}}`
 	base := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
@@ -465,8 +431,6 @@ func TestAPermissionThatIsNoStringFailsNoDecode(t *testing.T) {
 	}
 }
 
-// SecondaryUntil is the end of the secondary limit the client's Counter noted for an installation
-// (githubrate.Counter.SecondaryUntil), and the zero time for a client with no Counter.
 func TestSecondaryUntilIsTheCountersNote(t *testing.T) {
 	counter := githubrate.NewCounter()
 	fake, client := startRateGitHub(t, WithRateCounter(counter))
@@ -492,8 +456,6 @@ func TestSecondaryUntilIsTheCountersNote(t *testing.T) {
 	}
 }
 
-// AppIdentity is the id and slug GitHub's GET /app answers to the App's JWT; a refused answer and
-// an answer that names no id or no slug are errors, never a zero id or an empty slug.
 func TestAppIdentityIsTheIDAndSlugGitHubAnswers(t *testing.T) {
 	for _, row := range []struct {
 		name    string
@@ -527,14 +489,6 @@ func TestAppIdentityIsTheIDAndSlugGitHubAnswers(t *testing.T) {
 	}
 }
 
-// ReadPastHold is sent while the shared ledger holds the token's installation for a REST call's
-// primary limit, where Read is not sent at all, and it answers GitHub's refusal at the limit as an
-// answer, with the headers that name the counter. The limit it met is noted on the attempt its
-// context carries and recorded under the installation's scope, as Read's would be, so every other
-// REST read of the installation holds. An answer under the limit is the answer GitHub gave. A
-// hold of every transport, a secondary limit or one whose kind no reader can tell, holds
-// ReadPastHold as it holds Read: GitHub asks a client to send nothing while a secondary limit
-// holds.
 func TestReadPastHoldIsSentWhileTheSharedLimitHoldsAndRecordsTheLimitItMeets(t *testing.T) {
 	limits := &holdingLimits{held: InstallationScope(7), restOnly: true}
 	fake, client := startRateGitHub(t, WithLimits(limits))
@@ -584,11 +538,6 @@ func TestReadPastHoldIsSentWhileTheSharedLimitHoldsAndRecordsTheLimitItMeets(t *
 	}
 }
 
-// A token can expire and be removed by another mint while its last request is still in flight.
-// The refusal belongs to the installation that sent the request even after that cache cleanup.
-// GitHub holds the request while the row mints anew, however long that takes.
-// githubtest.RequestDeadlineAtTheGiveUp ends the held call at the test's deadline.
-// RequestTimeout would end the held request as GitHub's failure.
 func TestReadPastHoldRecordsALimitAfterTheTokensScopeIsPruned(t *testing.T) {
 	limits := &holdingLimits{}
 	fake := &rateGitHub{limitedPath: "/repos/acme/web/actions/workflows", reset: time.Now().Add(time.Hour).Unix()}
@@ -626,7 +575,6 @@ func TestReadPastHoldRecordsALimitAfterTheTokensScopeIsPruned(t *testing.T) {
 		}
 		done <- err
 	}()
-	// The reading is the requests GitHub has answered so far; the held one is not among them.
 	testwait.Until(t, "ReadPastHold's request to reach GitHub, which holds it while the row expires its token", func() ([]string, bool) {
 		answered := fake.sent()
 		select {
@@ -652,11 +600,6 @@ func TestReadPastHoldRecordsALimitAfterTheTokensScopeIsPruned(t *testing.T) {
 	}
 }
 
-// holdingLimits is the shared ledger (Limits) with a limit in force on held for the next half hour
-// and on no other scope, none when held is empty; that limit holds every transport, or REST calls
-// alone where restOnly is set, as a REST call's primary limit does. It keeps the scope of each
-// limit it is asked to record, in order, and by scope the last wait a limit was recorded with; a
-// strike answers the wait it was recorded with.
 type holdingLimits struct {
 	held     string
 	restOnly bool
@@ -704,7 +647,6 @@ func (l *holdingLimits) recordedScopes() []string {
 	return append([]string(nil), l.recorded...)
 }
 
-// recordedWait is the last wait a limit under scope was recorded with, and false when none was.
 func (l *holdingLimits) recordedWait(scope string) (time.Duration, bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()

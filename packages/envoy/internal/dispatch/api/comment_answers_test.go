@@ -30,11 +30,6 @@ func requireReplyTo(t *testing.T, what string, got *string, want string) {
 	}
 }
 
-// A reply keeps the comment it answers. The write climbs the reply chain to the head of the
-// thread before it stores, so reply_to holds the head and the comment the writer answered was
-// lost; comments.answers holds the comment the request named. In a three-deep thread the leaf's
-// reply_to is still the root, exactly as before, and its answers is the middle comment; a reply
-// to the root records the root in both, so a reader never has to guess which replies carry it.
 func TestAReplyKeepsTheCommentItAnswers(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -129,8 +124,6 @@ func TestAReplyKeepsTheCommentItAnswers(t *testing.T) {
 	}
 }
 
-// A reply that names an ask and no comment answers no comment: its thread hangs under the ask,
-// which ask_id records, and answers stays null.
 func TestAReplyNamingAnAskAnswersNoComment(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -168,8 +161,6 @@ func TestAReplyNamingAnAskAnswersNoComment(t *testing.T) {
 	}
 }
 
-// A reply that names a block of a comment keeps both pointers: replies_to_block for the block
-// and answers for the comment it is a block of, while reply_to stays the thread's head.
 func TestAReplyNamingABlockKeepsBothPointers(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -236,9 +227,6 @@ func TestAReplyNamingABlockKeepsBothPointers(t *testing.T) {
 	}
 }
 
-// The graph nests a reply under the comment it answers: ?to=<the middle comment>&kind=answers is
-// the leaf's edge to it, and the replies_to edges the view listed before are unchanged - both
-// replies still point at the thread's head and at nothing else.
 func TestTheGraphListsTheCommentAReplyAnswers(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -283,8 +271,6 @@ func TestTheGraphListsTheCommentAReplyAnswers(t *testing.T) {
 	}
 }
 
-// A delivery callback's reply answers the comment it was handed, not the head of that comment's
-// thread: its reply_to climbs to the head exactly as before, and answers is comment {id}.
 func TestADeliveryCallbackReplyAnswersTheCommentItWasHanded(t *testing.T) {
 	t.Parallel()
 	const sessions = `[{"session_id":"s1","title":"planner","capabilities":["btw","steer"]}]`
@@ -347,11 +333,6 @@ func TestARootsDirectReplyIsReferencedOnce(t *testing.T) {
 	}
 }
 
-// The same read one comment deeper. Dispatch flattens a nested reply onto the head of its
-// thread, so the leaf's reply_to is the root and its answers is the middle comment: an
-// unfiltered read of what references the root lists one replies_to edge per reply and no
-// answers edge at all, each reply's answers edge folded away because its reply_to is that same
-// root (refs.foldsAnswers). TestARootsDirectReplyIsReferencedOnce is the two-deep control.
 func TestARootsUnfilteredReadListsEachReplyOnceAndNoAnswersEdge(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)

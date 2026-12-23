@@ -13,12 +13,6 @@ import (
 
 const conversationSession = "session-0123456789abcdef"
 
-// A Dispatch from before migration 0071 reads the rows it stores: an artifact an agent's conversation
-// owns has issue_key and project_key both null and ref_key agent/<session id>/<slug>, and every read
-// of artifacts.project_key answers an empty project for it rather than failing the scan (the fix
-// that landed on main first, sjawhar/legion#1802, so a revert reads such rows). This holds every one
-// of those reads, and every route over the row, to that on the row as 0071 stores it; the only other
-// no-project shape, a document whose project is nulled, is one artifacts_one_owner refuses.
 func TestArtifactReadsServeARowWithNoProject(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{})

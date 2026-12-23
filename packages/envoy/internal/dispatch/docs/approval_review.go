@@ -17,46 +17,22 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// An approval ask's fixed options: the labels a human's answer is matched against, and the ones
-// the approval request route offers.
 const (
 	ApprovalOptionApprove        = "Approve"
 	ApprovalOptionRequestChanges = "Request changes"
 )
 
-// A review's kind: who gave it. ReviewKindPerson is a person's review, given by answering an
-// approval request or from the document header; ReviewKindPlanReview is a plan review's approval
-// of a plan version, which no person is asked for (the approval request route refuses a plan
-// document). A review Dispatch carries to a later version keeps the kind of the review it
-// carries (writeCarriedReview), so a restored plan version is still the plan review's approval.
 const (
 	ReviewKindPerson     = "person"
 	ReviewKindPlanReview = "plan_review"
 )
 
-// ReviewKinds are the kinds that may be recorded on an artifact review.
 var ReviewKinds = []string{ReviewKindPerson, ReviewKindPlanReview}
 
-// ReviewColumns selects one artifact_reviews row in the order ScanReview reads it.
 const ReviewColumns = `id::text, artifact_id::text, version, state, kind, carries_version, actor, reason, ask_id::text, created_at, event_seq, content_sha256, content_sha256_source`
 
-// ReviewOrder sorts a document's reviews newest first by the order their events committed: the
-// event sequence each review kept on its document's owner, then, for a review recorded before the
-// sequence was kept, its own time and id. Every review written once migration 0120 committed
-// carries a sequence, whichever release wrote it: this release's QueueReview writes it, and the
-// migration's deferred trigger gives one to a review the release before it writes during a
-// rollout or a rollback. A row without one was committed before that migration, so every row that
-// carries a sequence is newer than every row without one, which `nulls last` says. created_at is
-// the review's transaction start, so it places two reviews only when neither carries a sequence.
-// This holds only while QueueReview is the one writer of the table: the code-rule analyzer
-// reviewwrite (internal/lint/reviewwrite) refuses an insert into or update of artifact_reviews
-// anywhere else in the module. Its id is the table's column, artifact_reviews.id: a bare `id` in
-// an order by names the output column ReviewColumns selects, `id::text`, which orders the same
-// and which no index holds, so artifact_reviews_by_artifact_event_seq could not give the order
-// whole. Every read that orders by it selects from artifact_reviews under that name.
 const ReviewOrder = `event_seq desc nulls last, created_at desc, artifact_reviews.id desc`
 
-// ScanReview decodes one ReviewColumns row.
 func ScanReview(row pgx.Row) (model.ArtifactReview, error) {
 	var review model.ArtifactReview
 	var actor []byte
@@ -69,39 +45,10 @@ func ScanReview(row pgx.Row) (model.ArtifactReview, error) {
 	return review, nil
 }
 
-// QueueReview records a review of artifact pinned to version and appends its event,
-// artifact.approved or artifact.changes_requested, on the document's owner: its issue when it
-// belongs to one, else the document itself. kind is who gave it (ReviewKindPerson,
-// ReviewKindPlanReview). askID is the approval ask the review answers, nil
-// when it was given from the document header with no request open. The review row keeps the
-// event's sequence on that owner (event_seq), which places a read of the review among the owner's
-// events. It records no carry: the review's carries_version is null, which only a carry's own
-// write sets (writeCarriedReview, queueReview).
-//
-// Every caller already holds the owner's lock before it queues this, and its statements go on one
-// write phase's batch: the row is inserted before the event is appended and its sequence written
-// after. The review's id is chosen here, so the statement that writes that sequence names the row,
-// and takes the sequence from the event the statements before it appended (store.LatestEventID):
-// nothing is read back in Go between them. The update that writes the sequence runs the
-// foreign-key checks again, since Postgres re-checks a row its own transaction inserted, and so
-// asks for the same FOR KEY SHARE locks the insert took: the transaction already holds them, so
-// the request never waits. Migration 0120's trigger, which gives the release before this one's
-// reviews their sequence, would give this row its sequence too, but only at the commit, the first
-// moment the event exists for every release; so the batch writes it itself, and the row is right
-// for any read the caller makes before it commits. The trigger then finds the row sequenced and
-// leaves it. written receives the review and its event as the batch leaves them, and the caller,
-// which owns the transaction, publishes the event after its commit.
-//
-// It belongs to no service, so the warning of a review whose version names no stored text goes to
-// the default logger as it is when the batch runs. A caller joined to a service's transaction
-// queues through its ledger instead (Ledger.QueueReview), whose warning goes to that service's.
 func QueueReview(b *store.WriteBatch, broker *events.Broker, artifact model.Artifact, version int, state, kind string, actor model.Actor, reason *string, askID *string, written func(model.ArtifactReview, model.Event)) error {
 	return queueReview(nil, b, broker, artifact, version, state, kind, actor, reason, askID, nil, written)
 }
 
-// QueueReview is the package's QueueReview for a caller joined to this ledger's transaction, its
-// warning going to the logger of the service that joined it (Join), or where the default points
-// for a ledger of no service.
 func (l *Ledger) QueueReview(b *store.WriteBatch, broker *events.Broker, artifact model.Artifact, version int, state, kind string, actor model.Actor, reason *string, askID *string, written func(model.ArtifactReview, model.Event)) error {
 	return queueReview(l.logger(), b, broker, artifact, version, state, kind, actor, reason, askID, nil, written)
 }
@@ -180,12 +127,8 @@ func queueReview(logger *slog.Logger, b *store.WriteBatch, broker *events.Broker
 	return nil
 }
 
-// ReviewHashFill counts rows pinned by the repair and rows whose version has no stored text.
 type ReviewHashFill struct{ Filled, Unhashable int }
 
-// FillReviewContentHashes pins old reviews in bounded batches, newest first in ReviewOrder, so a
-// batch is the same set of rows on every process that runs it. The update trigger derives the
-// true hash and marks its provenance backfill; an existing pin never moves.
 func FillReviewContentHashes(ctx context.Context, q store.Queryer) (ReviewHashFill, error) {
 	var result ReviewHashFill
 	for {
@@ -232,34 +175,14 @@ const newestReviewQuery = `
 	limit 1
 `
 
-// LatestApprovedReview is the newest approval of artifactID, whoever gave it, or nil when nobody
-// has approved the document at any version.
 func LatestApprovedReview(ctx context.Context, q store.Queryer, artifactID string) (*model.ArtifactReview, error) {
 	return newestReview(ctx, q, "latest approved review", latestApprovedReviewQuery, artifactID)
 }
 
-// NewestReview is the newest review of artifactID in any state, whoever gave it, or nil when
-// nobody has reviewed the document. It orders as every newest-review read does, by the order the
-// reviews' events committed (ReviewOrder): artifact_reviews.created_at is its transaction's start
-// and its id is random, so a review that committed later can carry the earlier pair - an approval
-// a version write carries forward (carryApproval) against an approval committed while that write
-// was open, among others.
 func NewestReview(ctx context.Context, q store.Queryer, artifactID string) (*model.ArtifactReview, error) {
 	return newestReview(ctx, q, "newest review", newestReviewQuery, artifactID)
 }
 
-// NamedDocumentsApproved reports whether every document an approval request names stands
-// approved at the version the request names for it. It is the one place that rule is written:
-// the approval request route asks it to decide whether a request needs a row at all, and
-// carryApproval asks it to decide whether carrying one document's approval answers the open
-// request. known is the one document the caller has already judged - the document the request
-// was made on, or the one whose approval is being carried - and knownApproved its verdict;
-// every other document is read here.
-//
-// A document counts as approved only when its newest review, in any state, is an approval of
-// the version the request names. The newest approval alone cannot see a later request for
-// changes, so a request a person answered "Request changes" on would otherwise read as settled
-// and the person never be asked again about the document they rejected.
 func NamedDocumentsApproved(ctx context.Context, q store.Queryer, documents []model.AskApprovalDocument, known string, knownApproved bool) (bool, error) {
 	return namedDocumentsApproved(ctx, q, documents, known, knownApproved, nil)
 }

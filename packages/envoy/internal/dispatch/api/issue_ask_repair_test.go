@@ -32,7 +32,6 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-// RepairIssueAsks runs one pass without taking the lease or retrying issues from an earlier pass.
 func RepairIssueAsks(ctx context.Context, deps Deps, markedSince *time.Time) (IssueAskRepair, error) {
 	s := &server{deps: deps}
 	repair, _, _, err := s.repairIssueAsks(ctx, markedSince, nil)
@@ -266,10 +265,6 @@ func TestTheIssueAskRepairRunsItsFirstLeasedPassWhenItsLoopStarts(t *testing.T) 
 	testwait.Receive(t, "the issue ask repair loop to stop", stopped)
 }
 
-// A closed issue still holding a plain ask, an ask block and an approval request has each
-// withdrawn by the repair, naming the issue's latest closer with every field the close event
-// stores, dated when the repair ran. A second repair changes nothing, and a later reopen restores
-// them.
 func TestRepairWithdrawsTheOpenAsksOfAnIssueClosedWithoutWithdrawing(t *testing.T) {
 	t.Parallel()
 	f := newRepairFixture(t)
@@ -353,7 +348,6 @@ func TestRepairWithdrawsTheOpenAsksOfAnIssueClosedWithoutWithdrawing(t *testing.
 	requireLiveText(t, f.handler, issue.PrimaryArtifactID, `#close-decision state="open"`)
 }
 
-// Two repairs started together serialise on the issue's row: each ask is withdrawn once.
 func TestTwoRepairsAtOnceWithdrawEachAskOnce(t *testing.T) {
 	t.Parallel()
 	f := newRepairFixture(t)
@@ -398,8 +392,6 @@ func TestTwoRepairsAtOnceWithdrawEachAskOnce(t *testing.T) {
 	}
 }
 
-// A closed issue with no issue.closed event has no closer to name: the repair logs it and leaves
-// its asks open, writing nothing.
 func TestRepairSkipsAClosedIssueWithNoClosingEvent(t *testing.T) {
 	t.Parallel()
 	f := newRepairFixture(t)
@@ -426,9 +418,6 @@ func TestRepairSkipsAClosedIssueWithNoClosingEvent(t *testing.T) {
 	}
 }
 
-// An open issue still holding the asks its close withdrew - reopened by a release older than the
-// restoration - gets them back, credited to the actor of the event that reopened it, not to a
-// later editor.
 func TestRepairRestoresTheWithdrawnAsksOfAnIssueReopenedWithoutRestoring(t *testing.T) {
 	t.Parallel()
 	f := newRepairFixture(t)
@@ -489,16 +478,6 @@ func TestRepairRestoresTheWithdrawnAsksOfAnIssueReopenedWithoutRestoring(t *test
 	}
 }
 
-// A browser on another process's room - one that never hears of the close, as a process of an
-// older build does not, or has not yet when its room stores the write - writes an ask block into a
-// closed issue's document, leaving it owing a settlement that the other process, whose settle
-// delay is an hour, does not run here. The repair gives that issue the close's final sweep, so the
-// block reads resolved, and the sweep's write arms this process's settlement of the document,
-// which runs on the closed issue as on an open one and saves what the sweep wrote: the block still
-// has no ask, the latest version shows it resolved, and the one event the issue gains is that
-// version's artifact.version, which notifies nobody. A closed issue whose document owes no
-// settlement is not touched. The sweep writes the state only while another build serves, for that
-// build's pages (docs.WriteIssueAskStates), so the test registers a process of each of two builds.
 func TestRepairSweepsAClosedIssuesDocumentWrittenByAnotherProcess(t *testing.T) {
 	t.Parallel()
 	f := newRepairFixture(t)
@@ -559,11 +538,6 @@ func TestRepairSweepsAClosedIssuesDocumentWrittenByAnotherProcess(t *testing.T) 
 	}
 }
 
-// TestAnIntervalRepairSweepsOnlyTheDocumentsMarkedSinceItsLastPass proves the interval pass
-// does not read every closed issue's documents again each interval: a document whose owed
-// settlement was marked before the pass's bound is left for a full pass, while one marked after
-// it is swept. The sweep writes only while another build serves (docs.WriteIssueAskStates), so
-// the test registers a process of each of two builds.
 func TestAnIntervalRepairSweepsOnlyTheDocumentsMarkedSinceItsLastPass(t *testing.T) {
 	t.Parallel()
 	f := newRepairFixture(t)
@@ -615,15 +589,6 @@ func TestAnIntervalRepairSweepsOnlyTheDocumentsMarkedSinceItsLastPass(t *testing
 	requireLiveTree(t, f.documents, stale.PrimaryArtifactID, `#other-room urgency="low" multiple="false" state="resolved"`)
 }
 
-// A repair pass that finds nothing to change writes nothing, so the interval passes' bound keeps
-// what it swept out of the next sweep. One issue is closed by this release, its document owing
-// the settlement its close's own block-state write left and its ask block reading resolved;
-// another is closed by an older release, holding a plain ask and an ask block a browser wrote
-// that no settlement indexed, which the first pass withdraws and sweeps. A second full pass, and
-// then an interval pass bounded one interval back, each change nothing, append no update to
-// either document, and leave each document's owed settlement marked when it was. The close and
-// the sweep write block states only while another build serves (docs.WriteIssueAskStates), so the
-// test registers a process of each of two builds.
 func TestARepairThatChangesNothingAppendsNoUpdateAndMarksNoDocument(t *testing.T) {
 	t.Parallel()
 	f := newRepairFixtureSettlingAfter(t, time.Hour)
@@ -708,15 +673,6 @@ func (d *issueAskFailingDocs) takeWrites() map[string]int {
 	return writes
 }
 
-// One issue whose repair fails every pass does not hold the interval passes' window back: the pass
-// it fails in still moves the window to one interval before its own start, so the next pass sweeps
-// only the documents marked owing since, and the failed issue, carried into that pass, is tried
-// again. Three closed issues' documents owe a settlement marked a day ago: one issue's repair
-// fails, one document is marked again after the first pass, and one is left as it is. The first
-// pass, bounded by nothing, reaches all three issues; the second reaches the failed issue and the
-// one marked again, never the third. A close leaves its documents owing a settlement by writing
-// its block states, which it does only while another build serves (docs.WriteIssueAskStates), so
-// the test registers a process of each of two builds.
 func TestARepairPassThatFailsOneIssueStillMovesTheWindowAndRetriesIt(t *testing.T) {
 	t.Parallel()
 	f := newRepairFixtureSettlingAfter(t, time.Hour)
@@ -869,18 +825,6 @@ func TestAnAskRepairDeadlineKeepsItsRefusalAndDeadlineInTheLog(t *testing.T) {
 	}
 }
 
-// The deploy of the block index: migration 0121 marks every document owed a block index, with no
-// block indexed. This test runs one ask repair pass before starting the block-index loop
-// (RunBlockIndexReconciliation) to exercise that ordering.
-// An issue an older release closed without withdrawing still holds an open ask block,
-// which the repair withdraws, writing its state into the live document and no version - while
-// another build serves, for that build's pages (docs.WriteIssueAskStates), so the test registers
-// a process of each of two builds. That write leaves the document owing a settlement, which runs
-// on the closed issue as on an open one: it writes the version after the latest, showing the block
-// resolved, and changes no ask. The loop leaves the document to that settlement while its live
-// text is ahead of its version, as it leaves an open issue's, so the document ends indexed at the
-// new version with nothing owed, the ask is still withdrawn with its one ask.resolved, and every
-// block of the document resolves by its dispatch://KEY/spec#b- reference.
 func TestTheBlockIndexAfterTheBootRepairIndexesAClosedIssuesDocument(t *testing.T) {
 	t.Parallel()
 	f := newRepairFixture(t)

@@ -1,8 +1,3 @@
-// agent_tokens_p0_test.go holds the personal tokens to G2 of dispatch://INFRA-5637: a personal
-// token holds p0 (model.ScopeP0) only where its maker gave it, at the mint or at a later change of
-// its scopes, and only a credential that holds p0 gives it. A mint that names no scopes gives every
-// scope its maker holds but p0 and issue-create. read and p0 never share a token. The tests need
-// DISPATCH_TEST_DATABASE_URL, as every test of this package that opens a store.
 package api
 
 import (
@@ -109,11 +104,6 @@ func TestSettingsScopeMustBeExplicitAndCannotBeReadOnly(t *testing.T) {
 	}
 }
 
-// TestAMintGivesP0OnlyWhereItsMakerNamesIt: a browser's mint that names no scopes holds person and
-// approve, and no p0; one naming person, approve and p0 holds the three; one naming p0 alone holds
-// p0 alone. A token holding person, approve and p0 that mints naming no scopes gives person and
-// approve, and naming person and p0 gives those two. GET /api/v1/me/agent-tokens lists each token
-// with the scopes it holds, p0 among them where it is held.
 func TestAMintGivesP0OnlyWhereItsMakerNamesIt(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -157,11 +147,6 @@ func TestAMintGivesP0OnlyWhereItsMakerNamesIt(t *testing.T) {
 	}
 }
 
-// TestACredentialWithoutP0CannotGiveIt: a token holding person and approve, which may mint and
-// change its person's tokens, is refused 403 OAUTH_SCOPE_REQUIRED, with the challenge naming p0,
-// each time it names p0: a mint, a change of its own scopes, a change of another token, and a
-// change of a token that holds p0 already to a set that names p0. After them alice's tokens are
-// listed as before, and no token holds p0 that did not.
 func TestACredentialWithoutP0CannotGiveIt(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -187,10 +172,6 @@ func TestACredentialWithoutP0CannotGiveIt(t *testing.T) {
 	requireTokensUnchanged(t, handler, before)
 }
 
-// TestAChangeOfScopesGivesP0FromACredentialThatHoldsIt: a browser's change of a token holding
-// person and approve to a set that adds p0 is taken, and so is the same change of another such
-// token by a token holding person, approve and p0. Each answers 200 with the token holding p0, and
-// the token list shows p0 on the changed token.
 func TestAChangeOfScopesGivesP0FromACredentialThatHoldsIt(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -219,10 +200,6 @@ func TestAChangeOfScopesGivesP0FromACredentialThatHoldsIt(t *testing.T) {
 	}
 }
 
-// TestReadAndP0NeverShareAToken: a browser's mint naming read and p0, and one naming read, person
-// and p0, are 400 TOKEN_SCOPES_INPUT, and so are a change of a read-only token to person and p0 and
-// a change of a token that writes to read and p0. No answer is a 500, and alice's tokens are listed
-// as before.
 func TestReadAndP0NeverShareAToken(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)

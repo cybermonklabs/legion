@@ -19,15 +19,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// databaseURLEnv names the server the target's postgres service starts (bazel/go/services.bzl).
 const databaseURLEnv = "DISPATCH_TEST_DATABASE_URL"
 
-// TestMain takes every GIT_ variable out of the process's environment and names no git
-// configuration file, so that neither a test's own git nor the command's reads the repository,
-// the settings or the credentials of the machine it runs on: a Legion pod hands every process
-// GIT_ variables of its own. It sets them here, before any test, so the tests can run beside each
-// other. It also makes the directory of the source builds the embedded set's proofs share
-// (embeddedSources), which outlives each test, and removes it after the last.
 func TestMain(m *testing.M) {
 	for _, variable := range os.Environ() {
 		if name, _, _ := strings.Cut(variable, "="); strings.HasPrefix(name, "GIT_") {
@@ -98,7 +91,6 @@ func testDatabase(t *testing.T, server string) scratchDatabase {
 	return database
 }
 
-// copyDatabase is a file copy of from, which no session may hold, dropped when the test ends.
 func copyDatabase(t *testing.T, server string, from scratchDatabase) scratchDatabase {
 	t.Helper()
 	ctx := context.Background()
@@ -165,7 +157,6 @@ func (c crafted) fs() fstest.MapFS {
 	return files
 }
 
-// The fixture's recording rule is independent of this head's policy for shipped migrations.
 func (c crafted) load(t *testing.T) []pgmigrate.Migration {
 	t.Helper()
 	set, err := pgmigrate.Load(c.fs(), "migrations")
@@ -313,9 +304,6 @@ func hasFinding(findings []finding, check string, words ...string) bool {
 	return false
 }
 
-// updatesBeforeThePostData is text, a baseline, with its UPDATE statements moved to where the cut
-// wrote them before it held them after the indexes: right before the post-data section, the last
-// dump the baseline holds, so every index is built after them.
 func updatesBeforeThePostData(t *testing.T, text string) string {
 	t.Helper()
 	var updates, rest strings.Builder
@@ -335,8 +323,6 @@ func updatesBeforeThePostData(t *testing.T, text string) string {
 	return kept[:at] + updates.String() + kept[at:]
 }
 
-// indexesWithCheckXmin is the name of each index of the database databaseURL names that has
-// pg_index.indcheckxmin, in name order.
 func indexesWithCheckXmin(t *testing.T, databaseURL string) []string {
 	t.Helper()
 	names, err := indexesHoldingXmin(context.Background(), databaseURL)

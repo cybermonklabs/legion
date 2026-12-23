@@ -35,8 +35,6 @@ func putDefaultAssignee(t *testing.T, handler http.Handler, project string, assi
 	return decodeBody[projectDefaultAssigneeRow](t, response)
 }
 
-// The PUT sets and changes a project's default, answering {project, assignee} each time, and
-// refuses to clear it: a project always names the person its unowned work lands on.
 // If this test fails because it is brittle, delete it.
 func TestPutProjectDefaultAssigneeSetsChangesAndRefusesClearing(t *testing.T) {
 	t.Parallel()
@@ -66,8 +64,6 @@ func TestPutProjectDefaultAssigneeSetsChangesAndRefusesClearing(t *testing.T) {
 	}
 }
 
-// An unknown project is a 404, and a login nobody has signed in as is refused before anything is
-// stored.
 // If this test fails because it is brittle, delete it.
 func TestPutProjectDefaultAssigneeRefusesUnknownProjectAndLogin(t *testing.T) {
 	t.Parallel()
@@ -91,10 +87,6 @@ func TestPutProjectDefaultAssigneeRefusesUnknownProjectAndLogin(t *testing.T) {
 	}
 }
 
-// A body that names no assignee at all is refused and stores nothing, as a body whose assignee
-// is null is: the contract's ProjectDefaultAssigneeInput requires the field, and a project
-// always names the person its unowned work lands on, so neither a PUT of `{}` nor one of
-// `{"assignee": null}` may wipe it.
 func TestPutProjectDefaultAssigneeRefusesABodyWithoutAssignee(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -113,9 +105,6 @@ func TestPutProjectDefaultAssigneeRefusesABodyWithoutAssignee(t *testing.T) {
 	}
 }
 
-// The list route answers every project with the person it defaults to, by key — every project
-// names one, the person who created it until somebody moves it — and an empty list, never null,
-// where there is no project at all.
 // If this test fails because it is brittle, delete it.
 func TestListProjectDefaultAssigneesOrdersByProjectKey(t *testing.T) {
 	t.Parallel()
@@ -142,10 +131,6 @@ func TestListProjectDefaultAssigneesOrdersByProjectKey(t *testing.T) {
 	}
 }
 
-// Reading the defaults needs the person scope and moving one needs the settings scope: a
-// credential the deployment configured holds neither and is turned away from both, a person's own
-// token holding person alone reads the defaults and is refused the move, and one holding settings
-// beside it moves the default as the person's browser does.
 func TestProjectDefaultAssigneeReadNeedsPersonAndWriteNeedsSettings(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -182,7 +167,6 @@ func TestProjectDefaultAssigneeReadNeedsPersonAndWriteNeedsSettings(t *testing.T
 	}
 }
 
-// The PUT appends one quiet event on the project: settings, retained and streamed, waking nobody.
 func TestPutProjectDefaultAssigneeAppendsAQuietEvent(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -202,13 +186,6 @@ func TestPutProjectDefaultAssigneeAppendsAQuietEvent(t *testing.T) {
 	}
 }
 
-// The event names both people the move carried rows between: the default the project named
-// before the write and the one it names after it, sorted and each named once, as a hand-on
-// names its pair (api/ask_asked_of.go). A question without an explicit recipient on an unassigned
-// issue follows the project's default, so this write moves it between Inboxes, and a
-// reader who refreshes only the new default's list leaves the old one holding rows the server
-// no longer gives them. A PUT naming the person the project already defaults to moves nobody
-// and says so, as the one login it names once.
 func TestPutProjectDefaultAssigneeNamesTheMovedLogins(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)

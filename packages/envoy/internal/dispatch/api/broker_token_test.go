@@ -1,9 +1,3 @@
-// broker_token_test.go drives the real server with the fifth credential kind: an access token the
-// secrets broker issued, presented under the RFC 9449 DPoP scheme. The broker is a stub answering
-// what each test says a token is, and every proof comes from internal/cipher/helper's DPoP
-// transport — the producer a real caller uses — so no second signer of this package's own can
-// drift from it. Both stand-ins are internal/ciphertoken/ciphertokentest's, the ones that
-// package's own suite drives.
 package api
 
 import (
@@ -287,9 +281,6 @@ type refusalAnswer struct {
 	Error string `json:"error"`
 }
 
-// TestALiveBrokerTokenWithASoundProofIsAccepted: the two checks together admit the caller, and
-// whoami reports the session the token proved, the person it acts for and the project it may
-// write.
 func TestALiveBrokerTokenWithASoundProofIsAccepted(t *testing.T) {
 	t.Parallel()
 	rig := newBrokerTokenRig(t)
@@ -316,9 +307,6 @@ func TestALiveBrokerTokenWithASoundProofIsAccepted(t *testing.T) {
 	}
 }
 
-// TestAPersonScopedBrokerTokenCarriesNoProject: a dev box session's token names no single
-// project, so the caller carries none at all rather than an empty one, and whoami answers its
-// project scope, person.
 func TestAPersonScopedBrokerTokenCarriesNoProject(t *testing.T) {
 	t.Parallel()
 	rig := newBrokerTokenRig(t)
@@ -342,11 +330,6 @@ func TestAPersonScopedBrokerTokenCarriesNoProject(t *testing.T) {
 	}
 }
 
-// TestABrokerTokenWritesAsTheSessionItProves: the body's actor does not decide the session, which
-// the token carries. An absent one and a matching one are both taken, a matching one's origin is
-// kept because nothing else carries it, and the write is recorded as the token's session with the
-// person and project the token named. The project the writes go into is made by a person: a
-// token scoped to one project may not create another (project_scope.go).
 func TestABrokerTokenWritesAsTheSessionItProves(t *testing.T) {
 	t.Parallel()
 	rig := newBrokerTokenRig(t)
@@ -421,13 +404,6 @@ func TestABrokerTokenWritesAsTheSessionItProves(t *testing.T) {
 	}
 }
 
-// TestABrokerPersonIsStoredCanonicalOnASessionsRow: the broker answers the person of a
-// BROKER_EXCHANGE_ACCOUNTS or BROKER_EXCHANGE_WORKFLOWS entry as the entry writes it, and
-// Dispatch reads that person in its canonical form where it first reads the broker's answer
-// (ciphertoken's introspect, fold.Login), so a row a session writes under the token names its
-// owner as every other row and read of Dispatch names that person. The broker here answers a
-// person in mixed case with white space around it, the session comments under the token with no
-// actor in the body, and the comment's stored author names the canonical login as its owner.
 func TestABrokerPersonIsStoredCanonicalOnASessionsRow(t *testing.T) {
 	t.Parallel()
 	rig := newBrokerTokenRig(t)
@@ -473,21 +449,6 @@ func TestABrokerPersonIsStoredCanonicalOnASessionsRow(t *testing.T) {
 	}
 }
 
-// TestAWriteIsProvenOnlyWhereTheCredentialProvedItsSession: each credential below writes an
-// issue with a spec, a comment on it and an edit of the spec as one and the same session, and a
-// reader tells them apart by the stored actor's proven mark alone. A broker-issued token proved
-// the session, so the comment's author, the author of both versions - the spec's first, which
-// the issue's create writes, and the edit's, which the document service writes - and the actor
-// of both events carry proven: true. The shared agent token, a personal token and a pod's
-// service-account token prove no session, so the session their body names is recorded as it
-// always was and carries no mark, though it is the very session the broker's token proves.
-//
-// Each of those three also writes once with a forged body: its actor says proven: true, with an
-// act whose session_proven is true. Both are declared fields of model.Actor, so the server's
-// strict decode takes the body (every write below must answer its success code) and the mark
-// reaches the handler as the caller's own word. The write is still recorded with no mark on the
-// comment's author, either version's author or either event's actor: a server that copied the
-// body's actor, or its mark, into what it records fails every one of those assertions.
 func TestAWriteIsProvenOnlyWhereTheCredentialProvedItsSession(t *testing.T) {
 	t.Parallel()
 	issuer := newServiceTokenIssuer(t)
@@ -622,9 +583,6 @@ func requireSessionProven(t *testing.T, what string, actor model.Actor, want boo
 	}
 }
 
-// TestANamedBrokerTokenNamingTwoProjectsWritesNothing: no exchange mints a named token naming two
-// projects, and Dispatch reads a named token's project only where it names one. Such an answer is
-// refused before any write rather than read as a caller that names no project.
 func TestANamedBrokerTokenNamingTwoProjectsWritesNothing(t *testing.T) {
 	t.Parallel()
 	rig := newBrokerTokenRig(t)
@@ -642,14 +600,6 @@ func TestANamedBrokerTokenNamingTwoProjectsWritesNothing(t *testing.T) {
 	}
 }
 
-// TestAnOlderBrokersNamedAnswerWritesNothing: while an older broker replica answers introspection
-// for a named token this release stored (a rolling update, a canary, a rollback), it reads the
-// token's one project from the older `project` claim the exchange also writes, and answers
-// `"project":"<key>"` with no `projects`. Dispatch refuses that answer before any write, rather
-// than reading a named token naming no project, which it would hold to no project at all. This is
-// the reader's half and passes whatever the exchange stores; the writer's half, that the exchange
-// stores that claim at all, is TestANamedTokenStoresItsProjectUnderTheOlderClaimToo
-// (internal/cipher/oauth).
 func TestAnOlderBrokersNamedAnswerWritesNothing(t *testing.T) {
 	t.Parallel()
 	rig := newBrokerTokenRig(t)
@@ -666,9 +616,6 @@ func TestAnOlderBrokersNamedAnswerWritesNothing(t *testing.T) {
 	}
 }
 
-// TestANamedBrokerTokenWritesAnotherProject: a token an operator's entry mapped to one project
-// writes that project, and writes another project as a credential that names no project does
-// (INFRA-4799): an issue made in either is made in the project its body names.
 func TestANamedBrokerTokenWritesAnotherProject(t *testing.T) {
 	t.Parallel()
 	rig := newBrokerTokenRig(t)
@@ -695,10 +642,6 @@ func TestANamedBrokerTokenWritesAnotherProject(t *testing.T) {
 	}
 }
 
-// TestAPersonTokenWithProjectsLimitsNoWriteYet: a token acting as its person carries the list its
-// trade asked for, and that list names no project the token writes as its own: whoami names
-// none, and the token writes another project its person may write, exactly as a token naming no
-// project does. What later reads the list is Dispatch's own project access rule.
 func TestAPersonTokenWithProjectsLimitsNoWriteYet(t *testing.T) {
 	t.Parallel()
 	rig := newBrokerTokenRig(t)
@@ -727,10 +670,6 @@ func withPerson(request *http.Request, login string) *http.Request {
 	return request
 }
 
-// TestABrokerTokenRefusesABodyActorNamingAnotherSession: the one thing a body actor may not do is
-// name a writer that is not the credential's, and the refusal points the caller at whoami, which
-// names the session the token carries, so the caller can see what it should have sent. The
-// refusal does not name that session itself.
 func TestABrokerTokenRefusesABodyActorNamingAnotherSession(t *testing.T) {
 	t.Parallel()
 	rig := newBrokerTokenRig(t)
@@ -762,8 +701,6 @@ func TestABrokerTokenRefusesABodyActorNamingAnotherSession(t *testing.T) {
 	}
 }
 
-// TestABrokerTokenProvedByAnotherKeyIsRefused: a sound proof signed by a key the token is not
-// bound to is what a stolen token looks like, and it gets its own code.
 func TestABrokerTokenProvedByAnotherKeyIsRefused(t *testing.T) {
 	t.Parallel()
 	rig := newBrokerTokenRig(t)
@@ -780,10 +717,6 @@ func TestABrokerTokenProvedByAnotherKeyIsRefused(t *testing.T) {
 	}
 }
 
-// TestBrokerTokenRefusalsEachHaveTheirOwnCode: a token the broker does not hold as live and a proof
-// already spent are each refused 401 with a code of its own, and a broker that answers nothing is
-// a 503 (TestABrokerTokenTheBrokerCouldNotCheckIsAnswered503WithItsRetryAfter) — a caller told its
-// token was refused would discard a live one.
 func TestBrokerTokenRefusalsEachHaveTheirOwnCode(t *testing.T) {
 	t.Parallel()
 	t.Run("not live", func(t *testing.T) {
@@ -862,9 +795,6 @@ func requireProofStoreRefusal(t *testing.T, response *httptest.ResponseRecorder)
 	}
 }
 
-// A proof store that cannot record a live token's proof refuses the request 503
-// PROOF_STORE_UNAVAILABLE with Retry-After: 1, never as the broker's fault or as a
-// refusal of the token.
 func TestAProofStoreThatFailsGets503ProofStoreUnavailable(t *testing.T) {
 	t.Parallel()
 	rig := newBrokerTokenRig(t, func(o *ciphertoken.Options) { o.Replay = failingProofStore{} })
@@ -879,9 +809,6 @@ func TestAProofStoreThatFailsGets503ProofStoreUnavailable(t *testing.T) {
 	}
 }
 
-// A broker that cannot be reached is still the broker's fault, 503 BROKER_UNAVAILABLE: the proof
-// store's refusal is only the residue the broker's check leaves, and the store is never asked about
-// a token the broker did not answer for.
 func TestABrokerThatCannotBeReachedStillGets503BrokerUnavailable(t *testing.T) {
 	t.Parallel()
 	refused := "http://" + testport.Refused(t)
@@ -902,11 +829,6 @@ func TestABrokerThatCannotBeReachedStillGets503BrokerUnavailable(t *testing.T) {
 	}
 }
 
-// A proof store that does not answer holds no request past its bound. A double that blocks until
-// its context ends is answered PROOF_STORE_UNAVAILABLE once that context ends, and Dispatch's own
-// store, whose table another transaction holds locked, is answered PROOF_STORE_UNAVAILABLE while
-// the lock is still held: the spend's own bound (dpopreplay.DPoPProofs, proofSpendTimeout) ended its
-// wait, since nothing else would have.
 func TestAProofStoreThatHangsRefusesWithinItsBound(t *testing.T) {
 	t.Parallel()
 	t.Run("a double that blocks until its context ends", func(t *testing.T) {
@@ -951,13 +873,6 @@ func TestAProofStoreThatHangsRefusesWithinItsBound(t *testing.T) {
 	})
 }
 
-// TestABrokerTokenTheBrokerCouldNotCheckIsAnswered503WithItsRetryAfter: the broker answers an
-// introspection 503 asking for a wait when it could not check Dispatch's own account token
-// because the key set of that token's issuer could not be read. Dispatch answers 503
-// BROKER_UNAVAILABLE asking for that wait, a wait past a minute included, so its caller does not
-// send again sooner than the broker asked; a broker that answers nothing names no wait, and the
-// 503 carries no Retry-After, as it did before. The stub replays the broker's own answer, captured
-// from its server (unreadablekeysettest).
 func TestABrokerTokenTheBrokerCouldNotCheckIsAnswered503WithItsRetryAfter(t *testing.T) {
 	t.Parallel()
 	const presented = "a-token-the-broker-could-not-check-its-caller-for"
@@ -984,11 +899,6 @@ func TestABrokerTokenTheBrokerCouldNotCheckIsAnswered503WithItsRetryAfter(t *tes
 	})
 }
 
-// TestAMachineLoginsOwnTokenIsRefusedAndNeverFilledInFromTheBody: the broker sets a session and
-// a person only from an exchange's claims, so a machine login's own access token — live, bound
-// to the caller's key, issued to the agent-secrets helper — answers with neither. Dispatch
-// records every write under the session its credential proved, so such a token is refused by
-// name: whoami will not say who it is, and a write will not take the session its body names.
 func TestAMachineLoginsOwnTokenIsRefusedAndNeverFilledInFromTheBody(t *testing.T) {
 	t.Parallel()
 	rig := newBrokerTokenRig(t)
@@ -1024,10 +934,6 @@ func TestAMachineLoginsOwnTokenIsRefusedAndNeverFilledInFromTheBody(t *testing.T
 	}
 }
 
-// TestABrokerTokenUnderTheBearerSchemeIsRefusedAsItAlwaysWas: RFC 9449 Section 7.2 refuses a
-// DPoP-bound token presented under any other scheme, and Dispatch's bearer branches are untouched
-// — such a presentation is the unknown personal token it has always been, and the broker is never
-// asked about it.
 func TestABrokerTokenUnderTheBearerSchemeIsRefusedAsItAlwaysWas(t *testing.T) {
 	t.Parallel()
 	rig := newBrokerTokenRig(t)
@@ -1045,9 +951,6 @@ func TestABrokerTokenUnderTheBearerSchemeIsRefusedAsItAlwaysWas(t *testing.T) {
 	}
 }
 
-// TestADPoPPresentationWithoutABrokerIsRefusedAsItAlwaysWas: a Dispatch with no broker configured
-// has no such credential kind, and the answer is what any Authorization header that is not a
-// bearer has always been here.
 func TestADPoPPresentationWithoutABrokerIsRefusedAsItAlwaysWas(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -1062,9 +965,6 @@ func TestADPoPPresentationWithoutABrokerIsRefusedAsItAlwaysWas(t *testing.T) {
 	}
 }
 
-// TestTheOtherCredentialsAreUnaffectedByTheBrokerBranch: a cookie caller and a personal-token
-// caller resolve exactly as they did, on a server that decides broker tokens too — the personal
-// token's write still has to name its own session, since that credential proves none.
 func TestTheOtherCredentialsAreUnaffectedByTheBrokerBranch(t *testing.T) {
 	t.Parallel()
 	rig := newBrokerTokenRig(t)
@@ -1107,14 +1007,6 @@ func TestTheOtherCredentialsAreUnaffectedByTheBrokerBranch(t *testing.T) {
 	}
 }
 
-// TestDispatchKeepsABrokerAnswerTenMinutesAtMost: once the broker stops holding a token live,
-// Dispatch refuses it no later than ten minutes after the live answer it remembered, on a new
-// request (`dispatch whoami`'s route) and on an open socket's re-resolution (callerStillResolves),
-// so a person the broker stops serving loses Dispatch within that bound. The broker's live answer
-// expires an hour after it was given, so the token's own expiry ends nothing here. The cache reads
-// the verifier's clock (ciphertoken.Options.Now), a fake the row moves to ten minutes past the
-// remembered answer; a proof's acceptance stays on the real clock. Control: a cache that keeps a
-// live answer past ten minutes still serves both there, and the row fails naming each.
 func TestDispatchKeepsABrokerAnswerTenMinutesAtMost(t *testing.T) {
 	t.Parallel()
 	cacheClock := clocktest.New(time.Now())
@@ -1144,12 +1036,6 @@ func TestDispatchKeepsABrokerAnswerTenMinutesAtMost(t *testing.T) {
 	}
 }
 
-// TestTheRateRefusalCarriesTheWaitInItsHeader: the introspection bucket's refusal tells the
-// caller when to come back in Retry-After as well as in its prose, as the broker's own 429s do,
-// so a client reads the wait without parsing a sentence. The bucket here holds one request, so
-// the second presentation of a token the broker has not been asked about meets it. The bucket
-// reads the verifier's clock (ciphertoken.Options.Now), a fake here that never moves, so it
-// refills nothing between the two presentations however long the machine takes over them.
 func TestTheRateRefusalCarriesTheWaitInItsHeader(t *testing.T) {
 	t.Parallel()
 	bucketClock := clocktest.New(time.Now())
@@ -1177,11 +1063,6 @@ func TestTheRateRefusalCarriesTheWaitInItsHeader(t *testing.T) {
 	}
 }
 
-// TestAServiceOnlyBrokerTokenReadsAndIsNamedByWhoami: a machine nobody has signed in on holds a
-// token the broker says names a session and a service, no person and no project. It is a
-// session's credential like any other — whoami names the session and the service, and a read
-// answers — and only its writes are refused (the test below). whoami answers its project scope,
-// person, which is what tells it from a job's token, whose service writes.
 func TestAServiceOnlyBrokerTokenReadsAndIsNamedByWhoami(t *testing.T) {
 	t.Parallel()
 	rig := newBrokerTokenRig(t)
@@ -1220,11 +1101,6 @@ func TestAServiceOnlyBrokerTokenReadsAndIsNamedByWhoami(t *testing.T) {
 	}
 }
 
-// TestAServiceOnlyBrokerTokenIsRefusedEveryWrite: the refusal is at the one chokepoint register
-// wraps every mutating row in, so it covers every write class — a project's object, the
-// deployment's own rows, a write whose project its body names, and a session's own rows — and
-// the rows below are one of each. Each refusal names the command that makes the write possible,
-// and nothing lands.
 func TestAServiceOnlyBrokerTokenIsRefusedEveryWrite(t *testing.T) {
 	t.Parallel()
 	rig := newBrokerTokenRig(t)
@@ -1280,16 +1156,6 @@ func TestAServiceOnlyBrokerTokenIsRefusedEveryWrite(t *testing.T) {
 	}
 }
 
-// TestAPersonlessTokenWritesAsItsAccount: a token an account entry naming no person minted acts as
-// that account. whoami names the session and the account as its service, and no person, no
-// project and no scope; its writes land, of every class the sign-in check would refuse a
-// machine's — a project's object, a write whose body names its project and a session's own
-// rows — and each is recorded as the session the token proved, acting for the account and for no
-// person, proven. The session check still holds it to its own session's rows: an upload into
-// another session's conversation is 403 SESSION_SCOPE and stores nothing. The same writes under a
-// machine's token that names a service and no person stay refused
-// (TestAServiceOnlyBrokerTokenIsRefusedEveryWrite), and so does a route that needs the person
-// scope, which such a token does not hold.
 func TestAPersonlessTokenWritesAsItsAccount(t *testing.T) {
 	t.Parallel()
 	rig := newBrokerTokenRig(t)
@@ -1409,12 +1275,6 @@ func TestAPersonlessTokenWritesAsItsAccount(t *testing.T) {
 	}
 }
 
-// TestWhoamiSaysNoSignInForEveryCredentialThatMayWrite: whoami answers sign_in_required false for
-// every credential the sign-in check lets write — a personal token, the deployment's shared
-// token, a verified service-account token and a broker token that names a person — so a client
-// reading the field tells none of them to run `agent-secrets login`. The broker tokens naming a
-// service and no person are tested elsewhere: a machine's answers true, and an account's and a
-// job's answer false (TestAPersonlessTokenWritesAsItsAccount, TestAJobBrokerTokenIsNamedByWhoami).
 func TestWhoamiSaysNoSignInForEveryCredentialThatMayWrite(t *testing.T) {
 	t.Parallel()
 	issuer := newServiceTokenIssuer(t)
@@ -1452,10 +1312,6 @@ func TestWhoamiSaysNoSignInForEveryCredentialThatMayWrite(t *testing.T) {
 	}
 }
 
-// TestAServiceOnlyBrokerTokenWithNoProofIsRefused: the new caller kind changes nothing about how
-// a token is presented. A DPoP-bound token sent with no proof at all is refused where it always
-// was — the broker holds it live and the proof check is what turns it down — so no write
-// refusal is ever reached, there being no caller to refuse, and a write under it lands nothing.
 func TestAServiceOnlyBrokerTokenWithNoProofIsRefused(t *testing.T) {
 	t.Parallel()
 	rig := newBrokerTokenRig(t)
@@ -1483,10 +1339,6 @@ func TestAServiceOnlyBrokerTokenWithNoProofIsRefused(t *testing.T) {
 	}
 }
 
-// TestAJobBrokerTokenWritesAsItsSessionForItsService: a job's token names its identity as its
-// service and no person, and its writes land in the one project its entry names: an issue, a
-// comment on it and a change of its status. Each write's event names the session the token proved
-// as its actor, the job's identity as the service it acted for, and no owner.
 func TestAJobBrokerTokenWritesAsItsSessionForItsService(t *testing.T) {
 	t.Parallel()
 	rig := newBrokerTokenRig(t)
@@ -1545,10 +1397,6 @@ func TestAJobBrokerTokenWritesAsItsSessionForItsService(t *testing.T) {
 	}
 }
 
-// TestAJobBrokerTokenWritesEveryClass: the write rule that refuses a machine nobody signed in on
-// lets a job's token through at the same chokepoint, so a job's public token writes every class
-// TestAServiceOnlyBrokerTokenIsRefusedEveryWrite is refused: a project's object, a write whose
-// project its body names, the deployment's own rows, and its own session's rows.
 func TestAJobBrokerTokenWritesEveryClass(t *testing.T) {
 	t.Parallel()
 	rig := newBrokerTokenRig(t)
@@ -1585,17 +1433,6 @@ func TestAJobBrokerTokenWritesEveryClass(t *testing.T) {
 	}
 }
 
-// TestAJobsNamedTokenIsJudgedAsAPersonsNamedTokenForTheSameProject: a job's token whose entry
-// names one project is judged by the rule that judges a person's named token for that project.
-// Each write below (one whose body names another project, one to another project's object, and
-// the deployment's own project create) is sent under the job's token and under a person's named
-// token for the same project, and the job's answer has the status and the refusal code of the
-// person's. That answer is 201 for the issue made in the other project and for the comment on
-// the other project's issue, since a token that names one project writes a public project's
-// objects as a credential that names none does, and 403 PROJECT_SCOPE_DEPLOYMENT for the project
-// create (dispatch://INFRA-264). A person reads each write back: the job's write lands where the
-// answer is 201, and lands nothing where it is a refusal. The job's writes into its own project
-// are TestAJobBrokerTokenWritesAsItsSessionForItsService's.
 func TestAJobsNamedTokenIsJudgedAsAPersonsNamedTokenForTheSameProject(t *testing.T) {
 	t.Parallel()
 	rig := newBrokerTokenRig(t)
@@ -1658,10 +1495,6 @@ func TestAJobsNamedTokenIsJudgedAsAPersonsNamedTokenForTheSameProject(t *testing
 	}
 }
 
-// TestAJobsPublicTokenWritesEveryProjectAndTheDeployment: a job's token whose entry names public
-// writes wherever a token that names no project may, projects its list does not name included,
-// and its writes that belong to the deployment follow that rule too: the project check lets them
-// through.
 func TestAJobsPublicTokenWritesEveryProjectAndTheDeployment(t *testing.T) {
 	t.Parallel()
 	rig := newBrokerTokenRig(t)
@@ -1692,12 +1525,6 @@ func TestAJobsPublicTokenWritesEveryProjectAndTheDeployment(t *testing.T) {
 	}
 }
 
-// TestAJobBrokerTokenIsNamedByWhoami: whoami names a job's token by the session it proved and the
-// identity its entry lists as its service, with no owner and no OAuth scope; the project is the
-// one a named token's entry names, and none for a public token, which no one project limits; and
-// the project scope is the token's own, named or public, and sign_in_required is false, which is
-// what tells a job's token, whose service writes, from a machine's, which is refused every write.
-// GET /api/v2/me, whoami's successor, answers the same facts, the project scope among them.
 func TestAJobBrokerTokenIsNamedByWhoami(t *testing.T) {
 	t.Parallel()
 	rig := newBrokerTokenRig(t)
@@ -1789,15 +1616,6 @@ func TestAJobTokenWritesOnlyAsItsOwnSession(t *testing.T) {
 	}
 }
 
-// TestANarrowedTokenActsAsItsIdentityAndOnlyReads: a token narrowed to reading acts as the
-// identity the same trade without read would have, and holds less. For each answer of the golden
-// file the broker's own test holds its narrowed answers to, the actor is the session it names,
-// with the person or the service it names; a token narrowed from a named one names its one
-// project; a read-person token that names its person holds the person scope alone; every other
-// holds no scope. Each is marked read-only with the cut its answer names, and none holds approve
-// or carries the word read among its scopes. The control is the machine login's answer with the
-// project scope person and no read: the same identity, holding both scopes and not read-only, so
-// approve is withheld by the narrowing.
 // If this test fails because it is brittle, delete it.
 func TestANarrowedTokenActsAsItsIdentityAndOnlyReads(t *testing.T) {
 	t.Parallel()
@@ -1871,14 +1689,6 @@ func TestANarrowedTokenActsAsItsIdentityAndOnlyReads(t *testing.T) {
 	}
 }
 
-// TestNoMintHoldsLegionStatus: no credential mints a personal token that holds legion-status,
-// alone or beside person, and no edit gives it to one, and no such call changes a token. A
-// credential that may mint (a browser sign-in, a personal token holding approve) is refused 400
-// TOKEN_SCOPES_INPUT. A broker token a machine holds, scoped to a person, holds person alone and
-// never approve (brokerTokenActor), so the mint route's own scope refuses it first, 403
-// OAUTH_SCOPE_REQUIRED.
-// The table's own check refuses a row that holds it, so a write that passes the API cannot store
-// one either.
 func TestNoMintHoldsLegionStatus(t *testing.T) {
 	t.Parallel()
 	rig := newLegionStatusRig(t)
@@ -1949,12 +1759,6 @@ func TestNoMintHoldsLegionStatus(t *testing.T) {
 	})
 }
 
-// TestADaemonsWriteRecordsNoScopeAnActCannotCarry: a write from the Legion daemon's own broker
-// token records the session its token proved, with an act that names that session, and the act
-// records no scope: legion-status proves the daemon's own token for the records the daemon writes
-// of an issue (isIssueDaemon), not a grant an act carries, and an act's scopes are those of
-// model.Scopes alone, the Go side of DISPATCH_SCOPES, which @legion/contracts' ActorActSchema
-// holds an act's scopes to. A person-scoped broker token's act still records person.
 func TestADaemonsWriteRecordsNoScopeAnActCannotCarry(t *testing.T) {
 	t.Parallel()
 	rig := newLegionStatusRig(t)
@@ -1981,13 +1785,6 @@ func TestADaemonsWriteRecordsNoScopeAnActCannotCarry(t *testing.T) {
 	}
 }
 
-// TestABrokerTokenTiesItsSessionToItsPerson: the first request a broker-issued token makes records
-// its session's tie to the person it acts for (session_owners). A token that names a service and
-// no person ties its session to nobody, and so does a results token, whose person is not the one
-// whose code its run executes.
-//
-// Controls: take recordSessionToken out of brokerTokenActor, and session_owners holds no tie; drop
-// the results token's skip from recordSessionToken, and it holds the workflow's session too.
 func TestABrokerTokenTiesItsSessionToItsPerson(t *testing.T) {
 	t.Parallel()
 	rig := newBrokerTokenRig(t)
@@ -2023,11 +1820,6 @@ func TestABrokerTokenTiesItsSessionToItsPerson(t *testing.T) {
 	}
 }
 
-// TestTheSessionMemoryKeepsTheSessionsSeenLast: recordSessionToken's memory holds at most
-// sessionRecordsLimit sessions. A session seen again moves to the front, and a new one past the
-// limit drops the session seen least recently, not the one just seen again.
-//
-// Control: drop the eviction from remember, and the memory holds one session past its limit.
 func TestTheSessionMemoryKeepsTheSessionsSeenLast(t *testing.T) {
 	t.Parallel()
 	var records sessionRecords

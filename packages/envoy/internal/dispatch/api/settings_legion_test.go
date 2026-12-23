@@ -32,9 +32,6 @@ func seedLegionProjects(t *testing.T, handler http.Handler, keys ...string) {
 	}
 }
 
-// TestALegionSettingRoundTripsAndIsRemoved: a project that names no daemon reads null, a PUT names
-// its daemon, the GET reads it with the actor that set it, a second PUT moves the URL and keeps
-// that actor, and the DELETE removes it, leaving every other project's alone.
 func TestALegionSettingRoundTripsAndIsRemoved(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -195,7 +192,6 @@ func TestLegionDaemonDeleteUnboundBearerUsesBodyLimit(t *testing.T) {
 	}
 }
 
-// Legacy DELETE bodies remain accepted; the warning identifies callers who need to update.
 func TestLegionDaemonDeleteWarnsAndAcceptsNonJSONBodies(t *testing.T) {
 	// Not parallel: captureLog replaces the process-wide logger.
 	handler := newTestHandler(t)
@@ -346,8 +342,6 @@ func TestLegionDaemonDeleteReadsBoundSessionBodyForWarning(t *testing.T) {
 	}
 }
 
-// A bearer that proves no session, a personal token holding the settings scope alone, names its
-// acting session in the DELETE's actor: one with none is 400 ACTOR_KIND and leaves the daemon set.
 func TestLegionDaemonBearerRoundTripsThroughDatabase(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -429,10 +423,6 @@ func TestSettingsPersonWritesRecordNamedSession(t *testing.T) {
 	}
 }
 
-// TestAnUnknownProjectAndABadStateURLAreRefused: a setting names a project that exists, and a URL
-// every call can be built from. The project is read as every project route reads its path, so a
-// badly spelled key is 400 INVALID_PROJECT and an unknown project loadProject's 404
-// PROJECT_NOT_FOUND, whichever of the three daemon routes is called.
 func TestAnUnknownProjectAndABadStateURLAreRefused(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -473,10 +463,6 @@ func TestAnUnknownProjectAndABadStateURLAreRefused(t *testing.T) {
 	}
 }
 
-// TestALegionSettingIsRefusedToAProjectScopedToken: pointing Dispatch at a host is a write of a
-// setting that belongs to the deployment, and a credential that names one project holds no settings
-// scope, so both writes are refused 403 OAUTH_SCOPE_REQUIRED naming settings, though the path names
-// that very project, and the project keeps naming no daemon.
 func TestALegionSettingIsRefusedToAProjectScopedToken(t *testing.T) {
 	t.Parallel()
 	rig := newBrokerTokenRig(t)

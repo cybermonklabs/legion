@@ -121,11 +121,6 @@ func nulListener(t *testing.T) *httptest.Server {
 	return listener
 }
 
-// Every route that stores caller text refuses a U+0000 in any text field it takes, before it
-// writes anything: 400 NUL_CHARACTER naming the field, rather than the 500 of the statement
-// PostgreSQL refuses. The input layer makes the check once, for a JSON body's every string and
-// member name, a multipart upload's every field and its markdown file, and every path and query
-// parameter, so each row below is a route and one of its text fields.
 func TestEveryStoringRouteRefusesANulInItsText(t *testing.T) {
 	t.Parallel()
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
@@ -234,8 +229,6 @@ func TestEveryStoringRouteRefusesANulInItsText(t *testing.T) {
 	}
 }
 
-// A path or query parameter reaches a query as a read's text too, where PostgreSQL refuses a NUL as
-// it refuses one written, so a read refuses it the same way.
 func TestAReadRefusesANulInItsParameters(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -256,13 +249,6 @@ func TestAReadRefusesANulInItsParameters(t *testing.T) {
 	}
 }
 
-// Text that is not UTF-8 is refused like a U+0000, and for the same reason: PostgreSQL's text
-// cannot hold it (invalid byte sequence for encoding "UTF8"). JSON cannot carry it, since decoding
-// writes each invalid byte as U+FFFD, so it reaches only the channels the JSON check does not read:
-// a path or query parameter, whose query failed with a 500, and a multipart upload's fields, its
-// markdown file and a binary file part's Content-Type, which the upload stores as the artifact's
-// type. Each failed with a 500 or, for the markdown file, panicked the document writer and dropped
-// the connection. A markdown file stores no part header, so its Content-Type is not checked.
 func TestCallerTextThatIsNotUTF8IsRefused(t *testing.T) {
 	t.Parallel()
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{settle: time.Hour})
@@ -294,9 +280,6 @@ func TestCallerTextThatIsNotUTF8IsRefused(t *testing.T) {
 	}
 }
 
-// A refusal names the field it refuses without sending the caller's U+0000 back: a multipart field
-// whose own name spells one (RFC 2231's name* form, x%00y) is named with the six characters
-// \u0000, as a JSON member name or a query parameter name holding one is.
 func TestARefusalSendsBackNoNul(t *testing.T) {
 	t.Parallel()
 	handler, _, _ := newTestServer(t, testServerOptions{settle: time.Hour})
@@ -331,9 +314,6 @@ func TestARefusalSendsBackNoNul(t *testing.T) {
 	assertRefusal(t, "upload with a field named x\\u0000y", response.Code, response.Body.Bytes(), "NUL_CHARACTER", `x\u0000y`)
 }
 
-// A credential decision's or lookup's typed code is relayed to the secrets broker, which reads it
-// against its own PostgreSQL, and Dispatch is the only caller of those routes: a code holding a NUL
-// is refused here and never relayed.
 func TestTheCredentialRelayRefusesANulBeforeTheBroker(t *testing.T) {
 	t.Parallel()
 	rig := newFakeBrokerRig(t)
@@ -354,13 +334,6 @@ func TestTheCredentialRelayRefusesANulBeforeTheBroker(t *testing.T) {
 	}
 }
 
-// A browser's edit reaches the live document as a Yjs update, past every route's check, so it can
-// put a U+0000 into the document's text: typed or pasted into a paragraph, into an ask block's
-// question, or into text a comment anchors on. Text Dispatch takes from the tree to store carries
-// it as U+FFFD, what CommonMark reads it as: settlement writes the version, indexes the ask and
-// refreshes the anchor's quote, and agents go on editing and versioning the document. Stored as it
-// is, the character fails settlement every time it runs, and every edit or named version of the
-// document with it.
 func TestABrowsersNulLeavesTheDocumentVersionable(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
@@ -447,9 +420,6 @@ func TestABrowsersNulLeavesTheDocumentVersionable(t *testing.T) {
 	}
 }
 
-// A hand-built client can set a block's id to text holding a U+0000, which an ask row cannot
-// store. Settlement mints such an id again as it mints a missing one, so the document settles: the
-// ask is indexed under the new id and the version holds no NUL.
 func TestABlockIDHoldingANulIsMintedAgain(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
@@ -497,12 +467,6 @@ func TestABlockIDHoldingANulIsMintedAgain(t *testing.T) {
 	}
 }
 
-// The browser editor keeps the id a pasted typed block's `#id` names, which its parser reads up to
-// a quote, `#`, `.`, `<`, `=`, `>`, a backtick, `}` or whitespace, so `q:1` and `décision` are ids it
-// makes. PostgreSQL stores them, so settlement keeps them: an ask pasted under one is indexed under
-// it, takes its answer, and stays that one answered ask through the browser's next edit. Minting
-// such an id again would leave the answered row behind and index the block as a fresh open ask, the
-// question the human already answered back in their inbox.
 func TestABlockIDTheEditorKeepsFromAPasteSurvivesSettlement(t *testing.T) {
 	t.Parallel()
 	for _, id := range []string{"q:1", "décision"} {
@@ -552,14 +516,6 @@ func TestABlockIDTheEditorKeepsFromAPasteSurvivesSettlement(t *testing.T) {
 	}
 }
 
-// The browser editor gives a server attribute no default (proof-editor's writtenDefault), so an
-// ask block it pastes holds each of them as undefined, and y-prosemirror writes every attribute a
-// new node holds into the live document, an undefined one too, which the room reads as null: the
-// pasted block arrives with `state` null although the schema's default for it is `open`. The
-// server writes a server attribute into a block or nobody does, so such
-// a null reads as the block not holding the attribute: the room takes the paste, every read serves
-// the block with none of the server's attributes, and settlement opens its ask and stores a version
-// holding none of them either.
 func TestAnAskBlockPastedWithNullServerAttributesIsTaken(t *testing.T) {
 	t.Parallel()
 	documentService, handler, database := browserDocumentService(t)
@@ -631,9 +587,6 @@ func describeAsks(asks []model.Ask) string {
 	return "[" + strings.Join(described, " ") + "]"
 }
 
-// While a browser's block id holding a U+0000 is live and settlement has not yet minted it again,
-// a comment or an ask anchored inside that block is pinned to no block, as one spanning top-level
-// blocks is, rather than storing an id its row cannot hold.
 func TestAnAnchorInABlockWhoseLiveIDHoldsANulIsUnpinned(t *testing.T) {
 	t.Parallel()
 	documentService, handler, _ := browserDocumentService(t)
@@ -667,9 +620,6 @@ func TestAnAnchorInABlockWhoseLiveIDHoldsANulIsUnpinned(t *testing.T) {
 	}
 }
 
-// While a browser's block id holding a U+0000 is live, before settlement mints it again, every read
-// serves it as U+FFFD, as it serves the character in text, and a named version is stored with it
-// so. A typed block writes its id bare, `#` and the id, beside the attributes it writes quoted.
 // If this test fails because it is brittle, delete it.
 func TestABlockIDHoldingANulIsServedAndVersionedAsAReplacementCharacter(t *testing.T) {
 	t.Parallel()
@@ -711,10 +661,6 @@ func TestABlockIDHoldingANulIsServedAndVersionedAsAReplacementCharacter(t *testi
 	}
 }
 
-// Every read serves a U+0000 a browser left in the document as U+FFFD, so text is matched against
-// that text too, however a caller names what it read: a quote anchors a comment and finds a
-// replace's target, and a `# Title` quote and a `heading:` anchor find their heading. Text holding
-// the U+0000 itself is refused at the input layer.
 func TestAQuoteMatchesABrowsersNulAsEveryReadServesIt(t *testing.T) {
 	t.Parallel()
 	documentService, handler, _ := browserDocumentService(t)

@@ -10,13 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// TestAReadAtACutBeforeAnEditShowsNoMentionTheEditAdded: the edit of a comment that adds a
-// mention writes that mention's comment_mentions row, dated by its added_at, so a read of the
-// comment at a cut between its create and the edit shows the mention the create made alone, and a
-// read after the edit - now, or at a cut past it - shows both (dispatch://INFRA-7343, plan v9,
-// W2 and W3, the shapes table's comment_mentions row; the past-time read of comment_mentions,
-// asof.CutReadTables). The comment's create mentions one session through its mentions member,
-// and the edit's body names a second (text.ExtractAt).
 func TestAReadAtACutBeforeAnEditShowsNoMentionTheEditAdded(t *testing.T) {
 	t.Parallel()
 	world, takeCut := newAsOfThreadWorld(t, "CUT")

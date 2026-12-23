@@ -144,12 +144,6 @@ type logAnswer struct {
 	Offset int             `json:"offset"`
 }
 
-// TestV2LogPositions is c-log-position of dispatch://INFRA-4071 (R5), with c-unknown-keys' offset
-// case: a log names the field its after and before read in its index entry; an after above the
-// log's last written position, or one that is no position at all, is 400 POSITION_INVALID; a
-// before past the end answers the newest page; the global event log and the dismissed threads
-// answer a null total, and the
-// other logs an exact one; and an offset of a long log answers the page it names.
 func TestV2LogPositions(t *testing.T) {
 	t.Parallel()
 	tour := newRouteTour(t)

@@ -12,19 +12,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 )
 
-// Each row catches a change in what may protect another pull request: stale approvals, each
-// required check's own result at the head (failed, still running, with no passing run, or
-// passed), missing reads, GitHub's conflict answer, and the queue exception are independent
-// inputs. The repository requires the window's own check run too, which never counts, and a check
-// it does not require holds nothing, failed or running. A ready row's basis names the head where
-// an approval at the head stands, whatever its place among the approvals, else the commit of its
-// first standing approval: an approval of an earlier head counts at every later one, whatever
-// commits follow it, as GitHub counts it, and the required checks still decide at the head.
 func TestReadyPullRequest(t *testing.T) {
 	t.Parallel()
 	const head, older = "abcdef0123456789", "fedcba9876543210"
 	required := []string{"ci-ok", checknames.MergeWindowCheck, checknames.MergeBotCheck, "pr-title", "CodeQL"}
-	// passedBut is every required check but the window's own and name, passed at the head.
 	passedBut := func(name string) []string {
 		return slices.DeleteFunc([]string{"CodeQL", "ci-ok", "pr-title"}, func(n string) bool { return n == name })
 	}
@@ -46,10 +37,6 @@ func TestReadyPullRequest(t *testing.T) {
 		{"old checks", func(p *PullRequest) { p.ChecksHead = "old" }, false, "the checks of #7 at abcdef0"},
 		{"code scanning failed", func(p *PullRequest) { p.PassedChecks, p.FailedChecks = passedBut("CodeQL"), []string{"CodeQL"} }, false, ""},
 		{"window does not hold readiness", func(p *PullRequest) { p.FailedChecks = []string{"merge-window"} }, true, ""},
-		// The merge bot's check passes on
-		// a head only after that head's group passed, so no readiness read before a group counts
-		// it. A failed merge-bot at the head leaves the pull request ready, as a failed
-		// merge-window does.
 		{"the merge bot's check does not hold readiness", func(p *PullRequest) { p.FailedChecks = []string{checknames.MergeBotCheck} }, true, ""},
 		{"optional failed", func(p *PullRequest) { p.FailedChecks = []string{"Large PR label"} }, true, ""},
 		{"required running", func(p *PullRequest) { p.PassedChecks, p.RunningChecks = passedBut("ci-ok"), []string{"ci-ok"} }, false, ""},
@@ -90,10 +77,6 @@ func TestReadyPullRequest(t *testing.T) {
 		{"an earlier head's approval listed before a head approval", func(p *PullRequest) {
 			p.Approvals = append([]Approval{{Reviewer: "bob", Commit: older}}, p.Approvals...)
 		}, true, ""},
-		// GitHub's CONFLICTING answer at the head and base (Mergeable) makes an unqueued pull
-		// request not ready, after the head's state and before its reviews; a MERGEABLE answer at
-		// the same head clears it. A queue place that was read keeps the queued basis, and one that
-		// was not read is unread whatever GitHub answers.
 		{"conflicting, not queued", func(p *PullRequest) { p.Mergeable = MergeableConflicting }, false, ""},
 		{"conflicting, reviews unread", func(p *PullRequest) {
 			p.Mergeable, p.Unread = MergeableConflicting, []string{"reviews"}
@@ -109,24 +92,19 @@ func TestReadyPullRequest(t *testing.T) {
 			p.Unread = []string{"queue"}
 		}, false, "the queue of #7"},
 	}
-	// The refusal names the required check and how it stands at the head.
 	reasons := map[string]string{
 		"required failed":      "the required check ci-ok failed at abcdef0",
 		"code scanning failed": "the required check CodeQL failed at abcdef0",
 		"required running":     "the required check ci-ok is still running at abcdef0",
 		"required has no run":  "the required check ci-ok has no passing run at abcdef0",
 
-		// An approval of an earlier head still needs every required check to pass at the head.
 		"an earlier head's approval with running required check": "the required check ci-ok is still running at abcdef0",
 		"an earlier head's approval with missing required check": "the required check ci-ok has no passing run at abcdef0",
 		"an earlier head's approval with failed required check":  "the required check ci-ok failed at abcdef0",
 
-		// A request for changes stands beside any approval, of the head or of an earlier one.
 		"a request for changes beside an approval":                "changes requested by bob stand at abcdef0",
 		"a request for changes beside an earlier head's approval": "changes requested by bob stand at abcdef0",
 	}
-	// The exact basis of an approval at the head, of an approval of an earlier head, and of a head
-	// approval listed after an earlier head's.
 	bases := map[string]string{
 		"approved at head":                                         "approved at abcdef0",
 		"an approval of an earlier head":                           "approved at fedcba9",
@@ -159,14 +137,9 @@ func TestReadyPullRequest(t *testing.T) {
 			if p.Mergeable == MergeableConflicting && !got.Ready && got.Unread == "" && !strings.Contains(got.Reason, "conflicts with main") {
 				t.Fatalf("Ready = %+v: the refusal does not name GitHub's conflict with main", got)
 			}
-			// A queue place that was not read is never the "queued" basis: a queued pull request
-			// whose queue fact is unread is ready by its approval or not at all.
 			if p.Queued && QueuePlaceUnread(p) && got.Basis == "queued" {
 				t.Fatalf("Ready = %+v: ready on the queued basis with its queue place unread", got)
 			}
-			// Each refusal on a fact not read names that fact by the name its words give, and
-			// each refusal on a required check that did not pass names that check, so a reader
-			// that records a code reads no words.
 			facts := map[string]string{"the state of": UnreadState, "the reviews of": UnreadReviews,
 				"the checks of": UnreadChecks, "the queue of": UnreadQueue}
 			want := ""
@@ -193,12 +166,6 @@ func TestReadyPullRequest(t *testing.T) {
 		})
 	}
 
-	// A ranked pair whose changes conflict, every conflict question answered a conflict: #1 ranks
-	// above #2 on the board and holds it while #1 is ready. GitHub's CONFLICTING answer at #1's head
-	// and base makes #1 not ready, so it holds nothing and #2 is free; the answer cleared, #1 holds
-	// #2 again. A queued pull request lands whatever GitHub answers of its merge, so a queued #1
-	// flagged conflicting still holds #2, and so does a queued #2 flagged conflicting hold #1,
-	// which ranks above it: a queue entry holds at any rank.
 	t.Run("a ranked conflicting pair", func(t *testing.T) {
 		t.Parallel()
 		pull := func(n int, change ...func(*PullRequest)) PullRequest {
@@ -252,9 +219,6 @@ func TestReadyPullRequest(t *testing.T) {
 	})
 }
 
-// A pull request ready on its approval is ready since the earliest standing approval that makes
-// it ready was given, at its head or at an earlier one. The queued basis, or an approval whose time
-// no record holds, gives no time.
 func TestReadySinceIsWhenTheApprovalThatMakesItReadyWasGiven(t *testing.T) {
 	t.Parallel()
 	const head = "abcdef0123456789"

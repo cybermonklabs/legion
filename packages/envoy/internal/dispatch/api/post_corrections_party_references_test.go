@@ -1,11 +1,3 @@
-// post_corrections_party_references_test.go holds an edit and a delete of a post to the rule that
-// a mention is a reference (R4 of this change's spec). Who a post names is read out of its
-// body by the shared reader, so an edit changes who it names and sends nothing: the delivery
-// ledger (comment_mentions and comment_deliveries) keeps what the create delivered, and the edit
-// writes no row in it. The post's reference edges are planned again from the edited body
-// (planEditedItem, which reads the body with the shared reader and counts what the edit moves by
-// refs.EditedTargets), and a delete plans them from the empty body its clear leaves
-// (clearDeletedPostBody), so the post leaves the graph and every Referenced-by read.
 package api
 
 import (
@@ -102,11 +94,6 @@ func editMentionedComment(t *testing.T, handler http.Handler, id, body string) m
 	return decodeBody[mentionedCommentRead](t, response)
 }
 
-// An edit that keeps the party reference its body wrote, and changes the words and the record
-// around it: the party is still named by the edited body, the delivery the create made stays the
-// one delivery, the edit sends nothing and writes no ledger row, and the record edge is planned
-// again from the edited body - the document the edit stopped citing loses its edge, the one it
-// cites now gains one.
 func TestACommentEditThatKeepsAPartyReferenceStillNamesItAndSendsNothing(t *testing.T) {
 	t.Parallel()
 	listener, sends := partyListener(t)
@@ -162,14 +149,6 @@ func TestACommentEditThatKeepsAPartyReferenceStillNamesItAndSendsNothing(t *test
 	}
 }
 
-// An edit whose body adds a party reference that is no delivery target - one the reference
-// grammar reads, whose route model.ParseRoute cannot take - stores it and delivers nothing. An
-// edit refuses nothing for the parties its body names, as it never has: R4's two refusals are
-// the create's (TestCommentBodyTargetOfNoRouteFormIsRefused), and this change adds only that the
-// edit commits an intent for each delivery target it adds (R1). So the reference is stored as
-// text, no mention row and no attempt is written for it, no delivery intent is committed, and
-// nothing is sent. The edit that adds a target a delivery route does take commits its attempt
-// and its intent, which TestEveryWriterOfADeliveryCommitsItsIntentsInItsOwnTransaction holds.
 func TestACommentEditThatAddsAReferenceThatIsNoDeliveryTargetStoresItAndSendsNothing(t *testing.T) {
 	t.Parallel()
 	listener, sends := partyListener(t)
@@ -204,10 +183,6 @@ func TestACommentEditThatAddsAReferenceThatIsNoDeliveryTargetStoresItAndSendsNot
 	}
 }
 
-// An edit that takes the party reference out of the body, and the record reference beside it:
-// the edited body names nobody, the edit sends nothing new, the ledger stands as the create left
-// it, and the record's edge is gone from both ends of the graph and from the document's
-// Referenced-by read. An issue message's edit drops its record edge the same way.
 func TestACommentEditThatRemovesAPartyReferenceNamesNobodyAndDropsTheRecordEdge(t *testing.T) {
 	t.Parallel()
 	listener, sends := partyListener(t)
@@ -260,9 +235,6 @@ func TestACommentEditThatRemovesAPartyReferenceNamesNobodyAndDropsTheRecordEdge(
 	}
 }
 
-// A delete of a comment, and of an issue message, takes each out of the reference graph and out
-// of the Referenced-by read of the document it cited: the delete indexes the empty body its clear
-// leaves, which holds no reference.
 func TestADeletedPostLeavesTheGraphAndTheReferencedByRead(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)

@@ -520,10 +520,6 @@ func TestAReplacedManagersStatusWriteCommitsNothing(t *testing.T) {
 	(ruleRig{database: rig.database}).requireIssue(t, child, "todo", parent)
 }
 
-// TestAMovedControllerBindingRefusesOnlyTheMovesItGranted: a controller's status write reads the
-// status binding before its write phase and again under its row lock there. When the binding moves
-// in between, a move only the binding allowed (a Legion root's backlog) is refused and changes
-// nothing, and a move any agent may make (the root's icebox) commits and names no controller.
 func TestAMovedControllerBindingRefusesOnlyTheMovesItGranted(t *testing.T) {
 	t.Parallel()
 	rig := childStatusRig(t)
@@ -584,9 +580,6 @@ func TestAMovedControllerBindingRefusesOnlyTheMovesItGranted(t *testing.T) {
 	}
 }
 
-// TestAChildsStatusAuthorityLocksNoAncestorOfAnotherProject: a Legion child's authority rests on
-// its chain within its own project, so the architect's todo, alone or naming the same parent, waits
-// on no owner lock of an issue above that chain in another project.
 func TestAChildsStatusAuthorityLocksNoAncestorOfAnotherProject(t *testing.T) {
 	t.Parallel()
 	rig := childStatusRig(t)
@@ -637,8 +630,6 @@ func TestAChildsStatusAuthorityLocksNoAncestorOfAnotherProject(t *testing.T) {
 	}
 }
 
-// TestAControllersReopenReadsItsBindingOnceAndRechecksIt: the controller's reopen of a closed Legion
-// child is named status_role controller from the reopen gate's decision.
 func TestAControllersReopenReadsItsBindingOnceAndRechecksIt(t *testing.T) {
 	t.Parallel()
 	rig := childStatusRig(t)
@@ -662,10 +653,6 @@ func TestAControllersReopenReadsItsBindingOnceAndRechecksIt(t *testing.T) {
 	}
 }
 
-// TestAPersonsPodTokenHasNoPersonsStatusRights: a person's pod token holds the person scope but is
-// never the person (personPodRequest), so its move of a Legion child to backlog and its removal of
-// the legion label are refused as any agent's are and change nothing; the same person's own token
-// takes the move.
 func TestAPersonsPodTokenHasNoPersonsStatusRights(t *testing.T) {
 	t.Parallel()
 	rig := childStatusRig(t)

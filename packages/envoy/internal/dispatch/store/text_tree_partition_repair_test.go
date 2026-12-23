@@ -1,9 +1,5 @@
 package store
 
-// The repair of a detach-pending partition of text_trees (attachPendingTextTreePartitionAgain), the
-// session-level partition key it holds (withTextTreePartitionKeyHeld), and what a store, an ensure
-// and retention do beside it. text_tree_partitions_test.go holds the helpers both files use.
-
 import (
 	"context"
 	"errors"
@@ -21,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/lockwaittest"
 )
 
-// finalizeCounter counts the DETACH ... FINALIZE statements run on the connections it traces.
 type finalizeCounter struct {
 	mu    sync.Mutex
 	count int
@@ -38,10 +33,6 @@ func (f *finalizeCounter) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data
 
 func (f *finalizeCounter) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
-// holdOldSnapshot opens a REPEATABLE READ transaction on a connection of its own, which has read,
-// and commits a transaction id after it, so every snapshot taken later - a FINALIZE's - is newer
-// and FINALIZE waits for it. The transaction rolls back at the test's end where the caller has not
-// ended it before.
 func holdOldSnapshot(t *testing.T, store *Store) pgx.Tx {
 	t.Helper()
 	ctx := context.Background()
@@ -59,7 +50,6 @@ func holdOldSnapshot(t *testing.T, store *Store) pgx.Tx {
 	return snapshot
 }
 
-// partitionKeyHolders is how many sessions of store's database hold TextTreePartitionLockKey.
 func partitionKeyHolders(t *testing.T, store *Store) int {
 	t.Helper()
 	var holders int
@@ -71,12 +61,6 @@ func partitionKeyHolders(t *testing.T, store *Store) int {
 	return holders
 }
 
-// An ensure of a version only a partition whose detach is pending covers - a newer build's retention
-// was interrupted detaching it, and a rollback brought back a build at that version - finishes the
-// detach with FINALIZE and attaches the same table again for its bound, with its rows. FINALIZE
-// leaves a CHECK constraint matching the bound, so the attach reads none of them. An ensure that
-// refused instead would leave the rolled-back build unable to store at its version, and its fill,
-// which stores through the ensure, unable to reach the retention that would attach it.
 func TestAnEnsureOfAVersionOnlyAPendingPartitionCoversAttachesTheSameTableAgain(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -112,12 +96,6 @@ func TestAnEnsureOfAVersionOnlyAPendingPartitionCoversAttachesTheSameTableAgain(
 	}
 }
 
-// A store on the request path at a version only a detach-pending partition covers returns at once,
-// naming the partition: it runs no FINALIZE, which waits for every older snapshot in the database,
-// so it holds no connection of its pool. Here a repeatable-read transaction older than any FINALIZE
-// stays open, eight stores at version 12 start on a pool of four connections, and a plain read on
-// that pool, once the stores have returned or hold every connection of it, answers at once. The
-// partition stays pending for envoy-dispatch migrate, a step-off boot or the fill.
 func TestAStoreAtAVersionOnlyAPendingPartitionCoversReturnsAtOnceHoldingNoConnection(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -149,8 +127,6 @@ func TestAStoreAtAVersionOnlyAPendingPartitionCoversReturnsAtOnceHoldingNoConnec
 			results <- storeResult{err, time.Since(began)}
 		}()
 	}
-	// The read goes once every store has returned, or once the stores hold every connection of the
-	// pool, as stores that waited on a FINALIZE would.
 	testwait.Until(t, "the stores to return, or to hold every connection of the pool", func() (int32, bool) {
 		held := pool.Stat().AcquiredConns()
 		return held, len(results) == cap(results) || held == pool.Stat().MaxConns()
@@ -175,8 +151,6 @@ func TestAStoreAtAVersionOnlyAPendingPartitionCoversReturnsAtOnceHoldingNoConnec
 	}
 }
 
-// waitForFinalizeWaiting waits until another backend runs a DETACH ... FINALIZE that waits on a lock
-// while it holds ACCESS EXCLUSIVE on the partition name.
 func waitForFinalizeWaiting(t *testing.T, store *Store, name string) {
 	t.Helper()
 	ctx := context.Background()
@@ -193,11 +167,6 @@ func waitForFinalizeWaiting(t *testing.T, store *Store, name string) {
 	})
 }
 
-// A store on the request path while a repair's FINALIZE waits for an older snapshot - holding
-// ACCESS EXCLUSIVE on the pending partition the whole time - returns at once: its read of the
-// partitions opens none of them. At a version only the pending partition covers it answers with an
-// error naming it; at a version an attached partition covers it stores. The control is the same
-// two stores with no repair running.
 func TestAStoreBesideARepairWhoseFinalizeWaitsReturnsAtOnce(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -247,10 +216,6 @@ func TestAStoreBesideARepairWhoseFinalizeWaitsReturnsAtOnce(t *testing.T) {
 	}
 }
 
-// A try of the partition key that fails after Postgres may have granted it - here the statement
-// takes the key and answers two columns where one is read - leaves no connection of the pool
-// holding the key: the connection is closed, not released. The control is a successful hold, during
-// which another session sees the key held.
 func TestAFailedTryOfThePartitionKeyLeavesNoPooledConnectionHoldingIt(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -278,9 +243,6 @@ func TestAFailedTryOfThePartitionKeyLeavesNoPooledConnectionHoldingIt(t *testing
 	})
 }
 
-// A hold whose work panics gives the key back before the panic goes on: the pool keeps no
-// connection that holds it, and the next hold on the same one-connection pool takes it at once
-// rather than waiting for a connection the panic kept.
 func TestAHoldOfThePartitionKeyWhoseWorkPanicsGivesTheKeyBack(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -309,10 +271,6 @@ func TestAHoldOfThePartitionKeyWhoseWorkPanicsGivesTheKeyBack(t *testing.T) {
 	}
 }
 
-// Eight processes repairing one pending partition at once - eight boots, say - finish its detach
-// once: the session-level partition key lets one of them run FINALIZE and the attach, and each of
-// the others either finds it attached or skips the repair for its next attempt. None fails on a
-// lock timeout.
 func TestConcurrentRepairsOfOnePendingPartitionFinalizeItOnce(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -353,11 +311,6 @@ func TestConcurrentRepairsOfOnePendingPartitionFinalizeItOnce(t *testing.T) {
 	}
 }
 
-// A FINALIZE of a pending partition waits for every snapshot older than it in the database while it
-// holds SHARE UPDATE EXCLUSIVE on text_trees, which holds back an ensure's ATTACH. Its lock timeout
-// (textTreeDetachLockTimeout, 14 s, which bounds that wait on each old transaction's virtualxid)
-// ends it with 55P03, so an ensure that tries again meanwhile succeeds once it ends: within the
-// boot's 60 s window.
 func TestAFinalizeBesideAnEnsureEndsAtItsBoundAndTheEnsureSucceedsAfterIt(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -365,7 +318,6 @@ func TestAFinalizeBesideAnEnsureEndsAtItsBoundAndTheEnsureSucceedsAfterIt(t *tes
 	ensure(t, store, 12)
 	leaveDetachPending(t, store, "text_trees_v12")
 
-	// A snapshot older than the FINALIZE's, so the FINALIZE waits for it.
 	snapshot := holdOldSnapshot(t, store)
 
 	retention := otherProcessPool(t, store, 1)
@@ -377,9 +329,6 @@ func TestAFinalizeBesideAnEnsureEndsAtItsBoundAndTheEnsureSucceedsAfterIt(t *tes
 		finalizeTook = time.Since(finalizeBegan)
 		finalized <- err
 	}()
-	// The ensures start once the FINALIZE waits for the old snapshot. The control is read at that
-	// moment: its backend holds SHARE UPDATE EXCLUSIVE on text_trees, which an ensure's ATTACH waits
-	// for, and the partition key, which an ensure's make waits for.
 	testwait.Until(t, "the FINALIZE to wait for the older snapshot, holding text_trees and the partition key", func() (bool, bool) {
 		var waiting bool
 		if err := store.Pool.QueryRow(ctx, `select exists(select from pg_stat_activity a
@@ -420,8 +369,6 @@ func TestAFinalizeBesideAnEnsureEndsAtItsBoundAndTheEnsureSucceedsAfterIt(t *tes
 		t.Errorf("text_trees_v14 is %+v, want it attached", p)
 	}
 
-	// With the old snapshot gone, the next pass, whose bound is above version 12, finishes the
-	// pending detach and drops the table, and the empty legacy partition after it.
 	if err := snapshot.Rollback(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -437,10 +384,6 @@ func TestAFinalizeBesideAnEnsureEndsAtItsBoundAndTheEnsureSucceedsAfterIt(t *tes
 	}
 }
 
-// A partition left pending whose versions the bound keeps - its detach was interrupted, and then a
-// rollback brought back a build that reads that version - is finished with FINALIZE and attached
-// again, not dropped: FINALIZE leaves a CHECK constraint matching the partition's bound, so the
-// ATTACH reads no row, and the version keeps its trees.
 func TestAPendingPartitionTheBoundKeepsIsAttachedAgainWithItsRows(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -460,7 +403,6 @@ func TestAPendingPartitionTheBoundKeepsIsAttachedAgainWithItsRows(t *testing.T) 
 		t.Fatalf("the pass below 12: %v", err)
 	}
 	flushTableStats(t, retention)
-	// The counters first: the read of the rows below moves them.
 	if after := readTableReads(t, store.Pool, v12); after.SeqScans != before.SeqScans || after.HeapBlocks != before.HeapBlocks {
 		t.Errorf("text_trees_v12's counters moved across the pass, from %+v to %+v: its attach read its rows", before, after)
 	}
@@ -474,8 +416,6 @@ func TestAPendingPartitionTheBoundKeepsIsAttachedAgainWithItsRows(t *testing.T) 
 		t.Errorf("a read at version 12 answers %d rows after the pass, want the 5 it held", got)
 	}
 
-	// The control: the same counters see an ATTACH that scans. text_trees_v13, detached with its
-	// rows, loses the CHECK its detach left, and its ATTACH then reads its rows to prove the bound.
 	ensure(t, store, 13)
 	insertTextTrees(t, store, 13, 5, "seed")
 	if err := detachTextTreePartition(ctx, retention, "text_trees_v13", detachConcurrently); err != nil {
@@ -503,10 +443,6 @@ func TestAPendingPartitionTheBoundKeepsIsAttachedAgainWithItsRows(t *testing.T) 
 	}
 }
 
-// An ensure whose repairs leave the partition pending again - as a newer build's retention
-// interrupted again after each would - repairs it at most three times and then answers the plain
-// ensure's last error, which names the pending partition: it does not loop. The repair here is a
-// stand-in that leaves the partition as it is and counts its calls.
 func TestAnEnsureRepairsAPartitionThatStaysPendingThreeTimesAndAnswersItsError(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -530,12 +466,6 @@ func TestAnEnsureRepairsAPartitionThatStaysPendingThreeTimesAndAnswersItsError(t
 	}
 }
 
-// A repair whose FINALIZE waits behind a snapshot older than itself for longer than its lock
-// timeout ends with that lock timeout (55P03), which the boot tries again: each single wait ends at
-// the 14 s lock timeout. The 55 s statement timeout (57014, which no caller tries again, since a
-// statement timeout can be a genuinely slow statement) ends only a statement stuck in its own
-// catalog work, or a rare chain of four or more lock waits that together pass 55 s; the next fill
-// pass repairs a partition left pending that way. The partition stays pending.
 func TestARepairBehindAnOldSnapshotEndsWithItsLockTimeout(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -557,11 +487,6 @@ func TestARepairBehindAnOldSnapshotEndsWithItsLockTimeout(t *testing.T) {
 	}
 }
 
-// A retention pass that skips a pending partition because another session holds the partition key
-// ends its pass there, with no error: while one partition is pending Postgres refuses to detach
-// another (55000, "already pending detach"), so the pass detaches nothing more, and the next pass
-// tries again. The control is the same pass once the key is free, which finishes the pending detach
-// and drops every partition below the bound.
 func TestARetentionPassThatSkipsABusyRepairEndsThere(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

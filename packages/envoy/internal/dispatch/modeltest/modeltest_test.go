@@ -12,10 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
 )
 
-// A reply with a ChunkDelay streams its text in pieces of 20 characters, each that long after the
-// one before, in each protocol, and the first piece arrives before the last is sent; with none the
-// text streams in one piece. A piece can only arrive after it was sent, so a piece's arrival
-// measured from the request is a bound the stand-in's pace sets, whatever the machine's load.
 func TestASlowReplyStreamsItsTextInPiecesThatFarApart(t *testing.T) {
 	const every = 150 * time.Millisecond
 	text := strings.Repeat("a", 19) + "é" + strings.Repeat("b", 20) + "ccccc"
@@ -44,8 +40,6 @@ func TestASlowReplyStreamsItsTextInPiecesThatFarApart(t *testing.T) {
 	}
 }
 
-// streamedPieces posts a streamed request for model and answers the text of each delta of the
-// reply, in either protocol, and how long after the request each one arrived.
 func streamedPieces(t *testing.T, url, model string) ([]string, []time.Duration) {
 	t.Helper()
 	encoded, err := json.Marshal(map[string]any{

@@ -19,16 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// Dispatch stores the testing and review verdicts the daemon reports from its task_attestations
-// rows. Each attestation is one KindAttestation node linked to its issue. Its key is fixed when
-// the node is made (AttestationID). Writes compare attempt first, then entry, and an older pair
-// cannot replace the fact (PutAttestation). A repeated fact appends no fact tuples. Replacing
-// the fact leaves the old verdict in the tuple log.
-//
-// These attributes supplement the issue, project, generation, task and report. The attester
-// and place name the attesting step in the plan. The two block IDs distinguish tasks that reuse
-// a slug. AttributeRun is the ID of the attesting step record, separate from the run's entry
-// and attempt, the attested task's head and the head the step read.
 const (
 	AttributeAttester        = "attester"
 	AttributeTaskBlockID     = "task_block_id"
@@ -42,8 +32,6 @@ const (
 	AttributeVerdict         = "verdict"
 )
 
-// The three verdicts of an attestation, the daemon's words. VerdictRead is a reviewer's completed
-// read of the work, which is no approval: only a pass is.
 const (
 	VerdictPass = "pass"
 	VerdictFail = "fail"
@@ -52,15 +40,10 @@ const (
 
 var attestationVerdicts = []string{VerdictPass, VerdictFail, VerdictRead}
 
-// attestationFact is the one fact of an attestation that a write of a later attempt replaces whole.
 var attestationFact = []string{
 	AttributeRun, AttributeEntry, AttributeAttempt, AttributeSourceHead, AttributeReadHead, AttributeVerdict, AttributeReport,
 }
 
-// AttestationWrite states the whole fact for one key (AttestationID). Step is the attesting run's
-// step record id, a UUID. Entry and Attempt are its entry and join attempt, zero or more.
-// SourceHead and ReadHead are commits. Report is the handoff UUID or "" where none was named.
-// The route takes Project from the issue's row, not the request.
 type AttestationWrite struct {
 	Issue, Project                        string
 	Generation                            int64
@@ -73,12 +56,6 @@ type AttestationWrite struct {
 	SourceHead, ReadHead, Verdict, Report string
 }
 
-// Attestation is one attestation as its node holds it, with Writer and WrittenAt, the actor and
-// the moment of the write that last set its fact (the newest of its value tuples). Report is ""
-// where the attesting completion named no handoff.
-//
-// Attestation nodes keep evidence even after a task leaves the plan. With both block IDs in
-// the key, a late report can update its own fact without replacing evidence for a recreated task.
 type Attestation struct {
 	ID, Issue, Project                    string
 	Generation                            int64
@@ -93,8 +70,6 @@ type Attestation struct {
 	WrittenAt                             time.Time
 }
 
-// Record is the attestation as the routes give it: a Report of "" is none, which the record
-// carries as null.
 func (attestation Attestation) Record() model.AttestationRecord {
 	return model.AttestationRecord{
 		Issue: attestation.Issue, Generation: attestation.Generation, Task: attestation.Task,
@@ -106,10 +81,6 @@ func (attestation Attestation) Record() model.AttestationRecord {
 	}
 }
 
-// AttestationID keys a verdict by issue, plan generation, attested task, attesting task and the
-// attesting step's place. The task slugs cannot contain `/`. If either block ID is present, the
-// key adds both IDs, each escaped separately so delimiters in one cannot change the key's
-// boundaries. Omitting both preserves the key older writers use.
 func AttestationID(issue string, generation int64, task, attester string, place int, taskBlockID, attesterBlockID string) string {
 	id := fmt.Sprintf("%s/%d/%s/%s/%d", issue, generation, task, attester, place)
 	if taskBlockID == "" && attesterBlockID == "" {
@@ -118,12 +89,6 @@ func AttestationID(issue string, generation int64, task, attester string, place 
 	return id + "/task:" + url.PathEscape(taskBlockID) + "/attester:" + url.PathEscape(attesterBlockID)
 }
 
-// PutAttestation writes one attestation inside the caller's transaction and answers it as it
-// stands after the write. The write that finds no node makes it and states its key and its
-// `part_of` relation to the issue. A write whose attempt and entry, in that order, are not below
-// the ones the node holds sets each attribute of the fact whose value differs from the node's, so
-// the node holds the write's fact whole; a write below them sets nothing. A value outside its form
-// is refused ErrAttestationInput and writes nothing.
 func PutAttestation(ctx context.Context, tx pgx.Tx, write AttestationWrite, actor model.Actor, at time.Time) (Attestation, error) {
 	id, stated, err := write.attributes()
 	if err != nil {
@@ -171,23 +136,10 @@ func PutAttestation(ctx context.Context, tx pgx.Tx, write AttestationWrite, acto
 	return read[0], nil
 }
 
-// IssueAttestations reads the plan and evidence in one statement so a plan change cannot pair
-// evidence with a plan from a different snapshot. If the latest plan of a generation has no task
-// block IDs (or no plan has arrived), only legacy evidence is visible. Once that plan names any
-// block ID, evidence is visible only where it states both block IDs and they are the IDs that plan
-// gives its task and attester, without rechecking the roles at each place: a task the plan leaves
-// unidentified cannot tell its own legacy evidence from an earlier occurrence's.
-//
-// Visible attestations are ordered by generation, attested task, attesting task and place. The
-// `part_of` lookups name the issue kind so they can use workflow_tuples_inbound. Each result
-// gets its writer and time from the newest asserted value tuple, not the `part_of` tuple.
 func IssueAttestations(ctx context.Context, q store.Queryer, issueKey string) ([]Attestation, error) {
 	return readAttestations(ctx, q, issueKey, nil)
 }
 
-// readAttestations serves IssueAttestations unless readBackNodeID names a single node. A write
-// reads its own node back without the plan filter: the plan that uses the evidence may not have
-// arrived yet or may no longer include the task.
 func readAttestations(ctx context.Context, q store.Queryer, issue string, readBackNodeID *string) ([]Attestation, error) {
 	rows, err := q.Query(ctx, `
 		with latest_plans as (
@@ -256,8 +208,6 @@ func readAttestations(ctx context.Context, q store.Queryer, issue string, readBa
 	return attestations, nil
 }
 
-// attributes checks every field the attestation write states against its form and answers its id
-// with every attribute it states: its key, then its fact, in one order.
 func (write AttestationWrite) attributes() (string, []attribute, error) {
 	if strings.TrimSpace(write.Issue) == "" {
 		return "", nil, refusal(ErrAttestationInput, "issue is required: the key of the issue the attestation is part of")
@@ -331,7 +281,6 @@ func (write AttestationWrite) attributes() (string, []attribute, error) {
 	return AttestationID(write.Issue, write.Generation, write.Task, write.Attester, write.Place, write.TaskBlockID, write.AttesterBlockID), stated, nil
 }
 
-// attestationAttributes is the node row's attributes as an attestation reads them.
 type attestationAttributes struct {
 	Issue           string `json:"issue"`
 	Project         string `json:"project"`
@@ -350,8 +299,6 @@ type attestationAttributes struct {
 	Report          string `json:"report"`
 }
 
-// attestationFrom reads one node row's attributes as the attestation they hold, writer and at being
-// the who and the at of its newest value tuple.
 func attestationFrom(id string, attributes, writer []byte, at time.Time) (Attestation, error) {
 	var held attestationAttributes
 	if err := json.Unmarshal(attributes, &held); err != nil {
@@ -370,8 +317,6 @@ func attestationFrom(id string, attributes, writer []byte, at time.Time) (Attest
 	}, nil
 }
 
-// heldNumber is the whole-number attribute name of a node's held attributes, and whether the node
-// holds it.
 func heldNumber(held map[string]json.RawMessage, name string) (int64, bool, error) {
 	raw, holds := held[name]
 	if !holds {
@@ -384,8 +329,6 @@ func heldNumber(held map[string]json.RawMessage, name string) (int64, bool, erro
 	return number, true, nil
 }
 
-// heldValueText is the attribute name of a node's held attributes as its value tuple's text holds
-// it: a text as it is and a whole number in decimal, "" where the node holds none.
 func heldValueText(held map[string]json.RawMessage, name string) (string, error) {
 	raw, holds := held[name]
 	if !holds {

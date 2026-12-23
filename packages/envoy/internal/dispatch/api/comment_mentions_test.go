@@ -111,12 +111,6 @@ func waitForCommentDeliveries(
 	return testwait.Until(t, fmt.Sprintf("comment %s's attempts to be %s", commentID, want), read)
 }
 
-// A mention of a session the listener holds no record of fails its attempt, and the comment's
-// event log records that receipt. "no live session" is what a listener take-over answers too, so
-// the relay tries the session again through the take-over window before it settles:
-// the server runs on a fake clock that the wait for the attempt moves through each backoff of
-// that window (settledCommentDeliveriesOn), and the stand-in counts every call it serves, so no
-// move cuts one short.
 func TestMentionedCommentRecordsFailedOfflineSession(t *testing.T) {
 	t.Parallel()
 	clock := clocktest.New(time.Now())
@@ -397,16 +391,6 @@ func TestMentionReplyErrorRecordsAttemptWithoutComment(t *testing.T) {
 	}
 }
 
-// A Retry of a mention resolves its target again, as a person or a session asks for it, and a
-// comment with several mentions has the Retry name the one it is for.
-//
-// "no live session" is what a listener take-over answers too, so the first mention, of s1 while
-// the listener holds no record of it, is tried again through the take-over window before its
-// attempt settles failed: the server runs on a fake clock that the wait for that attempt moves
-// through each backoff of the window (settledCommentDeliveriesOn), and the stand-in counts every
-// call it serves, so no move cuts one short. Every other request is answered at once, with the
-// fake standing still. What the stand-in answers is moved under its lock, since a request may be
-// reading it.
 func TestMentionRetrySelectsOneTargetAndReresolvesIt(t *testing.T) {
 	t.Parallel()
 	var listenerState struct {
@@ -621,10 +605,6 @@ func TestMentionedCommentDoesNotReresolveMissingRoleHolder(t *testing.T) {
 	}
 }
 
-// A mention inside an ask's thread is delivered to a session, and that session answers through
-// the delivery callback. Both the receipt and the answer have to name the ask: the ask card and
-// the Inbox row select every reply on ask_id, and the stream keys its refresh on the event's
-// own ask_id.
 func TestCallbackReplyUnderAnAskJoinsTheAskThread(t *testing.T) {
 	t.Parallel()
 	live := true
@@ -694,17 +674,6 @@ func TestCallbackReplyUnderAnAskJoinsTheAskThread(t *testing.T) {
 	}
 }
 
-// The issue's route is read from the database before the comment's transaction opens, so the
-// route can move between that read and the transaction's read of the issue under its owner lock.
-// The locked issue row is the authority: a resolution it contradicts is taken again against the
-// route the lock found, and a route that keeps moving is a conflict rather than a comment whose
-// route suppression was decided from a route the issue no longer has.
-//
-// Each move is a route change as a PATCH makes one: the issue's owner lock and the route written,
-// in a transaction of the test's own on the test's context, committed only once the comment's
-// write waits behind that lock (storetest.WaitForQueuedBehind, on the one connection the comment
-// runs on). So the comment read the route before the move and reads it again after the move
-// however slow the machine is.
 func TestCommentRouteResolutionIsVerifiedAgainstTheLockedIssue(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -829,10 +798,6 @@ func TestCommentRouteResolutionIsVerifiedAgainstTheLockedIssue(t *testing.T) {
 	}
 }
 
-// A comment the write is going to refuse costs the Envoy listener nothing. Its mentions are
-// resolved before the transaction opens - one lookup each - so an owner that does not exist, or
-// a suggestion on a closed issue (which still takes every other comment), has to be found first,
-// from the pool, or every doomed request wakes the listener once per mention it names.
 func TestACommentItsOwnerRefusesResolvesNoMention(t *testing.T) {
 	t.Parallel()
 	lookups := 0
@@ -884,12 +849,6 @@ func TestACommentItsOwnerRefusesResolvesNoMention(t *testing.T) {
 	}
 }
 
-// A mention's attempt row is committed pending before its send, so the mentioned session can
-// answer the frame while it is still in flight. replyComment's body branch appends
-// comment.answered and records the reply, leaving no comment.delivery of its own, so the settle
-// transaction still owes the receipt: without it an answered mention carries none at all, and
-// neither the comment's delivery projection nor the issue event log describes the delivery that
-// plainly happened.
 func TestReplyDuringAMentionSendStillRecordsTheDeliveryReceipt(t *testing.T) {
 	t.Parallel()
 	var handler http.Handler

@@ -248,10 +248,6 @@ func TestTheStopRouteAnswersEachOutcomeTheSessionGives(t *testing.T) {
 	}
 }
 
-// A stop reaches the session through the agent stream as a frame with no event, and a write's
-// recipients are read from its events alone, so each answer the session gives calls the audience
-// unknown: a stop that withdrew nothing, one that withdrew a message, whose withdrawal event names
-// only some of what the stop reached, and a stop the session could not make.
 func TestEveryStopTheSessionAnswersCallsItsAudienceUnknown(t *testing.T) {
 	t.Parallel()
 	stream := agentstream.NewMemory()
@@ -1046,10 +1042,6 @@ func (h *heldPressRead) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data p
 
 func (h *heldPressRead) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
-// A Stop's press time is read from the database's clock, and here that read is held, as a slow
-// database would hold it. The session is still asked. An answer that withdraws nothing reaches the
-// caller while the read is held. An answer that withdraws a message waits for the read, which ends
-// at the Stop's answer deadline; the caller then gets the record failure, and nothing is withdrawn.
 func TestAStopReachesTheSessionWhileItsPressTimeReadIsHeld(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -1416,8 +1408,6 @@ func TestTheStopRouteLogsOneLineForEachStop(t *testing.T) {
 	}
 }
 
-// Shutdown ends only the wait for a late answer. A session that answers before the deadline,
-// while Dispatch drains, still answers its caller.
 func TestShutdownStillHandsAnInTimeStopAnswerToTheCaller(t *testing.T) {
 	t.Parallel()
 	testwait.Bubble(t, func(t testing.TB) {

@@ -131,9 +131,6 @@ func holdRole(t *testing.T, handler http.Handler, issue, role, session string) {
 	}
 }
 
-// Dispatch reads issue_role_session_holders, so a result the second session of a role records —
-// the session the fold drops — stores that role. The fold, issue_role_holders, keeps one session
-// per role, so a reader of the fold would store "" for the dropped session.
 func TestAResultTakesItsRoleFromTheBySessionSet(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})
@@ -252,10 +249,6 @@ func writeBranchAnswer(t *testing.T, database *store.Store, repo, branch, sha st
 	}
 }
 
-// The pull-request body line carries the reading the role recorded, because that is the record
-// a reader of the pull request cannot see anywhere else: the check's own words are on the
-// issue, and a pass and a fail would carry them alike. A reading over the budget is cut at a
-// word boundary and marked, a short one prints whole, and a result with no reading says so.
 // If this test fails because it is brittle, delete it.
 func TestThePullRequestLineCarriesTheReading(t *testing.T) {
 	t.Parallel()
@@ -337,10 +330,6 @@ func TestAResultFromASessionThatHoldsARoleWithADigitIsRecorded(t *testing.T) {
 	}
 }
 
-// A result is recorded against a check of the issue's own Verification document and against a
-// check of an ancestor's; the event goes on the check's issue either way, and the answer carries
-// the pull-request body line. An id neither holds is refused, and one two of them share is
-// refused until the caller names which document it means.
 func TestResultRecordsAgainstAChecksOfTheIssueAndOfAnAncestor(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})
@@ -401,11 +390,6 @@ func TestResultRecordsAgainstAChecksOfTheIssueAndOfAnAncestor(t *testing.T) {
 	}
 }
 
-// The shape the incident had: one check with three results, the first recorded at a commit
-// whose first twelve characters are the pull request head's and whose remainder is not, then
-// two at the head itself. The read answers a check's results newest first, so a reader that
-// takes one result per check — `dispatch results` prints results[0] — takes the last recorded
-// rather than the first.
 func TestCheckResultsComeBackNewestFirst(t *testing.T) {
 	t.Parallel()
 	handler, _, _ := newTestServer(t, testServerOptions{})
@@ -434,7 +418,6 @@ func TestCheckResultsComeBackNewestFirst(t *testing.T) {
 	}
 }
 
-// A pass that counts a skipped case contradicts itself.
 func TestResultRefusesAPassThatCountsASkippedCase(t *testing.T) {
 	t.Parallel()
 	handler, _, _ := newTestServer(t, testServerOptions{})
@@ -451,10 +434,6 @@ func TestResultRefusesAPassThatCountsASkippedCase(t *testing.T) {
 	}
 }
 
-// A closed issue takes a result for an after-merge check — the production check runs only once
-// the merge has closed the issue — and refuses a pre-merge one, while a document write on it
-// stays refused. A comment is no such write: a closed issue takes one, and this states that the
-// result route's exemption is not what lets it through.
 func TestClosedIssueTakesAnAfterMergeResultAndStillRefusesADocumentWrite(t *testing.T) {
 	t.Parallel()
 	handler, _, _ := newTestServer(t, testServerOptions{})
@@ -486,17 +465,6 @@ func TestClosedIssueTakesAnAfterMergeResultAndStillRefusesADocumentWrite(t *test
 	}
 }
 
-// A pre-merge result stands at the head of an open pull request of its check's issue. A push
-// that moves that head leaves the result at another commit with no write of Dispatch's, and a
-// result at the new head stands at it. Rewording one check moves its own words and leaves its
-// sibling's alone, and restoring the words moves them back.
-//
-// The two facts are asserted apart at every step, which is what the surface states apart: a
-// result of the reworded check still stands at the head Dispatch holds, and what changed is
-// its check's words. One word for the two would hide which of them a reader is looking at.
-//
-// The issue resolves to a repository the App can read, which is what makes "this commit heads
-// no pull request I know" another commit rather than an unknown.
 func TestBeforeMergeResultFollowsTheHeadAndTheChecksWords(t *testing.T) {
 	t.Parallel()
 	handler, database := resultsGitHub(t, map[string]bool{"acme/widgets": true},
@@ -750,11 +718,6 @@ func resultsGitHubOptions(
 	}
 }
 
-// A result at a commit the repository of the check's issue does not hold is refused, and
-// nothing of it is stored. The one answer that proves absence is GitHub's 422 whose message
-// begins `No commit found for SHA`, so a commit of the right shape that the repository never
-// held — a mistyped head, a commit of a branch nobody pushed — never becomes a row a reader
-// takes for the real head.
 func TestResultAtACommitTheRepositoryDoesNotHoldIsRefused(t *testing.T) {
 	t.Parallel()
 	handler, database := resultsGitHubHolding(t, map[string]bool{"acme/widgets": true},
@@ -792,9 +755,6 @@ func resultEventsOn(t *testing.T, database *store.Store, key string) int {
 	return count
 }
 
-// A result at a commit the repository does hold is stored, as every result was before the
-// commit was asked about at all: the row stands under its check and the event is on the
-// check's issue.
 func TestResultAtACommitTheRepositoryHoldsIsStored(t *testing.T) {
 	t.Parallel()
 	handler, database := resultsGitHubHolding(t, map[string]bool{"acme/widgets": true},
@@ -820,12 +780,6 @@ func TestResultAtACommitTheRepositoryHoldsIsStored(t *testing.T) {
 	}
 }
 
-// A check whose issue resolves to a repository the App is not installed on refuses nothing:
-// the installation lookup answers 404, so no token is minted and the commit is never asked
-// about, which says only that Dispatch cannot tell whether the commit is held. The result is
-// stored although the fixture's GitHub holds no such commit anywhere, and the check compares
-// with nothing for that reason, since nothing can teach Dispatch that repository's heads
-// either.
 func TestResultAtAnUnreadableRepositoryIsStoredAndComparesWithNothing(t *testing.T) {
 	t.Parallel()
 	handler, database := resultsGitHubHolding(t, map[string]bool{"acme/widgets": true},
@@ -1063,18 +1017,6 @@ func linkedRepositoriesGitHubWith(t *testing.T, linked *linkedGitHub, options te
 	return handler, database, deps
 }
 
-// An issue whose work spans two repositories links the pull request of the second one, and a
-// result at that pull request's head names a commit of a repository the issue does not resolve
-// to. Such a commit is taken when the issue's external links name an open or merged pull request
-// of the repository that holds it, and refused as before when they do not. The issue's own
-// repository is asked first, and its links are read only when GitHub does not say that
-// repository holds the commit: when GitHub proves it does not, and when the read of it fails.
-// The read-through after the write reads the repository that holds the commit, so the linked
-// repository's pull request is learned from that repository.
-//
-// Each row links the issue to its own set of pull requests and records one result. The rows
-// run in order on one issue, each in a subtest of its own, so a row that fails does not stop
-// the rows after it.
 func TestResultAtACommitOfARepositoryTheIssueLinksAPullRequestIn(t *testing.T) {
 	t.Parallel()
 	const linkedCommit = "7777777777777777777777777777777777777777"
@@ -1201,15 +1143,6 @@ func TestResultAtACommitOfARepositoryTheIssueLinksAPullRequestIn(t *testing.T) {
 	}
 }
 
-// A pull request the issue links, open or merged, in a repository the issue does not resolve to
-// is one of the heads its `before_merge` checks compare their results with, as a pull request
-// attributed to the issue is (delivery.Attributor.HeadsAttributedTo). The link is matched to the stored
-// row by the row's repository and number, so the head the row holds is the head the read uses,
-// however a push moved it. A result at that head stands at it; a push that moves the head
-// leaves that result at another commit, as it does in the issue's own repository; and a result
-// at the new head stands at the new head. A linked pull request that closed without a merge is
-// no head. A link to a pull request of the issue's own repository adds nothing, since the
-// attribution alone decides which pull requests of that repository are the issue's.
 func TestAResultAtTheHeadOfALinkedPullRequestFollowsThatHead(t *testing.T) {
 	t.Parallel()
 	const (
@@ -1269,20 +1202,6 @@ func TestAResultAtTheHeadOfALinkedPullRequestFollowsThatHead(t *testing.T) {
 		"a result at the head of a linked pull request of the issue's own repository", model.CommitOtherCommit, false)
 }
 
-// A branch check's result at the merge commit of a pull request its issue links in a second
-// repository is compared with the branches of that repository, which holds the commit, and not
-// with those of the repository the issue resolves to: asked there, GitHub answers the compare
-// read 404 for a commit that repository does not hold, and the result would read unknown for
-// good. The record stores the repository it found the commit in beside the result, and only
-// for such a result: a result at a commit of the issue's own repository stores none and is
-// compared there only where Dispatch holds an own merge of the work.
-//
-// The first issue's linked pull request merged into the second repository's default branch, so
-// its `after_merge` result is asked about that branch alone, in one compare read, and stands at
-// it, and its `default_branch` result at the same commit stands at it from the same answer. The
-// second issue's merged into an integration branch, so its `after_merge` result is asked about
-// that branch first and stands at it, while its `default_branch` result is asked about the trunk
-// alone and stands at another commit. Each check names its own bases and its linked bases.
 func TestABranchChecksResultAtALinkedPullRequestsMergeCommitIsComparedInThatRepository(t *testing.T) {
 	t.Parallel()
 	const (
@@ -1375,8 +1294,6 @@ func TestABranchChecksResultAtALinkedPullRequestsMergeCommitIsComparedInThatRepo
 		"a default_branch result at a commit only the linked integration branch carries", model.CommitOtherCommit, false)
 }
 
-// An after-merge check waits for this work's merge, even when the repository's default branch
-// carries one result commit already. With no merge, it asks no branch-commit question.
 func TestAfterMergeResultWithNoPullRequestWaitsForAMerge(t *testing.T) {
 	t.Parallel()
 	var calls atomic.Int64
@@ -1408,17 +1325,6 @@ func TestAfterMergeResultWithNoPullRequestWaitsForAMerge(t *testing.T) {
 	}
 }
 
-// An after-merge result is compared with the branch its issue's pull request merged into and
-// not the repository's default branch alone: an issue whose work merged into an integration
-// branch has reached that branch and no other, so a commit that branch carries is what proves
-// it, and a reviewer reading the Verification tab sees the pass it earned rather than a
-// result at another commit that waits on the integration branch itself landing.
-//
-// The same read's default-branch check is compared with the trunk at the very same commit,
-// which the integration branch carries and the trunk does not. Two questions about one commit
-// have two answers, and both the stored row and the memo one read holds are keyed by the
-// branch asked about: a key of the repository and the commit alone would hand the
-// default-branch check the integration branch's yes.
 func TestAfterMergeResultFollowsTheBranchTheIssueMergedInto(t *testing.T) {
 	t.Parallel()
 	var calls atomic.Int64
@@ -1464,11 +1370,6 @@ func TestAfterMergeResultFollowsTheBranchTheIssueMergedInto(t *testing.T) {
 	}
 }
 
-// A default-branch check keeps its meaning whatever its issue's pull request merged into: a
-// commit the repository's default branch carries stands at it, and one only the integration
-// branch holds stands at another commit. That is the whole of the difference between the two
-// `when`s, and it is why a check that must speak for the trunk is written `default_branch`
-// rather than `after_merge`.
 func TestDefaultBranchResultStaysOnTheTrunkForAnIssueMergedElsewhere(t *testing.T) {
 	t.Parallel()
 	handler, database := resultsGitHub(t, map[string]bool{"acme/widgets": true}, func(base, head string) string {
@@ -1496,8 +1397,6 @@ func TestDefaultBranchResultStaysOnTheTrunkForAnIssueMergedElsewhere(t *testing.
 		"a default-branch result at a commit the default branch holds", model.CommitAtBasis, false)
 }
 
-// An open issue does not borrow its neighbour's merge. Its after-merge check compares with
-// nothing even where main carries one of its result commits.
 func TestAfterMergeResultDoesNotBorrowANeighboursMerge(t *testing.T) {
 	t.Parallel()
 	handler, database := resultsGitHub(t, map[string]bool{"acme/widgets": true}, func(base, head string) string {
@@ -1529,8 +1428,6 @@ func TestAfterMergeResultDoesNotBorrowANeighboursMerge(t *testing.T) {
 	comparedNothing(t, read, "k2", model.ReasonNotMerged, model.PassStandsNo)
 }
 
-// A merged row with no base branch leaves its merge requirement unknown. The actual default
-// branch is still named; a result on it is unknown, while a result off it is at another commit.
 func TestAfterMergeResultWaitsWhenTheMergedRowNamesNoBaseBranch(t *testing.T) {
 	t.Parallel()
 	handler, database := resultsGitHubWithDefaultBranch(t, map[string]bool{"acme/widgets": true}, nil, "trunk",
@@ -1559,10 +1456,6 @@ func TestAfterMergeResultWaitsWhenTheMergedRowNamesNoBaseBranch(t *testing.T) {
 		model.CommitOtherCommit, false)
 }
 
-// Where the App cannot read the check's issue's repository, the check compares with nothing
-// for that reason and its results are unknown. An issue that resolves to no repository at all
-// is the other kind of nothing: there is no pull request and no branch, so its results stand
-// at another commit and no pass of them stands.
 func TestAfterMergeResultIsUnknownWhenTheAppCannotReadTheRepository(t *testing.T) {
 	t.Parallel()
 	handler, database := resultsGitHub(t, map[string]bool{}, func(string, string) string { return "behind" })
@@ -1591,17 +1484,6 @@ func TestAfterMergeResultIsUnknownWhenTheAppCannotReadTheRepository(t *testing.T
 		"a result of an issue with no repository", model.CommitOtherCommit, false)
 }
 
-// The base branch or the default branch, whichever carries the commit. An issue whose pull
-// request merged into a branch other than the repository's default stands at that branch for
-// a commit it carries — the work reached it, whether or not the branch has landed — and at
-// the default branch for a commit that branch carries, since an integration branch that has
-// landed has carried the work onto the trunk, where the base branch itself may be gone. A
-// commit neither branch carries stands at another commit.
-//
-// The same read's default-branch check is compared with the trunk alone, at the very commit
-// the after-merge check has just placed on the integration branch: an answer cached for one
-// branch is never read for another, which the stored row and the memo of one read are both
-// keyed by the branch to keep.
 // If this test fails because it is brittle, delete it.
 func TestAfterMergeResultReadsTheBaseBranchOrTheDefaultBranch(t *testing.T) {
 	t.Parallel()
@@ -1648,10 +1530,6 @@ func TestAfterMergeResultReadsTheBaseBranchOrTheDefaultBranch(t *testing.T) {
 	}
 }
 
-// What the widened rule costs an issue merged the ordinary way, into the repository's own
-// default branch: the one compare read per result commit it cost when an after-merge result
-// was compared with one branch. The merge's own branch is the default branch under the name
-// delivery resolved, so the check names that branch once and the walk asks about it once.
 func TestAfterMergeResultOfAnIssueMergedIntoTheTrunkSpendsOneCompareReadACommit(t *testing.T) {
 	t.Parallel()
 	var calls atomic.Int64
@@ -1682,19 +1560,6 @@ func TestAfterMergeResultOfAnIssueMergedIntoTheTrunkSpendsOneCompareReadACommit(
 	}
 }
 
-// The branch deleted on the merge, as a repository that deletes merged branches leaves every
-// base branch once it lands. GitHub answers a compare read against it 404, which this
-// codebase reads as a repository it cannot see and so as no answer about the commit at all.
-// The rule takes that for "this commit is not on that branch" and lets the default branch
-// decide.
-//
-// So a commit the default branch carries stands at it, and a commit neither branch carries
-// stands at another commit rather than being unknown — the whole point of the rule, since a
-// reviewer left with a pass nobody could place can only refuse the approval. The pull
-// request's own merge commit stands at the base branch although nothing can be read about
-// that branch any more and the default branch holds only a squash of the work: Dispatch
-// recorded that commit as on its base branch when it recorded the merge, and a yes is kept
-// for good (delivery.UpsertPullRequestHead).
 func TestAfterMergeResultWithTheBaseBranchDeleted(t *testing.T) {
 	t.Parallel()
 	handler, database := resultsGitHubWithDeletedBranch(t, map[string]bool{"acme/widgets": true}, nil,
@@ -1728,8 +1593,6 @@ func TestAfterMergeResultWithTheBaseBranchDeleted(t *testing.T) {
 		model.CommitOtherCommit, false)
 }
 
-// A stored merge's branch yes survives loss of GitHub access. It places that merge commit, but
-// cannot place a newer result with no stored answer, so the check's newest decision is unknown.
 func TestAfterMergeResultStandsAtAStoredBranchAnswerWhileTheAppCannotReadTheRepository(t *testing.T) {
 	t.Parallel()
 	repos := map[string]bool{"acme/widgets": true}
@@ -1785,8 +1648,6 @@ func TestAfterMergeResultStandsAtAStoredBranchAnswerWhileTheAppCannotReadTheRepo
 	}
 }
 
-// The merged branch and its stored yes place the merge even when no default branch was ever
-// named. A newer result without a stored answer remains unknown and decides the check that way.
 // If this test fails because it is brittle, delete it.
 func TestAfterMergeResultStandsAtItsMergedBranchWithNoDefaultBranchNamed(t *testing.T) {
 	t.Parallel()
@@ -1820,8 +1681,6 @@ func TestAfterMergeResultStandsAtItsMergedBranchWithNoDefaultBranchNamed(t *test
 	}
 }
 
-// The merged branch's stored yes also places the merge with no App key. It cannot settle the
-// newer result, which leaves the check unknown rather than reviving the older pass.
 func TestAfterMergeResultStandsAtItsMergedBranchWithNoAppKey(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{})
@@ -1856,19 +1715,6 @@ func TestAfterMergeResultStandsAtItsMergedBranchWithNoAppKey(t *testing.T) {
 	}
 }
 
-// A compare read GitHub failed to answer about the branch an issue merged into leaves the
-// result unknown, never at another commit. The branch is still there and GitHub is the one at
-// fault, so "the default branch does not carry it" is the whole of what the read learned, and
-// a reviewer shown a result placed elsewhere over a 500 can only refuse an approval that
-// nothing is wrong with. A base branch GitHub no longer holds is the other case, and places
-// the commit elsewhere where the default branch says no: that is
-// TestAfterMergeResultWithTheBaseBranchDeleted above, and telling the two apart is the whole
-// of this rule (delivery.BranchAnswer).
-//
-// The next read asks GitHub again rather than being answered from a hold: a failure of a
-// second's standing must not hold the branch every result of the issue is compared with for
-// five minutes. The default branch's own "no" is stored for that span, as every no is, so the
-// second read spends the base branch's call and no other.
 func TestAfterMergeResultIsUnknownWhenTheBaseBranchReadFails(t *testing.T) {
 	t.Parallel()
 	var compares atomic.Int64
@@ -1908,14 +1754,6 @@ func TestAfterMergeResultIsUnknownWhenTheBaseBranchReadFails(t *testing.T) {
 	}
 }
 
-// A `before_merge` check whose issue resolves to no repository has nothing to compare with, and
-// that is a fact about the work: no pass of it stands, and it is no unknown. A repository the App
-// reads is the contrast: with no head stored the check compares with nothing too, and a head makes
-// that commit a basis. A repository Dispatch cannot see is the third case, whose results are
-// unknown (TestResultAtAnUnreadableRepositoryIsStoredAndComparesWithNothing).
-//
-// The two issues are read beside each other on one server, each in a project of its own and
-// each in a repository no other reads: none, and acme/widgets.
 func TestBeforeMergeResultIsUnknownWhenDispatchCannotSeeTheRepository(t *testing.T) {
 	t.Parallel()
 	handler, database := resultsGitHub(t, map[string]bool{"acme/widgets": true},
@@ -1948,13 +1786,6 @@ func TestBeforeMergeResultIsUnknownWhenDispatchCannotSeeTheRepository(t *testing
 	})
 }
 
-// The same unknown, with a second repository in play: Dispatch reads one of the two, and the
-// commit a result of the unreadable repository's issue names is the head of an open pull
-// request of the readable one, attributed to the readable repository's own issue. That head
-// says nothing about the unreadable repository — Dispatch sees none of its pull requests, so
-// it cannot know what that commit is there — so that result stays unknown and is never placed
-// at another commit, while the readable issue's own result at the same commit stands at its
-// head.
 func TestBeforeMergeResultStaysUnknownAtAnotherRepositorysHead(t *testing.T) {
 	t.Parallel()
 	handler, database := resultsGitHub(t, map[string]bool{"acme/widgets": true},
@@ -1975,9 +1806,6 @@ func TestBeforeMergeResultStaysUnknownAtAnotherRepositorysHead(t *testing.T) {
 		"acme/widgets' own result at that head", model.CommitAtBasis, false)
 }
 
-// Recording a result at a commit that is the head of no pull request Dispatch has an event
-// for reads GitHub through the App and stores every pull request it names, so the result
-// stands at that head without a webhook ever arriving.
 func TestRecordingAResultReadsThroughToAPullRequestDispatchHasNoEventFor(t *testing.T) {
 	t.Parallel()
 	pemText := fixtureAppPEM(t)
@@ -2026,13 +1854,6 @@ func TestRecordingAResultReadsThroughToAPullRequestDispatchHasNoEventFor(t *test
 		"a result at a head the read-through learned", model.CommitAtBasis, false)
 }
 
-// The same case at the surface a reviewer reads: a pull request of acme/gadgets whose title
-// names acme/widgets' issue before its own. The attribution takes the first held candidate of
-// the first source that names an issue (delivery's attributionCandidates and attributionHeld), and
-// both keys are in the title, one source, so the head the read-through learns is attributed to
-// the check's own issue and the result stands at it, although the title names another
-// repository's issue first. Judged through the route, which is where a reviewer's approval
-// condition is actually read.
 func TestAResultAtTheHeadOfAPullRequestTitledAfterAnotherRepositorysIssueStandsAtIt(t *testing.T) {
 	t.Parallel()
 	pemText := fixtureAppPEM(t)
@@ -2076,8 +1897,6 @@ func TestAResultAtTheHeadOfAPullRequestTitledAfterAnotherRepositorysIssueStandsA
 		model.CommitAtBasis, false)
 }
 
-// The answer to a record carries the moment the row was written, not the zero time: created_at
-// is a declared field of the contract, and a reader takes it for when the run happened.
 func TestRecordedResultAnswersTheTimeItWasStored(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})
@@ -2101,10 +1920,6 @@ func TestRecordedResultAnswersTheTimeItWasStored(t *testing.T) {
 	}
 }
 
-// R4: a child's pull request is never one of the heads a root check is compared with. A child
-// proving its parent's check records the result on the child, and the head of the child's own
-// pull request answers for nothing on the parent's tab. What stands there is the parent's own
-// result at a head of the parent's own pull request.
 func TestChildsResultAgainstAnAncestorsCheckStandsAtNoBasisAtTheChildsHead(t *testing.T) {
 	t.Parallel()
 	handler, database := resultsGitHub(t, map[string]bool{"acme/widgets": true},
@@ -2129,10 +1944,6 @@ func TestChildsResultAgainstAnAncestorsCheckStandsAtNoBasisAtTheChildsHead(t *te
 		"the parent's own result at the parent's own head", model.CommitAtBasis, false)
 }
 
-// The same rule where the child has a repository of its own. The read-through asks GitHub
-// about the repository the check's issue resolves to and no other, so the child's own pull
-// request is never learned, and the child's result stands at no head on the parent's tab
-// although GitHub would name a pull request for that commit in the child's repository.
 func TestChildsResultInItsOwnRepositoryStandsAtNoBasisOnTheParentsTab(t *testing.T) {
 	t.Parallel()
 	pemText := fixtureAppPEM(t)
@@ -2430,14 +2241,6 @@ func forgetCommitPullReads(t *testing.T, served *server) {
 	}
 }
 
-// INFRA-1240 at the surface a reviewer reads. A `before_merge` result is recorded at a commit
-// no pull request carries yet: GitHub names none, so the record's own read-through stores no
-// head row, the check compares with nothing and the result stands at another commit. The pull
-// request is opened at that head a moment later and nothing tells Dispatch — this Dispatch has
-// applied no GitHub `pull_request` delivery within the last day, so it takes no event to arrive
-// (delivery.PullRequestEventsArrive), the reconcile's head pass only re-reads rows that already
-// exist, and the record's read-through has run once and will not run again — so the read of the
-// results asks GitHub itself, and the result stands at that head.
 func TestAResultStandsAtItsCommitOnceAPullRequestOpensThere(t *testing.T) {
 	t.Parallel()
 	handler, database, served, fake := readThroughGitHub(t, "acme/widgets")
@@ -2474,11 +2277,6 @@ func TestAResultStandsAtItsCommitOnceAPullRequestOpensThere(t *testing.T) {
 	}
 }
 
-// The bound on that read. Two reads in a row, while GitHub still names no pull request for the
-// commit, spend one read-through between them: the Verification tab refetches an issue's results
-// on every result.recorded, and a tab left open would otherwise spend a GitHub call per result
-// per refetch for ever, since nothing about such a commit is ever stored
-// (delivery.CommitPullReadStaleAfter).
 // If this test fails because it is brittle, delete it.
 func TestTwoResultReadsSpendOneReadThroughOfACommit(t *testing.T) {
 	t.Parallel()
@@ -2498,10 +2296,6 @@ func TestTwoResultReadsSpendOneReadThroughOfACommit(t *testing.T) {
 	}
 }
 
-// What the read never spends a GitHub call on. A repository Dispatch cannot see is the
-// unknown answer whatever GitHub would say about the commit, so it is not read through at
-// all, and a commit that already heads a pull request attributed to the check's own issue is
-// answered from that row, so neither the record nor the read asks GitHub anything.
 func TestAResultsReadReadsThroughNeitherAnUnseenRepositoryNorAKnownHead(t *testing.T) {
 	t.Parallel()
 	handler, database, _, fake := readThroughGitHub(t, "acme/widgets")
@@ -2527,16 +2321,6 @@ func TestAResultsReadReadsThroughNeitherAnUnseenRepositoryNorAKnownHead(t *testi
 	}
 }
 
-// What a superseded result costs: one GitHub call, once, and not again while the answer stands.
-// A check with two results — the newer at the head of a pull request Dispatch holds, the earlier
-// at a commit it holds none for — is the state a push past a recorded head leaves behind. The
-// superseded commit heads no row Dispatch keeps, so the first read asks GitHub about it, and
-// GitHub answers by naming the pull request at the head it has now: an answer about that commit
-// that stands until something opens a pull request at it. So the pair is held off for
-// delivery.CommitPullSettledFor and no read inside that span asks again
-// (delivery.CommitPullReads.Settle, api/results_comparison.go's readThroughHead); without that, a
-// tab left open would spend the call again every delivery.CommitPullReadStaleAfter for as long
-// as the result is read.
 // If this test fails because it is brittle, delete it.
 func TestASupersededResultsCommitIsAskedOfGitHubOnceAndNotAgainWithinTheSpan(t *testing.T) {
 	t.Parallel()
@@ -2573,16 +2357,6 @@ func TestASupersededResultsCommitIsAskedOfGitHubOnceAndNotAgainWithinTheSpan(t *
 	}
 }
 
-// The settling is believed for a span and no longer. GitHub has answered about the commit —
-// naming a pull request whose head is another commit — and a pull request opened later can
-// still have its head at that commit, which no event tells Dispatch about. So the answer is
-// held for delivery.CommitPullSettledFor and then asked again, and a settling kept for the
-// life of the process would leave such a result standing at no basis for ever
-// (dispatch://INFRA-1240, the round-3 review of pull request #2798).
-//
-// Four steps: the first read settles the pair, the second pull request opens at the commit, a
-// read inside the span places the commit elsewhere and asks GitHub nothing, which is what
-// bounds the cost, and a read past the span asks once and stands the result at its head.
 func TestAPullRequestOpenedAtASettledCommitIsSeenOnceTheSpanEnds(t *testing.T) {
 	t.Parallel()
 	handler, _, served, fake := readThroughGitHub(t, "acme/widgets")
@@ -2630,11 +2404,6 @@ func TestAPullRequestOpenedAtASettledCommitIsSeenOnceTheSpanEnds(t *testing.T) {
 	}
 }
 
-// What a child's result on its parent's tab costs: nothing. Its commit heads the child's own
-// pull request, attributed to the child, so Dispatch has been told that commit's pull request
-// and asking GitHub again teaches it nothing. The result stands at no basis of the parent's
-// check by the rule itself, whatever GitHub answers (R4, api/results_comparison.go,
-// readThroughHead).
 func TestAChildsResultOnTheParentsTabAsksGitHubNothing(t *testing.T) {
 	t.Parallel()
 	handler, database, served, fake := readThroughGitHub(t, "acme/widgets")
@@ -2656,12 +2425,6 @@ func TestAChildsResultOnTheParentsTabAsksGitHubNothing(t *testing.T) {
 	}
 }
 
-// Eligibility is the (issue, commit) pair's, and never one result's. A check holds a result at
-// the head of a pull request nothing told Dispatch of and a later result at a commit no pull
-// request carries, and a sibling check holds one result, at that same head. Every check of
-// the issue is compared with one list of heads (api/results_comparison.go, headBases), so a read
-// the eligibility test skipped for one result must not stand as the answer for the rest: both
-// results at the head stand at it, whichever check recorded them and whenever.
 func TestEveryResultOfAnIssueAtAPullRequestsHeadStandsAtIt(t *testing.T) {
 	t.Parallel()
 	handler, _, served, fake := readThroughGitHub(t, "acme/widgets")
@@ -2688,12 +2451,6 @@ func TestEveryResultOfAnIssueAtAPullRequestsHeadStandsAtIt(t *testing.T) {
 		"the earlier result of the check that has a later one elsewhere", model.CommitAtBasis, false)
 }
 
-// The same, where the later result is a child's. A child records against a check of its parent
-// at the head of the child's own pull request, which Dispatch holds. The parent's own results
-// sit at the parent's head, which it holds nothing for. The child's commit is eligible for no
-// read — Dispatch keeps that row and asking GitHub teaches nothing — and the parent's commit
-// is eligible for one, so the parent's results stand at the parent's head and the child's
-// commit costs no call.
 func TestAParentsResultsStandAtItsHeadThoughAChildRecordedOnTheSameCheck(t *testing.T) {
 	t.Parallel()
 	handler, database, served, fake := readThroughGitHub(t, "acme/widgets")
@@ -2727,12 +2484,6 @@ func TestAParentsResultsStandAtItsHeadThoughAChildRecordedOnTheSameCheck(t *test
 	}
 }
 
-// A closed pull request at the commit holds no read off. Dispatch holds a row for a pull
-// request closed without merging at the result's commit, and a new pull request is then
-// opened from the same head while no event reaches Dispatch. The closed row is no basis and
-// no pass of Dispatch's ever reads it again (delivery.ListStalePullRequestHeads), so counting
-// it as a pull request Dispatch holds would leave the result standing at no basis for good.
-// The read asks GitHub and the result stands at the new head.
 func TestAClosedPullRequestsHeadDoesNotHoldOffTheReadThrough(t *testing.T) {
 	t.Parallel()
 	handler, database, served, fake := readThroughGitHub(t, "acme/widgets")
@@ -2751,10 +2502,6 @@ func TestAClosedPullRequestsHeadDoesNotHoldOffTheReadThrough(t *testing.T) {
 		"a result at the head of a pull request opened after a closed one", model.CommitAtBasis, false)
 }
 
-// ?at=<commit> replaces what every check of the issue is compared with by the one commit the
-// reader named, whatever each check's `when`, and makes no read of GitHub for it: the reader
-// asked what the results say about one commit, and nothing about that question turns on what
-// GitHub holds now. A value that is not a commit of 40 lowercase hex characters is refused.
 func TestResultsReadAtACommitComparesEveryCheckWithThatCommit(t *testing.T) {
 	t.Parallel()
 	handler, database, served, fake := readThroughGitHub(t, "acme/widgets")
@@ -2810,16 +2557,6 @@ func readResultsAt(t *testing.T, handler http.Handler, issue, at string) issueRe
 	return decodeBody[issueResults](t, response)
 }
 
-// The four ways a check comes to compare with nothing, and the two answers they part into. An
-// issue that resolves to no repository and a `before_merge` check whose issue holds no pull
-// request have no pull request and no branch to compare with, which is a fact about the work:
-// no pass of either stands (TestBeforeMergeResultIsUnknownWhenDispatchCannotSeeTheRepository). A
-// repository the App cannot read is the other answer, and leaves the gate's question unanswered
-// rather than answered no (TestAfterMergeResultIsUnknownWhenTheAppCannotReadTheRepository). The
-// fourth, held here, is an issue that merged into a branch and resolves to no repository now.
-//
-// The two were one answer before dispatch://INFRA-1522, and a reviewer could not tell a check
-// nothing proves from one Dispatch could not read.
 func TestACheckComparingWithNothingNamesWhichKindOfNothing(t *testing.T) {
 	t.Parallel()
 	handler, database := resultsGitHub(t, map[string]bool{"acme/widgets": true},
@@ -2841,29 +2578,6 @@ func TestACheckComparingWithNothingNamesWhichKindOfNothing(t *testing.T) {
 	})
 }
 
-// A resolve of the check's issue's repository that did not answer is a read of Dispatch's own
-// that said nothing, and never a verdict about the work. A parent chain that loops is how
-// that resolve fails on demand: refs.IssueRepository refuses a chain it cannot finish rather
-// than answer with the project's default repository (refs.IssueRepoTerms), so every read of the
-// repository below it says it could not tell.
-//
-// This pins the deep review's finding on #3530: repositoryOf answered nil for two worlds —
-// an issue that resolves to no repository, and a resolve that failed — and each reader of
-// that nil took the first. The three rows here are the three readers. branchBases sent an
-// `after_merge` check to `no_pull_request_or_branch`; headBases, through nothingReason, sent
-// a `before_merge` check of an issue holding no pull request to the same word; and the
-// `before_merge` arm of commitStands read a commit at none of the heads it does hold as
-// `other_commit`. All three then answered `pass_stands` no, which is a reviewer's approval
-// refused over a database hiccup, against the rule the three reasons are kept apart for
-// (model.ReasonReadFailed, "a read Dispatch makes did not answer") and against
-// results_comparison.go's own: a database hiccup must not make a reviewer refuse an approval.
-//
-// The other two states keep the answers they had. An issue that resolves to no repository is
-// "an issue that resolves to no repository" of
-// TestBeforeMergeResultIsUnknownWhenDispatchCannotSeeTheRepository and case 4 of
-// TestACheckComparingWithNothingNamesWhichKindOfNothing, which go on reading
-// `no_pull_request_or_branch` and `pass_stands` no; a repository that resolves is every other
-// test of this file, TestPassStandsNamesTheRolesWhosePassesStand among them.
 func TestAResolveThatDidNotAnswerIsUnknownAndNotAVerdict(t *testing.T) {
 	t.Parallel()
 	handler, database := resultsGitHub(t, map[string]bool{"acme/widgets": true},
@@ -2936,12 +2650,6 @@ func TestAResolveThatDidNotAnswerIsUnknownAndNotAVerdict(t *testing.T) {
 	})
 }
 
-// The gate's question over several results of one check. A fail at a commit no basis names
-// stands for nothing, a pass there does not stand either, and the two passes at the head do, so
-// the check answers yes and names both roles. (A pass and a fail at the head itself would read not
-// known, R4.) Rewording the check takes every one of them away: a pass whose check's words moved
-// is no pass that stands (R5), although each result stands at the head exactly as it did, which is
-// the separation the two fields keep.
 func TestPassStandsNamesTheRolesWhosePassesStand(t *testing.T) {
 	t.Parallel()
 	handler, database := resultsGitHub(t, map[string]bool{"acme/widgets": true},
@@ -2977,9 +2685,6 @@ func TestPassStandsNamesTheRolesWhosePassesStand(t *testing.T) {
 		"the implementer's pass at the head, under words that moved since", model.CommitAtBasis, true)
 }
 
-// A retracted result counts as no evidence. The read carries the retraction with its reason
-// and its actor, the result itself is unchanged and still stands at the head, and the pass it
-// recorded no longer stands.
 func TestARetractedPassDoesNotStand(t *testing.T) {
 	t.Parallel()
 	handler, database := resultsGitHub(t, map[string]bool{"acme/widgets": true},
@@ -3052,12 +2757,6 @@ func respellVerification(t *testing.T, database *store.Store, artifactID string,
 	}
 }
 
-// A pass recorded against a check whose version another renderer version stored keeps its
-// words when the next version, which rewords another check, writes the check in this build's
-// spelling: the check's digest moves, but its words did not, and the block index keeps its
-// changed version (refs.BlockIndexing.KeepRespelled), so the pass reads check_words_moved false
-// and stands. A version that rewords the check itself moves its words, and the pass no longer
-// stands.
 func TestAPassKeepsItsChecksWordsAcrossAnotherRenderersSpelling(t *testing.T) {
 	t.Parallel()
 	handler, database := resultsGitHub(t, map[string]bool{"acme/widgets": true},
@@ -3097,11 +2796,6 @@ func TestAPassKeepsItsChecksWordsAcrossAnotherRenderersSpelling(t *testing.T) {
 	}
 }
 
-// A check CI proves takes no result from any role: a tester's and an implementer's are both
-// refused, 409 CHECK_PROVED_BY_CI naming the block and the check run, and nothing is stored. The
-// refusal comes before the commit is asked of GitHub: the commit here is one the repository does
-// not hold, which would otherwise be refused as RESULT_COMMIT_UNKNOWN. The same call against an
-// ordinary check of the same document is recorded.
 func TestResultAgainstACheckCIProvesIsRefused(t *testing.T) {
 	t.Parallel()
 	handler, database := resultsGitHubHolding(t, map[string]bool{"acme/widgets": true},
@@ -3127,13 +2821,6 @@ func TestResultAgainstACheckCIProvesIsRefused(t *testing.T) {
 	}
 }
 
-// A result and a ci_check written against one block at once can both commit, and the block then
-// holds a recorded result, so it is no check CI proves. Crafted here as a browser's write that
-// gives a ci_check to a check already holding a result, before any settlement: the results read
-// shows it as an ordinary check carrying its ci_check and its recorded result, and it takes a
-// further result. Its sibling, given the same ci_check and holding no result, is CI's. The next
-// settlement takes the inert ci_check off the block holding results, with one block.invalid
-// naming the fourth rule, and keeps its sibling's.
 func TestResultAgainstACICheckHoldingAResultIsRecorded(t *testing.T) {
 	t.Parallel()
 	documents, handler, _ := browserDocumentService(t)
@@ -3368,11 +3055,6 @@ func assertDerived(t *testing.T, check displaymodel.CheckBlock, id int64, run, c
 	return result
 }
 
-// A check CI proves is answered by the run its ci_check names at the issue's open head, for every
-// case R3 names: success is a pass with its one derived result; neutral, skipped, cancelled, a
-// run not completed and a head carrying no run of that name are no result, each naming its case;
-// timed_out and a conclusion the list does not name are a fail. The named run on page two of a
-// head carrying 101 runs is read, because the read pages.
 // If this test fails because it is brittle, delete it.
 func TestCIResultReadsEachOutcomeOfTheNamedRun(t *testing.T) {
 	t.Parallel()
@@ -3448,13 +3130,6 @@ func assertUnread(t *testing.T, check displaymodel.CheckBlock, words ...string) 
 	}
 }
 
-// A read Dispatch could not make is no verdict: GitHub's 500, a read held past the deadline and
-// a deployment holding no App key each leave the check with no result and a detail saying what
-// GitHub answered, never a pass and never a fail. The held read is cut at the deadline: the fake
-// answers a held read nothing until its caller gives up, and once the read has reached GitHub the
-// test ends the bound its context carries (holdCIReadBounds), as ciReadDeadline would, so that
-// bound is what ends it, and the detail names that deadline. The GitHub client's own bound on a
-// call (githubapp.RequestTimeout) is left as production sets it.
 func TestCIResultIsUnreadWhenGitHubCannotBeRead(t *testing.T) {
 	t.Parallel()
 	handler, database, fake, served := resultsGitHubCheckRunsServed(t)
@@ -3493,11 +3168,6 @@ func TestCIResultIsUnreadWhenGitHubCannotBeRead(t *testing.T) {
 	assertUnread(t, checkOf(t, readResults(t, keyless, other.Key), "c1"), "no private key")
 }
 
-// GitHub's refusal of a read carries its body in the error as githubapp.ShownBody shows it, the
-// start of a page of check runs that may take 16 MiB and its size, and none of it reaches the
-// detail: the detail names the status and the `message` of a JSON body, read from the whole body,
-// names the status alone for a body that is not JSON, and is cut to 2,000 runes where the message
-// itself is longer.
 func TestCIResultDetailNamesTheStatusAndMessageOfALargeRefusal(t *testing.T) {
 	t.Parallel()
 	handler, database, fake := resultsGitHubCheckRuns(t)
@@ -3547,13 +3217,6 @@ func TestCIResultDetailNamesTheStatusAndMessageOfALargeRefusal(t *testing.T) {
 	}
 }
 
-// A rate limit carries GitHub's whole body in its error too, and none of it reaches the detail:
-// GitHub's 429, which needs no header to be a limit, is named by its status and the `message`
-// of its JSON body alone. The error's text ends with the body as githubapp.ShownBody shows it, and
-// that is what gives way to the message (gitHubErrorText), so a body padded far past ShownBody's
-// 512 characters is named by its message alone too, with none of its padding. Each case has a
-// server and a database of its own, so no limit one case's 429 leaves recorded holds a read of
-// the other.
 // If this test fails because it is brittle, delete it.
 func TestCIResultDetailNamesTheStatusAndMessageOfARateLimit(t *testing.T) {
 	t.Parallel()
@@ -3584,10 +3247,6 @@ func TestCIResultDetailNamesTheStatusAndMessageOfARateLimit(t *testing.T) {
 	}
 }
 
-// A head carries every attempt of a run, and the run of the highest id decides, in whichever
-// order GitHub lists them: a failure retried to a success is a pass, and a success retried to a
-// failure is a fail. The first case lists the lower id first and the second the higher, so
-// neither the first match nor the last answers both.
 func TestCIResultIsTheRunOfTheHighestID(t *testing.T) {
 	t.Parallel()
 	handler, database, fake := resultsGitHubCheckRuns(t)
@@ -3606,10 +3265,6 @@ func TestCIResultIsTheRunOfTheHighestID(t *testing.T) {
 	assertDerived(t, check, 34, ciCheckRun, "failure", "fail", headCommit)
 }
 
-// A ci_check name written with spaces around it is either refused at the write or answered by
-// the run it names without them, never stored as a name no run carries: the spaces cannot be
-// seen in the editor, and docs.CarriesCICheck already trims the value, so the write path and the
-// read must agree on which run the block names (dispatch://INFRA-3204, tester round 1).
 // If this test fails because it is brittle, delete it.
 func TestACICheckNamePaddedWithSpacesIsRefusedOrReadAsTheRunItNames(t *testing.T) {
 	t.Parallel()
@@ -3646,11 +3301,6 @@ func TestACICheckNamePaddedWithSpacesIsRefusedOrReadAsTheRunItNames(t *testing.T
 	}
 }
 
-// A ci_check with spaces around it names the run without them: the read asks GitHub for that run,
-// and its success is a pass with its one derived result, naming the run unpadded in ci.run, the
-// line and the result, while the block's own ci_check is served as written. A ci_check of only
-// spaces names no run: the check is an ordinary one, with no ci member and no result, and GitHub
-// is asked for nothing.
 func TestCIResultReadsAPaddedCICheckAsTheRunItNames(t *testing.T) {
 	t.Parallel()
 	handler, database, fake := resultsGitHubCheckRuns(t)
@@ -3682,9 +3332,6 @@ func TestCIResultReadsAPaddedCICheckAsTheRunItNames(t *testing.T) {
 	}
 }
 
-// The open pull request's head is read over an older merged one's, and once the open one merges
-// the merged pull request of the highest number is read: the answer keeps speaking after the
-// merge, current at that merged head. The older merged head is never read.
 func TestCIResultIsReadAtTheOpenHeadOverAnOlderMergedOne(t *testing.T) {
 	t.Parallel()
 	handler, database, fake := resultsGitHubCheckRuns(t)
@@ -3712,8 +3359,6 @@ func TestCIResultIsReadAtTheOpenHeadOverAnOlderMergedOne(t *testing.T) {
 	}
 }
 
-// One answer reads one head's check runs once, however many checks CI proves at it, and an issue
-// holding no check CI proves asks GitHub for none at all.
 func TestCIResultReadsOneHeadOnceAndAnIssueWithoutOneNotAtAll(t *testing.T) {
 	t.Parallel()
 	handler, database, fake := resultsGitHubCheckRuns(t)
@@ -3744,8 +3389,6 @@ func TestCIResultReadsOneHeadOnceAndAnIssueWithoutOneNotAtAll(t *testing.T) {
 	}
 }
 
-// The run's output title and summary are carried together cut to 2,000 runes, counted as runes
-// and not bytes, between the conclusion and the run's URL, and the answer is not refused.
 func TestCIResultCutsTheRunsOutputToTwoThousandRunes(t *testing.T) {
 	t.Parallel()
 	handler, database, fake := resultsGitHubCheckRuns(t)
@@ -3768,9 +3411,6 @@ func TestCIResultCutsTheRunsOutputToTwoThousandRunes(t *testing.T) {
 	}
 }
 
-// An issue Dispatch holds no open or merged pull request head of has no derived result: the check
-// reads no_head, and GitHub is asked nothing. So does an issue whose one pull request closed
-// without merging, whose head is no head.
 func TestCIResultIsNoHeadForAnIssueWithNoPullRequest(t *testing.T) {
 	t.Parallel()
 	handler, database, fake := resultsGitHubCheckRuns(t)
@@ -3794,10 +3434,6 @@ func TestCIResultIsNoHeadForAnIssueWithNoPullRequest(t *testing.T) {
 	assertNoHead("an issue whose pull request closed unmerged")
 }
 
-// The derived result is judged as a recorded result is: current at the head it was read at, and
-// at another commit for a reader who names the head GitHub moved to while Dispatch still holds
-// the old one. Once Dispatch holds the new head, the run at that head decides, and a head no run
-// of that name has reached yet holds no result.
 func TestCIResultIsCurrentAtTheHeadAndOlderOnceTheHeadMoves(t *testing.T) {
 	t.Parallel()
 	handler, database, fake := resultsGitHubCheckRuns(t)
@@ -3829,17 +3465,6 @@ func TestCIResultIsCurrentAtTheHeadAndOlderOnceTheHeadMoves(t *testing.T) {
 	}
 }
 
-// TestAReadOnlyResultsReadStoresNothingAndAnswersAsAWriter: a read-only caller's read of an
-// issue's results reads GitHub as a writer's read does, answers what a writer's read answers on
-// the same stored rows, stores nothing — no pull_request_heads row, no branch_commits row and no
-// event — and keeps nothing after its request (plan D32). So a second read-only read asks GitHub
-// all over again, as a writer's read with no row of its own would, and a writer's read after both
-// still asks GitHub and stores exactly what it stores at the base.
-//
-// Each row reads one issue three times on one state (readOnlyThenWriter). Since the read-only
-// reads store nothing and keep nothing, the second reads the state the first read, and the
-// writer's read reads the very state they read, which is what lets its answer stand as the one
-// theirs must equal.
 // If this test fails because it is brittle, delete it.
 func TestAReadOnlyResultsReadStoresNothingAndAnswersAsAWriter(t *testing.T) {
 	t.Parallel()
@@ -4174,16 +3799,6 @@ func resultRowsOn(t *testing.T, database *store.Store, key string) int {
 	return count
 }
 
-// A linked pull request Dispatch cannot read counts as no link, as one GitHub answers 404 for
-// does: GitHub refuses the App's token acme/tools' pull requests with the 403 that is no rate
-// limit, which no retry changes until someone gives the App the repository. So a commit only
-// acme/tools holds is refused RESULT_COMMIT_UNKNOWN, naming the issue's own repository alone as
-// one that holds no such commit, since the record never asked acme/tools about its commits, and
-// nothing is stored. The refusal names acme/tools#7 as a linked pull request Dispatch could not
-// read, with its reason, and says to grant the App acme/tools or link a readable pull request:
-// the issue already links one, so telling the caller only to link one would leave it nothing to
-// do. Read as a read that did not answer, the result would be stored under acme/tools, at a
-// commit no readable repository was shown to hold, or refused for a retry no retry can answer.
 func TestALinkedPullRequestDispatchCannotReadCountsAsNoLink(t *testing.T) {
 	t.Parallel()
 	const linkedCommit = "9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f"
@@ -4215,20 +3830,6 @@ func TestALinkedPullRequestDispatchCannotReadCountsAsNoLink(t *testing.T) {
 	}
 }
 
-// A read of a linked pull request that did not answer leaves the record to be made again: a
-// rate limit, which GitHub tells from a refusal by its headers, and a 500 are reads that a later
-// one may answer, and the linked repository may hold the commit. So the record is refused 502
-// GITHUB_UNREADABLE, naming that repository, the commit and GitHub's own message, and telling
-// the caller to record the result again; a rate limit names GitHub's wait, in the sentence and in
-// Retry-After. Nothing is stored. Stored, the result would sit under a repository no read showed
-// to hold its commit. The installation token mint is such a read too, and a 403 on it — GitHub's
-// answer for a suspended installation — is refused the same way, the sentence naming the mint as
-// the read that failed. An error that carries GitHub's body, as the mint's does, carries it as
-// githubapp.ShownBody shows it, its first 512 characters and its size, so half a megabyte that is
-// not JSON never comes to the refusal whole. That page opens with characters of three bytes, so
-// its 512 characters take more than gitHubReasonBytes, and gitHubReason's cut, which bounds the
-// whole reason to its first 1024 bytes, is the bound that acts on it: the refusal holds the start
-// of the page and says it was cut.
 func TestALinkedReadThatDidNotAnswerRefusesTheRecordForNow(t *testing.T) {
 	t.Parallel()
 	const linkedCommit = "9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f"
@@ -4298,14 +3899,6 @@ func TestALinkedReadThatDidNotAnswerRefusesTheRecordForNow(t *testing.T) {
 	}
 }
 
-// A read of the issue's own repository that did not answer, beside a read of a linked pull
-// request that did not answer, refuses the record for now, as the linked read alone does where
-// GitHub proved the issue's own repository does not hold the commit
-// (TestALinkedReadThatDidNotAnswerRefusesTheRecordForNow): neither read showed any repository to
-// hold the commit, and acme/tools may hold it. So the record is 502 GITHUB_UNREADABLE naming
-// acme/tools, the commit and GitHub's message, and telling the caller to record the result
-// again, and nothing is stored. Stored under acme/widgets, as a record whose every linked read
-// answered is, the result would sit at a commit no read showed any repository to hold.
 func TestAnUnreadOwnRepositoryBesideALinkedReadThatDidNotAnswerRefusesTheRecordForNow(t *testing.T) {
 	t.Parallel()
 	const linkedCommit = "9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f"
@@ -4335,16 +3928,6 @@ func TestAnUnreadOwnRepositoryBesideALinkedReadThatDidNotAnswerRefusesTheRecordF
 	}
 }
 
-// A failed read of Dispatch's own list of the issue's links refuses the record, whatever GitHub
-// said of the issue's own repository: a linked repository may hold the commit and the record
-// cannot tell, so stored, the result would sit at a commit no read showed any repository to
-// hold, in the first row one GitHub proved acme/widgets does not hold. The record answers 500
-// INTERNAL and stores nothing, and the caller records the result again. The table of the links
-// is renamed out of the read's reach once the issue links acme/tools#7, so the record's read of
-// them fails as a read of a row the database cannot read does, and no linked pull request is
-// read from GitHub. Where GitHub answers for acme/widgets, a result at a commit it holds is still
-// stored, since the links are read only where GitHub does not say the issue's own repository
-// holds the commit: so nothing the record reads before the links fails on the renamed table.
 func TestAFailedReadOfTheLinkedRepositoriesRefusesTheRecord(t *testing.T) {
 	t.Parallel()
 	const linkedCommit = "9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f"
@@ -4400,13 +3983,6 @@ func TestAFailedReadOfTheLinkedRepositoriesRefusesTheRecord(t *testing.T) {
 	}
 }
 
-// A linked result's other_commit and unknown answers name the linked repository that decided
-// them (commit_stands.repo), so a reader names acme/tools and not the issue's own repository,
-// which has nothing to say about that commit; an answer about the issue's own repository names
-// none. The `before_merge` result at a commit acme/tools holds that heads no pull request is at
-// another commit of acme/tools while the App reads acme/tools, and unknown, since the App cannot
-// read it, where GitHub hides acme/tools from it. The `after_merge` result at a commit of
-// acme/tools its main does not carry walks acme/tools' main and is at another commit of it.
 func TestALinkedResultsAnswerNamesItsRepository(t *testing.T) {
 	t.Parallel()
 	const (
@@ -4473,11 +4049,6 @@ func TestALinkedResultsAnswerNamesItsRepository(t *testing.T) {
 	})
 }
 
-// A pull request row an earlier release stored under a name no repository GitHub could hold —
-// `acme/..`, the name a repository rename stored before the routes held names to GitHub's rule
-// gave its rows — is read for a check CI proves without any GitHub path built from that name: its
-// halves would go into the paths as they are, and `..` asks about a path above the repository's,
-// so the read splits the name with refs.SplitGitHubRepo first.
 func TestACIReadOfAStoredHeadRowSendsGitHubNoNameItDoesNotAllow(t *testing.T) {
 	t.Parallel()
 	pemText := fixtureAppPEM(t)

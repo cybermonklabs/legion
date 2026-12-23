@@ -35,50 +35,6 @@ var readAsBeforeGolden = filepath.Join("testdata", "deliveries-read-as-before.js
 
 const readAsBeforeRewrite = "go -C packages/envoy test -count=1 -run '^TestTheDeliveriesOfACommentAndAMessageReadAsBefore$' ./internal/dispatch/api -update"
 
-// TestTheDeliveriesOfACommentAndAMessageReadAsBefore holds what a comment mention's and a
-// targeted message's delivery reads say for each outcome of the outcome table of
-// dispatch://INFRA-7343's plan (v9, W4) that this build's senders produce, to the bytes recorded
-// at the base, before the change that moves those sends to the outbox's relay. For each outcome
-// row it drives a write to that outcome through a stand-in listener, waits until no attempt is
-// pending (awaitNoPendingAttempt), and holds the row's deliveries as GET
-// /api/v1/issues/{key}/comments and GET /api/v2/issues/{key}/comments read them, or as GET
-// /api/v1/messages/{id} and GET /api/v2/messages/{id} do, and the actor and the payload of every
-// comment.delivery or message.delivery receipt of the post. It holds too the comment create's
-// 201 answer and the comment.created payload of a role: mention whose lookup the listener did not
-// answer, and of a session: mention whose lookup pinned its session; the second answer is held
-// through requireTheSessionMentionAnswerAsRecorded. The reads' mentions are not held. The file's
-// Retry rows (readAsBeforeRetries), a Retry's whole 201 answer for each outcome, recorded at the
-// base, are TestAMessageAndARetryAnswerTheOutcomeTheRelaySettled's to hold: a Retry's answer
-// waits for the relay's settle notice, which this test's servers, relaying only in
-// awaitNoPendingAttempt and hearing no notice (no testServerOptions.relay), never get.
-//
-// The outcome rows are driven with session: mentions and with role: mentions whose lookup the
-// listener holds past the create's bound, so no row's outcome rests on a session the create's
-// lookup pinned. Every comment is on an issue with no route, no claimant and no session credit,
-// so no mention's resolution decides the comment's other routes (mentions_decide_routes).
-//
-// Rows of that table this build cannot produce, and so this test does not hold:
-//   - a role_not_kept answer inside the role holder wait: the attempt stays pending for the
-//     role's next holder, which is no settled outcome to read (the row past the wait is held);
-//   - a transport failure that is a connection refused or reset, and an account token Dispatch
-//     could not present: the first's text names the stand-in's address and the operating
-//     system's words, which differ between runs, and every test server writes a live token file
-//     (testEnvoyAccountTokenFile); the outage status, maybe_stored and the receipt timeout are
-//     held;
-//   - a mention an edit removed: no route of this build removes a comment_mentions row, so the
-//     delivery sweep's settle of one (undeliverableMentionGone) has no write that leads to it;
-//   - a document gone: this build's sweep cannot settle such an attempt, its owner being gone
-//     (settleUndeliverable), so the attempt stays pending;
-//   - an attempt a session's reply settled before its send: a session answers only an attempt
-//     that names it, which is a pin the create's lookup made, and the head names no session on
-//     an attempt until its relay sends it.
-//
-// Every value that differs between runs - an id, a time, an envelope Dispatch minted, an event id
-// a write's answer names - is a placeholder of its own form, numbered within its entry
-// (normalizeReadAsBefore, normalizeEventIDs), so a changed state, error text, field or field order
-// still changes the entry.
-// `go -C packages/envoy test -count=1 -run '^TestTheDeliveriesOfACommentAndAMessageReadAsBefore$' ./internal/dispatch/api -update`
-// writes the file.
 func TestTheDeliveriesOfACommentAndAMessageReadAsBefore(t *testing.T) {
 	t.Parallel()
 	steer := []string{"steer"}

@@ -1,9 +1,3 @@
-// display_trees_routes_test.go holds every read of stored text to one rule: the read answers the
-// display tree of that text, and answers it only under `Dispatch-Trees: 1`
-// (TestEveryRouteThatAnswersStoredTextAnswersItsTreeOnlyUnderTheHeader). Where
-// display_trees_test.go names the reads it checks one by one, this walks the route table itself,
-// so a read that answers a stored text with no tree beside it fails here by name, and a route
-// added later joins the walk without a line written for it.
 package api
 
 import (
@@ -501,15 +495,6 @@ func withQuery(target, query string) string {
 	return target + "?" + query
 }
 
-// TestEveryRouteThatAnswersStoredTextAnswersItsTreeOnlyUnderTheHeader walks every GET route of the
-// table under /api/v1 and /api/v2, and the two reads served over POST, for the paths at which a
-// stored text of the registry stands in the Go type the route answers. For each such path, on each
-// variant of the read: the emitted document of that version declares the tree beside it, a request
-// carrying `Dispatch-Trees: 1` is answered the tree pmdoc.DisplayJSON makes of exactly the text
-// beside it, and a request without the header is answered no tree at all.
-//
-// It fails naming a route and a path that no variant's answer holds as a non-empty text, so a seed
-// that misses a record cannot hide a route.
 func TestEveryRouteThatAnswersStoredTextAnswersItsTreeOnlyUnderTheHeader(t *testing.T) {
 	t.Parallel()
 	index := storedTextIndex(t)

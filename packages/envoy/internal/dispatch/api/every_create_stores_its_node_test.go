@@ -18,29 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestEveryCreateStoresItsNode holds every write route to leaving no row of a project-owned kind
-// without its node in the project, or between the parties, the row belongs to
-// (the node a read limited to a project depends on). It calls every POST route whose declaration
-// states a write class (routeDecl.WriteClass) - read from the registry, so the set is the
-// server's own - on a server seeded with one object of each kind, settles every document the
-// calls left owing a settlement, then asks graphcensus.ProjectComplete, the census's completeness
-// read, which names any row left without a node, with no project, or with another than its row's.
-//
-// A POST row needs a request the route takes. postCalls holds one for every row. A route that can
-// create an issue, a document, an ask or a message gets a body that makes one, which the test
-// holds to a 2xx: a create gets the body that makes its object, and a write of a document's text -
-// a document edit, a suggestion's accept, the rebuild of a document whose stored history does not
-// load - writes a new ask block, whose ask the document's settlement opens (docs'
-// createAskBlock). The rig's own document service never settles a document of itself inside the
-// test, so the test settles every document the calls left owing a settlement at once, and
-// requires each new block's ask before it reads the census. A named version writes no text and
-// opens no ask, but it gets the body the route takes too, and is held to a 2xx. Every other row
-// gets the empty body, whose answer the test does not read, since it can create nothing of these
-// kinds.
-//
-// The controls are the ask create's node write skipped (api/asks.go) and the settled ask block's
-// node write skipped (docs/ask_blocks.go createAskBlock): either way the test fails, naming the
-// ask the create left without a node.
 func TestEveryCreateStoresItsNode(t *testing.T) {
 	t.Parallel()
 	rig := newStoreWriterRig(t)

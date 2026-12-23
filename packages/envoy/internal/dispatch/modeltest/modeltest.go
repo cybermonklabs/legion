@@ -1,11 +1,3 @@
-// Package modeltest is the stand-in model of Dispatch's Go tests: one httptest
-// server that answers both protocols a model group speaks, Anthropic Messages (POST /v1/messages)
-// and OpenAI Chat Completions (POST <any path>/chat/completions), each whole or streamed as the
-// request asks, from the replies a test scripts, and that keeps every request it got. A test
-// points a model group at its URL, as DISPATCH_TEST_MODEL_URL points a test server's groups, so
-// the code under test calls it over HTTP as it calls a deployment. It is kept out of the packages
-// it serves so no test-only type ships in the production binary;
-// packages/dispatch/e2e/fake-model.ts is its browser-harness counterpart.
 package modeltest
 
 import (
@@ -23,81 +15,44 @@ import (
 	"unicode/utf8"
 )
 
-// The protocols a Request names.
 const (
-	// Anthropic is Anthropic Messages, POST /v1/messages.
 	Anthropic = "anthropic"
-	// Chat is OpenAI Chat Completions, POST <any path>/chat/completions, which an Azure AI Foundry
-	// chat deployment speaks.
-	Chat = "chat"
+	Chat      = "chat"
 )
 
-// unscripted is the message of the error a request no rule answers gets.
 const unscripted = "the stand-in model has no reply scripted for this request"
 
-// pieceRunes is how many characters each piece of a reply with a ChunkDelay holds.
 const pieceRunes = 20
 
-// Reply is what the stand-in answers one request with.
 type Reply struct {
-	// Text is the model's text.
-	Text string
-	// Status, when it is set and not 200, is answered with the protocol's error object, whose
-	// message is Text, in place of a reply.
-	Status int
-	// Delay is how long the stand-in waits before it answers, or until the request is
-	// abandoned.
-	Delay time.Duration
-	// Hold, when set, keeps the call open after any Delay until the test closes it, or until the
-	// request is abandoned, so a test decides when the model answers by an event of its own
-	// rather than by a delay sized to the code's speed.
-	Hold <-chan struct{}
-	// CutBeforeStop ends a streamed Anthropic reply right after its text, before
-	// content_block_stop, message_delta and message_stop, as a proxy ends one when its upstream
-	// breaks.
+	Text          string
+	Status        int
+	Delay         time.Duration
+	Hold          <-chan struct{}
 	CutBeforeStop bool
-	// ChunkDelay, when set, streams the text in pieces of pieceRunes characters, each this long
-	// after the one before, as a model writes its reply; a reply that is not streamed comes whole.
-	ChunkDelay time.Duration
+	ChunkDelay    time.Duration
 }
 
-// Rule answers the requests it matches with its Reply. A request is matched by the first rule,
-// in the order they were scripted, whose fields that are set all hold.
 type Rule struct {
-	// Model, when set, matches a request that names it as its model: a group's deployment.
-	Model string
-	// Contains, when set, matches a request whose text (Request.Text) holds it.
+	Model    string
 	Contains string
-	// Match, when set, matches a request it reports true for: a test that matches on more than
-	// one part of the text at once.
-	Match func(Request) bool
-	// Once uses the rule up on the first request it answers, so rules scripted with it answer
-	// the next requests in turn.
-	Once  bool
-	Reply Reply
+	Match    func(Request) bool
+	Once     bool
+	Reply    Reply
 }
 
-// Request is one request the stand-in got.
 type Request struct {
-	// Protocol is Anthropic or Chat.
 	Protocol string
 	Path     string
-	// Query is the URL's raw query, as it arrived.
-	Query  string
-	Header http.Header
-	// Model is the model the request names.
-	Model string
-	// Text is the text of every message the request carries, its system prompt first, joined
-	// by newlines.
-	Text string
-	// Stream is whether the request asked for a streamed reply.
-	Stream bool
-	Body   []byte
+	Query    string
+	Header   http.Header
+	Model    string
+	Text     string
+	Stream   bool
+	Body     []byte
 }
 
-// Model is one stand-in model, serving from its rules until the test ends.
 type Model struct {
-	// URL is the base URL a model group's endpoint is set to: the client appends its route.
 	URL string
 
 	mu       sync.Mutex
@@ -105,7 +60,6 @@ type Model struct {
 	requests []Request
 }
 
-// New starts a stand-in that answers by rules, and stops it when t ends.
 func New(t testing.TB, rules ...Rule) *Model {
 	t.Helper()
 	m := &Model{rules: rules}
@@ -115,21 +69,18 @@ func New(t testing.TB, rules ...Rule) *Model {
 	return m
 }
 
-// Script adds rules after those the stand-in holds.
 func (m *Model) Script(rules ...Rule) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.rules = append(m.rules, rules...)
 }
 
-// Requests are the requests the stand-in got, in the order they arrived.
 func (m *Model) Requests() []Request {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return append([]Request(nil), m.requests...)
 }
 
-// wireRequest is the part of either protocol's request the stand-in reads.
 type wireRequest struct {
 	Model    string `json:"model"`
 	Stream   bool   `json:"stream"`
@@ -198,7 +149,6 @@ func (m *Model) serve(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// answer records request and finds the rule that answers it, using up a Once rule.
 func (m *Model) answer(request Request) (Reply, bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -216,8 +166,6 @@ func (m *Model) answer(request Request) (Reply, bool) {
 	return Reply{}, false
 }
 
-// textsOf is the text a system prompt or a message's content carries: the string itself, or the
-// text of each of its blocks or parts, a tool result's content included.
 func textsOf(content any) []string {
 	switch value := content.(type) {
 	case string:
@@ -237,7 +185,6 @@ func textsOf(content any) []string {
 	return nil
 }
 
-// tokens is a rough count of text's tokens, four characters a token, for a reply's usage.
 func tokens(text string) int {
 	return max(utf8.RuneCountInString(text)/4, 1)
 }
@@ -316,8 +263,6 @@ func writeChat(ctx context.Context, w http.ResponseWriter, request Request, repl
 	events.done()
 }
 
-// piecesOf is text in the pieces a streamed reply sends it in: pieces of pieceRunes characters,
-// the last holding the rest, where every is set, and the whole text where it is not.
 func piecesOf(text string, every time.Duration) []string {
 	if every <= 0 {
 		return []string{text}
@@ -331,7 +276,6 @@ func piecesOf(text string, every time.Duration) []string {
 	return append(pieces, string(runes))
 }
 
-// events writes a server-sent event stream.
 type events struct{ w http.ResponseWriter }
 
 func newEvents(w http.ResponseWriter) events {
@@ -340,7 +284,6 @@ func newEvents(w http.ResponseWriter) events {
 	return events{w}
 }
 
-// send writes one event, named where name is set, whose data is v as JSON.
 func (e events) send(name string, v any) {
 	data, err := json.Marshal(v)
 	if err != nil {
@@ -352,8 +295,6 @@ func (e events) send(name string, v any) {
 	fmt.Fprintf(e.w, "data: %s\n\n", data)
 }
 
-// pause sends what was written so far and waits every, or until ctx ends, and says whether the
-// stream goes on.
 func (e events) pause(ctx context.Context, every time.Duration) bool {
 	_ = http.NewResponseController(e.w).Flush()
 	select {
@@ -364,7 +305,6 @@ func (e events) pause(ctx context.Context, every time.Duration) bool {
 	}
 }
 
-// done ends a Chat Completions stream.
 func (e events) done() {
 	fmt.Fprint(e.w, "data: [DONE]\n\n")
 }

@@ -161,10 +161,6 @@ func whereTheAnswerMoved(first, again []byte) string {
 		first[from:min(at+60, len(first))], again[from:min(at+60, len(again))])
 }
 
-// TestTheTwoINFRA979ReadsAnswerAnETagAndA304 reads the three /api/v2 GET rows marked OfINFRA979 that
-// name no NoETag as the route tour's conditional-reads reads every route it walks: the tour leaves
-// those rows out, and the other four GET rows marked OfINFRA979 name NoETag
-// (TestTheFourINFRA979ReadsOfR3CarryNoETag).
 func TestTheTwoINFRA979ReadsAnswerAnETagAndA304(t *testing.T) {
 	t.Parallel()
 	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{})
@@ -194,13 +190,6 @@ func TestTheTwoINFRA979ReadsAnswerAnETagAndA304(t *testing.T) {
 	}
 }
 
-// TestTheFourINFRA979ReadsOfR3CarryNoETag reads the four /api/v2 GET rows marked OfINFRA979 that
-// name NoETag, which the route tour leaves out with the rest of those rows: the delivery timeline,
-// measures and pipeline and the Legion board. Each answer holds computed_at (the timeline's
-// measures.computed_at), the moment its handler computed it, so it moves with the clock: no two
-// reads send the same bytes, and a tag of them would answer no 304 and cost the layer its hold and
-// its hash on every read. The test holds that two reads of each a while apart both answer 200 with
-// no ETag, and that their computed_at differs, each the server clock's moment at its read.
 func TestTheFourINFRA979ReadsOfR3CarryNoETag(t *testing.T) {
 	t.Parallel()
 	const readsApart = time.Second
@@ -272,9 +261,6 @@ func TestTheFourINFRA979ReadsOfR3CarryNoETag(t *testing.T) {
 	}
 }
 
-// TestAWriteChangesTheTagOfTheReadThatShowsIt holds that a write changing the answer changes its
-// tag: a comment raises the issue read's comment_count, so a reader holding the tag it had before
-// is answered the whole new answer, not a 304 that would keep the old count on its page.
 func TestAWriteChangesTheTagOfTheReadThatShowsIt(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})
@@ -303,11 +289,6 @@ func TestAWriteChangesTheTagOfTheReadThatShowsIt(t *testing.T) {
 	}
 }
 
-// TestEachContentCodingHasItsOwnTag holds that a gzip answer and a plain answer of one read carry
-// different tags and the tag of one never matches the other (RFC 9110 §8.8.3.3) on the route
-// index, an answer well over compressibleMinimum: a reader that names one coding's tag while it
-// takes the other is answered that other coding's bytes whole, never a 304 for bytes it does not
-// hold.
 func TestEachContentCodingHasItsOwnTag(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -346,11 +327,6 @@ func TestEachContentCodingHasItsOwnTag(t *testing.T) {
 	}
 }
 
-// TestAnAnswerThatCarriesItsOwnETagKeepsIt holds that a route keeps its own ETag and its own
-// Cache-Control on two made-up /api/v2 reads served through the server's own chain (routeHandler):
-// an answer whose handler set an ETag keeps it on its 200 and on the 304 its handler answers,
-// where a hash of the body would discard a validator the route chose, and an answer whose handler
-// set a Cache-Control keeps it beside the layer's tag.
 func TestAnAnswerThatCarriesItsOwnETagKeepsIt(t *testing.T) {
 	t.Parallel()
 	_, _, _, served := newRegisteredTestServer(t, testServerOptions{})
@@ -399,11 +375,6 @@ func TestAnAnswerThatCarriesItsOwnETagKeepsIt(t *testing.T) {
 	}
 }
 
-// TestAnErrorThatCarriesItsOwnETagIsNotMadeStorable holds that an error answer carrying a route's
-// own ETag passes through the conditional-read layer without Cache-Control: a list route that sets
-// its metadata validator before reading its rows (answerNotModified) and then fails with 500 must
-// not gain `private, no-cache`, which would let a private cache store the error (RFC 9111 §3) and
-// stick on 304 until the metadata changes.
 func TestAnErrorThatCarriesItsOwnETagIsNotMadeStorable(t *testing.T) {
 	t.Parallel()
 	_, _, _, served := newRegisteredTestServer(t, testServerOptions{})
@@ -436,16 +407,6 @@ func TestAnErrorThatCarriesItsOwnETagIsNotMadeStorable(t *testing.T) {
 	}
 }
 
-// TestAVersionReadAnswers304UnderAQuotedTag exercises GET /api/v2/artifacts/{id}/versions/{number}.
-// Three of its forms send bytes that are no JSON, which the layer passes as their handler wrote
-// them: a file's bytes inline, the same with download=true, and a document's Markdown with
-// download=true. Each carries a strong, quoted ETag of its own (versionETag) and answers a reader
-// who names it 304 with no body, under the ETag and the Cache-Control of its 200 and none of the
-// headers that describe a body, so a browser that keeps the bytes is not sent them again. The tag
-// holds the file name Content-Disposition names, so after a rename a reader who holds the bytes
-// under the old name is answered them whole under the new one, not a 304 that would keep the old
-// name. On GET /api/v1/artifacts/{id}/versions/{number}, a file's ETag is its stored SHA-256,
-// bare, a Markdown download carries none, and no If-None-Match is read, `*` included.
 func TestAVersionReadAnswers304UnderAQuotedTag(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{files: filestest.NewMemory()})
@@ -545,15 +506,6 @@ func TestAVersionReadAnswers304UnderAQuotedTag(t *testing.T) {
 	}
 }
 
-// TestAVersionReadGivesEachBlockTheSameIDOnEachRead holds that each read of one stored version
-// with its blocks, GET /api/v2/artifacts/{id}/versions/{number}?include=blocks and GET /api/v1's
-// ?blocks=true, gives each block the same id, so an unchanged version's JSON with include=blocks
-// has the same bytes on each read and a reader who holds its tag is answered 304. The stored text
-// holds a typed block that names its id, which keeps it, a typed block that names none, as a
-// version another build stored can, and a paragraph. The upload writes an id into each typed
-// block's opening line, so the test writes that text into version 1's row itself, and inserts a
-// version 2 that holds the same unnamed block in another text: the id a version mints is named
-// from that version's own text, so version 2's is not version 1's.
 func TestAVersionReadGivesEachBlockTheSameIDOnEachRead(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})
@@ -637,10 +589,6 @@ func TestAVersionReadGivesEachBlockTheSameIDOnEachRead(t *testing.T) {
 	}
 }
 
-// TestIfNoneMatchMatchesAListAWeakTagAndAStar holds ifNoneMatchMatches, the one reading of
-// If-None-Match for every /api/v2 route, to RFC 9110 §13.1.2: the field is a list over every
-// field line, compared weakly, or `*` alone, and a field that does not parse, or names no tag,
-// matches nothing, so its read answers 200.
 func TestIfNoneMatchMatchesAListAWeakTagAndAStar(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -667,9 +615,6 @@ func TestIfNoneMatchMatchesAListAWeakTagAndAStar(t *testing.T) {
 	}
 }
 
-// TestACommentListAnswers304ToAListOfTags holds that a route making its own validator reads
-// If-None-Match as a list of tags on /api/v2: a reader that holds several answers, and names each
-// tag in one If-None-Match, is answered 304 for the one the comment list still stands at.
 func TestACommentListAnswers304ToAListOfTags(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})

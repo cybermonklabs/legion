@@ -23,51 +23,18 @@ import (
 	"github.com/sjawhar/envoy/lockwaittest"
 )
 
-// ───── one owner's writers across the two builds ───────────────────────────
-
-// This tree (store.OwnerLockProtocol) serialises an owner's writers on the owner's advisory lock.
-// A build before the owner lock (server_processes.owner_lock_protocol 0) serialised them on the
-// owner's row instead, and migration 20261221082654_owner_lock_gate_retired refuses its dashboard
-// publish and its registration, so it cannot serve beside this tree.
-// dispatch_twobuild_previous_test pairs this tree with the pinned previous release,
-// dispatch_twobuild_newest_release_test with the newest release (or the release a dispatch names),
-// and dispatch_twobuild_same_test with its own build. The first row reads the protocol the
-// previous build registers, never a target's name, a variable or the build's commit.
-//
-// The first row runs a process of each build on one database and puts one write of each on one
-// issue at once, the previous build's first: the test holds the issue's owner lock on its own
-// connection, sends the previous build's write, which queues on that lock, then this build's, and
-// lets the lock go. The previous build's write then commits first, and this build's must decide on
-// what it wrote. Each direction is one way a write of this build that read the issue before that
-// commit goes wrong: this build's write accepted where the previous build's made it a refusal, and
-// the previous build's write lost under this build's. The rows after it run the first-rollout
-// build (openFirstRolloutBuild), a build at protocol 0, against this tree's schema, and show that
-// the database refuses its publish and its registration, and that this tree's migration waits
-// while such a build's process is live.
-
-// The application_name each build's connections carry, so the test tells their backends apart
-// in pg_stat_activity.
 const (
 	previousApplication = "dispatch-previous-build"
 	currentApplication  = "dispatch-current-build"
 )
 
-// previousWriters and currentWriters are the application_names a write of each build shows:
-// its connections' startup name or, inside an issue write's transaction under the test hooks,
-// api.IssuePatchApplicationName. Both builds' writes share that transaction-local name, so
-// raceAcrossBuilds tells them apart by send order and by excluding the first write's pid.
 var (
 	previousWriters = []string{previousApplication, api.IssuePatchApplicationName}
 	currentWriters  = []string{currentApplication, api.IssuePatchApplicationName}
 )
 
-// ownerLockStatement matches a statement of a build at this tree's protocol that takes an owner
-// lock: a read phase's call of public.owner_lock, or a write phase's pg_advisory_xact_lock (store's
-// ownersLock and ownerLock).
 var ownerLockStatement = regexp.MustCompile(`pg_advisory_xact_lock|public\.owner_lock\(`)
 
-// startNamed starts a process whose connections carry application, and waits for the earlier
-// build's health or the candidate's step-on readiness.
 func (b *twoBuilds) startNamed(t *testing.T, previous bool, application string) *dispatchProcess {
 	t.Helper()
 	options := b.options(nil)
@@ -83,9 +50,6 @@ func (b *twoBuilds) startNamed(t *testing.T, previous bool, application string) 
 	return b.b
 }
 
-// queuedBackend waits up to within for a backend whose application_name is one of applications,
-// whose PID is not in except and whose current statement matches statement, to queue behind a
-// lock holder holds (storetest.QueuedBehind), and answers its process id and statement.
 func queuedBackend(t *testing.T, database *store.Store, holder pgx.Tx, applications []string, statement *regexp.Regexp, within time.Duration, except ...uint32) (uint32, string) {
 	t.Helper()
 	ctx := context.Background()
@@ -123,15 +87,12 @@ func queuedBackend(t *testing.T, database *store.Store, holder pgx.Tx, applicati
 	}
 }
 
-// crossBuildWrite is one HTTP request a race sends.
 type crossBuildWrite struct {
 	process      *dispatchProcess
 	method, path string
 	body         string
 }
 
-// send sends w on another goroutine and delivers its answer. Nothing bounds the request
-// (trySend), so a row receives the answer with awaitAnswer.
 func (w crossBuildWrite) send() <-chan httpAnswer {
 	answered := make(chan httpAnswer, 1)
 	go func() {
@@ -144,15 +105,11 @@ func (w crossBuildWrite) send() <-chan httpAnswer {
 	return answered
 }
 
-// awaitAnswer waits for the answer on answered and fails the test naming the write that never
-// answered. The failure ends the test, so its deferred rollbacks let go of what the test holds.
 func awaitAnswer(t *testing.T, answered <-chan httpAnswer, what string) httpAnswer {
 	t.Helper()
 	return testwait.Receive(t, what+" to answer", answered)
 }
 
-// awaitedLockType is the type of the lock the backend pid waits on (pg_locks.locktype): advisory
-// for an owner lock, tuple or transactionid for a row another transaction holds.
 func awaitedLockType(t *testing.T, database *store.Store, pid uint32) string {
 	t.Helper()
 	var lockType string
@@ -162,11 +119,6 @@ func awaitedLockType(t *testing.T, database *store.Store, pid uint32) string {
 	return lockType
 }
 
-// raceAcrossBuilds holds issue's owner lock on the test's own connection, sends first (the
-// previous build's write) and waits for it to queue on that lock, sends second (this build's) and
-// waits for it to queue behind the lock too, then lets the lock go, and answers both answers and
-// the statement this build's write waited in. It fails the test when either write waits on a lock
-// other than an advisory one: neither build takes the issue's row before its write phase.
 func raceAcrossBuilds(t *testing.T, builds *twoBuilds, issue string, first, second crossBuildWrite) (httpAnswer, httpAnswer, string) {
 	t.Helper()
 	ctx := context.Background()
@@ -202,20 +154,6 @@ func raceAcrossBuilds(t *testing.T, builds *twoBuilds, issue string, first, seco
 		waitingOn
 }
 
-// A write of each build on one issue at once, the previous build's committing first, decides as if
-// the two had run one after the other: this build's PATCH conditional on the issue's sequence
-// (expected_sequence) is refused 409 ISSUE_CHANGED once the previous build's PATCH has moved that
-// sequence, and the previous build's label survives this build's labels_add. (A close would be
-// the plainer refusal, but the previous build's close settles the issue's documents first, before
-// its own transaction, so the lock the test holds would queue that settlement rather than the
-// close.)
-//
-// The row reads the protocol the previous build's process registers once it
-// serves, before this build's process starts, while its row is the registry's only one, and fails
-// unless that build can serve beside this tree. Both builds' PATCHes take the issue's owner lock
-// first, so each waits on it, an advisory lock, and neither on a row lock. The newest release,
-// which dispatch_twobuild_previous_test runs, and this tree's own build, which
-// dispatch_twobuild_same_test runs, are such builds.
 func TestTwoBuildsSerialiseOneOwnersWritersBothWays(t *testing.T) {
 	t.Parallel()
 	builds := newTwoBuilds(t)
@@ -278,14 +216,8 @@ func TestTwoBuildsSerialiseOneOwnersWritersBothWays(t *testing.T) {
 	})
 }
 
-// ───── a build at owner lock protocol 0 is refused ──────────────────────────
-
-// protocolZeroRefusal is what both refusal triggers say after the table's name (migration
-// 20261221082654_owner_lock_gate_retired).
 const protocolZeroRefusal = " refuses owner-lock protocol 0; use a build that carries 91be99d7ce57 or later (the rollback floor in docs/site/src/content/docs/dispatch/server/processes.md)"
 
-// requireOwnerLockRefusal fails the test unless p, a boot the database refused, exited 1 without
-// serving and logged each of want and, when nonempty, the SQL state.
 func requireOwnerLockRefusal(t *testing.T, p *dispatchProcess, sqlState string, want ...string) {
 	t.Helper()
 	output := p.Output.String()
@@ -305,17 +237,12 @@ func requireOwnerLockRefusal(t *testing.T, p *dispatchProcess, sqlState string, 
 	}
 }
 
-// requirePublishRefusal waits for p, a protocol-0 build with its web app, to exit, and fails the
-// test unless its dashboard publish, the first write of its boot, was refused.
 func requirePublishRefusal(t *testing.T, p *dispatchProcess) {
 	t.Helper()
 	testwait.Receive(t, "the protocol-0 build to exit once its dashboard publish is refused", p.Exited)
 	requireOwnerLockRefusal(t, p, pgerrcode.CheckViolation, "dispatch: publish dashboard assets", "dashboard_builds"+protocolZeroRefusal)
 }
 
-// startProtocolZeroBuild starts a process of legacy on the pair's database, serving webDist: the
-// build's own web app, which it publishes first, or an empty directory, so it publishes nothing and
-// its registration is its first write.
 func startProtocolZeroBuild(t *testing.T, builds *twoBuilds, legacy previousBuild, webDist string) *dispatchProcess {
 	t.Helper()
 	options := builds.options(nil)
@@ -323,15 +250,9 @@ func startProtocolZeroBuild(t *testing.T, builds *twoBuilds, legacy previousBuil
 	return legacy.executable().start(t, builds.databaseURL(t), options)
 }
 
-// A build at owner lock protocol 0 that boots with its web app on this tree's schema is refused at
-// its dashboard publish, the first write of its boot, by the trigger
-// dashboard_builds_owner_lock_legacy_arrival: it exits 1 without serving and leaves no row in
-// dashboard_builds, and this tree's process writes on beside it. The control drops that trigger
-// first: the same build then publishes its row.
 func TestABuildAtOwnerLockProtocolZeroIsRefusedAtItsPublish(t *testing.T) {
 	legacy := openFirstRolloutBuild(t)
 
-	// This row runs only in the two-build targets, so the negative control runs beside it.
 	t.Run("control: c-gate-retired without the refusal trigger the build publishes", func(t *testing.T) {
 		builds := newTwoBuilds(t)
 		ctx := t.Context()
@@ -343,7 +264,6 @@ func TestABuildAtOwnerLockProtocolZeroIsRefusedAtItsPublish(t *testing.T) {
 		testwait.Until(t, "the protocol-0 build to publish its dashboard with the refusal trigger dropped", func() (withOutput[bool], bool) {
 			select {
 			case <-p.Exited:
-				// Registration can still refuse this boot after it has published.
 				if !p.logged("dispatch: register this server process", "server_processes"+protocolZeroRefusal) {
 					t.Fatalf("the protocol-0 build exited, and its output holds no record of the expected registration refusal:\n%s", p.Output.String())
 				}
@@ -385,15 +305,9 @@ func TestABuildAtOwnerLockProtocolZeroIsRefusedAtItsPublish(t *testing.T) {
 	}
 }
 
-// A build at owner lock protocol 0 that boots with no web app publishes no dashboard, so its
-// registration is its first write, and the trigger server_processes_owner_lock_legacy_arrival
-// refuses it: it exits 1 without serving and leaves no row in server_processes, while this tree's
-// process keeps its heartbeat within the live window. The control drops that trigger first: the
-// same build then registers and serves.
 func TestABuildAtOwnerLockProtocolZeroIsRefusedAtItsRegistration(t *testing.T) {
 	legacy := openFirstRolloutBuild(t)
 
-	// This row runs only in the two-build targets, so the negative control runs beside it.
 	t.Run("control: c-gate-retired without the refusal trigger the build registers", func(t *testing.T) {
 		builds := newTwoBuilds(t)
 		ctx := t.Context()
@@ -459,11 +373,6 @@ func TestABuildAtOwnerLockProtocolZeroIsRefusedAtItsRegistration(t *testing.T) {
 	}
 }
 
-// A process at owner lock protocol 0 that is live when this tree boots on its database holds off
-// the migration that retires the gate: the migration's guard names that process and fails, this
-// tree's boot exits 1 without serving, and the protocol-0 process keeps serving its writes. Once it
-// has stopped and its dashboard build's last live time is past the guard's hour, this tree's boot
-// migrates and serves, and a new boot of the protocol-0 build is refused at its publish.
 func TestAProtocolZeroProcessLiveBeforeTheMigrationHoldsOffThisBuild(t *testing.T) {
 	legacy := openFirstRolloutBuild(t)
 	url := storetest.Empty(t)
@@ -516,10 +425,6 @@ func TestAProtocolZeroProcessLiveBeforeTheMigrationHoldsOffThisBuild(t *testing.
 	}
 
 	stop(t, previous)
-	// This build's refused boot applied the last-live trigger (migration 20261130115613) before it
-	// reached the retirement migration, so the deregistration stamped the dashboard build's last
-	// live time. Age that time, and the build's publish before it, past the guard's hour rather
-	// than waiting an hour.
 	aged, err := database.Pool.Exec(ctx, `update dashboard_builds
 		set last_live_at = now() - interval '61 minutes', last_started_at = now() - interval '62 minutes'
 		where build = $1 and last_live_at is not null`, dashboardBuild)

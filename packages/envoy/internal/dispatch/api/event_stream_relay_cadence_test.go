@@ -18,11 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The cadence a relay generation reads a gap on (eventGapReread), step by step: a gap only the
-// read's own observation holds is re-read at once; a held one waits for the next notification,
-// read without the coalescing window, or the fallback, which doubles while the horizon stands
-// still and drops the eager read until it moves; an immediate re-read is never asked twice
-// without the horizon moving between; and no gap schedules nothing.
 func TestEventGapRereadCadence(t *testing.T) {
 	t.Parallel()
 	var gaps eventGapReread
@@ -57,19 +52,6 @@ func TestEventGapRereadCadence(t *testing.T) {
 
 const cadenceXid = uint64(1) << 40
 
-// A relay with nothing to publish observes nothing; an event's notification wakes one read, whose
-// observation sees the event but does not prove itself, and the relay observes again at once
-// rather than after a delay: with no older event writer open, that second observation proves the
-// first and the event is published. The script's observations never prove themselves
-// (cadenceRow), so this holds the relay to the cadence whatever the test Postgres was doing. The
-// relay's timers run on a fake clock of its own that the test moves, and its fallback is an hour,
-// so only an immediate second observation can publish the event: a re-read after a delay waits on
-// a timer the fake never reaches, and the second read is waited for with the fake standing still.
-// Before the event and once it is published the relay is at rest, read from its state rather than
-// from a span it observed nothing in: its last read left no immediate re-read, no notification is
-// pending, and no timer of the relay's own is armed short of the hour (requireCadenceRelayAtRest).
-// The test server writes no event (it seeds people alone), so nothing but the test's own commit
-// notifies the relay.
 func TestEventStreamRelayProvesItsOwnObservationAtOnce(t *testing.T) {
 	t.Parallel()
 	_, database, deps := newTestServer(t, testServerOptions{})
@@ -93,21 +75,6 @@ func TestEventStreamRelayProvesItsOwnObservationAtOnce(t *testing.T) {
 	requireCadenceRelayAtRest(t, relay, fake, reads, second, "the relay once it published")
 }
 
-// A gap an older event writer holds open is closed by that writer's commit notification: the
-// read it wakes skips the coalescing window, since the events it publishes have waited already.
-// Here a write holds the lower id open while the higher one commits; the relay's read of the
-// higher one, and the immediate observation after it, find the write still open (the oldest event
-// writer their reads find is the write's id), so the gap is held. The write's commit notifies,
-// and the read it wakes proves both and publishes the two events in id order. The relay's timers,
-// and its listener's waits, run on a fake clock of its own that the test moves (relayClock), its
-// coalescing window is production's (eventRelayCoalesce) and its fallback an hour, and after the
-// commit the fake stands still: the read the commit wakes must publish both events without arming
-// the window, and one that arms it fails the test at the arm, however short the window, since the
-// fake never reaches it.
-// While the write is open the relay publishes nothing, read from its state: it has no read due
-// (requireCadenceRelayAtRest), and it publishes only within a read, so its subscription is read
-// once as it stands. The scripted proof applies only to an observation taken once the lower id is
-// committed, so the script never claims the write ended before it did.
 func TestEventStreamRelayClosesAHeldGapOnTheHoldersCommitNotification(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{})
@@ -328,8 +295,6 @@ func (db *cadenceHorizonDB) left() int {
 	return len(db.script)
 }
 
-// Acquire hands out a connection of the pool on which the observations and marks the Horizon
-// sends have their rows rewritten (cadenceResults).
 func (db *cadenceHorizonDB) Acquire(ctx context.Context) (cadenceConn, error) {
 	conn, err := db.Pool.Acquire(ctx)
 	if err != nil {

@@ -54,8 +54,6 @@ func streamFrames(text string) []string {
 	return frames
 }
 
-// The stream of a running Rewrite sends the question as the model writes it, a draft that is part
-// of the rewrite before the whole, and one end frame once the run applied it.
 func TestARewriteStreamSendsTheDraftThenEnds(t *testing.T) {
 	t.Parallel()
 	rig := newRewriteRig(t, []string{"steer"}, modeltest.Rule{
@@ -90,10 +88,6 @@ func TestARewriteStreamSendsTheDraftThenEnds(t *testing.T) {
 	}
 }
 
-// The draft holds the presser's own reader words and Preserve has not checked it yet, so the
-// stream serves it to the person who pressed alone: another reader of the ask, and a credential
-// that acts for no person, read no word of it, only the end frame once the run applied its
-// rewrite.
 func TestARewriteStreamServesTheDraftToThePresserAlone(t *testing.T) {
 	t.Parallel()
 	rig := newRewriteRig(t, []string{"steer"}, modeltest.Rule{
@@ -130,7 +124,6 @@ func TestARewriteStreamServesTheDraftToThePresserAlone(t *testing.T) {
 	}
 }
 
-// An ask with no run in progress, none ever or one that ended, answers one end frame at once.
 func TestARewriteStreamOfAnAskWithNoRunEndsAtOnce(t *testing.T) {
 	t.Parallel()
 	rig := newRewriteRig(t, []string{"steer"})
@@ -149,9 +142,6 @@ func TestARewriteStreamOfAnAskWithNoRunEndsAtOnce(t *testing.T) {
 	}
 }
 
-// The stream reads as the ask reads: once the ask's project is private and the shared token does
-// not read it, the token's read of the stream answers exactly as an ask that does not exist, and
-// the project's owner still reads it.
 func TestARewriteStreamIsRefusedToACallerWhoCannotReadTheAsk(t *testing.T) {
 	t.Parallel()
 	rig := newRewriteRig(t, []string{"steer"})
@@ -177,10 +167,6 @@ func TestARewriteStreamIsRefusedToACallerWhoCannotReadTheAsk(t *testing.T) {
 	}
 }
 
-// A Rewrite records when its first words were stored for the page: its first draft's time, which
-// comes before the whole rewrite while the model still writes it. Its run record says when the
-// model's own first piece came, at or before those first words, so a reader of the records sees
-// which of the two the wait went to.
 func TestARewriteRecordsWhenItsFirstWordsWereStored(t *testing.T) {
 	t.Parallel()
 	const every = 300 * time.Millisecond
@@ -216,9 +202,6 @@ func recordMS(t *testing.T, record map[string]string, field string) int64 {
 	return ms
 }
 
-// A process that stops right after a Rewrite's commit runs nothing of it, and the heartbeat the
-// commit wrote lapses: 14 s on the run still reads rewriting, and 20 s on it reads failed with
-// "the rewrite did not finish".
 func TestARewriteKilledRightAfterItsCommitReadsFailedWithinTwentySeconds(t *testing.T) {
 	t.Parallel()
 	rig := newRewriteRig(t, []string{"steer"})
@@ -238,8 +221,6 @@ func TestARewriteKilledRightAfterItsCommitReadsFailedWithinTwentySeconds(t *test
 	}
 }
 
-// A press while a run's heartbeat is fresh starts nothing, and a press once it lapsed replaces the
-// run at once, long before the run's age bound, with none of its draft.
 func TestANewPressAfterTheHeartbeatLapsedReplacesTheRunAtOnce(t *testing.T) {
 	t.Parallel()
 	rig := newRewriteRig(t, []string{"steer"})
@@ -273,8 +254,6 @@ func TestANewPressAfterTheHeartbeatLapsedReplacesTheRunAtOnce(t *testing.T) {
 	}
 }
 
-// The stream of a run whose process stopped sends the draft the run left, and ends once the run's
-// heartbeat lapsed.
 func TestTheStreamEndsWhenTheRunStops(t *testing.T) {
 	t.Parallel()
 	rig := newRewriteRig(t, []string{"steer"})
@@ -320,9 +299,6 @@ func TestTheStreamEndsWhenTheRunStops(t *testing.T) {
 	}
 }
 
-// A run of the build before the heartbeat, whose row has none, is still read by its age: it reads
-// rewriting and holds the ask's row until askRewriteBound has passed since it started, then reads
-// failed with "the rewrite did not finish" and the next press replaces it.
 func TestARunOfTheBuildBeforeStillReadsByItsAge(t *testing.T) {
 	t.Parallel()
 	rig := newRewriteRig(t, []string{"steer"})
@@ -355,11 +331,6 @@ func TestARunOfTheBuildBeforeStillReadsByItsAge(t *testing.T) {
 	}
 }
 
-// During a rolling deploy the build before the heartbeat starts a run on a row this build
-// finished: its upsert sets started_at and leaves the heartbeat the finished run wrote, which is
-// not the new run's. So that run is read by its age, as any run of the build before: it reads
-// rewriting and holds the ask's row against a press on this build, and once past its bound it
-// stopped at its bound's end, not before it started, and a press replaces it.
 func TestARunTheBuildBeforeStartsOnARowThisBuildFinishedReadsByItsAge(t *testing.T) {
 	t.Parallel()
 	rig := newRewriteRig(t, []string{"steer"})

@@ -23,8 +23,6 @@ const (
 
 type e3ReadKey struct{ kind, name string }
 
-// The callback stands in for reads already scoped to the signed-in person.
-// It has no way to dispatch a write or substitute a credential.
 func newE3Lookups(t *testing.T, found map[e3ReadKey]any) Lookups {
 	t.Helper()
 	return Lookups{
@@ -149,8 +147,6 @@ func e3ReadFixtures() map[e3ReadKey]any {
 		Advances:      []model.IssueAdvance{{ID: "cleanup"}, {ID: "inherited", Inherited: true}},
 		ExternalLinks: []model.ExternalLink{{URL: "https://example.test/held", Kind: "pull_request"}},
 	}
-	// The repo slug plus pull-request number is an existing issue reference.
-	// Its native key deliberately differs from the PR number and repo name.
 	return map[e3ReadKey]any{
 		{"issue", e3IssueSlug}: issue,
 		{"issue", "DSP-17"}:    issue,

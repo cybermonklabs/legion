@@ -1,9 +1,3 @@
-// project_proven_sessions_test.go holds the behavior tests of a project's proven-sessions setting
-// (project_proven_sessions.go, R2 of INFRA-4764): a new project has it off, any credential that may
-// write the project turns it on, only a person turns it off, and the project.updated event a
-// gated-steps publication appends carries the setting as the row stores it. It also holds that the
-// project.updated event of a proven-sessions PUT and of a gated-steps publication carries the
-// project's default repository as the row holds it when the write commits.
 package api
 
 import (
@@ -89,14 +83,6 @@ func latestProjectUpdate(t *testing.T, database *store.Store, project string) pr
 	return update
 }
 
-// TestSpecWriteProvenSessionsSettingStartsOffAndEveryWriteNeedsSettings: a new project answers
-// proven_sessions false on its create and on GET /api/v1/projects. Turning the setting on and
-// turning it off are both writes of a setting, so each needs the settings scope: the shared token,
-// a personal token holding person alone, and broker tokens scoped to the project or to another,
-// none of which holds it, are 403 OAUTH_SCOPE_REQUIRED naming settings and change nothing. A
-// personal token holding settings alone turns the setting on and its event names the session it
-// acts as; a second PUT changes nothing and appends nothing. A personal token holding person and
-// settings turns it off, and its event names the person.
 func TestSpecWriteProvenSessionsSettingStartsOffAndEveryWriteNeedsSettings(t *testing.T) {
 	t.Parallel()
 	rig := newBrokerTokenRig(t)
@@ -200,9 +186,6 @@ func TestSpecWriteProvenSessionsSettingStartsOffAndEveryWriteNeedsSettings(t *te
 	requireWriter(t, "the person's settings token's DELETE", model.Actor{Kind: "user", ID: brokerTestPerson, Proven: true}, false)
 }
 
-// TestSpecWriteAGatedStepsEventCarriesTheStoredSetting: the project.updated event a gated-steps
-// publication appends carries the project's proven_sessions as the row stores it: false before the
-// setting is turned on, and true after it.
 func TestSpecWriteAGatedStepsEventCarriesTheStoredSetting(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -226,12 +209,6 @@ func TestSpecWriteAGatedStepsEventCarriesTheStoredSetting(t *testing.T) {
 	}
 }
 
-// TestAProjectUpdateCarriesTheDefaultRepositoryItsWriteLeft: the project.updated event of a
-// proven-sessions PUT and of a gated-steps publication carries the project's default_repo as the
-// row holds it when the write commits: the write reads the row under the project's owner lock,
-// which every writer of the row takes first. Each write here waits on that lock, which the test
-// holds while it sets the default repository; once the lock is released, the write's event names
-// the repository set while it waited.
 func TestAProjectUpdateCarriesTheDefaultRepositoryItsWriteLeft(t *testing.T) {
 	t.Parallel()
 	for _, write := range []struct {

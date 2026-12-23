@@ -195,7 +195,6 @@ func (unclaimedRoles) RoleClaim(context.Context, string) (envoystore.RoleClaim, 
 	return envoystore.RoleClaim{}, nil
 }
 
-// Holder is read only for a claimed role, so here it answers that no record stands.
 func (unclaimedRoles) Holder(context.Context, string) (session.SessionEntry, error) {
 	return session.SessionEntry{}, natsgo.ErrKeyNotFound
 }
@@ -376,11 +375,6 @@ func TestSessionAnswersListsAReplacedAnswerOnceAtItsLatestWords(t *testing.T) {
 	}
 }
 
-// The answer listed is the one the ask's node holds, as every read of an answer reads it (R3). The
-// row and the node differ only while a process of the release before has written the row and the
-// decisions step's catch-up has not yet stated that write on the node; here the row alone is
-// rewritten with other words and another selection, and the list reads alice's answer as the node
-// holds it.
 func TestSessionAnswersListsTheAnswerTheAsksNodeHolds(t *testing.T) {
 	t.Parallel()
 	f := newAnswersFixture(t)
@@ -468,9 +462,6 @@ func TestSessionAnswersListsACommentOnADocumentTheSessionWrote(t *testing.T) {
 	}
 }
 
-// A person's reply under another person's comment on a document the session wrote reaches the
-// session through the document's author route, so its list carries the reply. A reply carries
-// replied_in_a_comment_thread, which sessionanswers.List ranks above commented_on_a_document.
 func TestSessionAnswersListsAPersonsReplyInAThreadOnADocumentTheSessionWrote(t *testing.T) {
 	t.Parallel()
 	f := newAnswersFixture(t)
@@ -526,8 +517,6 @@ func TestSessionAnswersListsACommentOnAnIssueRoutedToTheSession(t *testing.T) {
 	f.issuePlace(t, item, "comment")
 }
 
-// The outbox can reach the session after the cut without appending any event. The route then
-// cannot distinguish that delivery from one reached before the cut and settled after it.
 // If this test fails because it is brittle, delete it.
 func TestSessionAnswersAtACutRequiresPublicationByTheCut(t *testing.T) {
 	t.Parallel()
@@ -735,24 +724,6 @@ func TestSessionAnswersListsABroadcastCopy(t *testing.T) {
 	}
 }
 
-// The list marks a message targeted (model.SessionAnswer.Targeted) where the session's own
-// delivery reached it, whatever its target names, read as a host reads it, through both answers
-// routes with command_outcomes=true, over what the API and the real outbox recorded: a person's
-// direct Send, a message on the issue routed to the session that names the session as its target,
-// the session's broadcast copy, a targeted message both sources hold, a Send to a role the session
-// holds on the issue and a person's reply in its thread, which takes its root's target, the same
-// two on no issue, and the session's commands. The stand-in listener's role lookup names the
-// session as the role's live holder, so each send to the role resolves to it. No route stores a
-// message on no issue for a role, and the event log takes no event of one, so those two messages
-// and their attempts are written in SQL. Each command keeps the outcome main lists: the one the
-// session posted where it posted a final one (ran and refused by a reply, not_sent by a failed
-// receipt alone), and not_known for one still running whose only reply is the notice that it runs,
-// one accepted with no reply, and one the listener only stored (queued) and the session never
-// accepted. A message on the routed issue that names no target, one on an issue the session
-// claims, a person's reply to a message the session wrote on an issue with neither, and a person's
-// reply on an ask the session follows each reach the session through that route alone, and none is
-// marked. A message has no follow route (the outbox's addFollowerRoutes reads ask and comment
-// events alone), so the follow is a comment's. Each list lists every item once.
 func TestSessionAnswersMarksTheMessagesTargetedAtTheSession(t *testing.T) {
 	t.Parallel()
 	var storeOnly atomic.Bool
@@ -1114,10 +1085,6 @@ func TestSessionAnswersListsAnEditedCommentAtItsCurrentBody(t *testing.T) {
 	}
 }
 
-// A reply in the session's ask's thread that mentions the session would reach it twice, by the
-// mention and as the ask's follower; the outbox leaves the follower copy to the delivered mention,
-// and the list holds the reply once, as a reply on the session's own ask, which outranks the
-// mention.
 func TestSessionAnswersLeavesAFollowersReplyToTheDeliveredMentionAndListsItOnce(t *testing.T) {
 	t.Parallel()
 	f := newAnswersFixture(t)
@@ -1139,10 +1106,6 @@ func TestSessionAnswersLeavesAFollowersReplyToTheDeliveredMentionAndListsItOnce(
 	}
 }
 
-// One comment both sources hold, the session's topic among its event's destinations (the route)
-// and a sent mention delivery to the session (the mention), is listed once. It happens when the
-// mention's send was not known to be delivered at publish time, so the outbox published the route
-// copy, and a retry delivered the mention after.
 func TestSessionAnswersListsACommentBothTheRouteAndAMentionHoldOnce(t *testing.T) {
 	t.Parallel()
 	f := newAnswersFixture(t)
@@ -1240,11 +1203,6 @@ func TestSessionAnswersMaxCharsStopsAfterTheCrossingItem(t *testing.T) {
 	}
 }
 
-// max_chars bounds every word the list serves, and a decline serves two: the person's note and
-// the sentences Dispatch wrote beside it, which are about 200 units and the whole of a decline
-// written with no note. A window that holds less than those sentences stops after the decline,
-// so a caller asking for a few hundred characters of declines is answered with what it asked
-// for and not with thousands.
 func TestSessionAnswersMaxCharsCountsTheWordsADeclineServes(t *testing.T) {
 	t.Parallel()
 	f := newAnswersFixture(t)
@@ -1310,10 +1268,6 @@ func TestSessionAnswersRefusesABadSessionID(t *testing.T) {
 	}
 }
 
-// A person who declines an ask closes it with no answer, and every session the decline reached -
-// the asker and every follower - reads it on its own list: an item of its own kind, under a
-// relation of its own, at the resolution's own time, carrying the four sentences Dispatch wrote
-// and the person's note in parts of their own. No other resolution is listed at all.
 func TestTheAnswersListHoldsADeclineForEachSessionItReached(t *testing.T) {
 	t.Parallel()
 	f := newAnswersFixture(t)
@@ -1589,60 +1543,6 @@ func normalizeAskReplyFixture(encoded []byte) []byte {
 	return append(normalized, encoded[last:]...)
 }
 
-// The report's case (dispatch://INFRA-4344): a person's reply in the thread of A's ask, on an issue
-// with no route and no claim whose spec B wrote a version of, reaches B by that credit, as it
-// reaches A, which asked, and C, which follows the ask, and never D. Every copy names A and C as
-// the sessions that own the ask (ask_sessions), and the answers read tells A and C that the reply
-// is on their own ask and B only that a person commented on an issue. An asker that left its ask
-// is no longer sent a reply as a follower; once it has a reason of its own again (it writes a
-// version of the spec too), the reply reaches it and still reads as a reply on its own ask, since
-// it wrote the ask.
-//
-// The same holds for a reply too large for the bus, which the outbox sends each destination as a
-// stand-in (payload_omitted) in its place. On a second ask, which seven sessions own, each named
-// by a 36-character id, ask_sessions encodes past the 256 bytes a stand-in keeps of any other
-// field; every stand-in of a person's reply in its thread still names all seven, and the answers
-// read tells each of them that the reply is on its own ask and B, which the reply reaches by its
-// credit, that a person commented on an issue.
-//
-// The test writes the copies it read into packages/contracts/fixtures/ask-reply-recipients.json,
-// which envoy-client's ask-reply-recipients.test.ts renders, so the live card is held to the same
-// bytes the outbox published. Its shape:
-//
-//	{
-//	  "issue_key": the fixture's issue,
-//	  "ask_id":    A's ask,
-//	  "sessions":  {"A": ..., "B": ..., "C": ..., "D": ...}, each session's id,
-//	  "copies": [{
-//	    "reply":    "first" or "third", the reply the copy is of,
-//	    "reader":   "A", "B" or "C", the session whose own topic the copy was handed on, or null
-//	                on the issue's own topic,
-//	    "topic":    the topic the copy was handed on,
-//	    "relation": what the reader's answers read calls that reply, or null on the issue's topic,
-//	    "envelope": the contracts.Envelope as the outbox handed it to the bus, which is the JSON
-//	                renderInbound takes as its raw argument
-//	  }, ...],
-//	  "stand_in": {
-//	    "ask_id": the ask the seven sessions own,
-//	    "owners": their ids, as its ask_sessions names them: the asker, then each follower in
-//	              the order it joined,
-//	    "copies": [{
-//	      "reader":   the id of the session whose own topic the stand-in was handed on: each
-//	                  owner's, then B's,
-//	      "topic":    that topic,
-//	      "relation": what the reader's answers read calls the reply,
-//	      "envelope": the stand-in as the outbox handed it to the bus, as above
-//	    }, ...]
-//	  }
-//	}
-//
-// The copies are the first reply's on A's, B's, C's and the issue's topics, then the third
-// reply's on A's. Every value that differs between runs is a placeholder of its own form
-// (normalizeAskReplyFixture), the same one wherever the value recurs, so each ask_id is the id the
-// envelopes carry; the session ids are constants and stand as they are, which is why no owner's
-// id has a uuid's shape.
-// `go test ./internal/dispatch/api -run '^TestAnAskReplyIsTheSessionsOwnOnlyForItsAskerAndFollowers$' -update`
-// rewrites it.
 // If this test fails because it is brittle, delete it.
 func TestAnAskReplyIsTheSessionsOwnOnlyForItsAskerAndFollowers(t *testing.T) {
 	t.Parallel()
@@ -1847,11 +1747,6 @@ func TestAnAskReplyIsTheSessionsOwnOnlyForItsAskerAndFollowers(t *testing.T) {
 	}
 }
 
-// An answer and a decline of A's asks reach B too, by the issue's route, but only A, which asked,
-// and C, which follows both asks, read them as their own: answered_your_ask, and declined_your_ask
-// with the words Dispatch wrote for the asking agent beside the person's note. B reads
-// answered_an_ask, and declined_an_ask with the person's note alone: those words tell the asker
-// to decide its next step, and B asked nothing.
 func TestAnAnswerAndADeclineAreTheSessionsOwnOnlyForItsAskerAndFollowers(t *testing.T) {
 	t.Parallel()
 	f := newAnswersFixture(t)

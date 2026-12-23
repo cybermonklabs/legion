@@ -86,9 +86,6 @@ func seedUncountedSpec(t *testing.T, database *store.Store, project string, numb
 	return key
 }
 
-// The issue read carries the task counts of the spec seeded at creation, nested items included,
-// and null for a spec with no task list; a spec with no task item at all counts the same as one
-// never counted.
 func TestIssueProgressCountsSeededSpecTasks(t *testing.T) {
 	t.Parallel()
 	handler, _ := newTestHandlerWithStore(t)
@@ -104,9 +101,6 @@ func TestIssueProgressCountsSeededSpecTasks(t *testing.T) {
 	wantNull(t, "children", progress.Children)
 }
 
-// A document edit that ticks an item through `replace` with a leading checkbox sets the item's
-// box instead of writing `[x]` as text, and the settlement that versions the edit recounts the
-// issue; a `[x] ` written over a plain list item or a paragraph stays literal text.
 func TestIssueProgressFollowsReplaceThatTicksAnItem(t *testing.T) {
 	t.Parallel()
 	handler, _ := newTestHandlerWithStore(t)
@@ -159,7 +153,6 @@ func TestIssueProgressFollowsReplaceThatTicksAnItem(t *testing.T) {
 	wantCount(t, "tasks after the refusals", progressOf(t, handler, issue.Key).Tasks, 0, 2)
 }
 
-// An upload that replaces the spec recounts the issue in the upload's own transaction.
 func TestIssueProgressFollowsSpecUpload(t *testing.T) {
 	t.Parallel()
 	handler, _ := newTestHandlerWithStore(t)
@@ -184,9 +177,6 @@ func TestIssueProgressFollowsSpecUpload(t *testing.T) {
 	wantNull(t, "tasks after the list is removed", progressOf(t, handler, issue.Key).Tasks)
 }
 
-// Children progress counts an issue's direct children, every status, done being status done,
-// and follows a child's status at once; a grandchild counts toward its parent alone. The list,
-// the page and the pinned list carry the same object.
 func TestIssueProgressCountsDirectChildren(t *testing.T) {
 	t.Parallel()
 	handler, _ := newTestHandlerWithStore(t)
@@ -253,11 +243,6 @@ func TestIssueProgressCountsDirectChildren(t *testing.T) {
 	}
 }
 
-// The reconciliation counts the spec of every issue owed its count whose stored count is not its
-// latest version's: never counted (an issue a build that records no count wrote, as the migration
-// that seeds the owed table finds every row the count columns' migration left), or versioned by
-// a server that wrote no count (the task a deploy replaces); each such write owes its issue at its
-// commit. It leaves current rows alone and finds nothing on a second pass.
 func TestIssueProgressReconciliationCountsDriftedIssues(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{})
@@ -293,8 +278,6 @@ func TestIssueProgressReconciliationCountsDriftedIssues(t *testing.T) {
 	wantCount(t, "uncounted after a second pass", progressOf(t, handler, uncounted).Tasks, 2, 3)
 }
 
-// A pass drains a backlog wider than one batch: the first start after the deploy finds every
-// issue owed, and more than taskProgressBatch of them must not wait for a later pass per fifty.
 func TestIssueProgressReconciliationDrainsMoreThanOneBatch(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{})
@@ -325,12 +308,6 @@ func TestIssueProgressReconciliationDrainsMoreThanOneBatch(t *testing.T) {
 	wantCount(t, "last issue", progressOf(t, handler, keys[issues-1]).Tasks, 1, 2)
 }
 
-// A read at a cut counts the spec's version at the cut again whenever the stored count names a
-// later version, whatever the stamp of that later version says: the stamp table is read as it
-// stands now (asof.MachineryTables), and a stamp vouches for the count of the version it names
-// alone. The present read and list give the count the upload stored and stamped of the spec's
-// version after the cut; the read and list at the cut give the count of the version at the cut,
-// which is not zero and differs from it.
 func TestIssueProgressAtAnEarlierCutCountsItsVersionWhateverALaterStampSays(t *testing.T) {
 	t.Parallel()
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{testHooks: true})

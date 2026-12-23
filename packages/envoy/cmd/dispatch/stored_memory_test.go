@@ -11,8 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-// storedMemoryRun advances before HeaviestStored's rows start, so -count measures each run's
-// uploads. A run that selects only consumers uses zero.
 var storedMemoryRun atomic.Int64
 
 type storedReading struct {
@@ -20,8 +18,6 @@ type storedReading struct {
 	peak int64
 }
 
-// storedCopy builds a shape's copy on the seeded database. Only the caller that builds it gets
-// the upload reading; every caller gets the same artifact ID when it opens a clone.
 func storedCopy(t *testing.T, shape admittedShape, onBuilt func(storedReading)) memoryTemplate[string] {
 	t.Helper()
 	requireMemoryLinux(t)
@@ -45,8 +41,6 @@ func storedCopy(t *testing.T, shape admittedShape, onBuilt func(storedReading)) 
 	})
 }
 
-// storedCopyForConsumer reports the upload reading only if this consumer built the copy.
-// HeaviestStored alone asserts the upload bound.
 func storedCopyForConsumer(t *testing.T, shape admittedShape) memoryTemplate[string] {
 	t.Helper()
 	return storedCopy(t, shape, func(reading storedReading) {
@@ -55,8 +49,6 @@ func storedCopyForConsumer(t *testing.T, shape admittedShape) memoryTemplate[str
 	})
 }
 
-// requireStoredCopyWeight checks that making the document editable leaves both its upload length
-// and its rendered weight unchanged.
 func requireStoredCopyWeight(t *testing.T, shape admittedShape, markdown string) {
 	t.Helper()
 	if len(markdown) != len(shape.markdown) {
@@ -80,16 +72,6 @@ func requireStoredCopyWeight(t *testing.T, shape admittedShape, markdown string)
 	}
 }
 
-// The heaviest documents the element limit admits are stored, and storing one - upload and
-// settlement - and then reading it - its text, its blocks, and a websocket load of its room - each
-// hold at most the bound. The three reads run together, each on its own clone and a server that
-// has not loaded the document. The escaped shapes cover cases like a stored `\)\_`, which held
-// 256 MiB to read cold before an escape weighed one element.
-//
-// go test runs serial top-level tests in file-name and source order before parallel tests resume.
-// This file sorts after memory_test.go, so the parallel rows build the copies after BlockPaths
-// and TableRows measure this test process's allocations and before any consumer can clone them.
-//
 //nolint:paralleltest // it builds the stored copies that the parallel tests clone, so it ends before they resume.
 func TestTheHeaviestStoredDocumentsStayWithinTheMemoryBound(t *testing.T) {
 	storedMemoryRun.Add(1)

@@ -19,50 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// AttributionRuleVersion names the rule this build judges a pull request by: the first source, of
-// the five above, that names an issue as above, and of that source's issues the first whose issue
-// resolves to the repository the pull request is in. pull_request_heads.attribution_rule records
-// the rule that last judged a row, and the reconcile re-judges an open or merged row once when the
-// rule that judged it is older than this one (ListStalePullRequestHeads, pull_request_heads.go).
-// 0 is what a row written before that column has: the rule that took the first candidate
-// outright, whatever repository its issue resolved to. 1 held every candidate to the pull request's
-// repository and ranked the title and the body first. 2 is the order above, with the two links and
-// the head branch over the title and the body. 6 is the rule of 2, with each merged row's merge
-// commit and merge time stored: raising it offers each merged row stored before once more, and
-// that refresh stores both from GitHub's answer (RefreshPullRequestHead, headRow). It is 6, not 3,
-// because cybermonklabs/legion#4230 numbers its own rules 3 to 5.
-// 8 is the rule of 6 with a tie between candidates broken by issue key in byte order
-// (collate "C"). It is 8, not 7, because cybermonklabs/legion#4230 numbers its own rule 7.
-// 10 is the rule of 8 with the walk stopped at the first source that names an issue (above): where
-// that source names no issue of the pull request's repository, nobody is credited rather than an
-// issue a later source names, and the commit messages are read only where no earlier source names
-// an issue; a `Dispatch:` trailer line ranks above every key its own source only mentions. It is
-// 10, not 9, because cybermonklabs/legion#4230 numbers its own rule 9.
-// 12 is the rule of 10 with a cited GitHub issue whose linking issue resolves to another
-// repository, or to none, no candidate, so the walk goes on to the branch and the trailers: under
-// 10 an edit that added a bare #N such an issue links moved a pull request to nobody. It is 12,
-// not 11, because cybermonklabs/legion#4230 numbers its own rule 11.
-// 14 is the rule of 12 with commit trailers above title and body mentions: quoted evidence in a
-// body must not outrank a commit's own statement of its issue.
-// 16 is the rule of 14 with one answer for a key that names no issue and a key of an issue of
-// another repository: a branch's or a mention's key of such an issue is no candidate, so the walk
-// goes on past it, and a trailer's key that names no issue is one, so the walk stops there and
-// credits nobody. It is 16, not 15, because cybermonklabs/legion#4230 numbers its own rules odd.
-//
-// Raising this is how a later change to the attribution, or to what a merged row stores, reaches
-// the rows already stored. Nothing else revisits every one — the reconcile reads an open or merged
-// row a read has stamped again only when a write leaves it unread (ListStalePullRequestHeads), a
-// merged row is written once more at most, and the walk of the stored rows (AttributePullRequests)
-// judges only the delivery population's merged pull requests, from their stored inputs — so a
-// change made without raising it leaves every other pull request judged before it by the rule of
-// its day until its next event, and a merged one for good.
-//
-// A change that alters the keys a merged row stores (what attributionInputsFrom takes from the
-// title, body, branch and commits) must also mark those stored inputs unread, as migration
-// 20261128154633 did for the trailer keys and 20261215043907 for the head repository
-// (attributionInputsUnread). Without that, the head pass reads the head row under the new rule and
-// moves it, with its events, and the walk then judges the old stored keys and moves it back, with
-// its own; the head row now carries the new rule, so nothing reads it again.
 const AttributionRuleVersion = 16
 
 type attributionSource string
@@ -86,19 +42,6 @@ const (
 	rankCommitMention
 )
 
-// AttributionInputs is what the attribution reads from GitHub, as stored on the pull request's
-// row: the issue keys its title and body name, the GitHub issue URLs its body cites, the keys its
-// head branch names and the keys its commit messages name, each deduplicated in first-seen order,
-// and of those the keys the body's and the commits' `Dispatch:` trailer lines name
-// (dispatchTrailer). Nil on a DeliveryPullRequest means they have not been read; a row stored
-// before the trailer keys were holds nil trailer keys, which the attribution reads as no trailer.
-//
-// HeadRepo is the repository GitHub named for the head branch at the same read, "" where it named
-// none (a deleted fork), and nil where it was not read: attributionInputsFrom leaves it nil, and
-// the two writers of a delivery row's inputs set it from their read (completePullRequest,
-// readAttributionInputs). The walk of the stored rows holds a pull request whose head is in
-// another repository to nobody by it, as a read of GitHub does (headInOwnRepository,
-// AttributePullRequests).
 type AttributionInputs struct {
 	TitleKeys         []string
 	CitedIssues       []string
@@ -425,16 +368,6 @@ func resolvedCandidatesQuery() string {
 		order by c.pr_repo, c.pr_number, c.n, c.key collate "C"`
 }
 
-// Attributor attributes pull requests to issues, writes the pull_request_heads rows, reads the
-// heads an issue's results are compared with, its linked pull requests' included
-// (linked_pull_requests.go), and loads the merge window's snapshot (LoadWindowSnapshot).
-// NewAttributor builds its statements once. cmd/dispatch's main builds one Attributor and gives
-// it to the delivery reconcile (NewReconcile), the intakes (StartIntakes) and the merge window
-// (WindowReconcile.WithHeads, and its evaluator's LoadWindowSnapshot). The API builds its own
-// (api.NewDeps). mergeWindow is the repositories the merge window runs for (WithMergeWindow),
-// none by default, approvalCheck the window's approval check (WithApprovalCheck), none by
-// default, and waits the clock its own reads wait on between a page's tries (WithPageWaits), the
-// real clock by default.
 type Attributor struct {
 	mergeWindow        []string
 	mergeBotClaims     []string
@@ -450,7 +383,6 @@ type Attributor struct {
 	waits              pageClock
 }
 
-// NewAttributor is an Attributor with its statements built, whose own reads wait on the real clock.
 func NewAttributor() *Attributor {
 	return &Attributor{
 		candidatesQuery:   attributionCandidatesQuery(),
@@ -464,17 +396,11 @@ func NewAttributor() *Attributor {
 	}
 }
 
-// WithMergeWindow gives a the repositories the merge window runs for: the boot's
-// DISPATCH_MERGE_WINDOW_REPOS, each `owner/name` lowercased, where the window runs, and none where
-// it does not. They are the one list that says which open pull requests a link change owes the
-// window a read of (QueueLinkedReads), so the API's Attributor and the process's own are given the
-// same list (cmd/dispatch's main, api.NewDeps). It answers a.
 func (a *Attributor) WithMergeWindow(repos []string) *Attributor {
 	a.mergeWindow = slices.Clone(repos)
 	return a
 }
 
-// WithMergeBotClaims gives the repositories where the window needs the current pull request body.
 func (a *Attributor) WithMergeBotClaims(repos []string) *Attributor {
 	a.mergeBotClaims = slices.Clone(repos)
 	return a
@@ -484,30 +410,16 @@ func (a *Attributor) readsMergeBotClaims(repo string) bool {
 	return slices.ContainsFunc(a.mergeBotClaims, func(configured string) bool { return strings.EqualFold(configured, repo) })
 }
 
-// WithPageWaits makes the reads a caller makes through a itself, which hold no pass's or intake's
-// clock (ReadCommitPulls, ReadPullRequestHead, RefreshPullRequestHead and FreshPullRequestHead),
-// wait on waits rather than on the real clock NewAttributor gives a. Only a test gives it one, a
-// fake (clocktest.Fake) it moves past each wait, so a results read whose GitHub answers 502 spends
-// its tries rather than their seconds; the waits themselves are held by delivery's own tests
-// (askGitHubPage). waits is a clock, never nil. It answers a.
 func (a *Attributor) WithPageWaits(waits pageClock) *Attributor {
 	a.waits = waits
 	return a
 }
 
-// WithApprovalCheck gives a the merge window's approval check: the boot's
-// DISPATCH_MERGE_WINDOW_APPROVAL_CHECK and DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID where the window
-// runs, and none where it does not. The window's snapshot reads each pull request's approval by it
-// in a repository whose rules require it (LoadWindowSnapshot), and the intake asks the window's
-// reconcile for a read of it where a settlement names a run of it (Intake.route,
-// recordWindowChecks). It answers a.
 func (a *Attributor) WithApprovalCheck(check mergewindow.ApprovalCheck) *Attributor {
 	a.approvalCheck = check
 	return a
 }
 
-// WithMergeableReadSince makes evaluator snapshots require an affirmative mergeability read
-// begun at or after this process's database-clock start. Zero leaves ordinary readers unchanged.
 func (a *Attributor) WithMergeableReadSince(since time.Time) *Attributor {
 	a.mergeableReadSince = since
 	return a
@@ -547,42 +459,18 @@ func firstHeldCandidate(candidates []attributionCandidate) int {
 	return slices.IndexFunc(candidates, func(candidate attributionCandidate) bool { return candidate.held })
 }
 
-// AttributionResolveBatch is how many stored rows one reconcile pass resolves again
-// (AttributePullRequests): a 28-day population is about 4,000 rows, so a pass costs a bounded
-// few milliseconds however large the table grows, and the walk comes round to every row in a
-// handful of passes at today's size.
 const AttributionResolveBatch = 1000
 
-// PullRequestKey names one stored pull request: its repository and its number.
 type PullRequestKey struct {
 	Repo   string
 	Number int
 }
 
-// ResolvedCandidate is one issue a stored pull request's sources name, as ResolvedCandidates
-// answers it: the issue's key and its project ("" where no issue row holds the key); the
-// repository the issue's own chain names (repo.owned of refs.IssueRepoTerms: itself or the
-// nearest ancestor of its project that names one), as it is stored, "" where none does,
-// so the issue resolves to its project's default repository; whether that repository is the pull
-// request's, as attributionHeld compares them; and whether the chain's walk ran out of depth,
-// which every reader of a resolved repository refuses.
 type ResolvedCandidate struct {
 	Key, Project, Owned string
 	OwnedHere, TooDeep  bool
 }
 
-// ResolvedCandidates reads through q, from the database alone, the ranked candidates of each of
-// pulls whose attribution inputs are stored (resolvedCandidatesQuery), by pull request: every
-// candidate the first of its sources that names an issue names, best first, with what its holding
-// is made of (ResolvedCandidate). A pull request whose inputs name no issue has no candidate, and
-// one whose inputs are not stored, or that no row holds, is not in the answer.
-// AttributePullRequests picks an issue using the project's current default repository.
-// ResolvedCandidates returns the information a caller needs to make the pick against a different
-// set of project defaults, without rewriting stored attribution. A citation and a branch's or a
-// mention's key are held before the first source is chosen, by the current defaults
-// (attributionCitedHeld, attributionKeysHeld), so that pick is the caller's for the links and the
-// trailers' keys alone. One statement, whatever the number of pull requests: one walk resolves
-// every candidate's issue together, as the batch's does.
 func (a *Attributor) ResolvedCandidates(ctx context.Context, q store.Queryer, pulls []PullRequestKey) (map[PullRequestKey][]ResolvedCandidate, error) {
 	resolved := map[PullRequestKey][]ResolvedCandidate{}
 	if len(pulls) == 0 {

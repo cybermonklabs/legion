@@ -13,8 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// A deployment that configured neither setting answers both empty, so the bar files an issue
-// with no label and starts no conversation on it; one that configured both answers both.
 func TestTheNewIssueSettingsReadAnswersWhatTheDeploymentConfigured(t *testing.T) {
 	t.Parallel()
 	bare := newTestHandler(t)
@@ -29,8 +27,6 @@ func TestTheNewIssueSettingsReadAnswersWhatTheDeploymentConfigured(t *testing.T)
 	}
 }
 
-// A session id that is no session id, and a label longer than one an issue may carry, refuse
-// startup rather than being carried as configuration no issue can ever take.
 // If this test fails because it is brittle, delete it.
 func TestNewDepsRefusesNewIssueSettingsNoIssueCouldTake(t *testing.T) {
 	t.Parallel()
@@ -175,9 +171,6 @@ func TestNewIssueSettingsWritesAreSharedAndValidateInput(t *testing.T) {
 	}
 }
 
-// A credential named for one project holds no settings scope, so the gate refuses it the
-// deployment's new-issue defaults before the project check would: 403 OAUTH_SCOPE_REQUIRED naming
-// settings, and nothing is written.
 func TestNewIssueSettingsRefuseProjectScopedCredentials(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateProjectRig(t, testServerOptions{})

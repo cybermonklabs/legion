@@ -183,18 +183,6 @@ func goingFrameNames(frames []liveGoingFrame) []string {
 	return names
 }
 
-// The whole answer, end to end, with the answerer a deployment runs: Dispatch's own search and
-// stored text reach the model, and what the model writes reaches a reader as the stream's frames.
-// The item the answer links is named as an item frame carrying that item's own href, the link's
-// visible text reaches the reader in the text frames while no byte of its target does, and the
-// text the model was given is the item's own stored text - goingItemText's, the text search
-// ranked.
-//
-// The reader here is a real connection, because what it proves is a matter of order and not only
-// of bytes: the model is held after the frames that write the answer's first words until this
-// test has read those words from the stream (goingtest.Reply.Hold), so they were readable while
-// the model still had the rest to write. A recorder would buffer the whole response and say
-// nothing about what reached a reader before the run ended.
 func TestGoingAnswersFromWhatDispatchHoldsWhileTheModelIsStillWriting(t *testing.T) {
 	t.Parallel()
 	const project = "GOA"
@@ -291,13 +279,6 @@ func TestGoingAnswersFromWhatDispatchHoldsWhileTheModelIsStillWriting(t *testing
 	}
 }
 
-// One key, one run (INFRA-258): the same POST sent twice under one Idempotency-Key records one
-// question and answers that one run's id both times, the repeat replayed from the key rather than
-// run again, so a double press or a client's retry never starts a second answer.
-//
-// A key holds nothing of the answer: this POST's answer is the run row, which is small enough to
-// keep, and the frames of the answer are read from a GET of their own, so the key keeps no part of
-// what the model wrote and the repeat is not ANSWER_NOT_KEPT.
 func TestGoingRequestUnderOneKeyRecordsOneRun(t *testing.T) {
 	t.Parallel()
 	answerer := &fakeAnswerer{frames: []going.Event{
@@ -358,12 +339,6 @@ func TestGoingRequestUnderOneKeyRecordsOneRun(t *testing.T) {
 	}
 }
 
-// TestGoingAnswerWritesOneBarCardRecord: a run of the answer route logs one run record
-// (modelrun.Log) once the answerer returns, beside the records of Rewrite and Define: its aid is
-// bar-card, and it names the run, the build this server was built from, that the run answered,
-// and the tokens the provider reported its model call used. It holds no first piece and no queue
-// time, which a card's run does not measure. The same reader of the log finds no record of
-// Rewrite's, which this server never ran, so it tells the aids apart.
 func TestGoingAnswerWritesOneBarCardRecord(t *testing.T) {
 	t.Parallel()
 	logged, logger := serverLog()
@@ -405,10 +380,6 @@ func TestGoingAnswerWritesOneBarCardRecord(t *testing.T) {
 	}
 }
 
-// TestTheBarCardRecordCountsThinkingTokens: the bar-card record counts the reasoning tokens the
-// provider reported, and carries the card's own observations: its model calls and searches, its
-// first call's prompt tokens with those served from the cache, and each seed body's characters. A
-// provider that reports no reasoning gives a record with no thinking_tokens at all, never a 0.
 func TestTheBarCardRecordCountsThinkingTokens(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
@@ -459,12 +430,6 @@ func TestTheBarCardRecordCountsThinkingTokens(t *testing.T) {
 	}
 }
 
-// TestGoingAnswerEndedUnderItsAnswerKeepsItsTokens: a run that a reader ends under its answer, as
-// one past ends_at by goingRunEndingGrace does, stores none of the answer's frames, so the
-// answerer returns on the failed write and tells the route no outcome. Its one bar-card record is
-// failed, and it still carries the tokens the provider reported for the model call the run made:
-// the record counts the run's model calls on every path, as Rewrite's and Define's records do
-// (modelAidRecord).
 func TestGoingAnswerEndedUnderItsAnswerKeepsItsTokens(t *testing.T) {
 	t.Parallel()
 	logged, logger := serverLog()

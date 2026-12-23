@@ -25,15 +25,6 @@ import (
 
 const exitCloseWarning = "dispatch: NATS close timed out at exit"
 
-// connectDispatchPublisher is the Dispatch server's publisher, made as main makes it (bus.Connect
-// over serverClient, with the server's environment and name), with extra after main's options: a
-// test passes one to keep a periodic write out of its window, which main never sets. It dials via,
-// the NATS server at server or a relay to it, and writes its lines to a buffer of its own
-// (bus.WithLogger), so they stay off the default logger these tests swap. The stream is provisioned
-// on server first, as a deployment's bus holds it before Dispatch starts. The client connects in
-// the background, as main's does, so this waits until it has connected and its reconnect hooks have
-// read the deployed subjects, then reads the stream as main's start check does
-// (checkStreamAtStart): the test's own traffic follows the publisher's setup.
 func connectDispatchPublisher(t *testing.T, server, via string, extra ...bus.ConnectOption) *bus.Client {
 	t.Helper()
 	bustest.ProvisionStream(t, []string{server}, testnatsstream.Settings{})
@@ -80,7 +71,6 @@ func TestDispatchNATSExitCloseWhileWriteStalls(t *testing.T) {
 				t.Cleanup(closeClient)
 				testwait.Eventually(t, "Dispatch's agent-stream connection to connect", conn.IsConnected)
 			}
-			// The fixture thaws in cleanup, after the close and the check that the lock is still held.
 			hold.HoldStalledWrite(t, conn)
 			if t.Failed() {
 				return
@@ -123,7 +113,6 @@ func TestDispatchNATSExitCloseFlushesHealthyPublisher(t *testing.T) {
 		t.Fatalf("register the subscription with NATS: %v", err)
 	}
 
-	// Keep periodic writes out of the test. A client PING, unlike Publish, flushes in place.
 	publisher := connectDispatchPublisher(t, url, url,
 		bus.WithSilentCutPingInterval(stagedPastTheRun),
 		bus.WithStreamSubjectsRefresh(stagedPastTheRun))
@@ -157,9 +146,6 @@ func TestDispatchNATSExitCloseFlushesHealthyPublisher(t *testing.T) {
 	}
 }
 
-// nats.go v1.55.0's flusher snapshots Conn.bw, but Publish and Close read it under Conn.mu.
-// The publisher already received its JetStream replies through that flusher. Give Publish and
-// Close a fresh buffer on the same socket so a flusher wake cannot send the test message first.
 func isolatePublisherCloseBuffer(t *testing.T, conn *natsgo.Conn) {
 	t.Helper()
 	state := reflect.ValueOf(conn).Elem()
@@ -211,7 +197,6 @@ func TestDispatchCIVerifyWatchEndPreservesCloseReserve(t *testing.T) {
 		return
 	}
 
-	// Model a drain that took 24 s: the watch gets only the last second before the exit reserve.
 	started := time.Now().Add(-24 * time.Second)
 	reserveAt := started.Add(25 * time.Second)
 	var ended time.Time
@@ -231,8 +216,6 @@ func TestDispatchCIVerifyWatchEndPreservesCloseReserve(t *testing.T) {
 	t.Logf("the CI verify watch end returned %s after shutdown started with the socket write still held", ended.Sub(started).Round(time.Millisecond))
 }
 
-// Taking the watcher's mutex can wait before End reaches its context-aware consumer delete.
-//
 //nolint:paralleltest // it swaps the process-wide default logger (logtest.SetDefault).
 func TestDispatchCIVerifyWatchBoundsTheWholeEnd(t *testing.T) {
 	release, entered := make(chan struct{}), make(chan struct{})

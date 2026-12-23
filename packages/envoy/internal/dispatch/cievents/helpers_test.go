@@ -16,8 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// The one App, repository and stream every test's messages name. testEpoch is a stream's created
-// time in microseconds, as the intake reads it (bus.StreamEpoch), from a time with nanosecond digits.
 const (
 	testApp     = 15368
 	testAppSlug = "github-actions"
@@ -31,14 +29,11 @@ var (
 	testStart   = time.Date(2026, 12, 19, 2, 0, 0, 0, time.UTC)
 )
 
-// testPool is the pool of a database of the test's own, carrying every migration (storetest.Open),
-// with the test's context; it skips the test where DISPATCH_TEST_DATABASE_URL is unset.
 func testPool(t *testing.T) (*store.Pool, context.Context) {
 	t.Helper()
 	return storetest.Open(t).Pool, t.Context()
 }
 
-// testRun names the check run of one test: its id, its suite and its head.
 type testRun struct {
 	id, suite int64
 	sha       string
@@ -49,9 +44,6 @@ func newTestRun(id int64) testRun {
 	return testRun{id: id, suite: id + 500000, sha: fmt.Sprintf("%040x", id), repo: testRepo}
 }
 
-// recorded is the recorded check_run delivery of action (scripts/fixtures/github/recorded), rewritten
-// to run's id, suite, head and repository and to the test's one App, then changed by edit, which
-// takes the body and its check_run member.
 func recorded(t *testing.T, action string, run testRun, edit func(body, checkRun map[string]any)) []byte {
 	t.Helper()
 	raw, err := os.ReadFile(filepath.Join("..", "..", "..", "scripts", "fixtures", "github", "recorded", "check_run-"+action+".json"))
@@ -92,7 +84,6 @@ func recorded(t *testing.T, action string, run testRun, edit func(body, checkRun
 	return out
 }
 
-// restAnswer is GitHub's REST answer for the run a delivery body names: its check_run member.
 func restAnswer(t *testing.T, body []byte) json.RawMessage {
 	t.Helper()
 	var delivery struct {
@@ -104,12 +95,8 @@ func restAnswer(t *testing.T, body []byte) json.RawMessage {
 	return delivery.CheckRun
 }
 
-// at is the publish time of the stream's message seq, one second a sequence after testStart.
 func at(seq uint64) time.Time { return testStart.Add(time.Duration(seq) * time.Second) }
 
-// delivery is the GitHub-lane copy of body, as the listener publishes it and the intake reads it:
-// GitHub's body whole under the delivery's GUID, on its copy subject (copyTopic), at (testEpoch,
-// seq), published at(seq), its claim the delivery's GUID.
 func delivery(t *testing.T, body []byte, seq uint64) Message {
 	t.Helper()
 	decoded := map[string]any{}
@@ -125,8 +112,6 @@ func delivery(t *testing.T, body []byte, seq uint64) Message {
 	}
 }
 
-// copyTopic is the copy subject of the check_run delivery decoded, whose bytes are body: its
-// repository's owner and name, and its action.
 func copyTopic(t *testing.T, decoded map[string]any, body []byte) string {
 	t.Helper()
 	repository, _ := decoded["repository"].(map[string]any)
@@ -138,9 +123,6 @@ func copyTopic(t *testing.T, decoded map[string]any, body []byte) string {
 	return contracts.GithubCICopySubject(owner, repo, contracts.GithubCheckRun, copyToken(contracts.GithubCheckRun, body))
 }
 
-// repairOf is the CI-lane message of a repair answer built from in (contracts.GithubCIRepairEnvelope)
-// at (testEpoch, seq), published at(seq), and read back through its payload's JSON as the intake
-// reads it (contracts.DecodeCIRepair).
 func repairOf(t *testing.T, in contracts.RepairInput, seq uint64) Message {
 	t.Helper()
 	envelope := contracts.GithubCIRepairEnvelope(in)
@@ -154,8 +136,6 @@ func repairOf(t *testing.T, in contracts.RepairInput, seq uint64) Message {
 	}
 }
 
-// readAnswer is the repair answer GitHub's body gives of run, read at readAt with the stream's last
-// sequence boundary of testEpoch when the read began.
 func readAnswer(run testRun, body json.RawMessage, boundary uint64, readAt time.Time) contracts.RepairInput {
 	return contracts.RepairInput{
 		Kind: contracts.GithubCheckRun, Repo: run.repo, ObjectID: run.id, Need: "4", HeadSHA: run.sha,
@@ -164,7 +144,6 @@ func readAnswer(run testRun, body json.RawMessage, boundary uint64, readAt time.
 	}
 }
 
-// storedRun is every column of a ci_check_runs row.
 type storedRun struct {
 	CheckRunID, RepositoryID            int64
 	Repo, HeadSHA, Name                 string
@@ -189,7 +168,6 @@ type storedRun struct {
 	Delivery                            string
 }
 
-// stored is run id's row, and whether the record holds one.
 func stored(t *testing.T, pool *store.Pool, id int64) (storedRun, bool) {
 	t.Helper()
 	rows, err := pool.Query(t.Context(), `select check_run_id, repository_id, repo, head_sha, name, app_id, app_slug,
@@ -218,8 +196,6 @@ func stored(t *testing.T, pool *store.Pool, id int64) (storedRun, bool) {
 	return r, true
 }
 
-// markerOf is the marker envelope (contracts.GithubCIMarkerEnvelope) the listener publishes for the
-// delivery body when the lane cannot take it whole, at (testEpoch, seq), published at(seq).
 func markerOf(t *testing.T, body []byte, seq uint64) Message {
 	t.Helper()
 	decoded := map[string]any{}
@@ -234,7 +210,6 @@ func markerOf(t *testing.T, body []byte, seq uint64) Message {
 		PublishedAt: at(seq), ID: guid, Envelope: envelope}
 }
 
-// mustStored is run id's row; the test fails where the record holds none.
 func mustStored(t *testing.T, pool *store.Pool, id int64) storedRun {
 	t.Helper()
 	r, ok := stored(t, pool, id)
@@ -244,8 +219,6 @@ func mustStored(t *testing.T, pool *store.Pool, id int64) storedRun {
 	return r
 }
 
-// state is the run's state as a reader serves it: GitHub's fields and the record's marks, none of
-// the times the intake keeps of its messages.
 func (r storedRun) state() string {
 	return fmt.Sprintf("%s/%s started %v completed %v name %q app %d %q suite %d url %q output %q %q unresolved %t body_omitted %t gone %t",
 		r.Status, r.Conclusion, timeText(r.StartedAt), timeText(r.CompletedAt), r.Name, r.AppID, r.AppSlug, r.CheckSuiteID,
@@ -261,7 +234,6 @@ func timeText(t *time.Time) string {
 
 func sameTime(got *time.Time, want time.Time) bool { return got != nil && got.Equal(want) }
 
-// deref is *p for a message, or "null" for nil.
 func deref[T any](p *T) any {
 	if p == nil {
 		return "null"

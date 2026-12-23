@@ -100,45 +100,6 @@ const previousCountedEdges = "previous_counted_graph_edges"
 
 const previousGraphEdgesMigration = "../store/migrations/20261105014808_comments_answers.up.sql"
 
-// The view answers each row exactly once, from the arm the row itself decides, and reads what the
-// view of the release before this one reads over the same rows, before the backfill, after it,
-// and after a rollback.
-//
-// The arm list is read back out of the catalogue, split on its top-level UNION ALL and compared
-// with the one declared above, so no arm over a source column can be added anywhere in this branch
-// without this test naming it, and the list is printed with the child that deletes each arm that
-// remains. Each of the four arms over a moved kind is held to its `node_kind is null` test and to
-// the child that deletes it, and the tuple arm to its join to each of the three projection tables;
-// no arm may read a table that decides the switch by kind.
-//
-// Every reading reads the whole view, the previous release's view over the same rows, and each of
-// the four arms and the tuple arm on their own. The whole view must equal the previous release's,
-// row for row with each row's time and causing write. Each row of a moved kind the previous
-// release reads goes to exactly one arm, decided by its own projection row: the four arms answer
-// exactly the rows whose row carries no node, and the tuple arm exactly those whose row carries it
-// and nothing else, so it answers no edge whose row is gone or names no node. Beside them the
-// tuple arm answers its class `store`, the relations the store holds with no projection row behind
-// them, which no arm of the previous release answers: one tuple of each such kind, and a part_of
-// out of a lens, which the fixture states, and in every reading exactly those, from the tuple arm
-// alone. Every reading counts as well: for every node kind its arm table declares,
-// refs.BacklinkCounts must answer what the previous release's count statement answers over that
-// release's view and the rows of the class `store` beside it, at every id of the kind an edge of
-// that view, a tuple or a block reference points at and at one id nothing points at.
-//
-// The readings, in order. Before the backfill, one document's rows and the comments name no node
-// beside documents the index wrote, and each of the four arms answers rows of its own. After the
-// backfill every row is stamped, the four arms answer nothing and the tuple arm answers every row,
-// and the whole view is the reading before it. A comment and a block reference then written as
-// the previous release writes them, naming no node, come from their old arms. Then the rollback:
-// a stamped block row, a stamped block reference and a stamped comment deleted with no
-// retraction, as a build of the previous release deletes them, answer from no arm; a second
-// stamped block row and block reference deleted and written again naming no node answer once
-// each, from the old arm. The store census then reports a difference for each of the three
-// deleted rows, which is what the release that deletes an old arm reads first.
-//
-// Last, the announcement: a build of the previous release announced itself naming only its
-// commit, and once every live process serves this build its announcement lists the kinds the
-// tuple arm renders (refs.TupleKinds), while the earlier one lists none.
 // If this test fails because it is brittle, delete it.
 func TestGraphEdgesLosesEveryArmOverAMovedKind(t *testing.T) {
 	t.Parallel()
@@ -1211,35 +1172,6 @@ func scanGraphEdgeFixture(t *testing.T, database *store.Store, what, statement s
 	return id
 }
 
-// The three arms over an ask's relations answer each row once, from the arm the row itself
-// decides: the asks arms of anchored_to and owned_by and the
-// ask_followers arm of followed_by answer only the rows whose node_kind is null, and the tuple arm
-// answers those relations from an ask's node only while the asks row, or the ask_followers row of
-// that ask and that session, carries the node.
-//
-// It is TestGraphEdgesLosesEveryArmOverAMovedKind's reading over the asks and their followers:
-// every reading reads the whole view, the view of the release before the store (the same
-// previousGraphEdges) over the same rows, each of the seven moved arms and the tuple arm on their
-// own, and holds the whole view to the previous one row for row, each row of a moved kind to
-// exactly one arm, decided by its own projection row, the rows of the class `store` to the lens
-// catalogue's seeded sources, which are the only ones this fixture holds (seededStoreClass), and
-// refs.BacklinkCounts, for every node kind, to what the previous release's count statement
-// answers over the same rows (requireBacklinkCountsAsThePreviousRelease).
-//
-// The readings, in order. Before the backfill, three asks and two followers written as a build
-// before this release wrote them, naming no node, come from the three old arms, each of which
-// answers rows of its own, while an ask block this release's writer opens (createAskBlock), whose
-// row and whose author's follower row it marks, comes from the tuple arm alone. After the backfill
-// (`backfill-graph-store`) every row is marked: the three old arms answer nothing, the tuple arm
-// answers every row, and the whole view is what it was before it. An ask and a follower then
-// written as the previous release writes them, naming no node, come from their old arms alone.
-// Then the rollback, as a build of the previous release does it, retracting nothing in the store:
-// a marked follower row and a marked ask (with its follower row) deleted answer from no arm, and a
-// marked follower row deleted and written again naming no node answers once, from the old arm.
-//
-// Each case fails when its arm's marker test is taken out of the view: an old arm without its
-// `node_kind is null` answers a marked row beside the tuple arm, and a tuple arm without its join
-// to asks or ask_followers answers a deleted row.
 // If this test fails because it is brittle, delete it.
 func TestTheAsksArmsAnswerEachRowOnce(t *testing.T) {
 	t.Parallel()

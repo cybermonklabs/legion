@@ -27,13 +27,6 @@ func readRoleHolderSessionSet(t *testing.T, handler http.Handler, issueKey strin
 	return decodeBody[issueRoleHolderSet](t, response)
 }
 
-// The role-holder-session-set carries the claim each holder holds its role by and whether that claim works the
-// role's step, and it holds two sessions of one role: ses-keyed, the keyed agent that works the
-// tester's step and the fold's winner, beside ses-own, the tester's own claim that the fold drops.
-// The set answers both, ordered by role then session. The /api/v1
-// set answers the fold, one session per role — the holder whose claim works the step — with no
-// claim, as the release before answered it, and a session that holds a role by either claim reads
-// its role (readIssueActorRole).
 func TestV2RoleHolderSessionSetCarriesClaimAndWorksStep(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})
@@ -86,9 +79,6 @@ func TestV2RoleHolderSessionSetCarriesClaimAndWorksStep(t *testing.T) {
 	}
 }
 
-// The role-holder-session-set route refuses a claim named twice, a claim of another issue, a claim
-// that is no claim token, and works_step with no claim, each 400 INVALID_ROLE_HOLDER, and stores
-// nothing — the claim checks the by-session route carries.
 func TestV2RoleHolderSessionSetRefusesABadClaim(t *testing.T) {
 	t.Parallel()
 	handler, _, _ := newTestServer(t, testServerOptions{})
@@ -116,11 +106,6 @@ func TestV2RoleHolderSessionSetRefusesABadClaim(t *testing.T) {
 	}
 }
 
-// role-holder-set's no-op check reads the by-session set, so a role-holder-set PUT equal to the
-// one-session-per-role fold, but not to the whole by-session set, is a change: it clears a session
-// the fold hides. Both testers have no claim and do not work the step; ses-b wins the session
-// tie-break, so publishing ses-b alone changes no visible fold member or claim metadata but must
-// still remove ses-a. A check that compares the fold alone leaves ses-a.
 func TestRoleHolderSetClearsASessionTheFoldHides(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})
@@ -149,9 +134,6 @@ func TestRoleHolderSetClearsASessionTheFoldHides(t *testing.T) {
 	}
 }
 
-// role-holder-set folds to one session per role, so a role named twice is refused 400, as the
-// /api/v1 route refuses it (its shape's oneSessionPerRole on). Control: the shape with
-// oneSessionPerRole off takes the doubled role.
 func TestRoleHolderSetRefusesADoubledRole(t *testing.T) {
 	t.Parallel()
 	handler, _, _ := newTestServer(t, testServerOptions{})
@@ -169,10 +151,6 @@ func TestRoleHolderSetRefusesADoubledRole(t *testing.T) {
 	}
 }
 
-// The role-holder GETs, each publication's previous event fold and both v2 routes' no-op comparison
-// read the complete by-session set. A publication answers that set (or its fold) even when the
-// legacy copy has drifted, and repairs the copy for its remaining consumers. A complete-set
-// republication with an intact copy writes nothing.
 func TestTheRoleHolderReadsUseTheTableBySession(t *testing.T) {
 	t.Parallel()
 	t.Run("GET", func(t *testing.T) {
@@ -360,10 +338,6 @@ func TestTheRoleHolderReadsUseTheTableBySession(t *testing.T) {
 	})
 }
 
-// A mixed roll can leave a session in the by-session set with no row in the legacy fold: an older
-// writer deletes the fold's winner, and the mirror removes only that session from the new table.
-// Both v2 routes repair the copy when the remaining set is republished. The legacy assertions read
-// issue_role_holders by SQL, because the v1 GET answers the by-session fold.
 func TestRoleHolderV2ChecksRepairADriftedFold(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -408,9 +382,6 @@ func TestRoleHolderV2ChecksRepairADriftedFold(t *testing.T) {
 	}
 }
 
-// Publications still write the fold into issue_role_holders so servers of the release before read
-// no stale set while this release rolls. Each subtest reads issue_role_holders directly by SQL,
-// never through the moved read helpers.
 func TestTheRoleHolderPublicationsStillWriteTheLegacyFold(t *testing.T) {
 	t.Parallel()
 

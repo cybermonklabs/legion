@@ -31,13 +31,6 @@ func quotaAPI(path string) string {
 	return ""
 }
 
-// The process's registry, with RegisterGitHubCalls run on it and the process's one Counter,
-// serves on /metrics each call made through the Counter's transport: a read with a registered
-// installation token, a call the App's JWT signs, a pair of GraphQL queries whose second raised
-// GitHub's used count by 12, and a search, each under its installation, the budget GitHub named,
-// its caller kind and its status class, with the time each took by budget and caller kind and the
-// GraphQL points by installation and caller kind. No series names a repository, a path or a token.
-// The top bucket of the time is the GitHub client's own bound on a call.
 // If this test fails because it is brittle, delete it.
 func TestMetricsServeEachGitHubCountByInstallationBudgetAndCaller(t *testing.T) {
 	t.Parallel()
@@ -316,7 +309,6 @@ func TestGitHubQuotaDispatchAtomicScrape(t *testing.T) {
 }
 
 // If this test fails because it is brittle, delete it.
-//
 // If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // changes the process-wide default logger.

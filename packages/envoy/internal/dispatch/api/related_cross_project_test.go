@@ -223,15 +223,6 @@ func askWindowsHold(t *testing.T, database *store.Store, askID, phrase string) b
 	return false
 }
 
-// A question write offers the answered question of another project, and a write that is not a
-// question offers none. The five forms the check runs in are all here: an ask create, a new
-// ask block and the POST form of the related route are questions to a person; an issue
-// create and the GET form are not.
-//
-// Each form's answer also says it searched by meaning and keywords and lists the asking
-// project's target issue, which shares no word with the question and can only be found by
-// meaning: that is what says the check embedded the text this case mapped, so a form offering no
-// cross-project item is one the rule left out rather than one whose vector missed.
 // If this test fails because it is brittle, delete it.
 func TestCrossProjectRelatedOffersAnAnsweredQuestionToQuestionWritesOnly(t *testing.T) {
 	t.Parallel()
@@ -337,14 +328,6 @@ func TestCrossProjectRelatedOffersAnAnsweredQuestionToQuestionWritesOnly(t *test
 		offered, target)
 }
 
-// Only an answered question whose answer carries text is offered. Six asks of the other project
-// stand nearer the question than the one that qualifies and none of them is offered: one nobody
-// answered, one answered with a chosen option and no text, one answered with a blank text, one
-// resolved after it was answered with text, one request to approve a document, and one
-// answered question below the meaning floor.
-//
-// Each of the six carries a vector of its own, which the case counts first: what leaves them out
-// is the statement's rule, not a missing row.
 func TestCrossProjectRelatedSkipsAsksThatDoNotQualify(t *testing.T) {
 	t.Parallel()
 	embedder := newCrossProjectEmbedder()
@@ -449,11 +432,6 @@ func TestCrossProjectRelatedSkipsAsksThatDoNotQualify(t *testing.T) {
 		keeper, searchMeaningFloor)
 }
 
-// An ask whose question and whose answer both match is offered once. Its parts are longer than
-// one window holds (itemblocks.WindowTextChars is 1200), so it has more than one row of
-// embeddings of kind ask_part and the leg must fold them to the ask; the case counts those rows
-// first and fails below two, since a short ask makes one window and would pass without
-// exercising the fold.
 func TestCrossProjectRelatedOffersAnAskMatchedThroughTwoPartsOnce(t *testing.T) {
 	t.Parallel()
 	embedder := newCrossProjectEmbedder()
@@ -491,8 +469,6 @@ func TestCrossProjectRelatedOffersAnAskMatchedThroughTwoPartsOnce(t *testing.T) 
 	t.Logf("measured: the ask %s holds %d windows of kind ask_part, each at cosine 0.90, and is offered once", offered, windows)
 }
 
-// Two qualifying answered questions of one issue are both offered: the leg offers asks, and
-// nothing folds them to their owner the way the same-project items are folded.
 func TestCrossProjectRelatedOffersTwoQualifyingAsksOfOneIssue(t *testing.T) {
 	t.Parallel()
 	embedder := newCrossProjectEmbedder()
@@ -527,8 +503,6 @@ func TestCrossProjectRelatedOffersTwoQualifyingAsksOfOneIssue(t *testing.T) {
 	t.Logf("measured: both answered questions of %s were offered, at cosine 0.90 and 0.80", owner)
 }
 
-// At most two are offered, and they are the two nearest in meaning: four answered questions of
-// the other project qualify, at cosine 0.90, 0.80, 0.70 and 0.60.
 // If this test fails because it is brittle, delete it.
 func TestCrossProjectRelatedOffersAtMostTwoAndTheNearest(t *testing.T) {
 	t.Parallel()
@@ -569,10 +543,6 @@ func TestCrossProjectRelatedOffersAtMostTwoAndTheNearest(t *testing.T) {
 		suggestionOtherProjectCount)
 }
 
-// The leg reads the embedding the stage already made: one check whose cross-project item is
-// offered costs exactly one call of the embedder. The check runs on the server's held clock
-// (crossProjectCheckHeld), and so do the seed writes' checks (clocktest.Held), so each returns
-// only once its meaning stage has embedded, and none embeds inside the count.
 func TestCrossProjectRelatedMakesNoSecondEmbeddingCall(t *testing.T) {
 	t.Parallel()
 	embedder := newCrossProjectEmbedder()
@@ -601,17 +571,6 @@ func TestCrossProjectRelatedMakesNoSecondEmbeddingCall(t *testing.T) {
 	t.Logf("measured: one check that offered the ask %s cost %d call of the embedder", offered, calls)
 }
 
-// With the embedder answering nothing inside the allowance, the check has no vector: it answers
-// its keyword search's result, says the meaning search did not answer in time, and offers no
-// answered question of another project.
-//
-// Production's meaning allowance is what ends the silent check's meaning search, on a fake clock
-// the case moves: the embedder holds the check's call until its context ends, and the case moves
-// the clock from the check's start to the meaning deadline the check armed, in one step, only once
-// the keyword stage has answered. Before that deadline fires, a check that waits for it reads its
-// clock twice, at its start and at the keyword stage's answer, which comes a database round trip
-// after the term pick; the check's wait for its meaning deadline follows that pick. Its own
-// allowance lies past that deadline on the same clock, which the case never moves to.
 func TestCrossProjectRelatedWithoutAnEmbeddingOffersNothing(t *testing.T) {
 	t.Parallel()
 	embedder := newCrossProjectEmbedder()
@@ -673,18 +632,6 @@ func TestCrossProjectRelatedWithoutAnEmbeddingOffersNothing(t *testing.T) {
 	}
 }
 
-// The cross-project query alone overrunning costs the check nothing but its own items: the
-// answer holds the fused same-project items, says it searched by meaning and keywords, carries
-// no cross-project item, and the check is recorded as made.
-//
-// The grace, and nothing later, ends the check's wait for the leg. The server runs production's
-// meaning allowance and grace on a fake clock that stands still through the seeding, so the write's
-// check starts at checkStart and arms its meaning deadline relatedMeaningAllowance after it. The
-// case holds the write's leg until it releases it, whatever the leg's context does, so only the
-// grace can end the check's wait for it: the check arms that grace crossProjectGrace after its
-// start once the meaning stage has answered, and the case moves the clock from that start to the
-// grace in one step, short of the meaning deadline. The write then answers, the check has ended
-// the leg's context with the meaning deadline still ahead.
 func TestCrossProjectRelatedQueryOverrunningKeepsTheOneProjectAnswer(t *testing.T) {
 	t.Parallel()
 	embedder := newCrossProjectEmbedder()
@@ -746,8 +693,6 @@ func TestCrossProjectRelatedQueryOverrunningKeepsTheOneProjectAnswer(t *testing.
 	held.release()
 }
 
-// A cross-project query that fails leaves the same answer, and records no reason: the leg is
-// offered beside the check's own result and never decides it.
 func TestCrossProjectRelatedQueryFailingKeepsTheOneProjectAnswer(t *testing.T) {
 	t.Parallel()
 	embedder := newCrossProjectEmbedder()
@@ -819,15 +764,6 @@ func (h *heldCrossProjectRead) next(t *testing.T) heldRead {
 	return testwait.Receive(t, "the check's cross-project leg to come to its read", h.reads)
 }
 
-// The boundary: the same-project query answers inside the meaning allowance with less than the
-// grace left. The check runs production's meaning allowance and grace on a fake clock the case
-// moves, from checkStart. The embedder holds the check's call until the clock stands half a grace
-// short of the meaning deadline, so the grace the check arms for its leg once the meaning stage has
-// answered would end past that deadline, and the leg never answers on its own: only the meaning
-// deadline can end the check's wait for the leg. The check had not answered while the clock stood
-// short of the meaning deadline, its answer once the clock reached it is still meaning and keywords
-// with the same-project items whole, and the leg's context was ended by that deadline: the grace
-// was cut at it, not sooner and not later.
 func TestCrossProjectRelatedAnswersWithLessThanTheGraceLeft(t *testing.T) {
 	t.Parallel()
 	embedder := newCrossProjectEmbedder()
@@ -884,9 +820,6 @@ func TestCrossProjectRelatedAnswersWithLessThanTheGraceLeft(t *testing.T) {
 	held.release()
 }
 
-// The statement filters the asks it must not offer rather than paging past them: two asks that
-// do not qualify, one unanswered and one answered with no text, both stand nearer the question
-// than the one that does, and the qualifying ask is still offered.
 func TestCrossProjectRelatedFiltersNonQualifyingAsksRatherThanPagingPastThem(t *testing.T) {
 	t.Parallel()
 	embedder := newCrossProjectEmbedder()

@@ -107,12 +107,6 @@ func newHeldHubClock() *fakeHubClock {
 	return &fakeHubClock{on: fake, fake: fake}
 }
 
-// Now reads the clock under mu, which a move holds whole (Advance, Set). A clocktest.Fake stands
-// at each timer's deadline as that timer fires, and the worker a timer woke can read the clock
-// while the move is still on its way to its target: an expiry recompute would then answer the
-// timer's deadline, a moment the test never moved the clock to. Under mu that read waits for the
-// move, so the hub reads the moment the test moved the clock to, as a real clock past its timer
-// reads a moment past the timer.
 func (c *fakeHubClock) Now() time.Time {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -141,24 +135,18 @@ func (c *fakeHubClock) onArm(f func() bool) {
 	c.beforeArm = f
 }
 
-// Advance moves the clock d forward and fires every timer due by then, returning once each has
-// returned (clocktest.Fake.Advance).
 func (c *fakeHubClock) Advance(d time.Duration) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.fake.Advance(d)
 }
 
-// Set moves the clock to at, firing every timer due by then (clocktest.Fake.Set).
 func (c *fakeHubClock) Set(at time.Time) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.fake.Set(at)
 }
 
-// AwaitArmedAt waits until a timer the hub armed for at is pending, and returns every deadline
-// pending then (clocktest.Fake.AwaitArmedAt): it reads them again at each arm, so it returns at
-// the arm itself.
 func (c *fakeHubClock) AwaitArmedAt(t *testing.T, what string, at time.Time) []time.Time {
 	t.Helper()
 	return c.fake.AwaitArmedAt(t, what, at)
@@ -968,15 +956,6 @@ func TestResumeWithRevsGetsOnlyWhatChanged(t *testing.T) {
 	requireLandsOnGET(t, handler, deliveryLiveTimeline, snapshot.Body, delta, "")
 }
 
-// The hub's cursor decides where the first subscribe's snapshot stands, and nothing of the hub
-// runs until that subscribe starts its generation (deliveryHub.Subscribe), so the cursor is read
-// after the prune below and stands on a kept change, with no catch-up racing it. A
-// catch-up that found its own cursor row gone would read the log as reset (catchUpChanges); a
-// recompute that read across a reset keeps no change position (recompute); and the snapshot would
-// then stand at 0, before the oldest kept change, so the second resume below would be answered
-// with a snapshot of its own rather than with the nothing this test is about. The listener here
-// reaches no connection, so every catch-up is this test's own, and one of them runs inside the
-// first recompute's read.
 func TestResumeFromBeforeTheKeptDayGetsASnapshot(t *testing.T) {
 	t.Parallel()
 	var drove sync.Once
@@ -1027,12 +1006,6 @@ func TestResumeFromBeforeTheKeptDayGetsASnapshot(t *testing.T) {
 	rig.requireNothingSentPastQuiet(t, kept, "a resume from the change the view's body reflects")
 }
 
-// TestAHubThatReadNothingForADayCatchesUpWhatThePruneTook: a hub that has read nothing of the
-// change log for longer than its retention (a catch-up failing for a day; here no listener wakes
-// it) finds the change its cursor rests on pruned, and with it a merge in its view's window that
-// it never read. It reads the log as lost and recomputes every view, so the merge reaches the
-// view. Read as a change pruned in its time, the cursor would read only the change the prune kept
-// after it, which touches no timeline, and the view would never learn of the merge.
 func TestAHubThatReadNothingForADayCatchesUpWhatThePruneTook(t *testing.T) {
 	t.Parallel()
 	rig := newHubRig(t, func(hub *deliveryHub) {
@@ -1257,16 +1230,6 @@ func TestAParentsComponentChangeReachesPagesHoldingItsChildren(t *testing.T) {
 	requireLandsOnGET(t, rig.handler, deliveryLiveTimeline, snapshot.Body, delta, "")
 }
 
-// TestTheHubRecomputesAViewAgainAfterAnEventDuringItsRead: a view's first read finishes before an
-// issue it shows is retitled, and the retitle's event reaches the hub while that recompute still
-// holds no issue of the view's. The view is recomputed once more and its page gets the new title.
-//
-// The relay's feed stands before the view subscribes. The feed starts at the event log's newest id
-// as the relay's start read finds it (firstRelayCursor), and that read runs on a goroutine of the
-// hub's own (seedEvents), which nothing orders before the test's next write: a start read that a
-// loaded machine schedules after the retitle starts the feed at the retitle, which then never
-// arrives on it, and the view's second recompute is the feed's (applyFeed marks every view dirty)
-// rather than the one the event heard during the read asks for (recheckHeardLocked).
 func TestTheHubRecomputesAViewAgainAfterAnEventDuringItsRead(t *testing.T) {
 	t.Parallel()
 	reading := make(chan struct{})
@@ -1326,9 +1289,6 @@ func TestTheHubRecomputesAViewAgainAfterAnEventDuringItsRead(t *testing.T) {
 	requireLandsOnGET(t, rig.handler, deliveryLiveTimeline, snapshot.Body, delta, "")
 }
 
-// TestASessionWriteDuringAViewsReadThatItsAnswerDoesNotShowRecomputesNothing: a session's event
-// reaches the hub while a view's first recompute holds its read, and that read's answer shows no
-// such session, so the view is not recomputed again.
 func TestASessionWriteDuringAViewsReadThatItsAnswerDoesNotShowRecomputesNothing(t *testing.T) {
 	t.Parallel()
 	reading := make(chan struct{})
@@ -1420,12 +1380,6 @@ func freshUnownedP0(t *testing.T, handler http.Handler, body json.RawMessage) ma
 	return unownedP0Keys(t, getBody(t, handler, windowTarget(t, deliveryLiveMeasures, body, "")), deliveryLiveMeasures)
 }
 
-// TestAnUnownedP0ChangeReachesEveryTimelineAndMeasuresView: each write that moves the unowned P0
-// list reaches every timeline and measures view as one delta each, landing on GET /measures. The
-// list holds an issue with no priority of its own whose parent is P0, so a child filed under the P0
-// joins it, the parent's lowering to P1 takes the child off, and its raising to P0 again brings the
-// child back. Each of those steps reads a fresh GET first, so a build that reads the child's own
-// priority alone fails there by name rather than wait for a delta it never sends.
 func TestAnUnownedP0ChangeReachesEveryTimelineAndMeasuresView(t *testing.T) {
 	t.Parallel()
 	rig := newStillHubRig(t, nil)
@@ -1546,9 +1500,6 @@ func appendHubEvents(t *testing.T, rig *hubRig, count int, event model.Event) mo
 	return appended
 }
 
-// TestAResetEventLogIsCaughtAndEveryViewRecomputed: the relay ends its feed when the event log is
-// reset under its cursor, and the hub answers the closed feed by recomputing every view, which
-// reads what the new log's events changed.
 func TestAResetEventLogIsCaughtAndEveryViewRecomputed(t *testing.T) {
 	t.Parallel()
 	rig := newStillHubRig(t, nil)
@@ -1603,8 +1554,6 @@ func TestAResetEventLogIsCaughtAndEveryViewRecomputed(t *testing.T) {
 	requireLandsOnGET(t, rig.handler, deliveryLiveTimeline, held, delta, "")
 }
 
-// TestEventsNoViewReadsRecomputeNothing: 500 events of a type no view reads, written without the
-// broker as another task's would be, reach the hub on the relay's feed and mark no view.
 func TestEventsNoViewReadsRecomputeNothing(t *testing.T) {
 	t.Parallel()
 	rig := newStillHubRig(t, nil)
@@ -1639,13 +1588,6 @@ func TestEventsNoViewReadsRecomputeNothing(t *testing.T) {
 	}
 }
 
-// TestAClosedFeedReloadsTheOpenP0sAndRecomputesEveryView: when the relay's feed closes (here its
-// generation ended, as a reset does, and as an overflow closes one subscription), events may have
-// gone by that the hub never received. It subscribes again, reads the open P0 issues afresh and
-// recomputes every view.
-// An issue raised to P0 while the hub had no feed reaches every timeline and measures view, though
-// no view names it, and lowering it again does too, which only the reloaded P0s can tell the hub:
-// the lowering's payload says P1, so without the reload the issue was never a P0 to it.
 func TestAClosedFeedReloadsTheOpenP0sAndRecomputesEveryView(t *testing.T) {
 	t.Parallel()
 	release := make(chan struct{})
@@ -1718,16 +1660,6 @@ func TestAClosedFeedReloadsTheOpenP0sAndRecomputesEveryView(t *testing.T) {
 	requireEveryViewShowsTheUnownedP0s("the reloaded P0 lowered to P1")
 }
 
-// TestAHubActsOnAnEventOnlyOnceEveryLowerIDIsFinal: event ids are not commit order, so a write
-// that drew the lower id a can still be open after one that drew b > a has committed. The hub acts
-// only on what the relay publishes, and the relay publishes only up to the safe horizon, which a's
-// open transaction holds below a: so the hub acts on neither while a is open (acting on b would
-// leave a to a feed that will never carry it), and on both once a commits. Each event makes its
-// own issue a P0 in the hub's view, which is what shows it was acted on. Each issue's priority is
-// written in its event's transaction, as a route writes it, so the database agrees with the events
-// from their commit on: each recompute of a view that shows the unowned P0 list reads the open P0
-// issues afresh (deliveryHub.read), and one that read after the hub applied both events would take
-// out of its set an issue the database did not hold at P0.
 func TestAHubActsOnAnEventOnlyOnceEveryLowerIDIsFinal(t *testing.T) {
 	t.Parallel()
 	rig := newStillHubRig(t, nil)
@@ -1789,13 +1721,6 @@ func TestAHubActsOnAnEventOnlyOnceEveryLowerIDIsFinal(t *testing.T) {
 	}
 }
 
-// An event write of Dispatch's database that stays open keeps every safe horizon of the event log
-// from being proven past it, and a migration or a stalled request can hold one open for as long as
-// it likes. A fresh hub still serves its pages meanwhile: the delivery change log has nothing to
-// do with that horizon, and the relay subscription that waits on it is taken on a goroutine of the
-// generation's own (seedEvents), so the hub is ready at once, answers a page its snapshot and
-// carries a delivery change to it while the write is open, and the issue event committed meanwhile
-// reaches the page once the horizon is proven.
 func TestAFreshHubServesDeliveryChangesWhileATransactionHoldsTheEventHorizon(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{})
@@ -1832,15 +1757,6 @@ func TestAFreshHubServesDeliveryChangesWhileATransactionHoldsTheEventHorizon(t *
 	requireLandsOnGET(t, rig.handler, deliveryLiveTimeline, held, delta, "")
 }
 
-// TestAHubWhoseCursorReadFailsReadsAgainOnThePollClock: a generation's read of where the delivery
-// change log stands, which alone closes its ready (intake), is read again after the listener's
-// redial backoff when it fails (pglisten.RedialBackoff), and that wait runs on the server's poll
-// clock (Deps.PollClock). The hub reads through a pool of its own that refuses every connection
-// from before the page's subscribe until the retry is armed (refusedAcquires), so the
-// generation's first read fails: the intake arms its retry on the fake, ready stays open while
-// the fake stands still, and closes once the test moves the fake to the retry and the second read
-// answers. An event write holds the event horizon throughout, so the feed's seed worker waits in
-// its relay subscribe (firstRelayCursor) and arms nothing on the fake beside the intake.
 func TestAHubWhoseCursorReadFailsReadsAgainOnThePollClock(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{})
@@ -1871,15 +1787,6 @@ func TestAHubWhoseCursorReadFailsReadsAgainOnThePollClock(t *testing.T) {
 	testwait.Receive(t, "the generation's ready, once the fake reached the cursor read's retry", ready)
 }
 
-// TestAHubSeedWorkerWhoseFirstTryFailsTriesAgainOnThePollClock: the feed's seed worker, whose
-// relay subscribe fails, tries again after the listener's redial backoff
-// (pglisten.RedialBackoff), and that wait runs on the server's poll clock (Deps.PollClock). The
-// relay reads through a pool of its own that refuses every connection from before the page's
-// subscribe until the retry is armed (refusedAcquires), so the relay's start fails the worker's
-// first try; the hub reads through the test server's pool, so its intake reads its cursor and
-// arms nothing on the fake. The worker arms its retry on the fake, no "feed ready" note, which
-// only the worker makes, comes while the fake stands still, and one comes once the test moves the
-// fake to the retry and the second try answers.
 func TestAHubSeedWorkerWhoseFirstTryFailsTriesAgainOnThePollClock(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{})
@@ -1965,23 +1872,6 @@ func waitListening(t *testing.T, database *store.Store, what string, dials *list
 	})
 }
 
-// TestAHubWithNoViewReadsNothingAndHoldsNoListener: the hub runs only while a page holds a view.
-// Before the first subscribe and after the last view's drop, commits to the event log and the
-// change log cost the hub and its relay no read, and neither holds a LISTEN connection; while a
-// view is open both do, and the subscribe after the drop starts a generation that follows both logs
-// again.
-//
-// The test reads only the hub's and the relay's own listeners, through their dial (listenerDials).
-// The relay's listener dials once its generation's first cursor has awaited the event horizon
-// (firstRelayCursor), which an event write of this database open then holds back, so the wait for
-// it is the horizon's. After the drop the test waits for every goroutine of the hub and of the
-// relay to return: a listener's Run returns only once it has closed its connection.
-//
-// That a commit costs an idle hub nothing is proven from the state it leaves the hub and the relay
-// in, read before and after the commits: neither runs a generation, and every goroutine of both has
-// returned. Every goroutine of either is a generation's, and only a subscribe starts a generation
-// (deliveryHub.Subscribe, eventStreamRelay.subscribe), so from that state no read and no dial can
-// come, however long the test went on watching.
 func TestAHubWithNoViewReadsNothingAndHoldsNoListener(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{})
@@ -2071,17 +1961,6 @@ func TestAHubWithNoViewReadsNothingAndHoldsNoListener(t *testing.T) {
 
 const handOverRounds = 20
 
-// TestAGenerationEndingDuringTheFeedHandOverLeavesTheRelayNoSubscriber: seedEvents hands the
-// relay subscription it took to the intake, and the generation can end during that hand-over. No
-// subscription may outlive the generation's goroutines: one the intake never took and nobody
-// cancelled keeps the relay's generation, its LISTEN connection and its reads of the event log
-// running with no page open.
-//
-// Each round holds the intake inside its "connected" note, where it takes no feed, until
-// seedEvents has made its "feed ready" note; then it drops the generation's one sub, lets the
-// intake go and waits for every goroutine of the hub to return. A hand-over that left the feed in a
-// slot (g.feeds) leaves the intake's next select a choice between that feed and the generation's
-// end, which Go makes at random, so the round is repeated (handOverRounds).
 func TestAGenerationEndingDuringTheFeedHandOverLeavesTheRelayNoSubscriber(t *testing.T) {
 	t.Parallel()
 	type handOver struct {
@@ -2164,10 +2043,6 @@ func subscribeOnItsOwn(t *testing.T, hub *deliveryHub, conn deliveryLiveConn, fr
 	return id, testwait.Receive(t, "the subscribe's answer", subscribed)
 }
 
-// A hub whose wait has begun answers a subscribe that would start a generation with nothing, though
-// the server's lifetime has not ended, and starts no goroutine for it: shutdown waits for the hub's
-// goroutines before the pool closes (server.waitBackground), and a generation started once that
-// wait has returned would read the database while the pool closes.
 // If this test fails because it is brittle, delete it.
 func TestASubscribeAfterTheHubClosedStartsNoGeneration(t *testing.T) {
 	t.Parallel()
@@ -2193,12 +2068,6 @@ func TestASubscribeAfterTheHubClosedStartsNoGeneration(t *testing.T) {
 	}
 }
 
-// The hub's wait holds for a seed worker the hub admitted, after every other goroutine of its
-// generation has returned: the worker is counted from before its goroutine starts (seedEvents). The
-// test holds the relay's lock, so the generation's first seed worker stands in the relay's
-// subscribe whatever its context does. The generation's last view then closes and its context
-// ends, so its listener, intake and work loop return; the hub's wait stays parked while the held
-// worker runs, and returns once the relay lets it go.
 // If this test fails because it is brittle, delete it.
 func TestTheHubsCloseWaitsForAnAdmittedSeedWorker(t *testing.T) {
 	t.Parallel()
@@ -2219,13 +2088,6 @@ func TestTheHubsCloseWaitsForAnAdmittedSeedWorker(t *testing.T) {
 	testwait.Receive(t, "the hub's wait to return once the relay let its seed worker go", waited)
 }
 
-// Once the hub's wait has begun, a reseed of a generation's feed starts no seed worker: the count
-// refuses it (seedEvents), so no subscribe reaches the relay, and the wait returns once the
-// generation's own goroutines have. The wait begins while the generation is live, so it stops
-// admission and then waits on the listener, the intake and the work loop. The test then ends the
-// relay's generation, which closes the hub's feed, so the intake asks for a reseed; it holds the
-// relay's lock from that end until it has looked, so a seed worker the reseed started would still
-// stand among the goroutines the intake started, at the relay's subscribe or before it.
 // If this test fails because it is brittle, delete it.
 func TestAReseedAfterTheHubsCloseBeganStartsNoSeedWorker(t *testing.T) {
 	t.Parallel()
@@ -2319,8 +2181,6 @@ func (c *fakeLiveConn) freshness(t *testing.T, what string) DeliveryLiveFreshnes
 	return fresh
 }
 
-// The clock stands still at noon, so the pull request's leaving, two seconds on, is the view's
-// first expiry, never the midnight one, and the test moves the clock past it rather than waiting.
 func TestAPresetViewSendsItsOldestPullRequestLeavingWithoutAReadingTheDatabase(t *testing.T) {
 	t.Parallel()
 	clock := newStillHubClock()
@@ -2364,8 +2224,6 @@ func TestAPresetViewSendsItsOldestPullRequestLeavingWithoutAReadingTheDatabase(t
 	requireLandsOnGET(t, rig.handler, deliveryLiveTimeline, held, delta, "")
 }
 
-// The clock stands still at noon UTC until the row moves it, so a real UTC midnight the row's run
-// crosses decides nothing.
 func TestAPipelineViewMovesItsDaysAtMidnightWithoutReadingTheDatabase(t *testing.T) {
 	t.Parallel()
 	clock := newStillHubClock()
@@ -2399,35 +2257,6 @@ func TestAPipelineViewMovesItsDaysAtMidnightWithoutReadingTheDatabase(t *testing
 	}
 }
 
-// TestAHubClockMovedBetweenTheWorkersReadAndItsArmStillFiresItsTimer moves the clock past the
-// view's expiry inside the worker's arm of its timer, after the worker has read the clock and
-// before the arm reads it, where a test's move can land when the race detector slows the worker.
-// The clock stands still at noon and its timers fire only when the test moves it. So the row first
-// runs out the recompute the relay's feed asked for (applyFeed) past the quiet, and waits for the
-// worker to have armed its one timer for the view's expiry (AwaitArmedAt): the view then holds its
-// answer with nothing dirty or computing, and the worker waits on that timer alone, since the row
-// writes nothing more. The row then wakes the worker, as any mark would, so that it runs its loop
-// once more with nothing due, reads the clock, stops its timer and arms it again for the expiry;
-// inside that arm, before the arm reads the clock, the hook moves the clock a second past the
-// expiry. A timer that names the moment fires at once, since the clock has passed it, and the
-// expiry's recompute and its delta follow. One armed for the wait the worker read before the move
-// would come due a second past the expiry, a moment nothing moves the clock to, and the row would
-// give up waiting for the expiry's recompute.
-//
-// The hook moves the clock only at an arm where the view holds its answer for that expiry with
-// nothing dirty or computing and no wake pending, so only the timer can wake the worker after it.
-// The worker stopped its last timer before this arm, so the move fires nothing; and a move returns
-// once each timer it fired has, so no wake of a timer an earlier move fired is still on its way.
-//
-// The listener's connection is waited for too before the hook is installed. On it the intake
-// catches the change log up and reads the freshness row (readFreshness), and the row that read
-// applies wakes the worker (hearFreshnessLocked) as a mark does: a first LISTEN that landed after
-// the hook had answered true would send that wake after the clock moved, in the timer's place, and
-// the row would pass however the arm placed its timer. The intake makes its "connected" note only
-// once that read has applied its row, so once the note is made the read's wake is either pending,
-// where the hook finds it and answers false, or spent. Nothing else the intake can still owe here
-// wakes the worker: a catch-up of the change log after a notification, or a freshness
-// notification, follows only a write, and the row writes nothing after the generation starts.
 func TestAHubClockMovedBetweenTheWorkersReadAndItsArmStillFiresItsTimer(t *testing.T) {
 	t.Parallel()
 	clock := newStillHubClock()
@@ -2567,13 +2396,6 @@ func TestAnUnfetchablePullRequestSendsAFreshnessFrame(t *testing.T) {
 	rig.requireNothingSentPastQuiet(t, conn, "the mark's delta and freshness frame")
 }
 
-// A page keeps the last verdict it was sent, and the hub sends one to its open pages only when the
-// verdict changes, so a socket that was down at a change, and a page that held no delivery view
-// then, would show the old verdict for good. A subscription is therefore sent the verdict the hub
-// knows right after its first answer: a socket opened since, one that resumes with nothing to
-// catch up, and a page's next view on a socket it already holds. The first verdict is set
-// silently, from the read whose body the first subscription is answered, so that one is told
-// nothing more.
 func TestASubscriptionAfterAVerdictChangeIsSentThatVerdict(t *testing.T) {
 	t.Parallel()
 	rig := newStillHubRig(t, nil)
@@ -2732,14 +2554,6 @@ func freshnessRange() DeliveryLiveView {
 	return measuresRange(time.Date(2024, 6, 1, 0, 0, 0, 0, time.UTC), time.Date(2024, 6, 8, 0, 0, 0, 0, time.UTC), "")
 }
 
-// A freshness-only write (a reconcile pass, its error, a GitHub event) logs no delivery change and
-// reaches the hub only as a delivery_freshness notification, which Postgres sends only to a
-// connection that listens as the write commits. A generation's first recompute does not wait for
-// its listener's first LISTEN, so a pass recorded between the two is notified to no connection of
-// the hub's, and the hub hears it by reading the freshness row after that LISTEN (readFreshness).
-// The listener's dials are held here until the pass has committed. The pass before it is past the
-// stale threshold, so the page's first answer names the reconciled sources stale, and only a hub
-// that heard the new pass sends the page the verdict that clears them.
 func TestAPassRecordedBeforeTheListenersFirstListenReachesThePage(t *testing.T) {
 	t.Parallel()
 	recorded := make(chan struct{})
@@ -2775,11 +2589,6 @@ func TestAPassRecordedBeforeTheListenersFirstListenReachesThePage(t *testing.T) 
 	rig.requireNothingSent(t, conn, "the pass's freshness frame")
 }
 
-// A freshness-only write committed while the listener has no connection is notified to no
-// connection of the hub's either, and the catch-up of the change log after the reconnection finds
-// no change it logged: the hub hears it by reading the freshness row after the new LISTEN
-// (readFreshness). The listener's connection is ended here, and its next dial held, until a
-// reconcile error has committed; only a hub that heard it sends the page the verdict naming it.
 func TestAReconcileErrorRecordedWhileTheListenerWasDownReachesThePage(t *testing.T) {
 	t.Parallel()
 	var blind atomic.Bool
@@ -2819,13 +2628,6 @@ func TestAReconcileErrorRecordedWhileTheListenerWasDownReachesThePage(t *testing
 	rig.requireNothingSent(t, conn, "the error's freshness frame")
 }
 
-// The first recompute sets the hub's first verdict from its own read of the settings, while the
-// listener may already apply a freshness notification: one applied after that read and before
-// the recompute installs its answer is of a newer row, and an install that put the read's row in
-// its place would keep the older verdict on every page until the next freshness write. The first
-// recompute is held here once its read has returned (the "recompute read" note, made before the
-// install takes the hub's lock) until the hub has heard a reconcile error recorded then; the page,
-// answered with the read's verdict, is then sent the error's.
 func TestAReconcileErrorHeardDuringTheFirstRecomputesReadReachesThePage(t *testing.T) {
 	t.Parallel()
 	read, release := make(chan struct{}), make(chan struct{})
@@ -2865,19 +2667,6 @@ func TestAReconcileErrorHeardDuringTheFirstRecomputesReadReachesThePage(t *testi
 	rig.requireNothingSent(t, conn, "the error's freshness frame")
 }
 
-// A delivery_freshness notification carries the first 1,000 characters of last_error (migration
-// 0156's left(new.last_error, 1000)), while a stored error runs to delivery's maxLastErrorLength
-// bytes and the note on its cut. The hub judges whether the verdict changed by the error's text,
-// so it takes the same cut from its own reads of the row: a read that gave it the whole of a
-// longer error would send every open page the whole text, and the next notification the cut text
-// back, while the error stood. Each row records an error of 1,200 two-byte runes, which a cut by
-// bytes would leave 500 of, and has the hub take it in through one read: the read after a LISTEN,
-// of an error recorded while the listener was down, whose frame must name the first 1,000 runes;
-// and the first recompute's read, of an error recorded before the first subscribe, whose verdict,
-// set silently, must name them. In that row the listener's dials are held until the verdict has
-// been read, so no read after a LISTEN sets it first. Each row then records a GitHub event
-// (delivery.RecordEventAt), which writes last_event_at alone, so its notification carries the
-// standing error cut and changes nothing of the verdict: the page must be sent nothing.
 func TestALongReconcileErrorReachesThePageCutAsItsNotificationCutsIt(t *testing.T) {
 	t.Parallel()
 	long, cut := strings.Repeat("é", 1200), strings.Repeat("é", 1000)
@@ -2982,12 +2771,6 @@ func TestALongReconcileErrorReachesThePageCutAsItsNotificationCutsIt(t *testing.
 	})
 }
 
-// TestARecomputeAfterTiedRowsAreWrittenAgainSendsNothing: a reconcile pass writes a failed run's
-// jobs and the pull requests a deploy shipped again as they were, which logs no change but puts each
-// row's new version after the rest of its table. The jobs started and finished together and the
-// pull requests merged in one second, so an order neither read decides would come back changed on
-// the next recompute, here one for a change no view shows, and the hub would send both runs again.
-// The hub reads on a sequential scan, the plan that answers rows as they lie.
 func TestARecomputeAfterTiedRowsAreWrittenAgainSendsNothing(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{})
@@ -3082,9 +2865,6 @@ func TestIdenticalViewsShareOneRecompute(t *testing.T) {
 	}
 }
 
-// TestABurstCoalescesIntoOneRecompute writes 50 merges on a clock that stands still, so the burst
-// is one instant to the hub however long the writes take: nothing is due until the clock moves
-// viewQuiet past the last mark, and then one recompute sends all 50 in one delta.
 func TestABurstCoalescesIntoOneRecompute(t *testing.T) {
 	t.Parallel()
 	rig := newStillHubRig(t, nil)
@@ -3241,10 +3021,6 @@ func legionBodyProject(t *testing.T, body json.RawMessage) string {
 	return shape.Project
 }
 
-// TestALegionBoardsSnapshotAndDeltasLandOnItsGET: the fourth view kind holds the hub's own rule —
-// the snapshot plus every delta a page applies is the GET route's body — through a record of the
-// daemon the Legion intake announces (legion.StateChannel) and through a write of one of the
-// board's issues, the two things that move it.
 func TestALegionBoardsSnapshotAndDeltasLandOnItsGET(t *testing.T) {
 	t.Parallel()
 	rig := newStillHubRig(t, nil)
@@ -3282,8 +3058,6 @@ func TestALegionBoardsSnapshotAndDeltasLandOnItsGET(t *testing.T) {
 	}
 }
 
-// TestALegionBoardOfAProjectWithNoDaemonIsRefusedOnce: a view of a project that names no daemon is
-// told LEGION_NOT_CONFIGURED once and stays open, as a delivery view with no settings is.
 func TestALegionBoardOfAProjectWithNoDaemonIsRefusedOnce(t *testing.T) {
 	t.Parallel()
 	rig := newStillHubRig(t, nil)
@@ -3294,10 +3068,6 @@ func TestALegionBoardOfAProjectWithNoDaemonIsRefusedOnce(t *testing.T) {
 	rig.requireNothingSentPastQuiet(t, conn, "the refusal of a project with no daemon")
 }
 
-// TestALegionBoardOfAProjectThatDoesNotExistIsRefusedAsTheRouteRefusesIt: a view of a project
-// that does not exist is told what GET /api/v1/projects/{key}/legion/board answers it,
-// loadProject's PROJECT_NOT_FOUND with its words, once, rather than LEGION_NOT_CONFIGURED: what is
-// missing is the project, not its daemon.
 func TestALegionBoardOfAProjectThatDoesNotExistIsRefusedAsTheRouteRefusesIt(t *testing.T) {
 	t.Parallel()
 	rig := newStillHubRig(t, nil)
@@ -3314,10 +3084,6 @@ func TestALegionBoardOfAProjectThatDoesNotExistIsRefusedAsTheRouteRefusesIt(t *t
 	rig.requireNothingSentPastQuiet(t, conn, "the refusal of a project that does not exist")
 }
 
-// TestALegionViewNamesItsProjectAndNothingElse: the kind's shape is held where every other kind's
-// is, so a frame of another kind's shape is refused before anything is subscribed. A badly spelled
-// project is refused as GET /api/v1/projects/{key}/legion/board refuses it, INVALID_PROJECT and its
-// words alike, so the two doors to one board name one refusal.
 func TestALegionViewNamesItsProjectAndNothingElse(t *testing.T) {
 	t.Parallel()
 	window := DeliveryLiveWindow{Preset: new(7)}

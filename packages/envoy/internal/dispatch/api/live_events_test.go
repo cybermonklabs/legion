@@ -218,7 +218,6 @@ func TestTheEventFeedReplaysThenStreamsACommittedEvent(t *testing.T) {
 	}
 }
 
-// A person's socket and a bearer's are both served the feed.
 func TestTheEventFeedServesAPersonAndABearer(t *testing.T) {
 	t.Parallel()
 	rig := newLiveSocketRig(t, testServerOptions{}, nil)
@@ -235,10 +234,6 @@ func TestTheEventFeedServesAPersonAndABearer(t *testing.T) {
 	}
 }
 
-// A resuming subscription whose since is at or below the log's head is replayed everything after
-// it, and its events_start says so (replay_complete), so a page owes no refresh for the gap; a
-// subscription with no resume (nothing replayed) and a since above the head (an id of a log since
-// replaced) say it is not.
 func TestTheEventFeedSaysWhenItsReplayCoversTheGap(t *testing.T) {
 	t.Parallel()
 	rig := newLiveSocketRig(t, testServerOptions{}, nil)
@@ -264,8 +259,6 @@ func TestTheEventFeedSaysWhenItsReplayCoversTheGap(t *testing.T) {
 	}
 }
 
-// A resume exactly maxLiveReplay events behind is replayed every one of them, in order, says so
-// with replay_complete (its page then owes no refresh), and goes on to the live events, each once.
 func TestTheEventFeedReplaysAResumeAtTheBoundInFullThenStreamsLive(t *testing.T) {
 	t.Parallel()
 	rig := newLiveSocketRig(t, testServerOptions{}, nil)
@@ -292,10 +285,6 @@ func TestTheEventFeedReplaysAResumeAtTheBoundInFullThenStreamsLive(t *testing.T)
 	}
 }
 
-// A resume one event past maxLiveReplay behind, and one whose frames would total more than
-// maxLiveReplayBytes, are each replayed nothing: their events_start says replay_complete false,
-// which is the page's cue to refresh what it shows, and the subscription stays open for the live
-// events.
 func TestTheEventFeedSendsNoReplayPastItsBounds(t *testing.T) {
 	t.Parallel()
 	for name, backlog := range map[string]struct{ count, pad int }{
@@ -322,12 +311,6 @@ func TestTheEventFeedSendsNoReplayPastItsBounds(t *testing.T) {
 	}
 }
 
-// The byte bound stands apart from the event bound and counts every byte a replayed frame's event
-// carries (encodeLiveEvent), the display tree of a comment's markdown body among them: a resume far
-// fewer than maxLiveReplay events behind, whose encodings total exactly maxLiveReplayBytes, is
-// replayed every one of them and is complete, and the same backlog one byte larger is replayed
-// nothing. Each byte of the last event's pad is one byte of its encoding, so the test sets that
-// pad from the backlog's encodings, read and encoded as the replay reads and encodes them.
 func TestTheEventFeedReplaysExactlyItsByteBoundAndNotOneByteMore(t *testing.T) {
 	t.Parallel()
 	for name, past := range map[string]int{"exactly the byte bound": 0, "one byte past it": 1} {
@@ -416,14 +399,6 @@ func TestTheEventFeedReplaysExactlyItsByteBoundAndNotOneByteMore(t *testing.T) {
 	}
 }
 
-// TestTheEventFeedResumeCursorOrdersConcurrentEventCommits: writes to two issues take no lock in
-// common (events.Broker.Append), so a lower event id can commit after a higher one: tx A appends
-// on issue X (id a) and stays open while tx B appends on issue Y (id b > a) and commits. A page
-// resuming from just before a must be sent nothing while A is open, then a and b in that order, on
-// the subscription it holds and on a fresh resume alike. Reading the log by `id > since` alone, the
-// catch-up would send b at once and move the page past a, which would then never reach it. The
-// catch-up and the live feed hand over at the relay's published cursor, which is read only up to
-// the horizon (events.Horizon), and that stays below a while A is open.
 func TestTheEventFeedResumeCursorOrdersConcurrentEventCommits(t *testing.T) {
 	t.Parallel()
 	rig := newLiveSocketRig(t, testServerOptions{liveSocketClock: clocktest.Held()}, nil)
@@ -451,15 +426,6 @@ func TestTheEventFeedResumeCursorOrdersConcurrentEventCommits(t *testing.T) {
 	expectEventsInOrder(t, resume("resumed"), "resumed", low, high)
 }
 
-// TestTheEventFeedDoesNotResendAnEventAtOrBelowItsSince covers a since above the relay's published
-// cursor. The relay is one per process and can stand behind a subscription opened after it: a page
-// resuming from the last id it was sent, which this process's relay has not yet read up to. The
-// relay then publishes into that subscription ids at or below its since, events the page already
-// has; forwarding them would show it an event twice.
-//
-// The live loop drops every id at or below max(since, published), and that is safe because the
-// relay publishes into a subscription only ids above published, in strictly increasing order: no
-// event above since can arrive later below it.
 func TestTheEventFeedDoesNotResendAnEventAtOrBelowItsSince(t *testing.T) {
 	t.Parallel()
 	rig := newLiveSocketRig(t, testServerOptions{liveSocketClock: clocktest.Held()}, nil)
@@ -502,13 +468,6 @@ func TestTheEventFeedDoesNotResendAnEventAtOrBelowItsSince(t *testing.T) {
 	}
 }
 
-// TestTheEventFeedColdStartSendsNoBacklogAndDeliversTheNextCommit: a cold subscription (no since)
-// resolves its own head inside the subscription, after it has subscribed to the relay. It is sent
-// nothing already committed, which is the backlog it asked not to get, and everything committing
-// after it, which lands in its relay subscription however its catch-up went. A page that read its
-// head through a separate request first would lose an event committing between that request and
-// this subscription: invisible to the catch-up (id <= since) and to a relay subscription made only
-// afterwards.
 func TestTheEventFeedColdStartSendsNoBacklogAndDeliversTheNextCommit(t *testing.T) {
 	t.Parallel()
 	rig := newLiveSocketRig(t, testServerOptions{}, nil)
@@ -529,10 +488,6 @@ func TestTheEventFeedColdStartSendsNoBacklogAndDeliversTheNextCommit(t *testing.
 	}
 }
 
-// A cold subscription's events_start names the cursor the relay had published through when its
-// relay subscription began, which is at or below the log's newest id and never above it: the page
-// holding no cursor adopts it and resumes from it without a gap, since every event above it is the
-// subscription's to send. The commit right after it reaches the subscription.
 func TestAColdSubscriptionStartsAtTheRelaysPublishedCursor(t *testing.T) {
 	t.Parallel()
 	rig := newLiveSocketRig(t, testServerOptions{}, nil)
@@ -556,10 +511,6 @@ func TestAColdSubscriptionStartsAtTheRelaysPublishedCursor(t *testing.T) {
 	}
 }
 
-// A since above the log's newest id is an id of a log this one replaced (or no id at all): the
-// subscription starts where a cold one does, at the relay's published cursor, rather than at that
-// since, which would drop every event of the log as it now stands; and it is served what commits
-// next.
 func TestASinceAboveTheHeadStartsAtTheRelaysPublishedCursor(t *testing.T) {
 	t.Parallel()
 	rig := newLiveSocketRig(t, testServerOptions{}, nil)
@@ -576,20 +527,6 @@ func TestASinceAboveTheHeadStartsAtTheRelaysPublishedCursor(t *testing.T) {
 	}
 }
 
-// TestTheEventFeedResumesAfterTheEventLogIsResetBeneathTheReader: the browser suite empties the event
-// log between its scenarios (e2e/reset.ts deletes its rows and restarts its ids; this test truncates
-// it with `restart identity`, which does the same), so the next row's id is 1 again. The relay
-// notices, ends every open subscription (ended, behind), and the page
-// subscribes again -- and a page only ever raises its cursor, never lowers it, so it comes back
-// naming a since above the new log's head. Without the clamp, catch-up (`id > since`) matches
-// nothing and the live loop drops every event of the new log for ever, because they all sit at or
-// below that stale since: a reader silent for good, on a socket that stays open and heartbeats, with
-// nothing logged and nothing failed.
-//
-// The assertion is the frame of an event committed after the reset, whose id is below the pre-reset
-// head this subscription resumed from. It can reach the page only through a since the subscription
-// clamped to the head it resolved; an unclamped since drops it, and the only frame this page then
-// ever sees is a heartbeat.
 func TestTheEventFeedResumesAfterTheEventLogIsResetBeneathTheReader(t *testing.T) {
 	t.Parallel()
 	rig := newLiveSocketRig(t, testServerOptions{}, nil)
@@ -660,11 +597,6 @@ func stopOnCleanup(t *testing.T, kind string, running liveSubscription) {
 	})
 }
 
-// A subscription the relay drops, because it fell more than the relay holds for one subscriber
-// behind, is caught up from the event log when what it missed is within the replay's bounds: it
-// sends what its channel still held and what it missed, each event once and in id order, and goes
-// on live on the subscription it made instead. The subscription here waits for room as a socket's
-// does while its page reads nothing, so it drains nothing of what the relay publishes into it.
 func TestARelayDropWithinTheBoundsCatchesTheSubscriptionUp(t *testing.T) {
 	t.Parallel()
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
@@ -710,10 +642,6 @@ func TestARelayDropWithinTheBoundsCatchesTheSubscriptionUp(t *testing.T) {
 	}
 }
 
-// A subscription the relay drops that missed more than the replay's bound is not caught up: it
-// sends what its channel still held and ends with an ended frame (behind) rather than missing
-// events in silence, and the page's resubscribe from the last id it applied is served what
-// commits next.
 func TestARelayDropPastTheBoundsEndsTheSubscriptionAsBehind(t *testing.T) {
 	t.Parallel()
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
@@ -778,12 +706,6 @@ func TestARelayDropPastTheBoundsEndsTheSubscriptionAsBehind(t *testing.T) {
 	}
 }
 
-// A subscription whose read fails (here, a database that no longer answers) ends with an ended
-// frame (behind), so its page subscribes again, rather than going silent; and it waits the relay's
-// retry on the server's clock first, so a read that keeps failing is asked again at that pace
-// rather than as fast as the page can resubscribe. Before it waits it warns that it could not read,
-// and the row requires that warning: it carries the read's error, and the page is told only that
-// the feed is behind, so it is the server's one record of why the feed ended.
 func TestAnEventsSubscriptionWhoseReadFailsEndsAsBehind(t *testing.T) {
 	t.Parallel()
 	fake := clocktest.New(time.Now())
@@ -815,14 +737,6 @@ func TestAnEventsSubscriptionWhoseReadFailsEndsAsBehind(t *testing.T) {
 	}
 }
 
-// An event that commits between a subscription's relay subscription and its catch-up read is
-// above the cursor the relay had published through when the subscription began (published), so
-// the relay publishes it into the subscription's channel, and the catch-up, which reads only
-// (since, published] (replayThrough), leaves it out: the page is sent it once. A catch-up that read
-// past published would send it, and the relay would send it again. The case is built on every run:
-// the subscription's catch-up read is held on its own goroutine before pgx sends it
-// (catchUpHold, on the server's pool), after the subscription has subscribed to the relay and read
-// the log's head, and the test commits the rename and only then lets the read go.
 func TestAnEventCommittedDuringTheCatchUpIsSentOnce(t *testing.T) {
 	t.Parallel()
 	hold := newCatchUpHold(t)
@@ -900,8 +814,6 @@ func (h *catchUpHold) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx
 
 func (h *catchUpHold) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
-// An unsubscribe or a replacement stops the subscription while its socket stays open: its
-// goroutine returns and leaves the relay, and nothing more of it reaches the page.
 func TestAStoppedEventsSubscriptionLeavesTheRelayWhileItsSocketStaysOpen(t *testing.T) {
 	t.Parallel()
 	rig := newLiveSocketRig(t, testServerOptions{liveSocketClock: clocktest.Held()}, nil)
@@ -931,8 +843,6 @@ func TestAStoppedEventsSubscriptionLeavesTheRelayWhileItsSocketStaysOpen(t *test
 	}
 }
 
-// An events view names its kind and nothing else, and its resume a decimal event id; anything else
-// is refused and starts nothing.
 func TestAnEventsViewNamesOnlyItsKindAndItsSinceIsAnEventID(t *testing.T) {
 	t.Parallel()
 	rig := newLiveSocketRig(t, testServerOptions{liveSocketClock: clocktest.Held()}, nil)
@@ -1008,11 +918,6 @@ func liveFixtureEventFrame(t *testing.T) LiveEventFrame {
 	return liveEventFrame("events-1", relayedEvent{Event: event, Encoded: encoded})
 }
 
-// Every /ws/live event frame carries the display trees of the stored text its payload holds, in
-// the envelope's own `trees` map keyed by the payload field's path: a browser can set no header
-// on a socket, so the frame never waits to be asked. The tree is the one ReadForDisplay makes of
-// that text.
-//
 //nolint:paralleltest // it sets pmdoc's block ID generator for the whole process (pmdoc.SetBlockIDGenerator in liveFixtureEventFrame).
 func TestALiveEventFrameCarriesItsTrees(t *testing.T) {
 	frame := liveFixtureEventFrame(t)
@@ -1035,9 +940,6 @@ func TestALiveEventFrameCarriesItsTrees(t *testing.T) {
 	}
 }
 
-// An event frame's event is byte for byte the event's own encoding (json.Marshal of the event the
-// log reads back, its display trees among them), so a page reads every event as it always has;
-// the socket's writer keeps those bytes.
 func TestAnEventFrameCarriesTheEventsOwnBytes(t *testing.T) {
 	t.Parallel()
 	event := liveFixtureEvent()

@@ -1149,10 +1149,6 @@ func TestHumanReplyInheritsTheThreadTarget(t *testing.T) {
 	}
 }
 
-// A session answering an issue message through POST /issues/{key}/messages names no target -
-// the target would be itself - so the event's own `target` names no conversation. The Agents
-// page groups the reply under the thread root it answers, so the event has to name that root's
-// target or the open card never refreshes.
 // If this test fails because it is brittle, delete it.
 func TestUntargetedSessionReplyNamesItsThreadTarget(t *testing.T) {
 	t.Parallel()
@@ -1225,9 +1221,6 @@ func threadTargetOf(t *testing.T, database *store.Store, messageID string) (stri
 	return target, named
 }
 
-// Every reply event names the target of its thread root - the conversation the reply lands in
-// - whatever shape the thread has: the root may be the message answered or an ancestor of it,
-// the thread may carry no target at all, and an agent conversation has no issue.
 func TestReplyEventsNameTheirThreadRootTarget(t *testing.T) {
 	t.Parallel()
 	live := true
@@ -1333,9 +1326,6 @@ func TestReplyEventsNameTheirThreadRootTarget(t *testing.T) {
 	}
 }
 
-// A session reads the thread a message belongs to off the delivery frame it is woken with,
-// not off the issue event log, so the frame has to name the same conversation the stored
-// event does - on the first attempt and on a retry, which derives it from the stored row.
 func TestReplyDeliveryFrameNamesItsThreadTarget(t *testing.T) {
 	t.Parallel()
 	live := true
@@ -1396,15 +1386,6 @@ func TestReplyDeliveryFrameNamesItsThreadTarget(t *testing.T) {
 	}
 }
 
-// A targeted message's attempt is committed as pending before the listener is called and
-// settled by a second transaction afterwards, so no Envoy send runs with a transaction open.
-// A sender that dies in between leaves the attempt pending: a retry records its own attempt,
-// and the session's own reply still lands on the pending one. The server's clock is held, so
-// the listener client's window on the send never ends while the stand-in reads the attempt's
-// row: the send answers once that read is done, however long it takes. The database judges a
-// claim on a lease of the row's own that outlasts the row (lapsedStore), so the claim the test
-// writes at the database's now() is live whenever the retry reads it, however late in the run
-// that comes.
 func TestTargetedMessageAttemptIsPendingAcrossItsSend(t *testing.T) {
 	t.Parallel()
 	var database *store.Store
@@ -1512,18 +1493,6 @@ func TestTargetedMessageAttemptIsPendingAcrossItsSend(t *testing.T) {
 	}
 }
 
-// A sender that stalls past its claim's lease - its process died mid-send, or its listener is
-// slower than the lease - strands a pending attempt. The retry must resume it under its original
-// idempotency key - the listener deduplicates that key against the send that did land - rather
-// than allocating a new attempt, whose new key delivers the message a second time to an agent
-// that already has it.
-//
-// The stalled sender here is the relay's own first try, held at the listener: the write commits
-// the attempt and its intent and sends nothing itself, and answers the attempt pending while
-// that try is still out (dispatch://INFRA-7343). Once the claim has lapsed the retry resumes the
-// attempt; the held try is then let go, finds the claim no longer its own and records nothing,
-// and the relay's next try sends under the same key, which the listener answers as the repeat it
-// is. The listener client's window is pastTheRun, so the held try is never cut short.
 func TestStrandedMessageAttemptIsResumedRatherThanDeliveredTwice(t *testing.T) {
 	t.Parallel()
 	var listenerState struct {
@@ -1630,19 +1599,6 @@ func TestStrandedMessageAttemptIsResumedRatherThanDeliveredTwice(t *testing.T) {
 	}
 }
 
-// LEGION-271, acceptance 1. A send that LANDS on the listener and then misses the listener
-// client's window is recorded failed, and failed is terminal, so the retry opens an attempt of
-// its own. While the key carried the attempt number, that retry was a key no dedupe layer had
-// ever seen and the agent was handed the same instruction twice. The key is now stable across
-// the attempts of one message in one mode, so the stream recognises the repeat, answers
-// duplicate, and the retry's row says so instead of claiming a delivery that never happened. The
-// listener client's window and the take-over's tries run on the server's clock, a fake the test
-// moves through each held call's window (answerWhileCallsAreHeld), so the stand-in's lookups,
-// which it answers at once, are never cut by a window a loaded machine ran out. The first send's
-// window ends CallWindow past its start on that clock, past the test server's take-over window
-// (testTakeoverWindow), so the take-over makes no second try under the same key and the attempt
-// is recorded failed at once (TestAListenerTakeOverIsWaitedOutAndARefusalSettlesAtOnce covers the
-// same-key tries).
 func TestSendThatLandedThenMissedTheReceiptIsNotDeliveredTwiceOnRetry(t *testing.T) {
 	t.Parallel()
 	var calls listenerCalls
@@ -1776,14 +1732,6 @@ func readMessageAttemptHistory(t *testing.T, database *store.Store, messageID st
 	return history
 }
 
-// The control for the test above: an attempt that failed WITHOUT landing carries nothing the
-// listener has seen, so its retry must reach the agent. A fix that collapses every retry of a
-// message onto one key has to keep this green. A refusal is a listener take-over's failure, tried
-// again inside the take-over window (intentShouldRetry) under the same key, so the attempt is recorded
-// failed only when every try of that window was refused; this listener refuses every one until
-// the message's own request has answered. The take-over's backoffs run on the server's clock, a
-// fake the test moves through each of them while that request runs (answerWhileCallsAreHeld),
-// and the stand-in counts every call it serves, so no move cuts one short.
 func TestSendThatFailedBeforeLandingStillDeliversOnRetry(t *testing.T) {
 	t.Parallel()
 	var calls listenerCalls
@@ -1872,13 +1820,6 @@ func TestSendThatFailedBeforeLandingStillDeliversOnRetry(t *testing.T) {
 	}
 }
 
-// LEGION-271, acceptance 3 and 6. The key is scoped to the mode, so a retry in a different mode
-// must reach the agent - and it must not ride on the stranded attempt's row: resuming that row
-// while overwriting its mode would publish a second frame under one attempt number and make the
-// history lie. The stranded attempt is settled failed as superseded, with its own message.delivery
-// receipt, and the new mode gets a row pinned to the session the stranded row named. A role:
-// message takes the same path without a 409: the new attempt's route is that pinned session, not
-// whoever holds the role now.
 func TestRetryInAnotherModeSupersedesTheStrandedAttempt(t *testing.T) {
 	t.Parallel()
 	for _, target := range []string{"session:s1", "role:planner"} {
@@ -2071,10 +2012,6 @@ func messageDeliveryReceiptRows(t *testing.T, database *store.Store, messageID s
 	return receipts
 }
 
-// The attempt row is committed pending before its send, so the session can answer the frame
-// while it is still in flight. replyMessage appends message.answered and no receipt of its own,
-// so the settle transaction still owes the attempt its message.delivery: without it the
-// conversation has a delivered, answered attempt no delivery event ever describes.
 // If this test fails because it is brittle, delete it.
 func TestReplyDuringASendStillRecordsTheDeliveryReceipt(t *testing.T) {
 	t.Parallel()
@@ -2152,14 +2089,6 @@ func TestReplyDuringASendStillRecordsTheDeliveryReceipt(t *testing.T) {
 	}
 }
 
-// TestReplyDuringASendThatErrorsStillRecordsTheOwedReceiptAsSent is the message twin of the
-// owed-receipt-from-row rule: a send that errors after the session has already replied leaves
-// the row "sent" (the reply's own write, which always wins over whatever the send reports), so
-// the one receipt this attempt owes must say "sent" too - built from that row, not from the
-// send's own failed outcome. The receipt as the relay's send reported it already
-// reads "failed" with the send's error text at the point the settle discovers the row was
-// answered first; only receiptOf, built from the row settleDeliveryAttempt just read, gets this
-// right.
 // If this test fails because it is brittle, delete it.
 func TestReplyDuringASendThatErrorsStillRecordsTheOwedReceiptAsSent(t *testing.T) {
 	t.Parallel()
@@ -2225,11 +2154,6 @@ func TestReplyDuringASendThatErrorsStillRecordsTheOwedReceiptAsSent(t *testing.T
 	}
 }
 
-// The same window, answered the other way: replyMessage's error branch records the refusal and
-// appends the attempt's own message.delivery, so the settle transaction owes no receipt. One
-// appended anyway would say "sent" over a row that says "failed", and every reader of the
-// receipts - the conversation card, the issue log, a NATS consumer - would show the refused
-// delivery as delivered.
 // If this test fails because it is brittle, delete it.
 func TestErrorReplyDuringASendLeavesOneReceiptAgreeingWithTheAttempt(t *testing.T) {
 	t.Parallel()
@@ -2311,14 +2235,6 @@ func TestErrorReplyDuringASendLeavesOneReceiptAgreeingWithTheAttempt(t *testing.
 	}
 }
 
-// A resumed attempt keeps the recipient its row names, even when the message is targeted at a
-// role whose holder has moved since. The attempt the listener already deduplicated under
-// <message>:1 belongs to the session that frame was sent to: re-pointing it at the new holder
-// sends one attempt number to two sessions under one key and leaves the first unable to answer
-// the frame it is holding. A retry that wants the new holder takes an attempt of its own. The
-// role's new holder, live, may still answer an attempt sent for the role
-// (lookUpRoleHolderReply); once the original recipient has answered, its reply is the attempt's,
-// and the new holder is answered with it.
 func TestAResumedRoleMessageKeepsItsOriginalRecipient(t *testing.T) {
 	t.Parallel()
 	roleHolder := "s1"
@@ -2442,10 +2358,6 @@ func issueMessageRows(t *testing.T, handler http.Handler, issueKey string) []mes
 	return decodeBody[[]messageRead](t, response)
 }
 
-// An issue's message list is one row per thread root, oldest first: a reply belongs inside its
-// root's thread rather than beside it, a targeted root is an ordinary row carrying its delivery
-// attempts, and each row is what the per-message read it replaces hands back. Another issue's
-// message is not listed.
 func TestIssueMessageListCarriesEachRootWithItsThreadAndDeliveries(t *testing.T) {
 	t.Parallel()
 	const sessions = `[{"session_id":"s1","title":"planner","dir":"/w/legion","machine_id":"m1",` +

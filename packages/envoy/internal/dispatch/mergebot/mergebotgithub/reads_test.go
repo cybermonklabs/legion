@@ -29,18 +29,12 @@ const (
 	group = "9999999999999999999999999999999999999999"
 )
 
-// step is one step of a fixture job, as GitHub's jobs list names it: its name, status and
-// conclusion ("" for none).
 type step struct{ name, status, conclusion string }
 
-// ran is a step that completed with conclusion.
 func ran(name, conclusion string) step {
 	return step{name: name, status: "completed", conclusion: conclusion}
 }
 
-// fixtureJob is one job of a fixture run: its job and check run id, its name and conclusion
-// (GitHub's status of it is completed), its steps (nil where GitHub sent no step data), and
-// whether it uploaded its failed-target file, bazel-failed-<id>.
 type fixtureJob struct {
 	id         int64
 	name       string
@@ -49,14 +43,9 @@ type fixtureJob struct {
 	uploaded   bool
 }
 
-// groupsFailed are the steps of a shard job whose configuration groups failed: the groups' step
-// is its one failed step, and the steps after it, which write and upload its file, passed.
 var groupsFailed = []step{ran("Set up job", "success"), ran(mergebot.FailedTargetsStep, "failure"),
 	ran("Write each failed target and the files it reads", "success"), ran("Upload the failed targets", "success")}
 
-// failedRuns is each fixture run's jobs, by run id. Run 21 holds a lint job that timed out and
-// uploaded nothing, a go job whose groups failed and that uploaded its file, ci-ok, and a go job
-// that passed. Runs 31 to 39 each hold one failed job that uploaded its file, but run 37's.
 var failedRuns = map[int64][]fixtureJob{
 	21: {
 		{5001, "lint", "timed_out", []step{ran("Set up job", "success"), ran("Lint", "failure")}, false},
@@ -90,9 +79,6 @@ var failedRuns = map[int64][]fixtureJob{
 		{7201, "successful", "success", nil, false}, {7202, "neutral", "neutral", nil, false}, {7203, "skipped", "skipped", nil, false},
 		{7204, mergebot.CIOKCheck, "failure", []step{ran("Check every job", "failure")}, false}},
 	49: {{7001, "go (leg 1)", "failure", groupsFailed, true}, {7201, mergebot.CIOKCheck, "action_required", nil, false}},
-	// Runs 50 and 51 each hold a job whose groups failed and that uploaded its file, beside the
-	// explained job 7001: run 50's job concluded a word GitHub does not document, and run 51's
-	// groups step timed out. Neither file may explain its job.
 	50: {{7001, "go (leg 1)", "failure", groupsFailed, true}, {7202, "go (leg 2)", "future_unknown_result", groupsFailed, true}},
 	51: {{7001, "go (leg 1)", "failure", groupsFailed, true}, {7203, "go (leg 3)", "failure", []step{ran("Set up job", "success"),
 		ran(mergebot.FailedTargetsStep, "timed_out"), ran("Write each failed target and the files it reads", "success"),
@@ -104,24 +90,16 @@ var failedRuns = map[int64][]fixtureJob{
 	56: {{7001, "test-arm64 (2)", "failure", []step{ran("Judge this leg", "failure")}, true}, {7204, "ci-ok", "failure", []step{ran("Check every job", "failure")}, false}},
 }
 
-// fakeGitHub answers the App's installation and token mint and the reads the bot makes of
-// acme/widgets: pull request #7 at head with its files, #8 at another head, the runs of one merge
-// group, run 21's jobs and artifacts, and the download of each failed-target file: zipped, the go
-// job's, and earlier, that of a job of the run's first attempt. It counts the reads of #8's files,
-// which a head that moved makes none of.
 type fakeGitHub struct {
-	t       *testing.T
-	base    string
-	zipped  []byte
-	earlier []byte
-	// readable is a failed-target file the cause reader reads: one complete failed test,
-	// //a:a_test, that reads a/BUILD.bazel and a/a.go. Jobs 7001 and 7101 upload it.
+	t        *testing.T
+	base     string
+	zipped   []byte
+	earlier  []byte
 	readable []byte
 	files8   int
 	pageSize string
 }
 
-// zipOf is a zip holding the one file mergebot.FailedTargetsName, with data.
 func zipOf(t *testing.T, data string) []byte {
 	t.Helper()
 	var out bytes.Buffer
@@ -292,15 +270,6 @@ func (g *fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// The bot's reads through the App decode what GitHub answers. A pull request's change takes each
-// file by its status: a modified file in Files; an added or a copied one in Files and Added; a
-// removed one in Removed; a renamed one's new path in Files and Added and its old path in Removed;
-// and a list shorter than GitHub's changed_files is Truncated, as is one whose page passes the
-// bound a page is read within even 10 to a page, while a list GitHub refuses is an error, never a
-// truncated change, and a pull request whose head moved is Truncated with no file and no read of
-// its files. A pull request reads its head and base, and a merged one when it merged. A merge
-// group's runs read each run's attempt, whether it completed, its conclusion and when. A decode
-// that drops a status or a field fails its case.
 func TestTheBotsReadsDecodeWhatGitHubAnswers(t *testing.T) {
 	t.Parallel()
 	reads, g := newReads(t)
@@ -342,20 +311,11 @@ func TestTheBotsReadsDecodeWhatGitHubAnswers(t *testing.T) {
 	if err != nil || !reflect.DeepEqual(runs, wantRuns) {
 		t.Errorf("the merge group's runs read %+v, %v; want %+v", runs, err, wantRuns)
 	}
-	// Last, since a refusal can hold the installation's later reads: a refused list is a failed
-	// read, never a truncated change.
 	if change, err := reads.Changes(ctx, repo, 5, head); err == nil {
 		t.Errorf("the change of #5, whose files GitHub refuses, is %+v with no error; want the refusal, never a truncated change", change)
 	}
 }
 
-// A failed run's failed-target files are one entry for each failed job of its attempt but ci-ok,
-// in the jobs' order, each the artifact named for that job's check run id (the name's
-// `job.check_run_id`): here the lint job, which timed out with no artifact, is a nil entry, so the
-// cause is unknown and the group splits, and the go job's entry is its artifact's file. Neither
-// the artifact of a job of the run's first attempt nor one of another name is any job's entry. A
-// read that matches the artifacts to the failed jobs by count answers the go job's file first and
-// fails, and so does one that counts ci-ok, or takes the first attempt's artifact.
 func TestTheFailedTargetsOfARunAreEachFailedJobsArtifactByItsID(t *testing.T) {
 	t.Parallel()
 	reads, _ := newReads(t)
@@ -398,16 +358,6 @@ func TestStagingFailedTargetsDropsTheStagingVerdictAlone(t *testing.T) {
 	}
 }
 
-// A failed job's file explains its failure only where the job completed with the conclusion
-// failure, its one failed step is the step that runs its configuration groups
-// (mergebot.FailedTargetsStep), and no step was cancelled, timed out or did not complete; every
-// other failed job is a nil entry, so the cause is unknown and the group splits. A job whose groups
-// failed alone and that uploaded its file (run 31) is its file. A job whose groups failed and whose
-// upload was cancelled (32), one cancelled at its time limit (33), one with no step data (34), one
-// whose identity check failed beside its groups (35), one whose failed step is a renamed one (36),
-// one that uploaded no file (37), one with a step not completed (38) and one with a step timed out
-// (39) are each nil. A rule that reads only the failure of the other steps passes 32, 33 and 34
-// and fails them; one that ignores the other steps passes 35 and fails it.
 func TestAFailedJobsFileExplainsItOnlyWhereItsOneFailedStepRanTheGroups(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -445,15 +395,6 @@ func TestAFailedJobsFileExplainsItOnlyWhereItsOneFailedStepRanTheGroups(t *testi
 	}
 }
 
-// A job cancelled while another job of the run failed (fail-fast) is no entry and leaves the run
-// explained, but it forbids the group to land; a cancelled job in a run where no job failed is an
-// unexplained failure. In run 40 the go job failed in its groups' step alone and uploaded its file,
-// and its sibling was cancelled: the files are the go job's file alone, with Cancelled set, so the
-// member whose change reaches //a:a_test leaves, and with no member reaching it the group runs again
-// rather than landing. In run 41 the one job was cancelled, though it uploaded a file: its entry is
-// nil and the group splits. In run 31 no job was cancelled. A read that counts a cancelled job as
-// a failed one adds a nil entry to run 40 and fails it; one that lets a cancelled job's file
-// explain it runs run 41's group again and fails it.
 func TestAJobCancelledBesideAFailedJobIsNoEntryAndForbidsLanding(t *testing.T) {
 	t.Parallel()
 	reads, _ := newReads(t)

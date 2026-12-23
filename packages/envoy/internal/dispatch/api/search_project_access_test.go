@@ -260,9 +260,6 @@ func setVaultVisibility(t *testing.T, f projectAccessFixture, visibility string)
 	})
 }
 
-// TestPastTimeSearchUsesCurrentProjectAccess changes project access on either side of a cut.
-// A nonmember can read the private-at-the-cut project once it is public, and cannot read the
-// public-at-the-cut project after it becomes private. The owner is a positive control in both.
 func TestPastTimeSearchUsesCurrentProjectAccess(t *testing.T) {
 	t.Parallel()
 	f := seedProjectAccess(t, true)
@@ -328,8 +325,6 @@ func (a *accessTransitionAnswerer) Run(ctx context.Context, request going.Reques
 	return emit(going.End(0, 0))
 }
 
-// TestAnswererUsesCurrentProjectAccessBetweenSearches changes the asker's access while one
-// detached answer run is in progress. The first search is the positive control.
 func TestAnswererUsesCurrentProjectAccessBetweenSearches(t *testing.T) {
 	t.Parallel()
 	answerer := &accessTransitionAnswerer{
@@ -365,9 +360,6 @@ func TestAnswererUsesCurrentProjectAccessBetweenSearches(t *testing.T) {
 	f.served.detached.Wait()
 }
 
-// TestSearchRefusesAnUnresolvedViewer holds the statement entry points to an explicit error
-// before they read the database. A resolved restricted reader who sees no projects is valid:
-// empty permissions must not be confused with a viewer that was never resolved.
 func TestSearchRefusesAnUnresolvedViewer(t *testing.T) {
 	t.Parallel()
 	f := seedProjectAccess(t, true)
@@ -424,14 +416,6 @@ func TestSearchRefusesAnUnresolvedViewer(t *testing.T) {
 	}
 }
 
-// TestNoSearchAnswersAnItemOfAProjectItsCallerMayNotRead: search, past-time search, the
-// related-item check and the answerer hold every item to the projects their caller may read now
-// (access.Resolve over the request's credential), before any candidate limit, count or rank.
-// VAULT is private and alice's, and each of its items matches every search below. bob, a full
-// member, reads no VAULT item in any route form or statement shape, no hit names VAULT, and every
-// count he reads is the count he reads where VAULT was never written; alice reads VAULT's items,
-// which is what shows each read can see them. alice's personal token, whose list names no
-// project, reads as bob does.
 // If this test fails because it is brittle, delete it.
 func TestNoSearchAnswersAnItemOfAProjectItsCallerMayNotRead(t *testing.T) {
 	t.Parallel()
@@ -685,15 +669,6 @@ func TestNoSearchAnswersAnItemOfAProjectItsCallerMayNotRead(t *testing.T) {
 	})
 }
 
-// TestASearchReadsARowOfNoProjectByItsOwnersRule: a comment and an ask on an agent conversation's
-// file belong to no project, and a search answers each by its owner's rule (searchOwnedReadable,
-// access.OwnedRowClause; for the present's meaning ask arm, searchMeaningAskOwnerRule above the
-// arm's limit): to the conversation's own session whatever project is private, to an open reader
-// while no project is private (nothing then ties the session to a project), and never to a
-// restricted member whom no party of the conversation names. The comment is found by its words,
-// the ask by its meaning alone (its window is the query's own vector, and no word of the query is
-// in its text). The session reads them through a token the broker proved for that session, before
-// HOME is made private and after.
 func TestASearchReadsARowOfNoProjectByItsOwnersRule(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -767,11 +742,6 @@ func TestASearchReadsARowOfNoProjectByItsOwnersRule(t *testing.T) {
 	}{{"the session", true}, {"bob", false}, {carol, false}})
 }
 
-// TestTheOtherProjectsLegOffersNoQuestionReservedForItsAuthor: the related-item check's
-// cross-project leg reads its questions as the check's other statements read their rows, as a
-// credential that proves no author (refs.VisibleKind, relatedSearch), so an answered question of
-// another project that its author keeps to herself is offered to nobody, her included, beside one
-// every reader of its project reads, which is offered.
 func TestTheOtherProjectsLegOffersNoQuestionReservedForItsAuthor(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -817,11 +787,6 @@ func TestTheOtherProjectsLegOffersNoQuestionReservedForItsAuthor(t *testing.T) {
 	}
 }
 
-// TestAWritesCheckReadsItsCallersAccessWithinItsAllowance: a write's related-item check reads its
-// writer's access as its own first read, under the check's allowance and inside its time
-// (relatedInput.viewer), so a read of that access that waits on a lock past the allowance
-// answers the check not made, for time, and records it so, rather than holding the write's answer
-// for as long as the lock is held.
 func TestAWritesCheckReadsItsCallersAccessWithinItsAllowance(t *testing.T) {
 	t.Parallel()
 	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{clock: clocktest.Held()})
@@ -866,12 +831,6 @@ func TestAWritesCheckReadsItsCallersAccessWithinItsAllowance(t *testing.T) {
 	}
 }
 
-// TestAnUnlabelledVectorOfAProjectTheCallerMayNotReadTakesNoCandidatePlace: the issue arm's walk
-// takes labelled vectors of the projects its caller may read, and the vectors the label fill has
-// not reached are read through their issue before a limit of their own (meaning_issue_unlabelled),
-// so 101 issues of VAULT whose vectors are nearer the query than OPEN's issue and carry no label
-// push nothing out of bob's answer: bob reads the same items and the same total with them
-// unlabelled as with them labelled, OPEN-1 among them, in a generic plan and in a custom one.
 func TestAnUnlabelledVectorOfAProjectTheCallerMayNotReadTakesNoCandidatePlace(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

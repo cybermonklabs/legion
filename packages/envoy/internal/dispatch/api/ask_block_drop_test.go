@@ -20,14 +20,6 @@ func refuseEdit(t *testing.T, handler http.Handler, artifactID string, ops []map
 	return decodeBody[errorBody](t, response)
 }
 
-// R5: a question a person can still answer is not lost to an edit. The batch is refused whatever
-// operation drops the block, with nothing of the batch written and the ask still open. A `delete`
-// drives it, since no `replace` reaches this refusal (measured 2026-11-10, named in the
-// Verification document of dispatch://INFRA-1520): a quote-anchored match stays inside one
-// textblock, a list written over an ask's question lands inside the ask, a `with` that rewrites
-// the ask under its own id keeps it, a `with` that rewrites the block holding it writes that id
-// twice and is refused by the repeated-id guard, and blockReplacement refuses the lift-out of a
-// typed block.
 func TestAnEditDroppingABlockAnOpenAskPointsAtIsRefused(t *testing.T) {
 	t.Parallel()
 	handler, _ := blockAskHandler(t)
@@ -53,9 +45,6 @@ func TestAnEditDroppingABlockAnOpenAskPointsAtIsRefused(t *testing.T) {
 	}
 }
 
-// The `replace` half: a `with` that rewrites the block holding an open ask under that block's own
-// id writes the id twice, which the repeated-id guard refuses before any ask check, and the ask
-// stays open.
 func TestAReplaceRewritingTheBlockOfAnOpenAskUnderItsOwnIDIsRefused(t *testing.T) {
 	t.Parallel()
 	handler, _ := blockAskHandler(t)
@@ -78,9 +67,6 @@ func TestAReplaceRewritingTheBlockOfAnOpenAskUnderItsOwnIDIsRefused(t *testing.T
 	}
 }
 
-// R5, the other half: an ask block a `replace` writes opens its ask, as the same text through
-// an `insert` does. Settlement opens the ask after the edit commits, so each half waits for the
-// block to be indexed and then reads the issue's asks.
 func TestAReplaceWritingAnAskBlockOpensItsAskAsAnInsertDoes(t *testing.T) {
 	t.Parallel()
 	const question = "Which store?"
@@ -123,13 +109,6 @@ func TestAReplaceWritingAnAskBlockOpensItsAskAsAnInsertDoes(t *testing.T) {
 	}
 }
 
-// What a `replace` writes into an ask is held to the batch's own ask check
-// (validateEditedAskBlocks), which reads the block as settlement reads it: a code block written
-// into the ask's question is refused as a broken ask block, by the reason settlement would have
-// flagged it with, and not as an invalid `with`, while a bullet list written under the question
-// stands as the ask's options. The operation alone cannot reach that check
-// (docs.TestApplyOperationReplaceWritesBlocksInsideTheBlockThatHoldsThem runs it alone), so the
-// batch drives both halves here.
 func TestAReplaceIntoAnAsksQuestionIsHeldToTheAsksContentRule(t *testing.T) {
 	t.Parallel()
 	t.Run("a code block is refused as a broken ask block", func(t *testing.T) {

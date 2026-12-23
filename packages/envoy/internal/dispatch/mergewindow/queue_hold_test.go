@@ -44,7 +44,6 @@ func TestWindowHoldsBehindAConflictingQueueEntry(t *testing.T) {
 		}
 	})
 	t.Run("link advice is omitted for a queued holder", func(t *testing.T) {
-		// window is a public repository's, so #2's rank reads as no public Dispatch issue (rankText).
 		s := window(pull(1, issueAt("ACME", 20)), pull(2, noIssue, queued))
 		verdicts := mergewindow.Evaluate(s, answer(s, conflicting...)).Heads
 		requireKind(t, verdicts, 1, mergewindow.Held, "Held by #2", 2)
@@ -75,7 +74,6 @@ func TestWindowHoldsBehindAConflictingQueueEntry(t *testing.T) {
 		s = window(pull(1, issueAt("ACME", 20)), dequeued)
 		requireKind(t, mergewindow.Evaluate(s, answer(s, conflicting...)).Heads, 1, mergewindow.Free, freeTitle(1))
 
-		// Still held if the dequeued entry outranks it by another rule.
 		higher := pull(2, issueAt("ACME", 20), queuedApproved)
 		s = window(pull(1, issueAt("ACME", 35)), higher)
 		requireKind(t, mergewindow.Evaluate(s, answer(s, conflicting...)).Heads, 1, mergewindow.Held, "Held by #2", 2)
@@ -83,7 +81,6 @@ func TestWindowHoldsBehindAConflictingQueueEntry(t *testing.T) {
 		s = window(pull(1, issueAt("ACME", 35)), higher)
 		requireKind(t, mergewindow.Evaluate(s, answer(s, conflicting...)).Heads, 1, mergewindow.Held, "Held by #2", 2)
 
-		// Still held if another higher-ranked ready pull request also conflicts with it.
 		other := pull(3, issueAt("ACME", 10))
 		edges := slices.Concat(conflicting, conflictEdges(headOf(1), headOf(3)))
 		s = window(pull(1, issueAt("ACME", 35)), dequeued, other)
@@ -177,8 +174,6 @@ func TestWindowHoldsBehindAConflictingQueueEntry(t *testing.T) {
 			requireKind(t, mergewindow.Evaluate(s, answer(s)).Heads, 1, mergewindow.Free, freeTitle(1))
 		})
 		t.Run("a higher-ranked entry ready by approval whose queue head is its head", func(t *testing.T) {
-			// #1's changes are requested, so it is not ready and no top of its head, and its
-			// verdict keeps every unread fact its own questions found.
 			s := window(pull(1, issueAt("ACME", 35), changesRequested), pull(2, issueAt("ACME", 20), func(p *mergewindow.PullRequest) {
 				p.Queued = true
 				p.QueueHead = headOf(2)
@@ -197,7 +192,6 @@ func TestWindowHoldsBehindAConflictingQueueEntry(t *testing.T) {
 			}
 			requireKind(t, mergewindow.Evaluate(s, answer(s)).Heads, 1, mergewindow.Free, freeTitle(1))
 		})
-		// stacked is #3 at the bottom of stack 8 and #4 on it, beside entry #2 of lower rank.
 		stacked := func(entry func(*mergewindow.PullRequest)) mergewindow.Snapshot {
 			return window(
 				pull(2, issueAt("ACME", 40), entry),
@@ -206,8 +200,6 @@ func TestWindowHoldsBehindAConflictingQueueEntry(t *testing.T) {
 			)
 		}
 		t.Run("a queue head at a stacked subject's upper layer", func(t *testing.T) {
-			// #4's merge lands h4 itself, so no layer of its run asks about a queue head at h4,
-			// while #3 alone does.
 			s := stacked(movedTo(headOf(4)))
 			verdicts := mergewindow.Evaluate(s, answer(s, edge{headOf(3), headOf(4)})).Heads
 			requireKind(t, verdicts, 3, mergewindow.NotJudged, "Not judged: the queue of #2")

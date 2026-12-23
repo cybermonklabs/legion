@@ -15,10 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// TestInboxReaderSeedsAHeavyReadersInbox seeds the expert-press profile at --scale 0.001 with
-// --inbox-reader, and reads the reader's Inbox with the one read: 50 open asks of each type wait
-// on the reader, 600 threads are in the Inbox (80 unread), 40 agent conversations (10 unread),
-// and the reader's 1,000 dismissed threads and 300 answered asks are in no entry.
 func TestInboxReaderSeedsAHeavyReadersInbox(t *testing.T) {
 	t.Parallel()
 	const reader = "inbox-reader@example.com"

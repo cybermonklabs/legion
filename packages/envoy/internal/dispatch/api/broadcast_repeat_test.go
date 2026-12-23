@@ -34,10 +34,6 @@ func broadcastCount(t *testing.T, handler http.Handler) int {
 	return len(decodeBody[[]json.RawMessage](t, dispatchRequest(t, handler, http.MethodGet, "/api/v1/broadcasts", nil, "alice")))
 }
 
-// LEGION-446, INFRA-258. A repeat of one send under its Idempotency-Key - a double press, a
-// proxy's retry or the Sends strip's Retry - is answered the broadcast the first request made,
-// with the first answer's exclusions, so every recipient is handed the message once rather than
-// twice.
 func TestBroadcastRepeatWithItsKeyAnswersTheOriginalAndDeliversOnce(t *testing.T) {
 	t.Parallel()
 	listener, sends := newBroadcastListener(t, broadcastSessions)
@@ -89,8 +85,6 @@ func TestBroadcastRepeatWithItsKeyAnswersTheOriginalAndDeliversOnce(t *testing.T
 	}
 }
 
-// A retry of a send that landed is answered from the database before the registry is read, so
-// it is answered even while the listener is down, rather than refused as unreachable.
 func TestBroadcastRepeatIsAnsweredWhileTheListenerIsDown(t *testing.T) {
 	t.Parallel()
 	var down atomic.Bool
@@ -130,9 +124,6 @@ func TestBroadcastRepeatIsAnsweredWhileTheListenerIsDown(t *testing.T) {
 	}
 }
 
-// A retry racing its original: the first holds the key while it reads the registry, so the
-// retry is told it is in flight and writes nothing; once the first has answered, a retry is its
-// answer. One broadcast is written and each recipient is handed one frame.
 func TestConcurrentBroadcastsWithOneKeyMakeOneBroadcast(t *testing.T) {
 	t.Parallel()
 	reading := make(chan struct{})
@@ -187,16 +178,6 @@ func TestConcurrentBroadcastsWithOneKeyMakeOneBroadcast(t *testing.T) {
 	}
 }
 
-// A deploy, or a crash, can stop the process that answered a send while recipients of it are
-// still being delivered: their attempts stay pending under a claim nobody holds. The outbox's
-// relay sends each copy's intent, and the broadcast's page repeats the send, so the repeat puts
-// every recipient the broadcast still owes on its way before it answers, as a repeat of a
-// single-session send does. It hands no recipient a second frame: not the one already
-// delivered, and not the one a live sender is delivering right now.
-//
-// The database judges a claim on a lease of the row's own that outlasts the row (lapsedStore), so
-// a claim written at the database's now() is live whenever the repeat reads it, however late in
-// the run that comes, and one written more than that lease before it has lapsed.
 func TestBroadcastRepeatResumesEveryOwedRecipientAndDeliversEachOnce(t *testing.T) {
 	t.Parallel()
 	const body = "Status before the deploy?"

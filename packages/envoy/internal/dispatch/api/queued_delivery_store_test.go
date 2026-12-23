@@ -19,20 +19,6 @@ var queuedModes = []string{"aside", "btw", "steer"}
 
 const heldSession = "ses_held0a1b2c3d4"
 
-// A mention of a session the listener holds stopped settles `queued`, and a queued attempt is a
-// delivery (this change's R14 at version 37: "an attempt the listener took is one",
-// model.DeliveryTaken). So that settle makes the session a node of the store, the outbox's
-// record of its receipt states the comment delivered to it, and the person the credential
-// proved that session for reads the comment on their own page. Before cybermonklabs/legion#2643
-// the same send ended failed, no node was written and a fallback copy carried the comment to
-// the page; since it the attempt is queued, the mention counts as delivered and no fallback
-// copy is published, so this is the one write that puts the comment on that page.
-//
-// A pending attempt is no delivery ("a pending or failed one is not"), so it earns nothing: the
-// test first mentions a session whose send the listener holds, and while that attempt stands
-// pending, opened, claimed and pinned to the session as its sender leaves it before the settle,
-// it reads no node of the session, no tuple naming it and no receipt the outbox could state one
-// from.
 func TestAMentionQueuedForAStoppedSessionReachesItsPerson(t *testing.T) {
 	t.Parallel()
 	hold := newSendHold()
@@ -117,12 +103,6 @@ func requireAPendingAttemptEarnsNothing(t *testing.T, database *store.Store, com
 	t.Logf("the attempt of %s stands pending and pinned to %s, which the store holds no node and no tuple of", comment, session)
 }
 
-// A message queued for a stopped session and answered by that session when it runs again leaves
-// the census at zero. The flip the answer writes states no node of its own (replyMessage), and
-// it owes none: the settle that queued the attempt already wrote the session's, a queued
-// attempt and a sent one being one thing to every reader that asks whether the listener took
-// the message (model.DeliveryTaken). Before that settle wrote it, the flip left the census
-// holding the store to a session node nothing had written.
 func TestAQueuedMessageAnsweredLaterLeavesTheCensusAtZero(t *testing.T) {
 	t.Parallel()
 	listener := newQueueingListener(t, map[string]fakeSession{

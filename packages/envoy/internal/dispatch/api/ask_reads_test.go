@@ -341,9 +341,6 @@ func listProjectOpenAsks(t *testing.T, handler http.Handler, project string) ope
 	return decodeBody[openAsksRead](t, response)
 }
 
-// Project scope covers both ownership paths — an ask on an issue (issues.project_key) and an
-// ask on an unlinked project document (artifacts.project_key) — for every author, and stops at
-// the project boundary.
 func TestListOpenAsksForProject(t *testing.T) {
 	t.Parallel()
 	handler, _ := newTestHandlerWithStore(t)
@@ -442,13 +439,6 @@ func TestTargetedReadsRejectNonUUIDIDsWithA400(t *testing.T) {
 	}
 }
 
-// An id written in RFC 4122's URN form is a whole uuid to Go's uuid.Parse, so requireUUIDPath
-// lets it through and the prefix layer leaves it as written (mentions.IsIDPrefix refuses the colons).
-// What the route must not do is send those characters to Postgres, which refuses them
-// ("invalid input syntax for type uuid", SQLSTATE 22P02) and makes the read answer 500. The same
-// defect was fixed for a document's reference key in this change by sending the canonical uuid;
-// an ask's, a comment's and a message's own routes must answer as the canonical id answers — the
-// item when it exists, and that route's own 404 when nothing carries it.
 func TestTargetedReadsReadAUrnUuidIDAsTheCanonicalID(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -474,11 +464,6 @@ func TestTargetedReadsReadAUrnUuidIDAsTheCanonicalID(t *testing.T) {
 	}
 }
 
-// The same spelling on a route the prefix layer does not wrap. canonicalizeUUIDPath runs only
-// for the 48 routes whose ID names a kind to resolve, so a handoff's, a broadcast's and a Delivery
-// session group's id still reaches Postgres as written and answers 500 where the canonical
-// spelling answers that route's own refusal. Each pair below is measured over live HTTP: the
-// canonical id's answer first, which is what the URN spelling must give too.
 func TestRoutesThatResolveNoPrefixReadAUrnUuidIDAsTheCanonicalID(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -513,8 +498,6 @@ func TestResolveAskRejectsNumberedIDWithClientGuidance(t *testing.T) {
 	}
 }
 
-// Every ask indexed from a document block names that document on the wire, however many
-// asks the issue detail lists at once.
 func TestIssueDetailAttachesTheBlockArtifactToEveryBlockAsk(t *testing.T) {
 	t.Parallel()
 	var documentService *docs.Service

@@ -185,9 +185,6 @@ func TestEditAskRejectsOtherAgentSession(t *testing.T) {
 	}
 }
 
-// TestAnAskEditByAnotherWriterIsNotAuthorBeforeAnythingElse: a session's reword of a block ask that
-// another session wrote is 403 NOT_AUTHOR, decided before the reword writes the ask's `:::ask`
-// block. The ask keeps its question, its document gains no version and its issue gains no event.
 func TestAnAskEditByAnotherWriterIsNotAuthorBeforeAnythingElse(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{settle: 20 * time.Millisecond})

@@ -298,15 +298,6 @@ type roleRouteCommentReply struct {
 	ReplyTo *string     `json:"reply_to"`
 }
 
-// Dispatch delivers a message and a mention for a route to role R to the session R's claim names
-// when it sends, holder A. A reply to that attempt, and an error callback on it, are accepted
-// from A, and from the session R's claim names at reply time while that session is live: a
-// different session, B, that took R from A answers what A never read. The attempt's first stored
-// reply stays its reply, and a later one is answered as the reply routes answer a second reply
-// today. Any other session, and R's holder while it is not live, is refused 403 REPLY_FORBIDDEN.
-// The rows are those of the check c-dispatch-role-route that the reply routes decide: (1), (3)
-// and (4). Rows (2), (5) and (6) are TestADispatchMessageForARoleReachesTheSessionThatTakesTheRole
-// in cmd/listener, which runs the real listener.
 // If this test fails because it is brittle, delete it.
 func TestAReplyToARoleRouteAttemptComesFromTheRolesHolder(t *testing.T) {
 	t.Parallel()
@@ -435,10 +426,6 @@ func TestAReplyToARoleRouteAttemptComesFromTheRolesHolder(t *testing.T) {
 	})
 }
 
-// Whether a session the attempt does not name holds the role is the listener's to say, so a role
-// lookup the listener does not answer is a 503 ENVOY_UNAVAILABLE the reply's host can make again,
-// never a refusal that ends a reply the role's holder may well be entitled to. The session the
-// attempt names is answered as ever, with no lookup at all.
 func TestAReplyWhoseRoleHolderTheListenerDoesNotNameIsAskedAgain(t *testing.T) {
 	t.Parallel()
 	rig := newRoleRouteReplies(t)
@@ -503,15 +490,6 @@ func TestSuccessorDirectReplyNamesThePersonWhoseInboxReceivesIt(t *testing.T) {
 	}
 }
 
-// A person's direct message to session A, and a mention of A, go to A. A claim that named A as the
-// session it replaces has the listener copy what A had not read to the claimant, B, each copy
-// keeping A's attempt, so B answers that attempt: its reply and its error callback are accepted
-// while the listener names B among A's successors (GET /v1/sessions/<A>/successors), and the
-// attempt keeps A as its session and B's reply as its reply. A session the listener names for no
-// session, and one it names as the successor of another session, are refused 403
-// REPLY_FORBIDDEN, and so is B while the listener does not name it. A successor read the listener
-// does not answer is a 503 ENVOY_UNAVAILABLE the reply's host can make again, and A's own reply is
-// answered as ever, with no read at all.
 // If this test fails because it is brittle, delete it.
 func TestAReplyToADirectMessageComesFromTheSessionThatReplacedItsRecipient(t *testing.T) {
 	t.Parallel()
@@ -621,19 +599,6 @@ func TestAReplyToADirectMessageComesFromTheSessionThatReplacedItsRecipient(t *te
 	})
 }
 
-// A successor answers the replaced session's delivery only on a credential that acts for the
-// principal the listener names the successors for (actsForSuccessorPrincipal), in the form that
-// names the token's kind and scope (ciphertoken.Caller.Principal): the listener names them by the
-// records of the sessions' last registrations, and a session run on another principal's broker
-// token before a registration records that may not answer the earlier principal's deliveries. A
-// person's direct message goes to session A; the listener names B as A's successor for one
-// principal; B replies under a broker token that proves B and acts for a principal of its own.
-// Each case row - a token acting for another person, for a service, or for the same person on a
-// project an operator's entry names, which is an agent's and not the person's own - is refused 403
-// REPLY_FORBIDDEN and leaves the attempt unanswered, and fails where Dispatch takes the listener's
-// list alone, or compares the token's person alone. Each control is accepted: a token acting for
-// the person, the service, or the project entry the listener names, and the shared agent token,
-// which proves no session and may name A itself, and so is asked nothing more.
 func TestASuccessorsReplyIsHeldToThePrincipalTheListenerNamesIt(t *testing.T) {
 	t.Parallel()
 	listener := newRoleRouteListener(t)
@@ -783,11 +748,6 @@ func (f *routeReadFault) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data 
 
 func (*routeReadFault) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
-// A reply from the role's live holder, to an attempt that names another session, needs the read of
-// the attempt's route and session before the listener is asked. A read that fails says nothing of
-// who may answer, so the reply is answered 500 and stores nothing, never refused 403
-// REPLY_FORBIDDEN: the holder's host makes the reply again. The control is the same two replies
-// once the read answers, which are accepted, so the 500 comes from the failed read alone.
 func TestAReplyWhoseRouteReadFailsIsNotRefused(t *testing.T) {
 	t.Parallel()
 	fault := &routeReadFault{}
@@ -823,9 +783,6 @@ func TestAReplyWhoseRouteReadFailsIsNotRefused(t *testing.T) {
 	}
 }
 
-// A pending attempt's committed session intent permits its recipient to reply to a mention
-// or message, or accept a direct message as its turn, before the relay runs. Another session
-// cannot answer or accept it.
 func TestASessionAnswersItsOwnPendingAttemptAfterItNamesTheSession(t *testing.T) {
 	t.Parallel()
 	const addressed, other = "ses_pending_a", "ses_pending_b"

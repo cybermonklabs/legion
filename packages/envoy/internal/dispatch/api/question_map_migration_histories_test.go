@@ -23,7 +23,6 @@ const (
 	qmRevisionUpFile  = "20261203165018_question_map_revisions.up.sql"
 )
 
-// Both database histories keep the question-map answers and their conditional reads.
 func TestQuestionMapsKeepTheirAnswersAcrossBothMigrationHistories(t *testing.T) {
 	t.Parallel()
 	for _, history := range []struct {

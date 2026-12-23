@@ -36,22 +36,14 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// rfc3339UTC is the one form a github_rate time takes: RFC 3339 in UTC
-// with Z, as encoding/json writes a time.Time after .UTC().
 var rfc3339UTC = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,9})?Z$`)
 
-// githubRateHub is a NATS server holding the notification stream with every subject this build's
-// stream carries (bus.StreamCarriedSubjects), at one replica and a small byte limit, with
-// duplicates its duplicate window where it is positive and an hour otherwise, and ClickHouse's
-// durable of this build (bus.ClickHouseDurableConfig), whose reading of the github_rate lane each
-// pass waits for, with Dispatch's publisher connected to it.
 func githubRateHub(t *testing.T, duplicates time.Duration) (*bus.Client, natsgo.JetStreamContext) {
 	t.Helper()
 	_, url := testnats.Start(t)
 	return githubRateHubAt(t, url, duplicates)
 }
 
-// githubRateHubAt is githubRateHub on the NATS server at url.
 func githubRateHubAt(t *testing.T, url string, duplicates time.Duration) (*bus.Client, natsgo.JetStreamContext) {
 	t.Helper()
 	client, err := bus.Connect([]string{url})
@@ -71,8 +63,6 @@ func githubRateHubAt(t *testing.T, url string, duplicates time.Duration) (*bus.C
 	return client, client.JS()
 }
 
-// storedGitHubRate is one github_rate message the notification stream holds, with its envelope
-// and payload decoded, its payload also as its raw top-level fields, and its bytes as stored.
 type storedGitHubRate struct {
 	msg      *natsgo.RawStreamMsg
 	raw      []byte
@@ -81,9 +71,6 @@ type storedGitHubRate struct {
 	payload  githubrateevents.Payload
 }
 
-// storedGitHubRates is every github_rate message the notification stream holds, in stream order:
-// each under contracts.GithubRateTopicPrefix, the stream's other messages (a Dispatch server's own
-// events) left out.
 func storedGitHubRates(t *testing.T, js natsgo.JetStreamContext) []storedGitHubRate {
 	t.Helper()
 	info, err := js.StreamInfo(bus.Stream, testnats.MaxWait(t))
@@ -114,7 +101,6 @@ func storedGitHubRates(t *testing.T, js natsgo.JetStreamContext) []storedGitHubR
 	return stored
 }
 
-// githubRateTimes is every time field of a github_rate message, by name, as it was written.
 func githubRateTimes(t *testing.T, item storedGitHubRate) map[string]string {
 	t.Helper()
 	times := map[string]string{}
@@ -147,8 +133,6 @@ func githubRateTimes(t *testing.T, item storedGitHubRate) map[string]string {
 	return times
 }
 
-// countedGitHub answers every call with core or graphql rate headers of one window: used 3766 of
-// 15000, resetting at reset.
 func countedGitHub(t *testing.T, reset time.Time) string {
 	t.Helper()
 	return githubtest.Serve(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
@@ -164,15 +148,11 @@ func countedGitHub(t *testing.T, reset time.Time) string {
 	}}).URL
 }
 
-// callAs sends one GET path to github with token as caller, through counter's transport, as each
-// Dispatch client sends its calls.
 func callAs(t *testing.T, counter *githubrate.Counter, github, path, token, caller string) {
 	t.Helper()
 	callIn(t, githubrate.WithCaller(t.Context(), caller), counter, github, path, token)
 }
 
-// callIn is callAs under ctx, which names the caller and, for a call the App's JWT signs, the App
-// (githubrate.WithApp).
 func callIn(t *testing.T, ctx context.Context, counter *githubrate.Counter, github, path, token string) {
 	t.Helper()
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, github+path, nil)
@@ -188,22 +168,6 @@ func callIn(t *testing.T, ctx context.Context, counter *githubrate.Counter, gith
 	_ = response.Body.Close()
 }
 
-// Dispatch publishes one github_rate message a minute for each scope of its set, quiet minutes
-// included: over 10 minutes with calls in minutes 1 to 3
-// alone, two installations, the App and the none scope each get 10 messages, seq 1 to 10; each
-// minute's message counts the calls since the scope's last message and no earlier one, a call the
-// App's JWT signed in the App's message, a call with a token no installation registered in the
-// none message, and a call Dispatch refused under a hold of its own before sending it under status
-// class refused; minutes 4 to 10 carry zero counts and every caller kind. Summed over the
-// messages, each scope's calls GitHub was sent equal the calls the counter told its recorder of,
-// which feeds envoy_dispatch_github_requests_total (no call here is a 304, which only the messages
-// count, as they alone count a refused call). Each message's encodings are the only forms the
-// store accepts: every time RFC 3339 in UTC with Z although the process's zone and its clock's are
-// not UTC, previous_read_at null on seq 1 and the previous read_at after, leaving written false,
-// the envelope's source the payload's program, and dedupe_key and Nats-Msg-Id its
-// source_event_id. An installation the next list leaves out gets one last message with leaving
-// true, then none. A message carrying a window, calls and a hold has the shape of the lane's
-// example.
 func TestAMessageEveryMinutePerScopeAlsoWhenQuiet(t *testing.T) {
 	// Not parallel: it sets time.Local, which every test of the package reads.
 	local := time.Local
@@ -213,8 +177,6 @@ func TestAMessageEveryMinutePerScopeAlsoWhenQuiet(t *testing.T) {
 	start := time.Date(2026, 12, 19, 3, 40, 30, 0, time.UTC)
 	reset := start.Add(50 * time.Minute)
 	github := countedGitHub(t, reset)
-	// The clock reads in the process's zone, as clock.Real() does, so a time written without .UTC()
-	// ends -08:00.
 	fake := clocktest.New(start.In(time.Local))
 	counter := githubrate.NewCounterWithClock(fake.Now)
 	counter.SetAccumulator(githubrate.NewAccumulator(dispatchGitHubCallers...), false)
@@ -284,7 +246,6 @@ func TestAMessageEveryMinutePerScopeAlsoWhenQuiet(t *testing.T) {
 		t.Fatalf("messages of scopes %v, want %v", got, wantScopes)
 	}
 	var golden *storedGitHubRate
-	// summed is each scope's calls over its messages, under the key the counter counts them by.
 	summed := map[string]int{}
 	counterKey := map[string]string{"app/4242": githubrate.AppKey("4242"), "installation/101": "101", "installation/202": "202", "none/dispatch": githubrate.None}
 	for _, key := range wantScopes {
@@ -397,9 +358,6 @@ func TestAMessageEveryMinutePerScopeAlsoWhenQuiet(t *testing.T) {
 	}
 }
 
-// Each github_rate message Dispatch publishes counts on
-// envoy_dispatch_github_rate_publications_total by its result: stored for each message the stream
-// took, duplicate for one it already held, and failed for one no stream took.
 func TestGithubRatePublicationsAreCountedApart(t *testing.T) {
 	t.Parallel()
 	client, _ := githubRateHub(t, 0)
@@ -419,7 +377,6 @@ func TestGithubRatePublicationsAreCountedApart(t *testing.T) {
 	if err := publish(t.Context(), envelope); err != nil {
 		t.Fatalf("publish the App's first message again: %v", err)
 	}
-	// No stream captures a subject outside the notification stream's, so no stream takes this copy.
 	envelope.Topic = "notifications.elsewhere._." + contracts.GithubRateKind
 	if err := publish(t.Context(), envelope); err == nil {
 		t.Fatalf("a publish on %s, which no stream captures, answered no error", envelope.Topic)
@@ -436,8 +393,6 @@ func TestGithubRatePublicationsAreCountedApart(t *testing.T) {
 	}
 }
 
-// Dispatch's pass waits for ClickHouse's durable: without its lane filter it publishes nothing,
-// then publishes both the buffered and the current message for each scope, in sequence.
 func TestDispatchPublishesOnceClickHousesDurableReadsTheLane(t *testing.T) {
 	t.Parallel()
 	client, js := githubRateHub(t, 0)
@@ -479,11 +434,6 @@ func TestDispatchPublishesOnceClickHousesDurableReadsTheLane(t *testing.T) {
 	}
 }
 
-// An installation a client of the process registers a token of, which no list names (the
-// merge-group cancel App's), is in Dispatch's set from the counter's word of it
-// (githubrate.Counter.OnInstallation) for githubRateSeenWindow after its last token, then leaves;
-// an installation a list names is in the set once, whether or not a client has also met it; one
-// told with no account is not taken.
 func TestAnInstallationAClientMeetsIsInTheSetForAWeek(t *testing.T) {
 	t.Parallel()
 	now := time.Date(2026, 12, 19, 22, 0, 0, 0, time.UTC)
@@ -514,9 +464,6 @@ func TestAnInstallationAClientMeetsIsInTheSetForAWeek(t *testing.T) {
 	}
 }
 
-// A cancel client's real token mint adds its installation to the set, and its real read is
-// published in that installation's message. A counter that does not tell the set about the mint
-// cannot produce the message.
 func TestCancelClientCallIsPublishedForItsInstallation(t *testing.T) {
 	t.Parallel()
 	_, pem := githubtest.Key(t)
@@ -592,11 +539,6 @@ func TestCancelClientCallIsPublishedForItsInstallation(t *testing.T) {
 	t.Fatalf("no installation 88 message in %+v", messages)
 }
 
-// A github_rate message published twice is one row by its message id: a retry that builds the same
-// scope's same seq again, later, carries the same
-// id and a fresh event id, so within the stream's duplicate window the stream keeps one copy, and
-// past it, where the stream keeps a second copy, both copies carry the one id the store keys a row
-// by. Each half runs on a stream of its own, so neither depends on how fast the box runs.
 func TestADuplicatedMessageStoresOneRowByMessageID(t *testing.T) {
 	t.Parallel()
 	identity := githubrateevents.Identity{Program: githubrateevents.ProgramDispatch, Deployment: "dispatch", Process: "dispatch-0/1", StartedAt: time.Now()}

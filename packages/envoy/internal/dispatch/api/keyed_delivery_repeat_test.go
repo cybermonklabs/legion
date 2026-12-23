@@ -12,10 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// INFRA-258. An issue message aimed at a session delivers inside its request, so a process that
-// died between its commit and its answer owes that delivery and must never make the message twice.
-// Its key holds the message, so the repeat past the lease neither runs the write again nor answers
-// KEY_COMMITTED: it sends what is owed, once, and answers the message with its deliveries.
 func TestARepeatOfAnIssueMessageDeliversWhatItOwesAndWritesNothing(t *testing.T) {
 	t.Parallel()
 	listener, sends := newBroadcastListener(t, agentSessions)
@@ -84,10 +80,6 @@ func TestARepeatOfAnIssueMessageDeliversWhatItOwesAndWritesNothing(t *testing.T)
 	}
 }
 
-// A comment's mentions deliver inside its request the same way. A repeat under its key sends every
-// mention the comment still owes - its one attempt pending with no live claim - under that
-// attempt's own number, so the listener drops a frame that did land, and answers the comment with
-// its mentions and deliveries; it opens no second attempt and writes no second comment.
 func TestARepeatOfACommentDeliversItsOwedMentionOnce(t *testing.T) {
 	t.Parallel()
 	listener, sends := newBroadcastListener(t, agentSessions)
@@ -146,9 +138,6 @@ func TestARepeatOfACommentDeliversItsOwedMentionOnce(t *testing.T) {
 	}
 }
 
-// A comment whose mention was delivered owes nothing: its repeat sends nothing more and answers the
-// comment as it stands. A comment that committed with no mention at all is answered the same way,
-// without a listener call.
 func TestARepeatOfADeliveredCommentSendsNothingMore(t *testing.T) {
 	t.Parallel()
 	listener, sends := newBroadcastListener(t, agentSessions)
@@ -192,9 +181,6 @@ func TestARepeatOfADeliveredCommentSendsNothingMore(t *testing.T) {
 	}
 }
 
-// A keyed write's replay answers the resource as it stands in the first answer's shape: the members
-// the first answer carried that a fresh read does not - a write's advice, an ask reply's
-// ask_waiting_on - are kept, and everything the fresh read holds is the fresh value.
 func TestAReplayKeepsTheFirstAnswersShape(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)

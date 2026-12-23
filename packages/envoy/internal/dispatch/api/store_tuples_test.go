@@ -21,35 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
-// TestTheStoreHoldsNodesAndAppendedTuples is this half of the check
-// c-store-tuples: one write through the real write path, read back out of the node and tuple
-// store. The other half, the facts a resolved role holder states - the `held_by` tuple, its
-// retraction with the earlier claim still in the history, and the session `part_of` the role it
-// claimed - is the test of the same name in internal/dispatch/outbox, which drives the
-// publisher's record with an injected claim store: the claim lives in Envoy's role bucket, which
-// no request of this package reaches.
-//
-// What this half reads:
-//
-//   - the node a comment create stored, its supertag and its attribute values, with the time,
-//     the actor and the id of the event that same transaction appended; every tuple that
-//     transaction appended, attributes and relations alike, is read with no `to_kind` filter,
-//     its cause is that event's own id, and the test fails on any that is not, naming a
-//     base-attribute tuple whose cause reads 0;
-//   - a deleted block's node kept, its `state` moved to `gone` by a tuple appended after the
-//     live one, and no node row deleted, across two versions the block index wrote;
-//   - every node the run wrote carrying `visibility` and carrying `state`, read as the tuples
-//     they are and not as the row's columns, after the run's last write;
-//   - a `person`, a `role`, a `session` and a page node resolved through the one reader every
-//     kind uses (refs.Node), each by what names it: the canonical login, the topic token, the
-//     session id, and the role the page hangs under;
-//   - the refusal of a backlink count for a kind the backlink arms map does not declare;
-//   - the tuple table read through the column list `graph_edges` declares, mapped by position,
-//     one rendered row of the view compared column by column with the tuple under it;
-//   - the alias a credential that proved both a session and its person leaves, which is the one
-//     row of c-person-graph's identity table no shell driver can present: the broker's token
-//     signs a DPoP proof per request, so the driver carries every other row and this test
-//     carries this one.
 func TestTheStoreHoldsNodesAndAppendedTuples(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})

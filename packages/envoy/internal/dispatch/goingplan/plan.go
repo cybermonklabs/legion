@@ -1,4 +1,3 @@
-// Package goingplan builds the rows a person reviews before a command-bar change.
 package goingplan
 
 import (
@@ -17,14 +16,11 @@ import (
 
 const maxRows = 50
 
-// Holder identifies the holder of the issue's claim as shown to the person.
 type Holder struct {
 	Kind string `json:"kind"`
 	ID   string `json:"id"`
 }
 
-// Observation is the person-visible result of inspecting a proposed change.
-// Before may include inherited priority for display; it is not a value to write back.
 type Observation struct {
 	Item    string          `json:"item"`
 	Issue   string          `json:"issue,omitempty"`
@@ -35,7 +31,6 @@ type Observation struct {
 	Deleted bool            `json:"-"`
 }
 
-// Row is one waiting change. Needs names zero-based earlier rows, not issue IDs.
 type Row struct {
 	Number    int                   `json:"row"`
 	Tool      string                `json:"tool"`
@@ -46,7 +41,6 @@ type Row struct {
 	Observation
 }
 
-// Plan is an in-memory review of one proposal, not an approval or execution grant.
 type Plan struct {
 	Run     string `json:"run"`
 	Number  int    `json:"plan"`
@@ -57,20 +51,12 @@ type Plan struct {
 	Version string `json:"version"`
 }
 
-// Backend is bound to the authenticated person for the run. None of its methods
-// may send a write to learn whether the operation is allowed.
 type Backend interface {
-	// Authorize checks the ordinary permission for this operation (not just
-	// read access). Earlier contains the waiting rows named by any new-issue
-	// reference in the change. Inputs to both methods are read-only.
 	Authorize(ctx context.Context, change agentwire.PlanChange, earlier []Row) error
 	Observe(ctx context.Context, change agentwire.PlanChange) (Observation, error)
-	// StatusSteps reads the ordinary status plan in route order, with the person's
-	// visibility. It must neither run the status route nor return hidden issues.
 	StatusSteps(ctx context.Context, options StatusOptions) ([]StatusStep, error)
 }
 
-// Refusal identifies invalid proposal input rather than a failure of the backend.
 type Refusal struct{ Reason string }
 
 func (r Refusal) Error() string { return r.Reason }
@@ -84,9 +70,6 @@ var registeredWrites = func() map[string]goingtools.Tool {
 	return byName
 }()
 
-// Build validates the complete proposal before inspection, expands status options into
-// separate rows, and checks the person's permission for each resulting operation.
-// On refusal it returns no plan. All rows wait, irrespective of the run's mode.
 func Build(ctx context.Context, run goingrun.Run, proposal agentwire.PlanProposal, backend Backend) (Plan, error) {
 	if count := len(proposal.Changes); count < 1 || count > maxRows {
 		return Plan{}, refusal("a plan needs 1 to %d changes; got %d", maxRows, count)
@@ -129,7 +112,6 @@ func Build(ctx context.Context, run goingrun.Run, proposal agentwire.PlanProposa
 	return plan, nil
 }
 
-// Version identifies the shown state, summary and ordered rows, including claim holders.
 func Version(plan Plan) (string, error) {
 	shown, err := json.Marshal(struct {
 		State   string `json:"state"`

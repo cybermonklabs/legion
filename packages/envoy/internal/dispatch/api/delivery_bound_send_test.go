@@ -108,13 +108,6 @@ func attemptStates(t *testing.T, database *store.Store, table, column, id string
 	return states
 }
 
-// The urgency a targeted message was sent with lives on its attempt row
-// (message_deliveries.urgency, migration 0158), and the send that takes the attempt reads it
-// from there. The relay therefore carries no urgency of its own - it is handed the intent and
-// the attempt's number and nothing else - and a stranded urgent message it takes still reaches
-// the listener as urgent, not as a plain steer. The delivery sweep sends nothing at all now
-// (settleOwedDeliveries): the attempts that can be sent are the relay's (dispatch://INFRA-7343,
-// W6), so what this row drives is that relay.
 func TestTheRelaySendsAStrandedAttemptWithTheUrgencyItRecorded(t *testing.T) {
 	t.Parallel()
 	listener := startResumeListener(t)
@@ -137,11 +130,6 @@ func TestTheRelaySendsAStrandedAttemptWithTheUrgencyItRecorded(t *testing.T) {
 	}
 }
 
-// A person's Retry in the same mode, once the claim on a stranded attempt has lapsed, resumes that
-// attempt under its own number and key - the send the delivery sweep would have made - so it must
-// carry the urgency the attempt recorded, as the sweep's does. A Retry that opens an attempt of
-// its own instead - in another mode, or beside a sender still holding the stranded one - is a new
-// send of the person's, which asked for no urgency.
 func TestARetryCarriesTheUrgencyOfTheAttemptItResumesAndNoneOnANewAttempt(t *testing.T) {
 	t.Parallel()
 	listener := startResumeListener(t)

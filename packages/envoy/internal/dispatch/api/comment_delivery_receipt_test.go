@@ -20,13 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// Each session a comment mentions replies to its own delivery the moment the comment has
-// answered, because the comment's creation pinned each attempt of a session target to the session
-// that target names, with no lookup (R1, dispatch://INFRA-7343). An attempt left unpinned - a
-// role's - names nobody's delivery until the relay resolves it after the commit, so a reply before
-// that is refused. Each case runs on a held clock, on which no timer of the server's fires, and
-// checks that the comment answered with each attempt pinned before any session replies
-// (requirePinnedAtCreation).
 func TestMentionRepliesAddressEachDeliveredTarget(t *testing.T) {
 	t.Parallel()
 	t.Run("different sessions", func(t *testing.T) {
@@ -118,14 +111,6 @@ func requirePinnedAtCreation(t *testing.T, database *store.Store, comment mentio
 	}
 }
 
-// A retry's attempt row is opened before anything is resolved, so what names the session that
-// attempt is being sent to is the send itself rather than the comment that created the mention.
-// The mentioned session answers the frame from inside that send, exactly as it does on the
-// attempt the comment's creation opened; an attempt row that named nobody would refuse its own
-// recipient's reply, and the attempt would carry no receipt at all. The server's clock is held,
-// so the listener client's window on the retry's send never ends while the session's reply is
-// written from inside it: that send answers only once the reply is done, however long it takes.
-// Nothing here meets a take-over's failure, so no timer of the server's has to fire.
 func TestReplyDuringAMentionRetrySendStillRecordsTheDeliveryReceipt(t *testing.T) {
 	t.Parallel()
 	var handler http.Handler
@@ -201,16 +186,6 @@ func TestReplyDuringAMentionRetrySendStillRecordsTheDeliveryReceipt(t *testing.T
 	}
 }
 
-// A sender that dies between its send and its settle leaves the attempt pending, and the session
-// that frame reached has to be able to answer it still: the row names that session before the
-// send, so the answer is accepted whether or not the sender ever comes back. The attempt's own
-// receipt is owed by the sender that died and nobody else pays it, but the answer is not lost
-// and the reply is not refused for the life of the comment.
-//
-// A client that gives up no longer strands the attempt - a request's own send outlives its
-// connection - so the row a dead sender leaves is written here directly, and nothing in this
-// process sends attempt 2: the listener takes the one send of the comment's creation, which the
-// row checks once the session has answered.
 func TestASessionAnswersAnAttemptStrandedBetweenItsSendAndItsSettle(t *testing.T) {
 	t.Parallel()
 	var sends atomic.Int32
@@ -261,13 +236,6 @@ func TestASessionAnswersAnAttemptStrandedBetweenItsSendAndItsSettle(t *testing.T
 	}
 }
 
-// A settle that reaches a session the store holds no node of makes that node, in the batch that
-// appends its receipt and under that receipt (graphstore.QueueReached over graphstore.LatestEvent,
-// settleRelayIntent): the node row's source_event is the
-// receipt's id, and so is that of each of its two base attribute tuples, since no tuple may be
-// updated to learn its cause afterwards. The receipt is read off the event log, never off the node
-// row, so each comparison is with the event the settle appended and not with the write itself, and
-// this server runs no outbox, whose record of the same receipt would state the node too.
 func TestASettledDeliveryStatesTheSessionNodeUnderItsReceipt(t *testing.T) {
 	t.Parallel()
 	const mentioned, targeted = "settle-states-a-mentioned-session", "settle-states-a-targeted-session"

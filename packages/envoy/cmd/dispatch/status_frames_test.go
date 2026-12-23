@@ -1,12 +1,5 @@
 package main
 
-// A peer that reads a document room's SyncStatus frames reads them with the pure functions of this
-// file: readRoomFrame reads one Hocuspocus message, and pairStatuses pairs each SyncStatus the room
-// sent with the frame it answers. The file has no build line, so the functions are checked in every
-// build against frames the server wrote. readStatusTrace and proof-editor's refusal-trace.test.ts
-// read these saved traces. A trace records each message in hex, stateless payloads in JSON, and
-// the socket's end, including any close code and reason.
-
 import (
 	"encoding/hex"
 	"encoding/json"
@@ -26,11 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-// The Hocuspocus message types of a document socket: the type that follows the document's name in
-// each message (cybermonklabs/ygo provider/websocket/server.go). The room writes sync, awareness,
-// auth, stateless and SyncStatus messages to a page, its stateless message the refusal message it
-// sends before a refused frame's SyncStatus and its close, and a page writes sync, awareness, auth
-// and QueryAwareness messages to the room; readRoomFrame reads no other type.
 const (
 	roomMessageSync           = 0
 	roomMessageAwareness      = 1
@@ -40,46 +28,25 @@ const (
 	roomMessageSyncStatus     = 8
 )
 
-// The sub-kinds of an auth message: a page's token, and the room's two answers to it.
 const (
 	roomAuthToken            = 0
 	roomAuthPermissionDenied = 1
 	roomAuthAuthenticated    = 2
 )
 
-// roomFrame is one Hocuspocus message of a document socket, as readRoomFrame reads it.
 type roomFrame struct {
-	// document is the name the message carries, the document's artifact ID.
-	document string
-	// kind is the message's Hocuspocus type (roomMessageSync and the others).
-	kind uint64
-	// syncKind is a sync message's sub-kind: ygsync.MsgSyncStep1, MsgSyncStep2 or MsgUpdate.
-	syncKind uint64
-	// applied is a SyncStatus's flag: true for 1, false for 0.
-	applied bool
-	// stateless is a type-5 message's VarString payload.
+	document  string
+	kind      uint64
+	syncKind  uint64
+	applied   bool
 	stateless string
-	// scope is the scope the room's grant of a page's token names (an auth message of kind
-	// roomAuthAuthenticated), "read-write" or "readonly", and empty for every other message.
-	scope string
+	scope     string
 }
 
-// answeredWithStatus is whether the room answers frame, sent by a page, with one SyncStatus: a
-// sync SyncStep2 or a sync Update, the frames the editor counts as it writes them (frameWritten,
-// packages/dispatch/web/src/features/doc/pending-sync.ts).
 func (frame roomFrame) answeredWithStatus() bool {
 	return frame.kind == roomMessageSync && (frame.syncKind == ygsync.MsgSyncStep2 || frame.syncKind == ygsync.MsgUpdate)
 }
 
-// readRoomFrame reads message, one whole binary websocket message of a document socket, as a
-// Hocuspocus message: the document's name, the message type, and the body of that type, read
-// through ygo's lib0 encoding as docstest's peer reads the room's messages. A sync message carries
-// its sub-kind and its payload, an awareness message its update, an auth message its sub-kind and
-// text, a stateless message its payload, a VarString, a QueryAwareness nothing, and a SyncStatus
-// its flag, a VarUint. It fails on a message it cannot read whole: one of a type no document
-// socket carries, one cut short, a sync message of another sub-kind, an awareness update that does
-// not decode, an auth message of another sub-kind, a SyncStatus whose flag is neither 0 nor 1, and
-// one with bytes after its body.
 func readRoomFrame(message []byte) (roomFrame, error) {
 	decoder := encoding.NewDecoder(message)
 	document, err := decoder.ReadVarString()
@@ -152,8 +119,6 @@ func readRoomFrame(message []byte) (roomFrame, error) {
 	return frame, nil
 }
 
-// readAwarenessUpdate reads update as y-protocols encodes an awareness update - a count, then each
-// client's ID, clock and state JSON - and fails unless it reads exactly that.
 func readAwarenessUpdate(update []byte) error {
 	decoder := encoding.NewDecoder(update)
 	clients, err := decoder.ReadVarUint()
@@ -177,42 +142,22 @@ func readAwarenessUpdate(update []byte) error {
 	return nil
 }
 
-// traceFrame is one message of a socket's trace: whether the peer sent it or read it, and the
-// message as readRoomFrame reads it.
 type traceFrame struct {
 	sent  bool
 	frame roomFrame
 }
 
-// editState is the state of one frame a peer sent that the room answers with a SyncStatus. Its
-// values are the words of a trace's expect lines.
 type editState string
 
 const (
-	// editAcknowledged: a SyncStatus of 1 was paired with the frame.
 	editAcknowledged editState = "acknowledged"
-	// editNotStored: a SyncStatus of 0 was paired with the frame.
-	editNotStored editState = "not-stored"
-	// editNoAnswer: the socket ended before a SyncStatus was paired with the frame.
-	editNoAnswer editState = "no-answer"
-	// editPending: no SyncStatus has been paired with the frame, and the socket is still open.
-	editPending editState = "pending"
+	editNotStored    editState = "not-stored"
+	editNoAnswer     editState = "no-answer"
+	editPending      editState = "pending"
 )
 
-// pairStatuses gives the state of each frame a peer sent that the room answers with a SyncStatus
-// (roomFrame.answeredWithStatus), in the order sent, for trace, the frames the peer sent and read,
-// in order, and ended, whether the socket has ended. It pairs each SyncStatus the peer read with
-// the oldest frame sent before it that no SyncStatus has been paired with yet, first in, first
-// out, as the editor pairs them (frameReceived,
-// packages/dispatch/web/src/features/doc/pending-sync.ts). A frame left unpaired has no answer when
-// the socket has ended and is pending while it is open. Every other message pairs with nothing,
-// the refusal message the room sends before a refused frame's SyncStatus of 0 among them. A
-// SyncStatus with no such frame to pair is an error: the room answered a frame the peer did not
-// send, or the trace lost one.
 func pairStatuses(trace []traceFrame, ended bool) ([]editState, error) {
 	var states []editState
-	// unpaired holds the index in states of each frame no SyncStatus has been paired with yet,
-	// oldest first.
 	var unpaired []int
 	for index, message := range trace {
 		switch {
@@ -240,40 +185,20 @@ func pairStatuses(trace []traceFrame, ended bool) ([]editState, error) {
 	return states, nil
 }
 
-// traceSocketEnd is how a trace's socket ended: whether the server ended it or the capture stopped
-// reading with it open, and the code and reason of the close frame the room ended it with, 0 and
-// empty where the socket is open or ended with no close frame.
 type traceSocketEnd struct {
 	ended       bool
 	closeCode   int
 	closeReason string
 }
 
-// statusTrace is one file of testdata/status-frames: every message one socket sent and read, in
-// order, how the socket ended, and the expected state of each frame the socket sent that the room
-// answers with a SyncStatus, in the order sent.
 type statusTrace struct {
 	frames []traceFrame
 	end    traceSocketEnd
 	expect []editState
 }
 
-// capturedAt is the comment a trace names its capture in: the commit, as a whole commit ID, and
-// the ygo module and version the frames were captured with.
 var capturedAt = regexp.MustCompile(`^# captured at [0-9a-f]{40} with \S+ \S+ by TestCaptureTheStatusFrameFixtures$`)
 
-// readStatusTrace reads the trace at path and reads each of its messages with readRoomFrame. The
-// file is one item per line: the comment "# status-frames trace <name>", name being the file's
-// own, first; a comment naming its capture (capturedAt); other comments, which start with "#"; a
-// "sent <hex>" or "read <hex>" line for each message, in lowercase hex, and right after the read
-// line of each stateless message the room sent, a "stateless <payload>" line holding the payload
-// that message carries as a JSON string, as encoding/json writes it, which JSON.parse reads the
-// same; one end line after them, "end open", "end closed" for a socket that ended with no close
-// frame, or "end closed <code> <reason>" for one the room closed with a close frame (readEnd); and
-// an "expect <state>" line for each frame the room answers with a SyncStatus, after that. It fails
-// on any other line, a line out of that order, a message readRoomFrame cannot read, messages
-// naming more than one document, and a stateless line that is missing or that holds another
-// payload than its message's.
 func readStatusTrace(path string) (statusTrace, error) {
 	content, err := os.ReadFile(path)
 	if err != nil {
@@ -285,10 +210,8 @@ func readStatusTrace(path string) (statusTrace, error) {
 		ends     int
 		captured bool
 		document string
-		// owed is the payload of the stateless message on the line before, whose stateless line
-		// must come next; owing is whether one is owed.
-		owed  string
-		owing bool
+		owed     string
+		owing    bool
 	)
 	number := 0
 	for line := range strings.Lines(string(content)) {
@@ -377,10 +300,6 @@ func readStatusTrace(path string) (statusTrace, error) {
 	return trace, nil
 }
 
-// readEnd reads what follows "end " on a trace's end line: "open", a socket still open when the
-// capture stopped reading; "closed", a socket that ended with no close frame; or "closed <code>
-// <reason>", a socket the room closed with a close frame of that code, in decimal, and reason,
-// one word of printable ASCII. A code no close frame carries is refused (closeFrameCode).
 func readEnd(rest string) (traceSocketEnd, error) {
 	switch rest {
 	case "open":
@@ -402,17 +321,10 @@ func readEnd(rest string) (traceSocketEnd, error) {
 	return traceSocketEnd{ended: true, closeCode: code, closeReason: reason}, nil
 }
 
-// closeFrameCode is whether code is one a close frame carries: from 1000 to 4999, but for 1005,
-// 1006 and 1015, which RFC 6455 (section 7.4.1) keeps for an endpoint to report a close frame with
-// no code, a connection that ended with no close frame, and a failed TLS handshake.
 func closeFrameCode(code int) bool {
 	return code >= 1000 && code <= 4999 && code != 1005 && code != 1006 && code != 1015
 }
 
-// refusedAtTheEnd is whether frames end as the room's refusal of a frame ends a socket's trace:
-// the refusal message (contracts.DocumentUpdateRefusedMessagePrefix, then a JSON array of one or
-// more [client, clock] pairs), then the refused frame's SyncStatus of 0, both read from the room.
-// It fails on a stateless message anywhere else, and on one that is no refusal message.
 func refusedAtTheEnd(frames []traceFrame) (bool, error) {
 	refused := false
 	for index, message := range frames {
@@ -432,16 +344,11 @@ func refusedAtTheEnd(frames []traceFrame) (bool, error) {
 	return refused, nil
 }
 
-// traceEnd is what a trace shows of its socket's end beside its expect lines: how the socket
-// ended, with the code and reason of the close frame the room ended it with, and whether the room
-// refused a frame of it (refusedAtTheEnd).
 type traceEnd struct {
 	traceSocketEnd
 	refused bool
 }
 
-// refusalEnd is the end of a socket whose frame the room refused: the refusal message and the
-// frame's SyncStatus of 0, then the close 4413 DOC_UPDATE_REFUSED.
 var refusalEnd = traceEnd{
 	traceSocketEnd: traceSocketEnd{
 		ended:       true,
@@ -451,24 +358,17 @@ var refusalEnd = traceEnd{
 	refused: true,
 }
 
-// capturedTraceEnds is the end each trace of testdata/status-frames shows, by name. A trace it
-// names nothing of, and one it names that the directory lacks, fail
-// TestTheStatusPeerReadsEachCapturedTrace.
 var capturedTraceEnds = map[string]traceEnd{
-	"edit-answered-0": {},
-	"edit-answered-1": {},
-	"query-awareness": {},
-	"room-sync":       {},
-	// The room's close of a room it evicts drops each socket with no close frame.
+	"edit-answered-0":        {},
+	"edit-answered-1":        {},
+	"query-awareness":        {},
+	"room-sync":              {},
 	"owed-status-at-the-end": {traceSocketEnd: traceSocketEnd{ended: true}},
-	// A parked edit is answered 1, as an earlier build answers it: no refusal and no close.
-	"edit-parks":    {},
-	"edit-refused":  refusalEnd,
-	"step2-refused": refusalEnd,
+	"edit-parks":             {},
+	"edit-refused":           refusalEnd,
+	"step2-refused":          refusalEnd,
 }
 
-// The status peer pairs each SyncStatus with the frame it answers and checks the expected socket
-// end and refusal message against the saved records.
 func TestTheStatusPeerReadsEachCapturedTrace(t *testing.T) {
 	t.Parallel()
 	paths, err := filepath.Glob(filepath.Join("testdata", "status-frames", "*.trace"))

@@ -28,15 +28,6 @@ func v2ListedProvenSessions(t *testing.T, handler http.Handler, project string) 
 	return false
 }
 
-// TestV2PatchWritesAndRemovesTheProvenSessionsSetting: proven_sessions is a setting, so a patch
-// naming it, true or false, needs the settings scope: the shared token is 403 OAUTH_SCOPE_REQUIRED
-// for both and changes nothing. PATCH /api/v2/projects/{key} with proven_sessions true from a token
-// holding settings alone turns the setting on as PUT /api/v1/projects/{key}/proven-sessions does -
-// the answer, GET /api/v2/projects and GET /api/v1/projects all read it on, and one project.updated
-// names the session that wrote it - and a second such patch changes nothing and appends nothing.
-// proven_sessions false from a personal token holding person and settings turns the setting off as
-// the DELETE does, and its event names the person. A PUT on /api/v1 and a patch on /api/v2 read
-// back the same setting in both versions.
 func TestV2PatchWritesAndRemovesTheProvenSessionsSetting(t *testing.T) {
 	t.Parallel()
 	rig := newBrokerTokenRig(t)

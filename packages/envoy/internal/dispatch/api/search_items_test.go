@@ -178,18 +178,6 @@ func storedSearchItems(t *testing.T, database *store.Store, where string, args .
 	return stored
 }
 
-// The fill is one pass over every searchable item, and the two processes of a roll must not both
-// make it: it holds a connection of the lease pool for the whole of it, and the second would walk
-// the same keyset behind the first. So this is two server processes on one database, each with a
-// lease pool of its own. With items of every kind stored and the fill's record not done, the other
-// process takes the lease search-items-fill, as the server takes it, and stands inside its pass.
-// While it stands there this process writes no row of search_items and leaves the cursor where it
-// was, however many times it tries. Once the holder lets go, this process takes the lease at its
-// next try, writes the row of every item as the design gives it, records the fill done, and the
-// fill returns. It runs on a clock the test moves try by try, so twenty tries cost no wall clock.
-//
-// Negative control: a fill that took no lease (database.FillSearchItems called without
-// duty.Exclusive) fills under the held lease and fails the first check; seen failing so.
 func TestSearchTableFillHoldsItsLease(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -311,18 +299,7 @@ func TestSearchTableFillHoldsItsLease(t *testing.T) {
 	}
 }
 
-// The fill's loop stops on the one row that says the fill is over (store.SearchItemsFillDone),
-// and a database without that row answers neither the pass nor the loop's own check: nothing in
-// this release deletes it - 20261201082431 creates the table and inserts the row - so such a
-// database was repaired by hand or restored from a dump taken before that migration, and the loop
-// says so once and stops, as the embeddings fill's does
-// (TestTheEmbeddingProjectKeyFillStopsWhenItsProgressRowIsGone).
-//
-// Negative control: a loop that does not read store.ErrSearchItemsFillGone as the record gone
-// (runSearchItemsFillOn's gone set to nil) arms its wait for another try; seen failing so.
-//
 // If this test fails because it is brittle, delete it.
-//
 // If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // it swaps the default logger (logtest.SetDefault, searchItemsFillStopsWhenItsRecordIsGone).
@@ -330,14 +307,7 @@ func TestSearchTableFillStopsWhenItsRecordRowIsGone(t *testing.T) {
 	searchItemsFillStopsWhenItsRecordIsGone(t, "delete from search_items_fill")
 }
 
-// The same stop for the same reason, the table gone rather than the row in it: Postgres answers
-// the whole statement 42P01 there where it answers no row here, and the store names both with one
-// sentinel (store.ErrSearchItemsFillGone).
-//
-// Negative control: as the row's above; seen failing so.
-//
 // If this test fails because it is brittle, delete it.
-//
 // If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // it swaps the default logger (logtest.SetDefault, searchItemsFillStopsWhenItsRecordIsGone).

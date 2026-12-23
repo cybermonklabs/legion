@@ -1,16 +1,3 @@
-// contract_test.go is the contract layer (built because every fake had been built from the
-// client's assumption): it mounts the real broker handlers
-// (brokerapi.Register with real services on
-// BROKER_TEST_DATABASE_URL, exactly as the cipher/api tests do)
-// behind an httptest.Server, wires Dispatch's own routes to relay to it, and drives every UI
-// action through DISPATCH's routes as a signed-in human — proving the proxy round-trips a real
-// broker, which lists each person's pending requests and the expired ones nobody has dismissed,
-// decides a machine login, a dismissal and a revoke by the login Dispatch names, and refuses
-// every decision of a secret request with the page where a person signed in to the broker
-// decides it. A test needing a secret request decided decides it on
-// that page, signed in to the broker (ciphertest.Decide), as a person does. Skips without
-// BROKER_TEST_DATABASE_URL (via brokerstoretest.Open) or DISPATCH_TEST_DATABASE_URL (via
-// storetest.Open, already required by every other test in this package).
 package api
 
 import (
@@ -392,11 +379,6 @@ func (rig *contractRig) decisionEvents(t *testing.T, recordID string) int {
 	return n
 }
 
-// TestContractDispatchDecidesNoSecretRequest: Dispatch's approve and deny of a pending secret
-// request, by its approver or anyone else and whatever the browser's body names, each relay the
-// broker's 403 DECIDE_ON_BROKER_PAGE carrying the record's page on the broker, and decide nothing:
-// the record stays pending in its approver's inbox. Approved on that page by its approver, signed
-// in to the broker, the request releases its value, and Dispatch's approve still decides nothing.
 func TestContractDispatchDecidesNoSecretRequest(t *testing.T) {
 	t.Parallel()
 	rig := newContractRig(t)
@@ -433,9 +415,6 @@ func TestContractDispatchDecidesNoSecretRequest(t *testing.T) {
 	refused("approve", contractApprover, map[string]any{})
 }
 
-// TestContractMachineLoginDeniedThroughDispatch: a person denies their machine's login through
-// Dispatch with its code, as they approve one: another code is refused CODE_MISMATCH and leaves it
-// pending, its own code denies it, and a later approve is the broker's 409 RECORD_TERMINAL.
 func TestContractMachineLoginDeniedThroughDispatch(t *testing.T) {
 	t.Parallel()
 	rig := newContractRig(t)
@@ -464,10 +443,6 @@ func TestContractMachineLoginDeniedThroughDispatch(t *testing.T) {
 	}
 }
 
-// TestContractGrantsListAndRevokeByApproverThroughDispatch approves a request on the broker's page
-// to mint a grant, lists it through Dispatch's own grants route, then revokes it as the signed-in
-// approver — refused for another login — the human path that ends a grant, distinct from a session
-// ending its own.
 func TestContractGrantsListAndRevokeByApproverThroughDispatch(t *testing.T) {
 	t.Parallel()
 	rig := newContractRig(t)
@@ -515,12 +490,6 @@ func (rig *contractRig) pendingFor(t *testing.T, login string) []contractPending
 	}](t, resp).Pending
 }
 
-// TestContractASharedSecretsRequestIsInItsOperatorsInboxAndAnyoneApprovesIt drives a request
-// whose approver is anyone (a shared human-tier secret): through Dispatch it is in the credential
-// inbox of its session's operator, the person responsible for the agent that asked, and not in the
-// second signed-in person's; that second person, who neither owns nor operates anything, still
-// approves it on the broker's page, the broker records that person's email as the deciding login,
-// the session gets the value, and the request leaves the inbox.
 func TestContractASharedSecretsRequestIsInItsOperatorsInboxAndAnyoneApprovesIt(t *testing.T) {
 	t.Parallel()
 	rig := newContractRig(t)
@@ -578,12 +547,6 @@ func asJSON(t *testing.T, v any) string {
 	return string(data)
 }
 
-// TestContractAnAutomaticGrantIsListedRevokedAndThenAsksItsOwner drives an automatic grant through
-// Dispatch's Live grants: the person whose session holds it sees it listed as automatic, with no
-// approver and no record, and nobody else does; another person cannot revoke it and its operator
-// can, through the same route as an approved grant; after that, the same session's next request for
-// the secret is an approval request to its owner, while another of the person's sessions still
-// gets it at once.
 func TestContractAnAutomaticGrantIsListedRevokedAndThenAsksItsOwner(t *testing.T) {
 	t.Parallel()
 	rig := newContractRig(t)
@@ -753,11 +716,6 @@ func (rig *contractRig) machineLoginsOf(t *testing.T, login string) []contractMa
 	}](t, resp).Credentials
 }
 
-// TestContractAPersonRevokesTheirMachineLoginThroughDispatch drives the machine-login page's
-// routes against the real broker: the person who approved their machine's login sees it listed,
-// and nobody else does; another person's revoke is refused whatever their browser's body names;
-// the person's own revoke ends it, and with it the session the machine enrolled, whose grant then
-// releases nothing and whose machine enrolls no one more.
 func TestContractAPersonRevokesTheirMachineLoginThroughDispatch(t *testing.T) {
 	t.Parallel()
 	rig := newContractRig(t)
@@ -826,13 +784,6 @@ func (rig *contractRig) tokenLogin(t *testing.T) (string, *ecdsa.PrivateKey) {
 	return login.CredentialID, key
 }
 
-// TestContractAServicesTokenLoginIsListedAndRevokedByAnyoneThroughDispatch: the Legion daemon's
-// token login, which no person approves and which has no operator, is listed through Dispatch for
-// every signed-in person, naming its service and its ServiceAccount and no approver, and its
-// launcher authenticates; another person's revoke, whoever their browser's body names, ends it,
-// after which its launcher proofs authenticate nothing; and a device-code login naming the
-// service, which an older daemon would open, is refused SERVICE_LOGS_IN_WITH_TOKEN with nothing
-// for Dispatch to show.
 func TestContractAServicesTokenLoginIsListedAndRevokedByAnyoneThroughDispatch(t *testing.T) {
 	t.Parallel()
 	rig := newContractRig(t)
@@ -876,9 +827,6 @@ func TestContractAServicesTokenLoginIsListedAndRevokedByAnyoneThroughDispatch(t 
 	}
 }
 
-// TestContractAPersonsMachineLoginIsTheirsAloneToApproveThroughDispatch: a person's own machine
-// login is refused NOT_APPROVER to every other signed-in person, and stays pending for the person
-// it names.
 func TestContractAPersonsMachineLoginIsTheirsAloneToApproveThroughDispatch(t *testing.T) {
 	t.Parallel()
 	rig := newContractRig(t)
@@ -898,12 +846,6 @@ func TestContractAPersonsMachineLoginIsTheirsAloneToApproveThroughDispatch(t *te
 	}
 }
 
-// TestContractAnyoneApprovalCannotReleaseAPersonsWithheldSecret drives a request that was pending
-// when its session's operator withheld one of its names: the session's {AUTO_TOKEN, SHARED_KEY}
-// request waits on anyone and is in its operator's Inbox through Dispatch, the operator revokes
-// the session's automatic AUTO_TOKEN grant from Live grants through Dispatch, and a second
-// person, who owns nothing, approving it on the broker's page decides nothing; the operator,
-// AUTO_TOKEN's owner, approves it there and the session reads AUTO_TOKEN on that approval.
 func TestContractAnyoneApprovalCannotReleaseAPersonsWithheldSecret(t *testing.T) {
 	t.Parallel()
 	rig := newContractRig(t)
@@ -993,16 +935,6 @@ func (rig *contractRig) dismissThroughDispatch(t *testing.T, recordID, login str
 	}
 }
 
-// TestContractExpiredSecretRequestStaysInTheInboxUntilDismissed is check
-// c-expired-request-listed's sequence for a secret request, through Dispatch's own routes and the
-// real broker. Two requests wait on one approver, both sessions live, and one is moved past its
-// deadline with no sweep run: the approver's inbox holds both, the live one pending and first with
-// the deadline the broker's clock stamped, the overdue one expired with its deadline. Dispatch's
-// approve and deny of the overdue one are still the broker's 403 DECIDE_ON_BROKER_PAGE. After the
-// broker's sweep ends the overdue request the inbox still holds both, as they were, and a sweep
-// just before the live request's deadline ends nothing. Another person's dismissal is refused
-// whatever their browser's body names; the approver's dismissal answers 200, and the inbox then
-// holds the live request alone.
 func TestContractExpiredSecretRequestStaysInTheInboxUntilDismissed(t *testing.T) {
 	t.Parallel()
 	rig := newContractRig(t)
@@ -1050,15 +982,6 @@ func TestContractExpiredSecretRequestStaysInTheInboxUntilDismissed(t *testing.T)
 	rig.inboxFor(t, contractApprover, live.RecordID+"=pending")
 }
 
-// TestContractExpiredMachineLoginStaysInTheInboxUntilDismissed is the same sequence for a machine
-// login: one written with a deadline already passed beside a live one the machine opened through
-// the broker's device authorization. The approver's inbox holds both, the live one pending and
-// first with the deadline the broker's clock stamped, the overdue one expired with its machine and
-// its deadline and no page. Dispatch's approve and deny of the overdue one, with its own code, are
-// the broker's 409 RECORD_TERMINAL and write nothing. After the broker's machine-login sweep
-// records it expired, the inbox still holds both, and still does after a sweep just before the
-// live login's deadline; the approver's dismissal answers 200, and the inbox then holds the live
-// login alone.
 func TestContractExpiredMachineLoginStaysInTheInboxUntilDismissed(t *testing.T) {
 	t.Parallel()
 	rig := newContractRig(t)

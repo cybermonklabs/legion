@@ -37,12 +37,6 @@ func nameBoundTargets(issueKey, session string) []nameBoundTarget {
 	}
 }
 
-// A new artifact whose name is past maxNewArtifactKeyBytes - 3000 incompressible characters, which
-// main fails inside Postgres with a 500 because artifacts_ref_key_key cannot hold its key - or whose
-// name fits but gives a reference key `<owner>/<slug>` past it, by its own length or by the suffix
-// a taken slug adds, is 400 INVALID_ARTIFACT naming the bound in bytes, on every route that creates
-// one, and writes nothing. A name whose key is exactly the bound is stored, read back by its slug,
-// and takes a second version.
 func TestANewArtifactNamePastTheBoundIsRefused(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})
@@ -101,10 +95,6 @@ func TestANewArtifactNamePastTheBoundIsRefused(t *testing.T) {
 	}
 }
 
-// An artifact stored before the bound under a name and a reference key past it - 5000 characters,
-// which main stores, since Postgres compresses the repeated key into artifacts_ref_key_key - takes
-// writes as before: an upload under its name stores a new version, an edit stores another, and the
-// artifact reads.
 func TestAnArtifactStoredPastTheNameBoundTakesVersionsAndEdits(t *testing.T) {
 	t.Parallel()
 	_, handler, database := browserDocumentService(t)

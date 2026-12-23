@@ -467,10 +467,6 @@ func searchedIssues(results []displaymodel.SearchResult) []string {
 	return keys
 }
 
-// GET /api/v2/search-results narrows every leg to each project project= names, repeated, and to
-// the items written within [from, to): a search of two projects of three answers the issues of
-// those two, echoing both; one of a window that ends before the issues were written answers none;
-// and one project alone answers that project's issue, as /api/v1's one-project search does.
 func TestTheV2SearchNarrowsToTheProjectsAndTheWindowItNames(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -510,10 +506,6 @@ func TestTheV2SearchNarrowsToTheProjectsAndTheWindowItNames(t *testing.T) {
 	}
 }
 
-// The meaning statements of a search of several projects keep the items of those projects
-// and no other: each meaning leg, on the candidate row's own column and on the owner each arm
-// joins, answers the issues of the two projects named out of three whose vectors all stand near
-// the query.
 func TestTheSeveralProjectMeaningStatementsKeepTheProjectsNamed(t *testing.T) {
 	t.Parallel()
 	const spec = "Body text."
@@ -552,13 +544,6 @@ func TestTheSeveralProjectMeaningStatementsKeepTheProjectsNamed(t *testing.T) {
 	}
 }
 
-// GET /api/v2/ci-reconcile-passes answers the passes that started within [from, to), and reads a
-// pass with no end as running only while it is the newest pass of all, inside the window or not:
-// an open pass a newer one has overtaken reads ended_without_completing in a window that ends
-// before the newer began, though its process is live and the lease is held. With neither bound it
-// reads the last 24 hours, as /api/v1 does. The server's live window is pastTheRun, as in
-// TestCIReconcilePassesShowsARunningPass, so the newest pass still reads running however long a
-// loaded machine takes between the heartbeat and the read.
 func TestTheV2CIReconcilePassesReadTheirWindowAndTheTablesNewestPass(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{processLiveWindow: pastTheRun})

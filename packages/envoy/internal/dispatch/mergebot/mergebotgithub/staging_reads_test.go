@@ -180,27 +180,18 @@ func TestRunJobsCountsFailedSteps(t *testing.T) {
 	}
 }
 
-// A job failed in setup when its first failed step, in step order, is a setup step of the steps
-// the bot's push run of ci.yaml runs. On a real leg, the always-run verdict and events check fail
-// after the setup failure too, since the leg ran no test; they do not make the setup failure the
-// leg's own. The listings marked with a job id keep that job's steps as GitHub listed them, in
-// order, with runs of skipped or passed steps cut; runner-added steps (Set up job, Initialize
-// containers, Post steps, Stop containers, Complete job) are listed where GitHub lists them.
 func TestRunJobsReadsASetupFailureByItsFirstFailedStep(t *testing.T) {
 	t.Parallel()
 	step := func(name, conclusion string) map[string]any {
 		return map[string]any{"name": name, "status": "completed", "conclusion": conclusion}
 	}
 	checkout := step("Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1", "success")
-	// ci.yaml's pins of the actions that have a Post step.
 	const setupGo, setupNode, buildx = "Run actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e",
 		"Run actions/setup-node@820762786026740c76f36085b0efc47a31fe5020", "Run docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069"
-	// The runner's closing steps of a leg whose steps all ran (job 153033541491).
 	closing := []any{step("Post Set up Bazel", "success"), step("Post "+buildx, "success"), step("Post "+setupNode, "skipped"),
 		step("Post Run ./.github/actions/setup-bun", "success"), step("Post "+setupGo, "skipped"),
 		step("Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1", "success"),
 		step("Stop containers", "success"), step("Complete job", "success")}
-	// A test leg's steps up to its evidence, each passed (job 153033541491).
 	ranLeg := []any{step("Set up job", "success"), step("Initialize containers", "success"), checkout, step("Download this run's selection", "success"),
 		step(setupGo, "success"), step("Set up Bazel", "success"),
 		step("Validate this leg's selection", "success"), step("Run this leg's ordinary bazel test", "success"),
@@ -222,30 +213,20 @@ func TestRunJobsReadsASetupFailureByItsFirstFailedStep(t *testing.T) {
 			step("Run this leg's ordinary bazel test", "failure"), step(mergebot.FailedTargetsStep, "failure"), step("Set up Bazel for the graph checks", "failure")}, false},
 		{"a setup failure beside a cancelled step", []any{step("Set up job", "success"), step("Pull the test container images", "failure"), step(mergebot.FailedTargetsStep, "cancelled")}, false},
 		{"a step the bot's push run does not run", []any{step("Set up job", "success"), step("Install Playwright Chromium", "failure")}, false},
-		// GitHub's registry login for the job's service images failed (job 152984610788): the runner's
-		// own step, which no workflow names, and the always-run steps after it failed too.
 		{"a service image whose registry login failed", listing([]any{step("Set up job", "success"), step("Initialize containers", "failure"),
 			step("Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1", "skipped"), step("Download this run's selection", "skipped"),
 			step("Set up Bazel", "skipped"), step("Run this leg's ordinary bazel test", "skipped"), step("Keep the ordinary run's evidence", "failure"),
 			step("Run the daily fresh pair and compare it with the ordinary run", "skipped"), step("Keep this leg's evidence", "success"),
 			step("Judge this leg", "failure"), step("Stop containers", "success"), step("Complete job", "success")}), true},
-		// GitHub's artifact service answered HTML at FinalizeArtifact (job 153033541491): the leg's
-		// tests passed, and only the upload of the evidence they wrote failed.
 		{"a leg whose evidence upload the artifact service failed", listing(ranLeg,
 			[]any{step("Keep this leg's evidence", "failure"), step("Judge this leg", "success")}, closing), true},
-		// The cleanup half of a setup step: every step passed and checkout's post step failed.
 		{"a leg whose checkout cleanup failed", listing(ranLeg, []any{step("Keep this leg's evidence", "success"), step("Judge this leg", "success"),
 			step("Post Set up Bazel", "success"), step("Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1", "failure"),
 			step("Stop containers", "success"), step("Complete job", "success")}), true},
-		// The runner's last step: every step passed and Complete job failed.
 		{"a leg whose runner did not complete the job", listing(ranLeg, []any{step("Keep this leg's evidence", "success"), step("Judge this leg", "success")},
 			closing[:len(closing)-1], []any{step("Complete job", "failure")}), true},
-		// A red leg as GitHub lists one (job 153010303244): the ordinary bazel test records its status
-		// and passes, and Judge this leg fails on it. When the evidence upload between them fails too,
-		// the failure is still the leg's own, not setup.
 		{"a red leg whose evidence upload failed", listing(ranLeg, []any{step("Keep this leg's evidence", "failure"),
 			step("Judge this leg", "failure")}, closing), false},
-		// Control: a test failure the leg's own test step shows is not setup either.
 		{"a test failure before a failed evidence upload", listing(ranLeg[:7], []any{step("Run this leg's ordinary bazel test", "failure"),
 			step("Keep the ordinary run's evidence", "success"), step("Keep this leg's evidence", "failure"), step("Judge this leg", "failure")}, closing), false},
 	} {

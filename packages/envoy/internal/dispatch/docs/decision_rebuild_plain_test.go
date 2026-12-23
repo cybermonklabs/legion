@@ -16,13 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-// A loadable spec whose earlier versions leave too many deleted items for the conversion's next
-// write is rebuilt through the upload's own path. An ordinary live writer, even one naming the
-// step's actor, still refuses that result. A process that does not answer whether it holds a room
-// rolls the issue's whole pass back, without retirement or lost debt. Once it leaves, the pass
-// converts every section, retires the decisions document and owes nothing. Every saved version,
-// existing block id, comment anchor and margin record survives the spec's rebuilt history.
-//
 // If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // it holds a history of about a million CRDT items, as the upload regression does.

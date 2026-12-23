@@ -111,16 +111,6 @@ func requireRecordedCarry(t *testing.T, handler http.Handler, issueKey, artifact
 	}
 }
 
-// A person's review and Dispatch's carry, version by version on one spec, then a plan review of
-// a plan: (1) alice's approval of version 1 is no carry; (2) the agent changes the spec and undoes
-// the change, and Dispatch carries her approval to version 3, carries_version 1; (3) the agent does
-// it again, and Dispatch carries that carry to version 5, carries_version 1 still, the version
-// alice approved, though the review it carries is version 3's; (4) her own approval of version 6,
-// whose reason opens with the carry's words, and (5) of version 7, whose reason is a carry's
-// sentence whole and names version 6, which she approved, are no carry: no reason's words set the
-// field; (6) her request for changes is no carry, on the artifact.changes_requested payload too;
-// (7) a plan review's approval is no carry; and (8) the approval read at a cut taken after (2)
-// names the carry.
 // If this test fails because it is brittle, delete it.
 func TestACarriedApprovalIsRecordedAsACarry(t *testing.T) {
 	t.Parallel()
@@ -207,13 +197,6 @@ type carriedPath struct {
 	carries              int
 }
 
-// Every path that carries an approval records the carry: each writes, through writeCarriedReview,
-// a review whose carries_version is the version the person approved, on the reviews reads and in
-// its artifact.approved payload. The inventory is the callers of carryNewestApproval, which hands
-// writeCarriedReview the reason and the version it names: a version write (carryApproval), whose
-// text is the approved text, or that of a version an approval was carried to, or whose every
-// difference is one of the carry cases; an upload (CarryUploadedApproval); and the follow of a
-// closed issue's versions at its reopen (FollowClosedIssueVersions, followVersion).
 func TestACarriedApprovalIsRecordedAsACarryOnEachCarryPath(t *testing.T) {
 	t.Parallel()
 	for _, path := range []struct {
@@ -293,9 +276,6 @@ func TestACarriedApprovalIsRecordedAsACarryOnEachCarryPath(t *testing.T) {
 	}
 }
 
-// Each copy of an approval keeps the review's carries_version, including an explicit null
-// for an approval that Dispatch did not carry. Read JSON members so absence is not mistaken
-// for null, on the stored ask, its opening event, write advice and the retirement event.
 func TestEveryApprovalShapeAnswersTheVersionItsApprovalCarries(t *testing.T) {
 	t.Parallel()
 	for _, carried := range []bool{false, true} {
@@ -394,10 +374,6 @@ func TestEveryApprovalShapeAnswersTheVersionItsApprovalCarries(t *testing.T) {
 	}
 }
 
-// An older build encodes approval without carries_version on both its insert and its
-// hand-back update. The database fills it from the named review, not from the previous
-// request's value. An explicit key is never overwritten, and an unmatched approval stays
-// absent in storage while the ask read answers null.
 func TestAnOlderBuildsApprovalRequestTakesTheVersionItsApprovalCarries(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

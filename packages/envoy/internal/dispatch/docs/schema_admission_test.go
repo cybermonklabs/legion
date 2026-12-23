@@ -218,27 +218,6 @@ func newAdmissionServer(t *testing.T, future bool) (*Service, string, *httptest.
 	return service, artifactID, server
 }
 
-// A page is writable on an open issue when every live server process reads what the page
-// creates (its schema_creatable is at most each process's schema version), some live process
-// creates what the page creates (its schema_creatable is at most the highest creatable version),
-// and the page reads what every live process creates and what the document holds (its
-// schema_version is at least each process's creatable version and the highest since in the
-// document). This process counts as one of them, and so does a process of a build that predates
-// the fleet columns: its row holds no schema numbers, so it counts as reading version 0, which
-// no page's schema_creatable is at or under, and every page is read-only while it lives. A
-// process whose heartbeat lapsed counts for nothing. So after a rollback, when no live process
-// creates what a newer page creates, that page is read-only and an older page stays writable. A
-// page that sends no schema_creatable is a page from before the manifest, every element of which
-// has since 1, so it creates up to 1. The socket's acceptance and its token's answer agree,
-// since the provider takes the second as the socket's scope; the token is the page's
-// schema_version alone, as the provider sends it.
-//
-// The cases are written in the shipped manifest's numbers. The process they run against stages
-// one element it reads and cannot create (newAdmissionServer), so it reads current, one version
-// above the shipped version, and creates up to creates, the shipped creatable version. A page one
-// version older is the shipped build's page, and a live process of the build after this one reads
-// one version above current and creates up to current.
-//
 //nolint:paralleltest // it stages a block in pmdoc's schema manifest for the whole process (pmdoc.UseStagedBlockForTest in newAdmissionServer).
 func TestSchemaAdmissionFollowsTheLiveFleet(t *testing.T) {
 	v, r := pmdoc.SchemaVersion(), pmdoc.SchemaCreatable()
@@ -297,8 +276,6 @@ func TestSchemaAdmissionFollowsTheLiveFleet(t *testing.T) {
 	}
 }
 
-// A closed issue's document is read-only to every page, by the socket and by its token alike.
-//
 //nolint:paralleltest // it stages a block in pmdoc's schema manifest for the whole process (pmdoc.UseStagedBlockForTest in newAdmissionServer).
 func TestSchemaAdmissionOfAClosedIssueIsReadOnly(t *testing.T) {
 	service, artifactID, server := newAdmissionServer(t, false)
@@ -310,12 +287,6 @@ func TestSchemaAdmissionOfAClosedIssueIsReadOnly(t *testing.T) {
 	}
 }
 
-// The provider authenticates with its schema version alone, so a token names the page that
-// presented it and never the socket that sent it: the answer is the admission that socket's own
-// request context carries (authorizeSchemaVersion). A context carrying no admission is read-only;
-// a socket's own token is answered with that socket's admission, as often as it asks; and a token
-// its page never presented is read-only.
-//
 //nolint:paralleltest // it stages a block in pmdoc's schema manifest for the whole process (pmdoc.UseStagedBlockForTest in newAdmissionServer).
 func TestATokenIsAnsweredFromTheAdmissionItsSocketCarries(t *testing.T) {
 	service, artifactID, server := newAdmissionServer(t, false)
@@ -337,14 +308,6 @@ func TestATokenIsAnsweredFromTheAdmissionItsSocketCarries(t *testing.T) {
 	}
 }
 
-// Every live window each process checks its writable document sockets against the fleet again.
-// When a process that creates what an older page cannot represent joins, the older page's socket
-// is closed with the admission-revoked code, on which the provider reconnects, and its reconnect
-// is read-only; a current page's socket stays open and writable. This process reads version and
-// creates up to creatable (newAdmissionServer), so the older page is one version below it, and
-// the process that joins is of the build after this one: it reads one version above version and
-// creates up to version.
-//
 //nolint:paralleltest // it stages a block in pmdoc's schema manifest for the whole process (pmdoc.UseStagedBlockForTest in newAdmissionServer).
 func TestAdmissionRecheckClosesASocketTheFleetNoLongerAdmits(t *testing.T) {
 	service, artifactID, server := newAdmissionServer(t, false)
@@ -374,12 +337,6 @@ func TestAdmissionRecheckClosesASocketTheFleetNoLongerAdmits(t *testing.T) {
 	}
 }
 
-// After a rollback no live process creates what a newer page creates, so the next re-check closes
-// that page's socket with the admission-revoked code, and its reconnect is read-only. A current
-// page's socket stays open and writable. This process reads version and creates up to creatable
-// (newAdmissionServer), and the newer page is of the build after this one, beside a live process
-// of that build: both read one version above version and create up to version.
-//
 //nolint:paralleltest // it stages a block in pmdoc's schema manifest for the whole process (pmdoc.UseStagedBlockForTest in newAdmissionServer).
 func TestAdmissionRecheckClosesANewerPageOnceNoLiveProcessCreatesWhatItCreates(t *testing.T) {
 	service, artifactID, server := newAdmissionServer(t, false)
@@ -412,12 +369,6 @@ func TestAdmissionRecheckClosesANewerPageOnceNoLiveProcessCreatesWhatItCreates(t
 	}
 }
 
-// Each pass of the re-check is counted with the sockets that pass closed: none on a pass over a
-// fleet that admits both pages; the older page's socket on the pass after a process of the next
-// build joins; and none on a pass after that, which finds the older page's socket closing and the
-// current page's still admitted. The fleet is the one
-// TestAdmissionRecheckClosesASocketTheFleetNoLongerAdmits builds.
-//
 //nolint:paralleltest // it stages a block in pmdoc's schema manifest for the whole process (pmdoc.UseStagedBlockForTest in newAdmissionServer).
 func TestAdmissionRecheckCountsEachPassAndTheSocketsItClosed(t *testing.T) {
 	service, artifactID, server := newAdmissionServer(t, false)
@@ -451,12 +402,6 @@ func TestAdmissionRecheckCountsEachPassAndTheSocketsItClosed(t *testing.T) {
 	}
 }
 
-// A pass runs on its caller's context: with that context already ended it cannot read the live
-// processes, answers that error, closes nothing and is not counted, so a socket the fleet no
-// longer admits stays writable; a pass on a live context then closes that socket alone, the one
-// the failed pass left. The fleet is the one
-// TestAdmissionRecheckClosesASocketTheFleetNoLongerAdmits builds.
-//
 //nolint:paralleltest // it stages a block in pmdoc's schema manifest for the whole process (pmdoc.UseStagedBlockForTest in newAdmissionServer).
 func TestAdmissionRecheckOnAnEndedContextClosesNothingAndSaysSo(t *testing.T) {
 	service, artifactID, server := newAdmissionServer(t, false)
@@ -492,14 +437,6 @@ func TestAdmissionRecheckOnAnEndedContextClosesNothingAndSaysSo(t *testing.T) {
 	}
 }
 
-// A pass counts the sockets it closed on that pass, and no socket a pass before it closed, whose
-// admission stays registered until its own ServeHTTP removes it. Here the admissions are made
-// as authorize makes them (admitSchemaSocket) and no ServeHTTP removes any, so every one stays
-// registered through both passes: two pages reading this build's version, which a process that
-// creates one version above it stops admitting, and a page reading that version, which it keeps
-// admitting. The first pass once that process joins closes the two and counts 2; the second
-// finds the two revoked and the third admitted, closes nothing and counts 0; and the third's
-// socket is writable throughout.
 // If this test fails because it is brittle, delete it.
 func TestAdmissionRecheckCountsOnlyTheSocketsThatPassClosed(t *testing.T) {
 	t.Parallel()
@@ -620,26 +557,6 @@ func waitForAStalledDocumentWrite(t *testing.T, socket *serverSocket, dialed tim
 	return stall
 }
 
-// A revoke ends the socket with a close frame of ygo's own, which gorilla's WriteControl puts on
-// the connection between two of ygo's frames: it waits up to a second for the frame already going
-// out and never cuts into one (docs/site/src/content/docs/dispatch/server/processes.md, "Two builds at once"). ygo sends a page the
-// document in frames of at most 64 KiB, so here the document is sized past what the server's send
-// buffer and the page's receive buffer hold together, and the page reads nothing until the
-// re-check has revoked its socket: the server's writer stops inside a frame of the document, and
-// the revoke arrives while that frame is going out. The page goes on reading nothing for a quarter
-// of ygo's one-second wait, so the revoke has that frame stalled in front of it, and then reads:
-// every frame whole, that one included, and the close with the admission-revoked code after them -
-// never a protocol error from a frame cut in half, and never the bare 1006 of a connection closed
-// without a frame. The socket's record shows the revoke did arrive while a frame was going out:
-// a write began before the revoke and returned after it.
-//
-// A write seen stalled is not stalled for good: the page's kernel goes on taking bytes the page
-// never reads, so that write can return a while later and the writer stall again on a later one.
-// A CI run saw it: the write seen stalled returned while the fleet's new process was being written
-// to the database, 618 ms before the revoke. So the database work is done before the stall is
-// waited for, the revoke is taken the moment the stall is seen, and the write in flight at the
-// revoke is read off the record afterwards rather than taken to be the one seen stalled.
-//
 //nolint:paralleltest // it stages a block in pmdoc's schema manifest for the whole process (pmdoc.UseStagedBlockForTest). Both buffers are read back before anything is seeded, and the document is sized from them.
 func TestARevokeWaitsForTheMessageTheServerHasInFlight(t *testing.T) {
 	sendGrant := sendBufferGrant(t)
@@ -724,58 +641,6 @@ func spanningParagraph() string {
 	return spanningRevokeMarker + strings.Repeat(" spanning", 2*pageFrameBytes/len(" spanning"))
 }
 
-// A page on a slow link takes nothing from its socket for longer than the revoked close waits, so
-// it reads the connection's end as 1006 rather than 4412 and loses nothing by it; the rule is in
-// docs/site/src/content/docs/dispatch/server/processes.md, "Two builds at once". This pins what the revoke promises
-// a page owed a document far bigger than its buffers, on real sockets, and nothing else. The
-// server accepts every socket with the send buffer serverSendBufferRequest asks for, and the
-// document is seeded at a size that grant holds whole (slowPageDocumentSize): past 64 KB, so ygo
-// sends it in several of its frames of at most 64 KiB (stateFrameBytes), and hundreds of times
-// what the slow page's 4096-byte receive buffer takes. That page connects and never reads a byte,
-// so when the re-check revokes its socket the whole document is queued on the wire to a page that
-// has taken none of it, and the server's writes of it have returned, so every byte of it is in the
-// record this test reads. Of the revoke alone, this requires:
-//
-//   - the re-check returns that page's admission and no other;
-//   - the server's side of that socket ends on the revoke's own close: a write of the
-//     admission-revoked close frame begins after the revoke (ygo's context watcher sends it on
-//     errSchemaRevoked), whether or not the page's buffers take its bytes, and its ServeHTTP
-//     returns, once ygo's closing handshake, which the page never answers, has run out; a socket
-//     that ends with no such write ended for another reason;
-//   - no document byte reaches that socket after the revoke: one more edit goes into the room
-//     straight after it, and of the frames the socket carries past those its connection had let
-//     out when the revoke came (socketEnd), the only frame allowed is the admission-revoked close
-//     frame; no write carries a byte once the socket is closed; and that edit's own mark is in no
-//     byte the socket carries. That boundary is the connection's own count, taken under the lock
-//     every frame is decided under, so the verdict is the order of the revoke and the frames and
-//     no clock's;
-//   - the bytes the server wrote to that socket are whole websocket frames throughout, and end
-//     either on that close frame or at a cut the page reads as 1006 - never a frame cut in half
-//     and resumed, never another close code, and never a byte after a close;
-//   - that stream holds the whole document, past 64 KB in several frames up to the SyncStep2
-//     that ends ygo's answer, so this is a page that really was owed more than its buffers could
-//     take;
-//   - nothing the revoked page sends once the close frame is out reaches the document: it types
-//     an edit while the closing handshake holds its socket open, and that edit is in neither the
-//     room, the stored history nor the document a reader is served;
-//   - nor does a message the page began before the revoke and finishes once the close frame is
-//     out: ygo's read loop takes its first frame before the revoke, and the socket's connection
-//     hands ygo every byte of it but the last, which the page sends after the end, so ygo never
-//     holds it whole (socketEnd), and that edit too is in neither the room, the stored history
-//     nor the document a reader is served;
-//   - the page's reconnect syncs the server's whole document, the edit made after the revoke
-//     included.
-//
-// The end is read off the bytes the server wrote, never off the page's socket, and the page's own
-// drain is never timed. The server closes the socket once ygo's closing handshake, which the page
-// never answers, runs out (ygoCloseHandshakeTimeout), so its kernel holds what it had already
-// queued as an orphaned FIN-WAIT-1 socket, draining into a receive window the page's
-// 4096-byte SO_RCVBUF clamped when it connected and no later SetReadBuffer reopens: a few
-// kilobytes per zero-window probe, some 200 ms apart on a loaded runner, so a page owed a
-// hundred kilobytes still needs many seconds to reach the FIN, and timing that would measure the
-// runner's TCP pacing and nothing of the revoke. TCP delivers the server's bytes in order and
-// then that FIN, so the stream checked here is exactly what the page reads.
-//
 //nolint:paralleltest // it stages a block in pmdoc's schema manifest for the whole process (pmdoc.UseStagedBlockForTest). The document is cut to the send buffer this host's kernel grants, read back before anything is seeded: the server's writes of it have to return with every byte queued, since a write that blocked would have put nothing in the record below.
 func TestARevokedSlowPageEndsOnACodeItReconnectsOnAndSyncsWhole(t *testing.T) {
 	grant := sendBufferGrant(t)
@@ -1039,15 +904,6 @@ func admitSchemaSocket(t *testing.T, service *Service, room, token string, prese
 	return context.WithValue(ctx, connectionContextKey{}, &connectionState{admission: admission}), admission
 }
 
-// Two sockets of one room can present one token - the page's token is its schema_version alone -
-// so a token's answer is the admission of the socket that sent it, which that socket's own request
-// context carries, and never the admission of another socket of the same room and token. Here a
-// page creating up to 1 and a page creating up to 2 are both admitted writable while the fleet
-// reads version 2 and creates up to 2; the re-check under a fleet that creates up to 1 revokes the
-// page creating up to 2, and the one creating up to 1 is still admitted. Each socket's token is
-// then answered from its own admission - the live socket read-write and the revoked one read-only
-// - whichever of the two asks first. Matching a token to a socket by its key, or by the order the
-// two arrive in, answers one of these orders wrongly, since neither says which socket sent it.
 func TestATokenIsAnsweredFromItsOwnSocketInEitherOrder(t *testing.T) {
 	t.Parallel()
 	for _, order := range []struct {
@@ -1106,11 +962,6 @@ func TestATokenIsAnsweredFromItsOwnSocketInEitherOrder(t *testing.T) {
 	}
 }
 
-// A revoked socket's page reconnects on the close, and that reconnect is admitted: nothing of the
-// revoked socket stands in its way, however late the revoked socket's own token arrives. Here the
-// revoked socket is still open and its token still unanswered, and the reconnect - read-only now,
-// since the fleet no longer admits the page - is admitted and answered read-only, while the
-// revoked socket's late token is answered read-only too.
 // If this test fails because it is brittle, delete it.
 func TestARevokedPagesReconnectIsAdmittedBesideItsLateToken(t *testing.T) {
 	t.Parallel()
@@ -1145,14 +996,6 @@ func (credentialExpiredStandIn) CloseCode() (int, string) {
 	return contracts.DocumentAdmissionRevokedCloseCode, contracts.DocumentAdmissionRevokedCloseReason
 }
 
-// An update that reaches the room once its socket's request context has ended is refused
-// (refuseClosedSocket), and the refusal is a *websocket.PeerClose with the code and reason of the
-// cause's CloseCode, which is found through a wrapper too. ygo closes a peer it refuses with that
-// PeerClose's code, and with 4205 for a refusal that is no PeerClose, so this pins that a page
-// refused on a revoke, a schema switch or an expired credential reads its cause's own code, the
-// one that cause's close frame carries and the page reconnects on, and never 4205. A cause with no
-// CloseCode, the plain cancel whileCallerResolves makes once a credential stops resolving, is the
-// refusal itself, and an update on a live socket is not refused.
 func TestSchemaAdmissionRefusesAClosedSocketsUpdateWithItsCausesCloseCode(t *testing.T) {
 	t.Parallel()
 	revoked := &websocket.PeerClose{Code: contracts.DocumentAdmissionRevokedCloseCode, Reason: contracts.DocumentAdmissionRevokedCloseReason}

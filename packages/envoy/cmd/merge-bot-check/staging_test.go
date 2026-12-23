@@ -54,15 +54,6 @@ func TestStagingNamedFixtures(t *testing.T) {
 	}
 }
 
-// The merge bot's staging push starts ci.yaml's push run on the bot's branch. This fixture is
-// merge-bot-check's own --record of a real such run, 49673787694: a push of this pull request's
-// head bcc5aa37 to a bot branch, with its attempt-1 jobs and every test leg's bazel-bep artifact,
-// unchanged. That run failed on tests later commits of this pull request fix, so the checker must
-// fail it on the run's and ci-ok's conclusions, and on who pushed it: sjawhar-agent[bot]
-// (329211056), not the bot, is its actor and attempt 1's triggering actor, as GitHub's
-// attempts/1 answers for that run. Every job name, ref, event and cache artifact the checker
-// requires is one ci.yaml makes on that push. A check that required a job or artifact ci.yaml does
-// not make there would add a failure or an UNKNOWN line.
 // If this test fails because it is brittle, delete it.
 func TestStagingJudgesARecordedPushRunOfCIYAMLByItsConclusionsAlone(t *testing.T) {
 	var stdout, stderr bytes.Buffer
@@ -113,11 +104,6 @@ func stagingRunStandIn(t *testing.T, fixture stagingRecord, attemptOne, latest m
 	}))
 }
 
-// The record keeps who started the run and who triggered its first attempt, each as GitHub's
-// login and id, so a --from-file replay judges the identities the live read saw. The run object
-// names attempt 2's triggering actor, as GitHub answers for a re-run (agent-infra run 50374203422:
-// attempts/1 names sjawhar-agent[bot], the run object github-actions[bot]); the record holds
-// attempt 1's. Attempt 1's actor and triggering actor differ, so a swap or a copy shows.
 func TestStagingCollectsTheActor(t *testing.T) {
 	fixture := readFixture[stagingRecord](t, "staging", "synthetic-pass")
 	server := stagingRunStandIn(t, fixture, stagingRunJSON(t, 1, standInBot, standInAgent), stagingRunJSON(t, 2, standInBot, standInActions))
@@ -153,9 +139,6 @@ func TestStagingCollectsTheActor(t *testing.T) {
 	}
 }
 
-// A re-run of the bot's staging run by another actor is refused, not passed: attempt 1 is the
-// bot's, but GitHub's run object answers attempt 2, started by octocat. The checker reads the
-// latest attempt and gives UNKNOWN, since a re-run replaces the legs' artifacts.
 // If this test fails because it is brittle, delete it.
 func TestStagingReRunByAnotherActorIsRefused(t *testing.T) {
 	fixture := readFixture[stagingRecord](t, "staging", "synthetic-pass")
@@ -169,9 +152,6 @@ func TestStagingReRunByAnotherActorIsRefused(t *testing.T) {
 	}
 }
 
-// checkStaging holds the run's actor and attempt 1's triggering actor each to App 5341240's bot
-// user by GitHub's login and id: another identity fails and names it, and one it cannot read is
-// UNKNOWN.
 func TestStagingActorIdentity(t *testing.T) {
 	bot := &runActor{Login: "legion-implementer[bot]", ID: 343353655}
 	person := &runActor{Login: "octocat", ID: 583231}

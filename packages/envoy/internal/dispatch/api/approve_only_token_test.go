@@ -1,10 +1,3 @@
-// approve_only_token_test.go holds Dispatch's side of a person's approvals through the secrets
-// broker's proxy: the broker mints a token of the one scope approve for a person's approve grant,
-// binds it to its own pod's key and spends it for the session, never releasing it. Dispatch serves
-// that token, an approve-only one, as its person with the scopes person and approve on the routes
-// its approve list names and on caller-introspection routes, and refuses it on every other route
-// before the route runs. Every test here runs Dispatch's real registered server
-// (newBrokerTokenRigOn), its real verifier and its real route table.
 package api
 
 import (
@@ -68,13 +61,6 @@ func refusedAsApproveOnly(response *httptest.ResponseRecorder) bool {
 	return response.Code == http.StatusForbidden && gateRefusalOf(response).Code == contracts.DispatchApproveOnlyToken
 }
 
-// TestAnApproveOnlyTokenApprovesAsItsPersonAndNothingElse: Dispatch's registered server answers
-// the approve-only token's review of a document 201 and records the review as its person's, while
-// the person-scoped token of the same session - the box's own - is refused 403
-// OAUTH_SCOPE_REQUIRED naming approve on the same route. The approve-only token's comment on the
-// issue, its mint and change of a personal token, and its change of the project's access record are
-// refused 403 APPROVE_ONLY_TOKEN, and neither the comment nor the token is recorded. Each holds on
-// /api/v1 and on /api/v2.
 func TestAnApproveOnlyTokenApprovesAsItsPersonAndNothingElse(t *testing.T) {
 	t.Parallel()
 	rig := newApproveOnlyRig(t, testServerOptions{})
@@ -139,11 +125,6 @@ func TestAnApproveOnlyTokenApprovesAsItsPersonAndNothingElse(t *testing.T) {
 	}
 }
 
-// TestEveryRowTheApproveListDoesNotNameRefusesAnApproveOnlyTokenBeforeItsHandler walks every row of
-// the registered table, its test hooks in: each caller-introspection route answers 200; each other
-// row the approve list does not name, and GET /ws/live, answers 403 APPROVE_ONLY_TOKEN; and each row
-// the list names whole answers anything but that refusal. TestAnApproveOnlyTokenIsHeldToTheStatesOfAByStateRoute
-// walks rows the list names by state. A walk that walked nothing fails.
 // If this test fails because it is brittle, delete it.
 func TestEveryRowTheApproveListDoesNotNameRefusesAnApproveOnlyTokenBeforeItsHandler(t *testing.T) {
 	t.Parallel()
@@ -183,13 +164,6 @@ func TestEveryRowTheApproveListDoesNotNameRefusesAnApproveOnlyTokenBeforeItsHand
 		walked, liveSocketPattern, listed, introspection, walked-listed-introspection+1)
 }
 
-// TestAnApproveOnlyTokenIsHeldToTheStatesOfAByStateRoute walks every /api/v2 row the approve list
-// names by state, and sends each state the row declares under the approve-only token: it is refused
-// 403 APPROVE_ONLY_TOKEN exactly when the row's states for the token leave it out, so a state the
-// list does not give the token cannot be reached by naming it. The states are read from each row's
-// union, never listed here. A state the token may not send carries an Idempotency-Key, and none of
-// those keys is claimed: the check runs before the keyed layer. A walk that sent no state the token
-// may send, or none it may not, fails.
 // If this test fails because it is brittle, delete it.
 func TestAnApproveOnlyTokenIsHeldToTheStatesOfAByStateRoute(t *testing.T) {
 	t.Parallel()

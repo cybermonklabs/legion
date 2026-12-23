@@ -22,7 +22,6 @@ func TestEveryListingReadsTheNextPageItsLinkNames(t *testing.T) {
 	const runPath = repoPath + "/actions/runs/7"
 	const closeEventsPath = repoPath + "/issues/7/events"
 	now := time.Now().UTC().Truncate(time.Second)
-	// Each Actions page holds one item, fewer than any Actions listing's per_page.
 	actions := func(body []byte) (int, int, error) {
 		var answer struct {
 			Items []json.RawMessage `json:"items"`
@@ -256,7 +255,7 @@ func TestEveryListingReadsTheNextPageItsLinkNames(t *testing.T) {
 			wantItems, wantCalls := 2, int32(2)
 			switch row.name {
 			case "check runs":
-				wantItems = 4 // The two recorded pages hold two entries each.
+				wantItems = 4
 			case "NewestIssueCloseEventSince":
 				wantItems, wantCalls = 1, 3
 			}
@@ -267,8 +266,6 @@ func TestEveryListingReadsTheNextPageItsLinkNames(t *testing.T) {
 	}
 }
 
-// A Link relation whose page number or cursor go-github cannot read fails the listing: ending
-// there would hand on the pages read so far as the whole listing.
 func TestALinkWhosePageGoGitHubCannotReadFailsTheListing(t *testing.T) {
 	ctx := t.Context()
 	now := time.Now().UTC().Truncate(time.Second)
@@ -285,10 +282,9 @@ func TestALinkWhosePageGoGitHubCannotReadFailsTheListing(t *testing.T) {
 	}
 	for _, row := range []struct {
 		name, path, refusal string
-		// first and second are the Link header values of the first and the second answer.
-		first, second []string
-		body          string
-		list          func(*Client) error
+		first, second       []string
+		body                string
+		list                func(*Client) error
 	}{
 		{name: "a next page that is no number", path: comments, refusal: "the next page link names no page number",
 			first: []string{`<{origin}` + comments + `?page=two>; rel="next"`}, body: `[{"id":1}]`, list: listComments},
@@ -346,9 +342,6 @@ func TestALinkWhosePageGoGitHubCannotReadFailsTheListing(t *testing.T) {
 	}
 }
 
-// An Actions listing ends where the items it holds reach the total GitHub counts, or at an empty
-// page, whatever page its Link names next: a Link that repeats or goes back would otherwise
-// never end it. A listing read whole that ends short of that total fails.
 func TestAnActionsListingEndsAtGitHubsCountOrAnEmptyPage(t *testing.T) {
 	ctx := t.Context()
 	const repoPath = "/repos/acme/widgets"
@@ -407,8 +400,6 @@ func TestAnActionsListingEndsAtGitHubsCountOrAnEmptyPage(t *testing.T) {
 		}{
 			{"a next link after the items GitHub counts", []string{`{"items":[1,2],"total_count":2}`}, 2, ""},
 			{"an empty page that names a next page", []string{`{"items":[1],"total_count":3}`, `{"items":[],"total_count":3}`}, 1, "with 1 of the 3 items GitHub counts listed"},
-			// Page 2 lists the third item of page 1's count but counts two, so the walk ends at the
-			// count and no short-count check sees it: only a total that changed refuses it.
 			{"a total that changes between its pages", []string{`{"items":[1,2],"total_count":3}`, `{"items":[3],"total_count":2}`}, 3, "GitHub counts 2 items, and counted 3 on page 1"},
 		} {
 			t.Run(listing.name+"/"+end.name, func(t *testing.T) {

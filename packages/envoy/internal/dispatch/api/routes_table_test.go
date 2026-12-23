@@ -87,10 +87,6 @@ func TestRouteIndexListsEveryRouteSortedByPathThenMethod(t *testing.T) {
 	}
 }
 
-// WriteRouteIndex is what `envoy-dispatch routes` prints and the docs site's API reference is
-// generated from: every route of one version, as GET /api/v1 or GET /api/v2 serves it, and no test
-// hook. Each index lists its own version's routes alone, and GET /api/v2 answers them all on one
-// page.
 func TestWriteRouteIndexCarriesEveryRouteTheTableHas(t *testing.T) {
 	t.Parallel()
 	mux := http.NewServeMux()
@@ -163,10 +159,6 @@ func requireRouteNames(t *testing.T, what string, got map[string]bool, want []st
 	}
 }
 
-// TestEveryIDRouteIsNamed: the walk that refuses a table whose {id} or {block_id} routes do not
-// say what that id names runs over a fixture holding a route that states no ID, one that resolves
-// nothing and says why not at once, one that resolves an id without naming that 404, and one that
-// states an ID with no id to name, and fails on each.
 func TestEveryIDRouteIsNamed(t *testing.T) {
 	t.Parallel()
 	withID := func(pattern string, entry *idRoute) apiRoute {
@@ -308,23 +300,6 @@ func personalTokenOwnedBy(t *testing.T, database *store.Store, owner string, sco
 	return plaintext
 }
 
-// Every row's auth cell is checked against what its handler does to a cookie caller, a bearer,
-// and an anonymous request, so GET /api/v1 cannot describe a route the server refuses (or
-// admits) differently. A row that names OAuth scopes is checked against three bearers: the
-// deployment's shared token, which holds no scope and is refused OAUTH_SCOPE_REQUIRED; a
-// person's own token holding exactly the scopes the row declares, which is admitted; and, on a
-// row that names `approve`, a token of that person holding `person` alone, which is refused.
-// That last probe is what holds the gate to the table: without it a row the table declares
-// `approve` whose gate asked only for `person` would pass every test here. A row whose authority
-// rule holds on the probe itself - one that holds where a query key names no value, which the
-// probe never sends (GET /api/v2/agents/{session_id}/artifacts's list form) - is checked as a
-// row naming that rule's scopes is.
-//
-// A token holding `person`, `approve` and `p0`, the widest set a person's token may hold, keeps
-// every route the others reach (G4 of dispatch://INFRA-5637): it is admitted on every row that
-// admits the token holding `person` and `approve`, and on every `any` row that names no scope,
-// where the shared token is admitted. No probe body names a priority (routeProbeBody), so no
-// probe meets the check a priority of 0 makes.
 // If this test fails because it is brittle, delete it.
 func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 	t.Parallel()

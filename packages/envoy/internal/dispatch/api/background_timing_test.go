@@ -64,8 +64,6 @@ func (l *lineCarriers) carriedStatements() []string {
 	return append([]string(nil), l.carried...)
 }
 
-// A request context must be detected and a detached context must not: the timing test below uses
-// this tracer to decide whether delivery work still carries the request's access-log timing.
 func TestLineCarriersDistinguishesRequestTimingFromDetachedWork(t *testing.T) {
 	t.Parallel()
 	var carriers lineCarriers
@@ -84,11 +82,6 @@ func TestLineCarriersDistinguishesRequestTimingFromDetachedWork(t *testing.T) {
 	}
 }
 
-// A broadcast's copies are work no part of which runs behind its request: this build's create
-// commits each copy's delivery intent and sends nothing itself, and the relay beside the server
-// sends them, on its own goroutine and its own context (dispatch://INFRA-7343). The listener
-// holds every send until the request's line is written, so each send is made after the line, and
-// that line's db_ms, db_calls and db_wait_ms count none of its statements.
 func TestABroadcastsDeliveryAddsNothingToItsRequestsLine(t *testing.T) {
 	t.Parallel()
 	release := make(chan struct{})

@@ -45,10 +45,7 @@ type issueCreateClientsConfig struct {
 	Issuer     string `json:"issuer"`
 }
 
-// TestIssueCreateClientsLive is the real-process/browser client proof. Only external identity
-// providers are fixtures. All grants, mints, edits and creates go through the running products.
 func TestIssueCreateClientsLive(t *testing.T) {
-	// Serial: this proof upgrades one database and drives one browser cookie context.
 	for _, name := range []string{storetest.DatabaseURLEnv, cipherstoretest.DatabaseURLEnv, "ISSUE_CREATE_CLIENTS_EVIDENCE_DIR", "ISSUE_CREATE_WEB_DIST", "ISSUE_CREATE_CLI_ROOT", "ISSUE_CREATE_BROWSER_TMPDIR"} {
 		if os.Getenv(name) == "" {
 			t.Fatalf("%s is required; a skipped run is not a client proof", name)
@@ -121,7 +118,6 @@ func TestIssueCreateClientsLive(t *testing.T) {
 	secrets = issueCreateDSNSecrets(secrets, database, brokerDatabase)
 	file("secrets.json", `[]`)
 	logs := map[string]*cmdtest.Process{}
-	// Never publish raw process output, including a failed mutant's token-mint diagnostics.
 	t.Cleanup(func() {
 		for _, process := range logs {
 			receiverStop(t, process)
@@ -220,9 +216,6 @@ func TestIssueCreateClientsLive(t *testing.T) {
 	receiverStop(t, on.Process)
 }
 
-// The normal Go reverse proxy forwards upgrades and flushes streams. Only finite credential and
-// create JSON answers are inspected. Static assets, websocket frames and event streams pass as-is.
-// receiverFront remains the CLI-only recorder used by the receiver proof and by the real broker.
 type issueCreateClientsFront struct {
 	wire  *receiverFront
 	dbMu  sync.Mutex

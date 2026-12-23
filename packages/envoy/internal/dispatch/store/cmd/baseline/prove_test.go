@@ -33,7 +33,6 @@ func TestTheProveRefusesItsInputs(t *testing.T) {
 	onMain := repo.commit(set)
 	repo.setMain(onMain)
 	side := repo.sideCommit(onMain, set)
-	// The proof refuses both inputs before it connects, so the server is never reached.
 	args := []string{"--database-url", "postgres://prove@127.0.0.1:1/unreached", "--repo", repo.dir}
 	prove := func(t *testing.T, set crafted) (int, string) {
 		t.Helper()
@@ -69,11 +68,8 @@ func checkoutRoot(t *testing.T) string {
 	return strings.TrimSpace(string(out))
 }
 
-// embeddedSources is the source builds the two proofs of the embedded set share, so the source
-// commit's driver is built once for both. TestMain makes its directory and removes it.
 var embeddedSources = &sourceBuilds{}
 
-// embeddedHistoryRepo is the proof part's declared Git fixture. Native tests use the checkout.
 var embeddedHistoryRepo string
 
 func embeddedProof(t *testing.T) (*proof, []pgmigrate.Migration) {

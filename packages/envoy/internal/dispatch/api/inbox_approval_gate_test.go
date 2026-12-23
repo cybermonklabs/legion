@@ -179,9 +179,6 @@ func createGateProjects(t *testing.T, handler http.Handler) {
 	createReferenceAPIProject(t, handler, "FREE")
 }
 
-// Each surface reads the same kinds at 3 and 12 rows, including an answer row in both Replies
-// pages. Every row's gate has the expected steps and states, and exactly the issue read's bytes.
-// Count both individual statements and round trips so an N+1 read fails even inside one batch.
 func TestTheInboxReadsCarryTheGateInAFixedNumberOfStatements(t *testing.T) {
 	t.Parallel()
 	counter := &roundTrips{}
@@ -535,9 +532,6 @@ func TestMyRepliesApprovalGatesUseThePageSnapshot(t *testing.T) {
 	requireSeededGate(t, "next read", seeded, read())
 }
 
-// A stored list that holds the retired `decisions` step reads without it in the gate, as every
-// read of a stored list does (gatedStepsWithout): the issue read and the Inbox draw no line of
-// that step, and a list of that step alone gates the spec.
 func TestTheApprovalGateReadsAStoredListWithoutTheDecisionsStep(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)

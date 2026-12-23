@@ -15,28 +15,18 @@ import (
 	"testing"
 )
 
-// credentialClass is what one writer does to a credential. It decides what the process that runs
-// the writer owes its identity cache once the write commits (credentialCensusRule).
 type credentialClass int
 
 const (
-	// endsACredential is a writer after which a credential that resolved stops resolving: a
-	// cookie signed under an earlier session generation, a sign-in whose membership is
-	// forgotten, a personal token revoked or given a narrower set of scopes.
 	endsACredential credentialClass = iota + 1
-	// makesOrConfirms is a writer that makes a credential, or confirms or extends one, so that
-	// nothing that resolved before it stops resolving.
 	makesOrConfirms
 )
 
-// credentialWriter is one entry of the census: the writer's class, and why it has that class.
 type credentialWriter struct {
 	class credentialClass
 	why   string
 }
 
-// credentialCensusRule is what an unlisted writer is told: the rule its class carries, and where
-// that rule is proved, since this census proves only that the writer is named.
 const credentialCensusRule = "Every function that writes a credential is on the census (credentialWriters) with its class.\n" +
 	"A writer that ends a credential (endsACredential: after it, a cookie, a sign-in or a personal token that\n" +
 	"resolved stops resolving) drops the writing process's identity-cache entry once its transaction commits\n" +
@@ -45,21 +35,6 @@ const credentialCensusRule = "Every function that writes a credential is on the 
 	"process is refused. A writer that makes or confirms one (makesOrConfirms) drops nothing.\n" +
 	"This census reads names; that table proves the drop."
 
-// credentialWriters is the census: every function of the Dispatch server (internal/dispatch and
-// cmd/dispatch) that holds a statement writing a credential, by the file it is declared in (a path
-// within the module) and its name (credentialFunction), with its class. A credential write is one
-// of user_sessions, of the refresh_token, confirmed_at or sub columns of people, or of agent_tokens
-// or agent_read_tokens in any column but last_used_at alone (writesACredential). A writer the scan
-// finds and this map does not name reds the test, and so does an entry that no writer answers,
-// since an entry for a function that writes no credential any more says nothing.
-//
-// A function is listed for the statement it holds, not for the writes of the functions it calls:
-// the handlers that call revokeAgentTokenOf, and retirePlainBeforeSignIn and
-// RetirePlainRefreshTokens, which call retire, hold no credential write of their own and are not
-// listed. PgPeopleStore.Record is not listed either: it inserts an email alone, and the columns of
-// a sign-in are left null.
-//
-// The reason beside each entry is for the reader. Nothing here compares it with the code.
 var credentialWriters = map[string]map[string]credentialWriter{
 	"internal/dispatch/api/agent_tokens.go": {
 		"server.createAgentTokenFrom": {makesOrConfirms, "the mint: a new row of agent_tokens or " +
@@ -97,23 +72,8 @@ var credentialWriters = map[string]map[string]credentialWriter{
 	},
 }
 
-// envoyModuleRoot is the envoy module's root, from this package.
 const envoyModuleRoot = "../../.."
 
-// TestEveryStatementThatWritesACredentialIsListedWithItsClass holds the names half of the rule the
-// identity cache rests on (credentialCensusRule): every writer of a credential is on the census,
-// with the class that says whether it must drop the writing process's cache entry. A writer added
-// tomorrow - a `delete from user_sessions`, a second revoke of a personal token - reds here until
-// its function is on the census with its class. What this test does not prove is the drop itself:
-// TestARevocationOnTheSameProcessIsRefusedAtTheNextRequest holds a row for each writer that ends a
-// credential.
-//
-// Its reach is the statement as the scan can assemble it: a literal, or a chain of literals and
-// package-level constants (credentialStringConstants), read by table name. A statement whose table
-// a runtime value fills names no table and is outside it; the census of item-row writers, the
-// code rule itemwriters (internal/lint/itemwriters, its unspelledTableWrites), refuses that shape
-// across the module, so such a write reaches neither census unnamed. Migration SQL is not Go and
-// is not read.
 func TestEveryStatementThatWritesACredentialIsListedWithItsClass(t *testing.T) {
 	unlisted, stale, err := credentialCensusFindings(credentialWriters,
 		filepath.Join(envoyModuleRoot, "internal", "dispatch"), filepath.Join(envoyModuleRoot, "cmd", "dispatch"))
@@ -143,10 +103,6 @@ func TestEveryStatementThatWritesACredentialIsListedWithItsClass(t *testing.T) {
 	}
 }
 
-// TestTheCredentialCensusNamesAnUnlistedWriterByItsFunction is the census's control. The scan of
-// testdata/credential_census names revokeEveryAgentToken, whose `update agent_tokens set
-// revoked_at = now()` no entry lists, by its function; it passes over recordAgentTokenUse, which
-// writes a token's last use alone; and it names the entry that no writer of the fixture answers.
 func TestTheCredentialCensusNamesAnUnlistedWriterByItsFunction(t *testing.T) {
 	census := map[string]map[string]credentialWriter{
 		"credential_census/writers.go": {
@@ -168,10 +124,6 @@ func TestTheCredentialCensusNamesAnUnlistedWriterByItsFunction(t *testing.T) {
 	}
 }
 
-// credentialCensusFindings scans roots (credentialWrites) and holds what it finds to census: each
-// writer that no entry names, as "<path> <function>: <statement>", and each entry that no writer
-// answers, as "<file> <function>", both sorted. An entry's file is a path within the module and is
-// matched by suffix, so an entry reads the same whichever directory the scan starts from.
 func credentialCensusFindings(census map[string]map[string]credentialWriter, roots ...string) (unlisted, stale []string, err error) {
 	writes, err := credentialWrites(roots...)
 	if err != nil {
@@ -201,8 +153,6 @@ func credentialCensusFindings(census map[string]map[string]credentialWriter, roo
 	return slices.Compact(unlisted), stale, nil
 }
 
-// censusFileOf is the file key of the census entry that names function, declared in the file at
-// path, and empty when no entry does.
 func censusFileOf(census map[string]map[string]credentialWriter, path, function string) string {
 	for file, functions := range census {
 		if _, listed := functions[function]; listed && strings.HasSuffix(path, "/"+file) {
@@ -212,20 +162,12 @@ func censusFileOf(census map[string]map[string]credentialWriter, path, function 
 	return ""
 }
 
-// credentialWrite is one statement the scan finds that writes a credential: the path of its file
-// as the walk reached it, the function that holds it (credentialFunction), and its text.
 type credentialWrite struct {
 	path      string
 	function  string
 	statement string
 }
 
-// credentialWrites parses every Go file under roots that a build compiles - no test file, and
-// nothing under a directory named testdata or starting with _ or ., which go build passes over -
-// and answers each statement inside a function that writes a credential (writesACredential). A
-// statement outside any function is a declaration, such as revokeSessionsSQL, and is passed over:
-// each function that runs it names the constant, and the constant map puts its text in that
-// function's statement.
 func credentialWrites(roots ...string) ([]credentialWrite, error) {
 	type source struct {
 		path string
@@ -286,7 +228,6 @@ func credentialWrites(roots ...string) ([]credentialWrite, error) {
 				if writesACredential(statement) {
 					writes = append(writes, credentialWrite{path: source.path, function: name, statement: statement})
 				}
-				// The whole concatenation is one statement; its parts are not statements of their own.
 				return false
 			})
 		}
@@ -294,9 +235,6 @@ func credentialWrites(roots ...string) ([]credentialWrite, error) {
 	return writes, nil
 }
 
-// credentialFunction is the name the census gives a function: its own name, or for a method its
-// receiver's type and its name (PgPeopleStore.End), since one file may declare two methods of one
-// name on different types.
 func credentialFunction(function *ast.FuncDecl) string {
 	if function.Recv == nil || len(function.Recv.List) == 0 {
 		return function.Name.Name
@@ -318,38 +256,19 @@ func credentialFunction(function *ast.FuncDecl) string {
 }
 
 var (
-	// credentialSQLWhitespace collapses the whitespace of a statement, so a clause written across
-	// lines of a raw string reads as one line.
 	credentialSQLWhitespace = regexp.MustCompile(`\s+`)
-	// credentialTableWrite matches each write of a credential table in a statement, wherever it
-	// sits: a data-modifying common table expression writes one as a top-level statement does.
-	// Its groups are the verb and the table.
-	credentialTableWrite = regexp.MustCompile(`\b(insert into|update|delete from|merge into|truncate(?: table)?|copy) ` +
+	credentialTableWrite    = regexp.MustCompile(`\b(insert into|update|delete from|merge into|truncate(?: table)?|copy) ` +
 		`(?:only )?(?:public\.)?(user_sessions|agent_tokens|agent_read_tokens|people)\b`)
-	// copyIn matches what follows the table of a copy that writes it (`copy t (a, b) from`); a
-	// copy to a file or a program reads the table.
-	copyIn = regexp.MustCompile(`^(?: ?\([^()]*\))? from\b`)
-	// updateSet matches what follows the table of an update up to its set clause, past an alias.
-	updateSet = regexp.MustCompile(`^ (?:(?:as )?\w+ )?set `)
-	// conflictSet matches the set clause an insert's `on conflict ... do update` writes.
-	conflictSet = regexp.MustCompile(`\bdo update set `)
-	// insertColumns matches the column list that follows the table of an insert or a copy, past
-	// an alias.
+	copyIn        = regexp.MustCompile(`^(?: ?\([^()]*\))? from\b`)
+	updateSet     = regexp.MustCompile(`^ (?:(?:as )?\w+ )?set `)
+	conflictSet   = regexp.MustCompile(`\bdo update set `)
 	insertColumns = regexp.MustCompile(`^(?: as \w+)? ?\(([^()]*)\)`)
-	// setClauseEnd matches where a set clause ends at its own depth.
-	setClauseEnd = regexp.MustCompile(`^ (?:where|returning|from)\b`)
+	setClauseEnd  = regexp.MustCompile(`^ (?:where|returning|from)\b`)
 )
 
-// writesACredential reports whether a normalised statement writes a credential: user_sessions in
-// any way, the refresh_token, confirmed_at or sub column of people, or agent_tokens or
-// agent_read_tokens in any column but last_used_at alone, which a token's use writes
-// (agentTokenUse) and which ends no credential and makes none. A delete, a truncate or a merge of
-// a credential table writes one whatever its columns, and so does a write whose columns the scan
-// cannot read: an insert with no column list, or a set clause it cannot split.
 func writesACredential(statement string) bool {
 	matches := credentialTableWrite.FindAllStringSubmatchIndex(statement, -1)
 	for index, match := range matches {
-		// Each write reads up to the next one, so a statement of several writes is read one by one.
 		end := len(statement)
 		if index+1 < len(matches) {
 			end = matches[index+1][0]
@@ -362,8 +281,6 @@ func writesACredential(statement string) bool {
 	return false
 }
 
-// writesCredentialColumns reports whether one write, its verb and table, with rest the text that
-// follows the table, writes a credential (writesACredential).
 func writesCredentialColumns(verb, table, rest string) bool {
 	switch {
 	case verb == "copy" && !copyIn.MatchString(rest):
@@ -389,14 +306,11 @@ func writesCredentialColumns(verb, table, rest string) bool {
 			return column == "refresh_token" || column == "confirmed_at" || column == "sub"
 		})
 	case verb != "update":
-		// A new token is a credential whatever columns its insert names.
 		return true
 	}
 	return slices.ContainsFunc(columns, func(column string) bool { return column != "last_used_at" })
 }
 
-// insertedColumns is the column list of the insert or copy whose text after its table is rest, and
-// false when it names none, which is every column.
 func insertedColumns(rest string) ([]string, bool) {
 	list := insertColumns.FindStringSubmatch(rest)
 	if list == nil {
@@ -409,8 +323,6 @@ func insertedColumns(rest string) ([]string, bool) {
 	return columns, true
 }
 
-// assignedColumns is the columns a set clause assigns, the clause starting where opener matches in
-// rest, and false when rest holds no such clause or the scan cannot split it.
 func assignedColumns(rest string, opener *regexp.Regexp) ([]string, bool) {
 	at := opener.FindStringIndex(rest)
 	if at == nil {
@@ -422,7 +334,6 @@ func assignedColumns(rest string, opener *regexp.Regexp) ([]string, bool) {
 		if !assigns {
 			return nil, false
 		}
-		// A row of columns, `(a, b) = (...)`, assigns each.
 		for column := range strings.SplitSeq(strings.Trim(strings.TrimSpace(target), "()"), ",") {
 			columns = append(columns, strings.Trim(strings.TrimSpace(column), `"`))
 		}
@@ -430,9 +341,6 @@ func assignedColumns(rest string, opener *regexp.Regexp) ([]string, bool) {
 	return columns, len(columns) > 0
 }
 
-// setItems splits a set clause at its commas of its own depth, up to where the clause ends: a
-// where, a returning or a from of its own depth, a parenthesis that closes around it (a common
-// table expression's), a semicolon, or the end of the statement.
 func setItems(clause string) []string {
 	var items []string
 	depth, start, quoted := 0, 0, false
@@ -459,14 +367,6 @@ func setItems(clause string) []string {
 	return append(items, clause[start:])
 }
 
-// credentialStringConstants maps every package-level string constant of files - and every `var`
-// bound to the same shapes - to its value, keyed `<package>.<name>`, so a statement assembled from
-// a shared piece (`insert into agent_tokens ` + agentTokenInsert) is read with the piece in place.
-// The item-row census, the code rule itemwriters, reads a constant's value from go/types through
-// the fold of internal/lint/internal/sqltext; a test of this package parses files with no types,
-// so it resolves them itself: to a fixpoint, since a constant is written from another, and a key
-// two packages of one name declare with different values is dropped, so it renders as a gap
-// rather than as either value.
 func credentialStringConstants(files []*ast.File) (map[string]string, error) {
 	type declaration struct {
 		pkg   string
@@ -517,13 +417,6 @@ func credentialStringConstants(files []*ast.File) (map[string]string, error) {
 	return nil, fmt.Errorf("string constants did not settle in %d passes", len(declarations)+1)
 }
 
-// credentialLiteralText renders a string literal, or a `+` chain of literals and constants, as its
-// text, as sqltext's fold (Result.Text, internal/lint/internal/sqltext) does for the code rule
-// itemwriters. A bare identifier resolves in pkg, its own package; a qualified one resolves in the
-// package it names. Inside a `+` chain an operand that resolves to nothing renders as the string
-// literals it holds, padded with spaces, so a query built around a runtime value is still read for
-// the parts that are known; on its own it is not text at all, so the expression holding it keeps
-// being walked.
 func credentialLiteralText(expression ast.Expr, pkg string, constants map[string]string) (string, bool) {
 	switch node := expression.(type) {
 	case *ast.BasicLit:
@@ -562,8 +455,6 @@ func credentialLiteralText(expression ast.Expr, pkg string, constants map[string
 	return "", false
 }
 
-// literalsWithin renders every string literal inside an expression the scan could not resolve,
-// joined by spaces, so the words of a clause built at run time still reach the statement.
 func literalsWithin(expression ast.Expr) string {
 	var parts []string
 	ast.Inspect(expression, func(node ast.Node) bool {

@@ -63,9 +63,6 @@ var routeOwnerLockTable = []routeOwnerLockCase{
 	{name: "the ask follow route", route: "PUT /api/v1/asks/{id}/followers/{session_id} (changeAskFollower)", ready: readyAskFollow},
 }
 
-// TestEveryRouteOnTheRouteTableWaitsForItsOwnerLockHoldingNoTransactionID holds the owner lock
-// of each route of routeOwnerLockTable and requires the route to wait for it having written
-// nothing, then to finish once the lock is given back (holdWriterBehindOwnerLock).
 // If this test fails because it is brittle, delete it.
 func TestEveryRouteOnTheRouteTableWaitsForItsOwnerLockHoldingNoTransactionID(t *testing.T) {
 	t.Parallel()
@@ -606,16 +603,6 @@ func (f itemRowFixture) rowCount(t *testing.T, query string, arg any) int {
 	return count
 }
 
-// A delivery's send is settled in a transaction of its own once the listener answers, and that
-// transaction takes the receipt owner's lock before it updates the attempt (settleRelayIntent,
-// events.Broker.LockOwners), so it waits for a writer of that owner holding no transaction id.
-// The test holds the message's send at the listener, takes the issue's owner lock while it is
-// held, then lets the send answer: the settle must queue behind the lock having updated nothing,
-// and record the attempt sent once the lock is given back.
-//
-// That settle is the relay's, made after the write has answered: the create's own answer carries
-// the attempt as it stood inside its wait for the relay's outcome, so what the lock holds up is
-// read on the attempt row, not on the request (dispatch://INFRA-7343).
 func TestADeliverySettleWaitsForItsReceiptOwnersLockHoldingNoTransactionID(t *testing.T) {
 	t.Parallel()
 	entered, release := make(chan struct{}, 1), make(chan struct{})

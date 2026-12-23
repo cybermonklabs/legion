@@ -1,24 +1,3 @@
-// issue_resolved_events_test.go holds Dispatch to J3 of dispatch://INFRA-5793 (check
-// j-c-events). When a write to one issue changes the priority another issue resolves to
-// (resolved_priority), or the issue that priority comes from (priority_from), in any project -
-// a move or a detach of an issue above it, or a change or a clear of the own priority of an issue
-// above it - Dispatch appends one issue.updated on that other issue, in the write's own
-// transaction. Its changed names each of the two fields that moved and nothing else, its payload
-// is the issue whole as the write left it, and its actor is the write's. Such an event is quiet:
-// it wakes no session and reaches no route or claimant, while the event log and the event feed
-// carry it. Every issue.* event whose payload is the issue carries both fields, and a write of an
-// issue's own priority names in changed each of the two it moved. Every write of a priority or a
-// parent takes one lock, so two such writes on one tree end with events their reads agree with.
-//
-// The rows read j-c-events' seed (seedResolvedEvents), each on a server and a seed of its own, and
-// read the event log as the store holds it, as events_test.go does.
-//
-// The plan's decision 20 builds E1's conditional row, a reader who cannot see a project reading
-// an event of it with no inherited priority, only where an issue read calls access.Resolve or
-// access.VisibleProjectsSQL, INFRA-3862's read rule. No issue read calls either, so this file
-// holds no such row, as issue_resolved_priority_test.go holds none of R2's, R4's and R5's.
-//
-// The tests need DISPATCH_TEST_DATABASE_URL, as every test of this package that opens a store.
 package api
 
 import (
@@ -273,18 +252,6 @@ func (n issueNames) requireResolvedEvents(t *testing.T, handler http.Handler, da
 	}
 }
 
-// TestAWriteAppendsAQuietEventOnEachIssueWhoseResolvedPriorityItChanged (E1): on the event seed,
-// with an issue Y (none) whose child Yc has none beside it, a person at a browser writes in turn:
-// R's priority from 2 to 0; an own priority of 0 on C, then a clear of it; a move of Y under R; a
-// clear of M0's own priority; a PATCH that sets no parent on Y; and B's status change to done with
-// unlink_children. After each, the issues other than the written ones that gained an issue.updated
-// naming only resolved_priority and priority_from are exactly, with its changed: C, G and O, 0 from
-// R, [resolved_priority]; G, 0 from C, [priority_from]; G, 0 from R, [priority_from]; and, naming
-// both fields, Yc, 0 from R; M0c, 1 from B; Yc, none; M0c, none. M1 and M1c gain none. A
-// rule that appends an event only where resolved_priority moves fails the two rows of G; a detach
-// that skips the walk under the issue it writes fails the last two. Each such event has the
-// actor and the created_at of the written issue's own event, and carries the issue whole, and the
-// written issue's own event carries both fields and names each that moved.
 func TestAWriteAppendsAQuietEventOnEachIssueWhoseResolvedPriorityItChanged(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -405,13 +372,6 @@ func issueLogHolds(t *testing.T, handler http.Handler, key string, id int64) boo
 	return slices.ContainsFunc(decodeBody[[]logged](t, response), func(event logged) bool { return event.ID == id })
 }
 
-// TestAResolvedPriorityEventWakesNoSession (E2): C's route names a session and another session
-// claims C. Of the events of a person's write of R's priority from 2 to 0, each issue.updated it
-// appends on C, G and O, naming only the resolved fields, is stored with notify false although a
-// person wrote it; the outbox publishes it to neither the session that holds C's route nor C's
-// claimant, and hands every envelope of it with quiet true; and C's, G's and O's event logs and
-// the event feed carry it. A Quiet that answers false for such an event fails each of those but
-// the logs. R's own issue.updated is not quiet.
 func TestAResolvedPriorityEventWakesNoSession(t *testing.T) {
 	t.Parallel()
 	published := &recordingOutboxPublisher{}
@@ -510,10 +470,6 @@ func TestAResolvedPriorityEventWakesNoSession(t *testing.T) {
 
 var issueEventsWithTheIssue = []string{"issue.closed", "issue.created", "issue.updated"}
 
-// TestEveryIssueEventThatCarriesTheIssueCarriesTheResolvedPriority (E3): issue.created,
-// issue.updated and issue.closed, each made by a person's write of an issue with no priority of
-// its own under a parent at P1 and read from the issue's event log, carry resolved_priority 1 and
-// priority_from the parent, so a payload that leaves either out, or carries it null, fails.
 func TestEveryIssueEventThatCarriesTheIssueCarriesTheResolvedPriority(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -563,11 +519,6 @@ func TestEveryIssueEventThatCarriesTheIssueCarriesTheResolvedPriority(t *testing
 	}
 }
 
-// TestAnOwnPriorityWriteNamesTheResolvedFieldsThatMoved (E4): on the event seed, a person's write
-// of C's own priority from none, which inherits 2 from R, to 1 names changed [priority
-// resolved_priority priority_from]; a write of M1's own priority from 1 to 3 names [priority
-// resolved_priority], and not priority_from, which stays none; and a retitle of C names [title],
-// neither resolved field.
 func TestAnOwnPriorityWriteNamesTheResolvedFieldsThatMoved(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -589,12 +540,6 @@ func TestAnOwnPriorityWriteNamesTheResolvedFieldsThatMoved(t *testing.T) {
 	}
 }
 
-// TestAWriteOverALargeSubtreeAppendsOneEventEachInOneTransaction (E5): a root at P2 with 2,600
-// issues under it, made by direct SQL in one statement, none with a priority of its own. A
-// person's write of the root's priority to 0 answers 200, and each of the 2,600 issues has
-// exactly one new issue.updated, stored with notify false, naming changed [resolved_priority] and
-// carrying resolved_priority 0 from the root, each with the created_at of the root's own event.
-// No time bound is asserted (docs/testing/a-test-in-internaldispatchapi-internaldispatchdocs-or-the-daemons-internalintake-runs-beside-the-others.md); the write's time is logged for the pull request.
 func TestAWriteOverALargeSubtreeAppendsOneEventEachInOneTransaction(t *testing.T) {
 	t.Parallel()
 	const descendants = 2600
@@ -698,16 +643,6 @@ func (s secondWrite) String() string {
 	return fmt.Sprintf("no answer, a lock waiter: %t", s.waiting)
 }
 
-// TestTwoPriorityWritesOnOneTreeEndWithRightEvents (E6): a middle M, at its own P2, under a root
-// R at P1, with a child Mc (none). A person's clear of M's own priority is held once it has read M
-// under M's owner lock (server.afterIssueLoad), and a person's write of R's priority to 0 is sent
-// beside it: it must not answer until the clear is released, since every write of a priority or a
-// parent takes one lock (the plan's decision 9). The wait for it ends on the first of its answer,
-// which fails the row, or a lock of the test's own database it waits on, which releases the clear;
-// no clock bounds it. Once both answer, each of R, M and Mc reads as the two writes in that order
-// leave it, R 0 its own and M and Mc 0 from R, and its newest event says the priority its read
-// answers. Two writes that each read the tree as it was before the other leave Mc's newest event
-// at 1 from R.
 func TestTwoPriorityWritesOnOneTreeEndWithRightEvents(t *testing.T) {
 	t.Parallel()
 	release, let := heldUntilReleased(t)

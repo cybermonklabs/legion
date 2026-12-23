@@ -506,9 +506,6 @@ func (f meaningDocumentDateFixture) requireDocumentsAndDates(t *testing.T, rows 
 	}
 }
 
-// TestTheMeaningDocumentArmAnswersMainsRowsAndDates compares the shared arm generator's rows,
-// dates and complete weighted answers with the frozen statements for every scope and exclusion.
-// Present-time statements mask this arm; separate tests check their actual mask and keyword hits.
 // If this test fails because it is brittle, delete it.
 func TestTheMeaningDocumentArmAnswersMainsRowsAndDates(t *testing.T) {
 	t.Parallel()

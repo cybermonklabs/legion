@@ -6,15 +6,6 @@ import (
 	"time"
 )
 
-// TestARunsEndIsAnInputTheFactsAreClosedAt: an issue's facts are closed at the newest input they
-// read (newestInput), and the end of a run of a step of a role the issue's plan defines is one: the
-// fallback timeline turns a failed run's return into implementing there (fallbackMarks). The open
-// issue below was last written to at hour 4.25, the `in_progress` its checker's step starts with
-// (Issue.stepStatus), and the checker's run fails and returns its task at hour 30, the next day,
-// with nothing written after it. Closed at hour 4.25, its facts would be computed at the UTC
-// midnight after that, hour 24, when the run had not ended, and grown from there the checker's
-// bar would run on for ever: 32 hours at hour 36 rather than the 26 the run held, and the
-// implementer's bar would stand still at 2 hours rather than grow from the return on.
 func TestARunsEndIsAnInputTheFactsAreClosedAt(t *testing.T) {
 	end := hour(30)
 	issue := newIssue("INFRA-1").worked("implementer", hour(0)).statusAt(hour(0), "in_progress").
@@ -25,7 +16,6 @@ func TestARunsEndIsAnInputTheFactsAreClosedAt(t *testing.T) {
 	if got, want := timelineOf(population, issue), []string{"implementing 0-2", "testing 2-4", "step:checker 4-30", "implementing 30-36"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("the fallback timeline is %v, want %v", got, want)
 	}
-	// The computation itself reads the run's end: the checker holds the 26 hours its run held.
 	if checker := factsAt(population, nil)[issue.Key].Bars["checker"].Hours; checker != 26 {
 		t.Fatalf("the computation at hour 36 gives the checker %g hours, want 26", checker)
 	}

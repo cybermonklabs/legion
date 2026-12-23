@@ -9,10 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 )
 
-// DISPATCH_MERGE_BOT_STACKS reaches the boot and the bot the boot makes, its names trimmed and
-// lowercased; blank names no repository, and an entry that is not one of the merge window's
-// repositories, a repository named twice or an empty entry refuses the start, naming the setting
-// and the entry.
 func TestMergeBotStacksSetting(t *testing.T) {
 	t.Parallel()
 	t.Run("normalized names reach boot and the bot", func(t *testing.T) {

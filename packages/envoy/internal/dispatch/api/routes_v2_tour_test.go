@@ -101,34 +101,6 @@ func tourSteps() []tourStep {
 	return steps
 }
 
-// TestV2RouteTour walks every /api/v2 route the rules of /api/v2 bind, one step at least each,
-// and holds each step to what every route answers alike:
-//
-//   - contract: each step answers with the expected status. The same response must match the
-//     committed /api/v2 document for that operation and status: required members, declared
-//     members and content type.
-//   - unknown-keys: each step sent again with ?zz_undeclared=1 is answered 400 QUERY_KEY_UNKNOWN,
-//     naming the key and every key the route declares, and writes nothing (R4).
-//   - undeclared-members: each write step sent with a body member, or an upload's field, the
-//     route does not declare is answered the status the step names, as it is without it (R4).
-//   - missing-objects: each step whose path names a stored object, sent naming one that does not
-//     exist, is answered 404 with that object's code (decision 11, R7).
-//   - unauthenticated: each step of a route that is not public, sent with no credential, is
-//     answered 401 with the identity layer's code.
-//   - replays: each write step sent twice under one Idempotency-Key is answered the same body the
-//     second time (the same JSON value, for a route whose Replay or Reread answers the resource
-//     afresh, but the members its step names as answered as they stand, ReplayMoves), marked a
-//     replay, with no second event; a route whose answer holds a secret answers the repeat 409
-//     KEY_COMMITTED (R8).
-//   - conditional-reads: each GET step that answers 200 is read plain, under gzip, and then again
-//     naming each read's ETag in If-None-Match (requireConditionalReads): a JSON answer carries a
-//     strong ETag and Cache-Control: private, no-cache, or its route's own, and answers 304 with no
-//     body to its own tag, and a row that names NoETag carries no ETag.
-//
-// Each subtest runs beside the others, on a tour of its own (newRouteTour) with steps of its own
-// (tourSteps): unknown-keys fingerprints the whole database around each write step and replays
-// counts the whole event log, so a write a subtest beside them made on a shared tour would read
-// as the step's own.
 func TestV2RouteTour(t *testing.T) {
 	t.Parallel()
 

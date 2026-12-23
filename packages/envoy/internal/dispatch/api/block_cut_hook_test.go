@@ -46,9 +46,6 @@ func readBlockCut(t *testing.T, database *store.Store, document, block string) s
 	return held
 }
 
-// The block-cut hook is a route of the test hooks alone: without DISPATCH_TEST_HOOKS neither its
-// /api/v1 path nor its /api/v2/_test path is mounted, and each answers 404; with them, a caller
-// with no identity is refused 401. Either way the block keeps its excerpt, its sum and its texts.
 func TestTheBlockCutHookIsMountedOnlyUnderTestHooks(t *testing.T) {
 	t.Parallel()
 	for _, hooks := range []bool{false, true} {

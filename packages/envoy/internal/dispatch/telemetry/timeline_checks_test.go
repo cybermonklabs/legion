@@ -11,10 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
 )
 
-// result adds a result recorded on issue by worker (a person where worker is empty) against check
-// of checkIssue at commit, with role, the role Dispatch stored for the recording session, as
-// Dispatch appends it: result.recorded on the check's issue, its payload naming the issue it was
-// recorded on (model.CheckResultEventPayload). It answers the result's id.
 func (f *timelineFixture) result(issue, checkIssue, when, worker, role, check, commit, verdict string) string {
 	f.t.Helper()
 	id := uuid.NewString()
@@ -28,14 +24,12 @@ func (f *timelineFixture) result(issue, checkIssue, when, worker, role, check, c
 	return id
 }
 
-// retraction adds result.retracted of the result id, recorded on issue against check of checkIssue.
 func (f *timelineFixture) retraction(issue, checkIssue, when, worker, id, check, commit string) {
 	f.t.Helper()
 	f.dispatch(checkIssue, "result.retracted", when, session(worker), f.payload(model.CheckResultRetractedEventPayload{ResultID: id,
 		Issue: issue, CheckIssue: checkIssue, CheckBlockID: check, CommitSHA: commit, Reason: "The run read the wrong commit."}))
 }
 
-// payload is value as the JSON object Dispatch writes of it.
 func (f *timelineFixture) payload(value any) map[string]any {
 	f.t.Helper()
 	data, err := json.Marshal(value)
@@ -49,23 +43,6 @@ func (f *timelineFixture) payload(value any) map[string]any {
 	return payload
 }
 
-// Every check run has its stage record (INFRA-979 plan row 73; gap 7 of INFRA-9398's telemetry
-// gaps, where a merger's session ran checks with no tester visit): a result recorded against a
-// check joins the stage visit it was recorded in, and a result recorded in no visit is a visit of
-// its own. TL-31's tester step holds its tester's result and hand-off, and the merger's step its
-// merger's two results, one of them retracted; the merger's later results at two revisions, after
-// its step ended, are two check runs of the merger (one per revision), and a session that holds no
-// role records one more, a check run of stage `check`. A person's result is a check run of no
-// session. A reviewer's hand-off with no visit is a visit of its own, as before. TL-32 is a child
-// whose tester runs its parent TL-33's check: Dispatch appends the result on TL-33, and it joins
-// the tester's visit on TL-32, where it was recorded, and makes no visit on TL-33; a person's
-// result after that visit is a check run, and TL-32's later return marks the tester's visit, not
-// the check run. Every result and every hand-off is in exactly one visit. The one-time fill
-// REFERENCE.md gives refills events.check_results, and the stored rows carry the checks and
-// hand-offs as the live view gives them. The controls: the view with no result (as #11906's view,
-// which reads none: the check runs do not appear), one whose results join no visit, one whose
-// returns may mark a check run, and the results keyed by the check's issue, which moves TL-32's
-// tester's result to TL-33.
 func TestEveryCheckRunHasItsStageRecord(t *testing.T) {
 	store := migratedStoreWith(t, telemetrytest.EnvOptions())
 	holdTimelineRefreshes(t, store)
@@ -128,8 +105,6 @@ func TestEveryCheckRunHasItsStageRecord(t *testing.T) {
 	if got := visits(); got != wantVisits {
 		t.Errorf("events.stage_visits of TL-31 to TL-33:\n got %s\nwant %s", got, wantVisits)
 	}
-	// TL-32's return marks the tester's visit, the newest ended before it but the check run, which no
-	// return marks.
 	const returnsQuery = "SELECT stage, return_row, return_number FROM events.stage_visits WHERE project = 'TL' AND issue_key = 'TL-32' AND return_row != ''"
 	if got, want := timelineRows(t, store, returnsQuery), "tester\ttests\t1"; got != want {
 		t.Errorf("TL-32's return (stage, row, number): got %q, want %q", got, want)
@@ -139,7 +114,6 @@ func TestEveryCheckRunHasItsStageRecord(t *testing.T) {
 		t.Errorf("control: events.stage_visits whose returns may mark a check run gives TL-32's return %q, want the check run's", got)
 	}
 	restore()
-	// Every result recorded on an issue is in exactly one of its visits, and so is every hand-off.
 	const coverageQuery = "SELECT count(), uniqExact(r.result_id), countIf(v.n = 1) FROM (SELECT issue_key, result_id FROM events.check_results FINAL " +
 		"WHERE project = 'TL' AND type = 'result.recorded') AS r LEFT JOIN (SELECT issue_key, c.id AS result_id, count() AS n FROM events.stage_visits " +
 		"ARRAY JOIN checks AS c WHERE project = 'TL' AND issue_key IN ('TL-31', 'TL-32', 'TL-33') GROUP BY issue_key, result_id) AS v " +
@@ -167,8 +141,6 @@ func TestEveryCheckRunHasItsStageRecord(t *testing.T) {
 		}
 		restore()
 	}
-	// The control of the view that reads no result is the view before this change: it gives no
-	// check run, the visit of TL-31's roleless session above among them.
 	restore = changedView(t, store, "stage_visits", "type = 'result.recorded') AS recorded", "type = 'result.recorded' AND 0) AS recorded")
 	if got := timelineRows(t, store, "SELECT count() FROM events.stage_visits WHERE project = 'TL' AND issue_key = 'TL-31' AND session = 'ses_x31'"); got != "0" {
 		t.Errorf("control: events.stage_visits with no result gives %s visits of the roleless session, want 0", got)
@@ -179,8 +151,6 @@ func TestEveryCheckRunHasItsStageRecord(t *testing.T) {
 		t.Helper()
 		refillCheckResults(t, store)
 	}
-	// Keyed by the check's issue, the child's result is TL-33's, a check run there, and TL-32's
-	// visit holds none.
 	restoreFeed := changedFeed(t, store, "check_results_mv", "if(f.result_issue = '', f.issue_key, f.result_issue) AS issue_key", "f.issue_key AS issue_key")
 	refill()
 	if got := visits(); got == wantVisits || !strings.Contains(got, "TL-33\ttester\t1\t1") {
@@ -200,8 +170,6 @@ func TestEveryCheckRunHasItsStageRecord(t *testing.T) {
 		t.Errorf("the stored visits' checks differ from the live view's:\nstored %s\n  live %s", stored, live)
 	}
 
-	// REFERENCE.md's read of a day's hand-offs and check results, as Dispatch's login reads it: every
-	// one has its stage record; two hand-offs and six results are visits of their own.
 	day := referenceSQL(t, "-- Each hand-off and check result of a day, with the stage record it has.")
 	if len(day) != 1 {
 		t.Fatalf("REFERENCE.md's read of a day is %d statements, want 1", len(day))
@@ -212,9 +180,6 @@ func TestEveryCheckRunHasItsStageRecord(t *testing.T) {
 	}
 }
 
-// refillCheckResults runs the one-time fill REFERENCE.md gives (its statements as an agent copies
-// them) over an emptied events.check_results, as the admin login: the store's result events reach
-// it again through events.issue_facts.
 func refillCheckResults(t *testing.T, store *telemetrytest.Store) {
 	t.Helper()
 	statements := append([]string{"TRUNCATE TABLE events.check_results"},
@@ -226,7 +191,6 @@ func refillCheckResults(t *testing.T, store *telemetrytest.Store) {
 	}
 }
 
-// dispatchIn adds Dispatch's event kind of issue in project, as dispatch does in the fixture's.
 func (f *timelineFixture) dispatchIn(project, issue, kind, when string, actor model.Actor, payload map[string]any) {
 	f.t.Helper()
 	f.event++
@@ -237,14 +201,6 @@ func (f *timelineFixture) dispatchIn(project, issue, kind, when string, actor mo
 	f.publish = append(f.publish, telemetrytest.Publish{Route: "dispatch-outbox", Event: data})
 }
 
-// A check result is a record of the issue it was recorded on, in that issue's own project, never
-// of its check's: a tester of private PRIV-3 records a result against the check of public PUB-1,
-// which Dispatch appends on PUB-1. legion_reader reads no visit of it through
-// events.stage_visits_public; PRIV-3's own visits hold it, a check run there; the change feed
-// marks (PRIV, PRIV-3) changed and never (PUB, PRIV-3); and the refresh stores PRIV-3's row with
-// that visit. The control is the materialized view that keys the result by its check's project
-// (the event's), which gives a public visit `PUB PRIV-3` holding the private issue's check, marks
-// (PUB, PRIV-3) changed and leaves PRIV-3's visits empty.
 func TestACheckResultIsItsRecordingIssuesOwn(t *testing.T) {
 	store := migratedStoreWith(t, telemetrytest.EnvOptions())
 	holdTimelineRefreshes(t, store)
@@ -311,17 +267,6 @@ func TestACheckResultIsItsRecordingIssuesOwn(t *testing.T) {
 	}
 }
 
-// A result recorded on public PUB-3 against the check of private PRIV-1 (review 11958's case) is
-// an event Dispatch appends on PRIV-1, a private project's row: Dispatch's login reads it in
-// PUB-3's visits, but legion_reader reads nothing of it. PUB-3's tester visit, which the first
-// such result joined, stays public with its checks empty; the check run the second makes is left
-// out whole; a check run of public PUB-1's check stays, numbered 1 among PUB's check runs. PUB-4
-// has no visit but a check run of PRIV-1's check: its segments, live and stored, read as if the
-// private result did not exist (`no stage`), for legion_reader and for Dispatch's login alike, as
-// events.issue_intervals reads no check run. The controls: the public view as #11906 made it,
-// every column of every row of a public project, which shows `PUB PUB-3
-// [('PRIV-1','private-check-id','bbbbbbbb','pass')]`; and events.issue_intervals reading the
-// check runs, which gives PUB-4 a `before first stage`.
 func TestAPrivateChecksResultReachesNoPublicVisit(t *testing.T) {
 	store := migratedStoreWith(t, telemetrytest.EnvOptions())
 	holdTimelineRefreshes(t, store)
@@ -397,15 +342,6 @@ func TestAPrivateChecksResultReachesNoPublicVisit(t *testing.T) {
 	restore()
 }
 
-// events.check_results keeps exactly the row events.issue_facts keeps. A result's history copy
-// names check issue PA-1 and its live copy PB-1 (the check's issue moved), both recorded on R-5:
-// the live copy's superseding row hides the history row's key in events.issue_facts, and with the
-// check's project and issue in events.check_results' key it hides the history row there alone, so
-// R-5's visit holds the live copy. The history load's repair (REFERENCE.md's step (b)) then writes
-// the superseding row again, after the live row, as an agent runs it. The control is the table
-// keyed by the recording issue and the event id alone, where the superseding row and the live row
-// share a key: the later superseding row deletes the live result there, while events.issue_facts
-// keeps it.
 func TestCheckResultsKeepTheRowIssueFactsKeeps(t *testing.T) {
 	store := migratedStore(t)
 	schema := store.Client(telemetrytest.Schema)
@@ -449,17 +385,6 @@ func TestCheckResultsKeepTheRowIssueFactsKeeps(t *testing.T) {
 	}
 }
 
-// Each finished visit links to the next comparable check attempt: the first result recorded after
-// the visit ended that answers a check the visit holds a result of, at the same revision (the
-// same pull request's same head). On TL-51: tester A's unit and live checks at H1 are next run by
-// tester B (linked, B's result); B's are next run by two check runs at one time (ambiguous); C's
-// unit check at H2 is never run again (none); implementer E holds no result (no_head); F is open
-// (open). G ran private PRIV-9's check and TL-51's unit check at H3, and a later session ran
-// both again, the private one first: Dispatch's login reads G linked to the private result, and
-// legion_reader reads it linked to the public one, as if the private result did not exist.
-// Controls: comparable without the head (C then links to B's successors), no ambiguity rule (B
-// links to one of two), and the public twin reading the trusted successor (it then names the
-// private result).
 func TestAVisitLinksTheNextComparableCheck(t *testing.T) {
 	store := migratedStoreWith(t, telemetrytest.EnvOptions())
 	holdTimelineRefreshes(t, store)

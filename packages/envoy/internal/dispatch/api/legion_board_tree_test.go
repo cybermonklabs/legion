@@ -1,6 +1,3 @@
-// legion_board_tree_test.go holds the tests of the tree walk the board and the metrics share, of
-// the Legion phase work that walk climbs through, and of the Delivery feed a failed Legion read
-// leaves running.
 package api
 
 import (
@@ -16,12 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// TestAnIssueThatLeftTheDaemonsStateStaysTheTopOfItsTree is the reviewer's probe of
-// dispatch://INFRA-1077's spec, "The top issue of a tree": the daemon reports an issue that is in
-// its state or that Dispatch observed a phase of. The top issue was observed `planning` and then
-// left the daemon's state, which writes its phase `null`; its child is still `implementing`, and
-// neither carries a worker event or a handoff. The top issue carries no card, and both readers put
-// the child in its tree rather than making the child a root of its own.
 func TestAnIssueThatLeftTheDaemonsStateStaysTheTopOfItsTree(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -56,11 +47,6 @@ func TestAnIssueThatLeftTheDaemonsStateStaysTheTopOfItsTree(t *testing.T) {
 	}
 }
 
-// TestTheBoardAndTheMetricsPutAnIssueInTheSameTree: the board and the four metrics read one
-// tree-root rule (legion.TreeRoot), so no issue is a child on the board and a root in a report.
-// The chain here is 40 deep, longer than the depth cap the board's own walk once stopped at, and
-// it hangs under a tracking issue that carries no Legion work, which the metrics' population
-// holds and the daemon never reported.
 func TestTheBoardAndTheMetricsPutAnIssueInTheSameTree(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -105,12 +91,6 @@ func seedLegionHandoff(t *testing.T, database *store.Store, issue, phase string,
 		values ($1, $2, 1, '{}', '{"kind":"session","id":"s-handoff"}'::jsonb, $3)`, issue, phase, at)
 }
 
-// TestTheBoardClimbsThroughAnIssueWithOnlyPhaseWork: the board and the metrics read one rule for
-// what a Legion issue is (dispatch://INFRA-1077's spec, "The top issue of a tree") — the daemon
-// reports it, or it carries Legion phase work — so a chain climbs through an issue the daemon
-// never reported that carries a handoff, and through one that carries an event of a session
-// titled `Legion <role> · <its key>`. Such an issue is an input to the walk and nothing else: it
-// gets no card, and the board names no issue it did not name before.
 func TestTheBoardClimbsThroughAnIssueWithOnlyPhaseWork(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -177,13 +157,6 @@ func TestTheBoardClimbsThroughAnIssueWithOnlyPhaseWork(t *testing.T) {
 	}
 }
 
-// TestTheBoardAndTheMetricsStopBelowAnIssueThatIsNoLegionIssue: the walk stops below the first
-// issue above it that is neither reported by the daemon nor carrying Legion phase work
-// (dispatch://INFRA-1077's spec, "The top issue of a tree"), rather than passing over it to the
-// Legion issue above. One chain, bottom to top: a closed issue; a bottom the daemon reports; a
-// middle in neither half of the rule, which an event of a session titled for another issue does
-// not put in either; and a top the daemon reports.
-// Both readers answer the bottom its own root, and the top roots nothing below the gap.
 func TestTheBoardAndTheMetricsStopBelowAnIssueThatIsNoLegionIssue(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -242,12 +215,6 @@ func TestTheBoardAndTheMetricsStopBelowAnIssueThatIsNoLegionIssue(t *testing.T) 
 	}
 }
 
-// TestAnUnstartedChildIsCountedOnTheNearestCardAndNeverLosesItsOwn: a card an issue would carry
-// is never lost to the widened walk, and the count of an unstarted child lands on a card someone
-// can read. The chain here hangs under an issue that carries only Legion phase work, so the walk
-// climbs through it and no card stands at the tree's root: the admitted issue below it keeps its
-// own card, and the unstarted child below that is counted on it rather than on the root the
-// board shows nothing of.
 func TestAnUnstartedChildIsCountedOnTheNearestCardAndNeverLosesItsOwn(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -295,11 +262,6 @@ func TestAnUnstartedChildIsCountedOnTheNearestCardAndNeverLosesItsOwn(t *testing
 	}
 }
 
-// TestTheMetricsClimbThroughPhaseWorkWhereNothingClosed: the phase-work half of what makes an
-// issue Legion's is a fact of the project (legion.PhaseWorkKeys, which the facts' read makes
-// project-wide), so a chain in which nothing has closed still climbs through an issue whose only
-// Legion work is a handoff and a role session's event, and the card issue stands in its
-// ancestor's tree in the facts' read as on the board.
 func TestTheMetricsClimbThroughPhaseWorkWhereNothingClosed(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -347,15 +309,6 @@ func TestTheMetricsClimbThroughPhaseWorkWhereNothingClosed(t *testing.T) {
 	}
 }
 
-// TestTheBoardReadsPhaseWorkAsTheOneReadDoesAfterARename: the issues that carry Legion phase work
-// are one rule over one read of the same rows (legion.PhaseWorkKeys for the metrics,
-// legion.PhaseWorkOf for the board), which takes each session's newest title the one way Dispatch
-// resolves a title (delivery.ResolveSessionTitles). A session renamed after it wrote is where a
-// rule built from each event's own title answers differently: it kept the issue the session wrote
-// on under the title it wrote under, while the newest title no longer names it at all. The board
-// reads the phase work of that issue alone, and the rename is an event written on another issue,
-// so its read must still take the session's title from everything the session wrote, and put the
-// issue below in the same tree as the metrics do.
 func TestTheBoardReadsPhaseWorkAsTheOneReadDoesAfterARename(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -398,13 +351,6 @@ func TestTheBoardReadsPhaseWorkAsTheOneReadDoesAfterARename(t *testing.T) {
 	}
 }
 
-// TestATitlelessEventOfARoleSessionGivesItsIssuePhaseWork: the phase-work rule reads an event that
-// carried no title of its own under the session's newest title all the same (legion/phase_work.go),
-// so such an event can be the first that gives its issue phase work: a write with no title takes
-// no name away, and the Dispatch CLI sends one whenever the session's title is unset
-// (envoy-client's dispatch-cli.ts). The board reads the phase work of the issue the event is
-// written on alone, and the session's title is on an event of another issue, so its read must
-// take that title from everything the session wrote.
 func TestATitlelessEventOfARoleSessionGivesItsIssuePhaseWork(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -430,17 +376,6 @@ func TestATitlelessEventOfARoleSessionGivesItsIssuePhaseWork(t *testing.T) {
 	}
 }
 
-// TestAFailedLegionReadLeavesTheDeliveryFeedRunning: the board's reads, its phase-work read among
-// them (legionBoardPopulation.readPhaseWork), are the Legion view's own, and a read that fails is
-// that view's failure alone: the live hub retries the view (recompute), and the event feed every
-// Delivery view of the hub reads (seedEvents) never waits on a Legion read. Here the phase-work
-// read cannot succeed — the test's own database has its handoffs table renamed away — while a
-// Legion board and a timeline are open on one hub. The board's read fails, and the timeline's feed
-// must still carry every event the test writes.
-//
-// So the hub's generation makes no Legion read beside its feed's cursor: a read made there that
-// failed would cancel the feed and try again, and while it failed no Delivery view of any
-// deployment, with a Legion setting or without one, would hear an event.
 func TestAFailedLegionReadLeavesTheDeliveryFeedRunning(t *testing.T) {
 	t.Parallel()
 	rig := newHubRig(t, nil)

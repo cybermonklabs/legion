@@ -21,19 +21,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// runTail runs `envoy-dispatch merge-window-tail args...` with env, and answers its exit code and
-// what it wrote to stdout and stderr.
 func runTail(env map[string]string, args ...string) (int, string, string) {
 	var stdout, stderr bytes.Buffer
 	code := runSubcommand(context.Background(), append([]string{"merge-window-tail"}, args...), envGetter(env), &stdout, &stderr)
 	return code, stdout.String(), stderr.String()
 }
 
-// seedTailQueue writes acme/widgets into database as a complete read and a queue read left it a
-// minute ago: #7 at place 1, whose merge group GitHub builds, #8 queued at place 2, an entry GitHub
-// names no pull request for at place 3, and #9 at place 4, put in against a held verdict. The recorded
-// base-branch required checks include the exact name merge-window, so a configured cap applies.
-// It answers when both reads began, to the second.
 func seedTailQueue(t *testing.T, database *store.Store) time.Time {
 	t.Helper()
 	read := time.Now().UTC().Add(-time.Minute).Truncate(time.Second)
@@ -51,9 +44,6 @@ func seedTailQueue(t *testing.T, database *store.Store) time.Time {
 	return read
 }
 
-// `envoy-dispatch merge-window-tail` takes one repository the merge window serves, refusing
-// anything else with exit 2 before it reads DATABASE_URL, and a setting the server would refuse
-// with exit 1, naming it. No database is needed.
 func TestMergeWindowTailRefusesBadArguments(t *testing.T) {
 	t.Parallel()
 	const marker = "tail-5d1e-marker"
@@ -88,13 +78,6 @@ func TestMergeWindowTailRefusesBadArguments(t *testing.T) {
 	}
 }
 
-// `envoy-dispatch merge-window-tail` prints the one tail removal of a repository's queue from the
-// database: when the queue and GitHub were read and when it read them, the queue's length and its
-// cap, the entries GitHub builds a merge group for, front first, each entry to take out, tail
-// first, by its place, its pull request and its state, and how to dequeue them: each read again
-// first, and the removal stopped at the first that is no longer QUEUED behind every entry being
-// built. It writes nothing. A repository with no cap lists nothing, and exits 1 saying why, as do a
-// queue whose entries' states were not recorded and a queue not read.
 func TestMergeWindowTailPrintsThePlanFromTheDatabase(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -148,15 +131,6 @@ func TestMergeWindowTailPrintsThePlanFromTheDatabase(t *testing.T) {
 	}
 }
 
-// GET /api/v1/merge-window/repos/{owner}/{name}/tail serves the plan `envoy-dispatch
-// merge-window-tail` prints. One database is seeded as TestMergeWindowTailPrintsThePlanFromTheDatabase
-// seeds it, and the command and the router main builds read it under the same repository settings,
-// the router given the window's repositories and their caps as main gives them. The command's own
-// writer renders the route's answer into the command's output, line for line, but the moment each
-// made its plan: for a plan that lists, with an entry being built and entries to remove, one that
-// GitHub names no pull request for and one put in against a held verdict among them, and for a
-// repository with no cap, whose plan lists nothing, saying why as the command does, with [] for both
-// lists. A repository the window does not serve is 404 NOT_FOUND, naming it.
 func TestMergeWindowTailRouteAndCommandPrintTheSamePlan(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -214,7 +188,6 @@ func TestMergeWindowTailRouteAndCommandPrintTheSamePlan(t *testing.T) {
 	}
 }
 
-// getTail is GET /api/v1/merge-window/repos/<repo>/tail on handler with the shared agent token.
 func getTail(handler http.Handler, repo string) *httptest.ResponseRecorder {
 	request := httptest.NewRequest(http.MethodGet, "/api/v1/merge-window/repos/"+repo+"/tail", nil)
 	request.Header.Set("Authorization", "Bearer agent-token")
@@ -223,13 +196,8 @@ func getTail(handler http.Handler, repo string) *httptest.ResponseRecorder {
 	return response
 }
 
-// planMadeAt is the moment a plan's first line says it was made, which the command and the route
-// each take from a clock of their own.
 var planMadeAt = regexp.MustCompile(`this plan made at \S+$`)
 
-// requireSamePlan fails t for each line where route, the text the command's writer renders from
-// the route's answer, differs from command, the command's output, but the moment the first line
-// says the plan was made.
 func requireSamePlan(t *testing.T, command, route string) {
 	t.Helper()
 	commandLines, routeLines := strings.Split(command, "\n"), strings.Split(route, "\n")
@@ -250,9 +218,6 @@ func requireSamePlan(t *testing.T, command, route string) {
 	}
 }
 
-// Neither the command nor the API plans a removal in shadow mode, even above the configured cap.
-// Requiring the check later makes the next read plan the first removal; removing the requirement
-// clears the effective cap again without changing the queue or the setting.
 func TestMergeWindowTailRequiresTheWindowCheck(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

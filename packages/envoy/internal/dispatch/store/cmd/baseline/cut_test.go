@@ -14,13 +14,6 @@ import (
 
 const cutVersion = 20261210000000
 
-// cutSet is the crafted set the cut's bytes are read over: a table whose row a later file updates,
-// so its heap holds its rows out of key order, with a NOT VALID check, a trigger and a table whose
-// foreign key names it, entries the post-data writes after its indexes; a partitioned table with
-// a primary key and its rows out of key order in its default partition, so the rewrite in key
-// order and the clearing of its marks run on a partition; btree_gin, whose comment and member
-// objects the refusals pass; a temporary table, whose pg_temp schemas they pass too; and a row of
-// each kind of replay-varying value.
 func cutSet(t *testing.T) crafted {
 	return editedFixtureFile().with(crafted{
 		"0001_tables.up.sql": "create extension if not exists btree_gin;\n" +
@@ -42,8 +35,6 @@ func cutSet(t *testing.T) crafted {
 	})
 }
 
-// afterTheIndexes puts the statements after the run of index entries, whatever stands before
-// the run, and refuses a text in which they could come before an index or after a trigger.
 func TestTheRecomputeStatementsFollowTheRunOfIndexes(t *testing.T) {
 	t.Parallel()
 	entry := func(name, kind, sql string) string {
@@ -60,7 +51,7 @@ func TestTheRecomputeStatementsFollowTheRunOfIndexes(t *testing.T) {
 		name    string
 		entries []string
 		indexes int
-		want    []string // the entries with the update placed, or none where the text is refused
+		want    []string
 	}{
 		{"before the trigger that follows the indexes", []string{key, index, trigger, foreign}, 2, []string{key, index, update + "\n", trigger, foreign}},
 		{"after a check that stands before the indexes", []string{check, key, index, trigger}, 2, []string{check, key, index, update + "\n", trigger}},
@@ -168,8 +159,6 @@ func TestTheCutWritesTheSameBytesTwice(t *testing.T) {
 		}
 	}
 
-	// seeded holds two rows on one page with room and an index on no column the UPDATE statements
-	// set, so they are HOT where they run before the index is built.
 	t.Run("the UPDATE statements follow the indexes", func(t *testing.T) {
 		t.Parallel()
 		first, last := strings.Index(text, "\nUPDATE "), strings.LastIndex(text, "\nUPDATE ")

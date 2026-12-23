@@ -23,7 +23,7 @@ const (
 func decodeArguments(raw json.RawMessage) (map[string]any, error) {
 	var args map[string]any
 	decoder := json.NewDecoder(bytes.NewReader(raw))
-	decoder.UseNumber() // Do not round a sequence fence before giving it to the person.
+	decoder.UseNumber()
 	if err := decoder.Decode(&args); err != nil || args == nil || decoder.Decode(new(any)) != io.EOF {
 		return nil, refusal("arguments must be one JSON object")
 	}
@@ -34,8 +34,6 @@ func checkArguments(tool goingtools.Tool, args map[string]any) error {
 	if why := objectProblem(tool.Spec.Arguments, args); why != "" {
 		return refusal("%s", why)
 	}
-	// E1 has one route shape for each of these actions, except the guarded
-	// claim/release pair. Every bound path argument names an existing item.
 	for _, route := range tool.Routes {
 		for _, name := range route.Path {
 			if name != goingtools.CallerSession && !hasText(args[name]) {
@@ -107,7 +105,6 @@ func issueUpdateProblem(args map[string]any) error {
 	return refusal("issue update must name a field to change")
 }
 
-// Check the generated fields in declaration order, using their actual bounds.
 func objectProblem(fields []toolspec.ToolField, args map[string]any) string {
 	remaining := len(args)
 	for _, field := range fields {
@@ -166,7 +163,6 @@ func valueProblem(field toolspec.ToolField, value any) string {
 		if size, err = number.Float64(); err != nil {
 			return "is outside the numeric range"
 		}
-		// The registered issue operations take integer values for their numeric fields.
 		if _, err := number.Int64(); err != nil {
 			return "must be an integer"
 		}
@@ -214,7 +210,6 @@ func hasText(value any) bool {
 	return ok && strings.TrimSpace(text) != ""
 }
 
-// Only value positions that take issue keys may refer to a create in this plan.
 func issueRefArguments(tool string) []string {
 	switch tool {
 	case issueCreate:

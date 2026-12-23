@@ -10,23 +10,16 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
 )
 
-// unknownHole is the history load's row of an unknown interval of project TL, 10:40 to 11:00 on
-// 2026-12-11, inside TL-2's first implementing phase, as the load writes it (deployment fill, no
-// issue, the event's keys in Postgres jsonb's order).
 const unknownHole = "INSERT INTO events.legion_state_events (deployment, project, state_id, run, seq, first_seq, last_seq, at, more, kind, issue_key, event, project_key, written_at) " +
 	"VALUES ('fill', 'TL', 'observations', 'hole', 7, 7, 7, '2026-12-11 10:40:00.000', 0, 'unknown', '', " +
 	`'{"seq": 7, "from": "2026-12-11T10:40:00+00:00", "kind": "unknown", "cause": "hole", "until": "2026-12-11T11:00:00+00:00", "reason": "gap"}', 'TL', now64(3, 'UTC'))`
 
 const (
-	// unknownSegmentsQuery is TL-2's segments from 10:30 to 11:30 in a view of the timeline's columns.
 	unknownSegmentsQuery = "SELECT formatDateTime(from_at, '%H:%i'), formatDateTime(to_at, '%H:%i'), kind, segment, state, detail " +
 		"FROM %s WHERE project = 'TL' AND issue_key = 'TL-2' AND from_at >= '2026-12-11 10:30:00' AND to_at <= '2026-12-11 11:30:00' ORDER BY from_at"
-	// unknownClaim is the text of events.issue_intervals' claim of an unknown interval, which the
-	// controls change.
 	unknownClaim = "CAST((h.1, h.2, 0, 'unknown'"
 )
 
-// issueReads answers one issue's state spans, stage visits and segments, each as its rows.
 func issueReads(t *testing.T, store *telemetrytest.Store, issue string) (spans, visits, segments string) {
 	t.Helper()
 	spans = timelineRows(t, store, "SELECT field, role, step, value, started_at, ended_at FROM events.issue_state_spans "+
@@ -34,25 +27,15 @@ func issueReads(t *testing.T, store *telemetrytest.Store, issue string) (spans, 
 	return spans, timelineRows(t, store, on(visitsQuery, issue)), timelineRows(t, store, on(intervalsQuery, issue))
 }
 
-// TestTheTimelineReadsTheHistoryLoadsUnknownIntervals: an unknown interval the history load writes
-// for TL's daemon (a hole, 10:40 to 11:00, inside TL-2's first implementing phase) leaves TL-2's
-// state spans and stage visits as they were, and the live and the stored timeline give the hole as
-// an `unknown` segment ahead of the implementer's visit, which reads on either side of it as before;
-// the insert of the row alone makes the stored timeline compute TL-2 again. Controls: with no
-// events.timeline_changes_unknown_mv the stored timeline keeps TL-2's segments as they were, and
-// events.issue_intervals as 20261222150106_design_gate_stepless makes it reads the hole as the work.
 func TestTheTimelineReadsTheHistoryLoadsUnknownIntervals(t *testing.T) {
 	store := fixtureStore(t)
 	admin := store.Client(telemetrytest.Admin)
 	stored := strings.Replace(unknownSegmentsQuery, "%s", "events.issue_timeline", 1)
 	live := strings.Replace(unknownSegmentsQuery, "%s", "events.issue_intervals", 1)
-	// Every fixture change past the refresh's margin and stored, so a later refresh computes only
-	// what a later change marks.
 	settleTimeline(t, store)
 	before := timelineRows(t, store, stored)
 	spansBefore, visitsBefore, _ := issueReads(t, store, "TL-2")
 
-	// Control: with no feed of the row's issues, the insert leaves the stored timeline as it was.
 	restoreFeed := changedFeed(t, store, "timeline_changes_unknown_mv")
 	if err := admin.Exec(t.Context(), unknownHole); err != nil {
 		t.Fatal(err)
@@ -77,7 +60,6 @@ func TestTheTimelineReadsTheHistoryLoadsUnknownIntervals(t *testing.T) {
 		t.Errorf("events.issue_intervals of TL-2:\n got %s\nwant %s", got, wantSegments)
 	}
 
-	// The row's insert, with the feed, marks TL-2 changed, so a refresh stores the same segments.
 	if err := admin.Exec(t.Context(), unknownHole); err != nil {
 		t.Fatal(err)
 	}
@@ -86,7 +68,6 @@ func TestTheTimelineReadsTheHistoryLoadsUnknownIntervals(t *testing.T) {
 		t.Errorf("events.issue_timeline of TL-2 after the refresh:\n got %s\nwant %s", got, wantSegments)
 	}
 
-	// Control: events.issue_intervals as the migration before this one makes it reads through the hole.
 	schema := store.Client(telemetrytest.Schema)
 	if err := schema.Exec(t.Context(), statementIn(t, "20261222150106_design_gate_stepless.up.sql", "CREATE OR REPLACE VIEW events.issue_intervals\n")); err != nil {
 		t.Fatal(err)
@@ -99,12 +80,6 @@ func TestTheTimelineReadsTheHistoryLoadsUnknownIntervals(t *testing.T) {
 	}
 }
 
-// TestAnUnknownIntervalChangesOnlyTheTimeItCovers (Review11943's first case): TL-9's implementing
-// phase runs 10:00 to 12:00 on 2026-12-13 with no slot (its slot change is null) and ends at done; an
-// unknown interval of TL on the next day, 10:40 to 11:00, covers none of TL-9's open time. TL-9's
-// state spans, its visit (the implementer 10:00 to 12:00) and its segments read as before the
-// interval's row. Control: an unknown claim that reaches back before its interval's start reads
-// TL-9's two hours as unknown.
 func TestAnUnknownIntervalChangesOnlyTheTimeItCovers(t *testing.T) {
 	store := fixtureStore(t)
 	f := newTimelineFixture(t)
@@ -141,13 +116,6 @@ func TestAnUnknownIntervalChangesOnlyTheTimeItCovers(t *testing.T) {
 	restore()
 }
 
-// TestAStageVisitAcrossAnIntervalReadsUnknownForTheTimeItCoversAlone (Review11943's delta case):
-// TL-10's implementing phase runs 10:00 to 12:00 on 2026-12-15; its slot is null at 10:00, held from
-// 10:40 and null again from 11:00, so its first 40 minutes are a wait for a slot and its visit runs
-// from 10:40 to 12:00. An unknown interval of TL from 10:40 to 11:00 leaves its state spans and its
-// visit as they were; its segments are the same wait to 10:40, `unknown` to 11:00 and the
-// implementer's visit to 12:00. Control: the unknown claim ranked where the state lane's first claim
-// ranks (3), below a stage visit, leaves the visit's time inside the interval as the stage.
 func TestAStageVisitAcrossAnIntervalReadsUnknownForTheTimeItCoversAlone(t *testing.T) {
 	store := fixtureStore(t)
 	f := newTimelineFixture(t)
@@ -186,16 +154,8 @@ func TestAStageVisitAcrossAnIntervalReadsUnknownForTheTimeItCoversAlone(t *testi
 	restore()
 }
 
-// unknownVersion is this migration's version: a store of the release before it holds the history
-// load's unknown rows and no table of their intervals.
 const unknownVersion = 20261222150227
 
-// TestTheMigrationMarksTheIssuesOfTheUnknownRowsStoredBeforeIt: on a store of the release before
-// this migration, the history load wrote TL's hole (10:40 to 11:00 inside TL-2's first implementing
-// phase) and the refresh stored TL-2's timeline without it; the migration copies the interval and
-// marks TL's issues changed, so one refresh stores TL-2's `unknown` segment. Control: the
-// migration's statements but the marks, as aa6c87e5 wrote it, copy the interval and leave the stored
-// timeline as it was after a refresh, though the live view gives the interval.
 func TestTheMigrationMarksTheIssuesOfTheUnknownRowsStoredBeforeIt(t *testing.T) {
 	store := telemetrytest.Start(t, telemetrytest.EnvOptions())
 	schema := store.Client(telemetrytest.Schema)
@@ -223,7 +183,6 @@ func TestTheMigrationMarksTheIssuesOfTheUnknownRowsStoredBeforeIt(t *testing.T) 
 		"11:20\t11:30\tstage\timplementer\tidle\t1",
 	}, "\n")
 
-	// Control: the migration with no marks.
 	statements, err := telemetry.Statements(statementFile(t, unknownVersion))
 	if err != nil {
 		t.Fatal(err)
@@ -249,7 +208,6 @@ func TestTheMigrationMarksTheIssuesOfTheUnknownRowsStoredBeforeIt(t *testing.T) 
 		t.Errorf("control: with no marks, the stored timeline of TL-2 changed after a refresh:\n got %s\nwant %s", got, before)
 	}
 
-	// The migration as the runner applies it, every statement of it again, the marks among them.
 	if _, err := telemetry.Migrate(t.Context(), schema, func(ctx context.Context, fn func(context.Context) error) error { return fn(ctx) }); err != nil {
 		t.Fatalf("apply the migration %d: %v", unknownVersion, err)
 	}
@@ -259,7 +217,6 @@ func TestTheMigrationMarksTheIssuesOfTheUnknownRowsStoredBeforeIt(t *testing.T) 
 	}
 }
 
-// statementFile is the text of the migration of version.
 func statementFile(t *testing.T, version int) string {
 	t.Helper()
 	files, err := telemetry.SchemaFiles.ReadDir("schema")
@@ -279,7 +236,6 @@ func statementFile(t *testing.T, version int) string {
 	return ""
 }
 
-// statementIn is the statement that holds start in the migration file name.
 func statementIn(t *testing.T, name, start string) string {
 	t.Helper()
 	text, err := telemetry.SchemaFiles.ReadFile("schema/" + name)

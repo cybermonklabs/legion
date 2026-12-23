@@ -9,9 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// envoy-dispatch issue-records prints the records of the projects it names on stdout, a count of
-// each record on stderr, and exits 0; a key no project holds and a --since that is no RFC 3339 time
-// exit 2 with nothing on stdout.
 func TestIssueRecordsCommandPrintsTheNamedProjectsRecords(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)
@@ -52,8 +49,6 @@ func TestIssueRecordsCommandPrintsTheNamedProjectsRecords(t *testing.T) {
 	}
 }
 
-// Without DATABASE_URL, issue-records refuses to run: exit 1, nothing on stdout, and the setting
-// named on stderr. An empty value is no value.
 func TestIssueRecordsRefusesToRunWithoutDATABASE_URL(t *testing.T) {
 	for _, env := range []map[string]string{{}, {"DATABASE_URL": "  "}} {
 		var stdout, stderr bytes.Buffer

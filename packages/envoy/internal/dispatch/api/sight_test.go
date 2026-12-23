@@ -45,16 +45,6 @@ func sightWalkWant(route apiRoute, login string, hiddenPrivate bool) (refused bo
 	return false
 }
 
-// TestEveryRowHoldsAHiddenViewerByItsClass builds every row's own chain as register does
-// (routeHandler), test hooks in, with the row's handler replaced by a counter that notes the
-// value of the path's row it was handed, and sends each, at HIDDEN's values, as sightRestricted,
-// sightOutsider and sightControl, once while HIDDEN is private and once after it turned public,
-// and again with the {id} the path's row is written as eight characters. A viewer a row's class
-// refuses meets the gate's own answer and no handler: a sightPath row's 404 of a row nobody holds
-// (sightNotFound), every other class's 403 RESTRICTED_MEMBER. Every other viewer meets no refusal
-// of the gate, and a read's handler runs once, handed HIDDEN's value. A write behind the gate may
-// be refused by its own decoder or keyed layer for the probe body, so a write it passes is held to
-// meeting no refusal of the gate. Each pass's count is held to the rows the server mounts.
 func TestEveryRowHoldsAHiddenViewerByItsClass(t *testing.T) {
 	t.Parallel()
 	fixture := newSightFixture(t)
@@ -142,10 +132,6 @@ func TestEveryRowHoldsAHiddenViewerByItsClass(t *testing.T) {
 	t.Run("no project private", func(t *testing.T) { walk(t, false) })
 }
 
-// TestAWriteToAHiddenRowAnswersAsMissing: sightOutsider's cookie and personal token, comment on
-// HIDDEN's issue and reply to its message, and its cookie writes every row that admits a bearer
-// alone at HIDDEN's values, and each gets the status and code the same write gets at a row nobody
-// holds; sightControl's comment is taken.
 func TestAWriteToAHiddenRowAnswersAsMissing(t *testing.T) {
 	t.Parallel()
 	fixture := newSightFixture(t)
@@ -240,15 +226,7 @@ func (f *sightFixture) keyedWrite(method, path, body, key, login string) *httpte
 	return response
 }
 
-// TestTheGateRefusesBeforeTheRouteDecodesOrClaimsAKey: on a write the gate judges, sightOutsider's
-// rename of HIDDEN's issue with a body the route's decoder refuses (a number where the title goes)
-// is answered the gate's 404, as the same rename of an issue nobody holds is, and not the
 // decoder's 400. A comment's create is judged by the hidden-target check alone (withinSeenTarget),
-// which hands the same kind of undecodable comment on HIDDEN's issue on marked, so the decoder's
-// 400 answers it as it answers the comment on an issue nobody holds: one answer for both. Neither
-// refusal claims its idempotency key: the key, sent again with a body the route takes on SEEN's
-// issue, is a key nobody claimed, and the write is taken. The same undecodable body on SEEN's
-// issue reaches the decoder, the control that it is undecodable.
 func TestTheGateRefusesBeforeTheRouteDecodesOrClaimsAKey(t *testing.T) {
 	t.Parallel()
 	f := newSightFixture(t)
@@ -282,9 +260,6 @@ func TestTheGateRefusesBeforeTheRouteDecodesOrClaimsAKey(t *testing.T) {
 	}
 }
 
-// TestAViewerWhoSeesARowWritesIt: sightControl, on HIDDEN's list, comments on HIDDEN's issue and
-// renames it, and sightRestricted, who sees SEEN alone, comments on SEEN's issue, each while HIDDEN
-// is private, and each write is stored.
 func TestAViewerWhoSeesARowWritesIt(t *testing.T) {
 	t.Parallel()
 	f := newSightFixture(t)
@@ -310,9 +285,6 @@ func TestAViewerWhoSeesARowWritesIt(t *testing.T) {
 	}
 }
 
-// TestAPrefixOfAHiddenRowMatchesNothing: eight characters of HIDDEN's comment's id answer
-// sightOutsider exactly as eight characters no comment's id starts with, and sightControl reads the
-// comment through them.
 func TestAPrefixOfAHiddenRowMatchesNothing(t *testing.T) {
 	t.Parallel()
 	fixture := newSightFixture(t)
@@ -334,8 +306,6 @@ func TestAPrefixOfAHiddenRowMatchesNothing(t *testing.T) {
 	}
 }
 
-// TestEachSightRuleRefusesTheRowThatBreaksIt holds each rule of sightClassRefusals to the made-up
-// row that breaks it, and to a row of the same shape that keeps it.
 func TestEachSightRuleRefusesTheRowThatBreaksIt(t *testing.T) {
 	t.Parallel()
 	row := func(method, pattern string, auth routeAuth, scope writeScope, sight sightClass) apiRoute {
@@ -380,9 +350,6 @@ func TestEachSightRuleRefusesTheRowThatBreaksIt(t *testing.T) {
 	}
 }
 
-// TestTheListAnswerKeyNamesTheViewersSight: a kept list answer's key names no sight for a viewer
-// that sees every row, one hash for two viewers that see the same projects, and another for a
-// viewer that sees others, and keys a request that carries no viewer apart from all of them.
 func TestTheListAnswerKeyNamesTheViewersSight(t *testing.T) {
 	t.Parallel()
 	with := func(viewer model.Viewer) context.Context {
@@ -398,14 +365,6 @@ func TestTheListAnswerKeyNamesTheViewersSight(t *testing.T) {
 	}
 }
 
-// TestTheGateRefusesACallerWhoseLookupFails: every row of the table whose class reads the caller's
-// viewer (all but sightOwn and sightDeployment; a bearer-only row refuses a browser first), its
-// handler replaced by a counter, is sent its probe at a browser while every read of the sign-in
-// fails (flakyIdentity): no handler runs, and the gate answers the lookup's own 503
-// SIGNIN_UNAVAILABLE (requestViewerOf) on at least one row of each such class. Before the document
-// check's own tests found it, the gate took a failed lookup for a caller that did not authenticate
-// and passed the request on for a layer behind to refuse, so a handler that reads no caller of its
-// own served it.
 func TestTheGateRefusesACallerWhoseLookupFails(t *testing.T) {
 	t.Parallel()
 	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{testHooks: true})
@@ -456,14 +415,6 @@ func TestTheGateRefusesACallerWhoseLookupFails(t *testing.T) {
 	t.Logf("rows the gate refused with the lookup's 503, by class: %v", refusedBy)
 }
 
-// TestTheGateRefusesACallerThatCarriesNoCredential: a request whose caller is already decided
-// (resolvedCallerKey), and whose actor carries no credential, is what access.Resolve refuses
-// before it reads a row (access.ErrUnresolvedActor). No credential of the server resolves to such
-// an actor today, so the case is reached here through that decided caller, as a layer that
-// resolves its own would hand it on. No row whose class reads the viewer runs its handler for it,
-// and the gate answers 401 NO_IDENTITY on rows of each such class: the gate passes no request on
-// with a viewer nobody read. A row whose OAuth scopes a credential holding none cannot meet
-// answers 403 OAUTH_SCOPE_REQUIRED at the layer in front of the gate, and runs no handler either.
 func TestTheGateRefusesACallerThatCarriesNoCredential(t *testing.T) {
 	t.Parallel()
 	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{testHooks: true})
@@ -515,21 +466,6 @@ func TestTheGateRefusesACallerThatCarriesNoCredential(t *testing.T) {
 	t.Logf("rows the gate refused 401 NO_IDENTITY for a caller that carries no credential, by class: %v", classes)
 }
 
-// TestAProjectScopedCredentialsWriteIsTheProjectChecksAndEveryOtherRequestTheGates: a
-// project-scoped credential's write of a project's row (scopeProject) is the project check's
-// (F0's R-35), not the sight gate's class, though the gate reads its viewer in front of that check
-// for the handler's holds (holdToSight); every read by that credential, and every write by a
-// credential that names no project, stays under the gate. Each request runs the route's own chain,
-// its handler replaced by a counter (throughChain):
-//   - the unlisted person's token naming the private project renames the private issue through
-//     to its handler, by its list, and is held at the project check on a comment on the private
-//     project's document by id, which its person does not read;
-//   - the owner's token naming the private project comments on that document through to its
-//     handler;
-//   - the same unlisted token's read of the private issue is the gate's 404 of a row nobody holds,
-//     and the owner's token reads it;
-//   - the unlisted person's person-scoped token, which names no project, and the unlisted
-//     person's sign-in are each answered the gate's 404 on the rename.
 func TestAProjectScopedCredentialsWriteIsTheProjectChecksAndEveryOtherRequestTheGates(t *testing.T) {
 	t.Parallel()
 	reads := &projectReads{}
@@ -595,13 +531,6 @@ func (reads *failingProjectReads) TraceQueryStart(ctx context.Context, conn *pgx
 	return expired
 }
 
-// TestAScopedListWriteWhoseViewerReadFailsIsRefused: a project-scoped credential's write of a
-// project's row, which its list decides (R-35), still waits on the sight gate's read of what its
-// person reads (holdToSight). When that read fails - here past its deadline - the gate refuses the
-// write with that failure, a server fault (5xx), with the status and refusal code it answers the
-// token's read of the row under the same fault, and no handler runs: it never falls back to the
-// list. The same write without the fault reaches its handler by the list, so the fault is what
-// refuses it.
 func TestAScopedListWriteWhoseViewerReadFailsIsRefused(t *testing.T) {
 	t.Parallel()
 	reads := &failingProjectReads{}

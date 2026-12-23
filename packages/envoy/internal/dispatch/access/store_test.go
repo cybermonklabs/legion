@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// inTx runs write in one transaction of database, committed when it answers no error.
 func inTx(t *testing.T, database *store.Store, write func(tx pgx.Tx) error) error {
 	t.Helper()
 	ctx := context.Background()
@@ -32,13 +31,6 @@ func inTx(t *testing.T, database *store.Store, write func(tx pgx.Tx) error) erro
 	return nil
 }
 
-// TestEveryAccessWriteAppendsItsEvent: each write of a project's owner, visibility or access list
-// appends one project.access_changed on that project, carrying the project, the change and the
-// project's visibility as the write left it alone, with the server's own record of the event
-// (project_access_changes) naming the person or group the change named - for an owner change, the
-// person the project was taken from - and the owner and visibility as the write left them; each
-// write of a group appends one access_group.changed, and a group's delete also takes it off every
-// list that named it, with that list's own event.
 func TestEveryAccessWriteAppendsItsEvent(t *testing.T) {
 	ctx := context.Background()
 	database := seedAccess(t)
@@ -147,9 +139,6 @@ func TestEveryAccessWriteAppendsItsEvent(t *testing.T) {
 	}
 }
 
-// withoutRankRevision is payload with its delivery-rank revision taken out, after it checks that
-// the payload carries the revision the project holds: a number, so no reader learns an email, a
-// group or a channel from it.
 func withoutRankRevision(t *testing.T, database *store.Store, payload model.ProjectAccessEventPayload) model.ProjectAccessEventPayload {
 	t.Helper()
 	var stored int64
@@ -174,9 +163,6 @@ func groupChange(t *testing.T, appended []model.Event, name, change string) {
 	}
 }
 
-// Each write refuses what the rule cannot hold, and writes nothing when it does: an owner who is
-// not a full member, a group member who is restricted, a group no row holds, a project no row
-// holds, and a principal that is no email or no group name.
 func TestAccessWritesRefuseWhatTheRuleCannotHold(t *testing.T) {
 	ctx := context.Background()
 	database := seedAccess(t)
@@ -216,9 +202,6 @@ func TestAccessWritesRefuseWhatTheRuleCannotHold(t *testing.T) {
 			_, _, err := AddPrincipal(ctx, tx, broker, "PUB", PrincipalPerson, "alice\x07@example.com", by)
 			return err
 		}, ErrPrincipalInput, "control"},
-		// fold.ASCII lowers A-Z alone, and the people table holds only lower(email), so a capital
-		// beyond A-Z names nobody who could sign in: it is refused as input, not left to the
-		// column's check, which would answer 500.
 		{"an email with a capital letter beyond A-Z", func(tx pgx.Tx) error {
 			_, _, err := AddPrincipal(ctx, tx, broker, "PUB", PrincipalPerson, "\u00c4@example.com", by)
 			return err
@@ -246,7 +229,6 @@ func TestAccessWritesRefuseWhatTheRuleCannotHold(t *testing.T) {
 			if !errors.Is(err, refused.want) || !strings.Contains(err.Error(), refused.names) {
 				t.Fatalf("write = %v, want %v naming %q", err, refused.want, refused.names)
 			}
-			// An owner refusal reaches the caller, who named the person: it names nobody.
 			if errors.Is(err, ErrOwnerNotAllowed) && (strings.Contains(err.Error(), bob) || strings.Contains(err.Error(), newbie)) {
 				t.Fatalf("the owner refusal %q names the person", err)
 			}
@@ -269,9 +251,6 @@ func countEvents(t *testing.T, database *store.Store) int {
 	return count
 }
 
-// MemberKind and the membership answer read a person as the people table holds them: a full or
-// restricted member, and none for a login nobody has signed in as. The answer says whether the
-// person sees the project.
 func TestTheMembershipAnswerReadsTheRule(t *testing.T) {
 	ctx := context.Background()
 	database := seedAccess(t)
@@ -307,8 +286,6 @@ func TestTheMembershipAnswerReadsTheRule(t *testing.T) {
 			t.Errorf("Answer(PRIV, %s) = %+v, want %+v", test.person, answer, want)
 		}
 	}
-	// A person with no people row reads as the broker reads them, a full member, so a public
-	// project is visible to them.
 	if answer, err := Answer(ctx, database.Pool, "PUB", newbie); err != nil || !answer.Visible || answer.MemberKind != model.MemberAnswerNone {
 		t.Errorf("Answer(PUB, %s) = %+v, %v, want visible with member_kind none", newbie, answer, err)
 	}

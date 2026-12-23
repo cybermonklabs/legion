@@ -6,13 +6,6 @@ import (
 	"testing"
 )
 
-// TestV2Refusals is c-refusals of dispatch://INFRA-4071 as far as the api
-// package reaches it: a missing issue's comments are 404 ISSUE_NOT_FOUND; a route whose path names
-// a session, and the app-installation read, answer as /api/v1 does; and a parent loop and a
-// dependency loop each sent to PATCH /api/v2/issues/{key} answer one code. The document's code list
-// equalling the declared codes is TestTheV2DocumentListsEveryCodeItCanAnswer (openapi_test.go),
-// which leaves out every code only /api/v1 answers; the unknown path, /auth/callback and the origin
-// guard are TestAuthAndOriginRefusalsCarryACode in the routes package.
 func TestV2Refusals(t *testing.T) {
 	t.Parallel()
 	tour := newRouteTour(t)

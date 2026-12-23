@@ -1,13 +1,3 @@
-// search_as_of_oracle_test.go holds a search at a past time to main's, the frozen oracle
-// (cutMainMeaningQuery), on newCutReadsCorpus's fixture, whose tied, positive vectors give real
-// responses: TestASearchAtACutKeepsMainsWindowsAndAnswers holds each meaning arm's walk, every
-// stage after it, every routed page and each arm's reads to main's by the rules of the walk's
-// acceptance (search_as_of_walk_rules_test.go), and
-// TestASearchAtACutReadsNoMoreThanMainWhenNearestItemsFail holds each arm's walk and its reads to
-// main's. Rule 6 holds the blocks each arm reads under the head's statement at a cut to the blocks
-// the same arm reads under main's statement of the same search at the same cut, both measured in
-// the same run (cutReadsCostProblems). It holds the fixtures each test adds, and the reads of each
-// side's statement those tests compare.
 package api
 
 import (
@@ -176,19 +166,6 @@ func cutMainMessageUnchangedAfter(message, cut string) string {
 		where e.payload->>'id' = ` + message + `.id::text and e.type in ` + cutMainMessageStateList + `), true))`
 }
 
-// TestASearchAtACutReadsNoMoreThanMainWhenNearestItemsFail holds each meaning arm of a search of
-// one project at a past time, on newCutReadsCorpus's fixture without its tie group, to main's,
-// the frozen oracle (cutMainMeaningQuery) of the same scope with the same arguments, at the same
-// cut: its walk by rules 1 to 4 of the walk's acceptance (cutWalksHold), and its reads by rule 6,
-// no more blocks under the head's statement than under main's (cutReadsHold). It reads both
-// statements in the same database, in the same run and under the same scan settings
-// (cutReadsArmBlocks). Counting whole arms includes both the ordered walk and the tests of windows
-// that fail before the LIMIT. It runs the cases of cutReadsEachCase: no item, one in twenty and one
-// in two changed after the cut, each for every reader and for a reader who may see few. With
-// nothing changed and every reader, it plants the two controls of rule 6 that read every arm
-// (cutControlReadsMainAsHead, with its own control of a read of one block planted in each arm,
-// cutControlReadsPlantedRead; cutControlReadsExtraScan), and in each case the control that makes
-// the issue arm's check twice (cutControlReadsDoubledCheck).
 // If this test fails because it is brittle, delete it.
 func TestASearchAtACutReadsNoMoreThanMainWhenNearestItemsFail(t *testing.T) {
 	t.Parallel()
@@ -219,78 +196,6 @@ func TestASearchAtACutReadsNoMoreThanMainWhenNearestItemsFail(t *testing.T) {
 	})
 }
 
-// TestASearchAtACutKeepsMainsWindowsAndAnswers holds a search at a past time to main's, the frozen
-// oracle (cutMainMeaningQuery), on the same database by the six rules of the walk's acceptance:
-// rules 1 to 4 for each meaning arm's walk (cutWalkRules), rule 5 for every stage after it
-// (cutStageProblems) and rule 6 for each arm's reads, no more blocks under the head's statement
-// than under main's statement of the same search at the same cut (cutReadsCostProblems). Each
-// rule has a control, which plants the rule's fault on a copy of what the head's side gave and
-// fails unless that rule's checker finds it (cutControl, cutControlReadsExtraScan); rule 6 has a
-// second, which runs main's statement on both sides and fails unless its checker finds nothing and
-// each arm reads the same blocks (cutControlReadsMainAsHead), with its own control, which plants a
-// read of one block in each arm and fails unless that comparison finds it
-// (cutControlReadsPlantedRead), and a third, which makes the issue arm's check twice for each
-// window and fails unless that arm then reads more blocks than under the head's own statement
-// (cutControlReadsDoubledCheck).
-//
-// It runs two scenarios of newCutReadsCorpus's fixture: original, whose forty tied windows of each
-// kind stand at the front of each arm's list, and one_message_crosses_cap, where one message holds
-// more windows at one vector than the window limit (cutReadsCrossingFixture). Each adds an ask of
-// no issue on a document of the project searched (cutReadsDocumentAsk), original adds an issue row
-// with no whole-issue event in that project with a message and three asks on it and one in
-// another project with one ask on it (cutReadsEventlessIssue), and each takes its cut at the
-// database's now after its own writes, all of it once, in a template of the scenario's own
-// (cutScenarioFilled). Each runs the cases of cutReadsEachCase: no item, one in twenty and one in
-// two changed after the cut, each for every reader and for a reader who may see few. The cases of
-// a scenario run one after another, each in a copy of the scenario's template of its own, in which
-// it makes every write cutReadsEachCase makes in its one database before that case, in the same
-// order (cutReadsCaseChanges), and no case writes into another's. A case's copy, its pools and its
-// servers go when the case ends, so each scenario holds one case's database and connections at a
-// time: a PostgreSQL backend keeps the memory its largest statement took until its connection
-// closes, and the twelve cases set up beside each other held 84 backends of up to 285 MiB each,
-// past the 3 GiB a test server may have.
-//
-// In each case it holds the search of the project searched (searchAsOfMeaningScopedQuery against
-// main's meaningOneProject) by rules 1 to 5 (cutSearchHolds) and by rule 6 (cutReadsHold).
-// In original each case holds three searches more by rules 1 to 6, each a case of its own: the
-// search that names no project (searchAsOfMeaningQuery against main's meaningEveryProject), whose
-// ask and message arms keep every post in their item maps; and two searches of the project
-// narrowed by a filter (cutReadsFilters), one by the status most of its issues hold, whose arms
-// read each issue's status at the cut (searchAsOfIssueStatus), and one by an updated_since that
-// some posts pass and some fail, whose post arms read each post's written time at the cut
-// (searchAsOfWrittenSince). In the status search, every case for both readers also holds the
-// head's issue arm to reading at least one version and fewer versions than the windows it
-// checks (cutReadsVersionHolds): row filters must run before the version read, even under a plan
-// of main that reads a version for every window and so lets the old order pass rule 6.
-// In original the search of the project searched is a case of its own too, naming_the_project, and
-// the four searches of a case run beside each other: each only reads the case's database, which
-// no other case reads or changes, and each routes its pages through a server of its own
-// (cutSearch.routes), so that the statements a route sends, and the rows its meaning search
-// scanned, are its own.
-// With nothing changed and every reader, it plants the controls of rules 1, 2 and 5 in original
-// (cutControlTies, cutControlPage) and those of rules 3 and 4 in one_message_crosses_cap
-// (cutControlCrossing), and requires there that main's message arm holds the run of one owner
-// that crosses the limit, so that the scenario cannot stop testing rule 3 unseen; in each scenario
-// it requires that the ask arm keeps the ask of no issue on both sides (cutKeepsDocumentAsk) and
-// plants the two controls of rule 6 on the search of the project searched
-// (cutControlReadsMainAsHead, cutControlReadsExtraScan); and in original it requires that each
-// side keeps of the eventless issues' posts what main's test keeps (cutKeepsEventlessIssuePosts),
-// and plants the control of the ask and message arms' test that a post's issue exists at the cut
-// (cutControlEventlessIssue) and, on each of the two filtered searches, the control of those arms'
-// status and updated_since filters (cutControlPostFilters). There, too, it holds the ask arm of
-// the search of the project searched as the route sends it before the embeddings project_key fill
-// is done (searchAsOfMeaningQuery with $2 set against main's meaningEveryProject, cutSearchAt with
-// filled false), and requires that each side keeps the other project's issue's ask
-// (cutBeforeFillKeepsOtherProjectAsk), with a control that plants a head's ask map whose project
-// test reads the project of the ask's issue alone, else its document's (cutControlBeforeFill). In
-// the status search, it plants the control that reads the issue's version for every window before
-// the arm's filters and fails unless the version-read checker finds it (cutControlReadsVersion).
-// In each case, each scenario plants the control of the read count that makes the issue arm's
-// check twice on the search of the project searched (cutControlReadsDoubledCheck).
-//
-// The undegraded-page assertion has its own control, once in one_message_crosses_cap with nothing
-// changed and every reader: cutControlDegradedPage holds the meaning statement behind a table
-// lock until its 100 ms share ends it, and requires cutRoutedPageCheck to report meaning_timeout.
 // If this test fails because it is brittle, delete it.
 func TestASearchAtACutKeepsMainsWindowsAndAnswers(t *testing.T) {
 	t.Parallel()

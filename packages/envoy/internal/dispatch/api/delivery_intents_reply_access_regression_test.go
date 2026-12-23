@@ -22,9 +22,6 @@ func removeMessageIntent(t *testing.T, rig *roleRouteReplies, messageID string) 
 	}
 }
 
-// An unpinned message route and an unrelated session do not authorize a reply.
-// A failed unpinned mention is refused too; a pending mention's committed
-// intent permits its addressee to reply before the relay runs.
 func TestUnpinnedSessionRoutesDoNotAuthorizeDeliveryReplies(t *testing.T) {
 	t.Parallel()
 	const addressed, other = "ses_access_addressed", "ses_access_other"
@@ -104,8 +101,6 @@ func TestUnpinnedSessionRoutesDoNotAuthorizeDeliveryReplies(t *testing.T) {
 	}
 }
 
-// Both acceptance routes use the same ownership test. The v2 repeat must not
-// disclose the body of an already-accepted row while the row names no session.
 func TestUnpinnedSessionRouteDoesNotAuthorizeAcceptanceOrItsReplay(t *testing.T) {
 	t.Parallel()
 	const addressed, other = "ses_access_accept", "ses_access_accept_other"
@@ -194,9 +189,6 @@ func TestUnpinnedSessionRouteDoesNotAuthorizeAcceptanceOrItsReplay(t *testing.T)
 	}
 }
 
-// A broker credential proves its session; its actor cannot name a different
-// session. A shared token makes only the body's claim, and the ownership test
-// must still refuse that claim while the attempt has no session.
 func TestUnpinnedReplyDoesNotExpandProvenOrSharedActorAccess(t *testing.T) {
 	t.Parallel()
 	const addressed, other = "ses_access_proven", "ses_access_proven_other"
@@ -232,8 +224,6 @@ func TestUnpinnedReplyDoesNotExpandProvenOrSharedActorAccess(t *testing.T) {
 	}
 }
 
-// An unpinned role route is different: the listener's live-holder verdict,
-// not a session spelled in the route, authorizes its current holder.
 func TestUnpinnedRoleRouteStillAcceptsTheLiveHoldersReply(t *testing.T) {
 	t.Parallel()
 	const role, holder, other = "access-role", "ses_access_role_holder", "ses_access_role_other"
@@ -270,8 +260,6 @@ func TestUnpinnedRoleRouteStillAcceptsTheLiveHoldersReply(t *testing.T) {
 	}
 }
 
-// The relay pins before the send, so refusing an unpinned route does not
-// refuse the recipient of a frame delivered before the send's receipt.
 func TestMentionReplyDuringSendUsesTheRelaysPin(t *testing.T) {
 	t.Parallel()
 	clock := clocktest.Held()
@@ -295,12 +283,6 @@ func TestMentionReplyDuringSendUsesTheRelaysPin(t *testing.T) {
 	release()
 }
 
-// A credential that does not read a private project - the token scoped to another project, or the
-// shared token, which lists none - is answered by the sight gate as for a post nobody holds,
-// before either reply route reads the attempt (sightPath), except where the project check holds a
-// project-scoped token's write first: the comment route's PROJECT_SCOPE. A credential that reads
-// the project reaches the attempt checks, which must not make the message answerable merely because
-// its route names the token's session, nor let another session answer the mention.
 func TestUnpinnedPrivateProjectRepliesDoNotUseTheirRouteAsAuthority(t *testing.T) {
 	t.Parallel()
 	const otherSession, otherToken = "ses_other_private", "a-token-of-another-session-naming-the-private-project"
@@ -369,9 +351,6 @@ func TestUnpinnedPrivateProjectRepliesDoNotUseTheirRouteAsAuthority(t *testing.T
 	}
 }
 
-// The session named in a mention intent may answer before its relay runs. A role
-// mention instead names the holder its relay reached; an unrelated session may
-// answer neither attempt.
 func TestMentionIntentAddresseeAndReachedRoleHolderMayReply(t *testing.T) {
 	t.Parallel()
 	const addressed, other = "ses_intent_addressed", "ses_intent_other"

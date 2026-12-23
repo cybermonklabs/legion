@@ -55,10 +55,6 @@ func putAttestationAt(t *testing.T, handler http.Handler, prefix, issue, key str
 	return sessionRequest(t, handler, http.MethodPut, prefix+"/issues/"+issue+"/attestations/"+key, body)
 }
 
-// The daemon writes an attestation at /api/v1 and at /api/v2, each answering it as it stands, and a
-// person reads every attestation of the issue at both, in key order. A write that leaves out a
-// member, a place that is no whole number and a verdict outside its words are 400 STEP_INPUT naming
-// each; an issue Dispatch does not hold is 404 ISSUE_NOT_FOUND.
 func TestTheDaemonWritesAnAttestationAndAReaderListsIt(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -218,9 +214,6 @@ func TestSelectedPlanBlockIDSurvivesAnEditButNotRecreation(t *testing.T) {
 	}
 }
 
-// Only the issue's daemon writes an attestation: a person, even the issue's assignee, and a
-// credential that proves no session naming a session that is no daemon's are each 403 STEP_WRITER,
-// and nothing is written.
 func TestOnlyTheDaemonWritesAnAttestation(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -263,11 +256,6 @@ func madeByOf(t *testing.T, database *store.Store, issue, id string) model.Actor
 	return steps[index].MadeBy
 }
 
-// The issue's assignee records an acceptance of a pull request, on an issue Legion runs too: her
-// step write makes the run, her commits write gives it the accepted head, and the read lists it
-// with its pull request and that head; the store names her as its maker. Her agent, acting with a
-// personal token she gave it, records another, whose maker is her with the session it acted
-// through.
 func TestTheAssigneeRecordsAnAcceptanceOfAPullRequest(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -315,10 +303,6 @@ func TestTheAssigneeRecordsAnAcceptanceOfAPullRequest(t *testing.T) {
 	}
 }
 
-// A personal token proves no session of its own, so the agent acting with it names its session in
-// the body's actor, as on every person-scope route that decodes one (actSessionFromBody): alice's
-// agent's acceptance with the actor alice-agent and no ?session= records her as its maker acting
-// through alice-agent.
 func TestAnAcceptanceTakesTheSessionTheBodyNames(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -339,11 +323,6 @@ func TestAnAcceptanceTakesTheSessionTheBodyNames(t *testing.T) {
 	}
 }
 
-// An acceptance is the assignee's alone, and hers only of a run she made: another person, a run of
-// another role, a run the daemon made, the rating route and an issue with no assignee are each
-// refused, and the daemon's own write of its acceptance still lands. Each refusal of the assignee
-// rule says why in its own words, which the refusal of every person's write before that rule did
-// not; the rating route, which stays the daemon's, keeps its words.
 func TestAnAcceptanceWriteRefusesAllButTheAssignee(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -383,10 +362,6 @@ func TestAnAcceptanceWriteRefusesAllButTheAssignee(t *testing.T) {
 	}
 }
 
-// An acceptance the issue's assignee records appends one step.recorded, as the daemon's write of
-// a run does: a row no issue owns, by alice and waking nobody, carrying the record as the steps
-// read lists it and the fields her write set. The same write again, at /api/v1 and at /api/v2,
-// appends none, and so do the refused writes: bob's acceptance and her commits on the daemon's run.
 func TestAnAssigneesAcceptanceAppendsItsStepRecorded(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -439,11 +414,6 @@ func TestAnAssigneesAcceptanceAppendsItsStepRecorded(t *testing.T) {
 	ownedByNoIssue(t, issue, stepEventsOf(t, database, issue))
 }
 
-// The assignee's acceptance client names the accepted head in the step write that makes the run,
-// under its acceptance id (workflowstore.AcceptanceStepID of the issue, the pull request and the
-// head): the write at /api/v1, its retry, and the same write at /api/v2 are one record, holding the
-// pull request and the head. The acceptance id of another head than the one the body names is 400
-// STEP_INPUT and makes nothing.
 func TestAnAcceptanceUnderItsAcceptanceIDIsOneRecordAcrossRetries(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -471,10 +441,6 @@ func TestAnAcceptanceUnderItsAcceptanceIDIsOneRecordAcrossRetries(t *testing.T) 
 	}
 }
 
-// The daemon's rating and experiment writes take no end_commit, as its step write takes none: a
-// run's commits are the commits route's. A rating or an experiment body naming end_commit, at
-// /api/v1 and /api/v2 alike, leaves the record with no end commit. The control is the commits
-// route, which sets it.
 func TestTheDaemonsRatingAndExperimentWritesSetNoEndCommit(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -506,10 +472,6 @@ func TestTheDaemonsRatingAndExperimentWritesSetNoEndCommit(t *testing.T) {
 	}
 }
 
-// A person's write never takes /api/v2's no-op rule, which answers a body the record already holds
-// with the record: bob's write of alice's acceptance with her exact body, and alice's commits of the
-// daemon's acceptance with the end commit it already holds, each change nothing the record holds,
-// and each is refused 403 STEP_WRITER rather than answered with another writer's record.
 func TestAPersonsWriteOfAnotherWritersRunIsRefusedThoughItChangesNothing(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -532,9 +494,6 @@ func TestAPersonsWriteOfAnotherWritersRunIsRefusedThoughItChangesNothing(t *test
 	}
 }
 
-// The plan write takes each task's attesters, [] included, and answers them; a task written without
-// them answers null. A write at the plan's version that names attesters fills them in, at /api/v2
-// too, whose no-op rule reads the attesters as a change.
 func TestThePlanRouteTakesEachTasksAttesters(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)

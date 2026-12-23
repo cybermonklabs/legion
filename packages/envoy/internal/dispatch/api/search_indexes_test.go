@@ -130,13 +130,6 @@ func buildSearchIndex(t *testing.T, database *store.Store, index store.SearchInd
 	}
 }
 
-// A search of the present reads the bm25, GIN and btree indexes of search_items, which a boot on a
-// large table builds in the background while it serves (cmd/dispatch's buildSearchIndexesAtBoot).
-// The test drops every one of them and builds them
-// one at a time in the build's own order (store.SearchIndexes), and before each build and after the
-// last a search of the present answers from the indexes built so far (requireAnswersFrom), marked
-// indexes_building until the last is built. A search at a past time reads none of them and answers
-// 200 throughout.
 func TestASearchOfThePresentAnswersWhileItsSearchIndexesAreBuilt(t *testing.T) {
 	t.Parallel()
 	w := newSearchIndexWorld(t, "RIDXB")
@@ -157,11 +150,6 @@ func TestASearchOfThePresentAnswersWhileItsSearchIndexesAreBuilt(t *testing.T) {
 	w.requirePastSearches(t, "with every search index built")
 }
 
-// With any one of the search indexes missing and every other built, as when one build failed and
-// left its index INVALID for the next try to build again, a search of the present answers from the
-// others (requireAnswersFrom): the issue through its title or its own bm25 index, whichever is
-// there, and the comment once its own index is. With the GIN index missing the total counts
-// reachable hits, not all matching rows.
 func TestASearchOfThePresentAnswersWithAnyOneSearchIndexMissing(t *testing.T) {
 	t.Parallel()
 	w := newSearchIndexWorld(t, "RIDXO")
@@ -184,8 +172,6 @@ func TestASearchOfThePresentAnswersWithAnyOneSearchIndexMissing(t *testing.T) {
 	}
 }
 
-// With the GIN index missing, total counts only candidates the search can reach. A kind with
-// one more match than its candidate depth makes a full-table count distinguishable.
 func TestMissingGINCountsOnlyReachableHits(t *testing.T) {
 	t.Parallel()
 	w := newSearchIndexWorld(t, "RIDXL")
@@ -200,8 +186,6 @@ func TestMissingGINCountsOnlyReachableHits(t *testing.T) {
 	}
 }
 
-// With the GIN index missing, the total counts each fused hit once, including a named issue
-// whose text fails an excluded-word condition. The unpaginated count must equal reachable hits.
 func TestMissingGINCountsFusedHitsOnce(t *testing.T) {
 	t.Parallel()
 	w := newSearchIndexWorld(t, "RIDXC")
@@ -227,7 +211,6 @@ func TestMissingGINCountsFusedHitsOnce(t *testing.T) {
 	}
 }
 
-// The persisted search record identifies partial results while an index is missing.
 func TestMissingIndexIsRecorded(t *testing.T) {
 	t.Parallel()
 	w := newSearchIndexWorld(t, "RIDXR")
@@ -243,13 +226,6 @@ func TestMissingIndexIsRecorded(t *testing.T) {
 	}
 }
 
-// The background build (RunSearchIndexBuild) builds nothing while another session holds the
-// build's key, says so, and tries again on its fixed interval: on a fake clock the test moves past
-// one interval, it reads the catalog, finds the indexes still missing, tries the key again and finds
-// it held again; once the key is free, the next interval's try builds every index, and the task
-// ends. A search of the present answers 200 marked indexes_building while the key holds the build
-// off, with no index to read the issue through, and finds the issue, unmarked, once the task has
-// ended.
 func TestTheBackgroundSearchIndexBuildTriesAgainUntilTheKeyIsFree(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)

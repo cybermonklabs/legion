@@ -31,8 +31,6 @@ const tmuxPlaceWire = `{` +
 	`"zoomed":true` +
 	`}`
 
-// The full agents list must keep listener fields and heartbeat ordering independently of the
-// states read's smaller, heartbeat-stable representation.
 func TestTheAgentsListStillAnswersAsBefore(t *testing.T) {
 	t.Parallel()
 	listenerURL, _ := sessionsListener(t, `[
@@ -172,12 +170,6 @@ func (answer statesAnswer) item(id string) (map[string]any, bool) {
 	return answer.Items[index], true
 }
 
-// TestTheStatesReadIsTheSameBytesAcrossAHeartbeat: two live sessions a page names by id register
-// again 90 s on, well inside the listener's live window of five minutes, so each stays live. Once
-// the stored copy of the listener's sessions has refreshed, a read naming the first read's tag is
-// answered 304 with no body, and a plain read answers the first read's bytes. GET
-// /api/v1/agents, which carries each session's last_seen, answers other bytes from the same copy,
-// so the copy did refresh.
 func TestTheStatesReadIsTheSameBytesAcrossAHeartbeat(t *testing.T) {
 	t.Parallel()
 	rig := newStatesRig(t, statesSession("ses-heart-a", statesSeen), statesSession("ses-heart-b", statesSeen+10_000))
@@ -205,12 +197,6 @@ func TestTheStatesReadIsTheSameBytesAcrossAHeartbeat(t *testing.T) {
 	}
 }
 
-// TestTheStatesReadChangesOnlyWithItsSessions: a change to a session the read names by id, or to
-// the holder of a role it names, gives other bytes, so a read naming the tag of the answer before
-// the change is answered 200 with the new answer under another tag; a change to a session the read
-// does not name and that holds no named role gives the same bytes, so that read is answered 304.
-// Every row's change shows in GET /api/v1/agents, read from the same stored copy, so a row whose
-// copy did not refresh fails as UNKNOWN rather than passing on the old copy.
 func TestTheStatesReadChangesOnlyWithItsSessions(t *testing.T) {
 	t.Parallel()
 	const (
@@ -329,13 +315,6 @@ func TestTheStatesReadChangesOnlyWithItsSessions(t *testing.T) {
 	}
 }
 
-// TestTheStatesReadOrdersBySessionID: three sessions whose last_seen order is not their id order
-// answer in id order, at /api/v1 and at /api/v2 alike, with the same bytes; a session named by id
-// that also holds a named role is listed once, and a session neither named nor holding a named role
-// is not listed. Each item carries the nine fields of a state row and no other, so neither
-// open_asks, last_activity nor the tmux_place the listener named reaches it; last_seen is null for
-// a live session and the listener's number for an unresponsive one, and host is machine_id where
-// the listener names none.
 func TestTheStatesReadOrdersBySessionID(t *testing.T) {
 	t.Parallel()
 	one := statesSession("ses-order-1", statesSeen+300_000)
@@ -391,9 +370,6 @@ func TestTheStatesReadOrdersBySessionID(t *testing.T) {
 	}
 }
 
-// TestTheStatesReadRefusesABadQuery: at /api/v1 and at /api/v2, a read that names no value, more
-// than 100 values in all, an empty value, or a value longer than knownSessionIDMax is 400
-// INVALID_QUERY, its text opening with the parameter it names.
 func TestTheStatesReadRefusesABadQuery(t *testing.T) {
 	t.Parallel()
 	rig := newStatesRig(t, statesSession("ses-refused", statesSeen))
@@ -433,10 +409,6 @@ func TestTheStatesReadRefusesABadQuery(t *testing.T) {
 	}
 }
 
-// TestTheStatesReadAnswersTheListenersRefusals: the states read reads the copy GET
-// /api/v1/agents lists, so it answers the same refusals: 503 ENVOY_UNAVAILABLE where Dispatch has
-// no listener configured, and 503 ENVOY_REFILLING with the listener's Retry-After while the
-// listener refills its list.
 func TestTheStatesReadAnswersTheListenersRefusals(t *testing.T) {
 	t.Parallel()
 	const target = "/api/v1/agents/states?id=ses-refused"

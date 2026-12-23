@@ -107,13 +107,6 @@ func hiddenIssueNumbers(t *testing.T, handler http.Handler) int {
 	return rows["VAULT-1"]
 }
 
-// A limited member's board shows no number of a hidden project: boardMember, named on INFRA alone,
-// reads INFRA's board, whose daemon reports INFRA-1 and VAULT-1, an issue of VAULT, a private
-// project hidden from them, and the board carries INFRA-1's segment and stage visit and nothing of
-// VAULT-1; alice, who sees VAULT, reads VAULT-1's two rows on the same board, so it has numbers to
-// hide. The read reaches the event store as Dispatch's read login, and the viewer's projects reach
-// it in the board's statements alone.
-//
 //nolint:paralleltest // it starts the event store (telemetrytest.Start), which on the servers the environment names drops the store another test of them holds, and otherwise starts a ClickHouse.
 func TestALimitedMembersBoardShowsNoNumberOfAHiddenProject(t *testing.T) {
 	handler := newBoardNumbersRig(t)

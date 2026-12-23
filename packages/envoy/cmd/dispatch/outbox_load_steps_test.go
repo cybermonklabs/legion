@@ -1,11 +1,5 @@
 //go:build multiprocess
 
-// The outbox's load steps: the before/after numbers for Dispatch's outbox, taken from the outside.
-// Real envoy-dispatch binaries on one Postgres and one NATS server; every event is a comment
-// written through a process's HTTP API, and every measurement is taken from what a test session
-// receives over NATS. Nothing here reads the database, /healthz or anything else a build could add,
-// so the same file measures any build of the outbox.
-
 package main
 
 import (
@@ -30,42 +24,16 @@ import (
 )
 
 const (
-	// loadStepsEnv set to 1 runs TestTheOutboxLoadSteps. It takes minutes of load, so CI never
-	// runs it.
-	loadStepsEnv = "DISPATCH_OUTBOX_LOAD_STEPS"
-	// loadStepsOutEnv names a file TestTheOutboxLoadSteps writes its results to as JSON.
-	loadStepsOutEnv = "DISPATCH_OUTBOX_LOAD_STEPS_OUT"
-	// loadStepIssues is how many issues a step's comments go to, round robin. The first of them is
-	// routed to a role.
-	loadStepIssues = 40
-	// loadStepLength is how long a step writes for.
-	loadStepLength = 60 * time.Second
-	// loadSetupQuiet is how long nothing may arrive before a step starts writing, so the events of
-	// its own setup (the issues, the route) are not still being published under the step's load.
-	loadSetupQuiet = 2 * time.Second
-	// loadBurstComments is how many comments a burst writes on its one issue.
+	loadStepsEnv      = "DISPATCH_OUTBOX_LOAD_STEPS"
+	loadStepsOutEnv   = "DISPATCH_OUTBOX_LOAD_STEPS_OUT"
+	loadStepIssues    = 40
+	loadStepLength    = 60 * time.Second
+	loadSetupQuiet    = 2 * time.Second
 	loadBurstComments = 100
 )
 
-// loadStepRates are the write rates of the steps, in events a second: production's evening load
-// (4 a second) and ten times it.
 var loadStepRates = []int{4, 40}
 
-// Each step writes comments at a fixed rate for a minute, with one process and then with two, on
-// 40 issues, one of which is routed to a role whose holder is the test's own session. A test
-// session receives every event on the issues' topic families and on the holder's agent subject
-// (where it answers nothing, as no session answers a forward), and counts each
-// event once, by its envelope's event id, when it first arrives. A burst then writes 100 comments
-// on one issue as fast as one process takes them.
-//
-// Per step it reports the rate written, the publish rate (distinct events first received while the
-// step was writing, per second), the latency from the event's commit (the envelope's IssuedAt) to
-// its first arrival, p50 and p99, and how many written events had not reached every destination.
-// Each step and each burst waits, through the shared wait, until every written event has reached
-// every destination it is addressed to, and fails the test naming how many had when that wait
-// gives up (waitForDelivery), so the undelivered count of every step and burst it reports is 0.
-// Per burst it reports the drain time: from the first write to the last arrival.
-//
 //nolint:paralleltest // it measures the outbox's publish rates and latencies, which other tests' processes on the same cores would move.
 func TestTheOutboxLoadSteps(t *testing.T) {
 	if os.Getenv(loadStepsEnv) != "1" {
@@ -107,18 +75,12 @@ func TestTheOutboxLoadSteps(t *testing.T) {
 	}
 }
 
-// ───── the results ─────────────────────────────────────────────────────────
-
-// loadReport is every step's and every burst's results, and the machine's core count.
 type loadReport struct {
 	CPUs   int               `json:"cpus"`
 	Steps  []loadStepResult  `json:"steps"`
 	Bursts []loadBurstResult `json:"bursts"`
 }
 
-// loadStepResult is one step's results. Received counts the written events that reached every
-// destination they are addressed to by the end of the delivery wait; PublishRate counts the
-// distinct written events first received while the step was writing, per second of writing.
 type loadStepResult struct {
 	Processes    int     `json:"processes"`
 	TargetRate   int     `json:"target_events_per_second"`
@@ -135,8 +97,6 @@ type loadStepResult struct {
 	LatencyP99   float64 `json:"latency_p99_ms"`
 }
 
-// loadBurstResult is one burst's results. Drain is from the burst's first write to the last
-// arrival of any of its events on any of their destinations.
 type loadBurstResult struct {
 	Processes   int     `json:"processes"`
 	Written     int     `json:"written"`
@@ -148,7 +108,6 @@ type loadBurstResult struct {
 	LatencyP99  float64 `json:"latency_p99_ms"`
 }
 
-// table is the report as one aligned table, a row per step and per burst.
 func (r loadReport) table() string {
 	var out strings.Builder
 	w := tabwriter.NewWriter(&out, 0, 0, 2, ' ', 0)
@@ -167,8 +126,6 @@ func (r loadReport) table() string {
 	return out.String()
 }
 
-// loadTarget is the project one step or burst writes to: its issues, the first of which is routed
-// to role, whose holder is the test session, and the recorder of what the session received.
 type loadTarget struct {
 	issues   []string
 	role     string
@@ -176,9 +133,6 @@ type loadTarget struct {
 	subs     []*natsgo.Subscription
 }
 
-// prepare creates a fresh project with issues issues through writer, subscribes the test session
-// to their topic families and to the holder's agent subject, registers the holder, routes the
-// first issue to the role, and returns once the setup's own events are published.
 func (r *sessionRig) prepare(t *testing.T, writer *dispatchProcess, issues int) *loadTarget {
 	t.Helper()
 	project := uniqueProjectKey(t, "LS")
@@ -214,7 +168,6 @@ func (r *sessionRig) prepare(t *testing.T, writer *dispatchProcess, issues int) 
 	return target
 }
 
-// unsubscribe ends the target's subscriptions; a step's session stops receiving once it is done.
 func (target *loadTarget) unsubscribe() {
 	for _, sub := range target.subs {
 		_ = sub.Unsubscribe()
@@ -222,11 +175,6 @@ func (target *loadTarget) unsubscribe() {
 	target.subs = nil
 }
 
-// ───── a step and a burst ──────────────────────────────────────────────────
-
-// step writes comments at rate a second for loadStepLength on a fresh project's issues, round
-// robin, through writers in turn: consecutive writes go to different processes, and with two
-// processes each issue's writes go through each of them from one round to the next.
 func (r *sessionRig) step(t *testing.T, writers []*dispatchProcess, rate int) loadStepResult {
 	t.Helper()
 	what := fmt.Sprintf("step %d/s with %d processes", rate, len(writers))
@@ -238,10 +186,6 @@ func (r *sessionRig) step(t *testing.T, writers []*dispatchProcess, rate int) lo
 	writes := make([]commentWrite, total)
 	roleWrites := make([]bool, total)
 	started := time.Now()
-	// The writes, their pacing and the wait for a free slot among them run inside the shared wait
-	// (testwait.Returns): a write that never returns holds its slot, so the one bound on the join
-	// bounds the slots too. Each write's request also ends at the shared wait's end
-	// (sessionRig.writes).
 	testwait.Returns(t, what+": every comment write to return", func() {
 		slots := make(chan struct{}, writesInFlight)
 		var inFlight sync.WaitGroup
@@ -298,8 +242,6 @@ func (r *sessionRig) step(t *testing.T, writers []*dispatchProcess, rate int) lo
 	return result
 }
 
-// burst writes loadBurstComments comments on one fresh, role-routed issue, one after another as
-// fast as the first of writers answers, while every process of writers runs.
 func (r *sessionRig) burst(t *testing.T, writers []*dispatchProcess) loadBurstResult {
 	t.Helper()
 	what := fmt.Sprintf("burst of %d comments on one issue with %d processes", loadBurstComments, len(writers))
@@ -334,10 +276,6 @@ func (r *sessionRig) burst(t *testing.T, writers []*dispatchProcess) loadBurstRe
 	return result
 }
 
-// ───── what the test session received ──────────────────────────────────────
-
-// loadDestination is which of an event's destinations a message arrived on: its issue's topic
-// family, or the role holder's agent subject.
 type loadDestination int
 
 const (
@@ -345,17 +283,13 @@ const (
 	loadRole
 )
 
-// loadArrival is one comment.created event as the test session received it.
 type loadArrival struct {
-	commentID string
-	issue     string
-	issuedAt  time.Time
-	// first is its first arrival on any destination; topic and role are its first arrival on each.
+	commentID          string
+	issue              string
+	issuedAt           time.Time
 	first, topic, role time.Time
 }
 
-// reached is when the event had reached every destination it is addressed to, and whether it
-// has: its issue's topic family, and the role holder too for the role-routed issue's events.
 func (a *loadArrival) reached(roleIssue string) (time.Time, bool) {
 	if a.topic.IsZero() {
 		return time.Time{}, false
@@ -372,8 +306,6 @@ func (a *loadArrival) reached(roleIssue string) (time.Time, bool) {
 	return a.topic, true
 }
 
-// loadRecorder keeps every comment.created event the test session received, by envelope event
-// id, and which (issue, event type) pairs it has received at all.
 type loadRecorder struct {
 	roleIssue string
 
@@ -383,9 +315,6 @@ type loadRecorder struct {
 	last   time.Time
 }
 
-// receive records each message as it arrives on destination. It answers nothing: no session
-// answers a role forward, whose whole outcome is the stream's acknowledgement of the copy it
-// stored.
 func (r *loadRecorder) receive(destination loadDestination) natsgo.MsgHandler {
 	return func(msg *natsgo.Msg) {
 		r.record(destination, msg.Data, time.Now())
@@ -432,8 +361,6 @@ func (r *loadRecorder) record(destination loadDestination, data []byte, at time.
 	}
 }
 
-// waitForSetup waits for the route change on issue, the setup's last write, to arrive, and then
-// for loadSetupQuiet with nothing arriving, so a step starts with its setup published.
 func (r *loadRecorder) waitForSetup(t *testing.T, issue string) {
 	t.Helper()
 	testwait.Until(t, "the setup's events, the route change on "+issue+" last, to be published and settle", func() (bool, bool) {
@@ -444,9 +371,6 @@ func (r *loadRecorder) waitForSetup(t *testing.T, issue string) {
 	})
 }
 
-// waitForDelivery waits until every comment of ids has reached every destination it is addressed
-// to. Its failure names how many had, how many had arrived anywhere, and how many reached their
-// issue's topic family but not the role holder.
 func (r *loadRecorder) waitForDelivery(t *testing.T, ids []string) {
 	t.Helper()
 	want := make(map[string]bool, len(ids))
@@ -473,24 +397,15 @@ func (r *loadRecorder) waitForDelivery(t *testing.T, ids []string) {
 		})
 }
 
-// deliveryCounts is waitForDelivery's reading of the written comments: how many reached every
-// destination they are addressed to, how many arrived anywhere, and how many of those reached
-// their issue's topic family but not the role holder.
 type deliveryCounts struct {
 	Delivered, Arrived, RoleShort int
 }
 
-// loadOutcome is what the test session received of a step's or a burst's written comments.
 type loadOutcome struct {
-	// delivered is every written comment whose event reached every destination it is addressed to.
-	delivered map[string]bool
-	// firstInWindow counts the written comments whose event first arrived between the first write
-	// and the last write's answer.
+	delivered     map[string]bool
 	firstInWindow int
-	// latencies are commit-to-first-arrival times, sorted.
-	latencies []time.Duration
-	// lastArrival is the latest time any written comment's event reached a destination.
-	lastArrival time.Time
+	latencies     []time.Duration
+	lastArrival   time.Time
 }
 
 func (r *loadRecorder) outcome(ids []string, started, finished time.Time) loadOutcome {
@@ -525,7 +440,6 @@ func (r *loadRecorder) outcome(ids []string, started, finished time.Time) loadOu
 	return outcome
 }
 
-// percentileMS is the nearest-rank p-th percentile of sorted, in milliseconds, or 0 for none.
 func percentileMS(sorted []time.Duration, p float64) float64 {
 	if len(sorted) == 0 {
 		return 0

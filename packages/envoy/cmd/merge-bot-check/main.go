@@ -1,12 +1,3 @@
-// Command merge-bot-check checks staging runs, required checks, the merge bot as main's only
-// writer and landing goals. Each command reads live API facts or --from-file JSON.
-// --record keeps those same facts for a reproducible check.
-//
-// Exit 0 means PASS, 1 means FAIL, 2 means invalid arguments, and 3 means UNKNOWN.
-// An unreadable input or an empty enumeration is UNKNOWN, never a pass.
-// staging, required-set, writer and goal only read. github-stack creates pull
-// requests, stacks, reviews and check runs, and merges them, only in an
-// explicitly named scratch repository. It refuses cybermonklabs/legion.
 package main
 
 import (

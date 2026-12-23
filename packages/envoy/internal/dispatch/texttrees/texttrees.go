@@ -1,19 +1,3 @@
-// Package texttrees is the stored display tree of a stored text: the text_trees table, written by
-// every path that stores a text but a document version's write, whose tree its first display read
-// stores, and read by every path that answers one (migration 20261105121325).
-//
-// A row is keyed by the text's sum, the display mode it was read in and the display parser
-// version. The migration names the two modes there were when it shipped, 0 for pmdoc.DisplayLatest
-// and 1 for pmdoc.DisplayVersion, and is never edited; mode 2 is pmdoc.DisplayBody, the reading of
-// a comment's, a message's, a broadcast's or a reply's body, which drops the HTML comments the
-// latest mode keeps for a document. The column is a smallint with no check on its value, so the
-// third mode needed no migration: a body's row is simply a row of mode 2.
-//
-// It is a package of its own, depending on store, pmdoc and model and on nothing else of the
-// server, because api is not the only package that writes the table: the architecture importer,
-// which api imports, and the background fill (texttreefill) write it too. Everything each of them
-// needs is here, so each reaches the table the same way, and the one walk of an ask's stored texts
-// that every path touching one must agree with lives here too (VisitAskTexts).
 package texttrees
 
 import (
@@ -29,22 +13,12 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-// Table is the text_trees table over one connection pool. It is a value, not a pointer: a caller
-// holds a pool already and builds one of these where it needs it, so no server has a field for it
-// and no test has one to wire.
 type Table struct {
 	pool *store.Pool
 }
 
-// New is the table over pool. A nil pool - a server built with no database, which every route
-// refuses anyway - answers errNoPool from every method rather than panicking: storing a tree is
-// never allowed to fail the write it belongs to.
 func New(pool *store.Pool) Table { return Table{pool: pool} }
 
-// For is the table over the pool of st, the store a server or a service was built with, and over
-// no pool at all where that store is nil - a test builds one, and every route of it refuses
-// anyway - so a caller unwraps no pool of its own and a nil store costs a refusal rather than a
-// panic.
 func For(st *store.Store) Table {
 	if st == nil {
 		return Table{}
@@ -52,41 +26,23 @@ func For(st *store.Store) Table {
 	return New(st.Pool)
 }
 
-// errNoPool is every method's answer on a table with no pool behind it.
 var errNoPool = errors.New("texttrees: no database pool")
 
-// Key is one row's key in text_trees at this build's parser version: the text's sum and the
-// display mode it was read in.
 type Key struct {
 	Sum  [32]byte
 	Mode pmdoc.DisplayMode
 }
 
-// ModeTree is one text's display tree ready to store: its key - the sum the row is keyed by
-// (pmdoc.TextSum) and the display mode it was read in - and the bytes of the reading. A caller
-// that has just read a text for display holds all three already - a read fills its answer's
-// fields from them - so it stores them as they stand (Table.StoreModeTrees) rather than handing
-// the text back to be hashed and looked up again.
 type ModeTree struct {
 	Key
 	Tree json.RawMessage
 }
 
-// ModeText is a text paired with the display mode it is read and stored in (Table.StoreModes).
 type ModeText struct {
 	Mode pmdoc.DisplayMode
 	Text string
 }
 
-// ModeOfKind is the display mode the stored text of a row of kind is read in, and so the mode its
-// tree is stored in; a cut of such a text - a search hit's snippet, a first line - is read in the
-// mode of the text it was cut from. kind is the row's kind as the server names it: "comment" (an
-// ask's reply among them), "message", "broadcast", "ask" and the rest.
-//
-// A comment's, a message's and a broadcast's body is read in the body mode (pmdoc.DisplayBody),
-// which draws an HTML comment as nothing - the `<!-- legion: … -->` footer an agent appends to
-// what it posts among them - as the browser draws one in a body it parses itself. Every other kind
-// keeps the latest mode (pmdoc.DisplayLatest), which keeps the comment as a document holds it.
 func ModeOfKind(kind string) pmdoc.DisplayMode {
 	switch kind {
 	case "comment", "message", "broadcast":
@@ -95,20 +51,6 @@ func ModeOfKind(kind string) pmdoc.DisplayMode {
 	return pmdoc.DisplayLatest
 }
 
-// StoreFor stores the display trees of texts read in mode through st's pool, under the policy
-// every eager stored-text writer keeps (architecture's storeComponentTrees, and api's writes,
-// which run their Store on a goroutine of the server's background work): the store stands behind
-// that write's own commit, never inside its transaction, and what it answers is logged by its
-// caller under a subject of that caller's and changes no answer, because a tree that cannot be
-// stored costs a later reader a markdown read and nothing more. A document version's tree is
-// stored by the first display read that misses it, not by its write.
-//
-// It stores nothing and answers nil in the two cases that are no failure. There is no text to
-// store; or the caller still holds a pooled connection, where taking a second one is the
-// deadlock poolguard.ErrNestedAcquire refuses, and work this optional asks rather than being
-// refused, which would log the refusal's stack in a path that is working as intended.
-//
-// A nil store - one a test builds with no database - answers errNoPool, as a nil pool does.
 func StoreFor(ctx context.Context, st *store.Store, mode pmdoc.DisplayMode, texts ...string) error {
 	if len(texts) == 0 || poolguard.HoldsPooledConnection(ctx) {
 		return nil
@@ -116,11 +58,6 @@ func StoreFor(ctx context.Context, st *store.Store, mode pmdoc.DisplayMode, text
 	return For(st).Store(ctx, mode, texts...)
 }
 
-// Store reads each of texts for display in mode and stores the trees (StoreModeTrees).
-//
-// An empty text has no tree (pmdoc.DisplayJSON) and no row, and neither has one whose encoding
-// failed: a reader shown no tree falls back to the markdown beside it, exactly as it does for a
-// text no row holds yet.
 func (t Table) Store(ctx context.Context, mode pmdoc.DisplayMode, texts ...string) error {
 	if t.pool == nil {
 		return errNoPool
@@ -132,8 +69,6 @@ func (t Table) Store(ctx context.Context, mode pmdoc.DisplayMode, texts ...strin
 	return t.StoreModeTrees(ctx, trees)
 }
 
-// StoreModes reads each of texts in its own mode and stores the trees in one statement
-// (StoreModeTrees).
 func (t Table) StoreModes(ctx context.Context, texts []ModeText) error {
 	if t.pool == nil {
 		return errNoPool
@@ -153,32 +88,6 @@ func appendStoredTree(trees []ModeTree, text string, mode pmdoc.DisplayMode) []M
 	return append(trees, ModeTree{Key: Key{Sum: pmdoc.TextSum(text), Mode: mode}, Tree: tree})
 }
 
-// StoreModeTrees stores each of trees, keyed by its sum, the mode it was read in and the display
-// parser version this process runs at (pmdoc.DisplayTreeVersionNow). A text whose tree is
-// already stored keeps the stored one: the key is the reading, so two rows for one key would
-// hold the same bytes.
-//
-// The whole batch is one statement, whatever modes it spans. A request that writes several
-// texts - an ask's question and every option's label and description - stores them in one round
-// trip, and a tree repeated among them is sent once. A tree with no bytes is no reading and is
-// left out.
-//
-// The statement inserts its rows in the order of their keys, the sum and then the mode, which is
-// the primary key's order, whatever order trees holds. Two stores of overlapping texts run at once
-// wherever two callers store them - a read's store of what it read (api's
-// displayTreeReader.storeOf) beside a write's store of what it committed, two reads of one page,
-// the background fill beside either - and an insert that meets a key the other has inserted and
-// not yet committed waits for that one to end. Taken in two orders, each could hold a key the
-// other waits for, which Postgres ends by killing one of them (40P01); in one order, a store
-// waiting at a key holds only lower ones, and the store it waits for, already past that key, waits
-// only at higher ones, so neither waits on the other in a cycle
-// (TestOverlappingStoresInOppositeOrdersBothLand).
-//
-// text_trees is partitioned by version, and a row no partition covers is refused, so the insert
-// runs through store.InsertTextTrees, which makes the version's partition before the pool's first
-// store at it - in production envoy-dispatch migrate or a step-off boot has made it, so that is one
-// catalog read per database - and makes it again and inserts once more where retention dropped it
-// since.
 func (t Table) StoreModeTrees(ctx context.Context, trees []ModeTree) error {
 	if t.pool == nil {
 		return errNoPool
@@ -212,17 +121,11 @@ func (t Table) StoreModeTrees(ctx context.Context, trees []ModeTree) error {
 	return nil
 }
 
-// storeTrees runs storeTreesQuery on t's pool: the one statement StoreModeTrees stores trees with,
-// a named method so keyedwrite's Allowed list names the write itself.
 func (t Table) storeTrees(ctx context.Context, version int, sums [][]byte, modes []int16, encoded [][]byte) error {
 	_, err := t.pool.Exec(ctx, storeTreesQuery, version, sums, modes, encoded)
 	return err
 }
 
-// storeTreesQuery inserts the trees $2, $3 and $4 hold at version $1, in the order of their keys,
-// keeping a row already stored. The version is bound, as ReadStatement's is: an INSERT ... ON
-// CONFLICT DO NOTHING locks only the partition it routes to, whether the version is bound or
-// written out.
 const storeTreesQuery = `
 	insert into text_trees (sum, mode, version, tree)
 	select stored.sum, stored.mode, $1, stored.tree
@@ -230,16 +133,6 @@ const storeTreesQuery = `
 	order by stored.sum, stored.mode
 	on conflict do nothing`
 
-// ReadStatement reads the trees of the keys $2 and $3 name at version $1. ReadKeys sends it,
-// and the Inbox splices it in over the texts of its page. The version is bound, not written out:
-// text_trees is partitioned by version (store.EnsureTextTreePartition), and a generic plan of
-// this statement, cached by a pooled connection, locks every attached partition and prunes to
-// $1's at run time. Once a retention's detach of a partition has taken its first step, the same
-// cached plan locks only the attached partitions, so no read waits on the partition being dropped
-// (TestAGenericReadLocksOnlyAttachedPartitionsOnceADetachsFirstStepCommits).
-//
-// OFFSET 0 keeps the scalar-array scan separate from the exact pair match, so PostgreSQL can use a
-// bitmap scan rather than probing the table once per requested key.
 const ReadStatement = `
 	select candidate.sum, candidate.mode, candidate.tree
 	from (
@@ -254,9 +147,6 @@ const ReadStatement = `
 		where requested.sum = candidate.sum and requested.mode = candidate.mode
 	)`
 
-// ReadKeys reads the stored trees for the exact keys in one statement. It looks up each
-// distinct (sum, mode) pair at the current display parser version. A key with no matching
-// row is absent from the result, so the caller reads that text for display itself.
 func (t Table) ReadKeys(ctx context.Context, keys []Key) (map[Key]json.RawMessage, error) {
 	if t.pool == nil {
 		return nil, errNoPool
@@ -270,7 +160,6 @@ func (t Table) ReadKeys(ctx context.Context, keys []Key) (map[Key]json.RawMessag
 	for index := range keys {
 		key := &keys[index]
 		mode := int16(key.Mode)
-		// A mode outside the column's range has no row. Do not look up its truncated value.
 		if pmdoc.DisplayMode(mode) != key.Mode {
 			continue
 		}
@@ -290,16 +179,10 @@ func (t Table) ReadKeys(ctx context.Context, keys []Key) (map[Key]json.RawMessag
 	for rows.Next() {
 		var sum pgtype.DriverBytes
 		var mode int16
-		// The tree is scanned as the driver's own bytes, which are good only until the next row,
-		// and copied by append: an append's array is as long as the allocation the runtime rounds
-		// it up to, where the scan into a []byte would make one exactly the tree's length. The
-		// display cache charges a tree its array's capacity (pmdoc.PutStoredDisplayTree), so this
-		// is the copy whose capacity is what the tree holds, at the same one allocation a row.
 		var tree pgtype.DriverBytes
 		if err := rows.Scan(&sum, &mode, &tree); err != nil {
 			return nil, fmt.Errorf("read a stored display tree: %w", err)
 		}
-		// The match guarantees that the stored sum equals a 32-byte input sum.
 		key := Key{Sum: [32]byte(sum), Mode: pmdoc.DisplayMode(mode)}
 		stored[key] = append(json.RawMessage(nil), tree...)
 	}

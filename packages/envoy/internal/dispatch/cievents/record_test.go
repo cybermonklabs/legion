@@ -8,8 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// insertRun stores run as a completed run first delivered at(seq), straight into the table, so a
-// test of what reads or marks a row needs no handler.
 func insertRun(t *testing.T, pool *store.Pool, run testRun, seq uint64) {
 	t.Helper()
 	if _, err := pool.Exec(t.Context(), `insert into ci_check_runs (check_run_id, repository_id, repo, head_sha, name,
@@ -22,8 +20,6 @@ func insertRun(t *testing.T, pool *store.Pool, run testRun, seq uint64) {
 	}
 }
 
-// recordParked runs RecordParkedRead for answer, published at publishedAt, in a transaction of its
-// own.
 func recordParked(t *testing.T, pool *store.Pool, answer contracts.CIRepair, publishedAt time.Time) {
 	t.Helper()
 	ctx := t.Context()
@@ -40,11 +36,6 @@ func recordParked(t *testing.T, pool *store.Pool, answer contracts.CIRepair, pub
 	}
 }
 
-// A repair answer the intake parked still counts as a read of the run it names, so the repair waits
-// as it does after any read (plan D6, D7): RecordParkedRead writes the run's read_at with the
-// answer's read time, read_status 0 and the answer's phase, and changes nothing else of the run. A
-// newer read already recorded stays; a replay reads nothing; a kind whose table this build lacks, and
-// a run the record does not hold, write nothing.
 func TestAParkedRepairAnswerIsRecordedAsAReadOfItsRun(t *testing.T) {
 	t.Parallel()
 	pool, _ := testPool(t)

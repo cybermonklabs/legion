@@ -24,14 +24,6 @@ func ownWindowItemPositions(hits, items []string) []int {
 	return positions
 }
 
-// TestAKeywordDocumentAndCommentRankWhereMainRanksThemAboveMessagesNearInMeaning holds the page a
-// search of the present answers for a document and a comment that hold every word of the query
-// and mean it, beside more messages near the query in meaning than a page holds: the document and
-// the comment take the page's first two places. Which of the two leads is reciprocal rank fusion's
-// (searchBM25FusedSQL). The messages share no word with the query and are found by meaning alone,
-// so the top message holds the meaning list's first place without the own-window term: the
-// document and the comment, at the keyword list's first two places, both stand above it only with
-// the meaning of their own windows.
 func TestAKeywordDocumentAndCommentRankWhereMainRanksThemAboveMessagesNearInMeaning(t *testing.T) {
 	t.Parallel()
 	const project, query = "TIDES", "beacon tide table"
@@ -70,16 +62,6 @@ func TestAKeywordDocumentAndCommentRankWhereMainRanksThemAboveMessagesNearInMean
 	}
 }
 
-// TestASearchOfThePresentNamingCommentsOrDocumentsAloneRanksThemByTheirOwnWindows holds a search
-// of the present whose kinds are comments, documents or both to the meaning statement, which ranks
-// each comment and document its keyword arm keeps with the meaning of its own windows
-// (searchOwnWindowLegs): of two comments the word matches alike, the one whose window means the
-// query leads, though the other leads by keywords alone (same rank, same updated_at, and the lower
-// id); of two documents the word matches alike, the older one, whose window means the query, leads,
-// though the newer leads by keywords alone; and the document leading names a block. Each search's
-// record names the meaning-every shape and an embedding step. That holds through /api/v1's two
-// routes and /api/v2's, with a meaning slot free; with every slot held such a search answers by
-// its keyword statement (TestASearchOfCommentsOrDocumentsAloneAnswersByKeywordsWhileEverySlotIsHeld).
 func TestASearchOfThePresentNamingCommentsOrDocumentsAloneRanksThemByTheirOwnWindows(t *testing.T) {
 	t.Parallel()
 	embedder := &fakeEmbedder{vectors: map[string][]float32{"astrolabe": queryVector()}}
@@ -131,17 +113,6 @@ func TestASearchOfThePresentNamingCommentsOrDocumentsAloneRanksThemByTheirOwnWin
 	}
 }
 
-// TestAnItemPastTheOwnWindowBudgetKeepsItsKeywordScore holds the comment window budget
-// (searchOwnWindowCommentWindows): of two comments the word matches alike, the first in keyword
-// order holds exactly the budget's windows, so the second's one window does not fit in what is
-// left, and the second keeps its keyword score, though its window means the query: it
-// ranks after the first, at its keyword place's fused score alone, 1/(searchFusionK + 2), with no
-// meaning place's term, which would lift it above the first, and names no block. The plan of the
-// statement the search runs reads no more comment vectors than the budget (EXPLAIN ANALYZE,
-// ownWindowRowsRead), with dead versions of the first comment's windows in the index, which an
-// older snapshot still holds: a bitmap read of the index hands those up, and only its heap scan's
-// live rows are rows read. The control is the budget removed, under which the second comment takes
-// its meaning row and leads, and the plan reads one vector more than the budget.
 func TestAnItemPastTheOwnWindowBudgetKeepsItsKeywordScore(t *testing.T) {
 	t.Parallel()
 	embedder := &fakeEmbedder{vectors: map[string][]float32{"astrolabe": queryVector()}}
@@ -231,14 +202,6 @@ func ownWindowRowsRead(nodes []explaintest.Node, windowKind string) (vectors, co
 	return vectors, counted
 }
 
-// TestTheOwnWindowCountStopsAtTheFirstCandidatePastTheBudget holds the walk that decides which
-// comments take the meaning of their own windows (searchOwnWindowLeg) to counting at most one
-// window row more than the comment budget: of three comments in keyword order, the first holds
-// 5,000 windows, so its count stops at the budget's 50 and one more, and the walk stops there
-// without counting the second's and the third's, and reads no vector, since no comment fits
-// (EXPLAIN ANALYZE, ownWindowRowsRead). None of the three names a block. The controls are each
-// count unbounded, which counts the first comment's 5,000, and the walk going on past the first
-// comment that does not fit, which counts the second's and the third's too.
 func TestTheOwnWindowCountStopsAtTheFirstCandidatePastTheBudget(t *testing.T) {
 	t.Parallel()
 	embedder := &fakeEmbedder{vectors: map[string][]float32{"astrolabe": queryVector()}}
@@ -283,16 +246,6 @@ func TestTheOwnWindowCountStopsAtTheFirstCandidatePastTheBudget(t *testing.T) {
 	}
 }
 
-// TestPagesOfOneQueryWalkOneOrderOfOwnWindowHits holds the pages of one query over an unchanged
-// corpus to one order: which keyword candidates take the meaning of their own windows depends on
-// the corpus and the query alone, not on offset or limit (searchOwnWindowLegs), so one page of 30
-// comments, thirty pages of one and three pages of ten answer the same comments in the same order,
-// each once. Twenty comments hold the query's word three times and have windows below the meaning
-// floor (searchMeaningFloor), so they take no meaning place; ten hold it once and have windows that
-// mean it much, so the own-window term gives each of the ten a meaning place beside its keyword
-// place, which fuses above the first keyword place alone, and puts the ten first, above the twenty
-// the keyword rank alone puts first. The control is the term read only for each kind's first
-// offset + limit candidates, under which the first page of one answers one of the twenty.
 func TestPagesOfOneQueryWalkOneOrderOfOwnWindowHits(t *testing.T) {
 	t.Parallel()
 	embedder := &fakeEmbedder{vectors: map[string][]float32{"quokka": queryVector()}}
@@ -343,14 +296,6 @@ func TestPagesOfOneQueryWalkOneOrderOfOwnWindowHits(t *testing.T) {
 	}
 }
 
-// TestAWindowCoveringABlockTheReaderMayNotSeeGivesThemNoMeaning holds the own-window term to the
-// blocks the reader may see (searchOwnWindowLegs): in the private-node fixture (seedPrivateNode),
-// a public document's nearest window is made to cover only the block its author keeps to herself.
-// For the second person, who may not see that block, the document ranks as it does with that
-// window's vector removed, and names no block of it; for the author it ranks higher with the
-// window than without it, so the window does give the term to a reader who may read it. The
-// control is the predicate removed, under which the second person's rank falls when the vector
-// goes.
 func TestAWindowCoveringABlockTheReaderMayNotSeeGivesThemNoMeaning(t *testing.T) {
 	t.Parallel()
 	fixture := seedPrivateNode(t, true)
@@ -393,16 +338,6 @@ func privateDocumentHit(t *testing.T, fixture privateNodeFixture, who string) di
 	return displaymodel.SearchResult{}
 }
 
-// TestWindowsTheReaderMayNotSeeSpendNoneOfTheirBudget holds the own-window budget to the windows
-// the reader may see (searchOwnWindowLeg's walk): in the private-node fixture, the public document
-// gets one more window, over its first block alone and near the query, and as many windows over
-// the block its author keeps to herself as the document budget (searchOwnWindowDocumentWindows),
-// so all its windows pass the budget and its visible ones do not. For the second person the
-// document ranks and names its block exactly as it does with those hidden windows removed, so a
-// hidden block's size changes nothing that reader's search answers. For the author, who may see
-// them, the windows pass the budget and the document loses its term, and gets it back without
-// them, so the fixture does reach the budget. The control is the count reading every window, under
-// which the second person's rank falls with the hidden windows there.
 func TestWindowsTheReaderMayNotSeeSpendNoneOfTheirBudget(t *testing.T) {
 	t.Parallel()
 	fixture := seedPrivateNode(t, true)
@@ -430,13 +365,6 @@ func TestWindowsTheReaderMayNotSeeSpendNoneOfTheirBudget(t *testing.T) {
 	}
 }
 
-// TestAKeywordDocumentHitNamesItsNearestWindowsBlock holds a document that holds the query's
-// words in two sections, each a window of its own (a heading starts one, itemblocks.Windows), to
-// naming the block of its nearest window: the hit's block_id is the south section's paragraph,
-// whose window means the query, and not the north section's, whose window means it less, and its
-// href ends in that block's `#b-` anchor (searchHref). Both paragraphs hold every word of the
-// query, so the block within a window is the paragraph either way (searchPageAndTailReading), and only
-// the window chosen decides which.
 func TestAKeywordDocumentHitNamesItsNearestWindowsBlock(t *testing.T) {
 	t.Parallel()
 	const query = "beacon tide table"

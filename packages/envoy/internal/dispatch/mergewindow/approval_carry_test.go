@@ -154,9 +154,6 @@ func TestVerifiedReviewCompletesCarryDespiteAnotherUnreadPair(t *testing.T) {
 	}
 }
 
-// A pull request on a known trunk other than the default branch holds nothing there while
-// whether its older approval carries to its head is unread: #1 targets release and has the head
-// and approval of #3, which targets main, so the unread carry of #3 is #1's too.
 func TestAnUnreadCarryOnAnotherTrunkHoldsNothingOnTheDefaultBranch(t *testing.T) {
 	t.Parallel()
 	pull := func(number int, head, branch, base, rank, approved string) PullRequest {

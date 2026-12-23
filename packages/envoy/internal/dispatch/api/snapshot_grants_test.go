@@ -82,11 +82,6 @@ func seedSnapshotReader(t *testing.T, database *store.Store) {
 	`, snapshotReader)
 }
 
-// A delivery rank holds the issues it reads to the grants of its own snapshot: the reader loses
-// PRIV between the sight gate's read of what it sees and the rank's snapshot, and an issue of PRIV
-// written after that, which lends its rank to the reader's issue, is not in the answer. The owner,
-// who still reads PRIV, is lent that rank by the same request: the control that the lender is one
-// the answer would name.
 func TestADeliveryRankHoldsItsRowsToTheGrantsOfItsOwnSnapshot(t *testing.T) {
 	t.Parallel()
 	const lenderTitle = "Lender written after the revoke"
@@ -143,10 +138,6 @@ func TestADeliveryRankHoldsItsRowsToTheGrantsOfItsOwnSnapshot(t *testing.T) {
 	}
 }
 
-// A read of a project's controller holds the project to the grants of the snapshot it reads the
-// binding in: the reader loses the project between the sight gate's read of what it sees and that
-// snapshot, and the binding written after is not answered; the project answers as one that does
-// not exist. The owner reads the new binding: the control that it was written.
 func TestAControllerReadHoldsItsProjectToTheGrantsOfItsOwnSnapshot(t *testing.T) {
 	t.Parallel()
 	const before, after = "controller-before-the-revoke", "controller-after-the-revoke"
@@ -188,13 +179,6 @@ func TestAControllerReadHoldsItsProjectToTheGrantsOfItsOwnSnapshot(t *testing.T)
 	}
 }
 
-// TestASnapshotsReadOfTheCallerKeepsWhatTheGatesReadHeld: snapshotViewerOf reads what the request's
-// caller sees again, on the snapshot it is given, and answers that person's own read, which no
-// project the caller lost since the gate's read is in. A project-scoped credential's write keeps
-// the project its token lists on the context (holdListedProject, R-35), so the holds behind it
-// (viewerFrom) read that project as the gate's read held it; a request with no hold holds none. A
-// viewer held for no credential is answered as it stands, with no read; a context that carries no
-// read, and a carried read that failed, fail closed.
 func TestASnapshotsReadOfTheCallerKeepsWhatTheGatesReadHeld(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateProjectRig(t, testServerOptions{})

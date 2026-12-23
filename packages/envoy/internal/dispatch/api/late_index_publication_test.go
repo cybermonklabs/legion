@@ -287,12 +287,6 @@ func TestALateIndexPublishesTheMentionsNoReadCouldHaveListed(t *testing.T) {
 	}
 }
 
-// A late index that leaves no row of the document without a source_seq has no mention to
-// publish. So it appends no references.published event, and the event log's head stays where it
-// stood. Two versions show it: one whose every mention an earlier write already published, and
-// one that mentions nothing. Each pass still indexes and settles the document: its blocks stand
-// indexed at the version, the version owes no index, and every row of its references keeps the
-// source_seq it held. So neither case passes on a pass that did not run.
 func TestALateIndexThatLeavesNoMentionUnpublishedAppendsNoEvent(t *testing.T) {
 	t.Parallel()
 	for _, arm := range []string{"forms-drain", "block-index-drain"} {

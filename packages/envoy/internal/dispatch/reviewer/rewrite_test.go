@@ -15,14 +15,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
 )
 
-// rewriteReply is a rewrite's reply holding text, as the schema has a reply write it.
 func rewriteReply(t *testing.T, text Text) string {
 	t.Helper()
 	return asJSON(t, map[string]any{"body": text.Body, "options": OptionWords(text.Options), "multiple": text.Multiple})
 }
 
-// A rewrite reads the writer's answer when one came, and the record alone when none did, and
-// returns the text with the call that wrote it.
 func TestARewriteReadsTheWritersAnswerWhenOneCame(t *testing.T) {
 	stand := modeltest.New(t, modeltest.Rule{Contains: rewriteMarker, Reply: modeltest.Reply{Text: rewriteReply(t, keptRewrite())}})
 	url := servedAs(t, stand, "rewriter", "rewriter-2026-11-01")
@@ -64,7 +61,6 @@ func TestARewriteReadsTheWritersAnswerWhenOneCame(t *testing.T) {
 		}
 	}
 
-	// No answer came: the rewrite reads the record alone.
 	if _, err := Rewrite(t.Context(), chatModel(url, "rewriter"), []RuleSet{RuleNoslop, RuleReaderWords}, askRecord(), Answer{}, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -82,7 +78,6 @@ func TestARewriteReadsTheWritersAnswerWhenOneCame(t *testing.T) {
 	}
 }
 
-// A rewrite that breaks a rule of what a rewrite keeps comes back not applied, with its reason.
 func TestARewriteThatBreaksARuleIsNotApplied(t *testing.T) {
 	broken := keptRewrite()
 	broken.Options = []model.AskOption{{Label: "Ship it", Description: "Release it today"}, broken.Options[1]}
@@ -100,9 +95,6 @@ func TestARewriteThatBreaksARuleIsNotApplied(t *testing.T) {
 	}
 }
 
-// A reply writes no option id, since an option's id is the server's: the schema asks for none,
-// and a rewrite that keeps the labels and their order is applied, whether the record's options
-// carry no id, as the ask's row holds them, or the part ids a read shows.
 func TestARewriteOfAnAsksOptionsWritesNoID(t *testing.T) {
 	kept := keptRewrite()
 	stand := modeltest.New(t, modeltest.Rule{Contains: rewriteMarker, Reply: modeltest.Reply{Text: rewriteReply(t, kept)}})
@@ -130,12 +122,6 @@ func TestARewriteOfAnAsksOptionsWritesNoID(t *testing.T) {
 	}
 }
 
-// The schema of each kind Rewrite takes, an ask's and a decision block's question with its
-// options, lies inside the structured-output subset agentloop holds every schema to, which it
-// refuses before any call: the rewrite makes its one call on each protocol and reads the reply
-// back, and on openai-chat the schema rides in OpenAI's strict mode. On each protocol the schema
-// asks for the question, then its options, then the choice, and for each option's label before
-// its description, the order the prompt names them in.
 func TestARewriteOfEachKindRunsUnderTheStrictSubset(t *testing.T) {
 	for _, kind := range []Kind{KindAsk, KindDecisionBlock} {
 		for protocol, newModel := range map[string]func(url, id string) Model{modeltest.Chat: chatModel, modeltest.Anthropic: anthropicModel} {
@@ -194,7 +180,6 @@ func TestARewriteOfEachKindRunsUnderTheStrictSubset(t *testing.T) {
 	}
 }
 
-// jsonEqual reports whether two JSON texts hold the same value.
 func jsonEqual(t *testing.T, a, b []byte) bool {
 	t.Helper()
 	var x, y any
@@ -207,7 +192,6 @@ func jsonEqual(t *testing.T, a, b []byte) bool {
 	return reflect.DeepEqual(x, y)
 }
 
-// An issue's rewrite is its title and its spec, asked for in that order.
 func TestAnIssuesRewriteIsItsTitleAndItsSpec(t *testing.T) {
 	stand := modeltest.New(t, modeltest.Rule{Reply: modeltest.Reply{Text: `{"title":"Review agent texts before a person reads them","body":"The server reviews each agent text."}`}})
 	record := Record{Text: Text{Kind: KindIssue, Title: "Land the reviewer", Body: "This names the problem."}}
@@ -227,7 +211,6 @@ func TestAnIssuesRewriteIsItsTitleAndItsSpec(t *testing.T) {
 	}
 }
 
-// A model that fails gives the rewrite's *ModelError, with its call.
 func TestARewriteModelFailureIsAModelError(t *testing.T) {
 	stand := modeltest.New(t, modeltest.Rule{Reply: modeltest.Reply{Status: http.StatusTooManyRequests, Text: "slow down"}})
 	rewritten, err := Rewrite(t.Context(), chatModel(stand.URL, "rewriter"), []RuleSet{RuleNoslop}, askRecord(), Answer{}, nil)
@@ -240,7 +223,6 @@ func TestARewriteModelFailureIsAModelError(t *testing.T) {
 	}
 }
 
-// The side questions name the text and what the reader needs.
 func TestTheSideQuestions(t *testing.T) {
 	question, err := RewriteQuestion("a-1", askRecord().Text)
 	if err != nil {

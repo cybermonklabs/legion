@@ -35,29 +35,6 @@ type identityRow struct {
 	person    string
 }
 
-// TestAPersonAndTheirProvedSessionAreOneNodeAndSeeOnlyTheirOwn is the identity half of
-// the check c-person-graph, the rows its shell driver cannot present: a session
-// the server proved a person's, which needs the secrets broker's DPoP-bound token, and a role
-// that person's session held, which needs a claim store this pod's fake Envoy does not have.
-// Here the session is proved through the server's own broker-token path, with an ES256 key the
-// test makes (ciphertokentest.NewCaller), and the role's holder comes from a claim store the
-// outbox is handed (outbox.Deps.RoleClaims), so both rows are written through the real paths.
-//
-// The test carries its own table of identities, each row naming the person it must resolve to
-// before anything is read, and reads every row back through the server:
-//
-//   - a login in mixed case, the same login with spaces around it, the raw actor id a record of
-//     that person stored, the session the server proved theirs and the role that session held
-//     all answer one person node, with the alias hanging off it;
-//   - two logins one character apart, and two personal tokens of one deployment held by two
-//     people, answer two person nodes;
-//   - an actor that merely claims another person's session earns no alias;
-//   - the role's held_by tuple names the proved session, the session hangs under the role and
-//     the role's page under the role, and a delivery to the role ends at the role and on no
-//     person's page;
-//   - a delivery to the person's proved session reaches that person's page and count, and
-//     neither the page nor the count of the person one character away.
-//
 // If this test fails because it is brittle, delete it.
 func TestAPersonAndTheirProvedSessionAreOneNodeAndSeeOnlyTheirOwn(t *testing.T) {
 	t.Parallel()

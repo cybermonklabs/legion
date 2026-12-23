@@ -130,8 +130,6 @@ func keysOf(l *broadcastListener) []string {
 	return keys
 }
 
-// INFRA-258. A single-session send without an Idempotency-Key is sent, as any write without one
-// is: it is only not replayed.
 func TestASingleSessionSendWithoutAKeyIsSent(t *testing.T) {
 	t.Parallel()
 	listener, sends := newBroadcastListener(t, agentSessions)
@@ -236,8 +234,6 @@ func TestAgentConversationExposesSendCorrelationOnlyToItsAuthorBeforePostReturns
 	}
 }
 
-// A repeat of one send - a double press, a retry after a 5xx or a timeout - is answered the
-// message the first request made, with its deliveries, and the session is handed it once.
 func TestARepeatedKeyAnswersTheMessageItMadeAndDeliversOnce(t *testing.T) {
 	t.Parallel()
 	listener, sends := newBroadcastListener(t, agentSessions)
@@ -277,10 +273,6 @@ func TestARepeatedKeyAnswersTheMessageItMadeAndDeliversOnce(t *testing.T) {
 	}
 }
 
-// A deploy's signal cancels Dispatch's Lifetime before http.Server.Shutdown drains the requests in
-// flight, and Shutdown waits for each of them. A send the listener is still answering at that
-// signal therefore finishes inside the drain: its attempt settles sent, and the page's retry under
-// its key is answered with that message and hands the session nothing more.
 func TestASendInFlightAtShutdownStillSettles(t *testing.T) {
 	t.Parallel()
 	held := make(chan struct{})
@@ -361,19 +353,6 @@ func TestASendInFlightAtShutdownStillSettles(t *testing.T) {
 	}
 }
 
-// A retry racing its original, sixteen times over, all held at the key's insert until the last of
-// them has arrived there: one makes the message and every other is told the first is in flight or,
-// once it has answered, given its answer. The session is handed the message once.
-//
-// The server holds a key's lease past the run (requestKeyLease = pastTheRun), so the first
-// request's lease is still live when every other request reads the key however long the machine
-// takes between the two, and only the key's own state decides each answer: under the minute
-// production leases a key for (contracts.IdempotencyLease), a loaded machine could let it lapse and
-// a second request take the key over and make a second message. The lease's renewal
-// (renewRequestKeyLease) ticks on the server's clock, which is held here, so it never runs. The
-// held clock also keeps the listener client's window on the one send open however late the
-// stand-in's answer is read: the stand-in answers every call at once and nothing in the send tries
-// again, so no step of the run waits on a timer of the server's.
 func TestConcurrentSendsUnderOneKeyMakeOneMessage(t *testing.T) {
 	t.Parallel()
 	listener, sends := newBroadcastListener(t, agentSessions)
@@ -435,9 +414,6 @@ func TestConcurrentSendsUnderOneKeyMakeOneMessage(t *testing.T) {
 	}
 }
 
-// The page gives up on a send - a closed tab, its own deadline - after the message committed,
-// while the listener still holds the frame. The delivery runs on past the request, the key keeps
-// its answer, and the page's retry under the key is answered the message, sending nothing again.
 func TestAClientAbortMidSendStillDeliversOnce(t *testing.T) {
 	t.Parallel()
 	listener, sends, sending, releaseSend := holdFirstAgentDelivery(t)
@@ -485,17 +461,6 @@ func TestAClientAbortMidSendStillDeliversOnce(t *testing.T) {
 	}
 }
 
-// A process that died between a send's commit and its answer leaves the message, the attempt and
-// the delivery intent its one transaction committed, and its key in flight holding the message as
-// its recovery point. A retry inside the lease is told the first is in flight and sends nothing;
-// the first past it answers the message with the attempt the write committed, rather than making
-// the message again, and a later repeat answers the same one. The relay is what sends it, here
-// driven by the test (relaySeededIntents) on a server with no relay of its own, so that no send
-// of its own crosses the retries this row counts (dispatch://INFRA-7343).
-//
-// The server leases a key for what is left of the run (requestKeyLease = runLeft), so the key,
-// leased at the database's now(), is inside its lease when the first retry reads it however late
-// in the run that comes, and the lease is over once the test back-dates it by more than that.
 func TestARetryOfAMessageCommittedWithoutAnAnswerDeliversIt(t *testing.T) {
 	t.Parallel()
 	listener, sends := newBroadcastListener(t, agentSessions)
@@ -546,16 +511,6 @@ func TestARetryOfAMessageCommittedWithoutAnAnswerDeliversIt(t *testing.T) {
 	}
 }
 
-// A sender that claimed a send's attempt and never came back leaves it pending, though the send
-// itself was answered. While its claim is live it may still be sending, and a retry under the key
-// leaves it to that sender; once the claim has lapsed the retry resumes the attempt under its own
-// number, and so its own delivery key, as a same-mode retry from the agent card does - an attempt
-// stranded before anything was resolved included, which takes the message's session.
-//
-// The database judges a claim on a lease of the row's own that outlasts the row (lapsedStore), so
-// the claim, written at the database's now(), is live whenever the first retry reads it however
-// late in the run that comes, and it has lapsed once the test back-dates it by more than that
-// lease.
 func TestARetryOfAStrandedSendResumesItsAttempt(t *testing.T) {
 	t.Parallel()
 	created := http.StatusCreated
@@ -607,10 +562,6 @@ func TestARetryOfAStrandedSendResumesItsAttempt(t *testing.T) {
 	}
 }
 
-// A retry of a send that landed is answered from the database before the listener is read, so it
-// is answered while the listener is down rather than failed as unreachable. A held send whose
-// delivery never started is started even then, and the listener's outage is recorded on its
-// attempt, never answered as a server error the page would retry.
 func TestARetryIsAnsweredWhileTheListenerIsDown(t *testing.T) {
 	t.Parallel()
 	var down atomic.Bool
@@ -669,8 +620,6 @@ func TestARetryIsAnsweredWhileTheListenerIsDown(t *testing.T) {
 	}
 }
 
-// A send whose key a repeat took over while it was slow commits nothing: its message and its
-// recovery point roll back together, and the repeat that holds the key makes the send instead.
 func TestASendThatLostItsKeyCommitsNothing(t *testing.T) {
 	t.Parallel()
 	listener, sends := newBroadcastListener(t, agentSessions)
@@ -705,9 +654,6 @@ func TestASendThatLostItsKeyCommitsNothing(t *testing.T) {
 	}
 }
 
-// A send that committed its message and then failed - a 5xx, a panic - releases its key with its
-// recovery point kept, so the next attempt is answered from the message at once, not refused as in
-// flight and never made twice. A request that committed nothing has its key deleted instead.
 func TestAFailureAfterTheSendCommittedIsAnsweredFromItsMessage(t *testing.T) {
 	t.Parallel()
 	listener, sends := newBroadcastListener(t, agentSessions)

@@ -14,17 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 )
 
-// The window reads a pull request's issue in one of two ways: from the head row the attribution
-// writes (delivery.Attributor.LoadWindowSnapshot), or, in a repository where the merge bot reads
-// claims, from the pull request's explicit claim (LoadEveryWindowSnapshot, through the claims
-// resolver merge_bot_claimed_issue). Its check is public, so in both ways a key that names no
-// issue and a key of an issue the pull request's repository does not hold must give one answer:
-// the same issue, or none, and the same check, byte for byte. Only an issue's exact external link
-// to the pull request attributes it to an issue of another repository.
-//
-// ACME-1 resolves to the pull request's repository. OTHER-7, where a case writes it, is an issue
-// of a private project whose default repository is another one.
-
 const (
 	keyAnswerOwn       = "ACME-1"
 	keyAnswerOther     = "OTHER-7"
@@ -32,8 +21,6 @@ const (
 	keyAnswerHead      = "<head>"
 )
 
-// keyAnswerRig is the window over pull request #1 of mergewindowtest.Repo in one of the two ways
-// (claims), with the merge bot's view of it where it reads claims (newVerdictRig).
 type keyAnswerRig struct {
 	*verdictRig
 	claims bool
@@ -57,23 +44,15 @@ func newKeyAnswerRig(t *testing.T, claims bool) *keyAnswerRig {
 	return &keyAnswerRig{verdictRig: r, claims: claims}
 }
 
-// other writes OTHER-7, the issue of another repository's private project.
 func (r *keyAnswerRig) other() {
 	r.issue(keyAnswerOther, "OTHER", 1, "B")
 }
 
-// keyAnswerPull is what #1 says of itself: its branch, title, body and commit messages, which the
-// attribution reads, the key its body's standalone Dispatch line claims ("" for none), which the
-// claims read, and the issue whose exact external link is its URL ("" for none), which both read.
 type keyAnswerPull struct {
 	branch, title, body, claim, linkedBy string
 	commits                              []string
 }
 
-// open opens #1 as pull says, approved at a head whose checks passed and which GitHub answers
-// mergeable. The attribution then reads it from GitHub (RefreshPullRequestHead), and where the
-// window reads claims, the claim of its body is stored at the head row that read wrote, as the
-// merge bot's read of the body stores it.
 func (r *keyAnswerRig) open(t *testing.T, pull keyAnswerPull) {
 	t.Helper()
 	r.head = r.h.Commit(r.base, "#1 edits s.txt", map[string]string{"s.txt": "#1\n"})
@@ -95,8 +74,6 @@ func (r *keyAnswerRig) open(t *testing.T, pull keyAnswerPull) {
 	}
 }
 
-// attribute is the attribution's read of #1 from GitHub, as the reconcile's refresh of a head row
-// makes it.
 func (r *keyAnswerRig) attribute(t *testing.T) {
 	t.Helper()
 	if err := delivery.NewAttributor().RefreshPullRequestHead(t.Context(), r.h.Store.Pool, r.h.GitHubClient(), nil, nil,
@@ -105,11 +82,6 @@ func (r *keyAnswerRig) attribute(t *testing.T) {
 	}
 }
 
-// keyAnswer is what one pass answered of #1: where the window reads the attribution, the issue its
-// head row names ("" for none; the claims read ranks by the claim, not the head row); the rank the
-// window read for it; the merge bot's readiness of it where the window reads claims; and the check
-// posted last at its head, with that head written as keyAnswerHead: each rig makes its commit at
-// the second it runs, so two rigs' heads differ.
 type keyAnswer struct {
 	headIssue string
 	rank      mergewindow.DeliveryRank
@@ -117,7 +89,6 @@ type keyAnswer struct {
 	run       mergewindowtest.PostedCheckRun
 }
 
-// pass reads GitHub and runs one pass of the evaluator, and answers what that pass answered of #1.
 func (r *keyAnswerRig) pass(t *testing.T) keyAnswer {
 	t.Helper()
 	r.verdictRig.pass(true)
@@ -152,8 +123,6 @@ func (r *keyAnswerRig) pass(t *testing.T) keyAnswer {
 	return answer
 }
 
-// rankFacts is what a rank says of a pull request's issue, without the times its issues were made
-// at, which two databases do not share.
 type rankFacts struct {
 	known, hasIssue                   bool
 	unread, issue, project, boardRank string
@@ -163,8 +132,6 @@ func rankFactsOf(r mergewindow.DeliveryRank) rankFacts {
 	return rankFacts{known: r.Known, hasIssue: r.HasIssue, unread: r.Unread, issue: r.IssueKey, project: r.Project, boardRank: r.BoardRank}
 }
 
-// requireSameAnswer fails the test unless the two answers credit the same issue, read the same
-// rank and readiness, and post the same check, byte for byte but for the rig's own head.
 func requireSameAnswer(t *testing.T, missing, hidden keyAnswer) {
 	t.Helper()
 	if missing.headIssue != hidden.headIssue {
@@ -191,20 +158,11 @@ func requireSameAnswer(t *testing.T, missing, hidden keyAnswer) {
 	}
 }
 
-// keyAnswerModes are the two ways the window reads a pull request's issue.
 var keyAnswerModes = []struct {
 	name   string
 	claims bool
 }{{"attribution", false}, {"claims", true}}
 
-// TestAKeyOfAnIssueOfAnotherRepositoryAnswersAsAKeyThatNamesNoIssue: in each place #1 names
-// OTHER-7, where OTHER-7 names no issue and where it is an issue of another repository's private
-// project, #1 gets one answer: the same issue, rank and merge bot readiness, and the same check,
-// byte for byte. A branch name or prose that names OTHER-7 is passed over to ACME-1, the issue of
-// #1's own repository a lower source names. A `Dispatch:` trailer of the body or of a commit stops
-// the walk at OTHER-7 either way, so #1 has no issue though its title names ACME-1. A claim of
-// OTHER-7 is a complete read that found no claim #1 can take, and the merge bot leaves #1 out for
-// it either way.
 func TestAKeyOfAnIssueOfAnotherRepositoryAnswersAsAKeyThatNamesNoIssue(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -248,13 +206,6 @@ func TestAKeyOfAnIssueOfAnotherRepositoryAnswersAsAKeyThatNamesNoIssue(t *testin
 	}
 }
 
-// TestAnUnreadClaimOfAnIssueOfAnotherRepositoryIsNoPartOfThatIssuesGate: in claims mode the gate
-// of an issue places the open heads its claims propose (delivery.MergeBotClaimedHeads), and keeps
-// a head whose claim is unread, since that read may yet find the claim. #2 is OTHER-7's by its
-// exact link. #1's body claims OTHER-7, an issue of another repository, and its claim is unread.
-// A claim proposes a head only where its issue resolves to the head's repository, as the claims
-// read takes it, so OTHER-7's gate holds #2 alone. The control moves OTHER-7's project to #1's
-// repository: the claim then proposes #1, so the gate holds both.
 func TestAnUnreadClaimOfAnIssueOfAnotherRepositoryIsNoPartOfThatIssuesGate(t *testing.T) {
 	t.Parallel()
 	r := newKeyAnswerRig(t, true)
@@ -284,11 +235,6 @@ func TestAnUnreadClaimOfAnIssueOfAnotherRepositoryIsNoPartOfThatIssuesGate(t *te
 	}
 }
 
-// TestOnlyAnExactLinkAttributesAPullRequestToAnIssueOfAnotherRepository: OTHER-7 is an issue of
-// another repository. Where it links #1's URL, #1 is ranked by it, in both ways, though its check
-// on this public repository names no public issue, OTHER-7 being of a private project; where #1's
-// branch, title and claim only name it, #1 has no issue; and where they name ACME-1, an issue of
-// #1's own repository, #1 is ranked by ACME-1.
 func TestOnlyAnExactLinkAttributesAPullRequestToAnIssueOfAnotherRepository(t *testing.T) {
 	t.Parallel()
 	for _, mode := range keyAnswerModes {
@@ -325,14 +271,6 @@ func TestOnlyAnExactLinkAttributesAPullRequestToAnIssueOfAnotherRepository(t *te
 	}
 }
 
-// TestAStoredOpenPullRequestTakesTheAnswerAtTheNextPass: an open pull request whose stored answer
-// told the two keys apart is corrected by the paths that already re-read it, with no event of its
-// own. In the attribution, the head row a release before this one stored credited nobody for its
-// branch's OTHER-7 under its older rule (attribution_rule 14); the reconcile offers the row again
-// for that rule (ListStalePullRequestHeads), its read credits ACME-1, and the next pass posts the
-// check a key that names no issue gets. In the claims read, #1's claim of OTHER-7 was taken while
-// OTHER-7's project resolved to #1's repository; once the project's default repository is
-// another, the next pass posts the check a claim of a key that names no issue gets.
 func TestAStoredOpenPullRequestTakesTheAnswerAtTheNextPass(t *testing.T) {
 	t.Parallel()
 	pull := keyAnswerPull{branch: keyAnswerOther + "-widgets", title: "feat: " + keyAnswerOwn + " widgets", claim: keyAnswerOther}
@@ -373,12 +311,6 @@ func TestAStoredOpenPullRequestTakesTheAnswerAtTheNextPass(t *testing.T) {
 	}
 }
 
-// TestOnAPublicRepositoryAPrivateProjectsIssueReadsAsNoPublicIssue: #1's branch names PRIV-7. In
-// one database PRIV-7 is no issue; in the other it is an issue of the private project PRIV, whose
-// default repository is #1's own, so the attribution credits #1 to it. On a public repository the
-// check is the same, byte for byte, in both and says no public Dispatch issue, while the head rows
-// differ. The control runs the same two on a private repository: there the check says which it
-// is, an issue of a private project or no Dispatch issue.
 func TestOnAPublicRepositoryAPrivateProjectsIssueReadsAsNoPublicIssue(t *testing.T) {
 	t.Parallel()
 	const key = "PRIV-7"

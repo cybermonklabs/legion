@@ -15,8 +15,6 @@ import (
 
 var errFixtureDenied = errors.New("the person may read the issue but may not make this change")
 
-// The fixture has no request sender or write capability. A returned snapshot is
-// not evidence of permission for the operation that would change it.
 type planFixture struct {
 	denied  string
 	targets []string

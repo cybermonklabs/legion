@@ -19,17 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// JobIntake records the jobs of a deploy run Dispatch already tracks as each job finishes, from the
-// job events Envoy publishes for a run with no pull request, so a deploy shows once its production
-// job finishes rather than when its run ends (LEGION-690). It reads a run's jobs from GitHub, never
-// from the event, once per burst: a run's events within jobQuiet of each other are one read, and a
-// burst never waits longer than jobMaxWait. A run it does not track costs no GitHub call.
-//
-// It has a durable consumer of its own rather than a kind in Intake's route: Intake handles at most
-// intakeMaxAckPending messages at once with their GitHub calls inline, and a deploy run's thirty
-// jobs finishing together would queue every merge behind them. Intake's own durable filters every
-// GitHub subject, so it is handed job messages too, and acks them by their subject with no decode
-// (intakeKey).
 type JobIntake struct {
 	pool     *store.Pool
 	github   *githubapp.Client

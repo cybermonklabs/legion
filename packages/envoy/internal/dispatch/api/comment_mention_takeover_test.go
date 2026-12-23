@@ -99,16 +99,6 @@ func (w *takeOverTries) answer(t *testing.T, answered <-chan *httptest.ResponseR
 	return response
 }
 
-// A person's comment on an issue routed to session s1 that also mentions s1 reaches s1 once:
-// the mention's delivery intent is the first destination of the comment's event on s1's key, and
-// the route's copy is decided behind it once the mention has settled (D4, decidePostIntentCopy
-// in internal/dispatch/outbox) - skipped where the mention reached s1, and sent under the failed
-// mention's own key where it did not. The listener being replaced when the comment is written -
-// its registry read answered 503 once - changes nothing here: the comment's request resolves no
-// mention at all, and the relay resolves it when it sends it, taking the listener take-over's
-// retries there (dispatch://INFRA-7343). The server runs on a fake clock at the production
-// take-over window, moved through the backoff between two of the relay's lookups and never
-// through a lookup's bound (takeOverTries, settledCommentDeliveriesOn).
 func TestACommentDuringAListenerTakeOverReachesTheRouteHolderOnce(t *testing.T) {
 	t.Parallel()
 	listener, tries, handler, database := takeOverServer(t)
@@ -171,16 +161,6 @@ func TestACommentDuringAListenerTakeOverReachesTheRouteHolderOnce(t *testing.T) 
 	}
 }
 
-// Each mention of a session the listener holds no record of waits out the listener take-over
-// window before it settles "no live session": the relay's first try of the mention's intent starts
-// that window (intentShouldRetry, counted from the intent's first_tried_at), and its later tries
-// run on inside it. The comment's create makes no lookup and answers at its commit (R1). Those
-// waits must not stack per mention: a comment mentioning several ended sessions has every try its
-// mentions make inside one take-over window, so the outcome of each is known well inside the
-// dispatch CLI's 60 s request abort, which a client retrying on a missing outcome would otherwise
-// hit. The span is the listener's own record of the tries the comment's mentions made, from the
-// first registry read to the last, each read on the server's clock: a fake at the window every
-// deployment runs, so neither the test's start of the request nor its wait for the answer counts.
 func TestACommentMentioningSeveralEndedSessionsAnswersWithinOneTakeOverWindow(t *testing.T) {
 	t.Parallel()
 	clock := clocktest.New(time.Now())
@@ -311,12 +291,6 @@ func receivedDuringTakeOver(
 	return mentionSends, fanOuts, attempts
 }
 
-// A person's comment on an issue that session s1 claims and that has no route reaches s1 from the
-// claimant route (the outbox's addClaimantRoute) unless the comment's mention of s1 delivered
-// it. The mention's delivery intent is the first destination of the comment's event on s1's key,
-// and the claimant's copy is decided behind it once the mention has settled (D4), so a mention
-// that only lands after the listener take-over's retries still leaves s1 one copy
-// (dispatch://INFRA-7343).
 func TestACommentDuringAListenerTakeOverReachesTheClaimantOnce(t *testing.T) {
 	t.Parallel()
 	listener, tries, handler, database := takeOverServer(t)
@@ -336,11 +310,6 @@ func TestACommentDuringAListenerTakeOverReachesTheClaimantOnce(t *testing.T) {
 	}
 }
 
-// A person's reply on an ask's thread reaches every session that follows the ask - its asker s1
-// here - from the follower route (the outbox's addFollowerRoutes) unless the reply's mention
-// of s1 delivered it. The reply names the ask, not a comment to reply to, so it is in a thread with
-// an agent even with no route, no reply_to, no anchor and no document; the follower's copy is
-// decided behind the mention's intent on s1's key, as the claimant's is above (D4).
 func TestAnAskReplyDuringAListenerTakeOverReachesTheFollowerOnce(t *testing.T) {
 	t.Parallel()
 	listener, tries, handler, database := takeOverServer(t)
@@ -363,11 +332,6 @@ func TestAnAskReplyDuringAListenerTakeOverReachesTheFollowerOnce(t *testing.T) {
 	}
 }
 
-// A person's comment on an issue with no route and no session claimant reaches every session the
-// issue's primary document credits - s1, which wrote it, here - from the primary document route
-// (the outbox's addPrimaryDocumentAuthors) unless the comment's mention of s1 delivered it. A
-// comment on the issue's conversation is on no document itself, so it must resolve its mentions
-// through the take-over before it commits once the issue's primary document credits a session.
 func TestACommentDuringAListenerTakeOverReachesThePrimaryDocumentAuthorOnce(t *testing.T) {
 	t.Parallel()
 	listener, tries, handler, database := takeOverServer(t)
@@ -388,17 +352,6 @@ func TestACommentDuringAListenerTakeOverReachesThePrimaryDocumentAuthorOnce(t *t
 	}
 }
 
-// A listener that holds the session in its registry and answers its sends "no live session" is a
-// listener being replaced mid-send (retryableDeliveryFailure), so the relay tries the intent
-// again while its next try would still start inside the take-over window, counted from the
-// relay's first try of it (intentShouldRetry), and settles the attempt with the last try's
-// answer. Those tries are the relay's, made after the comment's 201 and paced by the intent's
-// own next_attempt_at on the database's clock, not by any timer of the server's: the proof the
-// repository runs over the real binary (scripts/e2e/dispatch-claimant-delivery.sh,
-// mention-failed-claimant and mention-failed-follower) waits for the row, and the outbox
-// publishes the session's own copy once it is failed. The server runs the window every
-// deployment runs, on a fake clock the wait for the attempt moves through the window of every
-// call the stand-in holds (settledCommentDeliveriesOn).
 func TestAMentionWhoseSendsTheListenerRefusesSettlesFailedAfterTheTakeOverWindow(t *testing.T) {
 	t.Parallel()
 	clock := clocktest.New(time.Now())

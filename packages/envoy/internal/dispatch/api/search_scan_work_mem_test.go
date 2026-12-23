@@ -9,13 +9,6 @@ import (
 
 const searchCountName = "the capped count"
 
-// A search of the present runs every statement of its transaction but its capped count, the bm25
-// read and the page statement among them, at the server's default work_mem; the transaction is
-// back at the default after the count. A related-item check keeps the default throughout.
-//
-// It reads `show work_mem` inside each transaction of the present a search opens, after its begin,
-// after its bm25 read and after its count (countBM25), which is where its page statement runs. The
-// control plants #10155's scope, 16 MB for the whole transaction, and the reading must see it.
 func TestOnlyTheCappedCountOfAScopedSearchReadsAtSixteenMegabytesOfWorkMem(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{embedder: &fakeEmbedder{}})

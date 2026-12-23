@@ -19,9 +19,6 @@ go_library(
     ],
 )
 
-# INFRA-6469's plan task t-re-inventory names the two tests: the inventory, which reads ci.yaml at
-# ../../../../../../.github/workflows/ci.yaml (its path from this package in the checkout and in the
-# runfiles), and the comparator over the captured runs of testdata/native/.
 # gazelle:exclude checks_inventory_test.go
 # gazelle:exclude compare_test.go
 # keep
@@ -44,7 +41,6 @@ go_test(
     embed = [":runner"],
 )
 
-# The workflow expression and route tests read the captured one-job workflow.
 # keep
 exports_files(
     ["testdata/native/50944622511/ci.yaml"],

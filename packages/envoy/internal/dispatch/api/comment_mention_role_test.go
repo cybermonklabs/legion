@@ -11,13 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// The route moves through the API between an earlier event's record and a later mention, and the
-// mention still comes after the earlier event. The issue is routed to s2, a person's comment is
-// sent to the topic family but its route send to s2 is refused, so the outbox records it owing
-// s2's subject and backs it off. A person then moves the route to s1 (PATCH, the one write of
-// issues.route, which appends issue.updated in the same transaction) and writes a comment that
-// mentions s1. s1 follows no topic family, so it takes the earlier event only when the outbox
-// sends it to s1 as the route on its retry; the mention's send waits until then.
 func TestAMentionWaitsBehindAnEarlierEventWhoseRouteMovedToItsSession(t *testing.T) {
 	t.Parallel()
 	t.Logf("start %s", time.Now().UTC().Format(time.RFC3339Nano))
@@ -81,12 +74,6 @@ func TestAMentionWaitsBehindAnEarlierEventWhoseRouteMovedToItsSession(t *testing
 	}
 }
 
-// An approval request that already waits on the human, renewed unchanged by another session, makes
-// that session a follower of the request - a destination of the issue's later ask events - and
-// records it as ask.follower_added in the same transaction, so an earlier event of the issue that
-// now reaches the session holds a later comment's mention to it until the outbox has read the
-// change. The renewal still answers 200: the request stood as asked. A second unchanged renewal by
-// the same session adds nothing and records nothing.
 func TestAnUnchangedApprovalRenewalThatAddsAFollowerRecordsIt(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

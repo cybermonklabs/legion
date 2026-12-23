@@ -20,8 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// blocked_by is an issue-to-issue dependency: create and PATCH replace its complete target
-// set, every issue payload exposes it, and list rows include it with the primary artifact id.
 func TestIssueBlockedByRoundTrip(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -118,10 +116,6 @@ func TestIssueBlockedByRoundTrip(t *testing.T) {
 	}
 }
 
-// A blocked_by dependency cannot make a child wait on its parent, a parent wait on its descendant,
-// or any issue wait on itself. One sibling may wait on another, and a blocker in another project
-// is a wait like any other: it is accepted, and a ring closed through it is refused as a ring
-// inside one project is.
 func TestIssueBlockedByRefusesDependencyCycles(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -429,9 +423,6 @@ func TestReparentIgnoresUnrelatedGrandchildRowActivity(t *testing.T) {
 	}
 }
 
-// A status write locks its issue and then its parent. Reparenting that issue's sibling under it
-// must not hold the shared parent while it waits for the new parent's lock: the status write would
-// hold that lock and wait for the shared parent, and Postgres would abort one of them.
 func TestReparentUnderSiblingDoesNotDeadlockWithItsStatusWrite(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour})
@@ -475,10 +466,6 @@ func TestReparentUnderSiblingDoesNotDeadlockWithItsStatusWrite(t *testing.T) {
 	}
 }
 
-// A board move locks its two rank neighbours, and a reparent locks the issue and its new parent,
-// each pair in owner lock order (store.LockOwners). Reparenting one neighbour under the other while
-// an issue moves between them therefore queues one write behind the other, whichever of the two the
-// board shows first, rather than each holding one neighbour while waiting on the other.
 func TestReparentDoesNotDeadlockWithBoardMoveBetweenItsEnds(t *testing.T) {
 	t.Parallel()
 	for _, scenario := range []struct {
@@ -545,10 +532,6 @@ func TestReparentDoesNotDeadlockWithBoardMoveBetweenItsEnds(t *testing.T) {
 	}
 }
 
-// A PATCH locks the issue, its new parent and its rank neighbours together, in one owner lock
-// order. Moving an issue on the board while it is reparented under one of its neighbours therefore
-// never has one write holding the issue while the other holds the neighbour: a move waiting for its
-// gated first neighbour holds nothing yet, so the reparent finishes before the gate opens.
 func TestReparentDoesNotDeadlockWithABoardMoveOfTheSameIssue(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour})
@@ -614,10 +597,6 @@ func TestReparentDoesNotDeadlockWithABoardMoveOfTheSameIssue(t *testing.T) {
 	}
 }
 
-// A status write appends to its issue's parent, so it locks the issue and that parent together, in
-// owner lock order, as a board move locks its neighbours. A child shown above its parent on the
-// board, with an issue moved between the two while the child's status is written, therefore never
-// has the move holding the parent while the status write holds the child.
 func TestStatusWriteDoesNotDeadlockWithBoardMoveBetweenTheIssueAndItsParent(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour})
@@ -672,10 +651,6 @@ func TestStatusWriteDoesNotDeadlockWithBoardMoveBetweenTheIssueAndItsParent(t *t
 	}
 }
 
-// A reparent locks the issue's old parent together with the issue and its new parent, in owner
-// lock order. Moving an issue up to its grandparent while its old parent's status is written
-// therefore never has the reparent holding the grandparent while the status write holds the old
-// parent.
 func TestReparentToGrandparentDoesNotDeadlockWithAStatusWriteOnTheOldParent(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour})
@@ -720,10 +695,6 @@ func TestReparentToGrandparentDoesNotDeadlockWithAStatusWriteOnTheOldParent(t *t
 	}
 }
 
-// A status write reads its issue's parent before it locks the pair, and a reparent of the issue
-// can commit in between. It then takes its locks again for the parent that stands; a parent that
-// moves at every attempt is refused with 409 PARENT_CONTENDED and nothing applied, never locked
-// out of owner lock order.
 func TestStatusWriteRefusesAParentThatMovesAtEveryAttempt(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour})
@@ -862,10 +833,6 @@ func TestConcurrentThreeWayDependenciesDoNotCommitCycle(t *testing.T) {
 	}
 }
 
-// A board move takes the owner locks of its rank neighbours with every other issue it names, in one
-// lock order (store.LockOwners), so while it waits for its gated anchor it holds its other
-// neighbour, which sorts first. A status write on that neighbour waits for the move and finishes
-// once the gate opens; a dependency write naming the neighbour finishes while the move still waits.
 func TestBoardMoveStatusAndDependencyWriteDoNotDeadlock(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour})
@@ -991,8 +958,6 @@ func requireOwnerLockOrder(t *testing.T, database *store.Store, keys ...string) 
 	}
 }
 
-// A PATCH that resends an issue's blocker set changes no delivery-rank input, so the issue's rank
-// revision stays where it was. Removing a blocker does change one, and advances it.
 // If this test fails because it is brittle, delete it.
 func TestIssuePatchKeepsRankRevisionForAnUnchangedBlockerSet(t *testing.T) {
 	t.Parallel()

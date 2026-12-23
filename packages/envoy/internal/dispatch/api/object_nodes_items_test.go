@@ -23,10 +23,6 @@ func eventNaming(t *testing.T, database *store.Store, eventType, id string) int6
 	return event
 }
 
-// TestEveryAskCreateStoresItsNode holds every writer of an ask to writing its node before its row,
-// in the project of the issue or the document it is asked on, caused by its ask.opened: a
-// question on an issue (createAskFor), a question on a project document, an approval request
-// (openApprovalAsk) and the ask a settled document's new ask block opens (createAskBlock).
 func TestEveryAskCreateStoresItsNode(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -69,11 +65,6 @@ func TestEveryAskCreateStoresItsNode(t *testing.T) {
 		eventNaming(t, database, "ask.opened", settled))
 }
 
-// TestEveryMessageCreateStoresItsNode holds every writer of a message to writing its node before
-// its row, caused by the event that records it: a message on an issue, in that issue's project; a
-// direct message to a session, between the person who sent it and that session; the session's
-// reply in that thread, between the same two, read off the root it joins; and a broadcast's copy,
-// between its sender and its recipient.
 func TestEveryMessageCreateStoresItsNode(t *testing.T) {
 	t.Parallel()
 	handler, database, root, reply, _ := directConversationFrom(t, "alice")
@@ -131,10 +122,6 @@ func TestEveryMessageCreateStoresItsNode(t *testing.T) {
 		eventNaming(t, database, "message.created", onIssue.ID))
 }
 
-// TestACommentNodeCarriesItsProject holds the one comment writer (commentStored, through
-// graphstore.CommentFacts) to giving a comment's node the project of what it belongs to, through
-// both of its callers: a comment on an issue and on a project document (createCommentFor), and a
-// session's reply to a mention (replyComment).
 func TestACommentNodeCarriesItsProject(t *testing.T) {
 	t.Parallel()
 	rig := newStoreWriterRig(t)

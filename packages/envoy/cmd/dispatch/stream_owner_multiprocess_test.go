@@ -22,17 +22,12 @@ import (
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
-// A publishing Dispatch leaves the notification stream's settings and identity alone at boot,
-// on reconnect, and after an owner would have run its keeper. The last phase repairs the
-// planted duplicate-window drift with the listener's provisioner, proving the second observer
-// would have seen that same write had Dispatch made it.
 func TestADispatchServerChangesNoSettingOfAProvisionedStream(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	srv, url := multiprocessNATS(t)
 	urls := []string{url}
 	_, js := streamCheckBus(t, url)
-	// The notification stream is provisioned, but Dispatch must not create a missing private bucket.
 	if err := js.DeleteKeyValue(bus.PrivateProjectsBucket); err != nil {
 		t.Fatalf("remove the fixture's private-projects bucket: %v", err)
 	}
@@ -72,16 +67,12 @@ func TestADispatchServerChangesNoSettingOfAProvisionedStream(t *testing.T) {
 	})
 	srv.Stop(t)
 	srv.Start(t)
-	// The first observer cannot reconnect. Start its replacement before any Dispatch connection
-	// through the proxy can reach the restarted server.
 	second := testnats.WatchStreamWrites(t, url)
 	_, js = streamCheckBus(t, url)
 	proxy.Restore()
 	p.waitForHealth(t, 30*time.Second, "nats true after the proxy is restored", func(health healthBody) bool {
 		return health.OK && health.NATS != nil && *health.NATS
 	})
-	// Give an incorrectly installed keeper two opportunities to repair the drift. The
-	// process uses the test cadence; the broker requests and reconciliation are unchanged.
 	time.Sleep(2*keeperPeriod + time.Second)
 
 	keyB, _ := p.createIssueIn(t, project, "Issue B", "Written after NATS restarts.")
@@ -122,8 +113,6 @@ func logStreamWitnessConfig(t *testing.T, js natsgo.JetStreamContext, when strin
 	return info
 }
 
-// waitForStreamWitnessIssue reads by sequence, so proving publication does not create a consumer
-// and issue B must appear strictly after issue A.
 func waitForStreamWitnessIssue(t *testing.T, js natsgo.JetStreamContext, head uint64, key string) uint64 {
 	t.Helper()
 	forms := contracts.TopicForms(contracts.LegacyDispatchIssueSubject(key, "issue.created"))

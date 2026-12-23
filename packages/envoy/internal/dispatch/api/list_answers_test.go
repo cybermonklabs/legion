@@ -113,8 +113,6 @@ func issueLastSeq(t *testing.T, database *store.Store, key string) int {
 	return lastSeq
 }
 
-// An unchanged list answers a reader holding its own ETag a 304 with no body, and a reader holding
-// a stale one the whole answer again, under the ETag it had all along. Both lists, both readings.
 func TestAnUnchangedListAnswersNotModifiedToItsOwnETag(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -191,9 +189,6 @@ func TestTimedCommentListGetsAFreshIDWhenNotModified(t *testing.T) {
 	}
 }
 
-// Both lists tell every cache between a browser and Dispatch that the trees header and the
-// accepted encoding each choose their bytes, on the answer and on the 304 that revalidates it: a
-// 304 that named neither would let a cache hand a caller the answer written for the other.
 func TestBothListsVaryOnTheTreesHeaderAndTheAcceptedEncoding(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -209,8 +204,6 @@ func TestBothListsVaryOnTheTreesHeaderAndTheAcceptedEncoding(t *testing.T) {
 	}
 }
 
-// An edited comment moves the comment list's ETag and the answer carries the new wording: the
-// negative control of a warm read that is served from what was kept.
 func TestAnEditedCommentChangesTheCommentListsETag(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -232,10 +225,6 @@ func TestAnEditedCommentChangesTheCommentListsETag(t *testing.T) {
 	requireAnsweredTree(t, again, "0.body_tree", edited)
 }
 
-// A delivery attempt opened on a mentioned comment moves the comment list's ETag although it
-// appends no event and leaves the issue's last_seq where it was. This is the case the strong
-// validator exists for: an ETag over that column would answer 304 to a reader whose list now
-// shows an attempt it has never seen.
 func TestANewDeliveryAttemptChangesTheCommentListsETagWithNoEventAppended(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -267,12 +256,7 @@ func TestANewDeliveryAttemptChangesTheCommentListsETagWithNoEventAppended(t *tes
 	}
 }
 
-// A deploy that reads markdown differently moves both validators, however the answers themselves
-// come out: the display parser version is hashed into each, so no ETag the build before it gave is
-// matched by this one.
-//
 // If this test fails because it is brittle, delete it.
-//
 // If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // it moves the process's display parser version (pmdoc.SetDisplayTreeVersionForTest).
@@ -297,8 +281,6 @@ func TestADeployOfANewDisplayParserVersionChangesBothListETags(t *testing.T) {
 	}
 }
 
-// The feed's validator covers the query that chooses its page: two pages of one issue never share
-// an ETag, and a reader holding one page's validator is answered the whole of another.
 func TestTheActivityFeedsETagChangesWithItsPagingQuery(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -321,9 +303,6 @@ func TestTheActivityFeedsETagChangesWithItsPagingQuery(t *testing.T) {
 	}
 }
 
-// A caller that asks for the display trees and one that sends no header never share a validator,
-// for either list: the reading is hashed into the ETag, so neither can be answered 304 against the
-// other's.
 func TestATreesRequestAndOneWithoutNeverShareAListETag(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -347,9 +326,6 @@ func TestATreesRequestAndOneWithoutNeverShareAListETag(t *testing.T) {
 	}
 }
 
-// An issue with no comments answers the same bytes to both readings, and still answers an ETag of
-// its own to each: this is the list a validator over the bytes alone would hand to the wrong
-// caller, which is why the reading is hashed in beside them.
 func TestAnEmptyCommentListAnswersOneETagPerReading(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -369,10 +345,6 @@ func TestAnEmptyCommentListAnswersOneETagPerReading(t *testing.T) {
 	}
 }
 
-// A second read of an unchanged list is written from what the first read kept. Each is answered
-// before its rows are read at all - the feed from the issue's event sequence, the comment list
-// from its watermark (answerCommentList) - so no statement of either touches the table its answer
-// is built from, and both are written without encoding or compressing anything again.
 // If this test fails because it is brittle, delete it.
 func TestASecondReadOfEachListIsAnsweredFromTheKeptBytes(t *testing.T) {
 	t.Parallel()
@@ -422,10 +394,6 @@ func TestASecondReadOfEachListIsAnsweredFromTheKeptBytes(t *testing.T) {
 	}
 }
 
-// A warm read that takes gzip is written the kept compressed bytes: one gzip stream, not two, and
-// what it decodes to is the JSON the same read is answered without the header. Serving the
-// compressed form is why these answers set their own Content-Encoding, which is what keeps the
-// compression layer from compressing them a second time (list_answers.go).
 func TestAWarmGzipReadOfAListIsCompressedOnce(t *testing.T) {
 	t.Parallel()
 	handler, _, _, _ := newRegisteredTestServer(t, testServerOptions{})
@@ -479,18 +447,6 @@ func emptyIssuesAsAScenarioResetDoes(t *testing.T, database *store.Store) {
 	}
 }
 
-// A key a new issue takes from an old one is never answered either of the old issue's lists.
-// Both validators stand on counters a new issue of the key can reach again: the feed's on
-// issues.last_seq, a counter of the issue row that starts again with it, and the comment list's
-// on that and on the list's watermark, which a new issue with no comment keeps at the old count
-// and a database restored under a running server starts again. So two issues of one key, each
-// with one comment over a watermark that started again, stand at one sequence and one count and
-// would otherwise be given one ETag: the second issue's reader would be answered 304, or
-// written the bytes this server kept for the first. The issue's created_at is hashed in beside
-// the counters so neither can happen, which is what the browser harness needs of it - it empties
-// `issues` and restarts each project's numbering between scenarios, under a server process that
-// keeps running - and what a database restored under a running server needs of it. The /api/v2
-// lists that answer for the two are held to the same, so a client that moves off /api/v1 keeps it.
 func TestANewIssueUnderARecycledKeyIsNeverAnsweredTheOldIssuesLists(t *testing.T) {
 	t.Parallel()
 	handler, database, _, _ := newRegisteredTestServer(t, testServerOptions{settle: time.Hour})
@@ -565,15 +521,6 @@ func TestANewIssueUnderARecycledKeyIsNeverAnsweredTheOldIssuesLists(t *testing.T
 	}
 }
 
-// Two builds never share a list validator, however alike the data under them. A deploy can
-// change what these lists carry without moving the display parser version - a new field, a
-// shaper that fills one it filled wrongly - and the browser revalidates with the body it holds,
-// so an ETag that named only the data would answer every open tab 304 against the build before
-// this one, and the two builds of a rolling deploy would give one validator for two answers.
-//
-// The two builds are two servers, each handed the commit it was built from (Deps.BuildCommit),
-// on the one database: the rows they answer are the same rows, so the only thing that can part
-// their validators is the build.
 func TestTwoBuildsNeverShareAListValidator(t *testing.T) {
 	t.Parallel()
 	before, database, _, _ := newRegisteredTestServer(t, testServerOptions{buildCommit: strings.Repeat("a", 40)})
@@ -600,12 +547,6 @@ func TestTwoBuildsNeverShareAListValidator(t *testing.T) {
 	}
 }
 
-// A kept answer is charged what the entry really holds: the whole buffer handed over, the bytes
-// of the key's own strings and a fixed cost for the entry. The owner in that key is the path the
-// caller spelled, which it chooses and can make as long as it likes, so an answer of a few bytes
-// under a key of a megabyte costs the megabyte and a bounded number of them evicts. Charged the
-// answer's length alone, 64 MiB of bound would hold 22 million such entries and the keys alone
-// would fill the pod.
 func TestAKeptListAnswerIsChargedTheKeyAndTheBufferItHolds(t *testing.T) {
 	t.Parallel()
 	cache := newListAnswerCache(listAnswerCacheBytes)
@@ -634,10 +575,6 @@ func TestAKeptListAnswerIsChargedTheKeyAndTheBufferItHolds(t *testing.T) {
 	}
 }
 
-// A list of an owner no row holds is answered the empty list, as both routes have always
-// answered one, and nothing of it is kept. The key would be the owner exactly as the request
-// spelled it, so a signed-in caller asking for one made-up key after another - each as long as a
-// URL may be - would otherwise fill this cache with empty lists under keys of its own choosing.
 func TestAListOfAnOwnerNoRowHoldsKeepsNothing(t *testing.T) {
 	t.Parallel()
 	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{})

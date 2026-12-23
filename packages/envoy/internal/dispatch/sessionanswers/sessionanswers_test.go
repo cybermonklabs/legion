@@ -21,19 +21,11 @@ import (
 
 const serverVisibility = `{"all":true}`
 
-// TestMain runs the package's tests storetest.DefaultParallel at a time (SetDefaultParallel), under
-// storetest.MainEager, which makes the answers fixture's template (answersTemplate) and the message
-// deliveries' template (messageDeliveriesTemplate) before the tests, so the tests that clone them
-// pay for none of their writes.
 func TestMain(m *testing.M) {
 	storetest.SetDefaultParallel()
 	os.Exit(storetest.MainEager(m, answersTemplate, messageDeliveriesTemplate))
 }
 
-// A message the listener stored for a session that is not running (state 'queued') is a person's
-// words the session owes an answer for exactly as a sent one is: it reaches that session when it
-// runs again, so both delivery arms read the two states alike (INFRA-626). An attempt that
-// failed, and one still pending, reach nobody and are left out.
 func TestAQueuedDeliveryIsListedAsASentOneIs(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -76,7 +68,6 @@ func TestSessionAnswersAtCutUseProjectOfOwnerMissingFromShadow(t *testing.T) {
 	at := f.now.Add(-time.Hour)
 	f.issue("AN-1", 1, "An issue from a seed", nil, nil)
 	issue := f.ask(issueOwner("AN-1"), alice, "What did the issue import find?", at)
-	// The import keeps older post history; the document row itself has the import time.
 	document := f.document(nil, "imported", "Imported notes", answersReader)
 	doc := f.ask(document.owner(), alice, "What did the document import find?", at)
 	const fileID = "48e00fd9-1ee1-489a-b4e8-8bebf3827e63"
@@ -116,18 +107,6 @@ func TestSessionAnswersAtCutUseProjectOfOwnerMissingFromShadow(t *testing.T) {
 	}
 }
 
-// Targeted (model.SessionAnswer.Targeted) marks every message the session's own delivery reached,
-// whatever its target names: a person's direct message the listener sent, a message on an issue
-// sent to the session that the listener stored while the session did not run (queued), the
-// session's broadcast copy, whose target is its recipient, a message sent to a role the session
-// holds (role:<name>), on an issue and on none, with a person's reply in each of those threads,
-// which takes its root's target, and a message whose target is another session that a delivery
-// to this one lists all the same. No route stores a message on no issue for a role, but the list
-// reads a delivery whatever its message's target, so the rows stand for one. A message on the
-// issue routed to the session that names no target, and a comment, reached it through the route
-// alone and carry no mark. Each session's list marks its own: the other recipient's copy is marked
-// in that recipient's list and is in none of the reader's. The read at a cut marks each item as
-// the read of the present does.
 func TestTheListMarksEveryMessageTheSessionsOwnDeliveryReached(t *testing.T) {
 	t.Parallel()
 	f := newCommandAnswersFixture(t)
@@ -136,8 +115,6 @@ func TestTheListMarksEveryMessageTheSessionsOwnDeliveryReached(t *testing.T) {
 	f.exec(`insert into projects (key, name, default_assignee) values ('AN', 'Answers', 'alice')`)
 	f.issue("AN-1", 1, "Routed to the reader", &toReader, nil)
 	f.event(issueOwner("AN-1"), "issue.created", alice, map[string]any{"title": "Routed to the reader", "status": "backlog"}, at.Add(-time.Second))
-	// deliver writes the listener's attempt of m to session in state, with the receipt that dates
-	// that state for a read at a cut (asof's messageDeliveriesShadow).
 	deliver := func(m *writtenMessage, session, state string) {
 		f.messageDelivery(m, session, "btw", state, m.CreatedAt)
 		f.event(m.owner, "message.delivery", m.Author, model.MessageDeliveryEventPayload{
@@ -207,7 +184,6 @@ func TestTheListMarksEveryMessageTheSessionsOwnDeliveryReached(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				// The mark is sent as true where it holds, and left out where it does not.
 				if strings.Contains(string(wire), `"targeted"`) != item.Targeted {
 					t.Errorf("%s %s is sent as %s, want targeted present only as true", item.Kind, item.ID, wire)
 				}
@@ -234,7 +210,6 @@ func TestCommandAnswersUseRecordedAttemptOutcomes(t *testing.T) {
 		update messages set broadcast_id = (select id from delivery_group) where id = $2
 	`, f.encode(alice), broadcast.ID)
 	f.commandDelivery(broadcast, 1, commandAttempt{mode: "steer", state: "sent", receiptAt: at})
-	// These are literal examples of what the hosts store, not output produced by the reader.
 	const hardStop = "The message was not sent: this session closed before the command ran."
 	const waiting = "/cost is still running: it waits for the turn this session is in, or for an answer at the session's own terminal. Its output follows in another reply."
 	const tokenlessRefusal = "This message was not run: the mod could not command.run: claude-envoy: $.command.run takes { command, args? } (the command's name without the slash)"
@@ -384,7 +359,6 @@ func TestCommandAnswersUseRecordedAttemptOutcomes(t *testing.T) {
 			f.exec(`update message_deliveries set requested_by = $2 where message_id = $1`, m.ID, f.encode(bob))
 		}
 		if tc.retry != "" {
-			// A later delivery exists but does not run the command; its reply is not evidence.
 			retry := f.message(fixtureMessage{author: reader, body: hardStop, target: &target, inReplyTo: m, at: at.Add(3 * time.Second)})
 			f.commandDelivery(m, 2, commandAttempt{mode: tc.retry, state: "sent", reply: retry, receiptAt: retry.CreatedAt})
 		}
@@ -521,10 +495,6 @@ func TestCommandAnswersRespectTheCut(t *testing.T) {
 	}
 }
 
-// Each statement of the read at a cut can use the same destination index as the present read, but
-// with both bounds of the window: the read of the publication evidence (cutPublicationQuery) and
-// the read of the items (cutQuery). A server viewer can read all projects and sessions, so the
-// evidence needs no owner lookups for such a viewer.
 func TestTheCutAnswersReadBoundsPublicationEvidenceByTopicAndWindow(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -533,8 +503,6 @@ func TestTheCutAnswersReadBoundsPublicationEvidenceByTopicAndWindow(t *testing.T
 	topic := contracts.LegacyAgentSubject(session)
 	cut := asof.CutAt(time.Date(2026, 11, 7, 12, 0, 0, 0, time.UTC))
 	since := cut.Time().Add(-72 * time.Hour)
-	// The target topic has rows just outside both bounds. The window itself contains many
-	// other sessions' events. Only one unconfirmed event matches both index keys.
 	if _, err := database.Pool.Exec(ctx, `
 		with project as (
 			insert into projects (key, name, default_assignee, visibility)
@@ -611,7 +579,6 @@ func TestTheCutAnswersReadBoundsPublicationEvidenceByTopicAndWindow(t *testing.T
 		t.Fatalf("the unconfirmed event should leave the items unknown, got %#v, %v", items, err)
 	}
 
-	// A resolution that is not a decline is not S1 evidence, even on the exact topic.
 	if _, err := database.Pool.Exec(ctx, `
 		update events set type = 'ask.resolved', payload = '{"resolution":{"kind":"retracted"}}'
 		where created_at = $1 and published_destinations @> array[$2::text]
@@ -624,28 +591,8 @@ func TestTheCutAnswersReadBoundsPublicationEvidenceByTopicAndWindow(t *testing.T
 	}
 }
 
-// messageDeliveriesTemplate is the template
-// TestTheReadOfASessionsMessageDeliveriesReadsItsWindowsRange clones. Its Fill
-// (writeMessageDeliveries) writes, freezes and analyzes the deliveries once per test binary, and
-// TestMain names it (storetest.MainEager), so the test clones their pages, their visibility map
-// and their statistics rather than writing and vacuuming them itself.
 var messageDeliveriesTemplate = storetest.Filled{Key: "the message deliveries fixture", Fill: writeMessageDeliveries}
 
-// writeMessageDeliveries is messageDeliveriesTemplate's Fill: one message and 4,000 deliveries of
-// it over 20 sessions, one an hour back from the database's now, as long-lived sessions' histories
-// of broadcast copies, on pages every one of which is all-visible, as autovacuum keeps a
-// production table's: Postgres costs an index-only scan by that share, and with none it reads the
-// same index through a bitmap heap scan. A VACUUM after a plain insert marks a page only once
-// every snapshot in the database sees the insert committed and its commit is flushed, so a server
-// with synchronous_commit off (the seed's commit not yet flushed when VACUUM reaches its pages), or
-// a snapshot older than the seed in this database, such as an autovacuum worker's, leaves none
-// marked. So the seed is written frozen: COPY FREEZE, which writes only into a table its own
-// transaction created or truncated, marks each page all-visible as it fills it, whatever any
-// snapshot or the WAL flush says. The VACUUM then truncates the empty pages COPY's bulk extension
-// leaves past the last row, as many as the server's buffer settings make it, and ANALYZE gathers
-// the statistics. The test reads its window's start off its own clock once the tests run, which
-// moves it by far less than the hour between two rows. Every connection the Fill takes goes back
-// to the store's pool before it returns, its transaction committed or rolled back.
 func writeMessageDeliveries(ctx context.Context, database *store.Store) error {
 	var messageID string
 	if err := database.Pool.QueryRow(ctx, `
@@ -686,19 +633,10 @@ func writeMessageDeliveries(ctx context.Context, database *store.Store) error {
 	return nil
 }
 
-// The read of a session's message deliveries (S2) is an index-only scan of
-// message_deliveries_session_taken (20261114081435) over the window's range, the session's entries
-// created since an hour before the window's start, never a read of every delivery the session ever
-// received: through message_deliveries_session (0051), or through the window's own index by the
-// session alone. It is explained twice: as the custom plan a statement's first runs get, and as
-// the generic plan Postgres caches for it afterwards, which knows neither the session nor the
-// window's start.
 func TestTheReadOfASessionsMessageDeliveriesReadsItsWindowsRange(t *testing.T) {
 	t.Parallel()
 	database := storetest.OpenFilled(t, messageDeliveriesTemplate)
 	ctx := context.Background()
-	// The clone holds the template's pages, visibility map and statistics as the Fill left them
-	// (writeMessageDeliveries).
 	var pages, visible int
 	if err := database.Pool.QueryRow(ctx, `
 		select relpages, relallvisible from pg_class where oid = 'message_deliveries'::regclass
@@ -727,8 +665,6 @@ func TestTheReadOfASessionsMessageDeliveriesReadsItsWindowsRange(t *testing.T) {
 	const session, topic = "session-1", "notifications.agent.session-1"
 	requireMessageDeliveryPlan(t, explain(query, session, since, topic, serverVisibility), "custom plan")
 	requireMessageDeliveryPlan(t, explain(commandQuery, session, since, topic, serverVisibility), "capable custom plan")
-	// Move the message test outside the ordered subquery: the result is the same, but
-	// every command reads the recipient's window again before checking message IDs.
 	control := strings.NewReplacer(
 		"select attempt, delivery, session_id, state, created_at",
 		"select message_id, attempt, delivery, session_id, state, created_at",
@@ -756,8 +692,6 @@ func TestTheReadOfASessionsMessageDeliveriesReadsItsWindowsRange(t *testing.T) {
 		"capable generic plan")
 }
 
-// requireMessageDeliveryPlan permits only the source's one index-only scan of the window
-// and the two command probes keyed by message ID, not a window scan for each command.
 func requireMessageDeliveryPlan(t testing.TB, plan json.RawMessage, subject string) {
 	t.Helper()
 	var windows, probes int

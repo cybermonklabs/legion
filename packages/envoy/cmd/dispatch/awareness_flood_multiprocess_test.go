@@ -9,13 +9,6 @@ import (
 	"time"
 )
 
-// One tab on A sends a single awareness frame that names 2,048 clients, then leaves. A reader who
-// opens the document on A a moment later must still be shown to a reader on B within a second, as
-// a reader on A is shown to the other readers on A at once. With a room client bound below what
-// the sockets of a process may hold (maxAwarenessClientsPerRoom), B's room is full of the frame's
-// clients, which stay there until they expire and their tombstones are purged (about 75 s, though
-// the flooding tab left at once), and B drops every client it has not seen before: the new reader
-// stays invisible on B for that long, while on A it is seen at once.
 func TestAReaderJoiningAfterAnAwarenessFloodIsSeenOnTheOtherProcess(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 2)
@@ -50,13 +43,6 @@ func TestAReaderJoiningAfterAnAwarenessFloodIsSeenOnTheOtherProcess(t *testing.T
 	}
 }
 
-// The same flood, from a tab that stays: it keeps its 2,048 invented clients alive, re-announcing
-// them every ten seconds as a tab's heartbeat does. Alice, opening the document on A a second
-// later, is seen at once by carol on A; she must be seen by bob on B within a second too, as she
-// would be were all three on one process. With a room bound that counts every client a room holds
-// (maxAwarenessClientsPerRoom), A's room is full of the tab's clients, refuses alice's client id,
-// and never relays it: bob sees her only once the flooding tab stops re-announcing and its clients
-// expire.
 func TestAReaderJoiningDuringALiveAwarenessFloodIsSeenOnTheOtherProcess(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 2)
@@ -104,8 +90,6 @@ func TestAReaderJoiningDuringALiveAwarenessFloodIsSeenOnTheOtherProcess(t *testi
 	}
 }
 
-// inventedState is the state a flooding tab gives each of the client ids it invents from first:
-// a cursor-sized one, as the tabs of this suite's readers announce.
 func inventedState(first uint64) func(client uint64) string {
 	return func(client uint64) string {
 		return fmt.Sprintf(`{"user":{"name":"invented %d"}}`, client-first)

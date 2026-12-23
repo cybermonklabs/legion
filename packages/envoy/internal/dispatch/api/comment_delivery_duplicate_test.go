@@ -15,18 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// LEGION-271, acceptance 5. A comment mention's key was attempt-scoped exactly like a targeted
-// message's, and its claim path resumes only a pending row, so a mention whose send landed and
-// then missed the listener client's window was recorded failed and its retry reached the agent a
-// second time. The key is now scoped to the mention's target and mode, so the stream recognises
-// the repeat and the retry's row records it as a duplicate rather than a fresh delivery. The
-// listener client's window, and the take-over's tries, run on the server's clock, a fake the test
-// moves through each held call's window (settledCommentDeliveriesOn), so no answer the stand-in
-// gives in time is cut by a window a loaded machine ran out. The mention's first send's window ends
-// CallWindow past its start on that clock, past the test server's take-over window
-// (testTakeoverWindow), so the take-over makes no second try under the same key and the attempt is
-// recorded failed at once (TestAListenerTakeOverIsWaitedOutAndARefusalSettlesAtOnce covers the
-// same-key tries).
 func TestCommentMentionThatLandedThenMissedTheReceiptIsNotDeliveredTwiceOnRetry(t *testing.T) {
 	t.Parallel()
 	var calls listenerCalls
@@ -124,14 +112,6 @@ func TestCommentMentionThatLandedThenMissedTheReceiptIsNotDeliveredTwiceOnRetry(
 	}
 }
 
-// LEGION-271, acceptance 7's other half. A timeout resolving the target sent nothing, so its
-// text must not tell a human the message may already have been delivered; only the send half
-// carries that promise. deliveryErrorText is shared between the two, which is why this is its
-// own test rather than a line in the one above. The lookup's window runs on the server's clock,
-// which the test moves to the window's end once the stand-in holds the lookup. The relay is what
-// makes that lookup, after the write, and tries it again until the day it gives a transport
-// failure runs out, so the attempt is read once the test has run those tries out
-// (relayOutOfItsRetriesOn, dispatch://INFRA-7343).
 func TestResolutionTimeoutDoesNotClaimTheMessageMayHaveLanded(t *testing.T) {
 	t.Parallel()
 	held := make(chan struct{})

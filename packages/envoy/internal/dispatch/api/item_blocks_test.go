@@ -123,9 +123,6 @@ func carriedBlocks(pairs ...any) []map[string]any {
 	return blocks
 }
 
-// An edit with no carried ids keeps each block's id by its text: a reworded block between two
-// unchanged ones keeps its id at a new revision, a deleted one is removed, and the same text
-// written back takes the id back.
 func TestACommentsEditKeepsItsBlockIDs(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -180,9 +177,6 @@ func oweBlockGrammar(t *testing.T, database *store.Store, kind, id string) refs.
 	return owed
 }
 
-// A comment edited before blocks existed has its blocks indexed for the first time by the
-// reconciliation (refs.ReindexOwed): nothing recorded when those blocks were made, so each
-// has no making time, while a block a later edit adds is made at that edit.
 func TestAnOlderEditedCommentsFirstItemBlockIndexHasNoMakingTime(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -221,12 +215,6 @@ func TestAnOlderEditedCommentsFirstItemBlockIndexHasNoMakingTime(t *testing.T) {
 	}
 }
 
-// A re-index of an edited message leaves its blocks stamped at the edit and not at the moment the
-// message was sent: refs.ReindexOwed reads a message's text at coalesce(edited_at, created_at),
-// as it reads a comment's and an ask's (refs/rebuild.go, sourceText). What the queue holds a row
-// for is a build whose grammar reads the stored body otherwise, so the message is left as such a
-// build left it: one block's stored sum is not the sum this build reads, and one block this build
-// reads is stored by nothing.
 func TestReindexingAnEditedMessageStampsItsBlocksAtTheEdit(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -289,10 +277,6 @@ func TestReindexingAnEditedMessageStampsItsBlocksAtTheEdit(t *testing.T) {
 	}
 }
 
-// A13 over the API: the editor carries each block's id through a move, a reword, a split, a
-// deletion and a restore, and the cited block b2 keeps its id through each, where matching by text
-// alone would lose it. A carried list made against a revision that is no longer the comment's is
-// ignored, and the ids follow the text.
 func TestTheEditorsCarriedIDsSurviveMoveRewordAndSplit(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -323,11 +307,6 @@ func TestTheEditorsCarriedIDsSurviveMoveRewordAndSplit(t *testing.T) {
 	requireCommentBlocks(t, database, comment.ID, "stale", "b1@1 b3@1 b2@6 b4@7", 7)
 }
 
-// A body the document parser refuses, one holding block HTML, is stored as sent apart from its
-// line endings, which a write stores as line feeds
-// (TestAMessageAndACommentBodyAreStoredWithLineFeeds), and splits at blank lines into blocks of
-// type text; adding block HTML elsewhere in a comment keeps an unchanged paragraph's id and
-// changed revision.
 func TestABodyWithBlockHTMLReadsBackAsItIsStored(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -357,8 +336,6 @@ func TestABodyWithBlockHTMLReadsBackAsItIsStored(t *testing.T) {
 	requireCommentBlocks(t, database, cited.ID, "add block HTML", "b1@1 b2@1 b4@2 b3@1", 2)
 }
 
-// Each wrong field of a carried list is refused with 400 INVALID_COMMENT naming it, and the
-// comment is left as it was.
 func TestBadCarriedIDsAreRefused(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -477,10 +454,6 @@ func itemBlockRefs(t *testing.T, database *store.Store, kind, itemID string) []s
 	return found
 }
 
-// Every write of a message indexes its blocks in its own transaction: an issue message, a
-// session's reply to a targeted one, a direct message (blocks, but no mention), the session's
-// reply to it, and a session's delivery callback reply to a comment. (Each copy of a broadcast is
-// covered in TestBroadcastSendsOneMessagePerRecipientAndExcludesTheRest.)
 // If this test fails because it is brittle, delete it.
 func TestEveryMessageWriteIndexesItsBlocks(t *testing.T) {
 	t.Parallel()
@@ -555,12 +528,6 @@ func TestEveryMessageWriteIndexesItsBlocks(t *testing.T) {
 	}
 }
 
-// R7: a mention in a comment starts at the block holding it, one row per (block, target), so a
-// comment citing one target from two paragraphs holds two; the comment's own refs row stays. The
-// graph reads the block's edge in place of the comment's: ?from= the comment lists the mention
-// with the block holding it, ?to= the target lists the block node, whose parent is the comment,
-// and referenced_by_count counts each citing paragraph. A link that moves between two blocks of a
-// comment is a change the edit's event names, though the comment still cites the target.
 func TestAMentionStartsAtItsBlock(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -632,10 +599,6 @@ func TestAMentionStartsAtItsBlock(t *testing.T) {
 	requireReferencesChanged(t, handler, issue.Key, "comment.edited", once.ID, []model.ChangedReference{{Kind: "issue", ID: target.Key}})
 }
 
-// A comment's edit names, in one event, both kinds of target it moves: every target the comment
-// still cites when the edit moves the head of its text (each edge's excerpt), and a target whose
-// link moved from one block to another. An edit that moves a link past the head names that target
-// alone, and one that moves only the head names every cited target though no block row moved.
 func TestACommentEditNamesItsMovedHeadAndItsMovedLinks(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -686,11 +649,6 @@ func TestACommentEditNamesItsMovedHeadAndItsMovedLinks(t *testing.T) {
 	requireReferencesChanged(t, handler, issue.Key, "comment.edited", comment.ID, nil)
 }
 
-// A block of a comment or an issue message is a node a reference names: ?to= the block lists the
-// mention of it, from the block of the comment that holds the link, and reads the block with its
-// whole text and R12's facts; ?to= its item lists the same edge at the block. A block the item
-// does not hold answers 404, and a message block pinned to a revision is no reference. A reply
-// that names a block of the item read is listed once, under that block, and belongs to it.
 func TestABlockOfACommentIsAddressable(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -791,10 +749,6 @@ func TestABlockOfACommentIsAddressable(t *testing.T) {
 	}
 }
 
-// A15's comment half: a link pinned to revision N of a comment's block reads the block as N
-// recorded it, and says how it stands now: unchanged, changed (after an edit rewords it) or
-// removed (after an edit deletes it, with the revision that removed it). The unpinned link reads
-// the current text, or 404 once the block is gone; a pin past the comment's revision answers 404.
 func TestAPinnedCommentBlockReadsItsRevision(t *testing.T) {
 	t.Parallel()
 	handler, _ := newTestHandlerWithStore(t)
@@ -871,13 +825,6 @@ func describeRevision(revision *int) string {
 	return fmt.Sprint(*revision)
 }
 
-// The blocks routes list a comment's or message's current blocks in body order: each block's id,
-// type, whole text, reference, and where it stands in the stored body in UTF-16 code units (an
-// emoji counts two, as a JavaScript string index does); a comment's revision and each block's
-// changed revision and time, which a message has none of. An item owed an index, or indexed from
-// another body than it stores, reads indexed false with no blocks, and the read leaves it owed. A
-// message is read under GET /api/v1/messages/{id}'s rule: a session reads a direct message's
-// blocks only in a conversation it is in, and they have no reference.
 func TestTheBlocksRoutesListAnItemsBlocks(t *testing.T) {
 	t.Parallel()
 	handler, database, direct, reply, _ := directConversationFrom(t, "alice")
@@ -1028,10 +975,6 @@ func TestTheBlocksRoutesListAnItemsBlocks(t *testing.T) {
 	stillOwed("an owed message", "message_block_state", "message_id", message.ID)
 }
 
-// A direct message has no address, so none of its blocks can be named: the references route
-// never reads one, whatever issue key the reference spells, and so never hands a session its text
-// or the message's, which GET /api/v1/messages/{id}/blocks reads only to a session in the
-// conversation.
 func TestADirectMessagesBlockHasNoAddress(t *testing.T) {
 	t.Parallel()
 	handler, _, direct, _, _ := directConversationFrom(t, "alice")

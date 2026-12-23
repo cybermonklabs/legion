@@ -6,13 +6,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 )
 
-// The check states settler, through its own compute and not a placement built by hand, publishes
-// yes at the fork's head for a pass whose commit repository names the fork's parent, where the
-// issue holds the parent's pull request read through the issue's own repository: the name the
-// release before gives the fork's commit during a roll. Control: a pass with no commit repository
-// at the same head, published yes in the same settle.
-//
-// Mutant: compute gives the placement no heads (the pass named by the parent is published no).
 func TestTheSettlerPublishesThePassTheReleaseBeforeNamedByTheParent(t *testing.T) {
 	t.Parallel()
 	const own, parent = "acme/widgets", "acme-upstream/widgets"
@@ -27,13 +20,6 @@ func TestTheSettlerPublishesThePassTheReleaseBeforeNamedByTheParent(t *testing.T
 	wantPublished(t, "the release before's pass, its commit repository the parent", rig, "k2", own, eachHeadH1, routeYes)
 }
 
-// A result's commit repository that names a fork's parent is the issue's own repository where the
-// issue holds a pull request of that parent read through the repository the issue resolves to, and
-// links no pull request of it: such a name is the release before's for the fork's commit. Where the
-// parent's pull request is read through another repository, or the issue links a pull request of
-// the parent, the name is that repository's.
-//
-// Mutants: no test of the repository the pull request is read through; no test of the links.
 func TestAParentReadThroughTheIssuesOwnRepositoryNamesItsOwnCommits(t *testing.T) {
 	t.Parallel()
 	const own, parent = "acme/widgets", "acme-upstream/widgets"

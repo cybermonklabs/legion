@@ -104,16 +104,6 @@ func sameShape(t *testing.T, tree json.RawMessage) json.RawMessage {
 	return encoded
 }
 
-// Every route class the dashboard reads stored text from carries that text's display tree beside
-// it when, and only when, the request holds `Dispatch-Trees: 1`, and the tree is the one
-// pmdoc.ReadForDisplay makes of exactly that text, and the document the route table emits
-// declares that tree where the answer carries it. The routes covered here are the issue's
-// comment list and one comment's thread, the issue's ask list and one ask, the answer of an ask
-// the issue's Decisions read lists, the issue's message list, the issue's event log, the whole
-// event log (GET /api/v1/events/log) and its /api/v2 page (GET /api/v2/events), a document's
-// text, the caller's own answers, the caller's own replies (each row's subject line),
-// a project's architecture, one node's references and the excerpt of each of its backlinks; the
-// search snippet, whose tree is cut and marked rather than read whole, has its own test below.
 func TestEveryReadCarriesItsDisplayTreesOnlyUnderTheHeader(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -274,11 +264,6 @@ func TestEveryReadCarriesItsDisplayTreesOnlyUnderTheHeader(t *testing.T) {
 	}
 }
 
-// A comment that replies to an ask carries that ask's question in its event (ask_question), which
-// the Activity line "replied to …" draws, so the event log carries the question's tree beside the
-// body's, under the header alone: a question is a stored text of any length, which no page
-// parses. The live frame reads the payload the write built rather than the one the database
-// stored, and answers the same key.
 func TestACommentEventCarriesTheTreeOfTheQuestionItReplies(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -342,18 +327,6 @@ func TestACommentEventCarriesTheTreeOfTheQuestionItReplies(t *testing.T) {
 	}
 }
 
-// A handoff's card draws each string of its body through the renderer: every top-level field
-// that holds one, and each entry of a `proof` list that is one (handoffFields). So a read of one
-// handoff with its body carries, under the header alone, the tree of each such string keyed by
-// its JSON Pointer into the body (`/summary`, `/proof/0`), each the tree pmdoc.DisplayJSON makes
-// of exactly that string, and no tree of a value the card draws as JSON - a number, a boolean, an
-// object, a proof entry that is an object - or of an empty string. A field named `proof.0` and
-// the first proof entry each keep their own tree under their own pointer, and a field whose name
-// holds a `/` or a `~` is keyed with them escaped (`~1`, `~0`). A body that is no JSON object,
-// which only a row written before the API refused one can hold, is drawn whole, and its tree
-// stands under the root's pointer "". Every route that answers a body answers the trees - the
-// read of one handoff, the latest of a phase, and each entry of the bodies of an issue's
-// handoffs - and the document declares them.
 func TestAHandoffReadCarriesTheTreeOfEachTextItsCardDraws(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -523,13 +496,6 @@ func displayTreeSchema(t *testing.T) map[string]any {
 	return schema
 }
 
-// A display tree stands on the shape a read answers and never on the row the whole deployment
-// shares, because an event payload carries that row (the spec's R6: the trees "are not part of
-// the message-bus schemas"). A document's approval is the case that was got wrong: the
-// `artifact.created` payload is the document row itself (docs.ArtifactCreatedEventPayload), so a
-// `reason_tree` on model.ArtifactApproval would be a response field published on the bus. Here
-// one document is reviewed, its read answers the tree of the reason, and the payload of its own
-// creation - and of every other event of its issue - carries none.
 func TestAnArtifactPayloadCarriesNoApprovalTreeThoughItsReadDoes(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -568,9 +534,6 @@ func TestAnArtifactPayloadCarriesNoApprovalTreeThoughItsReadDoes(t *testing.T) {
 	}
 }
 
-// Every answer says its body depends on the trees header and on the encoding the caller takes, so
-// no cache between a browser and Dispatch hands a reader with trees an answer written for a reader
-// without them, or a caller that takes no gzip one that was compressed.
 func TestEveryAnswerVariesOnTheTreesHeaderAndTheEncoding(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -584,8 +547,6 @@ func TestEveryAnswerVariesOnTheTreesHeaderAndTheEncoding(t *testing.T) {
 	}
 }
 
-// A search hit's snippet carries the tree of the headline itself, balanced as the cut left it and
-// with the match marked, and carries it only under the header.
 func TestASearchHitCarriesTheTreeOfItsSnippet(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -695,8 +656,6 @@ func builtShapedComments(comments []model.Comment, trees bool) []shapedComment {
 	return reads
 }
 
-// The parallel reading answers exactly what reading each text where it stands answered: the same
-// trees, each against its own row, in the order the rows came in (buildDisplayTrees).
 func TestTheParallelFillAnswersTheTreeOfEveryRowInOrder(t *testing.T) {
 	t.Parallel()
 	comments := commentsToFill()
@@ -715,9 +674,6 @@ func TestTheParallelFillAnswersTheTreeOfEveryRowInOrder(t *testing.T) {
 	}
 }
 
-// Several readers of one list at once are answered the same trees: each reader's goroutines
-// write only their own text's slot, and one text is built once however many readers want it
-// (displayTreeBuilds). Run under -race, this is the check that the reading is safe.
 func TestReadersOfOneListAtOnceAreAnsweredTheSameTrees(t *testing.T) {
 	t.Parallel()
 	comments := commentsToFill()

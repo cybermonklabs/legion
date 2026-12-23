@@ -366,8 +366,6 @@ func TestRequiredSetKeepsCodeOwnerReview(t *testing.T) {
 	}
 }
 
-// TestRequiredSetReadsAnAbsentKeyAsUnknown holds records that lack a key: an absent key must read
-// UNKNOWN as null does, never as a default that passes.
 func TestRequiredSetReadsAnAbsentKeyAsUnknown(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

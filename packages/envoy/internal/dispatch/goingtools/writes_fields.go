@@ -6,8 +6,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/toolspec"
 )
 
-// WriteClass identifies what a plan row changes. CreatePlain creates an issue
-// without an initial document or message.
 type WriteClass string
 
 const (
@@ -17,7 +15,6 @@ const (
 	CreatePlain WriteClass = "create_plain"
 )
 
-// UndoKind identifies the recorded way to reverse a write, if any.
 type UndoKind string
 
 const (
@@ -46,8 +43,6 @@ func (write fieldWrite) tool(spec toolspec.DispatchTool) Tool {
 	return Tool{Spec: spec, Routes: write.routes, Class: write.class, Undo: write.undo, Event: write.event}
 }
 
-// Writes lists typed write metadata for planning in generated tool order. It
-// grants no route access and is not part of the agent's read catalogue.
 func Writes() []Tool {
 	writes := make([]Tool, 0, len(fieldWrites))
 	for _, spec := range toolspec.DispatchTools {
@@ -103,7 +98,6 @@ var fieldWrites = map[string]fieldWrite{
 			},
 		},
 	},
-	// Following records a choice by the calling session. Comment-thread rows have no v2 successor.
 	"dispatch_follow": {
 		class: Link, undo: NotUndone, event: "ask.follower_added",
 		routes: []Route{{

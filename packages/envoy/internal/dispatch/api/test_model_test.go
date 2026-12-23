@@ -78,8 +78,6 @@ func (rig *testModelRig) modelsSince(from int) []string {
 	return models
 }
 
-// Without the test hooks the header is refused on each of the two routes, before any call: a
-// deployment's own model never answers a request that names another.
 func TestTheTestModelHeaderIsRefusedWithoutTheTestHooks(t *testing.T) {
 	t.Parallel()
 	rig := newTestModelRig(t, false)

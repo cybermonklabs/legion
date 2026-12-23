@@ -26,14 +26,6 @@ func planRead(t *testing.T, handler http.Handler, project, issue string) model.P
 	return model.PlanRecord{}
 }
 
-// Each plan write that sets a field appends one plan.recorded about its issue, as a row no issue
-// owns, under the daemon's session and waking nobody, carrying the plan as the project's plans
-// read lists it after the write and the fields it set; a write sent again, and one of a version
-// at or below the one the plan holds, set nothing and append nothing. So the default plan, the
-// owner's version 2 that replaces it, and that version sent again with the default after it are
-// two events. A default plan states its document and version empty, so the first write names them
-// among the fields it set. The issue is closed first, as a closed issue takes a plan write, so the
-// plans read, which lists finished issues, lists it.
 func TestAPlanWriteAppendsItsEvent(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -98,10 +90,6 @@ func TestAPlanWriteAppendsItsEvent(t *testing.T) {
 	ownedByNoIssue(t, issue, planEventsOf(t, database, issue))
 }
 
-// A plan written with no attesters and then at the same version with them is filled: that write
-// sets the plan's version and tasks again (workflowstore.PutPlan), so it appends one more
-// plan.recorded, carrying the attesters as the project's plans read lists them and naming version
-// and tasks changed. The attesters write sent again sets nothing and appends nothing.
 func TestAPlanWriteThatFillsItsAttestersAppendsItsEvent(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)

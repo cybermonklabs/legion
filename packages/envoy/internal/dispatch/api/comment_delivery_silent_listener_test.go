@@ -17,16 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A listener that answers no lookup of a session delivers no mention copy: the relay cannot
-// resolve the session it sends to, and the mention's attempt fails. A session the comment's route
-// or its author route reaches must then still hear the comment from that route's copy on its own
-// topic, as it does when no mention names it, rather than from no copy at all.
-//
-// The comment's own write makes no listener call at all: the relay resolves the mention when it
-// sends it (dispatch://INFRA-7343). Nothing releases a lookup of s1, so what ends each try is the
-// window the listener client gives its call on the server's clock, a fake the waits below move
-// (settledCommentDeliveriesOn, relayOutOfItsRetriesOn), and what ends the retries is the age the
-// relay stops trying a transport failure past (relayOutOfItsRetriesOn).
 func TestASilentListenerStillLeavesTheSessionOneCopyOfTheComment(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

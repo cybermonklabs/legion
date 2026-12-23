@@ -1,10 +1,3 @@
-// private_project_document_socket_test.go holds the document socket to the rule of who reads a
-// project (access.Resolve), on the private-document rig of private_project_documents_test.go: the
-// socket of a private project's document opens only for a person who reads the project, a
-// sign-in the check could not read opens nothing, an open socket closes once its person no longer
-// reads the project, and a hidden room's refusal names the same caller in the access log as a
-// missing room's. The socket of a broker-issued token, which the socket admits beside a sign-in,
-// is held to the same rule on the same rig in document_socket_private_test.go.
 package api
 
 import (
@@ -37,9 +30,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The first project read after access changes drops the two sockets that lost access without
-// a close frame and leaves the owner's open. Holding the credential lookups after the checks
-// and reads from the previous tick have returned keeps the new reads behind the access writes.
 func TestAnOpenDocumentSocketClosesOnceItsPersonNoLongerReadsTheProject(t *testing.T) {
 	t.Parallel()
 	const check = roomReadInterval
@@ -154,8 +144,6 @@ func (l *heldLookups) hold(t *testing.T) (release func()) {
 	return release
 }
 
-// The socket stays open through the credential checks before roomReadInterval. At that interval
-// the project read sees the revoked access and drops the socket without a close frame.
 func TestADocumentSocketReadsItsProjectOncePerRoomReadInterval(t *testing.T) {
 	t.Parallel()
 	const check = time.Second
@@ -211,13 +199,7 @@ func documentSocketAnswer(t *testing.T, url string, header http.Header) (status 
 		response.Header.Get(docs.ProcessHeader), response.Header.Get("Content-Type"), body), refusal.Code
 }
 
-// TestTheDocumentSocketOpensOnlyForAPersonWhoReadsTheProject: the document socket of the private
-// project's document answers the unlisted person exactly as it answers a room no document has, and
-// opens for the owner, for the listed person and, on the public project's document, for the
-// unlisted person. A personal token is refused 401 DOC_SOCKET_CREDENTIAL_REFUSED there as
-// everywhere on the socket, which admits a sign-in or an access token the secrets broker issued
 // under DPoP and no other credential (refuseDocumentSocketCredential); a broker-issued token's rows
-// are document_socket_private_test.go's.
 func TestTheDocumentSocketOpensOnlyForAPersonWhoReadsTheProject(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateDocumentRig(t, testServerOptions{documentSocket: true})
@@ -255,15 +237,7 @@ func TestTheDocumentSocketOpensOnlyForAPersonWhoReadsTheProject(t *testing.T) {
 	}
 }
 
-// TestTheDocumentSocketRefusesASignInItsCheckCouldNotRead: where the API's read of the sign-in fails
-// - here the first read of an Identity that fails once with 503 SIGNIN_UNAVAILABLE, as a read that
-// met a database restart does, while the document service's own read of the same request would
-// succeed - the socket of the private project's document is refused as the API refuses a caller
-// whose sign-in it could not read, with the failure's own status and code, 503 SIGNIN_UNAVAILABLE
 // (refuseDocumentSocketCredential, writeAuthenticationError), and opens nothing: the socket never
-// opens for a person the check could not name, neither as nobody nor as the document's owner
-// (seenDocumentSocket). The same request sent again, the Identity reading it now, is the 404 of a
-// room no document has.
 func TestTheDocumentSocketRefusesASignInItsCheckCouldNotRead(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateDocumentRig(t, testServerOptions{documentSocket: true})
@@ -287,10 +261,6 @@ func TestTheDocumentSocketRefusesASignInItsCheckCouldNotRead(t *testing.T) {
 	}
 }
 
-// TestAHiddenRoomsRefusalNamesItsCallerAsAMissingRoomsDoes: the access-log line of the document
-// socket's refusal of a private project's room names the unlisted person who asked, as the line of
-// its refusal of a room no document has does, so the log tells neither refusal from the other by
-// its caller (seenDocumentSocket). The owner's socket of the same room, which opens, names the owner.
 // If this test fails because it is brittle, delete it.
 func TestAHiddenRoomsRefusalNamesItsCallerAsAMissingRoomsDoes(t *testing.T) {
 	t.Parallel()
@@ -336,13 +306,6 @@ func TestAHiddenRoomsRefusalNamesItsCallerAsAMissingRoomsDoes(t *testing.T) {
 	}
 }
 
-// TestADocumentSocketBehindIAPOpensOnlyForAPersonWhoReadsTheProject: behind IAP, where the
-// assertion IAP signed names the person, the document socket of a project's document opens for
-// that person while they read the project - while it is public, and once it is private and its
-// access list names them - and the document service is handed each of those sockets (the rig
-// counts them, servedDocuments). Once the project is private and its list does not name them, the
-// room is refused as a room no document has - the same status, process header, content type and
-// body - and the service is not handed it; a room no document has is the service's to refuse.
 func TestADocumentSocketBehindIAPOpensOnlyForAPersonWhoReadsTheProject(t *testing.T) {
 	t.Parallel()
 	rig := newIAPDocumentRig(t, time.Second, clocktest.New(time.Now()), clocktest.New(time.Now()))

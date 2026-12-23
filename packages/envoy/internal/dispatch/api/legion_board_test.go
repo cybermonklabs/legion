@@ -155,12 +155,6 @@ func legionCard(t *testing.T, board legionBoardResponse, key string) legionBoard
 	return card
 }
 
-// TestTheLegionBoardPutsEachIssueInOneColumn: the Queue column is the daemon's own waiting line,
-// in its order, then the issues a blocker link holds; every other issue the daemon reports is in
-// the column its phase names, a parent in `awaiting_children` there too while the daemon lists it
-// as blocked on its open children, which its card names; an issue the tree has not started is on
-// no card and is counted on its root's or its parent's; and the header carries the slots in use,
-// the cap, the queue's length and the last read.
 func TestTheLegionBoardPutsEachIssueInOneColumn(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -270,9 +264,6 @@ func TestTheLegionBoardPutsEachIssueInOneColumn(t *testing.T) {
 	}
 }
 
-// TestTheMergingColumnHoldsMergingAndAwaitingMerge: Merging holds `merging` and `awaiting_merge`
-// alone, and `retro` has the Retro column to itself, between Accepting and Merging, so time spent
-// in retro is never shown under Merging.
 func TestTheMergingColumnHoldsMergingAndAwaitingMerge(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -302,12 +293,6 @@ func TestTheMergingColumnHoldsMergingAndAwaitingMerge(t *testing.T) {
 	}
 }
 
-// TestAMergedIssueWaitingForItsChecksStandsInTheVerifyingColumn: a merged issue whose close waits
-// for the checks of its Verification document stands in `verifying`, and its card is in the
-// Verifying column of its own, between Merging and Waiting on children, for the whole wait. The
-// merge no longer closes the issue, so this is where an operator sees the work that waits after it:
-// a card under Merging would say the merger still holds it, and before this column such an issue
-// was on no card at all, its wait counted in no column of the board.
 func TestAMergedIssueWaitingForItsChecksStandsInTheVerifyingColumn(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -343,11 +328,6 @@ func TestAMergedIssueWaitingForItsChecksStandsInTheVerifyingColumn(t *testing.T)
 	}
 }
 
-// TestAnIssueAtAStepIsOnTheStepColumn: an issue at `step`, where a role the issue's plan defines
-// works a step of its task, is on one card, in the Step column between Reviewing and Accepting. No
-// column of Legion's own phases is its: such a step is of any type the deployment names, so
-// neither Testing nor Reviewing says what it is, and a phase the board placed in no column would
-// put the issue on no card while its role works it.
 func TestAnIssueAtAStepIsOnTheStepColumn(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -376,10 +356,6 @@ func TestAnIssueAtAStepIsOnTheStepColumn(t *testing.T) {
 	}
 }
 
-// TestTheLegionBoardQueuesByRankUntilADaemonRecordsItsWaitingLine: before any read recorded an
-// admission block — every read a daemon before this release answered — the Queue column is the
-// roots waiting for a slot in Dispatch's rank order, which is the order the daemon's own line
-// follows once no root's wait has been answered.
 func TestTheLegionBoardQueuesByRankUntilADaemonRecordsItsWaitingLine(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -427,11 +403,6 @@ const newAdmissionShapeState = `{
   "settings": {"admission_cap": 6, "review_round_cap": 3, "gates": {"design": true}}
 }`
 
-// TestTheLegionBoardReadsADaemonOnTheNewAdmissionShape: the board is built from what the loose
-// decode records of a daemon that has rolled onto dispatch://INFRA-980, so a child holding a slot
-// is a card of its own on its root's tree and no slot holder is taken for a root. That daemon
-// serves no daemon.stateSeq, so the whole read is a failed one, and it records the state's
-// observations all the same, since the state is the project's own.
 func TestTheLegionBoardReadsADaemonOnTheNewAdmissionShape(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -481,9 +452,6 @@ func TestTheLegionBoardReadsADaemonOnTheNewAdmissionShape(t *testing.T) {
 	}
 }
 
-// TestTheLegionBoardOfADaemonThatNeverAnsweredIsEmptyWithItsFailure: a project whose daemon has a
-// setting but has never answered shows the board with its columns empty and the read's failure in
-// the header (the plan's A4 case).
 func TestTheLegionBoardOfADaemonThatNeverAnsweredIsEmptyWithItsFailure(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -566,13 +534,6 @@ func legionStateOf(project, issues string) string {
 		"issues":{%s}}`, project, issues)
 }
 
-// TestTheLegionBoardHeaderGivesTheDaemonsP0Holders: the header gives the daemon's own number of P0
-// holders beside the slots in use and the cap, so a reader who sees more slots in use than the cap
-// sees why (dispatch://INFRA-5636's C4). Each row's state goes through a whole read and its record,
-// as a daemon's does, and the header is read from the route's JSON answer rather than the Go
-// struct: the key is never left out, and where the newest recorded admission block gives no number
-// (a daemon before the P0 start sends none) or no read recorded a block, its value is null, never
-// 0.
 func TestTheLegionBoardHeaderGivesTheDaemonsP0Holders(t *testing.T) {
 	t.Parallel()
 	legionStateWith := func(admission, issues string) string {
@@ -645,14 +606,6 @@ func TestTheLegionBoardHeaderGivesTheDaemonsP0Holders(t *testing.T) {
 	}
 }
 
-// TestTheBoardAndTheMetricsDropWhatTheNewestReadNoLongerCarries: the board's cards are the newest
-// good read's, and an issue the daemon stopped carrying is still a Legion issue for both readers'
-// tree walk (dispatch://INFRA-1077's spec, "The top issue of a tree": the daemon reports an issue
-// Dispatch observed a phase of). The first read carries three issues of one chain, with the root's
-// architect and implementer in a turn; the second no longer carries the middle issue or the
-// implementer's claim. The board then shows neither, and the bottom issue stays in the root's
-// tree on the board and in the metrics: its chain climbs through the middle issue, which left the
-// daemon's state after Dispatch observed it in `testing` and so is still Legion's.
 func TestTheBoardAndTheMetricsDropWhatTheNewestReadNoLongerCarries(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -708,13 +661,6 @@ func TestTheBoardAndTheMetricsDropWhatTheNewestReadNoLongerCarries(t *testing.T)
 	}
 }
 
-// TestOneBoardAnswerReadsItsCardsAndItsTreesFromOneSnapshot: a board answer takes its cards and
-// the daemon's half of its tree walk from one repeatable-read transaction (readRecorded), so a
-// whole read's commit during the answer moves both or neither. The commit here lands, on another
-// connection, the moment the board's first statement reading legion_current ends: it moves the
-// child from `planning` in INFRA-1's tree to `testing` in a tree of its own. The answer is the
-// first read's whole and the next answer the second read's whole, where a read outside that
-// transaction would have put the child's `planning` card in the second read's tree.
 func TestOneBoardAnswerReadsItsCardsAndItsTreesFromOneSnapshot(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -753,14 +699,6 @@ func TestOneBoardAnswerReadsItsCardsAndItsTreesFromOneSnapshot(t *testing.T) {
 	}
 }
 
-// TestOneBoardAnswerReadsItsHeaderAndItsCardsFromOneSnapshot: a board answer takes its header
-// (legion_reads) and its cards (legion_current) from one snapshot, so a whole read's commit during
-// the answer moves both or neither. The newest read before the answer failed, which the header
-// names over the cards of the good read before it; the commit, a good read that moves INFRA-1 to
-// `testing`, lands on another connection the moment the board's first statement reading either
-// table ends. The answer is the failed read's header over `planning`, and the next answer the
-// commit's good header over `testing`, where reading the two tables at two moments would have
-// named the failure over the cards of the read after it.
 func TestOneBoardAnswerReadsItsHeaderAndItsCardsFromOneSnapshot(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -795,11 +733,6 @@ func TestOneBoardAnswerReadsItsHeaderAndItsCardsFromOneSnapshot(t *testing.T) {
 	}
 }
 
-// TestARecordPostgresRefusesIsAFailedReadAndTheBoardKeepsTheLastGoodRead: a read the daemon
-// answered and Postgres refused to store — a wait whose text carries a lone surrogate escape, which
-// jsonb refuses as no JSON — is a failed read. The board's header names the refusal, its cards are
-// still the last good read's, and no row says the refused read succeeded: the read's row and its
-// observations are one transaction.
 func TestARecordPostgresRefusesIsAFailedReadAndTheBoardKeepsTheLastGoodRead(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -859,13 +792,6 @@ func TestARecordPostgresRefusesIsAFailedReadAndTheBoardKeepsTheLastGoodRead(t *t
 	}
 }
 
-// TestTheBoardHeaderShowsAFailedWholeReadWhileTheReadIsOwed: a whole read that fails owes the read
-// (legion_event_cursors.read_owed), and the intake applies the project's batches of state events
-// meanwhile, each a legion_reads row of kind `events` that says ok. A batch's read_at is the
-// daemon's commit time, which can be past Dispatch's clock or before it, so the header's read is
-// the newest row Dispatch wrote (recorded_at), at that row's read_at. While the read is owed, the
-// header shows the failed whole read's failure over every batch after it. The next good whole read
-// clears the read owed, and a batch after it is a good read too, whatever its read_at.
 func TestTheBoardHeaderShowsAFailedWholeReadWhileTheReadIsOwed(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -907,8 +833,6 @@ func TestTheBoardHeaderShowsAFailedWholeReadWhileTheReadIsOwed(t *testing.T) {
 	}
 }
 
-// TestTheLegionBoardOfAProjectWithNoDaemonIsRefused: a project that names no daemon has no board,
-// which is what shows no view.
 func TestTheLegionBoardOfAProjectWithNoDaemonIsRefused(t *testing.T) {
 	t.Parallel()
 	handler, _ := newTestHandlerWithStore(t)
@@ -930,8 +854,6 @@ func TestTheLegionBoardOfAProjectWithNoDaemonIsRefused(t *testing.T) {
 	}
 }
 
-// TestEachProjectsLegionBoardIsItsOwn: two projects, each with a daemon of its own, are answered
-// their own boards (the spec's A4).
 func TestEachProjectsLegionBoardIsItsOwn(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -957,13 +879,6 @@ func TestEachProjectsLegionBoardIsItsOwn(t *testing.T) {
 	}
 }
 
-// TestEachProjectsDaemonAnswersItsOwnLegionBoardAndMetrics is the spec's A4, "A test with two
-// projects, each with a fake daemon, answers each project its own board and metrics", read
-// through a whole read of each of the two daemons. Two facts here cross from LINUX to INFRA, and
-// neither is INFRA's: a LINUX worker files an issue into INFRA, which is a LINUX session's filing,
-// and the LINUX daemon's state names an INFRA issue in review, which is LINUX's record and nothing
-// INFRA's daemon reported. So each board shows its own daemon's read, and each project's metrics
-// count its own issue, its own sessions' filings and its own daemon's observations.
 func TestEachProjectsDaemonAnswersItsOwnLegionBoardAndMetrics(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -1065,10 +980,6 @@ func seedSessionEvent(t *testing.T, database *store.Store, issue, session, title
 		from events where issue_key = $1`, issue, session, title, at)
 }
 
-// TestALegionCardSaysWhatItsSlotHolds: slot_use is the server's one answer for what the slot an
-// issue holds of its own is used for (legion.SlotUse) — a worker in a turn, nobody in a turn, a
-// wait on a person, and a slot held for children who work or do not — and it is null for an
-// issue holding no slot of its own. The Legion tab reads the field and works none of it out.
 func TestALegionCardSaysWhatItsSlotHolds(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -1136,11 +1047,6 @@ func TestALegionCardSaysWhatItsSlotHolds(t *testing.T) {
 	}
 }
 
-// TestALegionCardSaysWhyItWaits: a card's `waiting` is the server's one answer for why its issue
-// waits, since when, and what holds it (legion.CardWaiting) — ready for the daemon to start it,
-// waiting for a slot to come back, held by a blocker link, waiting for a person, or a parent in
-// `awaiting_children` blocked on its open children — and it is null for an issue that waits for
-// nothing. The Legion tab's waiting line reads the field.
 func TestALegionCardSaysWhyItWaits(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)

@@ -15,8 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-// Historical reads keep the request's membership, versions and turn at each cut,
-// even after another document joins the request and the request is answered.
 func TestTheHistoricalApprovalReadKeepsItsAnswer(t *testing.T) {
 	t.Parallel()
 	world, _ := newAsOfThreadWorld(t, "ACME")
@@ -179,8 +177,6 @@ func historicalApprovalRequests(t testing.TB, database *store.Store, statement s
 	return requests
 }
 
-// The cut answer and its event reads stay fixed while unrelated approvals and
-// their histories grow, including approvals of other documents on the same owner.
 func TestTheHistoricalApprovalReadReadsOnlyMatchingAsks(t *testing.T) {
 	t.Parallel()
 	world, _ := newAsOfThreadWorld(t, "ACME")
@@ -267,8 +263,6 @@ func seedUnrelatedApprovalHistory(t testing.TB, database *store.Store, key strin
 	}
 }
 
-// Present reads keep each request's complete documents and turn for narrow and wide target sets,
-// whether the caller supplies document IDs or asks the approval gate to resolve them.
 func TestThePresentApprovalReadKeepsItsAnswerWithManyTargets(t *testing.T) {
 	t.Parallel()
 	world, _ := newAsOfThreadWorld(t, "ACME")

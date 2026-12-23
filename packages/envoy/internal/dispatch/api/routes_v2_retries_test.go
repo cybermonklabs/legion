@@ -12,12 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// TestV2Retries is c-retry of dispatch://INFRA-4071: every /api/v2 write the rules of /api/v2 bind
-// is keyed (R8, keyedMethod), the PUT and DELETE of the INFRA-979 rows staying unkeyed, a repeat
-// under one key answers the first answer marked a replay and writes nothing, and an equal PUT by
-// the caller who set what it sets is answered 200 and writes nothing (decision 8,
-// putChangesNothing), while a PUT that changes a field is a change. A case whose route /api/v2
-// does not serve fails (requireMounted).
 // If this test fails because it is brittle, delete it.
 func TestV2Retries(t *testing.T) {
 	t.Parallel()
@@ -228,9 +222,6 @@ func TestV2Retries(t *testing.T) {
 	}
 }
 
-// The committed intent lets its recipient accept a pending attempt before the relay pins it.
-// The first PUT pins the recipient. Repeating it neither rewrites the accept nor appends an
-// event (dispatch://INFRA-4071/spec R8).
 func TestTheV2AcceptRepeatedWhileTheAttemptNamesItsSessionChangesNothing(t *testing.T) {
 	t.Parallel()
 	const recipient = "ses_v2_accept_pending"

@@ -17,32 +17,10 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-// TaskProgressRule names the rule this build reads a document's task items by (pmdoc.CountTasks,
-// pmdoc.CountTasksMarkdown): a box opens a task only at the start of a list item's first paragraph
-// or text block, so a heading that opens with a box is text. It numbers that reading of a count,
-// and not the block schema, the renderer or the display tree's cache. Every count this build
-// writes stamps it, beside the version it counted, in issue_task_progress_rules (migration
-// 20261209152803), and a count stamped with another rule is counted again (TaskProgressDrift). A
-// change of what a count reads is a new label.
 const TaskProgressRule = "paragraph-task-markers-v1"
 
-// TaskProgressOwedChannel is the Postgres channel that the deferred triggers on artifact_versions
-// and issues (their function task_progress_owe, migrations 20261222175306 to 20261222175308)
-// notify at the commit of a transaction that owed an issue its count in task_progress_owed, which
-// wakes the task progress loop of every process (RunTaskProgressReconciliation).
 const TaskProgressOwedChannel = "dispatch_task_progress_owed"
 
-// RecordTaskProgress stores on the issue owning artifactID, when that artifact is the issue's
-// primary document, the task items tree holds (pmdoc.CountTasks) - tasks_total every task item,
-// tasks_done every checked one - and tasks_version, the number of the document's latest version,
-// which the caller has written already, and stamps that version and TaskProgressRule beside them
-// (recordTaskProgressStatement); so the issue read and list answer progress without parsing a
-// document, and the version's trigger, which runs at the commit, finds the count current and owes
-// the issue nothing (migration 20261222175306). It runs in the transaction that writes the
-// version, so the version, the counts and the stamp commit together or not at all; a project
-// document or a non-primary artifact owns no issue row and records nothing. The caller holds the
-// issue's owner lock already (lockArtifactOwner, requireOpenOwner), and every writer of the row
-// takes that lock before the row, so this write waits on nothing.
 func RecordTaskProgress(ctx context.Context, tx pgx.Tx, artifactID string, tree *pmdoc.Node) error {
 	return recordTaskProgress(ctx, tx, artifactID, pmdoc.CountTasks(tree))
 }
@@ -74,19 +52,6 @@ const latestPrimaryVersion = `coalesce((
 	order by v.number desc limit 1
 ), 0)`
 
-// TaskProgressDrift is the issues whose stored task count is not this build's count of their
-// primary document's latest version, as a parenthesised predicate on `issues i`: a count that
-// names an older version than the latest, or that names none - never counted, as the migration
-// that added these columns left every row, or versioned by a server that wrote no count - and a
-// count that no stamp vouches for, whatever version it names: one of issue_task_progress_rules
-// naming the issue's key, its tasks_version and TaskProgressRule. So a count an earlier build
-// wrote, which stamps nothing, an earlier build's late count of the latest version, whose stamp
-// names the version before it or nothing, and a count read by an earlier rule are each drift, and
-// a stamp is trusted only while both tests hold. The predicate is a plain read, so it waits on
-// nothing. The reconciliation reads it only of the issues task_progress_owed holds. The issue read
-// at a cut reads it too, through the shadows (api's tasksAtTheCutStatement), so that read and the
-// reconciliation never disagree: there the version test reads the versions at the cut, and a stamp
-// of a later version vouches for no count at it.
 const TaskProgressDrift = `(i.tasks_version is distinct from ` + latestPrimaryVersion + `
 	or not exists (
 		select 1 from issue_task_progress_rules r
@@ -100,46 +65,6 @@ const (
 	taskProgressRetryCeiling = time.Minute
 )
 
-// RunTaskProgressReconciliation counts, for as long as ctx lives, the primary document of each
-// issue task_progress_owed holds whose stored task count is not this build's count of its latest
-// version (TaskProgressDrift), in batches (ReconcileTaskProgress). It is a woken loop
-// (duty.RunWoken) with no lease: one pass at start, which counts what is owed however it came to
-// be owed - the drift the migration that made the table owed (20261222175309), a notification no
-// process heard - then a pass on each wake, and one at each due time a pass asks for. Its two
-// wakes are registered on the process's listener hub before the hub runs (cmd/dispatch's
-// configureWakes), which signals each of them after each LISTEN too, so what was owed while the
-// hub had no connection is counted then: owed, on TaskProgressOwedChannel, which the deferred
-// triggers notify when the commit of a version or of an issue left the issue's count behind its
-// latest version (migration 20261222175306), and membership, on processes.MembershipChannel. With
-// nothing owed and nothing due it holds no timer and makes no statement.
-//
-// A trigger cannot judge a count read by another rule, since the rule is this build's label
-// (TaskProgressRule). So at its boot, and after each change of the registry's membership, the loop
-// owes every issue a stamp of another rule vouches for, through the index of the stamps by rule
-// (oweOtherRules): a process of another build stamps by its own rule while a roll runs, and each
-// such process leaves the registry - its deregistration, or the prune of a process that died -
-// which notifies processes.MembershipChannel.
-//
-// Every process runs this loop, under no lease: a batch takes each issue's owner lock without
-// waiting (store.TryLockOwners), so two processes never write one issue at once, and a lease
-// another build's process held would run none of it. An issue a pass could not lock or record
-// stays owed, and the pass asks for the next one taskProgressRetryFirst after it, doubling to a
-// minute (retryBackoffInForce), until a pass leaves none. Each issue's latest version markdown
-// is read for its task items alone (pmdoc.CountTasksMarkdown), so a spec the Proof schema refuses
-// elsewhere - a table row wider than its header - is still counted; an issue whose spec the reader
-// cannot read at all is logged and counted as holding none, so one broken document does not hold
-// the rest back. No wait of the loop holds a transaction or an owner lock, and every wait ends with
-// ctx, which is when the loop returns. Its timer and the waits of each pass run on the service's
-// clock (Deps.Clock).
-//
-// Forwarding a signal to the merged wake can outlast the round that cleared its flag, so the arrival
-// of a signal alone earns no round: worked records a signal of either channel that no round has
-// begun after, and a pass after the boot runs a round only for it or at the due time the last round
-// asked for. changed records an owe step owed, by a membership signal or by a failed owe step, and a
-// retry it leaves runs at its due time, which neither a pause nor a served signal brings forward. A
-// pass after the boot first holds under a pause a test asked of the loop (taskProgressWorker), and
-// once resumed decides by the same rule, so a signal that came with the pause or during it is served
-// by that pass.
 func (s *Service) RunTaskProgressReconciliation(ctx context.Context, owed, membership <-chan struct{}) {
 	ctx = poolguard.WithTransactionTracking(ctx)
 	worker := s.hooks.taskProgressWorker()
@@ -250,19 +175,6 @@ const (
 
 var taskProgressPassBackoff = retry.Backoff{Base: taskProgressPassRetryFirst, Cap: taskProgressPassRetryCeiling}
 
-// ReconcileTaskProgress runs one reconciliation pass: batches (reconcileTaskProgressBatch) over
-// the rows of task_progress_owed in id order, from a cursor, until no owed issue it can lock and
-// record remains. A batch whose snapshot read a full page of rows moves the cursor past the last row
-// it read and goes straight to the next batch: each issue those rows owe it wrote, or found current
-// or gone, or left owed because another writer held it or moved its version after the snapshot. A
-// batch that reached the end of the rows ends the pass where its publish found none owed anywhere,
-// behind the cursor included; where it found some, the pass retries from the first row after a
-// backoff. A batch that failed - a bound that ended one of its transactions, a lock it could not
-// take in time, a failure of the database - wrote and deleted nothing, so the cursor stays where it
-// was and the batch after it reads half as many rows, down to one, after a backoff. Each retry
-// counts against taskProgressPassRetries, and an issue that fails alone is logged, as every failed
-// batch is, and stays owed for a later pass. It reports whether it gave up with an owed issue left;
-// a pass ctx ended reports none.
 func (s *Service) ReconcileTaskProgress(ctx context.Context) (driftLeft bool) {
 	ctx = poolguard.WithTransactionTracking(ctx)
 	counted, retries := 0, 0

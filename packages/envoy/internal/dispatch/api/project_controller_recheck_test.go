@@ -9,10 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// TestControllerP0RecheckedInTheWritePhase holds the PATCH's second controller check, the one at
-// the start of its write phase (writeIssue). The binding changes after the read phase granted the
-// write and before the write phase: the change commits from the write's advice queries, which run
-// between the two. Each case has a twin that lands: the same PATCH with the binding left alone.
 func TestControllerP0RecheckedInTheWritePhase(t *testing.T) {
 	t.Parallel()
 	rig := newControllerAPIRig(t, testServerOptions{})

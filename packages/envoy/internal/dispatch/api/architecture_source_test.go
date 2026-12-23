@@ -228,7 +228,6 @@ type architectureSourceWrite struct {
 	writeRecipientFields
 }
 
-// String is the row without its timestamps and author, for comparing whole rows.
 func (s architectureSourceResponse) String() string {
 	optional := func(value *string) string {
 		if value == nil {
@@ -345,8 +344,6 @@ func sourceEvents(t *testing.T, database *store.Store) []string {
 	return events
 }
 
-// A project lists its sources in the order it added them; saving a repository it already has
-// changes that source's branch in place.
 func TestArchitectureSourcesListAddAndChangeBranch(t *testing.T) {
 	t.Parallel()
 	fake := twoSourceFake()
@@ -428,9 +425,6 @@ func TestArchitectureSourcesListAddAndChangeBranch(t *testing.T) {
 	}
 }
 
-// Removing one source retires only the components it projected: another source's components and
-// edges stay, and an issue attached to one of each keeps the removed one as unknown. The times
-// recorded for the removed components (component_facts) go with them; the other source's stay.
 func TestArchitectureSourceDeleteRemovesOnlyItsComponents(t *testing.T) {
 	t.Parallel()
 	handler, database := newArchitectureSourceServer(t, twoSourceFake())
@@ -507,10 +501,6 @@ func TestArchitectureSourceDeleteRemovesOnlyItsComponents(t *testing.T) {
 	}
 }
 
-// Every source route is authAny: an agent session lists, saves, refreshes and removes sources,
-// and a bearer save or removal is attributed to the session its body names. A save and a removal
-// are writes of a setting, so the agent's token holds the settings scope; the shared token, which
-// holds none, is refused the save and still lists and refreshes the sources.
 func TestAgentUsesEveryArchitectureSourceRoute(t *testing.T) {
 	t.Parallel()
 	handler, database := newArchitectureSourceServer(t, twoSourceFake())
@@ -704,8 +694,6 @@ func TestArchitectureSourceRePutRevalidatesBeforeWriting(t *testing.T) {
 	}
 }
 
-// A branch the repository does not have is refused before any write, as the sync would refuse it:
-// 409 SOURCE_ACCESS naming the branch and the repository, and no source row or event.
 func TestArchitectureSourcePutRefusesAMissingBranch(t *testing.T) {
 	t.Parallel()
 	fake := &fakeGitHubApp{
@@ -730,8 +718,6 @@ func TestArchitectureSourcePutRefusesAMissingBranch(t *testing.T) {
 	}
 }
 
-// Re-pointing a source at a branch the repository does not have is refused the same way, and the
-// stored source keeps its branch, its sync bookkeeping and its components.
 func TestArchitectureSourceRePutRefusesAMissingBranch(t *testing.T) {
 	t.Parallel()
 	fake := &fakeGitHubApp{
@@ -767,11 +753,6 @@ func TestArchitectureSourceRePutRefusesAMissingBranch(t *testing.T) {
 	}
 }
 
-// A save takes only the name of a branch the repository has. A full commit SHA, a relative ref,
-// HEAD or a `refs/` path each resolve to a commit on the sync's commits read, but none is a
-// branch: each is refused before any write, 409 SOURCE_ACCESS naming the value and the
-// repository, with no source row and no event; and re-pointing a saved source at one leaves the
-// source on its branch.
 func TestArchitectureSourcePutRefusesACommitThatIsNoBranch(t *testing.T) {
 	t.Parallel()
 	fake := &fakeGitHubApp{
@@ -820,10 +801,6 @@ func TestArchitectureSourcePutRefusesACommitThatIsNoBranch(t *testing.T) {
 	}
 }
 
-// The one-source Refresh route (and the `dispatch architecture-sync --repo` command that rides
-// it): a happy import answers the updated row; a rejected model still answers 200 with the reason
-// on the row, because the HTTP call itself succeeded and the previous projection stays up; a
-// credential or branch problem is 409. It imports its own source only.
 func TestArchitectureSourceSyncRoute(t *testing.T) {
 	t.Parallel()
 	fake := twoSourceFake()
@@ -911,9 +888,6 @@ func TestArchitectureSourceSyncRoute(t *testing.T) {
 	}
 }
 
-// The every-source Refresh imports each source whatever another's import did, and answers every
-// row with its own outcome: one source's model error or access failure is on that row, and the
-// other source still imports.
 func TestArchitectureSourcesSyncEverySource(t *testing.T) {
 	t.Parallel()
 	handler, _ := newTestHandlerWithStore(t)
@@ -991,10 +965,6 @@ func TestArchitectureSourcesSyncEverySource(t *testing.T) {
 	}
 }
 
-// Re-pointing a source at another branch whose architecture files are
-// byte-identical must still re-project: the PUT resets the subtree memory so
-// the next sync records a snapshot for the new branch's commit rather than
-// taking the unchanged-tree short-circuit against the old branch's import.
 func TestArchitectureSourceRePutReprojectsAnIdenticalTree(t *testing.T) {
 	t.Parallel()
 	fake := &fakeGitHubApp{

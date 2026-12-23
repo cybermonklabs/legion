@@ -137,9 +137,6 @@ func openRelatedFixtureAsks(t *testing.T, handler http.Handler, owners, question
 	return ids
 }
 
-// One word every item of the project shares and words only one item holds: the check searches
-// for the rare words, so it lists that one item and none of the thirty that share only the common
-// word. The old query ORed every word of the text and listed common-word matches beside it.
 func TestRelatedCheckListsTheRareWordMatchNotTheCommonWordMatches(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{clock: clocktest.Held()})
@@ -171,11 +168,6 @@ func TestRelatedCheckListsTheRareWordMatchNotTheCommonWordMatches(t *testing.T) 
 	}
 }
 
-// An item holding three of the text's rare words once each is listed above one repeating a
-// fourth, as rare, eight times, by both of the check's queries: an item ranks by the summed idf
-// of the chosen words it holds, where ts_rank_cd's cover density counted every repetition and
-// listed the repeater first. The meaning stage answers here with no item near the text's
-// meaning, so its order is its keyword arms'.
 func TestRelatedCheckRanksMoreChosenWordsAboveOneRepeated(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{clock: clocktest.Held()})
@@ -257,8 +249,6 @@ func (e *heldQueryEmbedder) Embed(ctx context.Context, _ []string, _ embed.Input
 	return nil, ctx.Err()
 }
 
-// An item whose meaning matches and which holds none of the text's words is found by the meaning
-// search, and the result says it searched by meaning and keywords.
 func TestRelatedCheckMeaningListsASameMeaningItemWithNoSharedWord(t *testing.T) {
 	t.Parallel()
 	const title, spec = "Nightly backups overrun their window", "The backup job runs past six in the morning."
@@ -281,18 +271,6 @@ func TestRelatedCheckMeaningListsASameMeaningItemWithNoSharedWord(t *testing.T) 
 	}
 }
 
-// The same item behind a full page of keyword matches. The check pages suggestionSearchDepth
-// rows, and ten items each holding one chosen word of the text fill it; the eleventh item holds
-// no word of the text at all and only means the same. It is listed because the check scores its
-// two legs by the rank each gave a row (relatedFusedSQL), under which the meaning leg's first
-// row stands level with the keyword leg's first row. Scored by search's weighted sum
-// (searchFusedSQL) the check cannot list it: that sum weighs the keyword leg's
-// relatedCoordinationRank, a sum of BM25 idf worth about two for one matched lexeme, against a
-// cosine worth at most searchMeaningWeight, so each of the ten outscores the meaning-only item
-// several times over and takes a place in the page ahead of it.
-//
-// The keyword-only run first is what says the page really is crowded: every item it lists is one
-// of the ten, so the meaning-only item is reached by the meaning leg and by nothing else.
 func TestRelatedCheckMeaningListsASameMeaningItemBehindAFullKeywordPage(t *testing.T) {
 	t.Parallel()
 	const title, spec = "Nightly backups overrun their window", "The backup job runs past six in the morning."
@@ -341,11 +319,6 @@ func TestRelatedCheckMeaningListsASameMeaningItemBehindAFullKeywordPage(t *testi
 	}
 }
 
-// The meaning stage runs the exclusion too, in the statement it reads the index with: ten
-// excluded issues nearer the text than the keeper fill the window the page takes
-// (suggestionSearchDepth rows), and the check still finds the keeper and still says it searched
-// by meaning and keywords. Left out after the page instead, the ten take every place in it and
-// the keeper, eleventh by vector, is never seen (INFRA-1160).
 func TestRelatedCheckMeaningLeavesExcludedIssuesOutOfItsWindow(t *testing.T) {
 	t.Parallel()
 	const text = "Archive snapshots finish late"
@@ -376,7 +349,6 @@ func TestRelatedCheckMeaningLeavesExcludedIssuesOutOfItsWindow(t *testing.T) {
 	}
 }
 
-// A failing embedder leaves the check its keyword search, and the result says so and why.
 func TestRelatedCheckMeaningEmbedderFailingSearchesByKeywordsOnly(t *testing.T) {
 	t.Parallel()
 	embedder := &fakeEmbedder{err: errors.New("model service throttled")}
@@ -394,8 +366,6 @@ func TestRelatedCheckMeaningEmbedderFailingSearchesByKeywordsOnly(t *testing.T) 
 	}
 }
 
-// A held embedder ends at the meaning deadline, not at the check's later allowance.
-// The fake clock exposes all three timers and the embedder exposes its context.
 func TestRelatedCheckMeaningEmbedderPastThreeSecondsSearchesByKeywordsOnly(t *testing.T) {
 	t.Parallel()
 	handler, _, deps := newTestServer(t, testServerOptions{clock: clocktest.Held()})
@@ -479,17 +449,6 @@ func relatedVectorCrowd(count int) ([]string, [][]float32) {
 	return titles, vectors
 }
 
-// pgvector's HNSW index hands back hnsw.ef_search nearest vectors (40 by default) before the
-// project filter runs. Sixty vectors of another project nearer than the project's own item fill
-// those 40, so without the check's wider ef_search the item is never seen. The vectors lie on one
-// arc from the query, so the index's graph links each to its neighbours along it and a wide
-// enough walk reaches them all; vectors that are all equally far from each other leave some
-// unreachable in a graph this small. The check's server here runs with sequential scans and sorts
-// made costly, as a corpus large enough for the planner to choose the index does on its own (a
-// handful of test rows is otherwise read whole and sorted exactly,
-// TestSearchMeaningLegsUseTheHNSWIndexNotASequentialScan); the pool copies the shared pool's
-// configuration, so it runs without JIT, which the disabled plans' inflated costs would otherwise
-// spend seconds compiling (store's sessionSettings).
 func TestRelatedCheckMeaningFindsAProjectsItemBeyondOtherProjectsNearerVectors(t *testing.T) {
 	t.Parallel()
 	const text = "Find what this is about"
@@ -522,8 +481,6 @@ func TestRelatedCheckMeaningFindsAProjectsItemBeyondOtherProjectsNearerVectors(t
 	}
 }
 
-// A keyword stage held past the allowance answers that the check was not made, for time, and the
-// check is recorded so.
 func TestRelatedCheckBoundsPastTheAllowanceIsNotMadeAndRecorded(t *testing.T) {
 	t.Parallel()
 	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{clock: clocktest.Held()})
@@ -571,9 +528,6 @@ func TestRelatedCheckBoundsPastTheAllowanceIsNotMadeAndRecorded(t *testing.T) {
 	}
 }
 
-// A check whose request goes away while its keyword stage is held, long before its allowance
-// ends, is not made because the request ended, and is recorded as cancelled: it did not run out of
-// time, so the records route must not count it as skipped for time.
 func TestRelatedCheckBoundsARequestThatEndsFirstIsRecordedCancelled(t *testing.T) {
 	t.Parallel()
 	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{clock: clocktest.Held()})
@@ -618,8 +572,6 @@ func TestRelatedCheckBoundsARequestThatEndsFirstIsRecordedCancelled(t *testing.T
 	}
 }
 
-// An edit resolves its caller once for all blocks. If that read reaches the edit's shared
-// allowance, each block records timeout, not search_failed or cancelled.
 func TestDecisionBlockViewerTimeoutIsSharedAndRecorded(t *testing.T) {
 	t.Parallel()
 	handler, database, deps, _ := newRegisteredTestServer(t, testServerOptions{clock: clocktest.Held()})
@@ -670,11 +622,6 @@ func TestDecisionBlockViewerTimeoutIsSharedAndRecorded(t *testing.T) {
 	}
 }
 
-// An edit's ask blocks are all checked under one allowance of the edit's own, and that
-// context ends with the check's own cause (relatedBounds): a keyword stage held past it answers
-// every block that its check was not made for time, and records each as timeout. Were the cause
-// left off, each block's check would read its context's end as the request that ran it going away
-// and record cancelled, which the records route does not count as skipped for time.
 func TestRelatedCheckBoundsDecisionBlocksPastTheAllowanceAreRecordedTimeout(t *testing.T) {
 	t.Parallel()
 	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{clock: clocktest.Held()})
@@ -746,10 +693,6 @@ func TestRelatedCheckBoundsDecisionBlocksPastTheAllowanceAreRecordedTimeout(t *t
 	}
 }
 
-// A migration's lock on asks holds the check past its allowance and then holds its record too,
-// since related_checks' insert locks every table its foreign keys name even where the key is null.
-// When the record's second runs out, pgx cancels its statement, so the row is lost unless it is
-// tried again: it is written once the lock is released.
 func TestRelatedCheckRecordBlockedPastItsSecondIsWrittenOnceTheLockIsReleased(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{clock: clocktest.Held()})
@@ -835,10 +778,6 @@ func expireRelatedRecord(t *testing.T, srv *server, clk *clocktest.Fake, lockTx 
 	return result
 }
 
-// Shutdown waits for background work while requests may still be running, so a check's record can
-// start its retry after the wait has begun - here while a keyed handler, still in flight, holds the
-// wait open. The retry is counted with that work: the wait neither returns while the retry still
-// holds its row nor panics, and the row is written once the lock holding it up is released.
 func TestRelatedCheckRecordRetryStartedWhileShutdownWaitsIsWaitedFor(t *testing.T) {
 	t.Parallel()
 	clk := clocktest.New(fakeClockEpoch)
@@ -899,8 +838,6 @@ func TestRelatedCheckRecordRetryStartedWhileShutdownWaitsIsWaitedFor(t *testing.
 	}
 }
 
-// A text with no word to search for, blank or stopwords alone, answers that no check was made
-// and why, never nothing.
 func TestRelatedCheckBoundsBlankTextIsNotMade(t *testing.T) {
 	t.Parallel()
 	handler, _, deps := newTestServer(t, testServerOptions{clock: clocktest.Held()})
@@ -916,15 +853,6 @@ func TestRelatedCheckBoundsBlankTextIsNotMade(t *testing.T) {
 	}
 }
 
-// A forced create is told the near copies it forced past even when the check behind it cannot
-// run, and the issue is created.
-//
-// The check is stopped by its own allowance, which the near-copy gate does not share: the gate
-// runs before the write under a bound of its own, the check after it. A lock would stop both,
-// since the gate prices the text's words through the check's own picker, and that case is the
-// third state of R3's record (TestCreateIssueForcedWithNoAnswerRecordsAnEmptyList). The gate
-// runs on a held clock and its statement timeout comes from the shared wait, so the title matches
-// are the gate's verdict and do not depend on the machine answering within duplicateGateTimeout.
 func TestCreateIssueForceNamesTitleMatchesWhenTheSearchFails(t *testing.T) {
 	t.Parallel()
 	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{
@@ -954,7 +882,6 @@ func TestCreateIssueForceNamesTitleMatchesWhenTheSearchFails(t *testing.T) {
 	}
 }
 
-// An issue create whose write-advice read fails still answers its check, on advice of its own.
 func TestCreateIssueKeepsTheCheckWhenWriteAdviceFails(t *testing.T) {
 	t.Parallel()
 	handler, _ := newFailingAdviceHandler(t, "session_writes_since_human", 0)
@@ -1078,7 +1005,6 @@ func TestRelatedCheckShowsAnAskClosedWithNoAnswer(t *testing.T) {
 	}
 }
 
-// An open ask says it is open.
 func TestRelatedCheckShowsAnOpenAsk(t *testing.T) {
 	t.Parallel()
 	fixture := newAskStateFixture(t, "OPENASK")
@@ -1136,8 +1062,6 @@ func TestRelatedCheckDoesNotNeedAnswerHistoryForAskState(t *testing.T) {
 	}
 }
 
-// An issue matched through its title and through its spec fills one place, so the other places go
-// to other owners.
 func TestRelatedCheckListsOneItemPerOwner(t *testing.T) {
 	t.Parallel()
 	handler, _, deps := newTestServer(t, testServerOptions{clock: clocktest.Held()})
@@ -1150,7 +1074,6 @@ func TestRelatedCheckListsOneItemPerOwner(t *testing.T) {
 	}
 }
 
-// Every issue and ask check is recorded with how it went: a found, a none and a not-made one.
 // If this test fails because it is brittle, delete it.
 func TestRelatedCheckRecordsEachCheck(t *testing.T) {
 	t.Parallel()
@@ -1213,8 +1136,6 @@ func TestRelatedCheckRecordsEachCheck(t *testing.T) {
 	}
 }
 
-// A create naming a GitHub issue Dispatch already holds creates nothing, so it makes no check, and
-// says so; the check is recorded as not made.
 func TestCreateExistingExternalIssueAnswersNoCheckWasMade(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{clock: clocktest.Held()})
@@ -1238,15 +1159,6 @@ func TestCreateExistingExternalIssueAnswersNoCheckWasMade(t *testing.T) {
 	}
 }
 
-// The item the check lists for an issue is the ISSUE, never the issue's own document. Every
-// assertion the related tests above make reads Owner.Key, which an issue and its spec share, so
-// none of them can tell the two apart; the dialog a person reads can, because it follows the
-// item's own Href. Listing the document sends a reader to the spec tab with a query string
-// where they asked for the issue, and it is the defect this whole tree exists to fix (R4)
-// reappearing on the check's own page.
-//
-// Keyword-only, because the ordering between an issue and its document is the keyword legs'
-// and needs no model: the embedder is configured only because the check's server takes one.
 func TestRelatedCheckListsTheIssueItselfAndNotItsOwnDocument(t *testing.T) {
 	t.Parallel()
 	const title = "Astrolabe drift spoils the mooring calibration"
@@ -1286,22 +1198,6 @@ func openRelatedAsk(t *testing.T, handler http.Handler, issue, question string) 
 	return decodeBody[testAskWithSuggestions](t, opened).ID
 }
 
-// The rule over constructed arrival orders of one owner's rows: the item kept is the owner's
-// best-ranked row that is not a document, and the first document only where the owner has
-// no other row on the page. The table holds every order of an issue, a document and an ask, two
-// documents with and without a row behind them, and a comment on either side of a document. The
-// guard reads only whether each row is a document, so a message row is handled as the ask and
-// comment rows here are; no case puts two rows of one kind other than document on one owner.
-//
-// It drives fillRelatedItems with constructed rows rather than seeding a fixture per case: the
-// loop is the unit under test, and given the rows directly the arrival order is literal and
-// exact instead of coaxed out of the fusion by the words a fixture's items hold. The integration
-// tests above (TestRelatedCheckListsTheIssueItselfAndNotItsOwnDocument, the two open-ask tests and
-// TestRelatedCheckKeepsTheBetterRankedOfAnIssuesTwoDocuments) stay as they are and prove the other
-// half, that a real corpus really does hand the loop these orders; neither replaces the other.
-// The rows need a server because fillRelatedItems
-// reads its ask states from the pool first, and an id that no ask row carries leaves Ask nil,
-// which is all these cases need.
 func TestRelatedCheckKeepsOneRowPerOwnerInEveryArrivalOrder(t *testing.T) {
 	t.Parallel()
 	_, _, deps := newTestServer(t, testServerOptions{})

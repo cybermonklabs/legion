@@ -197,10 +197,6 @@ func TestApprovalRequestOpensAnAskWhoseAnswerPinsAReviewToTheDocumentVersion(t *
 	}
 }
 
-// An approval request's question carries the requester's summary of what the human is approving,
-// within the ask cap at every version the request can reach. While the request waits on the human,
-// a repeat with a different summary is refused and changes nothing, so the card the human is
-// reading keeps its question and revision and an answer started from it is saved.
 func TestApprovalRequestSummaryAndARepeatWithANewSummary(t *testing.T) {
 	t.Parallel()
 	var documentService *docs.Service
@@ -298,10 +294,6 @@ func approvalOf(name string, version int) []model.AskApprovalDocument {
 	return []model.AskApprovalDocument{{ArtifactID: "artifact-1", Name: name, Version: version, RequestedVersion: version}}
 }
 
-// A version move rebuilds an approval request's question at the document's new version without
-// asking again, so the summary is budgeted against the longest version a request can reach: the
-// longest summary the route accepts keeps the ask's question and options within the ask bound
-// however many digits the version gains, and that budget is the tightest that does.
 func TestTheLongestAcceptedSummaryFitsTheBoundAtEveryVersion(t *testing.T) {
 	t.Parallel()
 	for _, name := range []string{"spec.md", "a", strings.Repeat("n", 100)} {
@@ -329,8 +321,6 @@ func TestTheLongestAcceptedSummaryFitsTheBoundAtEveryVersion(t *testing.T) {
 	}
 }
 
-// The longest summary the route accepts at version 1 still fits the ask bound once a version
-// move rebuilds the question at version 10, whose number is one character longer.
 func TestAVersionMoveKeepsTheLongestAcceptedSummaryWithinTheAskBound(t *testing.T) {
 	t.Parallel()
 	var documentService *docs.Service
@@ -479,11 +469,6 @@ func approvalShown(t *testing.T, handler http.Handler, artifactID string) string
 	return string(encoded)
 }
 
-// A review that names the version its reviewer read records it only when it is the version the
-// review would record, which with no approval request open is the latest settled version. A
-// version the document has moved past is refused 409 REVIEW_VERSION_MOVED, naming the version to
-// read, and nothing is written - no review, no event, the approval as it was - so `dispatch
-// review --version 1` never records version 2 in a person's name.
 func TestAReviewNamingAVersionRecordsOnlyTheVersionTheReviewWouldRecord(t *testing.T) {
 	t.Parallel()
 	handler, issueKey, artifactID := specMovedToVersionTwo(t)
@@ -551,8 +536,6 @@ func TestAReviewNamingAVersionRecordsOnlyTheVersionTheReviewWouldRecord(t *testi
 	}
 }
 
-// A {number} that is no version of any document, whether zero, a negative number or a word, is
-// refused 400 INVALID_REVIEW before the document is read, and nothing is written.
 // If this test fails because it is brittle, delete it.
 func TestAReviewNamingNoVersionOfTheDocumentIsRefusedWithNothingWritten(t *testing.T) {
 	t.Parallel()
@@ -577,17 +560,6 @@ func TestAReviewNamingNoVersionOfTheDocumentIsRefusedWithNothingWritten(t *testi
 	}
 }
 
-// The version a review names is read only once the credential is known to be that of a person who
-// may review (recordArtifactReview), so a caller who may not review is told that, and never that
-// its {number} is no version. A credential without the person scope - a machine's broker token
-// that names no person, or a personal token holding no scope - and a person's broker token on a
-// machine, which holds the person scope and never approve (brokerTokenActor), are each refused 403
-// OAUTH_SCOPE_REQUIRED by the row's scope gate (gateRouteScopes), which runs before the handler.
-// The person's broker token is refused the same on POST /api/v2/artifacts/{id}/reviews, the
-// /api/v2 route that answers this one, with the version in its body, before its decoder reads it.
-// A personal token of the same person holding approve
-// passes that gate and is refused 400 INVALID_REVIEW, so the number check is live for the callers
-// the 403 turned away. None of them writes a review.
 func TestAReviewByACallerWhoMayNotReviewIsRefusedForItsCredentialBeforeItsNumber(t *testing.T) {
 	t.Parallel()
 	rig := newBrokerTokenRig(t)
@@ -671,12 +643,6 @@ func TestAReviewByACallerWhoMayNotReviewIsRefusedForItsCredentialBeforeItsNumber
 	}
 }
 
-// With an approval request open, the review answers it at the version the request names for the
-// document, so that is the version a review naming one must name. Every route that writes a
-// version moves the open request to it (TestANewVersionMovesTheOpenApprovalAsk), so the two part
-// only for a version written straight into artifact_versions, as an older build wrote one; that
-// row holds them apart here, and the review is held to the request's version, not the latest. A
-// refused review leaves the request open and unanswered, writes no review and appends no event.
 func TestAReviewUnderAnOpenRequestMustNameTheVersionTheRequestNames(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -740,12 +706,6 @@ func TestAReviewUnderAnOpenRequestMustNameTheVersionTheRequestNames(t *testing.T
 	}
 }
 
-// An architect writes a spec whose decisions are ask blocks and a human approves it straight
-// away. Settlement indexes those blocks seconds later, over words nobody has touched since. A
-// version minted for that indexing staled an approval a human had just given and closed Legion's
-// design gate with nothing in the event log to explain it (LEGION-273); the approval carry would
-// now carry the approval to it instead, a version and an artifact.approved event nothing explains,
-// so settlement mints none and the approval stays at the version the human approved.
 func TestApprovedSpecStaysApprovedThroughItsAskBlockSettlement(t *testing.T) {
 	t.Parallel()
 	handler, _ := blockAskHandler(t)
@@ -765,11 +725,6 @@ func TestApprovedSpecStaysApprovedThroughItsAskBlockSettlement(t *testing.T) {
 	}
 }
 
-// Each review keeps the sequence of the artifact.* event it appended on its issue, and the
-// approval read returns the latest review's as `seq` beside its `at`, which equals the event's own
-// created_at: one transaction writes both. A person who requests changes twice with the same
-// reason at one version writes two reviews the read tells apart by their sequences. A review
-// recorded before Dispatch kept the sequence reads with its `at` and no `seq`.
 func TestTheApprovalReadNamesTheLatestReviewsEventSequence(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -829,12 +784,6 @@ func TestTheApprovalReadNamesTheLatestReviewsEventSequence(t *testing.T) {
 	}
 }
 
-// The approval read names the review whose event committed last, not the one whose transaction
-// started last. Two reviews are written here as two real transactions: the second begins first and
-// takes the document owner's lock after the first commits, so it carries the earlier created_at
-// (its transaction's start) and the later event sequence. The read must name it, since every
-// reader of the approval — the Legion daemon's design gate above all — decides from the newest
-// review.
 func TestTheApprovalReadNamesTheReviewThatCommittedLast(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{})
@@ -915,8 +864,6 @@ func writeReviewInTx(
 	return review, event, nil
 }
 
-// All three review routes carry the body session on the person's act, as an answer does.
-// The review, its event and the approval answer must agree; a direct person's review has no act.
 func TestAReviewBodyNamesTheActingSessionWithoutChangingThePerson(t *testing.T) {
 	t.Parallel()
 	rig := newApproveOnlyRig(t, testServerOptions{})

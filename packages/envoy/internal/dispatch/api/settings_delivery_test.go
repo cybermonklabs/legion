@@ -36,9 +36,6 @@ func TestPutDeliverySettingsRejectsIncompleteInput(t *testing.T) {
 	}
 }
 
-// TestPutDeliverySettingsWritesSettings proves putDeliverySettings actually persists the row
-// (no event is appended: delivery_settings has no project/issue/artifact to own one -- see the
-// handler's own doc comment).
 func TestPutDeliverySettingsWritesSettings(t *testing.T) {
 	t.Parallel()
 	fake := &fakeGitHubApp{installations: map[string]string{"acme/widgets": "read"}}
@@ -71,8 +68,6 @@ func TestPutDeliverySettingsWritesSettings(t *testing.T) {
 	}
 }
 
-// TestPutDeliverySettingsTrimsTheProductionJobNamesAndApplyStep checks that each production-job
-// name and the optional apply step are trimmed, and that the GET preserves the names' order.
 func TestPutDeliverySettingsTrimsTheProductionJobNamesAndApplyStep(t *testing.T) {
 	t.Parallel()
 	fake := &fakeGitHubApp{installations: map[string]string{"acme/widgets": "read"}}
@@ -101,8 +96,6 @@ func TestPutDeliverySettingsTrimsTheProductionJobNamesAndApplyStep(t *testing.T)
 	}
 }
 
-// TestPutDeliverySettingsRefusesABadProductionJobList proves malformed production name lists do
-// not write settings.
 // If this test fails because it is brittle, delete it.
 func TestPutDeliverySettingsRefusesABadProductionJobList(t *testing.T) {
 	t.Parallel()
@@ -162,8 +155,6 @@ func TestPutDeliverySettingsRefusesWithoutGitHubAccess(t *testing.T) {
 	}
 }
 
-// TestPutDeliverySettingsRoundTripsThePipelineJobNames proves the three optional job names the
-// Pipeline page follows are stored as sent and read back through the GET.
 func TestPutDeliverySettingsRoundTripsThePipelineJobNames(t *testing.T) {
 	t.Parallel()
 	fake := &fakeGitHubApp{installations: map[string]string{"acme/widgets": "read"}}
@@ -200,8 +191,6 @@ func TestPutDeliverySettingsRoundTripsThePipelineJobNames(t *testing.T) {
 	}
 }
 
-// TestPutDeliverySettingsWithoutThePipelineJobNamesStoresNull proves the three job names are
-// optional: a PUT that leaves them out, or sends one empty, stores null, and the GET answers null.
 func TestPutDeliverySettingsWithoutThePipelineJobNamesStoresNull(t *testing.T) {
 	t.Parallel()
 	fake := &fakeGitHubApp{installations: map[string]string{"acme/widgets": "read"}}
@@ -241,8 +230,6 @@ func TestPutDeliverySettingsWithoutThePipelineJobNamesStoresNull(t *testing.T) {
 	}
 }
 
-// An agent's token holding the settings scope saves the delivery settings, attributed to the
-// session its body names.
 func TestAgentPutsDeliverySettingsWithItsActor(t *testing.T) {
 	t.Parallel()
 	fake := &fakeGitHubApp{installations: map[string]string{"acme/widgets": "read"}}

@@ -71,17 +71,7 @@ func readChecks(t *testing.T, database *store.Store, issueKey string) checksStat
 	return state
 }
 
-// TestTheBlockSchemaWhoseClaimServesRequirements runs, beside each other, the tests that read and
-// write by one block schema for their whole run: the schema in use with a test type claim whose
-// serves attribute points only at requirements (pmdoctest.BlockPointerSchema(nil)). The block
-// schema is the process's, so this test installs it once, before any subtest builds a server or
-// service, and puts the one in use before back only once every subtest has ended:
-// pmdoctest.UseBlockSchema's cleanup is this test's, and a test's cleanups run after its parallel
-// subtests. A test that installs another block schema, or this one for part of its run, is not
-// one of them.
-//
 // If this test fails because it is brittle, delete it.
-//
 // If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // it installs pmdoctest.BlockPointerSchema(nil) as pmdoc's block schema for the whole process (pmdoctest.UseBlockSchema) while its subtests run beside each other under it.
@@ -411,17 +401,6 @@ func TestTaskNeedDocumentWritePreservesChildAndParentRefs(t *testing.T) {
 	readNeeds(root, revised.Number, rootNeeds)
 }
 
-// An issue created in one request seeds its spec inside the transaction that creates the issue,
-// so neither the spec's artifacts row nor the issue's own row is readable while the seed runs:
-// the pointer the spec introduces is held to the address the ledger carries - the spec's key,
-// the issue, the parent the create already holds, and the issues above that parent, walked from
-// it (refs.IssueAncestors) since no read of the transaction can see the issue's own row. A plan
-// task serving a requirement of the parent's spec is created, and so is one serving a
-// requirement of the grandparent's, each edge in the block index afterwards. The refusals that
-// do not turn on the issue still stand: the same seeded shape pointing at a block no document
-// holds is refused, as is one pointing at a requirement of an issue outside the new issue's own
-// chain, which the walk above the parent must not reach. The shipped types carry this test, a
-// plan task's `serves` pointing at requirements, so it swaps no schema.
 func TestASeededSpecPointsIntoItsParentsSpec(t *testing.T) {
 	t.Parallel()
 	handler, database := blockIndexHandler(t)

@@ -34,7 +34,6 @@ func signedCookie(email string, generation, expiry int64, key string) string {
 	return payload + "." + sign256(payload, key)
 }
 
-// testKeys is the one-key set most tests sign and verify with.
 var testKeys = SingleSigningKey("signing-key")
 
 func TestIssueAndVerifySessionCookie(t *testing.T) {
@@ -60,8 +59,6 @@ func TestVerifySessionReturnsTheSignedExpiry(t *testing.T) {
 	}
 }
 
-// An email holds the characters the payload's separators and a cookie value cannot: dots, a plus,
-// an at sign. The cookie carries any of them back unchanged.
 func TestSessionCookieRoundTripsAnyEmail(t *testing.T) {
 	for _, email := range []string{"a.b+c@d.example", "first.last@sub.d.example", "o'neil=x;y@d.example"} {
 		session, ok := VerifySession(cookieValue(t, IssueSessionCookie(email, 3, testKeys, false)), testKeys)
@@ -71,8 +68,6 @@ func TestSessionCookieRoundTripsAnyEmail(t *testing.T) {
 	}
 }
 
-// A cookie Dispatch issued before people were named by email (`<login>.<generation>.<expiry>.<sig>`)
-// is signed with the same key, and still does not verify: no GitHub login comes back as a person.
 func TestVerifySessionRefusesTheLoginCookieShape(t *testing.T) {
 	payload := fmt.Sprintf("%s.%d.%d", "sjawhar", 0, time.Now().Add(time.Hour).UnixMilli())
 	if session, ok := VerifySession(payload+"."+sign256(payload, "signing-key"), testKeys); ok {
@@ -87,9 +82,6 @@ func TestIssueSessionCookieInsecureFlag(t *testing.T) {
 	}
 }
 
-// A cookie verifies only as issued: one hex digit of its MAC changed, its MAC spelled in
-// uppercase (the same bytes, in a spelling no signer writes) and a MAC under another key are
-// refused.
 func TestVerifySessionRejectsTamperedCookie(t *testing.T) {
 	value := cookieValue(t, IssueSessionCookie("sami@example.com", 0, testKeys, false))
 	if _, ok := VerifySession(value, testKeys); !ok {
@@ -123,7 +115,6 @@ func TestVerifySessionRejectsExpiredCookie(t *testing.T) {
 	}
 }
 
-// parseKeys is ParseSigningKeys for a setting the test knows is valid.
 func parseKeys(t *testing.T, setting string) SigningKeys {
 	t.Helper()
 	keys, err := ParseSigningKeys(setting)
@@ -133,8 +124,6 @@ func parseKeys(t *testing.T, setting string) SigningKeys {
 	return keys
 }
 
-// DISPATCH_SIGNING_KEY is refused at boot for an empty entry or a repeated one, naming the entry
-// by its position and never by its value, since the refusal reaches the boot log.
 func TestParseSigningKeysRefusesAnEmptyOrRepeatedEntry(t *testing.T) {
 	for _, test := range []struct {
 		setting string
@@ -159,8 +148,6 @@ func TestParseSigningKeysRefusesAnEmptyOrRepeatedEntry(t *testing.T) {
 	}
 }
 
-// During a rotation one process holds "K1 K0" and another "K0 K1": a cookie signed with either key
-// verifies under both, whichever key is current.
 func TestACookieSignedWithEitherKeyVerifiesUnderBothOrders(t *testing.T) {
 	expiry := time.Now().Add(time.Hour).UnixMilli()
 	for _, setting := range []string{"K1 K0", "K0 K1"} {
@@ -174,8 +161,6 @@ func TestACookieSignedWithEitherKeyVerifiesUnderBothOrders(t *testing.T) {
 	}
 }
 
-// A new cookie is signed with the first key only, so a process holding just that key verifies it
-// and one holding just the second does not.
 func TestANewCookieIsSignedWithTheFirstKey(t *testing.T) {
 	value := cookieValue(t, IssueSessionCookie("sami@example.com", 0, parseKeys(t, "K1 K0"), false))
 	if _, ok := VerifySession(value, SingleSigningKey("K1")); !ok {
@@ -195,8 +180,6 @@ func TestACookieSignedWithAKeyOutsideTheSetIsRefused(t *testing.T) {
 	}
 }
 
-// A fingerprint is the first 16 bytes of the key's HMAC-SHA256 of the fixed label, in lowercase
-// hex, one per key in the set's order, so processes holding the same keys in any order can tell.
 func TestFingerprintsNameEachKeyCurrentFirst(t *testing.T) {
 	fingerprint := func(key string) string {
 		mac := hmac.New(sha256.New, []byte(key))
@@ -214,10 +197,6 @@ func TestFingerprintsNameEachKeyCurrentFirst(t *testing.T) {
 	}
 }
 
-// A value signed for a purpose verifies under every set holding the key it was signed with, for
-// that purpose alone: not for another purpose, not under a set without the key, not spelled in
-// uppercase, and a session cookie's signature (the signing key's own MAC) never verifies for a
-// purpose.
 func TestSignForVerifiesForItsPurposeUnderAnyKeyOfTheSet(t *testing.T) {
 	const purpose, payload = "dispatch test purpose v1", "s1.payload"
 	signature := parseKeys(t, "K0 K1").SignFor(purpose, payload)
@@ -247,8 +226,6 @@ func TestSignForVerifiesForItsPurposeUnderAnyKeyOfTheSet(t *testing.T) {
 	}
 }
 
-// A server with no DISPATCH_SIGNING_KEY keeps one key in its data dir: the first start writes it,
-// a later one reads the same key back, and the set it yields holds that one key.
 func TestLoadOrCreateSigningKeyYieldsTheFileKeyAlone(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "dispatch", "signing-key")
 	created, err := LoadOrCreateSigningKey(path)

@@ -632,9 +632,6 @@ type closeFrameConn struct {
 	closeFrame bool
 }
 
-// Write records the server's close frame as it starts to write it. gorilla writes a control frame
-// in one Write, its first byte the FIN bit and the opcode; no data frame's write starts with that
-// byte, and a JSON payload written on its own starts with '{'.
 func (c *closeFrameConn) Write(p []byte) (int, error) {
 	if len(p) > 0 && p[0] == 0x80|gws.CloseMessage {
 		c.frames.mu.Lock()
@@ -644,11 +641,6 @@ func (c *closeFrameConn) Write(p []byte) (int, error) {
 	return c.Conn.Write(p)
 }
 
-// A delivery subscribe answers the GET route's snapshot, and a merge after it reaches the page as
-// a delta that lands on the GET route's body, even when the initial event feed arrives after the
-// merge's change mark. passQuiet settles that feed and every mark before the one clock move, so no
-// feed mark can postpone the recompute past it. The hub shares the server's fake through
-// fakeHubClock, whose arm and move take the same lock, so the move cannot split a timer's read and arm.
 func TestTheDeliverySocketAnswersASubscribeWithASnapshot(t *testing.T) {
 	t.Parallel()
 	now := time.Now().UTC()
@@ -732,14 +724,6 @@ func TestABearerMayReadTheSocket(t *testing.T) {
 	}
 }
 
-// A bearer revoked while its socket is open loses the socket at the next check's resolution, as
-// the document socket does: the request's context ends, and the socket closes with 1008. The
-// resolutions run on the server's clock (whileCallerResolves), a fake the row moves to each one
-// once the socket has armed it, so a resolution comes when the row moves there and at no other
-// moment. The socket's read deadline runs on a fake no one moves (liveSocketClock), so no pong the
-// runner holds back ends the socket before the revocation. The revoke runs on the socket's own
-// server, which drops the token's entry from its identity cache once the revoke commits
-// (revokeAgentTokenOf), so the check after it reads the revoked row.
 func TestARevokedBearerClosesItsSocketWithPolicyViolation(t *testing.T) {
 	t.Parallel()
 	resolutions := clocktest.New(time.Now())
@@ -761,9 +745,6 @@ func TestARevokedBearerClosesItsSocketWithPolicyViolation(t *testing.T) {
 	rig.sockets(t, 0)
 }
 
-// A page of a newer build may send members this build does not declare while a release rolls
-// out: a subscribe frame carrying them is answered with its snapshot. A frame type or a view kind
-// this build cannot serve is still refused, so the page reconnects to another process.
 func TestASubscribeWithAMemberNoFrameDeclaresIsAnswered(t *testing.T) {
 	t.Parallel()
 	rig := newLiveSocketRig(t, testServerOptions{}, nil)
@@ -856,10 +837,6 @@ func TestAFrameOverTheReadLimitClosesTheSocket(t *testing.T) {
 	readLimitDrained(t, rig, deadlines, drain)
 }
 
-// Chrome on desktop sends a message over 64 KiB in frames of at most 131,000 bytes, the capacity of
-// the data pipe its renderer fills for the network service (services/network/websocket.cc). The read
-// limit counts a message's frames together: the frame that takes the message past 8 MiB closes the
-// socket with 1009, though the message never finishes.
 func TestAMessageOverTheReadLimitInChromesFramesClosesTheSocket(t *testing.T) {
 	t.Parallel()
 	deadlines, drain := readLimitDeadlines()
@@ -896,21 +873,6 @@ func TestAWindowWiderThanTheMaximumIsAnErrorFrame(t *testing.T) {
 	client.snapshot(t, "widest")
 }
 
-// The page stops reading, so the server's writer waits in a write on the connection, its queue
-// fills, and the next frame overflows it. The writer is held at the gate of heldWrites, as a page
-// that reads nothing holds it, rather than by TCP backpressure on shrunken buffers, whose
-// wall-clock write deadline this row cannot keep: with
-// that deadline dropped instead, one run in about nine stopped with the page's own frames no
-// longer reaching the server, so the queue never overflowed. ss showed it on such a run: the page's
-// side held 1.2 MB unsent and retransmitted with its timer backed off nine times, while the server
-// had received 101 KB and the page knew of 29 KB acknowledged. Two
-// product timers would end the held socket on the wall clock before the page reads again on a
-// loaded machine, neither of which is this row's subject: the pong deadline, two default
-// heartbeats after the open, which runs on a fake no one moves here (liveSocketClock), and the
-// write deadline the writer sets on the connection (liveSocketWriteWait), which heldConn moves on
-// by the time the write waited at the gate. The heartbeat's ping runs on a fake no one moves too
-// (liveSocketPingClock), so no ping and heartbeat frame joins the frames the held writer sends,
-// however long the run takes.
 func TestASlowReaderIsClosedNotBuffered(t *testing.T) {
 	t.Parallel()
 	held := &heldWrites{}
@@ -970,9 +932,6 @@ func TestShutdownClosesEverySocketWithServiceRestart(t *testing.T) {
 	}
 }
 
-// A socket lives its age on the server's clock (serveLiveSocket), a fake the row moves: short of
-// the age the socket still serves, and once the clock reaches it the socket closes with 4001 "max
-// age", which a page answers by reopening at once.
 func TestASocketPastItsAgeClosesWithMaxAge(t *testing.T) {
 	t.Parallel()
 	const age = contracts.LiveSocketMinAge
@@ -1029,9 +988,6 @@ func TestTheLiveTestHooksAreMountedOnlyUnderTestHooks(t *testing.T) {
 	})
 }
 
-// An events subscription that keeps the stream queue full while its writer is held neither holds
-// back the hub's frames nor overflows the hub's queue: the hub's queue fills beside it, and once
-// the writer writes again every hub frame is written ahead of the stream frames still queued.
 func TestHubFramesAreWrittenAheadOfAFullStreamQueue(t *testing.T) {
 	t.Parallel()
 	busy := newFakeLiveKind(-1, 512)
@@ -1083,14 +1039,6 @@ func TestHubFramesAreWrittenAheadOfAFullStreamQueue(t *testing.T) {
 	}
 }
 
-// A page that answers each ping keeps its socket, idle, across many heartbeats: each pong moves the
-// socket's read deadline two heartbeats past it (serveLiveSocket's pongWait). The pings and the
-// read deadline run on one fake of the row's own (liveSocketPingClock, liveSocketClock), which the
-// row moves a heartbeat at a time, each time once a pong the page sent after the last move has
-// moved the deadline two heartbeats past the clock and the writer has armed its next heartbeat,
-// which it does once that heartbeat's ping and frame are written (clock.Ticker): four heartbeats
-// on, the socket has been pinged at each, and has outlived the deadline its upgrade armed and the
-// one after it, through its pongs alone. A page that answers no ping is the next test's.
 func TestPingsKeepAnIdleSocketOpen(t *testing.T) {
 	t.Parallel()
 	start := time.Date(2026, time.November, 1, 0, 0, 0, 0, time.UTC)
@@ -1121,20 +1069,6 @@ func TestPingsKeepAnIdleSocketOpen(t *testing.T) {
 	rig.sockets(t, 1)
 }
 
-// A page that answers no ping is closed once two heartbeats pass without a pong. It has gone or
-// stopped reading, so the socket sends it no close frame: the connection ends, which a browser
-// reports as 1006, and the page reconnects on its backoff, as after every close but 1012, which
-// starts the backoff over (packages/dispatch/web/src/api/live-socket.ts, lost). 1008 would say its
-// caller no longer resolves. The page reads that end as the end of the stream, which gorilla
-// reports as a 1006 no frame carried, or as a reset, which gorilla reports with no code. So the row
-// requires each page's read to end on the transport (docspeer.ReadEndedOnTransport), and reads
-// whether the server began a close frame off its own writes (servedCloseFrames), which record a frame
-// even where a reset after it can keep the frame from the page.
-//
-// The pings run on a fake of the row's own (liveSocketPingClock) and the read deadlines on another
-// (liveSocketClock). The row moves the pings to the first heartbeat, at which every page is pinged
-// and answers nothing, reads every socket still open with the read deadlines' clock short of the
-// pong deadline each armed as it opened, two heartbeats on, and then moves that clock there.
 func TestAPageThatAnswersNoPingLosesItsSocketWithNoCloseFrame(t *testing.T) {
 	t.Parallel()
 	start := time.Date(2026, time.November, 1, 0, 0, 0, 0, time.UTC)
@@ -1186,10 +1120,6 @@ func TestAPageThatAnswersNoPingLosesItsSocketWithNoCloseFrame(t *testing.T) {
 	}
 }
 
-// An idle socket is sent a heartbeat frame beside each ping, since a browser shows the page no
-// ping. The heartbeat runs on a fake of the row's own (liveSocketPingClock), which the row moves to
-// the first heartbeat once the writer has armed it; the read deadline runs on a fake no one moves
-// (liveSocketClock), so the socket waits for its first frame however long the machine takes.
 func TestAnIdleDeliverySocketIsSentAHeartbeat(t *testing.T) {
 	t.Parallel()
 	start := time.Date(2026, time.November, 1, 0, 0, 0, 0, time.UTC)

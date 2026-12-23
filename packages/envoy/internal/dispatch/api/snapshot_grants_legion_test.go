@@ -12,14 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 )
 
-// A Legion read of one issue holds the state the daemon recorded to the grants of its own
-// snapshot: the reader loses PRIV between the sight gate's read of what it sees and that snapshot,
-// and BRK's issue, which the daemon records as held by an issue of PRIV, behind that issue in its
-// waiting line and waiting on an ask of it, names neither that issue nor that ask to the reader at
-// either version, and its place is counted over the line the reader still reads. The daemon wrote
-// all of it while PRIV was public, so the gate's read, which saw PRIV, is the read that would
-// admit it. The owner, who still reads PRIV, is named the blocker, the ask and the whole line by
-// the same request: the control that each is what the answer would name.
 func TestALegionIssueReadHoldsItsStateToTheGrantsOfItsOwnSnapshot(t *testing.T) {
 	t.Parallel()
 	for _, version := range []string{"v1", "v2"} {

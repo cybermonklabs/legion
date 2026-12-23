@@ -29,14 +29,6 @@ func newSnapshotSearchRig(t *testing.T, hook *afterTheViewerRead, meaning bool) 
 	return rig, seen, taken
 }
 
-// A search holds the rows it reads to the grants of the transaction it reads them in
-// (snapshotViewerOf in runKeywordSearch and runMeaningSearch): the reader loses PRIV between the
-// sight gate's read of what it sees and the search's transaction, and PRIV's issue, filed and
-// indexed while PRIV was public, is not in the answer, while BRK's, which the reader still sees,
-// is, so the search ran its statements. The owner's same search answers PRIV's issue, the control
-// that it is a row the search would show, and reads what its caller sees twice: the gate's read
-// and its transaction's. Each version's search runs by keywords on a server with no embedder and by
-// meaning on one with an embedder, so both transactions beginSearchScan opens for a search are read.
 func TestASearchHoldsItsRowsToTheGrantsOfItsOwnSnapshot(t *testing.T) {
 	t.Parallel()
 	query := "?" + url.Values{"q": {snapshotSearchWord}}.Encode()
@@ -84,16 +76,6 @@ func TestASearchHoldsItsRowsToTheGrantsOfItsOwnSnapshot(t *testing.T) {
 	}
 }
 
-// A related check holds the rows it offers to the grants of the transaction each of its stages
-// reads them in (snapshotViewerOf in relatedKeywordSearch and relatedMeaningSearch): the reader
-// loses PRIV between the sight gate's read of what it sees and the check's transactions, and the
-// check of PRIV, which the gate and the route admitted on that earlier read, is made and offers
-// nothing of PRIV, not the issue filed there while it was public. The owner's same check offers
-// that issue, the control that it is one the check would offer. The /api/v1 check runs by keywords
-// on a server with no embedder, where its keyword stage alone answers, and reads what its caller
-// sees twice, the gate's read and that stage's transaction's; the /api/v2 check runs on a server
-// with an embedder, where its meaning stage, in a transaction beginSearchScan opens, answers
-// beside its keyword stage, and both are held.
 func TestARelatedCheckHoldsItsRowsToTheGrantsOfItsOwnSnapshot(t *testing.T) {
 	t.Parallel()
 	const title, text = snapshotSearchWord + " orrery", snapshotSearchWord + " orrery drift"

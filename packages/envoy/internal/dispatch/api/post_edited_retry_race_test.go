@@ -11,14 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A person's Retry reads the post before it takes the owner's lock, and an edit of the post takes
-// that lock too. This row holds the lock while the Retry waits on it, edits the post as the edit
-// route writes its row under the same lock, and lets the Retry through. The Retry must then send
-// the text the edit wrote, in the frame and in the body beside it alike: both are built from the
-// post as the claim reads it under the lock (mentionFrameEvent, recordPendingMessageDelivery). A
-// frame built from what was read before the lock - a message's row, or the comment.created event
-// a comment's frame replays - carries the text the edit replaced. holdWriterBehindOwnerLock is
-// the race of the route table, as in post_deleted_retry_race_test.go.
 func TestARetryQueuedBehindAnEditSendsTheEditedText(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

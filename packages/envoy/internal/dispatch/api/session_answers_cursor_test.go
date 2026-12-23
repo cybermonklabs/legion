@@ -50,9 +50,6 @@ func requireAnswersRefusal(t *testing.T, what string, response *httptest.Respons
 	}
 }
 
-// A read of the present that names no max_chars carries a cursor at the event log's horizon: the
-// newest event the log holds once every event written before the read is final, with that event's
-// created_at, and no publication left unsettled once the outbox published everything.
 func TestAFullReadCarriesACursorAtTheHorizon(t *testing.T) {
 	t.Parallel()
 	f := newAnswersFixture(t)
@@ -74,9 +71,6 @@ func TestAFullReadCarriesACursorAtTheHorizon(t *testing.T) {
 	}
 }
 
-// A request with no after answers as it did before cursors: a host's read, which names since,
-// max_chars and command_outcomes, carries no cursor, and a read that names none of them the same
-// items and total with a cursor beside them.
 func TestAReadWithNoAfterAnswersAsBefore(t *testing.T) {
 	t.Parallel()
 	f := newAnswersFixture(t)
@@ -103,9 +97,6 @@ func TestAReadWithNoAfterAnswersAsBefore(t *testing.T) {
 	}
 }
 
-// A read after a cursor answers what a person wrote since it: an answer to the session's ask, then
-// an edit of a comment the full read listed, each named changed at its new words as a full read
-// renders it, then nothing once nothing more was written.
 func TestAnAfterReadAnswersWhatAPersonWroteSinceTheCursor(t *testing.T) {
 	t.Parallel()
 	f := newAnswersFixture(t)
@@ -159,10 +150,6 @@ func TestAnAfterReadAnswersWhatAPersonWroteSinceTheCursor(t *testing.T) {
 	}
 }
 
-// A cursor names its event by id and by created_at. Once the log was reset - its events above an
-// earlier point deleted and its sequence set back, as packages/dispatch/e2e/reset.ts resets it -
-// a cursor above the log's newest event answers 409 ANSWERS_CURSOR_STALE, and so does the cursor
-// once the log grows past it again, its id now naming another event, written later.
 func TestACursorTheLogNoLongerHoldsAnswers409(t *testing.T) {
 	t.Parallel()
 	f := newAnswersFixture(t)
@@ -204,9 +191,6 @@ func TestACursorTheLogNoLongerHoldsAnswers409(t *testing.T) {
 		http.StatusConflict, "ANSWERS_CURSOR_STALE")
 }
 
-// after reads what changed since a full read, so it names neither the start of a window nor a
-// cap on one: after beside max_chars or since is 400 INVALID_QUERY, and so is an after no read
-// answered or one named twice.
 func TestAfterWithMaxCharsIs400(t *testing.T) {
 	t.Parallel()
 	f := newAnswersFixture(t)
@@ -224,8 +208,6 @@ func TestAfterWithMaxCharsIs400(t *testing.T) {
 	}
 }
 
-// At a cut nothing changes after any point, so an after read at a cut answers no change and the
-// cursor it was given, whatever was written since that cursor.
 func TestAnAfterReadAtACutAnswersNoChange(t *testing.T) {
 	t.Parallel()
 	rig := newAsOfRig(t)
@@ -283,13 +265,11 @@ func outcomeAfterFollowUp(t *testing.T, followUp, outcome string) {
 	requireCommandAnswer(t, decodeBody[displaymodel.SessionAnswersChanges](t, response).Changed, deferred, "ran")
 }
 
-// A follow-up that records a command's outcome is named on the read after the cursor.
 func TestAnAfterReadCarriesTheOutcomeAFollowUpRecords(t *testing.T) {
 	t.Parallel()
 	outcomeAfterFollowUp(t, "123 tokens; 0 errors.", "ran")
 }
 
-// A follow-up whose body the legacy classifier reads as ran is named on the read after the cursor.
 func TestAnAfterReadCarriesTheOutcomeALegacyFollowUpShows(t *testing.T) {
 	t.Parallel()
 	outcomeAfterFollowUp(t, "/cost ran in this session and printed nothing.", "")
@@ -306,11 +286,6 @@ func itemOf(t *testing.T, items []displaymodel.SessionAnswerWithTrees, kind, id 
 	return displaymodel.SessionAnswerWithTrees{}
 }
 
-// B reads by the issue's route the answer to A's ask, as answered_an_ask, and a person's reply in
-// the ask's thread, as commented_on_an_issue. B then comments in the thread, which makes B a
-// follower of the ask (asks.PlanFollowAuthor) and writes no ask.follower_added: the full read then
-// renders the answer as answered_your_ask and the reply as replied_on_your_ask (the control), and
-// the read after the earlier cursor must name both so, through B's comment's ask and its thread.
 func TestAnAfterReadCarriesTheAskACommentInItsThreadMadeTheSessionsOwn(t *testing.T) {
 	t.Parallel()
 	f := newAnswersFixture(t)

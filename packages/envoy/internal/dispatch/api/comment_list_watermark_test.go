@@ -53,11 +53,6 @@ func commentWatermark(t *testing.T, database *store.Store, key string) int64 {
 	return seq
 }
 
-// A delivery claim moves the comment list's validator although it appends no event and leaves the
-// issue's last_seq where it was. The claim is the insert openCommentDeliveryAttempt makes in the
-// server's own first delivery transaction, and it is one of the two writes that rule out the
-// feed's validator for this list: a reader holding an ETag over last_seq would be answered 304
-// while the list now shows an attempt it has never seen.
 func TestADeliveryClaimMovesTheCommentListsValidator(t *testing.T) {
 	t.Parallel()
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
@@ -90,10 +85,6 @@ func TestADeliveryClaimMovesTheCommentListsValidator(t *testing.T) {
 	}
 }
 
-// The resolution the relay records on its claimed attempt before it sends moves the validator too,
-// on the same terms: recordCommentIntentResolution writes the session the frame is going to onto
-// the pending row in a transaction of its own and appends no event, and the list shows that
-// session.
 func TestADeliveryResolutionMovesTheCommentListsValidator(t *testing.T) {
 	t.Parallel()
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
@@ -135,10 +126,6 @@ func TestADeliveryResolutionMovesTheCommentListsValidator(t *testing.T) {
 	requireMovedValidator(t, handler, target, before, "the delivery's resolution")
 }
 
-// Every write of a comment moves the validator of the list it is on: the create, the edit, the
-// resolve, the reopen, and the delete, which no route makes and a repair or a test makes straight
-// through SQL. The triggers carry no column list for exactly this reason - whatever a write
-// writes, the list that shows it moves.
 func TestEveryCommentWriteMovesTheCommentListsValidator(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -166,10 +153,6 @@ func TestEveryCommentWriteMovesTheCommentListsValidator(t *testing.T) {
 	requireMovedValidator(t, handler, target, etag, "the comment was deleted")
 }
 
-// A mention row written and a mention row removed each move the validator, though neither touches
-// the comment and neither appends an event: the list carries every comment's mentions
-// (hydrateCommentSideTables), so a reader answered 304 across either would hold a list that is no
-// longer the one Dispatch would answer.
 func TestAMentionWrittenAndRemovedEachMoveTheCommentListsValidator(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -198,14 +181,6 @@ func TestAMentionWrittenAndRemovedEachMoveTheCommentListsValidator(t *testing.T)
 	}
 }
 
-// The block index's re-index of an owed post moves the validator of the comment list showing a
-// reply that names one of its blocks, though it writes no row of comments, comment_mentions or
-// comment_deliveries and appends no event (refs.IndexOwedItemBlocks). A reply carries
-// the text of the block it answers, read from the post's block rows (refs.ReplyBlocks):
-// a block of the comment it answers, or a part of the ask it was asked under. Each post's stored
-// excerpt and body checksum differ from the current index output, so the index rewrites the
-// excerpt. Nothing else writes between the two reads; the list's validator must change with
-// the reply's text.
 func TestTheBlockIndexOfAnOwedPostMovesTheCommentListsValidator(t *testing.T) {
 	t.Parallel()
 	for _, post := range []struct {
@@ -268,13 +243,6 @@ func TestTheBlockIndexOfAnOwedPostMovesTheCommentListsValidator(t *testing.T) {
 	}
 }
 
-// The boot's restoration of a decided ask's wording writes the ask's parts again with no event and
-// no row of comments, comment_mentions or comment_deliveries, and it indexes the asks of many
-// owners in one batch with no owner lock over them all, so the batch raises the comment lists
-// replying to those parts once, after every other statement it sends
-// (docs.Service.RestoreDecidedWordings, store.WriteBatch.QueueLast).
-// The ask is reworded after its answer, and the reconciled question part shows that rewording
-// before restoration.
 func TestARestoredDecidedWordingMovesTheCommentListsValidator(t *testing.T) {
 	t.Parallel()
 	var documentService *docs.Service
@@ -313,14 +281,6 @@ func TestARestoredDecidedWordingMovesTheCommentListsValidator(t *testing.T) {
 	requireReplyBlockText(t, listRead(t, handler, target, listReadOptions{trees: true}), reply.ID, "Ship on Monday?", "after the restoration")
 }
 
-// A batch that indexes two items raises the comment lists replying to their blocks after every
-// lock its other statements take (store.WriteBatch.QueueLast, refs.ItemIndexing.Queue).
-// The held transaction takes ask 2's ask_block_state row and writes a comment on ask 1's
-// issue, whose commit raises that list's counter. One batch then indexes ask 1's changed parts,
-// then ask 2's, and waits on ask 2's state row. Had the batch raised ask 1's list between the two
-// indexes, the held transaction's commit would wait on that counter row while the batch waits on
-// the held one, a deadlock Postgres ends by aborting one of them (40P01). Raised last, the batch
-// takes no counter row before the held transaction commits, and both commit.
 func TestARaiseRunsAfterEveryLockItsBatchTakes(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -437,13 +397,6 @@ func requireReplyBlockText(t *testing.T, response *httptest.ResponseRecorder, re
 	}
 }
 
-// The second read of an unchanged comment list builds nothing. It costs the one statement its
-// validator is read with and nothing else: no comment row, no mention, no delivery attempt, and
-// so no shape, no encode and no compression either. This is the whole point of the watermark -
-// the validator over the answer's own bytes could only be known by building the answer - and the
-// count below is the number that says the build is gone. The sight gate's resolve of the
-// caller's viewer, which every request of the route sends before the handler, is left out
-// (withoutViewerResolve), as the sign-in lookup is.
 // If this test fails because it is brittle, delete it.
 func TestAWarmCommentListReadRunsOnlyItsValidatorsStatement(t *testing.T) {
 	t.Parallel()
@@ -478,10 +431,6 @@ func TestAWarmCommentListReadRunsOnlyItsValidatorsStatement(t *testing.T) {
 	t.Logf("a warm comment-list read costs %d round trip: %s", len(counted), strings.Join(roundTripLines(counted), "\n"))
 }
 
-// No two comment lists of one deploy share a validator: not two issues standing at the same
-// counts, and not an issue's whole list and the same list scoped to one of its documents. The
-// owner and the ?artifact= scope are hashed in beside the watermark for this, and a validator
-// crossed between them is answered the whole list rather than a 304.
 func TestNoTwoCommentListsShareAValidator(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -520,9 +469,6 @@ func TestNoTwoCommentListsShareAValidator(t *testing.T) {
 	}
 }
 
-// A project document's comment list answers under a validator of its own, moves it for a comment
-// written on that document, and answers its own 304 with the two Vary lines every list carries:
-// it is the same list as an issue's, through the same handler (answerCommentList).
 func TestADocumentsCommentListAnswersItsOwnNotModified(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -549,11 +495,6 @@ func TestADocumentsCommentListAnswersItsOwnNotModified(t *testing.T) {
 	requireMovedValidator(t, handler, target, etag, "the document was commented on")
 }
 
-// A comment write held open blocks no other write on the same issue. This is what the triggers
-// are deferred for: an immediate trigger would take the issue's counter row where the write
-// happens and hold it until that transaction ended, so one long-running comment transaction would
-// serialise every comment write of its issue for its whole life. The second writer sets a lock
-// timeout, so an immediate trigger fails this test in seconds instead of hanging the suite.
 func TestACommentWriteHeldOpenBlocksNoOtherWriteOnTheSameIssue(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -597,9 +538,6 @@ func TestACommentWriteHeldOpenBlocksNoOtherWriteOnTheSameIssue(t *testing.T) {
 	}
 }
 
-// Two transactions whose commits overlap each add to the counter. Both write a row the triggers
-// watch and both are committed from goroutines of their own, so the second commit's bump waits on
-// the first's row lock and is applied to what that commit left, never to what it read before it.
 func TestOverlappingCommitsEachAddToTheWatermark(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)

@@ -31,30 +31,16 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestMain runs the package's tests storetest.DefaultParallel at a time (SetDefaultParallel), and
-// has a past-time answer that names what it may not leave out fail its test
-// (api.PanicOnMisnamedAbsentForTest).
-//
-// The tests that read GET /auth/whoami's event_head off a real event log open a database of their
-// own (storetest.Open); the rest of this package's tests hold none.
 func TestMain(m *testing.M) {
 	api.PanicOnMisnamedAbsentForTest()
 	storetest.SetDefaultParallel()
 	os.Exit(storetest.Main(m))
 }
 
-// standInEventLog gives a router built with no Store an event log whose newest event is head, so
-// GET /auth/whoami answers it: the sign-in tests read whoami for the person it names, and their
-// routers hold no database to read a head from.
 func standInEventLog(ctx *AppContext, head int64) {
 	ctx.eventHead = func(context.Context) (int64, error) { return head, nil }
 }
 
-// storeRouter is the router main serves over database, with header identity naming the person and
-// a Lifetime, so it mounts GET /ws/live as production does. Its people are the database's own
-// table, as main's are: a header names a person by recording them there, and a project create
-// holds its default to that same table (access.OwnerAllowed reads the person's row), so an
-// in-memory store here would leave the person the header names unknown to the create.
 func storeRouter(t *testing.T, database *store.Store) http.Handler {
 	t.Helper()
 	broker := events.NewBroker()
@@ -78,15 +64,11 @@ func storeRouter(t *testing.T, database *store.Store) http.Handler {
 	return handler
 }
 
-// askWhoami answers GET /auth/whoami as alice@d.example, failing the test unless it answers 200.
 func askWhoami(t *testing.T, handler http.Handler) whoamiAnswer {
 	t.Helper()
 	return whoamiAnswerOf(t, serveWhoami(testwait.Context(t), handler))
 }
 
-// awaitWhoami serves the request on its own goroutine and receives the answer through testwait.
-// The test holds the transaction open until after the answer, so a request that waits on it
-// cannot answer. The test's context cancels the request if the wait fails.
 func awaitWhoami(t *testing.T, handler http.Handler, what string) whoamiAnswer {
 	t.Helper()
 	ctx := t.Context()
@@ -95,8 +77,6 @@ func awaitWhoami(t *testing.T, handler http.Handler, what string) whoamiAnswer {
 	return whoamiAnswerOf(t, testwait.Receive(t, what, served))
 }
 
-// serveWhoami serves GET /auth/whoami as alice@d.example and answers the response. It touches no
-// *testing.T, so a row may run it on a goroutine of its own.
 func serveWhoami(ctx context.Context, handler http.Handler) *httptest.ResponseRecorder {
 	request := httptest.NewRequestWithContext(ctx, http.MethodGet, "http://dispatch.test/auth/whoami", nil)
 	request.Header.Set("X-Dispatch-User", "alice@d.example")
@@ -105,7 +85,6 @@ func serveWhoami(ctx context.Context, handler http.Handler) *httptest.ResponseRe
 	return response
 }
 
-// whoamiAnswerOf decodes a whoami response, failing the test unless it is a 200 for alice@d.example.
 func whoamiAnswerOf(t *testing.T, response *httptest.ResponseRecorder) whoamiAnswer {
 	t.Helper()
 	if response.Code != http.StatusOK {
@@ -121,8 +100,6 @@ func whoamiAnswerOf(t *testing.T, response *httptest.ResponseRecorder) whoamiAns
 	return answer
 }
 
-// createProject creates the project key through the router's API, as alice@d.example, which
-// appends one event, project.created.
 func createProject(t *testing.T, handler http.Handler, key string) {
 	t.Helper()
 	request := httptest.NewRequest(http.MethodPost, "http://dispatch.test/api/v1/projects", strings.NewReader(`{"key":"`+key+`","name":"`+key+` project"}`))
@@ -135,8 +112,6 @@ func createProject(t *testing.T, handler http.Handler, key string) {
 	}
 }
 
-// GET /auth/whoami carries event_head, the decimal id of the newest committed event, read after the
-// sign-in check: "0" on an empty log, and the third event's id once three have committed.
 func TestWhoamiCarriesTheNewestEventID(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -171,10 +146,6 @@ func TestWhoamiCarriesTheNewestEventID(t *testing.T) {
 	}
 }
 
-// A page starts its event-affected reads only after whoami answers and resumes its first events
-// subscription from whoami's event_head, so a change committed while the page loads -- after the
-// answer, before the subscription -- reaches it during catch-up, and the subscription's
-// events_start names that head.
 func TestAnEventsSubscriptionFromTheWhoamiHeadReplaysWhatCommittedSince(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -184,7 +155,6 @@ func TestAnEventsSubscriptionFromTheWhoamiHeadReplaysWhatCommittedSince(t *testi
 	createProject(t, handler, "BEFORE")
 	head := askWhoami(t, handler).EventHead
 
-	// Committed while the page loads, between whoami's answer and its subscription.
 	createProject(t, handler, "LOADING")
 
 	conn, response, err := gws.DefaultDialer.Dial("ws"+strings.TrimPrefix(server.URL, "http")+"/ws/live?"+contracts.LiveSocketWebBuildParam+"=dev", http.Header{"X-Dispatch-User": {"alice@d.example"}})
@@ -208,8 +178,6 @@ func TestAnEventsSubscriptionFromTheWhoamiHeadReplaysWhatCommittedSince(t *testi
 	if err := json.Unmarshal(data, &start); err != nil || start.Type != "events_start" || start.Sub != "events" || start.Since != head {
 		t.Fatalf("first frame = %s (%v), want events' events_start from whoami's head %s", data, err, head)
 	}
-	// The replay follows the events_start out of what the subscription read before sending it,
-	// with no wait on the horizon between them (feedEvents).
 	replayed := readFrame(t, conn, "the change committed while the page loaded")
 	var frame api.LiveEventFrame
 	if err := json.Unmarshal(replayed.Data, &frame); err != nil || replayed.Type != "event" {
@@ -226,7 +194,6 @@ func TestAnEventsSubscriptionFromTheWhoamiHeadReplaysWhatCommittedSince(t *testi
 	}
 }
 
-// readFrame waits through testwait.Receive for the next frame other than a heartbeat.
 func readFrame(t *testing.T, conn *gws.Conn, what string) horizontest.FirstFrame {
 	t.Helper()
 	result := testwait.Receive(t, what, horizontest.ReadFirstFrame(conn))
@@ -236,11 +203,6 @@ func readFrame(t *testing.T, conn *gws.Conn, what string) horizontest.FirstFrame
 	return result
 }
 
-// A whoami that cannot read the event log's head answers 503 EVENT_HEAD_READ_FAILED rather than a
-// whoami without it: a page that took a missing head for an older server's answer would start its
-// feed at the server's head and could miss a change committed while it loaded. It is not
-// EVENT_HEAD_UNAVAILABLE, which the page asks again for without limit: a database that does not
-// answer must end at the page's error, not keep it loading for ever.
 func TestWhoamiRefusesWhenItCannotReadTheEventHead(t *testing.T) {
 	t.Parallel()
 	for name, build := range map[string]func(t *testing.T) AppContextOptions{
@@ -280,10 +242,6 @@ func TestWhoamiRefusesWhenItCannotReadTheEventHead(t *testing.T) {
 	}
 }
 
-// whoami checks sign-in before it reads the event log's head, so a caller with no sign-in is
-// answered 401 NO_IDENTITY, which sends a page to sign in, even while the head cannot be read,
-// and the head is not read for it: a 503 there would have a signed-out page retry a server that
-// only needs its sign-in. The same router signed in is answered the 503.
 func TestAnAnonymousWhoamiIsUnauthorizedWhileTheEventHeadCannotBeRead(t *testing.T) {
 	t.Parallel()
 	people := newMemoryPeople()
@@ -334,10 +292,6 @@ func TestAnAnonymousWhoamiIsUnauthorizedWhileTheEventHeadCannotBeRead(t *testing
 	}
 }
 
-// whoami answers 503 EVENT_HEAD_UNAVAILABLE only while no event id is proven final yet
-// (api.ErrEventHeadUnproven), the one answer the page asks again for without limit, since it ends
-// on its own once the open event insert does. The same error wrapped is answered the same, and a
-// failed read is EVENT_HEAD_READ_FAILED.
 func TestWhoamiAnswersEventHeadUnavailableOnlyWhileNoHeadIsProven(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct {
@@ -376,8 +330,6 @@ func TestWhoamiAnswersEventHeadUnavailableOnlyWhileNoHeadIsProven(t *testing.T) 
 	}
 }
 
-// newestEventID is the newest id in the event log, which is what whoami's event_head answers while
-// no write of this database is open.
 func newestEventID(t *testing.T, database *store.Store) int64 {
 	t.Helper()
 	var newest int64
@@ -387,7 +339,6 @@ func newestEventID(t *testing.T, database *store.Store) int64 {
 	return newest
 }
 
-// eventHeadID is the decimal event id an answer's event_head names.
 func eventHeadID(t *testing.T, answer whoamiAnswer) int64 {
 	t.Helper()
 	head, err := strconv.ParseInt(answer.EventHead, 10, 64)
@@ -397,10 +348,6 @@ func eventHeadID(t *testing.T, answer whoamiAnswer) int64 {
 	return head
 }
 
-// appendOutOfOrder appends two events of Dispatch's own log so they commit out of id order: tx A
-// appends on project first (the lower id, low) and stays open, then tx B appends on project second
-// (high) and commits. commitLow commits A; until it runs, low is an id below a committed one that
-// no reader can see. A that the test never commits rolls back when the test ends.
 func appendOutOfOrder(t *testing.T, database *store.Store, first, second string) (low, high int64, commitLow func()) {
 	t.Helper()
 	ctx := t.Context()
@@ -444,8 +391,6 @@ func appendOutOfOrder(t *testing.T, database *store.Store, first, second string)
 	}
 }
 
-// holdClusterTransactionID takes a transaction ID in a separate database the test owns, on
-// the same PostgreSQL server as its event log. Only release or test cleanup ends the hold.
 func holdClusterTransactionID(t *testing.T) (release func()) {
 	t.Helper()
 	url := storetest.Empty(t)
@@ -466,8 +411,6 @@ func holdClusterTransactionID(t *testing.T) (release func()) {
 	return release
 }
 
-// requireEventUncommitted fails the test if the event with id has committed: the row read whoami's
-// answer while the insert that holds it was open, and this says the insert was still open then.
 func requireEventUncommitted(t *testing.T, database *store.Store, id int64, what string) {
 	t.Helper()
 	var visible bool
@@ -479,23 +422,12 @@ func requireEventUncommitted(t *testing.T, database *store.Store, id int64, what
 	}
 }
 
-// TestWhoamiEventHeadStaysBelowAnEventStillOpen: event ids do not commit in id order, because
-// writes to different owners take no lock in common (events.Broker.Append), so the newest id a read
-// can see says nothing about the ids below it. A page starts its reads after whoami answers and
-// resumes its first events subscription from event_head, which is replayed every event above that
-// id alone: an event_head of max(id) with a lower id still open would have the page miss that event
-// for good. So whoami answers the newest of the server's marks taken before every event insert
-// still open, which stands below the open id. Once that write
-// commits, it answers at least the higher id.
 func TestWhoamiEventHeadStaysBelowAnEventStillOpen(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	handler := storeRouter(t, database)
 	createProject(t, handler, "ONE")
 	createProject(t, handler, "TWO")
-	// A mark taken before the write below opens, as a page's earlier load takes one: the boot mark
-	// may be taken late on a loaded machine, after the write, and then no mark would count until the
-	// write ends.
 	askWhoami(t, handler)
 
 	low, high, commitLow := appendOutOfOrder(t, database, "ONE", "TWO")
@@ -509,12 +441,6 @@ func TestWhoamiEventHeadStaysBelowAnEventStillOpen(t *testing.T) {
 	}
 }
 
-// TestWhoamiDoesNotWaitOnATransactionInAnotherDatabase: only a transaction in Dispatch's own
-// database can write its event log, so whoami's event_head waits on those alone
-// (Horizon.WriterFloor), and another service's job on the same instance, or another package's
-// test, does not hold every page's load for the two seconds eventFeedHead would otherwise wait --
-// and the head it answers is still the log's newest id. The transaction stands until the row
-// releases it after whoami's answer, so a whoami that waited on it would never answer.
 func TestWhoamiDoesNotWaitOnATransactionInAnotherDatabase(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -530,12 +456,6 @@ func TestWhoamiDoesNotWaitOnATransactionInAnotherDatabase(t *testing.T) {
 	release()
 }
 
-// TestWhoamiAnswersAtOnceWhileAWriteOfThisDatabaseIsOpen: a page's load waits on whoami, and at load
-// a write of Dispatch's own database is often open, so whoami must not wait for it. A mark it took
-// on an earlier call stands below every id that write holds, the write having taken its transaction
-// id after that mark, so it answers from that mark at once: below the open id, and at or above
-// what the earlier call answered. The write stays open to the end of the row, so a whoami that
-// waited on it would never answer.
 func TestWhoamiAnswersAtOnceWhileAWriteOfThisDatabaseIsOpen(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -552,14 +472,6 @@ func TestWhoamiAnswersAtOnceWhileAWriteOfThisDatabaseIsOpen(t *testing.T) {
 	}
 }
 
-// TestWhoamiDoesNotSendAPageToReplayTheWholeLogWhileAWriteFromBeforeBootIsOpen: a page resumes its
-// first events subscription from event_head and is replayed every event above it. On a process
-// just started while a write of Dispatch's own database that took its transaction id before boot
-// is still open (a restart under load, where writes hold their ids for seconds), no mark the server
-// holds counts and no horizon is proven, and an event_head of 0 has every page that loads then
-// replayed the whole log: on 5,000,000 events a page so resumed was sent 1,998,016 frames in its
-// first 120 s and had not reached the newest. Every event that committed before that write took its
-// id is final, so event_head may stand below the open write but not below those.
 func TestWhoamiDoesNotSendAPageToReplayTheWholeLogWhileAWriteFromBeforeBootIsOpen(t *testing.T) {
 	t.Parallel()
 	const committed = 1000
@@ -584,19 +496,12 @@ func TestWhoamiDoesNotSendAPageToReplayTheWholeLogWhileAWriteFromBeforeBootIsOpe
 	if _, err := writer.Exec(ctx, `select pg_current_xact_id()`); err != nil {
 		t.Fatalf("take the write's transaction id: %v", err)
 	}
-	// The write takes its ID before the router starts and stays open until test cleanup.
 	handler := storeRouter(t, database)
 	if head := eventHeadID(t, awaitWhoami(t, handler, "whoami's answer while a write from before boot is open")); head < final {
 		t.Fatalf("whoami answered event_head %d while a write from before boot was open, want at least %d, the newest of the events that committed before it: the page would be replayed the whole log", head, final)
 	}
 }
 
-// TestWhoamiAnswersThePersistedHorizonWhileAnEventInsertFromBeforeBootIsOpen: after a restart under
-// load an event insert can be open since before the new process took any mark, so no mark counts
-// until it ends, and the process has proven no horizon of its own yet. Every event at or below the
-// horizon the process before it persisted is final, so whoami answers that at once, below the open
-// event, rather than waiting for the insert or answering 503. The insert stays open to the end of
-// the row, so a whoami that waited on it would never answer.
 func TestWhoamiAnswersThePersistedHorizonWhileAnEventInsertFromBeforeBootIsOpen(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

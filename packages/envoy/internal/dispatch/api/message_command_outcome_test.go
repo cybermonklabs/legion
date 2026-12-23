@@ -331,9 +331,6 @@ func TestCommandAnswersRequireCapabilityForFailedReceipts(t *testing.T) {
 	}
 }
 
-// A person's command that the session took and never accepted is listed as a command with no
-// known outcome whoever asked for the attempt it took: another person's retry or a session's
-// bearer retry marks it too, though the accept route refuses to make either the session's turn.
 func TestARetryOfAPersonsCommandByAnyoneElseIsListedAsACommand(t *testing.T) {
 	t.Parallel()
 	for _, version := range []int{1, 2} {

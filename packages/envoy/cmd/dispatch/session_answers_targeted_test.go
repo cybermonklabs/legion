@@ -1,10 +1,5 @@
 //go:build basebuild
 
-// This named-build comparison uses named_builds_test.go's inputs and pass rule. BASELINE_SHA
-// names main, whose executable is $TMPDIR/base-dispatch; HEAD_SHA names the clean checkout this
-// harness builds. EVIDENCE_DIR is required: cases.json records the fixed window and fixture IDs,
-// answers/*.http holds both builds' unmodified responses, and manifest.json identifies every
-// request, commit, executable digest, source archive digest and served /healthz revision.
 package main
 
 import (
@@ -38,8 +33,6 @@ const (
 	targetedBuildOther   = "session-other"
 )
 
-// targetedBuildRole is the role the listener's role lookup names targetedBuildSession the live
-// holder of.
 const targetedBuildRole = "reviewer"
 
 type targetedAnswersBuildCase struct {
@@ -50,18 +43,11 @@ type targetedAnswersBuildCase struct {
 	CommandOutcome string `json:"command_outcome,omitempty"`
 }
 
-// Both servers read the same rows. The head writes them through HTTP except for the SQL fixtures
-// described below. Only the head runs an outbox, on a test NATS server, so its publisher records
-// the natural routes before the synthetic two-source case adds a session-topic copy.
-// The setup matches api's TestSessionAnswersMarksTheMessagesTargetedAtTheSession, with a comment
-// and an ask's answer added as preserved list data. Neither build's HTTP read uses a frozen query.
 func TestSessionAnswersAddsOnlyTargetedAcrossNamedBuilds(t *testing.T) {
 	if strings.TrimSpace(os.Getenv(evidenceVariable)) == "" {
 		couldNotRun(t, "EVIDENCE_DIR is unset: name a directory outside the checkout for the raw responses and case map")
 	}
 	builds := prepareNamedBuilds(t)
-	// Let main migrate a fresh database before head starts, as the named-build harness does for
-	// the change-set comparison. Neither build gets its own copy of the fixture.
 	databaseURL := storetest.Empty(t)
 	builds.start(t, baselineBuild, databaseURL, dispatchOptions{})
 	_, natsURL := testnats.Start(t)
@@ -112,10 +98,6 @@ func TestSessionAnswersAddsOnlyTargetedAcrossNamedBuilds(t *testing.T) {
 	}
 }
 
-// The listener stands in only for Envoy's registry, its role lookup and its send, as the API
-// metadata fixture's newBroadcastListener does. It never answers a Dispatch route. A stopped
-// receipt means the listener stored the command but the session never took it; Dispatch records
-// that attempt queued.
 func targetedAnswersBuildListener(t *testing.T, storeOnly *atomic.Bool) *httptest.Server {
 	t.Helper()
 	sessions := map[string]string{
@@ -133,7 +115,6 @@ func targetedAnswersBuildListener(t *testing.T, storeOnly *atomic.Bool) *httptes
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/sessions":
 			_, _ = fmt.Fprintf(w, "[%s,%s]", sessions[targetedBuildSession], sessions[targetedBuildOther])
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/roles/"+targetedBuildRole:
-			// The role lookup (Client.Role) names the session as the role's live holder.
 			_, _ = fmt.Fprintf(w, `{"role":%q,"holder":%q,"title":"Answers","capabilities":["aside","btw","steer"]}`, targetedBuildRole, targetedBuildSession)
 		case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
 			var sent struct {
@@ -243,7 +224,6 @@ func seedTargetedAnswersBuildCases(t *testing.T, ctx context.Context, head *disp
 		return copies, len(read.Recipients) == 2 && copies[targetedBuildSession] != "" && copies[targetedBuildOther] != ""
 	})
 	add("the session's broadcast copy", copies[targetedBuildSession], "message", "Stand down and report status.", true, "")
-	// sentToSession fails unless the newest attempt of message id was sent to the session.
 	sentToSession := func(id string) {
 		t.Helper()
 		var session, state string
@@ -257,15 +237,9 @@ func seedTargetedAnswersBuildCases(t *testing.T, ctx context.Context, head *disp
 	roleRoot := onIssue(map[string]any{"body": "Review the pool change.", "target": toRole, "delivery": "btw"})
 	sentToSession(roleRoot)
 	add("a Send to the session's role on the issue", roleRoot, "message", "Review the pool change.", true, "")
-	// A person's reply that names no target takes its thread root's target and mode, so the role's
-	// holder is sent it too.
 	roleReply := onIssue(map[string]any{"body": "The diff is up.", "in_reply_to": roleRoot})
 	sentToSession(roleReply)
 	add("a person's reply in the role's thread on the issue", roleReply, "message", "The diff is up.", true, "")
-	// No route creates an issue-less role target, and events.agentEventSessionID cannot assign
-	// its events to an owner. Seed each message and its delivery directly to test classification
-	// of these rows without claiming an HTTP create or delivery path. The on-issue role cases
-	// above exercise role resolution and delivery through the real routes.
 	issueless := func(statement, from, body string) string {
 		t.Helper()
 		var id string
@@ -342,7 +316,6 @@ func seedTargetedAnswersBuildCases(t *testing.T, ctx context.Context, head *disp
 		"question": "Which queue drains first?", "options": []map[string]string{{"label": "Retry"}, {"label": "Dead letter"}}, "actor": actor(targetedBuildOther),
 	}, http.StatusCreated))
 	censusAgentCall(t, head, http.MethodPut, "/api/v1/asks/"+askID+"/followers/"+targetedBuildSession, map[string]any{"actor": actor(targetedBuildSession)}, http.StatusNoContent)
-	// Only ask and comment events get follower routes; an untargeted message cannot exercise one.
 	onFollowed := personPost("/api/v1/issues/"+followed+"/comments", map[string]any{"body": "The retry queue drains first.", "ask_id": askID})
 	add("a reply on an ask the session follows", onFollowed, "comment", "The retry queue drains first.", false, "")
 	authored := newIssue("Where the session wrote")
@@ -406,8 +379,6 @@ func seedTargetedAnswersBuildCases(t *testing.T, ctx context.Context, head *disp
 	`, bothSources, targetedBuildSession).Scan(&delivered); err != nil || !delivered {
 		t.Fatalf("seed: two-source message %s has no real sent delivery to %s: %v", bothSources, targetedBuildSession, err)
 	}
-	// The one synthetic write: the same targeted message now has its real delivery and a
-	// publication copy. Both servers must still list it once, not once per source.
 	if tag, err := conn.Exec(ctx, `
 		update events set published_destinations = published_destinations || $2::text
 		where type = 'message.created' and payload->>'id' = $1
@@ -421,9 +392,6 @@ func seedTargetedAnswersBuildCases(t *testing.T, ctx context.Context, head *disp
 	return cases, otherCases
 }
 
-// Decode the entire response rather than a known-field struct: an added, removed or changed
-// field anywhere, or an item reordered, must fail. Keep numbers exact and remove ONLY each head
-// item's targeted member, after checking that it was true or absent as the case map requires.
 func requireOnlyTargetedAnswersBuildDifference(t *testing.T, path, session string, cases map[string]targetedAnswersBuildCase, baseline, head httpAnswer) {
 	t.Helper()
 	if baseline.status != http.StatusOK || head.status != http.StatusOK ||

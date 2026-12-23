@@ -53,10 +53,6 @@ func projectUpdates(t *testing.T, database *store.Store, project string) int {
 	return total
 }
 
-// A deployment's design-gate steps reach the project row through Dispatch's own API, and a
-// person reading that row can tell, step by step, which of the root issue's documents is waiting
-// for them. The daemon is not in this test: the route is called with the credential class a
-// daemon holds and the list is read back off the project list.
 // If this test fails because it is brittle, delete it.
 func TestGatedStepsOnTheProjectRow(t *testing.T) {
 	t.Parallel()
@@ -195,12 +191,6 @@ func TestGatedStepsOnTheProjectRow(t *testing.T) {
 	}
 }
 
-// The `decisions` step is gone, and a page of the release
-// before still publishes it, so the gated-steps write takes it and stores the list without it: a
-// list of that step and others stores the others, and a list of that step alone stores [spec],
-// never the empty list, which would gate nothing. A list this build reads back holds no
-// `decisions`: a stored list that holds it beside another step reads without it, and a stored list
-// of it alone reads as [spec].
 func TestTheGatedStepsWriteTakesTheDecisionsStepAndStoresTheListWithoutIt(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -234,12 +224,6 @@ func TestTheGatedStepsWriteTakesTheDecisionsStepAndStoresTheListWithoutIt(t *tes
 	}
 }
 
-// A stored list that holds the retired `decisions` step stays on the row until the decisions step
-// rewrites it, and this build answers the row without that step wherever it answers it: the
-// project list does (above), and so do the writes that read the row to answer it or to carry it as
-// project.updated's payload - PUT and DELETE /api/v1/projects/{key}/proven-sessions, and PUT
-// /api/v1/projects/{key}/default-repository. A list of that step alone reads as [spec], never as
-// none, which would gate nothing. Each write changes the row, so each appends one event.
 func TestAProjectWriteAnswersAndCarriesAStoredListWithoutTheDecisionsStep(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -297,8 +281,6 @@ func TestAProjectWriteAnswersAndCarriesAStoredListWithoutTheDecisionsStep(t *tes
 	}
 }
 
-// GET /api/v2/projects answers a stored list that holds the retired `decisions` step without it,
-// as GET /api/v1/projects does (scanListedProject): a list of that step alone reads as [spec].
 func TestTheV2ProjectListAnswersAStoredListWithoutTheDecisionsStep(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -323,9 +305,6 @@ func TestTheV2ProjectListAnswersAStoredListWithoutTheDecisionsStep(t *testing.T)
 	}
 }
 
-// A project's v1 create answers rank_revision 0, and a stored change of its rank order leaves 1 on
-// the project.updated a gated-steps PUT appends and in GET /api/v1/projects. The PUT ignores the
-// rank_order its body names and still publishes the steps.
 func TestNoProjectReadOrEventCarriesARankOrder(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)

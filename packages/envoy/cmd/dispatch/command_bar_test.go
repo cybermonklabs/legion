@@ -18,14 +18,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/modelpace"
 )
 
-// commandBarModel is the prefix of the command bar's model group's settings.
 const commandBarModel = "DISPATCH_COMMAND_BAR_MODEL_"
 
-// The command bar's model group reads its five settings into the group the card's answerer is
-// built from: an anthropic Messages service, its endpoint, the model each request names, the key
-// file read on each call and its ceiling; it asks that model for no reasoning. With none of the
-// five set there is no group, which is no model; set in part, the boot is refused, naming what is
-// missing.
 func TestTheCommandBarModelGroupReadsItsFiveSettings(t *testing.T) {
 	got := resolveWith(t, anthropicGroup(commandBarModel, nil)).Writing.CommandBarModel
 	want := modelGroup{
@@ -56,16 +50,11 @@ func TestTheCommandBarModelGroupReadsItsFiveSettings(t *testing.T) {
 	}
 }
 
-// The card's model is an Anthropic Messages service, the one protocol whose calls carry cache
-// marks: a group of any other kind refuses the boot.
 func TestACommandBarGroupOfAnotherKindIsRefused(t *testing.T) {
 	refusedWith(t, azureGroup(commandBarModel, nil), commandBarModel+`KIND="azure" (expected anthropic)`)
 	refusedWith(t, anthropicGroup(commandBarModel, map[string]string{commandBarModel + "KIND": "openai"}), commandBarModel+`KIND="openai" (expected anthropic)`)
 }
 
-// The model gateway serves plain HTTP inside the cluster: the command bar's endpoint is taken as
-// http for a cluster-local host alone, since each call carries the group's key, and as https to
-// any host.
 func TestAnHttpEndpointIsTakenOnlyForAClusterLocalHost(t *testing.T) {
 	for _, endpoint := range []string{gatewayEndpoint, "http://model-gateway.model-gateway.svc:4000", "http://localhost:4000", "https://model-gateway.example"} {
 		if got := resolveWith(t, anthropicGroup(commandBarModel, map[string]string{commandBarModel + "ENDPOINT": endpoint})).Writing.CommandBarModel.Endpoint; got != endpoint {
@@ -78,9 +67,6 @@ func TestAnHttpEndpointIsTakenOnlyForAClusterLocalHost(t *testing.T) {
 	}
 }
 
-// A ceiling no card's call fits in refuses the boot: each call reserves at least what every call
-// sends, the card's rules and its seed's frame (going.LeastCallChars), before it is sent. So does
-// a quota DISPATCH_MODEL_DEPLOYMENT_QUOTAS names for the group's deployment. One token more starts.
 func TestACommandBarCeilingNoCallFitsRefusesBoot(t *testing.T) {
 	least := modelpace.Charge(going.LeastCallChars(), 0)
 	at, over := strconv.Itoa(least), strconv.Itoa(least+1)
@@ -99,8 +85,6 @@ func TestACommandBarCeilingNoCallFitsRefusesBoot(t *testing.T) {
 	}
 }
 
-// The shared Azure sign-in has a reader only where the embedder or a model group is azure: set
-// beside neither, it refuses the boot, as a setting nothing reads.
 func TestTheSharedAzureSignInWithNoReaderRefusesBoot(t *testing.T) {
 	signIn := map[string]string{
 		"DISPATCH_AZURE_TENANT_ID": "tenant", "DISPATCH_AZURE_CLIENT_ID": "client", "DISPATCH_AZURE_FEDERATED_TOKEN_FILE": "/var/run/token",
@@ -109,8 +93,6 @@ func TestTheSharedAzureSignInWithNoReaderRefusesBoot(t *testing.T) {
 	resolveWith(t, withOverrides(azureGroup(rewriteDefineModel, nil), signIn))
 }
 
-// cardRequests is a stand-in Anthropic Messages service that keeps each request body it is sent and
-// answers each with a short text reply.
 type cardRequests struct {
 	mu     sync.Mutex
 	bodies []map[string]any
@@ -138,8 +120,6 @@ func (c *cardRequests) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// firstCardRequest is the body of the first model call the card's answerer, built from the
-// command bar's group at the stand-in, sends for one question.
 func firstCardRequest(t *testing.T) map[string]any {
 	t.Helper()
 	model := &cardRequests{}
@@ -173,10 +153,6 @@ func firstCardRequest(t *testing.T) map[string]any {
 	return model.bodies[0]
 }
 
-// The card's call to an anthropic group asks for no reasoning: its thinking is disabled and its
-// effort is low, the lowest the Messages API takes. Thinking disabled alone still let
-// claude-opus-5-5 think through the gateway (agentloop's
-// TestAnthropicSendsEffortOffAsThinkingDisabledAtEffortLow).
 func TestTheCardsCallAsksReasoningOff(t *testing.T) {
 	body := firstCardRequest(t)
 	thinking, _ := body["thinking"].(map[string]any)
@@ -188,7 +164,6 @@ func TestTheCardsCallAsksReasoningOff(t *testing.T) {
 	}
 }
 
-// The card's call carries the cache marks: a cache_control mark on what every card sends alike.
 func TestTheCardsCallCarriesTheCacheMarks(t *testing.T) {
 	raw, err := json.Marshal(firstCardRequest(t))
 	if err != nil {

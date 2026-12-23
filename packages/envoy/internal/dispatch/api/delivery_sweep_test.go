@@ -172,17 +172,6 @@ var sweepRoutes = map[string]sweepRoute{
 	},
 }
 
-// INFRA-258. A delivery finishes on the server whether anyone asks again or not. For every route
-// whose write delivers to a session: the write's attempt is sent by the relay, and the process
-// dies inside that send - the client gave up meanwhile - leaving the attempt pending under its
-// claim. A repeat under the write's key inside that claim answers the write the key made and
-// sends nothing: the claim's holder may still be sending. Then, with no repeat at all, the
-// delivery of this build is finished by the relay and by nothing else: the sweep of this build
-// sends nothing however long the claim has lapsed (settleOwedDeliveries,
-// dispatch://INFRA-7343), and the relay's own next try, once the held send has run out of the
-// window the listener client gives it, sends the attempt again under the one dedupe id of that
-// delivery (D2), which the listener drops if the first frame did land. One attempt, sent, with
-// one receipt.
 func TestTheDeliverySweepFinishesEveryDeliveringRouteOnce(t *testing.T) {
 	t.Parallel()
 	for name, route := range sweepRoutes {
@@ -319,10 +308,6 @@ func TestTheDeliverySweepFinishesEveryDeliveringRouteOnce(t *testing.T) {
 	}
 }
 
-// A comment's mentions are sent after the comment's response, on the server's lifetime rather
-// than on the request (the outbox's relay, relay_intent.go): a client that is answered and drops its
-// connection while a mention is still being sent leaves that send to finish, and its attempt
-// settles as what the listener answered rather than as cut off or pending.
 func TestACommentsMentionFinishesWhenItsClientGivesUp(t *testing.T) {
 	t.Parallel()
 	for name, path := range map[string]func(issue, document string) string{
@@ -395,18 +380,6 @@ func TestACommentsMentionFinishesWhenItsClientGivesUp(t *testing.T) {
 	}
 }
 
-// Only what a dead process owed is sent again: an attempt its live sender still holds, one a
-// later retry overtook, one opened inside the last minute that its writer has not claimed yet, and
-// one past the window a repeat is recognised in are each left alone. The live claim (10 seconds
-// old), the overtaking retry's claim (1 second old) and the unclaimed attempt's opening (now) are
-// dated from the database's now() at the pass's first read of the attempts (restampAtFirstRead),
-// so the pass reads them at those ages however long a loaded machine took to bring the row there:
-// seeded at those ages, they would have aged since, and past model.DeliveryClaimLapse the pass
-// would read them as owed.
-//
-// The sweep itself sends nothing in this build: it settles what nothing can send, and the one
-// attempt that is owed is adopted by the outbox's intent pass and sent by the relay beside the
-// server, which is what the wait below is for (dispatch://INFRA-7343).
 func TestTheDeliverySweepLeavesWhatIsNotOwed(t *testing.T) {
 	t.Parallel()
 	listener, sends := newBroadcastListener(t, agentSessions)
@@ -487,8 +460,6 @@ func TestTheDeliverySweepLeavesWhatIsNotOwed(t *testing.T) {
 	}
 }
 
-// The maintenance loop's pass is what runs the sweep: started as cmd/dispatch starts it, with the
-// server's resume, it sends what a dead process owed without anybody asking.
 func TestTheMaintenanceLoopResumesOwedDeliveries(t *testing.T) {
 	t.Parallel()
 	listener, sends := newBroadcastListener(t, agentSessions)
@@ -623,21 +594,6 @@ func (rig sweepRig) strandMentionAttempts(rows pgx.Rows, ago string, mentioned b
 	return ids
 }
 
-// INFRA-258, INFRA-448. The sweep never sticks on an attempt nothing can send. A closed issue is
-// no longer one of those: every sender takes a delivery there (lockIssue,
-// lockedCommentAllowingClosed), so the attempts a dead process left on a closed issue - a
-// message's and a comment mention's - are sent like any other, each under its own attempt number.
-// What nothing can send is a mention attempt whose comment no longer holds its mention, settled
-// failed with that cause and the receipt its row owes instead of being picked again on every
-// pass, and one whose document is no longer a project's, which the pass reads with its own cause
-// (undeliverableDocumentGone) and keeps out of what it settles. However many of either there are,
-// they never crowd what can be sent: a batch's worth and one more of each cause. A second pass
-// changes nothing.
-//
-// The sweep itself sends nothing in this build: what a dead process owed is adopted by the
-// outbox's intent pass and sent by the relay beside the server (dispatch://INFRA-7343), so every
-// attempt a dead process left is seeded as that older build left it - with no delivery intent of
-// its own - and the sends are waited for rather than read off the pass.
 func TestTheDeliverySweepSettlesWhatItCannotSend(t *testing.T) {
 	t.Parallel()
 	listener, sends := newBroadcastListener(t, agentSessions)
@@ -743,7 +699,6 @@ func TestTheDeliverySweepSettlesWhatItCannotSend(t *testing.T) {
 			t.Fatalf("after sweep pass %d the listener was sent %v, want the comment's first send and the closed issue's two attempts %v (%s)",
 				pass+1, keys, want, reading)
 		}
-		// A recorded send does not mean the relay's settlement has committed.
 		awaitIntentsSettled(t, database, closedMessage, closedMention)
 		if got := settledCounts(); !maps.Equal(got, wantSettled) {
 			t.Fatalf("after sweep pass %d: %v, want %v", pass+1, got, wantSettled)
@@ -765,11 +720,6 @@ func TestTheDeliverySweepSettlesWhatItCannotSend(t *testing.T) {
 	}
 }
 
-// The sweep settles a mention attempt nothing can send under the comment's owner lock, taken
-// before the attempt's update (settleUndeliverableMention), so a writer of the comment that holds
-// that lock - an edit that puts the mention back - is waited for, and the settle waits for it
-// holding no transaction id. The test holds the lock and requires exactly that, then lets the
-// settle through and requires the attempt settled failed.
 func TestTheSweepSettlesAnUndeliverableMentionBehindItsOwnersLockHoldingNoTransactionID(t *testing.T) {
 	t.Parallel()
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
@@ -816,18 +766,6 @@ func TestTheSweepSettlesAnUndeliverableMentionBehindItsOwnersLockHoldingNoTransa
 	}
 }
 
-// A mention attempt a later attempt overtook, and that no sender ever settled, is settled
-// superseded by the delivery sweep: the attempt that overtook it delivered the comment, so the
-// rule that decides what stands (model.MentionAttemptStandsSQL) leaves nothing to send, and
-// without the sweep's settle pass the attempt would stay pending for good. The sweep settles it
-// failed with mentionSupersededError, gives its claim back and sends nothing. That pass
-// (settleSupersededMentions) is one of the two this issue keeps running in production
-// (server.go, SettleDeliveries).
-//
-// The overtaken attempt is left as the build before the delivery intents left it
-// (asAnOlderBuildsAttempt): pending, claim-free and with no intent of its own, which is what the
-// sweep takes. The Retry's own attempt is sent by this build's relay (relaySeededIntents), as
-// every attempt of this build is (dispatch://INFRA-7343).
 func TestTheSweepSettlesAnOvertakenAttemptNoSenderSettled(t *testing.T) {
 	t.Parallel()
 	listener, state := newMentionListener(t)

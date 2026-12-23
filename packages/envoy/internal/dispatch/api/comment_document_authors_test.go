@@ -12,9 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-// TestAPersonsCommentOnADocumentReachesTheSessionsThatWroteIt writes documents through the API as
-// sessions and people, comments on them, and runs the real outbox over each comment's event to read
-// which sessions' own topics it reached.
 func TestAPersonsCommentOnADocumentReachesTheSessionsThatWroteIt(t *testing.T) {
 	t.Parallel()
 	writer := map[string]any{"kind": "session", "id": "session-writer"}

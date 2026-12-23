@@ -112,14 +112,6 @@ func sendFrame(t *testing.T, send map[string]any) (string, *model.ReplyBlock) {
 	return frame.Event.Payload.ReplyBody, frame.Event.Payload.ReplyBlock
 }
 
-// A reply names a block of the comment it answers: the block is stored with the reply while
-// reply_to holds the thread's root, every read and the reply's event carry it, and the reply's
-// graph node belongs to the block. A comment in an ask's thread is no different - the block is
-// read from the comment reply_to names, never from the ask the thread hangs under
-// (TestAReplyNamesABlockOfTheItemTheRequestNamed) - and a block the comment does not hold and a
-// block with no comment are refused; a comment an older build wrote is indexed first; an edit
-// that removes the block leaves the reply reading it removed, with its last text and the edit's
-// mark.
 func TestAReplyNamesTheBlockItAnswers(t *testing.T) {
 	t.Parallel()
 	live := true
@@ -285,11 +277,6 @@ func TestAReplyNamesTheBlockItAnswers(t *testing.T) {
 		})
 }
 
-// A message reply names a block of the message it answers on every message route: an issue
-// message, a session's reply to a delivery, a direct message and a person's reply to a session's
-// answer. Its reply_body previews the block's text, on the event, the delivery frame and a retried
-// delivery; a follow-up names no block; and a message whose stored body differs from the one its
-// blocks were indexed from is indexed first.
 func TestAMessageReplyNamesTheBlockItAnswers(t *testing.T) {
 	t.Parallel()
 	live := true
@@ -442,9 +429,6 @@ func requireQuotedPostMark(t *testing.T, step string, block *model.ReplyBlock, d
 	}
 }
 
-// A reply that names a block of a comment or an issue message its author then deleted reads that
-// block with the post's delete mark, on the thread's read and on the reply's own, so the quote
-// says the parent is deleted rather than showing the block as merely removed.
 func TestAReplysQuoteOfADeletedPostCarriesThePostsMark(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -516,10 +500,6 @@ func requireQuotedEdit(t *testing.T, handler http.Handler, step, path string, wa
 	}
 }
 
-// A reply's quote of a block carries the quoted post's edit, so the reads that print the reply
-// without its parent's own edited_at - GET /api/v1/comments/{id} and GET
-// /api/v1/issues/{key}/messages/{id} of the reply - still say the parent was edited: no
-// edited_at while nobody edited the parent, and the parent's own edited_at once its author did.
 func TestAReplysQuoteOfAnEditedPostCarriesThePostsEdit(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -547,9 +527,6 @@ func TestAReplysQuoteOfAnEditedPostCarriesThePostsEdit(t *testing.T) {
 	requireQuotedEdit(t, handler, "the message reply after its parent's edit", answerPath, messageEdit)
 }
 
-// A7's last sentence: a reply an older build wrote, with no block state, still shows after the
-// reconciliation indexes it: under the comment it answers and under the ask, on the comment read,
-// the ask read and ?to=, each naming no block.
 // If this test fails because it is brittle, delete it.
 func TestRepliesWrittenBeforeThisChangeStillShow(t *testing.T) {
 	t.Parallel()

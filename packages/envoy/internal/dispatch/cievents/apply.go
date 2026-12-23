@@ -14,12 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-// Raw is one message of dispatch-ci as the stream holds it: its subject, its data (the envelope, as
-// the publisher encoded it), the stream's epoch at the fetch and the message's stream sequence, and
-// its publish time. CanHold and Hold are the intake's for a live message: a handler that holds it
-// calls its Message's AfterCommit, which registers the work through Hold with the message's id and
-// the handler's effect, so the work's NakWithDelay can drop that claim. A message with neither, one
-// the intake read from a parked row, cannot be held.
 type Raw struct {
 	Subject     string
 	Data        []byte
@@ -30,43 +24,27 @@ type Raw struct {
 	Hold        func(id, effect string, work func(HeldMessage))
 }
 
-// The reasons a message is parked in ci_event_parked (D6): undecodable, no handler in this build
-// for its kind (a repair's by its payload's kind), and poison (a handler's ErrPoison, or a write
-// Postgres refused with a data or integrity error, with the error text kept).
 const (
 	ParkedUndecodable = "undecodable"
 	ParkedNoHandler   = "no_handler"
 	ParkedPoison      = "poison"
 )
 
-// ParkedReasons are every reason a message is parked with: ci_event_parked's reason check holds
-// exactly these.
 var ParkedReasons = []string{ParkedUndecodable, ParkedNoHandler, ParkedPoison}
 
-// Outcome is what the intake does with a live message once its batch commits.
 type Outcome int
 
 const (
-	// Acknowledge: the message is applied, claimed before, or parked.
 	Acknowledge Outcome = iota
-	// Hold: a handler holds the message (Held); the work it registered with AfterCommit acknowledges
-	// it, and the intake neither acknowledges nor hands it back.
 	Hold
-	// HandBackLater: a handler answered RetryLater; the intake hands the message back with a delay,
-	// and nothing it would have written is kept.
 	HandBackLater
 )
 
-// The reasons a message is refused (D6): acknowledged, counted, never applied and never parked. A
-// message under none of dispatch-ci's filters (RefusedSubject); and a copy of a message whose
-// dedupe key is applied already (RefusedDuplicate), as a GitHub redelivery past the stream's
-// duplicate window, or a message delivered again after its acknowledgement was lost, leaves one.
 const (
 	RefusedSubject   = "subject"
 	RefusedDuplicate = "duplicate"
 )
 
-// Refusal is the error of a message that is refused, with the reason (Refused*).
 type Refusal struct {
 	Reason string
 	Err    error
@@ -76,7 +54,6 @@ func (r *Refusal) Error() string { return "cievents: refused (" + r.Reason + "):
 
 func (r *Refusal) Unwrap() error { return r.Err }
 
-// subjectRefusal checks the exact shape of a CI copy or repair subject before decoding.
 func subjectRefusal(raw Raw) *Refusal {
 	tokens := strings.Split(raw.Subject, ".")
 	if (len(tokens) == 6 || len(tokens) == 7) && tokens[0] == "notifications" && tokens[1] == "github" &&
@@ -95,15 +72,8 @@ func subjectRefusal(raw Raw) *Refusal {
 	return &Refusal{Reason: RefusedSubject, Err: fmt.Errorf("the subject %q is not a CI copy or repair subject", raw.Subject)}
 }
 
-// errApplied is the error of a RefusedDuplicate refusal.
 var errApplied = errors.New("its dedupe key is applied already")
 
-// alreadyApplied reports whether the message id has been applied: it holds a claim in
-// applied_deliveries for every effect handlers name, none of them pending in ci_event_held (a hold
-// whose work has not acknowledged the message is live work), or, for a kind with no handler in this
-// build, a ci_event_parked row holds it. The id is the GitHub delivery, or the repair message's id,
-// or for a replay message the delivery it stands for. applied_deliveries keeps a claim for
-// delivery.AppliedDeliveriesKept (7 days), over the 72 hours the stream keeps a message at most.
 func alreadyApplied(ctx context.Context, tx pgx.Tx, id string, handlers []Handler) (bool, error) {
 	if len(handlers) == 0 {
 		var parked bool
@@ -121,10 +91,6 @@ func alreadyApplied(ctx context.Context, tx pgx.Tx, id string, handlers []Handle
 	return claimed == len(effects), err
 }
 
-// Result is what applying one message did: the kind it was applied or parked under, what the
-// intake does with it after the commit, the reason it was parked or refused ("" where it was not)
-// with the error that parked, refused or handed it back, whether it was a replay message
-// (contracts.RepairReplay), and what each handler that applied it changed.
 type Result struct {
 	Kind    string
 	Outcome Outcome
@@ -135,14 +101,6 @@ type Result struct {
 	Applied []Applied
 }
 
-// Decode reads raw as the message its handlers apply (Message). A message under a subject outside
-// dispatch-ci's filters is refused (a *Refusal); applyOne also refuses one whose dedupe key is
-// applied already. The kind is the subject's token after ci (notifications.github.<owner>.<repo>.
-// ci.<event>.<action>), or a repair's payload kind. A replay message (contracts.RepairReplay) is
-// decoded as the delivery it stands for: its original delivery's id as its claim, its parked
-// message's pair and publish time, its original body as the envelope's payload, its GitHub copy
-// subject as the envelope's topic, and Replayed true. A message whose envelope or repair payload
-// does not decode, or that names no message id, is an error, which parks it as undecodable.
 func Decode(raw Raw) (Message, error) {
 	msg := Message{
 		Subject: raw.Subject, Kind: subjectKind(raw.Subject), StreamEpoch: raw.StreamEpoch, StreamSeq: raw.StreamSeq,
@@ -188,8 +146,6 @@ func Decode(raw Raw) (Message, error) {
 	return msg, nil
 }
 
-// subjectKind is the token after ci of a GitHub copy or repair subject,
-// notifications.github.<owner>.<repo>.ci.<event>.…, and "" for a subject of another shape.
 func subjectKind(subject string) string {
 	tokens := strings.Split(subject, ".")
 	if len(tokens) < 6 || tokens[4] != "ci" {
@@ -198,8 +154,6 @@ func subjectKind(subject string) string {
 	return tokens[5]
 }
 
-// payloadKind is the kind member of a repair payload, "" where none decodes, so a repair parked as
-// undecodable is still stored under the kind its payload names when it names one.
 func payloadKind(payload string) string {
 	var named struct {
 		Kind string `json:"kind"`
@@ -210,17 +164,7 @@ func payloadKind(payload string) string {
 	return named.Kind
 }
 
-// ApplyBatch applies batch in stream order in tx, each message under its own savepoint (D6): its
-// claim of (its id, each handler's effect) in applied_deliveries, then each handler's Apply. An
-// undecodable message is parked undecodable; a kind with no handler parks its message no_handler
-// with its whole envelope; a handler's ErrPoison, or a write Postgres refused with a data or
-// integrity error (SQLSTATE class 22 or 23), rolls back to the message's savepoint and parks it
-// poison with the error text; RetryLater rolls back to the savepoint and hands the message back
-// later; Held keeps the message's writes and leaves its acknowledgement to the holder. A parked
-// repair answer that names its object records its read (RecordParkedRead). Any other error is the
-// whole batch's, which the caller hands back: its transaction has to be rolled back.
 func ApplyBatch(ctx context.Context, tx pgx.Tx, registry *Registry, batch []Raw) ([]Result, error) {
-	// Each message is decoded once, for the batch's locks and then for its apply.
 	messages := make([]decoded, len(batch))
 	for i, raw := range batch {
 		messages[i] = decodeRaw(raw)
@@ -239,29 +183,21 @@ func ApplyBatch(ctx context.Context, tx pgx.Tx, registry *Registry, batch []Raw)
 	return results, nil
 }
 
-// decoded is one message of a batch with what Decode made of it.
 type decoded struct {
 	raw Raw
 	msg Message
 	err error
 }
 
-// decodeRaw is raw with Decode's message and error.
 func decodeRaw(raw Raw) decoded {
 	msg, err := Decode(raw)
 	return decoded{raw: raw, msg: msg, err: err}
 }
 
-// ApplyAlone applies raw as ApplyBatch would, in tx of its own, except that any error of its apply
-// parks it poison with the error text: it is a message the server has delivered so often that its
-// apply is taken to fail every time (D6, a message delivered 5 times). An error is returned only
-// where the park itself fails.
 func ApplyAlone(ctx context.Context, tx pgx.Tx, registry *Registry, raw Raw) (Result, error) {
 	return applyOne(ctx, tx, registry, decodeRaw(raw), true)
 }
 
-// applyOne applies d's message under a savepoint of tx; parkAny parks it poison on any error of
-// its apply.
 func applyOne(ctx context.Context, tx pgx.Tx, registry *Registry, d decoded, parkAny bool) (Result, error) {
 	raw, msg, err := d.raw, d.msg, d.err
 	var refusal *Refusal
@@ -292,8 +228,6 @@ func applyOne(ctx context.Context, tx pgx.Tx, registry *Registry, d decoded, par
 	}
 	applied, outcome, applyErr := applyHandlers(ctx, savepoint, handlers, msg, raw.Hold)
 	if errors.Is(applyErr, NeedsMessage) {
-		// A live message is the hold NeedsMessage asks for: a handler that answers it for one is
-		// wrong, and no retry changes that.
 		applyErr = fmt.Errorf("%w: %w", ErrPoison, applyErr)
 	}
 	switch {
@@ -321,13 +255,6 @@ func applyOne(ctx context.Context, tx pgx.Tx, registry *Registry, d decoded, par
 	}
 }
 
-// applyHandlers claims msg's apply for each handler's effect in tx and applies each handler whose
-// claim is new, or pending (ci_event_held: a hold whose work never acknowledged the message, cut off
-// by a stop or a crash, so this copy is live work), in the order they registered; a claim held
-// already skips its handler. Where hold is set, the message is live: each handler's AfterCommit
-// registers its work through hold with the message's id and the handler's effect, and a handler
-// that holds it records its claim as pending, in tx, until its work acknowledges the message. It
-// answers Hold where a handler held the message.
 func applyHandlers(ctx context.Context, tx pgx.Tx, handlers []Handler, msg Message, hold func(id, effect string, work func(HeldMessage))) ([]Applied, Outcome, error) {
 	outcome := Acknowledge
 	var applied []Applied
@@ -353,7 +280,6 @@ func applyHandlers(ctx context.Context, tx pgx.Tx, handlers []Handler, msg Messa
 		changed, err := handler.Apply(ctx, tx, msg)
 		switch {
 		case err == nil && pending:
-			// The handler finished inline the work a hold left pending.
 			if _, err := tx.Exec(ctx, `delete from ci_event_held where delivery_id = $1 and effect = $2`, msg.ID, handler.Effect); err != nil {
 				return nil, outcome, err
 			}
@@ -374,8 +300,6 @@ func applyHandlers(ctx context.Context, tx pgx.Tx, handlers []Handler, msg Messa
 	return applied, outcome, nil
 }
 
-// heldClaim reports whether the claim of id's effect is pending in ci_event_held: its holder's work
-// never acknowledged the message, so the copy at hand is live work for the handler again.
 func heldClaim(ctx context.Context, tx pgx.Tx, id, effect string) (bool, error) {
 	var pending bool
 	err := tx.QueryRow(ctx, `select exists (select 1 from ci_event_held where delivery_id = $1 and effect = $2)`, id, effect).
@@ -383,9 +307,6 @@ func heldClaim(ctx context.Context, tx pgx.Tx, id, effect string) (bool, error) 
 	return pending, err
 }
 
-// ClaimEffect records in tx that the message id applied effect, and answers whether tx is to apply
-// it: false where it was applied before. It is delivery.claimEffect's statement, the key
-// (delivery_id, effect) of applied_deliveries.
 func ClaimEffect(ctx context.Context, tx pgx.Tx, id, effect string) (bool, error) {
 	tag, err := tx.Exec(ctx, `insert into applied_deliveries (delivery_id, effect) values ($1, $2)
 		on conflict (delivery_id, effect) do nothing`, id, effect)
@@ -395,10 +316,6 @@ func ClaimEffect(ctx context.Context, tx pgx.Tx, id, effect string) (bool, error
 	return tag.RowsAffected() == 1, nil
 }
 
-// poisonous reports whether err is one no retry can apply: a handler's ErrPoison, or Postgres's
-// refusal of a write with a data exception (class 22) or an integrity constraint violation
-// (class 23). Every other error, a serialization failure, a deadlock, a lost connection or a
-// cancelled statement among them, is transient.
 func poisonous(err error) bool {
 	if errors.Is(err, ErrPoison) {
 		return true
@@ -407,9 +324,6 @@ func poisonous(err error) bool {
 	return errors.As(err, &refused) && (strings.HasPrefix(refused.Code, "22") || strings.HasPrefix(refused.Code, "23"))
 }
 
-// parkOn parks msg, whose envelope is data, with reason and cause's text, under a savepoint of tx,
-// and records a parked repair answer's read (RecordParkedRead). A message parked once already keeps
-// its first row.
 func parkOn(ctx context.Context, tx pgx.Tx, msg Message, data []byte, reason string, cause error) error {
 	savepoint, err := tx.Begin(ctx)
 	if err != nil {
@@ -436,17 +350,10 @@ func parkOn(ctx context.Context, tx pgx.Tx, msg Message, data []byte, reason str
 	return savepoint.Commit(ctx)
 }
 
-// storable is s as Postgres text takes it: no U+0000, which text refuses (SQLSTATE 22021), and
-// valid UTF-8, so the bytes of a message that is no envelope are still parked.
 func storable(s string) string {
 	return strings.ToValidUTF8(strings.ReplaceAll(s, "\x00", ""), "\uFFFD")
 }
 
-// RecordApplied moves durable's position (ci_event_positions, worker 0) to the newest message of a
-// batch committed in tx, at stream sequence seq published at published, by greatest, so a
-// redelivered older message never moves it back; and clears its open fetch's time. A batch of
-// another epoch than the stored one moves no sequence: the gap watch resets the position when the
-// stream is created again.
 func RecordApplied(ctx context.Context, tx pgx.Tx, durable string, epoch int64, seq uint64, published time.Time) error {
 	_, err := tx.Exec(ctx, `update ci_event_positions set
 			last_applied_seq = case when stream_epoch = $2 then greatest(last_applied_seq, $3) else last_applied_seq end,

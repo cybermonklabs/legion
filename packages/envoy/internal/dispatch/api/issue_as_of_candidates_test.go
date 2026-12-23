@@ -1,9 +1,3 @@
-// issue_as_of_candidates_test.go holds the three statements of an issue's read at a cut that
-// build the state of their candidate issues alone (issueChildrenStatementAtCut,
-// issueRowWithProgressStatementAtCut with issueProgressLateralAtCut, and issueBlocksStatementAtCut) to main's
-// statements at the cut: they answer what main's answered, over a world whose children, links and
-// subtree change between the cuts (ao-same), and the shared blocks they read grow with their
-// candidates, not with the database (ao-bounded).
 package api
 
 import (
@@ -316,20 +310,6 @@ func (w cutWorld) expected() [3]cutWorldExpected {
 	}}
 }
 
-// TestTheIssueReadAtACutAnswersWhatMainsStatementsAnswered is the check ao-same. It reads each
-// issue of a world written through the handler (cutWorld) at three cuts with this change's
-// statements, each bound to the cut and run with no cut on the context: the issue's own row with
-// its ancestors and its count of children, its children with their rollup, its own links (the
-// row's blocked_by), and the issues whose links name it as blocked by. This change reads its
-// candidates from the events at the cut, an index's superset of the answer, and keeps the shadows'
-// own filters to decide it; a wrong candidate set would drop a child, a count or a link, and the
-// cases of the world each move an issue across the boundary such a set has to keep: a child added,
-// moved, closed or three levels down, a link added or removed before or after the cut, from
-// another tree, and an issue created after the cut.
-//
-// It holds the answers to the world's concrete keys at each cut, and the subject's external links.
-// The children read with the cut taken off answers the child added after the first cut, and the
-// blocked-by read from today's issue_links answers the link added after it.
 func TestTheIssueReadAtACutAnswersWhatMainsStatementsAnswered(t *testing.T) {
 	t.Parallel()
 	handler, database, settle := newIssueAtCutServer(t)
@@ -804,51 +784,6 @@ func (r *boundedRig) requireTwoLevels() {
 	}
 }
 
-// TestTheIssueReadAtACutReadsBlocksInProportionToItsCandidates is the check ao-bounded. It reads, at
-// a cut, three statements of an issue's read, each bound to the cut and run with no cut on the
-// context: the children with their rollup of a subject whose subtree is three levels deep, its own
-// row with its count of children, and the issues whose links name it as blocked by, one of another
-// tree and one of another project among them. Each reading is the shared blocks, hit and read, of
-// the top node of the statement's plan under EXPLAIN (ANALYZE, BUFFERS), a custom plan, run once to
-// warm and then read; every reading is logged with its step, its blocks before and after, and its
-// bound. Each statement builds the state at the cut of its candidate issues alone, the issues whose
-// whole-issue events at the cut name the subject, so its blocks must grow with those candidates and
-// not with the database:
-//
-//   - noise: ten times as many issues as the database holds, and ten times as many events, none of
-//     which the three reads answer (issues of other projects, of other trees of the subject's
-//     project, and issues parented to the subject only after the cut, some created then and some
-//     moved under it then), and an analyze: each read grows by at most 20% and by at most 100
-//     blocks;
-//   - inline: N issues blocked by the subject only after the cut, N ten times the issues blocked by
-//     it at the cut, each with one whole-issue event after the cut whose payload stays in its row
-//     (pg_column_size well under 2,000 bytes, and the events' TOAST table holds no more rows): the
-//     children read and the row grow by at most 20% and 100 blocks, and the blocked-by read by at
-//     most 2N + 10, a heap block and a share of an index block for each event its index finds and
-//     the cut drops;
-//   - toasted: M = N more such issues, each payload TOASTed (padded with incompressible hex: its
-//     pg_column_size is past 2,000 bytes and the TOAST table's rows grow): T is the shared blocks of
-//     one read that detoasts each of the M payloads once by its event's id, and the blocked-by read
-//     grows by at most T + 2M + 10 over the reading before the M issues;
-//   - proportional: as many issues parented to the subject and moved to another parent before the
-//     cut as it has children, and as many issues whose blocked_by named it and no longer did before
-//     the cut as it has blocked-by issues (each two whole-issue events before the cut): each read is
-//     at most before × (candidates after / candidates before) × 1.25 + 10, the candidates being
-//     the issues whose whole-issue events at or before the cut name the subject as parent (for the
-//     children and the row) or in blocked_by (for the blocked-by read).
-//
-// Main's three statements at the cut, measured through the same steps, must fail these bounds, each
-// of the three, since each builds the state of every issue at the cut. The wrong variant, the
-// blocked-by read whose candidates keep the matches after the cut
-// (issueBlocksStatementAtCutKeepingLaterMatches), must fail the 2N + 10 bound and the T + 2M + 10
-// bound, since it builds the state of each of the N and M issues, and must pass every other bound
-// and answer what main's statement answers at every reading, as it does in ao-same.
-//
-// Before the first reading the database holds a few thousand unrelated issues, each with its event
-// and its link, so the indexes the reads use are two levels deep already (boundedSeedIssues). Every
-// row a step adds goes straight into issues, events and issue_links in the shapes the server writes
-// (cutBulk), each payload a copy of one the handler wrote, and each step ends in a vacuum and an
-// analyze of those tables (settleTables).
 // If this test fails because it is brittle, delete it.
 func TestTheIssueReadAtACutReadsBlocksInProportionToItsCandidates(t *testing.T) {
 	t.Parallel()

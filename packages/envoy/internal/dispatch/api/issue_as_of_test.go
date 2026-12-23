@@ -1,7 +1,3 @@
-// issue_as_of_test.go holds three parts of the issue read and the issue listing at a cut that the
-// shadows do not give (issue_as_of.go): whether a priority was live at the cut, the members of a
-// component attachment, which keep no history, and the task count, which the read at a cut counts
-// again where no stamp of this build's rule vouches for the stored one.
 package api
 
 import (
@@ -54,12 +50,6 @@ func listedRow(rows []displaymodel.IssueSummary, key string) (displaymodel.Issue
 	return rows[index], true
 }
 
-// TestAPriorityDeletedAfterTheCutIsAdvancedAtTheCut: an issue advances a priority, and the
-// priority is deleted after the cut. At the present the issue advances nothing, because a gone
-// priority is no priority. At the cut the priority was live, so the issue read and the listing
-// show the advance as it stood, and the listing's advances filter finds the issue. The state at
-// the cut is the priority's newest state tuple at the cut (prioritiesLiveAtCutTerm), not the
-// state that priority_nodes holds now.
 func TestAPriorityDeletedAfterTheCutIsAdvancedAtTheCut(t *testing.T) {
 	t.Parallel()
 	handler, database, settle := newIssueAtCutServer(t)
@@ -102,16 +92,6 @@ func TestAPriorityDeletedAfterTheCutIsAdvancedAtTheCut(t *testing.T) {
 	}
 }
 
-// TestAComponentAttachmentChangedAfterTheCutReadsAsItStoodThen: each issue's component attachment
-// changes after the cut, and each one holds the member api now. At the cut the issue read and
-// the listing give each attachment as it stood, and never today's members:
-//   - an attachment of mode none at the cut (the issue's own, and one an issue inherits from its
-//     parent) gives mode none and empty ids and unknown ids, its value then: an attachment of
-//     mode none holds no member at any time (issue_component_members cascades from
-//     issue_components, and writeIssueComponents writes members only for explicit);
-//   - an explicit attachment at the cut (the issue's own, and one an issue inherits) leaves out
-//     its ids and its unknown ids and names both absent: the members and the project's component
-//     model keep no history (reason M).
 func TestAComponentAttachmentChangedAfterTheCutReadsAsItStoodThen(t *testing.T) {
 	t.Parallel()
 	handler, database, settle := newIssueAtCutServer(t)
@@ -215,17 +195,6 @@ func componentsAtCut(answer map[string]any, absent []string, pointer, mode, inhe
 	return problems
 }
 
-// TestAReadAtACutCountsAgainACountStampedByAnotherRule: the spec's latest version holds a box that
-// opens a heading and an ordinary task, and a build that reads task items by another rule, one
-// that takes the heading's box for a task, has counted that version 1/2 and stamped the count with
-// the version and its own rule. The present read and listing answer the stored count. The read and
-// the listing at a cut after that version count the version again by this build's rule
-// (docs.TaskProgressRule), 0/1: the count and its stamp name the version, but a stamp vouches for a
-// count only where it names this build's rule too (docs.TaskProgressDrift, tasksAtTheCutStatement).
-// Version 1 counts 1/3, so a read that counted it again could not answer 0/1.
-//
-// Control: with the rule left out of the stamp test of the read at a cut, that read trusts the
-// stamp, answers the stored 1/2, and this test fails on it.
 func TestAReadAtACutCountsAgainACountStampedByAnotherRule(t *testing.T) {
 	t.Parallel()
 	handler, database, settle := newIssueAtCutServer(t)

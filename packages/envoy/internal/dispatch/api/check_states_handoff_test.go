@@ -1,10 +1,3 @@
-// check_states_handoff_test.go holds what a handoff does beside the check states settler
-// (check_states.go): a test handoff waits for no check state, as legion-envoy-v37.0.0's waits for
-// none; and no handoff stores or answers check_states_serial (recordHandoff), though the settler
-// appends check.state_changed. The rig is check_states_test.go's. Each
-// test's one bound is the test binary's deadline (testwait), but for the test of the drain after
-// the backfill migration, whose bound is the time the client of the release before this one waits
-// on a silent write (v37WriteSilence).
 package api
 
 import (
@@ -117,14 +110,6 @@ func handoffsOf(t *testing.T, database *store.Store, issue, phase string) (recor
 	return records, events
 }
 
-// TestATestHandoffStoresNoCheckStatesSerial: a test handoff waits for no check state (recordHandoff),
-// so it leaves handoffs.check_states_serial unset, as legion-envoy-v37.0.0
-// leaves it, and never 0: a reader that takes a serial as the issue's count of state events would
-// read 0 as "the states settled to none". After the tester's pass settles, a test handoff written
-// through POST /api/v1/issues/ACME-1/handoffs/test and one written through POST
-// /api/v2/issues/ACME-1/handoffs are each recorded, store null, and answer no check_states_serial
-// on their write; every read leaves a null serial out (TestAHandoffWithNoSerialAnswersNone). It
-// fails where a test handoff stores the issue's serial, 0 included.
 func TestATestHandoffStoresNoCheckStatesSerial(t *testing.T) {
 	t.Parallel()
 	rig := newSettledHandoffRig(t, checkStatesTwoChecks)
@@ -142,14 +127,6 @@ func TestATestHandoffStoresNoCheckStatesSerial(t *testing.T) {
 	}
 }
 
-// TestAHandoffWithNoSerialAnswersNone: a test handoff as the release before this one writes it,
-// with no serial, and a plan handoff written while a mark of the issue is due and no settler runs
-// answer no check_states_serial on any read of either version: by id, the phase's latest, and the
-// issue's list, /api/v2's with and without bodies. The plan handoff answers 201 and leaves the mark
-// due. A build whose test handoff waits for its issue's check states and stores their serial
-// answers the same for both handoffs, so the test proves no change of this release, and the
-// change's red-at-base list leaves it out: it guards that every read leaves out the null serial
-// every handoff this release writes stores.
 func TestAHandoffWithNoSerialAnswersNone(t *testing.T) {
 	t.Parallel()
 	rig := newSettledHandoffRig(t, checkStatesTwoChecks)
@@ -277,19 +254,7 @@ func refuseSettlesOf(t *testing.T, rig *checkStatesRig, issue string) {
 		when (old.issue_key = '`+issue+`') execute function refuse_a_settle()`)
 }
 
-// TestATestHandoffDuringTheBackfillDrainAnswersAtOnceWhileItsIssueCannotSettle: a test handoff
-// waits for no check state. Right after the backfill migration has marked 900 issues, about as
-// many as hold an open pull request in production, a process's settler on production's schedule
 // drains them, and every settle of the issue last in that queue fails (refuseSettlesOf). That
-// process serves the issue's test handoff: it answers 201 within v37WriteSilence, while the drain
-// still owes marks of other issues, records one test handoff and its handoff.recorded, stores no
-// check_states_serial and answers none, and the issue still owes its mark. The control is the same
-// handoff of the same issue holding no mark, which answers so whether or not a test handoff waits
-// for its issue's marks. It fails where a test handoff waits for the marks of its issue that are
-// due to settle: the settles fail, the wait runs out and the handoff answers 503
-// CHECK_STATES_UNSETTLED and records nothing, an answer the keyed layer keeps under the request's
-// Idempotency-Key, so the client of legion-envoy-v37.0.0, which asks again under that key after a
-// 5xx, never records the handoff.
 // If this test fails because it is brittle, delete it.
 func TestATestHandoffDuringTheBackfillDrainAnswersAtOnceWhileItsIssueCannotSettle(t *testing.T) {
 	t.Parallel()

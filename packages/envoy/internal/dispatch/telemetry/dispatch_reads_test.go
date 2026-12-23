@@ -19,21 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
 )
 
-// The fixture of Dispatch's reads: two projects, DR marked public and DH private, whose boot
-// snapshot names their repositories (DR acme/app, acme/lib and acme/shared; DH acme/secret and
-// acme/shared, so acme/shared is a private project's repository too), with every time set by hand
-// so each number below is a hand count. The window is 2026-12-14 to 2026-12-21.
-//
-//   - Stored timelines (events.issue_timeline_rows, as the refresh writes them): DR-1, a feature
-//     still open, its tester sent back once and visiting again now; DR-2, a bug done, its reviewer
-//     sent back once; DH-1, a bug done.
-//   - CI rows of DR's repositories, each run attempt and job with the rows of its earlier actions
-//     too: runs that succeeded, failed, timed out, were cancelled or skipped, a run still in
-//     progress, a run attempted twice, and a run and a job before the window; and DH's run and job.
-//   - Pull requests credited to DR's issues: acme/app#7 (opened 12-15 08:00, merged 10:00),
-//     acme/app#8 (opened 12-14 08:00, a later copy of that opening, merged 12-16 08:00),
-//     acme/shared#3 (opened 12-17 08:00, merged 09:00), acme/app#9 merged before the window and
-//     acme/app#10 not merged; and DH's acme/secret#5.
 const (
 	readsProject  = "DR"
 	hiddenProject = "DH"
@@ -44,13 +29,10 @@ var (
 	readsUntil = time.Date(2026, 12, 21, 0, 0, 0, 0, time.UTC)
 )
 
-// readsWindow is the fixture's window as a parameterized view's since and until arguments.
 const readsWindow = "since = '2026-12-14 00:00:00', until = '2026-12-21 00:00:00'"
 
-// at is a fixture time, "12-15 08:00", as ClickHouse reads a DateTime64(3, 'UTC').
 func at(when string) string { return "2026-" + when + ":00" }
 
-// fixtureTime is a fixture time as Go reads it.
 func fixtureTime(t *testing.T, when string) time.Time {
 	t.Helper()
 	parsed, err := time.ParseInLocation("2006-01-02 15:04:05", at(when), time.UTC)
@@ -60,9 +42,6 @@ func fixtureTime(t *testing.T, when string) time.Time {
 	return parsed
 }
 
-// visit is one element of a stored row's visits: a visit of stage, numbered, from started to ended
-// (still open where ended is empty), sent back by returnRow where it is not empty. Each element the
-// views read is named; ClickHouse fills the others with their defaults.
 func visit(t *testing.T, issueType, stage string, number int, started, ended, returnRow string) map[string]any {
 	t.Helper()
 	element := map[string]any{"issue_type": issueType, "stage": stage, "visit": number, "started_at": at(started), "return_row": returnRow}
@@ -74,16 +53,12 @@ func visit(t *testing.T, issueType, stage string, number int, started, ended, re
 	return element
 }
 
-// segment is one element of a stored row's segments, from from to to, open where it runs to now.
 func segment(t *testing.T, issueType string, position int, kind, name, from, to string, open bool) map[string]any {
 	t.Helper()
 	return map[string]any{"issue_type": issueType, "position": position, "kind": kind, "segment": name, "from_at": at(from), "to_at": at(to),
 		"minutes": fixtureTime(t, to).Sub(fixtureTime(t, from)).Minutes(), "open": map[bool]int{false: 0, true: 1}[open]}
 }
 
-// readsStore is a migrated store holding the fixture, its timeline refreshes held so that no
-// refresh writes the stored rows again, and a reader of it as legion_dispatch_reader, Dispatch's
-// login.
 func readsStore(t *testing.T) (*telemetrytest.Store, *telemetry.Reader) {
 	t.Helper()
 	store := sharedStore.Start(t, telemetrytest.EnvOptions())
@@ -160,8 +135,6 @@ func readsStore(t *testing.T) (*telemetrytest.Store, *telemetry.Reader) {
 	}
 	exec("INSERT INTO events.issue_timeline_rows (project, issue_key, visits, segments, life, computed_at) FORMAT JSONEachRow\n" + stored.String())
 
-	// Each run attempt's rows: its repository, id, attempt, action (with its rank), conclusion,
-	// workflow, event, start and end.
 	exec(`INSERT INTO events.ci_runs (repository, run_id, run_attempt, action, action_rank, conclusion, name, event, run_started_at, updated_at, received_at, written_at) VALUES
     ('acme/app', 100, 1, 'completed', 3, 'success', 'CI', 'pull_request', '2026-12-13 23:00:00', '2026-12-13 23:10:00', now64(3), now64(3)),
     ('acme/app', 101, 1, 'requested', 1, '', 'CI', 'pull_request', '2026-12-15 10:00:00', '2026-12-15 10:00:00', now64(3), now64(3)),
@@ -177,8 +150,6 @@ func readsStore(t *testing.T) (*telemetrytest.Store, *telemetry.Reader) {
     ('acme/shared', 401, 1, 'completed', 3, 'success', 'Deploy', 'push', '2026-12-17 09:00:00', '2026-12-17 09:15:00', now64(3), now64(3)),
     ('acme/secret', 301, 1, 'completed', 3, 'success', 'CI', 'push', '2026-12-15 09:00:00', '2026-12-15 09:10:00', now64(3), now64(3)),
     ('other/none', 501, 1, 'completed', 3, 'failure', 'CI', 'push', '2026-12-15 09:00:00', '2026-12-15 09:10:00', now64(3), now64(3))`)
-	// Each job's rows: its repository, run, attempt, id, action (with its rank), conclusion, name,
-	// workflow, start and completion.
 	exec(`INSERT INTO events.ci_jobs (repository, run_id, run_attempt, job_id, action, action_rank, conclusion, name, workflow_name, started_at, completed_at, received_at, written_at) VALUES
     ('acme/app', 100, 1, 999, 'completed', 4, 'failure', 'build', 'CI', '2026-12-13 23:01:00', '2026-12-13 23:30:00', now64(3), now64(3)),
     ('acme/app', 101, 1, 1001, 'queued', 1, '', 'build', 'CI', NULL, NULL, now64(3), now64(3)),
@@ -194,7 +165,6 @@ func readsStore(t *testing.T) (*telemetrytest.Store, *telemetry.Reader) {
     ('acme/shared', 401, 1, 4001, 'completed', 4, 'success', 'deploy', 'Deploy', '2026-12-17 09:01:00', '2026-12-17 09:11:00', now64(3), now64(3)),
     ('acme/secret', 301, 1, 3001, 'completed', 4, 'failure', 'build', 'CI', '2026-12-15 09:01:00', '2026-12-15 09:09:00', now64(3), now64(3))`)
 
-	// The credits, as Dispatch writes them, and GitHub's deliveries of the credited pull requests.
 	for i, credit := range []struct {
 		project, issue, repo string
 		number               int
@@ -213,10 +183,8 @@ func readsStore(t *testing.T) (*telemetrytest.Store, *telemetry.Reader) {
 		return `{"state":"closed","merged":"true","merged_at":"` + strings.Replace(at(when), " ", "T", 1) + `Z"}`
 	}
 	deliver("o7", "acme/app", 7, "opened", "12-15 08:00", opened)
-	// The merge is dated by its merged_at, not by its delivery a minute later.
 	deliver("m7", "acme/app", 7, "closed", "12-15 10:01", merged("12-15 10:00"))
 	deliver("o8", "acme/app", 8, "opened", "12-14 08:00", opened)
-	// A later copy of the same delivery: the earliest copy dates the opening.
 	deliver("o8", "acme/app", 8, "opened", "12-14 09:00", opened)
 	deliver("m8", "acme/app", 8, "closed", "12-16 08:00", merged("12-16 08:00"))
 	deliver("o3", "acme/shared", 3, "opened", "12-17 08:00", opened)
@@ -231,7 +199,6 @@ func readsStore(t *testing.T) (*telemetrytest.Store, *telemetry.Reader) {
 	return store, telemetry.NewReader(telemetry.Config{URL: store.URL, Read: telemetrytest.DispatchReader})
 }
 
-// figure is a number as the tests below write it: rounded to a tenth, NULL for none.
 func figure[N float64 | uint64](value *N) string {
 	if value == nil {
 		return "NULL"
@@ -239,7 +206,6 @@ func figure[N float64 | uint64](value *N) string {
 	return strconv.FormatFloat(math.Round(float64(*value)*10)/10, 'f', -1, 64)
 }
 
-// moment is a time as the tests below write it, NULL for none.
 func moment(value *time.Time) string {
 	if value == nil {
 		return "NULL"
@@ -269,11 +235,6 @@ func TestDispatchReads(t *testing.T) {
 	})
 }
 
-// Each issue's figures, as Dispatch's board reads them, are its stored segments by kind and name
-// and its stored visits by stage (events.issue_segment_figures, events.issue_stage_figures): DR-1's
-// tester has two segments, the second open, which runs to now at the read; two visits, one sent
-// back, one a repeat, and one open since 10:45; DR-2's reviewer has two visits, the first sent back,
-// the second a repeat of 10 minutes. An issue the read does not name gives no row.
 func dispatchIssueFigures(t *testing.T, reader *telemetry.Reader) {
 	scope := telemetry.Scope{Project: readsProject, Visible: []string{readsProject}}
 	since := time.Since(fixtureTime(t, "12-15 10:45")).Minutes()
@@ -285,7 +246,6 @@ func dispatchIssueFigures(t *testing.T, reader *telemetry.Reader) {
 	for _, row := range segments {
 		minutes := figure(&row.Minutes)
 		if row.Open == 1 {
-			// The open segment's minutes run to now: its first 30 minutes and the open one's time.
 			if open := row.Minutes - 30; open < since || open > since+10 {
 				t.Errorf("%s's %s %s minutes = %v, want 30 and the %v minutes since 10:45 at the read", row.IssueKey, row.Kind, row.Segment, row.Minutes, since)
 			}
@@ -330,12 +290,6 @@ func dispatchIssueFigures(t *testing.T, reader *telemetry.Reader) {
 	}
 }
 
-// The project CI views count each run attempt and each job once, by its newest row, and only once
-// it completed: success, failure (failure and timed_out), cancelled, and a skipped run in the
-// totals alone; each attempt of a run is a run; a run still in progress, a run before the window
-// and a repository the project's snapshot does not name count nowhere. Runs give a row for each day
-// of their starts and one for the window; jobs one for each workflow and job name, with the newest
-// failure and its run.
 func dispatchProjectCIViews(t *testing.T, reader *telemetry.Reader) {
 	scope := telemetry.Scope{Project: readsProject, Visible: []string{readsProject, hiddenProject}}
 	runs, err := reader.CIRuns(t.Context(), scope, readsSince, readsUntil)
@@ -380,10 +334,6 @@ func dispatchProjectCIViews(t *testing.T, reader *telemetry.Reader) {
 	}
 }
 
-// The lead times run from each pull request credited to the project's issues to its merge, as
-// events.issue_pull_requests dates them: the opening by its earliest copy, the merge by its
-// merged_at; a pull request merged before the window or not merged counts nowhere, and another
-// project's pull request is not the project's. A row for each merge day and one for the window.
 func dispatchLeadTimes(t *testing.T, reader *telemetry.Reader) {
 	rows, err := reader.LeadTimes(t.Context(), telemetry.Scope{Project: readsProject, Visible: []string{readsProject}}, readsSince, readsUntil)
 	if err != nil {
@@ -404,14 +354,7 @@ func dispatchLeadTimes(t *testing.T, reader *telemetry.Reader) {
 	}
 }
 
-// legion_reader reads Dispatch's numbers only through the views' public twins, which give no row of
-// DH, a private project, and give DR's, a public project's; the CI twins and the lead times' twin
-// keep out acme/shared, a repository DH names too. The control: legion_dispatch_reader reads DH's
-// rows, and DR's acme/shared rows, in the views under the twins, so the twins' want of them is their
-// filter's doing.
 func dispatchPublicReads(t *testing.T, store *telemetrytest.Store) {
-	// read counts the rows of project in view as login, those filter keeps; a project view is read
-	// over the fixture's window.
 	read := func(login telemetry.Login, view, project, filter string) int {
 		t.Helper()
 		query := "SELECT count() FROM events." + view + " WHERE project = '" + project + "'" + filter
@@ -452,16 +395,11 @@ func dispatchPublicReads(t *testing.T, store *telemetrytest.Store) {
 	}
 }
 
-// hiddenProjectNumbers answers each of the board's reads (each issue's segments and stage visits,
-// the project's stage stats and type summaries) that gives a number of DH, a project the viewer
-// does not see, to a limited member who sees DR alone.
 func hiddenProjectNumbers(t *testing.T, reader *telemetry.Reader) []string {
 	t.Helper()
 	return boardNumbers(t, reader, telemetry.Scope{Project: hiddenProject, Visible: []string{readsProject}}, "DH-1")
 }
 
-// boardNumbers answers each of the board's reads of scope, for issue, that gives a row, with its
-// count of rows.
 func boardNumbers(t *testing.T, reader *telemetry.Reader, scope telemetry.Scope, issue string) []string {
 	t.Helper()
 	ctx := t.Context()
@@ -490,11 +428,6 @@ func boardNumbers(t *testing.T, reader *telemetry.Reader, scope telemetry.Scope,
 	return found
 }
 
-// A limited member's board reads no number of a project hidden from them: as a viewer who sees DR
-// alone, the reads of DH's board (DH-1's segments and stage visits, DH's stage stats and type
-// summaries) give no row, while DR's board gives a row in each read, and a viewer who sees DH reads
-// DH's numbers, so DH has numbers to hide. TestTheBoardReadWithoutTheViewersFilterFindsTheHiddenProjectsNumbers
-// is the control.
 func dispatchHiddenBoard(t *testing.T, reader *telemetry.Reader) {
 	if found := hiddenProjectNumbers(t, reader); len(found) > 0 {
 		t.Errorf("a viewer who sees DR alone reads DH's board numbers: %q", found)
@@ -507,9 +440,6 @@ func dispatchHiddenBoard(t *testing.T, reader *telemetry.Reader) {
 	}
 }
 
-// The control of TestALimitedMembersBoardReadsNoNumberOfAHiddenProject: with the viewer's filter
-// dropped from every statement of the reader, the viewer who sees DR alone reads DH's numbers, so
-// that test's check fails.
 func dispatchHiddenBoardWithoutFilter(t *testing.T, reader *telemetry.Reader) {
 	telemetry.DropViewerFilter(t)
 	if found := hiddenProjectNumbers(t, reader); len(found) != 4 {
@@ -517,13 +447,6 @@ func dispatchHiddenBoardWithoutFilter(t *testing.T, reader *telemetry.Reader) {
 	}
 }
 
-// The reader's statements, sent to a server of the test's own that records each and answers a row
-// of events.issue_stage_figures as ClickHouse's JSONEachRow writes it: every statement keeps the
-// scope's project and the viewer's projects (has(...)), each a quoted literal, and asks for
-// JSONEachRow; the window views take the project's issues as 'DR-%' and the window to the
-// millisecond; a DateTime64 column decodes as a UTC time and NULL as nil. A scope whose project or
-// visible project is no project key, and an issue of another project, are refused before any
-// statement; no issue is no statement; and a deployment with no read login has no reader.
 func TestTheReadersStatementsKeepTheViewersProjects(t *testing.T) {
 	t.Parallel()
 	var (
@@ -559,7 +482,6 @@ func TestTheReadersStatementsKeepTheViewersProjects(t *testing.T) {
 			OpenSince: new(time.Date(2026, 12, 15, 10, 45, 0, 0, time.UTC)), ComputedAt: time.Date(2026, 12, 15, 11, 0, 0, 250e6, time.UTC)},
 		{Project: "DR", IssueKey: "DR-1", IssueType: "bug", Stage: "architect", Visits: 1, Minutes: 30, ComputedAt: time.Date(2026, 12, 15, 11, 0, 0, 250e6, time.UTC)},
 	}
-	// The api serves the rows as they are, so their JSON is what Dispatch shows.
 	got, err := json.Marshal(stages)
 	if err != nil {
 		t.Fatal(err)

@@ -145,29 +145,6 @@ func commentNodeReadable(t *testing.T, handler http.Handler, ref string) bool {
 	return false
 }
 
-// No event outruns its node: an event the server's write path appends reaches no subscriber of
-// its broker before the transaction that appended it commits, it arrives with its node readable
-// through the API the moment that transaction has committed, and a write that rolls back
-// publishes nothing at all.
-//
-// The write is the server's own comment write, driven over its route, and the stream is the
-// broker that write publishes into (Deps.Events), the fan-out every in-process consumer of a
-// committed event reads. The write is held through the route's own seam
-// (server.beforeDeliveryCommit), once its comment, its node and its comment.created event are
-// written and before its commit, and the events it appended are read through its own
-// transaction there. While it is held the run reads the stream and finds nothing of
-// this write's events there, and reads the comment's node through the API on a request of its
-// own and finds it absent. Released, the write commits, and the comment.created event arrives
-// on the stream with its node readable at the moment it arrives. The run does the whole sequence
-// again with the hold ending the write in a rollback, and once that write has answered, no event
-// of it is on the stream. So a publish before the commit, and a publish for a write that rolled
-// back, each fail here, and the failure prints the event and the node address it could not read.
-//
-// Each absence is read from the stream's buffer, with no span (heldEventPublished): the write
-// publishes on its own goroutine, straight into the subscription's buffer, and that goroutine
-// reaches the hold, and later writes its answer, after any publish of its own before either.
-// The run waits for the write to reach its hold, and for the committed event, through the shared
-// wait (testwait), whose one bound is its give-up 30 s before the test binary's deadline.
 func TestNoEventOutrunsItsNode(t *testing.T) {
 	t.Parallel()
 	handler, _, deps, served := newRegisteredTestServer(t, testServerOptions{})

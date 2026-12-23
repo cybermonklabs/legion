@@ -158,9 +158,6 @@ func threadRowWrites(t *testing.T, database *store.Store, login, threadID string
 	return row
 }
 
-// One request dismisses exactly the threads it names, of both kinds, and takes them out of the
-// Inbox list while leaving every other thread where it was. A dismissed thread is read as well, so
-// it counts as unread nowhere, and the Dismissed view lists it; restore puts it back.
 func TestDismissTakesTheNamedThreadsOutOfTheInbox(t *testing.T) {
 	t.Parallel()
 	seed := seedInboxRead(t)
@@ -228,9 +225,6 @@ func TestDismissTakesTheNamedThreadsOutOfTheInbox(t *testing.T) {
 	}
 }
 
-// A filtered request dismisses exactly the threads the list would answer under the same narrowing
-// whose newest reply is at or before dismiss_through: a thread written in since stays in the Inbox.
-// restore with the same filters puts back the ones dismissed at or before the mark.
 func TestDismissTakesWhatTheFiltersMatchThroughTheMark(t *testing.T) {
 	t.Parallel()
 	seed := seedInboxRead(t)
@@ -306,10 +300,6 @@ func TestDismissTakesWhatTheFiltersMatchThroughTheMark(t *testing.T) {
 	}
 }
 
-// A later write by somebody else brings a dismissed thread back, unread, and the person's own reply
-// does not: a reply sent from the Dismissed view leaves the thread there. That is
-// user_threads_record's one assignment (migration 20261105093501) for a Reply thread, and the
-// trigger of 20261105093507 for an Agent thread, whose own cases are the test below this one.
 func TestDismissEndsWhenSomebodyElseWritesAgain(t *testing.T) {
 	t.Parallel()
 	seed := seedInboxRead(t)
@@ -355,14 +345,6 @@ func TestDismissEndsWhenSomebodyElseWritesAgain(t *testing.T) {
 	}
 }
 
-// A changed ask answer is the write that moves no id at all: an answer's write is the ask itself
-// (migration 0096 passes new.id as p_write), so user_threads_record assigns last_reply_id the id
-// the row already held. The version is what says the write landed, and a press carrying the
-// version the page drew before the change writes nothing - the answer that page showed is not
-// the answer the thread holds now, so the thread stays in the Inbox, unread.
-//
-// A dismissal held to last_reply_id dismisses this thread over an answer nobody has read, which
-// is why the row reads both columns off user_threads rather than taking the route's word for it.
 func TestDismissLeavesAnAskThreadWhoseAnswerChanged(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -420,17 +402,6 @@ func TestDismissLeavesAnAskThreadWhoseAnswerChanged(t *testing.T) {
 	}
 }
 
-// The stale page on the Agent half: a session reply lands after the page drew the row, and the
-// press carries what that page drew. What refuses it is the newest-reply equality alone
-// (inboxDismissCheckAgentRoots): by the time the press arrives nothing in the thread is unread,
-// since the person read the conversation in the Agents page their Inbox tab never redrew, so
-// every unread reply is one the page drew and the drawn-unread clause passes.
-//
-// This is the row the equality is kept for. Every other row of a reply the page never drew is
-// refused by the drawn-unread clause, so without this one a later reader would take the
-// equality for a second spelling of the same test and drop it - and dropping it buries a reply
-// the page never showed. What it costs the Inbox is one more press: the row comes back drawn as
-// read, and a press from that page dismisses it.
 func TestDismissRefusesAnAgentRootWhoseNewestReplyThePageNeverDrew(t *testing.T) {
 	t.Parallel()
 	seed := seedInboxRead(t)
@@ -470,22 +441,6 @@ func TestDismissRefusesAnAgentRootWhoseNewestReplyThePageNeverDrew(t *testing.T)
 	}
 }
 
-// Every refusal, by status and code. The route's own, which say nothing of what the page drew:
-// an Ask row's id, which the Inbox draws no Dismiss on, a row id of neither shape, an id that is
-// not a uuid, the two forms together, a missing or unreadable dismiss_through where the filters
-// are used, a narrowing the list itself refuses, and a session, for whom the Inbox is nobody's.
-//
-// Then the seven seen_replies answers, what a named dismissal carries for every row it names,
-// with a row here for every shape each is refused in (readInboxDismissSeen and dismissInbox):
-// a row threads names and seen_replies leaves out, which is also what a client written before
-// the page's draw was asked for sends; an entry for a row threads does not name, which is a page
-// asking about a row it did not ask to dismiss; a reply: entry that is not that row's one
-// version; an agent: entry that is not the newest_reply and unread_replies the page drew - each
-// of those two refused where the entry or one of its values is of the wrong type, where the
-// row's own field is left out, and where the other kind's field is carried in its place, which
-// leaves the entry's own field out as well (a member beside its own fields is ignored instead:
-// TestDismissIgnoresAMemberANewerPageAdds); an id that is not a uuid; and the map on a restore,
-// which checks nothing, or beside the filters, where the server draws the rows itself.
 func TestDismissRefusesWhatItCannotChange(t *testing.T) {
 	t.Parallel()
 	fake := clocktest.New(time.Now().Add(-time.Hour))
@@ -568,11 +523,6 @@ func TestDismissRefusesWhatItCannotChange(t *testing.T) {
 	}
 }
 
-// A page of a newer build may carry a member of its own in what it drew, and a release rolls
-// with that page's requests reaching this build, so a member a seen_replies entry's shape does
-// not declare is ignored, as the body around it ignores one (readInboxDismissSeenEntry, and
-// docs/site/src/content/docs/dispatch/server/processes.md, "Two builds at once"). Both kinds of row here carry
-// such a member, and the dismissal lands on what this build read of each entry.
 func TestDismissIgnoresAMemberANewerPageAdds(t *testing.T) {
 	t.Parallel()
 	seed := seedInboxRead(t)
@@ -607,9 +557,6 @@ func TestDismissIgnoresAMemberANewerPageAdds(t *testing.T) {
 	}
 }
 
-// The Dismissed view reads newest dismissal first, a page at a time from the cursor the page before
-// it answered, and its own paging alone: limit and offset are refused there, as a cursor is refused
-// under every other state.
 func TestDismissedPagesFromItsCursor(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -659,13 +606,6 @@ func TestDismissedPagesFromItsCursor(t *testing.T) {
 	}
 }
 
-// Two dismisses by one person and a Mark all read beside them, over the same threads, at once: two
-// tabs, two devices, or a bulk dismiss racing the button. All three move the same user_threads rows
-// and all three append under the same project, so the rows and the project are all that can order
-// them - which is the lock order markInboxReadThreads writes down, taken by this route too. The
-// crossing is made rather than waited for, exactly as TestInboxReadRacingAnotherMarkAll makes it:
-// the two dismisses run on servers whose plans are forced apart (markAllOnPlan), so they reach the
-// caller's rows in two orders, and both queue behind a row the test holds (raceBehindGate).
 // If this test fails because it is brittle, delete it.
 func TestDismissRacingAnotherDismissAndAMarkAll(t *testing.T) {
 	t.Parallel()
@@ -746,8 +686,6 @@ func dismissRowIDs(threads []string) []string {
 	return rows
 }
 
-// A dismissal of a read thread leaves the Inbox's count where it was: state=unread answers the
-// unread rows alone, dismissed or not, so the badge never moves on a dismiss of something read.
 func TestDismissLeavesTheUnreadCountAsItWas(t *testing.T) {
 	t.Parallel()
 	seed := seedInboxRead(t)
@@ -774,8 +712,6 @@ func TestDismissLeavesTheUnreadCountAsItWas(t *testing.T) {
 	}
 }
 
-// A row the caller has nothing of - another person's thread, or an id no thread carries - changes
-// nothing and answers 0, as a read mark on a thread they never wrote in writes nothing.
 func TestDismissLeavesAThreadThatIsNotTheCallersAlone(t *testing.T) {
 	t.Parallel()
 	seed := seedInboxRead(t)
@@ -793,8 +729,6 @@ func TestDismissLeavesAThreadThatIsNotTheCallersAlone(t *testing.T) {
 	}
 }
 
-// One event per project the dismissal moved rows in, naming no thread, and one per session whose
-// agent thread it changed, exactly as the mark-all appends them.
 func TestDismissAppendsOneEventPerProjectAndSession(t *testing.T) {
 	t.Parallel()
 	seed := seedInboxRead(t)

@@ -253,16 +253,6 @@ func callbackAs(session string, input map[string]any) map[string]any {
 	return input
 }
 
-// R8 through each of its six routes: a reply to a block of a comment on an issue, of a comment on
-// a project document, of an ask's part and of a message, each holding the word twice, quotes its
-// second match, and every answer that carries the reply's block - the write's 201, the read of the
-// reply, its owner's list and the reply's own event or delivery frame - carries the quote and the
-// occurrence. The quote is matched against the block's plain text with its overlapping matches
-// counted: `aa` at occurrence 1 in `aaa`, the bold words of a heading quoted with no `#` and no
-// `**`, and a word past the 480th character of a message block, which the block's excerpt does not
-// hold. A quote with one match and no occurrence stores 0, and a reply that quotes nothing carries
-// neither member. An edit of the answered post that drops the word changes neither value, and the
-// block's edited_at says the text changed.
 func TestAReplyToABlockStoresTheWordsItQuotes(t *testing.T) {
 	t.Parallel()
 	handler, database, listener := newQuoteHandler(t)
@@ -422,13 +412,6 @@ func TestAReplyToABlockStoresTheWordsItQuotes(t *testing.T) {
 	}
 }
 
-// R8's refusals, through each of its six routes: occurrence without quote, quote without the
-// block field, an empty quote and an occurrence below 0 are each refused 400 with the code the
-// route gives a bad block field, its message naming the field; a quote the block does not hold and
-// an occurrence past its last match are 404 TARGET_NOT_FOUND; a word the block holds twice, with
-// no occurrence, is 409 TARGET_AMBIGUOUS, which names the count and asks for an occurrence. No
-// refused write stores a reply. The control: each route then takes the quote it was refused once
-// it names the occurrence. Each route's /api/v2 successor answers the same.
 func TestAReplyQuoteIsRefusedWhereTheBlockDoesNotHoldIt(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newQuoteHandler(t)
@@ -702,16 +685,6 @@ func deleteAsAnOlderBuild(t *testing.T, database *store.Store, table, id string)
 	}
 }
 
-// R8 once the answered post is deleted: every answer that carries a reply's reply_block leaves
-// out quote and occurrence, and its deleted_at is set. The comment and the issue message are
-// deleted through their routes; a direct message and a broadcast's copy belong to no issue, which
-// no route deletes (NOT_AN_ISSUE_MESSAGE), so each is marked deleted with the store's statement, as
-// the project document's comment is, as an older build deletes it. The reads are the reply's own,
-// its owner's lists, the broadcast, the agent's conversations, and the answer of each write,
-// delivery and reply route, read by a repeat of the write's key. The store still holds both
-// values. The events written before the delete keep them, as they keep the block's text; an edit
-// of a reply written after the delete writes an event with neither; and the delete event of a
-// reply to a post that stands carries neither either, as it carries no text.
 func TestADeletedPostLeavesNoQuoteOfItsWords(t *testing.T) {
 	t.Parallel()
 	f := newQuotedPosts(t)

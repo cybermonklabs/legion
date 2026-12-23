@@ -51,8 +51,6 @@ func expectAssignee(t *testing.T, got *string, want string) {
 	}
 }
 
-// A human who creates an issue is its assignee. Every identity names a person by lowercase
-// email, so the assignee is lowercase even when the identity header that named them was not.
 func TestCreateIssueByHumanAssignsCreatorLowercased(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -66,7 +64,6 @@ func TestCreateIssueByHumanAssignsCreatorLowercased(t *testing.T) {
 	expectAssignee(t, decodeBody[assigneeIssue](t, response).Assignee, "alice")
 }
 
-// A personal token acts for its owner: an issue it creates is assigned to that human.
 func TestCreateIssueByPersonalTokenAssignsOwner(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -85,11 +82,6 @@ func TestCreateIssueByPersonalTokenAssignsOwner(t *testing.T) {
 	expectAssignee(t, decodeBody[assigneeIssue](t, response).Assignee, "bob")
 }
 
-// The shared token has no owner, so a root issue it creates takes the project's default, the
-// chain's last step, and a child under a parent somebody holds inherits that person. Only a
-// PATCH that clears the assignee leaves an issue nobody holds (unassignIssue), and a child of
-// that issue reaches the default like any other create with nobody above it. An explicit
-// assignee always wins.
 func TestCreateIssueBySharedTokenInheritsParentOrTakesTheDefault(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -180,11 +172,6 @@ func TestIssueAssigneeRejectsUnlistedAndMalformedLogins(t *testing.T) {
 	expectAssignee(t, decodeBody[assigneeIssue](t, unchanged).Assignee, "alice")
 }
 
-// Anyone who has signed in may reassign; the update event carries the new assignee and PATCH
-// null clears it. A PATCH that does not mention assignee (the daemon's status writes) leaves it.
-// An assignee move names both logins in thread_logins, since the Inbox lists an open ask on an
-// open issue only to the person it is assigned to; a write that moves neither the status nor the
-// assignee carries no thread_logins at all.
 func TestPatchIssueReassignsClearsAndLeavesAssigneeAlone(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -286,13 +273,6 @@ func TestPatchIssueReassignsClearsAndLeavesAssigneeAlone(t *testing.T) {
 	}
 }
 
-// One PATCH that moves the status and the assignee together names the union of both sets,
-// sorted. Through a request the status half is empty whenever an assignee rides with it: only a
-// close or a reopen names anybody, a close withdraws the issue's open asks before this read, and
-// a closed issue refuses an assignee, so a reopen carries none. The union of two sets that both
-// have members is pinned on the read the event's own insert makes (events.IssueLoginsOf, the
-// assignees the write moved unioned into the logins of the issue's open asks), over an issue
-// whose open ask alice holds a Replies row on: alice is in both sets and is named once.
 func TestPatchMovingStatusAndAssigneeNamesBothMovesLogins(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -327,11 +307,6 @@ func TestPatchMovingStatusAndAssigneeNamesBothMovesLogins(t *testing.T) {
 	}
 }
 
-// An issue nobody holds is not an issue whose questions sit in nobody's Inbox: they reach the
-// default assignee of its project, the chain's last step (askedOfPersonExpression). A write
-// that gives such an issue an assignee takes those rows out of that person's list, so the event
-// names them beside the new assignee; naming only the new one would leave the default's open
-// Inbox holding a row the server no longer gives them.
 func TestAssigningAnIssueNobodyHeldNamesTheProjectDefault(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -351,7 +326,6 @@ func TestAssigningAnIssueNobodyHeldNamesTheProjectDefault(t *testing.T) {
 	}
 }
 
-// A summary carries the assignee, including null for an issue nobody holds.
 func TestListIssuesSummariesCarryAssignee(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -383,10 +357,6 @@ func TestListIssuesSummariesCarryAssignee(t *testing.T) {
 	expectAssignee(t, byTitle["Nobody's"], "")
 }
 
-// GET /users is the picker's option list: everyone who has signed in (`people`), sorted. It belongs
-// to no project, so every credential reads it on both versions and reads the same list: a person's
-// browser, the deployment's shared token, a personal token holding no scope and one holding the
-// person scope.
 func TestListUsersAnswersEveryCredential(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -428,7 +398,6 @@ func TestListUsersAnswersEveryCredential(t *testing.T) {
 	}
 }
 
-// With nobody in `people`, GET /users is an empty list, never null: the picker maps over it.
 func TestListUsersAnswersAnEmptyListWhenNobodyHasSignedIn(t *testing.T) {
 	t.Parallel()
 	mux := http.NewServeMux()
@@ -442,9 +411,6 @@ func TestListUsersAnswersAnEmptyListWhenNobodyHasSignedIn(t *testing.T) {
 	}
 }
 
-// GET /whoami tells a caller who the server takes it for: a human by lowercase email, whatever
-// casing the identity header carried, a personal token by its owner, the shared token by a null
-// owner.
 func TestWhoamiNamesHumanPersonalTokenOwnerAndSharedToken(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -483,22 +449,6 @@ func TestWhoamiNamesHumanPersonalTokenOwnerAndSharedToken(t *testing.T) {
 	}
 }
 
-// GET /whoami answers every caller the OAuth scopes its own credential holds, which is what
-// decides the routes it may call (gateRouteScopes): every scope of a person's own credential for a
-// person at a browser, p0 among them, the set its own row names for a personal token, p0 where its
-// maker gave it, none at all for the two credentials a deployment configures rather than a person,
-// and legion-status alone for a Legion daemon's own broker token, whose broker granted it. Of the
-// broker tokens only a Dispatch sign-in's holds p0, where its person ticked it, which
-// consented_token_test.go answers; no shared token or service-account token holds it. A named
-// broker token that names a person and no project holds none, even when its answer holds
-// legion-status: Dispatch reads that scope only on a token scoped to one project. A credential
-// holding none is answered an empty array and never null, so a reader need not tell "this
-// credential holds no scope" from "this build does not say". A personal token holding the person
-// scope is still kind `agent`, since the kind names the credential and the owner names the person
-// it acts for. Only an access token the secrets broker issued is answered a project_scope, its
-// own: the two broker rows answer named, and every other row answers none, which the dispatch
-// command reads as the credential carrying none. The server reads broker tokens through a stub
-// broker (newBrokerTokenRigOn), so one server answers every row.
 func TestWhoamiAnswersTheScopesEachCredentialHolds(t *testing.T) {
 	t.Parallel()
 	issuer := newServiceTokenIssuer(t)
@@ -643,23 +593,6 @@ func TestWhoamiAnswersTheScopesEachCredentialHolds(t *testing.T) {
 	}
 }
 
-// GET /whoami names read among the scopes of every read-only credential, read off the
-// credential's read-only mark and never stored among the scopes it holds, and answers the cut it
-// reads at, null for none: the read entry's token, a token narrowed from each kind of trade the
-// broker narrows (the golden file the broker's own test holds its narrowed answers to), and among
-// them the machine login's narrowed token with a cut, and a read-only personal token of each set
-// such a token may hold (readOnlyPersonalTokens). A read-person token that names its person, and a
-// personal token holding person beside read, are told person beside read, and no read-only token
-// is told approve. No read-only token is told that a person must sign in (sign_in_required
-// false), though several name a service and no person as a machine nobody signed in on does: no
-// sign-in lets a read-only token write. The control is a token that writes, told neither read nor
-// a cut.
-//
-// Each token is sent through the mounted handler, as a client sends it: the read-only gate lets
-// every read-only token through to whoami, a token that carries a cut included, and the request
-// resolves its token once (decideBrokerToken), so the sign-in decision whoami answers reads the
-// same caller its scopes and cut are read from. A handler called with no such request would
-// resolve the token a second time on a spent proof and read no caller there at all.
 func TestWhoamiNamesReadAndTheCutOfEveryReadOnlyToken(t *testing.T) {
 	t.Parallel()
 	rig := newBrokerTokenRig(t)
@@ -763,8 +696,6 @@ func unassignIssue(t *testing.T, handler http.Handler, key string) model.Issue {
 	return decodeBody[model.Issue](t, response)
 }
 
-// Every earlier step of the chain wins over the project's default, in order, and a create that
-// sends a null assignee names nobody, so it reaches the default as one that sends none does.
 func TestProjectDefaultAssigneeYieldsToEveryEarlierChainStep(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)

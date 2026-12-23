@@ -23,10 +23,6 @@ func assigneeAcceptanceBody(head string, end time.Time) map[string]any {
 	}
 }
 
-// An acceptance stands as it was written: after the issue moves from alice to bob, alice's
-// acceptance of acme/widgets#12 is still the pull request's acceptance, Dispatch refuses her any
-// new acceptance and keeps the old one, and bob's newer acceptance, written under a random id
-// since alice made the record under the head's acceptance id, replaces it.
 func TestAcceptanceForPRKeepsAFormerAssigneesAcceptanceAfterAReassignment(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)

@@ -394,12 +394,6 @@ func (tour *routeTour) handoff(t *testing.T, issue tourIssue) string {
 	}](t, created).ID
 }
 
-// An issue's comments read through /api/v1 and then /api/v2, one after the other and then again,
-// answer each version its own body - a bare array and an envelope - though the second round of each
-// is the answer that version's route kept (list_answers.go): the kept answers are filed under each
-// version's own route, and a validator one version gave is no validator of the other's answer.
-// A missing issue's list is 404 ISSUE_NOT_FOUND under
-// /api/v2, where /api/v1 answers it the empty list as it always has.
 func TestTheIssueCommentListAnswersEachVersionItsOwnShape(t *testing.T) {
 	t.Parallel()
 	tour := newRouteTour(t)
@@ -479,16 +473,6 @@ func (tour *routeTour) editedMessage(t *testing.T, issue tourIssue) string {
 	return id
 }
 
-// TestV2PostCorrections holds the corrections of a comment and of an issue message, and their
-// edits and deletes, to the architect's rulings of 2026-11-24 on #3512's rows: each corrections
-// read is a log by edited_at,id, its before and after refused 400 POSITION_INVALID where they are
-// no RFC3339 time and correction id and its after where no correction was written at or after it,
-// its envelope answering the post's own deleted_at and deleted_by beside the items; two corrections
-// written at one time are paged across one at a time, neither lost nor repeated; a deleted post's
-// corrections answer deleted_at set and every body empty; an id no post has is the post's own 404;
-// and the edit and the delete of either post refuse a caller that is not its author 403
-// NOT_AUTHOR, a deleted post's edit 409
-// POST_DELETED.
 func TestV2PostCorrections(t *testing.T) {
 	t.Parallel()
 	tour := newRouteTour(t)

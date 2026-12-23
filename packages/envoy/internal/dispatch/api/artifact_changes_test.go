@@ -30,8 +30,6 @@ type servedSection struct {
 	AfterOccurrence *int    `json:"after_occurrence,omitempty"`
 }
 
-// String is the entry as the route's JSON spells it, so a failure prints the place a run stands
-// at rather than the addresses its pointers hold.
 func (section servedSection) String() string {
 	encoded, err := json.Marshal(section)
 	if err != nil {
@@ -103,9 +101,6 @@ func requireChanges(t *testing.T, changes servedChanges, sections []servedSectio
 	}
 }
 
-// A change to the text above the first `##` section, and to nothing else, is named: that run of
-// the text outside every `##` section is named under the heading "" and occurrence 0, at its
-// place before the first section, and the `##` section after it, left as it was, is not named.
 func TestAChangeBeforeTheFirstSectionNamesTheRunBeforeTheFirstSection(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -117,9 +112,6 @@ func TestAChangeBeforeTheFirstSectionNamesTheRunBeforeTheFirstSection(t *testing
 		[]servedSection{runBeforeTheFirstSection("changed")}, []servedBlockRef{})
 }
 
-// A requirement only the later version holds is added, and one only the earlier holds is
-// removed; a requirement left as it was is not named. The section holding them changed with
-// them, and is named too.
 func TestTheChangeSetNamesAnAddedAndARemovedRequirement(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -135,10 +127,6 @@ func TestTheChangeSetNamesAnAddedAndARemovedRequirement(t *testing.T) {
 		})
 }
 
-// A check whose `run` changed, one whose words changed, and one that names another CI run in its
-// `ci_check` are each named changed; a check left as it was is not. The checks stand outside every
-// `##` section, and the document has none, so its whole text is one run before the first section,
-// the one section named.
 func TestTheChangeSetNamesACheckWhoseRunOrWordsChanged(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -177,9 +165,6 @@ func answeredDecisionSpec(t *testing.T, handler http.Handler) string {
 	return issue.PrimaryArtifactID
 }
 
-// An answer a person gave to an ask block is the whole difference between the version before
-// it and the version it wrote: the change set is ask-only, and names no section and no block,
-// the section that holds the block included.
 func TestAnAnsweredAskAloneIsADecisionOnlyChange(t *testing.T) {
 	t.Parallel()
 	handler := approvalCarryHandler(t)
@@ -194,8 +179,6 @@ func TestAnAnsweredAskAloneIsADecisionOnlyChange(t *testing.T) {
 	}
 }
 
-// An answer beside a change to a section's words is no ask-only change: the changed section
-// is named, and neither the ask block nor the section holding it is.
 func TestAnAskAnsweredBesideAChangedSectionIsNoDecisionOnlyChange(t *testing.T) {
 	t.Parallel()
 	handler := approvalCarryHandler(t)
@@ -206,8 +189,6 @@ func TestAnAskAnsweredBesideAChangedSectionIsNoDecisionOnlyChange(t *testing.T) 
 		[]servedSection{{Heading: "Rollout", Occurrence: 0, Change: "changed"}}, []servedBlockRef{})
 }
 
-// Two sections under one heading are two sections, told apart by how many before each carry that
-// heading: a change to the second names occurrence 1 and leaves the first unnamed.
 func TestTwoSectionsOfOneHeadingAreToldApartByOccurrence(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -230,8 +211,6 @@ func sectionedPlan(sections ...string) string {
 	return "# Plan\n\n" + strings.Join(sections, "\n")
 }
 
-// A section lifted from last to first is the only section named: the three it passed keep their
-// order, so none of them moved, though each stands one place lower.
 func TestTheChangeSetNamesASectionLiftedToTheTopAsTheOnlyOneMoved(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -243,10 +222,6 @@ func TestTheChangeSetNamesASectionLiftedToTheTopAsTheOnlyOneMoved(t *testing.T) 
 		[]servedSection{{Heading: "Rollout", Occurrence: 0, Change: "moved"}}, []servedBlockRef{})
 }
 
-// A section that moved and whose text changed is named changed, once, and never moved: its text
-// is what a reader must read again. Two pairs of sections swap here, and the one moved of the
-// first pair is the one whose words changed, while the one moved of the second kept its words and
-// is named moved.
 func TestAMovedSectionWhoseTextChangedIsNamedChangedNotMoved(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -260,8 +235,6 @@ func TestAMovedSectionWhoseTextChangedIsNamedChangedNotMoved(t *testing.T) {
 	}, []servedBlockRef{})
 }
 
-// A reorder beside an added section names both, in the later version's order: the moved section
-// where the later version holds it, and the added one after it.
 func TestTheChangeSetNamesAReorderBesideAnAddedSection(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -285,13 +258,6 @@ func setextAppendixRun(words string) string {
 	return "Appendix\\\nnotes\n===\n\n" + words + "\n"
 }
 
-// A heading that holds a line break cuts the document as every heading of its level does, though
-// the store writes it in setext form, with no `#`. A `##` one opens a section, named by its
-// heading's text with the line break a line feed, so a change under it is named under it and not
-// under the section before it. A `#` one closes the section before it, so a change under it is the
-// run of text after that section, and that section, left as it was, is not named. The first read
-// holds the test to the setext form: a store that wrote these headings with `#`s would test
-// nothing here.
 func TestAChangeUnderASetextHeadingIsNamedUnderThatHeading(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -310,19 +276,6 @@ func TestAChangeUnderASetextHeadingIsNamedUnderThatHeading(t *testing.T) {
 		[]servedSection{runAfterSection("Risks", 0, "changed")}, []servedBlockRef{})
 }
 
-// A section's place is among every top-level unit of the document: the `##` sections and each run
-// of text outside every section, which a `#` heading opens. Each run is named on its own, at the
-// place it stands. So a `# Appendix` run lifted above a section, its words the same, is that run
-// moved, named after the section the later version holds it after. Lifted to the top, it joins
-// the title's run: that run's text changed before the first section, and the run the earlier
-// version held after Risks is removed. Lifted with its words changed, it shares neither its text
-// nor its place with a run of the earlier version, so it is added where it now stands and the
-// earlier run is removed where it stood. A section moved across the heading swaps places with the
-// run, and of the two the one the later version holds second is named: the run, after Scope, when
-// Scope moves above the heading, and Scope when it moves below. A swap or a lift of `##` sections
-// beside such a run names the section it names without one, and the run keeps its place among the
-// units, so it is not named although another section now stands before it. Each case is one pair
-// of consecutive versions of one document, compared on its own.
 func TestATopLevelHeadingLiftedAboveASectionNamesEachRunWhereItStands(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
@@ -387,15 +340,6 @@ func TestATopLevelHeadingLiftedAboveASectionNamesEachRunWhereItStands(t *testing
 	}
 }
 
-// Each run of text outside every `##` section is named at the place it stands, so a reader is
-// sent to that run and not to the top of the document. A `#` heading whose words changed where it
-// stands is one run changed after the section before it; one added between two sections is added
-// there; one removed is removed after the section the earlier version held it after. Two runs
-// that change at once are each named, in document order: the title's before the first section,
-// then the `#` heading's after its section. A `#` heading the document holds twice, with the same
-// words, is two runs: removing one copy names that copy removed where it stood, and adding a copy
-// names it added where it now stands, and the other copy, which keeps its words and its place, is
-// not named, nor is any section that kept its place.
 func TestTheChangeSetNamesEachRunOutsideTheSectionsWhereItStands(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
@@ -454,15 +398,6 @@ func TestTheChangeSetNamesEachRunOutsideTheSectionsWhereItStands(t *testing.T) {
 	}
 }
 
-// R2 of dispatch://INFRA-175 sends the session holding the work a task naming what an approved new
-// version changed, read off this change set. decision_only (ask blocks alone) tells nobody anything
-// of the work, and unchanged is no change at all; neither sends a task. Every other change set
-// must name a section or a block, since one that names neither tells the session the document
-// changed and nothing of where to read. This test drives the route over each kind of pair this
-// tree has met, and holds each to that invariant - exactly one of ask-only, unchanged, and
-// at least one item named - and to the one of the three its case must be. The store renders every
-// upload, so a version that differs from the one before it in blank lines alone is stored as the
-// same text, and is unchanged as an identical version is.
 func TestTheChangeSetEitherNamesWhatChangedOrReportsNoChange(t *testing.T) {
 	t.Parallel()
 	const (
@@ -582,13 +517,6 @@ func TestTheChangeSetEitherNamesWhatChangedOrReportsNoChange(t *testing.T) {
 	}
 }
 
-// Every block the change set names carries an id its own stored version names. The parse gives a
-// block that repeats an earlier block's id a fresh id of its own, and a typed block that shares its
-// id with an ask before it is one such block, so a version that holds either is read with ids in
-// neither document. No block is named under such an id: named, it would be an addition and a
-// removal of blocks neither version holds. The block whose id the stored text does name is
-// compared under it as any other. The texts are compared as the route compares two stored
-// versions (compareVersions): no write path stores a repeated id, so none can be uploaded.
 func TestAChangeSetNamesNoBlockUnderAnIDNeitherStoredVersionCarries(t *testing.T) {
 	t.Parallel()
 	requirement := func(id, words string) string { return ":::requirement{#" + id + "}\n" + words + "\n:::\n\n" }
@@ -625,8 +553,6 @@ func TestAChangeSetNamesNoBlockUnderAnIDNeitherStoredVersionCarries(t *testing.T
 	}
 }
 
-// A pair whose from is not below its to is refused 400 INVALID_VERSION, as a version number that
-// is not positive is, and the refusal is the error envelope every artifact route answers.
 func TestTheChangeSetRefusesFromNotBelowTo(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -643,9 +569,6 @@ func TestTheChangeSetRefusesFromNotBelowTo(t *testing.T) {
 	}
 }
 
-// A version the document does not have is 404 NOT_FOUND, the answer GET …/versions/{number}
-// gives it, and the version it names is in the message; an id that names no artifact is the 404
-// ARTIFACT_NOT_FOUND every artifact route answers.
 func TestTheChangeSetAnswersAMissingVersionNotFound(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -668,13 +591,6 @@ func TestTheChangeSetAnswersAMissingVersionNotFound(t *testing.T) {
 	}
 }
 
-// GET /api/v2/artifacts/{id}/changes answers the change set GET /api/v1/artifacts/{id}/changes
-// answers, its two versions named by the decoded query's version_from and version_to.
-// /api/v1 keeps its own keys, and from
-// and to are no keys of the /api/v2 row, so a /api/v2 query naming them is refused 400
-// QUERY_KEY_UNKNOWN as any undeclared key is. A pair the /api/v2 row does not take is 400
-// INVALID_QUERY, a version the document does not have the 404 NOT_FOUND /api/v1 answers, and an id
-// that names no artifact 404 ARTIFACT_NOT_FOUND.
 func TestTheV2ChangeSetIsTheV1ChangeSetUnderItsOwnKeys(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)

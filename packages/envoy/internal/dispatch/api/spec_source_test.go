@@ -80,12 +80,6 @@ func specSourceFake(repos ...string) *fakeGitHubApp {
 	return fake
 }
 
-// A project names the repositories whose approved spec it holds: a PUT names a repository a
-// source on a branch and answers the source, a second PUT moves it to another branch and keeps one
-// row, the list answers each source by repository, and a DELETE takes it out. Each of those writes
-// appends settings.spec_source.updated naming the source and its writer. A blank branch, a project
-// that does not exist and the removal of a repository that is no source are refused, and none of
-// them writes a row or an event.
 // If this test fails because it is brittle, delete it.
 func TestAProjectNamesItsSpecSources(t *testing.T) {
 	t.Parallel()
@@ -148,11 +142,6 @@ func TestAProjectNamesItsSpecSources(t *testing.T) {
 	}
 }
 
-// A save takes only the name of a branch of a repository the GitHub App reads, as an
-// architecture source's save does (checkSourceAccess): a full commit SHA, HEAD, a refs/ path and a
-// branch the repository does not have are each 409 SOURCE_ACCESS naming the value and the
-// repository, and so is a repository the App is not installed on. None writes a row or an event,
-// and re-pointing a saved source at one leaves it on its branch.
 func TestASpecSourceIsReadFromABranchTheAppReads(t *testing.T) {
 	t.Parallel()
 	handler, database := newArchitectureSourceServer(t, specSourceFake("acme/app"))
@@ -190,12 +179,6 @@ func TestASpecSourceIsReadFromABranchTheAppReads(t *testing.T) {
 	}
 }
 
-// Every write of a spec source is a write of a setting, so each needs the settings scope. The
-// shared token, which holds no scope, is refused 403 OAUTH_SCOPE_REQUIRED naming settings for a
-// new source, for a move and for a removal, each leaving the sources as they stood and appending
-// no event. A token holding settings alone names a source, saves it again, moves it to another
-// branch, which needs no person scope any more, and removes it, naming its session in the body or
-// in the session query parameter.
 func TestEverySpecSourceWriteNeedsTheSettingsScope(t *testing.T) {
 	t.Parallel()
 	handler, database := newArchitectureSourceServer(t, specSourceFake("acme/app"))

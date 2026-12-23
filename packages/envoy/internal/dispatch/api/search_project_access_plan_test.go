@@ -325,37 +325,6 @@ type planCorpusNode struct {
 	Plans      []planCorpusNode `json:"Plans"`
 }
 
-// TestTheProjectAccessTestsKeepEachStatementsPlan compares the buffers each statement reads
-// with and without its access tests. Page statements use generic and custom plans; BM25 reads use
-// the simple protocol and the same scan settings as production. For a reader of every project,
-// each growing table and the whole statement may read at most a quarter more shared buffers than
-// without the tests, beside a margin of 64 for the tests' own reads. A plan may read a table
-// another way than the statement without the tests, provided it does not read more of it. Written
-// as a coalesce or a case, an access test is priced as passing half the rows, which can make the
-// planner trade owner reads by primary key for whole reads of issues, artifacts and embeddings.
-//
-// bob, who may not read VAULT, pays for nothing but the rows he may read: each statement reads, for
-// him, no more than a quarter more shared buffers, beside 64, than a reader of every project reads
-// running the same search narrowed to the projects bob may read - the same statement and
-// arguments, a search of several projects naming only those of OPEN and VAULT bob may read. A
-// search naming several projects binds only those of them the caller may read (projectArgument),
-// a window arm of the unjoined shapes drops a window of a project he may not read on its own label
-// before it reads the window's owner (searchLabelReadable), and a post's project at a cut is its
-// keyword version's own (searchAsOfVersionThen), not a read of its issue. A walk whose limit the
-// readable rows do not fill still comes back short and sorts them exactly a second time
-// (searchMeaningCandidates), for bob as for any reader whose candidates do not fill it.
-//
-// The counts are only the plans' while nothing else changes the server: the seed turns autovacuum
-// off on the corpus's tables and analyzes once the corpus is drained (seedPlanCorpus), and the test
-// runs in a Bazel part of its own, on a Postgres no other test's DDL reaches (ACCESS_PLAN,
-// BUILD.bazel). While another database on the same server ran DDL, the statement with its access
-// tests read 817 shared buffers where it reads 606.
-//
-// Where a read fails a bound, the test logs each node of both reads' plans with the shared
-// buffers it read itself, beside each read run again at once (logPlanCorpusReads), so a failure
-// names the node and relation that took the buffers and whether a second run reads them too. A
-// control covers it: an unindexed lookup of issues planted in the one-project BM25 read must fail
-// the bound.
 func TestTheProjectAccessTestsKeepEachStatementsPlan(t *testing.T) {
 	t.Parallel()
 	f := seedProjectAccess(t, true)

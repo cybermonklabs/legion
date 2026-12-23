@@ -23,8 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestEveryStatusFallsInOneGroup: statusGroup gives each status the group of its row in the table
-// below, and no group to a string that is not a status.
 func TestEveryStatusFallsInOneGroup(t *testing.T) {
 	t.Parallel()
 	groups := map[string]group{
@@ -197,10 +195,6 @@ func ruleRefusalBody(holders []ruleHolder) map[string]any {
 	}
 }
 
-// TestAParentIsDoneOnlyWhenEachChildIsDone: with the rule on, a parent's move to done is refused
-// while a child of it is not done, over three levels. Each refusal names the issue that holds the
-// rule, with its status. Closed from the bottom up, each issue of a chain is closed once each
-// child of it is done.
 func TestAParentIsDoneOnlyWhenEachChildIsDone(t *testing.T) {
 	t.Parallel()
 	rig := newRuleRig(t, true)
@@ -220,9 +214,6 @@ func TestAParentIsDoneOnlyWhenEachChildIsDone(t *testing.T) {
 	}
 }
 
-// TestAReparentAndACreateAreCheckedToo: with the rule on, a change of parent that puts an open
-// issue under a done parent is refused, and so is a create under a done parent. A create under a
-// parent that has not started is taken, since a new issue is in triage.
 func TestAReparentAndACreateAreCheckedToo(t *testing.T) {
 	t.Parallel()
 	rig := newRuleRig(t, true)
@@ -238,12 +229,6 @@ func TestAReparentAndACreateAreCheckedToo(t *testing.T) {
 	}
 }
 
-// TestTheRuleJudgesOnlyThePairsAWriteChanges: with the rule on, a write is judged by the pairs it
-// changes. Beside a pair that broke the rule before the write (a done parent over a child in
-// todo, written straight into the database), a write that leaves that pair as it is, is taken: a
-// PATCH that names the status the child already has, a status change of the child's own child,
-// which judges only its pair with the child, and the unlink of the child, while an issue in work
-// is still under the child.
 func TestTheRuleJudgesOnlyThePairsAWriteChanges(t *testing.T) {
 	t.Parallel()
 	rig := newRuleRig(t, true)
@@ -272,9 +257,6 @@ func TestTheRuleJudgesOnlyThePairsAWriteChanges(t *testing.T) {
 	}
 }
 
-// A done write over an open foreign child is a parent-rule conflict; a retro write passes
-// the parent rule and is refused by refuse_open_foreign_children instead. An icebox child
-// holds the parent rule against done even though it passes the open-child check.
 func TestTheParentStatusRuleDecidesBeforeTheOpenForeignChildCheck(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{documentClock: clocktest.Held(), parentStatusRuleProjects: []string{"CORE", "SIDE"}})
@@ -313,15 +295,6 @@ func TestTheParentStatusRuleDecidesBeforeTheOpenForeignChildCheck(t *testing.T) 
 	}
 }
 
-// TestACreateRacingItsParentsCloseIsRefusedEitherWay: a create under a parent and the close of
-// that parent end the same way in either order, with the rule on. Neither holds a row lock or an
-// owner lock of the other's issues: both take the deployment dependency lock first
-// (lockIssueDependencyWrite), the create because it names a parent and the close because its
-// project is one the rule holds in, so one waits for the other and the second reads what the
-// first committed. Each order is made by a transaction of the test's own that holds that lock and
-// does the first write's work. Each wait is on the backend of the write under test
-// (oneConnectionHandler), which pg_locks shows queued behind the test's transaction
-// (storetest.QueuedBehind): the dependency lock is a blocking advisory lock, so its waiter queues.
 func TestACreateRacingItsParentsCloseIsRefusedEitherWay(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -413,9 +386,6 @@ func awaitNoSettlementOwed(t *testing.T, database *store.Store) {
 	})
 }
 
-// TestTheParentStatusRuleWaitsForItsSetting: with the rule in no project, each write
-// that the rule's tests above see refused is taken, on the PATCH, on the create and on the
-// status-change route, whose call with no option writes the status alone and moves no child.
 // If this test fails because it is brittle, delete it.
 func TestTheParentStatusRuleWaitsForItsSetting(t *testing.T) {
 	t.Parallel()
@@ -452,14 +422,6 @@ func TestTheParentStatusRuleWaitsForItsSetting(t *testing.T) {
 	})
 }
 
-// TestAStepAndItsCommentCommitTogether: a write of an issue that carries a comment (writeIssue's
-// issueWriteCall.comment) writes the comment in its own transaction, after its own events. Refused
-// under its locks, here by R24 with the rule on, the write leaves no comment and no event. The same
-// call, taken once the child that refused it is done, leaves exactly one comment: written by
-// Dispatch's system actor with the body given, with the reference that the body makes, and with
-// its comment.created event on the issue after the issue's own event. One transaction wrote each
-// of those rows (their xmin), and the write answers the comment's event as its last on the issue.
-// The event of a system author wakes nobody.
 func TestAStepAndItsCommentCommitTogether(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -581,13 +543,6 @@ var ruleStatusWriters = []struct {
 	}},
 }
 
-// TestAChildsReopenUnderAClosedParentMovesEachClosedAncestorToInProgress: rule 1, a closed issue
-// has no open issue below it. With the rule on, a status write that reopens an issue under a
-// closed parent is taken, and in the same write each closed issue above it moves to in_progress,
-// as a reopen of it would: its closed_at is cleared, the ask its close withdrew is open again, and
-// its issue.updated (status in_progress, changed status and closed_at) commits in the one
-// transaction that wrote the reopened issue's own. The open issue above the closed ones keeps its
-// status and gets no event, and no link moves. Each writer of a status alone reopens them.
 func TestAChildsReopenUnderAClosedParentMovesEachClosedAncestorToInProgress(t *testing.T) {
 	t.Parallel()
 	rig := newRuleRig(t, true)
@@ -677,9 +632,6 @@ func ruleStatusEvents(t *testing.T, database *store.Store, key string, seq int) 
 	return events
 }
 
-// TestAHoldOfAParentIsTakenAndChangesNoChild: with the rule on, a parent's move to a hold - backlog,
-// icebox or triage - over children in work is taken, and changes no child: each child keeps its
-// status and its parent. Each writer of a status alone takes it.
 func TestAHoldOfAParentIsTakenAndChangesNoChild(t *testing.T) {
 	t.Parallel()
 	rig := newRuleRig(t, true)
@@ -706,11 +658,6 @@ func TestAHoldOfAParentIsTakenAndChangesNoChild(t *testing.T) {
 	}
 }
 
-// TestAWriteUnderAHeldParentIsTaken: with the rule on, a parent held on the backlog over a child
-// still in work, as a person's hold of a running tree leaves it, takes every status write of its
-// children: the child in work moves on to testing, and its siblings on the backlog move into work,
-// through each writer of a status alone. The parent stays held. The hold is written straight into
-// the database, so the test reads only what the children's writes do.
 func TestAWriteUnderAHeldParentIsTaken(t *testing.T) {
 	t.Parallel()
 	rig := newRuleRig(t, true)

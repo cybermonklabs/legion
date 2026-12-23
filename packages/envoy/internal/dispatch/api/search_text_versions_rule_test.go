@@ -284,42 +284,6 @@ type r3AtCut struct {
 	answers []*statementAnswer
 }
 
-// TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce holds R3 under the rule: a search
-// at a past time answers the same items in the same order for every cut
-// it answers with every row whole, on a table the keyword fill's background pass narrowed, on one
-// it narrowed twice over a log that grew between, and on a restore of the whole database.
-//
-// The fixture is written into a database W (r3World.writeRound): six issues of six or seven spec
-// versions (r3Issues), each with two comments, one of them edited, a message, edited, and an ask,
-// edited. Four databases hold it:
-//
-//   - A, filled with no sweep: every row whole, as the table is today. It is restored from a dump
-//     of W that holds no row of the keyword table, its cursor or its marks (r3KeywordTables), B is
-//     a file copy of it made before either is filled, and each is filled from no row.
-//   - B, filled and then swept to its end (textversions.SweepToEnd).
-//   - C, W itself: filled and swept after r3Half of its rounds, then filled to its end and swept
-//     again, so a version the second half replaced is narrowed by the second sweep.
-//   - D, B dumped with pg_dump -Fc and restored with pg_restore into a new database: the whole
-//     database, artifact_versions with it, since a narrowed row gives its whole vector back only
-//     from the artifact_versions.search it names, which a restore must bring with it.
-//
-// Each issue's last version stays its latest, whole, so a cut between an issue's first and last
-// versions reaches a version B, C and D hold narrowed, and a cut after its last version the whole
-// latest one. At the cut of each event of the log (r3Cut) and for each query of the list
-// (r3Queries), the test builds the keyword statement at that cut as the route builds it on each
-// database (TextVersionsAt, then searchAsOfQuery with ranksFirstAtACut as the route reads it),
-// and runs it there. B, C and D must answer every row A answers, in A's order, and answer wherever
-// A answers. The test counts the (cut, query) pairs whose answer on A holds an issue whose version
-// at the cut B holds narrowed, and those whose answer holds an issue's whole latest version, and
-// requires both above zero. Six of the queries (r3RouteQueries), at the first, the middle and the
-// last cut, also go to each database through the search route with as_of, and must answer there
-// what they answer on A.
-//
-// The restore runs a pg_dump and a pg_restore of the server's major version or later, the two PATH
-// gives where both are, else the two of the newest /usr/lib/postgresql/<major>/bin that holds both,
-// and the test fails, naming each pair it tried and the server's version, where none gives both
-// (requireR3RestoreTools). The two switches r3StrippedSwitch and r3StoredRankSwitch make it fail,
-// naming the query and the cut.
 // If this test fails because it is brittle, delete it.
 func TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce(t *testing.T) {
 	t.Parallel()

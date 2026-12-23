@@ -1,21 +1,3 @@
-// issue_resolved_priority_test.go holds Dispatch to J1 and J2 of dispatch://INFRA-5793 (check
-// j-c-api). An issue with no priority of its own takes the priority of the nearest issue above it
-// on its parent chain that has one, in any project, within parentDepthCap links: every read answers
-// it as resolved_priority beside the issue's own priority, with priority_from naming the issue it
-// comes from, and every reader shows, filters, orders and counts the issue by it. A move under
-// another parent and a clear of an issue's own priority need the p0 scope where they make the issue,
-// or an issue under it that takes its priority from it, go to P0, and so does a new issue with no
-// priority under a parent that reads P0, unless the writer's session is that parent's architect. A
-// detach never needs p0.
-//
-// Every row reads j-c-api's seed (seedResolvedPriorities), and each write row a fresh copy of it.
-//
-// The plan's decision 20 builds J1's clause that a reader who cannot see the project of the issue
-// a priority comes from gets none, and with it the conditional rows of R2, R4 and R5, only where
-// an issue read calls access.Resolve or access.VisibleProjectsSQL, INFRA-3862's read rule. No issue
-// read calls either, so this file holds none of those rows.
-//
-// The tests need DISPATCH_TEST_DATABASE_URL, as every test of this package that opens a store.
 package api
 
 import (
@@ -269,14 +251,6 @@ func (n issueNames) requireFiledAs(t *testing.T, handler http.Handler, what stri
 	n.requireResolvedAs(t, "GET /api/v1/issues/{key}", want, read.Priority, read.ResolvedPriority, read.PriorityFrom)
 }
 
-// TestTheReadAndTheListResolveThePriorityFromTheNearestIssueAbove (R2): on the seed, GET
-// /api/v1/issues/{key} and the listing of each issue's project answer each issue's own priority as
-// seeded and the priority of the nearest issue above it that has one, in any project: C and G 0
-// from A, C0 0 its own, M2 2 its own, M2c 2 from M2, M0c 0 from M0, Nc none, X 1 from Q. A walk of
-// the root's priority alone answers M2c 0 and M0c 1, and fails those lines. In a chain made by
-// direct SQL whose one priority is its root's P0, the issue 32 links below the root reads 0 from
-// it, and the issue 33 links below reads none: the walk stops at parentDepthCap links. After a
-// person's write of A's priority to 1, the next read of C and G answers 1 from A.
 func TestTheReadAndTheListResolveThePriorityFromTheNearestIssueAbove(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -322,12 +296,6 @@ func TestTheReadAndTheListResolveThePriorityFromTheNearestIssueAbove(t *testing.
 	})
 }
 
-// TestTheListsPriorityFilterMatchesTheResolvedPriority (R3): on the seed's project, the listing's
-// priority filter matches the priority each issue resolves to. priority=0 lists A, C, G, C0, M0
-// and M0c; priority=1 lists B and X; priority=2 lists M2 and M2c; priority=none lists N and Nc; and
-// priority=0&priority=none lists the union. Each issue a filter lists that it should not, and each
-// it leaves out, fails a line of its own: a filter by the root's priority alone lists M2c under 0
-// and M0c under 1, and fails those lines.
 func TestTheListsPriorityFilterMatchesTheResolvedPriority(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -362,15 +330,6 @@ func TestTheListsPriorityFilterMatchesTheResolvedPriority(t *testing.T) {
 	}
 }
 
-// TestEveryPriorityReaderOrdersFiltersAndCountsByTheResolvedPriority (R4): each reader of an
-// issue's priority but the issue read and the listing, on a server and a seed of its own, reads
-// M0c, whose own priority is none and whose middle M0 is P0 under the P1 root B, as P0 from M0: the
-// Inbox orders its ask with the P0 asks, before an ask on B and one on Nc; the mark-all and the
-// dismissal with priority P0 reach its thread and not Nc's; the restore with priority P0 restores
-// its thread; the replies route's row of its thread, the open asks of a session, the Legion board's
-// card, the architecture tree's issue and the delivery timeline's row each carry resolved_priority 0
-// and priority_from M0; and the delivery facet counts its pull request under P0. Each reader is its
-// own subtest, so a reader left on the own priority, or on the root's, fails by name.
 func TestEveryPriorityReaderOrdersFiltersAndCountsByTheResolvedPriority(t *testing.T) {
 	t.Parallel()
 	seeded := func(t *testing.T) (http.Handler, *store.Store, resolvedSeed) {
@@ -569,20 +528,6 @@ func TestEveryPriorityReaderOrdersFiltersAndCountsByTheResolvedPriority(t *testi
 	})
 }
 
-// TestAMoveOrAClearThatMakesWorkP0NeedsP0 (R5): under the shared token, which holds no scope, each
-// from a fresh seed, a write that makes the written issue, or an issue under it that takes its
-// priority from it, go from a resolved priority that is not 0 to 0 is refused 403
-// OAUTH_SCOPE_REQUIRED naming p0 (requireP0Refusal), and leaves each issue's parent, status, own
-// priority, last_seq and resolved priority as they were: an own priority of 0 on C; a move of Y
-// (none), whose child Yc has none, under A and under M0, which a check by the root's priority alone
-// lets write; a clear of M2's own priority, which a check that skips a clear lets write. A move or a
-// clear that makes no work P0 writes, and each issue reads its new resolved priority: Y under M2,
-// which a check by the root alone refuses, Y and Yc reading 2 from M2; Z, with its own P2, under A,
-// Zc keeping 2 from Z; a leaf L at its own P2 under A; Y from under C0, its own P0, to under A,
-// every resolved priority staying 0; a clear of M0's own priority, M0 and M0c reading 1 from B; and
-// a clear of C0's own P0, C0 reading 0 from A. The write reads the chain whole, whatever its writer
-// can see: a credential scoped to a public project that moves an issue under a public child of a
-// private project's P0 root is refused too.
 func TestAMoveOrAClearThatMakesWorkP0NeedsP0(t *testing.T) {
 	t.Parallel()
 	rig := newResolvedRig(t, testServerOptions{})
@@ -668,12 +613,6 @@ func TestAMoveOrAClearThatMakesWorkP0NeedsP0(t *testing.T) {
 	})
 }
 
-// TestADetachNeverNeedsP0 (R6): under the shared token, which holds no scope, a detach writes,
-// since taking away the issues above an issue only turns a priority it took from them into none. A
-// PATCH that sets no parent on M0 writes, and M0c keeps 0 from M0; the same on C writes, and C reads
-// none; and POST /api/v1/issues/{key}/status-change on B with done and unlink_children writes, M0 is
-// a root, and M0c keeps 0 from M0. A check by the root's priority, under which M0c goes from 1 to 0,
-// refuses the first and the third.
 func TestADetachNeverNeedsP0(t *testing.T) {
 	t.Parallel()
 	rig := newResolvedRig(t, testServerOptions{})
@@ -727,23 +666,6 @@ func (rig *legionStatusRig) publishSeedRoles(t *testing.T, seed resolvedSeed) {
 	}), http.StatusOK)
 }
 
-// TestANewChildOfAP0IssueNeedsP0UnlessItsParentsArchitectFilesIt (R7): a create with no priority of
-// its own under a parent that reads P0 needs the p0 scope, unless the writer's session is the
-// session of the parent's own architect row, in whatever project the parent is. On credentials
-// without p0, with the seed's role holders published: under A by A's architect, and under M0 by
-// M0's architect, the create writes and reads 0 from the parent, which a rule that ignores the role
-// holders refuses. It is refused 403 naming p0, and writes no issue and no near_copy_checks row,
-// under C by a session that is no architect of C, which a rule reading only the parent's own
-// priority lets write; under M0 by a session that holds no role, by M0's implementer, by the holder
-// of M0's claim, and by B's architect, which a rule that counts another role, the claim or an
-// architect further up lets write. A new issue of the second project under M0 writes by M0's
-// architect and is refused by another session. With the project's proven-sessions setting on, M0's
-// architect named on the shared token is refused. A broker token that proves that session writes
-// only when the daemon published the holder. A create with its own priority 1 under M0 writes and
-// reads 1, and a credential that holds p0 and no role writes. Under a parent in a private project
-// the credential does not name, the create answers what it answers today, a missing parent's 400
-// PARENT_INPUT; under a public child of a private project's P0 root, the broker token that names
-// the public project alone is refused 403 naming p0, since the check reads the chain whole.
 func TestANewChildOfAP0IssueNeedsP0UnlessItsParentsArchitectFilesIt(t *testing.T) {
 	t.Parallel()
 	rig := newResolvedRig(t, testServerOptions{})
@@ -859,13 +781,6 @@ func TestANewChildOfAP0IssueNeedsP0UnlessItsParentsArchitectFilesIt(t *testing.T
 	})
 }
 
-// TestARefusedMoveClearOrCreateWritesNothingElseOfItsRequest (R8): under the shared token, a write
-// refused for want of p0 writes nothing else of its request. A PATCH that closes M2 and clears its
-// own priority, and one that closes an issue with no priority and moves it under A, each on an
-// issue whose document holds an edit the close's settlement would save, are refused naming p0
-// before the settlement: the issue stays open, its document gains no version, and no ask event is
-// appended. A create under M0 with a title and labels by a session that holds no role leaves no
-// issue and no near_copy_checks row for that title.
 func TestARefusedMoveClearOrCreateWritesNothingElseOfItsRequest(t *testing.T) {
 	t.Parallel()
 	rig := newResolvedRig(t, testServerOptions{settle: time.Hour})
@@ -970,10 +885,6 @@ var resolvedP0Requests = map[string]func(t *testing.T, rig *legionStatusRig){
 	},
 }
 
-// TestEveryOperationThatTakesAPriorityOrAParentRunsTheP0Rows (R10): under the shared token, on a
-// fresh seed each, at the /api/v1 and /api/v2 issue writes: the create with no priority under A by
-// a session that is not A's architect, the PATCH that moves an issue with no priority under A, and
-// the PATCH that clears M2's own priority are each refused 403 naming p0 and write nothing.
 func TestEveryOperationThatTakesAPriorityOrAParentRunsTheP0Rows(t *testing.T) {
 	t.Parallel()
 	rig := newResolvedRig(t, testServerOptions{})

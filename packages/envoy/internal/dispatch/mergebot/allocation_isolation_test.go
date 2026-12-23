@@ -11,11 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
-// A mode-off repository's window pass takes no bot judgement from merge_window_judgements. The
-// sequence also numbers the window's stack lending passes (mergewindow.StackLendingChangedPayload),
-// and the harness's project names the repository, so the pass's first lending event takes one:
-// every value the pass takes must be a lending pass's. The control: the same count sees the one
-// judgement a print-mode pass takes.
 func TestModeOffWindowPassAllocatesNoBotJudgement(t *testing.T) {
 	t.Parallel()
 	w := newBotWindow(t, mergebot.ModeOff)
@@ -35,8 +30,6 @@ func TestModeOffWindowPassAllocatesNoBotJudgement(t *testing.T) {
 	}
 }
 
-// passTakingJudgements runs one window pass and one bot step, and answers how many values of
-// merge_window_judgements they took, and how many of those number a stack lending pass.
 func (w *botWindow) passTakingJudgements(t *testing.T) (taken, lending int64) {
 	t.Helper()
 	issued := func() int64 {
@@ -70,7 +63,6 @@ func TestFailedBotAllocationStillPostsTheWindowVerdict(t *testing.T) {
 		}
 		forward(ctx, repo, s, e)
 	}
-	// This sequence belongs only to this test's cloned database.
 	if _, err := w.h.Store.Pool.Exec(t.Context(), `drop sequence merge_window_judgements`); err != nil {
 		t.Fatal(err)
 	}

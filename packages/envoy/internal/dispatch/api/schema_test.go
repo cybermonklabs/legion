@@ -28,10 +28,6 @@ func readBlockSchemaRoute(t *testing.T, handler http.Handler) (blockSchemaRead, 
 	return read, response.Body.Bytes()
 }
 
-// The schema route answers the block schema this process installed, member for member, so a
-// reader of the block schema alone reads what it always read; and beside it the store's types
-// that declare no block type, with their attributes in order, and the lens catalogue, read from
-// the store.
 func TestBlockSchemaRouteServesTheInstalledSchemaBesideTheStoresTypes(t *testing.T) {
 	t.Parallel()
 	handler, _, _ := newTestServer(t, testServerOptions{})

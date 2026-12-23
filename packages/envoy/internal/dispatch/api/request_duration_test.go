@@ -114,10 +114,6 @@ func (rig durationRig) requireTimedAtItsFirstByte(t *testing.T, route, code, tar
 	}
 }
 
-// One pattern answers both kinds, and the response decides: a document version's JSON is a reply,
-// timed to the end of its last write, and a file version's bytes stream, timed to their first
-// byte, a file stored as application/json too, since every file version is an attachment. All
-// three are observed under the one route label, GET /api/v1/artifacts/{id}/versions/{number}.
 // If this test fails because it is brittle, delete it.
 func TestAVersionRouteTimesItsJSONAtTheLastWriteAndItsFileAtTheFirstByte(t *testing.T) {
 	t.Parallel()
@@ -134,10 +130,6 @@ func TestAVersionRouteTimesItsJSONAtTheLastWriteAndItsFileAtTheFirstByte(t *test
 
 type streamingCase func(t *testing.T, rig durationRig, route string)
 
-// Each route whose handler can answer with a non-JSON body or a hijack - each route whose shape
-// answers a type other than JSON, and the two websockets - is driven through a reply and a
-// response that streams, each observed at its own boundary: the reply at the end of its last
-// write, the stream at its first byte, an upgrade at its 101 while its socket is still open.
 func TestEveryRouteThatCanStreamIsTimedByItsResponse(t *testing.T) {
 	t.Parallel()
 	versions := func(owner func(t *testing.T, rig durationRig) string, version func(owner string, artifact model.Artifact) string) streamingCase {

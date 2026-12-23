@@ -1,18 +1,6 @@
 //go:build basebuild
 
-// The basebuild tag, and how a test of it is run: store_census_test.go.
-
 package main
-
-// Check c-read-cost: the reads this child touches get no slower over four
-// shapes, read at this head and at the base build in one run.
-//
-// The test is TestThePredicateAndTheLensReadsGetNoSlower at the end of this file; everything above
-// it is the sizes it runs at and the nine reads it measures over each of the four shapes, which
-// predicate_lens_read_cost_seed_test.go writes.
-// graph_cost_test.go holds the two arms, the clock and the order statistic every cost measurement
-// shares, and read_cost_test.go and write_cost_test.go the corpus writers these shapes are built
-// from.
 
 import (
 	"context"
@@ -35,97 +23,36 @@ import (
 )
 
 const (
-	// predicateCostProject is the project every shape hangs under.
-	predicateCostProject = "LCOST"
-	// predicateCostHeavyBlocks is the first shape: an issue whose main document holds this many
-	// blocks, nesting writeCostNesting levels deep, with 40 pointers for each 1,000 blocks of it.
-	predicateCostHeavyBlocks = 8_001
-	// predicateCostInbound is the second shape: one block with this many tuples into it, which
-	// are the pointers of a document written for the purpose.
-	predicateCostInbound = 5_000
-	// predicateCostHistoryRows is the third shape: a person read while the store holds this many
-	// rows of history that are not theirs, written as predicateCostHistoryDocuments documents by
-	// readCostOther. predicateCostPersonComments is how many comments the person wrote, so the
-	// reads of the shape answer rows of their own out of that history.
+	predicateCostProject          = "LCOST"
+	predicateCostHeavyBlocks      = 8_001
+	predicateCostInbound          = 5_000
 	predicateCostHistoryRows      = 50_000
 	predicateCostHistoryDocuments = 7
 	predicateCostPersonComments   = 200
-	// predicateCostChain is the fourth shape, this head's alone: a spec with a chain of this many
-	// triggered lenses, half of them reserved for their author. It is the lens read's own depth
-	// (api's lensChainDepth), the longest chain that read lists whole, and no scale changes it.
-	predicateCostChain = 50
-	// predicateCostRequirements is how many requirements each shape's spec marks, each served by
-	// one check and one plan task, so the coverage read of every shape reads the node state of
-	// each requirement and of what serves it, which is the part of that read this child changed
-	// (api/coverage.go's queueRequirementStates and queueServingBlockCounts). The coverage of a
-	// spec that marks none answers before either statement runs, so it would measure nothing this
-	// child did.
-	predicateCostRequirements = 20
-	// predicateCostChildren is how many child issues each shape's issue holds, so the issue tree,
-	// the list of an issue's children (GET /api/v1/issues?parent=), answers rows of every shape:
-	// the tree of an issue with no child answers an empty list, and would measure nothing.
-	predicateCostChildren = 20
-	// predicateCostRatio is the bound: a read whose p50 at this head is more than this many times
-	// its p50 at the base build, in the same run, fails the test.
-	predicateCostRatio = 1.25
-	// predicateCostPhrase starts the word each shape's main document carries and no other
-	// document of the corpus does, so the search of a shape matches that shape's corpus.
-	predicateCostPhrase = "quillon"
-	// predicateCostIndexWait bounds the wait for the block-index reconciliation to index a corpus.
-	predicateCostIndexWait = 30 * time.Minute
-	// predicateCostScaleTestEnv gates the run, as api/inbox_dismissed_scale_test.go's
-	// dismissedScaleEnv gates a14: building the base commit, writing about 70,000 blocks into
-	// each of two databases and taking about 12,000 timed readings costs tens of minutes, which
-	// no ordinary run should pay. CI never runs it: the one test of the basebuild tag CI runs is
-	// TestNoReadReachesTheDecisionsDocument, which //packages/envoy/cmd/dispatch:dispatch_basebuild_test
-	// names alone.
-	predicateCostScaleTestEnv = "LEGION_SCALE_TEST"
-	// predicateCostScaleEnv is the share of the check's sizes a run writes and reads: a fraction
-	// above 0 and at most 1, and 1 where it is unset, which is the check. Below 1 the run is a
-	// smoke of this test and no reading of the check: every shape it states carries the size it
-	// was written at, and once it has measured and printed every reading it ends in SKIP, which
-	// the check's run string refuses.
-	predicateCostScaleEnv = "LEGION_READ_COST_SCALE"
-	// predicateCostControlEnv is the check's negative control, which this test reads and no
-	// server does. Set to predicateCostDropInbound, the run drops predicateCostInboundIndexes
-	// from this head's database once its corpus is written and analysed, and prints the plan of
-	// the tuples-into-a-node lookup before and after the drop. Unset, the run drops nothing. A
-	// run with it set is no reading of the check: one whose every read holds the bound ends in
-	// SKIP, a control that did not bite, which the check's run string refuses.
-	predicateCostControlEnv  = "LEGION_READ_COST_CONTROL"
-	predicateCostDropInbound = "drop-inbound-indexes"
+	predicateCostChain            = 50
+	predicateCostRequirements     = 20
+	predicateCostChildren         = 20
+	predicateCostRatio            = 1.25
+	predicateCostPhrase           = "quillon"
+	predicateCostIndexWait        = 30 * time.Minute
+	predicateCostScaleTestEnv     = "LEGION_SCALE_TEST"
+	predicateCostScaleEnv         = "LEGION_READ_COST_SCALE"
+	predicateCostControlEnv       = "LEGION_READ_COST_CONTROL"
+	predicateCostDropInbound      = "drop-inbound-indexes"
 )
 
-// predicateCostInboundIndexes are the indexes the check's negative control drops:
-// graph_tuples_as_of_in alone, which migration 20261109013400_graph_store declares, the one index
-// of the store's set that serves a read into a node.
 var predicateCostInboundIndexes = []string{"graph_tuples_as_of_in"}
 
-// predicateCostJITOff is the setting both builds' databases carry from before either server starts
-// (startCostArmsWith), so every reading is taken with JIT off, as production runs. Production's
-// database is Cloud SQL, which does not support PostgreSQL's LLVM JIT, and under Postgres's
-// default jit = on a reading times compilation production never pays: over the history shape, JIT
-// took about 1.3 s of each of the references read's two 1.3 s statements. benchtime.Open turns JIT
-// off for the same reason.
 var predicateCostJITOff = map[string]string{"jit": "off"}
 
-// predicateCostSessionJIT is what the session that runs it reads of JIT: the jit it runs under, and
-// the settings its database holds for every role (pg_db_role_setting's row with setrole 0), empty
-// where it holds none.
 const predicateCostSessionJIT = `select current_setting('jit'), coalesce((select s.setconfig from pg_db_role_setting s
 	join pg_database d on d.oid = s.setdatabase where d.datname = current_database() and s.setrole = 0), '{}')`
 
-// predicateCostInboundLookup is the lookup the tuples-into-a-node read makes of one block, $1 its
-// node id, read as a value before the read as readEdgeRows reads it: the edges of graph_edges into
-// it, newest first, as refs' readEdgeRows selects them, less the predicate of each far end, which
-// reads graph_nodes and no index of graph_tuples.
 const predicateCostInboundLookup = `
 	select g.kind, g.from_kind, g.from_id, g.created_at, g.source_seq
 	from graph_edges g where g.to_kind = 'block' and g.to_id = (select $1::text)
 	order by g.created_at desc, g.kind, g.from_kind, g.from_id`
 
-// predicateCostControlOf reads LEGION_READ_COST_CONTROL: empty where it is unset, which is the
-// check, and predicateCostDropInbound where it names the check's negative control.
 func predicateCostControlOf(t *testing.T) string {
 	t.Helper()
 	switch control := strings.TrimSpace(os.Getenv(predicateCostControlEnv)); control {
@@ -137,23 +64,15 @@ func predicateCostControlOf(t *testing.T) string {
 	}
 }
 
-// predicateCostKinds are the lens_kind ids of the catalogue the fourth shape's chain takes in turn.
 var predicateCostKinds = []string{"trade-off", "inversion", "botec", "second-order"}
 
-// predicateCostSizes is what one run writes and reads: the check's sizes, or the share of them
-// LEGION_READ_COST_SCALE names.
 type predicateCostSizes struct {
 	scale                                            float64
 	heavyBlocks, inbound, historyRows, historyBlocks int
 	personComments                                   int
-	// readings is how many readings each read takes over each shape on each build:
-	// costReadReadings, 200, at the check's sizes.
-	readings int
+	readings                                         int
 }
 
-// predicateCostSizesOf reads LEGION_READ_COST_SCALE and answers the sizes of this run. Each share
-// keeps a floor under it that keeps the shape's own structure: the eight levels with a pointer in
-// each document, more than one pointer at the inbound node, and twenty readings to a cell.
 func predicateCostSizesOf(t *testing.T) predicateCostSizes {
 	t.Helper()
 	scale := 1.0
@@ -178,7 +97,6 @@ func predicateCostSizesOf(t *testing.T) predicateCostSizes {
 	}
 }
 
-// The four shapes as the check states them, at the sizes of this run.
 func (s predicateCostSizes) heavyName() string {
 	return "an issue of " + predicateCostCount(s.heavyBlocks) + " blocks nested eight deep"
 }
@@ -196,8 +114,6 @@ func (predicateCostSizes) lensName() string {
 		" triggered lenses, half of them reserved for their author"
 }
 
-// predicateCostLensRead is what the fourth shape's guard reads of GET /api/v1/lenses: each lens's
-// address and visibility, and each chain with the lens its walk stopped at.
 type predicateCostLensRead struct {
 	Lenses []predicateCostLens `json:"lenses"`
 	Chains []struct {
@@ -211,10 +127,6 @@ type predicateCostLens struct {
 	Visibility string `json:"visibility"`
 }
 
-// predicateCostLensesHold holds the fourth shape to its statement, through the lens read its
-// author takes: the 50 lenses on the spec in the order they were invoked, one chain of all 50
-// that the walk lists whole with no stop, and 25 of them reserved for their author. A chain that
-// did not form would otherwise be measured as a fast one.
 func predicateCostLensesHold(t *testing.T, arm *costArm, shape *predicateCostShape) []string {
 	t.Helper()
 	read := arm.server.call(t, http.MethodGet, "/api/v1/lenses?on="+url.QueryEscape(shape.documentRef), "", http.StatusOK)
@@ -259,12 +171,6 @@ func predicateCostLensesHold(t *testing.T, arm *costArm, shape *predicateCostSha
 	}
 }
 
-// ───── what each shape holds ──────────────────────────────────────────────
-
-// settlePredicateCost finishes each shape once its build has indexed it: it resolves the node the
-// tuples-out read starts from, which is the server's own answer and not a guess, holds the shape
-// to its statement, to the coverage and to the children it was written with, and prints what it
-// holds.
 func settlePredicateCost(t *testing.T, arm *costArm, shapes []*predicateCostShape) {
 	t.Helper()
 	for _, shape := range shapes {
@@ -283,9 +189,6 @@ func settlePredicateCost(t *testing.T, arm *costArm, shapes []*predicateCostShap
 	}
 }
 
-// predicateCostCoverageHolds holds the shape's issue to the coverage it was written with - every
-// requirement of its spec served by a check and a plan task - so the coverage read measured is one
-// that reads what serves each requirement, and answers that as a row of the shape.
 func predicateCostCoverageHolds(t *testing.T, arm *costArm, shape *predicateCostShape) string {
 	t.Helper()
 	read := arm.server.call(t, http.MethodGet, "/api/v1/issues/"+shape.issue+"/coverage", "", http.StatusOK)
@@ -312,15 +215,10 @@ func predicateCostCoverageHolds(t *testing.T, arm *costArm, shape *predicateCost
 	return fmt.Sprintf("%d requirement(s) of its spec, each served by a check and a plan task", served)
 }
 
-// predicateCostTreePath is the issue tree of the shape's issue, the list of its children: GET
-// /api/v1/issues with parent, which listIssues filters on the parent's key.
 func predicateCostTreePath(shape *predicateCostShape) string {
 	return "/api/v1/issues?parent=" + url.QueryEscape(shape.issue)
 }
 
-// predicateCostTreeHolds holds the shape's issue to the children it was written with, through the
-// issue tree the reads measure: the predicateCostChildren issues the seed wrote under it, each
-// naming it as its parent, so the tree measured answers rows of the shape.
 func predicateCostTreeHolds(t *testing.T, arm *costArm, shape *predicateCostShape) string {
 	t.Helper()
 	read := arm.server.call(t, http.MethodGet, predicateCostTreePath(shape), "", http.StatusOK)
@@ -343,9 +241,6 @@ func predicateCostTreeHolds(t *testing.T, arm *costArm, shape *predicateCostShap
 	return fmt.Sprintf("%d child issue(s), which the issue tree lists", len(children))
 }
 
-// requirePredicateCostAuthorNodes holds the first three shapes to holding no node reserved for its
-// author: no block of a document takes `author`, so every node of the store reserved for its
-// author is a lens of the fourth shape or a finding of one (a block whose id names its lens).
 func requirePredicateCostAuthorNodes(t *testing.T, head *costArm) {
 	t.Helper()
 	elsewhere := head.count(t, `
@@ -362,11 +257,6 @@ func requirePredicateCostAuthorNodes(t *testing.T, head *costArm) {
 	}
 }
 
-// dropPredicateCostInboundIndexes is the check's negative control on this head's database: it
-// drops predicateCostInboundIndexes, and prints the plan of the lookup the tuples-into-a-node read
-// makes of the node of shape before the drop and after it, so the run shows the read losing the
-// index rather than assuming it. A plan that read none of them before the drop would make the
-// drop no control of this read, and fails the run.
 func dropPredicateCostInboundIndexes(t *testing.T, head *costArm, shape *predicateCostShape) {
 	t.Helper()
 	var node string
@@ -399,8 +289,6 @@ func dropPredicateCostInboundIndexes(t *testing.T, head *costArm, shape *predica
 	}
 }
 
-// predicateCostInboundPlan is the plan Postgres makes on the arm's database of
-// predicateCostInboundLookup for node, the node id of one block, as EXPLAIN prints it.
 func predicateCostInboundPlan(t *testing.T, arm *costArm, node string) string {
 	t.Helper()
 	rows, err := arm.pool.Query(context.Background(), "explain "+predicateCostInboundLookup, node)
@@ -414,29 +302,13 @@ func predicateCostInboundPlan(t *testing.T, arm *costArm, node string) string {
 	return strings.Join(lines, "\n")
 }
 
-// ───── the nine reads ─────────────────────────────────────────────────────
-
-// predicateCostRead is one read this child touches, measured over each of the four shapes. Its
-// name says which of the check's reads it is and the route it is read through.
 type predicateCostRead struct {
-	name string
-	// headOnly marks the read the base build does not serve at all, which this child adds: it
-	// has no reading at the base build, so it is printed and bound nothing.
+	name     string
 	headOnly bool
-	// cutAt is the code of the one refusal either build may answer this read with, a read cut at
-	// the closure bound main's #4554 puts on it (predicateCostClosureBound). Such a reading counts
-	// as predicateCostClosureBound at either build, so a read that costs the same at both builds
-	// reads the same at both, and the run prints how many readings each build cut. Any other
-	// refusal at either build fails.
-	cutAt string
-	path  func(shape *predicateCostShape) string
+	cutAt    string
+	path     func(shape *predicateCostShape) string
 }
 
-// predicateCostClosureBound is the bound main's #4554 puts on an issue's reference closure walk
-// (api's referencesClosureBound): a GET of an issue's references whose walk runs past it answers
-// 503 REFERENCES_TIMEOUT. Over the shape of a person with 50,000 rows of unrelated history the
-// read's p50 was 0.9 to 1.4 s over seven runs on the build farm, the two builds within 4% of each
-// other in each run: close enough to the bound that either build may cut a reading of it there.
 const predicateCostClosureBound = 2 * time.Second
 
 func predicateCostReads() []predicateCostRead {
@@ -469,7 +341,6 @@ func predicateCostReads() []predicateCostRead {
 	}
 }
 
-// predicateCostCount is a count as the check writes one, with a comma between each three digits.
 func predicateCostCount(count int) string {
 	digits := strconv.Itoa(count)
 	var written strings.Builder
@@ -482,8 +353,6 @@ func predicateCostCount(count int) string {
 	return written.String()
 }
 
-// predicateCostDocumentOf is the address of the document a block address `<document>#b-<id>`
-// names a block of.
 func predicateCostDocumentOf(ref string) string {
 	if cut := strings.LastIndex(ref, "#b-"); cut >= 0 {
 		return ref[:cut]
@@ -491,7 +360,6 @@ func predicateCostDocumentOf(ref string) string {
 	return ref
 }
 
-// predicateCostBlockID is the block id a block address `<document>#b-<id>` names.
 func predicateCostBlockID(ref string) string {
 	if cut := strings.LastIndex(ref, "#b-"); cut >= 0 {
 		return ref[cut+len("#b-"):]
@@ -499,51 +367,8 @@ func predicateCostBlockID(ref string) string {
 	return ref
 }
 
-// predicateCostShapePhrase is the word one shape's main document carries and no other document of
-// the corpus does: a search that matched every shape would be one read measured four times.
 func predicateCostShapePhrase(shape string) string { return predicateCostPhrase + shape }
 
-// ───── the run ────────────────────────────────────────────────────────────
-
-// The reads this child touches get no slower, over the shapes that can make one ruinous.
-//
-// This child adds five kinds to the reads of the graph and changes what each read takes as
-// present (a node not gone, rather than a node live), so a read that is unchanged on one shape can
-// be ruinous on another. The run states its four shapes and prints the row counts of each: an
-// issue of 8,001 blocks nested eight deep, a node with 5,000 inbound tuples and a person with
-// 50,000 rows of unrelated history, which both builds write through their own APIs with the same
-// requests; and, on this head alone, a spec with a chain of 50 triggered lenses, half of them
-// reserved for their author. The first three shapes hold no node reserved for its author, because
-// no block of a document takes `author`, and the run asserts that of this head's store.
-//
-// It measures nine reads over each shape: the list of a kind, search, the tuples out of a node, the
-// tuples into a node, the backlink counts, the issue tree (the list of the shape's issue's
-// children, each shape's issue holding predicateCostChildren), GET /api/v1/lenses with its chains,
-// the coverage read and the references panel read, each named with its route. The base build is the
-// commit BASELINE_SHA names, which c-read-cost's run string sets, where it is unset, to the merge
-// base with the branch of cybermonklabs/legion#4173, the release this child lands after; a base
-// whose tree holds no migration 20261109013400 (graph_store) is refused before anything is
-// built, naming the base (predicateCostBaseHoldsTheStore), since a base with no store measures
-// nothing this child changed.
-// Each build serves a database of its own (startCostArmsWith), which holds jit = off from before
-// that build's server starts, as production's Cloud SQL runs with JIT off (predicateCostJITOff);
-// the run reads the setting on each before it seeds. Both builds are read in one loop, one reading
-// on each in each turn, the build that goes first alternating, after one warm-up reading on each
-// that is not counted (costInterleaved). The corpus is vacuumed and analysed after the seed and the
-// backfill (costArm.vacuumAnalyze), and the block-index lease of each build is held while the
-// readings are taken (costHoldBlockIndex).
-// It takes 200 readings of each read over each shape on each build and prints the nearest-rank
-// p50, p95 and p99. A read whose p50 at this head is more than 1.25 times its p50 at the base
-// build fails the test, and the failure prints the read, the shape and both builds' readings. The
-// p95 and the p99 bind nothing. GET /api/v1/lenses and the fourth shape have no reading at the
-// base build, so they are printed and bind nothing either.
-//
-// It runs only where LEGION_SCALE_TEST=1 is set, under the basebuild tag, and no CI job runs it.
-// LEGION_READ_COST_SCALE writes and reads a share of these sizes, for a smoke of the test that is
-// no reading of the check: such a run measures and prints every reading and then ends in SKIP.
-// LEGION_READ_COST_CONTROL set to drop-inbound-indexes runs the check's negative control
-// (predicateCostControlEnv), which fails the run, or ends it in SKIP where no read crossed the
-// bound, a control that did not bite.
 func TestThePredicateAndTheLensReadsGetNoSlower(t *testing.T) {
 	if os.Getenv(predicateCostScaleTestEnv) != "1" {
 		t.Skipf("set %s=1 to run c-read-cost: it builds the base commit, writes about 70,000 blocks into each of two databases and takes about 12,000 timed readings",
@@ -616,7 +441,6 @@ func TestThePredicateAndTheLensReadsGetNoSlower(t *testing.T) {
 		dropPredicateCostInboundIndexes(t, head, shapes[head][inbound])
 	}
 
-	// No tick of either server's own runs inside a measured window.
 	for _, arm := range builds {
 		defer costHoldBlockIndex(t, arm)()
 	}
@@ -668,9 +492,6 @@ func TestThePredicateAndTheLensReadsGetNoSlower(t *testing.T) {
 
 	t.Logf("the bound: a read whose p50 at %s is more than %.2f times its p50 at %s fails; the p95 and the p99 are printed and bind nothing",
 		head.name, predicateCostRatio, base.name)
-	// A smoke reads too few readings over too small a corpus to be a reading of the bound, so it
-	// prints a cell over the bound in the same words and fails nothing, and ends in the SKIP below:
-	// a test Go reports failed and then skipped is reported FAIL.
 	overBound, crossed := t.Errorf, false
 	if sizes.scale != 1 {
 		overBound = t.Logf
@@ -716,24 +537,12 @@ func TestThePredicateAndTheLensReadsGetNoSlower(t *testing.T) {
 	}
 }
 
-// predicateCostStoreMigration is the migration that made the store, which every base this check
-// measures against holds.
 const predicateCostStoreMigration = "packages/envoy/internal/dispatch/store/migrations/20261109013400_graph_store.up.sql"
 
-// holdsTheStore reports whether commit's tree holds the migration that made the store
-// (predicateCostStoreMigration). git reads <commit>:<path> from the repository's root whatever
-// directory it runs in.
 func holdsTheStore(commit string) bool {
 	return exec.Command("git", "cat-file", "-e", commit+":"+predicateCostStoreMigration).Run() == nil
 }
 
-// predicateCostBaseHoldsTheStore refuses a base build whose tree holds no store
-// (predicateCostStoreMigration), naming the base: `git merge-base origin/main HEAD`, the base a
-// branch that lands on main names in BASELINE_SHA, is such a base while the branches this child
-// stacks on are unmerged, and over it every reading of a read this child changed would compare the
-// store with no store. It reads the base baseBuild builds (testbaseline.Commit), and it is not
-// in baseBuild, whose other callers (cybermonklabs/legion#3178's census and cost tests) measure the
-// store against a base from before it.
 func predicateCostBaseHoldsTheStore(t *testing.T) {
 	t.Helper()
 	commit := testbaseline.Commit(t)

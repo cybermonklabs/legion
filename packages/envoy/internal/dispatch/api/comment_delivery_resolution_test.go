@@ -90,12 +90,6 @@ func roleMentionListener(t *testing.T, registry *roleMentionRegistry) *httptest.
 	return listener
 }
 
-// A Retry of a pending role mention keeps the holder its create-time resolution pinned: the
-// Retry resumes the attempt and commits its delivery intent, and the relay rechecks that pinned
-// session alone when it sends (mentionResolutionFor) - never the role again, so a holder that
-// changed meanwhile is not sent the comment. The relay's outcome is read off the settled row:
-// the Retry answers the attempt pending where the relay had not settled it within the request's
-// second (spec R5, dispatch://INFRA-7343).
 func TestPendingRoleMentionRetryKeepsTheCreateTimeHolder(t *testing.T) {
 	t.Parallel()
 	fake := clocktest.New(time.Now())
@@ -161,21 +155,6 @@ func TestPendingRoleMentionRetryKeepsTheCreateTimeHolder(t *testing.T) {
 	}
 }
 
-// TestStrandedAttemptRetriedDuringAListenerOutageKeepsThePinAndAcceptsTheReply: a stranded
-// attempt already pinned to its recipient is retried while the listener cannot answer whether
-// that recipient still lives, so the recheck behind the retry fails.
-// recordCommentIntentResolution must not un-name the session holding the frame just because
-// the recheck came back empty - that recheck can only report the same session or nothing, and
-// the listener being unreachable is the outage LEGION-244 exists to survive. Overwriting the
-// row's session_id unconditionally with the recheck's result would lock the recipient out of the
-// reply for the life of the comment, not merely until the next retry: a retry only resumes a
-// still-"pending" attempt, and this one settles "failed" right here.
-//
-// The recheck's 502 is a listener outage's answer, which the retry tries again through the
-// take-over window before it settles: the server runs on a fake clock the test moves through each
-// backoff of that window while the retry runs (answerWhileCallsAreHeld), and the stand-in counts
-// every call it serves, so no move cuts one short. Every other request is answered at once, with
-// the fake standing still.
 func TestStrandedAttemptRetriedDuringAListenerOutageKeepsThePinAndAcceptsTheReply(t *testing.T) {
 	t.Parallel()
 	var registryUnavailable atomic.Bool
@@ -249,25 +228,6 @@ func TestStrandedAttemptRetriedDuringAListenerOutageKeepsThePinAndAcceptsTheRepl
 	}
 }
 
-// TestStrandedRoleAttemptRetriedDuringAnOutageKeepsThePinAndTheFirstReply is Deep1296b's case B: a
-// role mention's attempt is already pinned to the session that held the role when it was
-// resolved, and it is retried after the role has since moved to a different holder while that
-// pinned session is briefly unreachable, so the retry's recheck of the pin fails without ever
-// consulting the role. recordCommentIntentResolution must keep the original recipient - the same
-// rule the message path already gets from recordPendingMessageDelivery's coalesce
-// (commentRelay.prepare and messageRelay.prepare: a resumed attempt keeps
-// its recipient, and only whether that recipient can still receive the mode is re-derived) -
-// rather than treat a failed recheck as grounds to re-resolve the role and hand the attempt to
-// whoever holds it now: the original recipient is who the listener's key names. The role's new
-// holder, live, may answer an attempt sent for the role (lookUpRoleHolderReply), and since the
-// original recipient answered first, its reply is the attempt's reply and the new holder's is
-// answered with it.
-//
-// The recheck's "no live session" is a listener take-over's answer, which the retry tries again
-// through the take-over window before it settles: the server runs on a fake clock the test moves
-// through each backoff of that window while the retry runs (answerWhileCallsAreHeld), and the
-// stand-in counts every call it serves, so no move cuts one short. Every other request is
-// answered at once, with the fake standing still.
 func TestStrandedRoleAttemptRetriedDuringAnOutageKeepsThePinAndTheFirstReply(t *testing.T) {
 	t.Parallel()
 	clock := clocktest.New(time.Now())
@@ -339,11 +299,6 @@ func TestStrandedRoleAttemptRetriedDuringAnOutageKeepsThePinAndTheFirstReply(t *
 	}
 }
 
-// A Retry of an attempt still pending completes that attempt in the mode the attempt holds, not
-// in the mode the Retry asked for; a Retry of a settled one opens its own attempt in the asked
-// mode. The modes the stand-in took are written on its own goroutine - the sends are the
-// relay's, made after each write - so the test reads them under a lock
-// (dispatch://INFRA-7343).
 func TestPendingMentionRetryKeepsItsOriginalDeliveryMode(t *testing.T) {
 	t.Parallel()
 	var modes sync.Mutex
@@ -433,13 +388,6 @@ func TestPendingMentionRetryKeepsItsOriginalDeliveryMode(t *testing.T) {
 	}
 }
 
-// TestPendingMentionRetryRechecksCapabilityAgainstCurrentRegistration proves a retry that
-// completes a still-pending attempt refuses when the pinned session has since lost the
-// requested delivery mode. The comment is created while s1 advertises steer and the send is
-// deliberately held pending; before the retry runs, s1's live registration drops steer. A
-// human retrying this delivery must see the identical refusal a fresh send would produce, not
-// a stale "sent" recorded from a capability check that ran before the session's registration
-// changed. This is the observable contract createCommentDelivery must honor for every retry.
 func TestPendingMentionRetryRechecksCapabilityAgainstCurrentRegistration(t *testing.T) {
 	t.Parallel()
 	capabilities := []string{"steer"}
@@ -498,12 +446,6 @@ func TestPendingMentionRetryRechecksCapabilityAgainstCurrentRegistration(t *test
 	}
 }
 
-// TestInitialCommentDeliveryRechecksCapabilityAgainstCurrentRegistration proves the send of a
-// fresh comment mention -- not just a later retry -- refuses when the target has lost the
-// requested mode by the time it is sent. The write asks the listener nothing and commits the
-// mention's delivery intent (dispatch://INFRA-7343), and the relay reads the registration when
-// it sends, so what decides the send is the registration standing then, never one read inside
-// the transaction that committed the attempt.
 func TestInitialCommentDeliveryRechecksCapabilityAgainstCurrentRegistration(t *testing.T) {
 	t.Parallel()
 	capabilities := []string{"steer"}
@@ -550,16 +492,6 @@ func TestInitialCommentDeliveryRechecksCapabilityAgainstCurrentRegistration(t *t
 	}
 }
 
-// A Retry of a mention left pending resumes that attempt and commits its delivery intent; the
-// relay is what sends it, and what the attempt settles with is the relay's own resolution of the
-// target (dispatch://INFRA-7343, W4). An attempt that already carries a resolution keeps it, as
-// every sender of a resumed attempt does (mentionResolutionFor): the routing decision of an
-// attempt number stays fixed, so a role that found a holder between the first try and this one is
-// not resolved again under that number, and the attempt settles with the error its first
-// resolution recorded.
-//
-// The Retry's own answer carries that outcome only where the relay settled it within the
-// request's second, so the settled row is what this row reads (spec R5).
 func TestPendingUnresolvedMentionRetryKeepsTheOriginalError(t *testing.T) {
 	t.Parallel()
 	roleAvailable := false
@@ -622,19 +554,6 @@ func TestPendingUnresolvedMentionRetryKeepsTheOriginalError(t *testing.T) {
 	}
 }
 
-// A listener that cannot answer whether a session lives is not a listener saying that session
-// ended. The per-session read answers 503 here, as it does while the message bus is silent, and
-// what the attempt records must be the listener's own reason: "no live session " is the prefix a
-// mention's session pin is kept or dropped by (resolveMentionTarget in comment_delivery.go) and
-// the text the dashboard prints, so wording an unanswered read that way would un-name a
-// recipient that never went anywhere and tell a person to stop waiting on it.
-//
-// A 503 is a listener outage's answer, a transport failure the relay tries again for a day
-// before it records the attempt failed (the outcome table of dispatch://INFRA-7343), so the test
-// runs those retries out and reads the settled attempt: the server is on a fake clock that each
-// wait moves through the window of every call the stand-in holds (relayOutOfItsRetriesOn,
-// settledCommentDeliveriesOn), and the stand-in counts every call it serves, so no move cuts one
-// short.
 func TestMentionDuringAnUnanswerableRegistryReadIsNotRecordedAsNoLiveSession(t *testing.T) {
 	t.Parallel()
 	const busSilent = "envoy: the message bus did not answer: no responders available for request"
@@ -681,14 +600,6 @@ func TestMentionDuringAnUnanswerableRegistryReadIsNotRecordedAsNoLiveSession(t *
 	}
 }
 
-// dispatch://INFRA-392. A role whose holder missed its heartbeats still has that holder: the
-// listener keeps the claim and answers the lookup with holder_state unresponsive, so the
-// delivery resolves to that session and its frame is stored for it until it answers again.
-// Asked without the selector, the same listener answers 404 holder_lapsed - the answer that
-// used to drop the message - so this also pins the selector every lookup must send.
-//
-// A record the registry itself calls gone is the other half: a 200 is not a live session, and
-// the state, never the status code, says which.
 func TestDeliveryResolvesAnUnresponsiveHolderAndRefusesAGoneOne(t *testing.T) {
 	t.Parallel()
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

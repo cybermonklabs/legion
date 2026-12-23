@@ -24,10 +24,6 @@ import (
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
-// installationsGitHub is GitHub's API for the calls an App's installation tokens make: each
-// installation's grant and token mint, a read of /repos/acme/web/issues/1 that GitHub refuses
-// with its primary limit (no request remaining, the budget resetting in an hour), and a GraphQL
-// query it refuses with its secondary limit (its wording, Retry-After 60).
 func installationsGitHub(t *testing.T) string {
 	t.Helper()
 	return githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
@@ -54,30 +50,6 @@ func installationsGitHub(t *testing.T) string {
 	}})
 }
 
-// Every hold a Dispatch process sets reaches its next github_rate message with why it was set,
-// the scope it holds and what it stops, and the row it wrote in github_rate_limits says the same:
-// its cause, the process that set it, and when it began, which with the scope is the hold's id.
-// The process's clients are built as main builds them, each with the limits every process shares
-// and the process's Counter, whose Accumulator the messages are taken from (SetAccumulator, holds
-// false: each writer of the shared ledger reports the holds it writes, not the Counter), and the
-// sweep reports its own holds through its App's client (githubapp.Client.ReportCallerHold):
-//
-//   - GitHub refusing a read with installation 7's token with its primary limit holds
-//     installation 7, all of it, for primary_limit, in installation 7's message;
-//   - GitHub refusing a query with installation 8's token with its secondary limit holds
-//     installation 8, all of it, for secondary_limit, in installation 8's message, and, as a
-//     precaution, the App's GraphQL queries (the graphql resource) for the same cause, in the App's
-//     message (githubapp's recordGraphQLLimit);
-//   - the webhook redelivery sweep stopping at the floor of the App's budget (holdForBudget) holds
-//     the App's webhook redelivery calls alone, for budget_floor, in the App's message;
-//   - a hold of twenty seconds that has ended before the next message is still in it;
-//   - 50 writes of one live hold of installation 10 for one cause, each moving its end later by
-//     the milliseconds between them, are one hold in the next message, under the id of its first
-//     start, from that start to the last end.
-//
-// A hold Dispatch sets stops every call of its scope, its GraphQL queries alone (the graphql
-// resource), or the sweep's calls alone; none stops one REST rate resource of an installation, so
-// no row here reads one.
 func TestEachHoldCarriesItsCauseScopeAndWhatItStops(t *testing.T) {
 	t.Parallel()
 	const appID = 4242
@@ -102,7 +74,6 @@ func TestEachHoldCarriesItsCauseScopeAndWhatItStops(t *testing.T) {
 	if err != nil {
 		t.Fatalf("installation 7's token: %v", err)
 	}
-	// Read hands GitHub's answer back as data, a limit's too, which the REST transport records.
 	if _, status, _, err := calls.Read(ctx, seven, "/repos/acme/web/issues/1"); err != nil || status != http.StatusForbidden {
 		t.Fatalf("a read GitHub refused with its primary limit: status %d, %v; want GitHub's 403", status, err)
 	}
@@ -114,8 +85,6 @@ func TestEachHoldCarriesItsCauseScopeAndWhatItStops(t *testing.T) {
 		t.Fatal("a query GitHub refused with its secondary limit answered no error")
 	}
 
-	// GitHub's answers say the App has 5 calls an hour left: the fifth listing page leaves none,
-	// under the fifth the sweep leaves to the App's other calls, and the sweep stops there.
 	h.webhook.SetRateBudget(5)
 	now := h.clock.Now()
 	h.deliverEvenly(600, "workflow_job", now.Add(-4*time.Minute), now.Add(-time.Second))
@@ -145,7 +114,6 @@ func TestEachHoldCarriesItsCauseScopeAndWhatItStops(t *testing.T) {
 		{appKey, githubapp.GraphQLScope, githubrate.ScopeApp, strconv.Itoa(appID), githubrate.StopsResource, "graphql", githubrate.CauseSecondaryLimit},
 		{appKey, "redelivery", githubrate.ScopeApp, strconv.Itoa(appID), githubrate.StopsCaller, "webhook_redelivery", githubrate.CauseBudgetFloor},
 	}
-	// Each message is taken once, and each of its holds must be one of the rows of its key.
 	taken, rows := map[string][]githubrate.Hold{}, map[string]int{}
 	for _, want := range wants {
 		if _, ok := taken[want.key]; !ok {
@@ -188,8 +156,6 @@ func TestEachHoldCarriesItsCauseScopeAndWhatItStops(t *testing.T) {
 		}
 	}
 
-	// record writes a limit on installation id and reports its hold as the writer of the ledger
-	// does (ratelimit.HoldOf; githubapp.Client's own report of each limit it records).
 	record := func(id int64, wait time.Duration) {
 		t.Helper()
 		limit, err := limits.Record(ctx, githubapp.InstallationScope(id), wait, githubrate.CausePrimaryLimit)
@@ -200,9 +166,8 @@ func TestEachHoldCarriesItsCauseScopeAndWhatItStops(t *testing.T) {
 		holds.AddHold(key, ratelimit.HoldOf(limit, ratelimit.Held{Key: key, Kind: githubrate.ScopeInstallation, ID: key, Stops: githubrate.StopsAll}, 0))
 	}
 
-	// A hold of twenty seconds, set and ended between two messages, is in the next one.
 	record(9, 20*time.Second)
-	ratelimittest.PassLimits(t, h.database) // the limits are judged by the database's clock
+	ratelimittest.PassLimits(t, h.database)
 	if _, found, err := limits.InForce(ctx, githubapp.InstallationScope(9)); err != nil || found {
 		t.Fatalf("installation 9's limit is still in force after it passed (%t, %v)", found, err)
 	}
@@ -210,7 +175,6 @@ func TestEachHoldCarriesItsCauseScopeAndWhatItStops(t *testing.T) {
 		t.Fatalf("the message after installation 9's twenty-second hold ended carries %+v, want that hold", got)
 	}
 
-	// 50 writes of one live hold for one cause, each a little later than the last, are one hold.
 	for range 50 {
 		record(10, time.Minute)
 	}
@@ -227,16 +191,6 @@ func TestEachHoldCarriesItsCauseScopeAndWhatItStops(t *testing.T) {
 	}
 }
 
-// The sweep's own back-off is a hold of its own cause on its own calls: GitHub refusing the sweep's
-// listing with its secondary limit holds the App, all of it, for secondary_limit (the client's
-// record of GitHub's answer under the App's scope), and the sweep's strike of its backoff holds
-// the App's webhook_redelivery calls alone for own_backoff, both in the App's message. A dry run
-// strikes nothing (PreviewStrike), so it sets no hold of the sweep's: only the client's record of
-// GitHub's answer, which is GitHub's whatever the sweep's mode, reaches the App's message. The
-// test ends the dry run's hold in the database alone (PassLimits), so the sweep's refusal, which
-// comes before the end the dry run's message carried, is that hold to the process: the next
-// message carries it again under the id the dry run's message gave it, ending where the row now
-// ends.
 func TestTheSweepsOwnBackoffHoldsItsCallsAloneForItsOwnCause(t *testing.T) {
 	t.Parallel()
 	const appID = 4242
@@ -262,7 +216,6 @@ func TestTheSweepsOwnBackoffHoldsItsCallsAloneForItsOwnCause(t *testing.T) {
 	h.webhook.Limit(http.MethodGet, http.StatusForbidden, http.Header{"Retry-After": {"60"}})
 	ctx := context.Background()
 	appKey := githubrate.AppKey(strconv.Itoa(appID))
-	// byScope is the holds the App's message carries, by the scope each holds.
 	byScope := func() map[string]githubrate.Hold {
 		_, got := holds.Take(appKey)
 		held := map[string]githubrate.Hold{}
@@ -290,7 +243,7 @@ func TestTheSweepsOwnBackoffHoldsItsCallsAloneForItsOwnCause(t *testing.T) {
 		t.Fatalf("the dry run wrote the sweep's backoff (found %t, %v)", found, err)
 	}
 
-	ratelimittest.PassLimits(t, h.database) // the limits are judged by the database's clock
+	ratelimittest.PassLimits(t, h.database)
 	if report, err := sweeper.Sweep(ctx, redeliver.Options{}); err != nil || report.RateLimitedUntil.IsZero() {
 		t.Fatalf("the sweep GitHub refused was not stopped by the limit: %+v, %v\n%s", report, err, h.logs)
 	}
@@ -330,7 +283,6 @@ func TestTheSweepsOwnBackoffHoldsItsCallsAloneForItsOwnCause(t *testing.T) {
 	}
 }
 
-// nullable is *s, or null for a null column.
 func nullable(s *string) string {
 	if s == nil {
 		return "null"

@@ -178,10 +178,6 @@ func (c *deadlineConn) SetDeadline(at time.Time) error {
 	return c.Conn.SetWriteDeadline(at)
 }
 
-// CloseWrite half-closes the socket, as net/http does a connection it closes after answering a
-// request whose body it left unread (closeWriteAndWait, before its pause of rstAvoidanceDelay):
-// the client reads the connection's end at once. A connection without CloseWrite is closed only
-// after that pause, 500 ms of wall clock.
 func (c *deadlineConn) CloseWrite() error {
 	return c.Conn.(*net.TCPConn).CloseWrite()
 }
@@ -271,14 +267,6 @@ func createClosedIssue(t *testing.T, handler http.Handler) model.Issue {
 	return closed
 }
 
-// INFRA-258. An answer given before an upload's body is read -
-// 409 KEY_IN_FLIGHT to a repeat whose first upload still runs, 409 ISSUE_CLOSED to an upload to a
-// closed issue - reaches the client as that answer over a real connection: a client that sends its
-// whole multi-megabyte body before it reads, as WebKit and Firefox do, and net/http's own client,
-// which reads while it sends. Without the drain net/http writes the answer with the body unread and
-// closes the connection under the client still sending, which resets it. The repeat is the first
-// upload sent again, its file the same and its boundary its own, since a repeat is judged by its
-// body once it has arrived (TestARepeatFoundInFlightIsJudgedOnceItsBodyHasArrived).
 func TestAnEarlyAnswerToAnUploadReachesAClientThatSendsItsWholeBodyFirst(t *testing.T) {
 	t.Parallel()
 	held := &heldFileStore{Memory: filestest.NewMemory(), reached: make(chan struct{})}
@@ -368,14 +356,6 @@ func (b repeatedByte) Read(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// INFRA-258. An early answer drains at most the route's own limit and one byte
-// more (routeBody): a body that runs past it is answered as the limit answers it, 413 with the
-// route's refusal and none of the early answer's headers, and the rest is never read. A body inside
-// the limit is read to its end and the early answer stands, whichever layer gave it: the keyed
-// layer's KEY_IN_FLIGHT, the closed-issue refusal of an upload, LOGIN_CHANGED on a JSON route. A
-// 401 stands past the limit too: a caller that resolves to nobody is refused before any limit is
-// judged. A client that asked to be told to continue before sending its body is answered with none
-// of it read.
 func TestAnEarlyAnswerDrainsTheBodyUpToTheRoutesLimit(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{files: filestest.NewMemory()})
@@ -502,14 +482,6 @@ type keyedAnswered struct {
 	err    error
 }
 
-// INFRA-258. A repeat whose key a first request still holds when
-// it arrives is judged once its body has arrived, by that body's digest, as a fresh repeat is - not
-// by what the key held before the body came, which a slow upload outlives. A first request that
-// answered while the repeat's body arrived is replayed that answer; a request whose body differs
-// from the first's is 422 KEY_REUSED, whether the first has answered or still runs; a first still
-// running is 409 KEY_IN_FLIGHT; and one that released its key meanwhile (a 5xx) leaves the repeat
-// to ask again, 409 KEY_IN_FLIGHT, since the repeat's body was read and not kept: that ask runs the
-// request.
 func TestARepeatFoundInFlightIsJudgedOnceItsBodyHasArrived(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
@@ -630,32 +602,6 @@ func TestARepeatFoundInFlightIsJudgedOnceItsBodyHasArrived(t *testing.T) {
 	}
 }
 
-// INFRA-258. A drain is bounded in time as well as in bytes: a body that stops arriving is waited
-// for at most bodyDrainLimit, and then the answer goes out as it stood, with the connection closed
-// after it, rather than the request held open for as long as its client cares to. Both drains: the
-// one every early answer waits behind (drainBeforeAnswer), here an upload to a closed issue and a
-// message pressed by another login, and the keyed layer's reading of a repeat found in flight.
-//
-// The drain's deadline stays on the connection once a drain ends short of the body's end, whether
-// its read failed or the body ran past the route's limit: net/http itself reads on after the
-// answer, up to 256 KiB more of a body whose Content-Length leaves that little unread (its discard
-// before the answer's header, and its Close of the body once the handler returns), and a deadline
-// lifted there let a client that stalled hold the connection open after its answer - with the
-// answer withheld too, where the body ran past the limit. So a 100 KB body that stalls is closed as
-// soon as its answer is out, and a body that stalls just past the limit is answered 413 within the
-// deadline and closed after it, as a 4 MiB body, of which net/http reads nothing more, always was.
-//
-// The drain's bound is judged by value, not by how long the answer took. The drain's clock is a
-// fake that stands at start, so a drain sets its read deadline bodyDrainLimit past start, and the
-// connection keeps that deadline off its socket until the test reaches it (deadlineConn). Before
-// the test does, a read of the server's must wait on the socket under exactly that deadline, with
-// every byte the client sent read and none of the answer written (awaitWaitingAt): an answer that
-// did not wait for the drain's deadline, a drain that chose another bound or read another clock,
-// and a deadline replaced after the drain set it each fail however loaded the machine is, and a
-// right drain passes however long the machine took. Reached, the deadline goes on the socket as
-// one already passed and the waiting read ends at once; every read that ended at a deadline must
-// have ended under the drain's (judge). Since the socket reads with no deadline until then, a row
-// that sends a megabyte past the JSON limit is answered 413 however slowly the drain reads it.
 func TestADrainStopsWaitingForABodyThatStalls(t *testing.T) {
 	t.Parallel()
 	start := time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
@@ -742,12 +688,6 @@ func TestADrainStopsWaitingForABodyThatStalls(t *testing.T) {
 	}
 }
 
-// INFRA-258. A client that asks to be told to continue before it
-// sends its body (Expect: 100-continue) and is refused early gets the refusal with none of its body
-// sent and no 100 Continue ahead of it, and the connection closes after it. Nothing of Dispatch
-// reads such a body: the drain leaves it (drainBeforeAnswer), and the keyed layer answers a repeat
-// found in flight at once rather than reading it to judge its digest. A read would have net/http
-// send 100 Continue and wait for the whole body before the refusal went out.
 func TestAnEarlyAnswerToAClientWaitingToContinueAsksForNoBody(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{files: filestest.NewMemory()})

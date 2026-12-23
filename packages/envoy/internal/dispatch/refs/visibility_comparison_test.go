@@ -14,33 +14,19 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// The two kinds the tests below register, one through each constructor of a kind that takes
-// `author`, so each comparison and the flag are held to what they do before any kind
-// cybermonklabs/legion#4193 adds is registered: a kind of that child registers through one of the two
-// in the commit that adds it. Neither is a kind of the store, so each is registered only for the
-// test that reads it (registerForTest), and the census of the registry
-// (TestEveryNodeKindAnswersAVisibilityPredicate) never meets it.
 const (
 	authorComparedTestKind     = "refs_author_compared_test"
 	credentialComparedTestKind = "refs_credential_compared_test"
 )
 
-// This test binary hands the store its two test kinds through the hand-off the registry's own
-// init calls, once, as that init hands the kinds it flags: the store takes a node reserved for
-// its author of an admitted kind alone.
 func init() {
 	graphstore.AdmitAuthorOnly(authorComparedTestKind, credentialComparedTestKind)
 }
 
-// thisChildsAuthorKinds are the kinds cybermonklabs/legion#4193 adds that take a node reserved for its
-// author (R1): the kinds whose registry entry carries the flag, each once that child registers
-// it. A lens_kind is a kind of that child too, and is always project-visible.
 var thisChildsAuthorKinds = []string{
 	graphstore.KindConstraint, graphstore.KindInteraction, graphstore.KindLens, graphstore.KindLensBlock, graphstore.KindRisk,
 }
 
-// registerForTest adds entries to the registry for one test, and takes them off when it ends, with
-// the lists read off the registry (deriveRegistryLists) moved both times.
 func registerForTest(t *testing.T, entries map[string]nodeKind) {
 	t.Helper()
 	for kind, entry := range entries {
@@ -58,14 +44,6 @@ func registerForTest(t *testing.T, entries map[string]nodeKind) {
 	})
 }
 
-// TestTheKindsThatTakeAuthorAreThisChildsRegisteredKinds holds the registry's flag - every read of
-// the kind binds its predicate, so the kind may hold a node reserved for its author - and the
-// kinds cybermonklabs/legion#4193 registers to one list: the flagged kinds are exactly that child's
-// author kinds the registry holds, so a flag on any other kind and a registered author kind with
-// no flag each fail here, named, and neither list grows alone. A lens_kind is never flagged. The
-// registry's init handed the store every flagged kind (graphstore.AdmitAuthorOnly), and the store
-// admits no other kind but the two this test binary hands it itself. Only the two constructors of
-// a kind that takes `author` set the flag, each with the comparison its name says.
 func TestTheKindsThatTakeAuthorAreThisChildsRegisteredKinds(t *testing.T) {
 	t.Parallel()
 	flagged := authorOnlyKinds()
@@ -84,13 +62,6 @@ func TestTheKindsThatTakeAuthorAreThisChildsRegisteredKinds(t *testing.T) {
 	if entry, held := nodeRegistry[graphstore.KindLensKind]; held && entry.authorOnly {
 		t.Errorf("the registry flags %s, which is always project-visible", graphstore.KindLensKind)
 	}
-	// The kinds of that child registered so far, each as R1 and R19 have it: a constraint, a lens,
-	// a finding of a lens and a risk are flagged and compare the author a credential proved, the
-	// one rule of cybermonklabs/legion#3178, an interaction is flagged and compares the whole
-	// credential, and a lens kind of the catalogue is registered unflagged. The first two are
-	// written by migration 20261123174710, the next three by the reasoning write and an
-	// interaction by the going POST, which is where they register. A finding is stored as a
-	// block, so its entry reads the store under that kind, and every other entry under its own.
 	for _, kind := range []string{graphstore.KindConstraint, graphstore.KindLens, graphstore.KindLensBlock, graphstore.KindRisk} {
 		if entry, held := nodeRegistry[kind]; !held || !entry.authorOnly || entry.visibility.compares != comparesAuthor {
 			t.Errorf("the registry holds %s as %+v (held %t), want it flagged and comparing the author a credential proved", kind, entry, held)
@@ -142,28 +113,6 @@ func TestTheKindsThatTakeAuthorAreThisChildsRegisteredKinds(t *testing.T) {
 	}
 }
 
-// TestAKindComparesTheAuthorOrTheCredentialItsEntryStates holds each rendered predicate to the
-// comparison the kind's registry entry states (spec requirement r-author, R19). A kind
-// that compares the author a credential proved (authoredKind), the one rule every kind
-// cybermonklabs/legion#3178 registers compares too (graphstore.AuthorIsSQL), answers a node reserved
-// for its author to every credential of that author and to no other: to each credential that
-// proves the person who wrote it - alice's cookie, her personal token and a session the broker
-// verified as hers read what any of them wrote, under any spelling of her login, a capital outside
-// ASCII among them, whose stored form and acting form go through one canonical form
-// (user_threads_login) - and, where the author is no person, to each credential that proves that
-// same session or that same workload: a session the broker proved (model.Actor's Proven) by its
-// own id, and a session a pod's body named beside the workload its token proved as that workload.
-// A session id only a body named, not proven and with no workload, proves nobody. A kind that
-// compares the whole credential (credentialAuthoredKind), an interaction's, answers the node to
-// the credential that wrote it alone, so alice's cookie reads nothing of what her token recorded,
-// and a session's credential that names a workload too reads nothing that session wrote without
-// it. A node whose author is nobody is answered to nobody under either comparison, and a project
-// node to everybody.
-//
-// Every form the registry renders is read for each node and each reader - the loader's own read
-// (Node, which binds VisibleRow), VisibleKind, VisibleKindRow, VisibleEnd and VisibleNode - and
-// each answers the same.
-//
 //nolint:paralleltest // it adds two kinds to the process's node registry (registerForTest), which every read of this package reads.
 func TestAKindComparesTheAuthorOrTheCredentialItsEntryStates(t *testing.T) {
 	registerForTest(t, map[string]nodeKind{
@@ -177,8 +126,6 @@ func TestAKindComparesTheAuthorOrTheCredentialItsEntryStates(t *testing.T) {
 		t.Fatalf("begin: %v", err)
 	}
 	defer tx.Rollback(ctx)
-	// The two test kinds are types of no migration, and the store writes a node only of a type it
-	// holds, so their types are seeded first.
 	if err := graphseedtest.SeedSupertags(ctx, tx, authorComparedTestKind, credentialComparedTestKind); err != nil {
 		t.Fatalf("seed the test kinds' types: %v", err)
 	}
@@ -187,22 +134,14 @@ func TestAKindComparesTheAuthorOrTheCredentialItsEntryStates(t *testing.T) {
 	aliceCookie := model.Actor{Kind: "user", ID: "alice"}
 	aliceToken := model.Actor{Kind: "session", Owner: name("alice")}
 	aliceSession := model.Actor{Kind: "session", ID: "session-the-broker-bound-to-alice", Owner: name("alice")}
-	// A login whose capital is outside ASCII: model.CanonicalLogin folds ASCII letters alone, and
-	// user_threads_login lowers every letter, so a comparison that put one side through each would
-	// hide her own nodes from her.
 	angstromCookie := model.Actor{Kind: "user", ID: "Ångström"}
 	bobCookie := model.Actor{Kind: "user", ID: "bob"}
 	bobToken := model.Actor{Kind: "session", Owner: name("bob")}
 	workload := model.Actor{Service: name("system:serviceaccount:legion:worker")}
-	// A session id a pod's body named beside the workload its token proved, not proven: that
-	// workload is its author.
 	podNamed := model.Actor{Kind: "session", ID: "session-a-pod-named", Service: name("system:serviceaccount:legion:worker")}
-	// A session the broker proved that nobody owns proves its own id, and so does that session
-	// where the broker proved it for a workload: one author, two credentials.
 	unowned := model.Actor{Kind: "session", ID: "session-nobody-owns", Proven: true}
 	unownedForWorkload := model.Actor{Kind: "session", ID: "session-nobody-owns", Service: name("system:serviceaccount:legion:worker"),
 		Proven: true}
-	// A session id only a body named, not proven and with no workload, proves nobody.
 	bodyNamed := model.Actor{Kind: "session", ID: "session-a-body-named"}
 	shared := model.Actor{}
 	readers := []struct {
@@ -226,9 +165,8 @@ func TestAKindComparesTheAuthorOrTheCredentialItsEntryStates(t *testing.T) {
 		}
 	}
 	nodes := []struct {
-		name string
-		node graphstore.Node
-		// readBy are the readers answered the node, by name.
+		name   string
+		node   graphstore.Node
 		readBy []string
 	}{
 		{"a project node of the author kind", node(authorComparedTestKind, "project", graphstore.VisibilityProject, aliceCookie),
@@ -258,9 +196,6 @@ func TestAKindComparesTheAuthorOrTheCredentialItsEntryStates(t *testing.T) {
 		{"the credential kind, written by a session only a body named", node(credentialComparedTestKind, "by-body-named", graphstore.VisibilityAuthor, bodyNamed), nil},
 		{"the credential kind, written by nobody", node(credentialComparedTestKind, "by-nobody", graphstore.VisibilityAuthor, shared), nil},
 		{"a comment, written by alice's cookie", node(graphstore.KindComment, "11111111-1111-4111-8111-111111111111", graphstore.VisibilityAuthor, aliceCookie), alices},
-		// The kinds of cybermonklabs/legion#4193 this build registers with the author comparison, a
-		// finding among them, which the store keys as a block and every predicate reads under that
-		// kind, so a finding reserved for its author is no more visible than a lens.
 		{"a lens, written by alice's personal token", node(graphstore.KindLens, "22222222-2222-4222-8222-222222222222", graphstore.VisibilityAuthor, aliceToken), alices},
 		{"a finding of a lens, written by alice's cookie", node(BlockNodeKind, graphstore.KindLens+"/22222222-2222-4222-8222-222222222222#f1", graphstore.VisibilityAuthor, aliceCookie),
 			alices},
@@ -270,9 +205,6 @@ func TestAKindComparesTheAuthorOrTheCredentialItsEntryStates(t *testing.T) {
 			unowneds},
 	}
 	for _, written := range nodes {
-		// The store takes the two test kinds at author, which this binary admits; a comment it
-		// refuses (graphstore.ErrVisibilityNotAdmitted), so a comment's rows are seeded as such
-		// a write would have stored them.
 		if written.node.Kind == graphstore.KindComment {
 			if err := graphseedtest.SeedAuthorOnly(ctx, tx, written.node); err != nil {
 				t.Fatalf("seed %s: %v", written.name, err)
@@ -285,14 +217,9 @@ func TestAKindComparesTheAuthorOrTheCredentialItsEntryStates(t *testing.T) {
 	}
 
 	forms := []struct {
-		name string
-		// storeKinds is whether the form reads only the kinds the store holds rows of alone,
-		// which the loader's own read does: a comment's loader reads its comments row, which
-		// this fixture holds none of, so the four rendered forms are a comment's predicate here.
+		name       string
 		storeKinds bool
-		// read answers whether the form finds the node, given the kind the graph addresses it by
-		// and the kind the store keys it by, which differ for a finding of a lens alone.
-		read func(t *testing.T, who model.Actor, kind, stored, id string) bool
+		read       func(t *testing.T, who model.Actor, kind, stored, id string) bool
 	}{
 		{"the loader's read (Node)", true, func(t *testing.T, who model.Actor, kind, _, id string) bool {
 			_, found, err := Node(ctx, tx, who, kind, id, true)
@@ -400,7 +327,6 @@ func TestRunInteractionVisibilityUsesPersonScopeAndShortAnswersUseTheWholeCreden
 	}
 }
 
-// predicateHolds runs one statement that answers whether a rendered predicate holds.
 func predicateHolds(t *testing.T, ctx context.Context, tx pgx.Tx, statement string, args ...any) bool {
 	t.Helper()
 	var holds bool

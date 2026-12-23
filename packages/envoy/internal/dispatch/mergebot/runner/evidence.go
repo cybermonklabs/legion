@@ -13,20 +13,13 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-// Outcome is one side's result for one required check.
 type Outcome string
 
 const (
-	// Passed: the check ran and passed.
-	Passed Outcome = "passed"
-	// Failed: the check ran and failed.
-	Failed Outcome = "failed"
-	// Missing: the run owed the check and no result shows it ran. A missing result is never green.
-	Missing Outcome = "missing"
-	// NotOwed: the run owed none, as its own condition decided (a leg with no docker test runs no
-	// canary).
-	NotOwed Outcome = "not_owed"
-	// NotNeeded: the runner owes nothing for the check (its entry's NotNeeded).
+	Passed    Outcome = "passed"
+	Failed    Outcome = "failed"
+	Missing   Outcome = "missing"
+	NotOwed   Outcome = "not_owed"
 	NotNeeded Outcome = "not_needed"
 )
 
@@ -45,8 +38,6 @@ func rank(o Outcome) int {
 	}
 }
 
-// worse is the outcome of two results of one check together: a failure over a missing result
-// over a pass over nothing owed.
 func worse(a, b Outcome) Outcome {
 	if rank(b) > rank(a) {
 		return b
@@ -54,8 +45,6 @@ func worse(a, b Outcome) Outcome {
 	return a
 }
 
-// Selection is the part of targets' selection.json the comparison reads: each test job's legs and
-// each leg's labels and docker fact.
 type Selection struct {
 	Complete bool                              `json:"complete"`
 	Route    string                            `json:"route"`
@@ -63,13 +52,11 @@ type Selection struct {
 	Legs     map[string]map[string]SelectedLeg `json:"legs"`
 }
 
-// SelectedLeg is one leg of the selection.
 type SelectedLeg struct {
 	Labels []string `json:"labels"`
 	Docker bool     `json:"docker"`
 }
 
-// Requested is each architecture's requested labels: the union of its classes' parts.
 func (s Selection) Requested() map[string][]string {
 	byArch := map[string]map[string]bool{}
 	for job, legs := range s.Legs {
@@ -93,7 +80,6 @@ func (s Selection) Requested() map[string][]string {
 	return out
 }
 
-// dockerArches are the architectures on which the selection owes the test Docker's canary.
 func (s Selection) dockerArches() []string {
 	var arches []string
 	for job, legs := range s.Legs {
@@ -107,8 +93,6 @@ func (s Selection) dockerArches() []string {
 	return arches
 }
 
-// hostWork says a leg of a host class (test-arm64, test-x86_64) runs a test or the canary, so it
-// sets up and runs the Postgres service's checks.
 func (s Selection) hostWork() bool {
 	for job, legs := range s.Legs {
 		if job == "test-browser" {
@@ -123,8 +107,6 @@ func (s Selection) hostWork() bool {
 	return false
 }
 
-// ArchOf is the architecture of a test job's class: test-arm64 on arm64, test-x86_64 and
-// test-browser on x86_64 (targets.py's classes).
 func ArchOf(job string) string {
 	if job == "test-arm64" {
 		return "arm64"
@@ -132,57 +114,39 @@ func ArchOf(job string) string {
 	return "x86_64"
 }
 
-// TargetResult is one test target's result on one architecture.
 type TargetResult struct {
 	Label  string
 	Arch   string
 	Status string
-	// Native artifacts do not carry the runner's test action input key.
 	Key    string
 	Cached bool
 }
 
-// RunnerEvidence is what a runner run records for its staging.
 type RunnerEvidence struct {
-	// Verdict is the runner's verdict: green, red or unavailable.
-	Verdict string
-	// Selection is the runner's own targets.py select output.
-	Selection Selection
-	// Checks is the runner's record of each check it runs as a script or a step of its run, by
-	// RequiredChecks ID.
-	Checks map[string]Outcome
-	// Targets is each test result on each architecture, the ci-step tests and PostgresContract
-	// included.
-	Targets []TargetResult
-	// ExcludedTags is MERGE_BOT_RUNNER_EXCLUDE_TAGS as the run read it: a test left out by it is a
-	// prepare step the runner did not take over.
+	Verdict      string
+	Selection    Selection
+	Checks       map[string]Outcome
+	Targets      []TargetResult
 	ExcludedTags []string
 }
 
-// NativeEvidence is a GitHub run of ci.yaml, read from its artifacts.
 type NativeEvidence struct {
 	RunID      int64
 	Attempt    int
 	Event      string
 	HeadBranch string
 	Conclusion string
-	// Jobs is each job of the run, a matrix job once for each leg, with its steps labelled by the
-	// run's own ci.yaml.
-	Jobs      []NativeJob
-	Selection Selection
-	Legs      []*NativeLeg
-	// Untouched is the verdict of ci-ok's untouched step (pass, fail or unknown), empty where the
-	// step did not run.
-	Untouched string
-	// CiOkNeeds is ci-ok's needs: list in the run's own ci.yaml, the jobs its judge reads.
-	CiOkNeeds []string
+	Jobs       []NativeJob
+	Selection  Selection
+	Legs       []*NativeLeg
+	Untouched  string
+	CiOkNeeds  []string
 
 	singleCI bool
 	bazel    BazelRun
 	bazelErr error
 }
 
-// NativeJob is one job, or one leg of a matrix job, of a GitHub run.
 type NativeJob struct {
 	Job        string
 	Leg        string
@@ -190,25 +154,17 @@ type NativeJob struct {
 	Steps      []NativeStep
 }
 
-// NativeStep is one step's label and conclusion.
 type NativeStep struct {
 	Label      string
 	Conclusion string
 }
 
-// NativeLeg is one leg's bazel-bep artifact, as the target rows read it.
 type NativeLeg struct {
-	Job, Leg string
-	// Summaries is each target's overall status in the ordinary run's build events.
+	Job, Leg  string
 	Summaries map[string]string
-	// Executed is each label of test-results.jsonl and whether any of its results executed (not
-	// served by a cache).
-	Executed map[string]bool
+	Executed  map[string]bool
 }
 
-// LoadNative reads the run layout in testdata/native/README.md. A ci job can
-// fail before Bazel writes an artifact; that leaves the job result readable but
-// does not supply test evidence.
 func LoadNative(dir string) (NativeEvidence, error) {
 	var n NativeEvidence
 	var run struct {
@@ -378,8 +334,6 @@ func loadLeg(dir string) (*NativeLeg, error) {
 	return leg, nil
 }
 
-// readSummaries is each target's overall status in a leg's build events (bep.json's testSummary
-// events). A line that is not JSON, a stream cut while Bazel wrote it, ends the reading there.
 func readSummaries(path string) (map[string]string, error) {
 	summaries := map[string]string{}
 	b, err := os.ReadFile(path)
@@ -420,9 +374,6 @@ func readSummaries(path string) (map[string]string, error) {
 	return summaries, nil
 }
 
-// jobKey maps a GitHub job name to its ci.yaml job and leg: `<job> (<leg>)` for a matrix leg, the
-// job's key or its evaluated name otherwise, or the text of its name expression where GitHub
-// skipped the job before it evaluated the name.
 func jobKey(w Workflow, name string) (string, string) {
 	if open := strings.LastIndex(name, " ("); open > 0 && strings.HasSuffix(name, ")") {
 		if job := w.Job(name[:open]); job != nil {
@@ -437,8 +388,6 @@ func jobKey(w Workflow, name string) (string, string) {
 	return "", ""
 }
 
-// runnerStep says GitHub added the step to the job: its setup, its containers, an action's pre and
-// post steps, and its end.
 func runnerStep(name string) bool {
 	switch name {
 	case "Set up job", "Initialize containers", "Stop containers", "Complete job":

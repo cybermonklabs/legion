@@ -237,31 +237,6 @@ func fixtureCheckRuns(t *testing.T) map[uint64]map[string]any {
 	return runs
 }
 
-// Each case of what the listener's record holds of a check CI proves at a head gives its
-// state there, read through the settler's one read of CI (checkStatesCIAt) and a real reader of
-// the listener's bucket (cistore.WithSettlerLookup), with each record the listener's own store
-// wrote, but the two that no writer of this module writes, which are put under the head's key: a
-// read that failed (the bus closed, a record that does not decode, one that names another head)
-// and an overflowed record are unknown for read_failed, and only the overflow settles; no record,
-// at a current head and at a former one, is unknown for read_failed; a record without the job's
-// run is no for absent; a run queued or in progress, and a rerun in progress after a success, no
-// for not_completed; success yes of the role ci; neutral, skipped and cancelled no for no_result;
-// each failing conclusion no for fail, under its own word, and a conclusion the event's cases do
-// not list under failure. The expiry of every record a read found comes back by pull request,
-// the overflow's included, which carries the expiry of each key it matched. Then: one run copied
-// onto two pull requests at one commit with no time, completed in one and in progress in the
-// other, either way round and read in either order, is yes once; the two names of the listener's
-// rules fixture past 2,048 runes are found under the key the listener cut them to; a `ci_check`
-// padded with blanks is the run it names, and one of blanks alone is no check of CI's; of two
-// blocks that name one job, the one holding a recorded result is an ordinary check, decided by
-// that result, while the other is CI's; and a `ci_check` naming the merge bot's run or the merge
-// window's is an ordinary check, never proved by that run, beside a check of the same head that is.
-//
-// What the settle does with its marks in each case (the overflow settles them; a read that failed
-// deletes the marks it read and inserts a retry mark with failures 1, due 30 s on) is the
-// settler's, and the subtest at the test's end holds it (ciRecordCasesSettle); the rows hold the
-// answer the settle reads to choose (ciReadSettles). The settle's subtest fails at a settler that
-// appends no check.state_changed: the state it waits for never comes.
 func TestEachCIRecordCaseGivesItsState(t *testing.T) {
 	t.Parallel()
 	r := newCIRecordRig(t)
@@ -518,13 +493,6 @@ func countProved(want map[string]ciStateWant) int {
 	return count
 }
 
-// TestCarriesHeadAndSettlerUseLatestCreatedAcrossSpellings is the settler's half of cistore's
-// test of the same name: #90 is open at H1 under acme/widgets, and the record of its run is under
-// acme/widgets, put first, and under Acme/Widgets, put later. The first settle stores the later
-// key's expiry, its put and the bucket's hour, as the pull request's ci_record_expires_at, and,
-// the head's records being under two keys, of which the first can go while the second stays,
-// leaves one mark due a second after the first key's expiry. It fails at a settler that appends no
-// check.state_changed: the states it waits for never come.
 // If this test fails because it is brittle, delete it.
 func TestCarriesHeadAndSettlerUseLatestCreatedAcrossSpellings(t *testing.T) {
 	t.Parallel()
@@ -593,16 +561,6 @@ func ciRecordCasesSettle(t *testing.T) {
 	}
 }
 
-// TestARepositorysPassNeverCountsAtAnotherRepositorysPendingHead: ACME-1 holds acme/widgets#70 and
-// acme/gadgets#70, open at one commit S. A subject's own run decides it, and another repository's
-// result at S counts there only where a pass and a fail meet: with a success in acme/widgets and a
-// run in progress in acme/gadgets, the settler publishes k3 yes in acme/widgets and no for
-// not_completed in acme/gadgets, while the results route, which counts every repository's derived
-// result at S, answers yes at both; with a success beside a failure both answer unknown for
-// pass_and_fail at both; with a failure beside a run in progress, the settler publishes no for
-// fail and no for not_completed, and the route no for fail at both. The settler's stand-in is asked
-// nothing. It fails where no settler stores a state: it compares the states stored, not their
-// events, so a settler that appends no check.state_changed passes it.
 func TestARepositorysPassNeverCountsAtAnotherRepositorysPendingHead(t *testing.T) {
 	t.Parallel()
 	const widgets, gadgets = "acme/widgets", "acme/gadgets"
@@ -849,17 +807,6 @@ func wantCISuccess(t *testing.T, what string, events []checkStatesEvent, head st
 	}
 }
 
-// TestASettledCIRunPublishesTheStateOfItsCheck: #70 is open at H1 and attributed to ACME-1, whose
-// k3 CI proves, while the run of k3's job goes on, and the settler publishes k3 at H1 no for
-// not_completed. Dispatch's delivery intake runs on the NATS server of the listener's record, and
-// the marks it makes at its start are settled first. The run concludes with success in the
-// listener's record, the listener's summary loop publishes its settlement of #70, and the intake
-// leaves exactly one mark of ACME-1 (handleChecksEnvelope): the record watch leaves a write that
-// brings a settlement to it. The settle that follows publishes k3 at H1 yes, from ci, with the CI
-// case success, and leaves no mark; a settle whose transaction fails keeps the mark. A settlement of
-// a pull request no issue holds, or of one that is not open, leaves no mark. The server's GitHub
-// stand-in logs no request. Its cases that publish a state fail at a settler that appends no
-// check.state_changed; with handleChecksEnvelope marking nothing, it fails at the settlement's mark.
 func TestASettledCIRunPublishesTheStateOfItsCheck(t *testing.T) {
 	t.Parallel()
 	start := func(t *testing.T) *ciSettlementRig {
@@ -931,15 +878,6 @@ func TestASettledCIRunPublishesTheStateOfItsCheck(t *testing.T) {
 	})
 }
 
-// TestOneJobsResultIsPublishedWhileAnotherJobRuns: k3 and k4 are checks CI proves, k3 naming job
-// A and k4 job B, and #70 is open at H1, attributed to ACME-1, with the intake and the listener
-// running and the startup marks settled. While job B still runs, job A's terminal success brings
-// no settlement, so nothing but the record watch marks ACME-1 for it: at the current head, one
-// settle publishes k3 yes while k4 stays no for not_completed; at a former head, once
-// synchronize(before=H1, head=H2) has moved #70, A's late success at H1 beside B still running is
-// published yes at H1 the same way. No mark is made by hand, and the server's GitHub stand-in logs
-// no request. It fails at a settler that appends no check.state_changed; with the record watch's
-// mark off, k3 stays no in both rows.
 func TestOneJobsResultIsPublishedWhileAnotherJobRuns(t *testing.T) {
 	t.Parallel()
 	const jobB = checkStatesJobB
@@ -1245,39 +1183,6 @@ func (r *ciRecordRig) settleRecord(owner, repo string, number int, sha string) {
 	}
 }
 
-// TestTheSettlerTakesCIResultsFromTheListenersRecordAlone: the settler reads each CI job's result
-// from the listener's record of the head (cistore.Reader), with Dispatch's delivery intake on the
-// record's NATS server and the server's GitHub client a stand-in that logs every request, answers
-// 500 and fails the test on any; the CI reconcile, where a case runs it, has a stand-in of its own.
-//
-//  1. The record of H1 holds the run of k3's job concluded with success before the settler's first
-//     settle, as at the deploy: that settle publishes k3 at H1 yes, from ci, with CI case success.
-//  3. #70 at H5 holds k3's run in progress in a record no webhook marked, and its terminal event
-//     never comes: one CI reconcile pass reads the concluded run from its stand-in and writes it
-//     into the record, the listener settles the head, the intake marks the issue, and the settle
-//     publishes yes.
-//  4. (4a) #70 at H6 holds k3's run in progress in a record a webhook marked: a reconcile pass
-//     stamps the head, which the record carries, and keeps when the record expires; the key then
-//     expires with no other write, and once its deadline has passed one pass finds the record
-//     gone, reads H6 again and writes the concluded run, the listener settles it, the intake marks
-//     the issue, and the settle publishes yes. The rows after it hold every other way a record
-//     that is gone, or that the listener will not settle, reaches the settler: the recovered record
-//     expiring again (4a(i)-(iv)), a webhook's published yes expiring (4b, 4c), one key of a head
-//     expiring beside another (4d), an overflowed key (4e), an App-wide rate limit in force before
-//     the pass (4f), a process with no GitHub App key, where the record watch alone marks (4g), a
-//     head GitHub refused for good (4h), and two pull requests sharing a head, each with its own
-//     deadline (4i). The bucket keeps its hour in each of them, so no record leaves it on its own
-//     however slow the machine, and each key expires where the row's story says, as the hour
-//     would leave it (expireRecord, expireKey).
-//  5. Case 5 is TestAFormerHeadOfAnOpenPullRequestKeepsItsStates's 5a and 5b.
-//  6. A run of job B GitHub never delivered, on a head a webhook of job A carries, is no read
-//     trigger of its own: beside a listener that marks records, with verification off (a) or with
-//     job B's run created after the verify read (b), k4 stays no, absent; beside the older
-//     listener, whose pass reads every open head, the pass recovers it and k4 is yes (c).
-//
-// In every case the server's stand-in logs no request. Its cases that publish a state fail at a
-// settler that appends no check.state_changed; with handleChecksEnvelope marking nothing, cases 3
-// to 4a fail at their settlement's mark.
 // If this test fails because it is brittle, delete it.
 func TestTheSettlerTakesCIResultsFromTheListenersRecordAlone(t *testing.T) {
 	t.Parallel()
@@ -1911,11 +1816,6 @@ func TestTheSettlerTakesCIResultsFromTheListenersRecordAlone(t *testing.T) {
 	})
 }
 
-// TestAWriteWhileTheCIRecordWatchsConnectionIsReplacedSettles is case 4g(iii) of
-// TestTheSettlerTakesCIResultsFromTheListenersRecordAlone: in a process with no GitHub App key,
-// where the record watch alone marks, a record written while the watch's NATS connection is cut and
-// replaced still marks the issue, and the settle publishes k3 at H6 yes; the watch keeps the shared
-// hold it took once, across both connections, with no new take-over.
 func TestAWriteWhileTheCIRecordWatchsConnectionIsReplacedSettles(t *testing.T) {
 	t.Parallel()
 	rig := newCISettlementRigWith(t, checkStatesWithCI, checkStatesRigOptions{noSummaryLoop: true})
@@ -2379,25 +2279,6 @@ func wantJobBAbsent(t *testing.T, rig *ciSettlementRig) {
 	}
 }
 
-// TestAnUnsuccessfulVerificationAtACurrentHeadPublishesTheRecordState: with the listener's
-// verification on (ENVOY_CI_VERIFY), #70 of ACME-1 is open at H1, whose success of k3's job a verify
-// pass read, the listener settled and the settler published yes. A rerun's first webhook is its
-// terminal failure: the record stays settlement-ready, so the record watch marks nothing for that
-// write, and the listener asks Dispatch to verify the new snapshot.
-//
-//   - (a) GitHub refuses the read for good (404): the verify pass marks ACME-1 before it deletes
-//     the request and never marks the record verified, and the settle publishes k3 no for fail.
-//   - (b) GitHub answers 500 to every read, the request is then deleted unanswered, as Dispatch
-//     deletes one whose read it gives up, and the listener gives the episode up at the request's
-//     next timeout: its record holds the give-up (VerifyStopped, the snapshot's hash, with no
-//     claim) and no settlement. The record watch marks ACME-1 for that write, and the settle
-//     publishes k3 no for fail while GitHub still answers 500.
-//   - (c) GitHub answers the failure: the verify pass marks the record verified and the listener
-//     settles it. Neither the verify pass nor the record watch marks, so ACME-1's one mark is the
-//     settlement's (handleChecksEnvelope), and the settle publishes k3 no for fail.
-//
-// The server's stand-in logs no request. It fails at a settler that appends no
-// check.state_changed; with the verify pass's mark of a refusal off, (a) publishes nothing.
 func TestAnUnsuccessfulVerificationAtACurrentHeadPublishesTheRecordState(t *testing.T) {
 	t.Parallel()
 	t.Run("(a) GitHub refuses the read for good", func(t *testing.T) {
@@ -2758,21 +2639,6 @@ func (r *ciSettlementRig) wantFallbackOnly(t *testing.T, number int, sha string)
 	}
 }
 
-// A parent's pull request Dispatch keeps under the parent's own repository (acme-upstream/widgets)
-// and reads as the commit of the fork it was learned through (read_via, the rig's repository) is
-// settled by the row's own key, while its CI record is the fork's, under the commit's repository:
-//
-//   - a: a head the CI reconcile gave up for good (ci_gave_up_sha): the fork's webhook success at it
-//     settles (the listener's settlement marks the issue, through read_via), the settle stores when
-//     its record expires on the parent's row (ci_record_expires_at), and schedules the mark a second
-//     after that expiry that case 4h schedules for a given-up head of the issue's own repository;
-//   - b: the former heads of an open parent pull request are read by the row's own key, and their
-//     subject is the commit of the fork, carrying the row's key beside its number.
-//
-// Mutants: the expiry's update reads the subject's repository (no deadline, no mark); the former
-// heads' statement reads the subject's repository (no subject at the former head); a former head's
-// subject counts as current (b, its current flag); the settlement's mark reads no read_via (no
-// settle).
 func TestAParentHeadsSettleReadsItsRowByItsOwnKey(t *testing.T) {
 	t.Parallel()
 	const parent = "acme-upstream/widgets"

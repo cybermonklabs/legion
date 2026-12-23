@@ -24,34 +24,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestAMessageAndARetryAnswerTheOutcomeTheRelaySettled: a message's create to a target, a Retry of
-// a mention and a Retry of a message answer with their attempt as the relay settled it, when it
-// settles it within one second of the commit on the server's clock, and pending after that; a
-// comment's create and a broadcast's create answer pending at once (dispatch://INFRA-7343, R5;
-// plan v9, Decision 4 and W5). Each answer's bytes are the base's for the same outcome: the
-// entries of TestTheDeliveriesOfACommentAndAMessageReadAsBefore's golden file, normalized as that
-// test normalizes them (encodeReadAsBefore). A create's attempt is the outcome's golden attempt;
-// a Retry's whole answer, write_recipients and all, is the file's Retry row of that outcome, the
-// base's own answer to a Retry (readAsBeforeRetries); a pending answer is the attempt as it reads
-// while the relay holds it, with, for a Retry, the write_recipients of a write that committed no
-// event (pendingAnswer).
-//
-// The server runs on a fake clock, which only the test moves, and hears the relay's settle notices
-// on a LISTEN hub of its own (Deps.Notices) whose connection the test can drop; the relay is the
-// outbox run beside the server with Deps.Intents its Background.RelayIntent, and the test holds
-// it at the listener's front. Each of the three writes is driven through one row per line of the
-// plan's W5 state table:
-//   - the relay settles the attempt sent 200 ms after the commit: sent;
-//   - the relay settles it queued, for a stopped session: queued;
-//   - the relay settles it failed, for a session that does not advertise the mode: failed with
-//     the base's error;
-//   - nothing settles it within one second: pending;
-//   - the notice is lost while the hub redials, and the relay settled it: the settled attempt,
-//     read at the redial;
-//   - the relay settled it before the request's wait began (server.afterDeliveryCommit): the
-//     settled attempt, with no wait;
-//   - the client cuts its connection while the request waits: the relay settles it all the same,
-//     and the next read shows it.
 func TestAMessageAndARetryAnswerTheOutcomeTheRelaySettled(t *testing.T) {
 	t.Parallel()
 	rig := newAnswersRig(t)

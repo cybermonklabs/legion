@@ -1,8 +1,3 @@
-// gate_results_snapshot_test.go holds the merge bot's results read at a head (GateReader.ResultsAt)
-// to its CI evidence: a check CI proves is answered from the window snapshot's checks of the asked
-// pull request, which the bot hands the gate, and no check run is listed at GitHub for it. Where the
-// snapshot cannot stand in for the listing, the check fails closed. The routes' reads, which no
-// snapshot backs, list every head as before.
 package api
 
 import (
@@ -55,11 +50,6 @@ func (r gateRig) listings() int {
 	return total
 }
 
-// TestTheGateAnswersCIFromTheSnapshotAndListsNothing reads c1 at three of twelve open heads, each
-// with the snapshot's checks of its own pull request. The answer comes from the snapshot: a
-// success passes, and a failure or a run still running fails, while GitHub, which lists a success
-// at every head, is asked nothing. A read that lists the check's heads lists all twelve each time,
-// 36 in all, and answers each row from GitHub's success.
 func TestTheGateAnswersCIFromTheSnapshotAndListsNothing(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -94,12 +84,6 @@ func TestTheGateAnswersCIFromTheSnapshotAndListsNothing(t *testing.T) {
 	}
 }
 
-// TestTheGateAnswersAsTheListingDid holds each answer from the snapshot to the answer a listing of
-// the same run gave: GitHub serves the run named in each row at #70's head, and the snapshot
-// holds that run as the window's view holds it. A run that passed passes; a failed or cancelled
-// run, which the view counts failed, a neutral run, which is no strict success, a run still
-// running and no run at all fail; and a sibling's failure at its own head does not touch the
-// asked head's pass.
 func TestTheGateAnswersAsTheListingDid(t *testing.T) {
 	t.Parallel()
 	running := map[string]any{"id": int64(85), "name": "go-checks", "status": "in_progress", "conclusion": nil, "html_url": ciRunURL(85)}
@@ -171,11 +155,6 @@ func TestTheGateAnswersBranchlessCIForTheExplicitBodyClaim(t *testing.T) {
 	}
 }
 
-// TestTheSnapshotsResultIsTheAskedHeadsOwnDerivedResult: the gate's read at #70's head derives
-// c1's pass from the snapshot's success. That result names no check run, yet its id is a derived
-// result's (ciResultIDPrefix) and the one its `ci` names, so derivedAtAnotherHead counts it at the
-// asked head, where c1's pass stands and names it, and reads it as another head's result at a head
-// whose own run derived a pass of its own.
 func TestTheSnapshotsResultIsTheAskedHeadsOwnDerivedResult(t *testing.T) {
 	t.Parallel()
 	r := newGateRig(t, ciEachHeadVerification)
@@ -201,12 +180,6 @@ func TestTheSnapshotsResultIsTheAskedHeadsOwnDerivedResult(t *testing.T) {
 	}
 }
 
-// TestTheGateFailsClosedWhereTheSnapshotCannotStandIn: GitHub lists a go-checks success at #70's
-// head in every row, so a listing read passes c1. The snapshot cannot stand in for that listing
-// where a commit status shares the check's name, since the view merges the two; where the asked
-// commit also heads a pull request of the issue in another repository, whose view the snapshot of
-// acme/widgets does not hold; and where the snapshot's checks are of another head. Each fails c1,
-// and none lists GitHub.
 func TestTheGateFailsClosedWhereTheSnapshotCannotStandIn(t *testing.T) {
 	t.Parallel()
 	passed := []string{mergebot.CIOKCheck, "go-checks"}
@@ -241,10 +214,6 @@ func TestTheGateFailsClosedWhereTheSnapshotCannotStandIn(t *testing.T) {
 	}
 }
 
-// TestTheRoutesReadsStillListEveryHead: the results routes hold no snapshot, so each read of c1
-// on the twelve-head rig lists every open head once, whether it names no commit, names #70's
-// head, on either version of the route, or names a commit no pull request heads, where c1's `ci`
-// is not_derived_at and names each of the twelve heads.
 func TestTheRoutesReadsStillListEveryHead(t *testing.T) {
 	t.Parallel()
 	r := newTwelveHeadGateRig(t)
@@ -276,9 +245,6 @@ func TestTheRoutesReadsStillListEveryHead(t *testing.T) {
 	}
 }
 
-// TestTheGateReportsTheHeadsItDidNotList: the gate's read at #70's head answers, as CIHeads, the
-// twelve heads a listing read of c1 would have listed, though it lists none; on an issue with no
-// check CI proves it answers 0.
 func TestTheGateReportsTheHeadsItDidNotList(t *testing.T) {
 	t.Parallel()
 	checks := mergebot.SnapshotChecks{Head: headCommit, Successful: []string{mergebot.CIOKCheck, "go-checks"}}
@@ -301,11 +267,6 @@ func TestTheGateReportsTheHeadsItDidNotList(t *testing.T) {
 	}
 }
 
-// TestTheGateKeepsTheHeadsItSelectedWhenALaterReadFails: the owner acceptance's carry from a pass
-// at #71's head needs a conflict worker and a base head, and the rig gives the gate neither, so the
-// read after the gate's read at #70's head fails. The gate answers that error with CIHeads 12, the
-// heads its read at head selected, and nothing else: a read that lists check runs had listed them
-// before it failed.
 func TestTheGateKeepsTheHeadsItSelectedWhenALaterReadFails(t *testing.T) {
 	t.Parallel()
 	r := newTwelveHeadGateRig(t)

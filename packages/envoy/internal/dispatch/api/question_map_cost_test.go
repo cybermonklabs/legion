@@ -41,16 +41,6 @@ func questionBlockText(id, question string) string {
 	return ":::ask{#" + id + " urgency=\"med\" multiple=\"false\"}\n" + question + "\n:::\n"
 }
 
-// GET /api/v1/references/questions reads the question map of a document with one statement to
-// Postgres: whether the reader may see the document, its latest version and the asks of its
-// blocks the reader may see. It sends a second statement only for a block copied from another
-// document, whose ask it reads there, and the read of a comment's map adds the one statement that
-// finds the comment's document. None counts the reads of what the reader sees (withoutViewerResolves):
-// the sight gate's, which every request of the route sends before the handler, and, for a read in
-// a snapshot of its own (a copy's, a comment's), that snapshot's, which the map is held to
-// (readSourceQuestionMap). Each read answers the questions of its document the reader may see:
-// alice may see every ask, and q2's ask is reserved for its author, so bob's map holds no q2, nor
-// the copy of it.
 func TestAQuestionMapOfADocumentCostsOneStatement(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -283,15 +273,6 @@ func replyChain(t *testing.T, database *store.Store, issueKey, anchor string, de
 	return chain
 }
 
-// The question map of a comment costs the same statements at every reply depth: one that finds
-// the document the comment's text belongs to, however far up its thread that is, and one that reads
-// that document's map, plus the one that reads the asks of copied blocks where the map holds a copy.
-// Here two threads 50 replies deep, one whose root names no document, so its replies belong to the
-// issue's spec, and one whose root is anchored to a document copying q2; the map of the reply at
-// depth 1, 5 and 50 of each answers the root's document and its questions, from the same number of
-// statements. The test reads only the statements the server ran and the route's answers, so a copy
-// of it runs at an earlier commit, where each reply hop costs one more statement (c-map-cost's
-// negative control).
 // If this test fails because it is brittle, delete it.
 func TestAQuestionMapReadForACommentSendsTheSameStatementsAtEveryDepth(t *testing.T) {
 	t.Parallel()
@@ -357,12 +338,6 @@ func TestAQuestionMapReadForACommentSendsTheSameStatementsAtEveryDepth(t *testin
 	}
 }
 
-// A second read of a document's question map at one version reads none of the version's markdown:
-// here the production shape's spec of 45,793 bytes with three settled question blocks
-// (productionSpec), read twice through the route. Both reads answer the same three questions, and
-// the rows the second read's statements answer are under 1 KiB in all, where the markdown alone is
-// 45,793 bytes. The test reads only the statements the server ran, with the bytes of their rows,
-// and the route's answers.
 func TestASecondReadOfAMapAtOneVersionReadsNoMarkdown(t *testing.T) {
 	t.Parallel()
 	server := newSentQuestionMapServer(t)

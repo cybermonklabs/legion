@@ -209,11 +209,6 @@ func profileStatements(path string) (uint64, []string, error) {
 	return total, slices.Sorted(maps.Keys(packages)), lines.Err()
 }
 
-// TestCountedWorkOfOneWalkOfTheList is the run of the counted build that countedWalk counts: it
-// builds the input of the walk countedWalkEnv names at the n countedWalkSizeEnv names, walks it
-// when countedWalkJudgeEnv is "1", and writes countedWalkMark with what the walk found. With no walk
-// named it skips, as it does in every run of the package's tests but the counted build's
-// (database-skips.sh's EXPECTED_SKIPS names it).
 // If this test fails because it is brittle, delete it.
 func TestCountedWorkOfOneWalkOfTheList(t *testing.T) {
 	t.Parallel()

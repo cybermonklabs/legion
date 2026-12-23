@@ -24,21 +24,6 @@ import (
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
-// TestAReadOnlyResultsReadAnswersAsAWriterInEveryState is the results row's state table (plan
-// D26): GET /api/v1/issues/{key}/results read by a read-only token in each state, each read
-// compared with its oracle, the writer's own read of the same identity at that step. The oracle
-// runs on a stack of its own, built by running every step the read-only stack ran before that
-// read, at the same moments and on the same stand-in GitHub script (parityPair.read): the claims,
-// settles, holds and cache entries a state needs are made on it as on the read-only stack, by the
-// writer's own paths, and never set by hand. Each read asserts that the two answer one body and
-// make the same GitHub calls, and that the read-only read left its stack's rows, events and
-// in-process state as it found them; each row asserts what the oracle answers, which the table's
-// last column says. Row 20 holds that a writer's read after a read-only read is the writer's read
-// with none before it.
-//
-// Each row starts from fresh stacks of its own, on a clock, a caller and stand-in GitHubs of its
-// own, and makes, itself, every step its state names, so no row reads what another row left and the
-// rows run beside each other, as row 20's five states do.
 // If this test fails because it is brittle, delete it.
 func TestAReadOnlyResultsReadAnswersAsAWriterInEveryState(t *testing.T) {
 	t.Parallel()
@@ -659,22 +644,6 @@ func TestAReadOnlyResultsReadAnswersAsAWriterInEveryState(t *testing.T) {
 	})
 }
 
-// TestAReadOnlyResultsReadOfALinkedRepositoryAnswersAsAWriter is the results row's state table
-// (plan D26) for results at commits of a linked repository, one the issue links a pull request in
-// and does not resolve to: GET /api/v1/issues/{key}/results read by a read-only token, each read
-// compared with its oracle on a stack of its own as every read of
-// TestAReadOnlyResultsReadAnswersAsAWriterInEveryState is (parityPair.read), and each row asserting
-// what the writer answers, as main's linked tests read it
-// (TestABeforeMergeResultAtALinkedCommitIsReadThroughThatRepository and
-// TestABranchChecksResultAtALinkedPullRequestsMergeCommitIsComparedInThatRepository).
-//
-// In both rows Dispatch holds no row of the linked pull request, and GitHub names that pull
-// request for no commit until the results are recorded, so no record's read-through stores it.
-// The first read's read-through learns it: the writer's read stores the row, and the read-only
-// read stores nothing and reads the linked heads and the linked merge with that answer laid on
-// the stored rows for the rest of its request (plan D30). A read-only read that learned nothing
-// would read the stored rows alone, as the writer's does, and would prove nothing about those two
-// reads.
 // If this test fails because it is brittle, delete it.
 func TestAReadOnlyResultsReadOfALinkedRepositoryAnswersAsAWriter(t *testing.T) {
 	t.Parallel()
@@ -773,15 +742,6 @@ func ciCheckAtLearnedHead(t *testing.T, appKey, project string) (pair *parityPai
 	return pair, issue, fmt.Sprintf("pull request 5 at %.7s", headCommit)
 }
 
-// TestACheckCIProvesIsAnsweredFromTheHeadItsFirstReadLearned holds the order of the results read
-// (plan D31): the comparison reader learns the heads GitHub names before a check CI proves is
-// derived, so a first read derives that check at the head its own read-through learned. A writer's
-// first read and a read-only read's first read are each made alone, on a fresh stack of its own
-// (newParityPair's two), of an issue whose newest pull request head no stored row holds. k1's
-// result is recorded at that head itself, so the read-through finds the result's commit as the
-// head and reads the bases again in the same read (comparisonReader.learn). Each read must derive
-// c1 from the run at that head, and stand c1's derived result and k1's result at the one pull
-// request headed there. Derived before the reader learns, each read answers c1 no_head.
 func TestACheckCIProvesIsAnsweredFromTheHeadItsFirstReadLearned(t *testing.T) {
 	t.Parallel()
 	appKey := fixtureAppPEM(t)

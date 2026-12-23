@@ -1,12 +1,3 @@
-// as_of_routes_test.go holds the table to its as_of kinds (readEntry.AsOf). Every GET row names
-// a kind, and register refuses a table with a GET row that names none. The rows that answer
-// as_of are the rows of the plan's table "Routes and their kinds" (INFRA-4620), and whoami and its
-// /api/v2 successor GET /api/v2/me alone describe the caller now. Every other row, every method,
-// refuses a request that sends as_of before its handler runs: 400 AS_OF_NOT_SERVED (asOfGate), or
-// on a row whose query the decoder reads, which declares no as_of since /api/v2 stands at main's
-// freeze (dispatch://INFRA-4071/spec R2), 400 QUERY_KEY_UNKNOWN. An answers row refuses an as_of
-// that is not a time, one given twice and one later than the database's now() 400 INVALID_AS_OF,
-// and otherwise runs its handler under the cut, rounded down to the microsecond.
 package api
 
 import (
@@ -90,15 +81,6 @@ func (c *cutRecorder) handler(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// TestEveryGETRowNamesItsAsOfKind takes the as_of kind away from one route's declaration and holds
-// register to refuse the table, naming that route, as it refuses a GET route stating no class.
-// Register also refuses asOfCaller outside the two caller rows and asOfMemberReads outside the
-// two mounts of the read of several records, which would otherwise answer a token's cut with the
-// present; it refuses a route of kind answers whose class says nothing of what it answers at a
-// cut (AtACut), and a route of another kind whose class says it, naming the route each time.
-// The refusals replace the package's declarations for their length
-// (withRouteRegistry).
-//
 //nolint:paralleltest // it writes the package variable routeRegistry, the declarations every server of the package reads at Register (plantedRefusal, withRouteRegistry).
 func TestEveryGETRowNamesItsAsOfKind(t *testing.T) {
 	t.Run("register refuses a GET row whose AsOf is unset, naming the row", func(t *testing.T) {
@@ -141,8 +123,6 @@ func TestEveryGETRowNamesItsAsOfKind(t *testing.T) {
 	})
 }
 
-// A read of several records keeps its kind in /api/v2, so only each member's own route decides
-// whether it answers a read-only token's cut.
 // If this test fails because it is brittle, delete it.
 func TestV2AsOfPreservesMemberReads(t *testing.T) {
 	t.Parallel()
@@ -163,24 +143,6 @@ func TestV2AsOfPreservesMemberReads(t *testing.T) {
 	}
 }
 
-// TestEveryRowThatDoesNotAnswerAsOfRefusesIt builds every row's own chain as register does
-// (routeHandler), test hooks in, with the row's handler replaced by a recorder, and sends each a
-// request with as_of, its probe body and a valid Idempotency-Key from a person whose credential
-// holds every scope. Every row that does not answer as_of, every method, answers 400
-// AS_OF_NOT_SERVED naming the row, and its handler never runs. So does each request whose as_of
-// pair does not decode (a % that escapes nothing, an escape that is no hex, a semicolon), which
-// url.ParseQuery drops: such a row refuses every as_of, whatever its value. A row whose query the
-// decoder reads (apiRoute.decoded) declares no as_of, since /api/v2 stands at main's freeze
-// (dispatch://INFRA-4071/spec R2), but the one that answers it (GET /api/v2/me/inbox, decision 18 of
-// dispatch://INFRA-1152/artifact/plan-md): it answers as_of 400 QUERY_KEY_UNKNOWN, as it answers
-// every key it does not declare, and a query that does not decode 400 INVALID_QUERY, and its
-// handler never runs. Every row of kind answers runs its handler once, with the cut on its context, rounded down
-// to the microsecond; sent again with no as_of, it runs its handler with no cut. The test identity
-// records the person it resolves, a write, and the store refuses every write under a cut, so a row
-// whose own scopes resolve the caller behind the gate (GET /api/v1/inbox) runs its handler only
-// when the gate resolved the caller before it put the cut on the context. Each row is counted
-// once its assertions have run, and the count is held to the rows the registered server mounts at
-// both versions, so a walk that skipped a row fails.
 func TestEveryRowThatDoesNotAnswerAsOfRefusesIt(t *testing.T) {
 	t.Parallel()
 	_, _, _, served := newRegisteredTestServer(t, testServerOptions{testHooks: true})
@@ -263,14 +225,6 @@ func TestEveryRowThatDoesNotAnswerAsOfRefusesIt(t *testing.T) {
 		walked, refused, contracts.DispatchAsOfNotServed, undeclared, answered)
 }
 
-// TestAnAnswersRowRefusesAMalformedOrFutureAsOf sends an answers row's own chain (routeHandler),
-// its handler replaced by a recorder, each as_of below. A value that is not a time, a date alone,
-// a comma before the fraction of a second, a time before the year 1 in UTC, an as_of given twice
-// (the same time both times) and a time one second after the database's now() each answer 400
-// INVALID_AS_OF naming as_of, and the handler never runs. So does a query whose as_of pair does
-// not decode, which url.ParseQuery drops: a % that escapes nothing, an escape that is no hex and
-// a semicolon. A time with nine fractional digits is taken rounded down to the microsecond, never
-// up into the next second, and the handler runs under that cut.
 func TestAnAnswersRowRefusesAMalformedOrFutureAsOf(t *testing.T) {
 	t.Parallel()
 	_, database, _, served := newRegisteredTestServer(t, testServerOptions{})

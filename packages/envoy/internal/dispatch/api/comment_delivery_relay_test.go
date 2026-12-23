@@ -319,12 +319,6 @@ func allSent(attempts []model.CommentDelivery) bool {
 	return len(attempts) > 0
 }
 
-// The listener calls a mention's send makes - the recheck and the send itself, each up to the
-// listener client's window - run after the comment's response. A comment mentioning three
-// sessions whose sends are all held answers while they are held, with its attempts pending, and
-// they settle once the sends are released. The server's clock is held (clocktest.Held), so no
-// window of the listener client's ends a held send: it ends only when the test releases it, a
-// comment that waited for its sends would not answer at all, and no clock decides the verdict.
 func TestMentionSendsRunAfterTheCommentHasAnswered(t *testing.T) {
 	t.Parallel()
 	clock := clocktest.Held()
@@ -359,15 +353,6 @@ func TestMentionSendsRunAfterTheCommentHasAnswered(t *testing.T) {
 	}
 }
 
-// One recipient gets the comments it is mentioned in in the order they were accepted, also when
-// one names it by role and the next by session: both resolve to the same session, so both copies
-// go under that session's key, and the relay makes one send of a key at a time, in the owner's
-// order (dispatch://INFRA-7343). While the first comment's send is held at the listener, the
-// second comment's attempt waits under the claim its write committed, and no send of it is made.
-//
-// The server's clock is held (clocktest.Held), so no window of the listener client's ends the
-// held send, or the role lookup the relay makes before it, before the test releases it: either
-// cut short would leave the first comment's copy keyed by the role rather than by s1.
 func TestMentionSendsReachOneRecipientInTheOrderItsCommentsWereAccepted(t *testing.T) {
 	t.Parallel()
 	clock := clocktest.Held()
@@ -402,15 +387,6 @@ func TestMentionSendsReachOneRecipientInTheOrderItsCommentsWereAccepted(t *testi
 	}
 }
 
-// A recipient whose send is held - a slow or unanswering session - does not hold back the
-// sends to anyone else: the relay makes the first send of every chain of a pass at once, so the
-// held one and the other go side by side (sendChains, dispatch://INFRA-7343). Both comments are
-// written before the relay beside the server starts, so one pass of it carries both: an event
-// written after a pass began waits for that pass, which is the order the outbox keeps and no
-// recipient's doing.
-//
-// The server's clock is held (clocktest.Held), so no window of the listener client's ends the
-// held send before the test releases it.
 func TestABlockedMentionRecipientDoesNotHoldBackAnother(t *testing.T) {
 	t.Parallel()
 	clock := clocktest.Held()
@@ -542,16 +518,6 @@ func anOlderBuildsAttempts(t *testing.T, database *store.Store, commentID string
 	}
 }
 
-// A person's Retry of a mention whose first attempt the relay has not sent opens the attempt that
-// is sent: of the pending intents of one mention that share a dedupe id the relay sends the
-// newest, the one the Retry added (D2's newest rule). The attempt the Retry overtook is settled
-// failed as superseded with its claim given back, and the recipient is handed one copy.
-//
-// The relay's send of the comment before it is stalled at the listener, so the retried comment's
-// intents wait behind it on the recipient's key. The listener client's window is pastTheRun, so
-// that stalled send misses no window however long the row takes, and the server runs on the real
-// clock: the Retry's own request waits for the relay's outcome of the attempt it opened, a wait
-// a held clock would never end (awaitRelayOutcome, dispatch://INFRA-7343).
 func TestARetryWhileTheFirstAttemptIsQueuedLeavesTheRecipientOneCopy(t *testing.T) {
 	t.Parallel()
 	listener, state := newMentionListener(t)

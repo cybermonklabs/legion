@@ -12,12 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 )
 
-// TestEveryV2CreateStoresItsNode holds each /api/v2 route v2CreateCalls holds to leaving no row of
-// a project-owned kind without its node in the project, or between the parties, the row belongs
-// to. On a server seeded (seedEveryKind), it calls each route v2CreateCalls holds with its
-// request, held to a 2xx where it creates; it settles every document the calls left owing a
-// settlement, requires each new ask block's ask, and asks graphcensus.ProjectComplete, which names
-// any row left without a node, with no project, or with another than its row's.
 func TestEveryV2CreateStoresItsNode(t *testing.T) {
 	t.Parallel()
 	rig := newStoreWriterRig(t)

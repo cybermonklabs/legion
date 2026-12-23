@@ -34,13 +34,6 @@ import (
 
 var projectedTables = slices.Sorted(maps.Keys(censustest.ProjectedColumns))
 
-// TestAProjectionRowCommitsOnlyWithItsNode holds the rule the projections rest on, that a row of
-// one is written only by a transaction that writes the row's node in the store first and the two
-// commit together or not at all: a failure injected between the two writes leaves neither side,
-// a row whose node was never written is refused inside the statement that writes it, the real
-// write paths leave every row they insert with its node and its tuples from the transaction that
-// inserted the row, and an update of a column a tuple projects carries the transaction of the
-// tuple it appended.
 func TestAProjectionRowCommitsOnlyWithItsNode(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -212,8 +205,6 @@ func (connectionWatch) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data
 
 func (connectionWatch) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
-// The batch half: a statement sent in a batch is reported here rather than as a query start, and
-// a write that batches its statements is watched as one that sends them one by one.
 func (connectionWatch) TraceBatchStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceBatchStartData) context.Context {
 	return ctx
 }
@@ -261,9 +252,6 @@ func (w *watchedTx) QueryRow(ctx context.Context, sql string, args ...any) pgx.R
 	return w.Tx.QueryRow(ctx, sql, args...)
 }
 
-// SendBatch records each statement of a write phase's batch (store.WriteBatch) as Exec records
-// one, in the order the batch holds them, and then sends the batch. A failure injected at one of
-// them fails the whole batch, as the batch is sent at once: none of its statements runs.
 func (w *watchedTx) SendBatch(ctx context.Context, b *pgx.Batch) pgx.BatchResults {
 	for _, queued := range b.QueuedQueries {
 		if err := w.before(ctx, queued.SQL); err != nil {

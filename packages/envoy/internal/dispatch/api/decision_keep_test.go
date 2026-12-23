@@ -197,21 +197,6 @@ const holdAgentVersionEvents = `
 		when (new.type = 'artifact.version' and new.actor->>'id' = '` + decidingSession + `')
 		execute function hold_agent_version_event('1150019');`
 
-// A Keep reads the decision on the pool, holding no lock, compares the posted sum with it, and only
-// then takes the issue's owner lock, which an agent's write of the decision's document takes too.
-// A write that commits while the Keep waits for that lock changes what the Keep would record, so
-// the Keep reads the decision again under it: an edit of its words is 409 DECISION_CHANGED, and a
-// version that marks it replaced is 404 TARGET_NOT_FOUND, each with no kept_by, no kept_text_sum,
-// no decision_keeps row and no decision.kept written.
-//
-// The agent's write stops at its artifact.version, holding the issue's owner lock, behind a
-// transaction of the test's own (holdAgentVersionEvents). The Keep, posted with the sum the
-// decision read before the write, queues behind the write, and the test's transaction then lets
-// the write go on and commit.
-//
-// A settlement also takes the issue's owner lock, so a count across the database can mistake it
-// for the Keep. Each case drains settlements first and watches the Keep's own pinned backend
-// (oneConnectionHandler and storetest.WaitForQueuedBehind), failing if it answers before queuing.
 func TestAKeepThatWaitsBehindAWriteOfItsDecisionReadsItAgain(t *testing.T) {
 	t.Parallel()
 	handler, database, deps, s := newRegisteredTestServer(t, testServerOptions{})
