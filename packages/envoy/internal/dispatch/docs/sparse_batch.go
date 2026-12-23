@@ -3,6 +3,7 @@ package docs
 import (
 	"context"
 	"fmt"
+	"runtime/debug"
 
 	"github.com/reearth/ygo/crdt"
 
@@ -198,6 +199,7 @@ func (b *sparseBatch) fill(index int) error {
 // that matched nothing names the document's nearest blocks, and a block id no block carries names
 // the block holding the operation's text. A successful batch needs neither whole-document read.
 func (b *sparseBatch) fillAll() error {
+	fmt.Printf("ID-STAMP fillAll:\n%s\n", debug.Stack())
 	// A whole fill is the path of a verdict that reads every block, which needs no record of
 	// one, so no block it reads is measured (fill).
 	b.wholeFill = true
