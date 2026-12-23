@@ -27,6 +27,35 @@ import (
 // retry of the same fail the same way, since its key names the step.
 func TestALateFailNamingAStepOffItsTasksLineIsRefusedNotFailed(t *testing.T) {
 	const root = "LEGION-208"
+	h, tester := lateFailOffItsLine(t)
+	written := tester.report("test", 1)
+	fail := func(returnTo *int) HandoffCompleteRequest {
+		return HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "the widget does not render", Verdict: "fail",
+			Report: written, ReturnTo: returnTo}
+	}
+
+	refusedSaying(t, h.complete(fail(new(1))), http.StatusConflict, "RETURN_REFUSED",
+		"returnTo is 1, and task a of LEGION-208 has no step that runs as testing now (its steps are implementer reviewer), so this fail names no step of the task to return to; send the fail again without returnTo; this report moved nothing")
+	if got := recordedChild(t, h, root); got == nil || got.Phase != phase.Implementing {
+		t.Fatalf("%s once the fail was refused = %#v, want it still in implementing", root, got)
+	}
+
+	if again := h.complete(fail(nil)); again.Code != http.StatusOK {
+		t.Fatalf("the same fail with no returnTo = %d %s, want 200: it is the report of the run the daemon ended", again.Code, again.Body)
+	}
+	if got := recordedChild(t, h, root); got == nil || got.Phase != phase.Implementing {
+		t.Fatalf("%s once the fail was taken = %#v, want it still in implementing: the report moves nothing", root, got)
+	}
+}
+
+// lateFailOffItsLine stands LEGION-208 in implementing at step 1 of task a, whose steps are now
+// `implementer reviewer`, with its architect live and its tester's run of step 3 under version 2 of
+// the plan, which stores the tester as its role, ended when version 3 took that step off the line.
+// It answers the harness and the tester's live claim, whose late fail is of that run
+// (record.Store.RunOfClaim).
+func lateFailOffItsLine(t *testing.T) (*harness, liveClaim) {
+	t.Helper()
+	const root = "LEGION-208"
 	h, _, _ := newWorkflowHarness(t, workflow.Config{Project: testProject, Repositories: testRepositories,
 		Steps: config.DesignGateRootIssues.Steps()})
 	roles := plan.BuiltinRoles()
@@ -56,27 +85,7 @@ func TestALateFailNamingAStepOffItsTasksLineIsRefusedNotFailed(t *testing.T) {
 		LastDispatchSeq: 3})
 	newLiveClaim(t, h, root, claim.RoleArchitect)
 	seedEntry(t, h, root, claim.RoleTester, 1)
-	// The tester's run of step 3 under version 2, which stores the tester as its role, ended when
-	// version 3 took that step off the line: the run its late fail is of (record.Store.RunOfClaim).
 	ranStep(t, h, root, "a", 3, freshSessionToken(t, root, claim.RoleTester), false)
 	give(3, "implementer", "reviewer")
-	tester := newLiveClaim(t, h, root, claim.RoleTester)
-	written := tester.report("test", 1)
-	fail := func(returnTo *int) HandoffCompleteRequest {
-		return HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "the widget does not render", Verdict: "fail",
-			Report: written, ReturnTo: returnTo}
-	}
-
-	refusedSaying(t, h.complete(fail(new(1))), http.StatusConflict, "RETURN_REFUSED",
-		"returnTo is 1, and task a of LEGION-208 has no step that runs as testing now (its steps are implementer reviewer), so this fail names no step of the task to return to; send the fail again without returnTo; this report moved nothing")
-	if got := recordedChild(t, h, root); got == nil || got.Phase != phase.Implementing {
-		t.Fatalf("%s once the fail was refused = %#v, want it still in implementing", root, got)
-	}
-
-	if again := h.complete(fail(nil)); again.Code != http.StatusOK {
-		t.Fatalf("the same fail with no returnTo = %d %s, want 200: it is the report of the run the daemon ended", again.Code, again.Body)
-	}
-	if got := recordedChild(t, h, root); got == nil || got.Phase != phase.Implementing {
-		t.Fatalf("%s once the fail was taken = %#v, want it still in implementing: the report moves nothing", root, got)
-	}
+	return h, newLiveClaim(t, h, root, claim.RoleTester)
 }

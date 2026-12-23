@@ -32,9 +32,9 @@ type launchWant struct {
 }
 
 // Before the implementer opens a pull request there is no recorded head to give a review role the
-// deployment or the issue's plan defines. After that step, a missing pull request is an error
-// rather than a headless review. The built-in reviewer is refused a launch with no pull request in
-// every state, and a role of any other type launches told no head and commits in its phase.
+// issue's plan defines. After that step, a missing pull request is an error rather than a headless
+// review. The built-in reviewer is refused a launch with no pull request in every state, and a role
+// of any other type launches told no head and commits in its phase.
 func TestAReviewRoleBeforeTheImplementerLaunchesWithNoPullRequest(t *testing.T) {
 	t.Parallel()
 	const key = "CAPTURE-1"
@@ -46,22 +46,17 @@ func TestAReviewRoleBeforeTheImplementerLaunchesWithNoPullRequest(t *testing.T) 
 	toldHead := launchWant{head: true}
 	writer := launchWant{commits: true}
 	for _, tc := range []struct {
-		name                    string
-		deployed, planned, next planwords.Type
-		after, prepared         bool
-		reviewer, failedRead    bool
+		name                 string
+		planned, next        planwords.Type
+		after, prepared      bool
+		reviewer, failedRead bool
 		// first is what the first launch is due, and then what the launch after the plan's next
 		// version is due, where next names one.
 		first, then launchWant
 	}{
-		{name: "a deployment critic before the implementer", deployed: planwords.TypeReview, first: headless},
-		{name: "a deployment critic after the implementer", deployed: planwords.TypeReview, after: true, prepared: true, first: toldHead},
-		{name: "a deployment critic after the implementer without a pull request", deployed: planwords.TypeReview, after: true, first: refused},
 		{name: "a plan critic before the implementer", planned: planwords.TypeReview, first: headless},
 		{name: "a plan critic after the implementer without a pull request", planned: planwords.TypeReview, after: true, first: refused},
 		{name: "a plan testing role after the implementer", planned: planwords.TypeTesting, after: true, first: writer},
-		{name: "a plan review role over a deployment testing role", deployed: planwords.TypeTesting, planned: planwords.TypeReview, after: true, first: refused},
-		{name: "a plan testing role over a deployment review role", deployed: planwords.TypeReview, planned: planwords.TypeTesting, after: true, first: writer},
 		{name: "a plan critic before the implementer with a pull request", planned: planwords.TypeReview, prepared: true, first: toldHead},
 		{name: "a plan critic after the implementer with a pull request", planned: planwords.TypeReview, after: true, prepared: true, first: toldHead},
 		{name: "a plan review role becomes a testing role", planned: planwords.TypeReview, next: planwords.TypeTesting, after: true, first: refused, then: writer},
@@ -76,9 +71,6 @@ func TestAReviewRoleBeforeTheImplementerLaunchesWithNoPullRequest(t *testing.T) 
 			pool := isolatedOutboxPool(t)
 			records := record.NewStore()
 			cfg := config.Config{}
-			if tc.deployed != "" {
-				cfg.Roles = []config.Role{{Name: "critic", Type: tc.deployed}}
-			}
 			words := "critic implementer"
 			if tc.after {
 				words = "implementer critic"
@@ -90,24 +82,37 @@ func TestAReviewRoleBeforeTheImplementerLaunchesWithNoPullRequest(t *testing.T) 
 			issue := record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: key,
 				Project: "CAPTURE", Title: "root", Phase: phase.Admitted, Generation: 1, Status: "in_progress", Rank: "U"}
 			putOutboxIssue(t, pool, records, issue)
-			deployment := cfg.Deployment()
-			if tc.planned != "" {
-				deployment.Roles["critic"] = planwords.RoleDef{Name: "critic", Type: tc.planned}
+			owner, err := claim.NewToken("capture", key, claim.RoleArchitect)
+			if err != nil {
+				t.Fatal(err)
 			}
-			if _, defined := deployment.Roles["critic"]; !defined {
-				deployment.Roles["critic"] = planwords.RoleDef{Name: "critic", Type: planwords.TypeReview}
+			// The owner's plan names the critic beside the implementer and defines it, of its planned
+			// type, of type review for the built-in reviewer's cases; the project's default steps
+			// name Legion's roles alone, so the run starts on this plan.
+			critic := tc.planned
+			if critic == "" {
+				critic = planwords.TypeReview
+			}
+			types := map[string]planwords.Type{"critic": critic, "implementer": planwords.TypeImplementation}
+			planned := make([]record.PlanStep, len(steps))
+			for i, step := range steps {
+				planned[i] = record.PlanStep{Issue: key, Generation: 1, Task: "default", Position: i + 1, Role: step.Role, Type: types[step.Role], AgentKey: step.Key}
 			}
 			engine := workflow.New(records, workflow.Config{Project: "CAPTURE", Repositories: testRepositories,
-				Steps: config.DesignGateOff.Steps(), DefaultSteps: steps, Deployment: deployment}, quietLogger(), workflowtest.Core)
+				Steps: config.DesignGateOff.Steps(), Deployment: cfg.Deployment()}, quietLogger(), workflowtest.Core)
 			factCtx := engine.OpenFact(ctx)
 			if err := store.TransactScoped(factCtx, pool, "the first phase's fact", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
-				if err := engine.StartFirstPhase(ctx, tx, issue, nil); err != nil {
+				version := record.PlanVersion{Issue: key, Generation: 1, Version: 1, Source: record.PlanSourceOwner,
+					ArtifactID: "plan-artifact", GivenBy: owner, GivenAt: time.Now().UTC()}
+				task := record.PlanTask{Issue: key, Generation: 1, Task: "default", PlanVersion: 1, BlockText: "Critique and implement the widget.", State: record.TaskWaiting}
+				if err := records.PutPlan(ctx, tx, version, []record.PlanTask{task}, record.NameAgents(nil, nil, nil, planned)); err != nil {
 					return err
 				}
-				if tc.planned != "" {
-					if err := records.PutPlanRoles(ctx, tx, key, 1, 0, []record.PlanRole{{Issue: key, Generation: 1, Role: "critic", Type: tc.planned, Prompt: "# Critic"}}); err != nil {
-						return err
-					}
+				if err := records.PutPlanRoles(ctx, tx, key, 1, 1, []record.PlanRole{{Issue: key, Generation: 1, PlanVersion: 1, Role: "critic", Type: critic, Prompt: "# Critic"}}); err != nil {
+					return err
+				}
+				if err := engine.StartFirstPhase(ctx, tx, issue, nil); err != nil {
+					return err
 				}
 				return engine.SettleFact(ctx, tx)
 			}); err != nil {
@@ -116,6 +121,21 @@ func TestAReviewRoleBeforeTheImplementerLaunchesWithNoPullRequest(t *testing.T) 
 			position := 1
 			if tc.after {
 				position = 2
+			}
+			place := record.TaskPlace{Kind: record.PlaceStep, Position: position}
+			startCritic := func(ctx context.Context, tx pgx.Tx, task record.TaskID, typ planwords.Type) error {
+				token, err := claim.NewToken("capture", key, "critic")
+				if err != nil {
+					return err
+				}
+				at := time.Now().UTC()
+				_, err = records.StartRun(ctx, tx, task, place, record.RunStart{Claim: token, StartedAt: at,
+					Record: func(ref record.StepRef) record.StepRecord {
+						return record.StepRecord{ID: workflow.StepID(key, 1, ref.Place(), ref.Starts()),
+							Task: "default", Step: position, Kind: record.PlaceStep, Role: "critic",
+							Type: string(typ), Agent: string(token), Generation: 1, StartedAt: &at}
+					}})
+				return err
 			}
 			if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 				if tc.after {
@@ -132,7 +152,7 @@ func TestAReviewRoleBeforeTheImplementerLaunchesWithNoPullRequest(t *testing.T) 
 							return err
 						}
 					}
-					if err := records.MoveTask(ctx, tx, task, record.TaskPlace{Kind: record.PlaceStep, Position: position}, record.TaskRunning); err != nil {
+					if err := records.MoveTask(ctx, tx, task, place, record.TaskRunning); err != nil {
 						return err
 					}
 					runs, err := records.OpenRuns(ctx, tx, []string{key})
@@ -144,21 +164,13 @@ func TestAReviewRoleBeforeTheImplementerLaunchesWithNoPullRequest(t *testing.T) 
 							return err
 						}
 					}
-					token, err := claim.NewToken("capture", key, "critic")
-					if err != nil {
-						return err
-					}
-					at := time.Now().UTC()
-					if _, err := records.StartRun(ctx, tx, task, record.TaskPlace{Kind: record.PlaceStep, Position: position},
-						record.RunStart{Claim: token, StartedAt: at, Record: func(record.StepRef) record.StepRecord {
-							return record.StepRecord{Task: "default", Step: position, Kind: record.PlaceStep, Role: "critic",
-								Agent: string(token), Generation: 1, StartedAt: &at}
-						}}); err != nil {
+					if err := startCritic(ctx, tx, task, critic); err != nil {
 						return err
 					}
 				}
 				if tc.prepared {
-					return records.PutPullRequest(ctx, tx, openOn(86, "legion/"+key, head))
+					// The open review run takes the pull request of its branch on this write.
+					return records.PutPullRequest(ctx, tx, openOn(86, claim.IssueBranch(key), head))
 				}
 				return nil
 			}); err != nil {
@@ -173,7 +185,7 @@ func TestAReviewRoleBeforeTheImplementerLaunchesWithNoPullRequest(t *testing.T) 
 			read := planRoleOnPool(pool)
 			builder := specs{
 				stateDir: t.TempDir(), project: "capture", prompts: composer, appOwners: noAppOwners,
-				reviewCommits: w.reviewCommits, roleOf: cfg.RoleOf,
+				reviewCommits: w.reviewCommits,
 				planRole: func(ctx context.Context, issue string, role claim.Role) (record.PlanRole, bool, error) {
 					reads++
 					if tc.failedRead {
@@ -223,40 +235,42 @@ func TestAReviewRoleBeforeTheImplementerLaunchesWithNoPullRequest(t *testing.T) 
 					t.Fatalf("the plan's role launched with PlanRole=%t after %d reads, want true after one read", spec.PlanRole, reads)
 				}
 			}
-			typ := tc.deployed
-			if tc.planned != "" {
-				typ = tc.planned
-			}
-			launch(typ, tc.first)
+			launch(tc.planned, tc.first)
 			if tc.next == "" {
 				return
 			}
 			if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-				if err := records.StopTask(ctx, tx, storedTaskID(t, tx, records, key, 1, "default"), "replace the role's type before its next launch"); err != nil {
-					return err
-				}
-				// A version gives every task of the plan, so the version that changes the role gives
-				// the stored task again, standing where its stop left it.
-				stored, err := records.Plan(ctx, tx, key, 1)
+				task := storedTaskID(t, tx, records, key, 1, "default")
+				runs, err := records.OpenRuns(ctx, tx, []string{key})
 				if err != nil {
 					return err
 				}
-				var steps []record.PlanStep
-				for i, task := range stored.Tasks {
-					stored.Tasks[i].PlanVersion = 1
-					steps = append(steps, stored.Steps[task.Task]...)
+				for _, run := range runs {
+					if _, _, err := records.EndRun(ctx, tx, run.Ref, ""); err != nil {
+						return err
+					}
 				}
-				version := record.PlanVersion{Issue: key, Generation: 1, Version: 1, Source: record.PlanSourceOwner,
-					ArtifactID: "plan-artifact", GivenBy: mustClaimToken(t, key, claim.RoleArchitect), GivenAt: time.Now()}
-				if err := recordtest.PutPlan(ctx, tx, records, version, stored.Tasks, steps); err != nil {
+				if err := records.StopTask(ctx, tx, task, "replace the role's type before its next launch"); err != nil {
 					return err
 				}
-				if err := records.PutPlanRoles(ctx, tx, key, 1, 1, []record.PlanRole{{Issue: key, Generation: 1, PlanVersion: 1,
+				version := record.PlanVersion{Issue: key, Generation: 1, Version: 2, Source: record.PlanSourceOwner,
+					ArtifactID: "plan-artifact", GivenBy: owner, GivenAt: time.Now().UTC()}
+				// A new version gives the task again; the writer keeps its stopped state.
+				taskRow := record.PlanTask{Issue: key, Generation: 1, Task: "default", PlanVersion: version.Version,
+					BlockText: "Critique and implement the widget.", State: record.TaskWaiting}
+				planned[position-1].Type = tc.next
+				if err := records.PutPlan(ctx, tx, version, []record.PlanTask{taskRow}, record.NameAgents(nil, nil, nil, planned)); err != nil {
+					return err
+				}
+				if err := records.PutPlanRoles(ctx, tx, key, 1, version.Version, []record.PlanRole{{Issue: key, Generation: 1, PlanVersion: version.Version,
 					Role: "critic", Type: tc.next, Prompt: "# Critic"}}); err != nil {
 					return err
 				}
-				return recordtest.PutTasks(ctx, tx, records, version.GivenAt, []record.PlanTask{{Issue: key, Generation: 1, Task: "default",
-					State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceStep, Position: position}}})
+				if err := recordtest.PutTasks(ctx, tx, records, version.GivenAt, []record.PlanTask{{Issue: key, Generation: 1,
+					Task: "default", State: record.TaskRunning, Place: place}}); err != nil {
+					return err
+				}
+				return startCritic(ctx, tx, task, tc.next)
 			}); err != nil {
 				t.Fatal(fmt.Errorf("replace the plan's role while no task runs: %w", err))
 			}

@@ -39,13 +39,13 @@ type planTask struct {
 }
 
 // seedTasks writes version 1 of the owner's plan of key at generation, holding tasks: each task's
-// block is "Do <id>.", and each step takes the type its role has among Legion's own roles. The
-// store's own writes put each task at the case's state and place (recordtest.PutPlan), a stopped
-// task stopped by its owner, each after the tasks it needs (needsFirst), then it updates the issue's
-// copy from those rows (standAsRows). A task that joins keeps its step's wait for the join of its
-// first start (record.StepWaitJoin), with what that start keeps for after the wait
-// (firstStartKept). In a run that takes task attestations, which the run's row says before the plan
-// is written, each task keeps the heads those writes leave (nameHeads). The issue must be recorded.
+// block is "Do <id>." Each step takes the type of its Legion role or the type this plan defines
+// for it (planRolesOf). The store's own writes put each task at the case's state and place
+// (recordtest.PutPlan), a stopped task stopped by its owner, each after the tasks it needs
+// (needsFirst). A task that joins can keep its first start's wait (record.StepWaitJoin) and what
+// the start keeps for after the wait (firstStartKept). A run that takes task attestations also
+// keeps the heads those writes leave (nameHeads). The issue must already be recorded; seedTasks
+// updates its standing from the plan rows (standAsRows).
 func seedTasks(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, tasks ...planTask) {
 	t.Helper()
 	v := record.PlanVersion{Issue: key, Generation: generation, Version: 1, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
@@ -66,7 +66,7 @@ func seedTasks(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, 
 		for i, word := range task.steps {
 			role, agentKey, joined := stepWord(word)
 			steps = append(steps, record.PlanStep{Issue: key, Generation: generation, Task: task.id, Position: i + 1, Role: role, AgentKey: agentKey,
-				Type: roles[role].Type, Agent: task.agents[i], Together: joined})
+				Type: seedTypeOf(roles, role), Agent: task.agents[i], Together: joined})
 		}
 	}
 	ordered := needsFirst(rows)
@@ -79,7 +79,10 @@ func seedTasks(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, 
 		if run != nil && run.TaskAttestations {
 			nameHeads(ordered, steps)
 		}
-		return recordtest.PutPlan(ctx, tx, records, v, ordered, steps)
+		if err := recordtest.PutPlan(ctx, tx, records, v, ordered, steps); err != nil {
+			return err
+		}
+		return records.PutPlanRoles(ctx, tx, key, generation, v.Version, planRolesOf(key, generation, v.Version, steps, nil))
 	})
 	standAsRows(t, pool, key)
 }
@@ -167,6 +170,15 @@ func stepWord(word string) (role, key string, together bool) {
 	together = strings.HasPrefix(word, plan.JoinMark)
 	role, key, _ = strings.Cut(strings.TrimPrefix(word, plan.JoinMark), ":")
 	return role, key, together
+}
+
+// seedTypeOf is the type of a step of role: the one Legion's roles give it, else the one these
+// tests' plans define it with (testRoleTypes).
+func seedTypeOf(roles map[string]plan.RoleDef, role string) plan.Type {
+	if def, ok := roles[role]; ok {
+		return def.Type
+	}
+	return testRoleTypes[role]
 }
 
 // onTask runs act in one transaction, as a fact applies it (applyInTx), on the scope of task of key

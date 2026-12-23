@@ -637,13 +637,13 @@ func TestTheBootStartsAClaimTheProjectReleaseStoppedFromTheRowWhereItsTaskStands
 	}
 }
 
-// A claim of a role the deployment defines, which the project release stopped while its step ran,
-// is started by the next boot as the owner of its issue's phase. Every such role runs as the phase
-// step, which no role of Legion's works (phase.RoleFor), so the boot takes the phase's owner from
-// suspendedPhaseOwners (OpenStepsOf and StepWorker, by token): the claim level with the entry its
-// step's run names starts with the phase's resume task, and the claim behind that entry is sent
-// the entry's work, as a phase owner of Legion's own role is.
-func TestTheBootStartsADeploymentRolesClaimTheProjectReleaseStopped(t *testing.T) {
+// A claim of a role the issue's plan defines, which the project release stopped while its step
+// ran, is started by the next boot as the owner of its issue's phase. Every such role runs as the
+// phase step, which no role of Legion's works (phase.RoleFor), so the boot takes the phase's owner
+// from suspendedPhaseOwners (OpenStepsOf and StepWorker, by token): the claim level with the entry
+// its step's run names starts with the phase's resume task, and the claim behind that entry is
+// sent the entry's work, as a phase owner of Legion's own role is.
+func TestTheBootStartsAPlanRolesClaimTheProjectReleaseStopped(t *testing.T) {
 	t.Parallel()
 	const work = "Check the widget against its spec."
 	for _, tc := range []struct {
@@ -664,7 +664,7 @@ func TestTheBootStartsADeploymentRolesClaimTheProjectReleaseStopped(t *testing.T
 			token := seedReleaseStopped(t, pool, key, deploymentChecker, tc.given)
 			seedPhase(t, pool, record.PhaseRow{Issue: key, Role: deploymentChecker, Claim: token, StepTask: "a", StepPlace: 2})
 			seedEntry(t, pool, key, deploymentChecker, record.RunEntry{Entry: seededEntry, Task: work}, seededRaisedAt)
-			engine := withDeployment(testEngine(config.DesignGateRootIssues, nil))
+			engine := testEngine(config.DesignGateRootIssues, nil)
 
 			if _, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "daemon", "boot:LEGION:1", intake.DaemonBooted{Boot: 1}, engine, admissionStub{}); err != nil {
 				t.Fatalf("apply the boot: %v", err)
@@ -925,10 +925,10 @@ func TestTheBootStartsAKeyedAgentTheProjectReleaseStoppedBesideAQueuedStartOfIts
 // A claim the project release stopped on the step of a task the task's stop holds is left to the
 // task's restart (LeftToTaskRestart): that step's role starts again only when its task does, so
 // the boot writes no start of it, whatever stopped the task: its architect's stop_task, before the
-// boot or while the release ran, or the boot itself, whose deployment no longer defines the step's
-// role (stopLostRoles). LEGION-208 stands at step 2 of `implementer checker`, and the release
-// stopped its checker and its implementer. After the boot the issue is held from step for the
-// stopped task, whose stop stopped the checker (step_stop); the checker has no start, and the
+// boot or while the release ran, or the boot itself, whose deployment no longer lists the model of
+// the step's role (stopLostRoles). LEGION-208 stands at step 2 of `implementer checker`, and the
+// release stopped its checker and its implementer. After the boot the issue is held from step for
+// the stopped task, whose stop stopped the checker (step_stop); the checker has no start, and the
 // implementer, the role of no stopped step, gets the member start every other claim gets.
 func TestTheBootLeavesAClaimTheProjectReleaseStoppedOnAStoppedTasksStepToTheTasksRestart(t *testing.T) {
 	t.Parallel()
@@ -937,15 +937,20 @@ func TestTheBootLeavesAClaimTheProjectReleaseStoppedOnAStoppedTasksStepToTheTask
 		engine func() *Engine
 		// stop is whether the architect stops the task before the boot; the boot stops it otherwise.
 		stop bool
+		// lose is whether the plan's checker runs on m-b, a model lostChecker's deployment does not list.
+		lose bool
 	}{
-		{name: "a task its architect stopped", engine: deploymentEngine, stop: true},
-		{name: "a task the boot stops for a role the deployment lost", engine: lostChecker},
+		{name: "a task its architect stopped", engine: returnEngine, stop: true},
+		{name: "a task the boot stops for a role whose model the deployment no longer lists", engine: lostChecker, lose: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			pool := migratedPool(t)
 			engine := tc.engine()
 			root := checkerAtStep2(t, pool)
+			if tc.lose {
+				loseCheckersModel(t, pool, root.Key)
+			}
 			seedReleaseStopped(t, pool, root.Key, deploymentChecker, seededEntry)
 			seedReleaseStopped(t, pool, root.Key, claim.RoleImplementer, seededEntry)
 			if tc.stop {

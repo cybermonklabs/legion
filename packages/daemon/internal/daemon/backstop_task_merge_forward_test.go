@@ -21,7 +21,7 @@ import (
 // A release arms no backstop for the worker of a task's step that a merge forward of that task's
 // pull request holds, and arms the worker of the other task's step at the same phase:
 // the issue stands at step, on a plan of two tasks, a, `implementer checker`, and b, `implementer
-// critic`, each at its step 2, a step of a role the deployment defines, whose agents are
+// critic`, each at its step 2, a step of a role the issue's plan defines, whose agents are
 // implementer-a, check-a, implementer-b and crit-b. b's pull request #45 holds the implementer's
 // ask of the merge forward of its head, made at step and not landed, and a has no pull request.
 // Of the released claims of check-a and crit-b, check-a owes its step and is armed, and crit-b,

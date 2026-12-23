@@ -29,8 +29,8 @@ import (
 // ownTaskHeadA, and b a branch of its own, whose pull request is #45 at ownTaskHeadB, each open with
 // its head confirmed conflicting with main; #45 holds ask, made of its own head (none where ask is
 // nil), and #42 none. The implementer's phases row of each task names that task's agent, a's raised
-// after b's, so the implementer's row now names a's impl-a. It answers the engine the test drives,
-// whose deployment defines the checker and the critic (deploymentRoles).
+// after b's, so the implementer's row now names a's impl-a. The plan defines the checker and the
+// critic (planRolesOf). It answers the engine the test drives.
 func twoStepTasks(t *testing.T, pool *pgxpool.Pool, ask *record.MergeForward) *Engine {
 	t.Helper()
 	root := stepRoot(t, pool, phase.Step)
@@ -63,7 +63,7 @@ func twoStepTasks(t *testing.T, pool *pgxpool.Pool, ask *record.MergeForward) *E
 		seedPR(t, pool, pr)
 	}
 	standAsRows(t, pool, root.Key)
-	return withDeployment(returnEngine())
+	return returnEngine()
 }
 
 // stepTaskMessage is the merge-forward message of step to role about b's #45 at ownTaskHeadB,
@@ -131,7 +131,7 @@ func TestAMergeForwardOfOneTaskAtStepHoldsAndTellsThatTasksRoleAlone(t *testing.
 //
 // The first control is Issue.RunWorkerAt dropping its task != "" && step.Task != task filter,
 // selecting a's checker instead of b's critic, under which crit-b's ready holds nothing. The
-// independent ready control is holdSentWorker passing "" instead of task to e.mergeForwardWorker:
+// independent ready control is holdSentWorker passing "" instead of task to record.MergeForwardWorker:
 // the aggregate's first worker is a's checker, which does not match crit-b's role, so b's ready
 // receives no hold.
 func TestTheHoldOfOneTaskAtStepHoldsAgainThatTasksAgentAlone(t *testing.T) {

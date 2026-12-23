@@ -631,7 +631,7 @@ func TestTheHandOnGoesOnPastAnIssueWithNoRecord(t *testing.T) {
 
 // A start held on the workflow core's wait for its agent is released only by the core's settle
 // (its agent_available, the start after the wait, StartWaitedStep), never by a hand-off of the
-// same step (the copy's held start leaves agentWaiters only so): y waits for k on
+// same step: y waits for k on
 // the core's wait, opened while h's step held k (coreWait), and h's step leaves k with no fact of
 // the issue. A fact then hands the core y's start again. The core makes nothing of that hand-off,
 // since its wait of y stands, and logs so; the same fact's settle hands k to y, which starts once,

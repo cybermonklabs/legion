@@ -129,7 +129,7 @@ func (r *newsReconcileRig) runStep(task string, position int, role claim.Role, t
 // standsAsRows writes the rig's root where its plan rows now put it, as a step's start writes its
 // issue through the workflow's one writer (workflow.Engine.WriteIssue): with no state of its own,
 // which a move of a task onto a step of its line clears (workflow's moveTask), so a root whose task
-// runs at a step of a role the deployment defines stands at step.
+// runs at a step of a role the issue's plan defines stands at step.
 func (r *newsReconcileRig) standsAsRows(tx pgx.Tx) error {
 	issue, err := r.records.Issue(r.ctx, tx, reconcileRoot)
 	if err != nil {

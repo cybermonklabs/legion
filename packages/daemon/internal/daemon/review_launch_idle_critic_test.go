@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -23,9 +24,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// An idle review role that the deployment or the issue's plan defines can be relaunched before
-// there is a pull request. The built-in reviewer still requires one, and neither rule depends on
-// whether the issue has plan rows.
+// An idle review role that the issue's plan defines can be relaunched before there is a pull
+// request. The built-in reviewer still requires one, even without a plan or an issue record.
 func TestAnIdleReviewRoleLaunchesWithoutAPullRequest(t *testing.T) {
 	t.Parallel()
 	const key = "CAPTURE-1"
@@ -43,11 +43,7 @@ func TestAnIdleReviewRoleLaunchesWithoutAPullRequest(t *testing.T) {
 		planned    planwords.Type
 		prepared   bool
 	}{
-		{name: "the idle critic", words: "critic implementer", moved: true, role: "critic", agent: "critic"},
 		{name: "the built-in reviewer", words: "critic implementer", moved: true, role: claim.RoleReviewer, agent: "reviewer", refused: true},
-		{name: "an idle critic after the implementer", words: "implementer critic", role: "critic", agent: "critic"},
-		{name: "a critic of an unrecorded issue", unrecorded: true, role: "critic", agent: "critic"},
-		{name: "a critic of an issue with no plan rows", unplanned: true, role: "critic", agent: "critic"},
 		{name: "the built-in reviewer of an issue with no plan rows", unplanned: true, role: claim.RoleReviewer, agent: "reviewer", refused: true},
 		{name: "the built-in reviewer of an unrecorded issue", unrecorded: true, role: claim.RoleReviewer, agent: "reviewer", refused: true},
 		{name: "the plan's idle critic before the implementer", words: "critic implementer", moved: true, role: "critic", agent: "critic", planned: planwords.TypeReview},
@@ -59,7 +55,6 @@ func TestAnIdleReviewRoleLaunchesWithoutAPullRequest(t *testing.T) {
 			t.Parallel()
 			ctx := context.Background()
 			records := record.NewStore()
-			cfg := config.Config{Roles: []config.Role{{Name: "critic", Type: planwords.TypeReview}}}
 			var pool *store.Pool
 			if tc.unplanned {
 				pool = issueWithNoPlanRows(t, key)
@@ -67,16 +62,7 @@ func TestAnIdleReviewRoleLaunchesWithoutAPullRequest(t *testing.T) {
 				pool = isolatedOutboxPool(t)
 			}
 			if !tc.unplanned && !tc.unrecorded {
-				standAtTheImplementer(t, pool, records, cfg, key, tc.words, tc.moved)
-			}
-			if tc.planned != "" {
-				if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-					return records.PutPlanRoles(ctx, tx, key, 1, 0, []record.PlanRole{{Issue: key, Generation: 1,
-						Role: "critic", Type: tc.planned, Prompt: "# Critic"}})
-				}); err != nil {
-					t.Fatal(err)
-				}
-				cfg.Roles = nil
+				standAtTheImplementer(t, pool, records, key, tc.words, tc.moved, tc.planned)
 			}
 			if tc.prepared {
 				if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -93,7 +79,6 @@ func TestAnIdleReviewRoleLaunchesWithoutAPullRequest(t *testing.T) {
 			builder := specs{
 				stateDir: t.TempDir(), project: "capture", prompts: composer, appOwners: noAppOwners,
 				reviewCommits: w.reviewCommits, planRole: planRoleOnPool(pool),
-				roleOf: cfg.RoleOf,
 				repository: func(context.Context, string) (launchRepository, error) {
 					return launchRepository{Repo: ghrepo.MustParse("acme/widgets"), DefaultBranch: "main"}, nil
 				},
@@ -149,12 +134,24 @@ func issueWithNoPlanRows(t *testing.T, key string) *store.Pool {
 	return pool
 }
 
-// standAtTheImplementer starts issue key on the default steps words and stands its task at the
-// implementer's running step, moving it there where moved, with no pull request recorded.
-func standAtTheImplementer(t *testing.T, pool *store.Pool, records *record.Postgres, cfg config.Config, key, words string, moved bool) {
+// standAtTheImplementer writes the owner's plan and starts its task, then advances to the
+// implementer if the plan starts with the critic. No pull request exists during either start.
+func standAtTheImplementer(t *testing.T, pool *store.Pool, records *record.Postgres, key, words string, moved bool, critic planwords.Type) {
 	t.Helper()
 	ctx := context.Background()
 	steps, err := planwords.ParseSteps(words)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if critic == "" {
+		critic = planwords.TypeReview
+	}
+	types := map[string]planwords.Type{"critic": critic, "implementer": planwords.TypeImplementation}
+	planned := make([]record.PlanStep, len(steps))
+	for i, step := range steps {
+		planned[i] = record.PlanStep{Issue: key, Generation: 1, Task: "default", Position: i + 1, Role: step.Role, Type: types[step.Role], AgentKey: step.Key}
+	}
+	owner, err := claim.NewToken("capture", key, claim.RoleArchitect)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -162,15 +159,25 @@ func standAtTheImplementer(t *testing.T, pool *store.Pool, records *record.Postg
 		Project: "CAPTURE", Title: "root", Phase: phase.Admitted, Generation: 1, Status: "in_progress", Rank: "U"}
 	putOutboxIssue(t, pool, records, issue)
 	engine := workflow.New(records, workflow.Config{Project: "CAPTURE", Repositories: testRepositories,
-		Steps: config.DesignGateOff.Steps(), DefaultSteps: steps, Deployment: cfg.Deployment()}, quietLogger(), workflowtest.Core)
+		Steps: config.DesignGateOff.Steps(), Deployment: (config.Config{}).Deployment()}, quietLogger(), workflowtest.Core)
 	factCtx := engine.OpenFact(ctx)
 	if err := store.TransactScoped(factCtx, pool, "the first phase's fact", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+		version := record.PlanVersion{Issue: key, Generation: 1, Version: 1, Source: record.PlanSourceOwner,
+			ArtifactID: "plan-artifact", GivenBy: owner, GivenAt: time.Now().UTC()}
+		task := record.PlanTask{Issue: key, Generation: 1, Task: "default", PlanVersion: 1, BlockText: "Critique and implement the widget.", State: record.TaskWaiting}
+		if err := records.PutPlan(ctx, tx, version, []record.PlanTask{task}, record.NameAgents(nil, nil, nil, planned)); err != nil {
+			return err
+		}
+		if err := records.PutPlanRoles(ctx, tx, key, 1, 1, []record.PlanRole{{Issue: key, Generation: 1, PlanVersion: 1,
+			Role: "critic", Type: critic, Prompt: "# Critic"}}); err != nil {
+			return err
+		}
 		if err := engine.StartFirstPhase(ctx, tx, issue, nil); err != nil {
 			return err
 		}
 		return engine.SettleFact(ctx, tx)
 	}); err != nil {
-		t.Fatalf("start the default steps %q: %v", words, err)
+		t.Fatalf("start the plan steps %q: %v", words, err)
 	}
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		if moved {

@@ -230,10 +230,10 @@ func TestAReviewersStartNamesTheRoundOfItsOwnTask(t *testing.T) {
 	}
 }
 
-// A custom review step reads the commit from the stored run selected by claim, task and entry, and
-// from that run's recorded type. Another task's report row, a later plan type, or an already named
-// task must not add a sentence.
-func TestADeploymentReviewNamesOnlyTheRoundOfItsSelectedRun(t *testing.T) {
+// A review step of a role the plan defines reads the commit from the stored run selected by claim,
+// task and entry, and from that run's recorded type, through its agent's review history. Another
+// task's report row, a later plan type, or an already named task must not add a sentence.
+func TestAPlanRolesReviewNamesOnlyTheRoundOfItsSelectedRun(t *testing.T) {
 	t.Parallel()
 	const work = "Review the task."
 	for _, tc := range []struct {
@@ -287,11 +287,14 @@ func TestADeploymentReviewNamesOnlyTheRoundOfItsSelectedRun(t *testing.T) {
 					issue.Running[i].Role, issue.Running[i].Phase = "critic", phase.Step
 				}
 			}
+			first, second := agentClaim(t, roundKey, "reviewer"), agentClaim(t, roundKey, "reviewer-2")
 			rows := []record.PhaseRow{
-				{Issue: roundKey, Role: "critic", Claim: agentClaim(t, roundKey, "reviewer"), StepTask: "a", StepPlace: 3,
-					Entry: 1, EntryTask: work, ReviewedHead: stepCommitX},
-				{Issue: roundKey, Role: "critic", Claim: agentClaim(t, roundKey, "reviewer-2"), StepTask: "b", StepPlace: 3,
-					Entry: 2, EntryTask: work, ReviewedHead: stepCommitY},
+				{Issue: roundKey, Role: "critic", Claim: first, StepTask: "a", StepPlace: 3,
+					Entry: 1, EntryTask: work, ReviewedHead: stepCommitX,
+					Reviews: map[claim.Token]record.ReviewRead{first: {Head: stepCommitX, Entry: 1}}},
+				{Issue: roundKey, Role: "critic", Claim: second, StepTask: "b", StepPlace: 3,
+					Entry: 2, EntryTask: work, ReviewedHead: stepCommitY,
+					Reviews: map[claim.Token]record.ReviewRead{second: {Head: stepCommitY, Entry: 2}}},
 			}
 			records := taskRecordsAt(t, issue, stored, rows)
 			if tc.planChanged {

@@ -37,14 +37,15 @@ func returnEngine() *Engine {
 }
 
 // seedStepsPlan writes the plan key's owner gave for its run generation: version 2, one task a
-// whose steps are words, each `role` or `role:key`, with the type plan.BuiltinRoles gives its
-// role, waiting at no act.
+// whose steps are words, each `role` or `role:key`, with the type of its role among Legion's, or
+// the type the plan defines it with (testRoleTypes), waiting at no act.
 func seedStepsPlan(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, words ...string) {
 	t.Helper()
 	seedStepsPlanDefining(t, pool, key, generation, nil, words...)
 }
 
-// seedStepsPlanDefining also writes the plan's own role definitions.
+// seedStepsPlanDefining also writes the plan's own role definitions: defined, then each other role
+// of the steps none of Legion's (planRolesOf).
 func seedStepsPlanDefining(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, defined map[string]plan.Type, words ...string) {
 	t.Helper()
 	roles := plan.BuiltinRoles()
@@ -57,12 +58,36 @@ func seedStepsPlanDefining(t *testing.T, pool *pgxpool.Pool, key string, generat
 	for i, word := range words {
 		role, agentKey, _ := strings.Cut(word, ":")
 		steps = append(steps, record.PlanStep{Issue: key, Generation: generation, Task: "a", Position: i + 1, Role: role,
-			AgentKey: agentKey, Type: roles[role].Type})
+			AgentKey: agentKey, Type: seedTypeOf(roles, role)})
 	}
 	seedPlanSteps(t, pool, key, generation, record.NameAgents(nil, nil, nil, steps), definedRows...)
 }
 
-// seedPlanSteps writes one task and its steps, optionally with plan role definitions.
+// testRoleTypes are the types of the roles beside Legion's that these tests' plans name, which
+// each plan they seed defines (planRolesOf), as an owner's plan that names them defines them.
+var testRoleTypes = map[string]plan.Type{"checker": plan.TypeTesting, "linter": plan.TypeTesting, "critic": plan.TypeReview,
+	"audit": "security", "coder": plan.TypeImplementation, "builder": plan.TypeImplementation}
+
+// planRolesOf is defined with a role definition of the plan for each role of steps that is none
+// of Legion's and that defined lacks, at plan version: of its type in testRoleTypes, else of the
+// step's type.
+func planRolesOf(key string, generation uint64, version int, steps []record.PlanStep, defined []record.PlanRole) []record.PlanRole {
+	roles := slices.Clone(defined)
+	for _, step := range steps {
+		if plan.IsLegionName(step.Role) || slices.ContainsFunc(roles, func(role record.PlanRole) bool { return role.Role == step.Role }) {
+			continue
+		}
+		typ, ok := testRoleTypes[step.Role]
+		if !ok {
+			typ = step.Type
+		}
+		roles = append(roles, record.PlanRole{Issue: key, Generation: generation, Role: step.Role, PlanVersion: version, Type: typ})
+	}
+	return roles
+}
+
+// seedPlanSteps writes one task and its steps, with the plan's role definitions: definedRows, then
+// each other role of the steps none of Legion's (planRolesOf).
 func seedPlanSteps(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, steps []record.PlanStep, definedRows ...record.PlanRole) {
 	t.Helper()
 	v := record.PlanVersion{Issue: key, Generation: generation, Version: 2, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
@@ -72,7 +97,7 @@ func seedPlanSteps(t *testing.T, pool *pgxpool.Pool, key string, generation uint
 		if err := record.NewStore().PutPlan(t.Context(), tx, v, []record.PlanTask{task}, steps); err != nil {
 			return err
 		}
-		return record.NewStore().PutPlanRoles(t.Context(), tx, key, generation, 2, definedRows)
+		return record.NewStore().PutPlanRoles(t.Context(), tx, key, generation, 2, planRolesOf(key, generation, 2, steps, definedRows))
 	})
 }
 
@@ -417,7 +442,7 @@ func TestAReturnWithNoImplementationStepStopsTheTask(t *testing.T) {
 	move(t, pool, engine, root.Key, TriggerTesterPassed, record.TaskPlace{}, record.PhaseRow{})
 	// The type is forged: no plan of this release writes it. Each failed step of Legion's a plan
 	// can hold comes after its implementer (plan.Supported), so only a stored type that no plan
-	// gives, or a role of the deployment standing before the implementer, reaches the stop this
+	// gives, or a role of the issue's plan standing before the implementer, reaches the stop this
 	// test asserts (returnTarget).
 	if _, err := pool.Exec(t.Context(), "update plan_steps set type = 'review' where issue = $1 and task = 'a' and position = 1", root.Key); err != nil {
 		t.Fatalf("store the implementer step's type as review: %v", err)

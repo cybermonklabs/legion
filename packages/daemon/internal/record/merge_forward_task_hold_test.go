@@ -14,7 +14,7 @@ import (
 )
 
 // twoTasksAtStep is the issue at step with two tasks of a plan of several running at once, each at
-// its step 2 of a role the deployment defines: task a's checker, whose agent is check-a, and task
+// its step 2 of a role the issue's plan defines: task a's checker, whose agent is check-a, and task
 // b's critic, whose agent is crit-b. a's step comes first in task id order.
 func twoTasksAtStep() Issue {
 	at := TaskPlace{Kind: PlaceStep, Position: 2}

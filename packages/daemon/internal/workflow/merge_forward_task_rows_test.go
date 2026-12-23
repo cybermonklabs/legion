@@ -140,7 +140,7 @@ func TestAMergeForwardMessageIsJudgedAgainstTheRowItsNumberNames(t *testing.T) {
 			var pr *record.PullRequest
 			var left string
 			seedRecord(t, pool, func(tx pgx.Tx) (err error) {
-				_, pr, left, err = MergeForwardAt(t.Context(), record.NewStore(), tx, plan.Deployment{}, "LEGION-209", record.MergeForwardMessage{PullRequest: row.number, Role: claim.RoleImplementer, Step: record.MergeForwardAsk, Head: row.head})
+				_, pr, left, err = MergeForwardAt(t.Context(), record.NewStore(), tx, "LEGION-209", record.MergeForwardMessage{PullRequest: row.number, Role: claim.RoleImplementer, Step: record.MergeForwardAsk, Head: row.head})
 				return err
 			})
 			if pr == nil || pr.Number != row.want {
@@ -195,7 +195,7 @@ func TestAMergeForwardMessageKeepsItsRepositoryThroughItsFenceAndEnd(t *testing.
 				t.Fatalf("the queued merge-forward messages = %+v, want the selected ask alone", messages)
 			}
 			seedRecord(t, pool, func(tx pgx.Tx) error {
-				_, pr, left, err := MergeForwardAt(t.Context(), engine.store, tx, plan.Deployment{}, issue.Key, messages[0])
+				_, pr, left, err := MergeForwardAt(t.Context(), engine.store, tx, issue.Key, messages[0])
 				if err != nil {
 					return err
 				}

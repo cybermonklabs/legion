@@ -20,7 +20,7 @@ import (
 // roleWaitsForItsPod): the text people read, which no reader decides on.
 const (
 	podWaitIssue = "LEGION-208"
-	podWaitText  = pods.StartWaitsForPodPrefix + "checker of LEGION-208, in the pod pod-1: the pod was built before the deployment defined checker"
+	podWaitText  = pods.StartWaitsForPodPrefix + "checker of LEGION-208, in the pod pod-1: the pod was built before the issue's plan named checker"
 )
 
 // podWaitStart is a phase start of role on podWaitIssue carrying task, due at nextAt, as

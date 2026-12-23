@@ -140,7 +140,7 @@ func TestEachResumePathReachesEachRunningStep(t *testing.T) {
 		}
 	})
 
-	// An issue of one task at a step of a role the deployment defines: the boot's resume by rule
+	// An issue of one task at a step of a role the issue's plan defines: the boot's resume by rule
 	// starts its suspended worker again, at step.
 	t.Run("the boot's resume of a step of the deployment", func(t *testing.T) {
 		const atStep = "LEGION-210"

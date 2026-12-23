@@ -574,12 +574,6 @@ func settledRunsAt(head string, generation int64, runs []record.AttemptRun, fail
 		Failing: append([]string{}, failing...)}
 }
 
-// codeHeadRuns is the runs of a code head's own CI at attempt: the two checks of a push, and
-// pr-title, which GitHub runs for the pull request rather than for the code.
-func codeHeadRuns(attempt int64) []record.AttemptRun {
-	return []record.AttemptRun{{Name: "build", ID: attempt}, {Name: "pr-title", ID: attempt}, {Name: "unit", ID: attempt}}
-}
-
 // syncedTo is GitHub's synchronize of the pull request to head.
 func syncedTo(head string) intake.Fact {
 	return intake.PullRequestSynchronized{Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208", HeadSHA: head}
@@ -730,32 +724,6 @@ func checksRedNotice(t *testing.T, pool *pgxpool.Pool) (reason string, stays pha
 		t.Fatalf("read the architect's checks-red notice: %v", err)
 	}
 	return reason, phase.Phase(named)
-}
-
-// phaseStartKeys is every key a phase worker's start payload carries
-// (record.SuperviseRequest): the operation, the issue's tree, the role, its task, the issue
-// generation, the phase the start serves and the phase entry that task is of. The list is
-// asserted whole rather than key by key, so a start that grows a field nobody meant it to carry —
-// a role to wait for before it acts, say — fails here.
-const phaseStartKeys = "entry,generation,needsSlot,op,phase,role,task,tree"
-
-// implementerStart is the task of the implementer's start the outbox holds, the one row a phase
-// worker's start is (workflow.StartOrOwe); the task tells it from a start admission writes for a
-// role it brings back beside a worker, which carries none. That row carries phaseStartKeys and
-// nothing else; needsSlot is among them, because the delivery of a worker's task is the one part
-// of a transition that waits, for the issue's admission slot.
-func implementerStart(t *testing.T, pool *pgxpool.Pool) string {
-	t.Helper()
-	var task, keys string
-	if err := pool.QueryRow(context.Background(), `select payload->>'task',
-		(select string_agg(key, ',' order by key) from jsonb_object_keys(payload) as key)
-		from outbox where kind = 'supervise' and payload->>'op' = 'start' and coalesce(payload->>'task', '') <> '' and payload->>'role' = 'implementer'`).Scan(&task, &keys); err != nil {
-		t.Fatalf("read the implementer's start: %v", err)
-	}
-	if keys != phaseStartKeys {
-		t.Fatalf("the implementer's start carries %s, want %s", keys, phaseStartKeys)
-	}
-	return task
 }
 
 // applyRefusingNothing applies each fact as its own event, and fails the test on a refusal.

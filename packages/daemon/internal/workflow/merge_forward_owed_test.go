@@ -82,7 +82,7 @@ func TestAnAskOfImplementingThatNoPhaseAsksAgainIsWithdrawn(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		if why := leftMergeForwardAt(issue, s.standsAt(), false, &pr, engine.cfg.Deployment, claim.RoleImplementer, record.MergeForwardAsk, conflictHead, withdrawnAt{}); why == "" {
+		if why := leftMergeForwardAt(issue, s.standsAt(), false, &pr, claim.RoleImplementer, record.MergeForwardAsk, conflictHead, withdrawnAt{}); why == "" {
 			t.Errorf("the implementer's ask of %s is still delivered in planning, want it ended", conflictHead)
 		}
 		return nil
@@ -535,7 +535,7 @@ func TestABranchBackAtTheHeadALandedMergeReplacedIsTheMergersToMergeForward(t *t
 		if err != nil {
 			return err
 		}
-		if why := leftMergeForwardAt(issue, s.standsAt(), false, &pr, engine.cfg.Deployment, claim.RoleMerger, record.MergeForwardAsk, conflictHead, withdrawnAt{}); why != "" {
+		if why := leftMergeForwardAt(issue, s.standsAt(), false, &pr, claim.RoleMerger, record.MergeForwardAsk, conflictHead, withdrawnAt{}); why != "" {
 			t.Errorf("the merger's ask is undelivered (%s), want it delivered", why)
 		}
 		return nil

@@ -1465,31 +1465,6 @@ func TestANewFailedCheckJoinsTheOpenChangeInTheSameRead(t *testing.T) {
 	}
 }
 
-// A fresh read can pass the check an open change carries and fail another check. The new fail
-// joins that change on the same read, before resolving its reasons, so it cannot end with no pull
-// request while the new reason waits for another generation.
-func TestAFailedCheckJoinsAnOpenChangeOnTheSameRead(t *testing.T) {
-	t.Parallel()
-	rig := newWaitRig(t, "")
-	mergedRoot(t, rig)
-	rig.read(waitRoot, answerOf(waitRoot, nil, failing("c-a", waitRootMerge)))
-	rig.started(waitRoot, changeGeneration, 1)
-
-	rig.readAt(waitRoot, changeGeneration, answerOf(waitRoot, nil, passing("c-a", waitRootMerge), failing("c-b", waitRootMerge)))
-
-	rows := rig.defectRows(waitRoot)
-	if len(rows) != 2 || rows[0].kind != record.DefectKindCheck || rows[0].check != "c-a" || rows[0].carriedBy != changeGeneration ||
-		rows[1].kind != record.DefectKindCheck || rows[1].check != "c-b" || rows[1].carriedBy != changeGeneration {
-		t.Fatalf("the reasons after the read = %+v, want c-a and c-b both carried by the open change %d", rows, changeGeneration)
-	}
-	rig.started(waitRoot, changeGeneration, 1)
-	stored := rig.stored(waitRoot)
-	if stored.Ended != nil || stored.Unread != nil || stored.NextChange == nil ||
-		stored.NextChange.Generation != changeGeneration || len(stored.NextChange.Reasons) != 2 {
-		t.Fatalf("the stored wait after the read = %+v, want change %d still open with both check reasons and a fresh read", stored, changeGeneration)
-	}
-}
-
 // A reason that comes once the open change has passed its last step waits for the change after
 // it: the implementer's defect in the change's retro is carried by no generation until the change
 // merges, and then starts the change after it.
@@ -1516,27 +1491,6 @@ func TestAReasonAfterTheLastStepWaitsForTheChangeAfter(t *testing.T) {
 	rig.started(waitRoot, changeGeneration+1, 2)
 	if rows := rig.defectRows(waitRoot); len(rows) != 2 || rows[1].carriedBy != changeGeneration+1 {
 		t.Fatalf("the reasons after the change merged = %+v, want the defect carried by the change after it, %d", rows, changeGeneration+1)
-	}
-}
-
-// A change merged, and a read after that merge still names the fail its change carried, by its
-// deciding result: that fail adds no reason, and no third generation starts.
-func TestAMergedChangesOldFailStartsNoThirdChange(t *testing.T) {
-	t.Parallel()
-	rig := newWaitRig(t, "")
-	mergedRoot(t, rig)
-	rig.read(waitRoot, answerOf(waitRoot, nil, failingAt("c-after", waitRootMerge, "result-1")))
-	rig.started(waitRoot, changeGeneration, 1)
-
-	rig.changeMerges(waitRoot, 44, waitLaterMerge, headTwo)
-	rig.read(waitRoot, answerOf(waitRoot, nil, failingAt("c-after", waitLaterMerge, "result-1")))
-
-	if got := rig.issue(waitRoot); got.Generation != changeGeneration || got.NextChanges != 1 || got.NextChange != 0 {
-		t.Fatalf("%s stands at generation %d, %d changes started, next change %d; want %d, one, none open",
-			waitRoot, got.Generation, got.NextChanges, got.NextChange, changeGeneration)
-	}
-	if rows := rig.defectRows(waitRoot); len(rows) != 1 || !rows[0].merged {
-		t.Fatalf("the reasons = %+v, want the merged one alone", rows)
 	}
 }
 

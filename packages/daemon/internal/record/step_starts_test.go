@@ -631,7 +631,7 @@ func TestTheRunOfAClaimIsItsOpenRunElseItsLatestAtTheGeneration(t *testing.T) {
 // The SQL map of a role to the phase its step runs as (stepRolePhasesSQL), which the issue's read
 // takes for the role of a plan step (standsAtStepSQL) as for the role of a run (stepRoleSQL,
 // stepStandsFence), answers in the database what plan.RunsAs answers in Go for each of Legion's roles
-// of a step and for a role the deployment defines. The empty role is left out: no plan step holds
+// of a step and for a role the issue's plan defines. The empty role is left out: no plan step holds
 // it (plan.ParseSteps), and the map reads it as the role of a run no plan step named, which runs as
 // no phase (pods.RunPhase). So is architect, the role of the owner's acceptance run, which the map
 // reads as accepting: plan.Validate refuses it as the role of a plan step.

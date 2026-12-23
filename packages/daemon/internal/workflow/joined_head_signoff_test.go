@@ -37,8 +37,7 @@ import (
 //     (daemon/outbox_task_branch.go's openTaskPullRequest), so the fixture records none. No step
 //     and no pull request names a head, and the sign-off passes B's joined head.
 //
-// In every case B keeps no joined inputs beside an empty joined head (ProgressJoinedHead.lean's
-// InputsJ).
+// In every case B keeps no joined inputs beside an empty joined head.
 func TestTheOwnersSignOffOfATaskThatImplementsNothingFallsBackOnItsJoinedHead(t *testing.T) {
 	t.Parallel()
 	const forward = "head-b-forward"

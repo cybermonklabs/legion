@@ -19,7 +19,7 @@ import (
 
 // oneTaskPlan is a plan of issue at generation with one task, a, in state at place, whose steps
 // stand for every step phase a task walks: the planner, the implementer, the tester, the reviewer,
-// checker (a role the deployment defines, which runs as step) and the owner's acceptance, each
+// checker (a role the issue's plan defines, which runs as step) and the owner's acceptance, each
 // agent named for its role as NameAgents names a plan's first agents, and none for the owner's
 // step, whose agent is the issue's own architect (OwnerClaim).
 func oneTaskPlan(issue string, generation uint64, state TaskState, place TaskPlace) (PlanVersion, []PlanTask, []PlanStep) {
@@ -118,7 +118,7 @@ func oneTaskStandings() []oneTaskStanding {
 
 // The guard of every issue of one task: an issue whose plan holds one task, standing in each phase
 // of phase.All and in each hold it can take, reads with the issue exactly the step it stands at,
-// read from its plan rows: at step the step's role, a role the deployment defines. An issue that
+// read from its plan rows: at step the step's role, a role the issue's plan defines. An issue that
 // stands at no step (admitted, awaiting_person, awaiting_children, verifying and done) reads none,
 // whatever place its task keeps, and so does one its stopped task holds, whose step is no running
 // step. A held issue reads the step its held task keeps. Which of those steps take work is
@@ -382,7 +382,7 @@ func TestAnIssueReadsEachOfItsRunningSteps(t *testing.T) {
 
 // The step a stop ended is no running step, and is read from the plan rows while the issue's stop
 // holds it (StoppedStep): the role, the phase and the agent of the step the stopped task stands
-// at, here checker's step 5, a role the deployment defines, whose role the phase step does not name,
+// at, here checker's step 5, a role the issue's plan defines, whose role the phase step does not name,
 // read for the stopped task by its id and for the issue that names no task alike. An issue held
 // for an escalation with its task held has none, and so does an issue that is not held, and an
 // issue whose task was stopped before its first step.

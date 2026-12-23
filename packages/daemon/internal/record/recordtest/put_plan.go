@@ -46,7 +46,7 @@ var givenFields = []string{"ID", "Issue", "Generation", "Task", "PlanVersion", "
 func PutPlan(ctx context.Context, tx pgx.Tx, records record.Store, v record.PlanVersion, tasks []record.PlanTask, steps []record.PlanStep) error {
 	given := make([]record.PlanTask, len(tasks))
 	for i, task := range tasks {
-		given[i] = record.PlanTask{Issue: task.Issue, Generation: task.Generation, Task: task.Task, PlanVersion: task.PlanVersion,
+		given[i] = record.PlanTask{Issue: task.Issue, Generation: task.Generation, Task: task.Task, BlockID: task.BlockID, PlanVersion: task.PlanVersion,
 			BlockText: task.BlockText, Needs: task.Needs, Merges: task.Merges, StepsByDefault: task.StepsByDefault, State: record.TaskWaiting}
 	}
 	if err := records.PutPlan(ctx, tx, v, given, steps); err != nil {

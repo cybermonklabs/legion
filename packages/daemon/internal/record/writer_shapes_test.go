@@ -18,7 +18,7 @@ import (
 // givenTaskFields are the fields of a PlanTask a plan's version gives, and its ID, the identity a
 // read of the store gives, which PutPlan keys no row by. Every other field is where the task stands
 // or what its walk keeps, which the task's moves write and PutPlan never does.
-var givenTaskFields = []string{"ID", "Issue", "Generation", "Task", "PlanVersion", "BlockText", "Needs", "Merges", "StepsByDefault"}
+var givenTaskFields = []string{"ID", "Issue", "Generation", "Task", "BlockID", "PlanVersion", "BlockText", "Needs", "Merges", "StepsByDefault"}
 
 // A plan's version gives at least one task: PutPlan refuses one that gives none, naming the tasks,
 // so no test seeds a plan whose issue stands on task rows while it holds none.
@@ -58,6 +58,42 @@ func TestPutPlanRefusesEachFieldOfWhereATaskStands(t *testing.T) {
 			})
 		})
 	}
+}
+
+// The block identity belongs to the plan version, not to the task's runtime standing.
+func TestPutPlanWritesAndKeepsTheTaskBlockIdentity(t *testing.T) {
+	st := migratedStore(t)
+	ctx := t.Context()
+	records := NewStore()
+	blockID := planIssue + "/plan-md#build@1"
+	inTx(t, st, func(tx pgx.Tx) {
+		v, tasks, steps := ownersPlan(planIssue, 1, 1, planOwner, planGivenAt)
+		tasks[0].BlockID = blockID
+		if err := recordtest.PutPlan(ctx, tx, records, v, tasks, steps); err != nil {
+			t.Fatal(err)
+		}
+		readBlock := func() string {
+			stored, err := records.Plan(ctx, tx, planIssue, 1)
+			if err != nil {
+				t.Fatal(err)
+			}
+			task, ok := stored.TaskOf(tasks[0].Task)
+			if !ok {
+				t.Fatal("the plan did not give its task")
+			}
+			return task.BlockID
+		}
+		if got := readBlock(); got != blockID {
+			t.Errorf("the new plan stored block identity %q, want %q", got, blockID)
+		}
+		v, tasks, steps = ownersPlan(planIssue, 1, 2, planOwner, planGivenAt)
+		if err := records.PutPlan(ctx, tx, v, tasks, steps); err != nil {
+			t.Fatal(err)
+		}
+		if got := readBlock(); got != blockID {
+			t.Errorf("a version with no block identity left %q, want the earlier %q", got, blockID)
+		}
+	})
 }
 
 // setNonZero sets v, the field named name, to a value other than its zero value, and to a state

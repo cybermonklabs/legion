@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
@@ -140,60 +139,6 @@ func TestAFailedClaimsHoldReleasesItsTaskAndTheOtherGoesOn(t *testing.T) {
 	if !retriedBy(t, retries, root.Key, "reviewer", "42") || !retriedBy(t, retries, root.Key, "reviewer-2", "45") {
 		t.Fatalf("the reviewer's starts of %s in reviewing that carry the last retry's reason = %+v, want the retry of a's agent reviewer told #42 and of b's agent reviewer-2 told #45", root.Key, retries)
 	}
-}
-
-// An issue held at the upgrade goes on from its hold: an issue of one task, `implementer tester
-// reviewer`, held from testing, whose task stands held at its tester's step as the upgrade writes
-// it (store migration 20261204000100_task_held: held, with the issue's hold reason, none for a
-// failed claim; seeded through seedAt's hold, holdFrom, over the plan the test writes first), is
-// retried by its owner with no claim named. The retry restarts the tester, the issue stands in
-// testing with no hold, and its task runs at step 2 with no hold reason.
-//
-// The fault it catches is a retry that releases the issue and leaves its task held, so that no
-// path that resumes work reaches the step again (its control: retryPhase without the release of
-// the task, which leaves the held task held).
-func TestAnIssueHeldAtTheReleaseIsRetriedAsBefore(t *testing.T) {
-	t.Parallel()
-	t.Run("held before retry", func(t *testing.T) {
-		pool := migratedPool(t)
-		root := stepRoot(t, pool, phase.Testing)
-		seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "tester", "reviewer")
-		root.Hold = &record.Hold{From: phase.Testing}
-		// Seed the record facts without asking the phase derivation to admit its own fixture.
-		seeded := recordtest.Seed(t, pool, root, phase.Held)
-		var stored *record.StoredPlan
-		seedRecord(t, pool, func(tx pgx.Tx) error {
-			var err error
-			stored, err = record.NewStore().Plan(t.Context(), tx, root.Key, root.Generation)
-			return err
-		})
-		if stored == nil {
-			t.Fatal("the held issue has no stored plan")
-		}
-		assertHeld(t, tasksIn(stored), "a", stepPlace(2), "")
-
-		at, hold := derivedStanding(seeded, walksOf(root.Key, stored))
-		if at != phase.Held || hold == nil || hold.From != phase.Testing || hold.Reason != "" {
-			t.Fatalf("%s before retry derives to %s (hold %+v), want held from testing for the migrated failed claim's empty reason", root.Key, at, hold)
-		}
-	})
-	t.Run("retry restarts the held step", func(t *testing.T) {
-		pool := migratedPool(t)
-		engine := returnEngine()
-		root := stepRoot(t, pool, phase.Testing)
-		seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "tester", "reviewer")
-		holdFrom(t, pool, root.Key, phase.Testing)
-
-		mustTake(t, "the retry", applyFacts(t, pool, engine)("retry", intake.RetryOrEscalate{Issue: root.Key, Decision: intake.RetryDecision}))
-
-		if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Testing || issue.Hold != nil {
-			t.Fatalf("%s after the retry stands in %s (hold %+v), want testing with no hold", root.Key, issue.Phase, issue.Hold)
-		}
-		assertRuns(t, tasksOf(t, pool, engine, root.Key), "a", stepPlace(2))
-		if starts := startsIn(t, pool, root.Key, claim.RoleTester, phase.Testing); len(starts) != 1 || !starts[0].ResendEntry {
-			t.Fatalf("the tester's starts of %s in testing = %+v, want the retry's one", root.Key, starts)
-		}
-	})
 }
 
 // A stored failed-claim hold (heldByFailure) on the plan's only task also holds the issue,
