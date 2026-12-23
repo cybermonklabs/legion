@@ -332,10 +332,9 @@ func (r *peerRig) checkClaude(t *testing.T) *sessionPeer {
 // claude-bridge`; and the shim's other children, the shim and the role-init. Each is the first
 // that connects to a fresh check, so the check takes the bridge from the table and never from the
 // peer.
+//
+//nolint:paralleltest // it writes the package variable peerProc (newPeerRig), which the session peer check reads; outside the tests that set it, only a launcher with a writer audience runs that check, and every test that gives a launcher one is serial.
 func TestTheSessionPeerCheckOfAClaudeCodeGenerationAdmitsTheLauncherAndTheBridgeAlone(t *testing.T) {
-	// Not parallel: it writes the package variable peerProc (newPeerRig), which the session
-	// peer check reads; outside the tests that set it, only a launcher with a writer audience
-	// runs that check, and every test that gives a launcher one is serial.
 	r := newClaudePeerRig(t)
 	for _, tc := range []struct {
 		pid  int
@@ -373,10 +372,9 @@ func TestTheSessionPeerCheckOfAClaudeCodeGenerationAdmitsTheLauncherAndTheBridge
 // that took the bridge's pid after the bridge ended is refused. While the start wrapper and the
 // plugin selector run, the shim's child runs /bin/sh, so nothing is pinned; once they have exec'd
 // the bridge in place, the same pid is admitted.
+//
+//nolint:paralleltest // it writes the package variable peerProc (newPeerRig), which the session peer check reads; outside the tests that set it, only a launcher with a writer audience runs that check, and every test that gives a launcher one is serial.
 func TestAClaudeCodeGenerationsBridgeIsPinnedOnceItsWrappersHaveExeced(t *testing.T) {
-	// Not parallel: it writes the package variable peerProc (newPeerRig), which the session
-	// peer check reads; outside the tests that set it, only a launcher with a writer audience
-	// runs that check, and every test that gives a launcher one is serial.
 	r := newClaudePeerRig(t)
 	exe := launcherExe(t)
 	selector := guardProcess{pid: peerAgent, ppid: peerShim, exe: "/usr/bin/dash",
@@ -640,8 +638,9 @@ type journalStandInPlan struct {
 // of the generation apart from the launcher: it says which process it is, opens the store from its
 // environment as the bridge does (ompsessions.OpenJournalStore) and appends one batch to the
 // journal's row.
+//
+//nolint:paralleltest // a helper child, run in a process of its own; here it returns at once.
 func TestSessionJournalStandInHelper(t *testing.T) {
-	// Not parallel: a helper child, run in a process of its own; here it returns at once.
 	body := os.Getenv(journalStandInEnv)
 	if body == "" {
 		return
@@ -679,9 +678,9 @@ func TestSessionJournalStandInHelper(t *testing.T) {
 // shim's parent. The stand-in says its pid and its parent's before it connects: its parent is the
 // shim, so the wrapper exec'd it in place, and the writer check, which admits only the pid it
 // pinned, pinned the process that opens the journal's connection.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (sessionDatabaseAt), and the writer case writes the package variable ptraceScopeFile (useTraceScope).
 func TestAClaudeGenerationsKeeperAndJournalReachTheirRowsThroughTheSessionProxy(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (sessionDatabaseAt), and
-	// the writer case writes the package variable ptraceScopeFile (useTraceScope).
 	if err := helperCopyRefusal(); err != nil {
 		t.Fatal(err)
 	}
