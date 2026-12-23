@@ -33,6 +33,11 @@ export const NearTurns = createContext<NearCards>({
  *  null outside a thread, which holds no place. */
 export const ReadersLine = createContext<(() => () => void) | null>(null);
 
+/** Whether the turn a body is drawn in swaps from its held form under a hold on the reader's
+ *  line (`HeldTurn`), until its bodies have formatted: a body that formats meanwhile keeps no
+ *  place of its own (`keepsPlace`). */
+export const TurnHoldsTheLine = createContext(false);
+
 /** What a reasoning part reads of the turn it is drawn in, which the turn already holds: the key
  *  the nearness and the follow hook know it by, whether the session still writes it, and whether
  *  it is one of the newest screenful (`FIRST_CARDS`), which is drawn near and held only once the
@@ -53,7 +58,7 @@ export const ReasoningTurn = createContext<ReasoningTurnFacts>({
 
 /** The width in px of the column the thread draws its turns in, which a reasoning part's words
  *  fill (`ReasoningColumn`); null where nothing has measured one. */
-const ColumnWidth = createContext<number | null>(null);
+export const ColumnWidth = createContext<number | null>(null);
 
 /**
  * Gives the reasoning parts under it the width of `element`, the column the thread draws its
@@ -165,6 +170,7 @@ export function ReasoningBody({
   const { newest, running, turn } = useContext(ReasoningTurn);
   const turns = useContext(NearTurns);
   const holdLine = useContext(ReadersLine);
+  const turnHoldsTheLine = useContext(TurnHoldsTheLine);
   const width = useContext(ColumnWidth);
   const holding = useRef<(() => void) | undefined>(undefined);
   const block = useRef<HTMLDivElement>(null);
@@ -266,7 +272,7 @@ export function ReasoningBody({
       <MarkdownBody
         taskComments={WHOLE_TEXT}
         elementTiming={elementTiming}
-        keepsPlace={!lineHeld}
+        keepsPlace={!lineHeld && !turnHoldsTheLine}
         markdown={markdown}
         onRendered={letGo}
         preservePaintedNodes

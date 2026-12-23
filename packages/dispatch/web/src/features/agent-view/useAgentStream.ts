@@ -82,8 +82,6 @@ export interface AgentHistoryView {
   readonly gaps: readonly GapControl[];
   /** Every page read (`AgentHistory.pages`). */
   readonly pages: number;
-  /** The pages "Load earlier turns" read (`AgentHistory.earlierPages`). */
-  readonly earlierPages: number;
 }
 
 export interface AgentStreamState {
@@ -591,7 +589,6 @@ export function useAgentStream(sessionID: string): AgentStreamState {
     hasReplayOrCommands: replays > 0 || heard.conversation.commands !== undefined,
     history: {
       control,
-      earlierPages: history.earlierPages,
       gaps,
       pages: history.pages,
     },

@@ -27,7 +27,6 @@ import {
   createContext,
   type ReactNode,
   type RefObject,
-  useCallback,
   useContext,
   useEffect,
   useId,
@@ -65,8 +64,6 @@ import {
   secondaryButtonBorder,
   secondaryButtonHoverBorder,
   secondaryButtonText,
-  surfaceMutedBg,
-  textPrimaryOnCanvas,
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
 import { DraftUploadStatus, useDraftUploadWithCounter } from "../artifacts/ArtifactUpload";
@@ -107,6 +104,18 @@ import {
   useTurnKey,
 } from "./dispatch-marks";
 import { FittedTextarea } from "./FittedTextarea";
+import {
+  assistantFrame,
+  FullTurn,
+  HeldTurn,
+  MODEL_LINE,
+  PERSON_BUBBLE,
+  personFrame,
+  REPLY_SENDER,
+  TurnsDrawnFull,
+  turnsDrawn,
+  useTurnDrawnFull,
+} from "./held-turn";
 import { useLiveAnnouncement } from "./live-announcements";
 import { type AttachmentTarget, type LivePlace, useLiveViews } from "./live-views";
 import { type AgentReads, AgentReadsContext } from "./parts/agent-reads";
@@ -119,7 +128,6 @@ import { MarkdownText, SessionTurnParts } from "./parts/turn-parts";
 import { type ReferenceKeys, ReferenceTriggers, writeTriggerPick } from "./ReferenceTriggers";
 import { NearTurns, ReadersLine, ReasoningColumn, ReasoningTurn } from "./reasoning-body";
 import { settleDraftAttachment } from "./settle-draft-attachment";
-import { ThreadWindow, windowsThread } from "./thread-window";
 import { BOX_WITH_KEYBOARD } from "./use-keyboard-overlay";
 import { LIVE_SCROLL_FLOOR_ATTRIBUTE, useLiveFollow } from "./use-live-follow";
 import type { EarlierTurns, GapControl } from "./useAgentStream";
@@ -161,7 +169,7 @@ const StoredMessagePart: DataMessagePartComponent<DispatchMessageData> = ({
     {sender === undefined ? null : (
       <p className={SENDER_LINE} data-testid="agent-event-source">
         {"reply" in sender ? (
-          "Reply via Dispatch"
+          REPLY_SENDER
         ) : (
           <>
             <AgentName actor={sender.actor} inline />
@@ -292,7 +300,7 @@ function PersonMessage({ turn }: { turn: string }): ReactNode {
   // subtree, and change only the alignment and the frame; the stored part draws the sender line.
   return (
     <div
-      className={other ? "mt-4" : "mt-4 flex flex-col items-end gap-1"}
+      className={personFrame(other)}
       data-agent-turn={other ? undefined : "user"}
       data-dispatch-turn={dispatchTurn}
       data-message-id={turn}
@@ -301,13 +309,7 @@ function PersonMessage({ turn }: { turn: string }): ReactNode {
       data-testid={held ? "agent-send-held" : testId}
       {...(held ? ROW_MARKER : {})}
     >
-      <div
-        className={
-          other
-            ? DELIVERED_CARD
-            : `max-w-[80%] rounded-xl px-3 py-2 text-sm ${surfaceMutedBg} ${textPrimaryOnCanvas}${held ? " opacity-80" : ""}`
-        }
-      >
+      <div className={other ? DELIVERED_CARD : `${PERSON_BUBBLE}${held ? " opacity-80" : ""}`}>
         {held ? <PendingSendLabel /> : null}
         <CorrectedParts />
         {withdrawn}
@@ -357,17 +359,13 @@ function AssistantMessage(): ReactNode {
   }
   return (
     <div
-      className={`${continued ? "" : "mt-4"} text-sm ${textPrimaryOnCanvas}`}
+      className={assistantFrame(continued)}
       data-agent-turn="assistant"
       data-message-id={turn}
       data-testid="agent-message-assistant"
     >
       {model === undefined || continued ? null : (
-        <p
-          className={`mb-1 truncate text-xs ${textMutedOnCanvas}`}
-          data-testid="agent-message-model"
-          title={model}
-        >
+        <p className={MODEL_LINE} data-testid="agent-message-model" title={model}>
           <TruncatedText>{model}</TruncatedText>
         </p>
       )}
@@ -812,23 +810,30 @@ function MissingTurnsControl({ control }: { control: GapControl }): ReactNode {
 /** The missing-turns line that stands before a turn, by the turn's key. */
 const GapLines = createContext<ReadonlyMap<string, GapControl> | undefined>(undefined);
 
-/** One turn of the thread, after its missing-turns line where it has one. */
+/** One turn of the thread, after its missing-turns line where it has one: in full, or in its held
+ *  form until it comes near the reader (`HeldTurn`). */
 function ThreadTurn(): ReactNode {
   const role = useAuiState((state) => state.message.role);
   const turn = useTurnKey();
   const gap = useContext(GapLines)?.get(turn);
+  const full = useTurnDrawnFull(turn);
   if (role !== "user" && role !== "assistant") return null;
   const Turn = role === "user" ? UserMessage : AssistantMessage;
   return (
     <>
       {gap === undefined ? null : <MissingTurnsControl control={gap} />}
-      <Turn />
+      {full ? (
+        <FullTurn turn={turn}>
+          <Turn />
+        </FullTurn>
+      ) : (
+        <HeldTurn turn={turn} />
+      )}
     </>
   );
 }
 
-/** Module constants, so neither list of turns draws each turn again at every render. */
-const TURN_COMPONENTS = { Message: ThreadTurn };
+/** A module constant, so the list of turns does not draw each turn again at every render. */
 const renderTurn = () => <ThreadTurn />;
 
 /** What the rows of the history above and among the turns show, as far as it sets their
@@ -966,7 +971,6 @@ export function AgentThread({
   composer,
   contentIds,
   earlierIds,
-  earlierPages,
   earlierTurns,
   empty,
   firstScreenReady,
@@ -1011,9 +1015,6 @@ export function AgentThread({
    *  `data-message-id`: what the follow hook counts as new and finds the reader's place in. */
   contentIds: readonly string[];
   earlierIds?: ReadonlySet<string> | undefined;
-  /** The pages "Load earlier turns" read: only once it has read one may the thread window its
-   *  turns (`windowsThread`). */
-  earlierPages?: number | undefined;
   earlierTurns?: EarlierTurns | undefined;
   empty: string;
   /** The empty transcript is real content only after the relay answers. */
@@ -1086,15 +1087,6 @@ export function AgentThread({
   // renders a fresh node once a reset clears the error it was holding, and the hook binds its
   // listener and its observers to whichever node it is given.
   const [viewport, setViewport] = useState<HTMLDivElement | null>(null);
-  // The place the follow hook reports, which a windowed thread keeps drawn wherever it scrolls.
-  const heldPlace = useRef<LivePlace | null>(initialPlace);
-  const reportPlace = useCallback(
-    (place: LivePlace | null) => {
-      heldPlace.current = place;
-      onPlace(place);
-    },
-    [onPlace]
-  );
   const follow = useLiveFollow({
     contentIds,
     earlierIds,
@@ -1102,7 +1094,7 @@ export function AgentThread({
     historyPages,
     historyRows: historyRowsKey(earlierTurns, gapControls),
     initialPlace,
-    onPlace: reportPlace,
+    onPlace,
     ownSendCount,
     replayCount,
     storedPending,
@@ -1157,9 +1149,8 @@ export function AgentThread({
     release: TURNS_RELEASE,
     root: viewport,
   });
-  const windowed = useAuiState((state) =>
-    windowsThread(state.thread.messages.length, earlierPages ?? 0)
-  );
+  // The turns the thread has drawn in full, kept for its life (`useTurnDrawnFull`).
+  const [drawnFull] = useState(turnsDrawn);
   // What `ThreadPrimitive.Empty` below reads, so the line above the transcript and the empty slot
   // turn on the same commit.
   const threadEmpty = useAuiState((state) => state.thread.isEmpty);
@@ -1331,19 +1322,13 @@ export function AgentThread({
                     >
                       <GapLines.Provider value={gapControls}>
                         <NearTurns.Provider value={nearTurns}>
-                          <ReadersLine.Provider value={follow.holdLine}>
-                            <ReasoningColumn element={turnList}>
-                              {windowed ? (
-                                <ThreadWindow
-                                  components={TURN_COMPONENTS}
-                                  place={heldPlace}
-                                  viewport={viewport}
-                                />
-                              ) : (
+                          <TurnsDrawnFull.Provider value={drawnFull}>
+                            <ReadersLine.Provider value={follow.holdLine}>
+                              <ReasoningColumn element={turnList}>
                                 <ThreadPrimitive.Messages>{renderTurn}</ThreadPrimitive.Messages>
-                              )}
-                            </ReasoningColumn>
-                          </ReadersLine.Provider>
+                              </ReasoningColumn>
+                            </ReadersLine.Provider>
+                          </TurnsDrawnFull.Provider>
                         </NearTurns.Provider>
                       </GapLines.Provider>
                     </SendAgainContext.Provider>

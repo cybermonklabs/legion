@@ -36,6 +36,7 @@ export type DispatchReadingSurface =
   | "agent-turn-text"
   | "agent-turn-reasoning"
   | "agent-event-words"
+  | "agent-turn-held"
   | "broadcast-recipient-reply"
   | "broadcast-sent-body"
   | "broadcast-send-row"
@@ -359,6 +360,15 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
     record: false,
     rendered: true,
     surface: "agent-event-words",
+  },
+  {
+    files: ["packages/dispatch/web/src/features/agent-view/held-turn.tsx"],
+    reach: "/agents/<SESSION>/live, a turn far from the reader, `[data-turn-held]`",
+    reason:
+      "A turn of the live transcript that has not come near the reader draws its words as plain text, line breaks kept, until it is drawn in full under `agent-turn-text`, `agent-turn-reasoning` and `agent-event-words`: the same live transcript, stored nowhere and indexed from nowhere, whose Markdown a page of two hundred held turns would otherwise parse at once.",
+    record: false,
+    rendered: false,
+    surface: "agent-turn-held",
   },
   // The header's line about a `/model` or `/effort` switch, and a message of the viewer's that
   // Dispatch has not made yet. The switch's reply is a message of the session's conversation,

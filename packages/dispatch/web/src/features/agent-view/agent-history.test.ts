@@ -6,7 +6,6 @@ import {
   anchorPendingGap,
   EMPTY_HISTORY,
   finishHistoryProbe,
-  type HistoryPress,
   pauseHistory,
 } from "./agent-history";
 import { applyFrame, EMPTY_CONVERSATION } from "./conversation";
@@ -410,49 +409,10 @@ test("a fetched turn does not anchor the gap before the next streamed turn", () 
     2
   );
   expect(anchorPendingGap(paged.history, paged.conversation).gaps).toEqual([]);
-  // A press of "Load earlier turns" read this page, so the thread may window its turns.
-  expect(paged.history.earlierPages).toBe(1);
   const live = applyFrame(paged.conversation, turn(5));
   expect(anchorPendingGap(paged.history, live).gaps).toMatchObject([
     { before: "tail", kind: "gap", newer: { id: "t5" }, older: { id: "t2" } },
   ]);
-});
-
-test("each page a press of the top control reads counts toward windowing, whichever place it reads, and a line's own read does not", () => {
-  const initial = acceptHistoryReplay(empty, [turn(1)], undefined, 1, true, undefined);
-  const split = acceptHistoryReplay(initial, [turn(7)], "bridge", 2, true, undefined);
-  const control = historyTopControl(split.history, true);
-  if (control?.kind !== "page" || control.read.kind !== "gap") {
-    throw new Error("the top control reads no line");
-  }
-  const { read } = control;
-  const pressed = (press: HistoryPress) =>
-    acceptHistoryPage(
-      { ...split, history: beginHistoryPage(split.history, read, press) },
-      read,
-      [turn(3)],
-      "next bridge page",
-      2
-    ).history.earlierPages;
-  expect(pressed("top")).toBe(1);
-  expect(pressed("line")).toBe(0);
-
-  const opened = acceptHistoryReplay(empty, [turn(2)], "top", 1, true, undefined);
-  const pending = acceptHistoryReplay(opened, [], "tail", 2, true, undefined);
-  const { pendingGap } = pending.history;
-  if (pendingGap?.before === undefined) throw new Error("no pending line to read");
-  const pendingRead = {
-    cursor: { ...pendingGap, before: pendingGap.before },
-    kind: "pending",
-  } as const;
-  const paged = acceptHistoryPage(
-    { ...pending, history: beginHistoryPage(pending.history, pendingRead, "top") },
-    pendingRead,
-    [turn(1)],
-    null,
-    2
-  );
-  expect(paged.history.earlierPages).toBe(1);
 });
 
 test("a cursorless replay leaves an earlier pageable gap's cursor intact", () => {
@@ -498,10 +458,8 @@ test("a cursorless replay leaves an earlier pageable gap's cursor intact", () =>
     newer: { id: "t3" },
   });
   expect(partial.history.gaps[1]).toBe(next.history.gaps[1]);
-  // A line's read counts as a page the follow hook keeps the reader's place across, never as one
-  // that "Load earlier turns" read: it lets the thread window no turn.
+  // A line's read counts as a page the follow hook keeps the reader's place across.
   expect(partial.history.pages).toBe(1);
-  expect(partial.history.earlierPages).toBe(0);
   expect(partial.conversation.messages.map(({ id }) => id)).toEqual(["t1", "t3", "t4", "t8"]);
 });
 

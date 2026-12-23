@@ -4,12 +4,13 @@ import {
   type TextMessagePartComponent,
   useAuiState,
 } from "@assistant-ui/react";
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useContext, useState } from "react";
 
 import { rumTracking } from "../../../lib/rum";
 import { MarkdownBody } from "../../refs/MarkdownBody";
 import { WHOLE_TEXT } from "../../refs/task-comments";
 import { AGENT_IMAGES_PART, type AgentImagesData } from "../conversation";
+import { TurnHoldsTheLine } from "../reasoning-body";
 import { useFrameCoalesced } from "../useFrameCoalesced";
 import { ImagesPart } from "./image";
 import { ReasoningRoot } from "./reasoning";
@@ -32,12 +33,14 @@ import { ToolPart } from "./tool-parts";
 // (`DISPATCH_READING_SURFACES`).
 export const MarkdownText: TextMessagePartComponent = ({ text }) => {
   const running = useAuiState((state) => state.message.status?.type === "running");
+  const turnHoldsTheLine = useContext(TurnHoldsTheLine);
   const draft = useFrameCoalesced(text);
   const markdown = running ? draft : text;
   return (
     <MarkdownBody
       taskComments={WHOLE_TEXT}
       elementTiming={rumTracking() && markdown.trim() !== "" ? "agent-live-content" : undefined}
+      keepsPlace={!turnHoldsTheLine}
       markdown={markdown}
       preservePaintedNodes
       resolveReferences={!running}

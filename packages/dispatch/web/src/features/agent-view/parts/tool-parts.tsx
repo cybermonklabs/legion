@@ -6,8 +6,8 @@ import { textSecondaryOnCanvas } from "../../../theme/shell-classes";
 import { MODE_LABELS } from "../../conversation/delivery";
 import type { AgentToolArtifact } from "../conversation";
 import { callQuestions, type QuestionForm } from "../native-question";
-import { callMember } from "../thread-runs";
-import { PlanRow, SubagentCall } from "./activity-rows";
+import { askedTasks, callMember } from "../thread-runs";
+import { PlanRow, planRowWords, SubagentCall } from "./activity-rows";
 import { CodeDiff } from "./code-diff";
 import { LeftOut } from "./left-out";
 import { TerminalBlock } from "./terminal-block";
@@ -34,6 +34,35 @@ const NO_ARTIFACT: AgentToolArtifact = Object.freeze({ isError: false, status: "
 /** A call's artifact: `toThreadMessages` writes every call's as an `AgentToolArtifact`. */
 function artifactOf(artifact: unknown): AgentToolArtifact {
   return (artifact as AgentToolArtifact | undefined) ?? NO_ARTIFACT;
+}
+
+/** What a call's header names it by: its kind's words, or its tool's name where its publisher
+ *  sent no kind. */
+function callLabel(artifact: AgentToolArtifact, toolName: string): string {
+  return artifact.kind === undefined ? toolName : KIND_WORDS[artifact.kind];
+}
+
+/** The one line after the label: the call's title, or its tool's name where a publisher that
+ *  sent a kind sent no title. */
+function callTitle(artifact: AgentToolArtifact, toolName: string): string | undefined {
+  return artifact.kind === undefined ? artifact.title : (artifact.title ?? toolName);
+}
+
+/** A call's row in one line of words, as the row names the call: a to-do update's change, the
+ *  subagents a call started or asked for, else its header's label and title. */
+export function callWords(toolName: string, raw: unknown): string {
+  const artifact = artifactOf(raw);
+  if (artifact.kind === "plan") return `${KIND_WORDS.plan} · ${planRowWords(artifact)}`;
+  const label = callLabel(artifact, toolName);
+  const started =
+    artifact.kind === "subagent"
+      ? [...(artifact.children ?? []), ...(askedTasks(artifact)?.tasks ?? [])]
+      : [];
+  const title =
+    started.length > 0
+      ? started.map((child) => child.title).join(" · ")
+      : callTitle(artifact, toolName);
+  return title === undefined || title === "" ? label : `${label} · ${title}`;
 }
 
 function QuestionWords({ question }: { question: AgentStreamQuestion }): ReactNode {
@@ -179,42 +208,27 @@ function ToolCall({
   toolName,
 }: Pick<ToolCallMessagePartProps, "argsText" | "artifact" | "toolCallId" | "toolName">): ReactNode {
   const artifact = artifactOf(raw);
-  const title = artifact.kind === undefined ? artifact.title : (artifact.title ?? toolName);
-  const call: CallProps = { argsText, artifact, title, toolCallId };
+  const call: CallProps = { argsText, artifact, title: callTitle(artifact, toolName), toolCallId };
+  const label = callLabel(artifact, toolName);
   if (artifact.question !== undefined) {
-    return (
-      <QuestionCall
-        call={call}
-        label={artifact.kind === undefined ? toolName : KIND_WORDS[artifact.kind]}
-      />
-    );
+    return <QuestionCall call={call} label={label} />;
   }
   switch (artifact.kind) {
     case "execute":
-      return (
-        <ToolFallback
-          {...call}
-          body={<ExecuteBody artifact={artifact} />}
-          label={KIND_WORDS.execute}
-        />
-      );
+      return <ToolFallback {...call} body={<ExecuteBody artifact={artifact} />} label={label} />;
     case "edit":
-      return (
-        <ToolFallback {...call} body={<EditBody artifact={artifact} />} label={KIND_WORDS.edit} />
-      );
+      return <ToolFallback {...call} body={<EditBody artifact={artifact} />} label={label} />;
     case "plan":
       return <PlanRow argsText={argsText} artifact={artifact} toolCallId={toolCallId} />;
     case "subagent":
       return (
         <SubagentCall
           call={{ argsText, artifact, toolCallId }}
-          fallback={<ToolFallback {...call} label={KIND_WORDS.subagent} />}
+          fallback={<ToolFallback {...call} label={label} />}
           toolName={toolName}
         />
       );
-    case undefined:
-      return <ToolFallback {...call} label={toolName} />;
     default:
-      return <ToolFallback {...call} label={KIND_WORDS[artifact.kind]} />;
+      return <ToolFallback {...call} label={label} />;
   }
 }

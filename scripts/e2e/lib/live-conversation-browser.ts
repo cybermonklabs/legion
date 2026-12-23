@@ -30,9 +30,9 @@ const require = createRequire(new URL("../../../packages/dispatch/package.json",
 const { chromium }: { chromium: BrowserType } = require("@playwright/test");
 /** `DISPATCH_AGENT_HISTORY_PROBE_HEADER` as `Request.headers()` names it: lower-cased. */
 const probeHeader = DISPATCH_AGENT_HISTORY_PROBE_HEADER.toLowerCase();
-/** How long a turn the thread's window holds undrawn may take to draw once it is scrolled into
- *  view: the window draws it on the scroll's next frame. */
-const WINDOWED_TURN_DRAW_MS = 5000;
+/** How long a turn the thread holds in its held form may take to draw in full once it is
+ *  scrolled into view: the thread draws it once the turn comes near, on the scroll's next frame. */
+const HELD_TURN_DRAW_MS = 5000;
 /** The headers of Dispatch's answer to a history page that no longer hold once the driver's own
  *  fetch has decoded the body (`answerHistoryPage`). */
 const REENCODED_HEADERS: Readonly<Record<string, true>> = {
@@ -1268,17 +1268,17 @@ export class ConversationPage {
    * closed. A member of a folded run keeps its turn's element and id while hidden, so it is read in
    * its place, by its id, with its run left folded and none of its folds waited on, unless the read
    * reads calls or a case's event (`eventIds`), which a run can hide: it opens the runs first.
-   * Once "Load earlier turns" has added pages to more than a replay of turns, the thread draws
-   * only the turns around the reader and holds every other one in its place undrawn; each such
-   * turn is scrolled into view, read once it has drawn there, and never read as a row while held.
-   * A held turn that does not draw, or that draws away from its placeholder's place among the
-   * thread's turns, fails the read with its id. Its folds open with a click in the page, and so do
-   * those of a drawn turn whose fold the read opens is still closed, as a turn the window drew
-   * after the browser's clicks looked, and every event's: before each click the read makes the
-   * checks Playwright waits on before its own click, that the fold is visible, is enabled and
-   * takes the pointer, and a fold that still fails one at the read's bound fails the read with its
-   * turn's id and that check. Such a turn is read once each picture it draws has loaded or failed,
-   * and one still loading at the read's bound fails the read with its id.
+   * A turn the thread has not yet drawn near the reader stands in its held form, its words as
+   * plain text and none of its folds; each such turn is scrolled into view, read once it is drawn
+   * in full there, and never read as a row while held. A held turn that is not drawn in full, or
+   * that draws away from its held form's place among the thread's turns, fails the read with its
+   * id. Its folds open with a click in the page, and so do those of a drawn turn whose fold the
+   * read opens is still closed, as a turn drawn in full after the browser's clicks looked, and
+   * every event's: before each click the read makes the checks Playwright waits on before its own
+   * click, that the fold is visible, is enabled and takes the pointer, and a fold that still fails
+   * one at the read's bound fails the read with its turn's id and that check. Such a turn is read
+   * once each picture it draws has loaded or failed, and one still loading at the read's bound
+   * fails the read with its id.
    */
   async rows(budget: Budget, expandTools: boolean, eventIds: ReadonlySet<string>): Promise<Row[]> {
     const thread = this.page.getByTestId("agent-thread");
@@ -1397,11 +1397,9 @@ export class ConversationPage {
               ),
             };
           };
-          // A turn the window holds undrawn (`ThreadWindow`, packages/dispatch/web/src/features/
-          // agent-view/thread-window.tsx): an empty element under the turn's key, at the height
-          // the turn takes, hidden from assistive technology.
-          const held = (node: Element) =>
-            node.getAttribute("aria-hidden") === "true" && node.childElementCount === 0;
+          // A turn in its held form (`HeldTurn`, packages/dispatch/web/src/features/agent-view/
+          // held-turn.tsx), until the thread draws it in full as it comes near the reader.
+          const held = (node: Element) => node.hasAttribute("data-turn-held");
           // Each turn keyed by its id and the number of turns before it of the same id, so a
           // turn drawn twice is read twice.
           const turns = () => {
@@ -1458,8 +1456,8 @@ export class ConversationPage {
           if (pending.size === 0) {
             return { kind: "read" as const, order, rows: [...rows], previews };
           }
-          // A fold's state is its turn's own and goes when the window lets the turn go, so each
-          // read opens every held turn's folds again, and those of a turn the window drew after
+          // A held turn draws its folds only once it is drawn in full, so each read opens every
+          // held turn's folds as it is drawn, and those of a turn drawn in full after
           // `#openFolds` looked. They open here, in the page, the folds `#openFolds` opens with
           // the browser's clicks, which on every held turn of a long thread would outlast an
           // observation's bound. So before each click it makes the checks Playwright waits on
@@ -1537,7 +1535,8 @@ export class ConversationPage {
                   if (standing.indexOf(drawnKey) !== places.get(drawnKey)) {
                     return { kind: "misplaced" as const, id };
                   }
-                  // A turn the window let go as a fold's check scrolled: the next pass reads it.
+                  // A turn whose element was replaced as a fold's check scrolled: the next pass
+                  // reads it.
                   if (!node.isConnected) {
                     opened = true;
                     continue;
@@ -1552,10 +1551,10 @@ export class ConversationPage {
                       opened = true;
                       continue;
                     }
-                    // The window draws a picture again from its cached bytes each time it draws
-                    // the turn, and the picture loads a moment later: a reader sees it then. Each
-                    // pass looks at the element the window draws the turn as now, so a turn it
-                    // let go and drew again waits on its new element's pictures.
+                    // A turn drawn in full from its held form draws its pictures from their
+                    // bytes, which load a moment later: a reader sees them then. Each pass looks
+                    // at the turn's element as it stands now, so a turn drawn in full since the
+                    // last pass waits on its new element's pictures.
                     if (picturesLoading(node)) {
                       loading = id;
                       opened = true;
@@ -1606,7 +1605,7 @@ export class ConversationPage {
           return { kind: "read" as const, order, rows: [...rows], previews };
         },
         {
-          drawMs: WINDOWED_TURN_DRAW_MS,
+          drawMs: HELD_TURN_DRAW_MS,
           ms: budget.remaining(),
           openRuns: expandTools || eventIds.size > 0,
           openTools: expandTools,
@@ -1625,12 +1624,12 @@ export class ConversationPage {
       }
       if (read.kind === "undrawn") {
         throw new Error(
-          `The thread's turn ${read.id} did not draw within ${WINDOWED_TURN_DRAW_MS} ms of being scrolled into view`
+          `The thread's turn ${read.id} was not drawn in full within ${HELD_TURN_DRAW_MS} ms of being scrolled into view`
         );
       }
       if (read.kind === "misplaced") {
         throw new Error(
-          `The thread's turn ${read.id} drew away from the place its placeholder held among the thread's turns`
+          `The thread's turn ${read.id} drew away from the place its held form held among the thread's turns`
         );
       }
       if (read.kind === "unclickable") {

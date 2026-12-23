@@ -49,7 +49,7 @@ export function planChangeWords(
 /** What a to-do row says: the update's changes where its publisher sent them; from an older
  *  publisher, which sends none, how far the list stood after it; and while no result has come,
  *  the call's status. */
-function planRowWords(artifact: AgentToolArtifact): string {
+export function planRowWords(artifact: AgentToolArtifact): string {
   const result = artifact.resultView?.kind === "plan" ? artifact.resultView : undefined;
   if (result?.changes !== undefined) return planChangeWords(result.changes, result.changesOmitted);
   const plan = result?.plan ?? (artifact.view?.kind === "plan" ? artifact.view.plan : undefined);

@@ -323,9 +323,6 @@ export function acceptHistoryPage(
       conversation: merged,
       history: {
         ...history,
-        // A press of the top control can read the top, a line or the pending line
-        // (`historyTopControl`).
-        earlierPages: run.top ? history.earlierPages + 1 : history.earlierPages,
         gaps: filled,
         loadingGap: undefined,
         pages: history.pages + 1,

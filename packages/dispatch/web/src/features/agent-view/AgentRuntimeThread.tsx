@@ -849,7 +849,6 @@ export function AgentRuntimeThread({
         composer={runtime.thread.composer}
         contentIds={contentIds}
         earlierIds={earlierIds}
-        earlierPages={history.earlierPages}
         earlierTurns={history.control}
         empty={empty}
         firstScreenReady={firstScreenReady}

@@ -113,9 +113,6 @@ export interface AgentHistory {
   /** Every page read, a line's and the top control's: what the follow hook keeps the reader's
    *  place across. */
   readonly pages: number;
-  /** The pages the top control, "Load earlier turns", read: only those let the thread window its
-   *  turns (`windowsThread`), so a session as it opens is never windowed. */
-  readonly earlierPages: number;
   /** An empty replay can leave a gap before the next new streamed or fetched turn. */
   readonly pendingGap: PendingGap | undefined;
   /**
@@ -196,7 +193,6 @@ export interface HistoryTranscript {
 
 export const EMPTY_HISTORY: AgentHistory = {
   beforeReplay: undefined,
-  earlierPages: 0,
   gaps: [],
   loadingGap: undefined,
   pages: 0,

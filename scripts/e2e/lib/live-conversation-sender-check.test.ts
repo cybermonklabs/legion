@@ -5080,11 +5080,11 @@ const happyDom: {
 } = createRequire(new URL("../../../packages/dispatch/package.json", import.meta.url))("happy-dom");
 
 /**
- * The rows `ConversationPage.rows` reads of a thread of three turns whose window holds the second,
- * `a2`, in its place undrawn, on happy-dom's DOM standing for the page's. Scrolled into view, `a2`
- * draws with its reasoning folded, in its placeholder's place or, with `elsewhere`, below the
- * third turn, and a click of its fold opens it. `fold` sets up that fold, and `pointer` answers
- * what the pointer finds at a point: by default a part of the fold. `bound` is the read's bound in
+ * The rows `ConversationPage.rows` reads of a thread of three turns whose second, `a2`, stands in
+ * its held form, on happy-dom's DOM standing for the page's. Scrolled into view, `a2` is drawn in
+ * full with its reasoning folded, in its held form's place or, with `elsewhere`, below the third
+ * turn, and a click of its fold opens it. `fold` sets up that fold, and `pointer` answers what
+ * the pointer finds at a point: by default a part of the fold. `bound` is the read's bound in
  * ms, which the page function keeps on the page's own clock, so a case that must reach it waits
  * that long.
  */
@@ -5108,12 +5108,12 @@ async function readHeld({
     document.body.innerHTML = [
       '<div data-testid="agent-thread">',
       '<div data-message-id="a1" data-testid="agent-message-assistant"><div class="dispatch-markdown">first</div></div>',
-      '<div data-message-id="a2" aria-hidden="true"></div>',
+      '<div data-message-id="a2" data-testid="agent-message-assistant" data-turn-held=""><div><p>Reasoning</p><div data-markdown-held="true" data-markdown-pending="true">reasoned</div></div><div data-markdown-pending="true">second</div></div>',
       '<div data-message-id="a3" data-testid="agent-message-assistant"><div class="dispatch-markdown">third</div></div>',
       "</div>",
     ].join("");
     const root = document.querySelector('[data-testid="agent-thread"]') as HTMLElement;
-    const placeholder = document.querySelector('[data-message-id="a2"]') as HTMLElement;
+    const heldForm = document.querySelector('[data-message-id="a2"]') as HTMLElement;
     const drawn = document.createElement("div");
     drawn.setAttribute("data-message-id", "a2");
     drawn.setAttribute("data-testid", "agent-message-assistant");
@@ -5129,9 +5129,9 @@ async function readHeld({
     });
     fold(toggle);
     Object.assign(document, { elementFromPoint: () => pointer(toggle, document) });
-    placeholder.scrollIntoView = () => {
-      if (!elsewhere) return placeholder.replaceWith(drawn);
-      placeholder.remove();
+    heldForm.scrollIntoView = () => {
+      if (!elsewhere) return heldForm.replaceWith(drawn);
+      heldForm.remove();
       root.append(drawn);
     };
     const thread = {
@@ -5153,12 +5153,12 @@ async function readHeld({
   }
 }
 
-test("A turn read from its held place must draw where its placeholder stood among the thread's turns, or the read fails naming it", async () => {
+test("A turn read from its held form must be drawn in full where its held form stood among the thread's turns, or the read fails naming it", async () => {
   const rows = await readHeld();
   expect(rows.map(({ id }) => id)).toEqual(["a1", "a2", "a3"]);
   expect(rows[1]?.reasoning).toEqual(["reasoned"]);
   await expect(readHeld({ elsewhere: true })).rejects.toThrow(
-    "The thread's turn a2 drew away from the place its placeholder held among the thread's turns"
+    "The thread's turn a2 drew away from the place its held form held among the thread's turns"
   );
 });
 
@@ -5194,7 +5194,7 @@ test("A held turn's fold opens only once a person could click it, or the read fa
   expect((await readHeld({ fold: shownLater }))[1]?.reasoning).toEqual(["reasoned"]);
 });
 
-test("A turn the window drew after the browser's clicks looked, with a fold the read opens still closed, is opened before it is read", async () => {
+test("A turn drawn in full after the browser's clicks looked, with a fold the read opens still closed, is opened before it is read", async () => {
   const window = new happyDom.Window();
   const { document } = window;
   const globals = globalThis as { HTMLElement?: typeof HTMLElement };
@@ -5221,7 +5221,7 @@ test("A turn the window drew after the browser's clicks looked, with a fold the 
     }
     const thread = {
       evaluate: (read: (root: Element, arg: unknown) => unknown, arg: unknown) => read(root, arg),
-      // The browser's clicks found no closed fold: the window drew both rows after they looked.
+      // The browser's clicks found no closed fold: the view drew both rows after they looked.
       getByTestId: () => ({ and: () => ({ count: async () => 0 }) }),
       locator: () => ({}),
     };
@@ -5522,12 +5522,12 @@ const pictureSlots: Record<PictureState, string> = {
 };
 
 /**
- * The rows `ConversationPage.rows` reads of a thread of three turns whose window holds the second,
- * `a2`, undrawn, on happy-dom's DOM standing for the page's. Scrolled into view, `a2` draws one
- * picture in state `picture`; `redrawAt` ms later the window lets it go and draws it again as a
- * new element whose picture loads anew, and `loadAt` ms after the first draw the picture of the
- * element drawn then loads. `bound` is the read's bound in ms. The read waits on real time in the
- * page function, so the picture loads that long after in real time.
+ * The rows `ConversationPage.rows` reads of a thread of three turns whose second, `a2`, stands in
+ * its held form, on happy-dom's DOM standing for the page's. Scrolled into view, `a2` is drawn in
+ * full with one picture in state `picture`; `redrawAt` ms later it is drawn again as a new
+ * element whose picture loads anew, and `loadAt` ms after the first draw the picture of the
+ * element drawn then loads. `bound` is the read's bound in ms. The read waits on real time in
+ * the page function, so the picture loads that long after in real time.
  */
 async function readHeldPicture({
   picture,
@@ -5549,7 +5549,7 @@ async function readHeldPicture({
     document.body.innerHTML = [
       '<div data-testid="agent-thread">',
       '<div data-message-id="a1" data-testid="agent-message-assistant"><div class="dispatch-markdown">first</div></div>',
-      '<div data-message-id="a2" aria-hidden="true"></div>',
+      '<div data-message-id="a2" data-testid="agent-message-assistant" data-turn-held=""><div data-markdown-pending="true">second</div></div>',
       '<div data-message-id="a3" data-testid="agent-message-assistant"><div class="dispatch-markdown">third</div></div>',
       "</div>",
     ].join("");
@@ -5562,9 +5562,9 @@ async function readHeldPicture({
       return node;
     };
     let drawn = turn(picture);
-    const placeholder = document.querySelector('[data-message-id="a2"]') as HTMLElement;
-    placeholder.scrollIntoView = () => {
-      placeholder.replaceWith(drawn);
+    const heldForm = document.querySelector('[data-message-id="a2"]') as HTMLElement;
+    heldForm.scrollIntoView = () => {
+      heldForm.replaceWith(drawn);
       if (redrawAt !== undefined) {
         timers.push(
           setTimeout(() => {
@@ -5606,7 +5606,7 @@ async function readHeldPicture({
   }
 }
 
-test("A drawn turn's picture is read once it has loaded, however long that takes, and a turn the window draws again waits on its new element's picture", async () => {
+test("A drawn turn's picture is read once it has loaded, however long that takes, and a turn drawn again as a new element waits on its new element's picture", async () => {
   // Past the 2 s a fixed settle gave the picture from the new element's draw.
   const redrawn = await readHeldPicture({ picture: "loading", redrawAt: 300, loadAt: 2_500 });
   expect(redrawn.map(({ id, pictures }) => [id, pictures])).toEqual([

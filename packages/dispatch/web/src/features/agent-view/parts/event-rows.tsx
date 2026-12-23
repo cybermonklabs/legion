@@ -1,5 +1,5 @@
 import { type DataMessagePartComponent, MessagePrimitive } from "@assistant-ui/react";
-import { type ReactNode, useId, useState } from "react";
+import { type ReactNode, useContext, useId, useState } from "react";
 
 import { DisclosureToggle } from "../../../components/DisclosureToggle";
 import { TruncatedText } from "../../../components/TruncatedText";
@@ -20,6 +20,7 @@ import {
   type AgentEventData,
   type AgentEventKind,
 } from "../conversation";
+import { TurnHoldsTheLine } from "../reasoning-body";
 import { turnMember } from "../thread-runs";
 import { ImagesPart } from "./image";
 import { RunMemberBox, useContinuedTurn } from "./tool-group";
@@ -41,8 +42,10 @@ function eventPreviewEnd(body: string): number {
 /** An event's words as the stream wrote them: the literal host draws their characters, never
  *  Markdown read from them. */
 function EventWords({ markdown, cut }: { markdown: string; cut: boolean }): ReactNode {
+  const turnHoldsTheLine = useContext(TurnHoldsTheLine);
   return (
     <MarkdownBody
+      keepsPlace={!turnHoldsTheLine}
       markdown={markdown}
       surface="agent-event-words"
       taskComments={cut ? EMPTY_CUT : WHOLE_TEXT}
@@ -206,7 +209,7 @@ export const DELIVERED_CARD = `min-w-0 rounded-lg border px-3 py-2 text-sm ${car
 
 /** Each kind of event row's frame: a delivered message is a card, a notice a muted line, and a
  *  compaction's divider draws its own rule. */
-const EVENT_ROW: Readonly<Record<AgentEventKind, string>> = {
+export const EVENT_ROW: Readonly<Record<AgentEventKind, string>> = {
   compaction: "mt-4 min-w-0",
   delivered: `mt-4 ${DELIVERED_CARD}`,
   notice: `mt-2 min-w-0 text-xs ${textMutedOnCanvas}`,

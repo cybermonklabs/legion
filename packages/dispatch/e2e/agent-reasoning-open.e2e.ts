@@ -380,9 +380,9 @@ function answerReasoning(firstLine: string): string {
 }
 
 /**
- * Opens a live view on `count` answers with reasoning, at the page's viewport: the parts far
- * above the newest screenful hold their words in a held block, those on it in their formatted
- * body. Answers the view and each answer's turn id with its reasoning, oldest first.
+ * Opens a live view on `count` answers with reasoning, at the page's viewport: the turns far above
+ * the newest screenful in their held form, those on it in full. Answers the view and each
+ * answer's turn id with its reasoning, oldest first.
  */
 async function openAnswers(
   page: Page,
@@ -407,6 +407,55 @@ async function openAnswers(
   const view = frontLiveView(page);
   await expect(turnOf(view, frames[frames.length - 1])).toBeVisible();
   return { answers, view };
+}
+
+/** How many turns stand in their held form on the thread's screen. */
+function heldOnScreen(thread: Locator): Promise<number> {
+  return thread.evaluate((scroller) => {
+    const box = scroller.getBoundingClientRect();
+    return [...scroller.querySelectorAll("[data-turn-held]")].filter((turn) => {
+      const { bottom, top } = turn.getBoundingClientRect();
+      return bottom > box.top && top < box.bottom;
+    }).length;
+  });
+}
+
+/** Whether the band has settled around the thread's screen: no reasoning part on it is held,
+ *  and every part of a turn more than five screens from it is, past the band's four. */
+function bandSettled(thread: Locator): Promise<boolean> {
+  return thread.evaluate((scroller) => {
+    const box = scroller.getBoundingClientRect();
+    return [...scroller.querySelectorAll('[data-testid="agent-reasoning"]')].every((part) => {
+      const turn = part.closest("[data-message-id]")?.getBoundingClientRect();
+      if (turn === undefined) return true;
+      const held = part.querySelector("[data-markdown-held]") !== null;
+      if (turn.bottom > box.top && turn.top < box.bottom) return !held;
+      const far = Math.max(box.top - turn.bottom, turn.top - box.bottom) > 5 * box.height;
+      return !far || held;
+    });
+  });
+}
+
+/**
+ * Scrolls the thread from where it stands to the transcript's top, three quarters of its screen
+ * at a time, each step once no turn on its screen is held, and back down to the newest turn: every
+ * turn comes near the reader and is drawn in full, and the parts of those the reader leaves far
+ * behind are held again in their held blocks, which it waits for, so a part it reads after is
+ * not one the band is still to hold.
+ */
+async function readThrough(view: Locator): Promise<void> {
+  const thread = view.getByTestId("agent-thread");
+  for (let top = Number.POSITIVE_INFINITY; top > 0; ) {
+    top = await thread.evaluate((scroller) => {
+      scroller.scrollTop -= scroller.clientHeight * 0.75;
+      return scroller.scrollTop;
+    });
+    await expect.poll(() => heldOnScreen(thread)).toBe(0);
+  }
+  await thread.evaluate((scroller) => {
+    scroller.scrollTop = scroller.scrollHeight;
+  });
+  await expect.poll(() => bandSettled(thread)).toBe(true);
 }
 
 /** The element the reasoning toggle of turn `turn` names (`aria-controls`): its words, held or
@@ -436,10 +485,12 @@ async function heldAndFormatted(view: Locator): Promise<{ held: string; formatte
   return { formatted: ids[1], held: ids[0] };
 }
 
+// SLOW(>=2s): forty answers with reasoning, read through to the transcript's top and back.
 test("a held part and a formatted part each hold their words in the element their toggle controls, at one size, line height and ink", async ({
   page,
 }) => {
   const { answers, view } = await openAnswers(page, "01a0e0c1-0000-7000-8000-0000000a0e04");
+  await readThrough(view);
   const turns = await heldAndFormatted(view);
   const wordsOfTurn = (turn: string) => answers.find((answer) => answer.turn === turn)?.words;
   const held = await wordsOf(view, turns.held);
@@ -461,10 +512,12 @@ test("a held part and a formatted part each hold their words in the element thei
   expect(await type(held)).toEqual(await type(formatted.locator(".dispatch-markdown")));
 });
 
+// SLOW(>=2s): forty answers with reasoning, read through to the transcript's top and back.
 test("a held block keeps its words' line breaks and clips them to its height, and only a held block's layout waits until it nears the screen", async ({
   page,
 }) => {
   const { view } = await openAnswers(page, "01a0e0c1-0000-7000-8000-0000000a0e05");
+  await readThrough(view);
   const turns = await heldAndFormatted(view);
   const held = await wordsOf(view, turns.held);
   const formatted = await wordsOf(view, turns.formatted);
@@ -595,12 +648,13 @@ async function jumpTo(thread: Locator, turn: string, screens: number): Promise<v
   );
 }
 
-// SLOW(>=2s): eighty answers with reasoning and a jump of the thread.
+// SLOW(>=2s): eighty answers with reasoning, read through, and a jump of the thread.
 test("a held part whose turn comes within two screens of the thread's scroller, still off its screen, formats before the reader scrolls it on screen", async ({
   page,
 }) => {
   const { view } = await openAnswers(page, "01a0e0c1-0000-7000-8000-0000000a0e0a", undefined, 80);
   const thread = view.getByTestId("agent-thread");
+  await readThrough(view);
   const { held } = await heldAndFormatted(view);
   const words = await wordsOf(view, held);
   await expect(words).toHaveAttribute("data-markdown-held", "true");
@@ -654,8 +708,8 @@ test("a part whose turn the reader leaves three screens behind stays formatted, 
   expect((await placeOf(thread, kept)).below, "the kept turn is past the band").toBeGreaterThan(4);
 });
 
-// SLOW(>=2s): two window widths, a scroll to the transcript's top and back down, and two more
-// widths, each waiting for the held block to take its height.
+// SLOW(>=2s): a read through the transcript, two window widths, a scroll to the transcript's top
+// and back down, and two more widths, each waiting for the held block to take its height.
 test("a held block is the estimate's height at the column's width, and a part held again takes the height its body drew while the column keeps the width it drew at", async ({
   page,
 }) => {
@@ -668,6 +722,11 @@ test("a held block is the estimate's height at the column's width, and a part he
     "01a0e0c1-0000-7000-8000-0000000a0e06",
     (index) => `Step ${index} reads the migration, which adds one column that old readers skip.`
   );
+  // Every turn drawn in full at a third column width, so the oldest part's body drew at neither
+  // the phone's width nor the desktop pane's.
+  await page.setViewportSize({ height: 844, width: 600 });
+  await readThrough(view);
+  await page.setViewportSize(PHONE);
   const oldest = await wordsOf(view, answers[0].turn);
   const height = () => oldest.evaluate((element) => element.getBoundingClientRect().height);
   await expect(oldest).toHaveAttribute("data-markdown-held", "true");
@@ -714,14 +773,16 @@ function partWord(index: number): string {
   return `quillon${String.fromCharCode(97 + (index % 26))}${String.fromCharCode(97 + Math.floor(index / 26))}zeta`;
 }
 
-/** About 1,900 characters of reasoning in the runtimes' form, holding the part's own word. */
-function findReasoning(index: number): string {
+/** About 1,900 characters of reasoning in the runtimes' form, holding the part's own word, and a
+ *  fenced block where `fenced`. */
+function findReasoning(index: number, fenced = false): string {
   const lines = [
     `Turn ${index}: the **${partWord(index)}** step is the one that grew, so I read its \`retryBackoffMs\` first.`,
     "",
     "- the query step is flat;",
     "- the packing step is flat.",
     "",
+    ...(fenced ? ["```ts", `const backoff = retryBackoffMs * ${index};`, "```", ""] : []),
   ];
   for (let paragraph = 0; lines.join("\n").length < 1_800; paragraph++) {
     lines.push(
@@ -732,8 +793,8 @@ function findReasoning(index: number): string {
   return lines.join("\n");
 }
 
-// SLOW(>=2s): a replay of 200 messages near the stream's byte limit, every part's words read and
-// two finds.
+// SLOW(>=2s): a replay of 200 messages near the stream's byte limit read through, every part's
+// words read and two finds.
 test("every word of every open part is in the element its toggle controls, held or formatted, and the browser's find reaches a word only a held part holds @webkit", async ({
   page,
 }) => {
@@ -760,6 +821,7 @@ test("every word of every open part is in the element its toggle controls, held 
   const view = frontLiveView(page);
   const newest = parts[parts.length - 1];
   await expect(view.locator(`[data-message-id="${newest.turn}"]`)).toBeVisible();
+  await readThrough(view);
   await expect(view.getByTestId("agent-reasoning")).toHaveCount(parts.length);
   await expect(
     view.locator(`[data-message-id="${newest.turn}"] [data-markdown-pending]`)
@@ -812,6 +874,281 @@ test("every word of every open part is in the element its toggle controls, held 
   expect(await find(partWord(199)), "find reaches the newest part's word").toEqual({
     found: true,
     turn: newest.turn,
+  });
+});
+
+/** `count` answers from the `from`th on, each with reasoning in the runtimes' form just under the
+ *  parse worker's threshold, every tenth with a fenced block, and the answer's own line. */
+function landingAnswers(
+  from: number,
+  count: number
+): { answer: string; reasoning: string; turn: string }[] {
+  return Array.from({ length: count }, (_, offset) => {
+    const index = from + offset;
+    return {
+      answer: `Turn ${index}: raise the client timeout.`,
+      reasoning: findReasoning(index, index % 10 === 0),
+      turn: `a-land-${index}`,
+    };
+  });
+}
+
+/** What the page records of a page of earlier turns as it lands. */
+interface Landing {
+  /** The turn at the top of the thread's screen before the press, and its offset from the
+   *  screen's top then. */
+  readonly top: string;
+  readonly before: number;
+  /** One line of that turn's text. */
+  readonly line: number;
+  /** How far that turn stood from its offset at each frame since, while `sampling`. */
+  readonly moves: number[];
+  sampling: boolean;
+  /** Whether the first change that put a turn of the page in the page put all of them there. */
+  allAtOnce?: boolean;
+  /** When the frame after that change began. */
+  frameAt?: number;
+  /** Each turn of the page's words as it landed, in the page's order. */
+  texts?: string[];
+}
+
+declare global {
+  interface Window {
+    /** The landing of a page of earlier turns, as the page records it. */
+    landing?: Landing;
+  }
+}
+
+/** Whether no turn within two screens of the thread's screen, where turns come near the reader,
+ *  is still held, and no body on its screen still waits for its formatting. */
+function settledNear(thread: Locator): Promise<boolean> {
+  return thread.evaluate((scroller) => {
+    const box = scroller.getBoundingClientRect();
+    const within = (element: Element, screens: number) => {
+      const { bottom, top } = element.getBoundingClientRect();
+      return bottom > box.top - screens * box.height && top < box.bottom + screens * box.height;
+    };
+    return (
+      ![...scroller.querySelectorAll("[data-turn-held]")].some((turn) => within(turn, 2)) &&
+      ![...scroller.querySelectorAll("[data-markdown-pending]")].some((body) => within(body, 0))
+    );
+  });
+}
+
+/** How many times the row lands the page, as c-reasoning-kept's other timed steps load theirs. */
+const LOADS = 10;
+
+/** One landing of a page of earlier turns: what the page recorded, the ms from the history
+ *  read's `responseEnd` to the frame after the page landed, and the farthest the turn at the top
+ *  of the screen stood from its place. */
+type Landed = Landing & { readonly farthest: number; readonly landedIn: number };
+
+/**
+ * Loads the live view of session `id` afresh on its replay, takes the reader up to "Load earlier
+ * turns" once the turns near them are drawn in full, presses it, and reads the page of `earlier`
+ * turns, before `cursor`, landing: each frame until the turns near the reader are drawn in full.
+ * `newest` is the replay's newest turn, which the view draws first.
+ */
+async function landEarlierPage(
+  page: Page,
+  id: string,
+  cursor: string,
+  earlier: readonly { turn: string }[],
+  newest: string
+): Promise<Landed> {
+  await page.goto(`/agents/${id}/live`);
+  const view = frontLiveView(page);
+  const thread = view.getByTestId("agent-thread");
+  await expect(view.locator(`[data-message-id="${newest}"]`)).toBeVisible();
+  await thread.evaluate((scroller) => {
+    scroller.scrollTop = 0;
+  });
+  const load = view.getByRole("button", { exact: true, name: "Load earlier turns" });
+  await expect(load).toBeVisible();
+  await expect.poll(() => settledNear(thread)).toBe(true);
+  await thread.evaluate(
+    (scroller, ids) => {
+      // The page's own reads before the press would leave no room for the history read's entry.
+      performance.clearResourceTimings();
+      performance.setResourceTimingBufferSize(1_000);
+      const screenTop = () => scroller.getBoundingClientRect().top;
+      const first = [...scroller.querySelectorAll("[data-message-id]")].find(
+        (turn) => turn.getBoundingClientRect().bottom > screenTop() + 1
+      );
+      if (first === undefined) throw new Error("no turn is on the thread's screen");
+      const top = first.getAttribute("data-message-id") ?? "";
+      const offset = () =>
+        (scroller.querySelector(`[data-message-id="${top}"]`)?.getBoundingClientRect().top ??
+          Number.NaN) - screenTop();
+      const landing: Landing = {
+        before: offset(),
+        line: Number.parseFloat(getComputedStyle(first).lineHeight),
+        moves: [],
+        sampling: true,
+        top,
+      };
+      const watch = new MutationObserver(() => {
+        const drawn = new Map(
+          [...scroller.querySelectorAll("[data-message-id]")].map((turn) => [
+            turn.getAttribute("data-message-id"),
+            turn,
+          ])
+        );
+        const landed = ids.filter((each) => drawn.has(each));
+        if (landed.length === 0) return;
+        watch.disconnect();
+        landing.allAtOnce = landed.length === ids.length;
+        landing.texts = ids.map((each) => drawn.get(each)?.textContent ?? "");
+        requestAnimationFrame(() => {
+          landing.frameAt = performance.now();
+        });
+      });
+      watch.observe(scroller, { childList: true, subtree: true });
+      const sample = () => {
+        landing.moves.push(offset() - landing.before);
+        if (landing.sampling) requestAnimationFrame(sample);
+      };
+      requestAnimationFrame(sample);
+      window.landing = landing;
+    },
+    earlier.map(({ turn }) => turn)
+  );
+  await load.click();
+  await expect.poll(() => page.evaluate(() => window.landing?.frameAt !== undefined)).toBe(true);
+  // Formatting reaches the turns near the reader within 2.5 s; soft, so the page's reading is
+  // kept where it does not.
+  await expect
+    .configure({ soft: true })
+    .poll(() => settledNear(thread), { timeout: 2_500 })
+    .toBe(true);
+  const reading = await page.evaluate((before) => {
+    const landing = window.landing;
+    if (landing === undefined) throw new Error("the page records no landing");
+    landing.sampling = false;
+    const read = performance
+      .getEntriesByType("resource")
+      .filter((entry) => {
+        const url = new URL(entry.name);
+        return (
+          url.pathname.endsWith("/stream/history") && url.searchParams.get("before") === before
+        );
+      })
+      .at(-1) as PerformanceResourceTiming | undefined;
+    return { ...landing, responseEnd: read?.responseEnd };
+  }, cursor);
+  if (reading.responseEnd === undefined || reading.frameAt === undefined) {
+    throw new Error("the history read or the page's landing went unrecorded");
+  }
+  return {
+    ...reading,
+    farthest: Math.max(...reading.moves.map((move) => Math.abs(move))),
+    landedIn: reading.frameAt - reading.responseEnd,
+  };
+}
+
+// SLOW(>=2s): a replay of 200 messages and a page of 200 more near the stream's byte limit, the
+// page loaded and landed ten times, each landing read frame by frame until its near turns are
+// drawn in full, and a find.
+test("a page of 200 earlier turns lands in one frame, the ninth smallest of ten loads within 200 ms of its read in Chromium, each turn holding all its words, the turn at the top of the screen keeps its place within a line as the page lands and its near turns are drawn in full, and the browser's find reaches a word only a held turn holds @webkit", async ({
+  browserName,
+  page,
+}) => {
+  test.setTimeout(300_000);
+  const id = "01a0e0c1-0000-7000-8000-0000000a0e0c";
+  const at = Date.parse("2026-12-22T12:00:00Z");
+  const earlier = landingAnswers(1, 200);
+  const replayed = landingAnswers(201, 200);
+  for (const { reasoning } of [...earlier, ...replayed]) {
+    expect(reasoning.length).toBeLessThan(markdownWorkerThreshold);
+  }
+  const frameOf = ({ answer, reasoning, turn }: (typeof earlier)[number], index: number) =>
+    messageFrame(index + 1, "assistant", turn, at + index * 20_000, [
+      { text: reasoning, type: "reasoning" },
+      { text: answer, type: "text" },
+    ]);
+  const cursor = `before ${replayed[0].turn}`;
+  await setLiveSessions([sessionOf("Oh My Pi", id)]);
+  await publishAgentStreamHistory(
+    id,
+    cursor,
+    earlier.map((answer, index) => ({
+      ...frameOf(answer, index),
+      seq: AGENT_STREAM_TRANSCRIPT_SEQ,
+    }))
+  );
+  await publishAgentStreamFrame(
+    id,
+    {
+      earlier: cursor,
+      frames: replayed.map((answer, index) => frameOf(answer, 200 + index)),
+      session_id: id,
+      v: 1,
+    },
+    "replay"
+  );
+  const view = frontLiveView(page);
+  const readings: Landed[] = [];
+  for (let load = 0; load < LOADS; load++) {
+    const landed = await landEarlierPage(page, id, cursor, earlier, replayed[199].turn);
+    console.log(
+      `c-reasoning-kept (6) load ${load + 1}: ${JSON.stringify({ ...landed, texts: undefined, moves: undefined })}`
+    );
+    readings.push(landed);
+  }
+  const times = readings.map(({ landedIn }) => landedIn).sort((left, right) => left - right);
+  await test.info().attach("c-reasoning-kept (6)", {
+    body: JSON.stringify({ ninthSmallest: times[8], times }, null, 2),
+    contentType: "application/json",
+  });
+
+  const words = (text: string) => [...new Set(text.split(/[^A-Za-z0-9]+/))].filter(Boolean);
+  for (const [load, reading] of readings.entries()) {
+    expect(reading.allAtOnce, `load ${load + 1}: every turn of the page lands in one change`).toBe(
+      true
+    );
+    const missing = earlier.flatMap(({ answer, reasoning, turn }, index) => {
+      const text = reading.texts?.[index] ?? "";
+      const lost = words(`${reasoning}\n${answer}`).filter((word) => !text.includes(word));
+      return lost.length === 0 ? [] : [{ lost: lost.slice(0, 5), turn }];
+    });
+    expect(missing, `load ${load + 1}: each turn of the page holds all its words`).toEqual([]);
+    expect(
+      reading.farthest,
+      `load ${load + 1}: px the top turn moved, against one line`
+    ).toBeLessThanOrEqual(reading.line);
+  }
+  // The bound is c-reasoning-kept (6)'s, read in one browser; WebKit's times are attached for
+  // the record. Soft, so a slow load still leaves the place, the replay and the find checked.
+  if (browserName === "chromium") {
+    expect
+      .soft(
+        times[8],
+        "the ninth smallest of the loads' ms from the history read's responseEnd to the page's frame"
+      )
+      .toBeLessThanOrEqual(200);
+  }
+  for (const { turn } of replayed) {
+    await expect(view.locator(`[data-message-id="${turn}"]`)).toHaveCount(1);
+  }
+
+  // The browser's find from the top of the document, as a reader's find in the page starts.
+  const found = await page.evaluate((word) => {
+    getSelection()?.removeAllRanges();
+    const hit = (window as Window & { find?: (text: string) => boolean }).find?.(word);
+    const anchor = getSelection()?.anchorNode ?? null;
+    const turn = (anchor instanceof Element ? anchor : anchor?.parentElement)?.closest(
+      "[data-message-id]"
+    );
+    return {
+      found: hit === true,
+      held: turn?.hasAttribute("data-turn-held") ?? false,
+      turn: turn?.getAttribute("data-message-id") ?? null,
+    };
+  }, partWord(1));
+  expect(found, "find reaches the word of a turn still held").toEqual({
+    found: true,
+    held: true,
+    turn: earlier[0].turn,
   });
 });
 
