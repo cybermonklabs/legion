@@ -1047,10 +1047,28 @@ func TestSenderLimitCost(t *testing.T) {
 		routes := rig.deps.clock
 		rig.deps.clock = heldToTheGiveUp(t)
 		t.Cleanup(func() { rig.deps.clock = routes })
-		// A task subagent's address, whose parent registered it in consumer mode with nothing
-		// holding the parent's relay subject: the probe meets no responders, so the alias reads
-		// stopped, the one target with an entry a send refuses 409, and no wake is reported for it.
-		const sender, parent, alias = "ses_cost_entry_409", "ses_cost_entry_409_parent", "subagent~c2VzX2Nvc3RfZW50cnlfNDA5X3BhcmVudA~task"
+		const sender, target = "ses_cost_entry_409", "ses_cost_entry_409_target"
+		// A registration in consumer mode that nothing holds the relay subject of: the probe meets
+		// no responders, so the entry reads unresponsive, which connected_only refuses, and no wake
+		// is reported for it.
+		rig.register(t, target, nil)
+		refused := rig.sendFrom(t, sender, target, map[string]any{"connected_only": true})
+		refused.requireStatus(t, "the connected_only send to an entry nothing holds the relay subject of", http.StatusConflict)
+		refused.requireOutcome(t, "the connected_only send to an entry nothing holds the relay subject of", outcomeSessionStopped)
+		refused.requireUnnamed(t, "the connected_only send to an entry nothing holds the relay subject of")
+		requireNoWake(t, rig.deps.wakes, rig.wakes, wakeKindAgent, target)
+		rig.requireCount(t, sender, true)
+	})
+
+	// A control: a task subagent's address is refused 409 whenever its parent's probe meets no
+	// responders, with or without connected_only, as it was before an entry's unanswered probe read
+	// unresponsive.
+	t.Run("409 for a task subagent's address costs nothing", func(t *testing.T) {
+		rig.limit(4, 1)
+		routes := rig.deps.clock
+		rig.deps.clock = heldToTheGiveUp(t)
+		t.Cleanup(func() { rig.deps.clock = routes })
+		const sender, parent, alias = "ses_cost_alias_409", "ses_cost_entry_409_parent", "subagent~c2VzX2Nvc3RfZW50cnlfNDA5X3BhcmVudA~task"
 		rig.register(t, parent, map[string]any{"topics": []string{contracts.LegacyAgentSubject(alias)}})
 		stopped := rig.sendFrom(t, sender, alias, nil)
 		stopped.requireStatus(t, "the send to the alias of an entry nothing holds the relay subject of", http.StatusConflict)

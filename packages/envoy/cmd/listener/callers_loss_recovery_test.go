@@ -278,16 +278,17 @@ func TestEveryDurableAndEdgeStartCallLostWithItsConnectionRecovers(t *testing.T)
 	})
 }
 
-// A session connection probe (probeSessionConnection) and the DPoP spent-proof store's create and
+// A session connection probe (probeRelaySubject) and the DPoP spent-proof store's create and
 // release (spentProofs.CheckAndSetDPoPProofUsed, proofSpend.release) whose reply the drop of their
-// connection lost each answer while the client is still disconnected: the probe logs a WARN naming
-// the loss and counts the session connected; a lost proof create answers the loss without recording
-// a spend (and a later check sees the landed create as a replay); and a lost proof release under
-// proofReleasingWriter logs a WARN naming the loss and still writes 503.
+// connection lost each answer while the client is still disconnected: the probe answers the loss
+// as a probe that failed, which the rule reads connected for a session whose entry stands; a lost
+// proof create answers the loss without recording a spend (and a later check sees the landed create
+// as a replay); and a lost proof release under proofReleasingWriter logs a WARN naming the loss
+// and still writes 503.
 func TestEveryProbeAndDPoPCallLostWithItsConnectionAnswersTheLoss(t *testing.T) {
 	t.Parallel()
 
-	t.Run("probeSessionConnection", func(t *testing.T) {
+	t.Run("probeRelaySubject", func(t *testing.T) {
 		t.Parallel()
 		const sessionID = "ses_probe_loss"
 		uri := testnats.URL(t)
@@ -310,30 +311,24 @@ func TestEveryProbeAndDPoPCallLostWithItsConnectionAnswersTheLoss(t *testing.T) 
 			t.Fatalf("connect through the hold: %v", err)
 		}
 		t.Cleanup(client.Close)
-		logs := &logtest.Buffer{}
-		logger := logging.NewWithWriter("test", logs)
 		// A standing fake clock prevents the 1 s probe timeout from firing: only the drop ends the probe.
 		fake := clocktest.New(time.Now())
-		var connected bool
-		if err := listenerLossAnswered(t, hold, client, "probeSessionConnection", bus.DeliverSubject(sessionID), true, func() error {
-			connected = probeSessionConnection(testwait.Context(t), fake, client, sessionID, logger)
+		var heard relayProbe
+		var probeErr error
+		if err := listenerLossAnswered(t, hold, client, "probeRelaySubject", bus.DeliverSubject(sessionID), true, func() error {
+			heard, probeErr = probeRelaySubject(testwait.Context(t), fake, client, sessionID)
 			return nil
 		}); err != nil {
-			t.Fatalf("probeSessionConnection: %v", err)
+			t.Fatalf("probeRelaySubject: %v", err)
 		}
-		if !connected {
-			t.Fatal("probeSessionConnection whose reply the drop lost reported disconnected, want true (counts as connected)")
+		if heard != relayFailed || !errors.Is(probeErr, bus.ErrRequestLostWithConnection) {
+			t.Fatalf("probeRelaySubject whose reply the drop lost heard %d with %v, want the failed probe naming %v", heard, probeErr, bus.ErrRequestLostWithConnection)
 		}
-		if lines := logs.Lines("listener connection probe did not complete; the session counts as connected"); !strings.Contains(lines, `"level":"WARN"`) ||
-			!strings.Contains(lines, bus.ErrRequestLostWithConnection.Error()) {
-			t.Fatalf("probeSessionConnection logged %q, want a WARN naming %q", logs.String(), bus.ErrRequestLostWithConnection)
+		if verdict := judgeSession(sessionReading{standing: true, heard: heard}); verdict != sessionConnected {
+			t.Fatalf("the rule reads a standing entry whose probe the drop lost as %d, want connected", verdict)
 		}
-		before := logs.Len()
-		if !probeSessionConnection(testwait.Context(t), fake, client, sessionID, logger) {
-			t.Fatal("probeSessionConnection once reconnected reported disconnected, want true")
-		}
-		if logs.Len() != before {
-			t.Fatalf("probeSessionConnection once reconnected logged %q, want no WARN", logs.String()[before:])
+		if heard, err := probeRelaySubject(testwait.Context(t), fake, client, sessionID); heard != relayAnswered || err != nil {
+			t.Fatalf("probeRelaySubject once reconnected heard %d with %v, want the reply", heard, err)
 		}
 	})
 

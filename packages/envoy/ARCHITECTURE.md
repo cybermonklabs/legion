@@ -115,9 +115,10 @@ The three share one module, which pins their dependency versions, and one image;
 - A role's holder is a session, and its claim names the holding process: a relaunch takes the role back once the old process stops renewing it.
   A role message goes only to the holder, never to the role topic's followers, and the holder's own echo is dropped.
 
-- A session's state comes from its last registration alone, and the reapers, role resolution and every claim read nothing else.
+- A session's state comes from its last registration alone, and the reapers and role resolution read nothing else.
   An `unresponsive` session keeps its claims, and messages wait for it.
-  The send route, the registry read and the session list also probe the relay subject of a session with no entry within the gone horizon that the known-session store holds a record of: they answer it `unresponsive` while a plugin of it answers the probe, though the reapers still read it gone, and `stopped` only while the probe meets no responders or silence, so none of them calls a session stopped whose entry stands or whose plugin answers.
+  The send route, the registry read, the session list and the durable's decision on a copy stored for a session with no entry within the gone horizon also probe its relay subject, and one rule reads the probe beside the entry (`judgeSession`, `cmd/listener/session_reading.go`): such a session is `unresponsive` while a plugin of it answers the probe, though the reapers still read it gone; `stopped` only while the probe meets no responders or silence; and neither while the probe fails, which the routes answer `503` and the durable asks again.
+  A session whose entry stands is never `stopped`, and Dispatch's issue claim, which reads the registry read, reads that probe too.
 
 - The listener's copy of the role claims serves lists; every act on a role reads the claim from the bucket, since the copy can lag it.
 

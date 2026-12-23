@@ -245,11 +245,13 @@ type MessageBody struct {
 type SendRequest struct {
 	MessageBody
 	TargetSession string `json:"target_session,omitempty"`
-	// ConnectedOnly asks for a stopped target to be refused rather than written to: Dispatch sets
-	// it on every send of a model or thinking switch (isSessionSwitch in internal/dispatch/api),
-	// because a switch that applied at an unknown later time is worse for its sender than no
-	// switch at all, and on every send of a message whose agents-route request set it. Absent,
-	// which is every other sender and every older client, nothing changes.
+	// ConnectedOnly asks for a target that is not connected now to be refused rather than written
+	// to: a stopped one, and one whose entry stands while its connection probe meets no
+	// responders, which an answer without the flag names unresponsive. Dispatch sets it on every
+	// send of a model or thinking switch (isSessionSwitch in internal/dispatch/api), because a
+	// switch that applied at an unknown later time is worse for its sender than no switch at all,
+	// and on every send of a message whose agents-route request set it. Absent, which is every
+	// other sender and every older client, nothing changes.
 	ConnectedOnly bool `json:"connected_only,omitempty"`
 	// Role marks a send Dispatch makes for a route to a role with that role, which the envelope
 	// then carries (Envelope.Role): the target is the session the role's claim named when
@@ -550,12 +552,18 @@ type PublishResponse struct {
 // and GET /v1/registry/<session_id> answers for one session. Its host is where the session runs,
 // its recorded host or else MachineID; no delivery reads it. An inbox message is the session's
 // owner's to deliver: the listener its stored subscription names, else the one MachineID names.
-// Any other listener leaves inbox messages to the owner silently.
+// Any other listener leaves inbox messages to the owner silently. A list row of a session with no
+// entry within the gone horizon whose plugin answers the listener's probe is built from its
+// known-session record instead, as StoppedSessionInfo is, with its claims' roles: state
+// unresponsive and the record's title, capabilities and topics, and an empty MachineID, Host,
+// Dir and Delivery, which the record holds none of.
 type SessionInfo struct {
 	SessionID string `json:"session_id"`
 	// State is what the session's last registration says about it (session.StateOf): live, or
 	// unresponsive for one past the live window that is not gone. LastSeen below is that
-	// registration, so the two together say how long it has been stalled.
+	// registration, so the two together say how long it has been stalled. A row built from a
+	// known-session record is unresponsive because a plugin of the session answered the
+	// listener's probe, and its LastSeen is the one StoppedSessionInfo names.
 	State     SessionState `json:"state"`
 	MachineID string       `json:"machine_id"`
 	Host      string       `json:"host"`
@@ -587,11 +595,12 @@ type SessionInfo struct {
 	PluginVersion string `json:"plugin_version,omitempty"`
 	// Delivery is how the listener delivers to the session: "consumer" (session.DeliveryConsumer)
 	// when its own session consumer holds its stored messages, empty for a session on the core
-	// path. Written always, never omitempty: the production reading of "0 sessions on core" has
-	// to tell a listener that does not report delivery at all - a build older than this field,
-	// which sends no such key - from a session the listener reports as on the core path. With
-	// omitempty both are a row with no "delivery" key and the two cannot be told apart, so the
-	// count of core sessions would read as zero on a fleet that never reported one.
+	// path and for a row built from a known-session record, which records no delivery. Written
+	// always, never omitempty: the production reading of "0 sessions on core" has to tell a
+	// listener that does not report delivery at all - a build older than this field, which sends
+	// no such key - from a session the listener reports as on the core path. With omitempty both
+	// are a row with no "delivery" key and the two cannot be told apart, so the count of core
+	// sessions would read as zero on a fleet that never reported one.
 	Delivery string `json:"delivery"`
 	// ClientInstanceID names the client process whose registration this is
 	// (session.SessionEntry.ClientInstanceID): one Oh My Pi Envoy extension instance, one
@@ -611,12 +620,14 @@ type SessionInfo struct {
 // heartbeat of an entry the listener still holds past the horizon, else the later of the final
 // heartbeat it remembers of the session and the record's last_seen. It carries no port and no
 // host, not even empty ones, because the record holds neither, and a caller that read an empty
-// host as an address would dial nothing. State is stopped, which is never a SessionState, where
-// the probe of the session's relay subject met silence or no responders, and unresponsive where a
-// plugin of the session answered it: such a session runs though its entry is gone, and the route
-// answers it so with include=unresponsive alone too. A session that holds an entry is answered
-// SessionInfo with the state its entry's age gives it, so both shapes of this one request carry
-// state, their shared fields under the same names, and a reader of it needs no second rule.
+// host as an address would dial nothing; the list's row of such a session is a SessionInfo, whose
+// host and machine are empty. State is stopped, which is never a SessionState, where the probe of
+// the session's relay subject met silence or no responders, and unresponsive where a plugin of
+// the session answered it: such a session runs though its entry is gone, and the route answers it
+// so with include=unresponsive alone too. A probe that failed is the route's retryable 503, never
+// this answer. A session that holds an entry is answered SessionInfo with the state its entry's
+// age gives it, so both shapes of this one request carry state, their shared fields under the same
+// names, and a reader of it needs no second rule.
 type StoppedSessionInfo struct {
 	SessionID    string   `json:"session_id"`
 	State        string   `json:"state"`

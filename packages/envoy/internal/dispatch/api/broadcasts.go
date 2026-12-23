@@ -68,7 +68,7 @@ type broadcastSend struct {
 // broadcastResolveConcurrency is how many per-session listener reads a send has in flight
 // while it resolves its recipients, and broadcastResolveTimeout is how long the whole
 // resolution may take. See resolveBroadcastSessions for why a send needs both.
-const broadcastResolveConcurrency = 8
+const broadcastResolveConcurrency = contracts.MaxBroadcastRecipients
 
 // broadcastResolveTimeout runs on the server's clock (Deps.Clock), as the listener client's
 // window on each read does: a test whose stand-in holds a read runs the server on a clocktest
@@ -369,12 +369,14 @@ func (s *server) replayBroadcast(w http.ResponseWriter, r *http.Request, point b
 // The reads run broadcastResolveConcurrency at a time under one budget taken from the
 // request's context (broadcastResolveAllowance) on the server's clock, and those two together
 // are what keep a send's resolution short: one request may name contracts.MaxBroadcastRecipients
-// sessions, so a hundred reads that each wait out a five-second listener timeout, run one after
-// another, would hold the request for the better part of ten minutes. Bounded at eight in flight
-// and cut off at five seconds altogether, the resolution costs a send five seconds at worst,
-// whatever the listener does. The budget ends the reads by its context's end, and nothing here
-// reads it back through ctx.Deadline(): on a clocktest fake that context reports its parent's
-// deadline, never the fake's own, so a test's budget reaches no wall-clock deadline of net/http's.
+// sessions, and the listener's read of a session with no entry within its gone horizon waits out
+// the probe of the session's relay subject, a second where a subscriber of it keeps silent, so a
+// hundred such reads run a few at a time would spend more than the budget. Every selected session
+// is read at once, so such reads cost a send one probe's second together, and cut off at five
+// seconds altogether, the resolution costs a send five seconds at worst, whatever the listener
+// does. The budget ends the reads by its context's end, and nothing here reads it back through
+// ctx.Deadline(): on a clocktest fake that context reports its parent's deadline, never the fake's
+// own, so a test's budget reaches no wall-clock deadline of net/http's.
 func (s *server) resolveBroadcastSessions(
 	ctx context.Context, requested []string,
 ) (map[string]dispatchenvoy.Session, error) {

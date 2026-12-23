@@ -308,12 +308,13 @@ type SendInput struct {
 	// ExpectsReply is what the delivery wants back. It reaches the listener's HTTP body as the
 	// JSON literal false, "optional" or "required", which is what contracts.ExpectsReply writes.
 	ExpectsReply contracts.ExpectsReply
-	// ConnectedOnly asks the listener to refuse a stopped target rather than store the message
-	// for it: a 409 with the reason "the session is stopped", and nothing stored. Dispatch sets it
-	// on every send of a model or thinking switch the session runs as its own turn
-	// (api.isSessionSwitch), whose line would otherwise apply at an unknown later time, and on
-	// every send of a message whose agents-route request asked for it. Unset, the field is left
-	// out of the body.
+	// ConnectedOnly asks the listener to refuse a target that is not connected now rather than
+	// store the message for it - a stopped one, and one whose registration stands while the
+	// listener's probe of its relay subject meets no responders - with a 409 whose reason is "the
+	// session is stopped" either way, and nothing stored. Dispatch sets it on every send of a
+	// model or thinking switch the session runs as its own turn (api.isSessionSwitch), whose line
+	// would otherwise apply at an unknown later time, and on every send of a message whose
+	// agents-route request asked for it. Unset, the field is left out of the body.
 	ConnectedOnly bool
 	// Role is the role a send for a route to a role is sent for: the session TargetSession names
 	// held it when Dispatch resolved the route (resolveDeliveryTarget in internal/dispatch/api).
@@ -769,11 +770,14 @@ func closeBody(response *http.Response) {
 	}
 }
 
-// Sessions returns every session the listener holds a registration for, live and unresponsive
-// alike, each carrying its own State; ErrRefilling (a *RefillingError) while the listener
-// refuses the list as refilling, or ErrUnavailable. A caller tests each row's State, never its
-// membership of the list: a list without the unresponsive rows reads every stalled session as
-// ended, which is the whole of dispatch://INFRA-392.
+// Sessions returns every session the listener lists asked with include=unresponsive, each carrying
+// its own State: each it holds a registration for, live and unresponsive alike, and each it holds
+// none for within its gone horizon whose known-session record it holds and whose plugin answers
+// its probe of the session's relay subject, unresponsive, built from that record as sessionOf
+// reads it. It answers ErrRefilling (a *RefillingError) while the listener refuses the list as
+// refilling, or ErrUnavailable, a list whose probe of such a session failed among them. A caller
+// tests each row's State, never its membership of the list: a list without the unresponsive rows
+// reads every stalled session as ended, which is the whole of dispatch://INFRA-392.
 func (c *Client) Sessions(ctx context.Context) ([]Session, error) {
 	const route = "/v1/sessions"
 	response, err := c.get(ctx, route, includeUnresponsive)
@@ -1032,7 +1036,8 @@ func (c *Client) Successors(ctx context.Context, sessionID string) (listenerwire
 // row cannot tell the two apart. A session the listener knows only by its known-session record is
 // ErrNotFound here (SessionIncludingStopped reads it), unless a plugin of it answers the
 // listener's probe of its relay subject: such a session runs, and comes back StateUnresponsive,
-// built from that record as sessionOf reads it, so an issue claim it holds stays held. Every other
+// built from that record as sessionOf reads it, so an issue claim it holds stays held. A probe the
+// listener could not make is its retryable 503, so ErrUnavailable, never ErrNotFound. Every other
 // status, a body that does not decode and a transport failure alike are ErrUnavailable carrying
 // the listener's own reason, so a read the message bus did not answer reads as "ask again", never
 // as "that session is gone"; only a transport failure and a listener outage (listenerwire.Outage:
@@ -1187,13 +1192,14 @@ func (input SendInput) EnvelopeMessage() contracts.Message {
 
 // Send delivers a Dispatch frame to an already-resolved session. The answer says what that
 // session was when the listener stored the message: connected, or stopped and stored for its own
-// consumer (SendResult). A send that set ConnectedOnly and met a stopped session is refused
-// instead, 409 with the listener's reason "the session is stopped", which arrives here as that
-// reason alone (listenerResponseError). Every 404 whose body names the listener's reason, but a
-// marked send's that kept nothing (below), is an error carrying that text that matches
-// ErrNotFound (noSessionError): for a send with no role mark, the listener holds no live session
-// under the target, knows no record of it and handed the message to no daemon. A send for a role
-// (SendInput.Role) gets that 404 for the same reason and in the same words: the route reads the
+// consumer (SendResult). A send that set ConnectedOnly and met a session that is not connected
+// now is refused instead, 409 with the listener's reason "the session is stopped", which arrives
+// here as that reason alone (listenerResponseError). Every 404 whose body names the listener's
+// reason, but a marked send's that kept nothing (below), is an error carrying that text that
+// matches ErrNotFound (noSessionError): for a send with no role mark, the listener holds no live
+// session under the target, knows no record of it and handed the message to no daemon. A send for
+// a role (SendInput.Role) gets that 404 for the same reason and in the same words: the route
+// reads the
 // role's claim first, and goes on to the target, and to its 404, only when the claim names the
 // target; a claim naming another session, or none, is the route's 200 for a send it handed to the
 // role's daemon, its 202 for one it kept, or, where no session holds the role live, no daemon

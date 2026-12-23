@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -236,11 +237,26 @@ func readStoredAt(ctx context.Context, reader storedReader, subject string, seq 
 		return bus.StoredMessage{}, fmt.Errorf("the stream's duplicate verdict on %s named no sequence", subject)
 	}
 	stored, err := reader.NextStoredMessage(ctx, subject, seq)
+	if errors.Is(err, nats.ErrMsgNotFound) {
+		return bus.StoredMessage{}, &notAtSequence{seq: seq, err: fmt.Errorf("read sequence %d of %s: %w", seq, subject, err)}
+	}
 	if err != nil {
 		return bus.StoredMessage{}, fmt.Errorf("read sequence %d of %s: %w", seq, subject, err)
 	}
 	if stored.Sequence != seq {
-		return bus.StoredMessage{}, fmt.Errorf("the stream holds nothing at sequence %d of %s, and its next message there is at %d", seq, subject, stored.Sequence)
+		return bus.StoredMessage{}, &notAtSequence{seq: seq, err: fmt.Errorf("the stream holds nothing at sequence %d of %s, and its next message there is at %d", seq, subject, stored.Sequence)}
 	}
 	return stored, nil
 }
+
+// notAtSequence is a read of a duplicate verdict's sequence on a subject that holds nothing at it
+// (readStoredAt): the copy the verdict named is on another subject, as a keyed send's hand-off and
+// its stored copy share one message id (heldHandOff), or the stream no longer holds it.
+type notAtSequence struct {
+	seq uint64
+	err error
+}
+
+func (e *notAtSequence) Error() string { return e.err.Error() }
+
+func (e *notAtSequence) Unwrap() error { return e.err }

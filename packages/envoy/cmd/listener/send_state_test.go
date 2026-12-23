@@ -730,12 +730,13 @@ func TestASendToAStoppedSessionIsJudgedByItsRecordsCapabilities(t *testing.T) {
 
 // connected_only is the flag Dispatch sets on every send of a model or thinking switch, and of a
 // message whose agents-route request set it: applied at an unknown later time such a switch is
-// worse than none, so a stopped target is answered 409 and nothing is stored for it - one with no
-// entry within the gone horizon whose probe meets no responders, here one that stopped cleanly and
-// left only its record. A target whose entry stands is never stopped, whatever its probe meets:
-// with nothing on its relay subject, live by its age or past the live window, the send is the 200
-// that names it unresponsive with no state, and its message is stored. A connected target is the
-// ordinary 200, and a send with the flag absent stores for a stopped target.
+// worse than none, so a target that is not connected now is answered 409 and nothing is stored for
+// it, whichever way it is not: one with no entry within the gone horizon whose probe meets no
+// responders, here one that stopped cleanly and left only its record, and one whose entry stands
+// and whose probe meets no responders, live by its age or past the live window. The second is
+// never stopped: the same send without the flag is the 200 that names it unresponsive with no
+// state, and stores. A connected target is the ordinary 200, and a send with the flag absent
+// stores for a stopped target.
 func TestConnectedOnlyRefusesAStoppedTargetAndStoresNothing(t *testing.T) {
 	t.Parallel()
 	// The listener client's own timers, its bound on an acknowledgement and the routes are held to
@@ -776,7 +777,7 @@ func TestConnectedOnlyRefusesAStoppedTargetAndStoresNothing(t *testing.T) {
 	const unheld = "ses_switch_unheld"
 	rig.register(t, unheld, nil)
 	unheldSubject := contracts.LegacyAgentSubject(unheld)
-	for i, age := range []struct {
+	for _, age := range []struct {
 		name    string
 		advance time.Duration
 	}{
@@ -784,11 +785,19 @@ func TestConnectedOnlyRefusesAStoppedTargetAndStoresNothing(t *testing.T) {
 		{"past the live window", session.LiveWindow + time.Minute},
 	} {
 		rig.harness.sessionClock.Advance(age.advance)
-		stored := rig.send(t, unheld, map[string]any{"connected_only": true})
-		stored.requireAnswer(t, "a connected_only send to an entry that stands "+age.name+" with nothing on its relay subject", "", session.Unresponsive)
-		if held := rig.storedOn(t, unheldSubject); held != uint64(i+1) {
-			t.Fatalf("the stream holds %d messages on %s after the connected_only send to an entry that stands %s, want %d", held, unheldSubject, age.name, i+1)
+		refused := rig.send(t, unheld, map[string]any{"connected_only": true})
+		if refused.status != http.StatusConflict || refused.raw != `{"error":"the session is stopped"}`+"\n" {
+			t.Fatalf("a connected_only send to an entry that stands %s with nothing on its relay subject: status %d, body %s; want 409 {\"error\":\"the session is stopped\"}",
+				age.name, refused.status, refused.raw)
 		}
+		if held := rig.storedOn(t, unheldSubject); held != 0 {
+			t.Fatalf("the refused send to an entry that stands %s stored %d messages on %s, want none", age.name, held, unheldSubject)
+		}
+	}
+	stored := rig.send(t, unheld, nil)
+	stored.requireAnswer(t, "the same send to the standing entry without the flag", "", session.Unresponsive)
+	if held := rig.storedOn(t, unheldSubject); held != 1 {
+		t.Fatalf("the stream holds %d messages on %s after the send without the flag, want 1", held, unheldSubject)
 	}
 
 	const live = "ses_switch_connected"

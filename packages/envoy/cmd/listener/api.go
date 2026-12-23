@@ -1,7 +1,6 @@
 package main
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -12,7 +11,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -97,17 +95,6 @@ func lastSeenOf(sessions *session.SessionRegistry, sessionID string, entry sessi
 		return entry.UpdatedAt
 	}
 	return sessions.LastSeen(sessionID)
-}
-
-// stoppedLastSeen is the last heartbeat a send to a session with no entry within the gone horizon,
-// and the registry's stopped answer, name: the entry's while the copy still holds one, and
-// otherwise the later of the heartbeat the registry remembers (lastSeenOf) and the known record's
-// last_seen, whose time can be a later clean stop.
-func stoppedLastSeen(sessions *session.SessionRegistry, sessionID string, entry session.SessionEntry, known session.KnownSession) int64 {
-	if entry.UpdatedAt != 0 {
-		return entry.UpdatedAt
-	}
-	return max(sessions.LastSeen(sessionID), known.LastSeen)
 }
 
 // roleSetResponse is POST /v1/roles/set's answer to a claim that landed: the claimant's interest
@@ -990,60 +977,42 @@ func refuseTooLargeToPublish(w http.ResponseWriter, d *listenerDeps, record *req
 // session was when the message was stored. Which answer a target gets turns on two stores, the
 // session registry (the entries of the sessions running now, each judged by its age:
 // session.StateOf) and the known-session store (every session that registered in the last 30
-// days, session.KnownSessions), and on the connection probe of the session's relay subject
-// (probeRelaySubject: probeSessionConnection for an entry, pluginAnswers for a record):
+// days, session.KnownSessions), and on the probe of the session's relay subject, which the
+// listener's one rule reads together (judgeSession, session_reading.go):
 //
-//   - An entry within the gone horizon whose probe was answered, met silence or failed any other
-//     way (probeSessionConnection counts that as connected), or whose entry records no consumer
-//     delivery and so is not probed: 200, state connected, recipient_state live or unresponsive
-//     by the entry's age. A probed entry that advertises no delivery mode gets the next answer.
-//   - A probed entry whose probe passed as above and that advertises no delivery mode, as a
-//     Claude Code terminal does while no mod is connected to it: 200, state no_receiver, no
-//     recipient_state, and last_seen the entry's. The session runs, but nothing writes a message
-//     into its conversation now, so an answer that named it live would be wrong. The message is
-//     stored, and it reaches the conversation from the session's own consumer once the session
-//     takes messages, within the stream's 72 hours. Only a plain send gets here: a payload that
-//     names a delivery mode is the 403 below, because the entry advertises none.
-//   - An entry within the gone horizon whose probe met no responders: 200, no state,
-//     recipient_state unresponsive whatever the entry's age says, and last_seen the entry's. The
-//     entry stands for a session that may only be stalled, so the answer never says stopped: the
-//     message is stored, and connected_only does not refuse it.
-//   - No entry, or one past the gone horizon, and a known-session record, whose plugin answers the
-//     probe of its relay subject, which is sent before the Legion hand-off is decided: 200, state
-//     connected, recipient_state unresponsive and last_seen as the stopped answer below names it.
-//     The session runs, so the message is stored for it and never handed to its daemon.
+//   - An entry within the gone horizon: 200, the message stored, no hand-off and no wake, with the
+//     rule's state and recipient_state (connected, no_receiver, or none with unresponsive). Only a
+//     plain send reaches no_receiver: a payload that names a delivery mode is the 403 below.
+//   - No entry, or one past the gone horizon, and a known-session record whose plugin answers the
+//     probe: 200, state connected, recipient_state unresponsive, last_seen as the stopped answer
+//     below names it, and the message stored for the session. A probe that failed is the
+//     retryable 503 (probeUnread), with nothing stored, handed off or woken.
 //   - No entry, or one past the gone horizon, for a stopped Legion agent whose daemon answers for
-//     it (handOffToLegion: the agent registry names the session and its project last said it
-//     answers, an agent whose idle issue pod the daemon released among them), whether or not a
-//     known-session record stands, so long as no plugin of a recorded one answered its probe: 200,
-//     recipient the session, recipient_state gone and state empty (handedOffSendResponse), the
-//     message handed to that daemon, stored for no session and raising no wake report. A repeat
-//     under one idempotency key whose hand-off the stream already held is answered that
-//     hand-off's envelope, read back as a stored copy is and with duplicate where it is another
-//     request's (answerHandedOff), or the stored-copy 503 when it cannot be read back. A
+//     it (handOffToLegion), whether or not a record stands, so long as the rule reads it stopped:
+//     200, recipient the session, recipient_state gone and state empty (handedOffSendResponse),
+//     the message handed to that daemon, stored for no session and raising no wake report. A
 //     connected_only send and one carrying "handoff": false are never handed off.
-//   - No entry, or one past the gone horizon, and a known-session record, whose probe met silence
-//     or no responders, or failed: 200, state stopped, recipient_state gone and last_seen the
-//     record's. Silence is no session's answer: a subscriber that holds the subject and is no
-//     session, as an operator's natstail on notifications.> is, answers nothing. The message is
-//     stored either way, and Envoy keeps it for 72 hours, so a session that runs again under the
-//     same id gets it from its own consumer.
+//   - No entry, or one past the gone horizon, and a record, whose probe met silence or no
+//     responders: 200, state stopped, recipient_state gone and last_seen the record's, and the
+//     message stored, which Envoy keeps for 72 hours for the session's own consumer.
 //   - Neither: 404 "no live session <id>" (noLiveSession). The wording is load-bearing: Dispatch
 //     classifies a delivery failure on that prefix.
-//   - A stopped target whose request set connected_only: 409 "the session is stopped", with
-//     nothing stored. connected_only refuses no other state: a no_receiver target runs, a target
-//     whose entry stands may, and the message is stored for each.
+//   - A target that is not connected now (sessionVerdict.connected) whose request set
+//     connected_only: 409 "the session is stopped", with nothing stored. A task subagent's address
+//     is refused so with or without the flag.
+//
+// One message under one idempotency key takes one destination: its hand-off takes the message id
+// its stored copy takes, so a retry is answered, as a duplicate, the copy its first send left,
+// stored or handed off (answerHandedOff, heldHandOff).
 //
 // The entry is read from the session store itself and not merely from this listener's cache of
 // it: only the store's word that the key is gone can make a record-based stopped answer or a 404,
 // and a store or a bus that did not answer earns the 503 that asks the sender to try the same
-// route again. A target with no entry within the gone horizon that is not handed off and whose
-// plugin did not answer its probe raises the wake report whatever the record says, at each
-// answer it then gets, exactly where a 404 always raised it; one whose plugin answered raises
-// none, as it runs, nor does one whose entry stands, whatever its probe met, as a lingering entry
-// never did, nor a no_receiver target, which runs. The route publishes that report off its
-// answer, and again until the stream acknowledges it, the grant refuses it, wakeReportBudget ends
-// or the listener stops (reportAgentWake, publishWakeReport). The report is stored on the shared wake
+// route again. A target the rule reads stopped that is not handed off raises the wake report
+// whatever the record says, at each answer it then gets, exactly where a 404 always raised it; no
+// other target raises one. The route publishes that report off its answer, and again until the
+// stream acknowledges it, the grant refuses it, wakeReportBudget ends or the listener stops
+// (reportAgentWake, publishWakeReport). The report is stored on the shared wake
 // subject and on the wake subject of the project the target's Legion agent registry entry names:
 // the entry the route's hand-off read, or, where the hand-off made no read, one read the report
 // makes off the route's answer, within legionRegistryReadBound, so the read delays no answer; a
@@ -1059,9 +1028,11 @@ func refuseTooLargeToPublish(w http.ResponseWriter, d *listenerDeps, record *req
 // A message the route stores for a target with no entry is on the session's agent subject, so
 // each listener's durable reads it too. When the session still has no entry within the gone
 // horizon after the one wait, the listener the session's interest row names, or each listener when
-// the session has no row, offers it to the stopped Legion agent's daemon again and, when no daemon
-// takes it, reports the wake again under the same key (decideNoRecordAgentMessage), which the
-// stream already holds, so one message stores one wake report on each subject. The daemon takes
+// the session has no row, judges it by the same rule (decideNoRecordAgentMessage): while its plugin
+// answers it neither hands the copy off nor wakes for it, and once the rule reads it stopped it
+// offers the copy to the stopped Legion agent's daemon again and, when no daemon takes it, reports
+// the wake again under the same key, which the stream already holds, so one message stores one wake
+// report on each subject. The daemon takes
 // the first wake of a released role and no second one (TakePodWake). A target that cannot take
 // the payload's delivery mode (deliveryModeVerdict for a session with an entry,
 // stoppedDeliveryModeVerdict for one with only a record) is the 403 naming it. Every one of those
@@ -1343,6 +1314,10 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			target, recipientState, err = result.Entry, result.HolderState, nil
 		}
 		hasEntry := err == nil
+		if err != nil && !errors.Is(err, nats.ErrKeyNotFound) {
+			record.refuseBusUnavailable(w, err)
+			return
+		}
 		// wakeOwed is a send whose target has no entry and whose message no daemon took: it owes
 		// the target's agent wake, which wake reports at each answer from the point the wake is
 		// owed, before the answer is written (the request's line names the sender of a charge that
@@ -1367,38 +1342,33 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		if aliasSource {
 			stampSession = senderSession
 		}
-		// A target with no entry within the gone horizon whose known-session record stands is
-		// probed before anything else is decided for it, the sender stamp read meanwhile as a
-		// probed entry's is: a plugin of it that answers (pluginAnswers) runs, so the message is
-		// stored for it, unresponsive, and neither handed to its daemon nor woken for. Silence, no
-		// responders and a probe that failed leave it to the hand-off and the stopped answer below.
-		stamped, running := false, false
-		if errors.Is(err, nats.ErrKeyNotFound) && recorded {
-			answered := make(chan bool, 1)
-			go func() { answered <- pluginAnswers(ctx, d.clk(), d.client, recipientSession) }()
-			item.Sender = senderStamp(ctx, d.clk(), d.registry, d.sessions, stampSession)
-			stamped, running = true, <-answered
+		// keyed is the message id a keyed send's copy is stored under on the target's agent subject,
+		// which its hand-off takes too (legionHandoffTarget.msgID).
+		keyed := ""
+		if body.IdempotencyKey != "" {
+			keyed = bus.ForwardMsgID(item.DedupeKey, item.Topic)
 		}
-		switch {
-		case running:
-			// Nothing is decided for a running session here: its message is stored for it below.
-		case errors.Is(err, nats.ErrKeyNotFound):
+		// A target with no entry whose known-session record stands is probed, while its sender
+		// stamp is read, before its hand-off is decided, since the rule decides that too.
+		var verdict sessionVerdict
+		if !hasEntry {
+			heard, probeErr := relayUnprobed, error(nil)
+			if recorded {
+				heard, probeErr = stampWhileProbing(ctx, d, recipientSession, stampSession, &item)
+			}
+			verdict = judgeSession(sessionReading{heard: heard})
 			// A stopped Legion agent whose daemon answers for it takes the message through that
-			// daemon (handOffToLegion), ahead of the known-session record below: that record
-			// stores the message for a session that runs again, and a stopped Legion agent's
-			// daemon answers it now from the agent's own conversation. The sender reads a 200
-			// with the agent's session as recipient, recipient_state gone and an empty state
-			// (handedOffSendResponse). An agent whose idle issue pod the daemon released is handed
-			// off too, and its daemon decides whether the message wakes it. A connected-only send
-			// is not handed off: it asks for a stopped target to be refused, and a daemon answering
-			// in the agent's place is not the agent connected. A broker token's send is held to the
-			// project the agent works for, as one to a session with a record is above: an agent of
-			// a private project the token does not name is answered as a session no listener has
-			// heard of, with nothing handed off or woken (privateHold.agentRefusal).
+			// daemon (handOffToLegion), ahead of the known-session record below, which stores the
+			// message for a session that runs again: the daemon answers it now from the agent's
+			// own conversation, and decides whether the message wakes a released agent. Only a
+			// stopped target is handed off, and never a connected-only send. A broker token's send
+			// is held to the project the agent works for whether or not it is handed off: an agent
+			// of a private project the token does not name is answered as a session no listener
+			// has heard of, with nothing stored, handed off or woken (privateHold.agentRefusal).
 			handed, duplicate, handoffErr := d.handoff.handOffForRequest(ctx, legionHandoffTarget{
-				session: targetSession, stampSender: !stamped,
-				optedOut: optedOutOfHandoff(body) || request.ConnectedOnly, read: &entryRead,
-				hold: d.privateProjects.holdOf(r),
+				session: targetSession, stampSender: !recorded,
+				optedOut: optedOutOfHandoff(body) || request.ConnectedOnly || !verdict.stopped(), read: &entryRead,
+				hold: d.privateProjects.holdOf(r), msgID: keyed,
 			}, record, sender, &item)
 			if errors.Is(handoffErr, errHiddenAgent) || errors.Is(handoffErr, errPrivateProjectsUnknown) {
 				refuseHiddenSend(w, record, targetSession, handoffErr)
@@ -1426,86 +1396,74 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 				record.accept(w, handedOffSendResponse(item, body.ExpectsReply, handed, duplicate))
 				return
 			}
-			// A send to a stopped session the bus would refuse before sending anything, because
-			// the deployed stream does not capture the target's agent subject, is answered that
-			// refusal here, before the wake: a sender sends it again at Retry-After: 1 for as long
-			// as a narrowing lasts, and a wake for each of those sends would cost it nothing
-			// (senderCharge.published) and wake a pod for a message nothing took. The bus refuses it
-			// only once a read of the stream's subjects made for this request agrees
-			// (bus.Client.UndeployedRefusal). A target neither store knows is answered 404 below
-			// whatever the stream captures, its wake charged.
-			if recorded {
-				if refusal := d.client.UndeployedRefusal(ctx, item.Topic); refusal != nil {
-					record.refuseBusUnavailable(w, refusal)
+			if verdict == sessionUnread {
+				record.write(probeUnread(w, targetSession, probeErr), outcomeBusUnavailable)
+				return
+			}
+			if verdict.stopped() {
+				// A send to a stopped session the bus would refuse before sending anything, because
+				// the deployed stream does not capture the target's agent subject, is answered that
+				// refusal here, before the wake: a sender sends it again at Retry-After: 1 for as
+				// long as a narrowing lasts, and a wake for each of those sends would cost it
+				// nothing (senderCharge.published) and wake a pod for a message nothing took. The
+				// bus refuses it only once a read of the stream's subjects made for this request
+				// agrees (bus.Client.UndeployedRefusal). A target neither store knows is answered
+				// 404 below whatever the stream captures, its wake charged.
+				if recorded {
+					if refusal := d.client.UndeployedRefusal(ctx, item.Topic); refusal != nil {
+						record.refuseBusUnavailable(w, refusal)
+						return
+					}
+				}
+				// Nothing took the message. A session of a released Legion issue pod is gone from
+				// the bucket with its pod, and this answer is the only sight of the message meant
+				// for it that no daemon answers: the wake is owed so the pod comes back, whether its
+				// record lets the message be stored for it below or the 404 here leaves the sender's
+				// next attempt to reach it. The 404 stores nothing, and its wake names the message by
+				// the request envelope's dedupe key, which the copy Dispatch then queues for the
+				// session carries too, so the durable's wake of that copy is this wake.
+				wakeOwed = true
+				if !recorded {
+					wake()
+					record.refuseWith(w, http.StatusNotFound, outcomeNoLiveSession, noLiveSession(d.sessions, targetSession, target, recipientState))
 					return
 				}
 			}
-			// Nothing took the message. A session of a released Legion issue pod is gone from the
-			// bucket with its pod, and this answer is the only sight of the message meant for it
-			// that no daemon answers: the wake is owed so the pod comes back, whether its record
-			// lets the message be stored for it below or the 404 here leaves the sender's next
-			// attempt to reach it. The 404 stores nothing, and its wake names the message by the
-			// request envelope's dedupe key, which the copy Dispatch then queues for the session
-			// carries too, so the durable's wake of that copy is this wake.
-			wakeOwed = true
-			if !recorded {
-				wake()
-				record.refuseWith(w, http.StatusNotFound, outcomeNoLiveSession, noLiveSession(d.sessions, targetSession, target, recipientState))
-				return
-			}
-		case err != nil:
-			record.refuseBusUnavailable(w, err)
-			return
 		}
 		// A target with an entry is judged by the entry, one with only a record by the record:
 		// the two carry different words for the same capabilities, and only one of them is the
 		// target's.
-		var verdict forwardVerdict
+		var mode forwardVerdict
 		if hasEntry {
-			verdict = deliveryModeVerdict(targetSession, target, item.Payload)
+			mode = deliveryModeVerdict(targetSession, target, item.Payload)
 		} else {
-			verdict = stoppedDeliveryModeVerdict(targetSession, known, item.Payload)
+			mode = stoppedDeliveryModeVerdict(targetSession, known, item.Payload)
 		}
-		if verdict.refusal != "" {
+		if mode.refusal != "" {
 			wake()
-			record.refuse(w, http.StatusForbidden, outcomeCapabilityRefused, verdict.refusal)
+			record.refuse(w, http.StatusForbidden, outcomeCapabilityRefused, mode.refusal)
 			return
 		}
-		// The connection probe runs on a goroutine of its own while this one stamps, in the second
-		// the two share (connectionProbeTimeout, on the listener's clock). It is sent only for a
-		// target whose entry records consumer delivery, whose plugin subscribes its relay subject
-		// before it registers: a target with no entry was probed above where its record stands, and
-		// is stopped with nobody asked where none does, and an entry an older listener wrote without
-		// the field counts as connected while it holds that entry. A probed target whose probe
-		// passed but whose entry advertises no delivery mode is no_receiver: its plugin holds the
-		// relay subject, but nothing writes a message into its conversation now.
-		probed := hasEntry && target.Delivery == session.DeliveryConsumer
-		connected := make(chan bool, 1)
-		if probed {
-			go func() { connected <- probeSessionConnection(ctx, d.clk(), d.client, recipientSession, logger) }()
-		} else {
-			connected <- (hasEntry && !aliasTarget) || running
+		// An entry that records consumer delivery is probed: its plugin subscribes its relay
+		// subject before it registers. One an older listener wrote without the field is not.
+		if hasEntry {
+			heard, probeErr := relayUnprobed, error(nil)
+			if target.Delivery == session.DeliveryConsumer {
+				heard, probeErr = stampWhileProbing(ctx, d, recipientSession, stampSession, &item)
+			} else {
+				item.Sender = senderStamp(ctx, d.clk(), d.registry, d.sessions, stampSession)
+			}
+			if heard == relayFailed {
+				logger.Warn("listener connection probe did not complete; the session counts as connected",
+					slog.String("session_id", recipientSession), slog.String("error", probeErr.Error()))
+			}
+			verdict = judgeSession(sessionReading{standing: true, heard: heard, modeless: len(target.Capabilities) == 0, alias: aliasTarget})
 		}
-		if !stamped {
-			item.Sender = senderStamp(ctx, d.clk(), d.registry, d.sessions, stampSession)
-		}
-		state, lastSeen := sessionStateConnected, target.UpdatedAt
+		state, lastSeen := verdict.state(), target.UpdatedAt
 		if !hasEntry {
 			lastSeen = stoppedLastSeen(d.sessions, targetSession, target, known)
 		}
-		unanswered := false
-		switch held := <-connected; {
-		case !held && hasEntry && !aliasTarget:
-			// The entry stands for a session that may only be stalled, so a probe that met no
-			// responders gives it no state, which every client reads as connected: connected_only
-			// does not refuse it, and no wake is owed for it.
-			state, unanswered = "", true
-		case !held:
-			state = sessionStateStopped
-		case probed && !aliasTarget && len(target.Capabilities) == 0:
-			state = sessionStateNoReceiver
-		}
-		if (request.ConnectedOnly || aliasTarget) && state == sessionStateStopped {
+		if (request.ConnectedOnly || aliasTarget) && !verdict.connected() {
 			wake()
 			record.refuse(w, http.StatusConflict, outcomeSessionStopped, "the session is stopped")
 			return
@@ -1520,6 +1478,12 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			return d.client.PublishAckWithinKeptFor(ctx, item, keep)
 		}
 		duplicate, err := publishHeld(ctx, d.client, publish, record, sender, &item)
+		if handed, handedDuplicate, found := heldHandOff(ctx, d.client, record, sender, &item, recipientSession, keyed != "" && !hasEntry, err); found {
+			// A retry whose first send was handed off: the stream holds that hand-off under the
+			// message id this publish took, and the retry is answered it.
+			record.accept(w, handedOffSendResponse(item, body.ExpectsReply, handed, handedDuplicate))
+			return
+		}
 		if err != nil {
 			// A publish that failed leaves no copy this send read, whether it stored nothing or
 			// its duplicate verdict named a copy that could not be read. The wake names the message
@@ -1541,17 +1505,7 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		if recipientState == session.Unresponsive && !duplicate {
 			d.sendsToUnresponsive.Inc()
 		}
-		// A no_receiver answer names no recipient_state (listenerwire.SendResponse.RecipientState):
-		// the entry's age may read live, and no message reaches that session's conversation now. A
-		// session the probe found running with no entry, and one whose entry stands while its probe
-		// met no responders, are named unresponsive whatever the registry's age of them says.
-		answered := recipientState
-		switch {
-		case state == sessionStateNoReceiver:
-			answered = ""
-		case running, unanswered:
-			answered = session.Unresponsive
-		}
+		answered := verdict.recipient(recipientState)
 		record.accept(w, listenerwire.SendResponse{
 			Envelope:       item,
 			ExpectsReply:   expectsReplyAnswer(body.ExpectsReply, item.ExpectsReply),
@@ -2454,8 +2408,8 @@ func listedSessionCount(registry *store.Registry, sessions *session.SessionRegis
 // still gets the live sessions, which is what it would have got without the selector.
 //
 // include=unresponsive asks for the sessions that have stopped answering beside the live ones,
-// and for those with no entry within the gone horizon whose plugin still answers the probe of
-// their relay subject (pluginAnswers). stopped, which only GET /v1/registry/<session_id> takes,
+// and for those with no entry within the gone horizon that the rule reads running (judgeSession,
+// sessionRuns). stopped, which only GET /v1/registry/<session_id> takes,
 // asks for a session the registry holds no entry for within the gone horizon, and that the
 // known-session store still knows, to be answered 200 with that record
 // (listenerwire.StoppedSessionInfo) rather than 404; it also accepts an entry past the live
@@ -2493,7 +2447,7 @@ func sessionQueryIDs(selector string) (ids []string, ok bool) {
 // interest copy and the role claims alone (listedSessionInfo). Each row carries the state its
 // last registration puts it in and that registration as last_seen. With include=unresponsive,
 // sessions that have stopped answering are listed too, and so is each session with no entry
-// whose plugin answers the probe of its relay subject (listedWithoutEntry). An ids parameter
+// that the rule reads running (listedWithoutEntry). An ids parameter
 // selects only the named sessions, up to listenerwire.MaxSessionQueryIDs distinct ids; naming none
 // selects none. The route refuses a repeated ids parameter with 400. Both listings apply the
 // directory, title and edge project filters. Each row's roles are those whose claims name the
@@ -2514,7 +2468,7 @@ func sessionsHandler(d *listenerDeps) http.HandlerFunc {
 		query := r.URL.Query()
 		list := sessions.List
 		readRoles := registry.RolesBySession
-		withoutEntry := sessions.LastSeenIDs
+		withoutEntry := sessions.GoneIDs
 		if query.Has("ids") {
 			values := query["ids"]
 			if len(values) != 1 {
@@ -2600,96 +2554,13 @@ func sessionsHandler(d *listenerDeps) http.HandlerFunc {
 		}
 		// A stopped session's record names no project the edge reads, so the edge lists none.
 		if unresponsive && scope == nil {
-			running, err := listedWithoutEntry(ctx, d, hold, held, withoutEntry(), entries, dirFilter, titleFilter)
-			if err != nil {
-				writePrivateHoldError(w, err)
+			if result, err = listedWithoutEntry(ctx, d, hold, held, withoutEntry(), entries, result, dirFilter, titleFilter); err != nil {
+				writeListedWithoutEntryError(w, err)
 				return
-			}
-			if len(running) > 0 {
-				result = append(result, running...)
-				slices.SortFunc(result, func(a, b listenerwire.SessionInfo) int { return cmp.Compare(a.SessionID, b.SessionID) })
 			}
 		}
 		writeJSON(w, http.StatusOK, result)
 	}
-}
-
-// listedWithoutEntry is the rows GET /v1/sessions?include=unresponsive lists beside entries, the
-// rows it lists from the session copy, which both listings sort by id: each of ids that no row of
-// entries names, that the copy reads gone (session.SessionRegistry.Lookup: no entry within the
-// gone horizon) and that the known-session store holds a record of, whose plugin answers the
-// probe of its relay subject (pluginAnswers), as GET /v1/registry/<session_id> answers it:
-// unresponsive, with the record's title, capabilities and topics, last_seen as stoppedLastSeen
-// names it and the roles of held whose claims name it, and no machine, host or directory, which
-// the record holds none of. Each passes the list's directory and title filters on its record, and
-// the private rule (privateHold.hidesStopped), before it is probed, and the probes run at once,
-// each within its own bound (connectionProbeTimeout), so the list waits for one probe at most. A
-// decision of the private rule it could not make is its error, which writePrivateHoldError
-// answers.
-func listedWithoutEntry(ctx context.Context, d *listenerDeps, hold *privateHold, held map[string][]string, ids []string, entries []session.ListEntry, dir, title string) ([]listenerwire.SessionInfo, error) {
-	if dir != "" {
-		return nil, nil
-	}
-	type candidate struct {
-		id     string
-		entry  session.SessionEntry
-		record session.KnownSession
-	}
-	candidates := make([]candidate, 0, len(ids))
-	for _, id := range ids {
-		if _, listed := slices.BinarySearchFunc(entries, id, func(row session.ListEntry, id string) int { return cmp.Compare(row.SessionID, id) }); listed {
-			continue
-		}
-		entry, state := d.sessions.Lookup(id)
-		if state != session.Gone {
-			continue
-		}
-		record, recorded := d.known.Get(id)
-		if !recorded || !strings.Contains(record.Title, title) {
-			continue
-		}
-		hidden, err := hold.hidesStopped(d.known, id, entry, false)
-		if err != nil {
-			return nil, err
-		}
-		if !hidden {
-			candidates = append(candidates, candidate{id: id, entry: entry, record: record})
-		}
-	}
-	answered := make([]bool, len(candidates))
-	var probes sync.WaitGroup
-	for i, each := range candidates {
-		probes.Go(func() { answered[i] = pluginAnswers(ctx, d.clk(), d.client, each.id) })
-	}
-	probes.Wait()
-	rows := make([]listenerwire.SessionInfo, 0, len(candidates))
-	for i, each := range candidates {
-		if !answered[i] {
-			continue
-		}
-		claimed := held[each.id]
-		if claimed == nil {
-			claimed = []string{}
-		}
-		roles, err := hold.roles(claimed)
-		if err != nil {
-			return nil, err
-		}
-		topics, err := hold.topics(each.id, each.record.Topics)
-		if err != nil {
-			return nil, err
-		}
-		rows = append(rows, listenerwire.SessionInfo{
-			SessionID:    each.id,
-			State:        session.Unresponsive,
-			Title:        each.record.Title,
-			Capabilities: append([]string{}, each.record.Capabilities...),
-			Topics:       append([]string{}, topics...),
-			Roles:        roles,
-			LastSeen:     stoppedLastSeen(d.sessions, each.id, each.entry, each.record),
-		})
-	}
-	return rows, nil
 }
 
 // sessionRegistrationView is the one value the view selector of GET /v1/registry/<session_id>
@@ -2861,14 +2732,15 @@ func holderNamed(ctx context.Context, r *http.Request, d *listenerDeps, holderID
 //
 // With unresponsive or stopped in the include list (includes) the route answers one more kind of
 // session: one with no entry within the gone horizon that the known-session store holds a record
-// of is answered 200 with listenerwire.StoppedSessionInfo, built from that record and read from
-// memory, with state "unresponsive" where a plugin of it answers the probe of its relay subject
-// (pluginAnswers) and, with stopped in the list, state "stopped" where the probe meets silence or
-// no responders, or fails; with unresponsive alone such a session is otherwise the 404. stopped
-// accepts an entry past the live window as unresponsive does, so a session whose entry stands
-// answers its ordinary listenerwire.SessionInfo, judged by its age with no probe, and is never
-// stopped. Without either in the list the route probes nothing and answers such a session 404.
-// The edge and the private rule hide a session before any probe, as they hide every other.
+// of is probed and judged by the rule (judgeSession), and answered 200 with the record's answer
+// (recordedSession, listenerwire.StoppedSessionInfo) in state "unresponsive" where it runs and,
+// with stopped in the list, in state "stopped" where it is stopped; with unresponsive alone a
+// stopped one is the 404. One whose probe failed is the retryable 503 (probeUnread), never stopped
+// and never the 404 Dispatch reads as a holder that is absent. stopped accepts an entry past the
+// live window as unresponsive does, so a session whose entry stands answers its ordinary
+// listenerwire.SessionInfo, judged by its age with no probe, and is never stopped. Without either
+// in the list the route probes nothing and answers such a session 404. The edge and the private
+// rule hide a session before any probe, as they hide every other.
 func sessionEntryHandler(d *listenerDeps) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {
@@ -2930,30 +2802,8 @@ func sessionEntryHandler(d *listenerDeps) http.HandlerFunc {
 					return
 				}
 			}
-			if known, recorded := d.known.Get(sessionID); scope == nil && asked && recorded {
-				answer := ""
-				switch {
-				case pluginAnswers(ctx, d.clk(), d.client, sessionID):
-					answer = string(session.Unresponsive)
-				case includes(include, sessionStateStopped):
-					answer = sessionStateStopped
-				}
-				if answer != "" {
-					topics, err := hold.topics(sessionID, known.Topics)
-					if err != nil {
-						writePrivateHoldError(w, err)
-						return
-					}
-					writeJSON(w, http.StatusOK, listenerwire.StoppedSessionInfo{
-						SessionID:    sessionID,
-						State:        answer,
-						LastSeen:     stoppedLastSeen(d.sessions, sessionID, entry, known),
-						Title:        known.Title,
-						Capabilities: append([]string{}, known.Capabilities...),
-						Topics:       append([]string{}, topics...),
-					})
-					return
-				}
+			if scope == nil && asked && writeRecordedSession(ctx, w, d, hold, sessionID, entry, includes(include, sessionStateStopped)) {
+				return
 			}
 			if writeUnshownSession(ctx, w, scope, d.sessions, sessionID, entry) {
 				return

@@ -866,8 +866,9 @@ export type SetRoleResult =
 export type ListSessionsInput = {
   readonly directory?: string;
   readonly title?: string;
-  /** `unresponsive` asks the listener for the sessions past their live window as well; without it
-   *  the list holds the live ones alone. A gone session is never listed either way. */
+  /** `unresponsive` asks the listener for the sessions past their live window as well, and for each
+   *  session whose registration is gone while its plugin still answers the listener's probe, listed
+   *  `unresponsive`; without it the list holds the live ones alone. */
   readonly include?: "unresponsive";
 };
 

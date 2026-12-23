@@ -2090,23 +2090,24 @@ func (r *SessionRegistry) LastSeen(sessionID string) int64 {
 	return r.lastSeenLocked(sessionID, now)
 }
 
-// LastSeenIDs lists, sorted, every session LastSeen answers a final heartbeat for: each whose row
-// left the cache within the retention, and each row past its deadline that the cache still holds.
-// GET /v1/sessions?include=unresponsive reads it for the sessions that left the registry and may
-// still run (cmd/listener's listedWithoutEntry). It takes only the shared lock and changes
-// nothing.
-func (r *SessionRegistry) LastSeenIDs() []string {
+// GoneIDs lists, sorted, every session the registry reads gone that it still knows of: each row the
+// cache holds whose state is gone (Lookup: past the gone horizon, or past its deadline while it is
+// retained), and each whose row left the cache within the retention, which LastSeen answers a final
+// heartbeat for. GET /v1/sessions?include=unresponsive reads it for the sessions that have no entry
+// to the routes and may still run (cmd/listener's listedWithoutEntry). It takes only the shared
+// lock and changes nothing.
+func (r *SessionRegistry) GoneIDs() []string {
 	now := r.now()
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	ids := make([]string, 0, len(r.lastSeen))
 	for id := range r.lastSeen {
-		if r.lastSeenLocked(id, now) != 0 {
+		if _, cached := r.cache.Get(id); !cached && r.lastSeenLocked(id, now) != 0 {
 			ids = append(ids, id)
 		}
 	}
 	for id, cs := range r.cache.All() {
-		if _, kept := r.lastSeen[id]; !kept && cs.expired(now) && r.lastSeenLocked(id, now) != 0 {
+		if r.stateOf(cs.entry, now) == Gone || r.lastSeenLocked(id, now) != 0 {
 			ids = append(ids, id)
 		}
 	}
