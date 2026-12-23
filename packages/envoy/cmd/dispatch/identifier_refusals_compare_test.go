@@ -10359,6 +10359,13 @@ func TestScheduledArchitecturePassesPairByWhatTheyName(t *testing.T) {
 	}
 }
 
+// identifierAccessRequestStartedAt is the attribute in which an access line names the wall-clock
+// time its request entered the server's root handler, which B and H write where Dispatch's test
+// hooks are on and W never writes (RecordRequestStart and fieldRequestStartedAt,
+// accesslog/accesslog.go:502,1284,1416-1418 at B ccd91893; e97e81d06b, #11900). A run generates it
+// inside its request's window.
+const identifierAccessRequestStartedAt = "request_started_at"
+
 func compareR4Logs(left, right r4Observation, cfg r4ComparisonConfig, logPerms map[string]map[int]map[string]int, used []bool, scoped []scopedCompatRule, res *identifierComparisonResult) {
 	attrCfg := identifierComparisonConfig{Mode: cfg.Mode, IDBinder: cfg.IDBinder, LoneCRValues: cfg.LoneCRValues, scopedCompat: scoped}
 	streams := sortedMapKeys(left.Logs, right.Logs)
@@ -10449,6 +10456,10 @@ func compareR4Logs(left, right r4Observation, cfg r4ComparisonConfig, logPerms m
 					compareTimestampValue(path, lVal, rVal, lWin, rWin, tsBind, res)
 					continue
 				}
+				if attr == identifierAccessRequestStartedAt && lEntry.Attrs["msg"] == identifierAccessLogMessage && rEntry.Attrs["msg"] == identifierAccessLogMessage {
+					compareTimestampValue(path, lVal, rVal, lWin, rWin, identifierTimestampBinding{}, res)
+					continue
+				}
 				if idSrc, ok := cfg.LogIDAttrs[attrKey]; ok {
 					compareBoundIDValue(path, lVal, rVal, idSrc, cfg.IDBinder, res)
 					continue
@@ -10472,6 +10483,58 @@ func compareR4Logs(left, right r4Observation, cfg r4ComparisonConfig, logPerms m
 				compareJSONValuesAfterPathRules(path, lVal, rVal, identifierObservedAnswer{Window: lWin}, identifierObservedAnswer{Window: rWin}, attrCfg, nil, res)
 			}
 		}
+	}
+}
+
+// TestR4AccessLineRequestStartBindsToEachSidesWindow holds the request_started_at of an access
+// line, which B and H write where test hooks are on (identifierAccessRequestStartedAt), to each
+// side's own request window, as run 20261223T060900Z-3d1195491db5-69e4 recorded it in
+// r4/delivery-title/resolve-error/ordinary (B 07:28:58.314902479, H 07:29:10.753107518). A start
+// outside its side's window, a start that is no time, the attribute on one side alone and the
+// attribute on a line that is no access line each stay a difference.
+func TestR4AccessLineRequestStartBindsToEachSidesWindow(t *testing.T) {
+	t.Parallel()
+	start := time.Date(2026, 12, 23, 7, 28, 58, 0, time.UTC)
+	lWin := identifierTimeWindow{Start: start, End: start.Add(2 * time.Second)}
+	rWin := identifierTimeWindow{Start: start.Add(12 * time.Second), End: start.Add(14 * time.Second)}
+	in := func(win identifierTimeWindow) string {
+		return win.Start.Add(314902479 * time.Nanosecond).Format(time.RFC3339Nano)
+	}
+	line := func(msg string, win identifierTimeWindow, attrs ...string) r4LogEntry {
+		e := wtobFxLogLine("INFO", msg, append([]string{"time", win.Start.Add(time.Second).Format("2006-01-02T15:04:05.000Z07:00")}, attrs...)...)
+		e.Window = win
+		return e
+	}
+	const stream, path = "access|comment_create", "log:access|comment_create[0]." + identifierAccessRequestStartedAt
+	compare := func(l, r r4LogEntry) identifierComparisonResult {
+		observe := func(win identifierTimeWindow, e r4LogEntry) r4Observation {
+			return r4Observation{Window: win, Answers: map[string]identifierObservedAnswer{}, Tables: map[string][]r4TableRow{}, Probes: map[string]int64{},
+				Logs: map[string][]r4LogEntry{stream: {e}}}
+		}
+		return compareR4ObservationsUnrecorded(observe(lWin, l), observe(rWin, r), r4ComparisonConfig{Mode: compareBToH,
+			LogTimestampAttrs: map[string]identifierTimestampBinding{stream + ".time": {}}})
+	}
+	res := compare(line(identifierAccessLogMessage, lWin, identifierAccessRequestStartedAt, in(lWin)), line(identifierAccessLogMessage, rWin, identifierAccessRequestStartedAt, in(rWin)))
+	if !res.Equal || !slices.ContainsFunc(res.Bindings, func(b identifierBindingRecord) bool { return b.Path == path }) {
+		t.Fatalf("each side's request start inside its own window must bind %s: %v %v", path, res.Differences, res.Bindings)
+	}
+	for _, c := range []struct {
+		name string
+		l, r r4LogEntry
+	}{
+		{"a-start-outside-its-window", line(identifierAccessLogMessage, lWin, identifierAccessRequestStartedAt, in(lWin)),
+			line(identifierAccessLogMessage, rWin, identifierAccessRequestStartedAt, rWin.End.Add(time.Millisecond).Format(time.RFC3339Nano))},
+		{"a-start-that-is-no-time", line(identifierAccessLogMessage, lWin, identifierAccessRequestStartedAt, in(lWin)), line(identifierAccessLogMessage, rWin, identifierAccessRequestStartedAt, "soon")},
+		{"the-start-on-one-side-alone", line(identifierAccessLogMessage, lWin, identifierAccessRequestStartedAt, in(lWin)), line(identifierAccessLogMessage, rWin)},
+		{"the-attribute-on-another-line", line("dispatch: other", lWin, identifierAccessRequestStartedAt, in(lWin)), line("dispatch: other", rWin, identifierAccessRequestStartedAt, in(rWin))},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			got := compare(c.l, c.r)
+			if got.Equal || !slices.ContainsFunc(got.Differences, func(d string) bool { return strings.HasPrefix(d, path+" ") }) {
+				t.Fatalf("%s must stay a difference: %v", path, got.Differences)
+			}
+			t.Logf("must-fail control %s: %v", c.name, got.Differences)
+		})
 	}
 }
 
