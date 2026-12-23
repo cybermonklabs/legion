@@ -232,7 +232,7 @@ ARG BAZEL_SHA256=bc4b5efbaf8b1d85913fb0e6873e40e4d9b33244d30cbbbbcd1b7835d940f8f
 # ReadsProvenCheckTag in packages/daemon/internal/ghroute/reads.go, the check `legion gh`'s list
 # of reads was proven against, and TestGhReadsAreProvenAgainstThePinnedCheck holds the two equal,
 # so a bump moves both, by the steps that constant's comment gives.
-ARG LEAK_CHECK_TAG=leak-check-v69
+ARG LEAK_CHECK_TAG=leak-check-v72
 ARG GITLEAKS_VERSION=8.30.1
 ARG GITLEAKS_SHA256=551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
 # go.work's `go` line: the Go stage builds in workspace mode, and the golang image's GOTOOLCHAIN=local
